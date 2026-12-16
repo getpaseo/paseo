@@ -15,7 +15,7 @@ import { join } from "path";
 import { tmpdir } from "os";
 import { spawnWorkspaceScript } from "./worktree-bootstrap.js";
 import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
-import { ProjectConfigStore } from "../utils/paseo-config-file.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { createTerminalManager, type TerminalManager } from "../terminal/terminal-manager.js";
 import type { TerminalSession } from "../terminal/terminal.js";
@@ -122,7 +122,7 @@ describe.skipIf(isPlatform("win32"))("worktree-bootstrap POSIX-only", () => {
       );
 
       const runtimeStore = new WorkspaceScriptRuntimeStore();
-      const projectConfigStore = new ProjectConfigStore();
+      const projectConfigStore = createTestProjectConfigStore();
       const terminalManager = createTerminalManager();
       realTerminalManagers.push(terminalManager);
 

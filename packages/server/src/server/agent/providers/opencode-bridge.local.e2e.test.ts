@@ -17,7 +17,7 @@ import { AgentManager } from "../agent-manager.js";
 import { AgentStorage } from "../agent-storage.js";
 import { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import { createPaseoAgentToolManifest, createPaseoToolCatalog } from "../tools/paseo-tools.js";
-import { ProjectConfigStore } from "../../../utils/paseo-config-file.js";
+import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import { serializePaseoToolInputParameters } from "../tools/paseo-tool-serialization.js";
 import { OpenCodeAgentClient } from "./opencode-agent.js";
 import { OpenCodeV2AgentClient } from "./opencode/v2/agent.js";
@@ -37,7 +37,7 @@ test("real OpenCode server advertises agent-scoped notification descriptions", a
     agentManager: new AgentManager({ logger }),
     agentStorage: new AgentStorage(path.join(root, "agents"), logger),
     providerSnapshotManager,
-    projectConfigStore: new ProjectConfigStore(),
+    projectConfigStore: createTestProjectConfigStore(),
     logger,
   };
   const bridge = new OpenCodeBridge({ paseoHome: root, logger });

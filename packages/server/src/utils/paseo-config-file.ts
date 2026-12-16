@@ -53,8 +53,13 @@ export interface ProjectConfigStoreLogger {
 }
 
 export interface ProjectConfigStoreOptions {
-  fileObserver?: ProjectConfigFileObserver;
+  fileObserver: ProjectConfigFileObserver;
   logger?: ProjectConfigStoreLogger;
+}
+
+export interface ObserveProjectConfigOptions {
+  repoRoot: string;
+  onChange: () => void;
 }
 
 export function resolvePaseoConfigPath(repoRoot: string): string {
@@ -207,7 +212,7 @@ const UNAVAILABLE = Symbol("project config unavailable");
 export class ProjectConfigStore {
   // A stalled mount retains its slot until the OS returns; never consume the whole fs pool.
   private readonly filesystemOperations = pLimit(2);
-  private readonly fileObserver: ProjectConfigFileObserver | null;
+  private readonly fileObserver: ProjectConfigFileObserver;
   private readonly logger: ProjectConfigStoreLogger | null;
   private readonly pendingAliases = new Map<string, Promise<string>>();
   private readonly snapshots = new Map<string, Snapshot>();
@@ -218,8 +223,8 @@ export class ProjectConfigStore {
   >();
   private disposed = false;
 
-  constructor(options: ProjectConfigStoreOptions = {}) {
-    this.fileObserver = options.fileObserver ?? null;
+  constructor(options: ProjectConfigStoreOptions) {
+    this.fileObserver = options.fileObserver;
     this.logger = options.logger ?? null;
   }
 
@@ -228,10 +233,11 @@ export class ProjectConfigStore {
    * verification so external creates, edits, and deletes cannot race; fires `onChange` only when
    * the parsed snapshot actually changes.
    */
-  observe(repoRoot: string, onChange: () => void): () => void {
+  observe(options: ObserveProjectConfigOptions): () => void {
     if (this.disposed) {
       return () => {};
     }
+    const { repoRoot, onChange } = options;
     const root = resolve(repoRoot);
     let entry = this.watches.get(root);
     if (!entry) {
@@ -337,13 +343,6 @@ export class ProjectConfigStore {
   }
 
   private async startWatch(root: string, entry: WatchedRoot): Promise<void> {
-    if (!this.fileObserver) {
-      if (!entry.released && !this.disposed && this.watches.get(root) === entry) {
-        entry.status = "failed";
-      }
-      return;
-    }
-
     let subscription: { initial: FileVersion; unsubscribe: () => void };
     try {
       subscription = await this.fileObserver.subscribe(

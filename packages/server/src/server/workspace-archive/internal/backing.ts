@@ -315,6 +315,7 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
         removeReason: "archive",
         force: options.force,
         untrusted: this.untrustedBacking,
+        projectConfigStore: this.dependencies.projectConfigStore,
       });
       this.dependencies.workspaceGitService.invalidateWorktrees();
       if (this.descriptor.mainRepoRoot) {

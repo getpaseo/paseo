@@ -7,7 +7,7 @@ import type { AgentStorage } from "../agent-storage.js";
 import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import type { BrowserToolsBroker } from "../../browser-tools/broker.js";
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
-import { ProjectConfigStore } from "../../../utils/paseo-config-file.js";
+import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import { createPaseoToolCatalog, type PaseoToolHostDependencies } from "./paseo-tools.js";
 
 function createMinimalDeps(
@@ -61,7 +61,7 @@ function createMinimalDeps(
     agentManager,
     agentStorage,
     providerSnapshotManager,
-    projectConfigStore: new ProjectConfigStore(),
+    projectConfigStore: createTestProjectConfigStore(),
     browserToolsBroker,
     changeRequestWatches,
     logger: pino({ level: "silent" }),

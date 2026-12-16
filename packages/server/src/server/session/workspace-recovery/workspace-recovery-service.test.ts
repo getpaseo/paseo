@@ -22,7 +22,7 @@ import {
   readPaseoWorktreeMetadata,
   writePaseoWorktreeMetadata,
 } from "../../../utils/worktree-metadata.js";
-import { ProjectConfigStore } from "../../../utils/paseo-config-file.js";
+import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import { createWorktree, deletePaseoWorktree } from "../../../utils/worktree.js";
 import {
   FileBackedProjectRegistry,
@@ -563,7 +563,7 @@ async function createBaseRecoveryFixture(
       cwd: repoDir,
       worktreePath: workspace.cwd,
       paseoHome,
-      projectConfigStore: new ProjectConfigStore(),
+      projectConfigStore: createTestProjectConfigStore(),
     });
     expect(existsSync(workspace.cwd)).toBe(false);
   }
@@ -973,7 +973,7 @@ describe("recovery approval ownership for shared archived history", () => {
       cwd: repoDir,
       worktreePath: firstWorktree.worktreePath,
       paseoHome,
-      projectConfigStore: new ProjectConfigStore(),
+      projectConfigStore: createTestProjectConfigStore(),
     });
 
     const untrustedSource = {
@@ -1009,7 +1009,7 @@ describe("recovery approval ownership for shared archived history", () => {
         cwd: repoDir,
         worktreePath: secondWorktree.worktreePath,
         paseoHome,
-        projectConfigStore: new ProjectConfigStore(),
+        projectConfigStore: createTestProjectConfigStore(),
       });
     }
 

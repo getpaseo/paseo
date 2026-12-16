@@ -9,7 +9,7 @@ import { AgentStorage } from "../../agent-storage.js";
 import { ProviderSnapshotManager } from "../../provider-snapshot-manager.js";
 import { OpenCodeBridge } from "./bridge.js";
 import { ScheduleService } from "../../../schedule/service.js";
-import { ProjectConfigStore } from "../../../../utils/paseo-config-file.js";
+import { createTestProjectConfigStore } from "../../../../test-utils/project-config-store.js";
 import { createWorkspaceScriptsService } from "../../../session/workspace-scripts/workspace-scripts-service.js";
 import { FileBackedWorkspaceRegistry } from "../../../workspace-registry.js";
 import { WorkspaceScriptRuntimeStore } from "../../../workspace-script-runtime-store.js";
@@ -39,7 +39,7 @@ test("bridge preserves tool failure messages and classifies invalid requests as 
   const workspaceScripts = createWorkspaceScriptsService({
     scriptRuntimeStore: new WorkspaceScriptRuntimeStore(),
     terminalManager: createTerminalManager(),
-    projectConfigStore: new ProjectConfigStore(),
+    projectConfigStore: createTestProjectConfigStore(),
     workspaceRegistry: new FileBackedWorkspaceRegistry(
       path.join(paseoHome, "workspaces.json"),
       logger,
@@ -66,7 +66,7 @@ test("bridge preserves tool failure messages and classifies invalid requests as 
     agentMessages: () => agentMessages,
     scheduleService,
     providerSnapshotManager,
-    projectConfigStore: new ProjectConfigStore(),
+    projectConfigStore: createTestProjectConfigStore(),
     logger,
   });
   const bridge = new OpenCodeBridge({ paseoHome, logger });

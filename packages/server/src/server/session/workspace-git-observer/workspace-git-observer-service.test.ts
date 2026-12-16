@@ -62,7 +62,7 @@ function buildHarness(opts: { emitCwdRejects?: boolean } = {}) {
   const configListeners = new Map<string, () => void>();
 
   const projectConfigStore: Pick<ProjectConfigStore, "observe"> = {
-    observe(repoRoot, onChange) {
+    observe({ repoRoot, onChange }) {
       configWatchCalls.push(repoRoot);
       configListeners.set(repoRoot, onChange);
       return () => {

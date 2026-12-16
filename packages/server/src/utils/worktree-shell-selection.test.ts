@@ -1,3 +1,4 @@
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -66,11 +67,10 @@ describe("worktree shell selection", () => {
         "utf8",
       );
 
-      const { ProjectConfigStore } = await import("./paseo-config-file.js");
       const { runWorktreeTeardownCommands } = await import("./worktree.js");
       await runWorktreeTeardownCommands({
         worktreePath,
-        projectConfigStore: new ProjectConfigStore(),
+        projectConfigStore: createTestProjectConfigStore(),
         repoRootPath: worktreePath,
         branchName: "main",
       });
@@ -120,12 +120,11 @@ describe("worktree shell selection", () => {
         "utf8",
       );
 
-      const { ProjectConfigStore } = await import("./paseo-config-file.js");
       const { runWorktreeSetupCommands } = await import("./worktree.js");
       await runWorktreeSetupCommands({
         worktreePath,
         branchName: "main",
-        projectConfigStore: new ProjectConfigStore(),
+        projectConfigStore: createTestProjectConfigStore(),
         runtimeEnv: {
           PASEO_SOURCE_CHECKOUT_PATH: worktreePath,
           PASEO_ROOT_PATH: worktreePath,

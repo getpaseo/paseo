@@ -32,7 +32,7 @@ import {
   createNoGitWorkspaceRuntimeSnapshot,
   createNoopWorkspaceGitService,
 } from "../../test-utils/workspace-git-service-stub.js";
-import { ProjectConfigStore } from "../../../utils/paseo-config-file.js";
+import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import { createWorktree, deletePaseoWorktree } from "../../../utils/worktree.js";
 import { expandTilde } from "../../../utils/path.js";
 import type { GitMetadataGenerator } from "./git-metadata-generator.js";
@@ -1763,7 +1763,7 @@ it("creates a PR from a restored exact base using the host metadata and a forge 
       cwd: repo,
       paseoHome,
       worktreePath: created.worktreePath,
-      projectConfigStore: new ProjectConfigStore(),
+      projectConfigStore: createTestProjectConfigStore(),
     });
     const restored = await createWorktree({
       cwd: repo,

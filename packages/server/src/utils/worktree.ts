@@ -1475,10 +1475,19 @@ async function listExactGitWorktreePaths(cwd: string): Promise<Set<string> | nul
   return paths;
 }
 
-export interface DeletePaseoWorktreeOptions {
+type DeletePaseoWorktreeTeardownOptions =
+  | {
+      teardownCwds: readonly [];
+      projectConfigStore?: WorktreeProjectConfigReader;
+    }
+  | {
+      teardownCwds?: string[];
+      projectConfigStore: WorktreeProjectConfigReader;
+    };
+
+export type DeletePaseoWorktreeOptions = {
   cwd: string | null;
   worktreePath?: string;
-  teardownCwds?: string[];
   worktreeSlug?: string;
   worktreesRoot?: string;
   paseoHome?: string;
@@ -1495,8 +1504,7 @@ export interface DeletePaseoWorktreeOptions {
   force?: boolean;
   untrusted?: boolean;
   signal?: AbortSignal;
-  projectConfigStore?: WorktreeProjectConfigReader;
-}
+} & DeletePaseoWorktreeTeardownOptions;
 
 // Project scoping for delete: a proof for some other repo's worktree must
 // not make this repo's delete remove it. Only refuses on a positive
@@ -1540,6 +1548,18 @@ export async function readWorktreeHeadReference(worktreePath: string): Promise<s
   } catch {
     return null;
   }
+}
+
+function resolveWorktreeTeardownPlan(options: {
+  resolvedWorktree: string;
+  teardownCwds?: readonly string[];
+  projectConfigStore?: WorktreeProjectConfigReader;
+}): { targets: readonly string[]; projectConfigStore: WorktreeProjectConfigReader } | null {
+  const targets = options.teardownCwds ?? [options.resolvedWorktree];
+  if (targets.length === 0 || !options.projectConfigStore) {
+    return null;
+  }
+  return { targets, projectConfigStore: options.projectConfigStore };
 }
 
 export function deletePaseoWorktree(options: DeletePaseoWorktreeOptions): Promise<void> {
@@ -1606,14 +1626,17 @@ async function deletePaseoWorktreeAtRepositoryRoot({
     const removedByPlugin = await prepareAndTryPluginWorktreeRemove({
       cwd,
       resolvedWorktree,
-      teardownCwds,
+      teardown: resolveWorktreeTeardownPlan({
+        resolvedWorktree,
+        teardownCwds,
+        projectConfigStore,
+      }),
       worktreeManagers,
       worktreeManagerPluginId,
       removeReason,
       force,
       untrusted,
       signal,
-      projectConfigStore,
     });
     if (removedByPlugin) {
       await pruneWorktreesBestEffort(cwd);
@@ -1738,37 +1761,31 @@ async function pruneWorktreesBestEffort(cwd: string | null): Promise<void> {
 async function prepareAndTryPluginWorktreeRemove(options: {
   cwd: string | null;
   resolvedWorktree: string;
-  teardownCwds?: string[];
+  teardown: { targets: readonly string[]; projectConfigStore: WorktreeProjectConfigReader } | null;
   worktreeManagers?: Pick<PluginWorktreeManagerRuntime, "removeWorktree">;
   worktreeManagerPluginId?: string | null;
   removeReason: "archive" | "rollback";
   force: boolean;
   untrusted: boolean;
   signal?: AbortSignal;
-  projectConfigStore?: WorktreeProjectConfigReader;
 }): Promise<boolean> {
   const {
     cwd,
     resolvedWorktree,
-    teardownCwds,
+    teardown,
     worktreeManagers,
     worktreeManagerPluginId,
     removeReason,
     force,
     untrusted,
     signal,
-    projectConfigStore,
   } = options;
-  const targets = teardownCwds ?? [resolvedWorktree];
-  if (targets.length > 0) {
-    if (!projectConfigStore) {
-      throw new Error("projectConfigStore is required to run worktree teardown commands");
-    }
-    for (const teardownCwd of targets) {
+  if (teardown) {
+    for (const teardownCwd of teardown.targets) {
       await runWorktreeTeardownCommands({
         worktreePath: resolvedWorktree,
         teardownCwd,
-        projectConfigStore,
+        projectConfigStore: teardown.projectConfigStore,
       });
     }
   }

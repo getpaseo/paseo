@@ -30,7 +30,7 @@ import { z } from "zod";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { createTestLogger } from "../test-utils/test-logger.js";
-import { ProjectConfigStore } from "../utils/paseo-config-file.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { Session } from "./session.js";
 import type { SessionOptions } from "./session.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
@@ -754,7 +754,7 @@ function createSessionForWorkspaceTests(
         workspaceRegistry,
         workspaceGitService,
         providerSnapshotManager,
-        projectConfigStore: new ProjectConfigStore(),
+        projectConfigStore: createTestProjectConfigStore(),
         readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
         gitMutation: { notifyGitMutation: async () => {} },
         emitWorkspaceUpdateForCwd: async () => {},
@@ -1229,7 +1229,7 @@ test("create_agent_request launches from an exact subdirectory in a created work
         workspaceRegistry,
         workspaceGitService,
         providerSnapshotManager: createProviderSnapshotManagerStub().manager,
-        projectConfigStore: new ProjectConfigStore(),
+        projectConfigStore: createTestProjectConfigStore(),
         readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
         gitMutation: { notifyGitMutation: async () => {} },
         emitWorkspaceUpdateForCwd: async () => {},
@@ -10397,7 +10397,7 @@ test("workspace auto-name keeps a manual title written before the scheduled titl
     },
     workspaceGitService: createNoopWorkspaceGitService(),
     providerSnapshotManager: createProviderSnapshotManagerStub().manager,
-    projectConfigStore: new ProjectConfigStore(),
+    projectConfigStore: createTestProjectConfigStore(),
     readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
     gitMutation: { notifyGitMutation: async () => {} },
     emitWorkspaceUpdateForCwd: async () => {},
@@ -10454,7 +10454,7 @@ test("workspace auto-name replaces the unchanged prompt title", async () => {
     },
     workspaceGitService: createNoopWorkspaceGitService(),
     providerSnapshotManager: createProviderSnapshotManagerStub().manager,
-    projectConfigStore: new ProjectConfigStore(),
+    projectConfigStore: createTestProjectConfigStore(),
     readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
     gitMutation: { notifyGitMutation: async () => {} },
     emitWorkspaceUpdateForCwd: async () => {},
@@ -10530,7 +10530,7 @@ test("workspace auto-name uses the backing root for a nested worktree", async ()
     },
     workspaceGitService: createNoopWorkspaceGitService(),
     providerSnapshotManager: createProviderSnapshotManagerStub().manager,
-    projectConfigStore: new ProjectConfigStore(),
+    projectConfigStore: createTestProjectConfigStore(),
     readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
     gitMutation: {
       notifyGitMutation: async (_cwd, reason) => {

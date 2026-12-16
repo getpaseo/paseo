@@ -157,13 +157,16 @@ export function createWorkspaceGitObserverService(deps: {
 
     let target = cwdTargets.get(normalizedCwd);
     if (!target) {
-      const unsubscribeConfig = projectConfigStore.observe(normalizedCwd, () => {
-        void emitWorkspaceUpdateForCwd(normalizedCwd).catch((error) => {
-          logger.warn(
-            { err: error, cwd: normalizedCwd },
-            "Failed to emit workspace update after paseo.json change",
-          );
-        });
+      const unsubscribeConfig = projectConfigStore.observe({
+        repoRoot: normalizedCwd,
+        onChange: () => {
+          void emitWorkspaceUpdateForCwd(normalizedCwd).catch((error) => {
+            logger.warn(
+              { err: error, cwd: normalizedCwd },
+              "Failed to emit workspace update after paseo.json change",
+            );
+          });
+        },
       });
       target = {
         workspaceIds: new Set<string>(),

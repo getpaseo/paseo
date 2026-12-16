@@ -75,7 +75,7 @@ import {
 import { createWorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
 import { createTestRegistries } from "../test-fixtures/reconciliation-registries.js";
 import { WorkspaceGitServiceImpl } from "../workspace-git-service.js";
-import { ProjectConfigStore } from "../../utils/paseo-config-file.js";
+import { createTestProjectConfigStore } from "../../test-utils/project-config-store.js";
 import { WorkspaceAutoName } from "../workspace-auto-name.js";
 import { createGitMutationService } from "../session/git-mutation/git-mutation-service.js";
 import type { GeneratedWorkspaceName } from "../worktree-branch-name-generator.js";
@@ -854,7 +854,7 @@ function createPaseoWorktreeForMcpTest(options: {
     isDirectory: async () => true,
     logger: createTestLogger(),
   });
-  const projectConfigStore = new ProjectConfigStore();
+  const projectConfigStore = createTestProjectConfigStore();
   const workspaceAutoName = new WorkspaceAutoName({
     agentManager: buildAgentManagerSpies() as unknown as AgentManager,
     workspaceRegistry,
@@ -969,7 +969,7 @@ async function createAgentMcpServer(
   const server = await createAgentMcpServerWithDependencies({
     agentMessages: () => messages,
     agentSubscriptions: () => subscriptions,
-    projectConfigStore: new ProjectConfigStore(),
+    projectConfigStore: createTestProjectConfigStore(),
     workspaceRegistry: {
       get: async () => null,
       listActive: async () => [],
@@ -2295,7 +2295,7 @@ describe("create_agent MCP tool", () => {
         },
       },
       workspaceGitService,
-      projectConfigStore: new ProjectConfigStore(),
+      projectConfigStore: createTestProjectConfigStore(),
       providerSnapshotManager: createOpenCodeManager().manager,
       readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
       gitMutation: createGitMutationService({
@@ -2637,7 +2637,7 @@ describe("create_agent MCP tool", () => {
           WorkspaceGitService,
           "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees" | "scheduleRefreshForCwd"
         >,
-        projectConfigStore: new ProjectConfigStore(),
+        projectConfigStore: createTestProjectConfigStore(),
         findWorkspaceIdForCwd: vi.fn(async () => "ws-archive-tool-worktree"),
         listActiveWorkspaces,
         archiveWorkspaceRecord,
@@ -2758,7 +2758,7 @@ describe("create_agent MCP tool", () => {
           WorkspaceGitService,
           "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees" | "scheduleRefreshForCwd"
         >,
-        projectConfigStore: new ProjectConfigStore(),
+        projectConfigStore: createTestProjectConfigStore(),
         findWorkspaceIdForCwd: vi.fn(async () => "ws-mcp-A"),
         listActiveWorkspaces,
         archiveWorkspaceRecord,
@@ -2862,7 +2862,7 @@ describe("create_agent MCP tool", () => {
           WorkspaceGitService,
           "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees" | "scheduleRefreshForCwd"
         >,
-        projectConfigStore: new ProjectConfigStore(),
+        projectConfigStore: createTestProjectConfigStore(),
         findWorkspaceIdForCwd: vi.fn(async () => "ws-mcp-blocked"),
         listActiveWorkspaces,
         archiveWorkspaceRecord,
@@ -2951,7 +2951,7 @@ describe("create_agent MCP tool", () => {
           WorkspaceGitService,
           "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees" | "scheduleRefreshForCwd"
         >,
-        projectConfigStore: new ProjectConfigStore(),
+        projectConfigStore: createTestProjectConfigStore(),
         findWorkspaceIdForCwd: vi.fn(async () => "ws-archive-mcp"),
         listActiveWorkspaces: vi.fn(async () => []),
         archiveWorkspaceRecord: vi.fn(async () => undefined),
@@ -9484,7 +9484,7 @@ describe("modern MCP protocol (2026-07-28)", () => {
       agentStorage: new BoundaryAgentStorageFake() as unknown as AgentStorage,
       providerSnapshotManager:
         new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
-      projectConfigStore: new ProjectConfigStore(),
+      projectConfigStore: createTestProjectConfigStore(),
       logger: createTestLogger(),
     });
     const handler = createMcpHandler(() => server, { legacy: "stateless" });

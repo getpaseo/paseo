@@ -27,11 +27,16 @@ interface BuildWorkspaceScriptPayloadsOptions {
   resolveHealth?: (scriptName: string) => ScriptHealthState | null;
 }
 
+export interface ReadPaseoConfigForProjectionOptions {
+  workspaceDirectory: string;
+  logger: Logger;
+  projectConfigStore: Pick<ProjectConfigStore, "readForProjection">;
+}
+
 export async function readPaseoConfigForProjection(
-  workspaceDirectory: string,
-  logger: Logger,
-  projectConfigStore: Pick<ProjectConfigStore, "readForProjection">,
+  options: ReadPaseoConfigForProjectionOptions,
 ): Promise<PaseoConfig | null> {
+  const { workspaceDirectory, logger, projectConfigStore } = options;
   const result = await projectConfigStore.readForProjection(workspaceDirectory);
   if (result.ok) {
     return result.config;
@@ -248,11 +253,11 @@ export function createScriptStatusEmitter({
 
       const projected = buildWorkspaceScriptPayloads({
         workspaceId,
-        paseoConfig: await readPaseoConfigForProjection(
+        paseoConfig: await readPaseoConfigForProjection({
           workspaceDirectory,
           logger,
           projectConfigStore,
-        ),
+        }),
         runtimeStore,
         tunnelManager,
         resolveHealth: (scriptName) =>

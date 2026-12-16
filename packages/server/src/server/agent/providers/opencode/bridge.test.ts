@@ -17,7 +17,7 @@ import { ProviderSnapshotManager } from "../../provider-snapshot-manager.js";
 import { createTestAgentClients } from "../../../test-utils/fake-agent-client.js";
 import { createTestAgentMessages } from "../../../test-utils/agent-messages.js";
 import { createPaseoAgentToolManifest, createPaseoToolCatalog } from "../../tools/paseo-tools.js";
-import { ProjectConfigStore } from "../../../../utils/paseo-config-file.js";
+import { createTestProjectConfigStore } from "../../../../test-utils/project-config-store.js";
 import { serializePaseoToolInputParameters } from "../../tools/paseo-tool-serialization.js";
 import {
   OpenCodeBridge,
@@ -246,7 +246,7 @@ describe("OpenCodeBridge", () => {
       agentManager,
       agentStorage,
       providerSnapshotManager,
-      projectConfigStore: new ProjectConfigStore(),
+      projectConfigStore: createTestProjectConfigStore(),
       logger,
       agentMessages: () => agentMessages,
     };
@@ -671,7 +671,7 @@ describe("OpenCodeBridge", () => {
       agentManager: new AgentManager({ logger }),
       agentStorage: new AgentStorage(paseoHome, logger),
       providerSnapshotManager,
-      projectConfigStore: new ProjectConfigStore(),
+      projectConfigStore: createTestProjectConfigStore(),
       logger,
     });
     const bridge = new OpenCodeBridge({ paseoHome, logger });

@@ -19,6 +19,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { build } from "esbuild";
 import type { FileVersion } from "@getpaseo/protocol/messages";
 import { isPlatform } from "../test-utils/platform.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { FileObserver } from "../server/file-explorer/observer.js";
 import {
   PaseoConfigSchema,
@@ -76,7 +77,7 @@ describe("paseo config file substrate", () => {
 
   beforeEach(() => {
     tempDir = realpathSync(mkdtempSync(join(tmpdir(), "paseo-config-file-test-")));
-    store = new ProjectConfigStore();
+    store = createTestProjectConfigStore();
   });
 
   afterEach(() => {
@@ -109,7 +110,7 @@ describe("paseo config file substrate", () => {
     await promisify(execFile)("mkfifo", [join(tempDir, "paseo.json")]);
     const modulePath = fileURLToPath(new URL("./paseo-config-file.ts", import.meta.url));
     const script = `import { ProjectConfigStore } from ${JSON.stringify(modulePath)};
-      const store = new ProjectConfigStore();
+      const store = new ProjectConfigStore({ fileObserver: { async subscribe() { throw new Error("unused"); } } });
       const result = await store.readForEdit(${JSON.stringify(tempDir)});
       if (JSON.stringify(result) !== JSON.stringify({ok:false,error:{code:"invalid_project_config"}})) process.exit(1);`;
     // Isolate the regression: the old sync reader blocks on the pipe and must be killed.
@@ -554,12 +555,6 @@ async function countFilesystemRequests<T>(action: () => Promise<T>): Promise<{
   }
 }
 
-async function flushAsyncWork(): Promise<void> {
-  for (let i = 0; i < 6; i += 1) {
-    await new Promise<void>((done) => setImmediate(done));
-  }
-}
-
 async function waitUntilWatchedReady(store: ProjectConfigStore, root: string): Promise<void> {
   await vi.waitFor(async () => {
     const probe = await countFilesystemRequests(() => store.readForProjection(root));
@@ -577,8 +572,8 @@ describe("ProjectConfigStore observation and projection", () => {
     return dir;
   }
 
-  function makeStore(fileObserver?: ProjectConfigFileObserver): ProjectConfigStore {
-    const store = new ProjectConfigStore(fileObserver ? { fileObserver } : undefined);
+  function makeStore(fileObserver: ProjectConfigFileObserver): ProjectConfigStore {
+    const store = new ProjectConfigStore({ fileObserver });
     stores.push(store);
     return store;
   }
@@ -603,8 +598,11 @@ describe("ProjectConfigStore observation and projection", () => {
     const store = makeStore(observer);
 
     const changes: string[] = [];
-    const unsubWith = store.observe(withConfig, () => changes.push("with"));
-    const unsubWithout = store.observe(withoutConfig, () => changes.push("without"));
+    const unsubWith = store.observe({ repoRoot: withConfig, onChange: () => changes.push("with") });
+    const unsubWithout = store.observe({
+      repoRoot: withoutConfig,
+      onChange: () => changes.push("without"),
+    });
     await waitUntilWatchedReady(store, withConfig);
     await waitUntilWatchedReady(store, withoutConfig);
 
@@ -646,10 +644,10 @@ describe("ProjectConfigStore observation and projection", () => {
     });
 
     const changes: number[] = [];
-    const unsub1 = store.observe(root, () => changes.push(1));
+    const unsub1 = store.observe({ repoRoot: root, onChange: () => changes.push(1) });
     await waitUntilWatchedReady(store, root);
-    const unsub2 = store.observe(root, () => changes.push(2));
-    await flushAsyncWork();
+    const unsub2 = store.observe({ repoRoot: root, onChange: () => changes.push(2) });
+    await store.read(root);
 
     expect(observer.subscribeCalls).toHaveLength(1);
     expect(changes).toEqual([]);
@@ -667,8 +665,11 @@ describe("ProjectConfigStore observation and projection", () => {
     const store = makeStore(observer);
 
     let notifications = 0;
-    const unsub = store.observe(root, () => {
-      notifications += 1;
+    const unsub = store.observe({
+      repoRoot: root,
+      onChange: () => {
+        notifications += 1;
+      },
     });
     await waitUntilWatchedReady(store, root);
     expect(notifications).toBe(0);
@@ -683,9 +684,9 @@ describe("ProjectConfigStore observation and projection", () => {
       config: { scripts: { dev: { command: "npm run dev" } } },
     });
 
-    // No-op watcher ping (unchanged content) does not re-notify
+    // No-op watcher ping (unchanged content) does not re-notify; store.read() queues behind the reload.
     observer.emitChange(root);
-    await flushAsyncWork();
+    await store.read(root);
     expect(notifications).toBe(1);
 
     // Edit
@@ -737,8 +738,11 @@ describe("ProjectConfigStore observation and projection", () => {
     });
 
     let notifications = 0;
-    const unsub = store.observe(root, () => {
-      notifications += 1;
+    const unsub = store.observe({
+      repoRoot: root,
+      onChange: () => {
+        notifications += 1;
+      },
     });
 
     // File is removed BEFORE watch subscription settles (the old missing-file TOCTOU gap).
@@ -758,8 +762,11 @@ describe("ProjectConfigStore observation and projection", () => {
     const store = makeStore(observer);
 
     let notifications = 0;
-    const unsub = store.observe(root, () => {
-      notifications += 1;
+    const unsub = store.observe({
+      repoRoot: root,
+      onChange: () => {
+        notifications += 1;
+      },
     });
     await waitUntilWatchedReady(store, root);
 
@@ -788,8 +795,11 @@ describe("ProjectConfigStore observation and projection", () => {
     const store = makeStore(observer);
 
     let notifications = 0;
-    const unsub = store.observe(root, () => {
-      notifications += 1;
+    const unsub = store.observe({
+      repoRoot: root,
+      onChange: () => {
+        notifications += 1;
+      },
     });
     await waitUntilWatchedReady(store, root);
     expect(notifications).toBe(0);
@@ -812,8 +822,9 @@ describe("ProjectConfigStore observation and projection", () => {
     });
 
     // Delayed OS watcher event for the rename must not trigger a duplicate notification.
+    // Queuing store.read() behind the reload guarantees the echo finishes before asserting.
     observer.emitChange(root);
-    await flushAsyncWork();
+    await store.read(root);
     expect(notifications).toBe(1);
 
     unsub();
@@ -827,8 +838,11 @@ describe("ProjectConfigStore observation and projection", () => {
     const store = makeStore(observer);
 
     let notifications = 0;
-    const unsub = store.observe(root, () => {
-      notifications += 1;
+    const unsub = store.observe({
+      repoRoot: root,
+      onChange: () => {
+        notifications += 1;
+      },
     });
     await waitUntilWatchedReady(store, root);
 
@@ -856,8 +870,9 @@ describe("ProjectConfigStore observation and projection", () => {
     expect(notifications).toBe(2);
 
     // Late watcher event matching already-observed state does not double-notify.
+    // Queuing store.read() behind the reload guarantees the echo finishes before asserting.
     observer.emitChange(root);
-    await flushAsyncWork();
+    await store.read(root);
     expect(notifications).toBe(2);
 
     unsub();
@@ -882,9 +897,9 @@ describe("ProjectConfigStore observation and projection", () => {
     observer.failNextFor(missingDir);
     const store = makeStore(observer);
 
-    const unsubFailed = store.observe(failedWatch, () => undefined);
-    const unsubMissing = store.observe(missingDir, () => undefined);
-    await flushAsyncWork();
+    const unsubFailed = store.observe({ repoRoot: failedWatch, onChange: () => undefined });
+    const unsubMissing = store.observe({ repoRoot: missingDir, onChange: () => undefined });
+    await vi.waitFor(() => expect(observer.subscribeCalls).toHaveLength(2));
 
     expect(await store.readForProjection(unwatched)).toEqual({
       ok: true,
@@ -926,8 +941,11 @@ describe("ProjectConfigStore observation and projection", () => {
     const store = makeStore(observer);
 
     let notifications = 0;
-    const unsub = store.observe(root, () => {
-      notifications += 1;
+    const unsub = store.observe({
+      repoRoot: root,
+      onChange: () => {
+        notifications += 1;
+      },
     });
     unsub();
     expect(observer.unsubscribeCalls).toEqual([]);
@@ -951,11 +969,17 @@ describe("ProjectConfigStore observation and projection", () => {
 
     let changesA = 0;
     let changesB = 0;
-    storeA.observe(root, () => {
-      changesA += 1;
+    storeA.observe({
+      repoRoot: root,
+      onChange: () => {
+        changesA += 1;
+      },
     });
-    storeB.observe(root, () => {
-      changesB += 1;
+    storeB.observe({
+      repoRoot: root,
+      onChange: () => {
+        changesB += 1;
+      },
     });
     await waitUntilWatchedReady(storeA, root);
     await waitUntilWatchedReady(storeB, root);
@@ -998,8 +1022,11 @@ describe("ProjectConfigStore observation and projection", () => {
     const store = makeStore(fileObserver);
 
     let notifications = 0;
-    const unsub = store.observe(root, () => {
-      notifications += 1;
+    const unsub = store.observe({
+      repoRoot: root,
+      onChange: () => {
+        notifications += 1;
+      },
     });
     try {
       await waitUntilWatchedReady(store, root);
@@ -1043,8 +1070,11 @@ describe("ProjectConfigStore observation and projection", () => {
       const store = makeStore(observer);
 
       let notifications = 0;
-      const unsub = store.observe(root, () => {
-        notifications += 1;
+      const unsub = store.observe({
+        repoRoot: root,
+        onChange: () => {
+          notifications += 1;
+        },
       });
       try {
         await waitUntilWatchedReady(store, root);
@@ -1093,9 +1123,10 @@ describe("ProjectConfigStore observation and projection", () => {
 
       const fileObserver = new FileObserver();
       const store = makeStore(fileObserver);
-      const unsub = store.observe(root, () => undefined);
+      const unsub = store.observe({ repoRoot: root, onChange: () => undefined });
       try {
-        await flushAsyncWork();
+        // Wait for initial watch verification to settle; symlinked paseo.json stays disk-checked.
+        await store.read(root);
         expect(await store.readForProjection(root)).toEqual({
           ok: true,
           config: { scripts: { dev: { command: "npm run dev" } } },

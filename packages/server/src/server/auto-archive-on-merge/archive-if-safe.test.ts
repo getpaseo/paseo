@@ -6,7 +6,7 @@ import type { Logger } from "pino";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { ProjectConfigStore } from "../../utils/paseo-config-file.js";
+import { createTestProjectConfigStore } from "../../test-utils/project-config-store.js";
 import {
   archiveIfSafe,
   type ArchiveIfSafeDependencies,
@@ -99,7 +99,7 @@ function createHarness(overrides?: {
       get: () => ({ autoArchiveAfterMerge: true }),
     } as unknown as AutoArchiveArchiveOptions["daemonConfigStore"],
     workspaceGitService,
-    projectConfigStore: new ProjectConfigStore(),
+    projectConfigStore: createTestProjectConfigStore(),
     github: {} as AutoArchiveArchiveOptions["github"],
     agentManager: {} as AutoArchiveArchiveOptions["agentManager"],
     agentStorage: {} as AutoArchiveArchiveOptions["agentStorage"],
@@ -299,7 +299,7 @@ function createRealOutcomeHarness(input: {
           },
         }) satisfies WorkspaceGitRuntimeSnapshot,
     } as unknown as AutoArchiveArchiveOptions["workspaceGitService"],
-    projectConfigStore: new ProjectConfigStore(),
+    projectConfigStore: createTestProjectConfigStore(),
     github: createGitHubServiceStub(),
     agentManager: {
       listAgents: () => [],

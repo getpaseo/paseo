@@ -17,7 +17,7 @@ import {
 import { AgentManager } from "./agent-manager.js";
 import { AgentStorage } from "./agent-storage.js";
 import { createAgentMcpServer } from "./mcp-server.js";
-import { ProjectConfigStore } from "../../utils/paseo-config-file.js";
+import { createTestProjectConfigStore } from "../../test-utils/project-config-store.js";
 import { shutdownProviders } from "./provider-registry.js";
 import { ClaudeAgentClient } from "./providers/claude/agent.js";
 import { isCommandAvailable } from "../../executable-resolution/executable-resolution.js";
@@ -58,7 +58,7 @@ async function startAgentMcpServer(logger: pino.Logger): Promise<AgentMcpServerH
     const mcpServer = await createAgentMcpServer({
       agentManager,
       agentStorage,
-      projectConfigStore: new ProjectConfigStore(),
+      projectConfigStore: createTestProjectConfigStore(),
       callerAgentId,
       logger,
     });

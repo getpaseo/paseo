@@ -15,7 +15,7 @@ import {
   type DeletePaseoWorktreeOptions,
   type WorktreeConfig,
 } from "./worktree";
-import { ProjectConfigStore } from "./paseo-config-file.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { execFileSync } from "child_process";
 import { rm } from "node:fs/promises";
 import {
@@ -39,7 +39,7 @@ function runWorktreeSetupCommands(
 ) {
   return runWorktreeSetupCommandsPrimitive({
     ...options,
-    projectConfigStore: new ProjectConfigStore(),
+    projectConfigStore: createTestProjectConfigStore(),
   });
 }
 
@@ -48,14 +48,18 @@ function runWorktreeTeardownCommands(
 ) {
   return runWorktreeTeardownCommandsPrimitive({
     ...options,
-    projectConfigStore: new ProjectConfigStore(),
+    projectConfigStore: createTestProjectConfigStore(),
   });
 }
 
-function deletePaseoWorktree(options: DeletePaseoWorktreeOptions) {
+function deletePaseoWorktree(
+  options: Omit<DeletePaseoWorktreeOptions, "projectConfigStore"> & {
+    projectConfigStore?: DeletePaseoWorktreeOptions["projectConfigStore"];
+  },
+) {
   return deletePaseoWorktreePrimitive({
     ...options,
-    projectConfigStore: options.projectConfigStore ?? new ProjectConfigStore(),
+    projectConfigStore: options.projectConfigStore ?? createTestProjectConfigStore(),
   });
 }
 

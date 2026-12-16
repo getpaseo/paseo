@@ -106,7 +106,11 @@ export function createWorkspaceScriptsService(deps: {
     }
     return buildWorkspaceScriptPayloads({
       workspaceId: workspace.workspaceId,
-      paseoConfig: await readPaseoConfigForProjection(workspace.cwd, logger, projectConfigStore),
+      paseoConfig: await readPaseoConfigForProjection({
+        workspaceDirectory: workspace.cwd,
+        logger,
+        projectConfigStore,
+      }),
       runtimeStore: scriptRuntimeStore,
       tunnelManager,
       resolveHealth: resolveScriptHealth

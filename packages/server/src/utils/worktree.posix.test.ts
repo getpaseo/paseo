@@ -22,7 +22,7 @@ import {
   type DeletePaseoWorktreeOptions,
   type WorktreeConfig,
 } from "./worktree";
-import { ProjectConfigStore } from "./paseo-config-file.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import type { PaseoConfig } from "@getpaseo/protocol/paseo-config-schema";
 import {
   getPaseoWorktreeMetadataPath,
@@ -59,28 +59,28 @@ import { tmpdir } from "os";
 import net from "node:net";
 
 async function loadConfigForTest(repoRoot: string): Promise<PaseoConfig | null> {
-  const result = await new ProjectConfigStore().read(repoRoot);
+  const result = await createTestProjectConfigStore().read(repoRoot);
   return result.ok ? result.config : null;
 }
 
 function getWorktreeSetupCommands(repoRoot: string) {
   return getWorktreeSetupCommandsPrimitive({
     repoRoot,
-    projectConfigStore: new ProjectConfigStore(),
+    projectConfigStore: createTestProjectConfigStore(),
   });
 }
 
 function getWorktreeTeardownCommands(repoRoot: string) {
   return getWorktreeTeardownCommandsPrimitive({
     repoRoot,
-    projectConfigStore: new ProjectConfigStore(),
+    projectConfigStore: createTestProjectConfigStore(),
   });
 }
 
 function getWorktreeTerminalSpecs(repoRoot: string) {
   return getWorktreeTerminalSpecsPrimitive({
     repoRoot,
-    projectConfigStore: new ProjectConfigStore(),
+    projectConfigStore: createTestProjectConfigStore(),
   });
 }
 
@@ -89,14 +89,18 @@ function runWorktreeSetupCommands(
 ) {
   return runWorktreeSetupCommandsPrimitive({
     ...options,
-    projectConfigStore: new ProjectConfigStore(),
+    projectConfigStore: createTestProjectConfigStore(),
   });
 }
 
-function deletePaseoWorktree(options: DeletePaseoWorktreeOptions) {
+function deletePaseoWorktree(
+  options: Omit<DeletePaseoWorktreeOptions, "projectConfigStore"> & {
+    projectConfigStore?: DeletePaseoWorktreeOptions["projectConfigStore"];
+  },
+) {
   return deletePaseoWorktreePrimitive({
     ...options,
-    projectConfigStore: options.projectConfigStore ?? new ProjectConfigStore(),
+    projectConfigStore: options.projectConfigStore ?? createTestProjectConfigStore(),
   });
 }
 
