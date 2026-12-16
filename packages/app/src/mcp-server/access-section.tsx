@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
+import { View } from "react-native";
 import { useMutation } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -15,12 +16,15 @@ import {
   SettingsAction,
   SettingsCard,
   SettingsRow,
+  SettingsRowMenu,
   SettingsSection,
   SettingsSelect,
   SettingsSwitch,
 } from "@/components/settings";
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { Switch } from "@/components/ui/switch";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { formatTimeAgo } from "@/utils/time";
@@ -73,15 +77,14 @@ export function AccessSection({
   return (
     <>
       <SettingsSection title={t("mcpServer.auth.section")}>
-        <AuthCard model={model} status={status} signInSupported={signInSupported} />
-        {isOpen(status) ? <UnauthenticatedAccess model={model} status={status} /> : null}
-        <AccessGrants
+        <AuthCard
           model={model}
           status={status}
-          access={access}
-          onCreateToken={createToken}
+          signInSupported={signInSupported}
           onCreateCode={createCode}
         />
+        {isOpen(status) ? <UnauthenticatedAccess model={model} status={status} /> : null}
+        <AccessGrants model={model} status={status} access={access} onCreateToken={createToken} />
       </SettingsSection>
       <TokenSheet model={model} visible={creating === "token"} onClose={stopCreating} />
       <ApprovalCodeSheet model={model} visible={creating === "code"} onClose={stopCreating} />
@@ -113,15 +116,20 @@ function authSwitches(
   };
 }
 
-/** Tokens and sign-in switch independently. A tunnel needs one of them on. */
+/**
+ * Bearer tokens and OAuth switch independently. A tunnel needs one of them on. While OAuth is on,
+ * its menu creates an approval code for a sign-in that cannot reach a Paseo app.
+ */
 function AuthCard({
   model,
   status,
   signInSupported,
+  onCreateCode,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
   signInSupported: boolean;
+  onCreateCode(): void;
 }) {
   const { t } = useTranslation();
   const configureAuth = useMutation({
@@ -157,15 +165,36 @@ function AuthCard({
         testID="mcp-server-auth-bearer"
       />
       {signInSupported ? (
-        <SettingsSwitch
-          label={t("mcpServer.auth.signIn")}
-          hint={signInLocked ? t("mcpServer.auth.lastWayInHint") : t("mcpServer.auth.signInHint")}
-          value={signInEnabled}
-          onValueChange={configureAuth.isPending || signInLocked ? undefined : setSignIn}
-          disabled={configureAuth.isPending || signInLocked}
+        <SettingsRow
+          label={t("mcpServer.auth.oauth")}
+          hint={signInLocked ? t("mcpServer.auth.lastWayInHint") : t("mcpServer.auth.oauthHint")}
           error={changedSignIn ? error : undefined}
           testID="mcp-server-auth-sign-in"
-        />
+        >
+          <View style={styles.trailing}>
+            {status.auth.oauth === true ? (
+              <SettingsRowMenu
+                label={t("mcpServer.auth.oauthActions")}
+                inline
+                testID="mcp-server-oauth-menu"
+              >
+                <DropdownMenuItem
+                  description={t("mcpServer.access.createCodeHint")}
+                  onSelect={onCreateCode}
+                  testID="mcp-server-create-code"
+                >
+                  {t("mcpServer.access.createCode")}
+                </DropdownMenuItem>
+              </SettingsRowMenu>
+            ) : null}
+            <Switch
+              value={signInEnabled}
+              onValueChange={configureAuth.isPending || signInLocked ? undefined : setSignIn}
+              disabled={configureAuth.isPending || signInLocked}
+              accessibilityLabel={t("mcpServer.auth.oauth")}
+            />
+          </View>
+        </SettingsRow>
       ) : null}
     </SettingsCard>
   );
@@ -200,13 +229,11 @@ function AccessGrants({
   status,
   access,
   onCreateToken,
-  onCreateCode,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
   access: McpServerLoad<McpServerAccess>;
   onCreateToken(): void;
-  onCreateCode(): void;
 }) {
   const { t } = useTranslation();
   if (access.kind === "error") {
@@ -223,32 +250,20 @@ function AccessGrants({
   }
 
   const { credentials, approvals } = access.value;
-  const signIn = status.auth.oauth === true;
   // Tokens and sign-ins stay listed while both are off, so the owner can still revoke them.
   const showCredentials = !isOpen(status) || credentials.length > 0;
 
   return (
     <>
-      {status.auth.bearerTokens || signIn ? (
+      {status.auth.bearerTokens ? (
         <SettingsCard>
-          {status.auth.bearerTokens ? (
-            <SettingsAction
-              label={t("mcpServer.access.createToken")}
-              hint={t("mcpServer.access.createTokenHint")}
-              actionLabel={t("mcpServer.token.create")}
-              onPress={onCreateToken}
-              testID="mcp-server-create-token"
-            />
-          ) : null}
-          {signIn ? (
-            <SettingsAction
-              label={t("mcpServer.access.createCode")}
-              hint={t("mcpServer.access.createCodeHint")}
-              actionLabel={t("mcpServer.code.create")}
-              onPress={onCreateCode}
-              testID="mcp-server-create-code"
-            />
-          ) : null}
+          <SettingsAction
+            label={t("mcpServer.access.createToken")}
+            hint={t("mcpServer.access.createTokenHint")}
+            actionLabel={t("mcpServer.token.create")}
+            onPress={onCreateToken}
+            testID="mcp-server-create-token"
+          />
         </SettingsCard>
       ) : null}
       {approvals.length > 0 ? <ApprovalsCard model={model} approvals={approvals} /> : null}
@@ -431,6 +446,7 @@ function CredentialRow({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  trailing: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   spinnerColor: {
     color: theme.colors.foregroundMuted,
   },

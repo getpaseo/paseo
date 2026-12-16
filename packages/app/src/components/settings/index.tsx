@@ -26,7 +26,8 @@ import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { settingsStyles } from "@/styles/settings";
 import { ControlSizeProvider } from "@/components/ui/control-size";
 import { ExternalLink, type ExternalLinkProps } from "@/components/ui/external-link";
-import { useSettingsRowLayout } from "./row-density";
+import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
+import { RowHintLine, type SettingsRowHintStatus } from "./row-header";
 import { SettingsRowTitle } from "./row-label";
 export { SettingsRowChildren } from "./row-children";
 export { SettingsGroup } from "./headings/settings-group";
@@ -35,6 +36,7 @@ export { SettingsCollapsibleRow } from "./collapsible-row";
 export { SettingsDetailRow } from "./detail-row";
 export type { SettingsRowHintStatus } from "./row-header";
 export { SettingsAddRow } from "./add-row";
+export { SettingsRowMenu } from "./row-menu";
 export { SettingsBackLink, SettingsDetailHeader } from "./detail-header";
 export { SettingsInfoTip } from "./headings/settings-info-tip";
 export { ListSettingsRows, MenuSettingsRows } from "./row-density";
@@ -58,6 +60,8 @@ interface AppRowExtras {
    *   to 100% of the row's inner width when wrapped onto a second line (for text inputs).
    */
   controlLayout?: SettingsRowControlLayout;
+  /** Marks a text hint as work under way, a fault, or a value still loading. */
+  hintStatus?: SettingsRowHintStatus;
   errorTestID?: string;
 }
 
@@ -91,6 +95,7 @@ export function SettingsRow({
   leading,
   labelAccessory,
   hint,
+  hintStatus,
   links,
   error,
   errorTestID,
@@ -100,7 +105,7 @@ export function SettingsRow({
 }: AppSettingsRowProps) {
   const layout = useSettingsRowLayout();
   const hasLinks = links !== undefined && links.length > 0;
-  const hasSubtext = Boolean(hint || hasLinks || error);
+  const hasSubtext = Boolean(hint || hintStatus || hasLinks || error);
   const rowStyle = useMemo(() => [layout.row, styles.adaptiveRow], [layout]);
   const leadStyle = useMemo(
     () => [styles.lead, hasSubtext ? styles.leadHinted : styles.leadPlain],
@@ -118,7 +123,7 @@ export function SettingsRow({
         {leading ? <View style={styles.leading}>{leading}</View> : null}
         <View style={styles.labelColumn}>
           {label ? <SettingsRowTitle label={label} accessory={labelAccessory} /> : null}
-          {typeof hint === "string" ? <Text style={hintStyle}>{hint}</Text> : hint}
+          <RowHint hint={hint} status={hintStatus} hintStyle={hintStyle} />
           {hasLinks ? (
             <View style={styles.links}>
               {links.map((link) => (
@@ -140,6 +145,21 @@ export function SettingsRow({
       ) : null}
     </View>
   );
+}
+
+function RowHint({
+  hint,
+  status,
+  hintStyle,
+}: {
+  hint: ReactNode;
+  status: SettingsRowHintStatus | undefined;
+  hintStyle: SettingsRowLayout["hint"];
+}) {
+  if (status && (typeof hint === "string" || hint === undefined)) {
+    return <RowHintLine hint={hint} status={status} hintStyle={hintStyle} />;
+  }
+  return typeof hint === "string" ? <Text style={hintStyle}>{hint}</Text> : hint;
 }
 
 /** A switch row. App screens may pass `null` while the value is not known yet; see `Switch`. */

@@ -39,6 +39,59 @@ export function mcpUrlKind(status: McpServerStatus, url: string): McpUrlKind {
   return "network";
 }
 
+function mcpUrlOfKind(status: McpServerStatus, kind: McpUrlKind): string | null {
+  return status.mcpUrls.find((url) => mcpUrlKind(status, url) === kind) ?? null;
+}
+
+/** The MCP URL behind the owner's custom URL, listed while the server is on. */
+export function customMcpUrl(status: McpServerStatus): string | null {
+  return mcpUrlOfKind(status, "public");
+}
+
+/** The addresses on this host's own networks: the local URL and any LAN URLs. */
+export function hostMcpUrls(status: McpServerStatus): string[] {
+  return status.mcpUrls.filter((url) => {
+    const kind = mcpUrlKind(status, url);
+    return kind === "local" || kind === "network";
+  });
+}
+
+/** Whether Bearer tokens or OAuth is on. A tunnel needs one of them. */
+export function isAuthenticated(status: McpServerStatus): boolean {
+  return status.auth.bearerTokens || status.auth.oauth === true;
+}
+
+/**
+ * What the tunnel row shows. A saved tunnel is either waiting for the server, on its way up,
+ * reachable, or failed. It never reads as stopped while the server is on: the server reopens a
+ * tunnel the host closed, so a closed tunnel on a running server is still connecting.
+ */
+export type TunnelView =
+  | { kind: "none"; requiresAuth: boolean }
+  | { kind: "waiting"; providerId: string }
+  | { kind: "connecting"; providerId: string; url: string | null; reconnecting: boolean }
+  | { kind: "ready"; providerId: string; url: string; ephemeral: boolean }
+  | { kind: "failed"; providerId: string; error: string | null };
+
+export function tunnelView(status: McpServerStatus): TunnelView {
+  const { tunnel } = status;
+  if (!tunnel) {
+    return { kind: "none", requiresAuth: !isAuthenticated(status) };
+  }
+  const { providerId } = tunnel;
+  if (!status.enabled) {
+    return { kind: "waiting", providerId };
+  }
+  if (tunnel.state === "error") {
+    return { kind: "failed", providerId, error: tunnel.error ?? tunnel.detail };
+  }
+  const url = mcpUrlOfKind(status, "tunnel");
+  if (tunnel.state === "ready" && url) {
+    return { kind: "ready", providerId, url, ephemeral: tunnel.stability === "ephemeral" };
+  }
+  return { kind: "connecting", providerId, url, reconnecting: tunnel.state === "reconnecting" };
+}
+
 export type CredentialAccess =
   | { kind: "preset"; preset: McpServerPermissionPreset }
   | { kind: "custom"; permissions: string };

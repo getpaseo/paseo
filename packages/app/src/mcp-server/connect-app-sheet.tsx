@@ -16,6 +16,7 @@ import {
   type ConnectAppId,
   type ConnectGuideMode,
 } from "./connect-apps";
+import { ConnectAppIcon } from "./connect-app-icon";
 import { TokenCreator } from "./grant-sheets";
 import type { McpServerModel } from "./model";
 import { CopyBlock, Steps } from "./parts";
@@ -53,6 +54,7 @@ export function ConnectAppSheet({
       app
         ? {
             title: appName(app),
+            leading: <ConnectAppIcon id={app.id} />,
             back: { onPress: back, accessibilityLabel: t("common.actions.back") },
           }
         : { title: t("mcpServer.connect.title") },
@@ -95,8 +97,14 @@ function AppRow({
   onChoose(id: ConnectAppId): void;
 }) {
   const choose = useCallback(() => onChoose(app.id), [app.id, onChoose]);
+  const leading = useMemo(() => <ConnectAppIcon id={app.id} />, [app.id]);
   return (
-    <SettingsDetailRow label={name} onPress={choose} testID={`mcp-server-connect-${app.id}`} />
+    <SettingsDetailRow
+      label={name}
+      leading={leading}
+      onPress={choose}
+      testID={`mcp-server-connect-${app.id}`}
+    />
   );
 }
 

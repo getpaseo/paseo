@@ -4,7 +4,10 @@ import { test } from "../support/fixtures";
 import { openSettings } from "../support/helpers/app";
 import {
   approveSignInPrompt,
+  BROKEN_TUNNEL_ERROR,
+  BROKEN_TUNNEL_LABEL,
   captureMcpScreenshot,
+  captureMcpScreenshotInBothThemes,
   chooseTunnel,
   closeSheet,
   createApprovalCode,
@@ -16,14 +19,21 @@ import {
   finishAppSignIn,
   getE2EMcpUrl,
   installFakeTunnel,
+  MISSING_TUNNEL_LABEL,
+  openConnectSheet,
   openMcpServerSettings,
+  openOAuthMenu,
   openSetupGuide,
+  openTunnelPicker,
   readSignInVerificationCode,
   resetMcpServerState,
   selectDefaultAccess,
   setSwitchRow,
+  SLOW_TUNNEL_LABEL,
   startAppSignIn,
+  stopTunnel,
   stripMcpServerFeature,
+  tunnelProviderOption,
 } from "../support/helpers/mcp-server";
 import { openSettingsHost, seedSavedSettingsHosts } from "../support/helpers/settings";
 
@@ -37,7 +47,7 @@ test.describe("MCP Server settings", () => {
     await openMcpServerSettings(page);
     await expect(page.getByTestId("mcp-server-status")).toHaveText("Stopped");
     await expect(page.getByTestId("mcp-server-urls")).toContainText(
-      "Turn on MCP Server to get a URL.",
+      "Turn on MCP Server to get a URL",
     );
     await expect(page.getByTestId("mcp-server-listener")).toHaveCount(0);
     expect((await fetchMcpTools(mcpUrl)).status).toBe(404);
@@ -51,7 +61,7 @@ test.describe("MCP Server settings", () => {
     );
 
     const token = await createBearerToken(page, "E2E script");
-    await captureMcpScreenshot(page, "desktop-mcp-tokens-on");
+    await captureMcpScreenshotInBothThemes(page, "desktop-mcp-tokens-on");
 
     expect((await fetchMcpTools(mcpUrl)).status).toBe(401);
     const withToken = await fetchMcpTools(mcpUrl, { Authorization: `Bearer ${token}` });
@@ -78,11 +88,11 @@ test.describe("MCP Server settings", () => {
 
     await setSwitchRow(page, "mcp-server-auth-bearer", false);
     await expect(page.getByTestId("mcp-server-tunnel")).toContainText(
-      "Turn on Require tokens or Let apps sign in to use a tunnel.",
+      "Turn on Bearer tokens or OAuth to use a tunnel",
     );
-    await expect(page.getByTestId("mcp-server-tunnel").getByRole("button")).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Add tunnel", exact: true })).toBeDisabled();
     await expect(page.getByTestId("mcp-server-no-auth-warning")).toContainText(
-      "Every app that can reach an MCP URL gets the default access below.",
+      "Every client that can reach an MCP URL gets the default access below.",
     );
     await expect(page.getByTestId("mcp-server-default-access")).toContainText("None (no tools)");
     await expect(page.getByTestId("mcp-server-create-token")).toHaveCount(0);
@@ -103,7 +113,10 @@ test.describe("MCP Server settings", () => {
     await resetMcpServerState({ enabled: true });
 
     await openMcpServerSettings(page);
-    await openSetupGuide(page, "codex");
+    await openConnectSheet(page);
+    await expect(page.getByTestId("mcp-server-connect")).toContainText("Other MCP client");
+    await captureMcpScreenshot(page, "desktop-mcp-connect-clients");
+    await page.getByTestId("mcp-server-connect-codex").click();
     const snippet = page.getByTestId("mcp-server-connect-snippet");
     await expect(snippet).toContainText("export PASEO_MCP_TOKEN='<token>'");
 
@@ -175,7 +188,7 @@ test.describe("MCP Server settings", () => {
     });
   }
 
-  test("with only sign-in on, a tunnel stays allowed, an approval code signs an app in, and cloud apps get the tunnel URL", async ({
+  test("with only OAuth on, a tunnel stays allowed, an approval code signs a client in, and cloud clients get the tunnel URL", async ({
     page,
     context,
   }) => {
@@ -190,11 +203,13 @@ test.describe("MCP Server settings", () => {
       await expect(page.getByTestId("mcp-server-default-access")).toHaveCount(0);
       await expect(page.getByTestId("mcp-server-create-token")).toHaveCount(0);
 
-      await test.step("sign-in alone keeps a tunnel, and cannot be turned off under it", async () => {
+      await test.step("OAuth alone keeps a tunnel, and cannot be turned off under it", async () => {
         await chooseTunnel(page, FAKE_TUNNEL_LABEL);
-        await expect(page.getByTestId("mcp-server-tunnel")).toContainText(FAKE_TUNNEL_ORIGIN);
+        await expect(page.getByTestId("mcp-server-tunnel")).toContainText(
+          `${FAKE_TUNNEL_ORIGIN}/mcp`,
+        );
         await expect(page.getByTestId("mcp-server-auth-sign-in")).toContainText(
-          "Required while a tunnel is configured. Turn on the other option or remove the tunnel first.",
+          "Required while a tunnel is set. Turn on the other one or stop the tunnel first.",
         );
         await expect(
           page.getByTestId("mcp-server-auth-sign-in").getByRole("switch"),
@@ -202,8 +217,15 @@ test.describe("MCP Server settings", () => {
         await captureMcpScreenshot(
           page,
           "desktop-mcp-sign-in-only-tunnel",
-          page.getByTestId("mcp-server-create-code"),
+          page.getByTestId("mcp-server-auth-sign-in"),
         );
+      });
+
+      await test.step("Create approval code lives in the OAuth menu", async () => {
+        await openOAuthMenu(page);
+        await expect(page.getByRole("menuitem", { name: /^Create approval code/ })).toBeVisible();
+        await captureMcpScreenshot(page, "desktop-mcp-approval-menu");
+        await page.keyboard.press("Escape");
       });
 
       const approvalCode = await test.step("the owner creates an approval code", async () => {
@@ -244,6 +266,64 @@ test.describe("MCP Server settings", () => {
       await tunnel.cleanup();
     }
   });
+
+  for (const layout of [
+    { name: "desktop", viewport: { width: 1280, height: 720 } },
+    { name: "compact", viewport: { width: 390, height: 844 } },
+  ]) {
+    test(`${layout.name}: a tunnel shows connecting, then its URL, and a provider that fails or cannot run says why`, async ({
+      page,
+    }) => {
+      await resetMcpServerState({ enabled: true });
+      const tunnels = await installFakeTunnel();
+      const tunnelRow = page.getByTestId("mcp-server-tunnel");
+      try {
+        await openMcpServerSettings(page);
+        await page.setViewportSize(layout.viewport);
+
+        await test.step("a provider that cannot run is listed but cannot be chosen", async () => {
+          await openTunnelPicker(page);
+          const missing = tunnelProviderOption(page, MISSING_TUNNEL_LABEL);
+          await expect(missing).toContainText("Unavailable");
+          await expect(missing).toBeDisabled();
+          await captureMcpScreenshot(page, `${layout.name}-mcp-tunnel-unavailable`);
+        });
+
+        await test.step("a chosen tunnel shows connecting until its URL is ready", async () => {
+          await tunnelProviderOption(page, SLOW_TUNNEL_LABEL).click();
+          await expect(tunnelRow).toContainText("Connecting...");
+          await expect(tunnelRow).not.toContainText("Stopped");
+          await captureMcpScreenshot(page, `${layout.name}-mcp-tunnel-connecting`, tunnelRow);
+
+          await tunnels.releaseSlowTunnel();
+          await expect(tunnelRow).toContainText(`${FAKE_TUNNEL_ORIGIN}/mcp`);
+          await expect(tunnelRow).toContainText(`${SLOW_TUNNEL_LABEL} · Changes when it restarts`);
+          await expect(tunnelRow.getByRole("button", { name: "Copy", exact: true })).toBeVisible();
+          await captureMcpScreenshotInBothThemes(
+            page,
+            `${layout.name}-mcp-tunnel-active`,
+            tunnelRow,
+          );
+          await stopTunnel(page);
+        });
+
+        await test.step("a tunnel that fails to open shows the provider's error", async () => {
+          await chooseTunnel(page, BROKEN_TUNNEL_LABEL);
+          await expect(tunnelRow).toContainText("Could not open the tunnel");
+          await expect(page.getByTestId("mcp-server-tunnel-error")).toHaveText(BROKEN_TUNNEL_ERROR);
+          await expect(tunnelRow).not.toContainText("Stopped");
+          await captureMcpScreenshot(page, `${layout.name}-mcp-tunnel-error`, tunnelRow);
+
+          await tunnelRow.getByRole("button", { name: "Retry", exact: true }).click();
+          await expect(page.getByTestId("mcp-server-tunnel-error")).toHaveText(BROKEN_TUNNEL_ERROR);
+          await stopTunnel(page);
+        });
+      } finally {
+        await resetMcpServerState({ enabled: false });
+        await tunnels.cleanup();
+      }
+    });
+  }
 
   test("renders on a compact mobile viewport", async ({ page }) => {
     await resetMcpServerState({ enabled: true });

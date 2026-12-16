@@ -211,7 +211,7 @@ function RowTrailing({
  * does not move when its value arrives or its work starts. A long error is cut to the line; the
  * row's detail says it in full.
  */
-function RowHintLine({
+export function RowHintLine({
   hint,
   status,
   hintStyle,
