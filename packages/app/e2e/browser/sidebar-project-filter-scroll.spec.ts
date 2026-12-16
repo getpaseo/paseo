@@ -6,6 +6,8 @@ import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { getServerId } from "../support/helpers/server-id";
+import { addConnectedHostAndReload, waitForConnectedHost } from "../support/helpers/hosts";
+import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import {
   openCommandCenter,
   openCommandCenterWithShortcut,
@@ -403,5 +405,102 @@ test("Cmd-K reveals a workspace from a folded offscreen No project group", async
     await current.cleanup();
     await projects.cleanup();
     await host.close();
+  }
+});
+
+test("Cmd-K lists project placements and filters hosts from the search row", async ({
+  page,
+}, testInfo) => {
+  const root = await mkdtemp(
+    path.join(process.platform === "win32" ? tmpdir() : "/tmp", "paseo-demo-"),
+  );
+  const remote = await startIsolatedHostDaemon("command-center-projects");
+  const localClient = await connectSeedClient();
+  const remoteClient = await connectSeedClient({ port: remote.port });
+  const projects = [];
+  try {
+    for (const [client, name] of [
+      [localClient, "Linux"],
+      [remoteClient, "Mac"],
+    ] as const) {
+      const cwd = path.join(root, name, "Atlas");
+      await mkdir(cwd, { recursive: true });
+      const { workspace, error } = await client.createWorkspace({
+        source: { kind: "directory", path: cwd },
+        title: `${name} chat`,
+      });
+      if (!workspace) throw new Error(error ?? "Expected seeded workspace");
+      projects.push({ client, workspace });
+    }
+
+    const route = buildHostWorkspaceRoute(getServerId(), projects[0].workspace.id);
+    await page.goto(route);
+    await addConnectedHostAndReload(page, {
+      serverId: remote.serverId,
+      port: remote.port,
+      label: "Mac Demo",
+      primaryLabel: "Linux Demo",
+    });
+    await waitForConnectedHost(page, {
+      serverId: remote.serverId,
+      endpoint: `localhost:${remote.port}`,
+    });
+    await expect(sidebarRow(page, projects[0].workspace.id)).toBeVisible();
+    const originalUrl = page.url();
+    await openCommandCenterWithShortcut(page);
+    const panel = page.getByTestId("command-center-panel");
+    const input = panel.getByTestId("command-center-input");
+    await input.fill("Atlas");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await expect(input).toHaveAttribute("placeholder", "Search projects...");
+    const results = panel.locator('[data-testid^="command-center-project-"]');
+    await expect(results).toHaveCount(2);
+    await expect(results.filter({ hasText: "Linux Demo" })).toHaveCount(1);
+    await expect(results.filter({ hasText: "Mac Demo" })).toHaveCount(1);
+    await panel.screenshot({ path: testInfo.outputPath("projects-all-hosts.png") });
+
+    await page.keyboard.press("F2");
+    await page.getByRole("menuitem", { name: "Mac Demo", exact: true }).click();
+    await expect(results).toHaveCount(1);
+    await expect(results.first()).toContainText("Mac Demo");
+    const selector = panel
+      .getByTestId("command-center-header")
+      .getByTestId("command-center-host-scope");
+    await expect(selector).toHaveText("Mac Demo");
+    await panel.screenshot({ path: testInfo.outputPath("projects-scoped-desktop.png") });
+
+    const originalViewport = page.viewportSize()!;
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(selector).toBeInViewport();
+    const field = await input.boundingBox();
+    const trigger = await selector.boundingBox();
+    if (!field || !trigger) throw new Error("Expected the search row to be visible");
+    expect(trigger.x).toBeGreaterThanOrEqual(field.x + field.width);
+    expect(Math.abs(trigger.y + trigger.height / 2 - field.y - field.height / 2)).toBeLessThan(2);
+    await panel.screenshot({ path: testInfo.outputPath("projects-scoped-narrow.png") });
+    await page.setViewportSize(originalViewport);
+
+    await page.keyboard.press("Shift+Tab");
+    await expect(input).toHaveAttribute("placeholder", "Search workspaces...");
+    await input.fill("chat");
+    await expect(panel.getByText("Mac chat", { exact: true })).toBeVisible();
+    await expect(panel.getByText("Linux chat", { exact: true })).toHaveCount(0);
+
+    await page.keyboard.press("Tab");
+    await input.fill("Atlas");
+    await expect(results).toHaveCount(1);
+    await page.keyboard.press("Enter");
+    await expect(panel).toBeHidden();
+    await expect(page).toHaveURL(originalUrl);
+
+    await openCommandCenterWithShortcut(page);
+    await expect(selector).toHaveText("All hosts");
+  } finally {
+    await Promise.allSettled(
+      projects.map(({ client, workspace }) => client.removeProject(workspace.projectId)),
+    );
+    await Promise.allSettled([localClient.close(), remoteClient.close(), remote.close()]);
+    await rm(root, { force: true, recursive: true });
   }
 });

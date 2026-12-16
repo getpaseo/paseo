@@ -6,23 +6,32 @@ export function projectSearchContributions(
   projects: readonly ProjectSummary[],
   sectionTitle: string,
   reveal: (project: ProjectSummary) => void,
+  serverId?: string,
 ): CommandCenterContribution[] {
-  return projects.map((project, rank) => ({
-    id: `project:${project.viewKey}`,
-    group: "projects",
-    groupRank: 0,
-    rank,
-    visibility: "query",
-    keywords: [],
-    presentation: {
-      kind: "action",
-      sectionTitle,
-      title: project.projectName,
-      subtitle: project.hosts
-        .map((host) => joinSubtitleParts([host.serverName, host.repoRoot]))
-        .join(" · "),
-      testId: `command-center-project-${project.viewKey}`,
-    },
-    run: () => reveal(project),
-  }));
+  return projects.flatMap((project, rank) =>
+    project.hosts
+      .filter((host) => !serverId || host.serverId === serverId)
+      .map((host) => {
+        const key =
+          project.hosts.length === 1
+            ? project.viewKey
+            : JSON.stringify([project.viewKey, host.serverId]);
+        return {
+          id: `project:${key}`,
+          group: "projects",
+          groupRank: 0,
+          rank,
+          visibility: "query",
+          keywords: [],
+          presentation: {
+            kind: "action",
+            sectionTitle,
+            title: host.projectName,
+            subtitle: joinSubtitleParts([host.serverName, host.repoRoot]),
+            testId: `command-center-project-${key}`,
+          },
+          run: () => reveal({ ...project, hosts: [host] }),
+        };
+      }),
+  );
 }

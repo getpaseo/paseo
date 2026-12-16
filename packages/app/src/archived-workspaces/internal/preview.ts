@@ -23,10 +23,12 @@ function stillArchived(workspaces: readonly ArchivedWorkspace[]): readonly Archi
  */
 export function holdLatestArchivedWorkspaces(input: {
   includeBackground: boolean;
+  serverId?: string;
   onChange(): void;
 }): HeldArchivedWorkspaces {
   const taken: ArchivedWorkspace[] = [];
   for (const host of connectedArchiveHosts().listing) {
+    if (input.serverId && host.serverId !== input.serverId) continue;
     const head = host.head ? readWorkspaceHead(host.serverId, host.head) : null;
     for (const row of head?.rows ?? []) {
       if (input.includeBackground || !row.background) taken.push(row.workspace);

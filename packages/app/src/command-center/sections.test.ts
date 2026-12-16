@@ -197,13 +197,19 @@ describe("command center tabs", () => {
     ]);
     const other = summary("other", [host("desktop", "/src/ledger")]);
     const projects = projectSearchContributions([linked, other], "Projects", () => {});
+    const desktop = 'project:["linked","desktop"]';
+    const laptop = 'project:["linked","laptop"]';
+    expect(listed("projects", "", { projects })).toEqual([desktop, laptop, "project:other"]);
+    const scoped = projectSearchContributions([linked, other], "Projects", () => {}, "laptop");
+    expect(listed("projects", "", { projects: scoped })).toEqual([laptop]);
     const rows = listed("all", "Payments", { projects });
     expect(rows.slice(rows.indexOf("# Projects"), rows.indexOf("# Workspaces"))).toEqual([
       "# Projects",
-      "project:linked",
+      desktop,
+      laptop,
       "project:other",
     ]);
-    expect(listed("all", "/dev/checkout", { projects })).toContain("project:linked");
+    expect(listed("all", "/dev/checkout", { projects })).toContain(laptop);
     expect(listed("all", "/dev/checkout", { projects })).not.toContain("project:other");
     expect(listed("all", "", { projects })).not.toContain("# Projects");
   });

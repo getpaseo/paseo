@@ -263,6 +263,11 @@ export function buildCommandCenterSections(
       });
       return [workspacesSection(input), ...present(archivedPreview)];
     }
+    case "projects":
+      return buildContributionSections(input.projects ?? [], input.query, {
+        includeQueryOnly: true,
+        hideSectionTitle: true,
+      });
     case "archived":
       return archivedSections(input);
     case "actions":
