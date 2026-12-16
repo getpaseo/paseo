@@ -186,6 +186,28 @@ describe("command center tabs", () => {
     ]);
   });
 
+  it("uses visit order and recency before capping typo matches", () => {
+    const candidates = Array.from({ length: 22 }, (_, index) =>
+      workspace(`migration-${index}`, {
+        title: "Payments migration",
+        daysAgo: 22 - index,
+      }),
+    );
+    const options = {
+      extraWorkspaces: candidates,
+      visitedIds: ["migration-0"],
+      archived: [],
+    };
+    const forMigrations = (rows: string[]) =>
+      rows.filter((row) => row.startsWith("workspace:server:migration-"));
+    const strong = forMigrations(listed("workspaces", "payments migration", options));
+    const fallback = forMigrations(listed("workspaces", "paymetns migration", options));
+
+    expect(fallback).toHaveLength(20);
+    expect(fallback.slice(0, 2)).toEqual([candidates[0].id, candidates[21].id]);
+    expect(fallback).toEqual(strong.slice(0, 20));
+  });
+
   it("All leads with the three most recent workspaces, then actions, before a query", () => {
     expect(listed("all", "")).toEqual([
       "# Recent workspaces",

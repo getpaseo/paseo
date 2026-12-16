@@ -231,7 +231,12 @@ export function buildCommandCenterSections(
   if (!matchesName) return sections;
 
   const strongIds = new Set(sections.flatMap((section) => section.results.map((row) => row.id)));
-  const results = input.rankWorkspaces.typos(input.workspaces, strongIds, matchesName);
+  const results = input.rankWorkspaces.typos(
+    input.workspaces,
+    strongIds,
+    matchesName,
+    input.visitOrder,
+  );
   if (results.length === 0) return sections;
 
   // The fallback comes after all existing sections, including archived matches.

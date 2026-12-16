@@ -158,6 +158,7 @@ export interface WorkspaceRanker {
     workspaces: readonly CommandCenterWorkspaceResult[],
     strongIds: ReadonlySet<string>,
     matchesName: NameTypoMatcher,
+    visitOrder?: WorkspaceVisitOrder,
   ): readonly CommandCenterWorkspaceResult[];
 }
 
@@ -201,16 +202,16 @@ export function createWorkspaceRanker(): WorkspaceRanker {
     return row;
   }
 
-  const rankings = new WeakMap<
-    readonly CommandCenterWorkspaceResult[],
-    {
-      query: string;
-      visitOrder: WorkspaceVisitOrder;
-      ranked: readonly CommandCenterWorkspaceResult[];
-    }
-  >();
+  interface Ranking {
+    query: string;
+    visitOrder: WorkspaceVisitOrder;
+    ranked: readonly CommandCenterWorkspaceResult[];
+  }
+  const searchRankings = new WeakMap<readonly CommandCenterWorkspaceResult[], Ranking>();
+  const recentRankings = new WeakMap<readonly CommandCenterWorkspaceResult[], Ranking>();
 
   const rankWorkspaces: WorkspaceRanker = ({ workspaces, query, visitOrder = NO_VISITS }) => {
+    const rankings = query.trim() ? searchRankings : recentRankings;
     const last = rankings.get(workspaces);
     if (last?.query === query && last.visitOrder === visitOrder) return last.ranked;
     const ranked = rank(workspaces, query, visitOrder);
@@ -218,9 +219,9 @@ export function createWorkspaceRanker(): WorkspaceRanker {
     return ranked;
   };
 
-  rankWorkspaces.typos = (workspaces, strongIds, matchesName) => {
+  rankWorkspaces.typos = (workspaces, strongIds, matchesName, visitOrder) => {
     const rows: CommandCenterWorkspaceResult[] = [];
-    for (const workspace of workspaces) {
+    for (const workspace of rankWorkspaces({ workspaces, query: "", visitOrder })) {
       if (strongIds.has(workspace.id)) continue;
       if (matchesName(workspace.title)) {
         rows.push(workspace);

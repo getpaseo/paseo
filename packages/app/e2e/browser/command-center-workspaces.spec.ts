@@ -359,13 +359,22 @@ test("Cmd-K finds an active workspace and its agent through name typos", async (
     repoPrefix: "atlas-demo-",
     title: "Atlas migration",
   });
+  const earlier = await seedWorkspace({ repoPrefix: "atlas-earlier-", title: "Atlas staging" });
   try {
+    await workspace.client.renameProject(workspace.projectId, "Migration demo");
+    await earlier.client.renameProject(earlier.projectId, "Staging demo");
     const agent = await createMockIdleAgent(workspace.client, {
       cwd: workspace.repoPath,
       workspaceId: workspace.workspaceId,
       title: "Receipt reconciliation",
     });
-    await page.goto(buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
+    await page.goto(buildHostWorkspaceRoute(getServerId(), earlier.workspaceId));
+    const earlierPanel = await openCommandCenter(page);
+    await selectCommandCenterTab(earlierPanel, "Workspaces");
+    await earlierPanel
+      .getByTestId(`command-center-workspace-${getServerId()}:${workspace.workspaceId}`)
+      .click();
+    await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
     const panel = await openCommandCenter(page);
     await selectCommandCenterTab(panel, "Workspaces");
     const field = panel.getByTestId("command-center-input");
@@ -374,7 +383,17 @@ test("Cmd-K finds an active workspace and its agent through name typos", async (
     );
 
     await field.fill("Atals");
+    const earlierRow = panel.getByTestId(
+      `command-center-workspace-${getServerId()}:${earlier.workspaceId}`,
+    );
     await expect(row).toContainText("Atlas migration");
+    await expect(earlierRow).toContainText("Atlas staging");
+    await expect
+      .poll(async () => {
+        const [recent, previous] = await Promise.all([row.boundingBox(), earlierRow.boundingBox()]);
+        return recent !== null && previous !== null && recent.y < previous.y;
+      })
+      .toBe(true);
     await panel.screenshot({ path: testInfo.outputPath("workspace-typo.png") });
 
     await field.fill("Recepit");
@@ -386,6 +405,6 @@ test("Cmd-K finds an active workspace and its agent through name typos", async (
     await expect(panel).toBeHidden();
     await expectAgentTabActive(page, agent.id);
   } finally {
-    await workspace.cleanup();
+    await Promise.allSettled([workspace.cleanup(), earlier.cleanup()]);
   }
 });
