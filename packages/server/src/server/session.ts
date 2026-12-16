@@ -1003,8 +1003,8 @@ export class Session {
   >();
   private unsubscribeTerminalWorkspaceContributionEvents: (() => void) | null = null;
   private readonly agentUpdates: AgentUpdatesService;
-  private workspaceUpdateBatchHoldDepth = 0;
-  private readonly batchedWorkspaceUpdateIds = new Set<string>();
+  private readonly heldWorkspaceUpdateCounts = new Map<string, number>();
+  private readonly heldWorkspaceUpdatesPending = new Set<string>();
   private readonly workspaceUpdatesSubscriptions = new Map<
     string,
     WorkspaceUpdatesSubscriptionState
@@ -4514,25 +4514,42 @@ export class Session {
     const CLOSE_ITEMS_CONCURRENCY = 5;
     const agentIds = msg.agentIds;
     const limit = pLimit(CLOSE_ITEMS_CONCURRENCY);
+    const targetWorkspaceIds = new Set<string>();
+    await Promise.all(
+      agentIds.map(async (agentId) => {
+        const workspaceId =
+          this.agentManager.getAgent(agentId)?.workspaceId ??
+          (await this.agentStorage.get(agentId).catch(() => null))?.workspaceId ??
+          null;
+        if (workspaceId) {
+          targetWorkspaceIds.add(workspaceId);
+        }
+      }),
+    );
+
     let archiveResults: Array<
       PromiseSettledResult<{ agentId: string; archivedAt: string; workspaceId: string | null }>
     > = [];
 
-    await this.withCoalescedWorkspaceUpdates(async (affectedWorkspaceIds) => {
-      archiveResults = await Promise.allSettled(
-        agentIds.map((agentId) =>
-          limit(async () => {
-            const result = await this.archiveAgentForClose(agentId, {
-              emitWorkspaceUpdate: false,
-            });
-            if (result.workspaceId) {
-              affectedWorkspaceIds.add(result.workspaceId);
-            }
-            return result;
-          }),
-        ),
-      );
-    });
+    await this.withCoalescedWorkspaceUpdates(
+      targetWorkspaceIds,
+      agentIds,
+      async (affectedWorkspaceIds) => {
+        archiveResults = await Promise.allSettled(
+          agentIds.map((agentId) =>
+            limit(async () => {
+              const result = await this.archiveAgentForClose(agentId, {
+                emitWorkspaceUpdate: false,
+              });
+              if (result.workspaceId) {
+                affectedWorkspaceIds.add(result.workspaceId);
+              }
+              return result;
+            }),
+          ),
+        );
+      },
+    );
 
     const agents: Array<{ agentId: string; archivedAt: string }> = [];
     const failedAgents: Array<{ agentId: string; error: string }> = [];
@@ -7890,28 +7907,48 @@ export class Session {
   }
 
   private async withCoalescedWorkspaceUpdates(
+    targetWorkspaceIds: ReadonlySet<string>,
+    agentIds: readonly string[],
     work: (affectedWorkspaceIds: Set<string>) => Promise<void>,
   ): Promise<void> {
     const affectedWorkspaceIds = new Set<string>();
-    this.workspaceUpdateBatchHoldDepth += 1;
+    for (const workspaceId of targetWorkspaceIds) {
+      this.heldWorkspaceUpdateCounts.set(
+        workspaceId,
+        (this.heldWorkspaceUpdateCounts.get(workspaceId) ?? 0) + 1,
+      );
+    }
     try {
       await work(affectedWorkspaceIds);
-      await this.agentUpdates.flushPendingUpdates();
+      await Promise.all(agentIds.map((agentId) => this.agentUpdates.flushAgentUpdates(agentId)));
       await Promise.resolve();
     } finally {
-      this.workspaceUpdateBatchHoldDepth -= 1;
+      for (const workspaceId of targetWorkspaceIds) {
+        const nextCount = (this.heldWorkspaceUpdateCounts.get(workspaceId) ?? 0) - 1;
+        if (nextCount > 0) {
+          this.heldWorkspaceUpdateCounts.set(workspaceId, nextCount);
+        } else {
+          this.heldWorkspaceUpdateCounts.delete(workspaceId);
+        }
+      }
     }
-    for (const workspaceId of affectedWorkspaceIds) {
-      this.batchedWorkspaceUpdateIds.add(workspaceId);
+    const workspaceIdsToEmit: string[] = [];
+    for (const workspaceId of new Set([...targetWorkspaceIds, ...affectedWorkspaceIds])) {
+      if (this.heldWorkspaceUpdateCounts.has(workspaceId)) continue;
+      if (
+        this.heldWorkspaceUpdatesPending.has(workspaceId) ||
+        affectedWorkspaceIds.has(workspaceId)
+      ) {
+        this.heldWorkspaceUpdatesPending.delete(workspaceId);
+        workspaceIdsToEmit.push(workspaceId);
+      }
     }
-    if (this.workspaceUpdateBatchHoldDepth === 0 && this.batchedWorkspaceUpdateIds.size > 0) {
-      const workspaceIds = [...this.batchedWorkspaceUpdateIds];
-      this.batchedWorkspaceUpdateIds.clear();
+    if (workspaceIdsToEmit.length > 0) {
       try {
-        await this.emitWorkspaceUpdatesForWorkspaceIds(workspaceIds);
+        await this.emitWorkspaceUpdatesForWorkspaceIds(workspaceIdsToEmit);
       } catch (error) {
         this.sessionLogger.warn(
-          { err: error, workspaceIds },
+          { err: error, workspaceIds: workspaceIdsToEmit },
           "Failed to emit batched workspace updates after close_items",
         );
       }
@@ -7922,21 +7959,19 @@ export class Session {
     workspaceIds: Iterable<string>,
     options?: WorkspaceUpdateOptions,
   ): Promise<void> {
-    const uniqueWorkspaceIds = new Set<string>();
+    const immediateWorkspaceIds = new Set<string>();
     for (const workspaceId of workspaceIds) {
       if (this.workspaceRegistry.isBroadcastDeferred?.(workspaceId)) continue;
-      uniqueWorkspaceIds.add(workspaceId);
-    }
-    if (uniqueWorkspaceIds.size === 0) return;
-    if (this.workspaceUpdateBatchHoldDepth > 0 && !options) {
-      for (const workspaceId of uniqueWorkspaceIds) {
-        this.batchedWorkspaceUpdateIds.add(workspaceId);
+      if (!options && (this.heldWorkspaceUpdateCounts.get(workspaceId) ?? 0) > 0) {
+        this.heldWorkspaceUpdatesPending.add(workspaceId);
+        continue;
       }
-      return;
+      immediateWorkspaceIds.add(workspaceId);
     }
+    if (immediateWorkspaceIds.size === 0) return;
     await Promise.all(
       [...this.workspaceUpdatesSubscriptions.values()].map((subscription) =>
-        this.enqueueWorkspaceUpdates(uniqueWorkspaceIds, subscription, options),
+        this.enqueueWorkspaceUpdates(immediateWorkspaceIds, subscription, options),
       ),
     );
   }

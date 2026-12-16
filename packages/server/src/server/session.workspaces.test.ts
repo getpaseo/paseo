@@ -2832,10 +2832,20 @@ test("close_items_request bounds archive concurrency and emits one workspace upd
 
   session.buildWorkspaceDescriptorMap = async () =>
     new Map(
-      (["ws-a", "ws-b"] as const).map((workspaceId) => {
+      (["ws-a", "ws-b", "ws-other"] as const).map((workspaceId) => {
         const activeCount = Array.from(records.values()).filter(
           (record) => record.workspaceId === workspaceId && !record.archivedAt,
         ).length;
+        const isOther = workspaceId === "ws-other";
+        let status: "running" | "idle" | "done" = "done";
+        let activityAt: string | null = null;
+        if (isOther) {
+          status = "running";
+          activityAt = "2026-04-01T00:01:00.000Z";
+        } else if (activeCount > 0) {
+          status = "idle";
+          activityAt = `2026-04-01T00:00:0${activeCount}.000Z`;
+        }
         return [
           workspaceId,
           {
@@ -2846,8 +2856,8 @@ test("close_items_request bounds archive concurrency and emits one workspace upd
             projectKind: "non_git",
             workspaceKind: "directory",
             name: workspaceId,
-            status: activeCount > 0 ? "idle" : "done",
-            activityAt: activeCount > 0 ? `2026-04-01T00:00:0${activeCount}.000Z` : null,
+            status,
+            activityAt,
           },
         ];
       }),
@@ -2871,6 +2881,14 @@ test("close_items_request bounds archive concurrency and emits one workspace upd
   });
   await vi.waitFor(() => expect(archiveGates).toHaveLength(5));
   expect(inFlight).toBe(5);
+  // Unrelated workspaces continue emitting immediately while ws-a/ws-b are batched.
+  await session.emitWorkspaceUpdateForWorkspaceId("ws-other");
+  expect(
+    filterByType(emitted, "workspace_update").map((message) =>
+      message.payload.kind === "upsert" ? message.payload.workspace.id : null,
+    ),
+  ).toEqual(["ws-other"]);
+
   for (const gate of archiveGates.splice(0, 5)) gate.release();
   await vi.waitFor(() => expect(archiveGates).toHaveLength(5));
   expect(inFlight).toBe(5);
@@ -2881,13 +2899,13 @@ test("close_items_request bounds archive concurrency and emits one workspace upd
   await closeRequest;
 
   expect(maxInFlight).toBe(5);
-  await vi.waitFor(() => expect(filterByType(emitted, "workspace_update")).toHaveLength(2));
+  await vi.waitFor(() => expect(filterByType(emitted, "workspace_update")).toHaveLength(3));
   const workspaceUpdates = filterByType(emitted, "workspace_update");
   expect(
     workspaceUpdates
       .map((message) => (message.payload.kind === "upsert" ? message.payload.workspace.id : null))
       .sort(),
-  ).toEqual(["ws-a", "ws-b"]);
+  ).toEqual(["ws-a", "ws-b", "ws-other"]);
 
   const response = emitted.find((message) => message.type === "close_items_response")?.payload;
   expect(response).toEqual({
