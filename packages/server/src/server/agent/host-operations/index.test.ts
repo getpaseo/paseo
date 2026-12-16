@@ -1449,10 +1449,10 @@ test.each([
     } as unknown as DaemonClient;
 
     const response = await resolverFor(hostClient, visibleCodexCaller).use("srv_older", (host) =>
-      host.sendPrompt(
-        { agentId: "remote-agent", prompt: "Follow up" },
-        { callerCanSteer, isSubscribedToRemoteAgent: () => true } as never,
-      ),
+      host.sendPrompt({ agentId: "remote-agent", prompt: "Follow up" }, {
+        callerCanSteer,
+        isSubscribedToRemoteAgent: () => true,
+      } as never),
     );
 
     const guidance = (response.structuredContent as { guidance: string }).guidance;
