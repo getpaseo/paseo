@@ -73,7 +73,7 @@ export function getAgentAttachmentPillContent(
       return {
         icon: attachmentGithubPrIcon,
         title: attachment.title,
-        subtitle: `${presentation.changeRequestAbbrev} ${presentation.numberPrefix}${attachment.number}`,
+        subtitle: `${otherRepositoryPrefix(attachment)}${presentation.changeRequestAbbrev} ${presentation.numberPrefix}${attachment.number}`,
       };
     }
     case "github_pr":
@@ -83,6 +83,11 @@ export function getAgentAttachmentPillContent(
         subtitle: `PR #${attachment.number}`,
       };
     case "forge_issue":
+      return {
+        icon: attachmentGithubIssueIcon,
+        title: attachment.title,
+        subtitle: `${otherRepositoryPrefix(attachment)}Issue #${attachment.number}`,
+      };
     case "github_issue":
       return {
         icon: attachmentGithubIssueIcon,
@@ -179,14 +184,28 @@ export function getForgeItemReference(item: ForgeSearchItem): {
   };
 }
 
-/** An issue or change request picked from a forge: its title over "PR #12" or "Issue #12". */
+/**
+ * An issue or change request picked from a forge: its title over "PR #12" or "Issue #12", or
+ * "other-repo PR #12" for one linked from another repository.
+ */
 export function getForgeItemPillContent(item: ForgeSearchItem): AttachmentPillContent {
   const { isChangeRequest, kindLabel, numberLabel } = getForgeItemReference(item);
   return {
     icon: isChangeRequest ? attachmentGithubPrIcon : attachmentGithubIssueIcon,
     title: item.title,
-    subtitle: `${isChangeRequest ? kindLabel : "Issue"} ${numberLabel}`,
+    subtitle: `${otherRepositoryPrefix(item)}${isChangeRequest ? kindLabel : "Issue"} ${numberLabel}`,
   };
+}
+
+/**
+ * "custom-ua-logger " for a GitHub item of another repository, so two repositories' `#5` read
+ * apart; "" otherwise. A GitHub item carries a repository only when it was looked up in another
+ * one (the daemon's search by repository); GitLab and Gitea set it on every item, so theirs stay
+ * unlabelled.
+ */
+function otherRepositoryPrefix(item: { forge?: string; projectPath?: string }): string {
+  if ((item.forge ?? "github") !== "github" || !item.projectPath) return "";
+  return `${item.projectPath.split("/").at(-1)} `;
 }
 
 const ThemedAttachmentFileText = withUnistyles(FileText);

@@ -55,6 +55,7 @@ function PickerHarness({ onToggleItem }: { onToggleItem: (item: ForgeSearchItem)
       onToggleItem(item);
       setSelected((prev) =>
         toggleForgeAttachmentFromPicker({
+          workspaceProjectPath: "acme/paseo",
           current: prev,
           item,
           markForgeAttachmentRemoved: ignoreRemovedAttachment,
@@ -75,6 +76,7 @@ function PickerHarness({ onToggleItem }: { onToggleItem: (item: ForgeSearchItem)
         searchQuery={query}
         emptyText="No results"
         selectedAttachments={selected}
+        workspaceProjectPath="acme/paseo"
         open={open}
         anchorRef={anchorRef}
         changeRequestContext={getForgePresentation("github").changeRequestContext}
@@ -152,6 +154,7 @@ function QueryBackedPickerHarness({
       onToggleItem(item);
       setSelected((prev) =>
         toggleForgeAttachmentFromPicker({
+          workspaceProjectPath: "acme/paseo",
           current: prev,
           item,
           markForgeAttachmentRemoved: ignoreRemovedAttachment,
@@ -180,6 +183,7 @@ function QueryBackedPickerHarness({
         searchPending={searchQuery.isPlaceholderData || searchQuery.isFetching}
         emptyText={emptyText}
         selectedAttachments={selected}
+        workspaceProjectPath="acme/paseo"
         open={open}
         anchorRef={anchorRef}
         changeRequestContext={context}

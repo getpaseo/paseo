@@ -1,8 +1,15 @@
 import type { ComposerAttachment } from "@/attachments/types";
+import { forgeIdentityKey } from "@/git/forge-item-identity";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 
-/** `issue:101` or `change_request:202` for an attachment that points at a forge item. */
-export function forgeItemKey(attachment: ComposerAttachment | undefined): string | null {
+/**
+ * `issue:101` or `change_request:202` for an attachment that points at a forge item of the
+ * workspace's repository, `change_request:owner/repo#202` for one of another repository.
+ */
+export function forgeItemKey(
+  attachment: ComposerAttachment | undefined,
+  workspaceProjectPath: string | null,
+): string | null {
   switch (attachment?.kind) {
     case "forge_issue":
     case "forge_change_request":
@@ -11,22 +18,30 @@ export function forgeItemKey(attachment: ComposerAttachment | undefined): string
     // longer require them.
     case "github_issue":
     case "github_pr":
-      return `${attachment.item.kind}:${attachment.item.number}`;
+      return forgeIdentityKey(attachment.item, workspaceProjectPath);
     case "agent_attachment":
-      return agentAttachmentForgeKey(attachment.attachment);
+      return agentAttachmentForgeKey(attachment.attachment, workspaceProjectPath);
     default:
       return null;
   }
 }
 
-function agentAttachmentForgeKey(attachment: AgentAttachment): string | null {
+function agentAttachmentForgeKey(
+  attachment: AgentAttachment,
+  workspaceProjectPath: string | null,
+): string | null {
   switch (attachment.type) {
     case "forge_issue":
+      return forgeIdentityKey({ ...attachment, kind: "issue" }, workspaceProjectPath);
     case "github_issue":
-      return `issue:${attachment.number}`;
+      return forgeIdentityKey({ kind: "issue", number: attachment.number }, workspaceProjectPath);
     case "forge_change_request":
+      return forgeIdentityKey({ ...attachment, kind: "change_request" }, workspaceProjectPath);
     case "github_pr":
-      return `change_request:${attachment.number}`;
+      return forgeIdentityKey(
+        { kind: "change_request", number: attachment.number },
+        workspaceProjectPath,
+      );
     default:
       return null;
   }

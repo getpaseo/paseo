@@ -4,7 +4,8 @@ import type { AgentSnapshotPayload, CreationSnapshot } from "@getpaseo/protocol/
 import { prepareImageAttachmentsForSend } from "@/attachments/service";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
+import { workspaceProjectPath } from "@/git/forge-refs";
 import { useIsFocused } from "expo-router/react-navigation";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -1032,6 +1033,8 @@ export function NewWorkspaceScreen({
     cwd: selectedSourceDirectory,
     enabled: supportsWorktreeList && isConnected,
   });
+  // Filled in once the source checkout's status arrives, below.
+  const sourceProjectPathRef = useRef<string | null>(null);
   const { setup, pluginProject, canCreateWorktree, isPending } = usePluginSetup({
     serverId: selectedServerId,
     project: selectedProject,
@@ -1042,6 +1045,7 @@ export function NewWorkspaceScreen({
     isDraftHandoffActive,
     updatePreferences: updateFormPreferences,
     setAttachments: chatDraft.setAttachments,
+    sourceProjectPath: sourceProjectPathRef,
   });
   const dispatchPickerSelection = setup.dispatchPicker;
   const setupState = useNewWorkspaceSetupState(setup);
@@ -1085,6 +1089,7 @@ export function NewWorkspaceScreen({
     serverId: selectedServerId,
     cwd: selectedSourceDirectory ?? "",
   });
+  sourceProjectPathRef.current = workspaceProjectPath(checkoutStatus?.remoteUrl ?? null);
 
   const {
     effectiveIsolation,
@@ -1703,6 +1708,8 @@ function usePluginSetup(input: {
   isDraftHandoffActive: boolean;
   updatePreferences: ReturnType<typeof useFormPreferences>["updatePreferences"];
   setAttachments: ReturnType<typeof useAgentInputDraft>["setAttachments"];
+  /** The source checkout's `owner/repo`, read when the picker syncs its pull request attachment. */
+  sourceProjectPath: RefObject<string | null>;
 }) {
   const {
     serverId,
@@ -1714,6 +1721,7 @@ function usePluginSetup(input: {
     isDraftHandoffActive,
     updatePreferences,
     setAttachments,
+    sourceProjectPath,
   } = input;
   const worktreeSupport = project
     ? getWorktreeSupportForHostProject({ project, serverId })
@@ -1743,7 +1751,13 @@ function usePluginSetup(input: {
     createNewWorkspaceSetup(inputs, {
       persistIsolation: (isolation) => void updatePreferences({ isolation }),
       syncBaseAttachment: (item) =>
-        setAttachments((attachments) => syncPickerPrAttachment({ attachments, item })),
+        setAttachments((attachments) =>
+          syncPickerPrAttachment({
+            attachments,
+            item,
+            workspaceProjectPath: sourceProjectPath.current,
+          }),
+        ),
     }),
   );
   useLayoutEffect(() => setup.syncInputs(inputs));

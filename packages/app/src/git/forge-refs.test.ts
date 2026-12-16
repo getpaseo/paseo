@@ -102,3 +102,62 @@ describe("extractForgeRefs", () => {
     expect(extractForgeRefs("https://github.com/getpaseo/paseo/pull/1", null)).toEqual([]);
   });
 });
+
+describe("extractForgeRefs with other repositories", () => {
+  const message =
+    "https://github.com/DTSL/forms-backend-v2/pull/1019, https://github.com/DTSL/custom-ua-logger/pull/164, https://github.com/DTSL/popup-forms-editor-frontend/pull/722, https://github.com/DTSL/popup-forms-editor-frontend/pull/723 all are approved";
+  const remote = "git@github.com:DTSL/forms-backend-v2.git";
+
+  it("finds links to other repositories on the same GitHub host when asked", () => {
+    expect(extractForgeRefs(message, remote, { otherRepositories: true })).toEqual([
+      { kind: "change_request", number: 1019 },
+      { kind: "change_request", number: 164, projectPath: "DTSL/custom-ua-logger" },
+      { kind: "change_request", number: 722, projectPath: "DTSL/popup-forms-editor-frontend" },
+      { kind: "change_request", number: 723, projectPath: "DTSL/popup-forms-editor-frontend" },
+    ]);
+  });
+
+  it("keeps the same number in two repositories as two references", () => {
+    expect(
+      extractForgeRefs(
+        "https://github.com/acme/app/issues/5 https://github.com/acme/lib/issues/5 https://github.com/ACME/LIB/issues/5",
+        "git@github.com:acme/app.git",
+        { otherRepositories: true },
+      ),
+    ).toEqual([
+      { kind: "issue", number: 5 },
+      { kind: "issue", number: 5, projectPath: "acme/lib" },
+    ]);
+  });
+
+  it("finds only the workspace's own repository unless asked", () => {
+    expect(extractForgeRefs(message, remote)).toEqual([{ kind: "change_request", number: 1019 }]);
+  });
+
+  it("never reads other repositories on a forge other than GitHub", () => {
+    expect(
+      extractForgeRefs(
+        "https://gitlab.com/group/other/-/merge_requests/9 https://gitlab.com/group/project/-/merge_requests/12",
+        "git@gitlab.com:group/project.git",
+        { otherRepositories: true },
+      ),
+    ).toEqual([{ kind: "change_request", number: 12 }]);
+    expect(
+      extractForgeRefs(
+        "https://git.example.com/acme/other/pulls/3",
+        "ssh://git@git.example.com/acme/project.git",
+        { otherRepositories: true },
+      ),
+    ).toEqual([]);
+  });
+
+  it("ignores another host and a path that is not owner/repo", () => {
+    expect(
+      extractForgeRefs(
+        "https://example.com/DTSL/custom-ua-logger/pull/164 https://github.com/DTSL/pull/164 https://github.com/a/b/c/pull/9",
+        remote,
+        { otherRepositories: true },
+      ),
+    ).toEqual([]);
+  });
+});

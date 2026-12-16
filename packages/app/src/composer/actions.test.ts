@@ -46,6 +46,8 @@ import {
   type ComposerSendClient,
 } from "./actions";
 
+// The repository of the workspace these items belong to.
+const WORKSPACE = "acme/paseo";
 const imageMetadata: AttachmentMetadata = {
   id: "img-1",
   mimeType: "image/png",
@@ -1264,9 +1266,9 @@ describe("attachments restored from a queued message", () => {
   });
 
   it("counts a restored forge item as selected and toggles it off", () => {
-    expect(isAttachmentSelectedForForgeItem([restoredIssue], issueItem)).toBe(true);
-    expect(isAttachmentSelectedForForgeItem([restoredIssue], prItem)).toBe(false);
-    expect(toggleForgeAttachment([restoredIssue], issueItem)).toEqual([]);
+    expect(isAttachmentSelectedForForgeItem([restoredIssue], issueItem, WORKSPACE)).toBe(true);
+    expect(isAttachmentSelectedForForgeItem([restoredIssue], prItem, WORKSPACE)).toBe(false);
+    expect(toggleForgeAttachment([restoredIssue], issueItem, WORKSPACE)).toEqual([]);
   });
 
   it("opens the URL of a restored forge item", () => {
@@ -1396,17 +1398,21 @@ describe("openComposerAttachment", () => {
 
 describe("toggleForgeAttachment", () => {
   it("appends a GitHub issue when not already attached", () => {
-    const next = toggleForgeAttachment([], issueItem);
+    const next = toggleForgeAttachment([], issueItem, WORKSPACE);
     expect(next).toEqual([{ kind: "forge_issue", item: issueItem }]);
   });
 
   it("appends a GitHub PR when not already attached", () => {
-    const next = toggleForgeAttachment([], prItem);
+    const next = toggleForgeAttachment([], prItem, WORKSPACE);
     expect(next).toEqual([{ kind: "forge_change_request", item: prItem }]);
   });
 
   it("removes an existing GitHub item with the same kind+number", () => {
-    const next = toggleForgeAttachment([{ kind: "github_issue", item: issueItem }], issueItem);
+    const next = toggleForgeAttachment(
+      [{ kind: "github_issue", item: issueItem }],
+      issueItem,
+      WORKSPACE,
+    );
     expect(next).toEqual([]);
   });
 
@@ -1416,7 +1422,7 @@ describe("toggleForgeAttachment", () => {
       { kind: "github_pr", item: prItem },
     ];
     const otherIssue: ForgeSearchItem = { ...issueItem, number: 999 };
-    const next = toggleForgeAttachment(start, otherIssue);
+    const next = toggleForgeAttachment(start, otherIssue, WORKSPACE);
     expect(next).toEqual([
       { kind: "github_issue", item: issueItem },
       { kind: "github_pr", item: prItem },
@@ -1431,6 +1437,7 @@ describe("toggleForgeAttachmentFromPicker", () => {
     const attachment: UserComposerAttachment = { kind: "github_pr", item: prItem };
 
     const next = toggleForgeAttachmentFromPicker({
+      workspaceProjectPath: WORKSPACE,
       current: [attachment],
       item: prItem,
       markForgeAttachmentRemoved,
@@ -1445,6 +1452,7 @@ describe("toggleForgeAttachmentFromPicker", () => {
     const markForgeAttachmentRemoved = vi.fn();
 
     const next = toggleForgeAttachmentFromPicker({
+      workspaceProjectPath: WORKSPACE,
       current: [],
       item: issueItem,
       markForgeAttachmentRemoved,
@@ -1468,8 +1476,8 @@ describe("findForgeItemByOption / isAttachmentSelectedForForgeItem", () => {
       { kind: "github_issue", item: issueItem },
       reviewWorkspaceAttachment("ignored"),
     ];
-    expect(isAttachmentSelectedForForgeItem(attachments, issueItem)).toBe(true);
-    expect(isAttachmentSelectedForForgeItem(attachments, prItem)).toBe(false);
+    expect(isAttachmentSelectedForForgeItem(attachments, issueItem, WORKSPACE)).toBe(true);
+    expect(isAttachmentSelectedForForgeItem(attachments, prItem, WORKSPACE)).toBe(false);
   });
 });
 

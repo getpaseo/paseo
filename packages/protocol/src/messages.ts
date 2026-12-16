@@ -3261,6 +3261,12 @@ export const ForgeSearchRequestSchema = z.object({
   query: z.string(),
   limit: z.number().int().min(1).max(50).optional(),
   kinds: z.array(ForgeSearchKindSchema).optional(),
+  // Look `query`, one number, up exactly in any state instead of searching (a search lists open
+  // items only): an item a message links to. Sent only to a daemon advertising
+  // `features.forgeSearchProjectPath`.
+  exact: z.boolean().optional(),
+  // With `exact`, the `owner/repo` of another repository on the cwd's forge host to look in.
+  projectPath: z.string().optional(),
   requestId: z.string(),
 });
 
@@ -4572,6 +4578,9 @@ export const ServerInfoStatusPayloadSchema = z
         // and github_search fallback after 2027-01-17 once the supported daemon
         // floor is >= v0.2.0.
         forgeSearch: z.boolean().optional(),
+        // COMPAT(forgeSearchProjectPath): added in v0.21.6. Remove the gate after
+        // 2027-06-16 once the supported daemon floor is >= v0.21.6.
+        forgeSearchProjectPath: z.boolean().optional(),
         // COMPAT(daemonStatusRpc): added in v0.1.76, remove gate after 2026-11-18.
         daemonStatusRpc: z.boolean().optional(),
         tailscale: z.boolean().optional(),

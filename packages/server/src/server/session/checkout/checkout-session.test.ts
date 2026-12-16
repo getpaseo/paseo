@@ -1731,6 +1731,45 @@ describe("CheckoutSession", () => {
         },
       ]);
     });
+
+    it("passes an exact lookup, and the repository of a link to another repository, through to the forge", async () => {
+      const searches: unknown[] = [];
+      const { checkout } = makeCheckoutSession({
+        git: {
+          resolveForge: async () => ({
+            forge: "github",
+            host: "github.com",
+            service: {
+              searchIssuesAndPrs: async (input) => {
+                searches.push(input);
+                return { items: [], featuresEnabled: true, authState: "authenticated" };
+              },
+            } as never,
+          }),
+        },
+      });
+
+      await checkout.handleForgeSearchRequest({
+        type: "forge.search.request",
+        cwd: "/repo",
+        query: "164",
+        kinds: ["change_request"],
+        exact: true,
+        projectPath: "DTSL/custom-ua-logger",
+        requestId: "gs3",
+      });
+
+      expect(searches).toEqual([
+        {
+          cwd: "/repo",
+          query: "164",
+          limit: undefined,
+          kinds: ["change_request"],
+          exact: true,
+          projectPath: "DTSL/custom-ua-logger",
+        },
+      ]);
+    });
   });
 });
 

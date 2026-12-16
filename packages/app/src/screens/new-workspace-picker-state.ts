@@ -2,6 +2,7 @@ import {
   NEW_WORKSPACE_PICKER_ATTACHMENT_OWNER,
   type UserComposerAttachment,
 } from "@/attachments/types";
+import { forgeIdentityKey } from "@/git/forge-item-identity";
 import type { PickerItem } from "./new-workspace-picker-item";
 
 export interface PickerSelectionState {
@@ -60,6 +61,8 @@ function isPickerOwnedPrAttachment(attachment: UserComposerAttachment): attachme
 export function syncPickerPrAttachment(input: {
   attachments: UserComposerAttachment[];
   item: PickerItem | null;
+  /** The workspace's `owner/repo`, which decides whether an attachment is the picker's pull request. */
+  workspaceProjectPath: string | null;
 }): UserComposerAttachment[] {
   const nextAttachments = input.attachments.filter(
     (attachment) => !isPickerOwnedPrAttachment(attachment),
@@ -68,7 +71,11 @@ export function syncPickerPrAttachment(input: {
   if (input.item?.kind === "github-pr") {
     const selectedPr = input.item.item;
     const hasExistingPrAttachment = nextAttachments.some(
-      (attachment) => isPrAttachment(attachment) && attachment.item.number === selectedPr.number,
+      (attachment) =>
+        isPrAttachment(attachment) &&
+        // A pull request linked from another repository is a different item with the same number.
+        forgeIdentityKey(attachment.item, input.workspaceProjectPath) ===
+          forgeIdentityKey(selectedPr, input.workspaceProjectPath),
     );
     if (!hasExistingPrAttachment) {
       return [

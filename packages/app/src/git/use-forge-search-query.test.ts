@@ -34,6 +34,24 @@ describe("forgeSearchQueryKey", () => {
   });
 });
 
+describe("forgeSearchQueryKey for another repository", () => {
+  it("caches the same number in two repositories separately", () => {
+    const own = forgeSearchQueryKey("server-1", "/repo", "164", ["change_request"]);
+    const other = forgeSearchQueryKey(
+      "server-1",
+      "/repo",
+      "164",
+      ["change_request"],
+      "forge",
+      "DTSL/custom-ua-logger",
+    );
+    expect(other).not.toEqual(own);
+    expect(
+      forgeSearchQueryKey("server-1", "/repo", "164", ["change_request"], "forge", "acme/lib"),
+    ).not.toEqual(other);
+  });
+});
+
 describe("buildForgeSearchQueryOptions", () => {
   it("forwards kinds to the forge search request when specified", async () => {
     const requests: unknown[] = [];
@@ -60,6 +78,37 @@ describe("buildForgeSearchQueryOptions", () => {
 
     expect(requests).toEqual([
       { cwd: "/repo", query: "123", limit: 20, kinds: ["change_request"] },
+    ]);
+  });
+
+  it("asks for an item of another repository by its repository", async () => {
+    const requests: unknown[] = [];
+    const query = buildForgeSearchQueryOptions({
+      client: {
+        async searchForge(options) {
+          requests.push(options);
+          return { items: [], authState: "authenticated", error: null, requestId: "request-1" };
+        },
+      },
+      serverId: "server-1",
+      cwd: "/repo",
+      query: "164",
+      kinds: ["change_request"],
+      projectPath: "DTSL/custom-ua-logger",
+      enabled: true,
+      supportsForgeSearch: true,
+    });
+
+    await query.queryFn();
+
+    expect(requests).toEqual([
+      {
+        cwd: "/repo",
+        query: "164",
+        limit: 20,
+        kinds: ["change_request"],
+        projectPath: "DTSL/custom-ua-logger",
+      },
     ]);
   });
 

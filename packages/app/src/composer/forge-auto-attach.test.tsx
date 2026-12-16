@@ -77,6 +77,9 @@ interface SearchCall {
   cwd: string;
   query: string;
   limit?: number;
+  kinds?: string[];
+  exact?: boolean;
+  projectPath?: string;
 }
 
 interface HarnessInput {
@@ -87,6 +90,7 @@ interface HarnessInput {
   onChangeRequestDetected?: () => void;
   onChangeRequestAdded?: (item: ForgeSearchItem) => void;
   remote?: string | null;
+  supportsOtherRepositories?: boolean;
 }
 
 function githubPayload(items: ForgeSearchItem[], requestId: string): ForgeSearchPayload {
@@ -149,6 +153,8 @@ function useHarness(client: ForgeSearchClient, input: HarnessInput = {}) {
     setAttachments,
     onChangeRequestDetected: input.onChangeRequestDetected,
     onChangeRequestAdded: input.onChangeRequestAdded,
+    supportsForgeSearch: true,
+    supportsOtherRepositories: input.supportsOtherRepositories,
   });
 
   return {
@@ -169,6 +175,186 @@ async function flushDebounce() {
     await Promise.resolve();
   });
 }
+
+// A daemon that answers each search from the repository it names, as `gh … view --repo` does.
+function createRepositoryClient(
+  byRepository: Record<string, ForgeSearchItem[]>,
+): ForgeSearchClient & { calls: SearchCall[] } {
+  const calls: SearchCall[] = [];
+  return {
+    calls,
+    async searchForge(options) {
+      calls.push(options);
+      const repository = options.projectPath ?? "acme/paseo";
+      const items = (byRepository[repository] ?? []).filter(
+        (item) => String(item.number) === options.query,
+      );
+      return githubPayload(items, `search-${repository}-${options.query}`);
+    },
+  };
+}
+
+const loggerPr = (number: number): ForgeSearchItem => ({
+  ...pr101,
+  number,
+  title: `Logger PR ${number}`,
+  url: `https://github.com/acme/logger/pull/${number}`,
+  projectPath: "acme/logger",
+});
+
+describe("useComposerForgeAutoAttach with links to other repositories", () => {
+  const message =
+    "https://github.com/acme/paseo/pull/101, https://github.com/acme/logger/pull/101 and https://github.com/acme/logger/pull/164 are approved";
+
+  it("attaches each linked pull request, looked up in its own repository", async () => {
+    vi.useFakeTimers();
+    const client = createRepositoryClient({
+      "acme/paseo": [pr101],
+      "acme/logger": [loggerPr(101), loggerPr(164)],
+    });
+    const { result } = renderHook(() => useHarness(client, { supportsOtherRepositories: true }), {
+      wrapper: createWrapper(),
+    });
+
+    act(() => {
+      result.current.setText(message);
+    });
+    await flushDebounce();
+
+    expect(result.current.attachments).toEqual([
+      { kind: "forge_change_request", item: pr101 },
+      { kind: "forge_change_request", item: loggerPr(101) },
+      { kind: "forge_change_request", item: loggerPr(164) },
+    ]);
+    expect(client.calls).toEqual([
+      { cwd, query: "101", limit: 20, kinds: ["change_request"], exact: true },
+      {
+        cwd,
+        query: "101",
+        limit: 20,
+        kinds: ["change_request"],
+        exact: true,
+        projectPath: "acme/logger",
+      },
+      {
+        cwd,
+        query: "164",
+        limit: 20,
+        kinds: ["change_request"],
+        exact: true,
+        projectPath: "acme/logger",
+      },
+    ]);
+    vi.useRealTimers();
+  });
+
+  it("keeps a removed pull request of another repository removed", async () => {
+    vi.useFakeTimers();
+    const client = createRepositoryClient({ "acme/logger": [loggerPr(164)] });
+    const { result } = renderHook(() => useHarness(client, { supportsOtherRepositories: true }), {
+      wrapper: createWrapper(),
+    });
+    act(() => {
+      result.current.setText("see https://github.com/acme/logger/pull/164");
+    });
+    await flushDebounce();
+    expect(result.current.attachments).toHaveLength(1);
+
+    act(() => {
+      result.current.markForgeAttachmentRemoved(result.current.attachments[0]);
+      result.current.setAttachments([]);
+    });
+    act(() => {
+      result.current.setText("see https://github.com/acme/logger/pull/164 again");
+    });
+    await flushDebounce();
+    expect(result.current.attachments).toEqual([]);
+    vi.useRealTimers();
+  });
+
+  it("never attaches the workspace's own item for another repository's number", async () => {
+    vi.useFakeTimers();
+    // An older answer shape: the daemon ignored the repository and searched the workspace.
+    const client = createSearchClient([pr101]);
+    const { result } = renderHook(() => useHarness(client, { supportsOtherRepositories: true }), {
+      wrapper: createWrapper(),
+    });
+    act(() => {
+      result.current.setText("see https://github.com/acme/logger/pull/101");
+    });
+    await flushDebounce();
+    expect(result.current.attachments).toEqual([]);
+    vi.useRealTimers();
+  });
+
+  it("attaches a merged pull request of the workspace's own repository, looked up exactly", async () => {
+    vi.useFakeTimers();
+    const merged = { ...pr101, state: "MERGED" };
+    const client = createRepositoryClient({ "acme/paseo": [merged] });
+    const { result } = renderHook(() => useHarness(client, { supportsOtherRepositories: true }), {
+      wrapper: createWrapper(),
+    });
+    act(() => {
+      result.current.setText("merged in https://github.com/acme/paseo/pull/101");
+    });
+    await flushDebounce();
+    expect(result.current.attachments).toEqual([{ kind: "forge_change_request", item: merged }]);
+    expect(client.calls).toEqual([
+      { cwd, query: "101", limit: 20, kinds: ["change_request"], exact: true },
+    ]);
+    vi.useRealTimers();
+  });
+
+  it.each([
+    [
+      "GitLab",
+      "git@gitlab.com:acme/paseo.git",
+      "https://gitlab.com/acme/paseo/-/merge_requests/73",
+      "73",
+    ],
+    [
+      "self-hosted Gitea",
+      "git@gitea.example.com:acme/paseo.git",
+      "https://gitea.example.com/acme/paseo/issues/27",
+      "27",
+    ],
+  ])(
+    "keeps the search request for a %s workspace on a new daemon",
+    async (_label, remote, link, number) => {
+      vi.useFakeTimers();
+      const client = createSearchClient([gitlabMr73, giteaIssue27]);
+      const { result } = renderHook(
+        () => useHarness(client, { remote, supportsOtherRepositories: true }),
+        { wrapper: createWrapper() },
+      );
+      act(() => {
+        result.current.setText(`see ${link}`);
+      });
+      await flushDebounce();
+      expect(client.calls).toEqual([{ cwd, query: number, limit: 20 }]);
+      expect(result.current.attachments).toHaveLength(1);
+      vi.useRealTimers();
+    },
+  );
+
+  it("reads only the workspace's own repository when the daemon cannot look elsewhere", async () => {
+    vi.useFakeTimers();
+    const client = createRepositoryClient({
+      "acme/paseo": [pr101],
+      "acme/logger": [loggerPr(164)],
+    });
+    const { result } = renderHook(() => useHarness(client), { wrapper: createWrapper() });
+    act(() => {
+      result.current.setText(message);
+    });
+    await flushDebounce();
+    expect(result.current.attachments).toEqual([{ kind: "forge_change_request", item: pr101 }]);
+    expect(
+      client.calls.every((call) => call.projectPath === undefined && call.exact === undefined),
+    ).toBe(true);
+    vi.useRealTimers();
+  });
+});
 
 describe("useComposerForgeAutoAttach", () => {
   it("adds a matching pasted GitHub PR URL as a composer attachment", async () => {

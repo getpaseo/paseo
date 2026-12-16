@@ -64,7 +64,9 @@ function sentAttachmentEntry(
   t: TFunction,
 ): AttachmentEntry {
   const pill = getAgentAttachmentPillContent(attachment, t);
-  const key = `${attachment.type}:${"number" in attachment ? attachment.number : index}`;
+  // A row key only: the repository is part of it, so two repositories' `#5` never share a row.
+  const repository = "projectPath" in attachment ? (attachment.projectPath ?? "") : "";
+  const key = `${attachment.type}:${repository}#${"number" in attachment ? attachment.number : index}`;
   const closed = { open: null, openLabel: pill.title, onRemove: null, removeLabel: "" };
   // A workspace file reads as it did in the draft: its type, with its path for the list.
   const path = attachment.type === "text" ? getSentWorkspaceFileSubtitle(attachment) : null;

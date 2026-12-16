@@ -427,7 +427,30 @@ export type SearchIssuesAndPrsOptions = {
   query: string;
   limit?: number;
   kinds?: ForgeSearchRequestKind[];
+  /**
+   * Look `query` (one number) up exactly instead of searching: an item a message links to, open,
+   * closed or merged. A search lists open items only, so a link to a merged pull request would
+   * find nothing.
+   */
+  exact?: boolean;
+  /**
+   * With `exact`, look the number up in this `owner/repo` instead of the cwd's repository: a link
+   * to another repository on the same host. Forges that cannot do this refuse it rather than
+   * answering from the wrong repository.
+   */
+  projectPath?: string;
 } & ForgeReadOptions;
+
+/**
+ * Refuses an exact-number or other-repository lookup on a forge whose search cannot do one: a
+ * number answered by a search of the cwd's repository could attach the wrong item.
+ */
+export function refuseLookupByNumber(forge: string, input: SearchIssuesAndPrsOptions): void {
+  if (input.projectPath === undefined && !input.exact) return;
+  throw new Error(
+    `${forge} search cannot look items up by exact number${input.projectPath ? ` or in another repository (${input.projectPath})` : ""}`,
+  );
+}
 
 export interface CreatePullRequestOptions {
   cwd: string;

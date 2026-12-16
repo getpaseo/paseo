@@ -22,6 +22,7 @@ import type {
 } from "@/attachments/types";
 import { isWorkspaceAttachment } from "@/attachments/workspace-attachment-utils";
 import { forgeItemKey } from "@/composer/attachments/forge-item-key";
+import { forgeIdentityKey } from "@/git/forge-item-identity";
 import {
   splitComposerAttachmentsForSubmit,
   type ComposerAttachmentSubmitFormat,
@@ -516,8 +517,10 @@ export function buildForgeAttachment(item: ForgeSearchItem): UserComposerAttachm
 export function toggleForgeAttachment(
   current: UserComposerAttachment[],
   item: ForgeSearchItem,
+  workspaceProjectPath: string | null,
 ): UserComposerAttachment[] {
-  const matches = (attachment: UserComposerAttachment) => isSameForgeItem(attachment, item);
+  const matches = (attachment: UserComposerAttachment) =>
+    isSameForgeItem(attachment, item, workspaceProjectPath);
   if (current.some(matches)) {
     return current.filter((attachment) => !matches(attachment));
   }
@@ -527,19 +530,23 @@ export function toggleForgeAttachment(
 interface ToggleForgeAttachmentFromPickerInput {
   current: UserComposerAttachment[];
   item: ForgeSearchItem;
+  workspaceProjectPath: string | null;
   markForgeAttachmentRemoved: (attachment: UserComposerAttachment) => void;
 }
 
 export function toggleForgeAttachmentFromPicker({
   current,
   item,
+  workspaceProjectPath,
   markForgeAttachmentRemoved,
 }: ToggleForgeAttachmentFromPickerInput): UserComposerAttachment[] {
-  const existingAttachment = current.find((attachment) => isSameForgeItem(attachment, item));
+  const existingAttachment = current.find((attachment) =>
+    isSameForgeItem(attachment, item, workspaceProjectPath),
+  );
   if (existingAttachment) {
     markForgeAttachmentRemoved(existingAttachment);
   }
-  return toggleForgeAttachment(current, item);
+  return toggleForgeAttachment(current, item, workspaceProjectPath);
 }
 
 export function findForgeItemByOption(
@@ -552,10 +559,17 @@ export function findForgeItemByOption(
 export function isAttachmentSelectedForForgeItem(
   current: readonly ComposerAttachment[],
   item: ForgeSearchItem,
+  workspaceProjectPath: string | null,
 ): boolean {
-  return current.some((attachment) => isSameForgeItem(attachment, item));
+  return current.some((attachment) => isSameForgeItem(attachment, item, workspaceProjectPath));
 }
 
-function isSameForgeItem(attachment: ComposerAttachment, item: ForgeSearchItem): boolean {
-  return forgeItemKey(attachment) === `${item.kind}:${item.number}`;
+function isSameForgeItem(
+  attachment: ComposerAttachment,
+  item: ForgeSearchItem,
+  workspaceProjectPath: string | null,
+): boolean {
+  return (
+    forgeItemKey(attachment, workspaceProjectPath) === forgeIdentityKey(item, workspaceProjectPath)
+  );
 }
