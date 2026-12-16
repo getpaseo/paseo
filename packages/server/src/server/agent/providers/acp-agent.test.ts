@@ -7058,3 +7058,150 @@ describe("ACPAgentClient.resolveUsageLaunch", () => {
     });
   });
 });
+
+describe("ACPAgentClient catalog discovery for agents that list levels on model config options", () => {
+  // Wire shape of Mistral Vibe 3.2: no `models` state, one `model` select whose options carry
+  // `_meta.thinking_levels` (string ids), and one `thought_level` select for the active model.
+  test("gives each model its own thinking levels from the model option's _meta.thinking_levels", async () => {
+    const response: NewSessionResponse = {
+      sessionId: "vibe-session",
+      configOptions: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "subq",
+          options: [
+            { value: "subq", name: "SubQ", _meta: { thinking_levels: ["low", "high", "max"] } },
+            {
+              value: "ember",
+              name: "Ember",
+              _meta: { thinking_levels: ["minimal", "low", "medium", "high", "xhigh", "max"] },
+            },
+            { value: "flash", name: "Flash", _meta: { thinking_levels: ["off", "high"] } },
+          ],
+        },
+        {
+          id: "thinking",
+          name: "Thinking",
+          category: "thought_level",
+          type: "select",
+          currentValue: "high",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "high", name: "High" },
+            { value: "max", name: "Max" },
+          ],
+        },
+      ],
+    };
+    const clientToAgent = new TransformStream<Uint8Array, Uint8Array>();
+    const agentToClient = new TransformStream<Uint8Array, Uint8Array>();
+    const agent: Agent = {
+      async initialize() {
+        return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} };
+      },
+      async newSession() {
+        return response;
+      },
+      async setSessionConfigOption() {
+        throw new Error("Catalog discovery must not change the selected model");
+      },
+      async prompt() {
+        throw new Error("Catalog discovery must not send a prompt");
+      },
+      async authenticate() {},
+      async cancel() {},
+    };
+    const agentConnection = new AgentSideConnection(
+      () => agent,
+      ndJsonStream(agentToClient.writable, clientToAgent.readable),
+    );
+    const connection = new ClientSideConnection(
+      () => ({
+        async requestPermission() {
+          return { outcome: { outcome: "cancelled" } };
+        },
+        async sessionUpdate() {},
+      }),
+      ndJsonStream(clientToAgent.writable, agentToClient.readable),
+    );
+    const initialize = await connection.initialize({ protocolVersion: PROTOCOL_VERSION });
+    class CatalogClient extends GenericACPAgentClient {
+      protected override async spawnProcess(): Promise<SpawnedACPProcess> {
+        return { child: createProbeChildStub(), connection, initialize };
+      }
+      protected override async closeProbe(): Promise<void> {}
+    }
+    const client = new CatalogClient({
+      logger: createTestLogger(),
+      command: ["test-acp"],
+      providerId: "mistral-vibe",
+    });
+
+    const catalog = await client.fetchCatalog({ scope: "workspace", cwd: "/tmp/vibe" });
+
+    const thinkingByModel = [];
+    for (const model of catalog.models) {
+      thinkingByModel.push({
+        id: model.id,
+        thinking: model.thinkingOptions?.map((option) => option.id),
+        defaultThinking: model.defaultThinkingOptionId,
+      });
+    }
+    expect(thinkingByModel).toEqual([
+      { id: "subq", thinking: ["low", "high", "max"], defaultThinking: "high" },
+      {
+        id: "ember",
+        thinking: ["minimal", "low", "medium", "high", "xhigh", "max"],
+        defaultThinking: "high",
+      },
+      { id: "flash", thinking: ["off", "high"], defaultThinking: "high" },
+    ]);
+    expect(agentConnection.signal.aborted).toBe(false);
+  });
+});
+
+describe("deriveModelDefinitionsFromACP default thinking level", () => {
+  test("leaves a non-active model without a default when its reasoningEfforts name none", () => {
+    const models = deriveModelDefinitionsFromACP(
+      "acp",
+      {
+        currentModelId: "active",
+        availableModels: [
+          { modelId: "active", name: "Active" },
+          {
+            modelId: "other",
+            name: "Other",
+            _meta: {
+              reasoningEfforts: [
+                { id: "low", label: "Low" },
+                { id: "high", label: "High" },
+              ],
+            },
+          },
+        ],
+      },
+      [selectConfigOption("thought_level", ["low", "high"], "high")],
+    );
+
+    expect(models.find((model) => model.id === "other")?.defaultThinkingOptionId).toBeUndefined();
+  });
+
+  test("does not default a thinking_levels model to a level it does not list", () => {
+    const models = deriveModelDefinitionsFromACP(
+      "acp",
+      {
+        currentModelId: "active",
+        availableModels: [
+          { modelId: "active", name: "Active" },
+          { modelId: "flash", name: "Flash", _meta: { thinking_levels: ["off", "high"] } },
+        ],
+      },
+      [selectConfigOption("thought_level", ["low", "high", "max"], "max")],
+    );
+
+    expect(models.find((model) => model.id === "flash")?.defaultThinkingOptionId).toBeUndefined();
+  });
+});
