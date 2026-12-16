@@ -1,11 +1,14 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { fork, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { readDaemonInstance, stopDaemonInstance } from "./daemon-instance.js";
+import { readDaemonInstance, startDaemonInstance, stopDaemonInstance } from "./daemon-instance.js";
 import { acquirePidLock, getPidLockInfo, isLocked, type PidLockInfo } from "./pid-lock.js";
 
 // A process cannot have started before the machine booted, so a lock stamped
@@ -29,6 +32,112 @@ function lockFor(pid: number, startedAt: Date): PidLockInfo {
     heartbeat: true,
   };
 }
+
+test("surfaces an actionable startup failure from the worker through the supervisor", async () => {
+  const home = await mkdtemp(join(tmpdir(), "paseo-startup-failure-"));
+  const worker = join(home, "worker.cjs");
+  const runner = join(home, "runner.mjs");
+  const supervisor = new URL("../../scripts/supervisor.ts", import.meta.url).href;
+  const message = "Choose a port outside Windows excluded TCP range 6691–6790.";
+  try {
+    await writeFile(
+      worker,
+      `process.send({ type: "paseo:startup-error", message: ${JSON.stringify(message)} }, () => process.exit(1));`,
+    );
+    await writeFile(
+      runner,
+      `import { runSupervisor } from ${JSON.stringify(supervisor)};
+      runSupervisor({
+        name: "StartupFailureTest",
+        startupMessage: "starting",
+        resolveWorkerEntry: () => ${JSON.stringify(worker)},
+        workerArgs: [],
+        workerExecArgv: [],
+      });`,
+    );
+    await expect(
+      startDaemonInstance({
+        home,
+        command: process.execPath,
+        args: ["--import", "tsx", runner],
+        env: process.env,
+        mode: "managed",
+        timeoutMs: 30_000,
+      }),
+    ).rejects.toMatchObject({
+      code: "DAEMON_START_FAILED",
+      message: `${message} Logs: ${join(home, "daemon.log")}`,
+    });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("omits startupError from the fatal log line on non-excluded listen failures", async () => {
+  const home = await mkdtemp(join(tmpdir(), "paseo-worker-eaddrinuse-"));
+  const blocker = createServer();
+  let worker: ChildProcess | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      blocker.once("error", reject);
+      blocker.listen(0, "127.0.0.1", () => resolve());
+    });
+    const address = blocker.address();
+    if (!address || typeof address === "string") throw new Error("Failed to bind ephemeral port");
+
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
+    );
+    worker = fork(
+      fileURLToPath(new URL("./daemon-worker.ts", import.meta.url)),
+      ["--no-relay", "--no-web-ui", "--no-mcp"],
+      {
+        execArgv: ["--import", "tsx"],
+        silent: true,
+        env: {
+          ...env,
+          HOME: home,
+          USERPROFILE: home,
+          PASEO_HOME: home,
+          PASEO_LISTEN: `127.0.0.1:${address.port}`,
+          PASEO_RELAY_ENABLED: "false",
+          PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: "0",
+        },
+      },
+    );
+    let stdout = "";
+    const ipcMessages: unknown[] = [];
+    worker.stdout?.on("data", (chunk) => {
+      stdout += String(chunk);
+    });
+    worker.stderr?.resume();
+    worker.on("message", (msg) => {
+      ipcMessages.push(msg);
+    });
+    const [exitCode] = (await once(worker, "close")) as [number | null, NodeJS.Signals | null];
+    expect(exitCode).toBe(1);
+    expect(ipcMessages).toEqual([]);
+
+    const fatalLine = stdout
+      .split(/\r?\n/)
+      .map((line) => {
+        try {
+          return JSON.parse(line) as Record<string, unknown>;
+        } catch {
+          return null;
+        }
+      })
+      .find((entry) => entry?.msg === "Daemon failed to start listening");
+
+    expect(fatalLine).toBeDefined();
+    expect(fatalLine).toMatchObject({ err: { code: "EADDRINUSE" } });
+    expect("startupError" in (fatalLine ?? {})).toBe(false);
+  } finally {
+    if (worker && worker.exitCode === null && worker.signalCode === null) worker.kill("SIGKILL");
+    await new Promise<void>((resolve) => blocker.close(() => resolve()));
+    await rm(home, { recursive: true, force: true });
+  }
+}, 60_000);
 
 describe("daemon instance identity across a reboot", () => {
   let paseoHome: string;
