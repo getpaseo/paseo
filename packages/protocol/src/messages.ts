@@ -80,6 +80,7 @@ export {
   AgentProfileSchema,
   AgentSkillSelectionSchema,
   BUNDLED_STUDIO_SKILLS,
+  BUILTIN_BOT_BUILDER_ID,
   BUILTIN_VIDEO_BOT_ID,
   type AgentProfile,
   type AgentSkillSelection,

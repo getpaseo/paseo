@@ -2,7 +2,11 @@ import type { z } from "zod";
 import type { BuiltInToolGroup, DaemonPermission } from "@getpaseo/protocol/messages";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 
-export type PaseoToolGroup = BuiltInToolGroup | "voice" | "plugin";
+/**
+ * `bots` is internal like `voice`: it is not a `BUILTIN_TOOL_GROUPS` member, so only the locked
+ * Bot Builder receives Bot management tools.
+ */
+export type PaseoToolGroup = BuiltInToolGroup | "voice" | "bots" | "plugin";
 export type PaseoToolScope = "agent" | "top-level" | "both";
 
 export class PaseoToolInputError extends Error {

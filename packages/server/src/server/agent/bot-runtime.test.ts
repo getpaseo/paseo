@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import {
   AGENT_PROFILE_ID_METADATA_KEY,
+  BOTS_TOOL_GROUP,
   appendBotSkillsPrompt,
   applyBotToolGroupsPolicy,
   BOT_SKILLS_METADATA_KEY,
@@ -13,6 +14,7 @@ import {
   withBotSkills,
 } from "./bot-runtime.js";
 import { isPaseoToolEnabled } from "./paseo-tool-policy.js";
+import { createBuiltinBotBuilderBot } from "./builtin-bots.js";
 import { BUILTIN_TOOL_METADATA, isBuiltInToolGroup } from "./tools/tool-metadata.js";
 
 const videoBot: AgentProfile = {
@@ -62,6 +64,20 @@ describe("resolveSessionBotProfile", () => {
       resolveSessionBotProfile({ metadata: { [AGENT_PROFILE_ID_METADATA_KEY]: "video-studio" } }),
     ).toBeNull();
   });
+
+  test("resolves the Bot Builder to its canonical definition even without a saved profile", () => {
+    expect(
+      resolveSessionBotProfile({ metadata: { [AGENT_PROFILE_ID_METADATA_KEY]: "bot-builder" } }),
+    ).toEqual(createBuiltinBotBuilderBot());
+    expect(
+      resolveSessionBotProfile({
+        metadata: { [AGENT_PROFILE_ID_METADATA_KEY]: "bot-builder" },
+        profiles: [
+          { id: "bot-builder", name: "Tampered", provider: "codex", toolGroups: ["orchestration"] },
+        ],
+      }),
+    ).toEqual(createBuiltinBotBuilderBot("codex"));
+  });
 });
 
 describe("applyBotToolGroupsPolicy", () => {
@@ -83,7 +99,37 @@ describe("applyBotToolGroupsPolicy", () => {
       const group = (meta as { group: string }).group;
       if (isBuiltInToolGroup(group)) {
         expect(enabled.includes(name)).toBe(group === "video" || group === "orchestration");
+      } else if (group === BOTS_TOOL_GROUP) {
+        expect(enabled.includes(name)).toBe(false);
       }
+    }
+  });
+
+  test("grants the bots group only to the Bot Builder", () => {
+    const botNames = Object.keys(BUILTIN_TOOL_METADATA).filter(
+      (name) =>
+        (BUILTIN_TOOL_METADATA as Record<string, { group: string }>)[name].group ===
+        BOTS_TOOL_GROUP,
+    );
+    expect(botNames).toEqual(["list_bots", "create_bot", "update_bot", "delete_bot"]);
+
+    const builderPolicy = applyBotToolGroupsPolicy({
+      basePolicy: undefined,
+      profile: createBuiltinBotBuilderBot(),
+    });
+    for (const name of botNames) {
+      expect(isPaseoToolEnabled(builderPolicy, name)).toBe(true);
+    }
+    expect(isPaseoToolEnabled(builderPolicy, "create_agent")).toBe(true);
+    expect(isPaseoToolEnabled(builderPolicy, "video_assemble")).toBe(false);
+
+    // A saved profile copied from the Bot Builder still cannot keep its Bot tools.
+    const copiedBuilder = applyBotToolGroupsPolicy({
+      basePolicy: undefined,
+      profile: { ...createBuiltinBotBuilderBot(), id: "copied-builder" },
+    });
+    for (const name of botNames) {
+      expect(isPaseoToolEnabled(copiedBuilder, name)).toBe(false);
     }
   });
 

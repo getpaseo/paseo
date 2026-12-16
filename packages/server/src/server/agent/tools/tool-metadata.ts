@@ -53,6 +53,12 @@ export const BUILTIN_TOOL_METADATA = {
   browser_resize: { group: "browser", scope: "agent", permission: "workspace.write" },
   browser_close_tab: { group: "browser", scope: "agent", permission: "workspace.write" },
 
+  // Bot management (internal: only the locked Bot Builder runs these)
+  list_bots: { group: "bots", scope: "agent", permission: "daemon.read" },
+  create_bot: { group: "bots", scope: "agent", permission: "daemon.manage" },
+  update_bot: { group: "bots", scope: "agent", permission: "daemon.manage" },
+  delete_bot: { group: "bots", scope: "agent", permission: "daemon.manage" },
+
   // Video studio (deterministic HTML/CSS scene checks, keyframe extraction, MP4 rendering)
   video_check_scene: { group: "video", scope: "agent", permission: "workspace.read" },
   video_extract_keyframes: { group: "video", scope: "agent", permission: "workspace.write" },

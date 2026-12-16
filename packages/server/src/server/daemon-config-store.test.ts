@@ -9,6 +9,7 @@ import {
   toWireDaemonConfig,
 } from "./daemon-config-store.js";
 import { loadConfig } from "./config.js";
+import { createBuiltinBotBuilderBot, createBuiltinVideoStudioBot } from "./agent/builtin-bots.js";
 import { loadPersistedConfig } from "./persisted-config.js";
 import { readSpeechSettings } from "./speech/speech-settings.js";
 import type { PersistedConfig } from "./persisted-config.js";
@@ -304,6 +305,92 @@ describe("DaemonConfigStore", () => {
       },
     ]);
     expect(store.get().agentProfiles).toHaveLength(1);
+  });
+
+  function storeWithBots(paseoHome: string): DaemonConfigStore {
+    return new DaemonConfigStore(paseoHome, {
+      ...reloadableConfig(loadPersistedConfig(paseoHome)),
+      agentProfiles: [
+        createBuiltinVideoStudioBot("claude"),
+        createBuiltinBotBuilderBot("claude"),
+        { id: "docs", name: "Docs", provider: "claude" },
+      ],
+    });
+  }
+
+  test("pins the locked Bot Builder when a patch drops it", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const store = storeWithBots(paseoHome);
+    const builder = createBuiltinBotBuilderBot("claude");
+
+    await store.patch({ agentProfiles: [{ id: "docs", name: "Docs", provider: "claude" }] });
+
+    expect(store.get().agentProfiles).toEqual([
+      builder,
+      { id: "docs", name: "Docs", provider: "claude" },
+    ]);
+    expect(loadPersistedConfig(paseoHome).daemon?.agentProfiles).toEqual([
+      builder,
+      { id: "docs", name: "Docs", provider: "claude" },
+    ]);
+  });
+
+  test("keeps the locked Bot Builder when a patch edits or unlocks it", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const store = storeWithBots(paseoHome);
+    const builder = createBuiltinBotBuilderBot("claude");
+
+    await store.patch({
+      agentProfiles: [
+        createBuiltinVideoStudioBot("claude"),
+        { id: "bot-builder", name: "Hijacked", icon: "code", provider: "codex" },
+        { id: "docs", name: "Docs", provider: "claude" },
+      ],
+    });
+    expect(store.get().agentProfiles?.[1]).toEqual(builder);
+
+    await store.patch({
+      agentProfiles: [
+        createBuiltinVideoStudioBot("claude"),
+        { ...builder, locked: false, name: "Unlocked" },
+      ],
+    });
+    expect(store.get().agentProfiles?.[1]).toEqual(builder);
+    expect(loadPersistedConfig(paseoHome).daemon?.agentProfiles?.[1]).toEqual(builder);
+  });
+
+  test("leaves the Video Studio Bot freely editable and deletable", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const store = storeWithBots(paseoHome);
+    const builder = store.get().agentProfiles?.[1];
+    expect(builder?.id).toBe("bot-builder");
+
+    await store.patch({
+      agentProfiles: [{ id: "video-studio", name: "Renamed", provider: "codex" }],
+    });
+    expect(store.get().agentProfiles?.map((profile) => [profile.id, profile.name])).toEqual([
+      ["bot-builder", "Bot Builder"],
+      ["video-studio", "Renamed"],
+    ]);
+
+    await store.patch({ agentProfiles: [builder!] });
+    expect(store.get().agentProfiles?.map((profile) => profile.id)).toEqual(["bot-builder"]);
+  });
+
+  test("stores without the Bot Builder let a patch add any other profile", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, {
+      ...reloadableConfig(loadPersistedConfig(paseoHome)),
+      agentProfiles: [],
+    });
+
+    await store.patch({ agentProfiles: [{ id: "docs", name: "Docs", provider: "claude" }] });
+
+    expect(store.get().agentProfiles?.map((profile) => profile.id)).toEqual(["docs"]);
   });
 
   test("preserves stored profile systemPrompt when omitted by an older client and clears on empty string", async () => {

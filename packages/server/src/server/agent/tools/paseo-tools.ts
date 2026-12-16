@@ -28,6 +28,10 @@ import type { AgentManager, ManagedAgent } from "../agent-manager.js";
 import {
   AgentActiveTurnBehaviorSchema,
   AgentProfileSchema,
+  BUILTIN_BOT_BUILDER_ID,
+  BUNDLED_STUDIO_SKILLS,
+  BUILTIN_TOOL_GROUPS,
+  type AgentProfile,
   type DaemonPermission,
 } from "@getpaseo/protocol/messages";
 import type { DaemonConfigStore } from "../../daemon-config-store.js";
@@ -176,7 +180,7 @@ export interface PaseoToolHostDependencies {
   getDaemonTcpPort?: () => number | null;
   scheduleService?: ScheduleService | null;
   providerSnapshotManager: ProviderSnapshotManager;
-  daemonConfigStore?: Pick<DaemonConfigStore, "get">;
+  daemonConfigStore?: Pick<DaemonConfigStore, "get" | "patch">;
   github?: ForgeService;
   workspaceGitService?: Pick<
     WorkspaceGitService,
@@ -4138,6 +4142,215 @@ function createToolCatalog(
           features: featuresFromControls({ controls, options: effectiveOptions }),
         }),
       };
+    },
+  );
+
+  const botEditableInputSchema = {
+    id: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "id must be a lowercase kebab-case slug"),
+    name: z.string().trim().min(1).max(80).describe("Short title shown in the Bot picker."),
+    icon: z
+      .string()
+      .optional()
+      .describe("Icon key from the client registry, for example code, wrench, flask, or book."),
+    color: z.string().optional().describe("Optional identity color name."),
+    provider: z.string().trim().min(1).describe("Provider id from list_providers."),
+    model: z.string().optional().describe("Model id from list_models. Never invent one."),
+    modeId: z.string().optional().describe("Session mode id from inspect_provider."),
+    thinkingOptionId: z.string().optional().describe("Thinking option id from list_models."),
+    systemPrompt: z
+      .string()
+      .optional()
+      .describe("Creation-only system prompt applied when an agent starts from this Bot."),
+    toolGroups: z.array(z.enum(BUILTIN_TOOL_GROUPS)).optional(),
+    skills: z
+      .array(z.string())
+      .optional()
+      .describe(
+        `Bundled skill names (${BUNDLED_STUDIO_SKILLS.join(", ")}) only for video, motion, or talkcraft work.`,
+      ),
+    skillInstructions: z
+      .string()
+      .optional()
+      .describe("Structured, self-contained SOP markdown for the Bot."),
+    placeholder: z.string().optional().describe("One-sentence composer hint for this Bot."),
+    notes: z.string().optional().describe("One sentence on when to use this Bot."),
+  };
+  const botIdInputSchema = {
+    id: z.string().trim().min(1).describe("Id of the Bot to change."),
+  };
+  const botCreateInputSchema = z.object(botEditableInputSchema);
+  const botUpdateInputSchema = botCreateInputSchema.partial().required({ id: true });
+  const botIdOnlySchema = z.object(botIdInputSchema);
+  type BotCreateInput = z.infer<typeof botCreateInputSchema>;
+  type BotUpdateInput = z.infer<typeof botUpdateInputSchema>;
+  type BotIdInput = z.infer<typeof botIdOnlySchema>;
+
+  function requireConfigStore(): Pick<DaemonConfigStore, "get" | "patch"> {
+    if (!daemonConfigStore) throw new Error("Bot management is unavailable on this daemon");
+    return daemonConfigStore;
+  }
+
+  function readBots(): AgentProfile[] {
+    return daemonConfigStore?.get().agentProfiles ?? [];
+  }
+
+  function rejectLockedBot(bot: AgentProfile | undefined): asserts bot is AgentProfile {
+    if (!bot)
+      throw new PaseoToolInputError("No Bot has that id. Call list_bots to see saved Bots.");
+    if (bot.id === BUILTIN_BOT_BUILDER_ID || bot.locked === true) {
+      throw new PaseoToolInputError(
+        `Bot '${bot.id}' is a locked built-in Bot and cannot be modified or deleted.`,
+      );
+    }
+  }
+
+  /** Only the fields the caller named, so an update never clears what it did not mention. */
+  function botFieldPatch(input: BotUpdateInput): Partial<AgentProfile> {
+    const { id: _id, ...fields } = input;
+    const patch: Partial<AgentProfile> = {};
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== undefined) Object.assign(patch, { [key]: value });
+    }
+    return patch;
+  }
+
+  function toSavedBot(input: BotCreateInput): AgentProfile {
+    const skillInstructions = input.skillInstructions?.trim();
+    const notes = input.notes?.trim();
+    const placeholder = input.placeholder?.trim();
+    return {
+      id: input.id,
+      name: input.name,
+      provider: input.provider,
+      ...(input.icon ? { icon: input.icon } : {}),
+      ...(input.color ? { color: input.color } : {}),
+      ...(input.model ? { model: input.model } : {}),
+      ...(input.modeId ? { modeId: input.modeId } : {}),
+      ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
+      ...(input.systemPrompt ? { systemPrompt: input.systemPrompt } : {}),
+      ...(input.toolGroups ? { toolGroups: input.toolGroups } : {}),
+      skills: input.skills ?? [],
+      ...(skillInstructions ? { skillInstructions } : {}),
+      ...(placeholder ? { placeholder } : {}),
+      ...(notes ? { notes } : {}),
+      isBuiltin: false,
+      locked: false,
+    };
+  }
+
+  registerTool(
+    "list_bots",
+    {
+      title: "List bots",
+      description:
+        "List every saved Bot (agent profile) with the bundled skill names and tool groups available " +
+        "for designing one. Read the ids and notes to pick, inspect, or refine a Bot.",
+      inputSchema: {},
+      outputSchema: {
+        bots: z.array(AgentProfileSchema),
+        bundledSkills: z.array(z.string()),
+        toolGroups: z.array(z.string()),
+      },
+    },
+    async () => {
+      const output = {
+        bots: readBots(),
+        bundledSkills: [...BUNDLED_STUDIO_SKILLS],
+        toolGroups: [...BUILTIN_TOOL_GROUPS],
+      };
+      return { content: [], structuredContent: ensureValidJson(output) };
+    },
+  );
+
+  registerTool(
+    "create_bot",
+    {
+      title: "Create bot",
+      description:
+        "Create and save a new Bot (agent profile). Call list_bots, list_providers, and list_models " +
+        "first so the id is unique and the provider and model are real. Use a unique lowercase " +
+        "kebab-case id, never bot-builder or none.",
+      inputSchema: botCreateInputSchema,
+      outputSchema: { bot: AgentProfileSchema },
+    },
+    async (input: BotCreateInput) => {
+      const store = requireConfigStore();
+      if (input.id === BUILTIN_BOT_BUILDER_ID || input.id === "none") {
+        throw new PaseoToolInputError(`Bot id '${input.id}' is reserved. Choose another id.`);
+      }
+      const bots = readBots();
+      if (bots.some((bot) => bot.id === input.id)) {
+        throw new PaseoToolInputError(
+          `A Bot with id '${input.id}' already exists. Use update_bot to change it.`,
+        );
+      }
+      if (!input.name.trim()) throw new PaseoToolInputError("Bot name is required");
+      if (!input.provider.trim()) throw new PaseoToolInputError("Bot provider is required");
+      const bot = toSavedBot(input);
+      const next = [...bots, bot];
+      await store.patch({ agentProfiles: next });
+      const saved = store.get().agentProfiles?.find((profile) => profile.id === bot.id) ?? bot;
+      return { content: [], structuredContent: ensureValidJson({ bot: saved }) };
+    },
+  );
+
+  registerTool(
+    "update_bot",
+    {
+      title: "Update bot",
+      description:
+        "Update fields of an existing unlocked Bot. Locked built-in Bots, including bot-builder, " +
+        "cannot be edited. Omit fields you do not want to change.",
+      inputSchema: botUpdateInputSchema,
+      outputSchema: { bot: AgentProfileSchema },
+    },
+    async (input: BotUpdateInput) => {
+      const store = requireConfigStore();
+      const bots = readBots();
+      const existing = bots.find((bot) => bot.id === input.id);
+      rejectLockedBot(existing);
+      if (input.name !== undefined && !input.name.trim()) {
+        throw new PaseoToolInputError("Bot name is required");
+      }
+      if (input.provider !== undefined && !input.provider.trim()) {
+        throw new PaseoToolInputError("Bot provider is required");
+      }
+      const updated: AgentProfile = {
+        ...existing,
+        ...botFieldPatch(input),
+        isBuiltin: false,
+        locked: false,
+      };
+      const next = bots.map((bot) => (bot.id === existing.id ? updated : bot));
+      await store.patch({ agentProfiles: next });
+      const saved =
+        store.get().agentProfiles?.find((profile) => profile.id === existing.id) ?? updated;
+      return { content: [], structuredContent: ensureValidJson({ bot: saved }) };
+    },
+  );
+
+  registerTool(
+    "delete_bot",
+    {
+      title: "Delete bot",
+      description:
+        "Delete an existing unlocked Bot by id. Locked built-in Bots, including bot-builder, cannot be deleted.",
+      inputSchema: botIdInputSchema,
+      outputSchema: { deleted: z.string() },
+    },
+    async ({ id }: BotIdInput) => {
+      const store = requireConfigStore();
+      const bots = readBots();
+      const existing = bots.find((bot) => bot.id === id);
+      rejectLockedBot(existing);
+      const next = bots.filter((bot) => bot.id !== existing.id);
+      await store.patch({ agentProfiles: next });
+      return { content: [], structuredContent: ensureValidJson({ deleted: existing.id }) };
     },
   );
 

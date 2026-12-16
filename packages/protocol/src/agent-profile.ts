@@ -4,6 +4,9 @@ import { BUILTIN_TOOL_GROUPS } from "./tool-groups.js";
 /** Id of the built-in Video Studio Bot preset. */
 export const BUILTIN_VIDEO_BOT_ID = "video-studio";
 
+/** Id of the built-in, locked Bot Builder that designs and registers other Bots. */
+export const BUILTIN_BOT_BUILDER_ID = "bot-builder";
+
 /** Studio skill directories Paseo bundles and enables on the built-in Video Studio Bot. */
 export const BUNDLED_STUDIO_SKILLS = [
   "video-studio",
@@ -41,6 +44,8 @@ export const AgentProfileSchema = z
     notes: z.string().optional(),
     /** Marks a built-in Bot preset shipped with Paseo, such as `video-studio`. */
     isBuiltin: z.boolean().optional(),
+    /** Marks an immutable built-in Bot definition such as `bot-builder`. */
+    locked: z.boolean().optional(),
     /** Bundled built-in skill directory names enabled for this Bot. */
     skills: z.array(z.string()).optional(),
     /** Inline built-in skill/SOP markdown for user-created Bots. */

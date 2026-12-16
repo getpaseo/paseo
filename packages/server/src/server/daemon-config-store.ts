@@ -18,6 +18,7 @@ import {
   withLegacyProfileFeatureValues,
 } from "./agent/option-controls.js";
 import type { AgentProfile } from "@getpaseo/protocol/agent-profile";
+import { BUILTIN_BOT_BUILDER_ID } from "@getpaseo/protocol/agent-profile";
 import {
   MutableDaemonConfigSchema,
   MutableDaemonConfigPatchSchema,
@@ -309,6 +310,22 @@ function foldConfigProfiles<T extends { agentProfiles?: AgentProfile[] }>(input:
       }
     }),
   };
+}
+
+/**
+ * Keeps the locked Bot Builder exactly as the store holds it. An incoming patch may not delete,
+ * rename, or edit it, whether the edit targets its own entry or adds the id again as an unlocked
+ * Bot. Every other profile passes through untouched, Video Studio included.
+ */
+function pinLockedProfiles(
+  incoming: readonly AgentProfile[],
+  held: readonly AgentProfile[] | undefined,
+): AgentProfile[] {
+  const canonical = held?.find((profile) => profile.id === BUILTIN_BOT_BUILDER_ID);
+  if (!canonical) return [...incoming];
+  const at = incoming.findIndex((profile) => profile.id === BUILTIN_BOT_BUILDER_ID);
+  if (at === -1) return [canonical, ...incoming];
+  return incoming.map((profile, index) => (index === at ? canonical : profile));
 }
 
 /** The config API boundary: the unchanged app reads profile options from `featureValues`. */
@@ -748,7 +765,14 @@ export class DaemonConfigStore {
     parsedPatch: SupportedMutableConfigPatch,
   ): Promise<MutableDaemonConfig> {
     this.assertLaunchOverridesAllow(parsedPatch);
-    const patch = this.foldPatchProfiles(parsedPatch);
+    const foldedPatch = this.foldPatchProfiles(parsedPatch);
+    const patch =
+      foldedPatch.agentProfiles === undefined
+        ? foldedPatch
+        : {
+            ...foldedPatch,
+            agentProfiles: pinLockedProfiles(foldedPatch.agentProfiles, this.current.agentProfiles),
+          };
     const merged = this.mergeSupportedPatch(patch);
     const next = this.projectMergedConfig(merged, patch);
     const configChanged = !isEqualValue(this.current, next);

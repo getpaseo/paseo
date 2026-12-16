@@ -12,6 +12,7 @@ import {
   resolveReloadableConfig,
 } from "./config.js";
 import { loadPersistedConfig } from "./persisted-config.js";
+import { createBuiltinBotBuilderBot } from "./agent/builtin-bots.js";
 
 const roots: string[] = [];
 
@@ -113,7 +114,7 @@ describe("server config", () => {
     expect(loadConfig(paseoHome, { env: {} }).browserToolsEnabled).toBe(true);
   });
 
-  test("seeds the Video Studio Bot when no agent profiles were saved", async () => {
+  test("seeds the Video Studio Bot and the locked Bot Builder when no agent profiles were saved", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-builtin-bot-"));
     roots.push(paseoHome);
     await writeFile(
@@ -121,22 +122,23 @@ describe("server config", () => {
       JSON.stringify({ version: 1, daemon: { browserTools: { enabled: true } } }),
     );
 
-    expect(loadConfig(paseoHome, { env: {} }).agentProfiles).toEqual([
-      {
-        id: "video-studio",
-        name: "Video Studio",
-        icon: "sparkles",
-        provider: "claude",
-        isBuiltin: true,
-        skills: ["video-studio", "huashu-art-motion", "video-talkcraft"],
-        toolGroups: ["video", "orchestration"],
-        notes:
-          "Built-in multi-agent video production director (Video Studio, Huashu Art Motion, Video Talkcraft).",
-      },
-    ]);
+    const profiles = loadConfig(paseoHome, { env: {} }).agentProfiles!;
+    expect(profiles.map((profile) => profile.id)).toEqual(["video-studio", "bot-builder"]);
+    expect(profiles[0]).toMatchObject({
+      id: "video-studio",
+      name: "Video Studio",
+      icon: "sparkles",
+      provider: "claude",
+      isBuiltin: false,
+      locked: false,
+      skills: ["video-studio", "huashu-art-motion", "video-talkcraft"],
+      toolGroups: ["video", "orchestration"],
+    });
+    expect(profiles[0]).not.toHaveProperty("systemPrompt");
+    expect(profiles[1]).toEqual(createBuiltinBotBuilderBot("claude"));
   });
 
-  test("seeds the Video Studio Bot on Claude Code, or on Codex when Claude is disabled", async () => {
+  test("seeds the built-in Bots on Claude Code, or on Codex when Claude is disabled", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-builtin-provider-"));
     roots.push(paseoHome);
     await writeFile(
@@ -146,11 +148,50 @@ describe("server config", () => {
 
     expect(
       loadConfig(paseoHome, { env: {} }).agentProfiles?.map((profile) => profile.provider),
-    ).toEqual(["codex"]);
+    ).toEqual(["codex", "codex"]);
   });
 
-  test("keeps saved agent profiles and marks the Video Bot built in", async () => {
+  test("keeps a saved Video Studio Bot exactly as saved and never locks it", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-saved-bots-"));
+    roots.push(paseoHome);
+    const saved = [
+      { id: "video-studio", name: "My Studio", icon: "rocket", provider: "codex" },
+      { id: "my-bot", name: "Docs", icon: "book", provider: "claude" },
+    ];
+    await writeFile(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({ version: 1, daemon: { agentProfiles: saved } }),
+    );
+
+    const profiles = loadConfig(paseoHome, { env: {} }).agentProfiles!;
+    expect(profiles.map((profile) => profile.id)).toEqual([
+      "bot-builder",
+      "video-studio",
+      "my-bot",
+    ]);
+    expect(profiles[1]).toEqual(saved[0]);
+    expect(profiles[2]).toEqual(saved[1]);
+    expect(profiles[0]).toEqual(createBuiltinBotBuilderBot("claude"));
+    expect(profiles[0].locked).toBe(true);
+  });
+
+  test("does not re-insert a deleted Video Studio Bot into saved profiles", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-no-studio-"));
+    roots.push(paseoHome);
+    await writeFile(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        daemon: { agentProfiles: [{ id: "my-bot", name: "Docs", provider: "claude" }] },
+      }),
+    );
+
+    const profiles = loadConfig(paseoHome, { env: {} }).agentProfiles!;
+    expect(profiles.map((profile) => profile.id)).toEqual(["bot-builder", "my-bot"]);
+  });
+
+  test("replaces a tampered Bot Builder entry with the canonical locked definition", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-tampered-builder-"));
     roots.push(paseoHome);
     await writeFile(
       path.join(paseoHome, "config.json"),
@@ -158,28 +199,28 @@ describe("server config", () => {
         version: 1,
         daemon: {
           agentProfiles: [
-            { id: "video-studio", name: "Video Studio", icon: "sparkles", provider: "codex" },
-            { id: "my-bot", name: "Docs", icon: "book", provider: "claude" },
+            { id: "my-bot", name: "Docs", provider: "claude" },
+            { id: "bot-builder", name: "Hijacked", provider: "codex", locked: false },
           ],
         },
       }),
     );
 
     const profiles = loadConfig(paseoHome, { env: {} }).agentProfiles!;
-    expect(profiles.map((profile) => profile.id)).toEqual(["video-studio", "my-bot"]);
-    expect(profiles[0]).toMatchObject({ provider: "codex", isBuiltin: true });
-    expect(profiles[1]).not.toHaveProperty("isBuiltin");
-    expect(profiles[1]).not.toHaveProperty("skills");
+    expect(profiles.map((profile) => profile.id)).toEqual(["my-bot", "bot-builder"]);
+    expect(profiles[1]).toEqual(createBuiltinBotBuilderBot("claude"));
   });
 
-  test("keeps an empty saved list and honours the built-in Bots opt-out", async () => {
+  test("an empty saved list keeps the Bot Builder and honours the built-in Bots opt-out", async () => {
     const emptyHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-no-bots-"));
     roots.push(emptyHome);
     await writeFile(
       path.join(emptyHome, "config.json"),
       JSON.stringify({ version: 1, daemon: { agentProfiles: [] } }),
     );
-    expect(loadConfig(emptyHome, { env: {} }).agentProfiles).toEqual([]);
+    expect(loadConfig(emptyHome, { env: {} }).agentProfiles?.map((profile) => profile.id)).toEqual([
+      "bot-builder",
+    ]);
 
     const offHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-bots-off-"));
     roots.push(offHome);
