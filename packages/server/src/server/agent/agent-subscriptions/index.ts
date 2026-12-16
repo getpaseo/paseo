@@ -656,19 +656,17 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     reason: AgentSubscriptionReceiptReason,
     messageId: string,
   ): Promise<void> {
-    watch.record.lastNotifiedTurnId = token;
-    const hiddenFromDiscovery = async (
-      agentId: string,
-      targetServerId: string | null,
-    ): Promise<boolean> => {
-      if (targetServerId !== null) return true;
+    const localHidden = async (agentId: string): Promise<boolean> => {
       if (!deps.isInternal) return false;
       return (await deps.isInternal(agentId)) !== false;
     };
-    const [subscriberInternal, targetInternal] = await Promise.all([
-      hiddenFromDiscovery(watch.record.subscriberAgentId, null),
-      hiddenFromDiscovery(watch.record.targetAgentId, watch.record.targetServerId),
-    ]);
+    const subscriberInternal = await localHidden(watch.record.subscriberAgentId);
+    let targetInternal = true;
+    if (watch.record.targetServerId === null) {
+      targetInternal = await localHidden(watch.record.targetAgentId);
+    } else if (watch.remoteSnapshot) {
+      targetInternal = watch.remoteSnapshot.internal === true;
+    }
     await deps.store.recordReceipt({
       subscriptionId: watch.record.id,
       subscriberAgentId: watch.record.subscriberAgentId,
@@ -680,6 +678,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       subscriberInternal,
       targetInternal,
     });
+    watch.record.lastNotifiedTurnId = token;
   }
 
   async function runWatch(watch: Watch): Promise<void> {

@@ -220,9 +220,9 @@ subscription removal, and is pruned on write and excluded from reads after 30 da
 read receipts with
 `agents.listAgentFinishReceipts({ subscriberAgentId?, targetAgentId?, serverId?, turnId?, limit?, offset? })`,
 which maps to the `agent.finish_receipts.list.request` WebSocket message and returns
-`{ receipts, hasMore }`; internal agents are omitted. A client can therefore confirm whether a
-specific settled turn was delivered to a specific recipient instead of inferring it from an active
-subscription watch.
+`{ receipts, hasMore }`; internal agents, unknown-visibility agents, and remote targets without a
+visible remote snapshot are omitted. A client can therefore confirm whether a specific settled turn
+was delivered to a specific recipient instead of inferring it from an active subscription watch.
 
 Bootstrap restores subscriptions after repairing stale running records to `closed` and before opening
 ingress. Restart reconciliation checks `lastNotifiedTurnId` so an already-reported settled turn does

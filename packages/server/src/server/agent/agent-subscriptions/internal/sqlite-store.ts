@@ -298,11 +298,12 @@ export function createSqliteAgentSubscriptionStore(
         if (existing) {
           const subscriberInternal = input.subscriberInternal ?? false;
           const targetInternal = input.targetInternal ?? false;
+          const deliveredAt = existing.message_id === input.messageId ? existing.delivered_at : now;
           sql.run(
             "UPDATE agent_subscription_receipts SET message_id = ?, delivered_at = ?, " +
               "subscriber_internal = ?, target_internal = ? WHERE id = ?",
             input.messageId,
-            now,
+            deliveredAt,
             subscriberInternal ? 1 : 0,
             targetInternal ? 1 : 0,
             existing.id,
@@ -310,7 +311,7 @@ export function createSqliteAgentSubscriptionStore(
           return deserializeReceiptRow({
             ...existing,
             message_id: input.messageId,
-            delivered_at: now,
+            delivered_at: deliveredAt,
             subscriber_internal: subscriberInternal ? 1 : 0,
             target_internal: targetInternal ? 1 : 0,
           });

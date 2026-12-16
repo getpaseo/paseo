@@ -131,6 +131,7 @@ export function createMemoryAgentSubscriptionStore(): AgentSubscriptionStore {
       }
       const key = receiptKey(input);
       const existingId = receiptIdByKey.get(key);
+      const existing = existingId ? receiptsById.get(existingId) : undefined;
       const receipt: AgentSubscriptionReceipt = {
         id: existingId ?? randomUUID(),
         subscriberAgentId: input.subscriberAgentId,
@@ -139,7 +140,8 @@ export function createMemoryAgentSubscriptionStore(): AgentSubscriptionStore {
         turnId: input.turnId,
         reason: input.reason,
         messageId: input.messageId,
-        deliveredAt: now,
+        deliveredAt:
+          existing && existing.messageId === input.messageId ? existing.deliveredAt : now,
         subscriberInternal: input.subscriberInternal ?? false,
         targetInternal: input.targetInternal ?? false,
       };
