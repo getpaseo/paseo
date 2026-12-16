@@ -1,5 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
+import { routeWithoutWorkspaceTab } from "./route-assertions";
 
 const ROOT_LAYOUT_SELECTOR = '[data-testid="wide-shell"]';
 const ROOT_LAYOUT_MARKER_ATTR = "data-e2e-root-marker";
@@ -85,9 +86,7 @@ export async function expectRouteStaysOnWorkspace(
   const deadline = Date.now() + observeMs;
 
   while (Date.now() < deadline) {
-    const current = new URL(page.url());
-    const route = `${current.pathname}${current.search}`;
-    expect(route).toBe(expectedRoute);
+    expect(routeWithoutWorkspaceTab(page.url())).toBe(expectedRoute);
     await page.waitForTimeout(100);
   }
 }

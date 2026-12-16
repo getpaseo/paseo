@@ -198,6 +198,10 @@ export interface SeedDaemonClient {
     agentId: string,
     timeout?: number,
   ): Promise<{ status: string; final?: { lastError?: string | null } | null }>;
+  /** Every prompt's timeline position, oldest first. */
+  listAgentTimelinePrompts(
+    agentId: string,
+  ): Promise<{ epoch: string; prompts: Array<{ seq: number }> }>;
   archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
   refreshAgent(agentId: string): Promise<unknown>;
   fetchAgent(options: { agentId: string }): Promise<{

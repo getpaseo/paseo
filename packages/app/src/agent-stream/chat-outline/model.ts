@@ -274,7 +274,7 @@ export function promptTickMagnification(slotDistance: number): number {
  * so a prompt outside the loaded window still lights up while its turn is on screen.
  */
 export function resolveActivePromptSeq(
-  prompts: readonly ChatOutlinePrompt[],
+  prompts: readonly Pick<ChatOutlinePrompt, "seq">[],
   anchorSeq: number | null,
 ): number | null {
   if (anchorSeq === null) {

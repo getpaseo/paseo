@@ -6,6 +6,7 @@ import { waitForTabBar, expectAgentTabActive } from "../support/helpers/launcher
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { openSettingsSection } from "../support/helpers/settings";
+import { expectAppRoute } from "../support/helpers/route-assertions";
 
 async function pressSettingsToggleShortcut(page: import("@playwright/test").Page) {
   const modifier = process.platform === "darwin" ? "Meta" : "Control";
@@ -162,7 +163,10 @@ test.describe("Settings toggle tab regression", () => {
       await expectSendBehavior(page, "interrupt");
 
       await pressSettingsToggleShortcut(page);
-      await expect(page).toHaveURL(buildHostWorkspaceRoute(serverId, workspace.workspaceId));
+      await expectAppRoute(
+        page,
+        `${buildHostWorkspaceRoute(serverId, workspace.workspaceId)}?agent=${secondAgent.id}`,
+      );
       await waitForTabBar(page);
       await expectAgentTabActive(page, secondAgent.id);
 
