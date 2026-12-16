@@ -13,6 +13,8 @@ import type { OmpUsagePollScheduler } from "./usage-poller.js";
 import { resolveOmpProviderOptions } from "./provider-config.js";
 import { OmpRuntimeEventSchema, OmpSessionStateSchema } from "./rpc-types.js";
 import { OmpHarness } from "./test-utils/omp-harness.js";
+import { AgentManager } from "../../agent-manager.js";
+import { AgentStorage } from "../../agent-storage.js";
 import { OmpAgentClient } from "./agent.js";
 import { FakeOmp } from "./test-utils/fake-omp.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
@@ -3073,3 +3075,142 @@ test("OMP resolves configured command and env for usage discovery and sessions",
     },
   });
 });
+
+test.each([
+  {
+    label: "leading title record",
+    records: [
+      {
+        type: "title",
+        v: 1,
+        title: "Release checklist",
+        updatedAt: "2026-06-09T00:00:00.000Z",
+      },
+    ],
+    prompt: "Check the build",
+    trailing: [],
+    expected: "Release checklist",
+  },
+  {
+    label: "session_info name record",
+    records: [],
+    prompt: "Check the build",
+    trailing: [
+      {
+        type: "session_info",
+        id: "name-1",
+        parentId: "user-1",
+        timestamp: "2026-06-09T00:00:02.000Z",
+        name: "Release audit",
+      },
+    ],
+    expected: "Release audit",
+  },
+  {
+    label: "later session_info rename overrides initial title",
+    records: [
+      {
+        type: "title",
+        v: 1,
+        title: "Release checklist",
+        updatedAt: "2026-06-09T00:00:00.000Z",
+      },
+    ],
+    prompt: "Check the build",
+    trailing: [
+      {
+        type: "session_info",
+        id: "name-1",
+        parentId: "user-1",
+        timestamp: "2026-06-09T00:00:02.000Z",
+        name: "Release audit",
+      },
+    ],
+    expected: "Release audit",
+  },
+  {
+    label: "explicit title without user prompt",
+    records: [
+      {
+        type: "title",
+        v: 1,
+        title: "Release checklist",
+        updatedAt: "2026-06-09T00:00:00.000Z",
+      },
+    ],
+    prompt: null,
+    trailing: [],
+    expected: "Release checklist",
+  },
+  {
+    label: "unnamed session falls back to first prompt",
+    records: [],
+    prompt: "Check the build",
+    trailing: [],
+    expected: "Check the build",
+  },
+])(
+  "OMP import preserves explicit session title and retains local renames on reload: $label",
+  async ({ records, prompt, trailing, expected }) => {
+    const workdir = await mkdtemp(path.join(tmpdir(), "paseo-omp-import-title-"));
+    onTestFinished(() => rm(workdir, { recursive: true, force: true }));
+    const sessionsDir = path.join(workdir, "sessions");
+    await mkdir(sessionsDir, { recursive: true });
+    const timestamp = "2026-06-09T00:00:00.000Z";
+    const sessionFile = path.join(sessionsDir, "2026-06-09T00-00-00_omp-session-1.jsonl");
+    const lines = [
+      ...records,
+      { type: "session", version: 3, id: "omp-session-1", timestamp, cwd: workdir },
+      ...(prompt
+        ? [
+            {
+              type: "message",
+              id: "user-1",
+              parentId: null,
+              timestamp,
+              message: { role: "user", content: [{ type: "text", text: prompt }] },
+            },
+          ]
+        : []),
+      ...trailing,
+    ];
+    await writeFile(sessionFile, `${lines.map((row) => JSON.stringify(row)).join("\n")}\n`);
+
+    const logger = createTestLogger();
+    const omp = new OmpAgentClient({
+      logger,
+      runtime: new FakeOmp(),
+      runtimeSettings: {
+        command: { mode: "replace", argv: [process.execPath] },
+        env: { PI_CODING_AGENT_DIR: workdir },
+      },
+    });
+    const registry = new AgentStorage(path.join(workdir, "agents"), logger);
+    const manager = new AgentManager({ clients: { omp }, registry, logger });
+
+    const [listed] = await omp.listImportableSessions({
+      cwd: workdir,
+      providerOptions: { sessionDir: sessionsDir },
+    });
+    expect(listed?.providerHandleId).toBe(sessionFile);
+
+    const imported = await manager.importProviderSession({
+      provider: "omp",
+      providerHandleId: sessionFile,
+      cwd: workdir,
+      workspaceId: "ws-omp-import-title",
+      providerOptions: { sessionDir: sessionsDir },
+    });
+    onTestFinished(async () => {
+      await manager.closeAgent(imported.id);
+      await manager.flush();
+      await registry.flush();
+    });
+
+    expect((await registry.get(imported.id))?.title).toBe(expected);
+
+    await manager.setTitle(imported.id, "Renamed in Paseo");
+    await manager.reloadAgentSession(imported.id);
+    expect((await registry.get(imported.id))?.title).toBe("Renamed in Paseo");
+  },
+);
