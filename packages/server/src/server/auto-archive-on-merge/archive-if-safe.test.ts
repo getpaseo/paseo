@@ -6,6 +6,7 @@ import type { Logger } from "pino";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import { createTestProjectConfigStore } from "../../test-utils/project-config-store.js";
 import {
   archiveIfSafe,
   type ArchiveIfSafeDependencies,
@@ -98,6 +99,7 @@ function createHarness(overrides?: {
       get: () => ({ autoArchiveAfterMerge: true }),
     } as unknown as AutoArchiveArchiveOptions["daemonConfigStore"],
     workspaceGitService,
+    projectConfigStore: createTestProjectConfigStore(),
     github: {} as AutoArchiveArchiveOptions["github"],
     agentManager: {} as AutoArchiveArchiveOptions["agentManager"],
     agentStorage: {} as AutoArchiveArchiveOptions["agentStorage"],
@@ -118,6 +120,8 @@ function createHarness(overrides?: {
     overrides?.archiveByScope ??
       (async () =>
         ({
+          status: "archived",
+          archivedAt: "2026-12-15T00:00:00.000Z",
           archivedAgentIds: [],
           archivedWorkspaceIds: [],
           removedDirectory: false,
@@ -295,6 +299,7 @@ function createRealOutcomeHarness(input: {
           },
         }) satisfies WorkspaceGitRuntimeSnapshot,
     } as unknown as AutoArchiveArchiveOptions["workspaceGitService"],
+    projectConfigStore: createTestProjectConfigStore(),
     github: createGitHubServiceStub(),
     agentManager: {
       listAgents: () => [],
@@ -695,5 +700,30 @@ describe("archiveIfSafe", () => {
     expect(archivedWorkspaceIds.has(workspaceId)).toBe(true);
     expect(existsSync(worktree.worktreePath)).toBe(false);
     expect(existsSync(marker)).toBe(false);
+  });
+
+  test("leaves the workspace active and logs warnings when archiveByScope is blocked", async () => {
+    const warnings = [
+      {
+        code: "agents.running",
+        params: { count: 1 },
+        message: "1 agent is still running and will be stopped.",
+      },
+    ];
+    const harness = createHarness({
+      archiveByScope: async () => ({ status: "blocked", warnings }),
+    });
+
+    await runArchiveIfSafe(harness);
+
+    expect(harness.deps.archiveByScope).toHaveBeenCalledTimes(1);
+    expect(harness.log.info).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceId: "ws-auto-archive", warnings }),
+      "Skipped auto-archive after PR merge because archive checks returned warnings",
+    );
+    expect(harness.log.info).not.toHaveBeenCalledWith(
+      expect.anything(),
+      "Auto-archived worktree after PR merge",
+    );
   });
 });

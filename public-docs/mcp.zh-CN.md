@@ -22,6 +22,8 @@ nav: MCP 参考
 
 根据 Provider 的不同，Paseo 通过其原生工具接口或 MCP 提供工具，能力是相同的。修改工具设置后，请启动新的 Agent 或重新加载已有的 Agent。
 
+对于 Claude，Paseo 通过 Claude Agent SDK 在进程内提供内置工具，因此旧版 Claude Code 无需额外配置即可使用。由 Paseo 注入的外部 HTTP 或 stdio MCP 服务器（例如自定义或插件 MCP 服务器）要求 Claude Code `2.1.326` 或更高版本；在旧版二进制文件上，Paseo 会在会话中发出警告并跳过这些外部服务器，同时继续保留 Paseo 内置工具以及 Claude Code 自身的 `.mcp.json`。
+
 如果没有 `daemon.tools`，Paseo 会读取旧的 `daemon.mcp.injectIntoAgents` 和 `daemon.browserTools.enabled` 设置。
 
 ## 按 Provider 限制 Paseo 工具 {#limit-paseo-tools-by-provider}
@@ -72,12 +74,18 @@ nav: MCP 参考
 
 ## 连接其他 MCP 客户端 {#connect-other-mcp-clients}
 
-MCP 服务器通过 HTTP 为 Paseo 之外的客户端提供相同的顶层工具，例如 Claude Code、Codex、Cursor 或脚本。它默认关闭。
+MCP 服务器通过 HTTP 为 Paseo 之外的客户端提供相同的顶层工具，例如 Claude Code、Codex、Cursor、Hermes Agent 或脚本。它默认关闭。
 
 1. 在应用中打开 **设置 → 主机 → MCP 服务器**，开启 **启用 MCP 服务器**。
-2. 选择 **连接应用**，然后选择客户端。设置指南会创建令牌，并显示已填入令牌的命令或配置项。
+2. 选择 **连接客户端**，然后选择客户端。设置指南会显示 MCP URL、命令或配置项，以及该客户端自己的 MCP 文档链接。开启 **Bearer 令牌** 时，它会创建令牌并自动填入。
 
-服务器挂载在 daemon 的 HTTP 地址 `/mcp` 上（默认为 `http://127.0.0.1:6767/mcp`）。在 daemon 端口上，`/mcp/agents` 作为 `/mcp` 的别名提供相同的认证与工具，以兼容已有客户端配置。使用 **隧道** 添加公网 HTTPS 地址；如果你自己的反向代理转发到 daemon，请设置 **公共 URL**。如果反向代理转发自身的 `Host` 请求头，请在 `config.json` 的 `daemon.hostnames` 中添加该主机名。隧道仅暴露 `/mcp`，并且需要开启令牌认证。
+服务器挂载在 daemon 的 HTTP 地址 `/mcp` 上（默认为 `http://127.0.0.1:6767/mcp`）。在 daemon 端口上，`/mcp/agents` 作为 `/mcp` 的别名提供相同的认证与工具，以兼容已有客户端配置。
+
+**URL** 列出所有能访问服务器的地址，每个地址都可以 **复制**：
+
+- 本机和当前网络上的地址。
+- **隧道**，一个公网 HTTPS 地址。选择 **添加隧道** 并选择提供方。URL 就绪之前，该行显示 **正在连接...**。隧道无法打开时，该行显示提供方的错误和 **重试**。隧道仅暴露 MCP 服务器，并且需要开启 **Bearer 令牌** 或 **OAuth**。
+- **自定义 URL**，用于转发到 daemon 的你自己的反向代理。如果反向代理转发自身的 `Host` 请求头，请在 `config.json` 的 `daemon.hostnames` 中添加该主机名。
 
 客户端只能看到其访问权限允许的工具：
 
@@ -91,7 +99,7 @@ MCP 服务器通过 HTTP 为 Paseo 之外的客户端提供相同的顶层工具
 
 ### 令牌 {#tokens}
 
-**要求令牌** 默认开启。每个客户端发送在 Paseo 中创建的令牌 `Authorization: Bearer <token>`，并获得该令牌的访问权限。Paseo 只显示一次令牌，并只保存其哈希。**撤销** 会在下一次请求时终止该令牌的访问。
+**Bearer 令牌** 默认开启。每个客户端发送在 Paseo 中创建的令牌 `Authorization: Bearer <token>`，并获得该令牌的访问权限。Paseo 只显示一次令牌，并只保存其哈希。**撤销** 会在下一次请求时终止该令牌的访问。
 
 Claude Code：
 
@@ -108,7 +116,21 @@ codex mcp add paseo --url http://127.0.0.1:6767/mcp --bearer-token-env-var PASEO
 
 也请在 shell 配置文件中设置 `PASEO_MCP_TOKEN`。缺少该变量时，Codex 只会报告 `MCP server unavailable … initialization failed`。
 
-关闭 **要求令牌** 后，任何能访问 MCP URL 的客户端，无论是否带令牌，都获得 **默认访问权限**。令牌既不会扩大也不会缩小该权限。**默认访问权限** 初始为无，不暴露任何工具。关闭 **要求令牌** 时无法使用隧道。
+### OAuth {#oauth}
+
+对于通过登录而不是发送你粘贴的令牌来连接的客户端，例如 Claude、ChatGPT、Poke 和 Grok，请开启 **OAuth**。它可以与 **Bearer 令牌** 同时开启，也可以单独开启。
+
+1. 在应用中添加 MCP URL。应用会在浏览器中打开 Paseo 登录页面，页面上显示一个代码。
+2. Paseo 会在连接到该主机的每台设备上请你批准这次登录。确认显示的代码相同，选择访问权限，然后选择 **批准**。
+3. 浏览器返回应用，应用即可使用 Paseo 工具。
+
+设置会列出每个已登录的应用，标记为 **已登录**，并显示其浏览器返回的地址。**撤销** 会终止它的访问。如果你关闭了提示，这次登录会在 **等待批准** 下保留 3 分钟，选择 **查看** 可以再次打开。
+
+如果想在登录页面上批准，请打开 **OAuth** 行的菜单，选择 **创建批准码**。在登录页面上选择 **Enter an approval code** 并输入该代码。一个批准码只能批准一次登录，10 分钟后过期。
+
+在云端运行的应用通过互联网访问 Paseo，因此需要 HTTPS 地址。它们的设置指南使用 **自定义 URL**；未设置自定义 URL 时使用隧道 URL。隧道重启后地址会变化，用旧地址保存的应用需要重新连接。
+
+**Bearer 令牌** 和 **OAuth** 都关闭时，任何能访问 MCP URL 的客户端，无论是否带令牌，都获得 **默认访问权限**。令牌既不会扩大也不会缩小该权限。**默认访问权限** 初始为无，不暴露任何工具。两者都关闭时无法使用隧道。
 
 ## 心智模型 {#mental-model}
 

@@ -147,3 +147,7 @@ export function createHistoryStartPagination(input: {
     dispose: clear,
   };
 }
+
+export function isNativeHistoryVisible(placed: boolean, paginationVisible: boolean): boolean {
+  return placed && paginationVisible;
+}

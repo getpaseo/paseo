@@ -1,4 +1,4 @@
-import { readPaseoConfig } from "./paseo-config-file.js";
+import type { ProjectConfigStore } from "./paseo-config-file.js";
 import { type PaseoMetadataGeneration } from "@getpaseo/protocol/paseo-config-schema";
 
 export type MetadataConfigKey = "title" | "branchName" | "commitMessage" | "pullRequest";
@@ -27,6 +27,7 @@ export interface BuildMetadataPromptOptions {
   hostInstructions?: string;
   workspaceGitService?: RepoRootResolver;
   metadataOverrides?: PaseoMetadataGeneration;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
 }
 
 export async function buildMetadataPrompt(options: BuildMetadataPromptOptions): Promise<string> {
@@ -68,14 +69,14 @@ function renderHostInstructions(
 }
 
 async function readProjectMetadataOverrides(
-  options: Pick<BuildMetadataPromptOptions, "cwd" | "workspaceGitService">,
+  options: Pick<BuildMetadataPromptOptions, "cwd" | "workspaceGitService" | "projectConfigStore">,
 ): Promise<PaseoMetadataGeneration | undefined> {
   if (!options.workspaceGitService) {
     return undefined;
   }
   try {
     const repoRoot = await options.workspaceGitService.resolveRepoRoot(options.cwd);
-    const result = await readPaseoConfig(repoRoot);
+    const result = await options.projectConfigStore.read(repoRoot);
     return result.ok ? result.config?.metadataGeneration : undefined;
   } catch {
     return undefined;
@@ -85,10 +86,11 @@ async function readProjectMetadataOverrides(
 export async function readProjectMetadataInstructions(
   cwd: string,
   workspaceGitService: RepoRootResolver,
+  projectConfigStore: Pick<ProjectConfigStore, "read">,
   configKey: MetadataConfigKey,
 ): Promise<string | undefined> {
   const repoRoot = await workspaceGitService.resolveRepoRoot(cwd);
-  const result = await readPaseoConfig(repoRoot);
+  const result = await projectConfigStore.read(repoRoot);
   if (!result.ok) throw new Error("Unable to read project PR instructions");
   const overrides = result.config?.metadataGeneration;
   const instructions = overrides?.[configKey]?.instructions;

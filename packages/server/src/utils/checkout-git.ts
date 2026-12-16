@@ -80,6 +80,7 @@ import {
   readPaseoWorktreeMetadata,
   rebindPaseoWorktreeChangeRequestHint,
   setPaseoWorktreeBaseRef,
+  isMainCheckoutRoot,
 } from "./worktree-metadata.js";
 const READ_ONLY_GIT_ENV = {
   GIT_OPTIONAL_LOCKS: "0",
@@ -1155,18 +1156,43 @@ export async function getMainRepoRoot(cwd: string, context?: CheckoutContext): P
       envOverlay: READ_ONLY_GIT_ENV,
     },
   );
-  return getMainRepoRootFromCommonDir(cwd, resolveGitRevParsePath(cwd, commonDirOut), context);
+  const worktreeRoot = await getRunGitCommand(context)(["rev-parse", "--show-toplevel"], {
+    cwd,
+    envOverlay: READ_ONLY_GIT_ENV,
+  }).then(
+    ({ stdout }) => resolveGitRevParsePath(cwd, stdout),
+    () => null, // bare repository: no working tree
+  );
+  return getMainRepoRootFromCommonDir({
+    cwd,
+    commonDir: resolveGitRevParsePath(cwd, commonDirOut),
+    worktreeRoot,
+    context,
+  });
 }
 
-async function getMainRepoRootFromCommonDir(
-  cwd: string,
-  commonDir: string | null,
-  context?: CheckoutContext,
-): Promise<string> {
+async function getMainRepoRootFromCommonDir({
+  cwd,
+  commonDir,
+  worktreeRoot,
+  context,
+}: {
+  cwd: string;
+  commonDir: string | null;
+  worktreeRoot: string | null;
+  context?: CheckoutContext;
+}): Promise<string> {
   if (!commonDir) {
     throw new Error("Not in a git repository");
   }
   const normalized = await realpath(commonDir);
+
+  // Checked first: `git worktree list` names the Git directory, not the working tree, as the main
+  // worktree of a repository created with `--separate-git-dir`, even when that directory is
+  // itself named `.git`.
+  if (worktreeRoot && (await isMainCheckoutRoot(worktreeRoot))) {
+    return realpath(worktreeRoot);
+  }
 
   if (basename(normalized) === ".git") {
     return dirname(normalized);
@@ -2373,11 +2399,12 @@ async function collectCheckoutSnapshotFacts(
     { storedBaseRef, currentBranch: inspected.currentBranch },
     getRunGitCommand(context),
   );
-  const mainRepoRoot = await getMainRepoRootFromCommonDir(
+  const mainRepoRoot = await getMainRepoRootFromCommonDir({
     cwd,
-    inspected.gitCommonDir,
+    commonDir: inspected.gitCommonDir,
+    worktreeRoot: inspected.worktreeRoot,
     context,
-  ).catch(() => null);
+  }).catch(() => null);
   const comparisonBaseRef = resolvedBaseRef
     ? await resolveBestComparisonBaseRef(
         cwd,
@@ -2641,11 +2668,12 @@ export async function getCheckoutIdentity(
     return { isGit: false };
   }
   const { worktreeRoot, currentBranch, remoteUrl, paseoWorktree } = inspected;
-  const mainRepoRoot = await getMainRepoRootFromCommonDir(
+  const mainRepoRoot = await getMainRepoRootFromCommonDir({
     cwd,
-    inspected.gitCommonDir,
+    commonDir: inspected.gitCommonDir,
+    worktreeRoot,
     context,
-  ).catch(() => null);
+  }).catch(() => null);
   // `getCheckoutStatus` reports a worktree as Paseo-owned only when it also resolves a base.
   const isPaseoOwnedWorktree =
     paseoWorktree.isPaseoOwnedWorktree &&
@@ -4982,7 +5010,7 @@ async function pushApprovedPullRequest(
       (await runGitCommand(["rev-parse", "--absolute-git-dir"], { cwd })).stdout,
     );
     if (!gitDir) throw new Error("Unable to locate the approved checkout's Git directory");
-    const hook = await approvedPrePushHookConfig(cwd, gitDir, scratch, "origin");
+    const hook = await approvedPrePushHookConfig(cwd, gitDir, scratch, "origin", destination);
     // A URL push doesn't propagate the parent SHA refspec into children.
     // Supply their named ref regardless of which branch is checked out.
     if (recursive) {
@@ -5001,9 +5029,11 @@ async function approvedPrePushHookConfig(
   gitDir: string,
   scratch: string,
   remote: string,
+  destination?: string,
 ): Promise<ApprovedPrePushHook> {
   // Let Git generate the real pre-push stdin, including the remote's old
-  // object IDs. Only translate argv[1]; preserve the URL and exit status.
+  // object IDs. Restore the remote name and, for the parent, the captured
+  // destination rather than its disambiguated transport operand.
   // Scope the override to this Git directory, so local receive-pack and
   // other repositories keep their own hooks.
   const hookDir = await mkdtemp(resolve(scratch, "hook-"));
@@ -5016,10 +5046,16 @@ async function approvedPrePushHookConfig(
       'IFS= read -r remote < "${0%/*}/remote" || exit 1\n' +
       "hook=$(git rev-parse --path-format=absolute --git-path hooks/pre-push) || exit $?\n" +
       '[ -f "$hook" ] && [ -x "$hook" ] || exit 0\n' +
-      'exec "$hook" "$remote" "$2"\n',
+      (destination === undefined
+        ? 'exec "$hook" "$remote" "$2"\n'
+        : 'IFS= read -r destination < "${0%/*}/destination" || exit 1\n' +
+          'exec "$hook" "$remote" "$destination"\n'),
     { mode: 0o755 },
   );
   await writeFile(resolve(hookDir, "remote"), `${remote}\n`);
+  if (destination !== undefined) {
+    await writeFile(resolve(hookDir, "destination"), `${destination}\n`, { mode: 0o600 });
+  }
   const config = resolve(hookDir, "config");
   await runGitCommand(["config", "--file", config, "core.hooksPath", hookDir], { cwd });
   const pattern = gitDir.replace(/[[?*]/g, "\\$&");

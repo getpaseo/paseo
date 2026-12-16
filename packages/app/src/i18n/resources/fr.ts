@@ -234,6 +234,9 @@ export const fr: TranslationResources = {
       removeBrowserElement: "Retirer l’élément de navigateur joint",
       openReview: "Ouvrir la revue jointe",
       removeReview: "Retirer la revue jointe",
+      kindImage_one: "{{count}} image",
+      kindImage_other: "{{count}} images",
+      untitledImage: "Image",
     },
     errors: {
       removePluginCommandAttachments: "Retirez les pièces jointes pour exécuter /{{command}}.",
@@ -933,14 +936,10 @@ export const fr: TranslationResources = {
         openUrl: "Ouvrir l’URL du tunnel",
         copyUrl: "Copier l’URL du tunnel",
         stop: "Arrêter le tunnel",
-        loadingProviders: "Vérification des fournisseurs de tunnel...",
-        noProviders: "Aucun fournisseur de tunnel disponible.",
         providersLoadFailed: "Impossible de charger les fournisseurs de tunnel.",
-        retry: "Réessayer",
         openFailed: "Impossible d’ouvrir le tunnel pour {{scriptName}}",
         stopFailed: "Impossible d’arrêter le tunnel pour {{scriptName}}",
         errorFallback: "Échec du tunnel.",
-        unavailable: "Indisponible",
       },
       states: {
         exitCode: "sortie {{code}}",
@@ -1111,6 +1110,14 @@ export const fr: TranslationResources = {
             "{{count}} agent en cours sera arrêté (Annuler ne peut pas reprendre un tour arrêté)",
           runningAgents:
             "{{count}} agents en cours seront arrêtés (Annuler ne peut pas reprendre un tour arrêté)",
+          uncommittedFileDeleted: "{{count}} fichier non commité sera définitivement supprimé",
+          uncommittedFilesDeleted:
+            "{{count}} fichiers non commités seront définitivement supprimés",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "{{count}} élément du dossier sera définitivement supprimé",
+          folderItemsDeleted: "{{count}} éléments du dossier seront définitivement supprimés",
+          checkFailed: "Impossible de vérifier cet espace de travail : {{message}}",
+          pluginWarning: "{{plugin}} : {{warning}}",
         },
       },
       diff: {
@@ -1501,6 +1508,11 @@ export const fr: TranslationResources = {
           "Retirer « {{projectName}} » ?\n\nCela archivera {{workspaces}} et {{agents}}, et fermera les terminaux. Les fichiers sur le disque ne seront pas modifiés.",
         removeMessageWithRunningAgents:
           "Retirer « {{projectName}} » ?\n\nCela archivera {{workspaces}} et arrêtera {{runningAgents}} (en archivant {{agents}} et en fermant les terminaux). Les fichiers sur le disque ne seront pas modifiés.",
+        removeMessageDisposingWorktrees:
+          "Retirer « {{projectName}} » ?\n\nCela archivera {{workspaces}}, fermera les terminaux et supprimera les worktrees Paseo. Votre dossier de projet ne sera pas modifié.",
+        removeMessageDisposingWorktreesWithAgents:
+          "Retirer « {{projectName}} » ?\n\nCela archivera {{workspaces}} et {{agents}}, fermera les terminaux et supprimera les worktrees Paseo. Votre dossier de projet ne sera pas modifié.",
+        removeMessageWithWarnings: "Retirer « {{projectName}} » ?\n\n{{warnings}}",
         workspaceCount_one: "{{count}} espace de travail",
         workspaceCount_other: "{{count}} espaces de travail",
         agentCount_one: "{{count}} agent",
@@ -1584,6 +1596,8 @@ export const fr: TranslationResources = {
         archivedCount: "{{count}} espaces de travail archivés",
         undoArchive: "Annuler",
         undoArchiveFailed: "Impossible d’annuler l’archivage",
+        archivedDirectoryLeftBehind:
+          "Espace de travail archivé. Son dossier est toujours sur le disque : {{path}}",
       },
     },
   },
@@ -3972,6 +3986,12 @@ export const fr: TranslationResources = {
       switch: "ouvrir",
       cancel: "annuler",
     },
+  },
+  tunnels: {
+    unavailable: "Indisponible",
+    loadingProviders: "Vérification des fournisseurs de tunnel...",
+    noProviders: "Aucun fournisseur de tunnel disponible.",
+    retry: "Réessayer",
   },
   mcpServer: mcpServer.fr,
 };

@@ -6,6 +6,7 @@ import {
   DaemonClient,
   DaemonConnectionError,
   DaemonHelloRejectedError,
+  ProjectRemoveBlockedError,
   getDaemonAuthFailureReason,
   getDaemonHelloRejection,
   normalizeHelloRejection,
@@ -1239,38 +1240,13 @@ test("sends a password containing spaces in hello without an invalid WebSocket s
   });
 });
 
-test("uses a local credential over a saved password when the desktop bridge provides one", async () => {
+test("uses the saved host password", async () => {
   const mock = createMockTransport();
   const transportFactory = vi.fn(() => mock.transport);
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "desktop-managed",
-    password: "stale-password",
-    localCredential: async () => "current-local-token",
-    reconnect: { enabled: false },
-    transportFactory,
-  });
-  clients.push(client);
-  const connected = client.connect();
-  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalled());
-  mock.triggerOpen({ preserveSent: true });
-  await connected;
-  expect(transportFactory).toHaveBeenCalledWith({ url: "ws://test", headers: {} });
-  expect(JSON.parse(assertStr(mock.sent[0]))).toMatchObject({
-    type: "hello",
-    auth: { kind: "localCredential", token: "current-local-token" },
-  });
-});
-
-test("uses the saved host password when the desktop bridge has no credential for the target", async () => {
-  const mock = createMockTransport();
-  const transportFactory = vi.fn(() => mock.transport);
-  const localCredential = vi.fn(async () => undefined);
   const client = new DaemonClient({
     url: "ws://remote-host",
     clientId: "remote-saved-host",
     password: "saved-password",
-    localCredential,
     reconnect: { enabled: false },
     transportFactory,
   });
@@ -1279,194 +1255,9 @@ test("uses the saved host password when the desktop bridge has no credential for
   await vi.waitFor(() => expect(transportFactory).toHaveBeenCalled());
   mock.triggerOpen({ preserveSent: true });
   await connected;
-  expect(localCredential).toHaveBeenCalledOnce();
   expect(JSON.parse(assertStr(mock.sent[0]))).toMatchObject({
     type: "hello",
     auth: { kind: "password", password: "saved-password" },
-  });
-});
-
-test("falls back to password when localCredential is rejected with hello.rejected or 4401", async () => {
-  const attempt1 = createMockTransport();
-  const attempt2 = createMockTransport();
-  const transports = [attempt1, attempt2];
-  const transportFactory = vi.fn(() => {
-    const next = transports.shift();
-    if (!next) throw new Error("unexpected extra transport attempt");
-    return next.transport;
-  });
-  const states: string[] = [];
-  const client = new DaemonClient({
-    url: "ws://192.168.1.50:6767/ws",
-    clientId: "desktop-fallback",
-    password: "user-password",
-    localCredential: async () => "rejected-local-token",
-    reconnect: { enabled: false },
-    transportFactory,
-  });
-  clients.push(client);
-  client.subscribeConnectionStatus((state) => states.push(state.status));
-
-  const connected = client.connect();
-  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(1));
-  attempt1.triggerOpen({ preserveSent: true, skipServerInfo: true });
-  expect(JSON.parse(assertStr(attempt1.sent[0]))).toMatchObject({
-    type: "hello",
-    auth: { kind: "localCredential", token: "rejected-local-token" },
-  });
-
-  // Server rejects localCredential on non-loopback transport.
-  attempt1.triggerMessage(
-    JSON.stringify({
-      type: "hello.rejected",
-      reason: "incorrect_password",
-      accepts: ["password"],
-    }),
-  );
-  attempt1.triggerClose({ code: 4401, reason: "Incorrect password" });
-
-  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(2));
-  expect(transportFactory).toHaveBeenNthCalledWith(2, {
-    url: "ws://192.168.1.50:6767/ws",
-    headers: { Authorization: "Bearer user-password" },
-    protocols: ["paseo.bearer.user-password"],
-  });
-  attempt2.triggerOpen({ preserveSent: true });
-  await connected;
-
-  expect(JSON.parse(assertStr(attempt2.sent[0]))).toMatchObject({
-    type: "hello",
-    auth: { kind: "password", password: "user-password" },
-  });
-  expect(states).not.toContain("disconnected");
-  expect(client.helloRejection).toBeNull();
-});
-
-test("falls back to password when localCredential is rejected with legacy 4401 close", async () => {
-  const attempt1 = createMockTransport();
-  const attempt2 = createMockTransport();
-  const transports = [attempt1, attempt2];
-  const transportFactory = vi.fn(() => {
-    const next = transports.shift();
-    if (!next) throw new Error("unexpected extra transport attempt");
-    return next.transport;
-  });
-  const client = new DaemonClient({
-    url: "ws://192.168.1.50:6767/ws",
-    clientId: "legacy-fallback",
-    password: "user-password",
-    localCredential: () => "rejected-local-token",
-    reconnect: { enabled: false },
-    transportFactory,
-  });
-  clients.push(client);
-
-  const connected = client.connect();
-  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(1));
-  attempt1.triggerOpen({ preserveSent: true, skipServerInfo: true });
-  attempt1.triggerClose({ code: 4401, reason: "Incorrect password" });
-
-  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(2));
-  attempt2.triggerOpen({ preserveSent: true });
-  await connected;
-
-  expect(JSON.parse(assertStr(attempt2.sent[0]))).toMatchObject({
-    type: "hello",
-    auth: { kind: "password", password: "user-password" },
-  });
-});
-
-test("stops after password fallback is rejected without looping", async () => {
-  const attempt1 = createMockTransport();
-  const attempt2 = createMockTransport();
-  const transports = [attempt1, attempt2];
-  const transportFactory = vi.fn(() => {
-    const next = transports.shift();
-    if (!next) throw new Error("unexpected extra transport attempt");
-    return next.transport;
-  });
-  const client = new DaemonClient({
-    url: "ws://192.168.1.50:6767/ws",
-    clientId: "wrong-password-after-fallback",
-    password: "wrong-password",
-    localCredential: async () => "rejected-local-token",
-    reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
-    transportFactory,
-  });
-  clients.push(client);
-
-  const connectPromise = client.connect();
-  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(1));
-  attempt1.triggerOpen({ preserveSent: true, skipServerInfo: true });
-  attempt1.triggerMessage(
-    JSON.stringify({
-      type: "hello.rejected",
-      reason: "incorrect_password",
-      accepts: ["password"],
-    }),
-  );
-  attempt1.triggerClose({ code: 4401, reason: "Incorrect password" });
-
-  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(2));
-  attempt2.triggerOpen({ preserveSent: true, skipServerInfo: true });
-  attempt2.triggerMessage(
-    JSON.stringify({
-      type: "hello.rejected",
-      reason: "incorrect_password",
-      accepts: ["password"],
-    }),
-  );
-  attempt2.triggerClose({ code: 4401, reason: "Incorrect password" });
-
-  await expect(connectPromise).rejects.toThrow("Incorrect password");
-  expect(transportFactory).toHaveBeenCalledTimes(2);
-  expect(client.helloRejection).toEqual({ reason: "incorrect_password", accepts: ["password"] });
-});
-
-test("remembers rejected localCredential token across reconnects", async () => {
-  const attempt1 = createMockTransport();
-  const attempt2 = createMockTransport();
-  const attempt3 = createMockTransport();
-  const transports = [attempt1, attempt2, attempt3];
-  const transportFactory = vi.fn(() => {
-    const next = transports.shift();
-    if (!next) throw new Error("unexpected extra transport attempt");
-    return next.transport;
-  });
-  const client = new DaemonClient({
-    url: "ws://192.168.1.50:6767/ws",
-    clientId: "reconnect-fallback",
-    password: "user-password",
-    localCredential: async () => "rejected-local-token",
-    reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
-    transportFactory,
-  });
-  clients.push(client);
-
-  const connectPromise = client.connect();
-  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(1));
-  attempt1.triggerOpen({ preserveSent: true, skipServerInfo: true });
-  attempt1.triggerMessage(
-    JSON.stringify({
-      type: "hello.rejected",
-      reason: "incorrect_password",
-      accepts: ["password"],
-    }),
-  );
-  attempt1.triggerClose({ code: 4401, reason: "Incorrect password" });
-
-  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(2));
-  attempt2.triggerOpen({ preserveSent: true });
-  await connectPromise;
-
-  // Transient disconnect should reconnect directly with password, skipping the rejected token.
-  attempt2.triggerClose({ code: 1006, reason: "Abnormal closure" });
-  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalledTimes(3));
-  attempt3.triggerOpen({ preserveSent: true });
-  await vi.waitFor(() => expect(client.isConnected).toBe(true));
-  expect(JSON.parse(assertStr(attempt3.sent[0]))).toMatchObject({
-    type: "hello",
-    auth: { kind: "password", password: "user-password" },
   });
 });
 
@@ -3346,101 +3137,6 @@ test("foreground preserves RPCs waiting for a pending handshake", async () => {
 
   await connection;
   await expect(ping).resolves.toMatchObject({ requestId: "queued-ping" });
-});
-
-test("foreground shares a pending credential lookup with the current connection attempt", async () => {
-  useHeartbeatClock();
-  const stalled = new FakeDaemon();
-  const replacement = new FakeDaemon();
-  const daemons = [stalled, replacement];
-  const credentials: Array<(value: string) => void> = [];
-  let attempts = 0;
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "foreground-credential-lookup",
-    localCredential: () => new Promise((resolve) => credentials.push(resolve)),
-    transportFactory: () => daemons[attempts++]!.transport,
-  });
-  clients.push(client);
-
-  const connection = client.connect();
-  void connection.catch(() => undefined);
-  client.ensureConnected({ verify: true });
-  expect(credentials).toHaveLength(1);
-  credentials[0]!("initial-credential");
-  await vi.advanceTimersByTimeAsync(5_000);
-  expect(attempts).toBe(1);
-
-  client.ensureConnected({ verify: true });
-  client.ensureConnected({ verify: true });
-  expect(credentials).toHaveLength(2);
-  expect(stalled.closesFromClient()).toHaveLength(1);
-  credentials[1]!("replacement-credential");
-  await vi.advanceTimersByTimeAsync(0);
-  expect(attempts).toBe(2);
-  replacement.openConnection();
-
-  await connection;
-  expect(client.getConnectionState()).toEqual({ status: "connected" });
-});
-
-test("foreground replaces a stalled credential lookup and ignores its late result", async () => {
-  useHeartbeatClock();
-  const daemon = new FakeDaemon();
-  const credentials: Array<(value: string) => void> = [];
-  let attempts = 0;
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "foreground-stalled-credentials",
-    connectTimeoutMs: 4_000,
-    localCredential: () => new Promise((resolve) => credentials.push(resolve)),
-    transportFactory: () => {
-      attempts += 1;
-      return daemon.transport;
-    },
-  });
-  clients.push(client);
-
-  const connection = client.connect();
-  void connection.catch(() => undefined);
-  await vi.advanceTimersByTimeAsync(3_100);
-  client.ensureConnected({ verify: true });
-  expect(credentials).toHaveLength(2);
-  credentials[1]!("replacement-credential");
-  await vi.advanceTimersByTimeAsync(0);
-  daemon.openConnection();
-  await connection;
-
-  credentials[0]!("obsolete-credential");
-  await vi.advanceTimersByTimeAsync(2_000);
-  expect(attempts).toBe(1);
-  expect(client.getConnectionState()).toEqual({ status: "connected" });
-});
-
-test("ordinary connect gives the socket its full timeout after a slow credential lookup", async () => {
-  useHeartbeatClock();
-  const daemon = new FakeDaemon();
-  const credentials: Array<(value: string) => void> = [];
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "credential-lookup-timeout",
-    connectTimeoutMs: 4_000,
-    reconnect: { enabled: false },
-    localCredential: () => new Promise((resolve) => credentials.push(resolve)),
-    transportFactory: () => daemon.transport,
-  });
-  clients.push(client);
-
-  const outcome = client.connect().catch((error: unknown) => error);
-  await vi.advanceTimersByTimeAsync(5_000);
-  expect(client.getConnectionState().status).toBe("connecting");
-
-  credentials[0]!("credential");
-  await vi.advanceTimersByTimeAsync(3_999);
-  expect(client.getConnectionState().status).toBe("connecting");
-  await vi.advanceTimersByTimeAsync(1);
-  expect(client.getConnectionState().status).toBe("disconnected");
-  expect(await outcome).toMatchObject({ message: "Connection timed out" });
 });
 
 test("a failed hello retires the deadline of the foreground replacement", async () => {
@@ -5972,6 +5668,98 @@ test("sends project.remove.request", async () => {
   );
 
   await expect(removePromise).resolves.toEqual({ removedWorkspaceIds: ["ws-main"] });
+});
+
+test("sends force on project.remove.request and throws ProjectRemoveBlockedError when blocked", async () => {
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const blockedPromise = client.removeProject("remote:github.com/acme/app", {
+    force: false,
+    requestId: "req-remove-blocked",
+  });
+
+  expect(parseSentFrame(mock.sent[0])).toEqual({
+    type: "project.remove.request",
+    requestId: "req-remove-blocked",
+    projectId: "remote:github.com/acme/app",
+  });
+
+  const blockedEntries = [
+    {
+      workspaceId: "ws-dirty",
+      warnings: [
+        {
+          code: "worktree.uncommitted_changes",
+          params: { files: 1, additions: 2, deletions: 0 },
+          message: "1 file has uncommitted changes that will be deleted.",
+        },
+      ],
+    },
+  ];
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "project.remove.response",
+      payload: {
+        requestId: "req-remove-blocked",
+        projectId: "remote:github.com/acme/app",
+        accepted: false,
+        removedWorkspaceIds: [],
+        error: "1 file has uncommitted changes that will be deleted.",
+        blocked: blockedEntries,
+      },
+    }),
+  );
+
+  await expect(blockedPromise).rejects.toSatisfy((error: unknown) => {
+    expect(error).toBeInstanceOf(ProjectRemoveBlockedError);
+    const blockedError = error as ProjectRemoveBlockedError;
+    expect(blockedError.message).toBe("1 file has uncommitted changes that will be deleted.");
+    expect(blockedError.projectId).toBe("remote:github.com/acme/app");
+    expect(blockedError.blocked).toEqual(blockedEntries);
+    expect(blockedError.removedWorkspaceIds).toEqual([]);
+    return true;
+  });
+
+  const forcedPromise = client.removeProject("remote:github.com/acme/app", {
+    force: true,
+    requestId: "req-remove-forced",
+  });
+
+  expect(parseSentFrame(mock.sent[1])).toEqual({
+    type: "project.remove.request",
+    requestId: "req-remove-forced",
+    projectId: "remote:github.com/acme/app",
+    force: true,
+  });
+
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "project.remove.response",
+      payload: {
+        requestId: "req-remove-forced",
+        projectId: "remote:github.com/acme/app",
+        accepted: true,
+        removedWorkspaceIds: ["ws-dirty"],
+        error: null,
+      },
+    }),
+  );
+
+  await expect(forcedPromise).resolves.toEqual({ removedWorkspaceIds: ["ws-dirty"] });
 });
 
 test("sends worktree base-ref fields in create_paseo_worktree_request", async () => {

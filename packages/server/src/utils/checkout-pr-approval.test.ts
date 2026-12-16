@@ -100,6 +100,11 @@ it.each(["publish", "destinations/publish"])(
       const approved = await capturePrCheckoutState(repo, "main");
       expect(approved.pushUrls).toEqual([path]);
       git(repo, "commit", "--allow-empty", "-m", "Not approved");
+      writeFileSync(
+        join(repo, ".git", "hooks", "pre-push"),
+        '#!/bin/sh\nprintf "%s\\n%s\\n" "$1" "$2" > hook-args\n',
+        { mode: 0o755 },
+      );
 
       await createPullRequest(
         repo,
@@ -127,6 +132,7 @@ it.each(["publish", "destinations/publish"])(
         ),
       ).toBe(approved.headSha);
       expect(git(root, "--git-dir", other, "for-each-ref", "refs/heads/feature")).toBe("");
+      expect(readFileSync(join(repo, "hook-args"), "utf8")).toBe(`origin\n${path}\n`);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
