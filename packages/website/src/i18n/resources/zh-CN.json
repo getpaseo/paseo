@@ -628,7 +628,7 @@
         "readme": "在 GitHub README 中展示 Logo 和简介",
         "listing": "在本页面列出"
       },
-      "note": "直接在上方订阅即可。每位赞助商在上线前都会经过我的审核；如果不合适，我会全额退款。想先问问题？发邮件到 <email>{{email}}</email>。"
+      "note": "赞助仅包含网站和 README 中的展示位，不包含社交媒体或 Discord 上的宣传。直接在上方订阅即可。每位赞助商在上线前都会经过我的审核；如果不合适，我会全额退款。想先问问题？发邮件到 <email>{{email}}</email>。"
     },
     "contributors": {
       "count": "<count>{{count}}</count> 位贡献者",

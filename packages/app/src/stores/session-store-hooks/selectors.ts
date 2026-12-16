@@ -16,6 +16,7 @@ export interface SessionsSnapshot {
     {
       hasHydratedWorkspaces?: boolean;
       hasWorkspaceDirectorySnapshot?: boolean;
+      hasRestoredCachedDirectory?: boolean;
       workspaces: Map<string, WorkspaceDescriptor>;
       projects?: Map<string, ProjectDescriptor>;
     }
@@ -145,6 +146,20 @@ export function selectWorkspaceDirectoryServerIds(
     const session = state.sessions[serverId];
     return (
       session?.hasHydratedWorkspaces === true || session?.hasWorkspaceDirectorySnapshot === true
+    );
+  });
+}
+
+export function selectSettledCachedDirectoryServerIds(
+  state: SessionsSnapshot,
+  serverIds: readonly string[],
+): string[] {
+  return serverIds.filter((serverId) => {
+    const session = state.sessions[serverId];
+    return (
+      session?.hasHydratedWorkspaces === true ||
+      session?.hasWorkspaceDirectorySnapshot === true ||
+      session?.hasRestoredCachedDirectory === true
     );
   });
 }

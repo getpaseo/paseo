@@ -5,7 +5,7 @@ import {
   clearSentReviewDraftComments,
 } from "../store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import type { WorkspaceRef } from "@/workspace/ref";
 import { deriveWorkspaceTabModel } from "@/screens/workspace/workspace-tab-model";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useAppSettings } from "@/hooks/use-settings";
@@ -29,23 +29,18 @@ const feedbackScope = createReviewFeedbackScope();
 
 export function useReviewFeedback(input: {
   reviewDraftKey: string;
-  serverId: string;
-  workspaceId?: string;
+  workspace: WorkspaceRef;
   attachment: FeedbackAttachment | null;
 }) {
-  const { serverId, reviewDraftKey, workspaceId } = input;
+  const { reviewDraftKey, workspace } = input;
+  const { serverId, key: workspaceKey } = workspace;
   const toast = useToast();
   const isCompact = useIsCompactFormFactor();
-  const workspaceKey = workspaceId
-    ? buildWorkspaceTabPersistenceKey({ serverId, workspaceId })
-    : null;
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
   const { settings } = useAppSettings();
   const comments = useReviewDraftComments(reviewDraftKey);
-  const layout = useWorkspaceLayoutStore((store) =>
-    workspaceKey ? store.layoutByWorkspace[workspaceKey] : undefined,
-  );
+  const layout = useWorkspaceLayoutStore((store) => store.layoutByWorkspace[workspaceKey]);
   // The adapter keeps live host and diff inputs available to commands without reconstructing the workflow.
   const live = useRef({
     client,
@@ -90,8 +85,7 @@ export function useReviewFeedback(input: {
           live.current.toast.show(
             createElement(FeedbackSentMessage, {
               recipient,
-              serverId,
-              workspaceId: workspaceId ?? "",
+              workspace,
             }),
             { variant: "success" },
           );
@@ -100,7 +94,7 @@ export function useReviewFeedback(input: {
           clearSentReviewDraftComments({ key: reviewDraftKey, comments: sentComments }),
         failedMessage: () => i18n.t("review.feedback.failed"),
       }),
-    [reviewDraftKey, serverId, workspaceKey, workspaceId],
+    [reviewDraftKey, serverId, workspace, workspaceKey],
   );
   useEffect(() => {
     model.refresh();
@@ -118,10 +112,8 @@ export function useReviewFeedback(input: {
   };
 }
 
-function readRecipients(workspaceKey: string | null): FeedbackRecipient[] {
-  const tabs = workspaceKey
-    ? useWorkspaceLayoutStore.getState().getWorkspaceTabs(workspaceKey)
-    : [];
+function readRecipients(workspaceKey: string): FeedbackRecipient[] {
+  const tabs = useWorkspaceLayoutStore.getState().getWorkspaceTabs(workspaceKey);
   const descriptors = deriveWorkspaceTabModel({ tabs }).tabs;
   const recipients: FeedbackRecipient[] = [];
   for (const { descriptor } of descriptors) {
