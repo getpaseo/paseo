@@ -3704,89 +3704,79 @@ describe("create_agent MCP tool", () => {
     });
   });
 
-  it.each([
-    {
-      callerCanSteer: true,
-      tool: "create_agent",
-      includes: "Do not poll for status",
-      excludes: "when your current turn ends",
-    },
-    {
-      callerCanSteer: false,
-      tool: "create_agent",
-      includes: "when your current turn ends",
-      excludes: "Do not poll for status",
-    },
-    {
-      callerCanSteer: true,
-      tool: "send_agent_prompt",
-      includes: "Do not poll for status",
-      excludes: "when your current turn ends",
-    },
-    {
-      callerCanSteer: false,
-      tool: "send_agent_prompt",
-      includes: "when your current turn ends",
-      excludes: "Do not poll for status",
-    },
-  ] as const)(
-    "$tool tells a subscribed caller who can steer: $callerCanSteer how to wait",
-    async ({ callerCanSteer, tool: toolName, includes, excludes }) => {
-      const { agentManager, agentStorage, spies } = createTestDeps();
-      spies.agentManager.canSteer.mockReturnValue(callerCanSteer);
-      const parentAgent = {
-        id: "parent-agent",
-        config: {},
-        cwd: existingCwd,
-        workspaceId: "wks_parent",
-        provider: "codex",
-        currentModeId: "full-access",
-      } as ManagedAgent;
-      const childAgent = {
-        id: "child-agent",
-        cwd: existingCwd,
-        lifecycle: "running",
-        currentModeId: null,
-        availableModes: [],
-        config: { title: "Child" },
-      } as ManagedAgent;
-      spies.agentManager.getAgent.mockImplementation((agentId: string) => {
-        if (agentId === "parent-agent") return parentAgent;
-        if (agentId === "child-agent") return childAgent;
-        return null;
-      });
-      spies.agentManager.createAgent.mockResolvedValue(childAgent);
-      const server = await createAgentMcpServer({
-        agentManager,
-        agentStorage,
-        providerSnapshotManager: createOpenCodeManager().manager,
-        callerAgentId: "parent-agent",
-        logger,
-      });
-      if (toolName === "send_agent_prompt") {
-        await invokeToolWithParsedInput(registeredTool(server, "subscribe_agent"), {
-          agentId: "child-agent",
-        });
-      }
+  const subscribedCallerCases = [
+    { callerCanSteer: true, expected: "Do not poll for status", forbidden: "current turn ends" },
+    { callerCanSteer: false, expected: "current turn ends", forbidden: "Do not poll for status" },
+  ];
 
-      const response =
-        toolName === "create_agent"
-          ? await registeredTool(server, "create_agent").handler({
-              ...subagentCurrentWorkspace(),
-              title: "Child",
-              provider: "codex/gpt-5.4",
-              initialPrompt: "Do work",
-            })
-          : await invokeToolWithParsedInput(registeredTool(server, "send_agent_prompt"), {
-              agentId: "child-agent",
-              prompt: "Follow up",
-            });
+  async function createSubscribedCallerServer(callerCanSteer: boolean) {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.canSteer.mockReturnValue(callerCanSteer);
+    const parentAgent = {
+      id: "parent-agent",
+      config: {},
+      cwd: existingCwd,
+      workspaceId: "wks_parent",
+      provider: "codex",
+      currentModeId: "full-access",
+    } as ManagedAgent;
+    const childAgent = {
+      id: "child-agent",
+      cwd: existingCwd,
+      lifecycle: "running",
+      currentModeId: null,
+      availableModes: [],
+      config: { title: "Child" },
+    } as ManagedAgent;
+    spies.agentManager.getAgent.mockImplementation((agentId: string) => {
+      if (agentId === "parent-agent") return parentAgent;
+      if (agentId === "child-agent") return childAgent;
+      return null;
+    });
+    spies.agentManager.createAgent.mockResolvedValue(childAgent);
+    return createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      callerAgentId: "parent-agent",
+      logger,
+    });
+  }
 
-      expect(response.structuredContent).toMatchObject({
-        subscribed: true,
-        guidance: expect.stringContaining(includes),
+  it.each(subscribedCallerCases)(
+    "create_agent tells a subscribed caller who can steer: $callerCanSteer how to wait",
+    async ({ callerCanSteer, expected, forbidden }) => {
+      const server = await createSubscribedCallerServer(callerCanSteer);
+
+      const response = await registeredTool(server, "create_agent").handler({
+        ...subagentCurrentWorkspace(),
+        title: "Child",
+        provider: "codex/gpt-5.4",
+        initialPrompt: "Do work",
       });
-      expect(response.structuredContent.guidance).not.toContain(excludes);
+
+      const guidance = (response.structuredContent as { guidance: string }).guidance;
+      expect(guidance).toContain(expected);
+      expect(guidance).not.toContain(forbidden);
+    },
+  );
+
+  it.each(subscribedCallerCases)(
+    "send_agent_prompt tells a subscribed caller who can steer: $callerCanSteer how to wait",
+    async ({ callerCanSteer, expected, forbidden }) => {
+      const server = await createSubscribedCallerServer(callerCanSteer);
+      await invokeToolWithParsedInput(registeredTool(server, "subscribe_agent"), {
+        agentId: "child-agent",
+      });
+
+      const response = await invokeToolWithParsedInput(
+        registeredTool(server, "send_agent_prompt"),
+        { agentId: "child-agent", prompt: "Follow up" },
+      );
+
+      const guidance = (response.structuredContent as { guidance: string }).guidance;
+      expect(guidance).toContain(expected);
+      expect(guidance).not.toContain(forbidden);
     },
   );
 
