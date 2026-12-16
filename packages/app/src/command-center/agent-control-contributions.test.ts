@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { AgentFeature, AgentMode, AgentSelectOption } from "@getpaseo/protocol/agent-types";
+import type {
+  AgentMode,
+  AgentOptionControl,
+  AgentSelectOption,
+} from "@getpaseo/protocol/agent-types";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import type { CommandCenterContribution } from "./contributions";
 import {
@@ -12,6 +16,12 @@ function TestIcon() {
 }
 
 const LABELS: AgentControlContributionSource["labels"] = {
+  section: "Agent",
+  switchModel: "Switch model",
+  modelPlaceholder: "Search models...",
+  applyProfile: "Apply profile",
+  profilePlaceholder: "Search profiles...",
+  profile: "Profile",
   model: "Model",
   thinking: "Thinking",
   mode: "Mode",
@@ -19,6 +29,7 @@ const LABELS: AgentControlContributionSource["labels"] = {
   fast: "Fast",
   on: "On",
   off: "Off",
+  profileKeywords: "profile preset",
   modelKeywords: "model switch",
   thinkingKeywords: "reasoning effort",
   modeKeywords: "access permission",
@@ -27,11 +38,14 @@ const LABELS: AgentControlContributionSource["labels"] = {
 };
 
 const ICONS: AgentControlContributionSource["icons"] = {
+  model: TestIcon,
+  profiles: TestIcon,
+  profile: () => TestIcon,
   provider: () => TestIcon,
   thinking: TestIcon,
   planMode: TestIcon,
   mode: () => TestIcon,
-  feature: () => TestIcon,
+  control: () => TestIcon,
 };
 
 function provider(input: {
@@ -65,8 +79,8 @@ function provider(input: {
   };
 }
 
-function toggleFeature(id: string, value = false, icon?: string): AgentFeature {
-  return { type: "toggle", id, label: id, value, icon };
+function toggleControl(key: string, icon?: string): AgentOptionControl {
+  return { type: "toggle", key, label: key, icon };
 }
 
 function makeSource(
@@ -75,7 +89,7 @@ function makeSource(
     models?: Partial<AgentControlContributionSource["models"]>;
     thinking?: Partial<AgentControlContributionSource["thinking"]>;
     modes?: Partial<NonNullable<AgentControlContributionSource["modes"]>>;
-    features?: Partial<AgentControlContributionSource["features"]>;
+    optionControls?: Partial<AgentControlContributionSource["optionControls"]>;
   } = {},
 ): AgentControlContributionSource {
   return {
@@ -104,10 +118,11 @@ function makeSource(
       select: () => undefined,
       ...overrides.modes,
     },
-    features: {
-      list: [],
-      set: () => undefined,
-      ...overrides.features,
+    optionControls: {
+      controls: [],
+      options: {},
+      onSetOption: () => undefined,
+      ...overrides.optionControls,
     },
   };
 }
@@ -129,22 +144,77 @@ const CLAUDE_MODES: AgentMode[] = [
 ];
 
 describe("Command Center agent-control contributions", () => {
+  it("groups profiles into an Apply profile sub-list so profile names do not pollute top-level search", () => {
+    const applied: string[] = [];
+    const contributions = buildAgentControlContributions({
+      ...makeSource({ provider: null }),
+      profiles: {
+        rows: [
+          {
+            id: "reviewer",
+            name: "Reviewer",
+            summary: "Claude Code · Opus 5 · Plan",
+            icon: "eye",
+            color: "blue",
+          },
+        ],
+        apply: (profileId) => {
+          applied.push(profileId);
+        },
+      },
+    });
+
+    expect(contributions).toHaveLength(1);
+    const trigger = contributions[0];
+    expect(trigger).toMatchObject({
+      id: "apply-profile",
+      group: "agent",
+      groupRank: -0.5,
+      visibility: "always",
+      presentation: {
+        kind: "action",
+        title: "Apply profile",
+        sectionTitle: "Agent",
+        testId: "command-center-apply-profile",
+      },
+    });
+    expect(trigger.sublist?.kind).toBe("items");
+    if (trigger.sublist?.kind !== "items") return;
+    expect(trigger.sublist.title).toBe("Apply profile");
+    expect(trigger.sublist.placeholder).toBe("Search profiles...");
+    expect(trigger.sublist.items).toHaveLength(1);
+    expect(trigger.sublist.items[0]).toMatchObject({
+      id: "profiles:reviewer",
+      keywords: ["Claude Code · Opus 5 · Plan"],
+      presentation: {
+        kind: "action",
+        title: "Reviewer",
+        subtitle: "Claude Code · Opus 5 · Plan",
+        testId: "command-center-profile-host:agent:reviewer",
+      },
+    });
+    trigger.sublist.items[0].run?.();
+    trigger.sublist.items[0].run?.();
+    expect(applied).toEqual(["reviewer", "reviewer"]);
+  });
+
   it("omits mode-derived choices when no mode control is available", () => {
     const contributions = buildAgentControlContributions({
       ...makeSource({
         models: { providers: [provider({ id: "claude", label: "Claude" })] },
-        features: { list: [toggleFeature("plan_mode", true)] },
+        optionControls: { controls: [toggleControl("plan_mode")], options: { plan_mode: true } },
       }),
       modes: undefined,
     });
 
+    const ids = contributions.map((contribution) => contribution.id);
     const groups = contributions.map((contribution) => contribution.group);
-    expect(groups).toContain("models");
+    expect(ids).toContain("switch-model");
     expect(groups).toContain("plan-mode");
     expect(groups).not.toContain("modes");
   });
 
-  it("builds unique cross-provider model choices and skips unavailable or empty models", () => {
+  it("puts cross-provider models in a Switch model sub-list and skips unavailable or empty models", () => {
     const selections: string[] = [];
     const contributions = buildAgentControlContributions(
       makeSource({
@@ -181,22 +251,43 @@ describe("Command Center agent-control contributions", () => {
       }),
     );
 
+    // Top-level emits a single Switch model action with the current model displayed, never raw model rows.
+    expect(contributions).toHaveLength(1);
+    const trigger = contributions[0];
+    expect(trigger).toMatchObject({
+      id: "switch-model",
+      group: "agent",
+      visibility: "always",
+      presentation: {
+        kind: "action",
+        title: "Switch model",
+        value: "Codex model",
+        sectionTitle: "Agent",
+        testId: "command-center-switch-model",
+      },
+    });
+    expect(trigger.sublist?.kind).toBe("items");
+    if (trigger.sublist?.kind !== "items") return;
+    expect(trigger.sublist.title).toBe("Switch model");
+    expect(trigger.sublist.placeholder).toBe("Search models...");
+
+    const items = trigger.sublist.items;
     expect(
-      contributions.map((contribution) => ({
+      items.map((contribution) => ({
         id: contribution.id,
         selected: selected(contribution),
       })),
     ).toEqual([
-      { id: "models:claude:shared", selected: false },
       { id: "models:codex:shared", selected: true },
+      { id: "models:claude:shared", selected: false },
     ]);
-    expect(contributions[0].presentation).toMatchObject({
-      path: ["Model", "Claude", "Claude model"],
+    expect(items[1].presentation).toMatchObject({
+      path: ["Claude", "Claude model"],
       testId: "command-center-model-host:claude:shared",
     });
 
-    contributions[0].run();
-    contributions[1].run();
+    items[0].run?.();
+    items[1].run?.();
     expect(selections).toEqual(["claude:shared"]);
   });
 
@@ -220,7 +311,7 @@ describe("Command Center agent-control contributions", () => {
       "thinking:xhigh",
     ]);
     expect(contributions.map(selected)).toEqual([false, true, false]);
-    for (const contribution of contributions) contribution.run();
+    for (const contribution of contributions) contribution.run?.();
     expect(selections).toEqual(["low", "xhigh"]);
 
     const singleOption = buildAgentControlContributions(
@@ -260,7 +351,7 @@ describe("Command Center agent-control contributions", () => {
       { id: "modes:default", path: ["Mode", "Always ask"], selected: true },
       { id: "modes:acceptEdits", path: ["Mode", "Accept file edits"], selected: false },
     ]);
-    contributions[1].run();
+    contributions[1].run?.();
     expect(selections).toEqual(["acceptEdits"]);
   });
 
@@ -288,7 +379,7 @@ describe("Command Center agent-control contributions", () => {
       { id: "plan-mode:on", selected: true },
       { id: "plan-mode:off", selected: false },
     ]);
-    contributions[1].run();
+    contributions[1].run?.();
     expect(selections).toEqual(["default"]);
   });
 
@@ -310,7 +401,7 @@ describe("Command Center agent-control contributions", () => {
       }),
     ).filter((contribution) => contribution.group === "plan-mode");
 
-    contributions[1].run();
+    contributions[1].run?.();
     expect(selections).toEqual(["default"]);
   });
 
@@ -323,9 +414,10 @@ describe("Command Center agent-control contributions", () => {
           selectedId: "default",
           defaultModeId: "default",
         },
-        features: {
-          list: [toggleFeature("plan_mode", true, "list-todo")],
-          set: (id, value) => {
+        optionControls: {
+          controls: [toggleControl("plan_mode", "list-todo")],
+          options: { plan_mode: true },
+          onSetOption: (id, value) => {
             calls.push([id, value]);
           },
         },
@@ -333,7 +425,7 @@ describe("Command Center agent-control contributions", () => {
     ).filter((contribution) => contribution.group === "plan-mode");
 
     expect(contributions.map(selected)).toEqual([true, false]);
-    contributions[1].run();
+    contributions[1].run?.();
     expect(calls).toEqual([["plan_mode", false]]);
   });
 
@@ -341,9 +433,10 @@ describe("Command Center agent-control contributions", () => {
     const calls: [string, unknown][] = [];
     const contributions = buildAgentControlContributions(
       makeSource({
-        features: {
-          list: [toggleFeature("fast_mode", false, "zap"), toggleFeature("auto_accept", true)],
-          set: (id, value) => {
+        optionControls: {
+          controls: [toggleControl("fast_mode", "zap"), toggleControl("auto_accept")],
+          options: { fast_mode: false, auto_accept: true },
+          onSetOption: (id, value) => {
             calls.push([id, value]);
           },
         },
@@ -355,14 +448,14 @@ describe("Command Center agent-control contributions", () => {
     expect(contributions.some((contribution) => contribution.id.includes("auto_accept"))).toBe(
       false,
     );
-    fast[0].run();
+    fast[0].run?.();
     expect(calls).toEqual([["fast_mode", true]]);
 
     const unavailable = buildAgentControlContributions(makeSource());
     expect(unavailable.filter((contribution) => contribution.group === "fast-mode")).toEqual([]);
   });
 
-  it("centralizes query-only group ordering between built-in result sections", () => {
+  it("centralizes group ordering between built-in result sections", () => {
     const contributions = buildAgentControlContributions(
       makeSource({
         models: {
@@ -376,17 +469,21 @@ describe("Command Center agent-control contributions", () => {
           selectedId: "default",
           defaultModeId: "default",
         },
-        features: { list: [toggleFeature("fast_mode")] },
+        optionControls: { controls: [toggleControl("fast_mode")], options: {} },
       }),
     );
     const ranks = new Map<string, number>();
     for (const contribution of contributions) {
       ranks.set(contribution.group, contribution.groupRank);
-      expect(contribution.visibility).toBe("query");
+      if (contribution.sublist) {
+        expect(contribution.visibility).toBe("always");
+      } else {
+        expect(contribution.visibility).toBe("query");
+      }
     }
 
     expect([...ranks.entries()]).toEqual([
-      ["models", 1],
+      ["agent", -0.5],
       ["thinking", 1.1],
       ["modes", 1.2],
       ["plan-mode", 1.3],

@@ -12,10 +12,11 @@ import type { DirectoryReplicaMutation } from "@/runtime/replica-cache";
 import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
 import { AgentStoreProjection } from "./internal/agent-store";
 
-// A member hydrated from its timeline or restored from the replica cache carries
-// no placement. Every other path in this flow derives one from the working
-// directory, so this one does too; returning nothing here would drop the member
-// from the merged directory and delete the conversation on the next catch-up.
+// A member hydrated from its timeline carries no placement yet. Every other path
+// in this flow derives one from the working directory, so this one does too;
+// returning nothing here would drop the member from the merged directory and
+// delete the conversation on the next catch-up. A member whose workspace belongs
+// to no project keeps its null placement.
 function projectAgentDirectoryEntry(agent: Agent): FetchAgentsEntry {
   return {
     agent: projectAgentSnapshot(agent),
@@ -36,7 +37,6 @@ export class AgentDirectoryReplica {
 
   constructor(
     private readonly serverId: string,
-    private readonly onStoppedRunning: (agentId: string) => void,
     private readonly persist: (mutations: readonly DirectoryReplicaMutation[]) => void,
   ) {
     this.storeProjection = new AgentStoreProjection(serverId);
@@ -97,6 +97,26 @@ export class AgentDirectoryReplica {
     return true;
   }
 
+  /** Takes an agent fetched by id: an active one joins the directory, an archived one is held for its history. */
+  acceptFetched(fetched: FetchAgentsEntry): Agent {
+    const agent = applyLegacyDaemonWorkspaceOwnership({
+      serverId: this.serverId,
+      agent: {
+        ...normalizeAgentSnapshot(fetched.agent, this.serverId),
+        projectPlacement: fetched.project,
+      },
+    });
+    // A null placement is a workspace with no project, which the directory holds like any other.
+    if (agent.archivedAt) {
+      this.storeProjection.holdDetail(agent);
+      this.storeProjection.replacePendingPermissions(agent);
+      return agent;
+    }
+    const accepted = this.accept(agent);
+    this.storeProjection.replacePendingPermissions(accepted);
+    return accepted;
+  }
+
   applyDelta(delta: AgentDirectoryDelta): void {
     const before = this.members.has(delta.kind === "remove" ? delta.agentId : delta.agent.id);
     const result = this.storeProjection.applyDelta(delta);
@@ -107,7 +127,6 @@ export class AgentDirectoryReplica {
       this.members.add(delta.agent.id);
       if (!before) this.advance(delta.agent.id);
     }
-    if (result.stoppedRunning) this.onStoppedRunning(result.agentId);
     this.persist(
       result.agent
         ? [this.agentUpsert(result.agent)]
@@ -146,11 +165,6 @@ export class AgentDirectoryReplica {
     this.pendingCacheReads.clear();
     for (const agentId of nextIds) this.members.add(agentId);
     const agents = this.storeProjection.replaceFetched(reconciled);
-    for (const [agentId, previousAgent] of previous) {
-      if (previousAgent.turn.phase === "open" && agents.get(agentId)?.turn.phase === "idle") {
-        this.onStoppedRunning(agentId);
-      }
-    }
     if (persist) {
       this.persist([
         ...Array.from(previous.keys())
@@ -214,11 +228,9 @@ export class AgentDirectoryReplica {
     agentId: string,
     transition: TurnLivenessTransition | readonly TurnLivenessTransition[],
   ): void {
-    const wasRunning = this.storeProjection.get(agentId)?.turn.phase === "open";
     const accepted = this.storeProjection.applyTurn(agentId, transition);
     if (!accepted) return;
     this.persist([this.agentUpsert(accepted)]);
-    if (wasRunning && accepted.turn.phase === "idle") this.onStoppedRunning(agentId);
   }
 
   private agentUpsert(agent: Agent): DirectoryReplicaMutation {

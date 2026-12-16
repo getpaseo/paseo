@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { DaemonHelloRejectedError } from "@getpaseo/client/internal/daemon-client";
 import type { ConnectionLinkImport, LinkPairing } from "@/runtime/host-runtime";
 import { openPairScan, type PairScanModel } from "./pair-scan-model";
 
@@ -91,8 +92,33 @@ describe("openPairScan", () => {
     await settled(scan);
     scan.scan(LINK);
 
-    expect(scan.getState()).toEqual({ status: "stopped", error: "Server disconnected" });
+    expect(scan.getState()).toEqual({
+      status: "stopped",
+      error: "Server disconnected",
+      helloRejection: null,
+      hostName: "host",
+    });
     expect(imports).toEqual([LINK]);
+  });
+
+  it("stops with structured helloRejection for non-password refusals", async () => {
+    const rejection = {
+      reason: "pairing_required",
+      accepts: ["invite"],
+      message: "Re-pair device",
+    };
+    const { scan, imports } = createScanner([new DaemonHelloRejectedError(rejection)]);
+
+    scan.scan("relay://relay.example:443/srv_alpha?key=AAAA");
+    await settled(scan);
+
+    expect(scan.getState()).toEqual({
+      status: "stopped",
+      error: "Connection refused (pairing_required)",
+      helloRejection: rejection,
+      hostName: "srv_alpha",
+    });
+    expect(imports).toEqual(["relay://relay.example:443/srv_alpha?key=AAAA"]);
   });
 
   it("does not navigate for an attempt that finishes after the screen closed", async () => {

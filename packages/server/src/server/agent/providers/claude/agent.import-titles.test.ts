@@ -1,8 +1,12 @@
 import { constants as bufferConstants } from "node:buffer";
+import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+const execFileAsync = promisify(execFile);
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { ClaudeAgentClient } from "./agent.js";
@@ -238,6 +242,7 @@ describe("importing a renamed Claude session", () => {
     await expect(importSession(sessionId)).rejects.toThrow();
   });
 
+  // Reading 512 MB takes about 6 s on Windows CI runners and has passed 30 s on a slow one.
   test("reads the rename from a transcript too large to hold as one string", async () => {
     const sessionId = "oversized-transcript";
     const projectDir = claudeProjectDirSync(SESSION_CWD, { configDir });
@@ -245,7 +250,12 @@ describe("importing a renamed Claude session", () => {
     const transcript = path.join(projectDir, `${sessionId}.jsonl`);
     // A hole stands in for the long session this used to fail on: the file only
     // has to be longer than a string can be, and the rename sits at its end.
+    // On Windows NTFS, mark the file sparse before extending it so appending
+    // past the hole does not synchronously zero-fill 512 MiB on disk.
     await fs.writeFile(transcript, "");
+    if (process.platform === "win32") {
+      await execFileAsync("fsutil", ["sparse", "setflag", transcript]);
+    }
     await fs.truncate(transcript, bufferConstants.MAX_STRING_LENGTH + 1);
     await fs.appendFile(
       transcript,
@@ -260,7 +270,10 @@ describe("importing a renamed Claude session", () => {
     const imported = await importSession(sessionId);
 
     expect(imported.config.title).toBe("Slow query hunt");
-  });
+    expect(imported.timeline.map((entry) => entry.item)).toContainEqual(
+      expect.objectContaining({ type: "user_message", text: "Trace the slow query" }),
+    );
+  }, 120_000);
 
   test("reads the rename from behind more records than one read covers", async () => {
     const sessionId = "late-records-rename";

@@ -1,0 +1,469 @@
+name: GPUI Experimental
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: "Platform(s) to build."
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - macos
+          - linux
+      publish:
+        description: "Publish built artifacts as a timestamped gpui-experimental prerelease."
+        required: false
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+
+concurrency:
+  group: gpui-experimental-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  ONNXRUNTIME_NODE_INSTALL: skip
+  NPM_CONFIG_AUDIT: "false"
+  NPM_CONFIG_FUND: "false"
+  RN_GPUI_JS_ENGINE: v8
+
+jobs:
+  build-macos:
+    name: gpui-experimental (macos-latest, arm64)
+    if: ${{ inputs.platform == 'all' || inputs.platform == 'macos' }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - name: Cache Cargo and GPUI target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            .artifacts/gpui/macos/target
+            .artifacts/gpui/macos/native-deps
+          key: gpui-nightly-cargo-v2-macos26-arm64-${{ hashFiles('packages/app/gpui/desktop/Cargo.lock', 'packages/app/gpui/package-lock.json') }}
+          restore-keys: |
+            gpui-nightly-cargo-v2-macos26-arm64-
+
+      - name: Clear restored CMake cache before configure
+        run: find .artifacts/gpui/macos/target -name CMakeCache.txt -delete 2>/dev/null || true
+
+      - name: Install macOS build tools
+        run: command -v ninja >/dev/null || brew install ninja
+
+      - name: Install JS dependencies and build app dependencies
+        run: |
+          node scripts/npm-retry.mjs ci
+          npm run build:app-deps
+
+      - name: Install GPUI dependencies and verify V8
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npm run gpui:install
+          node packages/app/gpui/node_modules/@react-native-gpui/v8/scripts/fetch-binaries.mjs --verify
+
+      - name: Build macOS GPUI app bundle
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "15.0"
+          NODE_OPTIONS: --max-old-space-size=6144
+          CARGO_BUILD_JOBS: "4"
+          PASEO_RENDERER: gpui
+          RN_GPUI_NATIVE_DEPS_CACHE: ${{ github.workspace }}/.artifacts/gpui/macos/native-deps
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo_root="$PWD"
+          cd packages/app/gpui
+          CARGO_TARGET_DIR="$repo_root/.artifacts/gpui/macos/target" \
+            node node_modules/react-native/cli.js package-desktop \
+              --target app --out "$repo_root/.artifacts/gpui/macos/dist"
+
+      - name: Check Apple signing secrets
+        id: signing_secrets
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [[ -n "$APPLE_CERTIFICATE" && -n "$APPLE_CERTIFICATE_PASSWORD" && -n "$APPLE_ID" && -n "$APPLE_PASSWORD" && -n "$APPLE_TEAM_ID" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Apple signing secrets are not configured; packaging ad-hoc signed macOS build without notarization."
+          fi
+
+      - name: Sign, verify, notarize, and package macOS DMG
+        if: steps.signing_secrets.outputs.enabled == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          repo_root="$PWD"
+          app_path="$repo_root/.artifacts/gpui/macos/dist/Paseo GPUI.app"
+          test -d "$app_path"
+
+          node scripts/gpui.mjs apply-macos-icon "$app_path"
+
+          keychain_path="$RUNNER_TEMP/gpui-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          cert_path="$RUNNER_TEMP/apple-cert.p12"
+
+          node -e '
+            const fs = require("node:fs");
+            const raw = (process.env.APPLE_CERTIFICATE || "").trim().replace(/^data:[^,]*,/, "");
+            fs.writeFileSync(process.argv[1], Buffer.from(raw, "base64"));
+          ' "$cert_path"
+
+          security create-keychain -p "$keychain_password" "$keychain_path"
+          security set-keychain-settings -lut 21600 "$keychain_path"
+          security unlock-keychain -p "$keychain_password" "$keychain_path"
+          security import "$cert_path" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain_path"
+          rm -f "$cert_path"
+          security list-keychains -d user -s "$keychain_path" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain_path"
+
+          sign_identity="$(security find-identity -v -p codesigning "$keychain_path" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1)"
+          if [[ -z "$sign_identity" ]]; then
+            echo "::error::No Developer ID Application certificate found in imported keychain."
+            exit 1
+          fi
+
+          while IFS= read -r -d '' bin; do
+            codesign --force --sign "$sign_identity" --timestamp --options runtime "$bin"
+          done < <(find "$app_path/Contents" -type f \( -name '*.dylib' -o -name '*.so' -o -name '*.node' \) -print0)
+
+          codesign --force --sign "$sign_identity" --timestamp --options runtime \
+            --entitlements packages/app/gpui/desktop/entitlements.mac.plist \
+            "$app_path"
+
+          node --test packages/app/gpui/verify-macos-package.test.mjs
+          node packages/app/gpui/verify-macos-package.mjs "$app_path" --require-asset-catalog
+          codesign -d --entitlements :- "$app_path" 2>&1 | grep -q "com.apple.security.cs.allow-jit"
+
+          export PASEO_REAL_XCRUN="$(command -v xcrun)"
+          xcrun_bin="$(mktemp -d)"
+          trap 'rm -rf "$xcrun_bin"' EXIT
+          cp scripts/macos-xcrun-retry.sh "$xcrun_bin/xcrun"
+          chmod +x "$xcrun_bin/xcrun"
+          export PATH="$xcrun_bin:$PATH"
+
+          app_notarize_zip="$RUNNER_TEMP/paseo-gpui-app-notarize.zip"
+          ditto -c -k --keepParent "$app_path" "$app_notarize_zip"
+          xcrun notarytool submit "$app_notarize_zip" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          rm -f "$app_notarize_zip"
+          xcrun stapler staple "$app_path"
+          spctl --assess --type execute -v "$app_path"
+
+          out_dir="$RUNNER_TEMP/gpui-experimental-macos-arm64"
+          rm -rf "$out_dir"
+          node scripts/gpui.mjs package-macos-dmg "$app_path" "$out_dir"
+
+          dmg_path="$out_dir/Paseo-GPUI-experimental-macos-arm64.dmg"
+          codesign --force --sign "$sign_identity" --timestamp "$dmg_path"
+          xcrun notarytool submit "$dmg_path" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          xcrun stapler staple "$dmg_path"
+          xcrun stapler validate "$dmg_path"
+
+      - name: Verify and package unsigned macOS DMG (fork fallback)
+        if: steps.signing_secrets.outputs.enabled != 'true'
+        run: |
+          set -euo pipefail
+          repo_root="$PWD"
+          app_path="$repo_root/.artifacts/gpui/macos/dist/Paseo GPUI.app"
+          test -d "$app_path"
+          node scripts/gpui.mjs apply-macos-icon "$app_path" --adhoc-resign
+          node --test packages/app/gpui/verify-macos-package.test.mjs
+          node packages/app/gpui/verify-macos-package.mjs "$app_path" --require-asset-catalog
+          codesign -d --entitlements :- "$app_path" 2>&1 | grep -q "com.apple.security.cs.allow-jit"
+
+          out_dir="$RUNNER_TEMP/gpui-experimental-macos-arm64"
+          rm -rf "$out_dir"
+          node scripts/gpui.mjs package-macos-dmg "$app_path" "$out_dir"
+
+      - name: Clean up temporary Apple signing keychain
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/apple-cert.p12" "$RUNNER_TEMP/paseo-gpui-app-notarize.zip"
+          if [[ -f "$RUNNER_TEMP/gpui-signing.keychain-db" ]]; then
+            security delete-keychain "$RUNNER_TEMP/gpui-signing.keychain-db" || true
+          fi
+
+      - name: Generate macOS checksums
+        run: node scripts/release-checksums.mjs "${{ runner.temp }}/gpui-experimental-macos-arm64" "SHA256SUMS-gpui-experimental-macos-arm64.txt"
+
+      - name: Upload macOS experimental artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gpui-experimental-macos-arm64
+          path: ${{ runner.temp }}/gpui-experimental-macos-arm64
+          retention-days: 7
+
+  build-linux:
+    name: gpui-experimental (ubuntu-24.04, x64)
+    if: ${{ inputs.platform == 'all' || inputs.platform == 'linux' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - name: Cache Cargo and GPUI target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            .artifacts/gpui/linux/target
+            .artifacts/gpui/linux/native-deps
+          key: gpui-nightly-cargo-v2-linux-x64-${{ hashFiles('packages/app/gpui/desktop/Cargo.lock', 'packages/app/gpui/package-lock.json') }}
+          restore-keys: |
+            gpui-nightly-cargo-v2-linux-x64-
+
+      - name: Clear restored CMake cache before configure
+        run: find .artifacts/gpui/linux/target -name CMakeCache.txt -delete 2>/dev/null || true
+
+      - name: Install Linux GPUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            clang \
+            cmake \
+            ninja-build \
+            pkg-config \
+            libssl-dev \
+            libfontconfig-dev \
+            libfreetype-dev \
+            libvulkan-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-shm0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev
+
+      - name: Install JS dependencies and build app dependencies
+        run: |
+          node scripts/npm-retry.mjs ci
+          npm run build:app-deps
+
+      - name: Install GPUI dependencies and verify V8
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npm run gpui:install
+          node packages/app/gpui/node_modules/@react-native-gpui/v8/scripts/fetch-binaries.mjs --verify
+
+      - name: Verify icon packaging helpers
+        run: node --test packages/app/gpui/verify-macos-package.test.mjs
+
+      - name: Build, package, and smoke-check Linux x64 GPUI archive
+        env:
+          CARGO_BUILD_JOBS: "4"
+          CARGO_TARGET_DIR: ${{ github.workspace }}/.artifacts/gpui/linux/target
+          PASEO_RENDERER: gpui
+          RN_GPUI_NATIVE_DEPS_CACHE: ${{ github.workspace }}/.artifacts/gpui/linux/native-deps
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/gpui.mjs package-linux --out "${{ runner.temp }}/gpui-experimental-linux-x64"
+
+      - name: Generate Linux checksums
+        run: node scripts/release-checksums.mjs "${{ runner.temp }}/gpui-experimental-linux-x64" "SHA256SUMS-gpui-experimental-linux-x64.txt"
+
+      - name: Upload Linux experimental artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gpui-experimental-linux-x64
+          path: ${{ runner.temp }}/gpui-experimental-linux-x64
+          retention-days: 7
+
+  publish:
+    name: Publish gpui-experimental prerelease
+    needs: [build-macos, build-linux]
+    if: ${{ !cancelled() && inputs.publish != 'false' && needs.build-macos.result == 'success' && needs.build-linux.result == 'success' }}
+    concurrency:
+      group: gpui-experimental-release
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: scripts
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Download built experimental artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: gpui-experimental-*
+          path: ${{ runner.temp }}/experimental-assets
+          merge-multiple: true
+
+      - name: Publish gpui-experimental prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          assets_dir="${RUNNER_TEMP}/experimental-assets"
+          notes_file="${RUNNER_TEMP}/gpui-experimental-notes.md"
+          now_utc="$(date -u +'%d-%m-%Y-%H%M|%d-%m-%Y %H:%M|%Y-%m-%d %H:%M UTC')"
+          IFS='|' read -r tag_timestamp title_timestamp build_date <<< "$now_utc"
+          short_sha="$(printf '%s' "${GITHUB_SHA}" | cut -c1-9)"
+          tag="gpui-experimental-${tag_timestamp}"
+          release_title="Paseo GPUI Experimental ${title_timestamp} UTC"
+
+          rm -f "${assets_dir}/SHA256SUMS-gpui-experimental.txt"
+          if compgen -G "${assets_dir}/SHA256SUMS-gpui-experimental-*.txt" > /dev/null; then
+            cat "${assets_dir}"/SHA256SUMS-gpui-experimental-*.txt > "${assets_dir}/SHA256SUMS-gpui-experimental.txt"
+            rm -f "${assets_dir}"/SHA256SUMS-gpui-experimental-*.txt
+          fi
+
+          expected_assets=()
+          for file in "${assets_dir}"/*; do
+            [[ -f "$file" && "$file" != *.yml ]] || continue
+            expected_assets+=("$(basename "$file")")
+          done
+          if [[ ${#expected_assets[@]} -eq 0 ]]; then
+            echo "::error::No release artifacts found in ${assets_dir}" >&2
+            exit 1
+          fi
+
+          {
+            echo "This build is the native desktop app for Paseo. It runs on GPUI instead of Electron."
+            echo ""
+            echo "It is under heavy development and is not ready for daily use. It is not a Paseo beta."
+            echo ""
+            echo "If you want to use Paseo normally, download the [latest release](https://github.com/getpaseo/paseo/releases/latest)."
+            echo ""
+            echo "This app connects to a running Paseo daemon. It does not bundle the daemon."
+            echo ""
+            echo "- Commit: \`${GITHUB_SHA}\` (\`${short_sha}\`)"
+            echo "- Built: \`${build_date}\`"
+            echo ""
+            echo "### SHA-256 Checksums"
+            echo ""
+            echo '```'
+            if [[ -f "${assets_dir}/SHA256SUMS-gpui-experimental.txt" ]]; then
+              cat "${assets_dir}/SHA256SUMS-gpui-experimental.txt"
+            else
+              echo "(no checksums generated)"
+            fi
+            echo '```'
+          } > "${notes_file}"
+
+          repo="${{ github.repository }}"
+          staging_tag="gpui-experimental-stage-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          staging_id=""
+          created_tag=""
+          cleanup_staging() {
+            local ec=$?
+            set +e
+            if [[ -n "$staging_id" ]]; then
+              gh api "repos/${repo}/releases/${staging_id}" -X DELETE > /dev/null 2>&1 || true
+            fi
+            if [[ -n "$created_tag" ]]; then
+              gh api "repos/${repo}/git/refs/tags/${created_tag}" -X DELETE > /dev/null 2>&1 || true
+            fi
+            return "$ec"
+          }
+          trap cleanup_staging EXIT
+
+          # Stage and verify the full asset set on a draft first so upload failures never
+          # publish a half-empty release.
+          gh release create "$staging_tag" \
+            --repo "$repo" \
+            --title "$release_title" \
+            --notes-file "${notes_file}" \
+            --draft \
+            --prerelease \
+            --latest=false \
+            --target "${GITHUB_SHA}"
+
+          staging_id="$(gh release view "$staging_tag" --repo "$repo" --json databaseId --jq '.databaseId')"
+          node scripts/upload-release-assets.mjs "$staging_tag" "${assets_dir}" "$repo"
+
+          assets_list="$(gh api "repos/${repo}/releases/${staging_id}/assets?per_page=100" --paginate --jq '.[].name')"
+          for name in "${expected_assets[@]}"; do
+            if ! grep -Fxq "$name" <<< "$assets_list"; then
+              echo "::error::Missing release asset: ${name}" >&2
+              exit 1
+            fi
+          done
+
+          gh api "repos/${repo}/git/refs" \
+            -X POST \
+            -f ref="refs/tags/${tag}" \
+            -f sha="${GITHUB_SHA}"
+          created_tag="$tag"
+
+          promoted_draft="$(gh api "repos/${repo}/releases/${staging_id}" \
+            -X PATCH \
+            -f tag_name="$tag" \
+            -f target_commitish="${GITHUB_SHA}" \
+            -f name="$release_title" \
+            -F body=@"${notes_file}" \
+            -F draft=false \
+            -F prerelease=true \
+            -f make_latest="false" \
+            --jq '.draft')"
+
+          if [[ "$promoted_draft" != "false" ]]; then
+            echo "::error::Promoted release is still a draft" >&2
+            exit 1
+          fi
+          staging_id=""
+          created_tag=""

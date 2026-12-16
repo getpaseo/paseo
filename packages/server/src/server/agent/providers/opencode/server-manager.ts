@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import net from "node:net";
@@ -7,10 +8,12 @@ import path from "node:path";
 import type { Logger } from "pino";
 
 import { findExecutable } from "../../../../executable-resolution/executable-resolution.js";
+import type { LaunchWrap } from "../../../../utils/launch-wrap.js";
 import { spawnProcess, type SpawnProcessOptions } from "../../../../utils/spawn.js";
 import { terminateWithTreeKill, type ProcessTerminator } from "../../../../utils/tree-kill.js";
 import type { ManagedProcessRegistry } from "../../../managed-processes/managed-processes.js";
 import {
+  defaultProviderExecutableError,
   createProviderEnv,
   resolveProviderCommandPrefix,
   type ProviderRuntimeSettings,
@@ -36,10 +39,16 @@ export interface OpenCodeServerAcquisition {
   release: () => Promise<void>;
 }
 
+/** How a session's own server starts: the session's environment, behind the session's wrap. */
+export interface OpenCodeDedicatedLaunch {
+  env: Record<string, string>;
+  wrap?: LaunchWrap;
+}
+
 export interface OpenCodeServerManagerLike {
   acquireCurrent(signal?: AbortSignal): Promise<OpenCodeServerAcquisition>;
   acquireNew(signal?: AbortSignal): Promise<OpenCodeServerAcquisition>;
-  acquireDedicated(env: Record<string, string>): Promise<OpenCodeServerAcquisition>;
+  acquireDedicated(launch: OpenCodeDedicatedLaunch): Promise<OpenCodeServerAcquisition>;
   acquireExisting(url: string): OpenCodeServerAcquisition | null;
   shutdown(): Promise<void>;
 }
@@ -79,6 +88,60 @@ export interface OpenCodeServerManagerOptions {
   decorateServerEnv?: (env: Record<string, string>) => Record<string, string>;
 }
 
+interface RuntimeSettingsMismatch {
+  existingRuntimeSettingsFingerprint: string;
+  requestedRuntimeSettingsFingerprint: string;
+  differingFields: string[];
+  differingEnvKeys: string[];
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(",")}]`;
+  }
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+function fingerprintRuntimeSettings(settings: ProviderRuntimeSettings | undefined): string {
+  return createHash("sha256")
+    .update(canonicalJson(settings ?? {}))
+    .digest("hex")
+    .slice(0, 12);
+}
+
+function differingKeys(
+  existing: Record<string, unknown> | undefined,
+  requested: Record<string, unknown> | undefined,
+): string[] {
+  const keys = new Set([...Object.keys(existing ?? {}), ...Object.keys(requested ?? {})]);
+  return [...keys]
+    .filter((key) => canonicalJson(existing?.[key]) !== canonicalJson(requested?.[key]))
+    .sort();
+}
+
+/**
+ * Names which runtime settings differ without exposing their values: env values and command
+ * arguments can carry credentials and must never reach the daemon log.
+ */
+function describeRuntimeSettingsMismatch(
+  existing: ProviderRuntimeSettings | undefined,
+  requested: ProviderRuntimeSettings | undefined,
+): RuntimeSettingsMismatch {
+  return {
+    existingRuntimeSettingsFingerprint: fingerprintRuntimeSettings(existing),
+    requestedRuntimeSettingsFingerprint: fingerprintRuntimeSettings(requested),
+    differingFields: differingKeys(existing, requested),
+    differingEnvKeys: differingKeys(existing?.env, requested?.env),
+  };
+}
+
 export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   private static instance: OpenCodeServerManager | null = null;
   private static exitHandlerRegistered = false;
@@ -86,6 +149,14 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   private retiredServers = new Set<OpenCodeServerGeneration>();
   private startPromise: Promise<OpenCodeServerGeneration> | null = null;
   private newServerPromise: Promise<OpenCodeServerGeneration> | null = null;
+  /** Startups that have not yet produced a generation; shutdown waits for them. */
+  private readonly pendingStarts = new Set<Promise<OpenCodeServerGeneration>>();
+  /**
+   * Counts shutdowns. An operation that can start a server records the epoch it began in, and
+   * spawning refuses once a shutdown has passed, so no process starts after cleanup returns. The
+   * manager is a process-wide singleton, so operations that begin after shutdown still start.
+   */
+  private epoch = 0;
   private readonly logger: Logger;
   private readonly baseEnv?: SpawnProcessOptions["baseEnv"];
   private readonly runtimeSettings?: ProviderRuntimeSettings;
@@ -132,10 +203,10 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       OpenCodeServerManager.registerExitHandler();
     } else if (OpenCodeServerManager.instance.runtimeSettingsKey !== nextSettingsKey) {
       logger.warn(
-        {
-          existingRuntimeSettings: OpenCodeServerManager.instance.runtimeSettingsKey,
-          requestedRuntimeSettings: nextSettingsKey,
-        },
+        describeRuntimeSettingsMismatch(
+          OpenCodeServerManager.instance.runtimeSettings,
+          runtimeSettings,
+        ),
         "OpenCode server manager already initialized with different runtime settings",
       );
     }
@@ -172,8 +243,8 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     return this.acquireServer(server);
   }
 
-  async acquireDedicated(env: Record<string, string>): Promise<OpenCodeServerAcquisition> {
-    const server = await this.startServer(env);
+  async acquireDedicated(launch: OpenCodeDedicatedLaunch): Promise<OpenCodeServerAcquisition> {
+    const server = await this.startServer({ launch, epoch: this.epoch });
     server.retired = true;
     this.retiredServers.add(server);
     const acquisition = this.acquireServer(server);
@@ -248,10 +319,11 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       return this.newServerPromise;
     }
 
+    const epoch = this.epoch;
     this.newServerPromise = Promise.resolve()
       .then(async () => {
         await this.rotateCurrentServer();
-        const server = await this.startServer();
+        const server = await this.startServer({ epoch });
         if (!server.retired) {
           this.currentServer = server;
         }
@@ -280,7 +352,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       return this.currentServer;
     }
 
-    this.startPromise = this.startServer().then((server) => {
+    this.startPromise = this.startServer({ epoch: this.epoch }).then((server) => {
       if (!server.retired) {
         this.currentServer = server;
       }
@@ -315,7 +387,22 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     }
   }
 
-  private async startServer(launchEnv?: Record<string, string>): Promise<OpenCodeServerGeneration> {
+  private startServer(options: {
+    launch?: OpenCodeDedicatedLaunch;
+    epoch: number;
+  }): Promise<OpenCodeServerGeneration> {
+    const start = this.spawnServer(options);
+    this.pendingStarts.add(start);
+    const forget = () => this.pendingStarts.delete(start);
+    start.then(forget, forget);
+    return start;
+  }
+
+  private async spawnServer(options: {
+    launch?: OpenCodeDedicatedLaunch;
+    epoch: number;
+  }): Promise<OpenCodeServerGeneration> {
+    const launchEnv = options.launch?.env;
     const port = await this.portAllocator();
     const url = `http://127.0.0.1:${port}`;
     const launchPrefix = await this.resolveCommandPrefix();
@@ -340,11 +427,13 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       runtimeSettings: this.runtimeSettings,
       overlays: [launchEnv, bridgeEnv],
     });
+    if (options.epoch !== this.epoch) throw new Error("OpenCode server manager shut down");
     const serverProcess = this.spawnServerProcess(launchPrefix.command, serverArgs, {
       cwd: serverCwd,
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
       baseEnv: environment,
+      wrap: options.launch?.wrap,
     });
     const managedProcessRecord = this.recordManagedServerProcess({
       process: serverProcess,
@@ -379,7 +468,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       managedProcessRecord,
     };
     this.logger.info(
-      { ...generationLogContext(server), dedicated: launchEnv !== undefined },
+      { ...generationLogContext(server), dedicated: options.launch !== undefined },
       "OpenCode server generation started",
     );
     void managedProcessRecord.then((record) => {
@@ -488,14 +577,18 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   }
 
   async shutdown(): Promise<void> {
-    const servers = [
+    this.epoch += 1;
+    // Startups begun before this point either refuse to spawn or have spawned; collect them.
+    const started = await Promise.allSettled(this.pendingStarts);
+    const servers = new Set([
       ...(this.currentServer ? [this.currentServer] : []),
       ...Array.from(this.retiredServers),
-    ];
+      ...started.flatMap((result) => (result.status === "fulfilled" ? [result.value] : [])),
+    ]);
     for (const server of servers) {
       this.logger.info(generationLogContext(server), "OpenCode server generation stopping");
     }
-    await Promise.all(servers.map((server) => this.killServer(server)));
+    await Promise.all([...servers].map((server) => this.killServer(server)));
     this.currentServer = null;
     this.retiredServers.clear();
   }
@@ -633,7 +726,8 @@ async function waitForServerAcquisition<T>(
 async function resolveOpenCodeBinary(): Promise<string> {
   const found = await findExecutable("opencode");
   if (!found) {
-    throw new Error(
+    throw await defaultProviderExecutableError(
+      "opencode",
       "OpenCode binary not found. Install OpenCode (https://github.com/opencode-ai/opencode) and ensure it is available in your shell PATH.",
     );
   }

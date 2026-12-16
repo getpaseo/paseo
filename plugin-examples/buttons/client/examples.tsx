@@ -38,7 +38,7 @@ function WorkspaceDetails({ workspaceId, theme, close }: PluginButtonContentProp
   }));
   const styles = useMemo(
     () => ({
-      body: { gap: 12 },
+      body: { padding: 12, gap: 12 },
       title: { color: theme.colors.foreground, fontSize: 18 },
       text: { color: theme.colors.foreground },
       detail: { color: theme.colors.foregroundMuted },

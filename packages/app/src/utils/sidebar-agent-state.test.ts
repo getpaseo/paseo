@@ -78,6 +78,12 @@ describe("aggregateSidebarStateBuckets", () => {
     expect(aggregateSidebarStateBuckets(["attention", "running"])).toBe("running");
   });
 
+  it("ranks waiting below running and above ready-to-review", () => {
+    expect(aggregateSidebarStateBuckets(["waiting", "running"])).toBe("running");
+    expect(aggregateSidebarStateBuckets(["attention", "waiting"])).toBe("waiting");
+    expect(aggregateSidebarStateBuckets(["done", "waiting"])).toBe("waiting");
+  });
+
   it("prefers ready-to-review over done", () => {
     expect(aggregateSidebarStateBuckets(["done", "attention", "done"])).toBe("attention");
   });

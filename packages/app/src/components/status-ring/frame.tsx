@@ -32,10 +32,23 @@ export interface StatusRingProps {
  */
 export function StatusRingFrame({ backdrop, children }: StatusRingProps & { children: ReactNode }) {
   return (
-    <View style={[styles.frame, getBackdropStyle(backdrop)]}>
+    <StatusMarkFrame backdrop={backdrop} testID="status-ring">
       <View style={styles.track} />
       {children}
       <View style={styles.centerDot} />
+    </StatusMarkFrame>
+  );
+}
+
+/** The box and knockout every busy mark is drawn in, so running and waiting fill the same space. */
+export function StatusMarkFrame({
+  backdrop,
+  children,
+  testID,
+}: StatusRingProps & { children: ReactNode; testID: string }) {
+  return (
+    <View style={[styles.frame, getBackdropStyle(backdrop)]} testID={testID}>
+      {children}
     </View>
   );
 }
@@ -46,6 +59,10 @@ function getBackdropStyle(backdrop: SurfaceBackdrop | null | undefined) {
       return styles.backdropSurface0;
     case "surface1":
       return styles.backdropSurface1;
+    case "surfaceHover":
+      return styles.backdropSurfaceHover;
+    case "surfaceSelected":
+      return styles.backdropSurfaceSelected;
     case "surfaceSidebar":
       return styles.backdropSurfaceSidebar;
     case "surfaceSidebarHover":
@@ -60,10 +77,9 @@ function getBackdropStyle(backdrop: SurfaceBackdrop | null | undefined) {
 }
 
 // The rotating quarter's geometry, deliberately plain React Native rather than Unistyles: on
-// native this style lands on a Reanimated `Animated.View`, and applying a theme-tracked style to
-// one crashes when the theme changes — Unistyles and Reanimated both mutate the same native node.
-// See docs/unistyles.md. The colour it needs lives on `styles.arc`, one level in, on a view
-// Reanimated never touches.
+// native this style lands on an `Animated.View` the native animation driver writes to, and a
+// theme-tracked style on the same node gives it two writers. See docs/unistyles.md. The colour it
+// needs lives on `styles.arc`, one level in, on a view nothing animates.
 export const rotatorStyles = RNStyleSheet.create({
   rotator: {
     position: "absolute",
@@ -91,6 +107,8 @@ export const styles = StyleSheet.create((theme) => {
     },
     backdropSurface0: { backgroundColor: theme.colors.surface0 },
     backdropSurface1: { backgroundColor: theme.colors.surface1 },
+    backdropSurfaceHover: { backgroundColor: theme.colors.surfaceHover },
+    backdropSurfaceSelected: { backgroundColor: theme.colors.surfaceSelected },
     backdropSurfaceSidebar: { backgroundColor: theme.colors.surfaceSidebar },
     backdropSurfaceSidebarHover: { backgroundColor: theme.colors.surfaceSidebarHover },
     backdropSurfaceSidebarSelected: { backgroundColor: theme.colors.surfaceSidebarSelected },

@@ -11,7 +11,7 @@ import {
   useIsCompactFormFactor,
 } from "@/constants/layout";
 import { WindowChromeSafeArea } from "@/utils/desktop-window";
-import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
+import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 
 interface ScreenHeaderProps {
   left?: ReactNode;
@@ -19,6 +19,7 @@ interface ScreenHeaderProps {
   leftStyle?: StyleProp<ViewStyle>;
   rightStyle?: StyleProp<ViewStyle>;
   borderless?: boolean;
+  testID?: string;
   onRowLayout?: (event: LayoutChangeEvent) => void;
 }
 
@@ -32,6 +33,7 @@ export function ScreenHeader({
   leftStyle,
   rightStyle,
   borderless,
+  testID = "composer-dock-header",
   onRowLayout,
 }: ScreenHeaderProps) {
   const { theme } = useUnistyles();
@@ -45,23 +47,31 @@ export function ScreenHeader({
     () => [styles.inner, { paddingTop: insets.top + topPadding }],
     [insets.top, topPadding],
   );
-  const rowStyle = useMemo(() => [styles.row, borderless && styles.borderless], [borderless]);
+  const rowStyle = useMemo(
+    () => [
+      styles.row,
+      isMobile ? styles.rowCompact : styles.rowWide,
+      borderless && styles.borderless,
+    ],
+    [borderless, isMobile],
+  );
   const leftCombinedStyle = useMemo(() => [styles.left, leftStyle], [leftStyle]);
   const rightCombinedStyle = useMemo(() => [styles.right, rightStyle], [rightStyle]);
 
   return (
-    <ComposerDockBackground style={styles.header} testID="composer-dock-header">
+    <ComposerDockBackground style={styles.header} testID={testID}>
       <View style={innerStyle}>
-        <WindowChromeSafeArea
-          placement="inline"
-          horizontalPadding={baseHorizontalPadding}
-          onLayout={onRowLayout}
-          style={rowStyle}
-        >
-          <TitlebarDragRegion />
-          <View style={leftCombinedStyle}>{left}</View>
-          <View style={rightCombinedStyle}>{right}</View>
-        </WindowChromeSafeArea>
+        <TitlebarDragSurface style={styles.dragSurface}>
+          <WindowChromeSafeArea
+            placement="inline"
+            horizontalPadding={baseHorizontalPadding}
+            onLayout={onRowLayout}
+            style={rowStyle}
+          >
+            <View style={leftCombinedStyle}>{left}</View>
+            <View style={rightCombinedStyle}>{right}</View>
+          </WindowChromeSafeArea>
+        </TitlebarDragSurface>
       </View>
     </ComposerDockBackground>
   );
@@ -72,18 +82,23 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
   },
   inner: {},
+  dragSurface: {
+    position: "relative",
+  },
   row: {
     position: "relative",
-    height: {
-      xs: HEADER_INNER_HEIGHT_MOBILE,
-      md: HEADER_INNER_HEIGHT,
-    },
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     borderBottomWidth: theme.borderWidth[1],
     borderBottomColor: theme.colors.border,
     userSelect: "none",
+  },
+  rowCompact: {
+    height: HEADER_INNER_HEIGHT_MOBILE,
+  },
+  rowWide: {
+    height: HEADER_INNER_HEIGHT,
   },
   left: {
     flex: 1,

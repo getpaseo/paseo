@@ -9,17 +9,33 @@ import {
   seedMockAgentWorkspace,
   type MockAgentWorkspace,
 } from "../support/helpers/mock-agent";
-import { expectWorkspaceTabVisible, openSessions } from "../support/helpers/archive-tab";
+import { expectWorkspaceTabVisible } from "../support/helpers/archive-tab";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import { decodeWsTextFrame, parseWsJsonFrame } from "../support/helpers/ws-frames";
 import { getServerId } from "../support/helpers/server-id";
-import { switchWorkspaceViaSidebar } from "../support/helpers/workspace-ui";
 import {
-  closeMobileAgentSidebar,
+  switchWorkspaceViaSidebar,
+  waitForSidebarHydration,
+} from "../support/helpers/workspace-ui";
+import {
   expectMobileAgentSidebarHidden,
   expectMobileAgentSidebarVisible,
   openMobileAgentSidebar,
 } from "../support/helpers/sidebar";
-import { expectNewWorkspaceProjectSelected } from "../support/helpers/new-workspace";
+import { swipeTouchHorizontal } from "../support/helpers/settings";
+import {
+  expectNewWorkspaceProjectSelected,
+  openGlobalNewWorkspaceComposer,
+  openStartingRefPicker,
+  selectBranchInPicker,
+  selectWorkspaceIsolation,
+} from "../support/helpers/new-workspace";
+import { gotoAppShell } from "../support/helpers/app";
+import {
+  ensureExplorerSidebar,
+  ensureWorkspaceAgentPaneVisible,
+} from "../support/helpers/workspace-tabs";
+import { seedWorkspace } from "../support/helpers/seed-client";
 
 const TEST_COMMANDS = [
   {
@@ -119,54 +135,71 @@ const TEST_COMMANDS_REPLY: ListCommandsReply = { commands: TEST_COMMANDS, error:
 async function installListCommandsStub(
   page: Page,
   reply: () => ListCommandsReply | Promise<ListCommandsReply> = () => TEST_COMMANDS_REPLY,
+  options?: {
+    onClientMessage?: (message: string | Buffer, forward: () => void) => void;
+  },
 ): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
     const server = ws.connectToServer();
 
     ws.onMessage((message) => {
+      if (options?.onClientMessage) {
+        options.onClientMessage(message, () => server.send(message));
+        return;
+      }
       server.send(message);
     });
 
     server.onMessage((message) => {
-      if (typeof message !== "string") {
-        ws.send(message);
-        return;
-      }
-
-      try {
-        const parsed = JSON.parse(message) as {
+      const parsed = parseWsJsonFrame<{
+        type?: string;
+        message?: {
           type?: string;
-          message?: {
-            type?: string;
-            payload?: {
-              commands?: unknown;
-              error?: string | null;
-            };
+          payload?: {
+            commands?: unknown;
+            error?: string | null;
           };
         };
-        const payload = parsed.message?.payload;
-        if (
-          parsed.type === "session" &&
-          parsed.message?.type === "list_commands_response" &&
-          payload
-        ) {
-          const send = (result: ListCommandsReply) => {
-            payload.commands = result.commands;
-            payload.error = result.error;
-            ws.send(JSON.stringify(parsed));
-          };
-          const result = reply();
-          if (result instanceof Promise) void result.then(send);
-          else send(result);
-          return;
-        }
-      } catch {
-        // Forward non-JSON frames unchanged.
+      }>(message);
+      const payload = parsed?.message?.payload;
+      if (
+        parsed?.type === "session" &&
+        parsed.message?.type === "list_commands_response" &&
+        payload
+      ) {
+        const send = (result: ListCommandsReply) => {
+          payload.commands = result.commands;
+          payload.error = result.error;
+          ws.send(JSON.stringify(parsed));
+        };
+        const result = reply();
+        if (result instanceof Promise) void result.then(send);
+        else send(result);
+        return;
       }
 
       ws.send(message);
     });
   });
+}
+
+async function holdWorkspaceCreateWithCommandsStub(page: Page): Promise<{ release: () => void }> {
+  let release: (() => void) | null = null;
+  await installListCommandsStub(page, undefined, {
+    onClientMessage(message, forward) {
+      const text = decodeWsTextFrame(message);
+      if (text !== null && text.includes('"workspace.create.request"')) {
+        release = forward;
+        return;
+      }
+      forward();
+    },
+  });
+  return {
+    release: () => {
+      release?.();
+    },
+  };
 }
 
 function createHeldReply(): {
@@ -372,8 +405,9 @@ function expectPopoverFramesStable(frames: PopoverFrame[]): void {
 function recordCommandRequestsByAgentId(page: Page): string[] {
   const requests: string[] = [];
   const record = ({ payload }: { payload: string | Buffer }) => {
-    if (typeof payload !== "string" || !payload.includes("list_commands_request")) return;
-    if (!payload.includes("draftConfig")) requests.push(payload);
+    const text = decodeWsTextFrame(payload);
+    if (text === null || !text.includes("list_commands_request")) return;
+    if (!text.includes("draftConfig")) requests.push(text);
   };
   page.on("websocket", (socket) => socket.on("framesent", record));
   return requests;
@@ -450,6 +484,44 @@ test.describe("Composer autocomplete", () => {
     }
   });
 
+  test("shows autocomplete after closing the New Workspace branch picker and hides it while submitting", async ({
+    page,
+  }) => {
+    const heldCreate = await holdWorkspaceCreateWithCommandsStub(page);
+
+    const seeded = await seedWorkspace({ repoPrefix: "autocomplete-branch-picker-" });
+    try {
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await openGlobalNewWorkspaceComposer(page);
+
+      const input = composerLocator(page);
+      await expect(input).toBeEditable({ timeout: 30_000 });
+      await selectWorkspaceIsolation(page, "worktree");
+      await expect(page.getByTestId("new-workspace-ref-picker-trigger")).toBeVisible({
+        timeout: 30_000,
+      });
+
+      await openStartingRefPicker(page);
+      await selectBranchInPicker(page, "main");
+      await expect(input).toBeFocused();
+
+      await page.keyboard.type("/h");
+      const popover = page.getByTestId("composer-autocomplete-popover");
+      await expect(popover.getByText("/help", { exact: true }).first()).toBeVisible({
+        timeout: 30_000,
+      });
+
+      // Submitting while locked hides the autocomplete popover instead of leaving it over loading.
+      await page.getByTestId("workspace-create-submit").click();
+      await expect(input).not.toBeEditable({ timeout: 10_000 });
+      await expect(popover).toHaveCount(0);
+    } finally {
+      heldCreate.release();
+      await seeded.cleanup();
+    }
+  });
+
   test("keeps New workspace off the running-agent command list before a project is chosen", async ({
     page,
   }) => {
@@ -516,7 +588,8 @@ test.describe("Composer autocomplete", () => {
         workspaceId: second.workspaceId,
       });
 
-      await openSessions(page);
+      await page.getByTestId("sidebar-schedules").click();
+      await expect(page).toHaveURL(/\/schedules$/, { timeout: 30_000 });
       await switchWorkspaceViaSidebar({ page, serverId, workspaceId: third.workspaceId });
       await expectComposerVisible(page, { timeout: 30_000 });
       await expectSingleCurrentWorkspaceDeckEntry(page, {
@@ -743,7 +816,7 @@ test.describe("Composer autocomplete", () => {
     const agent = await openReadyMockAgent(page);
 
     try {
-      await expect(page.getByTestId("sidebar-sessions")).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId("sidebar-search")).toBeVisible({ timeout: 30_000 });
       const input = composerLocator(page);
       await expect(input).toBeEditable({ timeout: 30_000 });
 
@@ -760,6 +833,45 @@ test.describe("Composer autocomplete", () => {
 
       expect(Math.abs(popoverBox!.x - composerBox!.x)).toBeLessThanOrEqual(4);
       expect(Math.abs(popoverBox!.width - composerBox!.width)).toBeLessThanOrEqual(4);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
+  test("follows the composer when Explorer closes in a wide window", async ({ page }) => {
+    await page.setViewportSize({ width: 1928, height: 1044 });
+    await installListCommandsStub(page);
+    const agent = await openReadyMockAgent(page);
+
+    try {
+      await ensureExplorerSidebar(page);
+      const input = composerLocator(page);
+      await expect(input).toBeEditable({ timeout: 30_000 });
+      await input.fill("/");
+      const popover = page.getByTestId("composer-autocomplete-popover");
+      await expect(popover.getByText("/help", { exact: true }).first()).toBeVisible({
+        timeout: 30_000,
+      });
+
+      const composer = page.getByTestId("message-input-root");
+      const composerBefore = await composer.boundingBox();
+
+      await ensureWorkspaceAgentPaneVisible(page);
+
+      await expect
+        .poll(async () => (await composer.boundingBox())?.x, { timeout: 10_000 })
+        .not.toBe(composerBefore!.x);
+      // Give the Explorer animation time to settle before comparing positions.
+      await expect
+        .poll(
+          async () => {
+            const composerBox = await composer.boundingBox();
+            const popoverBox = await popover.boundingBox();
+            return Math.abs(popoverBox!.x - composerBox!.x);
+          },
+          { timeout: 5_000 },
+        )
+        .toBeLessThanOrEqual(4);
     } finally {
       await agent.cleanup();
     }
@@ -787,9 +899,22 @@ test.describe("Composer autocomplete", () => {
       await input.press("ArrowDown");
       await input.press("ArrowDown");
       await input.press("h");
-      await expect(popover.getByText("/help", { exact: true }).first()).toBeVisible();
+      // On web the search reads the cursor after paint, so the input's value runs ahead of
+      // the list. Wait on the list itself. The list mounts only the rows near its scroll
+      // position, so one missing row proves nothing: right after the arrows wrap to the top,
+      // /tdd at the bottom is unmounted while the search is still "". With the search at "",
+      // the list always mounts the bottom row (/tdd) or the chosen one (/exit); only the
+      // search "h" leaves both out. Check them in one query so no frame falls between them.
+      await expect(
+        popover.filter({
+          has: page.getByText("/help", { exact: true }),
+          hasNot: page.getByText(/^\/(tdd|exit)$/),
+        }),
+      ).toBeVisible();
       await input.press("Backspace");
       await expect(input).toHaveValue("/");
+      // /tdd is back only once the search is "" again.
+      await expect(popover.getByText("/tdd", { exact: true }).first()).toBeVisible();
       await input.press("Enter");
 
       await expect(input).toHaveValue("/tdd ");
@@ -896,9 +1021,10 @@ test.describe("Composer autocomplete", () => {
         // sidebar is open and brings it back once the sidebar closes.
         await openMobileAgentSidebar(page);
         await expectMobileAgentSidebarVisible(page);
+        await expect(page.getByTestId("sidebar-close")).toHaveCount(0);
         await expect(popover).toHaveCount(0);
 
-        await closeMobileAgentSidebar(page);
+        await swipeTouchHorizontal(page, { startX: 280, endX: 20 });
         await expectMobileAgentSidebarHidden(page);
         await expect(popover.getByText("/help", { exact: true }).first()).toBeVisible();
       } finally {

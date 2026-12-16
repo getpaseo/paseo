@@ -9,16 +9,11 @@ import {
   stopDaemonInstance,
   readDaemonInstance,
   isSameDaemonInstance,
-  readLocalCredentialForTarget,
   type DaemonInstance,
 } from "@getpaseo/server/daemon-control";
 import {
-  copyAttachmentFileToManagedStorage,
-  deleteManagedAttachmentFile,
-  garbageCollectManagedAttachmentFiles,
-  readManagedFileBase64,
-  writeAttachmentBase64,
-  writeAttachmentBytes,
+  createDesktopAttachmentManager,
+  type DesktopAttachmentManager,
 } from "../features/attachments.js";
 import {
   checkForAppUpdate,
@@ -32,11 +27,7 @@ import {
   installCli,
   uninstallCli,
 } from "../integrations/cli-install/index.js";
-import {
-  openLocalTransportSession,
-  sendLocalTransportMessage,
-  closeLocalTransportSession,
-} from "./local-transport.js";
+import { windowTransport } from "./local-transport.js";
 import { createNodeEntrypointInvocation, resolveDaemonRunnerEntrypoint } from "./runtime-paths.js";
 import {
   ExternalCliCommandError,
@@ -81,6 +72,7 @@ export interface DesktopDaemonStatus {
   serverId: string;
   status: DesktopDaemonState;
   listen: string | null;
+  ownerEndpoint?: string;
   hostname: string | null;
   pid: number | null;
   home: string;
@@ -99,8 +91,8 @@ interface DesktopDaemonLogs {
 function parseReleaseChannel(
   args: Record<string, unknown> | undefined,
 ): AppReleaseChannel | undefined {
-  if (args?.releaseChannel === "beta") {
-    return "beta";
+  if (args?.releaseChannel === "nightly") {
+    return "nightly";
   }
   if (args?.releaseChannel === "stable") {
     return "stable";
@@ -184,6 +176,7 @@ function statusFromDaemonProbe(
     serverId: typeof payload.serverId === "string" ? payload.serverId : "",
     status,
     listen: typeof payload.listen === "string" ? payload.listen : null,
+    ownerEndpoint: typeof payload.ownerEndpoint === "string" ? payload.ownerEndpoint : undefined,
     hostname:
       status === "running" && typeof payload.hostname === "string" ? payload.hostname : null,
     pid: processAlive && typeof payload.pid === "number" ? payload.pid : null,
@@ -269,7 +262,7 @@ function normalizeVersion(version: string | null): string | null {
 }
 
 function shouldRestartForVersion(current: DesktopDaemonStatus): boolean {
-  if (!current.ownedByDesktop) return false;
+  if (!current.desktopManaged) return false;
   const appVersion = normalizeVersion(resolveDesktopAppVersion());
   const daemonVersion = normalizeVersion(current.version);
   return Boolean(appVersion && daemonVersion && appVersion !== daemonVersion);
@@ -336,12 +329,13 @@ export async function stopDesktopDaemon(
 ): Promise<DesktopDaemonStatus> {
   const home = getPaseoHome();
   const instance = await readDaemonInstance(home);
-  const owned = Boolean(
+  const launchedThisSession = Boolean(
     instance &&
     ownedLaunch &&
     ownedLaunch.home === home &&
     isSameDaemonInstance(instance, ownedLaunch.instance),
   );
+  const owned = launchedThisSession || (await replacesDesktopDaemon(reason, instance));
   const explicit =
     reason === "manual_ipc" &&
     confirmedInstance &&
@@ -361,8 +355,26 @@ export async function stopDesktopDaemon(
     keepTerminals,
   });
   await stopCapturedDaemon({ home, instance, reason, keepTerminals });
-  if (owned) ownedLaunch = null;
+  if (launchedThisSession) ownedLaunch = null;
   return resolveDesktopDaemonStatus();
+}
+
+/** An app update or a version mismatch replaces the daemon with the one this Desktop bundles. */
+function isReplacement(reason: DesktopDaemonStopReason): boolean {
+  return reason === "app_update" || reason === "version_mismatch";
+}
+
+/**
+ * While Desktop manages the built-in daemon, a replacement applies to every daemon Desktop
+ * launched, which `paseo.pid` records as `desktopManaged`. That includes one an earlier Desktop
+ * session left running. Other automatic stops apply only to a daemon this session launched.
+ */
+async function replacesDesktopDaemon(
+  reason: DesktopDaemonStopReason,
+  instance: DaemonInstance | null,
+): Promise<boolean> {
+  if (!isReplacement(reason) || instance?.desktopManaged !== true) return false;
+  return (await getDesktopSettingsStore().get()).daemon.manageBuiltInDaemon;
 }
 
 export interface StopCapturedDaemonInput {
@@ -390,7 +402,7 @@ export async function stopCapturedDaemon(input: StopCapturedDaemonInput): Promis
           "daemon",
           "stop",
           "--host",
-          ready.listen,
+          ready.ownerEndpoint ?? ready.listen,
           ...(keep ? ["--keep-terminals"] : []),
           "--json",
         ]);
@@ -428,7 +440,7 @@ export function keepsTerminalsOnStop(
   platform: NodeJS.Platform,
 ): boolean {
   if (platform === "win32") return false;
-  return reason === "app_update" || reason === "version_mismatch";
+  return isReplacement(reason);
 }
 
 async function restartDaemon(): Promise<DesktopDaemonStatus> {
@@ -462,14 +474,27 @@ async function getLocalDaemonVersion(): Promise<{ version: string | null; error:
 async function resolveRequestedReleaseChannel(
   args: Record<string, unknown> | undefined,
 ): Promise<AppReleaseChannel> {
-  return parseReleaseChannel(args) ?? (await getDesktopSettingsStore().get()).releaseChannel;
+  const explicit = parseReleaseChannel(args);
+  if (explicit) return explicit;
+  try {
+    return (await getDesktopSettingsStore().get()).releaseChannel;
+  } catch (error) {
+    console.warn(
+      "[auto-updater] Failed to read release channel from desktop settings, defaulting to stable:",
+      error,
+    );
+    return "stable";
+  }
 }
 
 // ---------------------------------------------------------------------------
 // IPC registration
 // ---------------------------------------------------------------------------
 
-export function createDaemonCommandHandlers(): Record<string, DesktopCommandHandler> {
+export function createDaemonCommandHandlers(options?: {
+  attachments?: DesktopAttachmentManager;
+}): Record<string, DesktopCommandHandler> {
+  const attachments = options?.attachments ?? createDesktopAttachmentManager();
   return {
     ...createDesktopSettingsCommandHandlers({ settingsStore: getDesktopSettingsStore() }),
     desktop_get_runtime_info: () => ({
@@ -477,11 +502,6 @@ export function createDaemonCommandHandlers(): Record<string, DesktopCommandHand
       runningUnderARM64Translation: isRunningUnderARM64Translation(),
     }),
     desktop_daemon_status: () => resolveDesktopDaemonStatus(),
-    desktop_local_credential: async (args) => {
-      const instance = await readDaemonInstance(getPaseoHome());
-      if (!instance?.desktopManaged || typeof args?.listen !== "string") return null;
-      return readLocalCredentialForTarget(getPaseoHome(), args.listen);
-    },
     start_desktop_daemon: () => startDaemon(),
     stop_desktop_daemon: (args) =>
       stopDesktopDaemon(
@@ -501,31 +521,42 @@ export function createDaemonCommandHandlers(): Record<string, DesktopCommandHand
     desktop_update_diagnostics: () => getDesktopUpdaterDiagnostics(),
     desktop_get_system_idle_time: () => powerMonitor.getSystemIdleTime() * 1000,
     cli_daemon_status: () => getCliDaemonStatus(),
-    write_attachment_base64: (args) => writeAttachmentBase64(args ?? {}),
-    write_attachment_bytes: (args) => writeAttachmentBytes(args ?? {}),
-    copy_attachment_file: (args) => copyAttachmentFileToManagedStorage(args ?? {}),
-    read_file_base64: (args) => readManagedFileBase64(args ?? {}),
-    delete_attachment_file: (args) => deleteManagedAttachmentFile(args ?? {}),
-    garbage_collect_attachment_files: (args) => garbageCollectManagedAttachmentFiles(args ?? {}),
-    open_local_daemon_transport: async (args) => await openLocalTransportSession(args),
-    send_local_daemon_transport_message: async (args) => {
-      await sendLocalTransportMessage(
+    write_attachment_base64: (args, context) =>
+      attachments.writeAttachmentBase64(args ?? {}, context?.senderWebContentsId),
+    write_attachment_bytes: (args, context) =>
+      attachments.writeAttachmentBytes(args ?? {}, context?.senderWebContentsId),
+    copy_attachment_file: (args, context) =>
+      attachments.copyAttachmentFileToManagedStorage(args ?? {}, context?.senderWebContentsId),
+    read_file_base64: (args, context) =>
+      attachments.readManagedFileBase64(args ?? {}, context?.senderWebContentsId),
+    find_attachment_file: (args, context) =>
+      attachments.findManagedAttachmentFile(args ?? {}, context?.senderWebContentsId),
+    delete_attachment_file: (args, context) =>
+      attachments.deleteManagedAttachmentFile(args ?? {}, context?.senderWebContentsId),
+    garbage_collect_attachment_files: (args, context) =>
+      attachments.garbageCollectManagedAttachmentFiles(args ?? {}, context?.senderWebContentsId),
+    open_local_daemon_transport: (args, context) =>
+      windowTransport(context?.senderWebContentsId).open(args),
+    send_local_daemon_transport_message: (args, context) => {
+      return windowTransport(context?.senderWebContentsId).send(
         args as { sessionId: string; text?: string; binaryBase64?: string },
       );
     },
-    close_local_daemon_transport: (args) => {
+    close_local_daemon_transport: (args, context) => {
       const sessionId =
         typeof args === "object" && args !== null && "sessionId" in args
           ? (args as { sessionId: string }).sessionId
           : "";
-      if (sessionId) closeLocalTransportSession(sessionId);
+      if (sessionId) windowTransport(context?.senderWebContentsId).close(sessionId);
     },
     check_app_update: async (args) => {
       const currentVersion = resolveDesktopAppVersion();
+      const releaseChannel = await resolveRequestedReleaseChannel(args);
+      const intent = parseAppUpdateCheckIntent(args);
       return checkForAppUpdate({
         currentVersion,
-        releaseChannel: await resolveRequestedReleaseChannel(args),
-        intent: parseAppUpdateCheckIntent(args),
+        releaseChannel,
+        intent,
       });
     },
     install_app_update: async (args) => {
@@ -546,17 +577,14 @@ export function createDaemonCommandHandlers(): Record<string, DesktopCommandHand
   };
 }
 
-export function registerDaemonManager(): void {
-  const handlers = createDaemonCommandHandlers();
+export function registerDaemonManager(options?: { attachments?: DesktopAttachmentManager }): void {
+  const handlers = createDaemonCommandHandlers(options);
 
-  ipcMain.handle(
-    "paseo:invoke",
-    async (_event, command: string, args?: Record<string, unknown>) => {
-      const handler = handlers[command];
-      if (!handler) {
-        throw new Error(`Unknown desktop command: ${command}`);
-      }
-      return await handler(args);
-    },
-  );
+  ipcMain.handle("paseo:invoke", async (event, command: string, args?: Record<string, unknown>) => {
+    const handler = handlers[command];
+    if (!handler) {
+      throw new Error(`Unknown desktop command: ${command}`);
+    }
+    return await handler(args, { senderWebContentsId: event.sender.id });
+  });
 }

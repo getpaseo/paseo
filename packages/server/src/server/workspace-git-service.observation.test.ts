@@ -4,7 +4,6 @@ import { pathToFileURL } from "node:url";
 import type pino from "pino";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { CheckoutSnapshotFacts, CheckoutStatusGit } from "../utils/checkout-git.js";
-import { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { FileObserver } from "./file-observer/index.js";
 import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
 
@@ -73,6 +72,8 @@ function createCheckoutFacts(cwd: string): CheckoutSnapshotFacts {
     comparisonBaseRef: null,
     branchRemoteName: null,
     branchMergeRef: null,
+    upstreamStatus: { state: "none" },
+    pushTarget: null,
     pullRequestLookupTarget: { headRef: "main" },
   };
 }
@@ -193,6 +194,8 @@ async function driveWatchRecoveryLadder(
   }
 }
 
+// Registering a workspace reads the checkout twice: once at start and once
+// when observation setup establishes watcher coverage.
 function createService(
   watcher: ReturnType<typeof createWatcherHarness>,
   overrides?: Record<string, unknown>,
@@ -255,6 +258,418 @@ async function flushPromises(): Promise<void> {
     await Promise.resolve();
   }
 }
+
+describe("WorkspaceGitService metadata watch scoping", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function setupTwoWorktreeRepo(options?: {
+    hasOriginRemote?: boolean;
+    initialRefs?: Map<string, string>;
+    currentForEachRefOutput?: () => string | Promise<string>;
+  }) {
+    const watcher = createWatcherHarness();
+    const branches = new Map<string, string>([
+      [WORKTREE_A, "feat-a"],
+      [WORKTREE_B, "feat-b"],
+    ]);
+    const initialRefs =
+      options?.initialRefs ??
+      new Map<string, string>([
+        ["refs/heads/feat-a", "111"],
+        ["refs/heads/feat-b", "222"],
+        ["refs/remotes/origin/main", "333"],
+        ["refs/paseo/kept-commits/k1", "444"],
+      ]);
+
+    const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) => ({
+      ...createLinkedCheckoutFacts(cwd),
+      remoteUrl: REMOTE_URL,
+      currentBranch: branches.get(cwd) ?? "main",
+      upstreamRef: "origin/main",
+      baseRefExact: "origin/main",
+      comparisonBaseRef: "origin/main",
+      defaultBaseRef: "origin/main",
+    }));
+    const getCheckoutRefDerivedState = vi.fn(
+      async (_cwd: string, facts: CheckoutSnapshotFacts, current: unknown) => ({
+        ...(current as Record<string, unknown>),
+        upstreamStatus: facts.upstreamStatus,
+      }),
+    );
+    const getCheckoutStatus = vi.fn(
+      async (cwd: string): Promise<CheckoutStatusGit> => ({
+        ...createCheckoutStatus(cwd),
+        currentBranch: branches.get(cwd) ?? "main",
+      }),
+    );
+    const runGitCommand = vi.fn(async (args: string[], runOptions?: { cwd?: string }) => {
+      if (args[0] === "rev-parse" && args.includes("--git-common-dir")) {
+        return { stdout: `${GIT_DIR}\n`, stderr: "", truncated: false, exitCode: 0, signal: null };
+      }
+      if (args[0] === "for-each-ref") {
+        return {
+          stdout: (await options?.currentForEachRefOutput?.()) ?? "",
+          stderr: "",
+          truncated: false,
+          exitCode: 0,
+          signal: null,
+        };
+      }
+      if (args[0] === "ls-files") {
+        return { stdout: "", stderr: "", truncated: false, exitCode: 0, signal: null };
+      }
+      return {
+        stdout: `${runOptions?.cwd ?? REPO_CWD}\n`,
+        stderr: "",
+        truncated: false,
+        exitCode: 0,
+        signal: null,
+      };
+    });
+    const runGitFetch = vi.fn(async () => ({
+      changes: [],
+      error: null,
+      remoteRefs: new Set(
+        [...initialRefs.keys()]
+          .filter((ref) => ref.startsWith("refs/remotes/"))
+          .map((ref) => ref.slice("refs/remotes/".length)),
+      ),
+      allRefs: new Map(initialRefs),
+    }));
+
+    const service = createService(watcher, {
+      getCheckoutSnapshotFacts,
+      getCheckoutRefDerivedState,
+      getCheckoutStatus,
+      hasOriginRemote: vi.fn(async () => options?.hasOriginRemote ?? true),
+      runGitFetch,
+      runGitCommand,
+    });
+
+    return {
+      watcher,
+      service,
+      getCheckoutSnapshotFacts,
+      getCheckoutRefDerivedState,
+      runGitCommand,
+      runGitFetch,
+    };
+  }
+
+  async function settleInitialObservation(
+    service: ReturnType<typeof createService>,
+    watcher: ReturnType<typeof createWatcherHarness>,
+    runGitFetch: ReturnType<typeof vi.fn>,
+    waitForFetch: boolean,
+  ) {
+    await vi.waitFor(() => {
+      expect(service.getMetrics()).toMatchObject({
+        repositoryTargetCount: 1,
+        repositoryWorkspaceLinkCount: 2,
+        workspaceObservationSetupInFlightCount: 0,
+        workspaceRefreshInFlightCount: 0,
+      });
+    });
+    if (waitForFetch) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flushPromises();
+      expect(runGitFetch).toHaveBeenCalled();
+    }
+    expect(getWatcherRecordsForDirectory(watcher, GIT_DIR)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+  }
+
+  test("packed-refs rewrite with unchanged active refs refreshes zero sibling worktrees", async () => {
+    let forEachRefStdout = [
+      "refs/heads/feat-a\u0000111",
+      "refs/heads/feat-b\u0000222",
+      "refs/remotes/origin/main\u0000333",
+      "refs/paseo/kept-commits/k1\u0000444",
+    ].join("\n");
+    const { watcher, service, getCheckoutSnapshotFacts, getCheckoutRefDerivedState, runGitFetch } =
+      setupTwoWorktreeRepo({
+        currentForEachRefOutput: () => `${forEachRefStdout}\n`,
+      });
+
+    service.registerWorkspace({ cwd: WORKTREE_A }, vi.fn());
+    service.registerWorkspace({ cwd: WORKTREE_B }, vi.fn());
+    await settleInitialObservation(service, watcher, runGitFetch, true);
+
+    getCheckoutSnapshotFacts.mockClear();
+    getCheckoutRefDerivedState.mockClear();
+
+    // Remove only refs/paseo/kept-commits/k1 (active branch and remote refs unchanged).
+    forEachRefStdout = [
+      "refs/heads/feat-a\u0000111",
+      "refs/heads/feat-b\u0000222",
+      "refs/remotes/origin/main\u0000333",
+    ].join("\n");
+
+    const repoWatcher = getWatcherRecordsForDirectory(watcher, GIT_DIR)[0];
+    expect(repoWatcher).toBeDefined();
+    repoWatcher?.callback(null, [{ path: path.join(GIT_DIR, "packed-refs"), type: "update" }]);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+
+    expect(getCheckoutSnapshotFacts).not.toHaveBeenCalled();
+    expect(getCheckoutRefDerivedState).not.toHaveBeenCalled();
+  });
+
+  test("packed-refs rewrite updating one branch refreshes only its worktree and keeps remote ref tracking", async () => {
+    let forEachRefStdout = [
+      "refs/heads/feat-a\u0000111",
+      "refs/heads/feat-b\u0000222",
+      "refs/remotes/origin/main\u0000333",
+    ].join("\n");
+    const { watcher, service, getCheckoutSnapshotFacts, getCheckoutRefDerivedState, runGitFetch } =
+      setupTwoWorktreeRepo({
+        currentForEachRefOutput: () => `${forEachRefStdout}\n`,
+      });
+
+    service.registerWorkspace({ cwd: WORKTREE_A }, vi.fn());
+    service.registerWorkspace({ cwd: WORKTREE_B }, vi.fn());
+    await settleInitialObservation(service, watcher, runGitFetch, true);
+
+    getCheckoutSnapshotFacts.mockClear();
+    getCheckoutRefDerivedState.mockClear();
+
+    // Only feat-a changed in packed-refs.
+    forEachRefStdout = [
+      "refs/heads/feat-a\u0000112",
+      "refs/heads/feat-b\u0000222",
+      "refs/remotes/origin/main\u0000333",
+    ].join("\n");
+
+    const repoWatcher = getWatcherRecordsForDirectory(watcher, GIT_DIR)[0];
+    repoWatcher?.callback(null, [{ path: path.join(GIT_DIR, "packed-refs"), type: "update" }]);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+
+    expect(getCalledCwds(getCheckoutSnapshotFacts)).toEqual([WORKTREE_A]);
+    expect(getCheckoutRefDerivedState).not.toHaveBeenCalled();
+
+    getCheckoutSnapshotFacts.mockClear();
+    getCheckoutRefDerivedState.mockClear();
+
+    // Subsequent refs/remotes/origin/main event must still narrow-refresh via knownRemoteRefs.
+    repoWatcher?.callback(null, [
+      { path: path.join(GIT_DIR, "refs", "remotes", "origin", "main"), type: "update" },
+    ]);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+
+    expect(getCheckoutSnapshotFacts).not.toHaveBeenCalled();
+    expect(getCalledCwds(getCheckoutRefDerivedState).sort()).toEqual(
+      [WORKTREE_A, WORKTREE_B].sort(),
+    );
+  });
+
+  test("packed-refs rewrite deleting or updating a tag refreshes dependent worktrees", async () => {
+    let forEachRefStdout = [
+      "refs/heads/feat-a\u0000111",
+      "refs/heads/feat-b\u0000222",
+      "refs/remotes/origin/main\u0000333",
+      "refs/tags/v1.0\u0000999",
+    ].join("\n");
+    const { watcher, service, getCheckoutSnapshotFacts, runGitFetch } = setupTwoWorktreeRepo({
+      initialRefs: new Map<string, string>([
+        ["refs/heads/feat-a", "111"],
+        ["refs/heads/feat-b", "222"],
+        ["refs/remotes/origin/main", "333"],
+        ["refs/tags/v1.0", "999"],
+      ]),
+      currentForEachRefOutput: () => `${forEachRefStdout}\n`,
+    });
+
+    service.registerWorkspace({ cwd: WORKTREE_A }, vi.fn());
+    service.registerWorkspace({ cwd: WORKTREE_B }, vi.fn());
+    await settleInitialObservation(service, watcher, runGitFetch, true);
+
+    getCheckoutSnapshotFacts.mockClear();
+
+    // Delete packed tag v1.0.
+    forEachRefStdout = [
+      "refs/heads/feat-a\u0000111",
+      "refs/heads/feat-b\u0000222",
+      "refs/remotes/origin/main\u0000333",
+    ].join("\n");
+
+    const repoWatcher = getWatcherRecordsForDirectory(watcher, GIT_DIR)[0];
+    repoWatcher?.callback(null, [{ path: path.join(GIT_DIR, "packed-refs"), type: "update" }]);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+
+    expect(getCalledCwds(getCheckoutSnapshotFacts).sort()).toEqual([WORKTREE_A, WORKTREE_B].sort());
+  });
+
+  test("packed-refs rewrite deleting a packed remote ref triggers repo-wide structural refresh", async () => {
+    let forEachRefStdout = [
+      "refs/heads/feat-a\u0000111",
+      "refs/heads/feat-b\u0000222",
+      "refs/remotes/origin/main\u0000333",
+      "refs/remotes/origin/extra\u0000444",
+    ].join("\n");
+    const { watcher, service, getCheckoutSnapshotFacts, getCheckoutRefDerivedState, runGitFetch } =
+      setupTwoWorktreeRepo({
+        initialRefs: new Map<string, string>([
+          ["refs/heads/feat-a", "111"],
+          ["refs/heads/feat-b", "222"],
+          ["refs/remotes/origin/main", "333"],
+          ["refs/remotes/origin/extra", "444"],
+        ]),
+        currentForEachRefOutput: () => `${forEachRefStdout}\n`,
+      });
+
+    service.registerWorkspace({ cwd: WORKTREE_A }, vi.fn());
+    service.registerWorkspace({ cwd: WORKTREE_B }, vi.fn());
+    await settleInitialObservation(service, watcher, runGitFetch, true);
+
+    getCheckoutSnapshotFacts.mockClear();
+    getCheckoutRefDerivedState.mockClear();
+
+    // Prune packed remote ref origin/extra.
+    forEachRefStdout = [
+      "refs/heads/feat-a\u0000111",
+      "refs/heads/feat-b\u0000222",
+      "refs/remotes/origin/main\u0000333",
+    ].join("\n");
+
+    const repoWatcher = getWatcherRecordsForDirectory(watcher, GIT_DIR)[0];
+    repoWatcher?.callback(null, [{ path: path.join(GIT_DIR, "packed-refs"), type: "update" }]);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+
+    expect(getCalledCwds(getCheckoutSnapshotFacts).sort()).toEqual([WORKTREE_A, WORKTREE_B].sort());
+  });
+
+  test("non-seed packed-refs batch arriving while seed-only packed-refs resolution is in flight is not dropped", async () => {
+    let resolveForEachRef: ((output: string) => void) | null = null;
+    let forEachRefCalls = 0;
+    const postBatch2Stdout = [
+      "refs/heads/feat-a\u0000112",
+      "refs/heads/feat-b\u0000222",
+      "refs/remotes/origin/main\u0000333",
+      "refs/tags/v1.0\u0000999",
+    ].join("\n");
+
+    const { watcher, service, getCheckoutSnapshotFacts, getCheckoutRefDerivedState, runGitFetch } =
+      setupTwoWorktreeRepo({
+        initialRefs: new Map<string, string>([
+          ["refs/heads/feat-a", "111"],
+          ["refs/heads/feat-b", "222"],
+          ["refs/remotes/origin/main", "333"],
+          ["refs/tags/v1.0", "999"],
+        ]),
+        currentForEachRefOutput: () => {
+          forEachRefCalls += 1;
+          if (forEachRefCalls === 1) {
+            return new Promise<string>((resolve) => {
+              resolveForEachRef = resolve;
+            });
+          }
+          return `${postBatch2Stdout}\n`;
+        },
+      });
+
+    service.registerWorkspace({ cwd: WORKTREE_A }, vi.fn());
+    service.registerWorkspace({ cwd: WORKTREE_B }, vi.fn());
+    await settleInitialObservation(service, watcher, runGitFetch, true);
+
+    const repoWatcher = getWatcherRecordsForDirectory(watcher, GIT_DIR)[0];
+    expect(repoWatcher).toBeDefined();
+
+    // Batch 1 includes a non-packed structural event (tag create) alongside packed-refs,
+    // so triggerPackedRefsResolution starts in seedOnly=true while for-each-ref stays in flight.
+    repoWatcher?.callback(null, [
+      { path: path.join(GIT_DIR, "refs", "tags", "v1.0"), type: "create" },
+      { path: path.join(GIT_DIR, "packed-refs"), type: "update" },
+    ]);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+    expect(resolveForEachRef).not.toBeNull();
+
+    getCheckoutSnapshotFacts.mockClear();
+    getCheckoutRefDerivedState.mockClear();
+
+    // Batch 2 arrives with a packed-refs update (seedOnly=false) while Pass 1 is still in flight.
+    repoWatcher?.callback(null, [{ path: path.join(GIT_DIR, "packed-refs"), type: "update" }]);
+    await flushPromises();
+
+    // Pass 1 observes the post-Batch-2 snapshot (feat-a moved 111 -> 112).
+    resolveForEachRef?.(`${postBatch2Stdout}\n`);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+
+    expect(getCalledCwds(getCheckoutSnapshotFacts)).toEqual([WORKTREE_A]);
+  });
+
+  test("mixed metadata batch keeps sibling worktrees on narrow refs scope", async () => {
+    const { watcher, service, getCheckoutSnapshotFacts, getCheckoutRefDerivedState, runGitFetch } =
+      setupTwoWorktreeRepo();
+
+    service.registerWorkspace({ cwd: WORKTREE_A }, vi.fn());
+    service.registerWorkspace({ cwd: WORKTREE_B }, vi.fn());
+    await settleInitialObservation(service, watcher, runGitFetch, true);
+
+    getCheckoutSnapshotFacts.mockClear();
+    getCheckoutRefDerivedState.mockClear();
+
+    const repoWatcher = getWatcherRecordsForDirectory(watcher, GIT_DIR)[0];
+    repoWatcher?.callback(null, [
+      {
+        path: path.join(createLinkedCheckoutFacts(WORKTREE_A).absoluteGitDir, "HEAD"),
+        type: "update",
+      },
+      { path: path.join(GIT_DIR, "refs", "remotes", "origin", "main"), type: "update" },
+    ]);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+
+    expect(getCalledCwds(getCheckoutSnapshotFacts)).toEqual([WORKTREE_A]);
+    expect(getCalledCwds(getCheckoutRefDerivedState)).toContain(WORKTREE_B);
+  });
+
+  test("new unattached worktree metadata and branch events do zero sibling refreshes", async () => {
+    const { watcher, service, getCheckoutSnapshotFacts, getCheckoutRefDerivedState, runGitFetch } =
+      setupTwoWorktreeRepo();
+
+    service.registerWorkspace({ cwd: WORKTREE_A }, vi.fn());
+    service.registerWorkspace({ cwd: WORKTREE_B }, vi.fn());
+    await settleInitialObservation(service, watcher, runGitFetch, true);
+
+    getCheckoutSnapshotFacts.mockClear();
+    getCheckoutRefDerivedState.mockClear();
+
+    const repoWatcher = getWatcherRecordsForDirectory(watcher, GIT_DIR)[0];
+    repoWatcher?.callback(null, [
+      { path: path.join(GIT_DIR, "worktrees", "wt-new", "HEAD"), type: "create" },
+      { path: path.join(GIT_DIR, "worktrees", "wt-new", "index"), type: "create" },
+      { path: path.join(GIT_DIR, "worktrees", "wt-new", "gitdir"), type: "create" },
+      { path: path.join(GIT_DIR, "refs", "heads", "wt-new"), type: "create" },
+    ]);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+
+    expect(getCheckoutSnapshotFacts).not.toHaveBeenCalled();
+    expect(getCheckoutRefDerivedState).not.toHaveBeenCalled();
+  });
+});
 
 describe("WorkspaceGitService checkout observation", () => {
   beforeEach(() => {
@@ -392,8 +807,9 @@ describe("WorkspaceGitService checkout observation", () => {
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
 
-    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
-    expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
+    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+    // The initial read, then one checkout read once the watcher covers the tree.
+    expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
     expect(runGitCommand).toHaveBeenCalledTimes(2);
     expect(watcher.records.filter((record) => record.directory === REPO_CWD)).toHaveLength(1);
     expect(watcher.records.filter((record) => record.directory === GIT_DIR)).toHaveLength(1);
@@ -428,41 +844,30 @@ describe("WorkspaceGitService checkout observation", () => {
     service.dispose();
   });
 
-  test("a tracked edit refreshes summary and active uncommitted diff without structural or forge work", async () => {
+  test("a tracked edit refreshes summary and notifies worktree consumers without structural or forge work", async () => {
     const watcher = createWatcherHarness();
     const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) => createCheckoutFacts(cwd));
     let diffStat = { additions: 1, deletions: 0 };
-    let diffFile = { path: "tracked.txt", additions: 1, deletions: 0, status: "modified" };
     const getCheckoutStatus = vi.fn(async (cwd: string) =>
       createCheckoutStatus(cwd, { isDirty: true }),
     );
     const getCheckoutShortstat = vi.fn(async () => diffStat);
     const getPullRequestStatus = vi.fn();
-    const getCheckoutDiff = vi.fn(async () => ({ diff: "", structured: [diffFile] }));
     const service = createService(watcher, {
       getCheckoutSnapshotFacts,
       getCheckoutStatus,
       getCheckoutShortstat,
       getPullRequestStatus,
-      getCheckoutDiff,
     });
     const workspaceRuntimeStore = createWorkspaceRuntimeStore();
     service.onSnapshotUpdated((snapshot) => workspaceRuntimeStore.set(snapshot));
-    const diffManager = new CheckoutDiffManager({
-      workspaceRuntimeStore: workspaceRuntimeStore,
-      logger: createLogger(),
-      paseoHome: "/tmp/paseo-home",
-      workspaceGitService: service,
-    });
+
     const summaryListener = vi.fn();
     const diffListener = vi.fn();
 
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
     const summarySubscription = service.registerWorkspace({ cwd: REPO_CWD }, summaryListener);
-    const diffSubscription = await diffManager.subscribe(
-      { cwd: REPO_CWD, compare: { mode: "uncommitted" } },
-      diffListener,
-    );
+    const diffSubscription = await service.requestWorkingTreeWatch(REPO_CWD, diffListener);
     await vi.waitFor(() => {
       expect(watcher.subscribe).toHaveBeenCalledWith(
         REPO_CWD,
@@ -475,7 +880,6 @@ describe("WorkspaceGitService checkout observation", () => {
     });
 
     diffStat = { additions: 4, deletions: 2 };
-    diffFile = { path: "tracked.txt", additions: 4, deletions: 2, status: "modified" };
     watcher.records[0]?.callback(null, [
       { path: path.join(REPO_CWD, "tracked.txt"), type: "update" },
     ]);
@@ -489,20 +893,15 @@ describe("WorkspaceGitService checkout observation", () => {
           }),
         }),
       );
-      expect(diffListener).toHaveBeenLastCalledWith({
-        cwd: REPO_CWD,
-        files: [{ path: "tracked.txt", additions: 4, deletions: 2, status: "modified" }],
-        error: null,
-      });
+      expect(diffListener).toHaveBeenCalledTimes(1);
     });
     await flushPromises();
 
-    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
+    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
     expect(getPullRequestStatus).not.toHaveBeenCalled();
 
     diffSubscription.unsubscribe();
     summarySubscription.unsubscribe();
-    diffManager.dispose();
     service.dispose();
   });
 
@@ -570,7 +969,7 @@ describe("WorkspaceGitService checkout observation", () => {
       ?.callback(null, [{ path: path.join(GIT_DIR, "packed-refs"), type: "update" }]);
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => {
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(3);
     });
 
     expect(listener).toHaveBeenCalledTimes(1);
@@ -618,7 +1017,7 @@ describe("WorkspaceGitService checkout observation", () => {
     });
     const listener = vi.fn();
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
     await vi.waitFor(() => {
       expect(runGitFetch).toHaveBeenCalledTimes(1);
       expect(service.getMetrics().fetchInFlightCount).toBe(1);
@@ -640,7 +1039,7 @@ describe("WorkspaceGitService checkout observation", () => {
       expect(getCheckoutRefDerivedState).toHaveBeenCalledTimes(1);
     });
 
-    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
+    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
     expect(listener).toHaveBeenCalledTimes(1);
 
     subscription.unsubscribe();
@@ -696,7 +1095,7 @@ describe("WorkspaceGitService checkout observation", () => {
     await flushPromises();
     await vi.advanceTimersByTimeAsync(1_000);
 
-    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
+    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
     expect(getCheckoutRefDerivedState).not.toHaveBeenCalled();
 
     subscription.unsubscribe();
@@ -752,7 +1151,7 @@ describe("WorkspaceGitService checkout observation", () => {
       });
       await vi.advanceTimersByTimeAsync(1_000);
       await vi.waitFor(() => {
-        expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+        expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(3);
       });
 
       subscription.unsubscribe();
@@ -803,7 +1202,7 @@ describe("WorkspaceGitService checkout observation", () => {
     });
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => {
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(3);
     });
     expect(getCheckoutRefDerivedState).not.toHaveBeenCalled();
 
@@ -854,7 +1253,7 @@ describe("WorkspaceGitService checkout observation", () => {
         // An idle fetch count also holds before observation setup starts.
         expect(fetchStarted).toBe(true);
         expect(service.getMetrics().fetchInFlightCount).toBe(0);
-        expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
+        expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
       });
 
       const repoWatcher = watcher.records.find((record) => record.directory === GIT_DIR)!;
@@ -867,7 +1266,7 @@ describe("WorkspaceGitService checkout observation", () => {
         },
       ]);
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
       expect(getCheckoutRefDerivedState).not.toHaveBeenCalled();
 
       repoWatcher.callback(null, [
@@ -877,7 +1276,7 @@ describe("WorkspaceGitService checkout observation", () => {
       await vi.waitFor(() => {
         expect(getCheckoutRefDerivedState).toHaveBeenCalledTimes(1);
       });
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
 
       subscription.unsubscribe();
       await service.dispose();
@@ -927,7 +1326,7 @@ describe("WorkspaceGitService checkout observation", () => {
     });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
 
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
     await vi.waitFor(() => {
       expect(runGitFetch).toHaveBeenCalledTimes(1);
       expect(service.getMetrics().fetchInFlightCount).toBe(0);
@@ -1012,7 +1411,7 @@ describe("WorkspaceGitService checkout observation", () => {
     });
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => {
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(3);
     });
 
     subscription.unsubscribe();
@@ -1032,7 +1431,8 @@ describe("WorkspaceGitService checkout observation", () => {
         comparisonBaseRef: null,
         branchRemoteName: null,
         branchMergeRef: null,
-        upstreamStatus: null,
+        upstreamStatus: { state: "none" },
+        pushTarget: null,
       };
     });
     const runGitFetch = vi.fn(async () => ({
@@ -1054,14 +1454,14 @@ describe("WorkspaceGitService checkout observation", () => {
       expect(service.getMetrics().fetchInFlightCount).toBe(0);
       expect(runGitFetch).toHaveBeenCalledTimes(1);
     });
-    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
+    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
     const repoWatcher = getWatcherRecordsForDirectory(watcher, GIT_DIR)[0]!;
     repoWatcher.callback(null, [
       { path: path.join(GIT_DIR, "refs", "remotes", "origin", "main"), type: "update" },
     ]);
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => {
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(3);
     });
 
     subscription.unsubscribe();
@@ -1175,7 +1575,8 @@ describe("WorkspaceGitService checkout observation", () => {
         comparisonBaseRef: "refs/heads/main",
         branchRemoteName: "origin",
         branchMergeRef: `refs/heads/${branch}`,
-        upstreamStatus: null,
+        upstreamStatus: { state: "none" },
+        pushTarget: null,
       } satisfies CheckoutSnapshotFacts;
     });
     const getCheckoutStatus = vi.fn(async (cwd: string) =>
@@ -1245,7 +1646,7 @@ describe("WorkspaceGitService checkout observation", () => {
     service.dispose();
   });
 
-  test("metadata-only changes refresh worktree summary and active uncommitted diff", async () => {
+  test("metadata-only changes refresh worktree summary and invalidate the uncommitted projection", async () => {
     const watcher = createWatcherHarness();
     let isDirty = true;
     let diffStat = { additions: 3, deletions: 1 };
@@ -1260,19 +1661,10 @@ describe("WorkspaceGitService checkout observation", () => {
     });
     const workspaceRuntimeStore = createWorkspaceRuntimeStore();
     service.onSnapshotUpdated((snapshot) => workspaceRuntimeStore.set(snapshot));
-    const diffManager = new CheckoutDiffManager({
-      workspaceRuntimeStore: workspaceRuntimeStore,
-      logger: createLogger(),
-      paseoHome: "/tmp/paseo-home",
-      workspaceGitService: service,
-    });
+
     const summaryListener = vi.fn();
-    const diffListener = vi.fn();
     const summarySubscription = service.registerWorkspace({ cwd: REPO_CWD }, summaryListener);
-    const diffSubscription = await diffManager.subscribe(
-      { cwd: REPO_CWD, compare: { mode: "uncommitted" } },
-      diffListener,
-    );
+    await service.getCheckoutDiff(REPO_CWD, { mode: "uncommitted" });
 
     await vi.waitFor(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
@@ -1295,16 +1687,13 @@ describe("WorkspaceGitService checkout observation", () => {
           }),
         }),
       );
-      expect(diffListener).toHaveBeenLastCalledWith({
-        cwd: REPO_CWD,
-        files: [],
-        error: null,
-      });
     });
 
-    diffSubscription.unsubscribe();
+    expect(await service.getCheckoutDiff(REPO_CWD, { mode: "uncommitted" })).toMatchObject({
+      structured: [],
+    });
+    expect(getCheckoutDiff).toHaveBeenCalledTimes(2);
     summarySubscription.unsubscribe();
-    diffManager.dispose();
     service.dispose();
   });
 
@@ -1318,20 +1707,14 @@ describe("WorkspaceGitService checkout observation", () => {
     const service = createService(watcher, { getCheckoutDiff, getCheckoutWorktreeState });
     const workspaceRuntimeStore = createWorkspaceRuntimeStore();
     service.onSnapshotUpdated((snapshot) => workspaceRuntimeStore.set(snapshot));
-    const diffManager = new CheckoutDiffManager({
-      workspaceRuntimeStore: workspaceRuntimeStore,
-      logger: createLogger(),
-      paseoHome: "/tmp/paseo-home",
-      workspaceGitService: service,
-    });
-    const diffSubscription = await diffManager.subscribe(
-      { cwd: REPO_CWD, compare: { mode: "base", baseRef: "main" } },
-      vi.fn(),
-    );
+
+    const subscription = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+    await service.getCheckoutDiff(REPO_CWD, { mode: "base", baseRef: "main" });
 
     await vi.waitFor(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
     });
+    await service.getCheckoutDiff(REPO_CWD, { mode: "base", baseRef: "main" });
     expect(getCheckoutDiff).toHaveBeenCalledTimes(1);
 
     watcher.records
@@ -1339,6 +1722,7 @@ describe("WorkspaceGitService checkout observation", () => {
       ?.callback(null, [{ path: path.join(REPO_CWD, "tracked.txt"), type: "update" }]);
     await vi.advanceTimersByTimeAsync(1_000);
     await flushPromises();
+    await service.getCheckoutDiff(REPO_CWD, { mode: "base", baseRef: "main" });
     expect(getCheckoutDiff).toHaveBeenCalledTimes(1);
 
     watcher.records
@@ -1346,12 +1730,10 @@ describe("WorkspaceGitService checkout observation", () => {
       ?.callback(null, [{ path: path.join(GIT_DIR, "packed-refs"), type: "update" }]);
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.advanceTimersByTimeAsync(150);
-    await vi.waitFor(() => {
-      expect(getCheckoutDiff).toHaveBeenCalledTimes(2);
-    });
+    await service.getCheckoutDiff(REPO_CWD, { mode: "base", baseRef: "main" });
+    expect(getCheckoutDiff).toHaveBeenCalledTimes(2);
 
-    diffSubscription.unsubscribe();
-    diffManager.dispose();
+    subscription.unsubscribe();
     service.dispose();
   });
 
@@ -1371,7 +1753,7 @@ describe("WorkspaceGitService checkout observation", () => {
     const service = createService(watcher, { getCheckoutStatus, getCheckoutShortstat });
     const listener = vi.fn();
 
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
     await vi.waitFor(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
@@ -1426,7 +1808,7 @@ describe("WorkspaceGitService checkout observation", () => {
     const service = createService(watcher, { getCheckoutStatus, getCheckoutShortstat });
     const listener = vi.fn();
 
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
     await vi.waitFor(() => {
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
@@ -1531,6 +1913,56 @@ describe("WorkspaceGitService checkout observation", () => {
     for (const subscription of subscriptions.slice(1)) {
       subscription.unsubscribe();
     }
+    service.dispose();
+  });
+
+  test("Windows .git paths that differ only in case share one repository target", async () => {
+    const watcher = createWatcherHarness();
+    // `git rev-parse --git-common-dir` keeps each caller's cwd spelling.
+    const gitCommonDirByCwd = new Map([
+      [path.resolve("/tmp/paseo-case-main"), "D:\\Work\\Repo\\.git"],
+      [path.resolve("/tmp/paseo-case-worktree"), "d:\\work\\repo\\.git"],
+    ]);
+    const getCheckoutSnapshotFacts = vi.fn(async (cwd: string): Promise<CheckoutSnapshotFacts> => {
+      const gitCommonDir = gitCommonDirByCwd.get(cwd)!;
+      return {
+        ...createCheckoutFacts(cwd),
+        absoluteGitDir: `${gitCommonDir}\\worktrees\\${path.basename(cwd)}`,
+        gitCommonDir,
+      };
+    });
+    const service = createService(watcher, {
+      getCheckoutSnapshotFacts,
+      getCheckoutStatus: vi.fn(async (cwd: string) => createCheckoutStatus(cwd)),
+    });
+    const [first, second] = [...gitCommonDirByCwd.keys()].map((cwd) =>
+      service.registerWorkspace({ cwd }, vi.fn()),
+    );
+
+    await vi.waitFor(() => {
+      expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
+      expect(service.getMetrics().workingTreeWatchSetupInFlightCount).toBe(0);
+    });
+
+    expect(service.getMetrics()).toMatchObject({
+      workspaceTargetCount: 2,
+      repositoryTargetCount: 1,
+      repositoryWorkspaceLinkCount: 2,
+    });
+    const gitDirWatches = watcher.records.filter(
+      (record) => record.directory.toLowerCase() === "d:\\work\\repo\\.git",
+    );
+    expect(gitDirWatches).toHaveLength(1);
+
+    second?.unsubscribe();
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(service.getMetrics().repositoryWorkspaceLinkCount).toBe(1);
+    expect(service.getMetrics().repositoryTargetCount).toBe(1);
+    first?.unsubscribe();
+    await vi.advanceTimersByTimeAsync(90_000);
+    await vi.waitFor(() => {
+      expect(service.getMetrics().repositoryTargetCount).toBe(0);
+    });
     service.dispose();
   });
 
@@ -1644,7 +2076,8 @@ describe("WorkspaceGitService checkout observation", () => {
         expect.any(Function),
         expect.any(Object),
       );
-      expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
+      // The initial read, then one checkout read once the watcher covers the tree.
+      expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
@@ -1779,7 +2212,9 @@ describe("WorkspaceGitService checkout observation", () => {
     await vi.waitFor(() => {
       expect(workspaceRuntimeStore.get(REPO_CWD)).not.toBeNull();
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
+      expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
+    const statusCallsBeforeError = getCheckoutStatus.mock.calls.length;
     const checkoutWatcher = watcher.records.find((record) => record.directory === REPO_CWD);
     expect(checkoutWatcher).toBeDefined();
 
@@ -1788,10 +2223,10 @@ describe("WorkspaceGitService checkout observation", () => {
     expect(service.getMetrics().watcherErrorCallbackCount).toBe(1);
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => {
-      expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
+      expect(getCheckoutStatus).toHaveBeenCalledTimes(statusCallsBeforeError + 1);
     });
 
-    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
+    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
     expect(service.getMetrics().workspaceRefreshQueuedCount).toBe(0);
 
     ignoredDirectories = "node_modules/\nbuild/\n";
@@ -2773,47 +3208,32 @@ describe("WorkspaceGitService checkout observation", () => {
     service.dispose();
   });
 
-  test("a working-tree watcher event refreshes summary and diff subscribers", async () => {
+  test("a working-tree watcher event refreshes summary and notifies worktree consumers", async () => {
     const watcher = createWatcherHarness();
     let isDirty = false;
     let diffStat = { additions: 0, deletions: 0 };
-    let diffFiles: Array<{
-      path: string;
-      additions: number;
-      deletions: number;
-      status: string;
-    }> = [];
     const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd, { isDirty }));
     const getCheckoutShortstat = vi.fn(async () => diffStat);
-    const getCheckoutDiff = vi.fn(async () => ({ diff: "", structured: diffFiles }));
     const service = createService(watcher, {
       getCheckoutStatus,
       getCheckoutShortstat,
-      getCheckoutDiff,
     });
     const workspaceRuntimeStore = createWorkspaceRuntimeStore();
     service.onSnapshotUpdated((snapshot) => workspaceRuntimeStore.set(snapshot));
-    const diffManager = new CheckoutDiffManager({
-      workspaceRuntimeStore: workspaceRuntimeStore,
-      logger: createLogger(),
-      paseoHome: "/tmp/paseo-home",
-      workspaceGitService: service,
-    });
+
     const listener = vi.fn();
     const diffListener = vi.fn();
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
-    const diffSubscription = await diffManager.subscribe(
-      { cwd: REPO_CWD, compare: { mode: "uncommitted" } },
-      diffListener,
-    );
+    const diffSubscription = await service.requestWorkingTreeWatch(REPO_CWD, diffListener);
 
     await vi.waitFor(() => {
       expect(workspaceRuntimeStore.get(REPO_CWD)).not.toBeNull();
       expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
+      expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
+    const statusCallsBeforeEvent = getCheckoutStatus.mock.calls.length;
     isDirty = true;
     diffStat = { additions: 7, deletions: 3 };
-    diffFiles = [{ path: "tracked.txt", additions: 7, deletions: 3, status: "modified" }];
 
     getWatcherRecordsForDirectory(watcher, REPO_CWD)[0]?.callback(null, [
       { path: path.join(REPO_CWD, "tracked.txt"), type: "update" },
@@ -2828,17 +3248,12 @@ describe("WorkspaceGitService checkout observation", () => {
           }),
         }),
       );
-      expect(diffListener).toHaveBeenLastCalledWith({
-        cwd: REPO_CWD,
-        files: [{ path: "tracked.txt", additions: 7, deletions: 3, status: "modified" }],
-        error: null,
-      });
+      expect(diffListener).toHaveBeenCalledTimes(1);
     });
-    expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
+    expect(getCheckoutStatus).toHaveBeenCalledTimes(statusCallsBeforeEvent + 1);
 
     diffSubscription.unsubscribe();
     subscription.unsubscribe();
-    diffManager.dispose();
     service.dispose();
   });
 });

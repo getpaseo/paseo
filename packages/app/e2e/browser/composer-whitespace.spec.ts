@@ -18,6 +18,7 @@ import {
   expectComposerFullscreenControls,
   sendComposerWithButton,
   queueComposerWithButton,
+  fillComposerDraft,
   configureComposerQueueSend,
   activateRetainedComposerTab,
   switchComposerTabWithKeyboard,
@@ -450,6 +451,32 @@ test("fullscreen Send keeps the configured queue behavior while an agent runs", 
   }
 });
 
+test("editing a queued draft restores its original height with the focus hint visible", async ({
+  page,
+}) => {
+  await configureComposerQueueSend(page);
+  await resizeComposerViewport(page, "portrait");
+  const agent = await startRunningMockAgent(page, {
+    prefix: "composer-queued-draft-height-",
+    model: "one-minute-stream",
+    prompt: "Stay running while a draft is queued.",
+  });
+  try {
+    const draft = "Please review the latest changes.\nPlease review the latest changes.";
+    await fillComposerDraft(page, draft);
+    const originalHeight = await composerHeight(page);
+    await queueComposerWithButton(page);
+    await expect(composerLocator(page)).toHaveValue("");
+    await composerLocator(page).blur();
+    await expect(page.getByText(/ to focus$/)).toBeVisible();
+    await page.getByRole("button", { name: "Edit queued message", exact: true }).click();
+    await expect(composerLocator(page)).toHaveValue(draft);
+    await expectComposerHeight(page, originalHeight);
+  } finally {
+    await agent.cleanup();
+  }
+});
+
 test("image paste stays attached to the active editor across fullscreen entry and exit", async ({
   page,
 }) => {
@@ -467,9 +494,10 @@ test("image paste stays attached to the active editor across fullscreen entry an
     await enterComposerFullscreen(page);
     expect(await pasteComposerTestImage(page)).toBe(true);
     await exitComposerFullscreen(page);
-    await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(2);
+    // On a phone, several attachments are one summary line rather than a pill each.
+    await expect(page.getByTestId("attachment-summary")).toContainText("2 attachments");
     expect(await pasteComposerTestImage(page)).toBe(true);
-    await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(3);
+    await expect(page.getByTestId("attachment-summary")).toContainText("3 attachments");
   } finally {
     await agent.cleanup();
   }

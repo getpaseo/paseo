@@ -1,6 +1,7 @@
 import { describe, expect, it, test } from "vitest";
 import {
   balanceToneFromRemaining,
+  isWrapperLaunch,
   toneFromUsedPct,
   usedPctOf,
   windowFromUsedPct,
@@ -96,12 +97,114 @@ test.each([
 ])(
   "duration %s owns the window's identity and both names",
   (durationSeconds, id, label, shortLabel) => {
-    expect(
-      windowFromReportedDuration({
-        durationSeconds: durationSeconds as number | null,
-        unknown: { id: "primary", label: "Primary limit", shortLabel: "" },
-        utilizationPct: 11,
-      }),
-    ).toMatchObject({ id, label, shortLabel, usedPct: 11 });
+    const window = windowFromReportedDuration({
+      durationSeconds: durationSeconds as number | null,
+      unknown: { id: "primary", label: "Primary limit", shortLabel: "" },
+      utilizationPct: 11,
+    });
+    expect(window).toMatchObject({ id, label, shortLabel, usedPct: 11 });
+    expect(window.durationSeconds).toBe(durationSeconds ?? undefined);
   },
 );
+
+describe("isWrapperLaunch", () => {
+  const isolatingFlags = ["--settings", "--bare", "-c", "-p"];
+
+  it("returns false for missing or empty launches and for the stock binary with harmless flags", () => {
+    expect(isWrapperLaunch({ launch: undefined, expectedBinary: "claude", isolatingFlags })).toBe(
+      false,
+    );
+    expect(
+      isWrapperLaunch({
+        launch: { command: "   ", args: [] },
+        expectedBinary: "claude",
+        isolatingFlags,
+      }),
+    ).toBe(false);
+    expect(
+      isWrapperLaunch({
+        launch: { command: "claude", args: ["--chrome"] },
+        expectedBinary: "claude",
+        isolatingFlags,
+      }),
+    ).toBe(false);
+    expect(
+      isWrapperLaunch({
+        launch: {
+          command: "C:\\Users\\alice\\.local\\bin\\claude.exe",
+          args: ["--chrome", "-C", "dir"],
+        },
+        expectedBinary: "claude",
+        isolatingFlags,
+      }),
+    ).toBe(false);
+    expect(
+      isWrapperLaunch({
+        launch: {
+          command: "/opt/claude-nightly/claude",
+          args: ["--settings-extra", "--", "--bare"],
+        },
+        expectedBinary: "claude",
+        isolatingFlags,
+      }),
+    ).toBe(false);
+  });
+
+  it("returns true for renamed binaries and isolating long or short flags before --", () => {
+    expect(
+      isWrapperLaunch({
+        launch: { command: "/opt/homebrew/bin/teamclaude", args: [] },
+        expectedBinary: "claude",
+      }),
+    ).toBe(true);
+    expect(
+      isWrapperLaunch({
+        launch: { command: "claude-proxy-wrapper.cmd", args: [] },
+        expectedBinary: "claude",
+        isolatingFlags,
+      }),
+    ).toBe(true);
+    expect(
+      isWrapperLaunch({
+        launch: { command: "claude", args: ["--settings", "/tmp/alt.json"] },
+        expectedBinary: "claude",
+        isolatingFlags,
+      }),
+    ).toBe(true);
+    expect(
+      isWrapperLaunch({
+        launch: { command: "claude", args: ["--settings=/tmp/alt.json"] },
+        expectedBinary: "claude",
+        isolatingFlags,
+      }),
+    ).toBe(true);
+    expect(
+      isWrapperLaunch({
+        launch: { command: "claude", args: ["--chrome", "--bare"] },
+        expectedBinary: "claude",
+        isolatingFlags,
+      }),
+    ).toBe(true);
+    expect(
+      isWrapperLaunch({
+        launch: { command: "codex", args: ["-c", "model_provider=azure"] },
+        expectedBinary: "codex",
+        isolatingFlags,
+      }),
+    ).toBe(true);
+    expect(
+      isWrapperLaunch({
+        launch: { command: "codex", args: ["-cmodel_provider=azure"] },
+        expectedBinary: "codex",
+        isolatingFlags,
+      }),
+    ).toBe(true);
+    expect(
+      isWrapperLaunch({
+        launch: { command: "codex", args: ["-pwork"] },
+        expectedBinary: "codex",
+        isolatingFlags,
+      }),
+    ).toBe(true);
+  });
+});

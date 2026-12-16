@@ -5,6 +5,7 @@ import { normalizeProviderReplayTimestamp } from "../../../provider-history-time
 import type { ProviderSubagentStatus } from "../../../provider-subagents/store.js";
 import { isClaudeInterruptPlaceholderText } from "../interrupt-placeholder.js";
 import { resolveObservedClaudeModelId } from "../models.js";
+import { isClaudeSubagentHandbackToolName } from "../subagent-handback.js";
 import type { ClaudeRestoredSubagent } from "./live-source.js";
 import type { SubagentObservation } from "./observation.js";
 import { buildClaudeSubagentSubtitle, type ClaudeSubagentUsage } from "./presentation.js";
@@ -24,6 +25,8 @@ const ClaudeSubagentMetaSchema = z.object({
   description: z.string().optional().catch(undefined),
   toolUseId: z.string().optional().catch(undefined),
   spawnDepth: z.number().optional().catch(undefined),
+  /** Claude Code sets this once the child's run has ended. */
+  finished: z.boolean().optional().catch(undefined),
 });
 
 export type ClaudeSubagentMeta = z.infer<typeof ClaudeSubagentMetaSchema>;
@@ -47,7 +50,8 @@ export function parseClaudeSubagentMeta(contents: string): ClaudeSubagentMeta | 
     meta.agentType !== undefined ||
     meta.description !== undefined ||
     meta.toolUseId !== undefined ||
-    meta.spawnDepth !== undefined;
+    meta.spawnDepth !== undefined ||
+    meta.finished !== undefined;
   return hasAnyField ? meta : null;
 }
 
@@ -259,7 +263,7 @@ async function observeSubagent(
   let firstTimestamp: string | null = null;
   let lastTimestamp: string | null = null;
   let seenEntry = false;
-  let childTerminalStatus: ProviderSubagentStatus | null = null;
+  let childTail: ChildTail = { status: null, handback: null };
 
   // Consume each source once for presentation and timeline; keep no raw transcript records.
   for await (const entry of subagent.entries) {
@@ -269,7 +273,7 @@ async function observeSubagent(
     lastTimestamp = timestamp;
     Object.assign(runtime, readRuntime(entry));
     usage = readUsage(entry) ?? usage;
-    childTerminalStatus = readChildTerminalStatus(entry, childTerminalStatus);
+    childTail = readChildTail(entry, childTail);
     recordReplayToolOwners(toolOwners, entry, link.id);
     for (const item of await convertEntry(entry)) {
       timeline.push({ kind: "timeline", id: link.id, item, ...(timestamp ? { timestamp } : {}) });
@@ -288,7 +292,7 @@ async function observeSubagent(
   const subtitle = observeSubtitle(link, title, runtime, usage, lastTimestamp);
   if (subtitle) observations.push(subtitle);
   for (const observation of timeline) observations.push(observation);
-  const terminalStatus = link.status ?? childTerminalStatus;
+  const terminalStatus = link.status ?? readChildOutcome(childTail, subagent.meta);
   if (terminalStatus) {
     observations.push({
       kind: "status",
@@ -300,18 +304,68 @@ async function observeSubagent(
   return observations;
 }
 
-/** Advance the child's fallback outcome without retaining transcript entries. */
-function readChildTerminalStatus(
-  entry: ClaudeReplayEntry,
-  previous: ProviderSubagentStatus | null,
-): ProviderSubagentStatus | null {
+/**
+ * What the child's transcript ends on. `handback` is set while its last act was a
+ * `SubagentHandback` call: Claude Code ends an auto-mode child's run with that call, so the last
+ * assistant entry has `stop_reason: "tool_use"` and never `"end_turn"`.
+ */
+interface ChildTail {
+  status: ProviderSubagentStatus | null;
+  handback: { callId: string; delivered: boolean } | null;
+}
+
+/** Advance the child's tail without retaining transcript entries. */
+function readChildTail(entry: ClaudeReplayEntry, previous: ChildTail): ChildTail {
   if (entry.type === "assistant") {
-    return entry.message?.stop_reason === "end_turn" ? "completed" : null;
+    if (entry.message?.stop_reason === "end_turn") return { status: "completed", handback: null };
+    const callId = readHandbackCallId(entry.message?.content);
+    return { status: null, handback: callId ? { callId, delivered: false } : null };
   }
   if (entry.type !== "user") return previous;
   const texts = readUserTexts(entry);
-  if (texts.length === 0) return previous;
-  return texts.some(isClaudeInterruptPlaceholderText) ? "canceled" : null;
+  if (texts.length === 0) return markHandbackDelivered(entry, previous);
+  return {
+    status: texts.some(isClaudeInterruptPlaceholderText) ? "canceled" : null,
+    handback: null,
+  };
+}
+
+function readHandbackCallId(content: unknown): string | null {
+  if (!Array.isArray(content)) return null;
+  for (const block of content) {
+    if (
+      block?.type === "tool_use" &&
+      isClaudeSubagentHandbackToolName(block.name) &&
+      typeof block.id === "string"
+    )
+      return block.id;
+  }
+  return null;
+}
+
+/** A handback whose result is an error did not hand anything back. */
+function markHandbackDelivered(entry: ClaudeReplayEntry, previous: ChildTail): ChildTail {
+  const { handback } = previous;
+  const content = entry.message?.content;
+  if (!handback || !Array.isArray(content)) return previous;
+  const result = content.find(
+    (block) => block?.type === "tool_result" && block.tool_use_id === handback.callId,
+  );
+  if (!result) return previous;
+  return { ...previous, handback: { ...handback, delivered: result.is_error !== true } };
+}
+
+/**
+ * A child whose run ended on a delivered handback is complete once its sidecar says it finished.
+ * The parent normally records that as a task notification, but it has none when the session
+ * ended before Claude wrote it.
+ */
+function readChildOutcome(
+  tail: ChildTail,
+  meta: ClaudeSubagentMeta | null,
+): ProviderSubagentStatus | null {
+  if (tail.status) return tail.status;
+  return meta?.finished === true && tail.handback?.delivered === true ? "completed" : null;
 }
 
 /** Tool results carry no user text and do not change the child's terminal status. */

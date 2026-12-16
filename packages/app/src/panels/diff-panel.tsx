@@ -2,20 +2,22 @@ import { resolveChangesPresentation } from "./changes/presentation";
 import { useCallback, useMemo, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { FileDiff, GitCommitHorizontal } from "lucide-react-native";
+import FileDiff from "lucide-react-native/icons/file-diff";
+import GitCommitHorizontal from "lucide-react-native/icons/git-commit-horizontal";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { PaneContentToolbar } from "@/components/ui/pane-content-toolbar";
 import { isWeb, isNative } from "@/constants/platform";
-import { DiffDocument } from "@/git/diff-document";
+import { DiffDocument, useDiffScrollStateRef } from "@/git/diff-document";
 import { ChangesSurface, DiffLayoutToggle, resolveDiffLayout } from "@/git/diff-pane";
 import { useCommitDiffFiles } from "@/git/use-diff-files";
 import { useChangesPreferences } from "@/hooks/use-changes-preferences";
 import { useAppSettings } from "@/hooks/use-settings";
 import { usePaneContext } from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor, type PanelPresentation } from "@/panels/panel-registry";
+import { commitDiffTabLabel } from "@/panels/tab-labels";
 import { useAddFileToChat } from "@/panels/use-add-file-to-chat";
 import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
@@ -79,13 +81,13 @@ function PanelState({
 
 function ChangesPanel() {
   const { t } = useTranslation();
-  const { serverId, workspaceId, tabId, target, openPreferredTarget, openTargetToSide } =
-    usePaneContext();
+  const { workspace, tabId, target, openPreferredTarget, openTargetToSide } = usePaneContext();
+  const { serverId, workspaceId } = workspace;
   const [changesState, setChangesState] = usePanelState(changesStateSchema, defaultChangesState);
   const { preferences } = useChangesPreferences();
   const cwd = useWorkspaceDirectory(serverId, workspaceId);
   const isActive = useRetainedPanelActive();
-  const { addFile, canAddToChat } = useAddFileToChat({ serverId, workspaceId });
+  const { addFile, canAddToChat } = useAddFileToChat(workspace);
   invariant(
     target.kind === "working_diff" || target.kind === "changes_tree",
     "ChangesPanel requires working_diff or changes_tree target",
@@ -129,8 +131,7 @@ function ChangesPanel() {
     <View style={styles.container} testID={testID}>
       <RenderProfile id={profileId}>
         <ChangesSurface
-          serverId={serverId}
-          workspaceId={workspaceId}
+          workspace={workspace}
           cwd={cwd}
           enabled={isActive}
           presentation={presentation}
@@ -150,10 +151,13 @@ function ChangesPanel() {
 
 function CommitDiffPanel() {
   const { t } = useTranslation();
-  const { serverId, workspaceId, target } = usePaneContext();
+  const { workspace, target } = usePaneContext();
+  const { serverId, workspaceId } = workspace;
+  const isActive = useRetainedPanelActive();
   const cwd = useWorkspaceDirectory(serverId, workspaceId);
   const panelPreferences = useDiffPanelPreferences();
   invariant(target.kind === "commit_diff", "CommitDiffPanel requires commit_diff target");
+  const diffScrollStateRef = useDiffScrollStateRef(`${serverId}:${cwd ?? ""}:${target.sha}`);
   const { files, isLoading, error, capabilityMissing } = useCommitDiffFiles({
     serverId,
     cwd: cwd ?? "",
@@ -180,14 +184,17 @@ function CommitDiffPanel() {
     body = <PanelState message={t("workspace.tabs.loading")} testID="commit-diff-loading" />;
   } else if (files.length === 0) {
     body = <PanelState message={t("panels.diff.empty")} testID="commit-diff-empty" />;
-  } else {
+  } else if (isActive) {
     body = (
       <DiffDocument
         files={files}
+        scrollStateRef={diffScrollStateRef}
         displayPreferences={panelPreferences.displayPreferences}
         mode={mode}
       />
     );
+  } else {
+    body = null;
   }
 
   return (
@@ -228,7 +235,7 @@ function useCommitDiffPanelDescriptor(
 ): PanelDescriptor {
   const { t } = useTranslation();
   return {
-    label: target.sha.slice(0, 7),
+    label: commitDiffTabLabel(target.sha),
     subtitle: t("panels.diff.commitSubtitle"),
     tooltip: target.sha,
     titleState: "ready",

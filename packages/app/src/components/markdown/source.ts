@@ -1,6 +1,8 @@
+import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { classifyAssistantFileLink } from "@/assistant-file-links";
 import { ASSISTANT_FILE_EXTENSIONS } from "@/assistant-file-links/extensions";
 import { normalizeMarkdownHtml } from "./html";
+import { adaptMarkdownMath, isOffsetInRanges } from "./math";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import type { AssistantFileLinkSource } from "@/assistant-file-links";
@@ -8,11 +10,56 @@ import { decodeString } from "micromark-util-decode-string";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import type { Link, Nodes, Paragraph, PhrasingContent, Root } from "mdast";
 
+// CJK, fullwidth and typographic punctuation (、。，：（）【】「」“”…) ends bare URLs and prose
+// paths; CJK letters do not.
+const PUNCTUATION_BOUNDARY_RANGES: readonly (readonly [number, number])[] = [
+  [0x2018, 0x2019],
+  [0x201c, 0x201d],
+  [0x2026, 0x2026],
+  [0x3000, 0x3003],
+  [0x3008, 0x3011],
+  [0x3014, 0x301f],
+  [0xff01, 0xff0f],
+  [0xff1a, 0xff20],
+  [0xff3b, 0xff40],
+  [0xff5b, 0xff65],
+];
+
+function formatCharacterRanges(ranges: readonly (readonly [number, number])[]): string {
+  const escape = (codePoint: number) =>
+    `\\u${codePoint.toString(16).toUpperCase().padStart(4, "0")}`;
+  return ranges
+    .map(([start, end]) => (start === end ? escape(start) : `${escape(start)}-${escape(end)}`))
+    .join("");
+}
+
+/** The parts of `from`..`to` that no excluded range covers. */
+function subtractCharacterRanges(
+  from: number,
+  to: number,
+  excluded: readonly (readonly [number, number])[],
+): [number, number][] {
+  const kept: [number, number][] = [];
+  let next = from;
+  for (const [start, end] of excluded) {
+    if (start > next) kept.push([next, start - 1]);
+    next = end + 1;
+  }
+  if (next <= to) kept.push([next, to]);
+  return kept;
+}
+
+const URL_BOUNDARY = formatCharacterRanges(PUNCTUATION_BOUNDARY_RANGES);
+// Non-ASCII characters a path can contain: everything from U+0080 except boundary punctuation.
+const PATH_NON_ASCII = formatCharacterRanges(
+  subtractCharacterRanges(0x80, 0xffff, PUNCTUATION_BOUNDARY_RANGES),
+);
+
 // Keep this regex in the syntax shared by JavaScript, ICU and java.util.regex.
 // The Unicode flag makes Metro expand it to escapes rejected by native engines.
-const PATH_CHARACTER = String.raw`[a-zA-Z0-9\u0080-\uFFFF_@.%+-]`;
+const PATH_CHARACTER = String.raw`[a-zA-Z0-9${PATH_NON_ASCII}_@.%+-]`;
 const PATH_LETTER = String.raw`[a-zA-Z]`;
-const PATH_SEGMENT = String.raw`${PATH_CHARACTER}*[a-zA-Z0-9\u0080-\uFFFF_@%+-]`;
+const PATH_SEGMENT = String.raw`${PATH_CHARACTER}*[a-zA-Z0-9${PATH_NON_ASCII}_@%+-]`;
 const LINE_SUFFIX = String.raw`(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?)?`;
 const FILE_EXTENSIONS = [...ASSISTANT_FILE_EXTENSIONS]
   .map((extension) => extension.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`))
@@ -29,16 +76,16 @@ function createTextPattern(path: string, forgeReferencePattern?: string): RegExp
   const forgeReference = forgeReferencePattern ? `|${forgeReferencePattern}` : "";
   // The native adapter mistakes a literal + in lookbehind for a quantifier; use its hex escape.
   return new RegExp(
-    String.raw`(?:${BARE_URL}${forgeReference}|(?<![a-zA-Z0-9\u0080-\uFFFF_@.%\x2b~:/\\-])(?:${path}|${FILE_NAME})${LINE_SUFFIX}(?![a-zA-Z0-9\u0080-\uFFFF_@%+:/\\-]|\.${PATH_CHARACTER}))`,
+    String.raw`(?:${BARE_URL}${forgeReference}|(?<![a-zA-Z0-9${PATH_NON_ASCII}_@.%\x2b~:/\\-])(?:${path}|${FILE_NAME})${LINE_SUFFIX}(?![a-zA-Z0-9${PATH_NON_ASCII}_@%+:/\\-]|\.${PATH_CHARACTER}))`,
     "g",
   );
 }
 
 // Matches bare URLs that MD4C does not autolink, like single-label or bracketed hosts.
 // Quotes and unbalanced closing parentheses end the URL. Trailing sentence punctuation stays outside.
-const URL_CHARACTER = String.raw`[^\s<>()"'\x60]`;
+const URL_CHARACTER = String.raw`[^\s<>()"'\x60${URL_BOUNDARY}]`;
 const URL_GROUP = String.raw`\(${URL_CHARACTER}*\)`;
-const BARE_URL = String.raw`https?://(?:${URL_CHARACTER}|${URL_GROUP})*(?:[^\s<>()"'\x60.,;:!?]|${URL_GROUP})`;
+const BARE_URL = String.raw`https?://(?:${URL_CHARACTER}|${URL_GROUP})*(?:[^\s<>()"'\x60.,;:!?${URL_BOUNDARY}]|${URL_GROUP})`;
 
 const TEXT_PATTERN = createTextPattern(PROSE_PATH);
 // One entry per distinct workspace forge remote; reuse keeps the engine's regex identity stable.
@@ -52,6 +99,25 @@ function textPattern(forgeReferencePattern?: string): RegExp {
   }
   return pattern;
 }
+
+// External/https-only Markdown links only what its author wrote as an https URL,
+// plus optional forge shorthand when the caller enables it.
+const HTTPS_BARE_URL = BARE_URL.replace("https?", "https");
+const HTTPS_TEXT_PATTERN = new RegExp(HTTPS_BARE_URL, "g");
+const HTTPS_INLINE_CODE_PATTERN = /^https:\/\/[^\s<>]+$/;
+const httpsTextPatternsByForgeReference = new Map<string, RegExp>();
+
+function httpsTextPattern(forgeReferencePattern?: string): RegExp {
+  if (!forgeReferencePattern) return HTTPS_TEXT_PATTERN;
+  let pattern = httpsTextPatternsByForgeReference.get(forgeReferencePattern);
+  if (!pattern) {
+    pattern = new RegExp(String.raw`(?:${HTTPS_BARE_URL}|${forgeReferencePattern})`, "g");
+    httpsTextPatternsByForgeReference.set(forgeReferencePattern, pattern);
+  }
+  return pattern;
+}
+
+export type MarkdownDestinations = "host" | "https";
 
 function linkMetadata(inlineCodePaths: ReadonlySet<string>, forgeReferencePattern?: string) {
   // The engine accepts regexes on both platforms. Classify complete code spans
@@ -101,13 +167,23 @@ function collectInlineCodePaths(
   return paths;
 }
 
+type LinkSourceType = "markdown" | "text" | "inline-code";
+
 export function markdownLinkSource(
   url: string,
-  sourceType?: "markdown" | "text" | "inline-code",
+  sourceType?: LinkSourceType,
 ): AssistantFileLinkSource {
   if (sourceType === "inline-code") return { href: url, text: url, sourceType };
   if (sourceType === "text") return { href: url, text: url, markup: "linkify" };
   return { href: url, text: url };
+}
+
+/**
+ * Link recognition classifies matches as `text` or `inline-code`. The renderer
+ * classifies parser autolinks such as `www.example.com` as `markdown`.
+ */
+export function isRecognizedLink(link: { sourceType?: LinkSourceType }): boolean {
+  return link.sourceType === "text" || link.sourceType === "inline-code";
 }
 
 // Generated by scripts/generate-markdown-image-placeholder.mjs; reserves the image box.
@@ -130,6 +206,13 @@ function workspaceHoverTitle(link: Link, markup: string, workspaceRoot?: string)
   return link.url.slice(workspaceRoot.length + 1);
 }
 
+// Only a link into the workspace gets an edit, its hover title. A link's URL differs from its
+// source text only by backslash escapes and character references, and `&` already takes the parse.
+function mayLinkIntoWorkspace(source: string, workspaceRoot?: string): boolean {
+  if (!workspaceRoot || !source.includes("](")) return false;
+  return source.includes(`${workspaceRoot}/`) || source.includes("\\");
+}
+
 /** Preserve source spelling; adapt workspace images, spoiler delimiters, and entity text. */
 export function prepareMarkdownSource(
   source: string,
@@ -139,9 +222,18 @@ export function prepareMarkdownSource(
     commandNames?: ReadonlySet<string>;
     /** Regex source for forge references such as `#12`; see `@/git/forge-shorthand`. */
     forgeReferencePattern?: string;
+    /**
+     * Allowed link and image destinations:
+     * - `"host"` (default): host/workspace file links, host images, and web URLs.
+     * - `"https"`: absolute `https://` links and images only (the registry overview contract);
+     *   nothing is recognized as a local file path.
+     */
+    destinations?: MarkdownDestinations;
   } = {},
 ) {
   source = normalizeMarkdownHtml(source);
+  const { source: adaptedSource, mathRanges } = adaptMarkdownMath(source);
+  source = adaptedSource;
   const images: MarkdownImage[] = [];
   let tree: Root | undefined;
   const getTree = () =>
@@ -149,10 +241,19 @@ export function prepareMarkdownSource(
       extensions: [gfmTable()],
       mdastExtensions: [gfmTableFromMarkdown()],
     }));
-  const metadata = linkMetadata(
-    collectInlineCodePaths(source, workspaceRoot, options.commandNames),
-    options.forgeReferencePattern,
-  );
+  const httpsOnly = options.destinations === "https";
+  const metadata = httpsOnly
+    ? {
+        linkRecognition: {
+          text: httpsTextPattern(options.forgeReferencePattern),
+          inlineCode: HTTPS_INLINE_CODE_PATTERN,
+        },
+        linkSource: markdownLinkSource,
+      }
+    : linkMetadata(
+        collectInlineCodePaths(source, workspaceRoot, options.commandNames),
+        options.forgeReferencePattern,
+      );
   const edits: { start: number; end: number; text: string }[] = [];
   if (
     !source.includes("![") &&
@@ -162,7 +263,8 @@ export function prepareMarkdownSource(
     !/^[\t >]*[^\t >\r\n][^\r\n]*(?:\r\n|\r|\n)[^\r\n]+(?:\r\n|\r|\n)(?=[\t >:|-]*\|)[\t >|]*:?-[-\t :|]*$/m.test(
       source,
     ) &&
-    !(workspaceRoot && source.includes("]("))
+    !(!httpsOnly && mayLinkIntoWorkspace(source, workspaceRoot)) &&
+    !(httpsOnly && /\]|<[a-z]+:/i.test(source))
   ) {
     return { images, ...metadata, render: () => source };
   }
@@ -181,9 +283,10 @@ export function prepareMarkdownSource(
   ) {
     const target = node.type === "image" ? node : definitions.get(node.identifier);
     if (
-      target &&
-      options.supportsSvg === false &&
-      /(?:\.svg(?:[?#]|$)|^data:image\/svg\+xml)/i.test(target.url)
+      (httpsOnly && !pluginOverviewUrl(target?.url)) ||
+      (target &&
+        options.supportsSvg === false &&
+        /(?:\.svg(?:[?#]|$)|^data:image\/svg\+xml)/i.test(target.url))
     ) {
       edits.push({ start, end, text: escapeMarkdownText(node.alt ?? "") });
       return;
@@ -236,51 +339,74 @@ export function prepareMarkdownSource(
       if (lineEnd < end) split(lineEnd);
     }
   }
+  // An external link to anything but an https URL keeps its label and loses the brackets and
+  // destination around it, so edits inside the label still apply.
+  function dropUnsafeDestination(node: Nodes, start: number, end: number) {
+    if (node.type !== "link" && node.type !== "linkReference") return;
+    const target = node.type === "link" ? node : definitions.get(node.identifier);
+    if (pluginOverviewUrl(target?.url)) return;
+    const labelStart = node.children[0]?.position?.start.offset;
+    const labelEnd = node.children.at(-1)?.position?.end.offset;
+    if (labelStart === undefined || labelEnd === undefined) {
+      edits.push({ start, end, text: "" });
+      return;
+    }
+    edits.push({ start, end: labelStart, text: "" });
+    edits.push({ start: labelEnd, end, text: "" });
+  }
+  function adaptTableHeaderGap(start: number, previous?: Nodes, line?: number) {
+    if (previous?.type !== "paragraph" || previous.position?.end.line !== (line ?? -1) - 1) return;
+    // MD4C only recognizes a table header on the first line of a paragraph.
+    const lineStart =
+      Math.max(source.lastIndexOf("\n", start - 1), source.lastIndexOf("\r", start - 1)) + 1;
+    const newline = source.slice(lineStart - 2, lineStart).replace(/[^\r\n]/g, "");
+    const blank = source.slice(lineStart, start).replace(/[^>]/g, " ").trimEnd();
+    const boundary = lineStart - newline.length;
+    edits.push({ start: boundary, end: lineStart, text: `${newline}${blank}${newline}` });
+  }
+  function adaptTableRow(start: number, end: number) {
+    // MD4C's always-enabled spoiler extension otherwise consumes adjacent cell
+    // delimiters. Spaces keep empty GFM cells empty without producing spoilers.
+    const row = source.slice(start, end);
+    for (const match of row.matchAll(/(?<!\\)\|(?=\|)/g)) {
+      if (isOffsetInRanges(start + match.index, mathRanges)) continue;
+      edits.push({ start: start + match.index + 1, end: start + match.index + 1, text: " " });
+    }
+  }
+  function adaptTextNode(start: number, end: number) {
+    const slice = source.slice(start, end);
+    const text = slice.replace(
+      /(?<!\\)(?:(&(?:#(?:[xX][\da-fA-F]+|\d+)|[a-zA-Z][a-zA-Z\d]+);)|(\|\|))/g,
+      (match, entity: string | undefined, _bars: string | undefined, offset: number) => {
+        if (isOffsetInRanges(start + offset, mathRanges)) return match;
+        if (entity) return decodeString(entity).replace(/[!-/:-@[-`{-~]/g, "\\$&");
+        return "\\|\\|";
+      },
+    );
+    if (text !== slice) edits.push({ start, end, text });
+  }
   function visit(node: Nodes, previous?: Nodes) {
     const position = node.position;
     if (position?.start.offset !== undefined && position.end.offset !== undefined) {
       const start = position.start.offset;
       const end = position.end.offset;
       if (node.type === "paragraph") splitStandaloneImages(node, start, end);
-      if (
-        node.type === "table" &&
-        previous?.type === "paragraph" &&
-        previous.position?.end.line === position.start.line - 1
-      ) {
-        // MD4C only recognizes a table header on the first line of a paragraph.
-        const lineStart =
-          Math.max(source.lastIndexOf("\n", start - 1), source.lastIndexOf("\r", start - 1)) + 1;
-        const newline = source.slice(lineStart - 2, lineStart).replace(/[^\r\n]/g, "");
-        const blank = source.slice(lineStart, start).replace(/[^>]/g, " ").trimEnd();
-        const boundary = lineStart - newline.length;
-        edits.push({ start: boundary, end: lineStart, text: `${newline}${blank}${newline}` });
-      }
-      if (node.type === "link") {
-        const title = workspaceHoverTitle(node, source.slice(start, end), workspaceRoot);
-        if (title !== null)
-          edits.push({ start: end - 1, end: end - 1, text: ` ${JSON.stringify(title)}` });
-      }
-      if (node.type === "tableRow") {
-        // MD4C's always-enabled spoiler extension otherwise consumes adjacent cell
-        // delimiters. Spaces keep empty GFM cells empty without producing spoilers.
-        const row = source.slice(start, end);
-        for (const match of row.matchAll(/(?<!\\)\|(?=\|)/g)) {
-          edits.push({ start: start + match.index + 1, end: start + match.index + 1, text: " " });
+      if (node.type === "table") adaptTableHeaderGap(start, previous, position.start.line);
+      if (!isOffsetInRanges(start, mathRanges)) {
+        if (httpsOnly) {
+          dropUnsafeDestination(node, start, end);
+        } else if (node.type === "link") {
+          const title = workspaceHoverTitle(node, source.slice(start, end), workspaceRoot);
+          if (title !== null)
+            edits.push({ start: end - 1, end: end - 1, text: ` ${JSON.stringify(title)}` });
         }
       }
+      if (node.type === "tableRow") adaptTableRow(start, end);
       if (node.type === "image" || node.type === "imageReference") {
-        collectImage(node, start, end);
+        if (!isOffsetInRanges(start, mathRanges)) collectImage(node, start, end);
         return;
       }
-      if (node.type === "text") {
-        const text = source
-          .slice(start, end)
-          .replace(/(?<!\\)&(?:#(?:[xX][\da-fA-F]+|\d+)|[a-zA-Z][a-zA-Z\d]+);/g, (entity) =>
-            decodeString(entity).replace(/[!-/:-@[-`{-~]/g, "\\$&"),
-          )
-          .replace(/(?<!\\)\|\|/g, "\\|\\|");
-        if (text !== source.slice(start, end)) edits.push({ start, end, text });
-      }
+      if (node.type === "text") adaptTextNode(start, end);
     }
     if ("children" in node)
       node.children.forEach((child, index) => visit(child, node.children[index - 1]));

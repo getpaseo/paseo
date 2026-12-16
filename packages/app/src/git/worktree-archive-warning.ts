@@ -1,3 +1,4 @@
+import type { CheckoutStatusClient } from "@/git/checkout-status-cache";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { i18n } from "@/i18n/i18next";
 
@@ -5,6 +6,7 @@ export interface WorktreeArchiveRisk {
   isDirty?: boolean | null;
   aheadOfOrigin?: number | null;
   diffStat?: { additions: number; deletions: number } | null;
+  runningAgentCount?: number | null;
 }
 
 export interface WorktreeArchiveRiskInput {
@@ -26,28 +28,68 @@ export interface WorktreeArchiveWarningLabels {
   addedLine: (count: number) => string;
   deletedLine: (count: number) => string;
   unpushedCommit: (count: number) => string;
+  runningAgents?: (count: number) => string;
 }
 
-export const DEFAULT_WORKTREE_ARCHIVE_WARNING_LABELS: WorktreeArchiveWarningLabels = {
-  title: (workspaceName) => i18n.t("workspace.git.actions.archiveWarning.title", { workspaceName }),
-  confirm: i18n.t("workspace.git.actions.archiveWarning.confirm"),
-  cancel: i18n.t("workspace.git.actions.archiveWarning.cancel"),
-  uncommittedChanges: i18n.t("workspace.git.actions.archiveWarning.uncommittedChanges"),
-  uncommittedChangesWithDiff: (diffStat) =>
-    i18n.t("workspace.git.actions.archiveWarning.uncommittedChangesWithDiff", { diffStat }),
-  addedLine: (count) =>
-    count === 1
-      ? i18n.t("workspace.git.actions.archiveWarning.addedLine", { count })
-      : i18n.t("workspace.git.actions.archiveWarning.addedLines", { count }),
-  deletedLine: (count) =>
-    count === 1
-      ? i18n.t("workspace.git.actions.archiveWarning.deletedLine", { count })
-      : i18n.t("workspace.git.actions.archiveWarning.deletedLines", { count }),
-  unpushedCommit: (count) =>
-    count === 1
-      ? i18n.t("workspace.git.actions.archiveWarning.unpushedCommit", { count })
-      : i18n.t("workspace.git.actions.archiveWarning.unpushedCommits", { count }),
-};
+export function createWorktreeArchiveWarningLabels(
+  translate: (key: string, options?: Record<string, unknown>) => string,
+): WorktreeArchiveWarningLabels {
+  return {
+    title: (workspaceName) =>
+      translate("workspace.git.actions.archiveWarning.title", { workspaceName }),
+    confirm: translate("workspace.git.actions.archiveWarning.confirm"),
+    cancel: translate("workspace.git.actions.archiveWarning.cancel"),
+    uncommittedChanges: translate("workspace.git.actions.archiveWarning.uncommittedChanges"),
+    uncommittedChangesWithDiff: (diffStat) =>
+      translate("workspace.git.actions.archiveWarning.uncommittedChangesWithDiff", { diffStat }),
+    addedLine: (count) =>
+      translate(
+        count === 1
+          ? "workspace.git.actions.archiveWarning.addedLine"
+          : "workspace.git.actions.archiveWarning.addedLines",
+        { count },
+      ),
+    deletedLine: (count) =>
+      translate(
+        count === 1
+          ? "workspace.git.actions.archiveWarning.deletedLine"
+          : "workspace.git.actions.archiveWarning.deletedLines",
+        { count },
+      ),
+    unpushedCommit: (count) =>
+      translate(
+        count === 1
+          ? "workspace.git.actions.archiveWarning.unpushedCommit"
+          : "workspace.git.actions.archiveWarning.unpushedCommits",
+        { count },
+      ),
+    runningAgents: (count) =>
+      translate(
+        count === 1
+          ? "workspace.git.actions.archiveWarning.runningAgent"
+          : "workspace.git.actions.archiveWarning.runningAgents",
+        { count },
+      ),
+  };
+}
+
+export const DEFAULT_WORKTREE_ARCHIVE_WARNING_LABELS: WorktreeArchiveWarningLabels =
+  createWorktreeArchiveWarningLabels((key, options) => i18n.t(key, options));
+
+/**
+ * Reads the worktree's uncommitted changes and unpushed commits from its host. A directory the
+ * host no longer reads as a git checkout has neither. Rejects when the host can't read it.
+ */
+export async function readWorktreeArchiveRisk(
+  client: CheckoutStatusClient,
+  workspaceDirectory: string,
+): Promise<Pick<WorktreeArchiveRisk, "isDirty" | "aheadOfOrigin">> {
+  const status = await client.getCheckoutStatus(workspaceDirectory);
+  if (status.error) {
+    throw new Error(status.error.message);
+  }
+  return { isDirty: status.isDirty ?? false, aheadOfOrigin: status.aheadOfOrigin };
+}
 
 export function toWorktreeArchiveRisk(input: WorktreeArchiveRiskInput): WorktreeArchiveRisk {
   return {
@@ -98,6 +140,13 @@ export function buildWorktreeArchiveRiskReasons(
     reasons.push(labels.unpushedCommit(aheadOfOrigin));
   }
 
+  if ((input.runningAgentCount ?? 0) > 0) {
+    const runningAgentCount = input.runningAgentCount ?? 0;
+    const formatRunningAgents =
+      labels.runningAgents ?? DEFAULT_WORKTREE_ARCHIVE_WARNING_LABELS.runningAgents!;
+    reasons.push(formatRunningAgents(runningAgentCount));
+  }
+
   return reasons;
 }
 
@@ -116,12 +165,14 @@ export function buildWorktreeArchiveConfirmationMessage(
 export async function confirmRiskyWorktreeArchive(
   input: WorktreeArchiveConfirmationInput,
   labels: WorktreeArchiveWarningLabels = DEFAULT_WORKTREE_ARCHIVE_WARNING_LABELS,
+  options?: { onPromptOpen?: () => void },
 ): Promise<boolean> {
   const message = buildWorktreeArchiveConfirmationMessage(input, labels);
   if (!message) {
     return true;
   }
 
+  options?.onPromptOpen?.();
   return await confirmDialog({
     title: labels.title(input.workspaceName),
     message,

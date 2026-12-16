@@ -1,6 +1,7 @@
-import React, { Component, type ErrorInfo, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Text } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { RenderErrorBoundary } from "@/components/render-error-boundary";
 
 interface SurfaceErrorBoundaryProps {
   children: ReactNode;
@@ -10,42 +11,30 @@ interface SurfaceErrorBoundaryProps {
   renderError?(error: string): ReactNode;
 }
 
-interface SurfaceErrorBoundaryState {
-  error: string | null;
+export function SurfaceErrorBoundary({
+  children,
+  installation,
+  resetKey,
+  Surface,
+  renderError,
+}: SurfaceErrorBoundaryProps) {
+  return (
+    <RenderErrorBoundary
+      resetKeys={[installation, resetKey, Surface]}
+      onError={warnSurfaceRenderFailed}
+      renderError={renderError ?? renderPluginFailed}
+    >
+      {children}
+    </RenderErrorBoundary>
+  );
 }
 
-export class SurfaceErrorBoundary extends Component<
-  SurfaceErrorBoundaryProps,
-  SurfaceErrorBoundaryState
-> {
-  state: SurfaceErrorBoundaryState = { error: null };
+function renderPluginFailed(error: string) {
+  return <Text style={styles.errorText}>Plugin failed: {error}</Text>;
+}
 
-  static getDerivedStateFromError(error: unknown): SurfaceErrorBoundaryState {
-    return { error: error instanceof Error ? error.message : String(error) };
-  }
-
-  componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.warn("[Plugins] Surface render failed", error, info.componentStack);
-  }
-
-  componentDidUpdate(previous: SurfaceErrorBoundaryProps): void {
-    if (
-      this.state.error &&
-      (previous.installation !== this.props.installation ||
-        previous.resetKey !== this.props.resetKey ||
-        previous.Surface !== this.props.Surface)
-    ) {
-      this.setState({ error: null });
-    }
-  }
-
-  render() {
-    if (this.state.error) {
-      if (this.props.renderError) return this.props.renderError(this.state.error);
-      return <Text style={styles.errorText}>Plugin failed: {this.state.error}</Text>;
-    }
-    return this.props.children;
-  }
+function warnSurfaceRenderFailed(error: unknown, componentStack: string | null | undefined): void {
+  console.warn("[Plugins] Surface render failed", error, componentStack);
 }
 
 const styles = StyleSheet.create((theme) => ({

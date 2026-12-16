@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
 import {
   mapClaudeCanceledToolCall,
   mapClaudeCompletedToolCall,
@@ -16,6 +17,94 @@ function expectMapped<T>(item: T | null): T {
 }
 
 describe("claude tool-call mapper", () => {
+  it.each([
+    { name: "mcp__test_mcp__echo_ping", mcp: { server: "test_mcp", tool: "echo_ping" } },
+    // Claude writes characters outside [a-zA-Z0-9_-] as "_".
+    { name: "mcp__my_docs__search", mcp: { server: "my.docs", tool: "search" } },
+    { name: "mcp__team__wiki__read", mcp: { server: "team__wiki", tool: "read" } },
+    // Servers Claude loads on its own still split at the first separator.
+    {
+      name: "mcp__claude_ai_Gmail__get_message",
+      mcp: { server: "claude_ai_Gmail", tool: "get_message" },
+    },
+    { name: "mcp__paseo__speak", mcp: { server: "paseo", tool: "speak" } },
+    { name: "Bash", mcp: undefined },
+    { name: "mcp__", mcp: undefined },
+  ])("reads the MCP identity of $name", ({ name, mcp }) => {
+    const item = mapClaudeCompletedToolCall({
+      callId: "claude-mcp-1",
+      name,
+      input: {},
+      output: null,
+      mcpServerNames: ["test_mcp", "my.docs", "team__wiki"],
+    });
+
+    expect(expectMapped(item).mcp).toEqual(mcp);
+  });
+
+  // Claude streams a tool_use block with `input: {}` first, then the arguments as partial JSON.
+  // An optional argument can complete before the identifying one.
+  it.each([
+    {
+      name: "Bash",
+      stages: [
+        { description: "Run a command" },
+        { description: "Run a command", command: "ec" },
+        { description: "Run a command", command: "echo hi" },
+      ],
+      title: "Shell",
+    },
+    {
+      name: "Read",
+      stages: [{ offset: 10 }, { offset: 10, file_path: "/tmp/a" }, { file_path: "/tmp/a.ts" }],
+      title: "Read",
+    },
+    {
+      name: "Write",
+      stages: [{ content: "x" }, { file_path: "/tmp/a.ts", content: "x" }],
+      title: "Write",
+    },
+    {
+      name: "MultiEdit",
+      stages: [
+        { file_path: "/tmp/a.ts" },
+        { file_path: "/tmp/a.ts", old_string: "a", new_string: "b" },
+      ],
+      title: "Edit",
+    },
+    {
+      name: "Grep",
+      stages: [{ output_mode: "content" }, { output_mode: "content", pattern: "foo" }],
+      title: "Search",
+    },
+    {
+      name: "Glob",
+      stages: [{ path: "/tmp" }, { path: "/tmp", pattern: "*.ts" }],
+      title: "Search",
+    },
+    {
+      name: "WebFetch",
+      stages: [{ prompt: "Summarize" }, { prompt: "Summarize", url: "https://example.com" }],
+      title: "Fetch",
+    },
+  ])("keeps the $name title and detail kind while its arguments stream in", (tool) => {
+    const stages = [{}, ...tool.stages].map((input) =>
+      expectMapped(
+        mapClaudeRunningToolCall({
+          callId: "claude-stream-1",
+          name: tool.name,
+          input,
+          output: null,
+        }),
+      ),
+    );
+
+    expect(stages.map((item) => buildToolCallDisplayModel(item).displayName)).toEqual(
+      stages.map(() => tool.title),
+    );
+    expect(new Set(stages.map((item) => item.detail.type)).size).toBe(1);
+  });
+
   it("preserves a plan's original tool identity and outcome for live and replayed results", () => {
     const proposal = { name: "ExitPlanMode", callId: "plan-tool-1", input: { plan: "Ship it" } };
     const pending = expectMapped(mapClaudeRunningToolCall(proposal));

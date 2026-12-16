@@ -1,4 +1,5 @@
 import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
+import { countedBackgroundWork } from "@getpaseo/protocol/agent-state-bucket";
 import { i18n } from "@/i18n/i18next";
 import type {
   PluginAgentSnapshot,
@@ -6,6 +7,7 @@ import type {
   PluginProjectSnapshot,
 } from "@getpaseo/plugin";
 import type { Agent, WorkspaceDescriptor, ProjectDescriptor } from "@/stores/session-store";
+import { cloneAndFreeze } from "../freeze";
 
 import { entityRefs } from "./refs";
 import { deriveEffectiveWorkspaceStatus } from "@/workspace-status";
@@ -42,7 +44,7 @@ export function createPluginWorkspaceSnapshot(
   const snapshot = Object.freeze({
     ref: entityRefs.workspace(hostId, workspace.id),
     hostId,
-    project: entityRefs.project(hostId, workspace.projectId),
+    project: workspace.projectId ? entityRefs.project(hostId, workspace.projectId) : null,
     pinnedAt: workspace.pinnedAt ?? null,
     labels: Object.freeze([...(workspace.labels ?? [])]),
     background: workspace.background ?? false,
@@ -50,6 +52,9 @@ export function createPluginWorkspaceSnapshot(
     createdAt: serializeTimestamp(workspace.createdAt),
     lastPromptAt: serializeTimestamp(workspace.lastUserMessageAt),
     parentAgent,
+    parentWorkspace: workspace.parentWorkspaceId
+      ? entityRefs.workspace(hostId, workspace.parentWorkspaceId)
+      : null,
     indicator,
     indicatorLabel: i18n.t(indicatorLabelKeys[indicator]),
     id: workspace.id,
@@ -65,6 +70,7 @@ export function createPluginWorkspaceSnapshot(
     statusEnteredAt: serializeTimestamp(workspace.statusEnteredAt),
     archivingAt: workspace.archivingAt,
     diffStat,
+    metadata: cloneAndFreeze(workspace.metadata ?? {}),
   });
   const byHost = workspaceSnapshots.get(workspace) ?? new Map<string, CachedWorkspace>();
   byHost.set(hostId, { language: i18n.language, snapshot });
@@ -85,6 +91,8 @@ export function createPluginAgentSnapshot(agent: Agent, workspaceId: string): Pl
     workspaceId,
     provider: agent.provider,
     status: agent.status,
+    backgroundWork: Object.freeze({ count: countedBackgroundWork(agent.backgroundWork) }),
+    background: agent.background ?? false,
     createdAt: agent.createdAt.toISOString(),
     updatedAt: agent.updatedAt.toISOString(),
     lastActivityAt: agent.lastActivityAt.toISOString(),
@@ -97,6 +105,7 @@ export function createPluginAgentSnapshot(agent: Agent, workspaceId: string): Pl
     attentionReason: agent.attentionReason ?? null,
     parentAgentId: agent.parentAgentId,
     labels: Object.freeze({ ...agent.labels }),
+    metadata: cloneAndFreeze(agent.metadata ?? {}),
   });
   const byWorkspace = agentSnapshots.get(agent) ?? new Map<string, PluginAgentSnapshot>();
   byWorkspace.set(workspaceId, snapshot);
@@ -108,6 +117,7 @@ const indicatorLabelKeys = {
   needs_input: "sidebar.statusBucket.needsInput",
   failed: "sidebar.statusBucket.failed",
   running: "sidebar.statusBucket.working",
+  waiting: "sidebar.statusBucket.waiting",
   attention: "sidebar.statusBucket.readyToReview",
   done: "sidebar.statusBucket.done",
 } as const;

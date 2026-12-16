@@ -7,6 +7,24 @@ interface StartResizeHandleDragInput {
   commit: (sizes: number[]) => void;
 }
 
+export type ResizeHandleInteraction = "web-pointer" | "native-pointer" | "touch";
+
+/**
+ * Selects how the resize bar is hit-tested and dragged: thin pointer bar with DOM events on a
+ * fine-pointer web target, thin pointer bar with gesture pan on a fine-pointer non-web target, and a
+ * wide touch target with a grip pill otherwise.
+ */
+export function resolveResizeHandleInteraction({
+  finePointer,
+  isWeb,
+}: {
+  finePointer: boolean;
+  isWeb: boolean;
+}): ResizeHandleInteraction {
+  if (!finePointer) return "touch";
+  return isWeb ? "web-pointer" : "native-pointer";
+}
+
 export interface ResizeHandleDrag {
   move: (deltaRatio: number) => void;
   finish: () => void;

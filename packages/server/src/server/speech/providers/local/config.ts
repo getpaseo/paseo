@@ -39,7 +39,7 @@ const DEFAULT_LOCAL_MODELS_SUBDIR = path.join("models", "local-speech");
 const DEFAULT_STT_LANGUAGE = "en";
 
 export interface LocalSpeechSttLanguageConfig {
-  dictation: string;
+  dictation: string | undefined;
   voice: string;
 }
 
@@ -60,7 +60,7 @@ const LocalSpeechResolutionSchema = z.object({
   dictationLocalSttModel: LocalSttModelIdSchema.default(DEFAULT_LOCAL_STT_MODEL),
   voiceLocalSttModel: LocalSttModelIdSchema.default(DEFAULT_LOCAL_STT_MODEL),
   voiceLocalTtsModel: LocalTtsModelIdSchema.default(DEFAULT_LOCAL_TTS_MODEL),
-  dictationLanguage: LanguageSchema,
+  dictationLanguage: z.string().trim().min(1).optional(),
   voiceLanguage: LanguageSchema,
   voiceLocalTtsSpeakerId: OptionalIntegerSchema,
   voiceLocalTtsSpeed: OptionalFiniteNumberSchema,
@@ -87,7 +87,12 @@ function shouldIncludeLocalProviderConfig(params: {
       params.providers.dictationStt.provider === "local") ||
     (params.providers.voiceStt.enabled !== false &&
       params.providers.voiceStt.provider === "local") ||
-    (params.providers.voiceTts.enabled !== false && params.providers.voiceTts.provider === "local");
+    (params.providers.voiceTts.enabled !== false &&
+      params.providers.voiceTts.provider === "local") ||
+    // Turn detection is always local, so an enabled local turn detector
+    // needs the local provider config even when no speech site uses it.
+    (params.providers.voiceTurnDetection.enabled !== false &&
+      params.providers.voiceTurnDetection.provider === "local");
 
   return (
     localRequestedByFeature ||
@@ -124,7 +129,6 @@ function buildLocalSpeechLanguageResolutionInput(params: {
     dictationLanguage: firstNonEmptyString([
       env.PASEO_DICTATION_LANGUAGE,
       persisted.features?.dictation?.stt?.language,
-      DEFAULT_STT_LANGUAGE,
     ]),
     voiceLanguage: firstNonEmptyString([
       env.PASEO_VOICE_LANGUAGE,

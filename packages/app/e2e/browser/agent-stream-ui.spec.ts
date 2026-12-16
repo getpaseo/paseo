@@ -295,3 +295,46 @@ test.describe("Agent stream UI", () => {
     await page.getByTestId("turn-working-elapsed").waitFor({ state: "visible", timeout: 5_000 });
   });
 });
+
+test("reveals Thinking paragraph breaks with the next paragraph", async ({ page }) => {
+  const firstParagraph = "Diagnostic first paragraph.";
+  const secondParagraph = "Diagnostic second paragraph.";
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "@paseo:app-settings",
+      JSON.stringify({ autoExpandReasoning: true, chatDisplay: "full" }),
+    );
+  });
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "thinking-paragraphs-",
+    title: "Thinking paragraphs",
+  });
+  try {
+    await openAgentRoute(page, agent);
+    await expectComposerVisible(page);
+    const trace = await page.getByTestId("agent-chat-scroll").evaluateHandle((scroll, first) => {
+      const samples: string[] = [];
+      const observer = new MutationObserver(() => {
+        const text = [...scroll.querySelectorAll('[data-testid="tool-call-badge"] *')].find(
+          (entry) => entry.childElementCount === 0 && entry.textContent?.startsWith(first),
+        )?.textContent;
+        if (text && samples.at(-1) !== text) samples.push(text);
+      });
+      observer.observe(scroll, { childList: true, characterData: true, subtree: true });
+      return { samples, observer };
+    }, firstParagraph);
+    try {
+      await agent.client.sendAgentMessage(agent.agentId, "Stream separate Thinking paragraphs.");
+      await expect(page.getByText(secondParagraph, { exact: false })).toBeVisible();
+      const samples = await trace.evaluate((recording) => recording.samples);
+      expect(samples).toContain(firstParagraph);
+      expect(samples).toContain(`${firstParagraph}\n\n${secondParagraph}`);
+      expect(samples.filter((text) => text.endsWith("\n"))).toEqual([]);
+    } finally {
+      await trace.evaluate(({ observer }) => observer.disconnect());
+      await trace.dispose();
+    }
+  } finally {
+    await agent.cleanup();
+  }
+});

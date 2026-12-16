@@ -13,6 +13,7 @@ import {
   type StructuredGenerationDaemonConfig,
 } from "../../agent/structured-generation-providers.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
+import type { ProjectConfigStore } from "../../../utils/paseo-config-file.js";
 import {
   buildMetadataPrompt,
   type MetadataConfigKey,
@@ -94,10 +95,13 @@ interface PromptForDiffInput {
 
 export function createGitMetadataGenerator(deps: {
   workspaceGitService: GitMetadataDiffSource;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
   generation: StructuredTextGeneration;
   logger: GitMetadataLogger;
+  readHostInstructions?: () => string | undefined;
 }): GitMetadataGenerator {
-  const { workspaceGitService, generation, logger } = deps;
+  const { workspaceGitService, projectConfigStore, generation, logger, readHostInstructions } =
+    deps;
 
   async function generateOrFallback<T>(
     request: StructuredTextGenerationRequest<T>,
@@ -129,6 +133,8 @@ export function createGitMetadataGenerator(deps: {
     return buildMetadataPrompt({
       cwd: input.cwd,
       workspaceGitService,
+      projectConfigStore,
+      hostInstructions: readHostInstructions?.(),
       contract: input.contract,
       styles: [{ configKey: input.styleConfigKey, default: input.styleDefault }],
       after: [

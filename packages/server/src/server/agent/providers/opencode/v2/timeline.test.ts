@@ -1,9 +1,14 @@
+import { lastAssistantMessageText } from "../../../assistant-message.js";
+import { projectTimelineRows } from "../../../timeline-projection.js";
 import { collectTimelineSnapshot } from "../test-utils/v2-timeline.js";
 import type { SessionMessageAssistant } from "@opencode/client";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { V2Timeline } from "./timeline.js";
+import { isolatePaseoHome } from "../../../../../test-utils/isolated-paseo-home.js";
+
+isolatePaseoHome();
 
 function assistant(content: SessionMessageAssistant["content"]): SessionMessageAssistant {
   return {
@@ -131,5 +136,57 @@ test.each(["delta", "snapshot"] as const)(
     const chunks = 2000;
     const textBytes = chunks * 64;
     expect(retainedBytesAfterStreaming(mode, chunks)).toBeLessThan(textBytes * 32);
+  },
+);
+
+function retainedBytesAfterSettled(mode: "timeline" | "children"): number {
+  const fixture = fileURLToPath(new URL("../test-utils/v2-settled-memory.ts", import.meta.url));
+  const output = execFileSync(process.execPath, ["--expose-gc", "--import", "tsx", fixture, mode], {
+    encoding: "utf8",
+  });
+  return Number(output);
+}
+
+test.each(["timeline", "children"] as const)(
+  "settled %s history releases message payloads from V8 heap",
+  (mode) => {
+    // Each mode processes ~12.8 MB of settled message text/reasoning/tool payloads.
+    // After settlement and GC, retained heap must be bounded well below the processed volume.
+    expect(retainedBytesAfterSettled(mode)).toBeLessThan(4 * 1024 * 1024);
+  },
+  20_000,
+);
+
+test.each(["snapshot", "stream"] as const)(
+  "empty reasoning between two text parts keeps their paragraphs distinct in %s",
+  async (mode) => {
+    const timeline = new V2Timeline();
+    const message = assistant([
+      { type: "text", text: "I checked content search." },
+      { type: "reasoning", text: "" },
+      { type: "text", text: "The newly named tool works." },
+    ]);
+    const liveEvents = [];
+    if (mode === "stream") {
+      const commentary = { assistantMessageID: message.id, type: "text" as const, ordinal: 0 };
+      timeline.startPart(commentary);
+      liveEvents.push(timeline.delta({ ...commentary, delta: "I checked content search." }));
+      const final = { ...commentary, ordinal: 1 };
+      timeline.startPart(final);
+      liveEvents.push(timeline.delta({ ...final, delta: "The newly" }));
+    }
+    const replayEvents = await collectTimelineSnapshot(timeline, [message]);
+    const rows = [...liveEvents, ...replayEvents].flatMap((event, index) =>
+      event?.type === "timeline"
+        ? [{ item: event.item, timestamp: event.timestamp, seq: index + 1, turnId: "turn" }]
+        : [],
+    );
+    const replies = projectTimelineRows({ rows, mode: "projected" }).flatMap(({ item }) =>
+      item.type === "assistant_message" ? [item.text] : [],
+    );
+
+    const expected = "I checked content search.\n\nThe newly named tool works.";
+    expect.soft(replies).toEqual([expected]);
+    expect.soft(lastAssistantMessageText(rows)).toBe(expected);
   },
 );

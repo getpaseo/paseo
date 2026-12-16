@@ -1,5 +1,5 @@
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
-export const workspace: WorkspaceDescriptor = {
+export const workspace = {
   createdAt: null,
   lastUserMessageAt: null,
   id: "workspace-1",
@@ -17,7 +17,7 @@ export const workspace: WorkspaceDescriptor = {
   archivingAt: null,
   diffStat: { additions: 12, deletions: 3 },
   scripts: [],
-};
+} satisfies WorkspaceDescriptor;
 
 export const agent: Agent = {
   serverId: "host-1",
@@ -50,4 +50,5 @@ export const agent: Agent = {
   attentionReason: "permission",
   parentAgentId: null,
   labels: { phase: "implementation" },
+  metadata: { "linear.issue": { id: "ENG-1" } },
 };

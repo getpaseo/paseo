@@ -1,51 +1,59 @@
 import { connectToLocalService } from "./local-service-connection.js";
-import type { ServiceProxyHealthTarget, ServiceProxySubsystem } from "./service-proxy.js";
+import type {
+  RunningServiceRuntimeEntry,
+  WorkspaceScriptRuntimeStore,
+} from "./workspace-script-runtime-store.js";
 
 export type ScriptHealthState = "pending" | "healthy" | "unhealthy";
 
 export interface ScriptHealthEntry {
   scriptName: string;
-  hostname: string;
   port: number;
   health: ScriptHealthState;
 }
 
-interface RouteHealthState {
+interface ServiceHealthState {
   workspaceId: string;
+  scriptName: string;
+  port: number;
   health: ScriptHealthState;
   consecutiveFailures: number;
   registeredAt: number;
 }
 
+function toServiceKey(workspaceId: string, scriptName: string): string {
+  return `${workspaceId}\0${scriptName}`;
+}
+
 export class ScriptHealthMonitor {
-  private readonly serviceProxy: ServiceProxySubsystem;
+  private readonly runtimeStore: WorkspaceScriptRuntimeStore;
   private readonly onChange: (workspaceId: string, scripts: ScriptHealthEntry[]) => void;
   private readonly pollIntervalMs: number;
   private readonly probeTimeoutMs: number;
   private readonly graceMs: number;
   private readonly failuresBeforeStopped: number;
-  private readonly routeStates = new Map<string, RouteHealthState>();
+  private readonly serviceStates = new Map<string, ServiceHealthState>();
   private readonly lastEmittedSnapshots = new Map<string, string>();
 
   private intervalHandle: NodeJS.Timeout | null = null;
   private pollInFlight = false;
 
   constructor({
-    serviceProxy,
+    runtimeStore,
     onChange,
     pollIntervalMs = 3_000,
     probeTimeoutMs = 500,
     graceMs = 5_000,
     failuresBeforeStopped = 2,
   }: {
-    serviceProxy: ServiceProxySubsystem;
+    runtimeStore: WorkspaceScriptRuntimeStore;
     onChange: (workspaceId: string, scripts: ScriptHealthEntry[]) => void;
     pollIntervalMs?: number;
     probeTimeoutMs?: number;
     graceMs?: number;
     failuresBeforeStopped?: number;
   }) {
-    this.serviceProxy = serviceProxy;
+    this.runtimeStore = runtimeStore;
     this.onChange = onChange;
     this.pollIntervalMs = pollIntervalMs;
     this.probeTimeoutMs = probeTimeoutMs;
@@ -59,8 +67,8 @@ export class ScriptHealthMonitor {
     }
 
     const now = Date.now();
-    for (const route of this.serviceProxy.getHealthCheckTargets()) {
-      this.getOrCreateState(route, now);
+    for (const service of this.runtimeStore.listRunningServices()) {
+      this.getOrCreateState(service, now);
     }
 
     this.intervalHandle = setInterval(() => {
@@ -86,6 +94,27 @@ export class ScriptHealthMonitor {
     this.onChange(workspaceId, scripts);
   }
 
+  getHealthForScript(workspaceId: string, scriptName: string): ScriptHealthState | null {
+    const key = toServiceKey(workspaceId, scriptName);
+    const runtime = this.runtimeStore.get({ workspaceId, scriptName });
+    if (
+      !runtime ||
+      runtime.type !== "service" ||
+      runtime.lifecycle !== "running" ||
+      typeof runtime.port !== "number" ||
+      runtime.port <= 0
+    ) {
+      this.serviceStates.delete(key);
+      return null;
+    }
+
+    const state = this.getOrCreateState(
+      { workspaceId, scriptName, port: runtime.port },
+      Date.now(),
+    );
+    return state.health;
+  }
+
   private async poll(): Promise<void> {
     if (this.pollInFlight) {
       return;
@@ -93,19 +122,21 @@ export class ScriptHealthMonitor {
 
     this.pollInFlight = true;
     try {
-      const routes = this.serviceProxy.getHealthCheckTargets();
-      const activeHostnames = new Set(routes.map((route) => route.hostname));
+      const services = this.runtimeStore.listRunningServices();
+      const activeKeys = new Set(
+        services.map((service) => toServiceKey(service.workspaceId, service.scriptName)),
+      );
       const changedWorkspaceIds = new Set<string>();
       const now = Date.now();
 
-      const probeTargets = routes
-        .map((route) => ({ route, state: this.getOrCreateState(route, now) }))
+      const probeTargets = services
+        .map((service) => ({ service, state: this.getOrCreateState(service, now) }))
         .filter(({ state }) => now - state.registeredAt >= this.graceMs);
       const healthResults = await Promise.all(
-        probeTargets.map(({ route }) => this.probeRoute(route.port)),
+        probeTargets.map(({ service }) => this.probePort(service.port)),
       );
       for (let i = 0; i < probeTargets.length; i += 1) {
-        const { route, state } = probeTargets[i];
+        const { service, state } = probeTargets[i];
         const isHealthy = healthResults[i];
         const previousHealth = state.health;
 
@@ -120,11 +151,11 @@ export class ScriptHealthMonitor {
         }
 
         if (state.health !== previousHealth) {
-          changedWorkspaceIds.add(route.workspaceId);
+          changedWorkspaceIds.add(service.workspaceId);
         }
       }
 
-      this.pruneRemovedRoutes(activeHostnames);
+      this.pruneRemovedServices(activeKeys);
 
       for (const workspaceId of changedWorkspaceIds) {
         const scripts = this.buildWorkspaceScriptList(workspaceId);
@@ -142,71 +173,54 @@ export class ScriptHealthMonitor {
   }
 
   private getOrCreateState(
-    route: Pick<ServiceProxyHealthTarget, "hostname" | "workspaceId">,
+    service: Pick<RunningServiceRuntimeEntry, "workspaceId" | "scriptName" | "port">,
     registeredAt: number,
-  ): RouteHealthState {
-    const existing = this.routeStates.get(route.hostname);
-    if (existing) {
+  ): ServiceHealthState {
+    const key = toServiceKey(service.workspaceId, service.scriptName);
+    const existing = this.serviceStates.get(key);
+    if (existing && existing.port === service.port) {
       return existing;
     }
 
-    const state: RouteHealthState = {
-      workspaceId: route.workspaceId,
+    const state: ServiceHealthState = {
+      workspaceId: service.workspaceId,
+      scriptName: service.scriptName,
+      port: service.port,
       health: "pending",
       consecutiveFailures: 0,
       registeredAt,
     };
-    this.routeStates.set(route.hostname, state);
+    this.serviceStates.set(key, state);
     return state;
   }
 
-  private pruneRemovedRoutes(activeHostnames: Set<string>): void {
-    for (const [hostname, state] of this.routeStates.entries()) {
-      if (activeHostnames.has(hostname)) {
+  private pruneRemovedServices(activeKeys: Set<string>): void {
+    for (const [key, state] of this.serviceStates.entries()) {
+      if (activeKeys.has(key)) {
         continue;
       }
-      this.routeStates.delete(hostname);
+      this.serviceStates.delete(key);
       this.lastEmittedSnapshots.delete(state.workspaceId);
     }
   }
 
   private buildWorkspaceScriptList(workspaceId: string): ScriptHealthEntry[] {
-    return this.serviceProxy.getWorkspaceHealthTargets(workspaceId).flatMap((route) => {
-      const state = this.routeStates.get(route.hostname);
-      if (!state) {
+    return this.runtimeStore.listRunningServicesForWorkspace(workspaceId).flatMap((service) => {
+      const state = this.serviceStates.get(toServiceKey(workspaceId, service.scriptName));
+      if (!state || state.port !== service.port) {
         return [];
       }
-      return [this.toScriptHealthEntry(route, state.health)];
+      return [
+        {
+          scriptName: service.scriptName,
+          port: service.port,
+          health: state.health,
+        },
+      ];
     });
   }
 
-  getHealthForHostname(hostname: string): ScriptHealthState | null {
-    const state = this.routeStates.get(hostname);
-    if (state) {
-      return state.health;
-    }
-
-    const route = this.serviceProxy.getHealthTargetForHostname(hostname);
-    if (!route) {
-      return null;
-    }
-
-    return this.getOrCreateState(route, Date.now()).health;
-  }
-
-  private toScriptHealthEntry(
-    route: ServiceProxyHealthTarget,
-    health: ScriptHealthEntry["health"],
-  ): ScriptHealthEntry {
-    return {
-      scriptName: route.scriptName,
-      hostname: route.hostname,
-      port: route.port,
-      health,
-    };
-  }
-
-  private probeRoute(port: number): Promise<boolean> {
+  private probePort(port: number): Promise<boolean> {
     return new Promise((resolve) => {
       const socket = connectToLocalService(port);
       let settled = false;

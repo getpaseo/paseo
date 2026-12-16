@@ -35,26 +35,46 @@ nav: 发布
 
 ### 其他语言 {#other-languages}
 
-展示页以英文和简体中文显示。英文是必需的，翻译是可选的。在 `paseo-plugin.json` 中添加翻译后的 `name` 和 `description`，以语言标签为键：
+展示页以英文和简体中文显示。英文是必需的，翻译是可选的。请在将 Paseo 设为 **设置 → 语言 → English** 后截取默认的 `media` 截图。然后在 `paseo-plugin.json` 的 `translations` 中按语言标签添加翻译后的 `name`、`description` 和 `media`。
+
+添加前（仅英文默认内容）：
 
 ```json
 {
   "id": "review-tools",
   "name": "Review tools",
   "description": "Reviews changes before merge",
+  "media": ["assets/screenshot-en.png"]
+}
+```
+
+添加后（英文默认内容与本地化的简体中文文案和截图）：
+
+```json
+{
+  "id": "review-tools",
+  "name": "Review tools",
+  "description": "Reviews changes before merge",
+  "media": ["assets/screenshot-en.png"],
   "translations": {
-    "zh-CN": { "name": "审查工具", "description": "在合并前审查改动" }
+    "zh-CN": {
+      "name": "审查工具",
+      "description": "在合并前审查改动",
+      "media": ["assets/screenshot-zh-CN.png"]
+    }
   }
 }
 ```
 
-每个字段都是可选的，缺少的字段会显示英文。注册表在发布插件时检查 `translations`：键必须是除 `en` 之外的标准语言标签，每个值只能设置 `name` 或 `description`，且必须是非空字符串。Paseo 本身不读取 `translations`，因此这里的错误会导致发布失败，而不会影响安装。
+每个字段都是可选的。英文访问者始终看到默认字段。其他语言会按字段依次匹配精确语言标签、基础语言标签，最后回退到英文默认值。显式设置空数组 `media: []` 会停止向下回退，直接显示英文默认 `media`。如果 `translations.<locale>.media` 中只列出了视频，卡片和链接预览会使用默认 `media` 中的第一张图片。
+
+注册表在发布插件时检查 `translations`。键必须是除 `en` 之外的标准语言标签，每个条目只能设置 `name`、`description` 或 `media`。其中 `name` 和 `description` 必须是非空字符串，`media` 遵循与顶层 `media` 相同的资源路径和 URL 规则。Paseo 本身不读取 `translations`，因此这里的错误会导致发布失败，而不会影响安装。
 
 要翻译概览，请在 `OVERVIEW.md` 旁边发布一份以语言命名的完整副本，例如 `OVERVIEW.zh-CN.md`。脚手架的 `files` 列表已经包含 `OVERVIEW.*.md`。当标签是语言代码为两个或三个字母、且不是 `en` 的标准语言标签时，注册表会把 `OVERVIEW.<标签>.md` 当作翻译，并忽略 `OVERVIEW.backup.md`、`OVERVIEW.zh-cn.md` 这类其他名称。`OVERVIEW.old.md` 这样的三字母名称会被当作一种语言，因此不要用它命名非翻译文件。使用该语言的读者会看到翻译；其他读者会看到英文概览和一条提示。上面的概览规则同样适用于翻译，因此 `OVERVIEW.md` 变更时请同步更新翻译。审查者可以在注册表中补充或修正翻译。
 
 ## 图标和截图 {#icons-and-screenshots}
 
-主题、面板以及其他带可视界面的插件，需要至少一张展示当前界面的图片。请使用示例数据并隐藏隐私信息。只有图标不满足这项要求；没有自己可视界面的插件不需要截图。
+主题、面板以及其他带可视界面的插件，需要至少一张展示当前界面的图片。请使用示例数据并隐藏隐私信息。请在 **设置 → 语言 → English** 下截取默认的英文 `media` 截图，并按照[其他语言](#other-languages)中的说明将本地化截图放入 `translations.<locale>.media`。只有图标不满足这项要求。没有自己可视界面的插件不需要截图。
 
 发布之前，在 `paseo-plugin.json` 中声明本地图片：
 
@@ -80,6 +100,48 @@ nav: 发布
 公开的媒体 URL 需要带有受支持的文件扩展名（不区分大小写），并且必须以对应的图片或视频内容类型返回 HTTP 200。SVG 和没有扩展名的附件 URL 不能作为注册表媒体。
 
 除了声明 `media`，你也可以在提交或审查 PR 中提供合适的公开图片 URL。审查者可以把它们添加到展示页，无需发布新的插件版本。
+
+## 赞助链接 {#funding-links}
+
+添加赞助链接后，`paseo.sh/plugins` 和应用内插件市场的作者卡片下方会显示赞助按钮。每个链接都必须使用 HTTPS。
+
+在 `paseo-plugin.json` 中为单个插件声明赞助链接：
+
+```json
+{
+  "id": "review-tools",
+  "funding": [
+    { "url": "https://github.com/sponsors/acme" },
+    { "url": "https://ko-fi.com/acme", "label": "Buy me a coffee" }
+  ]
+}
+```
+
+每一项包含必填的 `url`、可选的 `platform` 和可选的 `label`。省略 `platform` 时，注册表会根据受支持的 URL 自动识别平台。
+
+注册表按以下顺序收集赞助链接，并使用第一个提供链接的来源：
+
+1. 注册表记录中的 `listing.funding`（维护者覆盖）。
+2. `paseo-plugin.json` 中的 `funding`。
+3. npm 和 Git 插件 `package.json` 中的 `funding`（支持 npm 的字符串、对象或数组格式）。
+4. GitHub 上插件仓库或所有者 `.github` 仓库中的 `.github/FUNDING.yml`。
+
+除非 `.github/FUNDING.yml` 或更高优先级的来源明确包含，否则不会自动添加作者的 GitHub Sponsors 主页。如果要为某个插件隐藏仓库级赞助链接，请在 `paseo-plugin.json` 中设置 `"funding": []`。
+
+以下平台会显示对应的品牌图标和默认按钮文案：
+
+| 平台            | 标识符           | 示例 URL                           |
+| --------------- | ---------------- | ---------------------------------- |
+| GitHub Sponsors | `github`         | `https://github.com/sponsors/acme` |
+| Ko-fi           | `kofi`           | `https://ko-fi.com/acme`           |
+| Buy Me a Coffee | `buymeacoffee`   | `https://buymeacoffee.com/acme`    |
+| Open Collective | `opencollective` | `https://opencollective.com/acme`  |
+| Patreon         | `patreon`        | `https://patreon.com/acme`         |
+| Polar           | `polar`          | `https://polar.sh/acme`            |
+| Liberapay       | `liberapay`      | `https://liberapay.com/acme`       |
+| PayPal          | `paypal`         | `https://paypal.me/acme`           |
+
+其他 HTTPS 赞助 URL 会显示为通用的赞助按钮。如果需要自定义按钮文案，请在 `paseo-plugin.json` 中提供 `label`。重复的 URL 会自动去重。
 
 ## 发布到 npm {#publish-on-npm}
 

@@ -347,4 +347,169 @@ describe("BrowserKeyboard", () => {
     expect(wasPrevented).toBe(false);
     expect(guest.ignoredMenuShortcuts).toEqual([true]);
   });
+
+  test("forwards validated guest keyUp and Escape shortcut payloads in order and drops invalid phases", () => {
+    const { attach, keyboard } = createBrowserKeyboard();
+    const guest = new FakeBrowserContents(111);
+    const host = new FakeBrowserContents(112);
+    attach({ browserId: "browser-a", contents: guest, hostContents: host });
+
+    keyboard.forwardShortcutInput(guest, {
+      alt: false,
+      browserId: "browser-a",
+      code: "Tab",
+      control: true,
+      key: "Tab",
+      meta: false,
+      repeat: false,
+      shift: false,
+    });
+    keyboard.forwardShortcutInput(guest, {
+      alt: false,
+      browserId: "browser-a",
+      code: "ControlLeft",
+      control: false,
+      key: "Control",
+      meta: false,
+      phase: "up",
+      repeat: false,
+      shift: false,
+    });
+    keyboard.forwardShortcutInput(guest, {
+      alt: false,
+      browserId: "browser-a",
+      code: "Escape",
+      control: true,
+      key: "Escape",
+      meta: false,
+      repeat: false,
+      shift: false,
+    });
+    // Invalid phase is rejected by parseBrowserShortcutInput.
+    keyboard.forwardShortcutInput(guest, {
+      alt: false,
+      browserId: "browser-a",
+      code: "ControlLeft",
+      control: false,
+      key: "Control",
+      meta: false,
+      phase: "press",
+      repeat: false,
+      shift: false,
+    });
+
+    expect(host.sent).toEqual([
+      {
+        channel: "paseo:event:browser-shortcut-input",
+        payload: {
+          alt: false,
+          browserId: "browser-a",
+          code: "Tab",
+          control: true,
+          key: "Tab",
+          meta: false,
+          repeat: false,
+          shift: false,
+        },
+      },
+      {
+        channel: "paseo:event:browser-shortcut-input",
+        payload: {
+          alt: false,
+          browserId: "browser-a",
+          code: "ControlLeft",
+          control: false,
+          key: "Control",
+          meta: false,
+          phase: "up",
+          repeat: false,
+          shift: false,
+        },
+      },
+      {
+        channel: "paseo:event:browser-shortcut-input",
+        payload: {
+          alt: false,
+          browserId: "browser-a",
+          code: "Escape",
+          control: true,
+          key: "Escape",
+          meta: false,
+          repeat: false,
+          shift: false,
+        },
+      },
+    ]);
+  });
+
+  test("preserves holdRelease only on prefixes that request it and rejects invalid values", () => {
+    const { attach, keyboard } = createBrowserKeyboard();
+    const guest = new FakeBrowserContents(115);
+    const host = new FakeBrowserContents(116);
+    attach({ browserId: "browser-a", contents: guest, hostContents: host });
+
+    keyboard.publish(host.id, {
+      menuPrefixes: [],
+      prefixes: [
+        {
+          alt: false,
+          code: "Tab",
+          control: true,
+          holdRelease: true,
+          meta: false,
+          shift: false,
+        },
+        {
+          alt: false,
+          code: "KeyZ",
+          control: true,
+          key: "z",
+          meta: false,
+          shift: false,
+        },
+      ],
+    });
+    // Invalid holdRelease value is ignored as malformed policy.
+    keyboard.publish(host.id, {
+      menuPrefixes: [],
+      prefixes: [
+        {
+          alt: false,
+          code: "KeyZ",
+          control: true,
+          holdRelease: false,
+          meta: false,
+          shift: false,
+        },
+      ],
+    });
+
+    expect(guest.sent).toEqual([
+      {
+        channel: "paseo:browser-keyboard-policy",
+        payload: {
+          browserId: "browser-a",
+          menuPrefixes: [],
+          prefixes: [
+            {
+              alt: false,
+              code: "Tab",
+              control: true,
+              holdRelease: true,
+              meta: false,
+              shift: false,
+            },
+            {
+              alt: false,
+              code: "KeyZ",
+              control: true,
+              key: "z",
+              meta: false,
+              shift: false,
+            },
+          ],
+        },
+      },
+    ]);
+  });
 });

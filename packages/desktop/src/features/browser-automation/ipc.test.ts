@@ -1,15 +1,25 @@
 import { describe, expect, test, vi } from "vitest";
 import { executeAutomationCommand, type BrowserRegistry, type TabImage } from "./service.js";
-import { adaptWebContents, HostSnapshotEngineRegistry } from "./ipc.js";
+import {
+  adaptWebContents,
+  HostSnapshotEngineRegistry,
+  registerBrowserAutomationIpc,
+} from "./ipc.js";
 import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
 
 class FakeImage implements TabImage {
+  public constructor(private readonly alpha = 255) {}
+
   public toPNG(): Uint8Array {
     return new Uint8Array([137, 80, 78, 71]);
   }
 
   public getSize(): { width: number; height: number } {
     return { width: 640, height: 480 };
+  }
+
+  public toBitmap(): Uint8Array {
+    return new Uint8Array([0, 0, 0, 0, 10, 20, 30, this.alpha]);
   }
 }
 
@@ -268,6 +278,24 @@ describe("browser automation IPC adapter", () => {
     expect(contents.endedFrameSubscriptions).toBe(1);
   });
 
+  test("skips frames with no painted pixels and captures the first painted frame", async () => {
+    const contents = new FakeWebContents(2004);
+    const tab = adaptWebContents(contents);
+    const controller = new AbortController();
+    const capture = tab.captureFrame(controller.signal);
+    const unpainted = new FakeImage(0);
+    const painted = new FakeImage(255);
+
+    contents.frameListener?.(unpainted);
+    expect(contents.frameListener).not.toBeNull();
+    contents.frameListener?.(painted);
+
+    expect(await capture).toBe(painted);
+    expect(contents.frameListener).toBeNull();
+    controller.abort();
+    expect(contents.endedFrameSubscriptions).toBe(1);
+  });
+
   test("cancels a pending frame subscription when the capture budget expires", async () => {
     const contents = new FakeWebContents(2001);
     const tab = adaptWebContents(contents);
@@ -291,10 +319,9 @@ describe("browser automation IPC adapter", () => {
         ["next", adaptWebContents(next)],
       ]);
       const registry: BrowserRegistry = {
-        listRegisteredBrowserIds: () => [...tabs.keys()],
         listRegisteredBrowserIdsForWorkspace: () => [...tabs.keys()],
         getTabContents: (id) => tabs.get(id) ?? null,
-        getBrowserWorkspaceId: () => null,
+        getBrowserScope: () => ({ serverId: "server-a", workspaceId: "workspace-a" }),
         getWorkspaceActiveBrowserId: () => null,
       };
       const capture = (browserId: string) =>
@@ -302,9 +329,11 @@ describe("browser automation IPC adapter", () => {
           {
             type: "browser.automation.execute.request",
             requestId: browserId,
+            workspaceId: "workspace-a",
             command: { command: "screenshot", args: { browserId, fullPage: false } },
           },
           registry,
+          { serverId: "server-a", uploadRoot: null },
         );
       let closedResult: unknown;
       const closedCapture = Promise.resolve(capture("closing")).then((result) => {
@@ -728,6 +757,48 @@ describe("browser automation IPC adapter", () => {
     );
 
     warn.mockRestore();
+  });
+
+  test("IPC handler rejects missing or invalid execution context", async () => {
+    let handler: ((event: unknown, ...args: unknown[]) => unknown) | null = null;
+    registerBrowserAutomationIpc({
+      ipc: {
+        handle: (channel, listener) => {
+          if (channel === "paseo:browser:execute-automation-command") {
+            handler = listener;
+          }
+        },
+      },
+    });
+    expect(handler).not.toBeNull();
+    const host = new FakeHostWebContents(99);
+    const request = {
+      type: "browser.automation.execute.request",
+      requestId: "req-ipc-ctx",
+      workspaceId: "ws-1",
+      command: { command: "list_tabs", args: {} },
+    };
+
+    for (const invalidContext of [
+      undefined,
+      null,
+      {},
+      { serverId: "", uploadRoot: null },
+      { serverId: "   ", uploadRoot: null },
+      { serverId: "server-a" },
+      { serverId: "server-a", uploadRoot: "" },
+    ]) {
+      const response = await handler!({ sender: host }, request, invalidContext);
+      expect(response).toEqual({
+        requestId: "req-ipc-ctx",
+        ok: false,
+        error: {
+          code: "browser_unsupported",
+          message: expect.stringMatching(/context/i),
+          retryable: false,
+        },
+      });
+    }
   });
 });
 

@@ -69,4 +69,27 @@ describe("host agent skills", () => {
     expect(result.current.supported).toBe(false);
     expect(client.getAgentSkillsStatus).not.toHaveBeenCalled();
   });
+
+  it("waits until the host is connected before fetching and fetches once online", async () => {
+    runtime.connected = false;
+    const client = {
+      getAgentSkillsStatus: vi.fn(async () => ({
+        state: "not-installed",
+        ops: [],
+        available: ["paseo"],
+        installed: [],
+        selection: { mode: "all" },
+      })),
+    };
+    runtime.clients.set("reconnecting-host", client);
+
+    const { result, rerender } = renderHook(() => useAgentSkills("reconnecting-host"), { wrapper });
+    expect(client.getAgentSkillsStatus).not.toHaveBeenCalled();
+
+    runtime.connected = true;
+    rerender();
+
+    await waitFor(() => expect(result.current.status?.available).toEqual(["paseo"]));
+    expect(client.getAgentSkillsStatus).toHaveBeenCalledOnce();
+  });
 });

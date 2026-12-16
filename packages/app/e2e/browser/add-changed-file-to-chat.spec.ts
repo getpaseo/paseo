@@ -1,5 +1,8 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { gateNextAgentMessage } from "../support/helpers/agent-message-gate";
+import { expectComposerDraft, submitMessage } from "../support/helpers/composer";
+import { expectAgentIdle } from "../support/helpers/agent-stream";
 import { test, expect, type Page } from "../support/fixtures";
 import { seedMockAgentWorkspace, openAgentRoute } from "../support/helpers/mock-agent";
 import { openChangesPanel, openChangesTreePanel } from "../support/helpers/workspace-tabs";
@@ -46,7 +49,6 @@ for (const width of [1400, 390]) {
           page.getByTestId("workspace-explorer-sidebar").filter({ visible: true }),
         ).toHaveCount(0);
       await expect(attachment).toContainText("changed file.ts");
-      await expect(attachment).toContainText(relativePath);
       await expect(agentComposer).toHaveValue("Preserve this thought");
       if (width >= 600) await expect(agentComposer).toBeFocused();
       else await expect(agentComposer).toBeEditable();
@@ -55,3 +57,45 @@ for (const width of [1400, 390]) {
     }
   });
 }
+
+async function addChangedFileToChat(page: Page) {
+  await openChangesPanel(page);
+  await page.getByTestId("diff-file-0-toggle").click({ button: "right" });
+  await page.getByTestId("diff-file-0-add-to-chat").click();
+}
+
+async function expectFollowUpAttachment(page: Page) {
+  await expect(page.getByTestId("composer-workspace-file-attachment-pill")).toContainText(
+    "follow-up.ts",
+  );
+}
+
+test("keeps a file added from Changes when an earlier send fails", async ({ page }) => {
+  const gate = await gateNextAgentMessage(page);
+  const workspace = await seedMockAgentWorkspace({
+    repoPrefix: "attachment-during-send-",
+    title: "Target chat",
+    featureValues: { mockPromptRejections: 1 },
+  });
+
+  try {
+    await writeFile(path.join(workspace.cwd, "follow-up.ts"), "export const followUp = true;\n");
+    await workspace.client.checkoutRefresh(workspace.cwd);
+    await openAgentRoute(page, workspace);
+    await expectAgentIdle(page);
+    await submitMessage(page, "Send this first.");
+    await gate.waitForRequest();
+
+    await addChangedFileToChat(page);
+    await expectFollowUpAttachment(page);
+
+    gate.accept();
+    await expect(
+      page.getByRole("alert").filter({ hasText: "Requested mock prompt rejection" }),
+    ).toBeVisible();
+    await expectFollowUpAttachment(page);
+    await expectComposerDraft(page, "");
+  } finally {
+    await workspace.cleanup();
+  }
+});

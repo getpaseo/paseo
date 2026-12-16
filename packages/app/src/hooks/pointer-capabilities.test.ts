@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { createPointerCapabilitiesSource } from "./pointer-capabilities";
+import {
+  createNativePointerCapabilitiesSource,
+  createPointerCapabilitiesSource,
+} from "./pointer-capabilities";
+import {
+  hasFinePointer as hasGpuiFinePointer,
+  hasTouchPrimaryPointer as hasGpuiTouchPrimaryPointer,
+  usePointerCapabilities as useGpuiPointerCapabilities,
+} from "./pointer-capabilities.gpui";
 
 class FakeMediaQueryList {
   private readonly listeners = new Set<() => void>();
@@ -23,10 +31,18 @@ class FakeMediaQueryList {
   }
 }
 
-function createFakeDisplay(initial: { finePointer: boolean; touchScreen: boolean }) {
+function createFakeDisplay(initial: {
+  finePointer: boolean;
+  touchScreen: boolean;
+  touchPrimaryPointer?: boolean;
+}) {
   const queries = {
     finePointer: new FakeMediaQueryList("(hover: hover) and (pointer: fine)", initial.finePointer),
     touchScreen: new FakeMediaQueryList("(any-pointer: coarse)", initial.touchScreen),
+    touchPrimaryPointer: new FakeMediaQueryList(
+      "(pointer: coarse)",
+      initial.touchPrimaryPointer ?? false,
+    ),
   };
   const matchMedia = (query: string) => {
     const match = Object.values(queries).find((list) => list.media === query);
@@ -73,5 +89,52 @@ describe("pointer capabilities", () => {
       finePointer: false,
       touchScreen: false,
     });
+  });
+});
+
+describe("hasTouchPrimaryPointer", () => {
+  it("is false on a touch-screen laptop driven by its trackpad", () => {
+    const display = createFakeDisplay({ finePointer: true, touchScreen: true });
+    expect(createPointerCapabilitiesSource(display.matchMedia).hasTouchPrimaryPointer()).toBe(
+      false,
+    );
+  });
+
+  it("is true when the primary pointer is coarse", () => {
+    const display = createFakeDisplay({
+      finePointer: false,
+      touchScreen: true,
+      touchPrimaryPointer: true,
+    });
+    expect(createPointerCapabilitiesSource(display.matchMedia).hasTouchPrimaryPointer()).toBe(true);
+  });
+
+  it("is false without media queries", () => {
+    expect(createPointerCapabilitiesSource(null).hasTouchPrimaryPointer()).toBe(false);
+  });
+});
+
+describe("pointer capabilities per target", () => {
+  it("reports a coarse touch primary pointer on native iOS/Android", () => {
+    const nativeSource = createNativePointerCapabilitiesSource();
+    expect(nativeSource.getSnapshot()).toEqual({ finePointer: false, touchScreen: true });
+    expect(nativeSource.hasTouchPrimaryPointer()).toBe(true);
+  });
+
+  it("reports fine pointer without touch screen on desktop web/Electron", () => {
+    const desktopDisplay = createFakeDisplay({
+      finePointer: true,
+      touchScreen: false,
+      touchPrimaryPointer: false,
+    });
+    const desktopSource = createPointerCapabilitiesSource(desktopDisplay.matchMedia);
+    expect(desktopSource.getSnapshot()).toEqual({ finePointer: true, touchScreen: false });
+    expect(desktopSource.hasTouchPrimaryPointer()).toBe(false);
+  });
+
+  it("reports fine pointer without touch screen on GPUI", () => {
+    expect(useGpuiPointerCapabilities()).toEqual({ finePointer: true, touchScreen: false });
+    expect(hasGpuiFinePointer()).toBe(true);
+    expect(hasGpuiTouchPrimaryPointer()).toBe(false);
   });
 });

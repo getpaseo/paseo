@@ -1,4 +1,3 @@
-import { AgentSnapshotPayloadSchema } from "@getpaseo/protocol/messages";
 import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import {
   deriveAgentStateBucket,
@@ -26,6 +25,8 @@ function legacyWorkspaceId(value: string): string {
 // at the client edge, including live updates, so app workflows need no version branch.
 export class LegacyWorkspaces {
   private readonly agents = new Map<string, AgentEntry>();
+
+  constructor(private readonly parseAgentSnapshot: (value: unknown) => AgentSnapshotPayload) {}
 
   normalize(message: SessionOutboundMessage): SessionOutboundMessage {
     const stamp = (agent: AgentSnapshotPayload): AgentSnapshotPayload => ({
@@ -64,7 +65,7 @@ export class LegacyWorkspaces {
         ...message,
         payload: {
           ...message.payload,
-          agent: stamp(AgentSnapshotPayloadSchema.parse(message.payload.agent)),
+          agent: stamp(this.parseAgentSnapshot(message.payload.agent)),
         },
       };
     }
@@ -104,6 +105,7 @@ export class LegacyWorkspaces {
     const workspaces = new Map<string, Workspace>();
     for (const entry of this.agents.values()) {
       const { agent, project } = entry;
+      if (!project) continue;
       const { checkout } = project;
       const id = workspaceId(entry);
       const status = deriveAgentStateBucket({
@@ -145,25 +147,29 @@ export class LegacyWorkspaces {
   }
 }
 
+type AgentProject = NonNullable<AgentEntry["project"]>;
+
 function workspaceId(entry: AgentEntry): string {
-  return entry.agent.workspaceId ?? legacyWorkspaceId(entry.project.checkout.cwd);
+  return (
+    entry.agent.workspaceId ?? legacyWorkspaceId(entry.project?.checkout.cwd ?? entry.agent.cwd)
+  );
 }
 
-function workspaceKind(checkout: AgentEntry["project"]["checkout"]): Workspace["workspaceKind"] {
+function workspaceKind(checkout: AgentProject["checkout"]): Workspace["workspaceKind"] {
   if (!checkout.isGit) return "directory";
   if (checkout.isPaseoOwnedWorktree) return "worktree";
   return "checkout";
 }
 
 function workspaceName(entry: AgentEntry, id: string): string {
-  const name = entry.project.workspaceName?.trim();
+  const name = entry.project?.workspaceName?.trim();
   if (name) return name;
-  const branch = entry.project.checkout.currentBranch?.trim();
+  const branch = entry.project?.checkout.currentBranch?.trim();
   if (branch && branch !== "HEAD") return branch;
   return id.slice(id.lastIndexOf("/") + 1);
 }
 
-function gitRuntime(checkout: AgentEntry["project"]["checkout"]): Workspace["gitRuntime"] {
+function gitRuntime(checkout: AgentProject["checkout"]): Workspace["gitRuntime"] {
   if (!checkout.isGit) return null;
   return {
     currentBranch: checkout.currentBranch,

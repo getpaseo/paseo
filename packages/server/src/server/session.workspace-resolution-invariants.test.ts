@@ -3,6 +3,7 @@ import { createAgentMessageDeliveryStub } from "./test-utils/session-stubs.js";
 import {
   createMessageReceiptsStub,
   createTestCreationService,
+  createTestProjectConfigResources,
 } from "./test-utils/session-stubs.js";
 // Invariant tests for cwd → workspace resolution on the open_project_request path.
 // Each test encodes a default behavior we want from `findOrCreateWorkspaceForDirectory`.
@@ -97,6 +98,7 @@ function createHarness(input: {
     messageReceipts: createMessageReceiptsStub(),
     agentMessages: createAgentMessageDeliveryStub(),
     creationService: createTestCreationService(),
+    ...createTestProjectConfigResources(),
     clientId: "test",
     permissions: OWNER_PERMISSIONS,
     appVersion: null,
@@ -115,6 +117,7 @@ function createHarness(input: {
       notifyAgentState: () => {},
     }),
     agentStorage: createStub<SessionOptions["agentStorage"]>({
+      onRecordChange: () => () => {},
       listAll: async () => [],
       listActive: async () => [],
       listByWorkspaces: async () => [],
@@ -156,6 +159,10 @@ function createHarness(input: {
     }),
     workspaceRegistry: createStub<SessionOptions["workspaceRegistry"]>({
       subscribeToMutations: () => () => {},
+      subscribeBeforePublish: () => () => {},
+      isPublicationDeferred: () => false,
+      isBroadcastDeferred: () => false,
+      waitForDeferredPublication: async () => false,
       initialize: async () => {},
       existsOnDisk: async () => true,
       listAll: async () => Array.from(workspaces.values()),

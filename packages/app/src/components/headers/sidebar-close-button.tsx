@@ -1,4 +1,4 @@
-import { X } from "lucide-react-native";
+import X from "lucide-react-native/icons/x";
 import type { StyleProp, ViewStyle } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
@@ -48,11 +48,7 @@ export function SidebarCloseButton({
         accessibilityLabel={label}
         accessibilityState={accessibilityState}
       >
-        <ThemedX
-          size={iconButtonChromeGlyphSize("large")}
-          strokeWidth={1.5}
-          uniProps={mutedIconColorMapping}
-        />
+        <ThemedX size={iconButtonChromeGlyphSize("large")} uniProps={mutedIconColorMapping} />
       </HeaderToggleButton>
     </IconButtonChromeProvider>
   );

@@ -1,5 +1,6 @@
 import type { Locator, TestInfo } from "@playwright/test";
 import { test, expect, type Page } from "@playwright/test";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { copyPluginExample } from "./plugin-fixture";
 import { gotoAppShell } from "./app";
 import { buildAgentRoute } from "./mock-agent";
@@ -73,6 +74,7 @@ export async function withButtonAuthorExample(
     await client.installDirectoryPlugin(example.directory);
     await page.setViewportSize(WIDE);
     await gotoAppShell(page);
+    await approveClientPluginsInUi(page, ["button-examples"]);
     await page.goto(buildAgentRoute(workspace.workspaceId, agent.id));
 
     await run({

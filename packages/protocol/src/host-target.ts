@@ -1,7 +1,8 @@
-import { parseConnectionOfferFromUrl, type ConnectionOffer } from "./connection-offer.js";
+import { parseConnectionOfferFromUrl, type ConnectionOffer } from "./connection-offer-wire.js";
 import {
   buildDaemonWebSocketUrl,
   buildRelayWebSocketUrl,
+  isLocalWebSocketUrl,
   normalizeHostPort,
   parseConnectionUri,
   parseRelayConnectionUri,
@@ -20,6 +21,15 @@ export type HostTarget =
       description: string;
     };
 
+/**
+ * How a Node client reaches a daemon: a host connection string it dials, or a
+ * host routed through the daemon that `via` dials. `originPassword` authenticates
+ * the client session to that origin daemon.
+ */
+export type HostTransportSpec =
+  | string
+  | { via: string; serverId: string; originServerId?: string; originPassword?: string };
+
 /** The shared saved-host and CLI grammar. Errors never echo credential-bearing input. */
 export function parseHostTarget(input: string): HostTarget {
   try {
@@ -33,6 +43,14 @@ export function parseHostTarget(input: string): HostTarget {
     );
   }
 }
+/**
+ * True when the connection's bytes never leave this machine. An SSH target dials a
+ * loopback tunnel, and a relay forwards elsewhere, so neither is local.
+ */
+export function isLocalHostTarget(target: HostTarget): boolean {
+  return target.kind === "socket" && !target.offer && isLocalWebSocketUrl(target.url);
+}
+
 function parse(input: string): HostTarget {
   if (!input) throw new Error("empty");
   if (input.startsWith("ssh://")) {

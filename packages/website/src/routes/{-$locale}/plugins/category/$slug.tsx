@@ -2,7 +2,7 @@ import { createFileRoute, notFound } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { getTranslator, routeLocale } from "~/i18n";
 import { pageMeta } from "~/meta";
-import { getCategory, getRegistry } from "~/plugins";
+import { categoryDescription, categoryLabel, findCategory, getRegistry } from "~/plugins";
 import { BrowsePage } from "~/plugins/browse-page";
 import {
   type BrowseQuery,
@@ -21,9 +21,10 @@ export const Route = createFileRoute("/{-$locale}/plugins/category/$slug")({
     q: parseSearchTerm(search.q),
   }),
   loader: async ({ params }) => {
-    const category = getCategory(params.slug);
+    const registry = await getRegistry();
+    const category = findCategory(params.slug, registry.categories);
     if (!category) throw notFound();
-    return { ...(await getRegistry()), category };
+    return { ...registry, category };
   },
   head: ({ params, loaderData }) => {
     const locale = routeLocale(params);
@@ -38,9 +39,9 @@ export const Route = createFileRoute("/{-$locale}/plugins/category/$slug")({
       });
     return pageMeta({
       title: t("plugins.meta.categoryTitle", {
-        category: t(`plugins.categories.${loaderData.category}.label`),
+        category: categoryLabel(loaderData.category, t),
       }),
-      description: t(`plugins.categories.${loaderData.category}.description`),
+      description: categoryDescription(loaderData.category, t),
       path,
       locale,
     });
@@ -50,16 +51,24 @@ export const Route = createFileRoute("/{-$locale}/plugins/category/$slug")({
 });
 
 function CategoryPage() {
-  const { plugins, installs, now, category } = Route.useLoaderData();
+  const { plugins, categories, installs, now, category } = Route.useLoaderData();
   const search = Route.useSearch();
   const query = useMemo<BrowseQuery>(
     () => ({
-      category,
+      category: category.slug,
       sort: search.sort ?? "installs",
       window: search.window ?? DEFAULT_WINDOW,
       q: search.q,
     }),
-    [category, search.sort, search.window, search.q],
+    [category.slug, search.sort, search.window, search.q],
   );
-  return <BrowsePage plugins={plugins} installs={installs} now={now} query={query} />;
+  return (
+    <BrowsePage
+      plugins={plugins}
+      categories={categories}
+      installs={installs}
+      now={now}
+      query={query}
+    />
+  );
 }

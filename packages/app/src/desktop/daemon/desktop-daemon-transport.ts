@@ -42,6 +42,9 @@ export function buildDesktopDaemonTransportUrl(target: DesktopDaemonTransportTar
     }
   } else {
     url.searchParams.set("path", target.transportPath);
+    if (target.serverId) {
+      url.searchParams.set("serverId", target.serverId);
+    }
   }
   return url.toString();
 }
@@ -57,9 +60,11 @@ function parseDesktopDaemonTransportUrl(url: string): DesktopDaemonTransportTarg
   if ((transportType !== "socket" && transportType !== "pipe") || !transportPath) {
     throw new Error(`Invalid desktop transport target: ${url}`);
   }
+  const serverId = parsed.searchParams.get("serverId")?.trim() || undefined;
   return {
     transportType,
     transportPath,
+    ...(serverId ? { serverId } : {}),
   };
 }
 
@@ -168,6 +173,8 @@ export function createDesktopDaemonTransportFactory(
     })();
 
     const transport: DaemonTransport = {
+      // Remote SSH forwards bytes across the network; sockets and pipes stay on this machine.
+      local: target.transportType !== "ssh",
       send: (data) => {
         if (!didEmitOpen) {
           return;

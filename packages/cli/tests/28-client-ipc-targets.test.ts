@@ -1,81 +1,11 @@
 #!/usr/bin/env npx tsx
 
 import assert from "node:assert";
-import {
-  getDaemonHost,
-  normalizeDaemonHost,
-  resolveDaemonPassword,
-  resolveDaemonTarget,
-} from "../src/utils/client.js";
+import { getDaemonHost, resolveDaemonPassword } from "../src/utils/client.js";
 import { selectDaemonTarget } from "../src/utils/daemon-target.js";
 import { resolveCliVersion } from "../src/version.js";
 
 console.log("=== CLI IPC Target Helpers ===\n");
-
-{
-  console.log("Test 1: unix hosts resolve to ws+unix URLs");
-  const target = resolveDaemonTarget("unix:///tmp/paseo.sock");
-  assert.deepStrictEqual(target, {
-    type: "ipc",
-    url: "ws+unix:///tmp/paseo.sock:/ws",
-    socketPath: "/tmp/paseo.sock",
-  });
-  console.log("✓ unix hosts resolve to ws+unix URLs\n");
-}
-
-{
-  console.log("Test 1b: bare unix socket paths resolve at the connection boundary");
-  const target = resolveDaemonTarget("/tmp/paseo.sock");
-  assert.deepStrictEqual(target, {
-    type: "ipc",
-    url: "ws+unix:///tmp/paseo.sock:/ws",
-    socketPath: "/tmp/paseo.sock",
-  });
-  console.log("✓ bare unix socket paths resolve at the connection boundary\n");
-}
-
-{
-  console.log("Test 2: pipe hosts preserve the Node socketPath transport form");
-  const target = resolveDaemonTarget("pipe://\\\\.\\pipe\\paseo-managed-test");
-  assert.deepStrictEqual(target, {
-    type: "ipc",
-    url: "ws://localhost/ws",
-    socketPath: "\\\\.\\pipe\\paseo-managed-test",
-  });
-  console.log("✓ pipe hosts preserve Node socketPath transport form\n");
-}
-
-{
-  console.log("Test 3: tcp URI host targets honor ssl=true");
-  const target = resolveDaemonTarget("tcp://example.com:6767?ssl=true&password=query-secret");
-  assert.deepStrictEqual(target, {
-    type: "tcp",
-    url: "wss://example.com:6767/ws",
-  });
-  console.log("✓ tcp URI host targets honor ssl=true\n");
-}
-
-{
-  console.log("Test 4: tcp URI hosts normalize into canonical direct TCP targets");
-  assert.strictEqual(
-    normalizeDaemonHost("tcp://Example.com:6767?ssl=true&password=query-secret"),
-    "tcp://Example.com:6767?ssl=true&password=query-secret",
-  );
-  console.log("✓ tcp URI hosts normalize into canonical direct TCP targets\n");
-}
-
-{
-  console.log("Test 5: local unix socket paths normalize into IPC daemon targets");
-  assert.strictEqual(normalizeDaemonHost("/tmp/paseo.sock"), "unix:///tmp/paseo.sock");
-  console.log("✓ local unix socket paths normalize into IPC daemon targets\n");
-}
-
-{
-  console.log("Test 5b: Windows absolute paths are NOT treated as unix sockets");
-  assert.strictEqual(normalizeDaemonHost("C:\\Users\\foo\\.paseo\\paseo.sock"), null);
-  assert.strictEqual(normalizeDaemonHost("D:\\project\\socket"), null);
-  console.log("✓ Windows absolute paths are not treated as unix sockets\n");
-}
 
 {
   const target = selectDaemonTarget(

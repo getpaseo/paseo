@@ -4,10 +4,8 @@ import { StyleSheet, View } from "react-native";
 import { useLocalSearchParams } from "expo-router";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
 import { RetainedPanel } from "@/components/retained-panel";
-import {
-  type ActiveWorkspaceSelection,
-  useActiveWorkspaceSelection,
-} from "@/stores/navigation-active-workspace-store";
+import { ShellLayoutFreezeBoundary } from "@/shell-layout/provider";
+import { useActiveWorkspaceRef } from "@/stores/navigation-active-workspace-store";
 import { useHasHydratedWorkspaces, useWorkspaceExists } from "@/stores/session-store-hooks";
 import { useDirectoryDemand } from "@/hooks/use-directory-demand";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
@@ -17,25 +15,22 @@ import {
   areRetainedWorkspaceSelectionListsEqual,
   areWorkspaceSelectionsEqual,
   getNextWorkspaceDeckExpirationDelay,
-  getWorkspaceSelectionKey,
   orderWorkspaceSelectionsForStableRender,
   reconcileRetainedWorkspaceSelections,
-  resolveWorkspaceDeckRetentionLimit,
   type RetainedWorkspaceSelection,
   resolveWorkspaceDeckEntries,
   shouldKeepWorkspaceDeckEntryMounted,
 } from "@/screens/workspace/workspace-deck-retention";
-import {
-  decodeWorkspaceIdFromPathSegment,
-  parseWorkspaceOpenIntent,
-  type WorkspaceOpenIntent,
-} from "@/utils/host-routes";
+import { workspaceDeckRetentionLimit } from "@/constants/resource-budget";
+import { parseWorkspaceOpenIntent, type WorkspaceOpenIntent } from "@/utils/host-routes";
+import type { WorkspaceRef } from "@/workspace/ref";
+import { useWorkspaceScreenModels, type WorkspaceScreenModel } from "@/workspace/screen-model";
 import {
   replaceBrowserRouteWithCanonicalHostWorkspaceRoute,
   stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit,
 } from "@/utils/host-route-browser";
 import { prepareWorkspaceTab } from "@/utils/prepare-workspace-tab";
-import { isNative, isWeb } from "@/constants/platform";
+import { isWeb } from "@/constants/platform";
 import { RenderProfile } from "@/utils/render-profiler";
 
 function getParamValue(value: string | string[] | undefined): string {
@@ -101,35 +96,29 @@ export default function HostWorkspaceIndexRoute() {
 function HostWorkspaceRouteContent() {
   const navigation = useNavigation();
   const params = useLocalSearchParams<{
-    serverId?: string | string[];
-    workspaceId?: string | string[];
     open?: string | string[];
   }>();
-  const serverId = getParamValue(params.serverId);
-  const workspaceValue = getParamValue(params.workspaceId);
-  const workspaceId = workspaceValue
-    ? (decodeWorkspaceIdFromPathSegment(workspaceValue) ?? "")
-    : "";
+  const activeWorkspace = useActiveWorkspaceRef();
   const openValue = getParamValue(params.open);
   // A restored workspace with no open chat has nothing else demanding its host's directory on a
   // phone, where the sidebar only demands while its panel is active. Without demand the deck
   // waits on workspace hydration that never starts.
-  useDirectoryDemand(serverId);
+  useDirectoryDemand(activeWorkspace?.serverId);
   useEffect(() => {
-    if (!serverId || !workspaceId) {
+    if (!activeWorkspace) {
       return;
     }
     stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit();
-  }, [serverId, workspaceId]);
+  }, [activeWorkspace]);
 
   useLayoutEffect(() => {
-    if (!openValue || !serverId || !workspaceId) return;
+    if (!openValue || !activeWorkspace) return;
     const openIntent = parseWorkspaceOpenIntent(openValue);
     if (openIntent) {
       prepareWorkspaceTab(
         {
-          serverId,
-          workspaceId,
+          serverId: activeWorkspace.serverId,
+          workspaceId: activeWorkspace.workspaceId,
           target: getOpenIntentTarget(openIntent),
           pin: openIntent.kind === "agent",
         },
@@ -141,17 +130,20 @@ function HostWorkspaceRouteContent() {
         setParams: (params: { open?: string | undefined }) => void;
       },
     });
-  }, [navigation, openValue, serverId, workspaceId]);
+  }, [navigation, openValue, activeWorkspace]);
 
-  return <WorkspaceDeck />;
+  return <WorkspaceDeck activeSelection={activeWorkspace} />;
 }
 
-function WorkspaceDeck() {
-  const activeSelection = useActiveWorkspaceSelection();
+function WorkspaceDeck({ activeSelection }: { activeSelection: WorkspaceRef | null }) {
+  // The compiler caches render-time Date.now() without this directive.
+  "use no memo";
+
+  const models = useWorkspaceScreenModels(activeSelection);
   const [retainedSelections, setRetainedSelections] = useState<RetainedWorkspaceSelection[]>(() =>
     activeSelection ? [{ selection: activeSelection, inactiveSince: null }] : [],
   );
-  const unmountWorkspaceSelection = useCallback((selection: ActiveWorkspaceSelection) => {
+  const unmountWorkspaceSelection = useCallback((selection: WorkspaceRef) => {
     setRetainedSelections((current) =>
       current.filter((entry) => !areWorkspaceSelectionsEqual(entry.selection, selection)),
     );
@@ -164,7 +156,7 @@ function WorkspaceDeck() {
         currentEntries: retainedSelections,
         activeSelection,
         now: reconciliationNow,
-        maxMountedWorkspaces: resolveWorkspaceDeckRetentionLimit({ isNative }),
+        maxMountedWorkspaces: workspaceDeckRetentionLimit,
       }),
     [activeSelection, reconciliationNow, retainedSelections],
   );
@@ -184,7 +176,8 @@ function WorkspaceDeck() {
     if (!areRetainedWorkspaceSelectionListsEqual(retainedSelections, nextRetainedSelections)) {
       setRetainedSelections(nextRetainedSelections);
     }
-  }, [nextRetainedSelections, retainedSelections]);
+    models.retain(new Set(nextRetainedSelections.map((entry) => entry.selection.key)));
+  }, [models, nextRetainedSelections, retainedSelections]);
 
   useEffect(() => {
     const expirationDelay = getNextWorkspaceDeckExpirationDelay({
@@ -201,7 +194,7 @@ function WorkspaceDeck() {
           currentEntries: current,
           activeSelection,
           now: Date.now(),
-          maxMountedWorkspaces: resolveWorkspaceDeckRetentionLimit({ isNative }),
+          maxMountedWorkspaces: workspaceDeckRetentionLimit,
         }),
       );
     }, expirationDelay + 1);
@@ -211,11 +204,12 @@ function WorkspaceDeck() {
   return (
     <RenderProfile id="WorkspaceDeck">
       <View style={styles.deck}>
-        {renderedEntries.map(({ selection, active }) => {
+        {renderedEntries.map(({ selection: workspace, active }) => {
           return (
             <WorkspaceDeckEntry
-              key={getWorkspaceSelectionKey(selection)}
-              selection={selection}
+              key={workspace.key}
+              workspace={workspace}
+              model={models.get(workspace)}
               active={active}
               onUnmountInactive={unmountWorkspaceSelection}
             />
@@ -227,16 +221,18 @@ function WorkspaceDeck() {
 }
 
 function WorkspaceDeckEntry({
-  selection,
+  workspace,
+  model,
   active,
   onUnmountInactive,
 }: {
-  selection: ActiveWorkspaceSelection;
+  workspace: WorkspaceRef;
+  model: WorkspaceScreenModel;
   active: boolean;
-  onUnmountInactive: (selection: ActiveWorkspaceSelection) => void;
+  onUnmountInactive: (selection: WorkspaceRef) => void;
 }) {
-  const hasHydratedWorkspaces = useHasHydratedWorkspaces(selection.serverId);
-  const workspaceExists = useWorkspaceExists(selection.serverId, selection.workspaceId);
+  const hasHydratedWorkspaces = useHasHydratedWorkspaces(workspace.serverId);
+  const workspaceExists = useWorkspaceExists(workspace.serverId, workspace.workspaceId);
   const shouldKeepMounted = shouldKeepWorkspaceDeckEntryMounted({
     isActive: active,
     hasHydratedWorkspaces,
@@ -245,9 +241,14 @@ function WorkspaceDeckEntry({
 
   useEffect(() => {
     if (!shouldKeepMounted) {
-      onUnmountInactive(selection);
+      onUnmountInactive(workspace);
     }
-  }, [onUnmountInactive, selection, shouldKeepMounted]);
+  }, [onUnmountInactive, workspace, shouldKeepMounted]);
+
+  const workspaceScreen = useMemo(
+    () => <WorkspaceScreen workspace={workspace} model={model} isFocused={active} />,
+    [active, model, workspace],
+  );
 
   if (!shouldKeepMounted) {
     return null;
@@ -256,13 +257,9 @@ function WorkspaceDeckEntry({
   return (
     <RetainedPanel
       active={active}
-      testID={`workspace-deck-entry-${selection.serverId}:${selection.workspaceId}`}
+      testID={`workspace-deck-entry-${workspace.serverId}:${workspace.workspaceId}`}
     >
-      <WorkspaceScreen
-        serverId={selection.serverId}
-        workspaceId={selection.workspaceId}
-        isRouteFocused={active}
-      />
+      <ShellLayoutFreezeBoundary frozen={!active}>{workspaceScreen}</ShellLayoutFreezeBoundary>
     </RetainedPanel>
   );
 }

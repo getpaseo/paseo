@@ -1,8 +1,10 @@
 import { expect, test } from "../support/fixtures";
 import { trackPromptJumpRequests } from "../support/helpers/agent-timeline-gate";
 import {
+  chatOutlineList,
+  clickChatOutlineListPrompt,
   clickChatOutlineRowEdge,
-  disableChatOutlineFromAppearance,
+  disableChatOutline,
   expectActiveChatOutlinePrompt,
   expectActiveChatOutlinePromptMovedFrom,
   expectChatOutlinePreview,
@@ -18,6 +20,7 @@ import {
   chatOutlineRail,
   movePointerOffChatOutline,
   observePromptIndexRequests,
+  openChatOutlineListAtPosition,
   pointAtChatOutlineRowEdge,
   pressEnterOnFocusedPrompt,
   splitCurrentPanelRight,
@@ -25,7 +28,9 @@ import {
   expectReadingStreamedMarkdown,
 } from "../support/helpers/chat-outline";
 import { createCreationScenario } from "../support/helpers/creation";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import {
+  PROMPT_PLUGIN_ID,
   attachPromptTimelineEvidence,
   expectPromptsDrawnByPlugin,
   expectVirtualizedPluginPromptVisible,
@@ -85,10 +90,10 @@ test.describe("desktop chat outline", () => {
       await openAgentTimeline(page, agent);
 
       const rail = chatOutlineRail(page);
-      await expectChatOutlinePrompts(page, 80);
+      await expectChatOutlinePrompts(page, 24);
       await expectTimelinePromptNotMounted(page, agent.oldestPrompt);
 
-      await rail.getByRole("tab").nth(39).click();
+      await clickChatOutlineListPrompt(page, 40, 80);
       await expectTimelinePromptLandedBelowTop(page, agent.prompts[39]);
       await expect.poll(() => jumps.requests()).toHaveLength(1);
       expect(jumps.requests()[0]).toMatchObject({ limit: 40, mergeWindow: true });
@@ -111,6 +116,29 @@ test.describe("desktop chat outline", () => {
     }
   });
 
+  test("scrubs the 24-tick outline list, freezes on entry, and dismisses cleanly", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const agent = await seedLongMockAgentTimeline({ turns: 40 });
+    try {
+      await page.setViewportSize(WIDE_VIEWPORT);
+      await openAgentTimeline(page, agent);
+      await expectChatOutlinePrompts(page, 24);
+
+      await openChatOutlineListAtPosition(page, 16, 40);
+      const list = chatOutlineList(page);
+      await expect(list.getByRole("option", { name: /^16 of 40:/ })).toBeVisible();
+
+      await list.hover();
+      await expect(list).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(list).toBeHidden();
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
   test("jumps to prompts a timeline plugin draws", async ({ page }) => {
     test.setTimeout(180_000);
     const agent = await seedLongMockAgentTimeline({ turns: 80 });
@@ -118,17 +146,18 @@ test.describe("desktop chat outline", () => {
       await withPromptTimelinePlugin(async () => {
         await page.setViewportSize(WIDE_VIEWPORT);
         await openAgentTimeline(page, agent);
-        await expectChatOutlinePrompts(page, 80);
+        await approveClientPluginsInUi(page, [PROMPT_PLUGIN_ID]);
+        await expectChatOutlinePrompts(page, 24);
         await expectPromptsDrawnByPlugin(page);
         await expectTimelinePromptNotMounted(page, agent.prompts[39]);
 
         // Unloaded, then loaded, then near the newest edge.
-        await clickChatOutlineRowEdge(page, 40);
+        await clickChatOutlineListPrompt(page, 40, 80);
         await expectTimelinePromptLandedBelowTop(page, agent.prompts[39]);
         await attachPromptTimelineEvidence(page, test.info());
-        await clickChatOutlineRowEdge(page, 45);
+        await clickChatOutlineListPrompt(page, 45, 80);
         await expectTimelinePromptLandedBelowTop(page, agent.prompts[44]);
-        await clickChatOutlineRowEdge(page, 78);
+        await clickChatOutlineListPrompt(page, 78, 80);
         await expectTimelineAtMaximumScrollWithPromptVisible(page, agent.prompts[77]);
         await expectPromptsDrawnByPlugin(page);
       });
@@ -148,13 +177,14 @@ test.describe("desktop chat outline", () => {
         const history = await holdOlderHistoryPages(page, agent);
         await page.setViewportSize(WIDE_VIEWPORT);
         await openAgentTimeline(page, agent);
-        await expectChatOutlinePrompts(page, 80);
+        await approveClientPluginsInUi(page, [PROMPT_PLUGIN_ID]);
+        await expectChatOutlinePrompts(page, 24);
         await scrollThroughOlderHistoryPages(page, 2, history);
         await scrollTimelineToNewestLoadedEdge(page);
         await expectTimelinePromptNotMounted(page, prompt);
         const requestsBeforeJump = history.requestCount();
 
-        await clickChatOutlineRowEdge(page, 30);
+        await clickChatOutlineListPrompt(page, 30, 80);
         await expectTimelinePromptLandedBelowTop(page, prompt);
         await expectVirtualizedPluginPromptVisible(page, prompt);
         await attachPromptTimelineEvidence(page, test.info());
@@ -198,13 +228,6 @@ test.describe("desktop chat outline", () => {
       await expectNoChatOutlinePreviewWhileCrossingToSidebar(page);
     });
 
-    test("closes the preview when the pointer leaves after a jump", async ({ page }) => {
-      await clickChatOutlineRowEdge(page, 4);
-      await movePointerOffChatOutline(page);
-
-      await expectNoChatOutlinePreview(page);
-    });
-
     test("previews and jumps to the focused prompt from the keyboard", async ({ page }) => {
       await focusChatOutlinePrompt(page, 1);
       await expectChatOutlinePreview(page, agent.prompts[0]);
@@ -215,22 +238,21 @@ test.describe("desktop chat outline", () => {
       await expectActiveChatOutlinePrompt(page, 1);
     });
 
-    test("moves the active mark as the reader jumps and scrolls", async ({ page }) => {
+    test("tracks the active prompt as the reader jumps with the pointer and scrolls", async ({
+      page,
+    }) => {
       await expectOneActiveChatOutlinePrompt(page);
-
       await clickChatOutlineRowEdge(page, 4);
+      await expectChatOutlinePromptToRemainBare(page, 4);
+
+      await movePointerOffChatOutline(page);
+      await expectNoChatOutlinePreview(page);
       await expectTimelinePromptLandedBelowTop(page, agent.prompts[3]);
       await expectActiveChatOutlinePrompt(page, 4);
 
       await scrollTimelineToNewestLoadedEdge(page);
       await expectTimelinePromptVisible(page, agent.newestPrompt);
       await expectActiveChatOutlinePromptMovedFrom(page, 4);
-    });
-
-    test("keeps a clicked prompt free of persistent selection chrome", async ({ page }) => {
-      await clickChatOutlineRowEdge(page, 4);
-
-      await expectChatOutlinePromptToRemainBare(page, 4);
     });
 
     test("clamps the newest prompt at maximum scroll while keeping it visible", async ({
@@ -273,12 +295,12 @@ test.describe("desktop chat outline", () => {
     test("pins a loaded prompt inside the virtualized block without fetching", async ({ page }) => {
       const history = await holdOlderHistoryPages(page, agent);
       await openAgentTimeline(page, agent);
-      await expectChatOutlinePrompts(page, 80);
+      await expectChatOutlinePrompts(page, 24);
       await scrollThroughOlderHistoryPages(page, 2, history);
       await scrollTimelineToNewestLoadedEdge(page);
       const requestsBeforeJump = history.requestCount();
 
-      await clickChatOutlineRowEdge(page, 30);
+      await clickChatOutlineListPrompt(page, 30, 80);
       await expectTimelinePromptLandedBelowTop(page, agent.prompts[29]);
 
       expect(history.requestCount()).toBe(requestsBeforeJump);
@@ -287,14 +309,14 @@ test.describe("desktop chat outline", () => {
     test("pins a newer loaded prompt when jumping downward from old history", async ({ page }) => {
       const history = await holdOlderHistoryPages(page, agent);
       await openAgentTimeline(page, agent);
-      await expectChatOutlinePrompts(page, 80);
+      await expectChatOutlinePrompts(page, 24);
       await scrollThroughOlderHistoryPages(page, 2, history);
       await scrollTimelineToNewestLoadedEdge(page);
 
-      await clickChatOutlineRowEdge(page, 30);
+      await clickChatOutlineListPrompt(page, 30, 80);
       await expectTimelinePromptLandedBelowTop(page, agent.prompts[29]);
 
-      await clickChatOutlineRowEdge(page, 60);
+      await clickChatOutlineListPrompt(page, 60, 80);
 
       await expectTimelinePromptLandedBelowTop(page, agent.prompts[59]);
     });
@@ -314,13 +336,13 @@ test.describe("desktop chat outline", () => {
     }
   });
 
-  test("can be disabled from Appearance settings", async ({ page }) => {
+  test("can be disabled from Chat settings", async ({ page }) => {
     const agent = await seedLongMockAgentTimeline({ turns: 2 });
     try {
       await page.setViewportSize(WIDE_VIEWPORT);
       await openAgentTimeline(page, agent);
 
-      await disableChatOutlineFromAppearance(page);
+      await disableChatOutline(page);
 
       await expectNoChatOutline(page);
     } finally {

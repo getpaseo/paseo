@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { View, Text } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
@@ -25,6 +26,7 @@ import {
   WorkspaceTabPresentationResolver,
   WorkspaceTabIcon,
 } from "@/screens/workspace/workspace-tab-presentation";
+import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import {
   collectAllPanes,
@@ -36,6 +38,8 @@ import type { WorkspaceTab } from "@/workspace-tabs/model";
 import { panelTargetSupportsHost } from "@/plugins/workspace-panels/locations";
 import { acceptsWorkspaceTabDrop } from "./workspace-tab-drag-policy";
 import { WorkspaceTabDragContext } from "./workspace-tab-drag-context";
+import { suspendBrowserSurfacePointerEvents } from "@/desktop/browser/resident-webviews";
+import { getOverlayRoot } from "@/lib/overlay-root";
 interface WorkspaceTabDragData {
   kind: "workspace-tab";
   paneId: string;
@@ -163,14 +167,15 @@ const dropCollisionDetection: CollisionDetection = (args) => {
 };
 
 const EMPTY_LAYOUT = createWorkspaceLayoutWithExplorerSidebar();
+// The overlay root ignores the pointer; the dragged tab keeps it so nothing under it hovers.
+const DRAG_OVERLAY_STYLE = { pointerEvents: "auto" } as const;
 
 interface WorkspaceTabDragScopeProps {
   children: ReactNode;
   layout: WorkspaceLayout | null;
   explorerSidebarPaneId: string | null;
   allowCrossPane: boolean;
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
+  workspace: WorkspaceRef;
   uiTabs: WorkspaceTab[];
   onMoveTabToPane: (tabId: string, paneId: string) => void;
   onReorderTabsInPane: (paneId: string, tabIds: string[]) => void;
@@ -185,8 +190,7 @@ export function WorkspaceTabDragScope({
   layout,
   explorerSidebarPaneId,
   allowCrossPane,
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
   uiTabs,
   onMoveTabToPane,
   onReorderTabsInPane,
@@ -205,6 +209,12 @@ export function WorkspaceTabDragScope({
       coordinateGetter: sortableKeyboardCoordinates,
     }),
   );
+
+  const isDraggingTab = activeDragTabId !== null;
+  useEffect(() => {
+    if (!isDraggingTab) return undefined;
+    return suspendBrowserSurfacePointerEvents();
+  }, [isDraggingTab]);
 
   const panesById = useMemo(
     () => new Map(collectAllPanes((layout ?? EMPTY_LAYOUT).root).map((pane) => [pane.id, pane])),
@@ -257,7 +267,7 @@ export function WorkspaceTabDragScope({
       const destinationHost = destinationPaneId === explorerSidebarPaneId ? "explorer" : "main";
       if (
         !activeTab ||
-        !panelTargetSupportsHost(normalizedServerId, activeTab.target, destinationHost)
+        !panelTargetSupportsHost(workspace.serverId, activeTab.target, destinationHost)
       ) {
         setDropPreview(null);
         setTabDropPreview(null);
@@ -285,7 +295,7 @@ export function WorkspaceTabDragScope({
 
       setDropPreview(computePaneOverDropPreview({ overData, rects }));
     },
-    [allowCrossPane, normalizedServerId, panesById, explorerSidebarPaneId, uiTabs],
+    [allowCrossPane, workspace.serverId, panesById, explorerSidebarPaneId, uiTabs],
   );
 
   const applyTabDropEnd = useCallback(
@@ -391,29 +401,25 @@ export function WorkspaceTabDragScope({
       onDragEnd={handleDragEnd}
     >
       <WorkspaceTabDragContext value={context}>{children}</WorkspaceTabDragContext>
-      <DragOverlay dropAnimation={null}>
-        {activeDragTabId ? (
-          <DragOverlayTabChip
-            tabId={activeDragTabId}
-            uiTabs={uiTabs}
-            normalizedServerId={normalizedServerId}
-            normalizedWorkspaceId={normalizedWorkspaceId}
-          />
-        ) : null}
-      </DragOverlay>
+      {createPortal(
+        <DragOverlay dropAnimation={null} style={DRAG_OVERLAY_STYLE}>
+          {activeDragTabId ? (
+            <DragOverlayTabChip tabId={activeDragTabId} uiTabs={uiTabs} workspace={workspace} />
+          ) : null}
+        </DragOverlay>,
+        getOverlayRoot(),
+      )}
     </DndContext>
   );
 }
 function DragOverlayTabChip({
   tabId,
   uiTabs,
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
 }: {
   tabId: string;
   uiTabs: WorkspaceTab[];
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
+  workspace: WorkspaceRef;
 }) {
   const tab = uiTabs.find((t) => t.tabId === tabId);
   const descriptor = useMemo<WorkspaceTabDescriptor | null>(
@@ -431,37 +437,25 @@ function DragOverlayTabChip({
   if (!descriptor) {
     return null;
   }
-  return (
-    <DragOverlayTabChipInner
-      tab={descriptor}
-      normalizedServerId={normalizedServerId}
-      normalizedWorkspaceId={normalizedWorkspaceId}
-    />
-  );
+  return <DragOverlayTabChipInner tab={descriptor} workspace={workspace} />;
 }
 
 function DragOverlayTabChipInner({
   tab,
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
 }: {
   tab: WorkspaceTabDescriptor;
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
+  workspace: WorkspaceRef;
 }) {
   const { t } = useTranslation();
   return (
-    <WorkspaceTabPresentationResolver
-      tab={tab}
-      serverId={normalizedServerId}
-      workspaceId={normalizedWorkspaceId}
-    >
+    <WorkspaceTabPresentationResolver tab={tab} workspace={workspace}>
       {(presentation) => {
         const label =
           presentation.titleState === "loading" ? t("common.states.loading") : presentation.label;
 
         return (
-          <View style={styles.dragOverlayChip}>
+          <View testID="workspace-tab-drag-ghost" style={styles.dragOverlayChip}>
             <WorkspaceTabIcon presentation={presentation} active size={14} backdrop="surface1" />
             <Text numberOfLines={1} style={styles.dragOverlayLabel}>
               {label}

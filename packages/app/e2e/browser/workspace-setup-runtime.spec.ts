@@ -5,7 +5,6 @@ import { clickNewTerminal } from "../support/helpers/launcher";
 import { expectTerminalSurfaceVisible } from "../support/helpers/terminal-perf";
 import {
   connectWorkspaceSetupClient,
-  createWorkspaceThroughDaemon,
   findWorktreeWorkspaceForProject,
   navigateToWorkspaceViaSidebar,
   openHomeWithProject,
@@ -15,34 +14,7 @@ import {
 test.describe("Workspace setup runtime authority", () => {
   test.describe.configure({ retries: 1 });
 
-  test("worktree workspace is created in its own directory", async ({ page }) => {
-    test.setTimeout(90_000);
-
-    const client = await connectWorkspaceSetupClient();
-    const repo = await createTempGitRepo("workspace-setup-chat-");
-
-    try {
-      await seedProjectForWorkspaceSetup(client, repo.path);
-      const workspace = await createWorkspaceThroughDaemon(client, {
-        cwd: repo.path,
-        worktreeSlug: `setup-chat-${Date.now()}`,
-      });
-      const workspaceId = workspace.id;
-
-      const wsInfo = await findWorktreeWorkspaceForProject(client, repo.path);
-      expect(wsInfo.workspaceDirectory).not.toBe(repo.path);
-      expect(existsSync(wsInfo.workspaceDirectory)).toBe(true);
-
-      await openHomeWithProject(page, repo.path);
-      await navigateToWorkspaceViaSidebar(page, workspaceId);
-      await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
-    } finally {
-      await client.close();
-      await repo.cleanup();
-    }
-  });
-
-  test("first terminal opens in the created workspace directory", async ({ page }) => {
+  test("opens a new worktree and starts its first terminal there", async ({ page }) => {
     test.setTimeout(90_000);
 
     const client = await connectWorkspaceSetupClient();
@@ -51,35 +23,37 @@ test.describe("Workspace setup runtime authority", () => {
     try {
       await seedProjectForWorkspaceSetup(client, repo.path);
 
-      // Create workspace via daemon API since the new workspace screen
-      // no longer has a standalone terminal button
-      const worktreeSlug = `setup-terminal-${Date.now()}`;
-      const result = await client.createPaseoWorktree({
-        cwd: repo.path,
-        worktreeSlug,
+      const workspace = await test.step("creates a worktree in its own directory", async () => {
+        const result = await client.createPaseoWorktree({
+          cwd: repo.path,
+          worktreeSlug: `setup-terminal-${Date.now()}`,
+        });
+        if (!result.workspace || result.error) {
+          throw new Error(result.error ?? "Failed to create workspace");
+        }
+
+        const listedWorkspace = await findWorktreeWorkspaceForProject(client, repo.path);
+        expect(listedWorkspace.workspaceDirectory).toBe(result.workspace.workspaceDirectory);
+        expect(listedWorkspace.workspaceDirectory).not.toBe(repo.path);
+        expect(existsSync(listedWorkspace.workspaceDirectory)).toBe(true);
+        return result.workspace;
       });
-      if (!result.workspace || result.error) {
-        throw new Error(result.error ?? "Failed to create workspace");
-      }
-      const workspaceDir = result.workspace.workspaceDirectory;
-      const workspaceId = result.workspace.id;
 
-      // Navigate to the worktree workspace via sidebar click (direct URL
-      // navigation for freshly created worktree workspaces can race with
-      // Expo Router hydration, so we use the sidebar which is authoritative).
-      await openHomeWithProject(page, repo.path);
-      await navigateToWorkspaceViaSidebar(page, workspaceId);
+      await test.step("opens the worktree from the sidebar", async () => {
+        await openHomeWithProject(page, repo.path);
+        await navigateToWorkspaceViaSidebar(page, workspace.id);
+        await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
+      });
 
-      await clickNewTerminal(page);
-      await expectTerminalSurfaceVisible(page);
+      const countWorktreeTerminals = async () =>
+        (await client.listTerminals(workspace.workspaceDirectory)).terminals.length;
+      await test.step("registers the first terminal under the worktree directory", async () => {
+        await clickNewTerminal(page);
+        await expectTerminalSurfaceVisible(page);
 
-      // Verify terminal is listed under the worktree directory, not the original repo
-      await expect
-        .poll(async () => (await client.listTerminals(workspaceDir)).terminals.length > 0, {
-          timeout: 30_000,
-        })
-        .toBe(true);
-      expect((await client.listTerminals(repo.path)).terminals.length).toBe(0);
+        await expect.poll(countWorktreeTerminals, { timeout: 30_000 }).toBeGreaterThan(0);
+        expect((await client.listTerminals(repo.path)).terminals.length).toBe(0);
+      });
     } finally {
       await client.close();
       await repo.cleanup();

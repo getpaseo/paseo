@@ -11,7 +11,6 @@ export const BUILTIN_PROVIDER_ICON_NAMES = [
 ];
 
 export const ACP_PROVIDER_ICON_NAMES = [
-  "agoragentic-acp",
   "amp-acp",
   "auggie",
   "autohand",
@@ -28,6 +27,7 @@ export const ACP_PROVIDER_ICON_NAMES = [
   "dirac",
   "factory-droid",
   "fast-agent",
+  "fx",
   "gemini",
   "gjc",
   "glm-acp-agent",

@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { QueryClient, CancelledError } from "@tanstack/react-query";
+import { QueryClient, CancelledError, QueryObserver } from "@tanstack/react-query";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { GetProvidersSnapshotResponseMessage } from "@getpaseo/protocol/messages";
 import { compactProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
@@ -65,15 +65,16 @@ const nativeRequire = createRequire(require.resolve("react-native/package.json")
 const { AbortController: NativeAbortController }: { AbortController: typeof AbortController } =
   nativeRequire("abort-controller/dist/abort-controller");
 
-function createStorage(onWrite: () => void = () => {}) {
+function createStorage(onWrite: (key: string) => void = () => {}) {
   const values = new Map<string, string>();
   return {
+    values,
     async getItem(key: string) {
       return values.get(key) ?? null;
     },
     async setItem(key: string, value: string) {
       values.set(key, value);
-      onWrite();
+      onWrite(key);
     },
     async removeItem(key: string) {
       values.delete(key);
@@ -164,7 +165,9 @@ describe.each([
     async ({ abortOnWrite, hasBody, hasReference }) => {
       const controller = new Controller();
       let writes = 0;
-      const storage = createStorage(() => {
+      const storage = createStorage((key) => {
+        // The boundaries are the stored snapshots, not the cache's own index of them.
+        if (!key.startsWith("@paseo/provider-snapshot/")) return;
         writes += 1;
         if (writes === abortOnWrite) controller.abort();
       });
@@ -307,6 +310,14 @@ describe("provider snapshot publication identity", () => {
       snapshotHash: "next-hash",
       compactSnapshot: compactProviderSnapshot([{ ...entries[0]!, label: "Updated provider" }]),
     };
+    // Announcements only publish into a directory a screen is showing.
+    const shownKey = providersSnapshotQueryKey(serverId, snapshot.cwd);
+    queryClient.setQueryData(shownKey, snapshot);
+    const unsubscribe = new QueryObserver(queryClient, {
+      queryKey: shownKey,
+      queryFn: async () => snapshot,
+      staleTime: Infinity,
+    }).subscribe(() => {});
     try {
       for (const body of [snapshot, changed, changed]) {
         await applyProvidersSnapshotUpdate({
@@ -325,7 +336,117 @@ describe("provider snapshot publication identity", () => {
         expect(published.entries[0]!.models).toBe(canonical.entries[0]!.models);
       }
     } finally {
+      unsubscribe();
       queryClient.clear();
     }
+  });
+});
+
+describe("provider catalogs shared across directories", () => {
+  const serverId = "shared-catalog-host";
+  const shared = { hash: "shared-hash", entries };
+  const custom = {
+    hash: "custom-hash",
+    entries: [
+      {
+        ...entries[0]!,
+        models: [
+          { provider: "test-provider", id: "local-model", label: "Local", thinkingOptions: [] },
+        ],
+      },
+    ],
+  };
+  const worktrees = ["/wt-1", "/wt-2", "/wt-3", "/wt-4", "/wt-5"];
+
+  // A daemon as the wire shows it: the directory decides the catalog, and a body travels
+  // only when the request names no hash for it.
+  function createHost(options: { comparesKnownHashes: boolean } = { comparesKnownHashes: true }) {
+    const storage = createStorage();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const bodies: string[] = [];
+    const client = {
+      async getProvidersSnapshot(
+        request: { cwd?: string; ifNoneMatch?: string; knownHashes?: string[] } = {},
+      ) {
+        const cwd = request.cwd!;
+        const catalog = cwd.endsWith("custom") ? custom : shared;
+        const reply = {
+          requestId: cwd,
+          cwd,
+          entries: [],
+          generatedAt: "2026-09-07T00:00:00.000Z",
+          snapshotHash: catalog.hash,
+        };
+        const held =
+          request.ifNoneMatch === catalog.hash ||
+          (options.comparesKnownHashes && request.knownHashes?.includes(catalog.hash));
+        if (held) return { ...reply, notModified: true };
+        bodies.push(cwd);
+        return { ...reply, compactSnapshot: compactProviderSnapshot(catalog.entries) };
+      },
+    };
+    function launch() {
+      const cache = createProviderSnapshotCache(storage);
+      const open = (cwd: string) =>
+        fetchProvidersSnapshot({ client, serverId, cwd, queryClient, cache });
+      return { cache, open };
+    }
+    return { storage, bodies, launch, ...launch() };
+  }
+
+  it("opens five new worktrees of a held catalog without transferring a body", async () => {
+    const host = createHost();
+    await host.open("/repo");
+    expect(host.bodies).toEqual(["/repo"]);
+    const held = await host.cache.readHash(serverId, shared.hash);
+
+    for (const cwd of worktrees) {
+      const opened = await host.open(cwd);
+      expect(opened.entries).toBe(held!.entries);
+      expect((await host.cache.read(serverId, cwd))?.hash).toBe(shared.hash);
+    }
+
+    expect(host.bodies).toEqual(["/repo"]);
+  });
+
+  it("downloads the body of a directory whose catalog differs, once", async () => {
+    const host = createHost();
+    await host.open("/repo");
+
+    const opened = await host.open("/custom");
+    expect(opened.snapshotHash).toBe(custom.hash);
+    expect(opened.entries).toEqual(custom.entries);
+    expect((await host.open("/nested/custom")).entries).toBe(opened.entries);
+    expect((await host.open("/wt-1")).entries).toEqual(shared.entries);
+
+    expect(host.bodies).toEqual(["/repo", "/custom"]);
+  });
+
+  it("gets each directory's catalog from a daemon that compares only the directory's last hash", async () => {
+    const host = createHost({ comparesKnownHashes: false });
+    await host.open("/repo");
+
+    for (const cwd of worktrees) {
+      expect((await host.open(cwd)).entries).toEqual(shared.entries);
+    }
+    expect(host.bodies).toEqual(["/repo", ...worktrees]);
+
+    expect((await host.open("/wt-1")).entries).toEqual(shared.entries);
+    expect(host.bodies).toHaveLength(6);
+  });
+
+  it("downloads a body again when storage lost it behind a launched cache", async () => {
+    const host = createHost();
+    await host.open("/repo");
+    // Another window sharing this storage evicts the body after this one indexed it.
+    const window = host.launch();
+    expect(await window.cache.read(serverId, "/unopened")).toBeNull();
+    const bodyKeys = [...host.storage.values.keys()].filter((key) => key.includes('"hash"'));
+    for (const key of bodyKeys) host.storage.values.delete(key);
+
+    expect((await window.open("/wt-1")).entries).toEqual(shared.entries);
+    expect(host.bodies).toEqual(["/repo", "/wt-1"]);
+    expect((await window.open("/wt-2")).entries).toEqual(shared.entries);
+    expect(host.bodies).toEqual(["/repo", "/wt-1"]);
   });
 });

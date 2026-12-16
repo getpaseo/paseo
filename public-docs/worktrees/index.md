@@ -42,9 +42,18 @@ Plugins can choose a location anywhere on disk with [`worktree.create.before`](/
 3. Review the diff against the base branch
 4. Merge or archive the workspace; after the last workspace using it is archived, Paseo runs teardown and removes the worktree
 
-Scheduled runs archive their workspaces when they finish by default. Turn off **Archive on finish** in the schedule's app form to [keep run workspaces](/docs/schedules#keep-run-workspaces) and their worktrees until you archive them.
+Scheduled runs archive their workspaces when they finish by default. Turn off **Archive on finish** to [keep run workspaces](/docs/schedules#keep-run-workspaces) and their worktrees until you archive them.
 
 ## Create a worktree-backed workspace
+
+In the app, set **Isolation** to **New worktree**, then pick a branch or a pull request. Next to the list, choose what the new worktree does with your pick:
+
+- **Branch off** starts a new branch from it. Branches use this by default.
+- **Check out** works on the branch itself. Pull requests use this by default.
+
+When you branch off a pull request, the new branch starts at the pull request's latest commit and has no upstream. A push does not go to the pull request's branch. The workspace's base branch is the pull request's branch. For a pull request from a fork, it is the branch that the pull request merges into.
+
+Git keeps a branch in one worktree at a time. If you check out a branch that a worktree already has, Paseo selects that worktree under **Existing worktree** instead of making a copy.
 
 The examples below use the current directory as the source checkout. Pass `--path ~/dev/my-app` to create the workspace from another checkout.
 
@@ -81,6 +90,16 @@ paseo workspace create \
 ```
 
 Add `--forge <name>` when Paseo cannot infer the forge from the source checkout.
+
+## Work in an existing worktree
+
+To continue in a worktree that is already on disk, set **Isolation** to **Existing worktree** and pick it. The list shows every git worktree of the repository, including worktrees that you made with `git worktree add`. The workspace works on the branch that the worktree has checked out. Paseo does not create a branch or run setup.
+
+From the CLI, create a local workspace at the worktree's directory:
+
+```bash
+paseo workspace create --isolation local --path ~/dev/my-app-feature
+```
 
 ## Copy local files with .worktreeinclude
 
@@ -121,6 +140,19 @@ Plugins can use [`worktree.create.after`](/docs/plugins/hooks#worktreecreateafte
 Both fields accept a multiline shell script or an array of commands; commands run sequentially either way.
 
 Commands run with the worktree as `cwd`. Use `$PASEO_SOURCE_CHECKOUT_PATH` to reach files in the original checkout (untracked config, local caches, etc).
+
+Teardown commands share a one minute limit. Set `teardownTimeoutMs` to change it, in milliseconds:
+
+```json
+{
+  "worktree": {
+    "teardown": "docker compose down",
+    "teardownTimeoutMs": 300000
+  }
+}
+```
+
+At the limit, Paseo tries to stop the command and its child processes and stops waiting for output. If teardown fails or reaches the limit, the workspace still archives and the worktree stays on disk. `teardownTimeoutMs` accepts whole numbers from 1 to 2147483647. Other values use the default.
 
 ## Scripts and services
 
@@ -203,30 +235,21 @@ are available as `PASEO_SCRIPTNAME`, `PASEO_WORKSPACE_ID`, `PASEO_BRANCH_NAME`, 
 the same block. Paseo trusts the external allocator, so the returned port may already be in use, for
 example by a service Paseo will attach to.
 
-### Reverse proxy
+### Public tunnels
 
-Every service is reachable through the daemon at a deterministic hostname:
-
-```
-http://<script>--<branch>--<project>.localhost:<daemon-port>
-
-# on the default branch, the branch label is dropped:
-http://<script>--<project>.localhost:<daemon-port>
-```
-
-`*.localhost` resolves to `127.0.0.1` on modern systems, so these URLs work out of the box. The proxy supports WebSocket upgrades.
+Every running service listens on its allocated `http://localhost:<port>`. To share a running service over HTTPS, open the workspace **Scripts** menu, select **Tunnel**, and pick a registered tunnel provider such as Cloudflare Tunnel or Tailscale Funnel. Paseo tears down the tunnel when you stop or restart the service, when the process exits, or when you archive the workspace.
 
 ### Service-to-service
 
-Services launched from the same workspace see each other's ports and proxy URLs. Given `web` and `api` above, each process gets:
+Services launched from the same workspace see each other's local ports and URLs. Given `web` and `api` above, each process gets:
 
 ```
 PASEO_PORT=3000                         # this service's port
-PASEO_URL=http://web--my-app.localhost:6767  # this service's proxy URL
+PASEO_URL=http://localhost:3000         # this service's local URL
 PASEO_SERVICE_API_PORT=51732
-PASEO_SERVICE_API_URL=http://api--my-app.localhost:6767
+PASEO_SERVICE_API_URL=http://localhost:51732
 PASEO_SERVICE_WEB_PORT=3000
-PASEO_SERVICE_WEB_URL=http://web--my-app.localhost:6767
+PASEO_SERVICE_WEB_URL=http://localhost:3000
 ```
 
 Script names are upper-cased and non-alphanumerics become `_`. Point your frontend at `$PASEO_SERVICE_API_URL` instead of hard-coding a port.

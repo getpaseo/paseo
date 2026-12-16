@@ -2,7 +2,9 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useCallback, useMemo } from "react";
 import { View, Text, Pressable, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import { ChevronDown, GitBranch, MoreVertical } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
 import { useTranslation } from "react-i18next";
 import {
   DropdownMenu,
@@ -12,12 +14,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Shortcut } from "@/components/ui/shortcut";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { actionsWithoutPrimary, type GitAction, type GitActions } from "@/git/policy";
 import { useGitActionRunner } from "@/git/use-actions";
 import { HEADER_CONTROL_HEIGHT } from "@/components/ui/control-geometry";
+import { useIsCompactFormFactor } from "@/constants/layout";
 
 interface GitActionsSplitButtonProps {
   gitActions: GitActions;
@@ -82,8 +85,9 @@ export function GitActionsSplitButton({
 }: GitActionsSplitButtonProps) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
   const runGitAction = useGitActionRunner();
-  const archiveShortcutKeys = useShortcutKeys("archive-workspace");
+  const archiveShortcutKeys = useShortcutKeys("paseo/workspace.archive");
 
   const getActionDisplayLabel = useCallback((action: GitAction): string => {
     if (action.status === "pending") return action.pendingLabel;
@@ -104,11 +108,12 @@ export function GitActionsSplitButton({
   const primaryPressableStyle = useCallback(
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.splitButtonPrimary,
+      isCompact ? styles.splitButtonPrimaryCompact : styles.splitButtonPrimaryWide,
       (Boolean(hovered) || pressed) &&
         inlineUnistylesStyle({ backgroundColor: theme.colors.surface2 }),
       primaryDisabled && styles.splitButtonPrimaryDisabled,
     ],
-    [primaryDisabled, theme.colors.surface2],
+    [isCompact, primaryDisabled, theme.colors.surface2],
   );
 
   const caretTriggerStyle = useCallback(
@@ -123,10 +128,11 @@ export function GitActionsSplitButton({
   const menuOnlyTriggerStyle = useCallback(
     ({ hovered, pressed, open }: { hovered: boolean; pressed: boolean; open: boolean }) => [
       styles.menuOnlyTrigger,
+      isCompact ? styles.menuOnlyTriggerCompact : styles.menuOnlyTriggerWide,
       (hovered || pressed || open) &&
         inlineUnistylesStyle({ backgroundColor: theme.colors.surface2 }),
     ],
-    [theme.colors.surface2],
+    [isCompact, theme.colors.surface2],
   );
 
   const menuOnlyActions = [
@@ -195,7 +201,12 @@ export function GitActionsSplitButton({
                 style={styles.splitButtonSpinnerOnly}
               />
             ) : (
-              <View style={styles.splitButtonContent}>
+              <View
+                style={[
+                  styles.splitButtonContent,
+                  isCompact ? styles.splitButtonContentCompact : styles.splitButtonContentWide,
+                ]}
+              >
                 {gitActions.primary.icon}
                 {!hideLabels && (
                   <Text style={styles.splitButtonText}>
@@ -281,18 +292,16 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
   },
   splitButtonPrimary: {
-    paddingHorizontal: {
-      xs: theme.spacing[3],
-      md: theme.spacing[2],
-    },
     justifyContent: "center",
     position: "relative",
   },
+  splitButtonPrimaryCompact: {
+    paddingHorizontal: theme.spacing[3],
+  },
+  splitButtonPrimaryWide: {
+    paddingHorizontal: theme.spacing[2],
+  },
   menuOnlyTrigger: {
-    width: {
-      xs: 48,
-      md: 42,
-    },
     height: HEADER_CONTROL_HEIGHT,
     flexDirection: "row",
     alignItems: "center",
@@ -301,6 +310,12 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.borderAccent,
+  },
+  menuOnlyTriggerCompact: {
+    width: 48,
+  },
+  menuOnlyTriggerWide: {
+    width: 42,
   },
   splitButtonPrimaryDisabled: {
     opacity: 0.6,
@@ -315,10 +330,12 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: {
-      xs: theme.spacing[2],
-      md: theme.spacing[1],
-    },
+  },
+  splitButtonContentCompact: {
+    gap: theme.spacing[2],
+  },
+  splitButtonContentWide: {
+    gap: theme.spacing[1],
   },
   splitButtonSpinnerOnly: {
     transform: [{ scale: 0.8 }],

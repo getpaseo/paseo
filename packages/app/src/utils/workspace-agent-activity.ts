@@ -9,7 +9,7 @@ export interface WorkspaceAgentActivity {
 }
 
 function workspaceAgentStatus(agent: Agent): Agent["status"] {
-  if (agent.turn.phase === "open") return "running";
+  if (agent.turn.phase !== "idle") return "running";
   return agent.status === "running" ? "idle" : agent.status;
 }
 
@@ -41,6 +41,7 @@ export function buildWorkspaceAgentActivityIndex(
     const status = deriveSidebarStateBucket({
       status: workspaceAgentStatus(agent),
       backgroundWork: agent.backgroundWork,
+      waitingOn: agent.waitingOn,
       pendingPermissionCount: agent.pendingPermissions.length,
       requiresAttention: agent.requiresAttention,
       attentionReason: agent.attentionReason,
@@ -54,11 +55,19 @@ export function buildWorkspaceAgentActivityIndex(
 
   for (const [workspaceId, activity] of activityByWorkspaceId) {
     const previousActivity = previous?.get(workspaceId);
-    if (
-      previousActivity?.agentId === activity.agentId &&
-      previousActivity.status === activity.status
-    ) {
+    if (previousActivity?.status !== activity.status) continue;
+    if (previousActivity.agentId === activity.agentId) {
       activityByWorkspaceId.set(workspaceId, previousActivity);
+      continue;
+    }
+    // A working agent bumps `updatedAt` on every usage update, so with two of them in one
+    // workspace the latest one alternates. Only an attention event is a new entry time; an
+    // `updatedAt` bump keeps the time the workspace entered this status.
+    if (!agents.get(activity.agentId)?.attentionTimestamp) {
+      activityByWorkspaceId.set(workspaceId, {
+        ...activity,
+        enteredAt: previousActivity.enteredAt,
+      });
     }
   }
 

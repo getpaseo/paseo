@@ -2,14 +2,17 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CheckCircle2, ChevronRight, CircleAlert, SquareTerminal } from "lucide-react-native";
+import CheckCircle2 from "lucide-react-native/icons/circle-check";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import CircleAlert from "lucide-react-native/icons/circle-alert";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import { useTranslation } from "react-i18next";
 import { Pressable, type PressableStateCallbackType, ScrollView, Text, View } from "react-native";
 import invariant from "tiny-invariant";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { usePaneContext } from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import type { Theme } from "@/styles/theme";
 import {
@@ -204,10 +207,10 @@ function buildCommandRowState(args: BuildCommandRowPropsArgs) {
   return { hasError, hasLog, isExpandable, isAutoExpanded, showDetail, processedLog };
 }
 
-function useWorkspaceSetupSnapshot(serverId: string, workspaceId: string, enabled: boolean) {
+function useWorkspaceSetupSnapshot(workspace: WorkspaceRef, enabled: boolean) {
+  const { serverId, workspaceId } = workspace;
   const client = useHostRuntimeClient(serverId);
-  const key = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
-  const snapshot = useWorkspaceSetupStore((state) => (key ? (state.snapshots[key] ?? null) : null));
+  const snapshot = useWorkspaceSetupStore((state) => state.snapshots[workspace.key] ?? null);
   const applySnapshot = useWorkspaceSetupStore((state) => state.applySnapshot);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -259,15 +262,18 @@ function useExpandedSetupCommands() {
 
 function SetupPanel() {
   const { t } = useTranslation();
-  const { serverId, target } = usePaneContext();
+  const { workspace, target } = usePaneContext();
   invariant(target.kind === "setup", "SetupPanel requires setup target");
 
+  const setupWorkspace =
+    target.workspaceId === workspace.workspaceId
+      ? workspace
+      : workspaceRef(workspace.serverId, target.workspaceId);
   const isActive = useRetainedPanelActive();
   const isVisible = useAppActivelyVisible();
-  const supportsObservation = useHostFeature(serverId, "workspaceSetupObservation");
+  const supportsObservation = useHostFeature(setupWorkspace.serverId, "workspaceSetupObservation");
   const { snapshot, error: observationError } = useWorkspaceSetupSnapshot(
-    serverId,
-    target.workspaceId,
+    setupWorkspace,
     isActive && isVisible && supportsObservation,
   );
 
@@ -304,8 +310,8 @@ function SetupPanel() {
       {observationError && <Alert variant="error" title={observationError} />}
       {supportsObservation && !observationError && (
         <SetupPanelBody
-          serverId={serverId}
-          workspaceId={target.workspaceId}
+          serverId={setupWorkspace.serverId}
+          workspaceId={setupWorkspace.workspaceId}
           snapshot={snapshot}
           commands={commands}
           isWaiting={isWaiting}

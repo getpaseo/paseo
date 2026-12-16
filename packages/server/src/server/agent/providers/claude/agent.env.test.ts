@@ -35,7 +35,7 @@ describe("Claude SDK env", () => {
       [undefined, "Paseo", "custom-client"].map((entrypoint) => ({ command, entrypoint })),
     ),
   )(
-    "preserves explicit launch identity $entrypoint in $command while clearing inherited session env",
+    "preserves explicit launch identity $entrypoint and the SDK version in $command while clearing inherited session env",
     async ({ command, entrypoint }) => {
       let output = "";
       let exited = Promise.resolve<unknown[]>([]);
@@ -52,10 +52,15 @@ describe("Claude SDK env", () => {
               command,
               args: [
                 "-e",
-                "process.stdout.write(JSON.stringify({ entrypoint: process.env.CLAUDE_CODE_ENTRYPOINT, parentSession: process.env.CLAUDECODE ?? null }))",
+                "process.stdout.write(JSON.stringify({ entrypoint: process.env.CLAUDE_CODE_ENTRYPOINT, parentSession: process.env.CLAUDECODE ?? null, sdkVersion: process.env.CLAUDE_AGENT_SDK_VERSION ?? null }))",
               ],
               cwd: process.cwd(),
-              env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: "sdk-ts", CLAUDECODE: "1" },
+              env: {
+                ...process.env,
+                CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
+                CLAUDECODE: "1",
+                CLAUDE_AGENT_SDK_VERSION: "0.3.326",
+              },
               signal: new AbortController().signal,
             });
             child.stdout.on("data", (chunk: Buffer) => {
@@ -72,6 +77,7 @@ describe("Claude SDK env", () => {
         expect(JSON.parse(output)).toEqual({
           ...(entrypoint === undefined ? {} : { entrypoint }),
           parentSession: null,
+          sdkVersion: "0.3.326",
         });
       } finally {
         query.close();
@@ -150,6 +156,56 @@ describe("Claude SDK env", () => {
     } finally {
       await session.close();
       expect(session.usageSession?.()).toBeNull();
+    }
+  });
+
+  test("resume uses current plugin instructions and excludes them from persistence", async () => {
+    const prompts: unknown[] = [];
+    const queryFactory = ({ options }: ClaudeQueryInput) => {
+      prompts.push(options.systemPrompt);
+      return createQueryMock([
+        {
+          type: "system",
+          subtype: "init",
+          session_id: "persisted-session",
+          permissionMode: "default",
+          model: "opus",
+        },
+        { type: "assistant", message: { content: "done" } },
+        {
+          type: "result",
+          subtype: "success",
+          usage: { input_tokens: 1, cache_read_input_tokens: 0, output_tokens: 1 },
+          total_cost_usd: 0,
+        },
+      ]);
+    };
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const first = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      pluginAppendSystemPrompt: ["Plugin instructions"],
+    });
+    await first.run("first");
+    const handle = first.describePersistence()!;
+    expect(handle.metadata).not.toHaveProperty("pluginAppendSystemPrompt");
+    await first.close();
+    const resumed = await client.resumeSession(handle, {
+      cwd: process.cwd(),
+      pluginAppendSystemPrompt: undefined,
+    });
+    try {
+      await resumed.run("after disable");
+      expect(prompts).toEqual([
+        { type: "preset", preset: "claude_code", append: "Plugin instructions" },
+        { type: "preset", preset: "claude_code", append: "", snapshot: false },
+      ]);
+    } finally {
+      await resumed.close();
     }
   });
 

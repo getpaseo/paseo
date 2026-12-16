@@ -1,21 +1,20 @@
 import { describe, expect, it } from "vitest";
-import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { workspaceRef, type WorkspaceRef } from "@/workspace/ref";
 import {
   getNextWorkspaceDeckExpirationDelay,
   orderWorkspaceSelectionsForStableRender,
   reconcileRetainedWorkspaceSelections,
-  resolveWorkspaceDeckRetentionLimit,
   resolveWorkspaceDeckEntries,
   shouldKeepWorkspaceDeckEntryMounted,
   WORKSPACE_DECK_INACTIVE_TTL_MS,
   WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES,
 } from "@/screens/workspace/workspace-deck-retention";
 
-function workspace(workspaceId: string, serverId = "server"): ActiveWorkspaceSelection {
-  return { serverId, workspaceId };
+function workspace(workspaceId: string, serverId = "server"): WorkspaceRef {
+  return workspaceRef(serverId, workspaceId);
 }
 
-function mountedWorkspaceIds(selections: ActiveWorkspaceSelection[]): string[] {
+function mountedWorkspaceIds(selections: WorkspaceRef[]): string[] {
   return selections.map((selection) => selection.workspaceId);
 }
 
@@ -30,21 +29,26 @@ function retainedWorkspaceIds(
 }
 
 describe("reconcileRetainedWorkspaceSelections", () => {
-  it("retains only the active workspace on native", () => {
+  it("retains only the active workspace when limited to one mounted workspace", () => {
     const entries = reconcileRetainedWorkspaceSelections({
       currentEntries: [retained("A", null)],
       activeSelection: workspace("B"),
       now: 2,
-      maxMountedWorkspaces: resolveWorkspaceDeckRetentionLimit({ isNative: true }),
+      maxMountedWorkspaces: 1,
     });
 
     expect(retainedWorkspaceIds(entries)).toEqual(["B"]);
   });
 
-  it("retains the desktop deck limit on web", () => {
-    expect(resolveWorkspaceDeckRetentionLimit({ isNative: false })).toBe(
-      WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES,
-    );
+  it("retains up to the configured limit when higher", () => {
+    const entries = reconcileRetainedWorkspaceSelections({
+      currentEntries: [retained("A", null)],
+      activeSelection: workspace("B"),
+      now: 2,
+      maxMountedWorkspaces: WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES,
+    });
+
+    expect(retainedWorkspaceIds(entries)).toEqual(["B", "A"]);
   });
 
   it("retains inactive workspaces for ten minutes across app-wide routes", () => {
@@ -57,6 +61,30 @@ describe("reconcileRetainedWorkspaceSelections", () => {
         now: 2_000 + WORKSPACE_DECK_INACTIVE_TTL_MS - 1,
       }),
     ).toEqual([retained("B", 2_000)]);
+  });
+
+  it("keeps the active workspace and two MRU workspaces when limited to three", () => {
+    let entries = [retained("A", null)];
+    entries = reconcileRetainedWorkspaceSelections({
+      currentEntries: entries,
+      activeSelection: workspace("B"),
+      now: 2,
+      maxMountedWorkspaces: 3,
+    });
+    entries = reconcileRetainedWorkspaceSelections({
+      currentEntries: entries,
+      activeSelection: workspace("C"),
+      now: 3,
+      maxMountedWorkspaces: 3,
+    });
+    entries = reconcileRetainedWorkspaceSelections({
+      currentEntries: entries,
+      activeSelection: workspace("D"),
+      now: 4,
+      maxMountedWorkspaces: 3,
+    });
+
+    expect(retainedWorkspaceIds(entries)).toEqual(["D", "C", "B"]);
   });
 
   it("keeps the active workspace and nine most recently activated inactive workspaces", () => {

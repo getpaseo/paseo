@@ -61,6 +61,23 @@ function explorerSidebar(page: Page) {
   return visibleTestId(page, "workspace-explorer-sidebar").first();
 }
 
+export async function dragTabIntoExplorer(page: Page, tabId: string): Promise<void> {
+  const source = page.getByTestId("workspace-pane-main").getByTestId(`workspace-tab-${tabId}`);
+  const destination = explorerSidebar(page).getByTestId("workspace-tab-files");
+  const sourceBox = await source.boundingBox();
+  const destinationBox = await destination.boundingBox();
+  if (!sourceBox || !destinationBox)
+    throw new Error("Tab drag requires visible source and destination");
+  const start = { x: sourceBox.x + 12, y: sourceBox.y + sourceBox.height / 2 };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 12, start.y + 4);
+  await page.mouse.move(destinationBox.x + 12, destinationBox.y + destinationBox.height / 2, {
+    steps: 20,
+  });
+  await page.mouse.up();
+}
+
 async function selectWorkspaceTab(tab: Locator): Promise<void> {
   if ((await tab.getAttribute("aria-selected")) !== "true") {
     // The close action overlays the chip's trailing edge on hover. Click the
@@ -74,10 +91,13 @@ async function selectWorkspaceTab(tab: Locator): Promise<void> {
 export async function ensureExplorerSidebar(page: Page): Promise<Locator> {
   const toggle = page.getByTestId("workspace-explorer-toggle").first();
   await expect(toggle).toBeVisible({ timeout: 30_000 });
-  const explorer = explorerSidebar(page);
-  if ((await explorer.count()) === 0) {
+  // Decide from the toggle, which reports the open state. The sidebar's own visibility lags it:
+  // a compact layout draws its closed Explorer for a frame before hiding it.
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") {
     await toggle.click();
   }
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const explorer = explorerSidebar(page);
   await expect(explorer).toBeVisible({ timeout: 30_000 });
   return explorer;
 }
@@ -206,6 +226,27 @@ export async function expectNoTerminalTabs(page: Page): Promise<void> {
   await expect(page.locator('[data-testid^="workspace-tab-terminal_"]')).toHaveCount(0);
 }
 
+export async function panWorkspaceTabsWithWheel(page: Page): Promise<void> {
+  const strip = page.getByTestId("workspace-tabs-scroll").filter({ visible: true }).first();
+  await expect(strip).toBeVisible({ timeout: 30_000 });
+
+  const overflow = () => strip.evaluate((element) => element.scrollWidth - element.clientWidth);
+  const scrollLeft = () => strip.evaluate((element) => element.scrollLeft);
+  await expect.poll(overflow).toBeGreaterThan(0);
+  await strip.hover();
+  await page.mouse.wheel(0, -(await strip.evaluate((element) => element.scrollWidth)));
+  await expect.poll(scrollLeft).toBe(0);
+
+  await page.mouse.wheel(0, 200);
+  await expect.poll(scrollLeft).toBeGreaterThan(0);
+
+  await page.mouse.wheel(0, await overflow());
+  await expect.poll(async () => (await overflow()) - (await scrollLeft())).toBeLessThanOrEqual(1);
+
+  await page.mouse.wheel(0, -(await strip.evaluate((element) => element.scrollWidth)));
+  await expect.poll(scrollLeft).toBe(0);
+}
+
 export async function clickFirstTerminalTab(
   page: Page,
   options?: { timeout?: number },
@@ -243,4 +284,26 @@ export async function sampleWorkspaceTabIds(
     await page.waitForTimeout(intervalMs);
   }
   return snapshots;
+}
+
+export function terminalTab(page: Page, terminalId: string) {
+  return page.getByTestId(`workspace-tab-terminal_${terminalId}`).filter({ visible: true }).first();
+}
+
+/** The close control fades in while the chip is hovered and out when the pointer leaves it. */
+export async function expectTerminalCloseControl(
+  page: Page,
+  terminalId: string,
+  state: "shown" | "hidden",
+): Promise<void> {
+  const close = page.getByTestId(`workspace-terminal-close-${terminalId}`);
+  await expect
+    .poll(
+      async () =>
+        close.evaluate(
+          (element) => getComputedStyle((element as HTMLElement).parentElement!).opacity,
+        ),
+      { message: `terminal close control should be ${state}` },
+    )
+    .toBe(state === "shown" ? "1" : "0");
 }

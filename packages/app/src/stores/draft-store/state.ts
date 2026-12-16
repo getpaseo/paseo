@@ -4,6 +4,7 @@ import {
   type UserComposerAttachment,
 } from "@/attachments/types";
 import { PluginResourceComposerAttachmentSchema } from "@/plugins/attachments";
+import { AgentAttachmentSchema } from "@getpaseo/protocol/messages";
 import { z } from "zod";
 
 export const DRAFT_STORE_VERSION = 5;
@@ -37,7 +38,11 @@ export function editDraftRecordText(
   text: string,
   now: number,
 ): DraftRecord {
-  if (record?.lifecycle === "active" && record.input.text === text) return record;
+  if (
+    record?.input.text === text &&
+    (record.lifecycle === "active" || record.lifecycle === "abandoned")
+  )
+    return record;
   const attachments = record?.lifecycle === "active" ? record.input.attachments : [];
   return {
     input: { text, attachments },
@@ -112,6 +117,7 @@ export const UserComposerAttachmentSchema: z.ZodType<UserComposerAttachment> = z
     z.strictObject({ kind: z.literal("forge_change_request"), item: ChangeRequestItemSchema }),
     z.strictObject({ kind: z.literal("github_issue"), item: IssueItemSchema }),
     PluginResourceComposerAttachmentSchema,
+    z.strictObject({ kind: z.literal("agent_attachment"), attachment: AgentAttachmentSchema }),
     z.strictObject({
       kind: z.literal("github_pr"),
       item: ChangeRequestItemSchema,
@@ -265,5 +271,59 @@ export function applyClearDraftRecord(input: {
     lifecycle: input.lifecycle,
     updatedAt: input.nowMs,
     version: input.record.version + 1,
+  };
+}
+
+function isIncomingDraftRecordNewer(
+  local: DraftRecord | null | undefined,
+  incoming: DraftRecord,
+): boolean {
+  if (!local) {
+    return true;
+  }
+  if (incoming.updatedAt !== local.updatedAt) {
+    return incoming.updatedAt > local.updatedAt;
+  }
+  return incoming.version > local.version;
+}
+
+/**
+ * Joins persisted draft state from another window with local state by taking the
+ * newest record per draft key (including `"sent"` / `"abandoned"` tombstones).
+ * Preserves local references when nothing newer arrived.
+ */
+export function mergeDraftStoreStates(
+  local: DraftStoreState,
+  incoming: DraftStoreState,
+): DraftStoreState {
+  let nextDrafts = local.drafts;
+  let draftsChanged = false;
+  for (const [draftKey, incomingRecord] of Object.entries(incoming.drafts)) {
+    if (!isIncomingDraftRecordNewer(local.drafts[draftKey], incomingRecord)) {
+      continue;
+    }
+    if (!draftsChanged) {
+      nextDrafts = { ...local.drafts };
+      draftsChanged = true;
+    }
+    nextDrafts[draftKey] = incomingRecord;
+  }
+
+  let nextCreateModalDraft = local.createModalDraft;
+  let createModalChanged = false;
+  if (
+    incoming.createModalDraft &&
+    isIncomingDraftRecordNewer(local.createModalDraft, incoming.createModalDraft)
+  ) {
+    nextCreateModalDraft = incoming.createModalDraft;
+    createModalChanged = true;
+  }
+
+  if (!draftsChanged && !createModalChanged) {
+    return local;
+  }
+  return {
+    drafts: nextDrafts,
+    createModalDraft: nextCreateModalDraft,
   };
 }

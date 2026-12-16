@@ -1,6 +1,9 @@
 import { useCallback, useMemo, type ComponentType, type ReactElement } from "react";
 import { View } from "react-native";
+import { useTranslation } from "react-i18next";
+import RotateCcw from "lucide-react-native/icons/rotate-ccw";
 import { withUnistyles } from "react-native-unistyles";
+import { useArchivedAgentsMenu } from "@/archived-agents";
 import {
   DropdownMenuContent,
   DropdownMenuItem,
@@ -9,18 +12,22 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Shortcut } from "@/components/ui/shortcut";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import type { Theme } from "@/styles/theme";
+import { reopenClosedWorkspaceTab, useCanReopenClosedWorkspaceTab } from "@/workspace-tabs/close";
 import {
   useWorkspaceTabLaunchCatalog,
   type WorkspaceTabLaunchItem,
   type WorkspaceTabLaunchPurpose,
 } from "@/workspace-tabs/launcher";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type { WorkspaceRef } from "@/workspace/ref";
 import type { PaneHost } from "@/panels/panel-manifest";
 import type { PanelIconProps } from "@/panels/panel-registry";
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const ThemedRotateCcw = withUnistyles(RotateCcw);
+const REOPEN_CLOSED_ICON = <ThemedRotateCcw size={14} uniProps={mutedColorMapping} />;
 
 function LaunchItemIconGlyph({
   Icon,
@@ -82,20 +89,33 @@ function LaunchItemShortcut({ actionId }: { actionId: string }) {
 }
 
 export function WorkspaceNewTabMenuContent({
-  serverId,
+  workspace,
   purpose,
   host,
   panePanelKinds,
   paneId,
 }: {
-  serverId: string;
+  workspace: WorkspaceRef;
   purpose: WorkspaceTabLaunchPurpose;
   host: PaneHost;
   panePanelKinds: readonly WorkspaceTabTarget["kind"][];
   paneId?: string;
 }) {
+  const { t } = useTranslation();
+  const showRecoveryRows = host === "main";
+  const canReopenClosedTab = useCanReopenClosedWorkspaceTab(
+    showRecoveryRows ? workspace.key : null,
+  );
+  const archivedAgents = useArchivedAgentsMenu(showRecoveryRows ? workspace : null);
+  const handleReopenClosedTab = useCallback(() => {
+    void reopenClosedWorkspaceTab(workspace.key);
+  }, [workspace.key]);
+  const reopenShortcut = useMemo(
+    () => <LaunchItemShortcut actionId="paseo/workspace.tab.reopen-closed" />,
+    [],
+  );
   const groups = useWorkspaceTabLaunchCatalog({
-    serverId,
+    serverId: workspace.serverId,
     purpose,
     host,
     surface: "menu",
@@ -108,6 +128,7 @@ export function WorkspaceNewTabMenuContent({
       align="start"
       offset={4}
       minWidth={200}
+      pages={archivedAgents.pages}
       testID="workspace-new-tab-menu"
     >
       {groups.map((group, index) => (
@@ -126,6 +147,21 @@ export function WorkspaceNewTabMenuContent({
               >
                 {group.accessory.label}
               </DropdownMenuItem>
+            </>
+          ) : null}
+          {index === 0 && showRecoveryRows ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                testID="workspace-new-tab-menu-reopen-closed"
+                leading={REOPEN_CLOSED_ICON}
+                trailing={reopenShortcut}
+                disabled={!canReopenClosedTab}
+                onSelect={handleReopenClosedTab}
+              >
+                {t("workspace.tabs.actions.reopenClosedTab")}
+              </DropdownMenuItem>
+              {archivedAgents.trigger}
             </>
           ) : null}
         </View>

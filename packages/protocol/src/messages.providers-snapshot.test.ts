@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  GetProvidersSnapshotRequestMessageSchema,
   GetProvidersSnapshotResponseMessageSchema,
   ProviderSnapshotEntrySchema,
   ProvidersSnapshotUpdateMessageSchema,
@@ -48,6 +49,12 @@ describe("provider snapshot message schemas", () => {
     });
 
     expect(parsed.source).toBe("custom");
+  });
+
+  test("keeps launch-wrap support and leaves it absent when not reported", () => {
+    const entry = { provider: "codex", status: "loading", label: "Codex" };
+    expect(ProviderSnapshotEntrySchema.parse({ ...entry, launchWrap: true }).launchWrap).toBe(true);
+    expect(ProviderSnapshotEntrySchema.parse(entry)).not.toHaveProperty("launchWrap");
   });
 
   test("defaults missing enabled state in providers snapshot response entries", () => {
@@ -110,4 +117,19 @@ test("accepts a bodyless announcement with separate discovery freshness", async 
   expect(ProvidersSnapshotUpdateMessageSchema.parse(message)).toEqual(message);
   const result = validateWSOutboundMessage({ type: "session", message });
   expect(result.success).toBe(true);
+});
+
+test("a snapshot request names held hashes, and stays valid for peers that never send them", () => {
+  const legacy = {
+    type: "get_providers_snapshot_request",
+    cwd: "/project",
+    ifNoneMatch: "directory-hash",
+    requestId: "request-1",
+  };
+  const current = { ...legacy, knownHashes: ["directory-hash", "another-directory-hash"] };
+  expect(GetProvidersSnapshotRequestMessageSchema.parse(legacy)).toEqual(legacy);
+  expect(GetProvidersSnapshotRequestMessageSchema.parse(current)).toEqual(current);
+  // A daemon from before knownHashes reads the request it always read.
+  const BeforeKnownHashes = GetProvidersSnapshotRequestMessageSchema.omit({ knownHashes: true });
+  expect(BeforeKnownHashes.parse(current)).toEqual(legacy);
 });

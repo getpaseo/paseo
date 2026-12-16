@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { PaseoBrowserWebviewRegistry } from "./registry.js";
 
+const SERVER_A = "server-a";
+const SERVER_B = "server-b";
+
 describe("PaseoBrowserWebviewRegistry", () => {
   it("keeps one authoritative webContents target per host and browser", () => {
     const registry = new PaseoBrowserWebviewRegistry();
@@ -10,9 +13,14 @@ describe("PaseoBrowserWebviewRegistry", () => {
       browserId: "browser-a",
       hostWebContentsId: 101,
     });
-    registry.registerWorkspace({ browserId: "browser-a", workspaceId: "workspace-a" });
+    registry.registerWorkspace({
+      browserId: "browser-a",
+      serverId: SERVER_A,
+      workspaceId: "workspace-a",
+    });
     registry.setWorkspaceActiveBrowser({
       hostWebContentsId: 101,
+      serverId: SERVER_A,
       workspaceId: "workspace-a",
       browserId: "browser-a",
     });
@@ -29,7 +37,10 @@ describe("PaseoBrowserWebviewRegistry", () => {
       hostWebContentsId: 101,
     });
     expect(registry.getWebContentsIdForBrowserInHostWindow(101, "browser-a")).toBe(2);
-    expect(registry.getWorkspaceId("browser-a")).toBe("workspace-a");
+    expect(registry.getScope("browser-a")).toEqual({
+      serverId: SERVER_A,
+      workspaceId: "workspace-a",
+    });
     expect(registry.getActiveBrowserIdForHostWindow(101)).toBe("browser-a");
   });
 
@@ -43,6 +54,7 @@ describe("PaseoBrowserWebviewRegistry", () => {
     });
     registry.setWorkspaceActiveBrowser({
       hostWebContentsId: 101,
+      serverId: SERVER_A,
       workspaceId: "workspace-a",
       browserId: "browser-a",
     });
@@ -53,9 +65,12 @@ describe("PaseoBrowserWebviewRegistry", () => {
       hostWebContentsId: 101,
     });
 
-    expect(registry.getActiveBrowserIdForWorkspaceInHostWindow(101, "workspace-a")).toBe(
-      "browser-a",
-    );
+    expect(
+      registry.getActiveBrowserIdForWorkspaceInHostWindow(101, {
+        serverId: SERVER_A,
+        workspaceId: "workspace-a",
+      }),
+    ).toBe("browser-a");
     expect(registry.getWebContentsIdForBrowserInHostWindow(101, "browser-a")).toBe(1);
   });
 
@@ -92,23 +107,31 @@ describe("PaseoBrowserWebviewRegistry", () => {
     });
     registry.setWorkspaceActiveBrowser({
       hostWebContentsId: 101,
+      serverId: SERVER_A,
       workspaceId: "workspace-a",
       browserId: "browser-first-window",
     });
     registry.setWorkspaceActiveBrowser({
       hostWebContentsId: 202,
+      serverId: SERVER_A,
       workspaceId: "workspace-a",
       browserId: "browser-second-window",
     });
 
     expect(registry.getActiveBrowserIdForHostWindow(101)).toBe("browser-first-window");
     expect(registry.getActiveBrowserIdForHostWindow(202)).toBe("browser-second-window");
-    expect(registry.getActiveBrowserIdForWorkspaceInHostWindow(101, "workspace-a")).toBe(
-      "browser-first-window",
-    );
-    expect(registry.getActiveBrowserIdForWorkspaceInHostWindow(202, "workspace-a")).toBe(
-      "browser-second-window",
-    );
+    expect(
+      registry.getActiveBrowserIdForWorkspaceInHostWindow(101, {
+        serverId: SERVER_A,
+        workspaceId: "workspace-a",
+      }),
+    ).toBe("browser-first-window");
+    expect(
+      registry.getActiveBrowserIdForWorkspaceInHostWindow(202, {
+        serverId: SERVER_A,
+        workspaceId: "workspace-a",
+      }),
+    ).toBe("browser-second-window");
   });
 
   it("keeps active updates and clears inside their owning host window", () => {
@@ -126,22 +149,26 @@ describe("PaseoBrowserWebviewRegistry", () => {
     });
     registry.setWorkspaceActiveBrowser({
       hostWebContentsId: 101,
+      serverId: SERVER_A,
       workspaceId: "workspace-a",
       browserId: "browser-first-window",
     });
     registry.setWorkspaceActiveBrowser({
       hostWebContentsId: 202,
+      serverId: SERVER_A,
       workspaceId: "workspace-a",
       browserId: "browser-second-window",
     });
 
     registry.setWorkspaceActiveBrowser({
       hostWebContentsId: 101,
+      serverId: SERVER_A,
       workspaceId: "workspace-a",
       browserId: "browser-second-window",
     });
     registry.setWorkspaceActiveBrowser({
       hostWebContentsId: 101,
+      serverId: SERVER_A,
       workspaceId: "workspace-a",
       browserId: null,
     });
@@ -160,6 +187,7 @@ describe("PaseoBrowserWebviewRegistry", () => {
     });
     registry.setWorkspaceActiveBrowser({
       hostWebContentsId: 101,
+      serverId: SERVER_A,
       workspaceId: "workspace-a",
       browserId: "browser-a",
     });
@@ -170,6 +198,7 @@ describe("PaseoBrowserWebviewRegistry", () => {
     });
     registry.setWorkspaceActiveBrowser({
       hostWebContentsId: 202,
+      serverId: SERVER_A,
       workspaceId: "workspace-a",
       browserId: "browser-a",
     });
@@ -217,13 +246,20 @@ describe("PaseoBrowserWebviewRegistry", () => {
       browserId: "browser-a",
       hostWebContentsId: 202,
     });
-    registry.registerWorkspace({ browserId: "browser-a", workspaceId: "workspace-a" });
+    registry.registerWorkspace({
+      browserId: "browser-a",
+      serverId: SERVER_A,
+      workspaceId: "workspace-a",
+    });
 
     registry.unregisterBrowserFromHost(101, "browser-a");
 
     expect(registry.getWebContentsIdForBrowserInHostWindow(101, "browser-a")).toBeNull();
     expect(registry.getWebContentsIdForBrowserInHostWindow(202, "browser-a")).toBe(22);
-    expect(registry.getWorkspaceId("browser-a")).toBe("workspace-a");
+    expect(registry.getScope("browser-a")).toEqual({
+      serverId: SERVER_A,
+      workspaceId: "workspace-a",
+    });
   });
 
   it("keeps another host's active browser when one guest is destroyed", () => {
@@ -241,11 +277,13 @@ describe("PaseoBrowserWebviewRegistry", () => {
     });
     registry.setWorkspaceActiveBrowser({
       hostWebContentsId: 101,
+      serverId: SERVER_A,
       workspaceId: "workspace-a",
       browserId: "browser-a",
     });
     registry.setWorkspaceActiveBrowser({
       hostWebContentsId: 202,
+      serverId: SERVER_A,
       workspaceId: "workspace-a",
       browserId: "browser-a",
     });
@@ -262,6 +300,7 @@ describe("PaseoBrowserWebviewRegistry", () => {
 
     registry.setWorkspaceActiveBrowser({
       hostWebContentsId: 101,
+      serverId: SERVER_A,
       workspaceId: "workspace-a",
       browserId: "browser-a",
     });
@@ -279,6 +318,7 @@ describe("PaseoBrowserWebviewRegistry", () => {
 
     registry.setWorkspaceActiveBrowser({
       hostWebContentsId: 101,
+      serverId: SERVER_A,
       workspaceId: "workspace-a",
       browserId: "browser-a",
     });
@@ -297,6 +337,7 @@ describe("PaseoBrowserWebviewRegistry", () => {
 
     registry.setWorkspaceActiveBrowser({
       hostWebContentsId: 101,
+      serverId: SERVER_A,
       workspaceId: "workspace-a",
       browserId: "browser-a",
     });
@@ -335,5 +376,83 @@ describe("PaseoBrowserWebviewRegistry", () => {
     registry.unregisterWebContents(22);
 
     expect(registry.hasBrowserInOtherHostWindow(101, "browser-a")).toBe(false);
+  });
+
+  it("isolates tabs and active browser selections that share a workspaceId on different servers", () => {
+    const registry = new PaseoBrowserWebviewRegistry();
+
+    registry.registerWebContents({
+      webContentsId: 11,
+      browserId: "browser-a",
+      hostWebContentsId: 101,
+    });
+    registry.registerWorkspace({ browserId: "browser-a", serverId: SERVER_A, workspaceId: "ws-1" });
+    registry.setWorkspaceActiveBrowser({
+      hostWebContentsId: 101,
+      serverId: SERVER_A,
+      workspaceId: "ws-1",
+      browserId: "browser-a",
+    });
+
+    registry.registerWebContents({
+      webContentsId: 22,
+      browserId: "browser-b",
+      hostWebContentsId: 101,
+    });
+    registry.registerWorkspace({ browserId: "browser-b", serverId: SERVER_B, workspaceId: "ws-1" });
+    registry.setWorkspaceActiveBrowser({
+      hostWebContentsId: 101,
+      serverId: SERVER_B,
+      workspaceId: "ws-1",
+      browserId: "browser-b",
+    });
+
+    expect(
+      registry.listBrowserIdsForWorkspace({ serverId: SERVER_A, workspaceId: "ws-1" }),
+    ).toEqual(["browser-a"]);
+    expect(
+      registry.listBrowserIdsForWorkspace({ serverId: SERVER_B, workspaceId: "ws-1" }),
+    ).toEqual(["browser-b"]);
+    expect(
+      registry.getActiveBrowserIdForWorkspaceInHostWindow(101, {
+        serverId: SERVER_A,
+        workspaceId: "ws-1",
+      }),
+    ).toBe("browser-a");
+    expect(
+      registry.getActiveBrowserIdForWorkspaceInHostWindow(101, {
+        serverId: SERVER_B,
+        workspaceId: "ws-1",
+      }),
+    ).toBe("browser-b");
+  });
+
+  it("does not allow setWorkspaceActiveBrowser to reassign a tab to a different scope", () => {
+    const registry = new PaseoBrowserWebviewRegistry();
+
+    registry.registerWebContents({
+      webContentsId: 11,
+      browserId: "browser-a",
+      hostWebContentsId: 101,
+    });
+    registry.registerWorkspace({ browserId: "browser-a", serverId: SERVER_A, workspaceId: "ws-1" });
+
+    registry.setWorkspaceActiveBrowser({
+      hostWebContentsId: 101,
+      serverId: SERVER_B,
+      workspaceId: "ws-1",
+      browserId: "browser-a",
+    });
+
+    expect(registry.getScope("browser-a")).toEqual({
+      serverId: SERVER_A,
+      workspaceId: "ws-1",
+    });
+    expect(
+      registry.getActiveBrowserIdForWorkspaceInHostWindow(101, {
+        serverId: SERVER_B,
+        workspaceId: "ws-1",
+      }),
+    ).toBeNull();
   });
 });

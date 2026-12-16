@@ -1,17 +1,24 @@
 import { basename } from "node:path";
 
+import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
+
 import { isPaseoOwnedWorktreeCwd } from "../../utils/worktree.js";
 import {
-  archiveByScope,
   resolveWorkspaceIdAtPath,
+  type ArchivedWorkspaceResult,
   type ArchiveDependencies,
   type ArchiveScope,
 } from "../workspace-archive-service.js";
+import {
+  createWorkspaceArchive,
+  formatArchiveWarningsSummary,
+  type WorkspaceArchive,
+} from "../workspace-archive/index.js";
 import type {
   CreatePaseoWorktreeInput,
   CreatePaseoWorktreeResult,
 } from "../paseo-worktree-service.js";
-import { toWorktreeWireError, type WorktreeWireError } from "../worktree-errors.js";
+import { toWireError, type WireError } from "../wire-error.js";
 import type { WorkspaceGitService, WorkspaceGitWorktreeInfo } from "../workspace-git-service.js";
 
 export interface ListPaseoWorktreesCommandDependencies {
@@ -57,7 +64,7 @@ export type CreatePaseoWorktreeCommandResult<Result extends CreatePaseoWorktreeR
     }
   | {
       ok: false;
-      error: WorktreeWireError;
+      error: WireError;
       cause: unknown;
     };
 
@@ -80,7 +87,7 @@ export async function createPaseoWorktreeCommand<Result extends CreatePaseoWorkt
   } catch (error) {
     return {
       ok: false,
-      error: toWorktreeWireError(error),
+      error: toWireError(error),
       cause: error,
     };
   }
@@ -92,8 +99,9 @@ export interface ArchiveCommandDependencies extends Omit<
 > {
   workspaceGitService: Pick<
     WorkspaceGitService,
-    "getSnapshot" | "listWorktrees" | "invalidateWorktrees"
+    "listWorktrees" | "invalidateWorktrees" | "scheduleRefreshForCwd"
   >;
+  workspaceArchive?: WorkspaceArchive;
 }
 
 export interface ArchiveCommandInput {
@@ -104,17 +112,21 @@ export interface ArchiveCommandInput {
   branchName?: string;
   workspaceId?: string;
   scope?: ArchiveScope["kind"];
+  force?: boolean;
+  // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15 once client floor >= v0.22.0.
+  skipBuiltInChecks?: boolean;
 }
 
 export type ArchiveCommandResult =
-  | {
+  | ({
       ok: true;
       removedAgents: string[];
-    }
+    } & Pick<ArchivedWorkspaceResult, "removedDirectory" | "directoryLeftBehind">)
   | {
       ok: false;
       code: "NOT_ALLOWED";
       message: string;
+      warnings?: WorkspaceArchiveWarning[];
       removedAgents: [];
     };
 
@@ -129,6 +141,8 @@ export async function archiveCommand(
     worktreesRoot: dependencies.paseoWorktreesBaseRoot,
   });
 
+  const workspaceArchive = dependencies.workspaceArchive ?? createWorkspaceArchive(dependencies);
+
   if (scope === "worktree") {
     if (!ownership.allowed) {
       return {
@@ -139,14 +153,27 @@ export async function archiveCommand(
       };
     }
 
-    const result = await archiveByScope(dependencies, {
+    const result = await workspaceArchive.archive({
       scope: { kind: "worktree", targetPath },
+      force: input.force,
       requestId: input.requestId,
+      skipBuiltInChecks: input.skipBuiltInChecks,
     });
+    if (result.status === "blocked") {
+      return {
+        ok: false,
+        code: "NOT_ALLOWED",
+        message: formatArchiveWarningsSummary(result.warnings),
+        warnings: result.warnings,
+        removedAgents: [],
+      };
+    }
 
     return {
       ok: true,
       removedAgents: result.archivedAgentIds,
+      removedDirectory: result.removedDirectory,
+      directoryLeftBehind: result.directoryLeftBehind,
     };
   }
 
@@ -161,17 +188,31 @@ export async function archiveCommand(
     return {
       ok: true,
       removedAgents: [],
+      removedDirectory: false,
     };
   }
 
-  const result = await archiveByScope(dependencies, {
+  const result = await workspaceArchive.archive({
     scope: { kind: "workspace", workspaceId },
+    force: input.force,
     requestId: input.requestId,
+    skipBuiltInChecks: input.skipBuiltInChecks,
   });
+  if (result.status === "blocked") {
+    return {
+      ok: false,
+      code: "NOT_ALLOWED",
+      message: formatArchiveWarningsSummary(result.warnings),
+      warnings: result.warnings,
+      removedAgents: [],
+    };
+  }
 
   return {
     ok: true,
     removedAgents: result.archivedAgentIds,
+    removedDirectory: result.removedDirectory,
+    directoryLeftBehind: result.directoryLeftBehind,
   };
 }
 

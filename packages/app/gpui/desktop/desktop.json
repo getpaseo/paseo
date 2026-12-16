@@ -1,0 +1,12 @@
+{
+  "identifier": "sh.paseo.gpui",
+  "icon": "../../../desktop/assets/icon.png",
+  "window": {
+    "title": "Paseo",
+    "width": 1200,
+    "height": 800,
+    "titleBar": "hidden",
+    "menuBar": false
+  },
+  "bundle": { "macos": { "minimumSystemVersion": "15.0" } }
+}
