@@ -942,14 +942,10 @@ export const ru: TranslationResources = {
         openUrl: "Открыть URL туннеля",
         copyUrl: "Скопировать URL туннеля",
         stop: "Остановить туннель",
-        loadingProviders: "Проверка провайдеров туннелей...",
-        noProviders: "Нет доступных провайдеров туннелей.",
         providersLoadFailed: "Не удалось загрузить провайдеров туннелей.",
-        retry: "Повторить",
         openFailed: "Не удалось открыть туннель для {{scriptName}}",
         stopFailed: "Не удалось остановить туннель для {{scriptName}}",
         errorFallback: "Ошибка туннеля.",
-        unavailable: "Недоступно",
       },
       states: {
         exitCode: "Код выхода: {{code}}",
@@ -3983,6 +3979,12 @@ export const ru: TranslationResources = {
       switch: "открыть",
       cancel: "отмена",
     },
+  },
+  tunnels: {
+    unavailable: "Недоступно",
+    loadingProviders: "Проверка провайдеров туннелей...",
+    noProviders: "Нет доступных провайдеров туннелей.",
+    retry: "Повторить",
   },
   mcpServer: mcpServer.ru,
 };

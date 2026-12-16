@@ -939,14 +939,10 @@ export const ar: TranslationResources = {
         openUrl: "فتح رابط النفق",
         copyUrl: "نسخ رابط النفق",
         stop: "إيقاف النفق",
-        loadingProviders: "جارٍ التحقق من مزوّدي الأنفاق...",
-        noProviders: "لا يوجد مزوّدو أنفاق متاحون.",
         providersLoadFailed: "فشل تحميل مزوّدي الأنفاق.",
-        retry: "إعادة المحاولة",
         openFailed: "فشل فتح النفق لـ {{scriptName}}",
         stopFailed: "فشل إيقاف النفق لـ {{scriptName}}",
         errorFallback: "فشل النفق.",
-        unavailable: "غير متاح",
       },
       states: {
         exitCode: "الخروج من{{code}}",
@@ -3963,6 +3959,12 @@ export const ar: TranslationResources = {
       switch: "تبديل",
       cancel: "إلغاء",
     },
+  },
+  tunnels: {
+    unavailable: "غير متاح",
+    loadingProviders: "جارٍ التحقق من مزوّدي الأنفاق...",
+    noProviders: "لا يوجد مزوّدو أنفاق متاحون.",
+    retry: "إعادة المحاولة",
   },
   mcpServer: mcpServer.ar,
 };

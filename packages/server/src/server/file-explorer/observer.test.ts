@@ -1,7 +1,8 @@
-import { mkdtemp, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { isPlatform } from "../../test-utils/platform.js";
 import { FileObserver, type FileObserverDependencies } from "./observer.js";
 
 class ObservationControls implements FileObserverDependencies {
@@ -168,4 +169,42 @@ describe("FileObserver", () => {
     expect(updates).toEqual(["missing"]);
     subscription.unsubscribe();
   });
+
+  // POSIX-only: Windows locks an actively watched directory against rename.
+  test.skipIf(isPlatform("win32"))(
+    "reattaches watcher and publishes updates when the watched directory is renamed and recreated",
+    async () => {
+      const parent = await mkdtemp(path.join(os.tmpdir(), "paseo-file-observer-replace-"));
+      roots.push(parent);
+      const root = path.join(parent, "repo");
+      const moved = path.join(parent, "repo-old");
+      await mkdir(root);
+      await writeFile(path.join(root, "file.txt"), "v1", "utf8");
+
+      const observer = new FileObserver();
+      let latestVersion: { status: string; size?: number | null } | null = null;
+      const subscription = await observer.subscribe({ cwd: root, path: "file.txt" }, (version) => {
+        latestVersion = { status: version.status, size: version.size };
+      });
+
+      try {
+        await rename(root, moved);
+        await mkdir(root);
+        await writeFile(path.join(root, "file.txt"), "replaced-content", "utf8");
+
+        await expect
+          .poll(() => latestVersion, { timeout: 3_000 })
+          .toEqual({ status: "ready", size: 16 });
+
+        // Subsequent edits in the recreated directory are also observed by the reattached watcher.
+        await writeFile(path.join(root, "file.txt"), "subsequent-edit-in-new-dir", "utf8");
+        await expect
+          .poll(() => latestVersion, { timeout: 3_000 })
+          .toEqual({ status: "ready", size: 26 });
+      } finally {
+        subscription.unsubscribe();
+        observer.dispose();
+      }
+    },
+  );
 });

@@ -1596,11 +1596,34 @@ describe("createGitLabService", () => {
     );
   });
 
-  it("surfaces non-JSON glab stdout as a GlabCommandError", async () => {
-    const { service } = makeService(() => ok("not json at all"));
-    await expect(service.getPullRequest({ cwd: "/repo", number: 1 })).rejects.toBeInstanceOf(
-      GlabCommandError,
+  it("identifies the invalid MR list field after glab succeeds", async () => {
+    const { service } = makeService(() =>
+      ok(JSON.stringify([{ ...OPEN_MR, references: "private value" }])),
     );
+    await expect(
+      service.getCurrentPullRequestStatus({ cwd: "/repo", headRef: OPEN_MR.source_branch }),
+    ).rejects.toMatchObject({
+      name: "GlabCommandError",
+      message: "Could not read glab response: unexpected value at [0].references",
+    });
+  });
+
+  it("distinguishes malformed output from a failed glab command", async () => {
+    const { service } = makeService(() => ok("not json at all"));
+    await expect(service.getPullRequest({ cwd: "/repo", number: 1 })).rejects.toMatchObject({
+      name: "GlabCommandError",
+      message: "Could not read glab response: invalid JSON",
+    });
+  });
+
+  it("keeps the command failure message when glab exits unsuccessfully", async () => {
+    const { service } = makeService(() => {
+      throw { code: 1, stderr: "command failed" };
+    });
+    await expect(service.getPullRequest({ cwd: "/repo", number: 1 })).rejects.toMatchObject({
+      message: "GitLab CLI command failed: glab mr view 1 -F json",
+      exitCode: 1,
+    });
   });
 
   it("surfaces schema-mismatched glab JSON as a GlabCommandError", async () => {

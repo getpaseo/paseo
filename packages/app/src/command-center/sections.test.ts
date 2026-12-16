@@ -8,13 +8,15 @@ import type {
   CommandCenterShowAllResult,
   CommandCenterWorkspaceResult,
 } from "./results";
-import { COMMAND_CENTER_LIST_METRICS } from "./list-metrics";
+import { getCommandCenterListMetrics } from "./list-metrics";
 import { projectCommandCenterRows } from "./results";
 import { buildCommandCenterSections } from "./sections";
 import type { CommandCenterTab } from "./tabs";
 import { projectSearchContributions } from "./project-results";
 import type { ProjectHostEntry, ProjectSummary } from "@/utils/projects";
 import { createWorkspaceRanker } from "./workspace-search";
+
+const metrics = getCommandCenterListMetrics(14, false);
 
 function workspace(
   id: string,
@@ -165,7 +167,7 @@ function listed(
     files: [file],
     titles: TITLES,
   });
-  return projectCommandCenterRows(sections, COMMAND_CENTER_LIST_METRICS.desktop).rows.map((row) =>
+  return projectCommandCenterRows(sections, metrics).rows.map((row) =>
     row.kind === "section" ? `# ${row.title ?? ""}` : row.key,
   );
 }
@@ -500,7 +502,7 @@ describe("command center archived previews", () => {
         files: [],
         titles: TITLES,
       }),
-      COMMAND_CENTER_LIST_METRICS.desktop,
+      metrics,
     );
     const height = (key: string) => projected.rows.find((row) => row.key === key)?.height;
     const top = (key: string) => projected.offsets[projected.rows.findIndex((r) => r.key === key)];
@@ -663,11 +665,11 @@ describe("command center archived tab", () => {
         files: [],
         titles: TITLES,
       }),
-      COMMAND_CENTER_LIST_METRICS.desktop,
+      metrics,
     );
     const agentRow = projected.rows.find((row) => row.key === "archived-agent:server:a1");
     const workspaceRow = projected.rows.find((row) => row.key === "workspace:server:export");
-    expect(agentRow?.height).toBe(COMMAND_CENTER_LIST_METRICS.desktop.twoLineRow);
-    expect(workspaceRow?.height).toBe(COMMAND_CENTER_LIST_METRICS.desktop.twoLineRow);
+    expect(agentRow?.height).toBe(metrics.twoLineRow);
+    expect(workspaceRow?.height).toBe(metrics.twoLineRow);
   });
 });
