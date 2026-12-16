@@ -56,6 +56,17 @@ function getEffectiveTarget(state: MobilePanelMotionState): MobilePanelView {
   return lastPending ? lastPending.target : state.target;
 }
 
+export function isMobilePanelGestureCurrent(
+  state: MobilePanelMotionState,
+  startedRevision: number,
+): boolean {
+  "worklet";
+  return (
+    getEffectiveRevision(state) === startedRevision &&
+    state.gesture?.startedRevision === startedRevision
+  );
+}
+
 function getMobilePanelSide(
   origin: MobilePanelView,
   destination: MobilePanelView,
@@ -319,17 +330,6 @@ export function canBeginMobilePanelGesture(input: {
     !input.state.gesture &&
     input.state.motionTarget === input.origin &&
     isPositionOnPanelSide(input.origin, input.destination, input.position)
-  );
-}
-
-export function isMobilePanelGestureCurrent(
-  state: MobilePanelMotionState,
-  startedRevision: number,
-): boolean {
-  "worklet";
-  return (
-    getEffectiveRevision(state) === startedRevision &&
-    state.gesture?.startedRevision === startedRevision
   );
 }
 
