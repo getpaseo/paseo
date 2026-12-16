@@ -254,8 +254,7 @@ export function createAntigravityProvider(): ProviderRegistration {
     label: "Antigravity",
     description: "Antigravity CLI on your host",
     icon: "icon.svg",
-    // Skills leave the model's context when this launch turns off slash-command and skill expansion.
-    command: ["agy", "acp", "--disable-slash-commands"],
+    command: ["agy", "acp"],
     acpOptions: {
       // agy 1.5.14 lists thinking options for the selected model only, and none for Orchestrator.
       perModelThinkingOptions: true,

@@ -78,6 +78,14 @@ describe("studioPromptForOpen", () => {
   });
 
   test("keeps working when no bundled copy is readable", () => {
+    expect(
+      resolveStudioSkillsDir(moduleUrl, { exists: () => false, cwd: "/nonexistent" }),
+    ).toBeNull();
+    expect(
+      resolveStudioSkillsDir(undefined as unknown as string, {
+        cwd: repositorySkills.replace(/\/skills$/, ""),
+      }),
+    ).toBe(repositorySkills);
     expect(resolveStudioSkillsDir(moduleUrl, { exists: () => false })).toBeNull();
     expect(buildDirectorPrompt(null)).toContain("<Paseo skills>/video-studio/SKILL.md");
     expect(buildWorkerPrompt(null)).toContain("studio_report_result");

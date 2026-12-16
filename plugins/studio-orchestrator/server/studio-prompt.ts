@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** Marks instructions this plugin appends, so a repeated open never injects them twice. */
 export const STUDIO_PROMPT_MARKER = "[Paseo Video Studio]";
@@ -27,23 +28,51 @@ const EXTERNAL_SKILL_RULE = [
 const VIDEO_TOOLS =
   "video_check_scene, video_extract_keyframes, video_render_scene, video_assemble, video_tts_breezeblue, video_tts_list_voices";
 
+function resolveModuleDir(moduleUrl?: string): string | null {
+  if (typeof moduleUrl === "string" && moduleUrl.length > 0) {
+    if (moduleUrl.startsWith("file:")) {
+      try {
+        return path.dirname(fileURLToPath(moduleUrl));
+      } catch {
+        return null;
+      }
+    }
+    return path.dirname(moduleUrl);
+  }
+  if (typeof __dirname === "string" && __dirname.length > 0) {
+    return __dirname;
+  }
+  return null;
+}
+
 /**
  * The `skills/` tree bundled next to the daemon. The server copies it to `dist/server/skills` and
  * the packaged desktop app ships nothing, so the candidates cover a compiled daemon, the compiled
- * Studio plugin, the source tree in tests, and a desktop install under the Paseo home.
+ * Studio plugin, the source tree in tests, CJS-bundled plugins (where `import.meta.url` is empty),
+ * and a desktop install under the Paseo home.
  */
 export function resolveStudioSkillsDir(
   moduleUrl: string = import.meta.url,
-  options: { env?: NodeJS.ProcessEnv; exists?: (file: string) => boolean } = {},
+  options: { env?: NodeJS.ProcessEnv; exists?: (file: string) => boolean; cwd?: string } = {},
 ): string | null {
-  const moduleDir = path.dirname(new URL(moduleUrl).pathname);
+  const moduleDir = resolveModuleDir(moduleUrl);
   const env = options.env ?? process.env;
   const exists = options.exists ?? existsSync;
+  const cwd = options.cwd ?? process.cwd();
   const rawHome = env.PASEO_HOME ?? "~/.paseo";
   const paseoHome = rawHome.startsWith("~") ? path.join(os.homedir(), rawHome.slice(1)) : rawHome;
   const candidates = [
-    path.resolve(moduleDir, "..", "..", "skills"),
-    path.resolve(moduleDir, "..", "..", "..", "skills"),
+    ...(moduleDir
+      ? [
+          path.resolve(moduleDir, "..", "..", "skills"),
+          path.resolve(moduleDir, "..", "..", "..", "skills"),
+          path.resolve(moduleDir, "..", "..", "..", "..", "skills"),
+        ]
+      : []),
+    path.resolve(cwd, "skills"),
+    path.resolve(cwd, "..", "..", "skills"),
+    path.resolve(cwd, "dist", "server", "skills"),
+    path.resolve(cwd, "packages", "server", "dist", "server", "skills"),
     path.join(paseoHome, "skills"),
   ];
   return (

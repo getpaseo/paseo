@@ -30,7 +30,7 @@ async function launchAgent(source: string) {
 
 it("uses clean agy acp command without --disable-telemetry and on_demand catalog refresh", () => {
   const provider = createAntigravityProvider();
-  expect(provider.command).toEqual(["agy", "acp", "--disable-slash-commands"]);
+  expect(provider.command).toEqual(["agy", "acp"]);
   expect(provider.catalogRefresh).toBe("on_demand");
 });
 
@@ -1157,7 +1157,7 @@ child.on("exit", (code) => process.exit(code ?? 1));
       .toMatchObject({ type: "session.ready" });
     const launched = JSON.parse(await readFile(record, "utf8"));
     expect(launched).toEqual({
-      argv: [record, process.execPath, agentScript, "acp", "--disable-slash-commands"],
+      argv: [record, process.execPath, agentScript, "acp"],
       hook: "final",
     });
   } finally {

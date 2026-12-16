@@ -3181,8 +3181,8 @@ describe("Codex app-server provider", () => {
         expect(input.args.slice(0, 3)).toEqual(["--profile", "x", "app-server"]);
         // The host's skills are turned off by path; the exact list depends on this machine.
         expect(input.args[3]).toBe("-c");
-        expect(input.args[4]).toMatch(/^skills\.config=\[/);
-        expect(input.args[4]).toContain('"enabled":false');
+        expect(input.args[4]).toMatch(/^skills\.config=\[\{path=/);
+        expect(input.args[4]).toContain("enabled=false");
         expect(input.wrap).toEqual(["/opt/sandbox/bin/run", "--profile", "a b"]);
       }
       await session.close();

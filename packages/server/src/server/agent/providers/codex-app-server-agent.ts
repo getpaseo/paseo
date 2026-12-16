@@ -8896,7 +8896,11 @@ export class CodexAppServerAgentClient implements AgentClient {
           configs.push({ path: skillPath, enabled: false });
       }
     }
-    return configs.length > 0 ? ["-c", `skills.config=${JSON.stringify(configs)}`] : [];
+    if (configs.length === 0) return [];
+    const tomlSequence = `[${configs
+      .map((entry) => `{path=${JSON.stringify(entry.path)},enabled=false}`)
+      .join(",")}]`;
+    return ["-c", `skills.config=${tomlSequence}`];
   }
 
   private async prepareAppServerSpawn(options: {
