@@ -1,10 +1,11 @@
 import type { Logger } from "pino";
 
-import type { AgentProvider } from "./agent-sdk-types.js";
+import type { AgentProvider, AgentSessionConfig } from "./agent-sdk-types.js";
 import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import {
   buildConfigOverrides,
+  buildSessionConfig,
   extractAttention,
   extractTimestamps,
   isStoredAgentProviderAvailable,
@@ -60,6 +61,42 @@ export async function loadAgentHistory(
   if (!record) throw new AgentNotFoundError(agentId);
   if (await deps.agentManager.hasStoredHistory(agentId)) {
     return { kind: "stored", record };
+  }
+  return { kind: "live", agent: await ensureAgentLoaded(agentId, deps) };
+}
+
+/** Where an agent's slash commands are listed from. */
+export type AgentCommandsSource =
+  | { kind: "live"; agent: ManagedAgent }
+  | { kind: "draft"; config: AgentSessionConfig };
+
+/**
+ * Resolves an agent for listing its slash commands. A loaded agent answers from its session. An
+ * unloaded one runs the close barriers and the pending provider-switch reconcile, then lists
+ * through a short-lived draft session built from the repaired record, so an idle chat does not
+ * start its provider process. Archived agents are not listable (null). Records with no model or
+ * with a launch env are resumed instead, since the draft path cannot carry either.
+ */
+export async function loadAgentCommands(
+  agentId: string,
+  deps: EnsureAgentLoadedDeps,
+): Promise<AgentCommandsSource | null> {
+  const live = deps.agentManager.getAgent(agentId);
+  if (!live) {
+    await deps.agentManager.waitForAgentClose?.(agentId);
+    await deps.agentManager.reconcilePendingProviderSwitch?.(agentId);
+  }
+  // Read the record even when loaded: a timeline read loads an archived agent for history, and
+  // listing its commands would start the provider process.
+  const record = await deps.agentStorage.get(agentId);
+  if (record?.archivedAt) return null;
+  if (live && !record) return { kind: "live", agent: live };
+  if (!record) return null;
+  if (!live && !record.launchEnv) {
+    const config = buildSessionConfig(record, {
+      validProviders: deps.validProviders ?? deps.agentManager.getRegisteredProviderIds(),
+    });
+    if (config?.model) return { kind: "draft", config };
   }
   return { kind: "live", agent: await ensureAgentLoaded(agentId, deps) };
 }
