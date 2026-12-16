@@ -709,7 +709,6 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
       return true;
     }
     const { titleKey, logLabel } = BULK_CLOSE_PROMPTS[prompt];
-    const client = ports.getClient(serverId);
 
     const groups = classifyBulkClosableTabs(tabsToClose, (agentId) =>
       getAgentClosePolicy(serverId, agentId).policy.kind === "layout-only"
@@ -818,7 +817,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     const totalBatchAgents = archivedAgentIds.size;
 
     closeBulkWorkspaceTabs({
-      client,
+      client: ports.getClient(serverId),
       groups,
       closeLayoutTabs: (targets) => {
         removeTabsBatch(workspaceKey, serverId, targets);

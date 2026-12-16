@@ -145,6 +145,7 @@ describe("workspace bulk close helpers", () => {
         },
       },
       closeLayoutTabs,
+      archiveAgentBatch: vi.fn(),
       warn,
       logLabel: "others",
     });

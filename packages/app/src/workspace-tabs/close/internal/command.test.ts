@@ -120,6 +120,7 @@ let activeReplica: AgentDirectoryReplica | null = null;
 
 function setup() {
   const daemon = createFakeDaemon();
+  let currentDaemon = daemon;
   const dialog = createFakeDialog();
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -131,7 +132,9 @@ function setup() {
   }> = [];
   const queryClient = new QueryClient();
   let connected = true;
-  useSessionStore.getState().updateSessionClient(SERVER_ID, daemon as unknown as DaemonClient);
+  useSessionStore
+    .getState()
+    .updateSessionClient(SERVER_ID, currentDaemon as unknown as DaemonClient);
   const replica = new AgentDirectoryReplica(SERVER_ID, () => undefined);
   activeReplica = replica;
   const directoryPort: AgentArchiveDirectoryPort = {
@@ -145,9 +148,9 @@ function setup() {
   };
   const reconciler = createAgentArchiveReconciler({
     getDirectory: (serverId) => (serverId === SERVER_ID ? directoryPort : undefined),
-    getClient: () => (connected ? (daemon as unknown as DaemonClient) : null),
+    getClient: () => (connected ? (currentDaemon as unknown as DaemonClient) : null),
     isConnected: () => connected,
-    getServerInfo: () => ({ features: { unarchiveAgent: daemon.supportsUnarchiveAgent } }),
+    getServerInfo: () => ({ features: { unarchiveAgent: currentDaemon.supportsUnarchiveAgent } }),
   });
   replica.setObservedChangeListener((agentIds) =>
     reconciler.onObservedAgentsChanged(SERVER_ID, agentIds),
@@ -156,7 +159,7 @@ function setup() {
     confirm: dialog.confirm,
     reportError: (message) => errors.push(message),
     reportWarning: (message) => warnings.push(message),
-    getClient: () => (connected ? (daemon as unknown as DaemonClient) : null),
+    getClient: () => (connected ? (currentDaemon as unknown as DaemonClient) : null),
     isConnected: () => connected,
     setAgentArchiveDesired: (serverId, agentId, desired, options) =>
       reconciler.setDesired(serverId, agentId, desired, options),
@@ -183,6 +186,13 @@ function setup() {
     reconciler,
     disconnect: () => {
       connected = false;
+    },
+    switchDaemon: () => {
+      currentDaemon = createFakeDaemon();
+      useSessionStore
+        .getState()
+        .updateSessionClient(SERVER_ID, currentDaemon as unknown as DaemonClient);
+      return currentDaemon;
     },
   };
 }
@@ -662,6 +672,37 @@ describe("closing a pane", () => {
         { agentIds: [], terminalIds: ["t-race-1"] },
       ]);
     });
+    expect(mainTabIds()).toEqual([stayTab]);
+  });
+
+  it("reads the current client after confirmation when connections switch during bulk close", async () => {
+    const { closeTabs, dialog, daemon, replica, switchDaemon } = setup();
+    seedAgent("a-switch-1", {}, replica);
+    const stayTab = open({ kind: "file", path: "src/stays.ts" });
+    const agentTab = open({ kind: "agent", agentId: "a-switch-1" });
+    const terminalTab = open({ kind: "terminal", terminalId: "t-switch-1" });
+
+    let resolveDialog!: (confirmed: boolean) => void;
+    dialog.answer(
+      new Promise<boolean>((resolve) => {
+        resolveDialog = resolve;
+      }),
+    );
+
+    const closePromise = closeTabs(WORKSPACE_KEY, [agentTab, terminalTab], "others");
+    await vi.waitFor(() => expect(dialog.prompts).toHaveLength(1));
+
+    const switchedDaemon = switchDaemon();
+    resolveDialog(true);
+    await expect(closePromise).resolves.toBe(true);
+
+    await vi.waitFor(() => {
+      expect(switchedDaemon.requests).toEqual([
+        ["closeItems", { agentIds: ["a-switch-1"], terminalIds: [] }],
+        ["closeItems", { agentIds: [], terminalIds: ["t-switch-1"] }],
+      ]);
+    });
+    expect(daemon.requests).toEqual([]);
     expect(mainTabIds()).toEqual([stayTab]);
   });
 });
