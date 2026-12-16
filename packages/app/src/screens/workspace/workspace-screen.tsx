@@ -1183,6 +1183,16 @@ function resolveCenterColumnChromeState(input: {
   return { corners, floating, headerMode };
 }
 
+function useHoveredCloseTabKey(uiTabs: readonly WorkspaceTab[]) {
+  const [hoveredCloseTabKey, setHoveredCloseTabKey] = useState<string | null>(null);
+  const hasHoveredCloseTab =
+    hoveredCloseTabKey !== null && uiTabs.some((tab) => tab.tabId === hoveredCloseTabKey);
+  if (hoveredCloseTabKey !== null && !hasHoveredCloseTab) {
+    setHoveredCloseTabKey(null);
+  }
+  return [hasHoveredCloseTab ? hoveredCloseTabKey : null, setHoveredCloseTabKey] as const;
+}
+
 function WorkspaceScreenContent({
   workspace,
   model,
@@ -1820,14 +1830,7 @@ function WorkspaceScreenContent({
     handleOpenFileFromChat(request.location, parentTabId);
   });
 
-  const [hoveredCloseTabKey, setHoveredCloseTabKey] = useState<string | null>(null);
-  const effectiveHoveredCloseTabKey = useMemo(
-    () =>
-      hoveredCloseTabKey !== null && uiTabs.some((tab) => tab.tabId === hoveredCloseTabKey)
-        ? hoveredCloseTabKey
-        : null,
-    [hoveredCloseTabKey, uiTabs],
-  );
+  const [effectiveHoveredCloseTabKey, setHoveredCloseTabKey] = useHoveredCloseTabKey(uiTabs);
   const { handleRenameTab, renamingTab, handleRenameModalSubmit, handleRenameModalClose } =
     useWorkspaceTabRename({
       client,
@@ -3005,6 +3008,7 @@ function WorkspaceScreenContent({
     isPaneRouteFocused,
     uiTabs,
     effectiveHoveredCloseTabKey,
+    setHoveredCloseTabKey,
     closingTabIds,
     handleCopyResumeCommand,
     handleCopyAgentId,
@@ -3090,6 +3094,7 @@ function WorkspaceScreenContent({
     isRouteFocused,
     desktopTabRowItems,
     workspace,
+    setHoveredCloseTabKey,
     commands,
     handleCopyResumeCommand,
     handleCopyAgentId,
@@ -3161,6 +3166,7 @@ function WorkspaceScreenContent({
     effectivePaneFocusSuspended,
     closingTabIds,
     effectiveHoveredCloseTabKey,
+    setHoveredCloseTabKey,
     handleCopyResumeCommand,
     handleCopyAgentId,
     handleCopyTerminalId,
