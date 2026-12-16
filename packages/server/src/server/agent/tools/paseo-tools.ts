@@ -3107,12 +3107,12 @@ function createToolCatalog(
         modeId: settings?.modeId,
         featurePatch: settings?.features,
       });
-      if (
+      const hasRuntimeSettings =
         settings?.modeId !== undefined ||
         settings?.model !== undefined ||
         settings?.thinkingOptionId !== undefined ||
-        settings?.features
-      ) {
+        Boolean(settings?.features);
+      if (hasRuntimeSettings) {
         await loadAgentForSettings(agentId);
       }
       if (settings?.modeId !== undefined) {
