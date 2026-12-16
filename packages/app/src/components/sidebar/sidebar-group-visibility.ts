@@ -77,6 +77,8 @@ export function partitionSidebarGroupRows<Item, Row, Order>(args: {
   listTestID: string;
   moreTestID: string;
   leadingListTestID?: string;
+  /** Show every row with no "Show more" cut, as a search does: a match must not hide. */
+  unlimited?: boolean;
 }): SidebarRowVisibility<Row, Order> {
   const {
     items,
@@ -88,6 +90,7 @@ export function partitionSidebarGroupRows<Item, Row, Order>(args: {
     listTestID,
     moreTestID,
     leadingListTestID,
+    unlimited = false,
   } = args;
 
   if (collapsed) {
@@ -103,7 +106,8 @@ export function partitionSidebarGroupRows<Item, Row, Order>(args: {
     };
   }
 
-  const limit = policy.kind === "pinned" ? 20 : 7;
+  const defaultLimit = policy.kind === "pinned" ? 20 : 7;
+  const limit = unlimited ? Number.POSITIVE_INFINITY : defaultLimit;
   const allItems: Row[] = [];
   const baselineItems: Row[] = [];
   const overflowItems: Row[] = [];

@@ -58,6 +58,7 @@ import {
   useSidebarRowShortcut,
   useSidebarWorkspaceEntry,
 } from "./model-provider";
+import { openMatchedAgent } from "./open-search-target";
 import { useSidebarWorkspaceSwitch } from "./sidebar-workspace-switch-context";
 import type { SidebarRowPlacement } from "./types";
 
@@ -112,7 +113,7 @@ function SidebarWorkspaceRowBound({
   reserveIdleStatusIndicatorSpace: boolean;
   isDragging: boolean;
 }) {
-  const { hostBadge, project, canPin } = row;
+  const { hostBadge, project, canPin, matchedAgent } = row;
   const leadingProjectName = project?.name ?? null;
   const leadingProjectIconDataUri = project?.icon ?? null;
 
@@ -120,12 +121,22 @@ function SidebarWorkspaceRowBound({
   const { t } = useTranslation();
   const toast = useToast();
   const { openWorkspace } = useSidebarWorkspaceSwitch();
+  const isCompactLayout = useIsCompactFormFactor();
   const [isHidingWorkspace, setIsHidingWorkspace] = useState(false);
   const rename = useSidebarWorkspaceRename(workspace);
 
   const handleOpen = useCallback(() => {
+    if (matchedAgent) {
+      openMatchedAgent({
+        serverId: workspace.serverId,
+        workspaceId: workspace.workspaceId,
+        agent: matchedAgent,
+        isCompact: isCompactLayout,
+      });
+      return;
+    }
     openWorkspace({ serverId: workspace.serverId, workspaceId: workspace.workspaceId });
-  }, [openWorkspace, workspace.serverId, workspace.workspaceId]);
+  }, [isCompactLayout, matchedAgent, openWorkspace, workspace.serverId, workspace.workspaceId]);
 
   const redirectAfterArchive = useCallback(() => {
     redirectIfArchivingActiveWorkspace({
@@ -217,6 +228,7 @@ function SidebarWorkspaceRowBound({
         isPinned={isPinned}
         onTogglePin={onTogglePin}
         reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
+        matchedAgent={matchedAgent}
         drag={drag}
         isDragging={isDragging}
         dragHandleProps={dragHandleProps}
@@ -249,6 +261,7 @@ interface SidebarWorkspaceRowInnerProps {
   isPinned?: boolean;
   onTogglePin?: () => void;
   reserveIdleStatusIndicatorSpace?: boolean;
+  matchedAgent?: SidebarRowPlacement["matchedAgent"];
   drag?: () => void;
   isDragging: boolean;
   dragHandleProps?: DraggableListDragHandleProps;
@@ -277,6 +290,7 @@ function SidebarWorkspaceRowInner({
   isPinned,
   onTogglePin,
   reserveIdleStatusIndicatorSpace = true,
+  matchedAgent = null,
   drag,
   isDragging,
   dragHandleProps,
@@ -435,6 +449,7 @@ function SidebarWorkspaceRowInner({
                 showShortcutBadge={showShortcutBadge}
                 reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
                 titleEditor={titleEditor}
+                matchedAgent={matchedAgent}
               >
                 {renderSlot ? (
                   <SidebarWorkspaceActionSlot

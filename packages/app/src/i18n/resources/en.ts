@@ -1409,6 +1409,11 @@ export const en = {
         all: "All projects",
       },
     },
+    search: {
+      placeholder: "Filter workspaces...",
+      accessibilityLabel: "Filter workspaces and agents",
+      clear: "Clear filter",
+    },
     filterEmpty: {
       title: "No workspaces match",
       clear: "Clear filters",

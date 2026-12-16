@@ -7,7 +7,9 @@ import CircleAlert from "lucide-react-native/icons/circle-alert";
 import Folder from "lucide-react-native/icons/folder";
 import FolderGit2 from "lucide-react-native/icons/folder-git-2";
 import Monitor from "lucide-react-native/icons/monitor";
+import type { CommandCenterWorkspaceAgent } from "@/command-center/results";
 import { archivedMarkStyles, archivedRowRecedes } from "@/components/archived-mark";
+import { useProviderIcon } from "@/components/provider-icons";
 import { bySizing } from "@/components/ui/control-geometry";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ProjectStatusIndicator } from "@/components/sidebar/project-leading-visual";
@@ -227,6 +229,7 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   showShortcutBadge = false,
   reserveIdleStatusIndicatorSpace = true,
   titleEditor = null,
+  matchedAgent = null,
   children,
 }: {
   workspace: SidebarWorkspaceRowSubject;
@@ -252,6 +255,8 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
   reserveIdleStatusIndicatorSpace?: boolean;
   /** Takes the title's place, in a box exactly one title line tall, while renaming in place. */
   titleEditor?: ReactNode;
+  /** The agent that matched an active sidebar search better than the workspace's own text. */
+  matchedAgent?: CommandCenterWorkspaceAgent | null;
   children?: ReactNode;
 }) {
   const {
@@ -317,6 +322,9 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
               labels={labels}
               workspace={workspace}
             />
+            {matchedAgent ? (
+              <MatchedAgentRowLine agent={matchedAgent} serverId={workspace.serverId} />
+            ) : null}
           </View>
         </View>
       </View>
@@ -328,6 +336,31 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
     </View>
   );
 });
+
+/** The agent a sidebar search matched, drawn as the row's last line like Command Center's. */
+function MatchedAgentRowLine({
+  agent,
+  serverId,
+}: {
+  agent: CommandCenterWorkspaceAgent;
+  serverId: string;
+}) {
+  const ProviderIcon = useProviderIcon(agent.provider, serverId);
+  const Icon = useMemo(
+    () => withUnistyles(ProviderIcon, foregroundMutedColorMapping),
+    [ProviderIcon],
+  );
+  return (
+    <View style={styles.matchedAgentRow} testID="sidebar-workspace-matched-agent">
+      <View style={styles.matchedAgentIcon} aria-hidden>
+        <Icon size={12} />
+      </View>
+      <Text style={styles.matchedAgentText} numberOfLines={1}>
+        {agent.title}
+      </Text>
+    </View>
+  );
+}
 
 /** How the row's state weighs its title, leading visual and meta line. */
 function useRowTextStyles({
@@ -922,5 +955,26 @@ const styles = StyleSheet.create((theme) => ({
   statusDotAttention: {
     backgroundColor: getStatusDotColor({ theme, bucket: "attention" }) ?? undefined,
     borderColor: theme.colors.surface0,
+  },
+  matchedAgentRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    marginTop: theme.spacing[0.5],
+    minWidth: 0,
+  },
+  matchedAgentIcon: {
+    width: 12,
+    height: 12,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  matchedAgentText: {
+    flex: 1,
+    minWidth: 0,
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    lineHeight: 16,
   },
 }));
