@@ -60,9 +60,11 @@ function isAmbiguousPromptFailure(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith("Timeout waiting for message");
 }
 export interface HostOperationContext extends PaseoToolExecutionContext {
-  isSubscribedToRemoteAgent?: (resolvedAgentId: string) => boolean;
-  /** Whether the calling agent's provider can steer; the remote host cannot see the caller. */
-  callerCanSteer?: boolean;
+  /** The calling agent as the remote host cannot see it; absent for callers with no agent. */
+  remoteCaller?: {
+    canSteer: boolean;
+    isSubscribed: (resolvedAgentId: string) => boolean;
+  };
 }
 export type HostOperation = (
   input: Record<string, unknown>,
@@ -486,12 +488,12 @@ export function createHostResolver(input: {
                 if (isAmbiguousPromptFailure(error)) throw error;
                 throw new HostOperationRejectedError(error);
               });
-            const subscribed = input.callerAgentId
-              ? (context.isSubscribedToRemoteAgent?.(agentId) ?? false)
-              : false;
-            const subscriptionGuidance = subscribed
-              ? `You are subscribed to this agent and will be notified when it settles, errors, needs input, or closes while active. ${describeSubscribedUpdates(context.callerCanSteer ?? true)}`
-              : "You are not subscribed to this agent and will not be notified automatically. Call subscribe_agent if you want lifecycle updates.";
+            const remoteCaller = input.callerAgentId ? context.remoteCaller : undefined;
+            const subscribed = remoteCaller?.isSubscribed(agentId) ?? false;
+            const subscriptionGuidance =
+              remoteCaller && subscribed
+                ? `You are subscribed to this agent and will be notified when it settles, errors, needs input, or closes while active. ${describeSubscribedUpdates(remoteCaller.canSteer)}`
+                : "You are not subscribed to this agent and will not be notified automatically. Call subscribe_agent if you want lifecycle updates.";
             // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after
             // 2027-05-22 once connected-host floor >= v0.17.2. Older hosts return no guidance.
             const queuedGuidance = input.callerAgentId

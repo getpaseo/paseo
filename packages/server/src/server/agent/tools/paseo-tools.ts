@@ -976,13 +976,15 @@ function createToolCatalog(
           name === "send_agent_prompt" && destination !== options.serverId && callerAgentId
             ? {
                 ...context,
-                callerCanSteer: agentManager.canSteer(callerAgentId),
-                isSubscribedToRemoteAgent: (resolvedAgentId: string) =>
-                  options.agentSubscriptions?.().isSubscribed({
-                    subscriberAgentId: callerAgentId,
-                    targetAgentId: resolvedAgentId,
-                    targetServerId: destination,
-                  }) ?? false,
+                remoteCaller: {
+                  canSteer: agentManager.canSteer(callerAgentId),
+                  isSubscribed: (resolvedAgentId: string) =>
+                    options.agentSubscriptions?.().isSubscribed({
+                      subscriberAgentId: callerAgentId,
+                      targetAgentId: resolvedAgentId,
+                      targetServerId: destination,
+                    }) ?? false,
+                },
               }
             : context;
         try {

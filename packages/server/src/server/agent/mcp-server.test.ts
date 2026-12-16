@@ -3780,10 +3780,7 @@ describe("create_agent MCP tool", () => {
     },
   );
 
-  it.each([
-    { callerCanSteer: true, expected: "Do not poll for status", forbidden: "current turn ends" },
-    { callerCanSteer: false, expected: "current turn ends", forbidden: "Do not poll for status" },
-  ])(
+  it.each(subscribedCallerCases)(
     "send_agent_prompt to a connected host tells a subscribed caller who can steer: $callerCanSteer how to wait",
     async ({ callerCanSteer, expected, forbidden }) => {
       const { agentManager, agentStorage, spies } = createTestDeps();
