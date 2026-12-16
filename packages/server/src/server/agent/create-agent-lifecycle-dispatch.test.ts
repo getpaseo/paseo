@@ -8,6 +8,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { ForgeService } from "../../services/forge-service.js";
 import { createWorktree } from "../../utils/worktree.js";
 import { WorkspaceAutomationBlockedError } from "../workspace-automation-gate.js";
+import { createTestProjectConfigStore } from "../../test-utils/project-config-store.js";
 import { createWorkspaceArchive } from "../workspace-archive/index.js";
 import type { WorkspaceGitService } from "../workspace-git-service.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
@@ -128,6 +129,7 @@ async function createUntrustedWorktreeFixture(slug: string, markerName: string) 
       getSnapshot: vi.fn(async () => null),
       invalidateWorktrees: () => {},
     } as unknown as WorkspaceGitService,
+    projectConfigStore: createTestProjectConfigStore(),
     findWorkspaceIdForCwd: async () => workspace.workspaceId,
     listActiveWorkspaces: async () => activeWorkspaces.filter((w) => !archived.has(w.workspaceId)),
     archiveWorkspaceRecord: async (id) => {

@@ -930,14 +930,10 @@ export const ptBR: TranslationResources = {
         openUrl: "Abrir URL do túnel",
         copyUrl: "Copiar URL do túnel",
         stop: "Parar túnel",
-        loadingProviders: "Verificando provedores de túnel...",
-        noProviders: "Nenhum provedor de túnel disponível.",
         providersLoadFailed: "Falha ao carregar provedores de túnel.",
-        retry: "Tentar novamente",
         openFailed: "Falha ao abrir túnel para {{scriptName}}",
         stopFailed: "Falha ao parar túnel para {{scriptName}}",
         errorFallback: "Falha no túnel.",
-        unavailable: "Indisponível",
       },
       states: {
         exitCode: "saída {{code}}",
@@ -3958,6 +3954,12 @@ export const ptBR: TranslationResources = {
       switch: "abrir",
       cancel: "cancelar",
     },
+  },
+  tunnels: {
+    unavailable: "Indisponível",
+    loadingProviders: "Verificando provedores de túnel...",
+    noProviders: "Nenhum provedor de túnel disponível.",
+    retry: "Tentar novamente",
   },
   mcpServer: mcpServer["pt-BR"],
 };

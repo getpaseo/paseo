@@ -165,6 +165,45 @@ test("dirty worktree non-forced archive blocks capable client with zero mutation
   }
 }, 30_000);
 
+test("a main checkout whose Git directory lives elsewhere is a local checkout, not a worktree (#13508)", async () => {
+  const normalRepo = createGitRepo();
+  const tempRoot = makeTempDir("archive-safety-separate-");
+  const separateRepo = path.join(tempRoot, "repo");
+  execFileSync(
+    "git",
+    [
+      "init",
+      "-b",
+      "main",
+      `--separate-git-dir=${path.join(tempRoot, "repo-gitdir")}`,
+      separateRepo,
+    ],
+    { stdio: "pipe" },
+  );
+  execFileSync("git", ["config", "user.email", "test@getpaseo.local"], {
+    cwd: separateRepo,
+    stdio: "pipe",
+  });
+  execFileSync("git", ["config", "user.name", "Paseo Test"], { cwd: separateRepo, stdio: "pipe" });
+  execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "initial"], {
+    cwd: separateRepo,
+    stdio: "pipe",
+  });
+  const capable = await connectCapableClient();
+  try {
+    // The app asks for the dirty-worktree archive confirmation only for workspaces of kind "worktree".
+    const kinds: string[] = [];
+    for (const repo of [normalRepo, separateRepo]) {
+      const created = await capable.createWorkspace({ source: { kind: "directory", path: repo } });
+      expect(created.error).toBeNull();
+      kinds.push(created.workspace!.workspaceKind);
+    }
+    expect(kinds).toEqual(["local_checkout", "local_checkout"]);
+  } finally {
+    await capable.close();
+  }
+}, 30_000);
+
 test("workspace.archive.inspect evaluates shared worktree disposal against the inspected set", async () => {
   const repoDir = createGitRepo();
   const capable = await connectCapableClient();

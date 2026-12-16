@@ -8,6 +8,7 @@ import { createAgentMessageDeliveryStub } from "./test-utils/session-stubs.js";
 import {
   createMessageReceiptsStub,
   createTestCreationService,
+  createTestProjectConfigResources,
 } from "./test-utils/session-stubs.js";
 import { execFileSync } from "node:child_process";
 import {
@@ -29,8 +30,12 @@ import { z } from "zod";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { createTestLogger } from "../test-utils/test-logger.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { Session } from "./session.js";
 import type { SessionOptions } from "./session.js";
+import { ProjectIconStore } from "../utils/project-custom-icon.js";
+import { getProjectIcon } from "../utils/project-icon.js";
+import { readFile } from "node:fs/promises";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import type { AgentUpdatesService } from "./session/agent-updates/agent-updates-service.js";
 import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
@@ -585,6 +590,7 @@ function createSessionForWorkspaceTests(
     agentManager?: { [K in keyof SessionOptions["agentManager"]]?: unknown };
     agentStorage?: { [K in keyof SessionOptions["agentStorage"]]?: unknown };
     projectRegistry?: SessionOptions["projectRegistry"];
+    projectIconStore?: ProjectIconStore;
     workspaceRegistry?: SessionOptions["workspaceRegistry"];
     github?: ForgeService;
     paseoHome?: string;
@@ -668,6 +674,7 @@ function createSessionForWorkspaceTests(
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       appVersion: options.appVersion ?? null,
@@ -707,6 +714,12 @@ function createSessionForWorkspaceTests(
         upsert: async () => {},
         ...options.agentStorage,
       }),
+      projectIconStore:
+        options.projectIconStore ??
+        new ProjectIconStore({
+          paseoHome: options.paseoHome ?? "/tmp/paseo-test",
+          worktreesRoot: options.worktreesRoot,
+        }),
       projectRegistry: options.projectRegistry ?? {
         initialize: async () => {},
         existsOnDisk: async () => true,
@@ -751,6 +764,7 @@ function createSessionForWorkspaceTests(
         workspaceRegistry,
         workspaceGitService,
         providerSnapshotManager,
+        projectConfigStore: createTestProjectConfigStore(),
         readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
         gitMutation: { notifyGitMutation: async () => {} },
         emitWorkspaceUpdateForCwd: async () => {},
@@ -1033,6 +1047,7 @@ test("create_agent_request keeps requested child cwd when grouped under an exist
         messageReceipts: createMessageReceiptsStub(),
         agentMessages: createAgentMessageDeliveryStub(),
         creationService: createTestCreationService(),
+        ...createTestProjectConfigResources(),
         clientId: "test-client",
         serverId: "test-server",
         permissions: OWNER_PERMISSIONS,
@@ -1042,6 +1057,7 @@ test("create_agent_request keeps requested child cwd when grouped under an exist
         downloadTokenStore: asDownloadTokenStore(),
         pushNotifications: asPushNotifications(),
         paseoHome: path.join(workdir, "paseo-home"),
+        projectIconStore: new ProjectIconStore({ paseoHome: path.join(workdir, "paseo-home") }),
         agentManager,
         agentStorage,
         projectRegistry,
@@ -1189,6 +1205,7 @@ test("create_agent_request launches from an exact subdirectory in a created work
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       appVersion: null,
@@ -1197,6 +1214,7 @@ test("create_agent_request launches from an exact subdirectory in a created work
       downloadTokenStore: asDownloadTokenStore(),
       pushNotifications: asPushNotifications(),
       paseoHome: path.join(workdir, "paseo-home"),
+      projectIconStore: new ProjectIconStore({ paseoHome: path.join(workdir, "paseo-home") }),
       agentManager,
       agentStorage,
       projectRegistry,
@@ -1223,6 +1241,7 @@ test("create_agent_request launches from an exact subdirectory in a created work
         workspaceRegistry,
         workspaceGitService,
         providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+        projectConfigStore: createTestProjectConfigStore(),
         readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
         gitMutation: { notifyGitMutation: async () => {} },
         emitWorkspaceUpdateForCwd: async () => {},
@@ -1324,6 +1343,7 @@ test("create_agent_request does not title an existing workspace from the agent p
         messageReceipts: createMessageReceiptsStub(),
         agentMessages: createAgentMessageDeliveryStub(),
         creationService: createTestCreationService(),
+        ...createTestProjectConfigResources(),
         clientId: "test-client",
         permissions: OWNER_PERMISSIONS,
         appVersion: null,
@@ -1332,6 +1352,7 @@ test("create_agent_request does not title an existing workspace from the agent p
         downloadTokenStore: asDownloadTokenStore(),
         pushNotifications: asPushNotifications(),
         paseoHome: path.join(workdir, "paseo-home"),
+        projectIconStore: new ProjectIconStore({ paseoHome: path.join(workdir, "paseo-home") }),
         agentManager,
         agentStorage,
         projectRegistry,
@@ -1454,6 +1475,7 @@ test("create_agent_request does not publish the pre-prompt snapshot after the pr
         messageReceipts: createMessageReceiptsStub(),
         agentMessages: createAgentMessageDeliveryStub(),
         creationService: createTestCreationService(),
+        ...createTestProjectConfigResources(),
         clientId: "test-client",
         permissions: OWNER_PERMISSIONS,
         appVersion: null,
@@ -1464,6 +1486,7 @@ test("create_agent_request does not publish the pre-prompt snapshot after the pr
         downloadTokenStore: asDownloadTokenStore(),
         pushNotifications: asPushNotifications(),
         paseoHome: path.join(workdir, "paseo-home"),
+        projectIconStore: new ProjectIconStore({ paseoHome: path.join(workdir, "paseo-home") }),
         agentManager,
         agentStorage,
         projectRegistry,
@@ -1765,6 +1788,7 @@ test("archive emits an authoritative agent_update upsert for subscribed clients"
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       onMessage: (message) => emitted.push(message),
@@ -1772,6 +1796,7 @@ test("archive emits an authoritative agent_update upsert for subscribed clients"
       downloadTokenStore: asDownloadTokenStore(),
       pushNotifications: asPushNotifications(),
       paseoHome: "/tmp/paseo-test",
+      projectIconStore: new ProjectIconStore({ paseoHome: "/tmp/paseo-test" }),
       agentManager: asAgentManager({
         subscribe: () => () => {},
         listAgents: () => [],
@@ -2214,6 +2239,7 @@ test("close_items_request archives agents and kills terminals in one batch", asy
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       onMessage: (message) => emitted.push(message),
@@ -2221,6 +2247,7 @@ test("close_items_request archives agents and kills terminals in one batch", asy
       downloadTokenStore: asDownloadTokenStore(),
       pushNotifications: asPushNotifications(),
       paseoHome: "/tmp/paseo-test",
+      projectIconStore: new ProjectIconStore({ paseoHome: "/tmp/paseo-test" }),
       agentManager: asAgentManager({
         subscribe: () => () => {},
         listAgents: () => [],
@@ -2386,6 +2413,7 @@ test("close_items_request archives stored agents that are not currently loaded",
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       onMessage: (message) => emitted.push(message),
@@ -2393,6 +2421,7 @@ test("close_items_request archives stored agents that are not currently loaded",
       downloadTokenStore: asDownloadTokenStore(),
       pushNotifications: asPushNotifications(),
       paseoHome: "/tmp/paseo-test",
+      projectIconStore: new ProjectIconStore({ paseoHome: "/tmp/paseo-test" }),
       agentManager: asAgentManager({
         subscribe: () => () => {},
         listAgents: () => [],
@@ -2551,6 +2580,7 @@ test("close_items_request continues after an archive failure", async () => {
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       onMessage: (message) => emitted.push(message),
@@ -2558,6 +2588,7 @@ test("close_items_request continues after an archive failure", async () => {
       downloadTokenStore: asDownloadTokenStore(),
       pushNotifications: asPushNotifications(),
       paseoHome: "/tmp/paseo-test",
+      projectIconStore: new ProjectIconStore({ paseoHome: "/tmp/paseo-test" }),
       agentManager: asAgentManager({
         subscribe: () => () => {},
         listAgents: () => [],
@@ -4055,6 +4086,7 @@ test("workspace update stream keeps persisted workspace visible after agents sto
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       onMessage: (message) => emitted.push(message),
@@ -4062,6 +4094,7 @@ test("workspace update stream keeps persisted workspace visible after agents sto
       downloadTokenStore: asDownloadTokenStore(),
       pushNotifications: asPushNotifications(),
       paseoHome: "/tmp/paseo-test",
+      projectIconStore: new ProjectIconStore({ paseoHome: "/tmp/paseo-test" }),
       agentManager: asAgentManager({
         subscribe: () => () => {},
         listAgents: () => [],
@@ -9172,6 +9205,124 @@ test("project.icon.get.request drops cached daemon-state icons after setPermissi
   rmSync(tempDir, { recursive: true, force: true });
 });
 
+test("project.list.request shares daemon ProjectIconStore across sessions with 0 repeat disk scans on warm reads", async () => {
+  const tempDir = realpathSync(mkdtempSync(path.join(tmpdir(), "session-project-icon-store-")));
+  try {
+    const paseoHome = path.join(tempDir, "paseo-home");
+    const autoIconRoot = path.join(tempDir, "project-with-icon");
+    const noIconRoot = path.join(tempDir, "project-without-icon");
+    mkdirSync(path.join(autoIconRoot, "public"), { recursive: true });
+    mkdirSync(noIconRoot, { recursive: true });
+    writeFileSync(path.join(autoIconRoot, "public", "favicon.png"), ICON_PNG_1X1);
+
+    let automaticScans = 0;
+    let customReads = 0;
+    let nowMs = 1_000;
+    const projectIconStore = new ProjectIconStore({
+      paseoHome,
+      automaticIconTtlMs: 60_000,
+      now: () => nowMs,
+      loadAutomaticIcon: async (rootPath, options) => {
+        automaticScans += 1;
+        return getProjectIcon(rootPath, options);
+      },
+      readCustomIconFile: async (filePath) => {
+        customReads += 1;
+        return readFile(filePath);
+      },
+    });
+
+    const projectWithIcon = createPersistedProjectRecord({
+      projectId: "prj_auto_icon",
+      rootPath: autoIconRoot,
+      kind: "git",
+      displayName: "with-icon",
+      createdAt: "2026-07-22T12:00:00.000Z",
+      updatedAt: "2026-07-22T12:00:00.000Z",
+    });
+    const projectWithoutIcon = createPersistedProjectRecord({
+      projectId: "prj_no_icon",
+      rootPath: noIconRoot,
+      kind: "git",
+      displayName: "without-icon",
+      createdAt: "2026-07-22T12:00:00.000Z",
+      updatedAt: "2026-07-22T12:00:00.000Z",
+    });
+    const projects = new Map([
+      [projectWithIcon.projectId, projectWithIcon],
+      [projectWithoutIcon.projectId, projectWithoutIcon],
+    ]);
+
+    const sharedRegistry: Partial<SessionOptions["projectRegistry"]> = {
+      list: async () => [...projects.values()],
+      get: async (id: string) => projects.get(id) ?? null,
+      update: async (id, updater) => {
+        const current = projects.get(id);
+        if (!current) return null;
+        const updated = updater(current);
+        projects.set(id, updated);
+        return updated;
+      },
+    };
+
+    const emittedA: SessionOutboundMessage[] = [];
+    const emittedB: SessionOutboundMessage[] = [];
+    const sessionA = asTestSession(
+      createSessionForWorkspaceTests({
+        paseoHome,
+        projectIconStore,
+        onMessage: (message) => emittedA.push(message),
+      }),
+    );
+    const sessionB = asTestSession(
+      createSessionForWorkspaceTests({
+        paseoHome,
+        projectIconStore,
+        onMessage: (message) => emittedB.push(message),
+      }),
+    );
+    Object.assign(sessionA.projectRegistry, sharedRegistry);
+    Object.assign(sessionB.projectRegistry, sharedRegistry);
+    sessionA.workspaceRegistry.listAll = sessionA.workspaceRegistry.listActive = async () => [];
+    sessionB.workspaceRegistry.listAll = sessionB.workspaceRegistry.listActive = async () => [];
+
+    // First project.list on sessionA warms both automatic-icon and automatic-none entries.
+    await sessionA.handleMessage({ type: "project.list.request", requestId: "list-a-1" });
+    expect(automaticScans).toBe(2);
+
+    // Warm project.list on sessionA and sessionB perform 0 additional directory walks.
+    await sessionA.handleMessage({ type: "project.list.request", requestId: "list-a-2" });
+    await sessionB.handleMessage({ type: "project.list.request", requestId: "list-b-1" });
+    expect(automaticScans).toBe(2);
+
+    // Uploading a custom icon in sessionA immediately updates the shared store for sessionB with 0 extra reads.
+    emittedB.length = 0;
+    await sessionA.handleMessage({
+      type: "project.icon.set.request",
+      projectId: projectWithoutIcon.projectId,
+      source: { type: "upload", data: ICON_PNG_1X1.toString("base64") },
+      requestId: "set-custom-a",
+    });
+
+    await sessionB.handleMessage({ type: "project.list.request", requestId: "list-b-2" });
+    await sessionB.handleMessage({
+      type: "project.icon.get.request",
+      projectId: projectWithoutIcon.projectId,
+      requestId: "get-custom-b",
+    });
+    expect(customReads).toBe(0);
+    expect(automaticScans).toBe(2);
+    expect(findByType(emittedB, "project.icon.get.response")?.payload).toEqual({
+      projectId: projectWithoutIcon.projectId,
+      icon: { data: ICON_PNG_1X1.toString("base64"), mimeType: "image/png" },
+      error: null,
+      requestId: "get-custom-b",
+    });
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 test("project.rename.request stores customName and emits an updated workspace descriptor", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const session = asTestSession(
@@ -10383,6 +10534,7 @@ test("workspace auto-name keeps a manual title written before the scheduled titl
     },
     workspaceGitService: createNoopWorkspaceGitService(),
     providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+    projectConfigStore: createTestProjectConfigStore(),
     readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
     gitMutation: { notifyGitMutation: async () => {} },
     emitWorkspaceUpdateForCwd: async () => {},
@@ -10439,6 +10591,7 @@ test("workspace auto-name replaces the unchanged prompt title", async () => {
     },
     workspaceGitService: createNoopWorkspaceGitService(),
     providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+    projectConfigStore: createTestProjectConfigStore(),
     readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
     gitMutation: { notifyGitMutation: async () => {} },
     emitWorkspaceUpdateForCwd: async () => {},
@@ -10514,6 +10667,7 @@ test("workspace auto-name uses the backing root for a nested worktree", async ()
     },
     workspaceGitService: createNoopWorkspaceGitService(),
     providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+    projectConfigStore: createTestProjectConfigStore(),
     readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
     gitMutation: {
       notifyGitMutation: async (_cwd, reason) => {

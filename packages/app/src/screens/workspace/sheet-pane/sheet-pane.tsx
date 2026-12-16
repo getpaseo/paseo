@@ -163,11 +163,10 @@ export function SheetPane({ sheet, onClose, onBack, opener = null, isTop }: Shee
 /** A file sheet's `…` menu. */
 function SheetFileMenu({ path, onClose }: { path: string; onClose: () => void }) {
   const { t } = useTranslation();
-  const { serverId, workspaceId } = useWorkspaceRef();
-  const workspaceRoot = useWorkspaceDirectory(serverId, workspaceId) ?? "";
+  const workspace = useWorkspaceRef();
+  const workspaceRoot = useWorkspaceDirectory(workspace.serverId, workspace.workspaceId) ?? "";
   const fileActions = useWorkspaceFileActions({
-    serverId,
-    workspaceId,
+    workspace,
     workspaceRoot,
     // The sheet covers the Explorer.
     onRevealInFiles: onClose,

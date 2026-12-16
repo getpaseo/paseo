@@ -766,14 +766,13 @@ describe("panels", () => {
 
     layout.open({ panelId: "paseo/files", params: { reveal: "src/a.ts" } });
 
-    const stateKey = `workspace:${WORKSPACE_ID}`;
     await vi.waitFor(() =>
       expect(
-        useSessionStore.getState().sessions[SERVER_ID].fileExplorer.get(stateKey)
+        useSessionStore.getState().sessions[SERVER_ID].fileExplorer.get(WORKSPACE_KEY)
           ?.selectedEntryPath,
       ).toBe("src/a.ts"),
     );
-    expect(usePanelStore.getState().expandedPathsByWorkspace[stateKey]).toContain("src");
+    expect(usePanelStore.getState().expandedPathsByWorkspace[WORKSPACE_KEY]).toContain("src");
   });
 
   const rejected: PluginPanelTarget[] = [

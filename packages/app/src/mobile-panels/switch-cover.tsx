@@ -39,6 +39,7 @@ import {
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { createWorkspaceAgentVisibilitySelector } from "@/workspace-tabs/agent-visibility";
 import { selectVisibleAgentIds } from "@/screens/workspace/visible-agent-ids";
+import type { WorkspaceRef } from "@/workspace/ref";
 import { SettledPanelContext } from "./settled-panel";
 import { subscribeMobilePanelSelection } from "./selection";
 import {
@@ -256,6 +257,21 @@ export function useWorkspaceSwitchCommand(): WorkspaceSwitchCommand {
  */
 export function useWorkspaceSwitchControllerForTest(): WorkspaceSwitchController | null {
   return useContext(SwitchContext)?.controller ?? null;
+}
+
+/**
+ * Returns a stable callback that relinquishes an active workspace switch cover for `workspace`
+ * when the user acts directly inside it. Never subscribes to switch state.
+ */
+export function useRelinquishWorkspaceSwitch(): (workspace: WorkspaceRef) => void {
+  const runtime = useContext(SwitchContext);
+  const controllerRef = useRef(runtime?.controller ?? null);
+  controllerRef.current = runtime?.controller ?? null;
+  return useCallback((workspace: WorkspaceRef) => {
+    controllerRef.current
+      ?.getOpeningDestination(workspace.serverId, workspace.workspaceId)
+      ?.relinquish();
+  }, []);
 }
 
 /**

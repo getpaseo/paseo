@@ -189,7 +189,7 @@ export class CheckoutSession {
     if (!(await resolveManagedWorkspaceScopeAsync(cwd, this.paseoHome))) {
       return;
     }
-    const snapshot = await this.workspaceGitService.getSnapshot(cwd);
+    const snapshot = await this.workspaceGitService.getGitSnapshot(cwd);
     if (!snapshot.git.isGit) {
       throw new NotGitRepoError(cwd);
     }
@@ -263,7 +263,7 @@ export class CheckoutSession {
     const resolvedCwd = expandTilde(cwd);
 
     try {
-      const snapshot = await this.workspaceGitService.getSnapshot(resolvedCwd);
+      const snapshot = await this.workspaceGitService.getGitSnapshot(resolvedCwd);
       this.host.emit({
         type: "checkout_status_response",
         payload: buildCheckoutStatusPayloadFromSnapshot({
@@ -321,7 +321,7 @@ export class CheckoutSession {
     try {
       const resolvedCwd = expandTilde(cwd);
       if (await resolveManagedWorkspaceScopeAsync(resolvedCwd, this.paseoHome)) {
-        const snapshot = await this.workspaceGitService.getSnapshot(resolvedCwd);
+        const snapshot = await this.workspaceGitService.getGitSnapshot(resolvedCwd);
         if (!snapshot.git.isGit) {
           this.host.emit({
             type: "checkout.worktrees.list.response",
@@ -868,7 +868,7 @@ export class CheckoutSession {
     const { cwd, requestId } = msg;
 
     try {
-      const snapshot = await this.workspaceGitService.getSnapshot(cwd);
+      const snapshot = await this.workspaceGitService.getGitSnapshot(cwd);
       if (!snapshot.git.isGit) {
         throw new Error(`Not a git repository: ${cwd}`);
       }
@@ -931,7 +931,7 @@ export class CheckoutSession {
     try {
       await this.ensureCheckoutGitRepository(cwd);
       if (msg.requireCleanTarget ?? true) {
-        const snapshot = await this.workspaceGitService.getSnapshot(cwd);
+        const snapshot = await this.workspaceGitService.getGitSnapshot(cwd);
         if (snapshot.git.isDirty) {
           throw new Error("Working directory has uncommitted changes.");
         }
@@ -1213,7 +1213,7 @@ export class CheckoutSession {
   private async resolveCurrentPullRequest(
     cwd: string,
     operation: "merge" | "auto-merge",
-    options?: WorkspaceGitSnapshotOptions,
+    options: WorkspaceGitSnapshotOptions,
   ): Promise<CurrentWorkspacePullRequest> {
     const snapshot = await this.workspaceGitService.getSnapshot(cwd, options);
     const pullRequest = snapshot.forge.pullRequest;
@@ -1229,7 +1229,7 @@ export class CheckoutSession {
     const { cwd, requestId } = msg;
 
     try {
-      const snapshot = await this.workspaceGitService.getSnapshot(cwd);
+      const snapshot = await this.workspaceGitService.getSnapshot(cwd, { includeForge: true });
       this.host.emit({
         type: "checkout_pr_status_response",
         payload: buildCheckoutPrStatusPayloadFromSnapshot({
