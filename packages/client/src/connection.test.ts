@@ -12,6 +12,7 @@ function connection(
     browserHost?: { hostKind: string; supportedCommands: string[] };
     acknowledgeTimelineReads?: boolean;
     timelineFreshnessCheck?: boolean;
+    workspaceArchiveWarnings?: boolean;
   } = {},
 ) {
   const sent: Array<{
@@ -49,6 +50,7 @@ function connection(
                   selectiveAgentTimeline: !options.broadcasts,
                   explicitEventSubscriptions: !options.broadcasts,
                   timelineFreshnessCheck: options.timelineFreshnessCheck === true,
+                  ...(options.workspaceArchiveWarnings ? { workspaceArchiveWarnings: true } : {}),
                 },
               },
             },
@@ -148,6 +150,8 @@ test("a plain client advertises every protocol capability and no host-owned capa
       frameCodecs: _frameCodecs,
       // COMPAT(projectlessWorkspaces): opt-in in Phase 1 until Phase 2 lands app UI.
       projectlessWorkspaces: _projectlessWorkspaces,
+      // COMPAT(workspaceArchiveWarnings): opt-in in Phase 1 (CLI opts in; App opts in during Phase 2).
+      workspaceArchiveWarnings: _workspaceArchiveWarnings,
       ...protocolCapabilities
     } = CLIENT_CAPS;
     // Every new capability needs a deliberate default or a host-owned exception.
@@ -1125,5 +1129,73 @@ test("findWorkspace works across legacy pre-workspaceMultiplicity daemons", asyn
     expect(found).toMatchObject({ id: "/second", workspaceDirectory: "/second" });
   } finally {
     await h.client.close();
+  }
+});
+
+test("inspectWorkspaceArchive gates on features.workspaceArchiveWarnings", async () => {
+  const older = connection({ workspaceArchiveWarnings: false });
+  try {
+    const connecting = older.client.connect();
+    older.open();
+    await connecting;
+    const sentBefore = older.sent.length;
+    await expect(older.client.inspectWorkspaceArchive(["wks_1"])).rejects.toThrow(
+      "Update the host to inspect workspace archive warnings",
+    );
+    expect(older.sent).toHaveLength(sentBefore);
+  } finally {
+    await older.client.close();
+  }
+
+  const capable = connection({ workspaceArchiveWarnings: true });
+  try {
+    const connecting = capable.client.connect();
+    capable.open();
+    await connecting;
+    const inspecting = capable.client.inspectWorkspaceArchive(["wks_1"]);
+    const request = capable.sent.at(-1)!.message!;
+    expect(request).toMatchObject({
+      type: "workspace.archive.inspect.request",
+      workspaceIds: ["wks_1"],
+    });
+    capable.receive({
+      type: "workspace.archive.inspect.response",
+      payload: {
+        requestId: request.requestId,
+        results: [
+          {
+            workspaceId: "wks_1",
+            warnings: [
+              {
+                code: "agents.running",
+                params: { count: 1 },
+                message: "1 agent is still running and will be stopped.",
+              },
+            ],
+            error: null,
+          },
+        ],
+        error: null,
+      },
+    });
+    await expect(inspecting).resolves.toEqual({
+      requestId: request.requestId,
+      results: [
+        {
+          workspaceId: "wks_1",
+          warnings: [
+            {
+              code: "agents.running",
+              params: { count: 1 },
+              message: "1 agent is still running and will be stopped.",
+            },
+          ],
+          error: null,
+        },
+      ],
+      error: null,
+    });
+  } finally {
+    await capable.client.close();
   }
 });

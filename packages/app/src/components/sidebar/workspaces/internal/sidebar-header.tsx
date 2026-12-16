@@ -56,8 +56,11 @@ import { densityIconBox, densityIconProps } from "@/styles/density";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
 import { buildNewWorkspaceRoute, buildProjectSettingsRoute } from "@/utils/host-routes";
+import { resolveProjectCreateHost } from "@/utils/sidebar-project-row-model";
 import { getStatusDotColor } from "@/utils/status-dot-color";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
+import { useSidebarModelStores } from "./model-provider";
+import { resolveNoProjectCreateServerId } from "./projection";
 import type { CreateTarget, Fold, Header, Mark, ProjectHeaderMenu } from "./types";
 
 const ThemedExternalLink = withUnistyles(ExternalLink);
@@ -119,24 +122,31 @@ function DisplayMenuAction() {
 // One element for every render, so SidebarSectionHeader's `actions` prop keeps its identity.
 const displayMenuAction = <DisplayMenuAction />;
 
-function navigateToCreateTarget(target: CreateTarget, onBeforeCreateNavigate?: () => void): void {
+function navigateToCreateTarget(
+  target: CreateTarget,
+  activeServerId: string | null,
+  onBeforeCreateNavigate?: () => void,
+): void {
   onBeforeCreateNavigate?.();
   if (target.kind === "inProject") {
+    const host = resolveProjectCreateHost(target, activeServerId);
     router.navigate(
       buildNewWorkspaceRoute({
-        serverId: target.host.serverId,
-        sourceDirectory: target.host.iconWorkingDir,
+        serverId: host.serverId,
+        sourceDirectory: host.iconWorkingDir,
         displayName: target.displayName,
-        projectId: target.host.projectId,
+        projectId: host.projectId,
       }) as Href,
     );
     return;
   }
-  router.navigate(buildNewWorkspaceRoute({ serverId: target.serverId, noProject: true }) as Href);
+  const serverId = resolveNoProjectCreateServerId(target, activeServerId);
+  router.navigate(buildNewWorkspaceRoute({ serverId, noProject: true }) as Href);
 }
 
 export interface SidebarHeaderProps {
   header: Header;
+  peek?: boolean;
   onToggleFold: (fold: Fold) => void;
   onExpand?: () => void;
   onBeforeCreateNavigate?: () => void;
@@ -152,6 +162,7 @@ export interface SidebarHeaderProps {
  */
 export const SidebarHeader = memo(function SidebarHeader({
   header,
+  peek = false,
   onToggleFold,
   onExpand,
   onBeforeCreateNavigate,
@@ -160,7 +171,7 @@ export const SidebarHeader = memo(function SidebarHeader({
   dragHandleProps,
 }: SidebarHeaderProps) {
   if (header.level === "section") {
-    return <SectionLevelHeader header={header} onToggleFold={onToggleFold} />;
+    return <SectionLevelHeader header={header} peek={peek} onToggleFold={onToggleFold} />;
   }
   return (
     <GroupLevelHeader
@@ -177,9 +188,11 @@ export const SidebarHeader = memo(function SidebarHeader({
 
 function SectionLevelHeader({
   header,
+  peek,
   onToggleFold,
 }: {
   header: Header;
+  peek: boolean;
   onToggleFold: (fold: Fold) => void;
 }) {
   const isCompact = useIsCompactFormFactor();
@@ -194,7 +207,7 @@ function SectionLevelHeader({
       onToggle={handleToggle}
       ruled={header.ruled ?? true}
       showRule={header.showRule ?? true}
-      peek={header.peek ?? false}
+      peek={peek}
       chevron={header.chevron === "trailing" ? "trailing" : "afterTitle"}
       actions={header.displayMenu && !isCompact ? displayMenuAction : undefined}
       testID={header.testID}
@@ -498,11 +511,12 @@ function GroupHeaderBody({
   const revealsWithoutHover = useRevealsWithoutHover();
   const isTouchSizing = controlSizingForLayout(useIsCompactFormFactor()) === "touch";
 
+  const stores = useSidebarModelStores();
   const create = header.create;
   const handleCreate = useCallback(() => {
     if (!create) return;
-    navigateToCreateTarget(create, onBeforeCreateNavigate);
-  }, [create, onBeforeCreateNavigate]);
+    navigateToCreateTarget(create, stores.selectionStore.getRawServerId(), onBeforeCreateNavigate);
+  }, [create, onBeforeCreateNavigate, stores]);
 
   const showInlineChevron =
     header.chevron === "afterTitle" || (header.chevron === "adaptive" && isTouchSizing);
