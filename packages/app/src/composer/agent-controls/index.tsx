@@ -1844,6 +1844,20 @@ export function DraftAgentControls({
       handleSelectModeBeforeProfileClear,
     ],
   );
+  const selectWithProfileEnd = useCallback(
+    (provider: string, modelId: string) => {
+      if (provider === selectedProvider) {
+        handleSelectModelBeforeProfileClear(modelId);
+        return;
+      }
+      handleSelectProviderAndModelBeforeProfileClear(provider, modelId);
+    },
+    [
+      handleSelectModelBeforeProfileClear,
+      handleSelectProviderAndModelBeforeProfileClear,
+      selectedProvider,
+    ],
+  );
 
   const disabledRef = useRef(disabled);
   disabledRef.current = disabled;
@@ -1907,13 +1921,16 @@ export function DraftAgentControls({
         selectedProvider,
         selectedModelId: effectiveModelId,
         select: (provider, modelId) => {
-          onSelectProviderAndModel(provider, modelId);
+          selectWithProfileEnd(provider, modelId);
         },
       },
       thinking: {
         options: thinkingOptions,
         selectedId: selectedThinkingOptionId,
-        select: onSelectThinkingOption,
+        select: (thinkingOptionId) => {
+          handleAgentProfileUserSelection();
+          onSelectThinkingOption(thinkingOptionId);
+        },
       },
       modes: toCommandCenterModes(modeControl),
       optionControls: optionControls ?? null,
@@ -1926,9 +1943,10 @@ export function DraftAgentControls({
       agentProfiles,
       modelSelectorProviders,
       effectiveModelId,
-      onSelectProviderAndModel,
+      selectWithProfileEnd,
       thinkingOptions,
       selectedThinkingOptionId,
+      handleAgentProfileUserSelection,
       onSelectThinkingOption,
       modeControl,
       optionControls,
@@ -1951,8 +1969,8 @@ export function DraftAgentControls({
               modelSelectorProviders={modelSelectorProviders}
               modelOptions={modelOptions}
               selectedModelId={selectedModel}
-              onSelectModel={onSelectModel}
-              onSelectProviderAndModel={onSelectProviderAndModel}
+              onSelectModel={handleSelectModelBeforeProfileClear}
+              onSelectProviderAndModel={selectWithProfileEnd}
               isModelLoading={isAllModelsLoading}
               agentProfiles={agentProfiles}
               onApplyAgentProfile={agentProfiles?.applyProfile}
