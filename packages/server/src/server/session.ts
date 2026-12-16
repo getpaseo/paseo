@@ -2448,6 +2448,30 @@ export class Session {
     return update.type !== "timeline" || this.supportsSubagentTimelineItem(update.row.item, source);
   }
 
+  private projectProviderSubagentMessageForSource(
+    update: ProviderSubagentManagerEvent,
+    message: SessionOutboundMessage,
+    source?: object,
+  ): SessionOutboundMessage {
+    if (update.type !== "upsert" || update.subagent.archivedAt == null) {
+      return message;
+    }
+    const supportsArchive = source
+      ? this.supportsForSource(CLIENT_CAPS.providerSubagentArchive, source)
+      : this.supports(CLIENT_CAPS.providerSubagentArchive);
+    if (supportsArchive) {
+      return message;
+    }
+    return {
+      type: "agent.provider_subagents.update",
+      payload: {
+        kind: "remove",
+        parentAgentId: update.subagent.parentAgentId,
+        subagentId: update.subagent.id,
+      },
+    };
+  }
+
   private deliverProviderSubagentUpdate(
     update: ProviderSubagentManagerEvent,
     message: SessionOutboundMessage,
@@ -2464,7 +2488,9 @@ export class Session {
         )
       )
         continue;
-      subscription.owner.emit(message);
+      subscription.owner.emit(
+        this.projectProviderSubagentMessageForSource(update, message, subscription.owner.source),
+      );
       delivered.add(subscription.owner.source);
     }
     if (this.clientSources.size === 0 || !this.onMessageToSource) {
@@ -2472,7 +2498,7 @@ export class Session {
         this.supports(CLIENT_CAPS.providerSubagents) &&
         this.shouldDeliverProviderSubagentToSource(update, isProjectlessAgent)
       ) {
-        this.emit(message);
+        this.emit(this.projectProviderSubagentMessageForSource(update, message));
       }
       return;
     }
@@ -2484,7 +2510,10 @@ export class Session {
         !this.shouldDeliverProviderSubagentToSource(update, isProjectlessAgent, source)
       )
         continue;
-      this.onMessageToSource(source, message);
+      this.onMessageToSource(
+        source,
+        this.projectProviderSubagentMessageForSource(update, message, source),
+      );
     }
   }
 
@@ -3143,6 +3172,7 @@ export class Session {
       this.dispatchAgentObservationMessage(msg, source) ??
       this.dispatchHubExecutionMessage(msg) ??
       this.dispatchCreationMessage(msg, source) ??
+      this.dispatchAgentDiscoveryMessage(msg) ??
       this.dispatchAgentLifecycleMessage(msg) ??
       this.dispatchConfigMessage(msg, source) ??
       this.dispatchCheckoutMessage(msg) ??
@@ -3649,6 +3679,8 @@ export class Session {
         return this.handleAgentTimelineListPromptsRequest(msg, source);
       case "agent.provider_subagents.list.request":
         return this.handleProviderSubagentListRequest(msg);
+      case "agent.provider_subagents.archive.request":
+        return this.handleProviderSubagentArchiveRequest(msg);
       case "agent.background_work.list.request":
         return this.handleAgentBackgroundWorkListRequest(msg);
       case "agent.background_work.stop.request":
@@ -3729,7 +3761,7 @@ export class Session {
     }
   }
 
-  private dispatchAgentLifecycleMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+  private dispatchAgentDiscoveryMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     switch (msg.type) {
       case "fetch_agents_request":
         return this.handleFetchAgents(msg);
@@ -3739,10 +3771,19 @@ export class Session {
         return this.handleFetchRecentProviderSessions(msg);
       case "fetch_agent_request":
         return this.handleFetchAgent(msg.agentId, msg.requestId);
+      default:
+        return undefined;
+    }
+  }
+
+  private dispatchAgentLifecycleMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    switch (msg.type) {
       case "delete_agent_request":
         return this.handleDeleteAgentRequest(msg.agentId, msg.requestId);
       case "archive_agent_request":
         return this.handleArchiveAgentRequest(msg.agentId, msg.requestId);
+      case "unarchive_agent_request":
+        return this.handleUnarchiveAgentRequest(msg.agentId, msg.requestId);
       case "close_items_request":
         return this.handleCloseItemsRequest(msg);
       case "update_agent_request":
@@ -4355,7 +4396,8 @@ export class Session {
 
   private async archiveAgentForClose(
     agentId: string,
-  ): Promise<{ agentId: string; archivedAt: string }> {
+    options?: { emitWorkspaceUpdate?: boolean },
+  ): Promise<{ agentId: string; archivedAt: string; workspaceId: string | null }> {
     const { archivedAt, record: archivedRecord } = await archiveAgentCommand(
       {
         agentManager: this.agentManager,
@@ -4365,14 +4407,52 @@ export class Session {
       agentId,
     );
 
+    let workspaceId = archivedRecord?.workspaceId ?? null;
     if (archivedRecord && this.agentUpdates.hasSubscription()) {
       const payload = await this.agentUpdates.emitStoredRecord(archivedRecord);
-      if (payload.workspaceId) {
-        await this.emitWorkspaceUpdateForWorkspaceId(payload.workspaceId);
-      }
+      workspaceId = payload.workspaceId ?? workspaceId;
+    }
+    if (options?.emitWorkspaceUpdate !== false && workspaceId) {
+      await this.emitWorkspaceUpdateForWorkspaceId(workspaceId);
     }
 
-    return { agentId, archivedAt };
+    return { agentId, archivedAt, workspaceId };
+  }
+
+  private async handleUnarchiveAgentRequest(agentId: string, requestId: string): Promise<void> {
+    this.sessionLogger.info({ agentId, requestId }, `Unarchiving agent ${agentId}`);
+
+    try {
+      const didUnarchive = await unarchiveAgentState(this.agentStorage, this.agentManager, agentId);
+      const record = await this.agentStorage.get(agentId);
+      const liveAgent = this.agentManager.getAgent(agentId);
+      if (!record && !liveAgent) {
+        throw new Error(`Agent not found: ${agentId}`);
+      }
+      if (didUnarchive && record && !record.internal) {
+        await this.agentUpdates.runAfterUpdates(agentId, () => {});
+      }
+
+      this.emit({
+        type: "agent_unarchived",
+        payload: {
+          requestId,
+          agentId,
+          error: null,
+        },
+      });
+    } catch (error) {
+      const message = getErrorMessageOr(error, "Failed to unarchive agent");
+      this.sessionLogger.error({ err: error, agentId, requestId }, "Failed to unarchive agent");
+      this.emit({
+        type: "agent_unarchived",
+        payload: {
+          requestId,
+          agentId,
+          error: message,
+        },
+      });
+    }
   }
 
   private async handleDetachAgentRequest(agentId: string, requestId: string): Promise<void> {
@@ -4427,21 +4507,55 @@ export class Session {
   }
 
   private async handleCloseItemsRequest(msg: CloseItemsRequest): Promise<void> {
-    const archiveResults = await Promise.allSettled(
-      msg.agentIds.map((agentId) => this.archiveAgentForClose(agentId)),
+    const CLOSE_ITEMS_CONCURRENCY = 5;
+    const agentIds = msg.agentIds;
+    const archiveResults: Array<
+      PromiseSettledResult<{ agentId: string; archivedAt: string; workspaceId: string | null }>
+    > = Array.from({ length: agentIds.length });
+    let nextIndex = 0;
+    const workerCount = Math.min(CLOSE_ITEMS_CONCURRENCY, agentIds.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (true) {
+          const index = nextIndex;
+          nextIndex += 1;
+          if (index >= agentIds.length) break;
+          const agentId = agentIds[index];
+          try {
+            archiveResults[index] = {
+              status: "fulfilled",
+              value: await this.archiveAgentForClose(agentId, { emitWorkspaceUpdate: false }),
+            };
+          } catch (reason) {
+            archiveResults[index] = { status: "rejected", reason };
+          }
+        }
+      }),
     );
-    const agents = [];
+
+    const agents: Array<{ agentId: string; archivedAt: string }> = [];
+    const failedAgents: Array<{ agentId: string; error: string }> = [];
+    const affectedWorkspaceIds = new Set<string>();
     for (let i = 0; i < archiveResults.length; i += 1) {
       const result = archiveResults[i];
       if (result.status === "fulfilled") {
-        agents.push(result.value);
+        const { agentId, archivedAt, workspaceId } = result.value;
+        agents.push({ agentId, archivedAt });
+        if (workspaceId) {
+          affectedWorkspaceIds.add(workspaceId);
+        }
       } else {
+        const agentId = agentIds[i];
+        const error = getErrorMessageOr(result.reason, "Failed to archive agent");
         this.sessionLogger.warn(
-          { err: result.reason, agentId: msg.agentIds[i], requestId: msg.requestId },
+          { err: result.reason, agentId, requestId: msg.requestId },
           "Failed to archive agent during close_items batch",
         );
+        failedAgents.push({ agentId, error });
       }
     }
+
+    await this.emitWorkspaceUpdatesForWorkspaceIds(affectedWorkspaceIds);
 
     const terminals = [];
     for (const terminalId of msg.terminalIds) {
@@ -4463,6 +4577,7 @@ export class Session {
       type: "close_items_response",
       payload: {
         agents,
+        ...(failedAgents.length > 0 ? { failedAgents } : {}),
         terminals,
         requestId: msg.requestId,
       },
@@ -6000,8 +6115,14 @@ export class Session {
             if (refreshes.get(agentId) === started) refreshes.delete(agentId);
           });
       }
-      const { snapshot, reconciled } = await refresh;
-      await this.agentUpdates.forwardLiveAgent(this.agentManager.getAgent(agentId) ?? snapshot);
+      const { reconciled } = await refresh;
+      const liveAgent = this.agentManager.getAgent(agentId);
+      const storedRecord = await this.agentStorage.get(agentId);
+      if (liveAgent && !storedRecord?.archivedAt) {
+        await this.agentUpdates.forwardLiveAgent(liveAgent);
+      } else if (!liveAgent && storedRecord && !storedRecord.archivedAt) {
+        await this.agentUpdates.forwardStoredAgent(storedRecord);
+      }
       const timelineSize = (await this.agentManager.getTimeline(agentId)).length;
       if (requestId) {
         this.emit({
@@ -10276,7 +10397,9 @@ export class Session {
         payload: {
           requestId: msg.requestId,
           parentAgentId: msg.parentAgentId,
-          subagents: await this.agentManager.listProviderSubagents(msg.parentAgentId),
+          subagents: await this.agentManager.listProviderSubagents(msg.parentAgentId, {
+            includeArchived: msg.includeArchived === true,
+          }),
           error: null,
         },
       });
@@ -10287,6 +10410,42 @@ export class Session {
           requestId: msg.requestId,
           parentAgentId: msg.parentAgentId,
           subagents: [],
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  private async handleProviderSubagentArchiveRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.provider_subagents.archive.request" }>,
+  ): Promise<void> {
+    try {
+      await this.loadProviderSubagentParent(msg.parentAgentId);
+      const { archived, skippedIds } = await this.agentManager.archiveProviderSubagents(
+        msg.parentAgentId,
+        {
+          ...(msg.subagentIds !== undefined ? { subagentIds: msg.subagentIds } : {}),
+          ...(msg.parentSubagentId !== undefined ? { parentSubagentId: msg.parentSubagentId } : {}),
+        },
+      );
+      this.emit({
+        type: "agent.provider_subagents.archive.response",
+        payload: {
+          requestId: msg.requestId,
+          parentAgentId: msg.parentAgentId,
+          archived,
+          skippedIds,
+          error: null,
+        },
+      });
+    } catch (error) {
+      this.emit({
+        type: "agent.provider_subagents.archive.response",
+        payload: {
+          requestId: msg.requestId,
+          parentAgentId: msg.parentAgentId,
+          archived: [],
+          skippedIds: [],
           error: error instanceof Error ? error.message : String(error),
         },
       });
@@ -10587,6 +10746,7 @@ export class Session {
             window: timeline.window,
             hasOlder: supportsProjection && timeline.hasOlder,
             hasNewer: supportsProjection && timeline.hasNewer,
+            descriptor,
             rows: supportsProjection
               ? rows.map((row) => ({
                   item: row.item,
@@ -10628,6 +10788,7 @@ export class Session {
             window: { minSeq: 0, maxSeq: 0, nextSeq: 0 },
             hasOlder: false,
             hasNewer: false,
+            descriptor: null,
             rows: [],
             error: error instanceof Error ? error.message : String(error),
           },

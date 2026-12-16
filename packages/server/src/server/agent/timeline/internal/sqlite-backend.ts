@@ -414,6 +414,27 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     });
   }
 
+  updateChildren<T>(
+    agentId: string,
+    update: (children: readonly TimelineChild[]) => {
+      updates: ReadonlyArray<{ subagentId: string; descriptor: ProviderSubagentDescriptor }>;
+      result: T;
+    },
+  ): T {
+    return this.database.write((sql) => {
+      const { updates, result } = update(listChildren(sql, agentId));
+      for (const entry of updates) {
+        sql.run(
+          "UPDATE timeline_scopes SET descriptor = ? WHERE agent_id = ? AND subagent_id = ?",
+          JSON.stringify(entry.descriptor),
+          agentId,
+          entry.subagentId,
+        );
+      }
+      return result;
+    });
+  }
+
   attachProviderMessageId(
     scope: TimelineScope,
     clientMessageId: string,

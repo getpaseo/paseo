@@ -7846,4 +7846,179 @@ describe("session agent_update and agent_stream ordering", () => {
       rmSync(receiptDir, { recursive: true, force: true });
     }
   });
+
+  test("handleRefreshAgentRequest does not overwrite an intervening archive with a stale pre-archive snapshot", async () => {
+    const messages: SessionOutboundMessage[] = [];
+    const cwd = "/tmp/paseo-refresh-archive-race";
+    const workspaceId = "ws-refresh-race";
+    const project = createPersistedProjectRecord({
+      projectId: cwd,
+      rootPath: cwd,
+      kind: "non_git",
+      displayName: "repo",
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T09:00:00.000Z",
+    });
+    const workspace = createPersistedWorkspaceRecord({
+      workspaceId,
+      projectId: cwd,
+      cwd,
+      kind: "directory",
+      displayName: "repo",
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T09:00:00.000Z",
+    });
+
+    let storedRecord: StoredAgentRecord = {
+      id: "agent-refresh-race",
+      provider: "codex",
+      cwd,
+      workspaceId,
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      lastActivityAt: "2026-12-01T10:00:00.000Z",
+      lastUserMessageAt: null,
+      title: "Race Test",
+      labels: {},
+      lastStatus: "idle",
+      lastModeId: null,
+      config: { provider: "codex", cwd },
+      persistence: { provider: "codex", sessionId: "thread-race" },
+      requiresAttention: false,
+      attentionReason: null,
+      attentionTimestamp: null,
+      archivedAt: null,
+    };
+
+    const providers = createProviderSnapshotManagerStub();
+    providers.listRegisteredProviderIds.mockReturnValue(["codex"]);
+
+    const preArchiveSnapshot = {
+      id: storedRecord.id,
+      provider: "codex",
+      cwd,
+      workspaceId,
+      session: null,
+      capabilities: {
+        supportsStreaming: true,
+        supportsSessionPersistence: true,
+        supportsDynamicModes: false,
+        supportsMcpServers: false,
+        supportsReasoningStream: false,
+        supportsToolInvocations: false,
+      },
+      config: { provider: "codex", cwd },
+      lifecycle: "idle",
+      createdAt: new Date(storedRecord.createdAt),
+      updatedAt: new Date("2026-12-01T10:00:01.000Z"),
+      availableModes: [],
+      currentModeId: null,
+      pendingPermissions: new Map(),
+      persistence: storedRecord.persistence,
+      lastUserMessageAt: null,
+      labels: {},
+      attention: { requiresAttention: false },
+      internal: false,
+      background: false,
+    };
+
+    let liveAgent: typeof preArchiveSnapshot | null = preArchiveSnapshot;
+    let releaseReconcile!: () => void;
+    const reconcileGate = new Promise<void>((resolve) => {
+      releaseReconcile = resolve;
+    });
+    let markEnteredReconcile!: () => void;
+    const enteredReconcile = new Promise<void>((resolve) => {
+      markEnteredReconcile = resolve;
+    });
+
+    const session = createSessionForTest({
+      messages,
+      providerSnapshotManager: providers.manager,
+      agentManager: {
+        effectiveOptionsFor: () => ({}),
+        waitForAgentClose: async () => undefined,
+        reconcilePendingProviderSwitch: async () => undefined,
+        resumeAgentFromPersistence: async () => preArchiveSnapshot,
+        getAgent: (id: string) => (id === storedRecord.id ? liveAgent : null),
+        hasStoredHistory: async () => true,
+        reloadAgentSession: async () => preArchiveSnapshot,
+        reconcileProviderHistory: async () => {
+          markEnteredReconcile();
+          await reconcileGate;
+          return { kind: "unchanged" };
+        },
+        getTimeline: async () => [],
+        archiveAgentForClient: async (_agentId: string) => {
+          const archivedAt = "2026-12-01T10:05:00.000Z";
+          liveAgent = null;
+          storedRecord = {
+            ...storedRecord,
+            lastStatus: "closed",
+            archivedAt,
+            updatedAt: archivedAt,
+          };
+          return { archivedAt };
+        },
+        unarchiveSnapshot: async () => false,
+        notifyAgentState: () => {},
+        cancelAgentRun: async () => ({ status: "not_running" }),
+        hasInFlightRun: () => false,
+        getRegisteredProviderIds: () => ["codex"],
+      },
+      agentStorage: {
+        get: async (id: string) => (id === storedRecord.id ? storedRecord : null),
+        upsert: async (record: StoredAgentRecord) => {
+          storedRecord = record;
+        },
+        listAll: async () => [storedRecord],
+      },
+      workspaceRegistry: { get: async (id: string) => (id === workspaceId ? workspace : null) },
+      projectRegistry: { get: async (id: string) => (id === cwd ? project : null) },
+    });
+
+    try {
+      session.updateClientCapabilities({ all_providers: true });
+      await session.handleMessage({
+        type: "fetch_agents_request",
+        requestId: "sub-all",
+        filter: { includeArchived: true },
+        subscribe: { subscriptionId: "sub-all" },
+      });
+      messages.length = 0;
+
+      const refreshPromise = session.handleMessage({
+        type: "refresh_agent_request",
+        agentId: storedRecord.id,
+        requestId: "req-refresh",
+      });
+
+      await enteredReconcile;
+      await session.handleMessage({
+        type: "archive_agent_request",
+        agentId: storedRecord.id,
+        requestId: "req-archive",
+      });
+
+      releaseReconcile();
+      await refreshPromise;
+
+      expect(findByType(messages, "rpc_error")).toBeUndefined();
+      expect(
+        messages.find((m) => m.type === "status" && m.payload.status === "agent_refreshed"),
+      ).toBeDefined();
+
+      const agentUpserts = messages
+        .filter((m) => m.type === "agent_update" && m.payload.kind === "upsert")
+        .map((m) => {
+          if (m.type !== "agent_update" || m.payload.kind !== "upsert")
+            throw new Error("unreachable");
+          return { status: m.payload.agent.status, archivedAt: m.payload.agent.archivedAt };
+        });
+
+      expect(agentUpserts).toEqual([{ status: "closed", archivedAt: "2026-12-01T10:05:00.000Z" }]);
+    } finally {
+      await session.cleanup();
+    }
+  });
 });

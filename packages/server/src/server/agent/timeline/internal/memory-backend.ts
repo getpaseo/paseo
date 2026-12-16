@@ -122,6 +122,22 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     this.requireState(scope).descriptor = { ...descriptor };
   }
 
+  updateChildren<T>(
+    agentId: string,
+    update: (children: readonly TimelineChild[]) => {
+      updates: ReadonlyArray<{ subagentId: string; descriptor: ProviderSubagentDescriptor }>;
+      result: T;
+    },
+  ): T {
+    const { updates, result } = update(this.children(agentId));
+    for (const entry of updates) {
+      const scope: TimelineScope = { agentId, subagentId: entry.subagentId };
+      if (!this.states.has(scopeKey(scope))) this.create(scope, {});
+      this.requireState(scope).descriptor = { ...entry.descriptor };
+    }
+    return result;
+  }
+
   head(scope: TimelineScope): TimelineHead | null {
     const state = this.states.get(scopeKey(scope));
     return state ? this.describe(state) : null;

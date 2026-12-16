@@ -307,6 +307,19 @@ export class AgentTimeline {
     });
   }
 
+  /** Atomically updates matching non-retired children under `agentId` in a single commit. */
+  updateChildren<T>(
+    agentId: string,
+    update: (children: readonly TimelineChild[]) => {
+      updates: ReadonlyArray<{ subagentId: string; descriptor: ProviderSubagentDescriptor }>;
+      result: T;
+    },
+  ): Promise<T> {
+    return this.run({ agentId }, () =>
+      this.backendFor({ agentId }).updateChildren(agentId, update),
+    );
+  }
+
   /** Appends to a child's history, creating the child when absent. A retired child resolves null. */
   recordChildEntries(
     scope: TimelineScope,

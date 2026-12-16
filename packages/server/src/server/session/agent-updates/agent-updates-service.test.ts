@@ -917,3 +917,37 @@ test("keeps projectless agents matching workspace title or branch in live query 
     }),
   ]);
 });
+
+test("serializes emitStoredRecord behind an in-flight forwardLiveAgent via liveAgentUpdateTails", async () => {
+  const h = buildHarness();
+  h.service.beginSubscription({ subscriptionId: "sub", filter: { includeArchived: false } });
+  h.service.flushBootstrapped("sub", { snapshotAgentIds: ["a"] });
+
+  const livePayload = makeAgentPayload({
+    id: "a",
+    workspaceId: "ws-1",
+    status: "idle",
+    archivedAt: null,
+  });
+  const archivedPayload = makeAgentPayload({
+    id: "a",
+    workspaceId: "ws-1",
+    status: "closed",
+    archivedAt: "2026-03-02T00:00:00.000Z",
+  });
+  h.register(archivedPayload);
+
+  const slowLiveEnrich = deferred<AgentSnapshotPayload>();
+  h.queuePayloadBuilds(slowLiveEnrich.promise);
+
+  const liveUpdate = h.service.forwardLiveAgent(h.managed("a"));
+  const archiveEmit = h.service.emitStoredRecord(h.stored("a"));
+
+  slowLiveEnrich.resolve(livePayload);
+  await Promise.all([liveUpdate, archiveEmit]);
+
+  expect(h.agentUpdates()).toEqual([
+    { kind: "upsert", agent: livePayload, project: makeProject() },
+    { kind: "remove", agentId: "a" },
+  ]);
+});

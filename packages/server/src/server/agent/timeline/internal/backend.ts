@@ -191,6 +191,14 @@ export interface AgentTimelineBackend {
   child(scope: TimelineScope): MaybePromise<TimelineChild | null>;
   /** Stores a child's descriptor, creating its scope when absent. */
   setChild(scope: TimelineScope, descriptor: ProviderSubagentDescriptor): MaybePromise<void>;
+  /** Atomically reads and updates matching non-retired children in one commit. */
+  updateChildren<T>(
+    agentId: string,
+    update: (children: readonly TimelineChild[]) => {
+      updates: ReadonlyArray<{ subagentId: string; descriptor: ProviderSubagentDescriptor }>;
+      result: T;
+    },
+  ): MaybePromise<T>;
   attachProviderMessageId(
     scope: TimelineScope,
     clientMessageId: string,
