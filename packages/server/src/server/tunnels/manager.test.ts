@@ -254,6 +254,7 @@ describe("TunnelManager", () => {
 
   it("ends a tunnel the host closes in the closed state, even after a recoverable error", async () => {
     const manager = new TunnelManager();
+    let reportError: (() => void) | null = null;
     manager.registerProvider(
       createFakeProvider({
         id: "flaky",
@@ -261,8 +262,9 @@ describe("TunnelManager", () => {
         onOpen(_exposureId, _target, callbacks) {
           queueMicrotask(() => {
             callbacks.onEvent({ type: "ready", url: "https://flaky.example.test" });
-            callbacks.onEvent({ type: "error", message: "lost edge", recoverable: true });
           });
+          reportError = () =>
+            callbacks.onEvent({ type: "error", message: "lost edge", recoverable: true });
           return {
             async close() {
               callbacks.onEvent({ type: "closed", reason: "requested" });
@@ -276,7 +278,7 @@ describe("TunnelManager", () => {
     manager.subscribe((event) => events.push(event));
 
     await manager.expose({ id: "exp-flaky", providerId: "flaky", host: "127.0.0.1", port: 80 });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    reportError?.();
     await manager.close("exp-flaky");
 
     const states = events

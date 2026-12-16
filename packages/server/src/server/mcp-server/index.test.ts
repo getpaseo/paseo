@@ -253,7 +253,7 @@ describe("PaseoMcpServer", () => {
     );
     expect(connecting.tunnel).toMatchObject({ providerId: "fake", state: "connecting" });
 
-    const failed = nextStatus((status) => status.tunnel?.state !== "connecting");
+    const failed = nextStatus((status) => status.tunnel?.state === "error");
     failOpen();
     const status = await failed;
     expect(status.tunnel).toEqual({
@@ -295,7 +295,7 @@ describe("PaseoMcpServer", () => {
     const ephemeralUrl = `http://127.0.0.1:${openedPort}/mcp`;
     expect((await fetch(ephemeralUrl, { method: "POST" })).status).toBe(401);
 
-    const failed = nextStatus((status) => status.tunnel?.state !== "ready");
+    const failed = nextStatus((status) => status.tunnel?.state === "error");
     triggerClose("tunnel exited");
     const status = await failed;
     expect(status.tunnel).toMatchObject({ state: "error", error: "tunnel exited" });
@@ -311,6 +311,46 @@ describe("PaseoMcpServer", () => {
         }
       })
       .toBe("closed");
+  });
+
+  test("configuring the same provider again reopens a live tunnel that reports an error", async () => {
+    const opened: number[] = [];
+    let reportError!: () => void;
+    tunnels.registerProvider({
+      id: "fake",
+      pluginId: "fake-plugin",
+      label: "Fake",
+      status: async () => ({ status: "available" }),
+      open(_exposureId, target, callbacks) {
+        opened.push(target.port);
+        reportError = () =>
+          callbacks.onEvent({ type: "error", message: "edge unreachable", recoverable: true });
+        queueMicrotask(() =>
+          callbacks.onEvent({
+            type: "ready",
+            url: `https://retry-${opened.length}.tunnel.example`,
+            stability: "ephemeral",
+          }),
+        );
+        return { close: async () => callbacks.onClosed() };
+      },
+    });
+
+    const ready = nextStatus((status) => status.tunnel?.state === "ready");
+    await mcpServer.configure({ enabled: true, tunnelProviderId: "fake" }, OWNER);
+    await ready;
+
+    const failed = nextStatus((status) => status.tunnel?.state === "error");
+    reportError();
+    expect((await failed).tunnel).toMatchObject({ state: "error", error: "edge unreachable" });
+
+    const reopened = nextStatus(
+      (status) =>
+        status.tunnel?.state === "ready" && status.tunnel.url === "https://retry-2.tunnel.example",
+    );
+    await mcpServer.configure({ tunnelProviderId: "fake" }, OWNER);
+    await reopened;
+    expect(opened).toHaveLength(2);
   });
 
   test("refuses configuring or keeping a tunnel while tokens and sign-in are both off", async () => {

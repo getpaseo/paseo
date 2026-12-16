@@ -33,8 +33,7 @@ interface SettingsRowMenuProps {
 
 /**
  * The kebab menu of a settings row, for actions on the row's subject. Place it last in the row's
- * trailing slot, after any button. On a row whose control is a switch, place it before the switch
- * with `inline`, so the switch lines up with the switches in the rows around it.
+ * trailing slot, after any button. A switch row takes its menu through `SettingsSwitch`'s `menu`.
  */
 export function SettingsRowMenu({
   label,

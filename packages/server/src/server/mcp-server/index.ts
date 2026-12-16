@@ -502,9 +502,11 @@ export class PaseoMcpServer {
     }
 
     const currentExposure = this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID);
+    // A tunnel that reports an error stays open but may not recover, so saving it again reopens it.
     const keepCurrentTunnel =
       canOpenTunnel &&
       currentExposure?.providerId === savedProviderId &&
+      currentExposure.state !== "error" &&
       this.tunnelListener.kind === "listening" &&
       currentExposure.target.host === "127.0.0.1" &&
       currentExposure.target.port === this.tunnelListener.port;

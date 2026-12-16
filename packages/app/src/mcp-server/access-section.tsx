@@ -1,5 +1,4 @@
 import { useCallback, useMemo, useState } from "react";
-import { View } from "react-native";
 import { useMutation } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -16,7 +15,6 @@ import {
   SettingsAction,
   SettingsCard,
   SettingsRow,
-  SettingsRowMenu,
   SettingsSection,
   SettingsSelect,
   SettingsSwitch,
@@ -24,7 +22,6 @@ import {
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { Switch } from "@/components/ui/switch";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { formatTimeAgo } from "@/utils/time";
@@ -150,6 +147,22 @@ function AuthCard({
     : undefined;
   // The error shows under the switch the owner last changed.
   const changedSignIn = configureAuth.variables?.oauth !== undefined;
+  const oauthMenu = useMemo(
+    () => ({
+      label: t("mcpServer.auth.oauthActions"),
+      testID: "mcp-server-oauth-menu",
+      items: (
+        <DropdownMenuItem
+          description={t("mcpServer.access.createCodeHint")}
+          onSelect={onCreateCode}
+          testID="mcp-server-create-code"
+        >
+          {t("mcpServer.access.createCode")}
+        </DropdownMenuItem>
+      ),
+    }),
+    [onCreateCode, t],
+  );
 
   return (
     <SettingsCard>
@@ -165,36 +178,16 @@ function AuthCard({
         testID="mcp-server-auth-bearer"
       />
       {signInSupported ? (
-        <SettingsRow
+        <SettingsSwitch
           label={t("mcpServer.auth.oauth")}
           hint={signInLocked ? t("mcpServer.auth.lastWayInHint") : t("mcpServer.auth.oauthHint")}
+          value={signInEnabled}
+          onValueChange={configureAuth.isPending || signInLocked ? undefined : setSignIn}
+          disabled={configureAuth.isPending || signInLocked}
+          menu={status.auth.oauth === true ? oauthMenu : undefined}
           error={changedSignIn ? error : undefined}
           testID="mcp-server-auth-sign-in"
-        >
-          <View style={styles.trailing}>
-            {status.auth.oauth === true ? (
-              <SettingsRowMenu
-                label={t("mcpServer.auth.oauthActions")}
-                inline
-                testID="mcp-server-oauth-menu"
-              >
-                <DropdownMenuItem
-                  description={t("mcpServer.access.createCodeHint")}
-                  onSelect={onCreateCode}
-                  testID="mcp-server-create-code"
-                >
-                  {t("mcpServer.access.createCode")}
-                </DropdownMenuItem>
-              </SettingsRowMenu>
-            ) : null}
-            <Switch
-              value={signInEnabled}
-              onValueChange={configureAuth.isPending || signInLocked ? undefined : setSignIn}
-              disabled={configureAuth.isPending || signInLocked}
-              accessibilityLabel={t("mcpServer.auth.oauth")}
-            />
-          </View>
-        </SettingsRow>
+        />
       ) : null}
     </SettingsCard>
   );
@@ -446,7 +439,6 @@ function CredentialRow({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  trailing: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   spinnerColor: {
     color: theme.colors.foregroundMuted,
   },

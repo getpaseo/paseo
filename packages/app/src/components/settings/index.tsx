@@ -29,6 +29,7 @@ import { ExternalLink, type ExternalLinkProps } from "@/components/ui/external-l
 import { useSettingsRowLayout, type SettingsRowLayout } from "./row-density";
 import { RowHintLine, type SettingsRowHintStatus } from "./row-header";
 import { SettingsRowTitle } from "./row-label";
+import { SettingsRowMenu } from "./row-menu";
 export { SettingsRowChildren } from "./row-children";
 export { SettingsGroup } from "./headings/settings-group";
 export { SettingsSection } from "./headings/settings-section";
@@ -163,22 +164,44 @@ function RowHint({
 }
 
 /** A switch row. App screens may pass `null` while the value is not known yet; see `Switch`. */
+/** Actions on what a switch row turns on, in a kebab menu before the switch. */
+export interface SettingsSwitchMenu {
+  /** Names the menu for assistive tech and the tooltip, such as "OAuth actions". */
+  label: string;
+  /** `DropdownMenuItem`s. */
+  items: ReactNode;
+  testID?: string;
+}
+
 export function SettingsSwitch({
   value,
   onValueChange,
   disabled,
+  menu,
   ...row
 }: Omit<SettingsSwitchProps, "onValueChange" | "value"> &
   Partial<Pick<SettingsSwitchProps, "onValueChange">> &
-  AppRowExtras & { value: boolean | null }) {
+  AppRowExtras & { value: boolean | null; menu?: SettingsSwitchMenu }) {
+  const control = (
+    <Switch
+      value={value}
+      onValueChange={onValueChange}
+      disabled={disabled}
+      accessibilityLabel={row.label}
+    />
+  );
+  if (!menu) {
+    return <SettingsRow {...row}>{control}</SettingsRow>;
+  }
+  // The switch keeps the trailing rail, so it lines up with the switches in the rows around it.
   return (
     <SettingsRow {...row}>
-      <Switch
-        value={value}
-        onValueChange={onValueChange}
-        disabled={disabled}
-        accessibilityLabel={row.label}
-      />
+      <View style={styles.switchWithMenu}>
+        <SettingsRowMenu label={menu.label} inline testID={menu.testID}>
+          {menu.items}
+        </SettingsRowMenu>
+        {control}
+      </View>
     </SettingsRow>
   );
 }
@@ -284,6 +307,11 @@ export function SettingsAction({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  switchWithMenu: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
   // Pure Yoga/CSS Flexbox wrapping driven by content and control geometry (no viewport breakpoints,
   // no onLayout measurement loops). Gaps replace label margins so wrapped rows stay aligned to both
   // card rails.
