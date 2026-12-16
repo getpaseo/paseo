@@ -33,6 +33,9 @@ import { createTestLogger } from "../test-utils/test-logger.js";
 import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { Session } from "./session.js";
 import type { SessionOptions } from "./session.js";
+import { ProjectIconStore } from "../utils/project-custom-icon.js";
+import { getProjectIcon } from "../utils/project-icon.js";
+import { readFile } from "node:fs/promises";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import type { AgentUpdatesService } from "./session/agent-updates/agent-updates-service.js";
 import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
@@ -587,6 +590,7 @@ function createSessionForWorkspaceTests(
     agentManager?: { [K in keyof SessionOptions["agentManager"]]?: unknown };
     agentStorage?: { [K in keyof SessionOptions["agentStorage"]]?: unknown };
     projectRegistry?: SessionOptions["projectRegistry"];
+    projectIconStore?: ProjectIconStore;
     workspaceRegistry?: SessionOptions["workspaceRegistry"];
     github?: ForgeService;
     paseoHome?: string;
@@ -710,6 +714,7 @@ function createSessionForWorkspaceTests(
         upsert: async () => {},
         ...options.agentStorage,
       }),
+      projectIconStore: options.projectIconStore,
       projectRegistry: options.projectRegistry ?? {
         initialize: async () => {},
         existsOnDisk: async () => true,
@@ -9184,6 +9189,124 @@ test("project.icon.get.request drops cached daemon-state icons after setPermissi
   });
 
   rmSync(tempDir, { recursive: true, force: true });
+});
+
+test("project.list.request shares daemon ProjectIconStore across sessions with 0 repeat disk scans on warm reads", async () => {
+  const tempDir = realpathSync(mkdtempSync(path.join(tmpdir(), "session-project-icon-store-")));
+  try {
+    const paseoHome = path.join(tempDir, "paseo-home");
+    const autoIconRoot = path.join(tempDir, "project-with-icon");
+    const noIconRoot = path.join(tempDir, "project-without-icon");
+    mkdirSync(path.join(autoIconRoot, "public"), { recursive: true });
+    mkdirSync(noIconRoot, { recursive: true });
+    writeFileSync(path.join(autoIconRoot, "public", "favicon.png"), ICON_PNG_1X1);
+
+    let automaticScans = 0;
+    let customReads = 0;
+    let nowMs = 1_000;
+    const projectIconStore = new ProjectIconStore({
+      paseoHome,
+      automaticIconTtlMs: 60_000,
+      now: () => nowMs,
+      loadAutomaticIcon: async (rootPath, options) => {
+        automaticScans += 1;
+        return getProjectIcon(rootPath, options);
+      },
+      readCustomIconFile: async (filePath) => {
+        customReads += 1;
+        return readFile(filePath);
+      },
+    });
+
+    const projectWithIcon = createPersistedProjectRecord({
+      projectId: "prj_auto_icon",
+      rootPath: autoIconRoot,
+      kind: "git",
+      displayName: "with-icon",
+      createdAt: "2026-07-22T12:00:00.000Z",
+      updatedAt: "2026-07-22T12:00:00.000Z",
+    });
+    const projectWithoutIcon = createPersistedProjectRecord({
+      projectId: "prj_no_icon",
+      rootPath: noIconRoot,
+      kind: "git",
+      displayName: "without-icon",
+      createdAt: "2026-07-22T12:00:00.000Z",
+      updatedAt: "2026-07-22T12:00:00.000Z",
+    });
+    const projects = new Map([
+      [projectWithIcon.projectId, projectWithIcon],
+      [projectWithoutIcon.projectId, projectWithoutIcon],
+    ]);
+
+    const sharedRegistry: Partial<SessionOptions["projectRegistry"]> = {
+      list: async () => [...projects.values()],
+      get: async (id: string) => projects.get(id) ?? null,
+      update: async (id, updater) => {
+        const current = projects.get(id);
+        if (!current) return null;
+        const updated = updater(current);
+        projects.set(id, updated);
+        return updated;
+      },
+    };
+
+    const emittedA: SessionOutboundMessage[] = [];
+    const emittedB: SessionOutboundMessage[] = [];
+    const sessionA = asTestSession(
+      createSessionForWorkspaceTests({
+        paseoHome,
+        projectIconStore,
+        onMessage: (message) => emittedA.push(message),
+      }),
+    );
+    const sessionB = asTestSession(
+      createSessionForWorkspaceTests({
+        paseoHome,
+        projectIconStore,
+        onMessage: (message) => emittedB.push(message),
+      }),
+    );
+    Object.assign(sessionA.projectRegistry, sharedRegistry);
+    Object.assign(sessionB.projectRegistry, sharedRegistry);
+    sessionA.workspaceRegistry.listAll = sessionA.workspaceRegistry.listActive = async () => [];
+    sessionB.workspaceRegistry.listAll = sessionB.workspaceRegistry.listActive = async () => [];
+
+    // First project.list on sessionA warms both automatic-icon and automatic-none entries.
+    await sessionA.handleMessage({ type: "project.list.request", requestId: "list-a-1" });
+    expect(automaticScans).toBe(2);
+
+    // Warm project.list on sessionA and sessionB perform 0 additional directory walks.
+    await sessionA.handleMessage({ type: "project.list.request", requestId: "list-a-2" });
+    await sessionB.handleMessage({ type: "project.list.request", requestId: "list-b-1" });
+    expect(automaticScans).toBe(2);
+
+    // Uploading a custom icon in sessionA immediately updates the shared store for sessionB with 0 extra reads.
+    emittedB.length = 0;
+    await sessionA.handleMessage({
+      type: "project.icon.set.request",
+      projectId: projectWithoutIcon.projectId,
+      source: { type: "upload", data: ICON_PNG_1X1.toString("base64") },
+      requestId: "set-custom-a",
+    });
+
+    await sessionB.handleMessage({ type: "project.list.request", requestId: "list-b-2" });
+    await sessionB.handleMessage({
+      type: "project.icon.get.request",
+      projectId: projectWithoutIcon.projectId,
+      requestId: "get-custom-b",
+    });
+    expect(customReads).toBe(0);
+    expect(automaticScans).toBe(2);
+    expect(findByType(emittedB, "project.icon.get.response")?.payload).toEqual({
+      projectId: projectWithoutIcon.projectId,
+      icon: { data: ICON_PNG_1X1.toString("base64"), mimeType: "image/png" },
+      error: null,
+      requestId: "get-custom-b",
+    });
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
 });
 
 test("project.rename.request stores customName and emits an updated workspace descriptor", async () => {
