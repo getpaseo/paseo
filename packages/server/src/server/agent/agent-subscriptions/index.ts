@@ -139,6 +139,7 @@ export interface AgentSubscriptionsDependencies extends SubscriptionObservation 
   store: AgentSubscriptionStore;
   messages(): SubscriptionMessages;
   callerIsActive(agentId: string): Promise<boolean>;
+  isInternal?: (agentId: string) => Promise<boolean>;
   serverId: string;
   logger: Logger;
   paseoHome?: string;
@@ -544,9 +545,10 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     signal?: AbortSignal;
     /** Default true. Set false when only durable enqueue into SQLite should be awaited. */
     awaitDispatch?: boolean;
-  }): Promise<void> {
+  }): Promise<boolean> {
     const serverId = input.targetServerId ?? deps.serverId;
     if (input.watch) input.watch.activeDeliveries += 1;
+    let dispatched = false;
     try {
       const receipt = await deps.messages().enqueue({
         recipientId: input.subscriberAgentId,
@@ -571,17 +573,23 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         activeTurnBehavior: "steer",
         unarchive: false,
       });
-      const acknowledged = receipt.dispatched.catch((error) => {
-        if (!(error instanceof DOMException) || error.name !== "AbortError") throw error;
-      });
+      const acknowledged = receipt.dispatched
+        .then(() => {
+          dispatched = true;
+          return true;
+        })
+        .catch((error) => {
+          if (!(error instanceof DOMException) || error.name !== "AbortError") throw error;
+        });
       if (input.awaitDispatch === false) {
-        return;
+        return false;
       }
       if (input.signal) {
         await abortable(acknowledged, input.signal);
       } else {
         await acknowledged;
       }
+      return dispatched;
     } finally {
       if (input.watch) input.watch.activeDeliveries -= 1;
     }
@@ -648,6 +656,12 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     messageId: string,
   ): Promise<void> {
     watch.record.lastNotifiedTurnId = token;
+    const [subscriberInternal, targetInternal] = await Promise.all([
+      deps.isInternal?.(watch.record.subscriberAgentId) ?? false,
+      watch.record.targetServerId === null
+        ? (deps.isInternal?.(watch.record.targetAgentId) ?? false)
+        : false,
+    ]);
     await deps.store.recordReceipt({
       subscriptionId: watch.record.id,
       subscriberAgentId: watch.record.subscriberAgentId,
@@ -656,6 +670,8 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       turnId: token,
       reason,
       messageId,
+      subscriberInternal,
+      targetInternal,
     });
   }
 
@@ -825,7 +841,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       const lastMessage = input.lastMessage ?? watch.latestMessage;
       const deliveryToken = token ?? `settled:${Date.now()}`;
       const messageId = `${watch.record.id}:idle:${deliveryToken}`;
-      await deliverNotification({
+      const delivered = await deliverNotification({
         watch,
         subscriberAgentId: watch.record.subscriberAgentId,
         targetAgentId: watch.record.targetAgentId,
@@ -836,8 +852,12 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         messageId,
         signal,
       });
-      signal.throwIfAborted();
+      if (!delivered) {
+        signal.throwIfAborted();
+        return;
+      }
       await recordNotificationDelivery(watch, deliveryToken, "finished", messageId);
+      signal.throwIfAborted();
       watch.awaitingInitialRun = false;
       watch.latestTurnId = undefined;
       watch.latestMessage = null;
@@ -1014,7 +1034,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       const reason: SubscriptionNotificationReason =
         event.reason === "was canceled" ? "was canceled" : "errored";
       const messageId = `${watch.record.id}:${reason}:${token}`;
-      await deliverNotification({
+      const delivered = await deliverNotification({
         watch,
         subscriberAgentId: watch.record.subscriberAgentId,
         targetAgentId: watch.record.targetAgentId,
@@ -1026,8 +1046,12 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         messageId,
         signal,
       });
-      signal.throwIfAborted();
+      if (!delivered) {
+        signal.throwIfAborted();
+        return;
+      }
       await recordNotificationDelivery(watch, token, reason, messageId);
+      signal.throwIfAborted();
       watch.awaitingInitialRun = false;
       watch.wasActive = !isTargetSettledForWatch(watch, event.final);
       if (watch.record.targetServerId !== null) {

@@ -3746,6 +3746,7 @@ export class Session {
     try {
       if (!this.agentSubscriptions) throw new Error("Agent subscriptions are not configured");
       const limit = msg.limit ?? 100;
+      const offset = msg.offset ?? 0;
       const rows = await this.agentSubscriptions.listReceipts({
         ...(msg.subscriberAgentId !== undefined
           ? { subscriberAgentId: msg.subscriberAgentId }
@@ -3754,21 +3755,10 @@ export class Session {
         ...(msg.serverId !== undefined ? { targetServerId: msg.serverId } : {}),
         ...(msg.turnId !== undefined ? { turnId: msg.turnId } : {}),
         limit: limit + 1,
+        offset,
+        excludeInternal: true,
       });
-      const internal = new Map<string, boolean>();
-      const isVisible = async (agentId: string): Promise<boolean> => {
-        const known = internal.get(agentId);
-        if (known !== undefined) return !known;
-        const live = this.agentManager.getAgent(agentId);
-        const stored = live ? null : await this.agentStorage.get(agentId);
-        const hidden = Boolean(live?.internal || stored?.internal);
-        internal.set(agentId, hidden);
-        return !hidden;
-      };
-      const visible: AgentSubscriptionReceiptPayload[] = [];
-      for (const receipt of rows) {
-        if (!(await isVisible(receipt.targetAgentId))) continue;
-        if (!(await isVisible(receipt.subscriberAgentId))) continue;
+      const receipts = rows.slice(0, limit).map((receipt) => {
         const delivered: AgentSubscriptionReceiptPayload = {
           subscriberAgentId: receipt.subscriberAgentId,
           targetAgentId: receipt.targetAgentId,
@@ -3778,14 +3768,14 @@ export class Session {
           deliveredAt: receipt.deliveredAt,
         };
         if (receipt.targetServerId !== null) delivered.serverId = receipt.targetServerId;
-        visible.push(delivered);
-      }
+        return delivered;
+      });
       this.emit({
         type: "agent.finish_receipts.list.response",
         payload: {
           requestId: msg.requestId,
-          receipts: visible.slice(0, limit),
-          hasMore: visible.length > limit,
+          receipts,
+          hasMore: rows.length > limit,
           error: null,
         },
       });

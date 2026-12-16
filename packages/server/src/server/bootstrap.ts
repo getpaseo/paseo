@@ -1646,6 +1646,11 @@ async function assemblePaseoDaemon({
       const record = await agentStorage.get(agentId);
       return record ? !record.archivedAt : Boolean(agentManager.getAgent(agentId));
     },
+    isInternal: async (agentId) => {
+      const live = agentManager.getAgent(agentId);
+      if (live) return live.internal === true;
+      return (await agentStorage.get(agentId))?.internal === true;
+    },
     ...createSubscriptionObservation({
       agentManager,
       agentStorage,

@@ -218,7 +218,7 @@ Each settled-turn notice that is actually dispatched also writes a durable row t
 receipt records the delivered message id and time, remains readable after later turns and
 subscription removal, and is pruned on write and excluded from reads after 30 days. Daemon clients
 read receipts with
-`agents.listAgentFinishReceipts({ subscriberAgentId?, targetAgentId?, serverId?, turnId?, limit? })`,
+`agents.listAgentFinishReceipts({ subscriberAgentId?, targetAgentId?, serverId?, turnId?, limit?, offset? })`,
 which maps to the `agent.finish_receipts.list.request` WebSocket message and returns
 `{ receipts, hasMore }`; internal agents are omitted. A client can therefore confirm whether a
 specific settled turn was delivered to a specific recipient instead of inferring it from an active

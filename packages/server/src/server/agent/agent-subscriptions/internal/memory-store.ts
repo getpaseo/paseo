@@ -140,6 +140,8 @@ export function createMemoryAgentSubscriptionStore(): AgentSubscriptionStore {
         reason: input.reason,
         messageId: input.messageId,
         deliveredAt: now,
+        subscriberInternal: input.subscriberInternal ?? false,
+        targetInternal: input.targetInternal ?? false,
       };
       receiptsById.set(receipt.id, receipt);
       receiptIdByKey.set(key, receipt.id);
@@ -148,12 +150,14 @@ export function createMemoryAgentSubscriptionStore(): AgentSubscriptionStore {
 
     async listReceipts(filter: AgentSubscriptionReceiptFilter = {}) {
       const limit = Math.min(Math.max(filter.limit ?? 100, 1), 501);
+      const offset = Math.max(filter.offset ?? 0, 0);
       const cutoff = Date.now() - RECEIPT_RETENTION_MS;
       return [...receiptsById.entries()]
         .map(([id, receipt], index) => ({ id, receipt, index }))
         .filter(
           ({ receipt }) =>
             Date.parse(receipt.deliveredAt) >= cutoff &&
+            (!filter.excludeInternal || (!receipt.subscriberInternal && !receipt.targetInternal)) &&
             (filter.subscriberAgentId === undefined ||
               receipt.subscriberAgentId === filter.subscriberAgentId) &&
             (filter.targetAgentId === undefined ||
@@ -165,7 +169,7 @@ export function createMemoryAgentSubscriptionStore(): AgentSubscriptionStore {
         .sort(
           (a, b) => b.receipt.deliveredAt.localeCompare(a.receipt.deliveredAt) || b.index - a.index,
         )
-        .slice(0, limit)
+        .slice(offset, offset + limit)
         .map(({ receipt }) => clone(receipt));
     },
 

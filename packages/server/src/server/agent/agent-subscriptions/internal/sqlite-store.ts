@@ -50,7 +50,9 @@ CREATE TABLE agent_subscription_receipts (
   turn_id TEXT NOT NULL,
   reason TEXT NOT NULL,
   message_id TEXT NOT NULL,
-  delivered_at TEXT NOT NULL
+  delivered_at TEXT NOT NULL,
+  subscriber_internal INTEGER NOT NULL DEFAULT 0 CHECK (subscriber_internal IN (0, 1)),
+  target_internal INTEGER NOT NULL DEFAULT 0 CHECK (target_internal IN (0, 1))
 );
 
 CREATE UNIQUE INDEX agent_subscription_receipts_delivery_idx
@@ -97,10 +99,13 @@ interface ReceiptRow {
   reason: string;
   message_id: string;
   delivered_at: string;
+  subscriber_internal: number;
+  target_internal: number;
 }
 
 const RECEIPT_COLUMNS =
-  "id, subscriber_agent_id, target_agent_id, target_server_id, turn_id, reason, message_id, delivered_at";
+  "id, subscriber_agent_id, target_agent_id, target_server_id, turn_id, reason, message_id, delivered_at, " +
+  "subscriber_internal, target_internal";
 
 function deserializeReceiptRow(row: ReceiptRow): AgentSubscriptionReceipt {
   return {
@@ -112,6 +117,8 @@ function deserializeReceiptRow(row: ReceiptRow): AgentSubscriptionReceipt {
     reason: row.reason as AgentSubscriptionReceipt["reason"],
     messageId: row.message_id,
     deliveredAt: row.delivered_at,
+    subscriberInternal: row.subscriber_internal === 1,
+    targetInternal: row.target_internal === 1,
   };
 }
 
@@ -289,16 +296,23 @@ export function createSqliteAgentSubscriptionStore(
           input.reason,
         );
         if (existing) {
+          const subscriberInternal = input.subscriberInternal ?? false;
+          const targetInternal = input.targetInternal ?? false;
           sql.run(
-            "UPDATE agent_subscription_receipts SET message_id = ?, delivered_at = ? WHERE id = ?",
+            "UPDATE agent_subscription_receipts SET message_id = ?, delivered_at = ?, " +
+              "subscriber_internal = ?, target_internal = ? WHERE id = ?",
             input.messageId,
             now,
+            subscriberInternal ? 1 : 0,
+            targetInternal ? 1 : 0,
             existing.id,
           );
           return deserializeReceiptRow({
             ...existing,
             message_id: input.messageId,
             delivered_at: now,
+            subscriber_internal: subscriberInternal ? 1 : 0,
+            target_internal: targetInternal ? 1 : 0,
           });
         }
         const receipt: AgentSubscriptionReceipt = {
@@ -310,9 +324,11 @@ export function createSqliteAgentSubscriptionStore(
           reason: input.reason,
           messageId: input.messageId,
           deliveredAt: now,
+          subscriberInternal: input.subscriberInternal ?? false,
+          targetInternal: input.targetInternal ?? false,
         };
         sql.run(
-          `INSERT INTO agent_subscription_receipts (${RECEIPT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO agent_subscription_receipts (${RECEIPT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           receipt.id,
           receipt.subscriberAgentId,
           receipt.targetAgentId,
@@ -321,6 +337,8 @@ export function createSqliteAgentSubscriptionStore(
           receipt.reason,
           receipt.messageId,
           receipt.deliveredAt,
+          receipt.subscriberInternal ? 1 : 0,
+          receipt.targetInternal ? 1 : 0,
         );
         return receipt;
       });
@@ -332,6 +350,9 @@ export function createSqliteAgentSubscriptionStore(
       const cutoff = new Date(Date.now() - RECEIPT_RETENTION_MS).toISOString();
       const clauses: string[] = ["delivered_at >= ?"];
       const params: (string | number)[] = [cutoff];
+      if (filter.excludeInternal) {
+        clauses.push("subscriber_internal = 0 AND target_internal = 0");
+      }
       if (filter.subscriberAgentId !== undefined) {
         clauses.push("subscriber_agent_id = ?");
         params.push(filter.subscriberAgentId);
@@ -349,14 +370,16 @@ export function createSqliteAgentSubscriptionStore(
         params.push(filter.turnId);
       }
       const limit = Math.min(Math.max(filter.limit ?? 100, 1), 501);
+      const offset = Math.max(filter.offset ?? 0, 0);
       const where = clauses.length ? ` WHERE ${clauses.join(" AND ")}` : "";
       return database.read((sql) =>
         sql
           .all<ReceiptRow>(
             `SELECT ${RECEIPT_COLUMNS} FROM agent_subscription_receipts${where} ` +
-              "ORDER BY delivered_at DESC, rowid DESC LIMIT ?",
+              "ORDER BY delivered_at DESC, rowid DESC LIMIT ? OFFSET ?",
             ...params,
             limit,
+            offset,
           )
           .map(deserializeReceiptRow),
       );

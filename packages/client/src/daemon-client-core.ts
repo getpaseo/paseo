@@ -1371,6 +1371,7 @@ export interface AgentFinishReceiptFilter {
   serverId?: string;
   turnId?: string;
   limit?: number;
+  offset?: number;
 }
 export interface AgentFinishReceiptsListResult {
   receipts: AgentFinishReceipt[];
@@ -4758,6 +4759,7 @@ export class DaemonClientCore {
           ...(filter.serverId !== undefined ? { serverId: filter.serverId } : {}),
           ...(filter.turnId !== undefined ? { turnId: filter.turnId } : {}),
           ...(filter.limit !== undefined ? { limit: filter.limit } : {}),
+          ...(filter.offset !== undefined ? { offset: filter.offset } : {}),
         },
       });
     if (payload.error) throw new Error(payload.error);

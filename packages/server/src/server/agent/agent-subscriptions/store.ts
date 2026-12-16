@@ -26,6 +26,8 @@ export interface AgentSubscriptionReceipt {
   reason: AgentSubscriptionReceiptReason;
   messageId: string;
   deliveredAt: string;
+  subscriberInternal: boolean;
+  targetInternal: boolean;
 }
 
 export interface AgentSubscriptionReceiptFilter {
@@ -34,6 +36,8 @@ export interface AgentSubscriptionReceiptFilter {
   targetServerId?: string | null;
   turnId?: string;
   limit?: number;
+  offset?: number;
+  excludeInternal?: boolean;
 }
 
 export interface RecordAgentSubscriptionReceiptInput {
@@ -44,6 +48,8 @@ export interface RecordAgentSubscriptionReceiptInput {
   turnId: string;
   reason: AgentSubscriptionReceiptReason;
   messageId: string;
+  subscriberInternal?: boolean;
+  targetInternal?: boolean;
 }
 
 export interface AgentSubscriptionUpsertInput {
