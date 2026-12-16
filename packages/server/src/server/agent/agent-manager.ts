@@ -148,6 +148,7 @@ import {
   projectAgentMessages,
   type AgentPromptSource,
 } from "./agent-messages/index.js";
+import { isMissingProviderSessionError } from "./missing-provider-session-error.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
 import { DefaultProviderExecutableNotFoundError } from "./provider-launch-config.js";
 import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";
@@ -1847,6 +1848,28 @@ export class AgentManager {
     return next;
   }
 
+  /**
+   * The provider has no session under the stored handle, so reopening it can never succeed. The
+   * handle moves to `previousSessions` and the agent's next open starts a new provider session.
+   */
+  private async forgetMissingProviderSession(agentId: string, error: Error): Promise<void> {
+    const record = await this.registry?.get(agentId);
+    if (!this.registry || !record?.persistence) return;
+    const previousSessions = appendUniquePreviousSession(
+      record.previousSessions,
+      record.persistence,
+    );
+    const next: StoredAgentRecord = {
+      ...record,
+      persistence: null,
+      ...(previousSessions ? { previousSessions } : {}),
+      lastError: error.message,
+      updatedAt: this.nextStoredUpdatedAt(record),
+    };
+    await this.registry.upsert(next);
+    if (!next.internal) this.dispatchStoredAgentState(next);
+  }
+
   private nextStoredUpdatedAt(record: StoredAgentRecord): string {
     const previousMs = Date.parse(record.updatedAt);
     const nowMs = Date.now();
@@ -2751,12 +2774,14 @@ export class AgentManager {
       paseoToolsDelivery,
     );
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
-    const session = await client.resumeSession(
-      handle,
-      providerLaunchConfig,
-      launchContext,
-      currentResumeOptions,
-    );
+    const session = await client
+      .resumeSession(handle, providerLaunchConfig, launchContext, currentResumeOptions)
+      .catch(async (error: unknown) => {
+        if (purpose === "interactive" && isMissingProviderSessionError(error)) {
+          await this.forgetMissingProviderSession(resolvedAgentId, error);
+        }
+        throw error;
+      });
     if (purpose === "history") this.historySessions.add(session);
     await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
     const registered = await this.registerSession(session, storedConfig, resolvedAgentId, {
@@ -3629,6 +3654,9 @@ export class AgentManager {
     } catch (error) {
       if (closedExisting) {
         this.emitClosedAgent(closedExisting, { persist: false });
+        if (isMissingProviderSessionError(error)) {
+          await this.forgetMissingProviderSession(agentId, error);
+        }
       } else if (this.agents.get(agentId) === existing) {
         existing.lifecycle = "error";
         existing.lastError = error instanceof Error ? error.message : String(error);
