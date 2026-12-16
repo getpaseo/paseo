@@ -58,7 +58,10 @@ test("provider subagent archive persists across restart, preserves timeline desc
     });
 
     const url = `ws://127.0.0.1:${daemon.port}/ws`;
-    capable = new DaemonClient({ url });
+    capable = new DaemonClient({
+      url,
+      capabilities: { [CLIENT_CAPS.providerSubagentArchive]: true },
+    });
     legacy = new DaemonClient({
       url,
       capabilities: { [CLIENT_CAPS.providerSubagentArchive]: false },

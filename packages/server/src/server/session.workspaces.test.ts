@@ -2713,142 +2713,289 @@ test("close_items_request bounds archive concurrency and emits one workspace upd
 
   let inFlight = 0;
   let maxInFlight = 0;
-  const session = asTestSession(
-    new Session({
-      workspaceRuntimeStore: createWorkspaceRuntimeStore(),
-      messageReceipts: createMessageReceiptsStub(),
-      agentMessages: createAgentMessageDeliveryStub(),
-      creationService: createTestCreationService(),
-      clientId: "test-client",
-      permissions: OWNER_PERMISSIONS,
-      onMessage: (message) => emitted.push(message),
-      logger: asSessionLogger(sessionLogger),
-      downloadTokenStore: asDownloadTokenStore(),
-      pushNotifications: asPushNotifications(),
-      paseoHome: "/tmp/paseo-test",
-      agentManager: asAgentManager({
-        subscribe: () => () => {},
-        listAgents: () => [],
-        getAgent: (agentId: string) => (records.has(agentId) ? { id: agentId } : null),
-        archiveAgentForClient: async (agentId: string) => {
-          inFlight += 1;
-          maxInFlight = Math.max(maxInFlight, inFlight);
-          await new Promise((resolve) => setTimeout(resolve, 10));
-          inFlight -= 1;
-          const record = records.get(agentId);
-          if (record) {
-            record.archivedAt = archivedAt;
-            record.updatedAt = archivedAt;
-          }
-          return { archivedAt };
-        },
-        notifyAgentState: () => {},
-      }),
-      agentStorage: asAgentStorage({
-        listAll: async () => Array.from(records.values()),
-        get: async (agentId: string) => records.get(agentId) ?? null,
-      }),
-      projectRegistry: (() => {
-        const proj = createPersistedProjectRecord({
-          projectId: "proj-batch",
-          rootPath: REPO_CWD,
-          kind: "non_git",
-          displayName: "repo",
-          createdAt: "2026-03-01T12:00:00.000Z",
-          updatedAt: "2026-03-01T12:00:00.000Z",
-        });
-        return {
-          initialize: async () => {},
-          existsOnDisk: async () => true,
-          list: async () => [proj],
-          get: async (id: string) => (id === "proj-batch" ? proj : null),
-          upsert: async () => {},
-          archive: async () => {},
-          remove: async () => {},
-        };
-      })(),
-      workspaceRegistry: (() => {
-        const workspaces = ["ws-a", "ws-b"].map((workspaceId) =>
-          createPersistedWorkspaceRecord({
-            workspaceId,
-            projectId: "proj-batch",
-            cwd: REPO_CWD,
-            kind: "directory",
-            displayName: workspaceId,
-            createdAt: "2026-03-01T12:00:00.000Z",
-            updatedAt: "2026-03-01T12:00:00.000Z",
-          }),
-        );
-        return {
-          initialize: async () => {},
-          existsOnDisk: async () => true,
-          listActive: async () => workspaces,
-          listAll: async () => workspaces,
-          get: async (id: string) => workspaces.find((ws) => ws.workspaceId === id) ?? null,
-          upsert: async () => {},
-          archive: async () => {},
-          remove: async () => {},
-        };
-      })(),
-      scheduleService: asScheduleService(),
-      checkoutDiffManager: asCheckoutDiffManager({
-        subscribe: async () => ({
-          initial: { cwd: "/tmp", files: [], error: null },
-          unsubscribe: () => {},
-        }),
-        scheduleRefreshForCwd: () => {},
-        onWorkspaceStateMayHaveChanged: () => {},
-        invalidateForge: () => {},
-        getMetrics: () => ({
-          checkoutDiffTargetCount: 0,
-          checkoutDiffSubscriptionCount: 0,
-          checkoutDiffWatcherCount: 0,
-          checkoutDiffFallbackRefreshTargetCount: 0,
-        }),
-        dispose: () => {},
-      }),
-      workspaceGitService: createNoopWorkspaceGitService(),
-      daemonConfigStore: asDaemonConfigStore({
-        get: () => ({ mcp: { injectIntoAgents: false }, providers: {} }),
-        onChange: () => () => {},
-      }),
-      mcpBaseUrl: null,
-      stt: null,
-      tts: null,
-      providerSnapshotManager: createProviderSnapshotManagerStub().manager,
-      terminalManager: asTerminalManager({
-        killTerminal: vi.fn(),
-        subscribeTerminalsChanged: () => () => {},
-      }),
+  const archiveGates: Array<{ agentId: string; release: () => void }> = [];
+  const agentSubscribers = new Set<(event: unknown) => void>();
+  const project = createPersistedProjectRecord({
+    projectId: "proj-batch",
+    rootPath: REPO_CWD,
+    kind: "non_git",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const workspaces = ["ws-a", "ws-b"].map((workspaceId) =>
+    createPersistedWorkspaceRecord({
+      workspaceId,
+      projectId: "proj-batch",
+      cwd: REPO_CWD,
+      kind: "directory",
+      displayName: workspaceId,
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
     }),
   );
-
-  const emitWorkspaceUpdatesSpy = vi.spyOn(
-    session as unknown as {
-      emitWorkspaceUpdatesForWorkspaceIds: (ids: Iterable<string>) => Promise<void>;
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    agentManager: {
+      subscribe: (listener: (event: unknown) => void) => {
+        agentSubscribers.add(listener);
+        return () => agentSubscribers.delete(listener);
+      },
+      listAgents: () => [],
+      getAgent: (agentId: string) => (records.has(agentId) ? { id: agentId } : null),
+      archiveAgentForClient: async (agentId: string) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise<void>((resolve) => {
+          archiveGates.push({ agentId, release: resolve });
+        });
+        inFlight -= 1;
+        const record = records.get(agentId);
+        if (record) {
+          record.archivedAt = archivedAt;
+          record.updatedAt = archivedAt;
+          for (const listener of agentSubscribers) {
+            listener({
+              type: "agent_state",
+              agent: {
+                id: record.id,
+                provider: record.provider,
+                cwd: record.cwd,
+                workspaceId: record.workspaceId,
+                owner: record.owner,
+                session: null,
+                capabilities: {
+                  supportsModes: false,
+                  supportsThinkingOptions: false,
+                  supportsProviderOptions: false,
+                  supportsSessionPersistence: true,
+                  supportsSlashCommands: false,
+                  supportsSteer: false,
+                  supportsSubagents: false,
+                  supportsFileSearch: false,
+                  supportsPlanMode: false,
+                },
+                config: {
+                  provider: record.provider,
+                  cwd: record.cwd,
+                  title: record.title,
+                },
+                runtimeInfo: record.runtimeInfo,
+                lifecycle: "closed",
+                createdAt: new Date(record.createdAt),
+                updatedAt: new Date(archivedAt),
+                availableModes: [],
+                effectiveOptions: {},
+                pendingPermissions: new Map(),
+                lastStatus: record.lastStatus,
+                attention: { requiresAttention: false },
+                internal: false,
+              },
+            });
+          }
+        }
+        return { archivedAt };
+      },
+      notifyAgentState: () => {},
     },
-    "emitWorkspaceUpdatesForWorkspaceIds",
-  );
-  await activateAgentUpdatesSubscription(session, "sub-agents", { includeArchived: true });
-  emitWorkspaceUpdatesSpy.mockClear();
+    agentStorage: {
+      listAll: async () => Array.from(records.values()),
+      get: async (agentId: string) => records.get(agentId) ?? null,
+    },
+    projectRegistry: {
+      initialize: async () => {},
+      existsOnDisk: async () => true,
+      list: async () => [project],
+      get: async (id: string) => (id === "proj-batch" ? project : null),
+      upsert: async () => {},
+      archive: async () => {},
+      remove: async () => {},
+    },
+    workspaceRegistry: {
+      initialize: async () => {},
+      existsOnDisk: async () => true,
+      listActive: async () => workspaces,
+      listAll: async () => workspaces,
+      get: async (id: string) => workspaces.find((ws) => ws.workspaceId === id) ?? null,
+      update: async () => null,
+      upsert: async () => {},
+      archive: async () => {},
+      remove: async () => {},
+    },
+    terminalManager: asTerminalManager({
+      listDirectories: () => [],
+      getTerminals: () => [],
+      killTerminal: vi.fn(),
+      subscribeTerminalsChanged: () => () => {},
+    }),
+  });
+
+  session.buildWorkspaceDescriptorMap = async () =>
+    new Map(
+      (["ws-a", "ws-b"] as const).map((workspaceId) => {
+        const activeCount = Array.from(records.values()).filter(
+          (record) => record.workspaceId === workspaceId && !record.archivedAt,
+        ).length;
+        return [
+          workspaceId,
+          {
+            id: workspaceId,
+            projectId: "proj-batch",
+            projectDisplayName: "repo",
+            projectRootPath: REPO_CWD,
+            projectKind: "non_git",
+            workspaceKind: "directory",
+            name: workspaceId,
+            status: activeCount > 0 ? "idle" : "done",
+            activityAt: activeCount > 0 ? `2026-04-01T00:00:0${activeCount}.000Z` : null,
+          },
+        ];
+      }),
+    );
 
   await session.handleMessage({
+    type: "fetch_workspaces_request",
+    requestId: "sub-ws",
+    filter: undefined,
+    subscribe: { subscriptionId: "sub-ws" },
+  });
+  expect(filterByType(emitted, "rpc_error")).toEqual([]);
+  await activateAgentUpdatesSubscription(session, "sub-agents", { includeArchived: true });
+  emitted.length = 0;
+
+  const closeRequest = session.handleMessage({
     type: "close_items_request",
     agentIds,
     terminalIds: [],
     requestId: "req-close-bounded",
   });
+  await vi.waitFor(() => expect(archiveGates).toHaveLength(5));
+  expect(inFlight).toBe(5);
+  for (const gate of archiveGates.splice(0, 5)) gate.release();
+  await vi.waitFor(() => expect(archiveGates).toHaveLength(5));
+  expect(inFlight).toBe(5);
+  for (const gate of archiveGates.splice(0, 5)) gate.release();
+  await vi.waitFor(() => expect(archiveGates).toHaveLength(2));
+  expect(inFlight).toBe(2);
+  for (const gate of archiveGates.splice(0, 2)) gate.release();
+  await closeRequest;
 
-  expect(maxInFlight).toBeGreaterThanOrEqual(4);
-  expect(maxInFlight).toBeLessThanOrEqual(6);
-  expect(emitWorkspaceUpdatesSpy).toHaveBeenCalledTimes(1);
-  expect(Array.from(emitWorkspaceUpdatesSpy.mock.calls[0]?.[0] ?? [])).toEqual(["ws-a", "ws-b"]);
+  expect(maxInFlight).toBe(5);
+  await vi.waitFor(() => expect(filterByType(emitted, "workspace_update")).toHaveLength(2));
+  const workspaceUpdates = filterByType(emitted, "workspace_update");
+  expect(
+    workspaceUpdates
+      .map((message) => (message.payload.kind === "upsert" ? message.payload.workspace.id : null))
+      .sort(),
+  ).toEqual(["ws-a", "ws-b"]);
 
   const response = emitted.find((message) => message.type === "close_items_response")?.payload;
   expect(response).toEqual({
     agents: agentIds.map((agentId) => ({ agentId, archivedAt })),
     terminals: [],
     requestId: "req-close-bounded",
+  });
+});
+
+test("close_items_request still kills terminals and responds when batched workspace update fails", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const archivedAt = "2026-04-01T00:00:00.000Z";
+  const record = {
+    ...makeAgent({
+      id: "agent-ws-err",
+      cwd: REPO_CWD,
+      workspaceId: "ws-err-batch",
+      status: "idle",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    }),
+    archivedAt: null as string | null,
+  };
+  const project = createPersistedProjectRecord({
+    projectId: "proj-ws-err",
+    rootPath: REPO_CWD,
+    kind: "non_git",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const ws = createPersistedWorkspaceRecord({
+    workspaceId: "ws-err-batch",
+    projectId: "proj-ws-err",
+    cwd: REPO_CWD,
+    kind: "directory",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const killTerminal = vi.fn();
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    agentManager: {
+      subscribe: () => () => {},
+      listAgents: () => [],
+      getAgent: (agentId: string) => (agentId === record.id ? { id: agentId } : null),
+      archiveAgentForClient: async () => {
+        record.archivedAt = archivedAt;
+        record.updatedAt = archivedAt;
+        return { archivedAt };
+      },
+      notifyAgentState: () => {},
+    },
+    agentStorage: {
+      listAll: async () => [record],
+      get: async (agentId: string) => (agentId === record.id ? record : null),
+    },
+    projectRegistry: {
+      initialize: async () => {},
+      existsOnDisk: async () => true,
+      list: async () => [project],
+      get: async (id: string) => (id === "proj-ws-err" ? project : null),
+      upsert: async () => {},
+      archive: async () => {},
+      remove: async () => {},
+    },
+    workspaceRegistry: {
+      initialize: async () => {},
+      existsOnDisk: async () => true,
+      listActive: async () => [ws],
+      listAll: async () => [ws],
+      get: async (id: string) => (id === "ws-err-batch" ? ws : null),
+      update: async () => null,
+      upsert: async () => {},
+      archive: async () => {},
+      remove: async () => {},
+    },
+    terminalManager: asTerminalManager({
+      listDirectories: () => [],
+      getTerminals: () => [],
+      killTerminal,
+      subscribeTerminalsChanged: () => () => {},
+    }),
+  });
+
+  await session.handleMessage({
+    type: "fetch_workspaces_request",
+    requestId: "sub-ws-err",
+    filter: undefined,
+    subscribe: { subscriptionId: "sub-ws-err" },
+  });
+  session.buildWorkspaceDescriptorMap = async () => {
+    throw new Error("workspace snapshot rebuild failed");
+  };
+  emitted.length = 0;
+
+  await session.handleMessage({
+    type: "close_items_request",
+    agentIds: [record.id],
+    terminalIds: ["term-after-batch-err"],
+    requestId: "req-close-ws-err",
+  });
+
+  expect(killTerminal).toHaveBeenCalledWith("term-after-batch-err");
+  expect(emitted.find((message) => message.type === "close_items_response")?.payload).toEqual({
+    agents: [{ agentId: record.id, archivedAt }],
+    terminals: [{ terminalId: "term-after-batch-err", success: true }],
+    requestId: "req-close-ws-err",
   });
 });
 

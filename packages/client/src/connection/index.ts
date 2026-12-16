@@ -143,7 +143,6 @@ export const DEFAULT_CLIENT_CAPABILITIES = {
   [CLIENT_CAPS.customModeIcons]: true,
   [CLIENT_CAPS.terminalReflowableSnapshot]: true,
   [CLIENT_CAPS.providerSubagents]: true,
-  [CLIENT_CAPS.providerSubagentArchive]: true,
   [CLIENT_CAPS.projectedSubagentTimeline]: true,
   [CLIENT_CAPS.projectUpdates]: true,
   [CLIENT_CAPS.compactProviderSnapshots]: true,
@@ -164,6 +163,8 @@ export const DEFAULT_CLIENT_CAPABILITIES = {
   // COMPAT(workspaceArchiveWarnings): opt-in per consumer, since warned archives block with warnings.
   // The app, the CLI and the SDK (`createPaseoClient`, routed hosts, plugins) opt in; a bare
   // DaemonClient keeps legacy non-blocking behavior until it opts in.
+  // COMPAT(providerSubagentArchive): opt-in per consumer until packages/app reconciler and
+  // selectors filter archivedAt; un-opted clients keep receiving remove broadcasts.
 } satisfies Record<
   Exclude<
     ClientCapability,
@@ -171,6 +172,7 @@ export const DEFAULT_CLIENT_CAPABILITIES = {
     | typeof CLIENT_CAPS.frameCodecs
     | typeof CLIENT_CAPS.projectlessWorkspaces
     | typeof CLIENT_CAPS.workspaceArchiveWarnings
+    | typeof CLIENT_CAPS.providerSubagentArchive
   >,
   true
 >;

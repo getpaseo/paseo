@@ -4221,18 +4221,13 @@ export class DaemonClientCore {
     if (this.lastServerInfoMessage?.features?.unarchiveAgent !== true) {
       throw new Error("Update the host to unarchive an agent without reloading.");
     }
-    const resolvedRequestId = this.createRequestId(options.requestId);
-    const message = this.codec.parseInbound({
-      type: "unarchive_agent_request",
-      agentId,
-      requestId: resolvedRequestId,
-    });
-    const payload = await this.sendCorrelatedRequest({
-      requestId: resolvedRequestId,
-      message,
-      responseType: "agent_unarchived",
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.unarchive.response">({
+      requestId: options.requestId,
       timeout: options.timeout,
-      options: { skipQueue: true },
+      message: {
+        type: "agent.unarchive.request",
+        agentId,
+      },
     });
     if (payload.error) {
       throw new Error(payload.error);

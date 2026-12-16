@@ -1304,7 +1304,6 @@ test("advertises client capabilities in hello", async () => {
       custom_mode_icons: true,
       project_updates: true,
       provider_subagents: true,
-      provider_subagent_archive: true,
       projected_subagent_timeline: true,
       reasoning_merge_enum: true,
       terminal_reflowable_snapshot: true,
@@ -12627,13 +12626,13 @@ test("unarchiveAgent gates on serverInfo.features.unarchiveAgent, sends request,
   const pendingOk = client.unarchiveAgent("agent-1", { requestId: "req-unarchive-ok" });
   await vi.waitFor(() => expect(mock.sent.length).toBeGreaterThan(sentBefore));
   expect(parseSentFrame(mock.sent[sentBefore])).toEqual({
-    type: "unarchive_agent_request",
+    type: "agent.unarchive.request",
     agentId: "agent-1",
     requestId: "req-unarchive-ok",
   });
   mock.triggerMessage(
     wrapSessionMessage({
-      type: "agent_unarchived",
+      type: "agent.unarchive.response",
       payload: { requestId: "req-unarchive-ok", agentId: "agent-1", error: null },
     }),
   );
@@ -12642,7 +12641,7 @@ test("unarchiveAgent gates on serverInfo.features.unarchiveAgent, sends request,
   const pendingErr = client.unarchiveAgent("missing-agent", { requestId: "req-unarchive-err" });
   mock.triggerMessage(
     wrapSessionMessage({
-      type: "agent_unarchived",
+      type: "agent.unarchive.response",
       payload: {
         requestId: "req-unarchive-err",
         agentId: "missing-agent",

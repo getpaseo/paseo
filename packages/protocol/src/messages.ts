@@ -1235,8 +1235,8 @@ export const ArchiveAgentRequestMessageSchema = z.object({
 });
 
 // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
-export const UnarchiveAgentRequestMessageSchema = z.object({
-  type: z.literal("unarchive_agent_request"),
+export const AgentUnarchiveRequestMessageSchema = z.object({
+  type: z.literal("agent.unarchive.request"),
   agentId: z.string(),
   requestId: z.string(),
 });
@@ -4122,7 +4122,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   FetchAgentRequestMessageSchema,
   DeleteAgentRequestMessageSchema,
   ArchiveAgentRequestMessageSchema,
-  UnarchiveAgentRequestMessageSchema,
+  AgentUnarchiveRequestMessageSchema,
   CloseItemsRequestMessageSchema,
   UpdateAgentRequestMessageSchema,
   ProjectRenameRequestSchema,
@@ -6565,8 +6565,8 @@ export const AgentArchivedMessageSchema = z.object({
   }),
 });
 
-export const AgentUnarchivedMessageSchema = z.object({
-  type: z.literal("agent_unarchived"),
+export const AgentUnarchiveResponseMessageSchema = z.object({
+  type: z.literal("agent.unarchive.response"),
   payload: z.object({
     requestId: z.string(),
     agentId: z.string(),
@@ -8803,7 +8803,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentPermissionResolvedMessageSchema,
   AgentDeletedMessageSchema,
   AgentArchivedMessageSchema,
-  AgentUnarchivedMessageSchema,
+  AgentUnarchiveResponseMessageSchema,
   CloseItemsResponseSchema,
   DiffSubscribeResponseSchema,
   CheckoutStatusResponseSchema,
@@ -9428,8 +9428,8 @@ export type TerminalCursor = z.infer<typeof TerminalCursorSchema>;
 export type TerminalState = z.infer<typeof TerminalStateSchema>;
 export type CloseItemsRequest = z.infer<typeof CloseItemsRequestMessageSchema>;
 export type CloseItemsResponse = z.infer<typeof CloseItemsResponseSchema>;
-export type UnarchiveAgentRequest = z.infer<typeof UnarchiveAgentRequestMessageSchema>;
-export type AgentUnarchivedResponse = z.infer<typeof AgentUnarchivedMessageSchema>;
+export type AgentUnarchiveRequest = z.infer<typeof AgentUnarchiveRequestMessageSchema>;
+export type AgentUnarchiveResponse = z.infer<typeof AgentUnarchiveResponseMessageSchema>;
 export type ProviderSubagentsListRequest = z.infer<typeof ProviderSubagentListRequestMessageSchema>;
 export type ProviderSubagentsArchiveRequest = z.infer<
   typeof ProviderSubagentsArchiveRequestMessageSchema

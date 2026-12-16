@@ -28,7 +28,6 @@ type ExceptionalReply = Exclude<
 const exceptions = {
   pong: ["ping"],
   agent_archived: ["archive_agent_request"],
-  agent_unarchived: ["unarchive_agent_request"],
   agent_deleted: ["delete_agent_request"],
   agent_permission_resolved: ["agent_permission_response"],
   terminals_changed: ["subscribe_terminals_request"],

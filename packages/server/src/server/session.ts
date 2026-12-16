@@ -1,4 +1,5 @@
 import { DiffSession } from "./diff/index.js";
+import pLimit from "p-limit";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageBehavior, AgentMessageDelivery } from "./agent/agent-messages/index.js";
 import {
@@ -1002,6 +1003,8 @@ export class Session {
   >();
   private unsubscribeTerminalWorkspaceContributionEvents: (() => void) | null = null;
   private readonly agentUpdates: AgentUpdatesService;
+  private workspaceUpdateBatchHoldDepth = 0;
+  private readonly batchedWorkspaceUpdateIds = new Set<string>();
   private readonly workspaceUpdatesSubscriptions = new Map<
     string,
     WorkspaceUpdatesSubscriptionState
@@ -3782,7 +3785,7 @@ export class Session {
         return this.handleDeleteAgentRequest(msg.agentId, msg.requestId);
       case "archive_agent_request":
         return this.handleArchiveAgentRequest(msg.agentId, msg.requestId);
-      case "unarchive_agent_request":
+      case "agent.unarchive.request":
         return this.handleUnarchiveAgentRequest(msg.agentId, msg.requestId);
       case "close_items_request":
         return this.handleCloseItemsRequest(msg);
@@ -4430,11 +4433,12 @@ export class Session {
         throw new Error(`Agent not found: ${agentId}`);
       }
       if (didUnarchive && record && !record.internal) {
-        await this.agentUpdates.runAfterUpdates(agentId, () => {});
+        // Wait for queued upsert broadcasts so agent.unarchive.response lands after them.
+        await this.agentUpdates.flushAgentUpdates(agentId);
       }
 
       this.emit({
-        type: "agent_unarchived",
+        type: "agent.unarchive.response",
         payload: {
           requestId,
           agentId,
@@ -4445,7 +4449,7 @@ export class Session {
       const message = getErrorMessageOr(error, "Failed to unarchive agent");
       this.sessionLogger.error({ err: error, agentId, requestId }, "Failed to unarchive agent");
       this.emit({
-        type: "agent_unarchived",
+        type: "agent.unarchive.response",
         payload: {
           requestId,
           agentId,
@@ -4509,41 +4513,33 @@ export class Session {
   private async handleCloseItemsRequest(msg: CloseItemsRequest): Promise<void> {
     const CLOSE_ITEMS_CONCURRENCY = 5;
     const agentIds = msg.agentIds;
-    const archiveResults: Array<
+    const limit = pLimit(CLOSE_ITEMS_CONCURRENCY);
+    let archiveResults: Array<
       PromiseSettledResult<{ agentId: string; archivedAt: string; workspaceId: string | null }>
-    > = Array.from({ length: agentIds.length });
-    let nextIndex = 0;
-    const workerCount = Math.min(CLOSE_ITEMS_CONCURRENCY, agentIds.length);
-    await Promise.all(
-      Array.from({ length: workerCount }, async () => {
-        while (true) {
-          const index = nextIndex;
-          nextIndex += 1;
-          if (index >= agentIds.length) break;
-          const agentId = agentIds[index];
-          try {
-            archiveResults[index] = {
-              status: "fulfilled",
-              value: await this.archiveAgentForClose(agentId, { emitWorkspaceUpdate: false }),
-            };
-          } catch (reason) {
-            archiveResults[index] = { status: "rejected", reason };
-          }
-        }
-      }),
-    );
+    > = [];
+
+    await this.withCoalescedWorkspaceUpdates(async (affectedWorkspaceIds) => {
+      archiveResults = await Promise.allSettled(
+        agentIds.map((agentId) =>
+          limit(async () => {
+            const result = await this.archiveAgentForClose(agentId, {
+              emitWorkspaceUpdate: false,
+            });
+            if (result.workspaceId) {
+              affectedWorkspaceIds.add(result.workspaceId);
+            }
+            return result;
+          }),
+        ),
+      );
+    });
 
     const agents: Array<{ agentId: string; archivedAt: string }> = [];
     const failedAgents: Array<{ agentId: string; error: string }> = [];
-    const affectedWorkspaceIds = new Set<string>();
     for (let i = 0; i < archiveResults.length; i += 1) {
       const result = archiveResults[i];
       if (result.status === "fulfilled") {
-        const { agentId, archivedAt, workspaceId } = result.value;
-        agents.push({ agentId, archivedAt });
-        if (workspaceId) {
-          affectedWorkspaceIds.add(workspaceId);
-        }
+        agents.push({ agentId: result.value.agentId, archivedAt: result.value.archivedAt });
       } else {
         const agentId = agentIds[i];
         const error = getErrorMessageOr(result.reason, "Failed to archive agent");
@@ -4554,8 +4550,6 @@ export class Session {
         failedAgents.push({ agentId, error });
       }
     }
-
-    await this.emitWorkspaceUpdatesForWorkspaceIds(affectedWorkspaceIds);
 
     const terminals = [];
     for (const terminalId of msg.terminalIds) {
@@ -7895,6 +7889,35 @@ export class Session {
     releaseWorkspaceServicePortPlan(workspaceId);
   }
 
+  private async withCoalescedWorkspaceUpdates(
+    work: (affectedWorkspaceIds: Set<string>) => Promise<void>,
+  ): Promise<void> {
+    const affectedWorkspaceIds = new Set<string>();
+    this.workspaceUpdateBatchHoldDepth += 1;
+    try {
+      await work(affectedWorkspaceIds);
+      await this.agentUpdates.flushPendingUpdates();
+      await Promise.resolve();
+    } finally {
+      this.workspaceUpdateBatchHoldDepth -= 1;
+    }
+    for (const workspaceId of affectedWorkspaceIds) {
+      this.batchedWorkspaceUpdateIds.add(workspaceId);
+    }
+    if (this.workspaceUpdateBatchHoldDepth === 0 && this.batchedWorkspaceUpdateIds.size > 0) {
+      const workspaceIds = [...this.batchedWorkspaceUpdateIds];
+      this.batchedWorkspaceUpdateIds.clear();
+      try {
+        await this.emitWorkspaceUpdatesForWorkspaceIds(workspaceIds);
+      } catch (error) {
+        this.sessionLogger.warn(
+          { err: error, workspaceIds },
+          "Failed to emit batched workspace updates after close_items",
+        );
+      }
+    }
+  }
+
   private async emitWorkspaceUpdatesForWorkspaceIds(
     workspaceIds: Iterable<string>,
     options?: WorkspaceUpdateOptions,
@@ -7905,6 +7928,12 @@ export class Session {
       uniqueWorkspaceIds.add(workspaceId);
     }
     if (uniqueWorkspaceIds.size === 0) return;
+    if (this.workspaceUpdateBatchHoldDepth > 0 && !options) {
+      for (const workspaceId of uniqueWorkspaceIds) {
+        this.batchedWorkspaceUpdateIds.add(workspaceId);
+      }
+      return;
+    }
     await Promise.all(
       [...this.workspaceUpdatesSubscriptions.values()].map((subscription) =>
         this.enqueueWorkspaceUpdates(uniqueWorkspaceIds, subscription, options),

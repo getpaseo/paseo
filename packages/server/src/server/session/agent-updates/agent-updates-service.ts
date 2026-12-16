@@ -68,6 +68,8 @@ export interface AgentUpdatesService {
   removeAgent(agentId: string): Promise<void>;
   /** Await all currently queued agent update emissions so callers can order follow-up broadcasts after them. */
   flushPendingUpdates(): Promise<void>;
+  /** Await any queued `agent_update` emissions for `agentId` without blocking on unrelated agents. */
+  flushAgentUpdates(agentId: string): Promise<void>;
   /**
    * Runs a per-agent outbound step (such as forwarding an `agent_stream` event) in strict FIFO
    * order with queued `agent_update` frames for that agent. Runs synchronously when nothing is
@@ -507,6 +509,12 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     }
   }
 
+  async function flushAgentUpdates(agentId: string): Promise<void> {
+    const tail = liveAgentUpdateTails.get(agentId);
+    if (!tail) return;
+    await tail.catch(() => undefined);
+  }
+
   function runAfterUpdates(agentId: string, action: () => void): Promise<void> {
     if (!liveAgentUpdateTails.has(agentId)) {
       action();
@@ -530,6 +538,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     emitStoredRecord,
     removeAgent,
     flushPendingUpdates,
+    flushAgentUpdates,
     runAfterUpdates,
     dispose,
   };
