@@ -26,6 +26,7 @@ import { useShowShortcutBadges } from "@/hooks/use-show-shortcut-badges";
 import { usePinnedSidebarKeys } from "@/hooks/use-sidebar-pins";
 import { useSidebarWorkspaceEntries } from "@/hooks/use-sidebar-workspace-entries";
 import {
+  formatRegisteredHostIdsKey,
   shouldShowSidebarHostLabels,
   useSidebarWorkspacesList,
   type SidebarProjectEntry,
@@ -36,7 +37,11 @@ import type { HostBadgeModel } from "@/hosts/appearance";
 import { useHostBadges } from "@/hosts/use-host-badges";
 import { useProjectIcons } from "@/projects/icons";
 import { useHostFeatureMap } from "@/runtime/host-features";
-import { useHostRuntimeConnectionStatuses, useHosts } from "@/runtime/host-runtime";
+import {
+  getHostRuntimeStore,
+  useHostRuntimeConnectionStatuses,
+  useHosts,
+} from "@/runtime/host-runtime";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import {
@@ -230,6 +235,7 @@ export interface SidebarModelStores {
   displayStore: ExternalValueStore<SidebarDisplayModel>;
   visualStore: ExternalValueStore<SidebarVisualSnapshot>;
   listMetaStore: ExternalValueStore<SidebarListMeta>;
+  primedStore: ExternalValueStore<string | null>;
   entriesStore: SidebarEntriesStoreController;
   expandedStore: ExternalValueStore<ExpandedStoreState>;
   toggleExpanded: (expandKey: string) => void;
@@ -286,6 +292,7 @@ function createSidebarModelStores(): SidebarModelStores {
       isRevalidating: false,
       refreshAll: NOOP,
     }),
+    primedStore: new ExternalValueStore<string | null>(null),
     entriesStore,
     expandedStore,
     toggleExpanded,
@@ -326,8 +333,8 @@ function areListMetasEqual(a: SidebarListMeta, b: SidebarListMeta): boolean {
 
 const SidebarModelStoresContext = createContext<SidebarModelStores | null>(null);
 
-function useSidebarFilteredData(options: { entriesEnabled: boolean }) {
-  const list = useSidebarWorkspacesList({ enabled: true });
+function useSidebarFilteredData(options: { entriesEnabled: boolean; demandEnabled: boolean }) {
+  const list = useSidebarWorkspacesList({ enabled: true, demandEnabled: options.demandEnabled });
   const showBackground = useSidebarViewStore((state) => state.showBackground);
   const groupMode = useSidebarViewStore((state) => state.groupMode);
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
@@ -482,9 +489,15 @@ type SidebarFilteredData = ReturnType<typeof useSidebarFilteredData>;
  * Unmounting detaches all subscriptions while leaving the last committed snapshot intact so the
  * retained native view keeps its geometry, scroll range, and gesture host with zero offscreen work.
  */
-function SidebarVisualProducer({ stores }: { stores: SidebarModelStores }) {
+function SidebarVisualProducer({
+  stores,
+  demandEnabled,
+}: {
+  stores: SidebarModelStores;
+  demandEnabled: boolean;
+}) {
   const queryClient = useContext(QueryClientContext);
-  const data = useSidebarFilteredData({ entriesEnabled: true });
+  const data = useSidebarFilteredData({ entriesEnabled: true, demandEnabled });
   const shouldShowHostLabels = shouldShowSidebarHostLabels({
     projects: data.filteredProjects,
     unownedWorkspaces: data.filteredUnownedWorkspaces,
@@ -664,6 +677,7 @@ function SidebarVisualProducerCore({
           capabilities,
           hasActiveFilter,
           sidebarFilterEmpty,
+          isInitialLoad: data.list.isInitialLoad,
         },
         stores.visualStore.getSnapshot().projection,
       ),
@@ -678,6 +692,7 @@ function SidebarVisualProducerCore({
       data.filteredUnownedWorkspaces,
       data.filteredWorkspaceEntriesByKey,
       data.groupMode,
+      data.list.isInitialLoad,
       data.list.projectNamesByViewKey,
       data.list.workspaceSortSupported,
       data.pinnedCollapsed,
@@ -727,13 +742,18 @@ function SidebarVisualProducerCore({
       },
       areVisualSnapshotsEqual,
     );
+    if (data.list.allCachedDirectoriesSettled) {
+      stores.primedStore.publish(data.list.registeredHostIdsKey);
+    }
   }, [
     arrangementBucket,
     data.filteredWorkspaceEntriesByKey,
+    data.list.allCachedDirectoriesSettled,
     data.list.isInitialLoad,
     data.list.isRevalidating,
     data.list.projects,
     data.list.refreshAll,
+    data.list.registeredHostIdsKey,
     data.list.workspaceSortSupported,
     data.resolvedProjectFilters,
     effectiveScrollResetVersion,
@@ -750,7 +770,7 @@ function SidebarVisualProducerCore({
  */
 function SidebarShortcutProducer({ stores }: { stores: SidebarModelStores }): null {
   const { t } = useTranslation();
-  const data = useSidebarFilteredData({ entriesEnabled: false });
+  const data = useSidebarFilteredData({ entriesEnabled: false, demandEnabled: true });
 
   const { shortcuts } = useMemo(
     () =>
@@ -799,6 +819,14 @@ function SidebarShortcutProducer({ stores }: { stores: SidebarModelStores }): nu
   return null;
 }
 
+function getRegisteredHostIdsKey(): string {
+  return formatRegisteredHostIdsKey(getHostRuntimeStore().getHosts());
+}
+
+function subscribeRegisteredHostIdsKey(onStoreChange: () => void): () => void {
+  return getHostRuntimeStore().subscribeHostList(onStoreChange);
+}
+
 export function SidebarModelProvider({
   active,
   keyboardNavigationActive = false,
@@ -810,17 +838,28 @@ export function SidebarModelProvider({
 }) {
   const [stores] = useState(createSidebarModelStores);
   const visualActive = active !== false;
-  const primed = useSyncExternalStore(
-    stores.listMetaStore.subscribe,
-    () => !stores.listMetaStore.getSnapshot().isInitialLoad,
-    () => !stores.listMetaStore.getSnapshot().isInitialLoad,
+  const hostIdsKey = useSyncExternalStore(
+    subscribeRegisteredHostIdsKey,
+    getRegisteredHostIdsKey,
+    getRegisteredHostIdsKey,
   );
+  const primedHostIdsKey = useSyncExternalStore(
+    stores.primedStore.subscribe,
+    stores.primedStore.getSnapshot,
+    stores.primedStore.getSnapshot,
+  );
+  const primed = primedHostIdsKey === hostIdsKey;
   const shouldMountVisualProducer = visualActive || !primed;
   const shortcutOnlyActive = !shouldMountVisualProducer && keyboardNavigationActive;
 
   return (
     <SidebarModelStoresContext.Provider value={stores}>
-      {shouldMountVisualProducer ? <SidebarVisualProducer stores={stores} /> : null}
+      {shouldMountVisualProducer ? (
+        <SidebarVisualProducer
+          stores={stores}
+          demandEnabled={visualActive || keyboardNavigationActive}
+        />
+      ) : null}
       {shortcutOnlyActive ? <SidebarShortcutProducer stores={stores} /> : null}
       {children}
     </SidebarModelStoresContext.Provider>

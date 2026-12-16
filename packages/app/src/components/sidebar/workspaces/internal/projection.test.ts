@@ -146,6 +146,7 @@ function baseInput(overrides: Partial<ProjectionInput> = {}): ProjectionInput {
     capabilities: new Map([["srv", { workspaceMultiplicity: true, projectlessWorkspaces: true }]]),
     hasActiveFilter: false,
     sidebarFilterEmpty: false,
+    isInitialLoad: false,
     ...overrides,
   };
 }

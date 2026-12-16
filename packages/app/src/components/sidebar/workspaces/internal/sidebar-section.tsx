@@ -11,6 +11,7 @@ import {
   SidebarFilterEmptyState,
   SidebarProjectEmptyState,
 } from "@/components/sidebar/empty-states";
+import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
 import { sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
 import { SidebarGroupLink, SidebarShowMoreLink } from "@/components/sidebar/sidebar-group-link";
 import { useSidebarGroupReveal } from "@/components/sidebar/sidebar-list-scroll";
@@ -322,6 +323,9 @@ function SectionBlockView({
     case "empty":
       if (block.view === "clearFilters") {
         return <SidebarFilterEmptyState />;
+      }
+      if (block.view === "loading") {
+        return <SidebarAgentListSkeleton inset={false} />;
       }
       return (
         <SidebarProjectEmptyState

@@ -3,12 +3,13 @@
  */
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { memo, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
@@ -44,12 +45,19 @@ function makeWorkspace(overrides: Partial<WorkspaceDescriptor> = {}): WorkspaceD
   };
 }
 
-function setHostProfiles(hosts: HostProfile[]): void {
-  (
-    getHostRuntimeStore() as unknown as {
-      setHostsAndSync: (hosts: HostProfile[]) => void;
-    }
-  ).setHostsAndSync(hosts);
+function setHostProfiles(hosts: HostProfile[], options?: { loaded?: boolean }): void {
+  const store = getHostRuntimeStore() as unknown as {
+    setHostsAndSync: (hosts: HostProfile[]) => void;
+    markHostRegistryLoaded: () => void;
+    hostRegistryLoaded: boolean;
+  };
+  if (options?.loaded !== undefined) {
+    store.hostRegistryLoaded = options.loaded;
+  }
+  store.setHostsAndSync(hosts);
+  if (options?.loaded) {
+    store.markHostRegistryLoaded();
+  }
 }
 
 function seedTwoProjects() {
@@ -80,8 +88,11 @@ function seedTwoProjects() {
 
 describe("sidebar model provider (Phase 2 demand and isolation)", () => {
   afterEach(() => {
+    cleanup();
     act(() => {
       useSidebarViewStore.getState().setGroupMode("project");
+      useSidebarViewStore.getState().clearHostFilters();
+      useSidebarOrderStore.setState({ projectOrder: [], workspaceOrderByProject: {} });
       setHostProfiles([]);
       useSessionStore.getState().clearSession(SERVER_ID);
       useSessionStore.getState().clearSession(SERVER_ID_B);
@@ -486,5 +497,699 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
     ]);
     expect(visualRenders).toBe(0);
     expect(latestVisual).toBe(visualBeforeHide);
+  });
+
+  it("keeps cold-hidden priming alive across async host registry + replica cache restore without claiming emptiness or acquiring network demand", () => {
+    const now = "2026-12-10T00:00:00.000Z";
+    act(() => {
+      setHostProfiles([], { loaded: false });
+    });
+
+    let active = false;
+    let visualRenders = 0;
+    const { result, rerender } = renderHook(
+      () => {
+        visualRenders += 1;
+        return {
+          meta: useSidebarListMeta(),
+          visual: useSidebarVisualSnapshot(),
+        };
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <SidebarModelProvider active={active} keyboardNavigationActive={false}>
+            {children}
+          </SidebarModelProvider>
+        ),
+      },
+    );
+
+    // Step 1: Before AsyncStorage loads hosts, initial load is still in progress (never empty!).
+    expect(result.current.meta.isInitialLoad).toBe(true);
+
+    // Step 2: Host registry loads from storage; SQLite cache read has not settled yet.
+    act(() => {
+      setHostProfiles(
+        [
+          {
+            serverId: SERVER_ID,
+            label: "Host Alpha",
+            appearance: defaultHostAppearance(),
+            lifecycle: {},
+            connections: [],
+            preferredConnectionId: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        { loaded: true },
+      );
+      useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+    });
+    expect(result.current.meta.isInitialLoad).toBe(true);
+
+    // Step 3: SQLite replica cache commits cached pinned + unpinned workspaces.
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          [
+            "ws-pin",
+            makeWorkspace({
+              id: "ws-pin",
+              projectId: "prj-1",
+              projectDisplayName: "Project 1",
+              pinnedAt: "2026-12-10T09:00:00.000Z",
+            }),
+          ],
+          [
+            "ws-2",
+            makeWorkspace({ id: "ws-2", projectId: "prj-2", projectDisplayName: "Project 2" }),
+          ],
+        ]),
+      );
+      useSessionStore.getState().setHasWorkspaceDirectorySnapshot(SERVER_ID, true);
+      useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID);
+    });
+
+    expect(result.current.meta.isInitialLoad).toBe(false);
+    expect(result.current.visual.projection.sections[0]?.key).toBe("section:pinned");
+    expect(result.current.visual.projection.visibleKeys).toEqual([
+      `${SERVER_ID}:ws-pin`,
+      `${SERVER_ID}:ws-2`,
+    ]);
+
+    // Step 4: Producer detaches once primed; subsequent hidden workspace churn causes 0 renders.
+    const primedVisual = result.current.visual;
+    visualRenders = 0;
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          [
+            "ws-pin",
+            makeWorkspace({
+              id: "ws-pin",
+              projectId: "prj-1",
+              projectDisplayName: "Project 1",
+              pinnedAt: "2026-12-10T09:00:00.000Z",
+              status: "running",
+            }),
+          ],
+        ]),
+      );
+    });
+    expect(visualRenders).toBe(0);
+    expect(result.current.visual).toBe(primedVisual);
+
+    // Step 5: Opening the sidebar wakes the producer with fresh data; closing detaches again.
+    active = true;
+    rerender();
+    expect(result.current.visual.projection.visibleKeys).toEqual([`${SERVER_ID}:ws-pin`]);
+
+    active = false;
+    rerender();
+    visualRenders = 0;
+    act(() => {
+      useSidebarViewStore.getState().setGroupMode("status");
+    });
+    expect(visualRenders).toBe(0);
+  });
+
+  it("detaches when loaded with zero hosts and re-primes automatically when the first host is paired while hidden", () => {
+    const now = "2026-12-10T00:00:00.000Z";
+    act(() => {
+      setHostProfiles([], { loaded: true });
+    });
+
+    let visualRenders = 0;
+    const { result } = renderHook(
+      () => {
+        visualRenders += 1;
+        return {
+          meta: useSidebarListMeta(),
+          visual: useSidebarVisualSnapshot(),
+        };
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <SidebarModelProvider active={false} keyboardNavigationActive={false}>
+            {children}
+          </SidebarModelProvider>
+        ),
+      },
+    );
+
+    // Loaded with 0 hosts: settles immediately as genuinely empty and detaches.
+    expect(result.current.meta.isInitialLoad).toBe(false);
+    expect(result.current.visual.projection.visibleKeys).toEqual([]);
+    visualRenders = 0;
+    act(() => {
+      useSidebarViewStore.getState().setGroupMode("status");
+    });
+    expect(visualRenders).toBe(0);
+
+    // Pairing a first host while hidden wakes the producer to prime its rows, then detaches again.
+    act(() => {
+      setHostProfiles(
+        [
+          {
+            serverId: SERVER_ID,
+            label: "First Host",
+            appearance: defaultHostAppearance(),
+            lifecycle: {},
+            connections: [],
+            preferredConnectionId: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        { loaded: true },
+      );
+      useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          ["ws-1", makeWorkspace({ id: "ws-1", projectId: "prj-1", projectDisplayName: "Alpha" })],
+        ]),
+      );
+      useSessionStore.getState().setHasWorkspaceDirectorySnapshot(SERVER_ID, true);
+      useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID);
+    });
+
+    expect(result.current.meta.isInitialLoad).toBe(false);
+    expect(result.current.visual.projection.visibleKeys).toEqual([`${SERVER_ID}:ws-1`]);
+
+    visualRenders = 0;
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          [
+            "ws-1",
+            makeWorkspace({
+              id: "ws-1",
+              projectId: "prj-1",
+              projectDisplayName: "Alpha",
+              status: "running",
+            }),
+          ],
+        ]),
+      );
+    });
+    expect(visualRenders).toBe(0);
+  });
+
+  it("holds initial-load state on a cold empty cache while connecting until live hydration confirms emptiness", () => {
+    const now = "2026-12-10T00:00:00.000Z";
+    act(() => {
+      setHostProfiles([], { loaded: false });
+    });
+
+    let active = false;
+    const { result, rerender } = renderHook(
+      () => ({
+        meta: useSidebarListMeta(),
+        visual: useSidebarVisualSnapshot(),
+      }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <SidebarModelProvider active={active} keyboardNavigationActive={false}>
+            {children}
+          </SidebarModelProvider>
+        ),
+      },
+    );
+
+    act(() => {
+      setHostProfiles(
+        [
+          {
+            serverId: SERVER_ID,
+            label: "Empty Host",
+            appearance: defaultHostAppearance(),
+            lifecycle: {},
+            connections: [
+              {
+                id: "conn-1",
+                type: "directTcp",
+                endpoint: "127.0.0.1:65432",
+                useTls: false,
+              },
+            ],
+            preferredConnectionId: "conn-1",
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        { loaded: true },
+      );
+      useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+      // Cache miss: local read settled with no cached directory snapshot while first connection is still pending.
+      useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID);
+    });
+
+    expect(result.current.meta.isInitialLoad).toBe(true);
+
+    // Opening the sidebar mounts the live producer; authoritative empty snapshot lands from daemon.
+    active = true;
+    rerender();
+    act(() => {
+      useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true);
+    });
+
+    expect(result.current.meta.isInitialLoad).toBe(false);
+    const workspacesSection = result.current.visual.projection.sections.find(
+      (s) => s.key === "section:workspaces",
+    );
+    expect(workspacesSection?.body).toEqual([{ kind: "empty", view: "addOrImport" }]);
+  });
+
+  it("waits for every registered host's local cache restore before detaching cold-hidden priming", () => {
+    const now = "2026-12-10T00:00:00.000Z";
+    act(() => {
+      setHostProfiles(
+        [
+          {
+            serverId: SERVER_ID,
+            label: "Host Alpha",
+            appearance: defaultHostAppearance(),
+            lifecycle: {},
+            connections: [],
+            preferredConnectionId: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            serverId: SERVER_ID_B,
+            label: "Host Beta",
+            appearance: defaultHostAppearance(),
+            lifecycle: {},
+            connections: [],
+            preferredConnectionId: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        { loaded: true },
+      );
+      useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+      useSessionStore.getState().initializeSession(SERVER_ID_B, null as unknown as DaemonClient);
+    });
+
+    const { result } = renderHook(
+      () => ({
+        meta: useSidebarListMeta(),
+        visual: useSidebarVisualSnapshot(),
+      }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <SidebarModelProvider active={false} keyboardNavigationActive={false}>
+            {children}
+          </SidebarModelProvider>
+        ),
+      },
+    );
+
+    // Host A finishes its SQLite restore before Host B.
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          [
+            "ws-a",
+            makeWorkspace({ id: "ws-a", projectId: "prj-a", projectDisplayName: "Project A" }),
+          ],
+        ]),
+      );
+      useSessionStore.getState().setHasWorkspaceDirectorySnapshot(SERVER_ID, true);
+      useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID);
+    });
+    expect(result.current.meta.isInitialLoad).toBe(false);
+    expect(result.current.visual.projection.visibleKeys).toEqual([`${SERVER_ID}:ws-a`]);
+
+    // Host B finishes its SQLite restore shortly afterward; priming must still capture it.
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_ID_B,
+        new Map([
+          [
+            "ws-b",
+            makeWorkspace({ id: "ws-b", projectId: "prj-b", projectDisplayName: "Project B" }),
+          ],
+        ]),
+      );
+      useSessionStore.getState().setHasWorkspaceDirectorySnapshot(SERVER_ID_B, true);
+      useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID_B);
+    });
+
+    expect(result.current.visual.projection.visibleKeys).toEqual([
+      `${SERVER_ID}:ws-a`,
+      `${SERVER_ID_B}:ws-b`,
+    ]);
+  });
+
+  it("still primes the first paired host after starting with zero hosts", () => {
+    const now = "2026-12-10T00:00:00.000Z";
+    act(() => {
+      setHostProfiles([], { loaded: true });
+    });
+
+    const { result } = renderHook(
+      () => ({
+        meta: useSidebarListMeta(),
+        visual: useSidebarVisualSnapshot(),
+      }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <SidebarModelProvider active={false} keyboardNavigationActive={false}>
+            {children}
+          </SidebarModelProvider>
+        ),
+      },
+    );
+
+    expect(result.current.meta.isInitialLoad).toBe(false);
+
+    act(() => {
+      setHostProfiles(
+        [
+          {
+            serverId: SERVER_ID,
+            label: "First Host",
+            appearance: defaultHostAppearance(),
+            lifecycle: {},
+            connections: [],
+            preferredConnectionId: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        { loaded: true },
+      );
+      useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          [
+            "ws-first",
+            makeWorkspace({ id: "ws-first", projectId: "prj-1", projectDisplayName: "Project 1" }),
+          ],
+        ]),
+      );
+      useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true);
+      useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID);
+    });
+
+    expect(result.current.visual.projection.visibleKeys).toEqual([`${SERVER_ID}:ws-first`]);
+  });
+
+  it("acquires directory demand and hands off to SidebarShortcutProducer when hidden with hardware keyboard on a cold cache miss", () => {
+    const now = "2026-12-10T00:00:00.000Z";
+    act(() => {
+      setHostProfiles(
+        [
+          {
+            serverId: SERVER_ID,
+            label: "Keyboard Host",
+            appearance: defaultHostAppearance(),
+            lifecycle: {},
+            connections: [],
+            preferredConnectionId: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        { loaded: true },
+      );
+      useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+    });
+
+    let visualRenders = 0;
+    const { result } = renderHook(
+      () => {
+        visualRenders += 1;
+        return {
+          model: useSidebarModel(),
+          meta: useSidebarListMeta(),
+          visual: useSidebarVisualSnapshot(),
+        };
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <SidebarModelProvider active={false} keyboardNavigationActive>
+            {children}
+          </SidebarModelProvider>
+        ),
+      },
+    );
+
+    // Local cache misses and settles: visual producer detaches, shortcut producer takes over.
+    act(() => {
+      useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID);
+    });
+
+    // When live workspaces arrive, shortcut targets populate while visual snapshot stays detached!
+    const detachedVisual = result.current.visual;
+    visualRenders = 0;
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          ["ws-kb", makeWorkspace({ id: "ws-kb", projectId: "prj-1", projectDisplayName: "KB" })],
+        ]),
+      );
+      useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true);
+    });
+    expect(result.current.model.shortcutModel.shortcutTargets).toEqual([
+      { serverId: SERVER_ID, workspaceId: "ws-kb" },
+    ]);
+    expect(result.current.visual).toBe(detachedVisual);
+    expect(visualRenders).toBe(1);
+  });
+
+  it("detaches hidden visual producer after an offline cache miss while holding loading state (not empty CTA)", () => {
+    const now = "2026-12-10T00:00:00.000Z";
+    act(() => {
+      setHostProfiles(
+        [
+          {
+            serverId: SERVER_ID,
+            label: "Offline Host",
+            appearance: defaultHostAppearance(),
+            lifecycle: {},
+            connections: [],
+            preferredConnectionId: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        { loaded: true },
+      );
+      useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+      // Local cache misses and settles with no snapshot yet.
+      useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID);
+    });
+
+    let visualRenders = 0;
+    const { result } = renderHook(
+      () => {
+        visualRenders += 1;
+        return {
+          meta: useSidebarListMeta(),
+          visual: useSidebarVisualSnapshot(),
+        };
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <SidebarModelProvider active={false} keyboardNavigationActive={false}>
+            {children}
+          </SidebarModelProvider>
+        ),
+      },
+    );
+
+    // Holds loading state (NOT addOrImport!) until live directory data confirms emptiness or rows.
+    expect(result.current.meta.isInitialLoad).toBe(true);
+    const workspacesSection = result.current.visual.projection.sections.find(
+      (s) => s.key === "section:workspaces",
+    );
+    expect(workspacesSection?.body).toEqual([{ kind: "empty", view: "loading" }]);
+
+    // Producer detached after local restore: hidden view-store/session changes cause 0 renders.
+    visualRenders = 0;
+    act(() => {
+      useSidebarViewStore.getState().setGroupMode("status");
+    });
+    expect(visualRenders).toBe(0);
+  });
+
+  it("shows usable cached rows from Host A immediately even when Host B is offline with a cache miss, then detaches", () => {
+    const now = "2026-12-10T00:00:00.000Z";
+    act(() => {
+      setHostProfiles(
+        [
+          {
+            serverId: SERVER_ID,
+            label: "Host A",
+            appearance: defaultHostAppearance(),
+            lifecycle: {},
+            connections: [],
+            preferredConnectionId: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            serverId: SERVER_ID_B,
+            label: "Host B Offline",
+            appearance: defaultHostAppearance(),
+            lifecycle: {},
+            connections: [],
+            preferredConnectionId: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        { loaded: true },
+      );
+      useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+      useSessionStore.getState().initializeSession(SERVER_ID_B, null as unknown as DaemonClient);
+    });
+
+    let visualRenders = 0;
+    const { result } = renderHook(
+      () => {
+        visualRenders += 1;
+        return {
+          meta: useSidebarListMeta(),
+          visual: useSidebarVisualSnapshot(),
+        };
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <SidebarModelProvider active={false} keyboardNavigationActive={false}>
+            {children}
+          </SidebarModelProvider>
+        ),
+      },
+    );
+
+    // Host A restores cached workspaces; Host B's local cache misses.
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          ["ws-a", makeWorkspace({ id: "ws-a", projectId: "prj-a", projectDisplayName: "Alpha" })],
+        ]),
+      );
+      useSessionStore.getState().setHasWorkspaceDirectorySnapshot(SERVER_ID, true);
+      useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID);
+      useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID_B);
+    });
+
+    expect(result.current.meta.isInitialLoad).toBe(false);
+    expect(result.current.visual.projection.visibleKeys).toEqual([`${SERVER_ID}:ws-a`]);
+
+    // Closed producer detached once both local cache reads settled (does not leak waiting on Host B).
+    visualRenders = 0;
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          [
+            "ws-a",
+            makeWorkspace({
+              id: "ws-a",
+              projectId: "prj-a",
+              projectDisplayName: "Alpha",
+              status: "running",
+            }),
+          ],
+        ]),
+      );
+    });
+    expect(visualRenders).toBe(0);
+  });
+
+  it("stays detached on close after filtering to an offline cache-miss host while open", () => {
+    const now = "2026-12-10T00:00:00.000Z";
+    act(() => {
+      setHostProfiles(
+        [
+          {
+            serverId: SERVER_ID,
+            label: "Host A",
+            appearance: defaultHostAppearance(),
+            lifecycle: {},
+            connections: [],
+            preferredConnectionId: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            serverId: SERVER_ID_B,
+            label: "Host B Offline",
+            appearance: defaultHostAppearance(),
+            lifecycle: {},
+            connections: [],
+            preferredConnectionId: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        { loaded: true },
+      );
+      useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+      useSessionStore.getState().initializeSession(SERVER_ID_B, null as unknown as DaemonClient);
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          ["ws-a", makeWorkspace({ id: "ws-a", projectId: "prj-a", projectDisplayName: "Alpha" })],
+        ]),
+      );
+      useSessionStore.getState().setHasWorkspaceDirectorySnapshot(SERVER_ID, true);
+      useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID);
+      useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID_B);
+    });
+
+    let active = true;
+    let visualRenders = 0;
+    const { result, rerender } = renderHook(
+      () => {
+        visualRenders += 1;
+        return {
+          meta: useSidebarListMeta(),
+          visual: useSidebarVisualSnapshot(),
+        };
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <SidebarModelProvider active={active} keyboardNavigationActive={false}>
+            {children}
+          </SidebarModelProvider>
+        ),
+      },
+    );
+
+    // Filter to unhydrated cache-miss Host B while open -> in-list loading skeleton (not empty CTA).
+    act(() => {
+      useSidebarViewStore.getState().toggleHostFilter(SERVER_ID_B);
+    });
+    expect(result.current.meta.isInitialLoad).toBe(true);
+    expect(
+      result.current.visual.projection.sections.find((s) => s.key === "section:workspaces")?.body,
+    ).toEqual([{ kind: "empty", view: "loading" }]);
+
+    // Closing the drawer detaches the visual producer cleanly (0 renders on subsequent store churn).
+    active = false;
+    rerender();
+    visualRenders = 0;
+    act(() => {
+      useSidebarViewStore.getState().setGroupMode("status");
+    });
+    expect(visualRenders).toBe(0);
+    act(() => {
+      useSidebarViewStore.getState().clearHostFilters();
+    });
   });
 });
