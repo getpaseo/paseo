@@ -1,5 +1,5 @@
 import { realpath as realpathCb } from "node:fs";
-import { realpath } from "node:fs/promises";
+import { lstat, mkdir, realpath } from "node:fs/promises";
 import { delimiter, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { ProcessEnvRecord } from "../server/paseo-env.js";
@@ -78,6 +78,40 @@ export async function resolveManagedWorkspaceScopeAsync(
     workspacesRoot,
     await getRealpathAwareRelativePathAsync({ root: workspacesRoot, candidate: resolve(cwd) }),
   );
+}
+
+/**
+ * The directory Paseo owns for a projectless workspace: exactly
+ * `<paseoHome>/workspaces/<id>`, as a real directory or not yet created. Nested paths, paths
+ * outside `workspaces/`, and symlinks (which could point anywhere) are not owned, so nothing
+ * that deletes or recreates a managed directory ever touches them.
+ */
+export async function resolveOwnedManagedWorkspaceRoot(
+  cwd: string,
+  paseoHome: string | undefined,
+): Promise<string | null> {
+  const scope = await resolveManagedWorkspaceScopeAsync(cwd, paseoHome);
+  if (!scope?.isExactManagedRoot) return null;
+  const root = resolve(cwd);
+  try {
+    if ((await lstat(root)).isSymbolicLink()) return null;
+  } catch (error) {
+    // Only a directory that is not there yet is still ours. Anything unreadable is not proven.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+  }
+  return root;
+}
+
+/** Recreates the empty directory of an archived projectless workspace. */
+export async function recreateManagedWorkspaceRoot(
+  cwd: string,
+  paseoHome: string | undefined,
+): Promise<void> {
+  const root = await resolveOwnedManagedWorkspaceRoot(cwd, paseoHome);
+  if (!root) {
+    throw new Error(`Not a Paseo managed workspace directory: ${cwd}`);
+  }
+  await mkdir(root, { recursive: true });
 }
 
 async function resolveCeilingDirectories(workspacesRoot: string): Promise<string[]> {

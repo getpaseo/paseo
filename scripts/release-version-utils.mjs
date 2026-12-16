@@ -125,8 +125,9 @@ function formatUtcDate(date) {
 
 /**
  * The Nightly built on `date` (UTC) after the stable release `stableVersion`:
- * the next stable patch, the build date, and a build number that counts the
- * Nightlies already published for that patch on that date.
+ * the next stable patch, the build date, and a daily build number unique across
+ * all Nightlies published on that UTC date (so a mid-day Stable bump cannot reset
+ * N and collide on mobile build numbers YYYYMMDDNN).
  */
 export function computeNightlyVersion({ stableVersion, date, publishedVersions }) {
   const stable = parseReleaseVersion(stableVersion);
@@ -142,12 +143,7 @@ export function computeNightlyVersion({ stableVersion, date, publishedVersions }
   const nightlyDate = formatUtcDate(date);
   const buildsThatDay = publishedVersions
     .map(parseReleaseVersion)
-    .filter(
-      (published) =>
-        published.isNightly &&
-        published.baseVersion === baseVersion &&
-        published.nightlyDate === nightlyDate,
-    )
+    .filter((published) => published.isNightly && published.nightlyDate === nightlyDate)
     .map((published) => published.nightlyBuild);
 
   const build = Math.max(0, ...buildsThatDay) + 1;

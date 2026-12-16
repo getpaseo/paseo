@@ -100,6 +100,7 @@ import { useWorkspaceFileActions } from "@/workspace/file-actions";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
 import { openForgeUrl } from "@/git/open-forge-url";
 import { openWorkspacePullRequest } from "@/workspace-tabs/open-supporting-view";
+import type { WorkspaceRef } from "@/workspace/ref";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import type { PullRequestOpenLocation } from "@/hooks/use-settings";
 
@@ -180,8 +181,7 @@ function useDiscardChangesAction({
 }
 
 interface ChangesSurfaceProps {
-  serverId: string;
-  workspaceId?: string | null;
+  workspace: WorkspaceRef;
   cwd: string;
   enabled?: boolean;
   presentation?: ChangesPresentation;
@@ -1585,8 +1585,7 @@ function useDiffDocumentFocusState(input: {
 }
 
 function useChangesWorkingMode({
-  serverId,
-  workspaceId,
+  workspace,
   cwd,
   status,
   diffMode,
@@ -1597,8 +1596,7 @@ function useChangesWorkingMode({
   onOpenToSide,
   onAddToChat,
 }: {
-  serverId: string;
-  workspaceId?: string | null;
+  workspace: WorkspaceRef;
   cwd: string;
   status: CheckoutStatusPayload | null;
   diffMode: "uncommitted" | "base" | "all";
@@ -1609,6 +1607,7 @@ function useChangesWorkingMode({
   onOpenToSide?: (path: string) => void;
   onAddToChat?: (path: string) => void;
 }) {
+  const { serverId, workspaceId } = workspace;
   const { t } = useTranslation();
   const toast = useToast();
   const client = useSessionStore((state) => state.sessions[serverId]?.client);
@@ -1621,8 +1620,7 @@ function useChangesWorkingMode({
     [cwd, status],
   );
   const changesFileActions = useWorkspaceFileActions({
-    serverId,
-    workspaceId,
+    workspace,
     workspaceRoot: worktreeScope.fileRoot,
   });
   const resolveFileTargetPath = useCallback(
@@ -1646,7 +1644,7 @@ function useChangesWorkingMode({
     [changesFileActions, worktreeScope],
   );
   const workspaceFileDragScope = useMemo(
-    () => (workspaceId ? { serverId, workspaceId, resolvePath: resolveFileTargetPath } : undefined),
+    () => ({ serverId, workspaceId, resolvePath: resolveFileTargetPath }),
     [resolveFileTargetPath, serverId, workspaceId],
   );
   const handleDuplicatePath = useCallback(
@@ -1712,19 +1710,19 @@ function useChangesWorkingMode({
 }
 
 export function ChangesSurface(props: ChangesSurfaceProps) {
-  const { serverId, workspaceId, turnAgentId, focusRequestId } = props;
+  const { workspace, turnAgentId, focusRequestId } = props;
+  const { serverId, workspaceId } = workspace;
   const supported = useHostFeature(serverId, "latestTurnChanges");
   const request = `${turnAgentId ?? ""}:${focusRequestId ?? ""}`;
   const [selection, setSelection] = useState({ request, active: Boolean(turnAgentId) });
   const selectLatestTurn = useCallback(() => setSelection({ request, active: true }), [request]);
   const leaveLatestTurn = useCallback(() => setSelection({ request, active: false }), [request]);
-  const canShowLatestTurn = supported && Boolean(workspaceId);
   const active = selection.request === request ? selection.active : Boolean(turnAgentId);
   const latestTurn = useMemo(
-    () => (canShowLatestTurn ? { active, onSelect: selectLatestTurn } : undefined),
-    [active, canShowLatestTurn, selectLatestTurn],
+    () => (supported ? { active, onSelect: selectLatestTurn } : undefined),
+    [active, selectLatestTurn, supported],
   );
-  if (latestTurn?.active && workspaceId) {
+  if (latestTurn?.active) {
     return (
       <LatestTurnChangesSurface
         key={request}
@@ -1819,8 +1817,7 @@ function LatestTurnChangesSurface({
 
 function WorkingChangesSurface({
   latestTurn,
-  serverId,
-  workspaceId,
+  workspace,
   cwd,
   enabled,
   presentation = "combined",
@@ -1833,6 +1830,7 @@ function WorkingChangesSurface({
   state: changesState,
   onStateChange,
 }: ChangesSurfaceProps & { latestTurn?: LatestTurnMode }) {
+  const { serverId, workspaceId } = workspace;
   const { settings: appSettings } = useAppSettings();
   const { preferences, updatePreferences } = useChangesPreferences();
   const isActive = resolveSurfaceActive(useRetainedPanelActive(), enabled);
@@ -1927,15 +1925,14 @@ function WorkingChangesSurface({
     reviewFeedback,
   } = useWorkingDiff({
     presentation,
-    serverId,
-    workspaceId: workspaceId ?? undefined,
+    workspace,
     cwd,
     ignoreWhitespace: preferences.hideWhitespace,
     enabled: isActive,
   });
   usePublishWorkingDiffAttachment({
     serverId,
-    workspaceId: workspaceId ?? undefined,
+    workspaceId,
     cwd,
     attachment: reviewAttachment,
     enabled: true,
@@ -1999,8 +1996,7 @@ function WorkingChangesSurface({
     `${serverId}:${cwd}:${diffMode}:${baseRef ?? ""}:${preferences.hideWhitespace}`,
   );
   const workingMode = useChangesWorkingMode({
-    serverId,
-    workspaceId,
+    workspace,
     cwd,
     status,
     diffMode,
@@ -2097,8 +2093,7 @@ function WorkingChangesSurface({
         hasDiff={presentation !== "tree"}
         model={reviewFeedback.model}
         state={reviewFeedback.state}
-        serverId={serverId}
-        workspaceId={workspaceId}
+        workspace={workspace}
       />
     </View>
   );

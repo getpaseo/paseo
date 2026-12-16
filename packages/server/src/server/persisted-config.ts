@@ -273,12 +273,20 @@ export const DaemonMcpServerAuthConfigSchema = z
       .boolean()
       .optional()
       .describe(
-        "Require a Bearer token created in Paseo. Defaults to true. When false, /mcp accepts requests without a token and grants them defaultPermissions.",
+        "Accept Bearer tokens created in Paseo. Defaults to true. When this and oauth are both false, /mcp accepts requests without a token and grants them defaultPermissions.",
+      ),
+    oauth: z
+      .boolean()
+      .optional()
+      .describe(
+        "Accept OAuth 2.1 sign-ins, each approved by the owner from a connected device. Defaults to false.",
       ),
     defaultPermissions: z
       .array(DaemonPermissionSchema)
       .optional()
-      .describe("Permissions granted to requests without a token while bearerTokens is false."),
+      .describe(
+        "Permissions granted to every request while bearerTokens and oauth are both false.",
+      ),
   })
   .strict();
 
@@ -294,7 +302,7 @@ export const DaemonMcpServerConfigSchema = z
       .nullable()
       .optional()
       .describe(
-        "Tunnel provider that adds a public HTTPS URL for the MCP Server. Requires auth.bearerTokens to stay true. null means none.",
+        "Tunnel provider that adds a public HTTPS URL for the MCP Server. Requires auth.bearerTokens or auth.oauth to stay true. null means none.",
       ),
     publicUrl: z
       .url()

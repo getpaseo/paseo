@@ -1,11 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { readDaemonInstance, stopDaemonInstance } from "./daemon-instance.js";
+import { readDaemonInstance, startDaemonInstance, stopDaemonInstance } from "./daemon-instance.js";
 import { acquirePidLock, getPidLockInfo, isLocked, type PidLockInfo } from "./pid-lock.js";
 
 // A process cannot have started before the machine booted, so a lock stamped
@@ -131,5 +131,48 @@ describe.runIf(process.platform === "linux")("daemon instance identity on Linux"
 
     expect(await readDaemonInstance(paseoHome)).toBeNull();
     expect(await isLocked(paseoHome)).toMatchObject({ locked: false });
+  });
+});
+
+describe("background daemon working directory", () => {
+  let paseoHome: string;
+  let callerCwd: string;
+  const originalCwd = process.cwd();
+
+  beforeEach(async () => {
+    paseoHome = await mkdtemp(join(tmpdir(), "paseo-daemon-cwd-"));
+    callerCwd = await mkdtemp(join(tmpdir(), "paseo-daemon-caller-"));
+  });
+
+  afterEach(async () => {
+    process.chdir(originalCwd);
+    await rm(paseoHome, { recursive: true, force: true });
+    await rm(callerCwd, { recursive: true, force: true });
+  });
+
+  test("a background daemon starts in the Paseo home, not in the directory it was launched from", async () => {
+    const reportPath = join(paseoHome, "daemon-cwd.txt");
+    const reportCwd = `
+      const { writeFileSync } = require("node:fs");
+      let cwd;
+      try { cwd = require("node:fs").realpathSync.native(process.cwd()); } catch (error) { cwd = "ERROR " + error.code; }
+      writeFileSync(${JSON.stringify(reportPath)}, cwd);
+    `;
+    process.chdir(callerCwd);
+
+    await expect(
+      startDaemonInstance({
+        home: paseoHome,
+        command: process.execPath,
+        args: ["-e", reportCwd],
+        env: process.env,
+        mode: "managed",
+        timeoutMs: 10_000,
+      }),
+    ).rejects.toMatchObject({ code: "DAEMON_START_FAILED" });
+
+    const daemonCwd = await readFile(reportPath, "utf8");
+    expect(daemonCwd).not.toBe(realpathSync.native(callerCwd));
+    expect(daemonCwd).toBe(realpathSync.native(paseoHome));
   });
 });

@@ -6,7 +6,7 @@ import { StyleSheet } from "react-native-unistyles";
 import {
   MCP_SERVER_PERMISSION_PRESETS,
   MCP_SERVER_PERMISSION_PRESET_ORDER,
-  type McpServerAccess,
+  type McpServerApproval,
   type McpServerConfigureAuthPatch,
   type McpServerCredential,
   type McpServerStatus,
@@ -21,11 +21,12 @@ import {
 } from "@/components/settings";
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { formatTimeAgo } from "@/utils/time";
-import { TokenSheet } from "./grant-sheets";
-import type { McpServerLoad, McpServerModel } from "./model";
+import { ApprovalCodeSheet, TokenSheet } from "./grant-sheets";
+import type { McpServerAccess, McpServerLoad, McpServerModel } from "./model";
 import {
   credentialAccess,
   defaultAccessSelection,
@@ -42,37 +43,91 @@ function defaultAccessHint(
   return t(`mcpServer.presets.${selection}Hint`);
 }
 
+type Grant = "token" | "code";
+
+/** Whether tokens or sign-in is on. With neither, every client gets the default access. */
+function isOpen(status: McpServerStatus): boolean {
+  return !status.auth.bearerTokens && status.auth.oauth !== true;
+}
+
 /**
- * Whether clients need a token, the access clients get while they do not, and the tokens that can
- * reach the server.
+ * How apps prove who they are (tokens, sign-in, or neither), the access apps get with neither, the
+ * sign-ins waiting for the owner, and the tokens and sign-ins that can reach the server.
  */
 export function AccessSection({
   model,
   status,
+  signInSupported,
   access,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
+  signInSupported: boolean;
   access: McpServerLoad<McpServerAccess>;
 }) {
   const { t } = useTranslation();
-  const [creating, setCreating] = useState(false);
-  const createToken = useCallback(() => setCreating(true), []);
-  const stopCreating = useCallback(() => setCreating(false), []);
+  const [creating, setCreating] = useState<Grant | null>(null);
+  const createToken = useCallback(() => setCreating("token"), []);
+  const createCode = useCallback(() => setCreating("code"), []);
+  const stopCreating = useCallback(() => setCreating(null), []);
 
   return (
     <>
       <SettingsSection title={t("mcpServer.auth.section")}>
-        <RequireTokensCard model={model} status={status} />
-        {status.auth.bearerTokens ? null : <UnauthenticatedAccess model={model} status={status} />}
+        <AuthCard
+          model={model}
+          status={status}
+          signInSupported={signInSupported}
+          onCreateCode={createCode}
+        />
+        {isOpen(status) ? <UnauthenticatedAccess model={model} status={status} /> : null}
         <AccessGrants model={model} status={status} access={access} onCreateToken={createToken} />
       </SettingsSection>
-      <TokenSheet model={model} visible={creating} onClose={stopCreating} />
+      <TokenSheet model={model} visible={creating === "token"} onClose={stopCreating} />
+      <ApprovalCodeSheet model={model} visible={creating === "code"} onClose={stopCreating} />
     </>
   );
 }
 
-function RequireTokensCard({ model, status }: { model: McpServerModel; status: McpServerStatus }) {
+interface AuthSwitches {
+  bearerEnabled: boolean;
+  signInEnabled: boolean;
+  bearerLocked: boolean;
+  signInLocked: boolean;
+}
+
+/** Shows a pending change right away, and locks the last way in while a tunnel is configured. */
+function authSwitches(
+  status: McpServerStatus,
+  pending: McpServerConfigureAuthPatch | undefined,
+): AuthSwitches {
+  const bearerEnabled = pending?.bearerTokens ?? status.auth.bearerTokens;
+  const signInEnabled = pending?.oauth ?? status.auth.oauth === true;
+  // The server refuses to turn off the last way in while a tunnel is configured.
+  const lastWayIn = status.tunnel !== null && bearerEnabled !== signInEnabled;
+  return {
+    bearerEnabled,
+    signInEnabled,
+    bearerLocked: lastWayIn && bearerEnabled,
+    signInLocked: lastWayIn && signInEnabled,
+  };
+}
+
+/**
+ * Bearer tokens and OAuth switch independently. A tunnel needs one of them on. While OAuth is on,
+ * its menu creates an approval code for a sign-in that cannot reach a Paseo app.
+ */
+function AuthCard({
+  model,
+  status,
+  signInSupported,
+  onCreateCode,
+}: {
+  model: McpServerModel;
+  status: McpServerStatus;
+  signInSupported: boolean;
+  onCreateCode(): void;
+}) {
   const { t } = useTranslation();
   const configureAuth = useMutation({
     mutationFn: (auth: McpServerConfigureAuthPatch) => model.configure({ auth }),
@@ -82,31 +137,58 @@ function RequireTokensCard({ model, status }: { model: McpServerModel; status: M
     (bearerTokens: boolean) => mutateAuth({ bearerTokens }),
     [mutateAuth],
   );
-  const bearerEnabled =
-    configureAuth.isPending && configureAuth.variables?.bearerTokens !== undefined
-      ? configureAuth.variables.bearerTokens
-      : status.auth.bearerTokens;
-  const lockedByTunnel = status.auth.bearerTokens && status.tunnel !== null;
+  const setSignIn = useCallback((oauth: boolean) => mutateAuth({ oauth }), [mutateAuth]);
+  const { bearerEnabled, signInEnabled, bearerLocked, signInLocked } = authSwitches(
+    status,
+    configureAuth.isPending ? configureAuth.variables : undefined,
+  );
+  const error = configureAuth.error
+    ? t("mcpServer.server.saveFailed", { message: configureAuth.error.message })
+    : undefined;
+  // The error shows under the switch the owner last changed.
+  const changedSignIn = configureAuth.variables?.oauth !== undefined;
+  const oauthMenu = useMemo(
+    () => ({
+      label: t("mcpServer.auth.oauthActions"),
+      testID: "mcp-server-oauth-menu",
+      items: (
+        <DropdownMenuItem
+          description={t("mcpServer.access.createCodeHint")}
+          onSelect={onCreateCode}
+          testID="mcp-server-create-code"
+        >
+          {t("mcpServer.access.createCode")}
+        </DropdownMenuItem>
+      ),
+    }),
+    [onCreateCode, t],
+  );
 
   return (
     <SettingsCard>
       <SettingsSwitch
         label={t("mcpServer.auth.bearerTokens")}
         hint={
-          lockedByTunnel
-            ? t("mcpServer.auth.bearerTokensTunnelHint")
-            : t("mcpServer.auth.bearerTokensHint")
+          bearerLocked ? t("mcpServer.auth.lastWayInHint") : t("mcpServer.auth.bearerTokensHint")
         }
         value={bearerEnabled}
-        onValueChange={configureAuth.isPending || lockedByTunnel ? undefined : setBearerTokens}
-        disabled={configureAuth.isPending || lockedByTunnel}
-        error={
-          configureAuth.error
-            ? t("mcpServer.server.saveFailed", { message: configureAuth.error.message })
-            : undefined
-        }
+        onValueChange={configureAuth.isPending || bearerLocked ? undefined : setBearerTokens}
+        disabled={configureAuth.isPending || bearerLocked}
+        error={changedSignIn ? undefined : error}
         testID="mcp-server-auth-bearer"
       />
+      {signInSupported ? (
+        <SettingsSwitch
+          label={t("mcpServer.auth.oauth")}
+          hint={signInLocked ? t("mcpServer.auth.lastWayInHint") : t("mcpServer.auth.oauthHint")}
+          value={signInEnabled}
+          onValueChange={configureAuth.isPending || signInLocked ? undefined : setSignIn}
+          disabled={configureAuth.isPending || signInLocked}
+          menu={status.auth.oauth === true ? oauthMenu : undefined}
+          error={changedSignIn ? error : undefined}
+          testID="mcp-server-auth-sign-in"
+        />
+      ) : null}
     </SettingsCard>
   );
 }
@@ -160,9 +242,9 @@ function AccessGrants({
     return <AccessLoadingCard />;
   }
 
-  const { credentials } = access.value;
-  // Tokens stay listed while tokens are off, so the owner can still revoke them.
-  const showCredentials = status.auth.bearerTokens || credentials.length > 0;
+  const { credentials, approvals } = access.value;
+  // Tokens and sign-ins stay listed while both are off, so the owner can still revoke them.
+  const showCredentials = !isOpen(status) || credentials.length > 0;
 
   return (
     <>
@@ -177,8 +259,45 @@ function AccessGrants({
           />
         </SettingsCard>
       ) : null}
+      {approvals.length > 0 ? <ApprovalsCard model={model} approvals={approvals} /> : null}
       {showCredentials ? <CredentialsCard model={model} credentials={credentials} /> : null}
     </>
+  );
+}
+
+/** Sign-ins waiting for the owner. Review reopens the prompt the owner closed. */
+function ApprovalsCard({
+  model,
+  approvals,
+}: {
+  model: McpServerModel;
+  approvals: readonly McpServerApproval[];
+}) {
+  const { t } = useTranslation();
+  return (
+    <SettingsCard testID="mcp-server-approvals">
+      <SettingsRow hint={t("mcpServer.access.waiting")} />
+      {approvals.map((approval) => (
+        <ApprovalRow key={approval.id} model={model} approval={approval} />
+      ))}
+    </SettingsCard>
+  );
+}
+
+function ApprovalRow({ model, approval }: { model: McpServerModel; approval: McpServerApproval }) {
+  const { t } = useTranslation();
+  const review = useCallback(() => model.reviewApproval(approval.id), [model, approval.id]);
+  return (
+    <SettingsAction
+      label={approval.clientName}
+      hint={t("mcpServer.access.waitingHint", {
+        host: approval.redirectHost,
+        code: approval.verificationCode,
+      })}
+      actionLabel={t("mcpServer.access.review")}
+      onPress={review}
+      testID={`mcp-server-approval-${approval.id}`}
+    />
   );
 }
 
@@ -258,7 +377,13 @@ function DefaultAccessRow({ model, status }: { model: McpServerModel; status: Mc
 
 function describeCredential(credential: McpServerCredential, t: TFunction): string {
   const access = credentialAccess(credential);
+  const signedIn: string[] = [];
+  if (credential.authKind === "oauth") {
+    signedIn.push(t("mcpServer.access.signedIn"));
+    if (credential.redirectHost) signedIn.push(credential.redirectHost);
+  }
   const parts = [
+    ...signedIn,
     access.kind === "preset" ? t(`mcpServer.presets.${access.preset}`) : access.permissions,
     credential.lastUsedAt
       ? t("mcpServer.access.lastUsed", { time: formatTimeAgo(new Date(credential.lastUsedAt)) })
