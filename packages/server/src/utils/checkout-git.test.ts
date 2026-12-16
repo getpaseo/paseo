@@ -114,6 +114,7 @@ function getTemplateRepoDir(): string {
   execFileSync("git", ["config", "user.name", "Test"], { cwd: templateRepoDir });
   execFileSync("git", ["config", "commit.gpgsign", "false"], { cwd: templateRepoDir });
   execFileSync("git", ["config", "gc.auto", "0"], { cwd: templateRepoDir });
+  execFileSync("git", ["config", "maintenance.auto", "false"], { cwd: templateRepoDir });
   writeFileSync(join(templateRepoDir, "file.txt"), "hello\n");
   execFileSync("git", ["add", "."], { cwd: templateRepoDir });
   execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "initial"], {
@@ -130,6 +131,10 @@ function getTemplateRemoteDir(): string {
   const repo = getTemplateRepoDir();
   templateRemoteDir = join(templateRepoRoot!, "remote.git");
   execFileSync("git", ["init", "--bare", "-b", "main", templateRemoteDir]);
+  // Disable auto-maintenance before pushing so git receive-pack does not detach
+  // and unlink objects/maintenance.lock concurrently with cpSync().
+  execFileSync("git", ["--git-dir", templateRemoteDir, "config", "gc.auto", "0"]);
+  execFileSync("git", ["--git-dir", templateRemoteDir, "config", "maintenance.auto", "false"]);
   execFileSync("git", ["push", templateRemoteDir, "refs/heads/main:refs/heads/main"], {
     cwd: repo,
   });

@@ -99,6 +99,7 @@ describe("paseo worktree manager", () => {
     execFileSync("git", ["config", "user.name", "Test"], { cwd: templateRepoDir });
     execFileSync("git", ["config", "commit.gpgsign", "false"], { cwd: templateRepoDir });
     execFileSync("git", ["config", "gc.auto", "0"], { cwd: templateRepoDir });
+    execFileSync("git", ["config", "maintenance.auto", "false"], { cwd: templateRepoDir });
     writeFileSync(join(templateRepoDir, "file.txt"), "hello\n");
     execFileSync("git", ["add", "."], { cwd: templateRepoDir });
     execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "initial"], {
