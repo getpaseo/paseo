@@ -3354,7 +3354,10 @@ function WorkspaceMarkdownLinks({
   workspaceDescriptor: WorkspaceDescriptor | null | undefined;
 }) {
   return (
-    <AssistantFileLinkResolverProvider {...fileLinks}>
+    <AssistantFileLinkResolverProvider
+      {...fileLinks}
+      projectKind={workspaceDescriptor?.projectKind ?? null}
+    >
       <ForgeShorthandProvider
         forge={workspaceDescriptor?.forge}
         remoteUrl={workspaceDescriptor?.gitRuntime?.remoteUrl}

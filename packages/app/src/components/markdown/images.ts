@@ -17,6 +17,7 @@ import { resolveMarkdownPreviewImageSource } from "./image-source";
 import { prepareMarkdownSource, type MarkdownDestinations } from "./source";
 import { decodeMarkdownImage, getMarkdownImageStatus } from "./image-decoding";
 import { useMarkdownOccurrenceContext } from "./occurrence-context";
+import { useAssistantFileLinkEnvironment } from "@/assistant-file-links";
 
 interface AcquiredMarkdownImage {
   uri: string;
@@ -84,6 +85,11 @@ export function useMarkdownSource(
   const { commandNames, forgeReferencePattern, destinations = "host" } = links;
   const httpsOnly = destinations === "https";
   const workspaceRoot = httpsOnly ? undefined : context.workspaceRoot;
+  const environment = useAssistantFileLinkEnvironment();
+  const projectKind =
+    workspaceRoot && workspaceRoot === environment.workspaceRoot
+      ? environment.projectKind
+      : undefined;
   const prepared = useMemo(
     () =>
       prepareMarkdownSource(text, workspaceRoot, {
@@ -91,8 +97,9 @@ export function useMarkdownSource(
         commandNames,
         forgeReferencePattern,
         destinations,
+        projectKind,
       }),
-    [text, workspaceRoot, commandNames, forgeReferencePattern, destinations],
+    [text, workspaceRoot, commandNames, forgeReferencePattern, destinations, projectKind],
   );
   const sources = [...new Set(prepared.images.map((image) => image.source))];
   const acquisitions = sources.map((source) => {
