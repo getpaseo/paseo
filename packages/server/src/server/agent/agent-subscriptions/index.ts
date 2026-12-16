@@ -18,10 +18,19 @@ import {
 import type { SubscriptionObservationEvent } from "./internal/observation-buffer.js";
 import { createReportTracker, type ReportTracker } from "./internal/report-tracker.js";
 import { migrateLegacyFinishSubscriptions } from "./internal/sqlite-store.js";
-import type { AgentSubscription, AgentSubscriptionStore } from "./store.js";
+import type {
+  AgentSubscription,
+  AgentSubscriptionReceipt,
+  AgentSubscriptionReceiptFilter,
+  AgentSubscriptionReceiptReason,
+  AgentSubscriptionStore,
+} from "./store.js";
 
 export type {
   AgentSubscription,
+  AgentSubscriptionReceipt,
+  AgentSubscriptionReceiptFilter,
+  AgentSubscriptionReceiptReason,
   AgentSubscriptionStore,
   AgentSubscriptionUpsertInput,
 } from "./store.js";
@@ -152,6 +161,8 @@ export interface AgentSubscriptions {
     targetServerId?: string | null;
   }): boolean;
   listBySubscriber(subscriberAgentId: string): Promise<AgentSubscriptionView[]>;
+  /** Durable per-turn notice delivery receipts, newest first. Retained across restarts and later turns. */
+  listReceipts(filter?: AgentSubscriptionReceiptFilter): Promise<AgentSubscriptionReceipt[]>;
   /** Number of distinct active subscribed targets currently awaited by `agentId` (cycle-safe). */
   awaitedCount(agentId: string): number;
   /** Number of distinct local active subscribed targets awaited by `agentId` (excludes remote hops). */
@@ -630,6 +641,24 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     await deps.store.updateLastNotifiedTurnId(watch.record.id, token);
   }
 
+  async function recordNotificationDelivery(
+    watch: Watch,
+    token: string,
+    reason: AgentSubscriptionReceiptReason,
+    messageId: string,
+  ): Promise<void> {
+    watch.record.lastNotifiedTurnId = token;
+    await deps.store.recordReceipt({
+      subscriptionId: watch.record.id,
+      subscriberAgentId: watch.record.subscriberAgentId,
+      targetAgentId: watch.record.targetAgentId,
+      targetServerId: watch.record.targetServerId,
+      turnId: token,
+      reason,
+      messageId,
+    });
+  }
+
   async function runWatch(watch: Watch): Promise<void> {
     const signal = watch.controller.signal;
     const deliveredPermissions = new Set<string>();
@@ -795,6 +824,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         input.snapshot?.title ?? watch.latestSnapshot?.title ?? watch.record.targetAgentId;
       const lastMessage = input.lastMessage ?? watch.latestMessage;
       const deliveryToken = token ?? `settled:${Date.now()}`;
+      const messageId = `${watch.record.id}:idle:${deliveryToken}`;
       await deliverNotification({
         watch,
         subscriberAgentId: watch.record.subscriberAgentId,
@@ -803,11 +833,11 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         title,
         reason: "finished",
         lastAssistantMessage: lastMessage,
-        messageId: `${watch.record.id}:idle:${deliveryToken}`,
+        messageId,
         signal,
       });
       signal.throwIfAborted();
-      await persistLastNotified(watch, deliveryToken);
+      await recordNotificationDelivery(watch, deliveryToken, "finished", messageId);
       watch.awaitingInitialRun = false;
       watch.latestTurnId = undefined;
       watch.latestMessage = null;
@@ -983,6 +1013,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       }
       const reason: SubscriptionNotificationReason =
         event.reason === "was canceled" ? "was canceled" : "errored";
+      const messageId = `${watch.record.id}:${reason}:${token}`;
       await deliverNotification({
         watch,
         subscriberAgentId: watch.record.subscriberAgentId,
@@ -992,11 +1023,11 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         reason,
         lastAssistantMessage: event.lastMessage,
         error: errorDetail,
-        messageId: `${watch.record.id}:${reason}:${token}`,
+        messageId,
         signal,
       });
       signal.throwIfAborted();
-      await persistLastNotified(watch, token);
+      await recordNotificationDelivery(watch, token, reason, messageId);
       watch.awaitingInitialRun = false;
       watch.wasActive = !isTargetSettledForWatch(watch, event.final);
       if (watch.record.targetServerId !== null) {
@@ -1292,6 +1323,10 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         }
       }
       return views;
+    },
+
+    listReceipts(filter) {
+      return deps.store.listReceipts(filter);
     },
 
     awaitedCount,

@@ -23,6 +23,7 @@ import { runQueuedProviderSwitch } from "./agent/provider-switch-turn.js";
 import { loadAgentHistory } from "./agent/agent-loading.js";
 import { createToolHosts } from "./agent/host-operations/index.js";
 import type { PaseoMcpServer } from "./mcp-server/index.js";
+import type { AgentSubscriptions } from "./agent/agent-subscriptions/index.js";
 import { DaemonLinkEndpoint, VirtualHostSocket } from "./connected-hosts/index.js";
 import { ConnectedHosts } from "./connected-hosts/index.js";
 import {
@@ -916,6 +917,7 @@ export class VoiceAssistantWebSocketServer {
     agentMessageQueueStore?: AgentMessageQueueStore,
     private readonly mcpServer?: PaseoMcpServer,
     private readonly createWorkspaceArchive?: WorkspaceArchiveFactory,
+    private readonly agentSubscriptions?: Pick<AgentSubscriptions, "listReceipts">,
   ) {
     this.logger = logger.child({ module: "websocket-server" });
     this.workspaceSetupRuntime = workspaceSetupRuntime;
@@ -2102,6 +2104,7 @@ export class VoiceAssistantWebSocketServer {
       agentStorage: this.agentStorage,
       messageReceipts: this.messageReceipts,
       agentMessages: this.agentMessages,
+      agentSubscriptions: this.agentSubscriptions,
       agentQueue: this.agentQueue,
       archiveHeads: this.archiveHeads,
       creationService: this.creationService,
@@ -2752,6 +2755,8 @@ export class VoiceAssistantWebSocketServer {
         agentBackgroundWork: true,
         // COMPAT(agentBackgroundWorkStop): added after v0.15.0, remove after 2027-05-03.
         agentBackgroundWorkStop: true,
+        // COMPAT(agentFinishReceipts): added in v0.21.6, remove gate after 2027-06-16.
+        agentFinishReceipts: true,
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain advertisement.
         projectedSubagentTimeline: true,
         wholeTurnTimeline: true,

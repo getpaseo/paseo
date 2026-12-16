@@ -10,9 +10,14 @@ import {
 } from "../../agent-messages/index.js";
 import type {
   AgentSubscription,
+  AgentSubscriptionReceipt,
+  AgentSubscriptionReceiptFilter,
   AgentSubscriptionStore,
   AgentSubscriptionUpsertInput,
+  RecordAgentSubscriptionReceiptInput,
 } from "../store.js";
+
+const RECEIPT_RETENTION_MS = 30 * 24 * 60 * 60_000;
 
 const SCHEMA_V1 = `
 CREATE TABLE agent_subscriptions (
@@ -36,10 +41,36 @@ CREATE INDEX agent_subscriptions_subscriber_idx
   ON agent_subscriptions (subscriber_agent_id);
 `;
 
+const SCHEMA_V2 = `
+CREATE TABLE agent_subscription_receipts (
+  id TEXT PRIMARY KEY,
+  subscriber_agent_id TEXT NOT NULL,
+  target_agent_id TEXT NOT NULL,
+  target_server_id TEXT,
+  turn_id TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  delivered_at TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX agent_subscription_receipts_delivery_idx
+  ON agent_subscription_receipts (
+    subscriber_agent_id, target_agent_id, COALESCE(target_server_id, ''), turn_id, reason
+  );
+
+CREATE INDEX agent_subscription_receipts_target_idx
+  ON agent_subscription_receipts (
+    target_agent_id, COALESCE(target_server_id, ''), turn_id
+  );
+
+CREATE INDEX agent_subscription_receipts_delivered_idx
+  ON agent_subscription_receipts (delivered_at);
+`;
+
 /** The durable agent subscriptions schema in the daemon database. */
 export const agentSubscriptionsSchema: SchemaModule = {
   name: "agent_subscriptions",
-  migrations: [{ up: (sql) => sql.exec(SCHEMA_V1) }],
+  migrations: [{ up: (sql) => sql.exec(SCHEMA_V1) }, { up: (sql) => sql.exec(SCHEMA_V2) }],
 };
 
 interface SubscriptionRow {
@@ -56,6 +87,33 @@ interface SubscriptionRow {
 const COLUMNS =
   "id, subscriber_agent_id, target_agent_id, target_server_id, bound_to_parent, " +
   "last_notified_turn_id, created_at, updated_at";
+
+interface ReceiptRow {
+  id: string;
+  subscriber_agent_id: string;
+  target_agent_id: string;
+  target_server_id: string | null;
+  turn_id: string;
+  reason: string;
+  message_id: string;
+  delivered_at: string;
+}
+
+const RECEIPT_COLUMNS =
+  "id, subscriber_agent_id, target_agent_id, target_server_id, turn_id, reason, message_id, delivered_at";
+
+function deserializeReceiptRow(row: ReceiptRow): AgentSubscriptionReceipt {
+  return {
+    id: row.id,
+    subscriberAgentId: row.subscriber_agent_id,
+    targetAgentId: row.target_agent_id,
+    targetServerId: row.target_server_id,
+    turnId: row.turn_id,
+    reason: row.reason as AgentSubscriptionReceipt["reason"],
+    messageId: row.message_id,
+    deliveredAt: row.delivered_at,
+  };
+}
 
 function deserializeRow(row: SubscriptionRow): AgentSubscription {
   return {
@@ -204,6 +262,103 @@ export function createSqliteAgentSubscriptionStore(
           id,
         );
       });
+    },
+
+    async recordReceipt(
+      input: RecordAgentSubscriptionReceiptInput,
+    ): Promise<AgentSubscriptionReceipt> {
+      return database.write((sql) => {
+        const now = new Date().toISOString();
+        sql.run(
+          "UPDATE agent_subscriptions SET last_notified_turn_id = ?, updated_at = ? WHERE id = ?",
+          input.turnId,
+          now,
+          input.subscriptionId,
+        );
+        const cutoff = new Date(Date.now() - RECEIPT_RETENTION_MS).toISOString();
+        sql.run("DELETE FROM agent_subscription_receipts WHERE delivered_at < ?", cutoff);
+        const serverKey = normalizeServerKey(input.targetServerId);
+        const existing = sql.get<ReceiptRow>(
+          `SELECT ${RECEIPT_COLUMNS} FROM agent_subscription_receipts ` +
+            "WHERE subscriber_agent_id = ? AND target_agent_id = ? " +
+            "AND COALESCE(target_server_id, '') = ? AND turn_id = ? AND reason = ?",
+          input.subscriberAgentId,
+          input.targetAgentId,
+          serverKey,
+          input.turnId,
+          input.reason,
+        );
+        if (existing) {
+          sql.run(
+            "UPDATE agent_subscription_receipts SET message_id = ?, delivered_at = ? WHERE id = ?",
+            input.messageId,
+            now,
+            existing.id,
+          );
+          return deserializeReceiptRow({
+            ...existing,
+            message_id: input.messageId,
+            delivered_at: now,
+          });
+        }
+        const receipt: AgentSubscriptionReceipt = {
+          id: randomUUID(),
+          subscriberAgentId: input.subscriberAgentId,
+          targetAgentId: input.targetAgentId,
+          targetServerId: input.targetServerId,
+          turnId: input.turnId,
+          reason: input.reason,
+          messageId: input.messageId,
+          deliveredAt: now,
+        };
+        sql.run(
+          `INSERT INTO agent_subscription_receipts (${RECEIPT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          receipt.id,
+          receipt.subscriberAgentId,
+          receipt.targetAgentId,
+          receipt.targetServerId,
+          receipt.turnId,
+          receipt.reason,
+          receipt.messageId,
+          receipt.deliveredAt,
+        );
+        return receipt;
+      });
+    },
+
+    async listReceipts(
+      filter: AgentSubscriptionReceiptFilter = {},
+    ): Promise<AgentSubscriptionReceipt[]> {
+      const clauses: string[] = [];
+      const params: (string | number)[] = [];
+      if (filter.subscriberAgentId !== undefined) {
+        clauses.push("subscriber_agent_id = ?");
+        params.push(filter.subscriberAgentId);
+      }
+      if (filter.targetAgentId !== undefined) {
+        clauses.push("target_agent_id = ?");
+        params.push(filter.targetAgentId);
+      }
+      if (filter.targetServerId !== undefined) {
+        clauses.push("COALESCE(target_server_id, '') = ?");
+        params.push(normalizeServerKey(filter.targetServerId));
+      }
+      if (filter.turnId !== undefined) {
+        clauses.push("turn_id = ?");
+        params.push(filter.turnId);
+      }
+      const limit = Math.min(Math.max(filter.limit ?? 100, 1), 500);
+      const where = clauses.length ? ` WHERE ${clauses.join(" AND ")}` : "";
+      return database.read((sql) =>
+        sql
+          .all<ReceiptRow>(
+            `SELECT ${RECEIPT_COLUMNS} FROM agent_subscription_receipts${where} ` +
+              "ORDER BY delivered_at DESC, rowid DESC LIMIT ?",
+            ...params,
+            limit,
+          )
+          .map(deserializeReceiptRow),
+      );
     },
 
     async remove(id: string): Promise<boolean> {

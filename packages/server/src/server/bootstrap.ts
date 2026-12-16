@@ -2272,6 +2272,7 @@ async function assemblePaseoDaemon({
               agentMessageQueueStore,
               mcpServer,
               workspaceArchiveFactory,
+              agentSubscriptions,
             );
             pluginRuntime.bindPaseoSessionHost(wsServer);
             await pluginRuntime.start();

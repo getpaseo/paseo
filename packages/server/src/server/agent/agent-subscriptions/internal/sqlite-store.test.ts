@@ -100,6 +100,74 @@ describe("SQLite agent subscription store", () => {
     });
   });
 
+  test("records durable per-turn receipts and keeps them across reopen and later invisible updates", async () => {
+    const { dbPath, db, store, logger } = await openStore();
+    const subscription = await store.upsert({
+      subscriberAgentId: "parent-1",
+      targetAgentId: "child-1",
+      targetServerId: null,
+      boundToParent: true,
+    });
+
+    const first = await store.recordReceipt({
+      subscriptionId: subscription.id,
+      subscriberAgentId: "parent-1",
+      targetAgentId: "child-1",
+      targetServerId: null,
+      turnId: "turn-1",
+      reason: "finished",
+      messageId: `${subscription.id}:idle:turn-1`,
+    });
+    const duplicate = await store.recordReceipt({
+      subscriptionId: subscription.id,
+      subscriberAgentId: "parent-1",
+      targetAgentId: "child-1",
+      targetServerId: null,
+      turnId: "turn-1",
+      reason: "finished",
+      messageId: `${subscription.id}:idle:turn-1`,
+    });
+    expect(duplicate.id).toBe(first.id);
+    await store.recordReceipt({
+      subscriptionId: subscription.id,
+      subscriberAgentId: "parent-1",
+      targetAgentId: "child-1",
+      targetServerId: null,
+      turnId: "turn-2",
+      reason: "errored",
+      messageId: `${subscription.id}:errored:turn-2`,
+    });
+    expect((await store.get("parent-1", "child-1", null))?.lastNotifiedTurnId).toBe("turn-2");
+    db.close();
+
+    const reopened = openDaemonDatabase({
+      path: dbPath,
+      modules: [agentSubscriptionsSchema],
+      logger,
+    });
+    cleanups.push(() => reopened.close());
+    const reopenedStore = createSqliteAgentSubscriptionStore(reopened);
+
+    const forFirstTurn = await reopenedStore.listReceipts({
+      subscriberAgentId: "parent-1",
+      targetAgentId: "child-1",
+      turnId: "turn-1",
+    });
+    expect(forFirstTurn).toHaveLength(1);
+    expect(forFirstTurn[0]).toMatchObject({
+      id: first.id,
+      subscriberAgentId: "parent-1",
+      targetAgentId: "child-1",
+      targetServerId: null,
+      turnId: "turn-1",
+      reason: "finished",
+      messageId: `${subscription.id}:idle:turn-1`,
+    });
+    const all = await reopenedStore.listReceipts({ targetAgentId: "child-1" });
+    expect(all.map((receipt) => receipt.turnId)).toEqual(["turn-2", "turn-1"]);
+    expect(await reopenedStore.listReceipts({ targetServerId: "srv_remote" })).toEqual([]);
+  });
+
   test("removeParentBoundForTarget removes only boundToParent rows while preserving explicit peer subs", async () => {
     const { store } = await openStore();
 

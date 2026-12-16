@@ -297,6 +297,21 @@ describe("AgentSubscriptions durable lifecycle", () => {
     await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
     expect(h.delivered[0]?.text).toContain("Turn 1 complete");
     expect(subs.isSubscribed({ subscriberAgentId: "parent", targetAgentId: "child" })).toBe(true);
+    const turnOneReceipts = await subs.listReceipts({
+      subscriberAgentId: "parent",
+      targetAgentId: "child",
+      turnId: "t1",
+    });
+    expect(turnOneReceipts).toMatchObject([
+      {
+        subscriberAgentId: "parent",
+        targetAgentId: "child",
+        targetServerId: null,
+        turnId: "t1",
+        reason: "finished",
+        messageId: h.delivered[0]?.messageId,
+      },
+    ]);
     // Idle subscribed target must NOT inflate waitingOn!
     expect(subs.awaitedCount("parent")).toBe(0);
 
@@ -322,6 +337,10 @@ describe("AgentSubscriptions durable lifecycle", () => {
     await vi.waitFor(() => expect(h.delivered).toHaveLength(2));
     expect(h.delivered[1]?.text).toContain("Turn 2 complete");
     expect(subs.awaitedCount("parent")).toBe(0);
+    // The earlier turn's receipt remains durable after later work.
+    expect(
+      (await subs.listReceipts({ targetAgentId: "child" })).map((receipt) => receipt.turnId),
+    ).toEqual(["t2", "t1"]);
   });
 
   test("child with active PR watch stays waiting after Turn 1, does not notify parent prematurely, and notifies once PR watch clears", async () => {

@@ -2399,6 +2399,27 @@ export const AgentBackgroundWorkStopRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+export const AgentSubscriptionReceiptSchema = z.object({
+  subscriberAgentId: z.string(),
+  targetAgentId: z.string(),
+  serverId: z.string().optional(),
+  turnId: z.string(),
+  reason: z.enum(["finished", "errored", "was canceled"]),
+  messageId: z.string(),
+  deliveredAt: z.string(),
+});
+
+export type AgentSubscriptionReceiptPayload = z.infer<typeof AgentSubscriptionReceiptSchema>;
+
+export const AgentFinishReceiptsListRequestMessageSchema = z.object({
+  type: z.literal("agent.finish_receipts.list.request"),
+  requestId: z.string(),
+  subscriberAgentId: z.string().min(1).optional(),
+  targetAgentId: z.string().min(1).optional(),
+  serverId: z.string().min(1).optional(),
+  turnId: z.string().min(1).optional(),
+});
+
 export const QueuedMessageSenderSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("user") }),
   z.object({
@@ -4200,6 +4221,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProviderSubagentListRequestMessageSchema,
   AgentBackgroundWorkListRequestMessageSchema,
   AgentBackgroundWorkStopRequestMessageSchema,
+  AgentFinishReceiptsListRequestMessageSchema,
   AgentQueueSyncRequestMessageSchema,
   ArchivedWorkspaceHeadSyncRequestMessageSchema,
   ArchivedAgentHeadSyncRequestMessageSchema,
@@ -4705,6 +4727,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentBackgroundWork: z.boolean().optional(),
         // COMPAT(agentBackgroundWorkStop): added after v0.15.0, remove after 2027-05-03.
         agentBackgroundWorkStop: z.boolean().optional(),
+        // COMPAT(agentFinishReceipts): added in v0.21.6, remove gate after 2027-06-16.
+        agentFinishReceipts: z.boolean().optional(),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain wire field.
         projectedSubagentTimeline: z.boolean().optional(),
         wholeTurnTimeline: z.boolean().optional(),
@@ -5943,6 +5967,15 @@ export const AgentBackgroundWorkStopResponseMessageSchema = z.object({
     requestId: z.string(),
     agentId: z.string(),
     itemId: z.string(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const AgentFinishReceiptsListResponseMessageSchema = z.object({
+  type: z.literal("agent.finish_receipts.list.response"),
+  payload: z.object({
+    requestId: z.string(),
+    receipts: z.array(AgentSubscriptionReceiptSchema),
     error: z.string().nullable(),
   }),
 });
@@ -8679,6 +8712,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProviderSubagentUpdateMessageSchema,
   AgentBackgroundWorkListResponseMessageSchema,
   AgentBackgroundWorkStopResponseMessageSchema,
+  AgentFinishReceiptsListResponseMessageSchema,
   AgentBackgroundWorkUpdateMessageSchema,
   AgentQueueSyncResponseMessageSchema,
   AgentQueueWithdrawResponseMessageSchema,

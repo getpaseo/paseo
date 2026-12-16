@@ -1362,6 +1362,15 @@ type CorrelatedResponsePayload<TType extends CorrelatedResponseType> =
 export type AgentBackgroundWorkListPayload =
   CorrelatedResponsePayload<"agent.background_work.list.response">;
 export type AgentBackgroundWorkItem = AgentBackgroundWorkListPayload["items"][number];
+export type AgentFinishReceiptsListPayload =
+  CorrelatedResponsePayload<"agent.finish_receipts.list.response">;
+export type AgentFinishReceipt = AgentFinishReceiptsListPayload["receipts"][number];
+export interface AgentFinishReceiptFilter {
+  subscriberAgentId?: string;
+  targetAgentId?: string;
+  serverId?: string;
+  turnId?: string;
+}
 export type AgentQueueItem = QueuedAgentMessagePayload;
 export interface AgentQueueListResult {
   held: boolean;
@@ -4722,6 +4731,31 @@ export class DaemonClientCore {
       });
     if (payload.error) throw new Error(payload.error);
     return payload.items;
+  }
+
+  async listAgentFinishReceipts(
+    filter: AgentFinishReceiptFilter = {},
+    options: { requestId?: string; timeout?: number } = {},
+  ): Promise<AgentFinishReceipt[]> {
+    // COMPAT(agentFinishReceipts): added in v0.21.6, remove gate after 2027-06-16.
+    if (this.lastServerInfoMessage?.features?.agentFinishReceipts !== true)
+      throw new Error("Update the host to read agent finish receipts.");
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.finish_receipts.list.response">({
+        requestId: options.requestId,
+        timeout: options.timeout,
+        message: {
+          type: "agent.finish_receipts.list.request",
+          ...(filter.subscriberAgentId !== undefined
+            ? { subscriberAgentId: filter.subscriberAgentId }
+            : {}),
+          ...(filter.targetAgentId !== undefined ? { targetAgentId: filter.targetAgentId } : {}),
+          ...(filter.serverId !== undefined ? { serverId: filter.serverId } : {}),
+          ...(filter.turnId !== undefined ? { turnId: filter.turnId } : {}),
+        },
+      });
+    if (payload.error) throw new Error(payload.error);
+    return payload.receipts;
   }
 
   async stopAgentBackgroundWork(
