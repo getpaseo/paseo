@@ -54,6 +54,40 @@ export function createForgeShorthand(input: {
   };
 }
 
+/** Bare `#N` / `!N` follows the only same-number forge URL in this message. */
+export function bindForgeShorthandToMessage(s: ForgeShorthand, source: string): ForgeShorthand {
+  const probe = s.resolve("#1") ?? s.resolve("!1");
+  let origin = "";
+  try {
+    origin = probe ? new URL(probe).origin : "";
+  } catch {
+    origin = "";
+  }
+  const chosen = new Map<string, { repo: string; url: string } | null>();
+  const prose = source.replace(/```[\s\S]*?(?:```|$)/g, " ").replace(/(^|[^`])`[^`\n]*`/g, "$1 ");
+  const urls =
+    /https?:\/\/([^/\s<>()"'`]+)\/((?:[A-Za-z0-9_.-]+\/)+[A-Za-z0-9_.-]+)(\/-)?\/(issues|pull|merge_requests)\/([1-9][0-9]{0,8})(?![A-Za-z0-9])/gi;
+  if (origin) {
+    for (const match of prose.matchAll(urls)) {
+      let parsed: URL;
+      try {
+        parsed = new URL(match[0]);
+      } catch {
+        continue;
+      }
+      if (parsed.origin !== origin) continue;
+      const repo = match[2];
+      const kind = match[4].toLowerCase();
+      const key = (kind === "merge_requests" ? "!" : "#") + match[5];
+      const url = `${parsed.origin}/${repo}${match[3] ?? ""}/${kind}/${match[5]}`;
+      const previous = chosen.get(key);
+      if (previous === undefined) chosen.set(key, { repo, url });
+      else if (previous && previous.repo !== repo) chosen.set(key, null);
+    }
+  }
+  return { pattern: s.pattern, resolve: (t) => chosen.get(t)?.url ?? s.resolve(t) };
+}
+
 function forgeSigils(forge: string): ForgeReferenceSigil[] {
   const paths = getClientForgeLogicModule(forge)?.urlGrammar?.referencePaths ?? [];
   return paths.flatMap((path) => (path.sigil ? [path.sigil] : []));

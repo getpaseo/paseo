@@ -9,7 +9,7 @@ import {
 } from "@/assistant-file-links";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { matchCommandLink, useAgentCommandHints, type CommandHints } from "@/agent-commands";
-import { useForgeShorthand } from "@/git/forge-shorthand";
+import { ForgeShorthandContext, useBoundForgeShorthand } from "@/git/forge-shorthand";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { openExternalUrl } from "@/utils/open-external-url";
@@ -249,19 +249,18 @@ const MarkdownPart = memo(function MarkdownPart({
   const httpsOnly = destinations === "https";
   const environment = useAssistantFileLinkEnvironment();
   const actions = useAssistantFileLinkActions();
-  const workspaceForgeShorthand = useForgeShorthand();
-  const activeForgeShorthand = forgeShorthand ? workspaceForgeShorthand : null;
   const stabilizerRef = useRef<ReturnType<typeof createStreamingMarkdownStabilizer> | null>(null);
   const stabilizedText = useMemo(() => {
     if (!streaming || preStabilized) return text;
     return (stabilizerRef.current ??= createStreamingMarkdownStabilizer()).stabilize(text);
   }, [streaming, preStabilized, text]);
+  const bound = useBoundForgeShorthand(stabilizedText, forgeShorthand);
   const { markdown, imageSources, linkRecognition, linkSource } = useMarkdownSource(
     stabilizedText,
     resolveHostImageContext(destinations, imageContext, environment),
     {
       commandNames: commandHints?.names,
-      forgeReferencePattern: activeForgeShorthand?.pattern,
+      forgeReferencePattern: bound?.pattern,
       destinations,
     },
     imageOccurrence,
@@ -275,7 +274,7 @@ const MarkdownPart = memo(function MarkdownPart({
     if (streaming && url === PENDING_MARKDOWN_LINK) return { kind: "inert" };
     const command = commandHints && matchCommandLink(url, sourceType, commandHints.names);
     if (command) return { kind: "command", command };
-    const forgeUrl = sourceType === "text" ? activeForgeShorthand?.resolve(url) : null;
+    const forgeUrl = sourceType === "text" ? bound?.resolve(url) : null;
     if (forgeUrl) return { kind: "web", url: forgeUrl };
     if (httpsOnly) {
       // The parser still autolinks bare http, www and email text; only https links open.
@@ -324,7 +323,7 @@ const MarkdownPart = memo(function MarkdownPart({
       isWeb ? [{ kind: "markdown", id: "0", source: markdown }] : splitMermaidFences(markdown),
     [markdown],
   );
-  return (
+  const tree = (
     <MarkdownStreamingContext.Provider value={streaming}>
       <LinkMenu describeLink={describeLink}>
         <MarkdownBlockStack imageSources={imageSources}>
@@ -356,4 +355,5 @@ const MarkdownPart = memo(function MarkdownPart({
       {image ? <AttachmentLightbox source={image} onClose={closeImage} /> : null}
     </MarkdownStreamingContext.Provider>
   );
+  return <ForgeShorthandContext.Provider value={bound}>{tree}</ForgeShorthandContext.Provider>;
 });
