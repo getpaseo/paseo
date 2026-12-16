@@ -38,6 +38,7 @@ import { parser as rustParser } from "@lezer/rust";
 import { parser as xmlParser } from "@lezer/xml";
 import { parser as yamlParser } from "@lezer/yaml";
 import { parser as elixirParser } from "lezer-elixir";
+import type { Text } from "@codemirror/state";
 import type { Parser, SyntaxNode } from "@lezer/common";
 import type { LRParser } from "@lezer/lr";
 import { csharpLanguage } from "./csharp/language.js";
@@ -97,7 +98,27 @@ const jsxComments: Sublanguage = {
   facet: defineLanguageFacet(jsxChildComments),
 };
 
-// A line starts on a child as text, as the `{` of an escape, or as the `<` of a nested element.
+// No marker comments out one line and keeps the file parsing in these places.
+const noComments = defineLanguageFacet({ commentTokens: {} });
+
+// The first line of a child tag that continues on the next line: `{/* <Foo */}` would leave the
+// attributes live.
+const jsxMultiLineTagComments: Sublanguage = {
+  test: (node, state) => {
+    const tag = tagStartingLine(node, state.doc);
+    return !!tag && spansLines(tag, state.doc);
+  },
+  facet: noComments,
+};
+
+// `<script>` and `<style>` bodies are not markup, so `<!-- -->` there is not a comment.
+const htmlEmbeddedCodeComments: Sublanguage = {
+  test: (node) => ["ScriptText", "StyleText", "TextareaText"].includes(node.name),
+  facet: noComments,
+};
+
+// A line starts on a child as text, as the `{` of an escape, as the `<` of a nested element, or as
+// the `</` of a closing tag.
 function isJsxChild(node: SyntaxNode): boolean {
   return childAt(node)?.parent?.name === "JSXElement";
 }
@@ -106,7 +127,23 @@ function childAt(node: SyntaxNode): SyntaxNode | null {
   if (node.name === "JSXText") return node;
   if (node.name === "{") return node.parent;
   if (node.name === "JSXStartTag") return node.parent?.parent ?? null;
+  if (node.name === "JSXStartCloseTag") return node.parent;
   return null;
+}
+
+// The open tag of the child element a line starts with, seen from the tag's `<` or from the
+// indentation before it.
+function tagStartingLine(node: SyntaxNode, doc: Text): SyntaxNode | null {
+  if (node.name === "JSXStartTag") return isJsxChild(node) ? node.parent : null;
+  if (node.name !== "JSXText") return null;
+  const element = node.nextSibling;
+  if (element?.name !== "JSXElement") return null;
+  const indentation = doc.sliceString(doc.lineAt(element.from).from, element.from);
+  return indentation.trim() === "" ? element.firstChild : null;
+}
+
+function spansLines(node: SyntaxNode | null, doc: Text): boolean {
+  return !!node && doc.lineAt(node.from).number !== doc.lineAt(node.to).number;
 }
 
 function legacy(mode: () => StreamParser<unknown>): LazyLanguage {
@@ -114,14 +151,20 @@ function legacy(mode: () => StreamParser<unknown>): LazyLanguage {
 }
 
 const javascript = lezer(() => jsParser, cStyleComments);
-const jsx = lezer(() => jsParser.configure({ dialect: "jsx" }), cStyleComments, [jsxComments]);
+const jsx = lezer(() => jsParser.configure({ dialect: "jsx" }), cStyleComments, [
+  jsxMultiLineTagComments,
+  jsxComments,
+]);
 const typescript = lezer(() => jsParser.configure({ dialect: "ts" }), cStyleComments);
-const tsx = lezer(() => jsParser.configure({ dialect: "ts jsx" }), cStyleComments, [jsxComments]);
+const tsx = lezer(() => jsParser.configure({ dialect: "ts jsx" }), cStyleComments, [
+  jsxMultiLineTagComments,
+  jsxComments,
+]);
 const cpp = lezer(() => cppParser, cStyleComments);
 const json = lezer(() => jsonParser);
 const css = lezer(() => cssParser, cssComments);
 const scss = lezer(() => cssParser, cStyleComments);
-const html = lezer(() => htmlParser, markupComments);
+const html = lezer(() => htmlParser, markupComments, [htmlEmbeddedCodeComments]);
 const svelte = lezer(
   () => svelteBaseParser.configure({ wrap: configureNesting(defaultNesting) }),
   markupComments,
