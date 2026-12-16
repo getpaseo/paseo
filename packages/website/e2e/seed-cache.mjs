@@ -14,7 +14,7 @@ const entries = [
   { key: "github-stars:v1", value: "12.3k" },
   { key: "github-contributors:v1", value: contributors },
   {
-    key: "github-release:v2",
+    key: "github-release:v4",
     value: {
       stable: {
         version: "0.15.0",
@@ -22,7 +22,7 @@ const entries = [
         windowsX64Asset: "Paseo-Setup-0.15.0-x64.exe",
         windowsArm64Asset: "Paseo-Setup-0.15.0-arm64.exe",
       },
-      beta: null,
+      nightly: null,
     },
   },
 ];
