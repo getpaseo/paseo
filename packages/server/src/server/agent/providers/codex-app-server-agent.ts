@@ -4026,6 +4026,12 @@ export class CodexAppServerAgentSession implements AgentSession {
   private readonly usageSessionKey = randomUUID();
   private readonly harnessEnvironment: Record<string, string>;
   private readImportedSettings: boolean;
+  private importedThreadName: string | null = null;
+
+  /** The explicit thread name from Codex's thread/resume response during import. */
+  get nativeThreadName(): string | null {
+    return this.importedThreadName;
+  }
 
   usageSession() {
     if (this.closed) return null;
@@ -4827,6 +4833,11 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!this.readImportedSettings) return;
 
     const thread = toObjectRecord(response);
+    const threadRecord = toObjectRecord(thread?.thread);
+    const nativeName = typeof threadRecord?.name === "string" ? threadRecord.name.trim() : "";
+    if (nativeName) {
+      this.importedThreadName = nativeName;
+    }
     if (!this.config.model && typeof thread?.model === "string" && thread.model) {
       this.config.model = thread.model;
     }
@@ -9064,7 +9075,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     launchContext?: AgentLaunchContext;
     options?: AgentResumeSessionOptions;
     readImportedSettings?: boolean;
-  }): Promise<AgentSession> {
+  }): Promise<CodexAppServerAgentSession> {
     const storedConfig = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
     const merged: AgentSessionConfig = {
       ...storedConfig,
@@ -9161,27 +9172,36 @@ export class CodexAppServerAgentClient implements AgentClient {
   }
 
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
+    let nativeThreadName: string | null = null;
     const imported = await importSessionFromPersistence({
       provider: CODEX_PROVIDER,
       request: input,
       context,
-      resumeSession: (handle, config, launchContext) =>
-        this.openResumedSession({
+      resumeSession: async (handle, config, launchContext) => {
+        const session = await this.openResumedSession({
           handle,
           overrides: config,
           launchContext,
           readImportedSettings: true,
-        }),
+        });
+        nativeThreadName = session.nativeThreadName;
+        return session;
+      },
     });
     try {
       const runtime = await imported.session.getRuntimeInfo();
+      const importedTitle = imported.config.title ?? nativeThreadName;
+      const importedConfig: AgentSessionConfig = {
+        ...imported.config,
+        model: runtime.model ?? imported.config.model,
+        thinkingOptionId: runtime.thinkingOptionId ?? imported.config.thinkingOptionId,
+      };
+      if (importedTitle) {
+        importedConfig.title = importedTitle;
+      }
       return {
         ...imported,
-        config: {
-          ...imported.config,
-          model: runtime.model ?? imported.config.model,
-          thinkingOptionId: runtime.thinkingOptionId ?? imported.config.thinkingOptionId,
-        },
+        config: importedConfig,
       };
     } catch (error) {
       await imported.session.close();

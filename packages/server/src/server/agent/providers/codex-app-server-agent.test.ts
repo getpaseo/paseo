@@ -2365,6 +2365,34 @@ describe("Codex app-server provider", () => {
     },
   );
 
+  test.each([
+    { name: "Compare two projects", expectedTitle: "Compare two projects" },
+    { name: "  升级多智能体协作配置  ", expectedTitle: "升级多智能体协作配置" },
+    { name: null, expectedTitle: undefined },
+    { name: "   ", expectedTitle: undefined },
+  ])("imports the native Codex thread name: $name", async ({ name, expectedTitle }) => {
+    const appServer = createFakeCodexAppServer({
+      "thread/resume": () => ({
+        thread: { id: "native-thread", name },
+        model: "gpt-5.4",
+        reasoningEffort: "medium",
+      }),
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const config = createConfig({ model: undefined, thinkingOptionId: undefined });
+    const imported = await provider.importSession(
+      { providerHandleId: "native-thread", cwd: config.cwd! },
+      { config, storedConfig: config },
+    );
+
+    try {
+      expect(imported.config.title).toBe(expectedTitle);
+      appServer.assertNoErrors();
+    } finally {
+      await imported.session.close();
+    }
+  });
+
   test("provider persistence leaves options owned by the stored agent config", async () => {
     const appServer = createFakeCodexAppServer();
     const provider = createProviderWithFakeAppServer(appServer);
