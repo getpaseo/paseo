@@ -7,7 +7,12 @@ import type { ProjectIconSource } from "@getpaseo/protocol/messages";
 import { writeFileAtomic } from "../server/atomic-file.js";
 import { DaemonStateGuard } from "../server/daemon-state-guard.js";
 import type { PersistedProjectRecord, ProjectRegistry } from "../server/workspace-registry.js";
-import { getImageDimensions, getProjectIcon, type ProjectIcon } from "./project-icon.js";
+import {
+  getImageDimensions,
+  getProjectIcon,
+  unwrapIcoPngFrame,
+  type ProjectIcon,
+} from "./project-icon.js";
 
 const MAX_ICON_BYTES = 512 * 1024;
 const ICON_TOO_LARGE_ERROR = "Icon must be 512 KB or smaller";
@@ -155,8 +160,9 @@ export class ProjectIconStore {
         await this.deleteCustomIconFile(input.projectId);
         this.invalidate(input.projectId);
       } else {
-        const bytes = Buffer.from(input.source.data, "base64");
-        const uploadedIcon = validateIcon(bytes);
+        const { bytes, icon: uploadedIcon } = validateIcon(
+          Buffer.from(input.source.data, "base64"),
+        );
         await writeFileAtomic(cachePath(this.paseoHome, input.projectId), bytes);
         customIconRevision = randomUUID();
         this.setCustomBucket({
@@ -241,7 +247,11 @@ export class ProjectIconStore {
     const existing = this.cache.get(input.projectId)?.[slot];
     if (
       existing &&
-      this.isReusableAutomaticEntry({ entry: existing, rootPath: input.rootPath, nowMs })
+      this.isReusableAutomaticEntry({
+        entry: existing,
+        rootPath: input.rootPath,
+        nowMs,
+      })
     ) {
       return existing.promise;
     }
@@ -288,7 +298,7 @@ export class ProjectIconStore {
   }): Promise<ProjectIconSnapshot> {
     try {
       const bytes = await this.readCustomIconFile(cachePath(this.paseoHome, input.projectId));
-      const icon = validateIcon(bytes);
+      const { icon } = validateIcon(bytes);
       return { icon, revision: iconRevision("custom", icon) };
     } catch (error) {
       const isPermanentFailure = isEnoentError(error) || error instanceof InvalidProjectIconError;
@@ -301,7 +311,10 @@ export class ProjectIconStore {
           expectedEntry: input.entry,
         });
       }
-      return { icon: null, revision: `custom:none:${input.customIconRevision}` };
+      return {
+        icon: null,
+        revision: `custom:none:${input.customIconRevision}`,
+      };
     }
   }
 
@@ -316,7 +329,9 @@ export class ProjectIconStore {
       const daemonState = input.allowDaemonState
         ? this.ownerDaemonState
         : this.restrictedDaemonState;
-      const icon = await this.loadAutomaticIcon(input.rootPath, { daemonState });
+      const icon = await this.loadAutomaticIcon(input.rootPath, {
+        daemonState,
+      });
       input.entry.loadedAtMs = this.now();
       if (this.automaticIconTtlMs <= 0) {
         this.clearBucketSlot({
@@ -473,15 +488,19 @@ function detectMimeType(buffer: Buffer): string | null {
   return null;
 }
 
-function validateIcon(buffer: Buffer): ProjectIcon {
+function validateIcon(buffer: Buffer): { bytes: Buffer; icon: ProjectIcon } {
   if (buffer.length === 0 || buffer.length > MAX_ICON_BYTES) {
     throw new InvalidProjectIconError(ICON_TOO_LARGE_ERROR);
   }
-  const mimeType = detectMimeType(buffer);
-  if (!mimeType) throw new InvalidProjectIconError("Unsupported or invalid icon file");
-  const size = getImageDimensions(buffer, mimeType);
+  const detected = detectMimeType(buffer);
+  if (!detected) throw new InvalidProjectIconError("Unsupported or invalid icon file");
+  const { buffer: normalized, mimeType } = unwrapIcoPngFrame(buffer, detected);
+  const size = getImageDimensions(normalized, mimeType);
   if (!size || size.width <= 0 || size.width !== size.height || size.width > 1024) {
     throw new InvalidProjectIconError("Icon must be a square image up to 1024×1024");
   }
-  return { data: buffer.toString("base64"), mimeType };
+  return {
+    bytes: normalized,
+    icon: { data: normalized.toString("base64"), mimeType },
+  };
 }
