@@ -16,6 +16,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { test } from "@playwright/test";
 import { WebSocket } from "ws";
 import { withDisabledE2ESpeechEnv } from "./speech-env";
 import { killProcessTree, spawnTsx } from "./spawn-node";
@@ -180,6 +181,7 @@ export async function startIsolatedHostDaemon(
           "Published-version E2E requires npm_execpath from npm. Start it through `npm run test:e2e`.",
         );
       }
+      const installStartedAt = Date.now();
       execFileSync(
         process.execPath,
         [
@@ -192,6 +194,10 @@ export async function startIsolatedHostDaemon(
         ],
         { cwd: publishedPackageRoot, stdio: "ignore" },
       );
+      // The registry download is setup, not behaviour under test: on a loaded runner it can take
+      // most of a 60 s test budget. Give the test back the time the install took.
+      const testInfo = test.info();
+      testInfo.setTimeout(testInfo.timeout + (Date.now() - installStartedAt));
     } catch (error) {
       if (!options.preserveHome) {
         await rm(paseoHome, { recursive: true, force: true });
