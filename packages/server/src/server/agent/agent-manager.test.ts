@@ -7740,7 +7740,7 @@ test("session config drift events update state through the stream channel", asyn
   expect(persisted?.config?.modeId).toBe("build");
 });
 
-test("provider-side model switch survives reload and daemon restart", async () => {
+test("provider-side model switch survives reload and is stored on disk", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-provider-model-switch-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   let capturedSession: TestAgentSession | null = null;
@@ -7772,7 +7772,8 @@ test("provider-side model switch survives reload and daemon restart", async () =
 
   await manager.reloadAgentSession(snapshot.id);
   expect(client.resumeOverrides.at(-1)?.model).toBe("gpt-5.4");
-  expect((await storage.get(snapshot.id))?.config?.model).toBe("gpt-5.4");
+  const reopenedStorage = new AgentStorage(join(workdir, "agents"), logger);
+  expect((await reopenedStorage.get(snapshot.id))?.config?.model).toBe("gpt-5.4");
   rmSync(workdir, { recursive: true, force: true });
 });
 
