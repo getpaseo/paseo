@@ -2438,7 +2438,13 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
 
   test("resolveRepoRoot, getProjectSlug, and resolveRepoRemoteUrl never invoke forge CLIs on cold unwatched cwds", async () => {
     const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+    const getReferenceRepository = vi.fn(async () => "upstream/repo");
+    const github = {
+      ...createGitHubServiceStub(),
+      getReferenceRepository,
+    };
     const service = createService({
+      github,
       getCheckoutStatus: vi.fn(async (cwd: string) =>
         createCheckoutStatus(cwd, { remoteUrl: "https://github.com/acme/repo.git" }),
       ),
@@ -2451,11 +2457,13 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     const repoRoot = await service.resolveRepoRoot(REPO_CWD);
     const slug = await service.getProjectSlug(REPO_CWD);
     const remoteUrl = await service.resolveRepoRemoteUrl(REPO_CWD);
+    await flushPromises();
 
     expect(repoRoot).toBe(REPO_CWD);
     expect(slug).toBe("repo");
     expect(remoteUrl).toBe("https://github.com/acme/repo.git");
     expect(getPullRequestStatus).not.toHaveBeenCalled();
+    expect(getReferenceRepository).not.toHaveBeenCalled();
 
     await service.dispose();
   });
@@ -2463,7 +2471,13 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
   test("getGitSnapshot skips forge CLIs, returns sync-derived forgeWeb on unwatched cwds, and leaves forge unhydrated for later includeForge reads", async () => {
     let remoteUrl = "https://github.com/acme/repo.git";
     const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+    const getReferenceRepository = vi.fn(async () => "upstream/repo");
+    const github = {
+      ...createGitHubServiceStub(),
+      getReferenceRepository,
+    };
     const service = createService({
+      github,
       getCheckoutStatus: vi.fn(async (cwd: string) => createCheckoutStatus(cwd, { remoteUrl })),
       getCheckoutSnapshotFacts: vi.fn(async (cwd: string) =>
         createCheckoutFacts(cwd, { remoteUrl }),
@@ -2472,11 +2486,13 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     });
 
     const localSnapshot = await service.getGitSnapshot(REPO_CWD);
+    await flushPromises();
     expect(localSnapshot.cwd).toBe(REPO_CWD);
     expect(localSnapshot.git.remoteUrl).toBe("https://github.com/acme/repo.git");
     expect(localSnapshot.forgeWeb).toEqual({ host: "github.com" });
     expect("forge" in localSnapshot).toBe(false);
     expect(getPullRequestStatus).not.toHaveBeenCalled();
+    expect(getReferenceRepository).not.toHaveBeenCalled();
 
     // Switching remotes on an unwatched cwd updates sync-derived forgeWeb without invoking forge CLIs.
     remoteUrl = "https://gitlab.com/acme/repo.git";
@@ -2484,16 +2500,22 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
       force: true,
       reason: "remote-changed",
     });
+    await flushPromises();
     expect(updatedLocalSnapshot.forgeWeb).toEqual({ host: "gitlab.com" });
     expect(getPullRequestStatus).not.toHaveBeenCalled();
+    expect(getReferenceRepository).not.toHaveBeenCalled();
 
     // A later explicit forge-inclusive read still hydrates forge because latestForgeLoadedAtMs stayed null.
     remoteUrl = "https://github.com/acme/repo.git";
     await service.getGitSnapshot(REPO_CWD, { force: true, reason: "remote-restored" });
+    await flushPromises();
     expect(getPullRequestStatus).not.toHaveBeenCalled();
+    expect(getReferenceRepository).not.toHaveBeenCalled();
 
     const fullSnapshot = await service.getSnapshot(REPO_CWD, { includeForge: true });
+    await flushPromises();
     expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
+    expect(getReferenceRepository).toHaveBeenCalledTimes(1);
     expect(fullSnapshot.forge.pullRequest?.url).toBe("https://github.com/acme/repo/pull/123");
 
     await service.dispose();

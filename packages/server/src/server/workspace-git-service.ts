@@ -4138,7 +4138,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           forceEmit:
             request.force || (request.emitUnchanged === true && request.movedRemoteRefs.size > 0),
         });
-        this.queueForgeWebReferenceLookupIfDue(target);
+        this.queueForgeWebReferenceLookupIfDue(target, { includeForge: request.includeForge });
         failure = null;
       } catch (error) {
         failure = { error };
@@ -4627,7 +4627,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.queueForgeWebReferenceLookup(target);
   }
 
-  private queueForgeWebReferenceLookupIfDue(target: WorkspaceGitTarget): void {
+  private queueForgeWebReferenceLookupIfDue(
+    target: WorkspaceGitTarget,
+    options?: { includeForge?: boolean },
+  ): void {
+    if (!options?.includeForge && target.listeners.size === 0) {
+      return;
+    }
     if (target.latestForgeWeb?.retryAtMs != null) {
       this.queueForgeWebReferenceLookup(target);
     }

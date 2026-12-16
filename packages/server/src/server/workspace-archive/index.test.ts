@@ -66,6 +66,8 @@ function createDeps(input: {
     archiveAgent: ReturnType<typeof vi.fn>;
     killTerminalsForWorkspace: ReturnType<typeof vi.fn>;
     archiveWorkspaceRecord: ReturnType<typeof vi.fn>;
+    invalidateWorktrees: ReturnType<typeof vi.fn>;
+    scheduleRefreshForCwd: ReturnType<typeof vi.fn>;
   };
 } {
   let active = [...input.activeWorkspaces];
@@ -76,6 +78,8 @@ function createDeps(input: {
   const archiveWorkspaceRecord = vi.fn(async (workspaceId: string) => {
     active = active.filter((w) => w.workspaceId !== workspaceId);
   });
+  const invalidateWorktrees = vi.fn();
+  const scheduleRefreshForCwd = vi.fn();
 
   const liveAgents = input.liveAgents ?? [];
   const deps: ArchiveDependencies = {
@@ -85,8 +89,8 @@ function createDeps(input: {
       input.workspaceArchiveOperations ?? new WorkspaceArchiveOperations(),
     github: { invalidate: vi.fn() } as unknown as ForgeService,
     workspaceGitService: {
-      invalidateWorktrees: vi.fn(),
-      scheduleRefreshForCwd: vi.fn(),
+      invalidateWorktrees,
+      scheduleRefreshForCwd,
     },
     agentManager: {
       listAgents: vi.fn((opts?: { includeInternal?: boolean }) =>
@@ -121,6 +125,8 @@ function createDeps(input: {
       archiveAgent,
       killTerminalsForWorkspace,
       archiveWorkspaceRecord,
+      invalidateWorktrees,
+      scheduleRefreshForCwd,
     },
   };
 }
@@ -1147,7 +1153,7 @@ describe("WorkspaceArchive safety engine", () => {
     expect(existsSync(managedDir)).toBe(false);
   });
 
-  test("PaseoWorktreeBacking does not call getSnapshot and schedules main-repo refresh only after worktree disposal succeeds", async () => {
+  test("PaseoWorktreeBacking invalidates worktrees and schedules main-repo refresh only after disposal removes the directory", async () => {
     const { repoDir, paseoHome } = createGitRepo();
     const worktree = await createWorktree({
       cwd: repoDir,
@@ -1164,23 +1170,14 @@ describe("WorkspaceArchive safety engine", () => {
       isPaseoOwnedWorktree: true,
       mainRepoRoot: repoDir,
     };
-    const { deps } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
+    const { deps, spies } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
     const events: string[] = [];
-    const getSnapshot = vi.fn(async () => {
-      events.push("getSnapshot");
-      return null;
-    });
-    const invalidateWorktrees = vi.fn(() => {
+    spies.invalidateWorktrees.mockImplementation(() => {
       events.push(`invalidateWorktrees:exists=${existsSync(worktree.worktreePath)}`);
     });
-    const scheduleRefreshForCwd = vi.fn((cwd: string) => {
+    spies.scheduleRefreshForCwd.mockImplementation((cwd: string) => {
       events.push(`scheduleRefreshForCwd:${cwd}:exists=${existsSync(worktree.worktreePath)}`);
     });
-    deps.workspaceGitService = {
-      getSnapshot,
-      invalidateWorktrees,
-      scheduleRefreshForCwd,
-    } as unknown as ArchiveDependencies["workspaceGitService"];
 
     const archive = createWorkspaceArchive(deps);
     const result = await archive.archive({
@@ -1189,10 +1186,9 @@ describe("WorkspaceArchive safety engine", () => {
     });
 
     expect(result).toMatchObject({ status: "archived", removedDirectory: true });
-    expect(getSnapshot).not.toHaveBeenCalled();
-    expect(invalidateWorktrees).toHaveBeenCalledTimes(1);
-    expect(scheduleRefreshForCwd).toHaveBeenCalledTimes(1);
-    expect(scheduleRefreshForCwd).toHaveBeenCalledWith(repoDir);
+    expect(spies.invalidateWorktrees).toHaveBeenCalledTimes(1);
+    expect(spies.scheduleRefreshForCwd).toHaveBeenCalledTimes(1);
+    expect(spies.scheduleRefreshForCwd).toHaveBeenCalledWith(repoDir);
     expect(events).toEqual([
       "invalidateWorktrees:exists=false",
       `scheduleRefreshForCwd:${repoDir}:exists=false`,
@@ -1209,15 +1205,7 @@ describe("WorkspaceArchive safety engine", () => {
       isPaseoOwnedWorktree: false,
       mainRepoRoot: repoDir,
     };
-    const { deps } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
-    const getSnapshot = vi.fn(async () => null);
-    const invalidateWorktrees = vi.fn();
-    const scheduleRefreshForCwd = vi.fn();
-    deps.workspaceGitService = {
-      getSnapshot,
-      invalidateWorktrees,
-      scheduleRefreshForCwd,
-    } as unknown as ArchiveDependencies["workspaceGitService"];
+    const { deps, spies } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
 
     const archive = createWorkspaceArchive(deps);
     const result = await archive.archive({
@@ -1226,9 +1214,8 @@ describe("WorkspaceArchive safety engine", () => {
     });
 
     expect(result).toMatchObject({ status: "archived", removedDirectory: false });
-    expect(getSnapshot).not.toHaveBeenCalled();
-    expect(invalidateWorktrees).not.toHaveBeenCalled();
-    expect(scheduleRefreshForCwd).not.toHaveBeenCalled();
+    expect(spies.invalidateWorktrees).not.toHaveBeenCalled();
+    expect(spies.scheduleRefreshForCwd).not.toHaveBeenCalled();
   });
 
   test("PaseoWorktreeBacking does not invalidate worktrees or schedule refresh when disposal fails", async () => {
@@ -1249,20 +1236,12 @@ describe("WorkspaceArchive safety engine", () => {
       mainRepoRoot: repoDir,
       worktreeManagerPluginId: "plugin-wt",
     };
-    const { deps } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
+    const { deps, spies } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
     deps.worktreeManagers = {
       removeWorktree: vi.fn(async () => {
         throw new Error("plugin remove failed");
       }),
     };
-    const getSnapshot = vi.fn(async () => null);
-    const invalidateWorktrees = vi.fn();
-    const scheduleRefreshForCwd = vi.fn();
-    deps.workspaceGitService = {
-      getSnapshot,
-      invalidateWorktrees,
-      scheduleRefreshForCwd,
-    } as unknown as ArchiveDependencies["workspaceGitService"];
 
     const archive = createWorkspaceArchive(deps);
     const result = await archive.archive({
@@ -1275,8 +1254,7 @@ describe("WorkspaceArchive safety engine", () => {
       removedDirectory: false,
       directoryLeftBehind: { path: worktree.worktreePath },
     });
-    expect(getSnapshot).not.toHaveBeenCalled();
-    expect(invalidateWorktrees).not.toHaveBeenCalled();
-    expect(scheduleRefreshForCwd).not.toHaveBeenCalled();
+    expect(spies.invalidateWorktrees).not.toHaveBeenCalled();
+    expect(spies.scheduleRefreshForCwd).not.toHaveBeenCalled();
   });
 });
