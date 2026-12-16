@@ -1430,6 +1430,7 @@ export class AgentManager {
   private mcpBaseUrl: string | null;
   private readonly mcpTokenRegistry: AgentMcpTokenRegistry;
   private readonly launchingAgents = new Set<string>();
+  private readonly reopeningAgents = new WeakSet<ActiveManagedAgent>();
   private readonly pluginSessions: PluginSessionsRuntime | undefined;
   private paseoToolsEnabled = true;
   private paseoToolCatalogFactory: PaseoToolCatalogFactory | null = null;
@@ -1944,7 +1945,7 @@ export class AgentManager {
     }
     const agent = this.agents.get(agentId);
     if (!agent) {
-      return false;
+      return this.runs.hasRun(agentId);
     }
 
     return (
@@ -3595,18 +3596,15 @@ export class AgentManager {
     let session: AgentSession | undefined;
     let closedExisting: ManagedAgentClosed | undefined;
     let handedToRegistration = false;
+    // A recovery replaces a row whose session already stopped. Keeping that row until the resumed
+    // session registers leaves Stop something to settle while the provider resume is slow.
+    if (assumeCloseSettled) this.reopeningAgents.add(existing);
     try {
       // A persisted thread can have only one writer, even when its turn is idle.
       if (!assumeCloseSettled) {
         await this.closeReloadedSession(existing);
+        closedExisting = await this.retireReloadedRow(existing, false);
       }
-      await this.drainSessionEvents(agentId);
-      await this.cancelRunningProviderSubagents(agentId);
-      this.clearProviderBackgroundWork(agentId);
-      closedExisting = await this.prepareAgentForClosure(existing, "agent reloaded", {
-        keepRun: assumeCloseSettled,
-      });
-      await this.persistSnapshot(closedExisting);
       this.assertAcceptingAgentRegistrations();
 
       this.paseoToolPolicies.set(agentId, paseoToolPolicy);
@@ -3618,6 +3616,9 @@ export class AgentManager {
       this.assertVoiceSpeakSupportIfRequired(session, providerLaunchConfig, launchContext, options);
       this.assertAcceptingAgentRegistrations();
 
+      if (assumeCloseSettled) {
+        closedExisting = await this.retireReloadedRow(existing, true);
+      }
       // Preserve existing labels and timeline during reload.
       handedToRegistration = true;
       const registered = this.registerSession(session, storedConfig, agentId, {
@@ -3645,17 +3646,11 @@ export class AgentManager {
         ? registered.then((snapshot) => this.settleRewindAfterResume(snapshot))
         : registered.then((agent) => ({ agent, rewind: "none" as const }));
     } catch (error) {
-      if (closedExisting) {
-        this.emitClosedAgent(closedExisting, { persist: false });
-      } else if (this.agents.get(agentId) === existing) {
-        existing.lifecycle = "error";
-        existing.lastError = error instanceof Error ? error.message : String(error);
-        existing.lastSettledTurnId = randomUUID();
-        this.raiseErrorAttention(existing);
-        this.emitState(existing);
-      }
+      this.reopeningAgents.delete(existing);
+      this.handleReloadFailure(existing, closedExisting, error);
       throw error;
     } finally {
+      this.reopeningAgents.delete(existing);
       if (!handedToRegistration) {
         // The closed agent drops its plugin record; a launch that never closed it leaves the rollback to launchAgent.
         if (closedExisting) {
@@ -3749,6 +3744,37 @@ export class AgentManager {
       options,
     );
     return providerLaunchConfig;
+  }
+
+  /** A launch that never retired the previous row leaves that row reporting the error. */
+  private handleReloadFailure(
+    agent: ActiveManagedAgent,
+    closedExisting: ManagedAgentClosed | undefined,
+    error: unknown,
+  ): void {
+    if (closedExisting) {
+      this.emitClosedAgent(closedExisting, { persist: false });
+      return;
+    }
+    if (this.agents.get(agent.id) !== agent) return;
+    agent.lifecycle = "error";
+    agent.lastError = error instanceof Error ? error.message : String(error);
+    agent.lastSettledTurnId = randomUUID();
+    this.raiseErrorAttention(agent);
+    this.emitState(agent);
+  }
+
+  /** Releases the row and its session, then persists what a later load reads back. */
+  private async retireReloadedRow(
+    agent: ActiveManagedAgent,
+    keepRun: boolean,
+  ): Promise<ManagedAgentClosed> {
+    await this.drainSessionEvents(agent.id);
+    await this.cancelRunningProviderSubagents(agent.id);
+    this.clearProviderBackgroundWork(agent.id);
+    const closed = await this.prepareAgentForClosure(agent, "agent reloaded", { keepRun });
+    await this.persistSnapshot(closed);
+    return closed;
   }
 
   private async closeReloadedSession(agent: ActiveManagedAgent): Promise<void> {
@@ -5448,6 +5474,7 @@ export class AgentManager {
     return (
       this.agents.get(agent.id) === agent &&
       !this.archivingAgents.has(agent) &&
+      !this.reopeningAgents.has(agent) &&
       !record?.archivedAt &&
       !this.historySessions.has(agent.session)
     );
@@ -6601,6 +6628,25 @@ export class AgentManager {
     return cause === "stop" ? { status: "settled" } : { status: "not_running" };
   }
 
+  /**
+   * Settles a run whose session is not up yet: a recovery keeps its previous row while the provider
+   * resumes, and that row's session must not be interrupted. Null when the agent has a live session.
+   */
+  private settleRunBeforeResume(
+    agentId: string,
+    cause: RunCancellationCause,
+  ): AgentRunCancellationResult | null {
+    const live = this.agents.get(agentId);
+    if (live && !this.reopeningAgents.has(live)) return null;
+    const run = this.runs.getRun(agentId);
+    if (!run) return null;
+    if (cause === "stop") {
+      for (const listener of this.stopListeners) listener(agentId);
+    }
+    this.runs.settleForegroundRun(agentId, run.token);
+    return cause === "stop" ? { status: "settled" } : { status: "not_running" };
+  }
+
   private async cancelAgentRunNow({
     agentId,
     cause,
@@ -6610,6 +6656,8 @@ export class AgentManager {
     cause: RunCancellationCause;
     stopEntry?: ActiveStopCancellation;
   }): Promise<AgentRunCancellationResult> {
+    const waiting = this.settleRunBeforeResume(agentId, cause);
+    if (waiting) return waiting;
     const agent = this.requireSessionAgent(agentId);
     const run =
       this.runs.getRun(agentId) ??

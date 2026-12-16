@@ -162,6 +162,9 @@ class RefreshTimeoutClient implements AgentClient {
 
   private releaseResumeGate: () => void = () => undefined;
   resumeGate: Promise<void> = Promise.resolve();
+  /** Resolves once a held resume is entered, so a test never waits on wall-clock time. */
+  enteredResume: Promise<void> = Promise.resolve();
+  private notifyResumeEntered: (() => void) | null = null;
 
   constructor(
     private readonly closeBehavior: "finish" | "hang" | "defer",
@@ -171,6 +174,9 @@ class RefreshTimeoutClient implements AgentClient {
   holdResume(): void {
     this.resumeGate = new Promise<void>((resolve) => {
       this.releaseResumeGate = resolve;
+    });
+    this.enteredResume = new Promise<void>((resolve) => {
+      this.notifyResumeEntered = resolve;
     });
   }
 
@@ -197,6 +203,8 @@ class RefreshTimeoutClient implements AgentClient {
     config?: Partial<AgentSessionConfig>,
   ): Promise<AgentSession> {
     this.resumeSessionCalls += 1;
+    this.notifyResumeEntered?.();
+    this.notifyResumeEntered = null;
     await this.resumeGate;
     const session = new RefreshTimeoutSession(
       { provider: handle.provider, cwd: config?.cwd ?? process.cwd() },
@@ -526,6 +534,48 @@ test("2034 refresh timeout: an empty switch segment retries after close settles"
     await h.cleanup();
   }
 });
+
+test("2034 refresh timeout: Stop during a blocked resume settles the waiting foreground run", async () => {
+  const h = await harness("defer");
+  try {
+    await expect(h.manager.reloadAgentSession(h.agentId)).rejects.toThrow(
+      "Timed out closing previous session during refresh",
+    );
+    h.client.holdResume();
+    const stream = h.manager.streamAgent(h.agentId, "stop while resuming");
+    const firstEvent = stream.next();
+    h.first().releaseClose();
+    // The recovery is inside the held provider resume: no timing guess is involved.
+    await h.client.enteredResume;
+    expect(h.client.resumeSessionCalls).toBe(1);
+    expect(
+      h.manager.hasInFlightRun(h.agentId),
+      "a pending prompt is not reported in flight while its resume is blocked",
+    ).toBe(true);
+    const duringResume = h.manager.getAgent(h.agentId);
+    expect(duringResume, "the recovery dropped the agent row it is replacing").not.toBeNull();
+    expect(duringResume?.session).toBe(h.first());
+    await expect(h.manager.cancelAgentRun(h.agentId)).resolves.toEqual({ status: "settled" });
+    expect(h.manager.hasInFlightRun(h.agentId), "Stop left the waiting prompt in flight").toBe(
+      false,
+    );
+    h.client.releaseResume();
+    await expect(
+      within(firstEvent, "the stopped prompt did not settle once the resume finished"),
+    ).resolves.toMatchObject({ value: { type: "turn_canceled" } });
+    await stream.return(undefined);
+    const afterResume = h.manager.getAgent(h.agentId);
+    expect(afterResume?.session).toBe(h.client.opened[1]);
+    expect(afterResume?.lifecycle).toBe("idle");
+    const retry = await sendAfter(h.manager, h.agentId, "after Stop during resume");
+    expect(retry).toEqual({ sendError: "", disposition: "turn_started:idle" });
+    expect(h.client.resumeSessionCalls).toBe(1);
+  } finally {
+    h.client.releaseResume();
+    h.first().releaseClose();
+    await h.cleanup();
+  }
+}, 20_000);
 
 test("2034 refresh timeout: a foreground recovery failure can be retried", async () => {
   const h = await harness("defer");
