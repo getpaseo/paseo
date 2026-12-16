@@ -1508,6 +1508,22 @@ export async function readWorktreeHeadReference(worktreePath: string): Promise<s
   }
 }
 
+// Never read an enclosing checkout: Git answers there with the surrounding branch.
+async function resolveWorktreeBranchForCleanup(
+  cwd: string | null,
+  worktreePath: string,
+): Promise<string | null> {
+  if (await pathExists(join(worktreePath, ".git"))) return getCurrentBranch(worktreePath);
+  if (!cwd) return null;
+  const listing = await readGitWorktreeEntries(cwd).catch(() => null);
+  if (!listing) return null;
+  const identity = normalizePathForIdentity(worktreePath);
+  return (
+    listing.entries.find((entry) => normalizePathForIdentity(entry.path) === identity)
+      ?.branchName ?? null
+  );
+}
+
 export function deletePaseoWorktree(options: DeletePaseoWorktreeOptions): Promise<void> {
   const operation = () => deletePaseoWorktreeAtRepositoryRoot(options);
   return options.cwd ? runWithRepositoryRoot(options.cwd, operation) : operation();
@@ -1567,7 +1583,7 @@ async function deletePaseoWorktreeAtRepositoryRoot({
     await assertWorktreeBelongsToRepo(cwd, resolvedWorktree);
   }
 
-  const branchName = await getCurrentBranch(resolvedWorktree);
+  const branchName = await resolveWorktreeBranchForCleanup(cwd, resolvedWorktree);
 
   if (await pathExists(resolvedWorktree)) {
     const removedByPlugin = await prepareAndTryPluginWorktreeRemove({
@@ -1707,6 +1723,9 @@ async function pruneWorktreesBestEffort(cwd: string | null): Promise<void> {
   }
 }
 
+// Paseo-added rules are recorded in config, so deletion can tell them from a clone's own.
+const PASEO_ADDED_FETCH_REFSPEC_CONFIG_KEY = "paseo.addedFetchRefspec";
+
 // Paseo adds an exact `remote.origin.fetch` rule when it checks out a PR branch in a clone
 // that does not fetch every branch; once the worktree is gone the rule only breaks fetches.
 async function removeTrackingFetchRefspecBestEffort(
@@ -1733,6 +1752,12 @@ async function removeTrackingFetchRefspecBestEffort(
     const wildcard = "refs/heads/*:refs/remotes/origin/*";
     if (refspecs.some((entry) => entry.replace(/^\+/, "") === wildcard)) return;
     if (!refspecs.some((entry) => entry === exact)) return;
+    const addedKey = PASEO_ADDED_FETCH_REFSPEC_CONFIG_KEY;
+    const { stdout: paseoAdded } = await runGitCommand(["config", "--get-all", addedKey], {
+      cwd,
+      acceptExitCodes: [0, 1],
+    });
+    if (!paseoAdded.split("\n").some((entry) => entry.trim() === exact)) return;
     const { stdout: branches } = await runGitCommand(
       ["for-each-ref", "--format=%(refname:short) %(upstream)", "refs/heads"],
       { cwd },
@@ -1740,6 +1765,7 @@ async function removeTrackingFetchRefspecBestEffort(
     const users = branches.split("\n").map((line) => line.split(" "));
     if (users.some(([name, tracked]) => name !== branchName && tracked === upstream)) return;
     await runGitCommand(["config", "--unset-all", "--fixed-value", key, exact], { cwd });
+    await runGitCommand(["config", "--unset-all", "--fixed-value", addedKey, exact], { cwd });
   } catch {
     // Best effort: a stale fetch rule must never fail the worktree deletion itself.
   }
@@ -2600,6 +2626,7 @@ async function resolveRestoredWorktreeSourcePlan(
 ): Promise<WorktreeSourcePlan> {
   await validateGitBranchName(cwd, source.branchName);
   await ensureLocalBranch(cwd, source.branchName);
+  await ensureRemoteFetchesUpstreamBranch(cwd, source.branchName);
   if (await isBranchCheckedOut(cwd, source.branchName)) {
     throw new BranchAlreadyCheckedOutError(source.branchName);
   }
@@ -2965,6 +2992,7 @@ async function tryFetchWorktreeTrackingRemote(options: {
   cwd: string;
   remoteName: string;
   headRef: string;
+  timeoutMs?: number;
 }): Promise<{ name: string; headRef: string } | undefined> {
   const result = await runGitCommand(
     [
@@ -2974,7 +3002,7 @@ async function tryFetchWorktreeTrackingRemote(options: {
     ],
     {
       cwd: options.cwd,
-      timeout: 120_000,
+      timeout: options.timeoutMs ?? 120_000,
       acceptExitCodes: [0, 1, 128],
     },
   );
@@ -3004,7 +3032,27 @@ async function ensureRemoteFetchesBranch(options: {
   if (alreadyTracked) {
     return;
   }
+  const addedKey = PASEO_ADDED_FETCH_REFSPEC_CONFIG_KEY;
   await runGitCommand(["config", "--add", configKey, `+${exactRefspec}`], { cwd: options.cwd });
+  await runGitCommand(["config", "--add", addedKey, `+${exactRefspec}`], { cwd: options.cwd });
+}
+
+// Without the rule Git finds no upstream tracking ref, so a restored branch reinstalls it
+// from `branch.<name>.remote`/`merge` config rather than `%(upstream)`, which is then empty.
+async function ensureRemoteFetchesUpstreamBranch(cwd: string, branchName: string): Promise<void> {
+  try {
+    const mergeRef = await readGitConfigString(cwd, `branch.${branchName}.merge`);
+    const remote = await readGitConfigString(cwd, `branch.${branchName}.remote`);
+    if (remote !== "origin" || !mergeRef?.startsWith("refs/heads/")) return;
+    await tryFetchWorktreeTrackingRemote({
+      cwd,
+      remoteName: "origin",
+      headRef: mergeRef.slice("refs/heads/".length),
+      timeoutMs: 15_000,
+    });
+  } catch {
+    // Best effort: an upstream that cannot be fetched must not fail the restore.
+  }
 }
 
 async function getWorktreeRemotePushUrl(
