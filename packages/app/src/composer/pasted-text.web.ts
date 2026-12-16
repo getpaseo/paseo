@@ -6,11 +6,24 @@ const markdown = new TurndownService({
   codeBlockStyle: "fenced",
   bulletListMarker: "-",
 });
-// Heading tables become Markdown; headerless tables retain their HTML structure.
+// Heading tables become Markdown. Headerless tables become readable text: the
+// GFM plugin would otherwise keep their HTML, which is how an email layout
+// lands in the composer as raw tags.
 markdown.use(tables);
 markdown.addRule("rowlessTable", {
   filter: (node) => node.nodeName === "TABLE" && (node as HTMLTableElement).rows.length === 0,
   replacement: (content) => (content ? `\n\n${content}\n\n` : ""),
+});
+markdown.addRule("headerlessTable", {
+  filter: (node: HTMLElement) => {
+    if (node.nodeName !== "TABLE") return false;
+    const row = (node as HTMLTableElement).rows[0];
+    return row !== undefined && !isHeadingRow(row);
+  },
+  replacement: (_content: string, node: HTMLElement) => {
+    const text = readableTableText(node as HTMLTableElement);
+    return text ? `\n\n${text}\n\n` : "";
+  },
 });
 markdown.addRule("tableCell", {
   filter: ["th", "td"],
@@ -21,6 +34,38 @@ markdown.addRule("tableCell", {
   },
 });
 const copiedMarkdown = createAssistantMarkdownParser();
+
+// Same heading test as turndown-plugin-gfm. That plugin keeps every other table as HTML.
+function isFirstTableBody(element: Node): boolean {
+  const previous = element.previousSibling;
+  return (
+    element.nodeName === "TBODY" &&
+    (previous === null ||
+      (previous.nodeName === "THEAD" && /^\s*$/i.test(previous.textContent ?? "")))
+  );
+}
+
+function isHeadingRow(row: HTMLTableRowElement): boolean {
+  const parent = row.parentNode;
+  if (!parent) return false;
+  if (parent.nodeName === "THEAD") return true;
+  return (
+    parent.firstChild === row &&
+    (parent.nodeName === "TABLE" || isFirstTableBody(parent)) &&
+    row.childNodes.length > 0 &&
+    Array.from(row.childNodes).every((cell) => cell.nodeName === "TH")
+  );
+}
+
+function readableTableText(table: HTMLTableElement): string {
+  return Array.from(table.rows, (row) =>
+    Array.from(row.cells, (cell) => markdown.turndown(cell).trim())
+      .filter((cell) => cell.length > 0)
+      .join(" "),
+  )
+    .filter((row) => row.length > 0)
+    .join("\n");
+}
 
 function linkDestinations(fragment: Document): string[] {
   return Array.from(fragment.querySelectorAll("a[href]"), (link) => link.getAttribute("href")!);

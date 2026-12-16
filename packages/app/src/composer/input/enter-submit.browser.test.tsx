@@ -188,3 +188,34 @@ describe("MessageInput Enter-to-send across compact and desktop/touch capabiliti
     expect(submitted[0]?.text).toBe("electron narrow");
   });
 });
+
+describe("MessageInput paste of a headerless email table", () => {
+  beforeEach(() => {
+    delete window.paseoDesktop;
+  });
+
+  afterEach(() => {
+    cleanup();
+    delete window.paseoDesktop;
+  });
+
+  it("inserts readable text with the link instead of the table markup", async () => {
+    renderComposer({ onSubmit: () => {} });
+    const textbox = page.getByRole("textbox", { name: "Message agent..." });
+    await textbox.click();
+    const input = textbox.element() as HTMLTextAreaElement;
+    const clipboardData = new DataTransfer();
+    clipboardData.setData(
+      "text/html",
+      '<table style="width:544px"><tbody><tr><td>Workflow failed</td></tr><tr><td><a href="https://example.com/run">View run</a></td></tr></tbody></table>',
+    );
+    clipboardData.setData("text/plain", "Workflow failed\nView run");
+    const pasted = input.dispatchEvent(
+      new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }),
+    );
+    expect(pasted).toBe(false);
+    await expect
+      .element(textbox)
+      .toHaveValue("Workflow failed\n[View run](https://example.com/run)");
+  });
+});

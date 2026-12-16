@@ -92,14 +92,32 @@ describe("pasted prompt links", () => {
     );
   });
 
-  it("retains headerless tables as HTML without inventing a heading", () => {
-    const html =
-      '<table><tbody><tr><td><a href="https://example.com/issue">Issue</a></td><td>closed</td></tr><tr><td>Other</td><td>open</td></tr></tbody></table>';
+  it("pastes a headerless table as readable text with links and row breaks", () => {
     const input = editor();
-    expect(pasteLinkedClipboardText(input, clipboard(html, "Issue\tclosed\nOther\topen"))).toBe(
-      true,
-    );
-    expect(input.value).toBe(html);
+    expect(
+      pasteLinkedClipboardText(
+        input,
+        clipboard(
+          '<table><tbody><tr><td><a href="https://example.com/issue">Issue</a></td><td>closed</td></tr><tr><td>Other</td><td>open</td></tr></tbody></table>',
+          "Issue\tclosed\nOther\topen",
+        ),
+      ),
+    ).toBe(true);
+    expect(input.value).toBe("[Issue](https://example.com/issue) closed\nOther open");
+  });
+
+  it("pastes a headerless email table as text instead of the markup", () => {
+    const input = editor();
+    expect(
+      pasteLinkedClipboardText(
+        input,
+        clipboard(
+          '<table style="width:544px"><tbody><tr><td>Workflow failed</td></tr><tr><td><a href="https://example.com/run">View run</a></td></tr></tbody></table>',
+          "Workflow failed\nView run",
+        ),
+      ),
+    ).toBe(true);
+    expect(input.value).toBe("Workflow failed\n[View run](https://example.com/run)");
   });
 
   it.each([
