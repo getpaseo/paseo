@@ -207,6 +207,54 @@ test("clearing unread before resume preserves last activity", async () => {
   }
 });
 
+test("reloading after clearing unread preserves last activity", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-reload-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const manager = new AgentManager({
+    clients: createTestAgentClients(),
+    registry: storage,
+    logger,
+  });
+  const agentId = "00000000-0000-4000-8000-000000000403";
+  const lastActive = "2026-01-02T03:04:05.000Z";
+  try {
+    await manager.createAgent({ provider: "codex", cwd: root }, agentId, { workspaceId: "w" });
+    await manager.closeAgent(agentId);
+    await manager.flush();
+    await storage.flush();
+    const stored = await storage.get(agentId);
+    if (!stored) throw new Error("expected a stored agent");
+    await storage.upsert({
+      ...stored,
+      updatedAt: lastActive,
+      lastActivityAt: lastActive,
+      requiresAttention: true,
+      attentionReason: "finished",
+      attentionTimestamp: lastActive,
+    });
+    await manager.clearAgentAttention(agentId);
+    await storage.flush();
+    const cleared = await storage.get(agentId);
+    expect(cleared?.lastActivityAt).toBe(lastActive);
+    await ensureAgentLoaded(agentId, { agentManager: manager, agentStorage: storage, logger });
+    const reloaded = await manager.reloadAgentSession(agentId);
+    expect(reloaded.lastActivityAt).toBe(lastActive);
+    expect(toAgentPayload(reloaded).lastActivityAt).toBe(lastActive);
+    expect(manager.getAgent(agentId)?.lastActivityAt).toBe(lastActive);
+    await manager.flush();
+    await storage.flush();
+    const afterReload = await storage.get(agentId);
+    expect(afterReload?.lastActivityAt).toBe(lastActive);
+    expect(afterReload?.updatedAt).toBe(cleared?.updatedAt);
+  } finally {
+    await manager.closeAgent(agentId).catch(() => undefined);
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("reopening an agent with no resumable session keeps a metadata write that overlaps it", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "agent-loading-handleless-metadata-"));
   const logger = createTestLogger();

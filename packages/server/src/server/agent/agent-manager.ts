@@ -1316,6 +1316,7 @@ function extractSwitchSourceFromLive(
     background: live.background,
     launchEnv: live.launchEnv,
     createdAt: live.createdAt,
+    lastActivityAt: live.lastActivityAt,
     lastUserMessageAt: live.lastUserMessageAt,
     baseConfig: live.config as Partial<AgentSessionConfig>,
     internal: Boolean(live.internal || storedRecord?.internal),
@@ -1339,6 +1340,7 @@ function extractSwitchSourceFromStored(storedRecord: StoredAgentRecord) {
     background: storedRecord.background ?? false,
     launchEnv: storedRecord.launchEnv,
     createdAt: new Date(storedRecord.createdAt),
+    lastActivityAt: storedRecord.lastActivityAt,
     lastUserMessageAt: storedRecord.lastUserMessageAt
       ? new Date(storedRecord.lastUserMessageAt)
       : null,
@@ -3426,6 +3428,7 @@ export class AgentManager {
         launchEnv: source.launchEnv,
         createdAt: source.createdAt,
         updatedAt: new Date(),
+        lastActivityAt: source.lastActivityAt,
         lastUserMessageAt: source.lastUserMessageAt,
         initialTitle: source.persistedTitle,
         previousSessions,
@@ -3617,6 +3620,7 @@ export class AgentManager {
         launchEnv: existing.launchEnv,
         createdAt: existing.createdAt,
         updatedAt: existing.updatedAt,
+        lastActivityAt: existing.lastActivityAt,
         lastUserMessageAt: existing.lastUserMessageAt,
         lastUsage: preservedLastUsage,
         sessionMetrics: preservedSessionMetrics,

@@ -1091,7 +1091,6 @@ export const AgentSnapshotPayloadSchema = z.object({
   effectiveThinkingOptionId: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
-  // COMPAT(lastActivityAt): added for #11648; absent from older daemons, clients fall back to updatedAt.
   lastActivityAt: z.string().optional(),
   lastUserMessageAt: z.string().nullable(),
   status: AgentStatusSchema,
