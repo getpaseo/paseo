@@ -1,5 +1,3 @@
-import { z } from "zod";
-
 import type { McpToolIdentity, ToolCallTimelineItem } from "../../agent-sdk-types.js";
 import { isSpeakToolName } from "@getpaseo/protocol/tool-name-normalization";
 import { deriveClaudeToolDetail } from "./tool-call-detail-parser.js";
@@ -15,6 +13,38 @@ interface MapperParams {
   mcpServerNames?: readonly string[];
 }
 
+const EMPTY_SERVER_NAMES: readonly string[] = [];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isAllowedMcpServerChar(code: number): boolean {
+  return (
+    (code >= 97 && code <= 122) || // a-z
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 48 && code <= 57) || // 0-9
+    code === 95 || // _
+    code === 45 // -
+  );
+}
+
+function matchesNormalizedServerPrefix(qualified: string, server: string): boolean {
+  const serverLen = server.length;
+  if (serverLen + 2 > qualified.length) return false;
+  if (qualified.charCodeAt(serverLen) !== 95 || qualified.charCodeAt(serverLen + 1) !== 95) {
+    return false;
+  }
+  for (let i = 0; i < serverLen; i++) {
+    const qc = qualified.charCodeAt(i);
+    const sc = server.charCodeAt(i);
+    if (sc !== qc && (qc !== 95 || isAllowedMcpServerChar(sc))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Reads Claude's `mcp__<server>__<tool>` wire name. */
 export function readClaudeMcpTool(
   toolName: string,
@@ -24,38 +54,32 @@ export function readClaudeMcpTool(
   const qualified = toolName.slice("mcp__".length);
   // Claude writes characters outside this set as "_". The longest match wins, so a server whose
   // name contains the separator is not cut short.
-  const configured = serverNames
-    .map((server) => ({ server, prefix: `${server.replace(/[^a-zA-Z0-9_-]/g, "_")}__` }))
-    .filter(({ prefix }) => qualified.startsWith(prefix))
-    .toSorted((a, b) => b.prefix.length - a.prefix.length)[0];
-  if (configured) {
-    const tool = qualified.slice(configured.prefix.length);
-    return tool ? { server: configured.server, tool } : undefined;
+  let bestServer: string | undefined;
+  let bestLen = -1;
+  for (let i = 0; i < serverNames.length; i++) {
+    const server = serverNames[i];
+    if (server.length <= bestLen) continue;
+    if (matchesNormalizedServerPrefix(qualified, server)) {
+      bestServer = server;
+      bestLen = server.length;
+    }
+  }
+  if (bestServer !== undefined) {
+    const tool = qualified.slice(bestLen + 2);
+    return tool ? { server: bestServer, tool } : undefined;
   }
   // Claude also loads servers of its own that the session config does not list.
   const separator = qualified.indexOf("__");
-  const server = qualified.slice(0, separator);
+  if (separator <= 0) return undefined;
   const tool = qualified.slice(separator + 2);
-  return separator > 0 && tool ? { server, tool } : undefined;
+  return tool ? { server: qualified.slice(0, separator), tool } : undefined;
 }
 
-const ClaudePlanInputSchema = z.object({ plan: z.string() });
+type ClaudeToolCallStatus = "running" | "completed" | "failed" | "canceled";
 
-const ClaudeToolCallStatusSchema = z.enum(["running", "completed", "failed", "canceled"]);
-type ClaudeToolCallStatus = z.infer<typeof ClaudeToolCallStatusSchema>;
-
-const ClaudeRawToolCallSchema = z
-  .object({
-    callId: z.string().optional().nullable(),
-    name: z.string().min(1),
-    input: z.unknown().optional(),
-    output: z.unknown().optional(),
-    toolUseResult: z.unknown().optional(),
-    metadata: z.record(z.string(), z.unknown()).optional(),
-    error: z.unknown().nullable().optional(),
-    status: ClaudeToolCallStatusSchema,
-  })
-  .passthrough();
+function isClaudeToolCallStatus(value: unknown): value is ClaudeToolCallStatus {
+  return value === "running" || value === "completed" || value === "failed" || value === "canceled";
+}
 
 type ClaudeToolKind =
   | "shell"
@@ -127,68 +151,114 @@ function resolveDetailName(toolKind: ClaudeToolKind, name: string): string {
   }
 }
 
+function validateClaudeToolCallParams(
+  params: MapperParams,
+  status: ClaudeToolCallStatus,
+): { callId: string; name: string; metadata: Record<string, unknown> | undefined } | null {
+  if (!isRecord(params) || !isClaudeToolCallStatus(status)) {
+    return null;
+  }
+  const rawName = params.name;
+  if (typeof rawName !== "string" || rawName.length === 0) {
+    return null;
+  }
+  const rawCallId = params.callId;
+  if (typeof rawCallId !== "string" || rawCallId.trim().length === 0) {
+    return null;
+  }
+  const rawMetadata = params.metadata;
+  if (rawMetadata !== undefined && !isRecord(rawMetadata)) {
+    return null;
+  }
+  return { callId: rawCallId, name: rawName.trim(), metadata: rawMetadata };
+}
+
+function tryMapClaudePlanToolCall(
+  callId: string,
+  trimmedName: string,
+  rawInput: unknown,
+  rawMetadata: Record<string, unknown> | undefined,
+  status: ClaudeToolCallStatus,
+): ToolCallTimelineItem | null {
+  if (!isRecord(rawInput) || typeof rawInput.plan !== "string") {
+    return null;
+  }
+  // The permission callback and transcript tool_result describe the same call.
+  // Keep its native identity so resolution updates the proposal's original position.
+  return {
+    type: "tool_call",
+    callId,
+    // Older clients suppress the pending native call while showing its approval card.
+    name: status === "running" ? trimmedName : "plan_approval",
+    status: status === "failed" ? "completed" : status,
+    error: null,
+    detail: { type: "plan", text: rawInput.plan },
+    metadata: {
+      ...rawMetadata,
+      ...(status === "completed" || status === "failed"
+        ? { approved: status === "completed" }
+        : {}),
+    },
+  };
+}
+
 function mapClaudeToolCall(
   params: MapperParams,
   status: ClaudeToolCallStatus,
   error: unknown,
 ): ToolCallTimelineItem | null {
-  const parsed = ClaudeRawToolCallSchema.safeParse({ ...params, status, error });
-  if (!parsed.success) {
+  const validated = validateClaudeToolCallParams(params, status);
+  if (!validated) {
     return null;
   }
-  const raw = parsed.data;
-  const callId = typeof raw.callId === "string" && raw.callId.trim().length > 0 ? raw.callId : null;
-  if (callId === null) {
-    return null;
-  }
+  const { callId, name: trimmedName, metadata: rawMetadata } = validated;
 
-  const trimmedName = raw.name.trim();
   if (trimmedName === "ExitPlanMode") {
-    const plan = ClaudePlanInputSchema.safeParse(raw.input);
-    if (plan.success) {
-      // The permission callback and transcript tool_result describe the same call.
-      // Keep its native identity so resolution updates the proposal's original position.
-      return {
-        type: "tool_call",
-        callId,
-        // Older clients suppress the pending native call while showing its approval card.
-        name: status === "running" ? trimmedName : "plan_approval",
-        status: status === "failed" ? "completed" : status,
-        error: null,
-        detail: { type: "plan", text: plan.data.plan },
-        metadata: {
-          ...raw.metadata,
-          ...(status === "completed" || status === "failed"
-            ? { approved: status === "completed" }
-            : {}),
-        },
-      };
+    const planItem = tryMapClaudePlanToolCall(
+      callId,
+      trimmedName,
+      params.input,
+      rawMetadata,
+      status,
+    );
+    if (planItem) {
+      return planItem;
     }
   }
-  const mcp = readClaudeMcpTool(trimmedName, params.mcpServerNames ?? []);
+  const mcp = readClaudeMcpTool(trimmedName, params.mcpServerNames ?? EMPTY_SERVER_NAMES);
   const toolKind = resolveClaudeToolKind(trimmedName);
   const name = toolKind === "speak" ? "speak" : trimmedName;
-  const input = raw.input ?? null;
-  const output = raw.output ?? null;
+  const input = params.input ?? null;
+  const output = params.output ?? null;
   const detail = deriveClaudeToolDetail({
     name: resolveDetailName(toolKind, name),
     input,
     output,
-    toolUseResult: status === "completed" ? raw.toolUseResult : undefined,
+    toolUseResult: status === "completed" ? params.toolUseResult : undefined,
   });
 
-  const base = {
-    type: "tool_call" as const,
+  if (status === "failed") {
+    return {
+      type: "tool_call",
+      callId,
+      name,
+      ...(mcp ? { mcp } : {}),
+      detail,
+      ...(rawMetadata ? { metadata: rawMetadata } : {}),
+      status: "failed",
+      error: error ?? { message: "Tool call failed" },
+    };
+  }
+  return {
+    type: "tool_call",
     callId,
     name,
     ...(mcp ? { mcp } : {}),
     detail,
-    ...(raw.metadata ? { metadata: raw.metadata } : {}),
+    ...(rawMetadata ? { metadata: rawMetadata } : {}),
+    status,
+    error: null,
   };
-  if (raw.status === "failed") {
-    return { ...base, status: "failed", error: raw.error ?? { message: "Tool call failed" } };
-  }
-  return { ...base, status: raw.status, error: null };
 }
 
 export function mapClaudeRunningToolCall(params: MapperParams): ToolCallTimelineItem | null {

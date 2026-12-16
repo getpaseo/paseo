@@ -1084,3 +1084,712 @@ export function parseKnownToolDetail<Envelope extends ToolDetailEnvelope>(
   const awaiting = branches.safeParse({ ...envelope, input: null });
   return awaiting.success && awaiting.data ? awaiting.data : undefined;
 }
+
+// ---------------------------------------------------------------------------
+// Fast structural parsers matching the exact semantics of the Zod schemas
+// above without ZodError allocation or discriminated-union overhead on hot
+// streaming and history-replay paths.
+// ---------------------------------------------------------------------------
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value);
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isOptionalString(value: unknown): value is string | undefined {
+  return value === undefined || typeof value === "string";
+}
+
+function isOptionalFiniteNumber(value: unknown): value is number | undefined {
+  return value === undefined || isFiniteNumber(value);
+}
+
+function isOptionalNullableFiniteNumber(value: unknown): value is number | null | undefined {
+  return value === undefined || value === null || isFiniteNumber(value);
+}
+
+function isOptionalNonNegativeInt(value: unknown): value is number | undefined {
+  return value === undefined || isNonNegativeInt(value);
+}
+
+function isStringArray(value: unknown): value is string[] {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    if (typeof value[i] !== "string") {
+      return false;
+    }
+  }
+  return true;
+}
+
+function extractPathField(value: Record<string, unknown>): string | undefined {
+  if (typeof value.path === "string") {
+    return value.path;
+  }
+  if (typeof value.file_path === "string") {
+    return value.file_path;
+  }
+  if (typeof value.filePath === "string") {
+    return value.filePath;
+  }
+  return undefined;
+}
+
+export function parseToolShellInput(value: unknown): ParsedToolShellInput | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const cwd = value.cwd;
+  const directory = value.directory;
+  if (!isOptionalString(cwd) || !isOptionalString(directory)) {
+    return undefined;
+  }
+  const hasValidCommand = typeof value.command === "string" || isStringArray(value.command);
+  const hasValidCmd =
+    !hasValidCommand && (typeof value.cmd === "string" || isStringArray(value.cmd));
+  if (!hasValidCommand && !hasValidCmd) {
+    return undefined;
+  }
+  const rawCommand = "command" in value ? value.command : value.cmd;
+  let command: string | undefined;
+  if (typeof rawCommand === "string") {
+    command = nonEmptyString(rawCommand);
+  } else if (isStringArray(rawCommand)) {
+    let joined = "";
+    for (let i = 0; i < rawCommand.length; i += 1) {
+      const trimmed = rawCommand[i]!.trim();
+      if (trimmed.length > 0) {
+        joined = joined.length > 0 ? `${joined} ${trimmed}` : trimmed;
+      }
+    }
+    command = joined.length > 0 ? joined : undefined;
+  }
+  return {
+    command,
+    cwd: nonEmptyString(cwd) ?? nonEmptyString(directory),
+  };
+}
+
+interface ShellOutputTextContainer {
+  output?: string;
+  text?: string;
+  content?: string;
+}
+
+interface ShellOutputMetadata {
+  exitCode?: number | null;
+  exit_code?: number | null;
+}
+
+interface ShellOutputResult extends ShellOutputTextContainer {
+  command?: string;
+}
+
+function isShellOutputTextContainer(value: unknown): value is ShellOutputTextContainer {
+  return (
+    isRecord(value) &&
+    isOptionalString(value.output) &&
+    isOptionalString(value.text) &&
+    isOptionalString(value.content)
+  );
+}
+
+function firstContainerText(container: ShellOutputTextContainer | undefined): string | undefined {
+  if (!container) {
+    return undefined;
+  }
+  return (
+    nonEmptyString(container.output) ??
+    nonEmptyString(container.text) ??
+    nonEmptyString(container.content)
+  );
+}
+
+function parseOptionalShellMetadata(
+  value: unknown,
+): { ok: true; data: ShellOutputMetadata | undefined } | { ok: false } {
+  if (value === undefined) {
+    return { ok: true, data: undefined };
+  }
+  if (
+    !isRecord(value) ||
+    !isOptionalNullableFiniteNumber(value.exitCode) ||
+    !isOptionalNullableFiniteNumber(value.exit_code)
+  ) {
+    return { ok: false };
+  }
+  return { ok: true, data: value as ShellOutputMetadata };
+}
+
+function parseOptionalShellTextContainer(
+  value: unknown,
+): { ok: true; data: ShellOutputTextContainer | undefined } | { ok: false } {
+  if (value === undefined) {
+    return { ok: true, data: undefined };
+  }
+  if (!isShellOutputTextContainer(value)) {
+    return { ok: false };
+  }
+  return { ok: true, data: value };
+}
+
+function parseOptionalShellResult(
+  value: unknown,
+): { ok: true; data: ShellOutputResult | undefined } | { ok: false } {
+  if (value === undefined) {
+    return { ok: true, data: undefined };
+  }
+  if (!isRecord(value) || !isOptionalString(value.command) || !isShellOutputTextContainer(value)) {
+    return { ok: false };
+  }
+  return { ok: true, data: value as ShellOutputResult };
+}
+
+function hasValidShellOutputPrimitives(value: Record<string, unknown>): boolean {
+  return (
+    isOptionalString(value.command) &&
+    isOptionalString(value.output) &&
+    isOptionalString(value.text) &&
+    isOptionalString(value.content) &&
+    isOptionalString(value.aggregated_output) &&
+    isOptionalString(value.aggregatedOutput) &&
+    isOptionalNullableFiniteNumber(value.exitCode) &&
+    isOptionalNullableFiniteNumber(value.exit_code)
+  );
+}
+
+function resolveDirectShellOutputText(value: Record<string, unknown>): string | undefined {
+  return (
+    nonEmptyString(value.output) ??
+    nonEmptyString(value.text) ??
+    nonEmptyString(value.content) ??
+    nonEmptyString(value.aggregated_output) ??
+    nonEmptyString(value.aggregatedOutput)
+  );
+}
+
+export function parseToolShellOutput(value: unknown): ParsedToolShellOutput | undefined {
+  if (typeof value === "string") {
+    return {
+      command: undefined,
+      output: extractCodexShellOutput(value),
+      exitCode: undefined,
+    };
+  }
+  if (!isRecord(value) || !hasValidShellOutputPrimitives(value)) {
+    return undefined;
+  }
+
+  const metadata = parseOptionalShellMetadata(value.metadata);
+  const structuredContent = parseOptionalShellTextContainer(value.structuredContent);
+  const structuredContentSnake = parseOptionalShellTextContainer(value.structured_content);
+  const result = parseOptionalShellResult(value.result);
+  if (!metadata.ok || !structuredContent.ok || !structuredContentSnake.ok || !result.ok) {
+    return undefined;
+  }
+
+  const rawText =
+    resolveDirectShellOutputText(value) ??
+    firstContainerText(structuredContent.data) ??
+    firstContainerText(structuredContentSnake.data) ??
+    firstContainerText(result.data);
+
+  const exitCode =
+    (value.exitCode as number | null | undefined) ??
+    (value.exit_code as number | null | undefined) ??
+    metadata.data?.exitCode ??
+    metadata.data?.exit_code ??
+    undefined;
+
+  return {
+    command: nonEmptyString(value.command) ?? nonEmptyString(result.data?.command),
+    output: extractCodexShellOutput(rawText),
+    exitCode,
+  };
+}
+
+export function parseToolReadInput(value: unknown): ParsedToolReadInput | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const offset = value.offset;
+  const limit = value.limit;
+  if (!isOptionalFiniteNumber(offset) || !isOptionalFiniteNumber(limit)) {
+    return undefined;
+  }
+  const filePath = extractPathField(value);
+  if (filePath === undefined) {
+    return undefined;
+  }
+  return { filePath, offset, limit };
+}
+
+interface ParsedReadChunk {
+  text?: string;
+  content?: string;
+  output?: string;
+}
+
+type ParsedReadContent = string | ParsedReadChunk | ParsedReadChunk[];
+
+interface ParsedReadPayload {
+  content?: ParsedReadContent;
+  text?: ParsedReadContent;
+  output?: ParsedReadContent;
+}
+
+function isToolReadChunk(value: unknown): value is ParsedReadChunk {
+  return (
+    isRecord(value) &&
+    isOptionalString(value.text) &&
+    isOptionalString(value.content) &&
+    isOptionalString(value.output) &&
+    (value.text !== undefined || value.content !== undefined || value.output !== undefined)
+  );
+}
+
+function isToolReadChunkArray(value: unknown): value is ParsedReadChunk[] {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    if (!isToolReadChunk(value[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isToolReadContent(value: unknown): value is ParsedReadContent {
+  return typeof value === "string" || isToolReadChunk(value) || isToolReadChunkArray(value);
+}
+
+function isOptionalToolReadContent(value: unknown): value is ParsedReadContent | undefined {
+  return value === undefined || isToolReadContent(value);
+}
+
+function isToolReadPayload(value: unknown): value is ParsedReadPayload {
+  return (
+    isRecord(value) &&
+    isOptionalToolReadContent(value.content) &&
+    isOptionalToolReadContent(value.text) &&
+    isOptionalToolReadContent(value.output) &&
+    (value.content !== undefined || value.text !== undefined || value.output !== undefined)
+  );
+}
+
+function flattenReadPayload(payload: ParsedReadPayload): string | undefined {
+  return (
+    flattenToolReadContent(payload.content) ??
+    flattenToolReadContent(payload.text) ??
+    flattenToolReadContent(payload.output)
+  );
+}
+
+export function parseToolReadOutput(value: unknown): ParsedToolReadOutput | undefined {
+  if (typeof value === "string") {
+    const xmlReadOutput = parseXmlReadOutput(value);
+    if (xmlReadOutput) {
+      return xmlReadOutput;
+    }
+    return { filePath: undefined, content: nonEmptyString(value) };
+  }
+  if (isToolReadChunk(value)) {
+    return {
+      filePath: undefined,
+      content: flattenToolReadContent(value),
+    };
+  }
+  if (isToolReadChunkArray(value)) {
+    return {
+      filePath: undefined,
+      content: flattenToolReadContent(value),
+    };
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const data = value.data;
+  const structuredContent = value.structuredContent;
+  const structuredContentSnake = value.structured_content;
+  if (isToolReadPayload(value)) {
+    return {
+      filePath: undefined,
+      content: flattenReadPayload(value),
+    };
+  }
+  if (isToolReadPayload(data)) {
+    return {
+      filePath: undefined,
+      content: flattenReadPayload(data),
+    };
+  }
+  if (isToolReadPayload(structuredContent)) {
+    return {
+      filePath: undefined,
+      content: flattenReadPayload(structuredContent),
+    };
+  }
+  if (isToolReadPayload(structuredContentSnake)) {
+    return {
+      filePath: undefined,
+      content: flattenReadPayload(structuredContentSnake),
+    };
+  }
+  return undefined;
+}
+
+export function parseToolReadOutputWithPath(value: unknown): ParsedToolReadOutput | undefined {
+  const contentOnly = parseToolReadOutput(value);
+  if (contentOnly !== undefined) {
+    return contentOnly;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const filePath = extractPathField(value);
+  if (
+    filePath === undefined ||
+    !isOptionalToolReadContent(value.content) ||
+    !isOptionalToolReadContent(value.text) ||
+    !isOptionalToolReadContent(value.output)
+  ) {
+    return undefined;
+  }
+  return {
+    filePath,
+    content:
+      flattenToolReadContent(value.content) ??
+      flattenToolReadContent(value.text) ??
+      flattenToolReadContent(value.output),
+  };
+}
+
+export function parseToolWriteInput(value: unknown): ParsedToolWriteInput | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const filePath = extractPathField(value);
+  if (
+    filePath === undefined ||
+    !isOptionalString(value.content) ||
+    !isOptionalString(value.new_content) ||
+    !isOptionalString(value.newContent)
+  ) {
+    return undefined;
+  }
+  return {
+    filePath,
+    content:
+      nonEmptyString(value.content) ??
+      nonEmptyString(value.new_content) ??
+      nonEmptyString(value.newContent),
+  };
+}
+
+export function parseToolWriteOutput(value: unknown): ParsedToolWriteOutput | undefined {
+  if (typeof value === "string") {
+    return {
+      filePath: undefined,
+      content: undefined,
+    };
+  }
+  if (
+    !isRecord(value) ||
+    !isOptionalString(value.content) ||
+    !isOptionalString(value.new_content) ||
+    !isOptionalString(value.newContent)
+  ) {
+    return undefined;
+  }
+  return {
+    filePath: extractPathField(value),
+    content:
+      nonEmptyString(value.content) ??
+      nonEmptyString(value.new_content) ??
+      nonEmptyString(value.newContent),
+  };
+}
+
+function isToolEditTextRecord(value: Record<string, unknown>): boolean {
+  return (
+    isOptionalString(value.old_string) &&
+    isOptionalString(value.old_str) &&
+    isOptionalString(value.oldContent) &&
+    isOptionalString(value.old_content) &&
+    isOptionalString(value.new_string) &&
+    isOptionalString(value.new_str) &&
+    isOptionalString(value.newContent) &&
+    isOptionalString(value.new_content) &&
+    isOptionalString(value.content) &&
+    isOptionalString(value.patch) &&
+    isOptionalString(value.diff) &&
+    isOptionalString(value.unified_diff) &&
+    isOptionalString(value.unifiedDiff)
+  );
+}
+
+export function parseToolEditInput(value: unknown): ParsedToolEditInput | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const filePath = extractPathField(value);
+  if (filePath === undefined || !isToolEditTextRecord(value)) {
+    return undefined;
+  }
+  return {
+    filePath,
+    oldString:
+      nonEmptyString(value.old_string) ??
+      nonEmptyString(value.old_str) ??
+      nonEmptyString(value.oldContent) ??
+      nonEmptyString(value.old_content),
+    newString:
+      nonEmptyString(value.new_string) ??
+      nonEmptyString(value.new_str) ??
+      nonEmptyString(value.newContent) ??
+      nonEmptyString(value.new_content) ??
+      nonEmptyString(value.content),
+    unifiedDiff: truncateDiffText(
+      nonEmptyString(value.patch) ??
+        nonEmptyString(value.diff) ??
+        nonEmptyString(value.unified_diff) ??
+        nonEmptyString(value.unifiedDiff),
+    ),
+  };
+}
+
+function parseToolEditOutputFile(
+  value: unknown,
+): { filePath: string; unifiedDiff: string | undefined } | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const filePath = extractPathField(value);
+  if (
+    filePath === undefined ||
+    !isOptionalString(value.patch) ||
+    !isOptionalString(value.diff) ||
+    !isOptionalString(value.unified_diff) ||
+    !isOptionalString(value.unifiedDiff)
+  ) {
+    return undefined;
+  }
+  return {
+    filePath,
+    unifiedDiff: truncateDiffText(
+      nonEmptyString(value.patch) ??
+        nonEmptyString(value.diff) ??
+        nonEmptyString(value.unified_diff) ??
+        nonEmptyString(value.unifiedDiff),
+    ),
+  };
+}
+
+function buildParsedToolEditOutput(
+  filePath: string | undefined,
+  value: Record<string, unknown>,
+): ParsedToolEditOutput {
+  return {
+    filePath,
+    newString:
+      nonEmptyString(value.newContent) ??
+      nonEmptyString(value.new_content) ??
+      nonEmptyString(value.content),
+    unifiedDiff: truncateDiffText(
+      nonEmptyString(value.patch) ??
+        nonEmptyString(value.diff) ??
+        nonEmptyString(value.unified_diff) ??
+        nonEmptyString(value.unifiedDiff),
+    ),
+  };
+}
+
+function parseToolEditOutputFiles(files: unknown): ParsedToolEditOutput | undefined {
+  if (!Array.isArray(files) || files.length === 0) {
+    return undefined;
+  }
+  const first = parseToolEditOutputFile(files[0]);
+  if (first === undefined) {
+    return undefined;
+  }
+  for (let i = 1; i < files.length; i += 1) {
+    if (parseToolEditOutputFile(files[i]) === undefined) {
+      return undefined;
+    }
+  }
+  return {
+    filePath: first.filePath,
+    unifiedDiff: first.unifiedDiff,
+    newString: undefined,
+  };
+}
+
+export function parseToolEditOutput(value: unknown): ParsedToolEditOutput | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const filePath = extractPathField(value);
+  const isEditText = isToolEditTextRecord(value);
+  if (filePath !== undefined && isEditText) {
+    return buildParsedToolEditOutput(filePath, value);
+  }
+  const fromFiles = parseToolEditOutputFiles(value.files);
+  if (fromFiles !== undefined) {
+    return fromFiles;
+  }
+  if (isEditText) {
+    return buildParsedToolEditOutput(undefined, value);
+  }
+  return undefined;
+}
+
+export function parseToolSearchInput(value: unknown): ParsedToolSearchInput | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  if (typeof value.query === "string") {
+    return { query: value.query };
+  }
+  if (typeof value.q === "string") {
+    return { query: value.q };
+  }
+  if (typeof value.pattern === "string") {
+    return { query: value.pattern };
+  }
+  return undefined;
+}
+
+export function parseToolGlobOutput(value: unknown): ParsedToolGlobOutput | undefined {
+  if (
+    !isRecord(value) ||
+    !isFiniteNumber(value.durationMs) ||
+    !isNonNegativeInt(value.numFiles) ||
+    !isStringArray(value.filenames) ||
+    typeof value.truncated !== "boolean"
+  ) {
+    return undefined;
+  }
+  return {
+    durationMs: value.durationMs,
+    numFiles: value.numFiles,
+    filenames: value.filenames,
+    truncated: value.truncated,
+  };
+}
+
+export function parseToolGrepOutput(value: unknown): ParsedToolGrepOutput | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const mode = value.mode;
+  if (
+    mode !== undefined &&
+    mode !== "content" &&
+    mode !== "files_with_matches" &&
+    mode !== "count"
+  ) {
+    return undefined;
+  }
+  if (
+    !isNonNegativeInt(value.numFiles) ||
+    !isStringArray(value.filenames) ||
+    !isOptionalString(value.content) ||
+    !isOptionalNonNegativeInt(value.numLines) ||
+    !isOptionalNonNegativeInt(value.numMatches) ||
+    !isOptionalNonNegativeInt(value.appliedLimit) ||
+    !isOptionalNonNegativeInt(value.appliedOffset)
+  ) {
+    return undefined;
+  }
+  return {
+    mode,
+    numFiles: value.numFiles,
+    filenames: value.filenames,
+    content: value.content,
+    numLines: value.numLines,
+    numMatches: value.numMatches,
+    appliedLimit: value.appliedLimit,
+    appliedOffset: value.appliedOffset,
+  };
+}
+
+export function parseToolWebFetchInput(value: unknown): ParsedToolWebFetchInput | undefined {
+  if (!isRecord(value) || typeof value.url !== "string" || !isOptionalString(value.prompt)) {
+    return undefined;
+  }
+  return {
+    url: value.url,
+    prompt: value.prompt,
+  };
+}
+
+export function parseToolWebFetchOutput(value: unknown): ParsedToolWebFetchOutput | undefined {
+  if (
+    !isRecord(value) ||
+    !isNonNegativeInt(value.bytes) ||
+    !isInt(value.code) ||
+    typeof value.codeText !== "string" ||
+    typeof value.result !== "string" ||
+    !isFiniteNumber(value.durationMs) ||
+    typeof value.url !== "string"
+  ) {
+    return undefined;
+  }
+  return {
+    bytes: value.bytes,
+    code: value.code,
+    codeText: value.codeText,
+    result: value.result,
+    durationMs: value.durationMs,
+    url: value.url,
+  };
+}
+
+export function parseToolWebSearchOutput(value: unknown): ParsedToolWebSearchOutput | undefined {
+  if (
+    !isRecord(value) ||
+    typeof value.query !== "string" ||
+    !isFiniteNumber(value.durationSeconds) ||
+    !Array.isArray(value.results)
+  ) {
+    return undefined;
+  }
+  for (let i = 0; i < value.results.length; i += 1) {
+    const entry = value.results[i];
+    if (typeof entry === "string") {
+      continue;
+    }
+    if (
+      !isRecord(entry) ||
+      typeof entry.tool_use_id !== "string" ||
+      !Array.isArray(entry.content)
+    ) {
+      return undefined;
+    }
+    for (let j = 0; j < entry.content.length; j += 1) {
+      const hit = entry.content[j];
+      if (!isRecord(hit) || typeof hit.title !== "string" || typeof hit.url !== "string") {
+        return undefined;
+      }
+    }
+  }
+  return {
+    query: value.query,
+    results: value.results as ParsedToolWebSearchOutput["results"],
+    durationSeconds: value.durationSeconds,
+  };
+}
