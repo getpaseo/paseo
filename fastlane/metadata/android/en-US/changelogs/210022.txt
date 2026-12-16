@@ -1,0 +1,5 @@
+- Archived tab in Command Center: Archived workspaces and agents now share one Command Center tab, opened from the Archived button in the sidebar footer.
+- Link destinations on hover: On desktop and web, hovering or tabbing to a chat link shows where it goes.
+- Outline for long chats: On desktop and web, chats with more than 24 prompts get a compact outline rail with a scrollable list of prompts.
+
+Full notes: https://paseo.sh/changelog

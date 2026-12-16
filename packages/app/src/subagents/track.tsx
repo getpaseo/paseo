@@ -24,7 +24,7 @@ import {
   type WorkspaceTabPresentation,
 } from "@/screens/workspace/workspace-tab-presentation";
 import type { Theme } from "@/styles/theme";
-import { useAgentFactsLine } from "@/panels/agent-facts-line";
+import { AgentFactsCatalog, useAgentFactsLine } from "@/panels/agent-facts-line";
 import { getPanelManifest } from "@/panels/panel-manifest";
 import { useSheetPanePage } from "@/screens/workspace/sheet-pane";
 import type { SheetTab } from "@/stores/workspace-layout-store";
@@ -109,38 +109,50 @@ export function SubagentsTrack({
   const pages = sheets.flatMap((sheet) => (sheet ? [sheetPanePage(sheet)] : []));
 
   return (
-    <ComposerTrackPill
-      pages={pages}
-      testID="subagents-track-header"
-      segments={pill.segments}
-      accessibilityLabel={pill.accessibilityLabel}
-      panelTitle={t("subagents.title")}
-    >
-      {showArchiveFinished && onArchiveFinished ? (
-        <ComposerTrackActions divided={rows.length > 0}>
-          <ArchiveFinishedRow
-            status={archiveFinishedStatus}
-            disabled={isArchivingFinished}
-            onPress={onArchiveFinished}
+    <>
+      {/* The panel mounts its rows on open; their catalogs load while the pill is on screen. */}
+      {rows.map((row) =>
+        row.kind === "paseo" ? (
+          <AgentFactsCatalog
+            key={`${row.address.serverId}:${row.id}`}
+            serverId={row.address.serverId}
+            agentId={row.id}
           />
-        </ComposerTrackActions>
-      ) : null}
-      {rows.map((row, index) => (
-        <SubagentsTrackRow
-          key={row.kind === "paseo" ? `${row.address.serverId}:${row.id}` : row.id}
-          row={row}
-          serverId={serverId}
-          workspaceId={workspaceId}
-          currentProjectId={currentProjectId}
-          hostBadges={hostBadges}
-          onOpenSubagent={onOpenSubagent}
-          onOpenProviderSubagent={onOpenProviderSubagent}
-          sheetTabId={sheets[index]?.tab.tabId ?? null}
-          onArchiveSubagent={onArchiveSubagent}
-          onDetachSubagent={onDetachSubagent}
-        />
-      ))}
-    </ComposerTrackPill>
+        ) : null,
+      )}
+      <ComposerTrackPill
+        pages={pages}
+        testID="subagents-track-header"
+        segments={pill.segments}
+        accessibilityLabel={pill.accessibilityLabel}
+        panelTitle={t("subagents.title")}
+      >
+        {showArchiveFinished && onArchiveFinished ? (
+          <ComposerTrackActions divided={rows.length > 0}>
+            <ArchiveFinishedRow
+              status={archiveFinishedStatus}
+              disabled={isArchivingFinished}
+              onPress={onArchiveFinished}
+            />
+          </ComposerTrackActions>
+        ) : null}
+        {rows.map((row, index) => (
+          <SubagentsTrackRow
+            key={row.kind === "paseo" ? `${row.address.serverId}:${row.id}` : row.id}
+            row={row}
+            serverId={serverId}
+            workspaceId={workspaceId}
+            currentProjectId={currentProjectId}
+            hostBadges={hostBadges}
+            onOpenSubagent={onOpenSubagent}
+            onOpenProviderSubagent={onOpenProviderSubagent}
+            sheetTabId={sheets[index]?.tab.tabId ?? null}
+            onArchiveSubagent={onArchiveSubagent}
+            onDetachSubagent={onDetachSubagent}
+          />
+        ))}
+      </ComposerTrackPill>
+    </>
   );
 }
 
@@ -392,7 +404,7 @@ function SubagentLocation({
   );
 }
 
-function selectProjectId(workspace: { projectId: string }): string {
+function selectProjectId(workspace: { projectId: string | null }): string | null {
   return workspace.projectId;
 }
 

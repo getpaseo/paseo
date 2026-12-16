@@ -39,7 +39,7 @@ test("SDK and workspace handles preserve ownership and actual process directorie
   const b = await sdk.workspaces.ref(second).terminals.create({ name: "Feature", cwd: nested });
   const c = await sdk.terminals.create({
     workspaceId: second,
-    cwd: daemon.staticDir,
+    cwd: daemon.workDir,
     name: "Outside",
   });
   expect(a.current()).toEqual({ id: a.id, workspaceId: first, cwd, name: "Main" });
@@ -47,7 +47,7 @@ test("SDK and workspace handles preserve ownership and actual process directorie
   expect(c.current()).toEqual({
     id: c.id,
     workspaceId: second,
-    cwd: daemon.staticDir,
+    cwd: daemon.workDir,
     name: "Outside",
   });
   const result = await sdk.workspaces.ref(second).terminals.list({ requestId: "feature-list" });
@@ -439,7 +439,7 @@ async function observeWorkspaceScriptNames(
 test("editing paseo.json refreshes every subscribed client for each workspace sharing a directory", async () => {
   const first = await createWorkspace("First workspace");
   const second = await createWorkspace("Second workspace");
-  const registry = path.join(daemon.paseoHome, "projects", "workspaces.json");
+  const registry = path.join(daemon.paseoHome, "projects", "workspaces.v2.json");
   const originalRegistry = await readFile(registry, "utf8");
   const observer = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   await observer.connect();

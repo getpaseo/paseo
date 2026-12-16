@@ -237,7 +237,10 @@ export interface ProviderDiagnosticResult {
 
 export interface AgentManagerProviderState {
   providerDefinitions: Partial<
-    Record<AgentProvider, Pick<ProviderDefinition, "enabled" | "derivedFromProviderId">>
+    Record<
+      AgentProvider,
+      Pick<ProviderDefinition, "enabled" | "derivedFromProviderId" | "nativeSessionStoreKey">
+    >
   >;
   clients: Partial<Record<AgentProvider, AgentClient>>;
   retiredProviders?: readonly AgentProvider[];
@@ -527,24 +530,45 @@ export class ProviderSnapshotManager {
   }
 
   /** Enabled providers that configure their own env or command, for host usage discovery. */
-  listProviderEnvironments(): ProviderUsageEnvironment[] {
-    return this.generation.order.flatMap((provider) => {
-      const definition = this.generation.definitions[provider];
-      const runtimeSettings = definition?.configuration?.runtimeSettings;
-      if (!definition?.enabled || (!runtimeSettings?.env && !runtimeSettings?.command)) return [];
-      const baseProvider = definition.derivedFromProviderId ?? provider;
-      const env = createProviderEnv({ baseEnv: process.env, runtimeSettings });
-      const { command, args } = buildProviderUsageLaunch(baseProvider, runtimeSettings, env);
-      return [
-        {
+  async listProviderEnvironments(): Promise<ProviderUsageEnvironment[]> {
+    const environments = await Promise.all(
+      this.generation.order.map(async (provider): Promise<ProviderUsageEnvironment | null> => {
+        const definition = this.generation.definitions[provider];
+        const runtimeSettings = definition?.configuration?.runtimeSettings;
+        if (!definition?.enabled || (!runtimeSettings?.env && !runtimeSettings?.command)) {
+          return null;
+        }
+        const baseProvider = definition.derivedFromProviderId ?? provider;
+        const client = this.ensureClient(provider, definition);
+        let resolvedLaunch: Awaited<ReturnType<NonNullable<AgentClient["resolveUsageLaunch"]>>>;
+        if (client.resolveUsageLaunch) {
+          try {
+            resolvedLaunch = await client.resolveUsageLaunch();
+          } catch (error) {
+            this.logger.warn(
+              { provider, err: error },
+              "Failed to resolve provider launch for usage discovery",
+            );
+          }
+        }
+        const env =
+          resolvedLaunch?.env ?? createProviderEnv({ baseEnv: process.env, runtimeSettings });
+        let launch: ProviderUsageEnvironment["launch"];
+        if (resolvedLaunch) {
+          launch = { command: resolvedLaunch.command, args: resolvedLaunch.args };
+        } else if (!client.resolveUsageLaunch) {
+          launch = buildProviderUsageLaunch(baseProvider, runtimeSettings, env);
+        }
+        return {
           provider: baseProvider,
           label: definition.label,
           env,
           configuredEnvKeys: Object.keys(runtimeSettings.env ?? {}),
-          launch: { command, args },
-        },
-      ];
-    });
+          ...(launch ? { launch } : {}),
+        };
+      }),
+    );
+    return environments.filter((entry): entry is ProviderUsageEnvironment => entry !== null);
   }
 
   private createAgentManagerState(
@@ -557,6 +581,7 @@ export class ProviderSnapshotManager {
       providerDefinitions[provider] = {
         enabled: definition.enabled,
         derivedFromProviderId: definition.derivedFromProviderId,
+        nativeSessionStoreKey: definition.nativeSessionStoreKey,
       };
       if (definition.enabled) {
         clients[provider] = this.ensureClient(provider, definition, providerClients);

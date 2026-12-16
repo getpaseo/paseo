@@ -15,14 +15,14 @@ import {
   Text,
   useWindowDimensions,
   View,
+  type Animated,
   type LayoutChangeEvent,
   type PressableStateCallbackType,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SidebarRowLabel } from "@/components/sidebar/sidebar-header-row";
-import { DensityIcon } from "@/components/ui/density-icon";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
 import { density } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import { useRetainedPanelActive } from "@/components/retained-panel";
@@ -56,10 +56,8 @@ const SUMMARY_LINE_HEIGHT = 16;
 const SUMMARY_ROW_GAP = 4;
 const SOURCE_ICON_SIZE = 14;
 const NO_SOURCES: readonly PinnedUsageSource[] = [];
+const ENTRY_ICON_SIZE = { touch: "md", pointer: "sm" } as const;
 const errorIconColor = (theme: Theme) => ({ color: theme.colors.statusDanger });
-const usageMenuLeading = (
-  <DensityIcon icon={builtinSidebarNavIcon("usage")} size="sm" color="foregroundMuted" />
-);
 
 /** What the sidebar Usage item shows, from its host's reports and the user's pins. */
 function useUsageSidebarItemState(): UsageSidebarItemState {
@@ -108,41 +106,6 @@ export function UsageSidebarItem() {
       onPress={openUsage}
       typographyKey={typographyKey}
     />
-  );
-}
-
-/**
- * The phone More sheet's top Usage row: shows the live pinned summary on the menu's label rail
- * (or Loading / plain Usage), with CircleGauge on the leading icon rail and no trailing chevron.
- */
-export function UsageMoreMenuItem({ onSelect }: { onSelect: () => void }) {
-  const { t } = useTranslation();
-  const label = t(builtinSidebarNavLabelKey("usage"));
-  const errorLabel = t("providerUsage.refreshFailed");
-  const state = useUsageSidebarItemState();
-  const typographyKey = useTypographyKey();
-  const sources = state.kind === "summary" ? state.sources : NO_SOURCES;
-  const measure = useMeasuredSummary(sources, typographyKey);
-  const { line } = useShownSummary(state, measure.layout);
-
-  if (state.kind === "entry") {
-    return (
-      <DropdownMenuItem testID="sidebar-usage" leading={usageMenuLeading} onSelect={onSelect}>
-        {label}
-      </DropdownMenuItem>
-    );
-  }
-
-  return (
-    <DropdownMenuItem
-      testID="sidebar-usage"
-      leading={usageMenuLeading}
-      onSelect={onSelect}
-      accessibilityLabel={line ? pinnedUsageLabel(label, line.sources, errorLabel) : label}
-      aria-busy={line === null}
-    >
-      <UsageSummaryMeasurer sources={sources} measure={measure} line={line} />
-    </DropdownMenuItem>
   );
 }
 
@@ -342,30 +305,49 @@ function useShownSummary(
 function UsageSummaryLine({
   measure,
   line,
+  lines,
 }: {
   measure: MeasuredSummary;
   line: SummaryLine | null;
+  lines: UsageSummaryLines;
 }) {
-  const { t } = useTranslation();
+  const wrapped = line?.layout === "wrapped" || (line === null && lines === 2);
   return (
-    <>
-      {/* Measures the available width from the first frame, so the first final line is
-          chosen without waiting for a frame of its own. */}
-      <View
-        style={line?.layout === "wrapped" ? styles.wrappedLine : styles.line}
-        onLayout={measure.onAvailableLayout}
-        pointerEvents="none"
-      >
-        {line ? <PinnedUsageLine sources={line.sources} layout={line.layout} /> : null}
-      </View>
-      {line ? null : (
-        <View style={styles.loading} pointerEvents="none" aria-hidden>
-          <Text style={styles.loadingText} numberOfLines={1}>
-            {t("providerUsage.loading")}
-          </Text>
-        </View>
-      )}
-    </>
+    <View
+      style={wrapped ? styles.wrappedLine : styles.line}
+      onLayout={measure.onAvailableLayout}
+      pointerEvents="none"
+    >
+      {line ? <PinnedUsageLine sources={line.sources} layout={line.layout} /> : null}
+      {line ? null : <UsageSummarySkeleton lines={lines} />}
+    </View>
+  );
+}
+
+/**
+ * Stands in for the summary's lines: on each, an account's icon circle and two meter/value pairs.
+ * It overlays the line box, which reserves the lines, so it never sizes the row itself.
+ */
+function UsageSummarySkeleton({ lines }: { lines: UsageSummaryLines }) {
+  const pulse = useSkeletonPulse();
+  return (
+    <View style={styles.skeleton} pointerEvents="none" aria-hidden testID="sidebar-usage-skeleton">
+      <UsageSummarySkeletonLine pulse={pulse} />
+      {lines === 2 ? <UsageSummarySkeletonLine pulse={pulse} /> : null}
+    </View>
+  );
+}
+
+function UsageSummarySkeletonLine({ pulse }: { pulse: Animated.Value }) {
+  return (
+    <View style={styles.group}>
+      <SkeletonPulse pulse={pulse} style={styles.skeletonIcon} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonMeter, styles.iconGap]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonValue, styles.skeletonMeterGap]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonIcon, styles.sourceGap]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonMeter, styles.iconGap]} />
+      <SkeletonPulse pulse={pulse} style={[styles.skeletonValue, styles.skeletonMeterGap]} />
+    </View>
   );
 }
 
@@ -398,23 +380,6 @@ function UsageSummaryMeasureCopies({
         <PinnedUsageLine sources={sources} layout="values" measuring />
       </View>
     </View>
-  );
-}
-
-function UsageSummaryMeasurer({
-  sources,
-  measure,
-  line,
-}: {
-  sources: readonly PinnedUsageSource[];
-  measure: MeasuredSummary;
-  line: SummaryLine | null;
-}) {
-  return (
-    <>
-      <UsageSummaryLine measure={measure} line={line} />
-      <UsageSummaryMeasureCopies sources={sources} measure={measure} />
-    </>
   );
 }
 
@@ -461,6 +426,7 @@ export const UsageItemButton = memo(function UsageItemButton({
         <SidebarRowLabel
           icon={builtinSidebarNavIcon("usage")}
           label={label}
+          iconSize={ENTRY_ICON_SIZE}
           isHighlighted={pressState.hovered === true}
         />
       </View>
@@ -478,7 +444,7 @@ export const UsageItemButton = memo(function UsageItemButton({
         highlightStyle={styles.triggerPressed}
         testID="sidebar-usage"
       >
-        {entry ? renderEntry : <UsageSummaryLine measure={measure} line={line} />}
+        {entry ? renderEntry : <UsageSummaryLine measure={measure} line={line} lines={lines} />}
       </PressHighlight>
       <UsageSummaryMeasureCopies sources={sources} measure={measure} />
     </View>
@@ -607,6 +573,7 @@ const styles = StyleSheet.create((theme) => ({
   wrappedLine: {
     flex: 1,
     minWidth: 0,
+    minHeight: 2 * SUMMARY_LINE_HEIGHT + SUMMARY_ROW_GAP,
     flexDirection: "row",
     flexWrap: "wrap",
     alignItems: "center",
@@ -621,18 +588,36 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
   },
   // Over the row, which reserves the lines, so it never sizes the row itself.
-  loading: {
+  skeleton: {
     position: "absolute",
     top: 0,
     bottom: 0,
     left: 0,
     right: 0,
     justifyContent: "center",
+    rowGap: SUMMARY_ROW_GAP,
   },
-  loadingText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-    lineHeight: SUMMARY_LINE_HEIGHT,
+  skeletonIcon: {
+    width: SOURCE_ICON_SIZE,
+    height: SOURCE_ICON_SIZE,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
+  },
+  skeletonMeter: {
+    width: 18,
+    height: 6,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
+  },
+  skeletonMeterGap: {
+    marginLeft: METER_GAP,
+  },
+  // About the width of "31%", at the small text's cap height.
+  skeletonValue: {
+    width: 24,
+    height: 10,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   // Wide enough that nothing inside wraps or shrinks; each child reports its natural width.
   measure: {

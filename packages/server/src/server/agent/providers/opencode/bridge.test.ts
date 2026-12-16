@@ -17,6 +17,7 @@ import { ProviderSnapshotManager } from "../../provider-snapshot-manager.js";
 import { createTestAgentClients } from "../../../test-utils/fake-agent-client.js";
 import { createTestAgentMessages } from "../../../test-utils/agent-messages.js";
 import { createPaseoAgentToolManifest, createPaseoToolCatalog } from "../../tools/paseo-tools.js";
+import { createTestProjectConfigStore } from "../../../../test-utils/project-config-store.js";
 import { serializePaseoToolInputParameters } from "../../tools/paseo-tool-serialization.js";
 import {
   OpenCodeBridge,
@@ -245,6 +246,7 @@ describe("OpenCodeBridge", () => {
       agentManager,
       agentStorage,
       providerSnapshotManager,
+      projectConfigStore: createTestProjectConfigStore(),
       logger,
       agentMessages: () => agentMessages,
     };
@@ -279,17 +281,20 @@ describe("OpenCodeBridge", () => {
       const createDefinition = definitions.get("create_agent")!;
       const sendDefinition = definitions.get("send_agent_prompt")!;
       const topLevelCatalog = createPaseoToolCatalog(dependencies);
-      for (const name of ["create_agent", "send_agent_prompt"]) {
-        expect(serializePaseoToolInputParameters(topLevelCatalog.getTool(name)!)).toMatchObject({
-          properties: { notifyOnFinish: { default: false } },
-        });
-      }
+      expect(
+        serializePaseoToolInputParameters(topLevelCatalog.getTool("create_agent")!),
+      ).toMatchObject({
+        properties: { subscribe: { default: false } },
+      });
+      expect(
+        serializePaseoToolInputParameters(topLevelCatalog.getTool("send_agent_prompt")!).properties,
+      ).not.toHaveProperty("notifyOnFinish");
       const ajv = new Ajv2020({ useDefaults: true, strict: false });
       const createInput = {
         title: "Bridge child",
         provider: "codex/gpt-5.4",
         initialPrompt: "Hello",
-        notifyOnFinish: false,
+        subscribe: false,
       };
       expect(ajv.compile(createDefinition.inputSchema)(createInput)).toBe(true);
 
@@ -334,12 +339,11 @@ describe("OpenCodeBridge", () => {
           expect(tools.get(`paseo_${definition.name}`)!.input).toEqual(definition.inputSchema);
         }
         expect(createDefinition.inputSchema).toMatchObject({
-          properties: { notifyOnFinish: { default: true } },
+          properties: { detached: { default: false } },
         });
+        expect(createDefinition.inputSchema.properties).toHaveProperty("subscribe");
         expect(createDefinition.inputSchema.properties).toHaveProperty("background");
-        expect(sendDefinition.inputSchema).toMatchObject({
-          properties: { notifyOnFinish: { default: true } },
-        });
+        expect(sendDefinition.inputSchema.properties).not.toHaveProperty("notifyOnFinish");
         await catalog.executeTool("create_agent", {
           ...createInput,
           title: "Background child",
@@ -356,7 +360,7 @@ describe("OpenCodeBridge", () => {
             z.record(z.string(), z.unknown()).parse(createDefinition.inputSchema.properties),
           ),
         );
-        const sendInput = { agentId: child.id, prompt: "Hello again", notifyOnFinish: false };
+        const sendInput = { agentId: child.id, prompt: "Hello again" };
         expect(ajv.compile(sendDefinition.inputSchema)(sendInput)).toBe(true);
         await expect(
           hooks.tool.paseo_send_agent_prompt.execute(sendInput, {
@@ -667,6 +671,7 @@ describe("OpenCodeBridge", () => {
       agentManager: new AgentManager({ logger }),
       agentStorage: new AgentStorage(paseoHome, logger),
       providerSnapshotManager,
+      projectConfigStore: createTestProjectConfigStore(),
       logger,
     });
     const bridge = new OpenCodeBridge({ paseoHome, logger });

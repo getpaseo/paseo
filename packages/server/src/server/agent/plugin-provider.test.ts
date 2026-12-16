@@ -2683,6 +2683,8 @@ describe("PluginAgentClientRegistry", () => {
     const client = registry.clients()[harness.registration.id]!;
     const session = await client.createSession({ provider: harness.registration.id, cwd: "/tmp" });
     try {
+      expect(client.capabilities.supportsActiveTurnSteering).toBe(true);
+      expect(session.capabilities.supportsActiveTurnSteering).toBe(true);
       await expect(
         session.steerActiveTurn!("follow up", {
           expectedTurnId: "turn-1",
@@ -2722,6 +2724,55 @@ describe("PluginAgentClientRegistry", () => {
     });
     try {
       expect(session.steerActiveTurn).toBeUndefined();
+      expect(session.capabilities.supportsActiveTurnSteering).toBe(false);
+    } finally {
+      await session.close();
+      registry.replace([]);
+    }
+  });
+
+  const OUTPUT_SCHEMA = {
+    type: "object",
+    properties: { answer: { type: "string" } },
+    required: ["answer"],
+  };
+
+  test("runs a structured-output turn on a provider without prompt.output_schema, sending no schema", async () => {
+    const harness = createProviderHarness({ capabilities: CAPABILITIES });
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    const session = await registry.clients()[harness.registration.id]!.createSession({
+      provider: harness.registration.id,
+      cwd: "/workspace",
+    });
+    try {
+      await expect(
+        session.startTurn("answer as JSON", { outputSchema: OUTPUT_SCHEMA }),
+      ).resolves.toEqual({ turnId: "turn-1" });
+      const prompt = harness.inputs.find((input) => input.type === "session.prompt");
+      expect(prompt).toMatchObject({ prompt: { input: { type: "message" } } });
+      expect(prompt).not.toMatchObject({ prompt: { outputSchema: expect.anything() } });
+    } finally {
+      await session.close();
+      registry.replace([]);
+    }
+  });
+
+  test("hands the schema to a provider that negotiated prompt.output_schema", async () => {
+    const harness = createProviderHarness({
+      capabilities: [...CAPABILITIES, "prompt.output_schema"],
+    });
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    const session = await registry.clients()[harness.registration.id]!.createSession({
+      provider: harness.registration.id,
+      cwd: "/workspace",
+    });
+    try {
+      await session.startTurn("answer as JSON", { outputSchema: OUTPUT_SCHEMA });
+      expect(harness.inputs.find((input) => input.type === "session.prompt")).toMatchObject({
+        prompt: { outputSchema: OUTPUT_SCHEMA },
+      });
     } finally {
       await session.close();
       registry.replace([]);

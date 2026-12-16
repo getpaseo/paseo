@@ -3,6 +3,7 @@ import { createAgentMessageDeliveryStub } from "./test-utils/session-stubs.js";
 import {
   createMessageReceiptsStub,
   createTestCreationService,
+  createTestProjectConfigResources,
 } from "./test-utils/session-stubs.js";
 import pino from "pino";
 import { z } from "zod";
@@ -17,6 +18,7 @@ import {
   type SessionOutboundMessage,
 } from "@getpaseo/protocol/messages";
 import { Session, type SessionOptions } from "./session.js";
+import { ProjectIconStore } from "../utils/project-custom-icon.js";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import { DirectorySyncService } from "./directory-sync/index.js";
@@ -125,6 +127,10 @@ class InMemoryAgentManager {
     return 0;
   }
 
+  getAgentLocalWaitingOn() {
+    return 0;
+  }
+
   fetchTimeline(_agentId: string, options?: AgentTimelineFetchOptions) {
     return this.timeline.fetch({ agentId: "agent-1" }, options);
   }
@@ -139,6 +145,10 @@ class InMemoryAgentManager {
 }
 
 class EmptyAgentStorage {
+  onRecordChange() {
+    return () => {};
+  }
+
   async listActive() {
     return [];
   }
@@ -245,6 +255,7 @@ function createSessionForWireCompatTest(options?: {
     messageReceipts: createMessageReceiptsStub(),
     agentMessages: createAgentMessageDeliveryStub(),
     creationService: createTestCreationService(),
+    ...createTestProjectConfigResources(),
     clientId: "wire-compat-client",
     permissions: OWNER_PERMISSIONS,
     clientCapabilities: options?.clientCapabilities ?? null,
@@ -254,6 +265,7 @@ function createSessionForWireCompatTest(options?: {
     downloadTokenStore: {} as SessionOptions["downloadTokenStore"],
     pushNotifications: {} as SessionOptions["pushNotifications"],
     paseoHome: "/tmp/paseo-home",
+    projectIconStore: new ProjectIconStore({ paseoHome: "/tmp/paseo-home" }),
     agentManager: new InMemoryAgentManager(
       options?.rows ?? rows,
     ) as unknown as SessionOptions["agentManager"],

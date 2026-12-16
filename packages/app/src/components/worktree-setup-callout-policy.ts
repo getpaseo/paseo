@@ -3,9 +3,9 @@ import { i18n } from "@/i18n/i18next";
 import { buildProjectSettingsRoute } from "@/utils/host-routes";
 
 export interface WorktreeSetupWorkspaceInput {
-  projectId: string;
-  projectKind: string;
-  projectRootPath: string;
+  projectId: string | null;
+  projectKind: string | null;
+  projectRootPath: string | null;
 }
 
 export interface ActiveGitWorkspaceProject {
@@ -34,12 +34,12 @@ export function selectActiveGitWorkspaceProject(
   serverId: string,
   workspace: WorktreeSetupWorkspaceInput,
 ): ActiveGitWorkspaceProject | null {
-  if (workspace.projectKind !== "git") {
+  const projectId = workspace.projectId;
+  if (workspace.projectKind !== "git" || projectId === null) {
     return null;
   }
 
-  const projectId = workspace.projectId;
-  const repoRoot = workspace.projectRootPath.trim();
+  const repoRoot = workspace.projectRootPath?.trim();
   if (!projectId.trim() || !repoRoot) {
     return null;
   }

@@ -98,3 +98,73 @@ describe("OpenCode v2 context usage", () => {
     }
   });
 });
+
+test("keeps step usage when the catalog fails and retries the limit lookup", async () => {
+  const harness = new V2Harness();
+  harness.info.model = { providerID: "test", id: "model" };
+  let attempts = 0;
+  harness.api.model.list = async (input) => {
+    if (!attempts++) throw new Error("catalog offline");
+    return { location: input.location, data: [model(200_000)] };
+  };
+  const client = new OpenCodeV2AgentClient({
+    logger: createTestLogger(),
+    runtime: harness.runtime,
+  });
+  const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+  const usage: AgentUsage[] = [];
+  session.subscribe((event) => {
+    if (event.type === "usage_updated") usage.push(event.usage);
+  });
+  try {
+    const tokens = { input: 100, output: 10, reasoning: 0, cache: { read: 0, write: 0 } };
+    stepEnded(harness, "first", tokens);
+    stepEnded(harness, "next", { ...tokens, input: 200 });
+    await expect.poll(() => usage.at(-1)?.contextWindowMaxTokens).toBe(200_000);
+    expect(usage.map((entry) => entry.contextWindowUsedTokens)).toEqual([110, 210]);
+    expect(usage[0]?.contextWindowMaxTokens).toBeUndefined();
+  } finally {
+    await session.close();
+  }
+});
+test("reports failed steps only when OpenCode supplies token counts", async () => {
+  const harness = new V2Harness();
+  harness.info.model = { providerID: "test", id: "model" };
+  harness.api.model.list = async (input) => ({ location: input.location, data: [model(200_000)] });
+  const client = new OpenCodeV2AgentClient({
+    logger: createTestLogger(),
+    runtime: harness.runtime,
+  });
+  const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+  const usage: AgentUsage[] = [];
+  session.subscribe((event) => {
+    if (event.type === "usage_updated") usage.push(event.usage);
+  });
+  try {
+    const failure = {
+      sessionID: "session",
+      assistantMessageID: "answer",
+      error: { type: "provider.content-filter", message: "filtered" },
+    } as const;
+    const tokens = { input: 100, output: 10, reasoning: 0, cache: { read: 0, write: 0 } };
+    harness.push({
+      id: "empty",
+      created: 1,
+      type: "session.step.failed",
+      durable: { aggregateID: "session", seq: 1, version: 1 },
+      data: failure,
+    });
+    harness.push({
+      id: "filtered",
+      created: 2,
+      type: "session.step.failed",
+      durable: { aggregateID: "session", seq: 2, version: 1 },
+      data: { ...failure, finish: "content-filter", tokens },
+    });
+    stepEnded(harness, "next", { ...tokens, input: 200 });
+    await expect.poll(() => usage.at(-1)?.contextWindowUsedTokens).toBe(210);
+    expect(usage.map((entry) => entry.contextWindowUsedTokens)).toEqual([110, 210]);
+  } finally {
+    await session.close();
+  }
+});
