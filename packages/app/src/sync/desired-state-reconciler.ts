@@ -10,6 +10,12 @@ export interface DesiredStateReconcilerOptions<TState, TMeta = void> {
     entries: ReadonlyArray<{ key: string; target: TState; meta: TMeta | undefined }>,
   ) => Promise<ReadonlyMap<string, unknown>>;
   shouldHoldOnError?: (error: unknown, key: string) => boolean;
+  recoverOnError?: (
+    error: unknown,
+    key: string,
+    target: TState,
+    meta: TMeta | undefined,
+  ) => Promise<void> | undefined;
   onError?: (key: string, desired: TState, error: unknown, meta: TMeta | undefined) => void;
   onConverged?: (key: string, state: TState, meta: TMeta | undefined) => void;
 }
@@ -59,6 +65,7 @@ interface InternalEntry<TState, TMeta> {
   heldOnError: boolean;
   /** True when an in-flight RPC timed out after desired changed; local observed may lag server state. */
   uncertainObserved: boolean;
+  recoveryState: "none" | "recovering" | "ready_retry" | "retried";
 }
 
 interface PendingDispatch<TState, TMeta> {
@@ -100,6 +107,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
   let disposed = false;
   let batchDepth = 0;
   let notifyPending = false;
+  let recoveryFlushScheduled = false;
   let cachedSnapshot: ReadonlyMap<string, DesiredStateEntry<TState, TMeta>> = new Map();
   let snapshotDirty = false;
 
@@ -234,6 +242,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
 
     if (entry.generation === item.generation || isEqual(entry.desired, item.target)) {
       entry.uncertainObserved = false;
+      entry.recoveryState = "none";
       if (matchesObserved(item.key, entry.desired)) {
         convergeEntry(item.key, entry);
         return;
@@ -254,13 +263,88 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
     scheduleOrDispatchAfterInFlight(item.key, entry);
   }
 
+  function flushRecoveryRetries(): void {
+    recoveryFlushScheduled = false;
+    if (disposed) return;
+    const ready: Array<PendingDispatch<TState, TMeta>> = [];
+    runWithBatchedNotifications(() => {
+      for (const [key, entry] of Array.from(entries.entries())) {
+        if (entry.phase !== "scheduled" || entry.recoveryState !== "ready_retry") continue;
+        clearTimer(entry);
+        if (canConvergeFromObserved(key, entry)) {
+          convergeEntry(key, entry);
+          continue;
+        }
+        entry.recoveryState = "retried";
+        ready.push({
+          entry,
+          key,
+          target: entry.desired,
+          generation: entry.generation,
+          meta: entry.meta,
+        });
+      }
+      if (ready.length === 0) return;
+      if (ready.length > 1 && options.applyBatch) {
+        dispatchBatch(ready);
+        return;
+      }
+      for (const item of ready) {
+        dispatchSingle(item);
+      }
+    });
+  }
+
+  function scheduleRecoveryFlush(): void {
+    if (recoveryFlushScheduled) return;
+    recoveryFlushScheduled = true;
+    queueMicrotask(flushRecoveryRetries);
+  }
+
   function settleAttemptError(item: PendingDispatch<TState, TMeta>, error: unknown): void {
     const entry = entries.get(item.key);
     if (disposed || entry !== item.entry) return;
 
+    const recovery =
+      entry.recoveryState === "none" && entry.generation === item.generation
+        ? options.recoverOnError?.(error, item.key, item.target, item.meta)
+        : undefined;
+
+    if (recovery) {
+      clearTimer(entry);
+      entry.phase = "scheduled";
+      entry.inFlightTarget = null;
+      entry.awaitingObserved = false;
+      entry.heldOnError = true;
+      entry.recoveryState = "recovering";
+      emitChange();
+
+      void (async () => {
+        await recovery.catch(() => undefined);
+        if (disposed || entries.get(item.key) !== entry || entry.generation !== item.generation) {
+          return;
+        }
+        if (entry.phase !== "scheduled" || entry.recoveryState !== "recovering") {
+          return;
+        }
+        if (canConvergeFromObserved(item.key, entry)) {
+          convergeEntry(item.key, entry);
+          return;
+        }
+        if (options.shouldHoldOnError?.(error, item.key)) {
+          entry.recoveryState = "none";
+          return;
+        }
+        entry.recoveryState = "ready_retry";
+        scheduleRecoveryFlush();
+      })();
+      return;
+    }
+
     if (options.shouldHoldOnError?.(error, item.key)) {
       if (!isEqual(entry.desired, item.target)) {
         entry.uncertainObserved = true;
+        entry.recoveryState = "none";
         scheduleOrDispatchAfterInFlight(item.key, entry);
         return;
       }
@@ -273,6 +357,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
       entry.inFlightTarget = null;
       entry.awaitingObserved = false;
       entry.heldOnError = true;
+      entry.recoveryState = "none";
       emitChange();
       return;
     }
@@ -361,13 +446,15 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
       existing.immediate = immediate;
       existing.awaitingObserved = false;
       existing.heldOnError = false;
+      existing.recoveryState = "none";
       emitChange();
       return { generation, dispatch: null };
     }
 
-    const uncertainObserved =
-      Boolean(existing?.uncertainObserved) ||
-      (Boolean(existing?.awaitingObserved) && !isEqual(desired, existing!.desired));
+    const uncertainObserved = Boolean(
+      existing?.uncertainObserved ||
+      (existing?.awaitingObserved && !isEqual(desired, existing.desired)),
+    );
 
     if (!uncertainObserved && matchesObserved(key, desired)) {
       if (existing) {
@@ -391,6 +478,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
       awaitingObserved: false,
       heldOnError: false,
       uncertainObserved: false,
+      recoveryState: "none",
     };
     clearTimer(entry);
     entry.desired = desired;
@@ -402,6 +490,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
     entry.awaitingObserved = false;
     entry.heldOnError = false;
     entry.uncertainObserved = uncertainObserved;
+    entry.recoveryState = "none";
     entries.set(key, entry);
 
     const delayMs = immediate
@@ -509,6 +598,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
           if (predicate && !predicate(key)) continue;
           if (entry.phase !== "scheduled" || entry.awaitingObserved) continue;
           clearTimer(entry);
+          entry.recoveryState = "none";
           if (canConvergeFromObserved(key, entry)) {
             convergeEntry(key, entry);
             continue;

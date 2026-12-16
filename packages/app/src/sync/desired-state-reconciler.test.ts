@@ -689,4 +689,85 @@ describe("DesiredStateReconciler", () => {
     expect(calls).toEqual(["open"]);
     reconciler.dispose();
   });
+
+  it("runs recoverOnError once for batch timeouts, converges applied keys, and retries only remaining keys", async () => {
+    const observed = new Map<string, ArchiveState>([
+      ["a1", "active"],
+      ["a2", "active"],
+      ["a3", "active"],
+    ]);
+    const batchCalls: string[][] = [];
+    const errors: Array<{ key: string; error: unknown }> = [];
+    let recoverCalls = 0;
+    let sharedRecovery: Promise<void> | null = null;
+    let recoverDeferred!: () => void;
+
+    const reconciler = createDesiredStateReconciler<ArchiveState>({
+      getObserved: (key) => observed.get(key),
+      recoverOnError: (error) => {
+        if (!(error instanceof TransientError)) return undefined;
+        recoverCalls += 1;
+        sharedRecovery ??= new Promise<void>((resolve) => {
+          recoverDeferred = () => {
+            // Simulate daemon having actually applied a1 while a2 & a3 remained active.
+            observed.set("a1", "archived");
+            reconciler.onObservedChange("a1");
+            resolve();
+          };
+        });
+        return sharedRecovery;
+      },
+      apply: async () => undefined,
+      applyBatch: async (items) => {
+        batchCalls.push(items.map((item) => item.key));
+        const failed = new Map<string, unknown>();
+        if (batchCalls.length === 1) {
+          for (const item of items) {
+            failed.set(item.key, new TransientError("Request timed out"));
+          }
+          return failed;
+        }
+        for (const item of items) {
+          if (item.key === "a3") {
+            failed.set(item.key, new TransientError("Still timing out"));
+          } else {
+            observed.set(item.key, item.target);
+          }
+        }
+        return failed;
+      },
+      onError: (key, _desired, error) => {
+        errors.push({ key, error });
+      },
+    });
+
+    reconciler.setDesiredBatch(
+      [
+        { key: "a1", desired: "archived" },
+        { key: "a2", desired: "archived" },
+        { key: "a3", desired: "archived" },
+      ],
+      { immediate: true },
+    );
+
+    await vi.waitFor(() => expect(recoverCalls).toBe(3));
+    expect(reconciler.getEntry("a1")?.phase).toBe("scheduled");
+    expect(reconciler.getEntry("a2")?.phase).toBe("scheduled");
+
+    recoverDeferred();
+    await Promise.all([
+      reconciler.whenSettled("a1"),
+      reconciler.whenSettled("a2"),
+      reconciler.whenSettled("a3"),
+    ]);
+
+    expect(batchCalls).toEqual([
+      ["a1", "a2", "a3"],
+      ["a2", "a3"],
+    ]);
+    expect(observed.get("a1")).toBe("archived");
+    expect(observed.get("a2")).toBe("archived");
+    expect(errors.map((e) => e.key)).toEqual(["a3"]);
+    reconciler.dispose();
+  });
 });

@@ -151,6 +151,7 @@ function setup() {
     getClient: () => (connected ? (currentDaemon as unknown as DaemonClient) : null),
     isConnected: () => connected,
     getServerInfo: () => ({ features: { unarchiveAgent: currentDaemon.supportsUnarchiveAgent } }),
+    refreshDirectory: async () => undefined,
   });
   replica.setObservedChangeListener((agentIds) =>
     reconciler.onObservedAgentsChanged(SERVER_ID, agentIds),

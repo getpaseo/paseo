@@ -448,7 +448,15 @@ describe("pickAndPersistImages", () => {
 
 describe("dispatchComposerAgentMessage", () => {
   it("awaits waitForAgentArchiveSettled before calling sendAgentMessage", async () => {
-    const client = createFakeSendClient();
+    const events: string[] = [];
+    const baseClient = createFakeSendClient();
+    const client: typeof baseClient = {
+      ...baseClient,
+      sendAgentMessage: async (...args) => {
+        events.push("send");
+        return baseClient.sendAgentMessage(...args);
+      },
+    };
     const stream = createFakeStream();
     let resolveSettled!: () => void;
     const settledPromise = new Promise<void>((resolve) => {
@@ -465,12 +473,13 @@ describe("dispatchComposerAgentMessage", () => {
       waitForAgentArchiveSettled: () => settledPromise,
     });
 
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(client.calls).toEqual([]);
+    setTimeout(() => {
+      events.push("settled");
+      resolveSettled();
+    }, 0);
 
-    resolveSettled();
     await dispatchPromise;
+    expect(events).toEqual(["settled", "send"]);
     expect(client.calls).toHaveLength(1);
     expect(client.calls[0]?.agentId).toBe("agent-reopened");
   });
@@ -924,8 +933,16 @@ describe("dispatchComposerAgentMessage", () => {
 });
 
 describe("enqueueComposerAgentMessage", () => {
-  it("awaits waitForAgentArchiveSettled before calling sendAgentMessage", async () => {
-    const client = createFakeSendClient();
+  it("awaits archive settlement before sending a queued message", async () => {
+    const events: string[] = [];
+    const baseClient = createFakeSendClient();
+    const client: typeof baseClient = {
+      ...baseClient,
+      sendAgentMessage: async (...args) => {
+        events.push("send");
+        return baseClient.sendAgentMessage(...args);
+      },
+    };
     let resolveSettled!: () => void;
     const settledPromise = new Promise<void>((resolve) => {
       resolveSettled = resolve;
@@ -939,12 +956,13 @@ describe("enqueueComposerAgentMessage", () => {
       waitForAgentArchiveSettled: () => settledPromise,
     });
 
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(client.calls).toEqual([]);
+    setTimeout(() => {
+      events.push("settled");
+      resolveSettled();
+    }, 0);
 
-    resolveSettled();
     await enqueuePromise;
+    expect(events).toEqual(["settled", "send"]);
     expect(client.calls).toHaveLength(1);
     expect(client.calls[0]?.agentId).toBe("agent-reopened");
   });

@@ -6814,6 +6814,67 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     expect(persistentTimeoutError).toBeInstanceOf(DaemonConnectionError);
     expect(store.isAgentUnarchiving(host.serverId, "agent-timeout-1")).toBe(false);
 
+    // 3. Batch closeItems DAEMON_REQUEST_TIMEOUT while online: single refreshDirectory converges applied item
+    //    (agent-timeout-1) and batch-retries the remaining active items (agent-timeout-2, agent-timeout-3).
+    const entry3 = makeFetchAgentsEntry({
+      id: "agent-timeout-3",
+      cwd: "/repo",
+      archivedAt: null,
+      updatedAt: "2026-10-01T00:00:00.000Z",
+    });
+    const closeItemsCalls: Array<string[]> = [];
+    let failBatchFirstAttempt = true;
+    Object.assign(fakeClient, {
+      closeItems: async (input: { agentIds?: string[] }) => {
+        const agentIds = input.agentIds ?? [];
+        closeItemsCalls.push(agentIds);
+        if (failBatchFirstAttempt) {
+          failBatchFirstAttempt = false;
+          throw new DaemonConnectionError("Request timed out", "DAEMON_REQUEST_TIMEOUT");
+        }
+        return {
+          agents: agentIds.map((agentId) => ({
+            agentId,
+            archivedAt: "2026-10-01T00:00:00.000Z",
+          })),
+          terminals: [],
+          requestId: "close-batch-retry",
+        };
+      },
+    });
+    store.restoreAgentSnapshot(
+      host.serverId,
+      entry1.agent.id,
+      normalizeAgentSnapshot(entry1.agent, host.serverId),
+    );
+    store.restoreAgentSnapshot(
+      host.serverId,
+      entry3.agent.id,
+      normalizeAgentSnapshot(entry3.agent, host.serverId),
+    );
+    const fetchCountBeforeBatch = fakeClient.fetchAgentsCalls.length;
+    fakeClient.fetchAgentsResponses.push(makeFetchAgentsPayload({ entries: [entry2, entry3] }));
+
+    store.setAgentArchiveDesiredBatch(
+      [
+        { serverId: host.serverId, agentId: "agent-timeout-1", desired: "archived" },
+        { serverId: host.serverId, agentId: "agent-timeout-2", desired: "archived" },
+        { serverId: host.serverId, agentId: "agent-timeout-3", desired: "archived" },
+      ],
+      { immediate: true },
+    );
+    await Promise.all([
+      store.whenAgentArchiveSettled(host.serverId, "agent-timeout-1"),
+      store.whenAgentArchiveSettled(host.serverId, "agent-timeout-2"),
+      store.whenAgentArchiveSettled(host.serverId, "agent-timeout-3"),
+    ]);
+
+    expect(fakeClient.fetchAgentsCalls.length - fetchCountBeforeBatch).toBe(1);
+    expect(closeItemsCalls).toEqual([
+      ["agent-timeout-1", "agent-timeout-2", "agent-timeout-3"],
+      ["agent-timeout-2", "agent-timeout-3"],
+    ]);
+
     releaseDemand();
     store.dispose();
     store.syncHosts([]);

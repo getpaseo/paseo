@@ -42,7 +42,7 @@ export interface AgentArchiveReconcilerPorts {
     | null;
   isConnected(serverId: string): boolean;
   getServerInfo(serverId: string): { features?: { unarchiveAgent?: boolean } } | null | undefined;
-  refreshDirectory?: (serverId: string) => Promise<void>;
+  refreshDirectory: (serverId: string) => Promise<void>;
   onConverged?: (serverId: string, agentId: string, state: AgentArchiveDesiredState) => void;
 }
 
@@ -166,67 +166,39 @@ export function createAgentArchiveReconciler(
   >();
   const lastKnownSnapshotByKey = new Map<string, Agent>();
   const listeners = new Set<() => void>();
-  const pendingTimeoutKeysByServer = new Map<string, Map<string, number>>();
-  const exhaustedTimeoutGenerationByKey = new Map<string, number>();
-  const onlineTimeoutReconcileByServer = new Map<string, Promise<void>>();
+  const queuedDirectoryRefreshByServer = new Map<string, Promise<void>>();
+  const inFlightDirectoryRefreshByServer = new Map<string, Promise<void>>();
   let pendingArchiveKeysCache: ReadonlySet<string> = new Set();
   let pendingArchiveKeysDirty = false;
   let disposed = false;
 
-  function clearTimeoutTrackingForServer(serverId: string): void {
-    const prefix = `${serverId}:`;
-    pendingTimeoutKeysByServer.delete(serverId);
-    for (const key of Array.from(exhaustedTimeoutGenerationByKey.keys())) {
-      if (key.startsWith(prefix)) {
-        exhaustedTimeoutGenerationByKey.delete(key);
-      }
+  function refreshDirectoryOnce(serverId: string): Promise<void> {
+    const queued = queuedDirectoryRefreshByServer.get(serverId);
+    if (queued) {
+      return queued;
     }
-  }
-
-  function scheduleOnlineTimeoutReconcile(serverId: string): void {
-    if (disposed || !ports.refreshDirectory || onlineTimeoutReconcileByServer.has(serverId)) {
-      return;
-    }
-    const task = (async () => {
-      // Allow the synchronous settleAttemptError loop to finish marking all timed-out batch keys.
-      await Promise.resolve();
-      while (ports.isConnected(serverId)) {
-        if (disposed) {
-          break;
-        }
-        const pendingKeys = pendingTimeoutKeysByServer.get(serverId);
-        if (!pendingKeys || pendingKeys.size === 0) {
-          break;
-        }
-        try {
-          await ports.refreshDirectory?.(serverId);
-        } catch {
-          // Handled below while connected; disconnect keeps keys held until reconnect.
-        }
-        if (disposed || !ports.isConnected(serverId)) {
-          break;
-        }
-        const batchKeys = pendingTimeoutKeysByServer.get(serverId);
-        if (!batchKeys || batchKeys.size === 0) {
-          break;
-        }
-        pendingTimeoutKeysByServer.delete(serverId);
-        const flushKeys = new Set<string>();
-        for (const [key, expectedGeneration] of batchKeys) {
-          const entry = reconciler.getEntry(key);
-          if (entry && entry.generation === expectedGeneration) {
-            exhaustedTimeoutGenerationByKey.set(key, expectedGeneration);
-            flushKeys.add(key);
-          }
-        }
-        if (flushKeys.size > 0) {
-          reconciler.flush((key) => flushKeys.has(key));
-        }
+    const previous = inFlightDirectoryRefreshByServer.get(serverId);
+    const refresh = (async () => {
+      if (previous) {
+        await previous;
       }
-    })().finally(() => {
-      onlineTimeoutReconcileByServer.delete(serverId);
+      if (disposed || !ports.isConnected(serverId)) return;
+      await ports.refreshDirectory(serverId);
+    })()
+      .catch(() => undefined)
+      .finally(() => {
+        if (inFlightDirectoryRefreshByServer.get(serverId) === refresh) {
+          inFlightDirectoryRefreshByServer.delete(serverId);
+        }
+      });
+    queuedDirectoryRefreshByServer.set(serverId, refresh);
+    queueMicrotask(() => {
+      if (queuedDirectoryRefreshByServer.get(serverId) === refresh) {
+        queuedDirectoryRefreshByServer.delete(serverId);
+      }
     });
-    onlineTimeoutReconcileByServer.set(serverId, task);
+    inFlightDirectoryRefreshByServer.set(serverId, refresh);
+    return refresh;
   }
 
   async function applySingle(
@@ -388,33 +360,24 @@ export function createAgentArchiveReconciler(
         }
         const entry = reconciler.getEntry(key);
         const { serverId } = parseServerAndAgent(key, entry?.meta);
-        if (
-          !ports.isConnected(serverId) ||
-          !isRequestTimeoutError(error) ||
-          !ports.refreshDirectory
-        ) {
-          return true;
+        return !ports.isConnected(serverId) || !isRequestTimeoutError(error);
+      },
+      recoverOnError: (error, key, _target, meta) => {
+        if (!isRequestTimeoutError(error)) {
+          return undefined;
         }
-        if (entry && exhaustedTimeoutGenerationByKey.get(key) === entry.generation) {
-          exhaustedTimeoutGenerationByKey.delete(key);
-          return false;
+        const { serverId } = parseServerAndAgent(key, meta);
+        if (!ports.isConnected(serverId)) {
+          return undefined;
         }
-        if (entry) {
-          const keys = pendingTimeoutKeysByServer.get(serverId) ?? new Map<string, number>();
-          keys.set(key, entry.generation);
-          pendingTimeoutKeysByServer.set(serverId, keys);
-          scheduleOnlineTimeoutReconcile(serverId);
-        }
-        return true;
+        return refreshDirectoryOnce(serverId);
       },
       apply: applySingle,
       applyBatch,
-      onError: (key, _desired, error, meta) => {
-        exhaustedTimeoutGenerationByKey.delete(key);
+      onError: (_key, _desired, error, meta) => {
         meta?.onError?.(error);
       },
       onConverged: (key, state, meta) => {
-        exhaustedTimeoutGenerationByKey.delete(key);
         const { serverId, agentId } = parseServerAndAgent(key, meta);
         meta?.onConverged?.(state);
         ports.onConverged?.(serverId, agentId, state);
@@ -579,13 +542,13 @@ export function createAgentArchiveReconciler(
     },
 
     flushForServer(serverId) {
-      clearTimeoutTrackingForServer(serverId);
       const prefix = `${serverId}:`;
       reconciler.flush((key) => key.startsWith(prefix));
     },
 
     clearForServer(serverId) {
-      clearTimeoutTrackingForServer(serverId);
+      queuedDirectoryRefreshByServer.delete(serverId);
+      inFlightDirectoryRefreshByServer.delete(serverId);
       const prefix = `${serverId}:`;
       reconciler.clearWhere((key) => key.startsWith(prefix));
     },
@@ -603,9 +566,8 @@ export function createAgentArchiveReconciler(
       reconciler.dispose();
       activeOverlays.clear();
       lastKnownSnapshotByKey.clear();
-      pendingTimeoutKeysByServer.clear();
-      exhaustedTimeoutGenerationByKey.clear();
-      onlineTimeoutReconcileByServer.clear();
+      queuedDirectoryRefreshByServer.clear();
+      inFlightDirectoryRefreshByServer.clear();
       listeners.clear();
     },
   };
