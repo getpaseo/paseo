@@ -332,7 +332,7 @@ function SidebarWorkspaceRowInner({
     () => (isSelectionMode ? { checked: isBulkSelected } : { selected }),
     [isSelectionMode, isBulkSelected, selected],
   );
-  const dropdownOpenInFileManagerPath = workspace.workspaceDirectory ?? workspace.projectRootPath;
+  const openInFileManagerPath = workspace.workspaceDirectory ?? workspace.projectRootPath;
 
   return (
     <SidebarWorkspaceRowFrame
@@ -402,7 +402,7 @@ function SidebarWorkspaceRowInner({
               archiveShortcutKeys={effectiveArchiveShortcutKeys}
               isPinned={isPinned}
               onTogglePin={onTogglePin}
-              openInFileManagerPath={workspace.workspaceDirectory}
+              openInFileManagerPath={openInFileManagerPath}
               disabled={isArchiving}
               enabled={!isEditingTitle && !isSelectionMode}
               aria-selected={isSelectionMode ? undefined : selected}
@@ -460,7 +460,7 @@ function SidebarWorkspaceRowInner({
                     archiveStatus={archiveStatus}
                     archivePendingLabel={archivePendingLabel}
                     archiveShortcutKeys={effectiveArchiveShortcutKeys}
-                    openInFileManagerPath={dropdownOpenInFileManagerPath}
+                    openInFileManagerPath={openInFileManagerPath}
                   />
                 ) : null}
               </SidebarWorkspaceRowContent>

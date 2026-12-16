@@ -17,6 +17,8 @@ import {
   openProjectViaDaemon,
   type OpenedProject,
 } from "../support/helpers/new-workspace";
+import { getServerId } from "../support/helpers/server-id";
+import { openWorkspaceSidebarKebab } from "../support/helpers/sidebar";
 import { createTempDirectory, createTempGitRepo } from "../support/helpers/workspace";
 
 const SCREENSHOT_DIRECTORY = path.join(
@@ -477,6 +479,82 @@ test("captures the desktop import sheet and command-center entry", async ({ page
     await flow.expectCommandCenterMatch();
     await capture(page, testInfo, "12-desktop-command-center-import.png");
   });
+});
+
+test("desktop workspace menus can import into an inactive sidebar workspace", async ({
+  page,
+}, testInfo) => {
+  const flow = new ImportSessionFlow(page);
+  const { workspaceId } = scenario.project;
+  const activeWorkspaceId = scenario.reuseTarget.workspaceId;
+  const viewport = { width: 1280, height: 800 };
+  const key = `${getServerId()}:${workspaceId}`;
+  const importItem = page.getByTestId(`sidebar-workspace-menu-import-session-${key}`);
+  const row = page.getByTestId(`sidebar-workspace-row-${key}`);
+
+  async function openRowMenu(trigger: "ellipsis" | "right-click") {
+    if (trigger === "ellipsis") {
+      await openWorkspaceSidebarKebab(page, workspaceId);
+    } else {
+      await row.click({ button: "right" });
+    }
+    const surface = trigger === "ellipsis" ? "dropdown" : "context";
+    const menu = page.getByTestId(`sidebar-workspace-${surface}-menu-${key}`);
+    await expect(menu).toBeVisible();
+    await expect(importItem).toBeEnabled();
+    return menu;
+  }
+
+  await flow.openWorkspace(workspaceId, viewport);
+
+  for (const selection of ["active", "inactive"]) {
+    if (selection === "inactive") await flow.openWorkspace(activeWorkspaceId, viewport);
+    const dropdown = await openRowMenu("ellipsis");
+    for (const label of [
+      "Copy path",
+      "Copy branch name",
+      "Rename workspace",
+      "Import session",
+      "Labels",
+      "Archive",
+    ]) {
+      await expect(
+        dropdown.getByRole("menuitem", { name: label, exact: label !== "Archive" }),
+      ).toBeVisible();
+    }
+    const dropdownLabels = await dropdown
+      .getByRole("menuitem")
+      .filter({ visible: true })
+      .allTextContents();
+    if (selection === "inactive") {
+      await page.screenshot({ path: testInfo.outputPath("workspace-row-ellipsis.png") });
+      await importItem.click();
+      await flow.expectScope("This workspace");
+      await flow.expectRows({ first: [scenario.importSessionId] });
+      await flow.close();
+    } else {
+      await page.keyboard.press("Escape");
+    }
+    await expect(dropdown).toBeHidden();
+
+    const context = await openRowMenu("right-click");
+    await expect(context.getByRole("menuitem").filter({ visible: true })).toHaveText(
+      dropdownLabels,
+    );
+    if (selection === "inactive") {
+      await page.screenshot({ path: testInfo.outputPath("workspace-row-right-click.png") });
+      await importItem.click();
+      await flow.expectScope("This workspace");
+      await flow.expectRows({ first: [scenario.importSessionId] });
+      await expect(page).toHaveURL(new RegExp(`/workspace/${activeWorkspaceId}`));
+    } else {
+      await page.keyboard.press("Escape");
+      await expect(context).toBeHidden();
+    }
+  }
+
+  await flow.importSession(scenario.importSessionId);
+  await flow.expectImportedIntoWorkspace(workspaceId, "Review the invoice migration");
 });
 
 async function recordClaudeListRequests(
