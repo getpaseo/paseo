@@ -7,7 +7,11 @@ import type {
 import { LaunchWrapUnsupportedError, ProviderOptionsValidationError } from "./provider-options.js";
 import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
-import { AgentNotFoundError, ensureAgentLoaded } from "./agent-loading.js";
+import {
+  AgentNotFoundError,
+  ensureAgentLoaded,
+  ensureUnarchivedAgentLoaded,
+} from "./agent-loading.js";
 import { AgentTurnBusyError, AgentTurnChangedError } from "./agent-prompt.js";
 import { TimelineProjection } from "./timeline-projection.js";
 import { lastAssistantMessageText } from "./assistant-message.js";
@@ -4367,6 +4371,7 @@ export class AgentManager {
     options?: { expectedProvider?: AgentProvider },
   ): Promise<AgentProviderNotice | null> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
+    await this.ensureLoadedForSettingsUpdate(agentId);
     return this.runLifecycleMutation(agentId, () =>
       this.setAgentModeUnlocked(agentId, modeId, options),
     );
@@ -4403,6 +4408,7 @@ export class AgentManager {
     options?: { expectedProvider?: AgentProvider },
   ): Promise<void> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
+    await this.ensureLoadedForSettingsUpdate(agentId);
     return this.runLifecycleMutation(agentId, () =>
       this.setAgentModelUnlocked(agentId, modelId, options),
     );
@@ -4444,6 +4450,7 @@ export class AgentManager {
     options?: { expectedProvider?: AgentProvider },
   ): Promise<AgentProviderNotice | null> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
+    await this.ensureLoadedForSettingsUpdate(agentId);
     return this.runLifecycleMutation(agentId, () =>
       this.setAgentThinkingOptionUnlocked(agentId, thinkingOptionId, options),
     );
@@ -4543,6 +4550,7 @@ export class AgentManager {
     options?: { expectedProvider?: AgentProvider },
   ): Promise<void> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
+    await this.ensureLoadedForSettingsUpdate(agentId);
     return this.runLifecycleMutation(agentId, () =>
       this.setAgentOptionsUnlocked(agentId, requested, options),
     );
@@ -5441,11 +5449,46 @@ export class AgentManager {
     await this.unarchiveSnapshot(matched.id);
   }
 
-  /** Keep the title preflight and the combined settings and metadata update in one mutation. */
+  /**
+   * Settings apply to a provider session, so a stored agent that is not loaded (`closed`, or
+   * after a daemon restart) is loaded first, as the WebSocket config path does. An unknown id
+   * is left to the update to report; an archived agent is refused.
+   */
+  private async ensureLoadedForSettingsUpdate(agentId: string): Promise<void> {
+    // A close, idle collection or archive keeps the agent listed until it ends, so wait for it
+    // before trusting the live entry.
+    if (
+      this.inFlightAgentCloses.has(agentId) ||
+      this.collectingRuntimes.has(agentId) ||
+      this.lifecycleMutationTails.get(agentId)?.archive
+    ) {
+      await this.waitForAgentClose(agentId);
+    }
+    if (this.agents.has(agentId)) return;
+    const registry = this.registry;
+    if (!registry || !(await registry.get(agentId))) return;
+    await ensureUnarchivedAgentLoaded(agentId, {
+      agentManager: this,
+      agentStorage: registry,
+      logger: this.logger,
+    });
+  }
+
+  /**
+   * Keep the title preflight and the combined settings and metadata update in one mutation.
+   * `loadForSettings` loads a stored agent that is not loaded before the mutation starts, which
+   * a call that applies settings needs; a metadata-only update works on the stored record.
+   */
   async withAgentUpdate<T>(
     agentId: string,
     run: (ops: AgentUpdateOperations) => Promise<T>,
+    options?: { loadForSettings?: boolean },
   ): Promise<T> {
+    if (options?.loadForSettings) {
+      // Before loading: the load waits out a provider switch, which would hide it from the check.
+      this.assertSettingsMutationAllowedDuringSwitch(agentId);
+      await this.ensureLoadedForSettingsUpdate(agentId);
+    }
     return this.runLifecycleMutation(agentId, () => {
       const updateSetting = <TResult>(update: () => Promise<TResult>): Promise<TResult> => {
         this.assertSettingsMutationAllowedDuringSwitch(agentId);

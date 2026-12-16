@@ -7,6 +7,7 @@ import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
 import { TOP_LEVEL_QUEUED_PROMPT_GUIDANCE } from "../agent-messages/guidance.js";
 import {
   createHostResolver,
+  changesAgentSettings,
   HostOperationRejectedError,
   type HostOperation,
   type HostOperations,
@@ -922,6 +923,8 @@ function createToolCatalog(
     ["get_agent_status", "getStatus"],
     ["get_agent_activity", "getActivity"],
     ["list_agents", "listAgents"],
+    ["archive_agent", "archiveAgent"],
+    ["update_agent", "updateAgent"],
   ] as const satisfies ReadonlyArray<readonly [string, keyof HostOperations]>);
   const hostResolver = createHostResolver({
     serverId: options.serverId ?? "self",
@@ -946,6 +949,8 @@ function createToolCatalog(
       getStatus: (args, context) => localHostOperations.get("get_agent_status")!(args, context),
       getActivity: (args, context) => localHostOperations.get("get_agent_activity")!(args, context),
       listAgents: (args, context) => localHostOperations.get("list_agents")!(args, context),
+      archiveAgent: (args, context) => localHostOperations.get("archive_agent")!(args, context),
+      updateAgent: (args, context) => localHostOperations.get("update_agent")!(args, context),
     },
   });
   const toolsConfig: ResolvedDaemonToolsConfig = options.toolsConfig ?? {
@@ -2975,7 +2980,11 @@ function createToolCatalog(
         );
       };
       if (typeof agentManager.withAgentUpdate === "function") {
-        await agentManager.withAgentUpdate(agentId, update);
+        // A setting applies to a provider session, so a stored agent that is not loaded loads first.
+        const changesSettings = changesAgentSettings(settings);
+        // Refuse a locked title on the stored record first, so it does not wake a closed agent.
+        if (name?.trim() && changesSettings) await agentManager.assertTitleWritable(agentId);
+        await agentManager.withAgentUpdate(agentId, update, { loadForSettings: changesSettings });
       } else {
         await update({
           assertTitleWritable: () => agentManager.assertTitleWritable(agentId),

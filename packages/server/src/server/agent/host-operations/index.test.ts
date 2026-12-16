@@ -1279,3 +1279,224 @@ test("older remote POSIX daemon preserves case and backslashes regardless of cal
     agents: [expect.objectContaining({ agentId: "ag_lower" })],
   });
 });
+
+function fakeAgentClient(overrides: Record<string, unknown> = {}) {
+  const calls: string[] = [];
+  const record =
+    (name: string, value?: unknown) =>
+    async (...args: unknown[]) => {
+      calls.push(`${name}:${JSON.stringify(args)}`);
+      return value;
+    };
+  const client = {
+    fetchAgent: vi.fn(async (id: string) =>
+      id.startsWith("agent_") ? { agent: { id: "agent_full" } } : null,
+    ),
+    archiveAgent: vi.fn(record("archiveAgent", { archivedAt: "2026-12-14T00:00:00.000Z" })),
+    updateAgent: vi.fn(record("updateAgent")),
+    setAgentMode: vi.fn(record("setAgentMode", null)),
+    setAgentModel: vi.fn(record("setAgentModel")),
+    setAgentThinkingOption: vi.fn(record("setAgentThinkingOption", null)),
+    setAgentOptions: vi.fn(record("setAgentOptions", null)),
+    ...overrides,
+  };
+  return { client: client as unknown as DaemonClient, calls, fns: client };
+}
+
+function remoteResolver(
+  client: DaemonClient,
+  callerPolicy: { assertMutableLabels(labels: Record<string, string> | undefined): void } = {
+    assertMutableLabels() {},
+  },
+) {
+  return createHostResolver({
+    serverId: "origin",
+    callerAgentId: "caller",
+    caller: () => null,
+    callerPolicy,
+    local: {} as HostOperations,
+    hosts: () => ({
+      directory: async () => ({ self: { serverId: "origin", label: "Origin" }, hosts: [] }),
+      use: (_serverId, action) => action(client),
+    }),
+  });
+}
+
+test("remote archiveAgent resolves the agent on the destination and archives it", async () => {
+  const { client, fns } = fakeAgentClient();
+
+  const response = await remoteResolver(client).use("srv_remote", (host) =>
+    host.archiveAgent({ agentId: "agent_pre" }, {} as never),
+  );
+
+  expect(fns.fetchAgent).toHaveBeenCalledWith("agent_pre");
+  expect(fns.archiveAgent).toHaveBeenCalledWith("agent_full");
+  expect(response.structuredContent).toEqual({ success: true });
+});
+
+test("remote archiveAgent reports an unknown agent without archiving", async () => {
+  const { client, fns } = fakeAgentClient();
+
+  await expect(
+    remoteResolver(client).use("srv_remote", (host) =>
+      host.archiveAgent({ agentId: "missing" }, {} as never),
+    ),
+  ).rejects.toThrow("Agent missing not found");
+  expect(fns.archiveAgent).not.toHaveBeenCalled();
+});
+
+test("remote updateAgent applies settings in order before the title and labels", async () => {
+  const { client, calls } = fakeAgentClient();
+
+  const response = await remoteResolver(client).use("srv_remote", (host) =>
+    host.updateAgent(
+      {
+        agentId: "agent_pre",
+        name: "  Renamed  ",
+        labels: { role: "worker" },
+        settings: {
+          modeId: "full-access",
+          model: "gpt-5.4",
+          thinkingOptionId: null,
+          features: { plan_mode: false },
+        },
+      },
+      {} as never,
+    ),
+  );
+
+  expect(calls).toEqual([
+    'setAgentMode:["agent_full","full-access"]',
+    'setAgentModel:["agent_full","gpt-5.4"]',
+    'setAgentThinkingOption:["agent_full",null]',
+    'setAgentOptions:["agent_full",{"plan_mode":false}]',
+    'updateAgent:["agent_full",{"name":"Renamed","labels":{"role":"worker"}}]',
+  ]);
+  expect(response.structuredContent).toEqual({ success: true });
+});
+
+test("remote updateAgent leaves the metadata alone when a setting is refused", async () => {
+  const { client, fns } = fakeAgentClient({
+    setAgentOptions: vi.fn(async () => {
+      throw new Error("unsupported feature");
+    }),
+  });
+
+  await expect(
+    remoteResolver(client).use("srv_remote", (host) =>
+      host.updateAgent(
+        { agentId: "agent_pre", name: "Nope", settings: { features: { fast_mode: true } } },
+        {} as never,
+      ),
+    ),
+  ).rejects.toThrow("unsupported feature");
+  expect(fns.updateAgent).not.toHaveBeenCalled();
+});
+
+test("remote updateAgent keeps the caller's reserved-label guard and sends nothing when refused", async () => {
+  const { client, fns } = fakeAgentClient();
+  const guarded = remoteResolver(client, {
+    assertMutableLabels(labels) {
+      if (labels && "paseo.parent-agent-id" in labels) throw new Error("reserved label");
+    },
+  });
+
+  await expect(
+    guarded.use("srv_remote", (host) =>
+      host.updateAgent(
+        { agentId: "agent_pre", labels: { "paseo.parent-agent-id": "x" } },
+        {} as never,
+      ),
+    ),
+  ).rejects.toThrow("reserved label");
+  expect(fns.fetchAgent).not.toHaveBeenCalled();
+  expect(fns.updateAgent).not.toHaveBeenCalled();
+});
+
+test("remote updateAgent reports an unknown agent and rejects unknown settings keys", async () => {
+  const { client, fns } = fakeAgentClient();
+  const resolver = remoteResolver(client);
+
+  await expect(
+    resolver.use("srv_remote", (host) =>
+      host.updateAgent({ agentId: "missing", name: "x" }, {} as never),
+    ),
+  ).rejects.toThrow("Agent missing not found");
+  await expect(
+    resolver.use("srv_remote", (host) =>
+      host.updateAgent({ agentId: "agent_pre", settings: { bogus: true } }, {} as never),
+    ),
+  ).rejects.toThrow();
+  expect(fns.updateAgent).not.toHaveBeenCalled();
+});
+
+test("remote updateAgent refuses a locked title before any setting changes", async () => {
+  const { client, fns } = fakeAgentClient({
+    fetchAgent: vi.fn(async () => ({
+      agent: { id: "agent_full", title: "Mine", titleSource: "user" },
+    })),
+  });
+
+  await expect(
+    remoteResolver(client).use("srv_remote", (host) =>
+      host.updateAgent(
+        { agentId: "agent_pre", name: "Tool title", settings: { modeId: "plan" } },
+        {} as never,
+      ),
+    ),
+  ).rejects.toMatchObject({ code: "title_locked" });
+  expect(fns.setAgentMode).not.toHaveBeenCalled();
+  expect(fns.updateAgent).not.toHaveBeenCalled();
+});
+
+test("remote updateAgent leaves a locked title to the destination when no setting changes", async () => {
+  const { client, fns } = fakeAgentClient({
+    fetchAgent: vi.fn(async () => ({
+      agent: { id: "agent_full", title: "Mine", titleSource: "user" },
+    })),
+  });
+
+  await remoteResolver(client).use("srv_remote", (host) =>
+    host.updateAgent({ agentId: "agent_pre", name: "Tool title", settings: {} }, {} as never),
+  );
+
+  expect(fns.setAgentMode).not.toHaveBeenCalled();
+  expect(fns.updateAgent).toHaveBeenCalledWith("agent_full", { name: "Tool title" });
+});
+
+test("remote updateAgent with empty settings and no metadata changes nothing", async () => {
+  const { client, calls } = fakeAgentClient();
+
+  const response = await remoteResolver(client).use("srv_remote", (host) =>
+    host.updateAgent({ agentId: "agent_pre", settings: {} }, {} as never),
+  );
+
+  expect(calls).toEqual([]);
+  expect(response.structuredContent).toEqual({ success: true });
+});
+
+test("a caller locked to its working directory cannot archive or update on a remote host", async () => {
+  const { client, fns } = fakeAgentClient();
+  const locked = createHostResolver({
+    serverId: "origin",
+    callerAgentId: "caller",
+    caller: () => null,
+    callerPolicy: { assertMutableLabels() {} },
+    lockedCwd: "/repo/locked",
+    local: {} as HostOperations,
+    hosts: () => ({
+      directory: async () => ({ self: { serverId: "origin", label: "Origin" }, hosts: [] }),
+      use: (_serverId, action) => action(client),
+    }),
+  });
+
+  await expect(
+    locked.use("srv_remote", (host) => host.archiveAgent({ agentId: "agent_pre" }, {} as never)),
+  ).rejects.toThrow("restricted to its local working directory");
+  await expect(
+    locked.use("srv_remote", (host) =>
+      host.updateAgent({ agentId: "agent_pre", name: "x" }, {} as never),
+    ),
+  ).rejects.toThrow("restricted to its local working directory");
+  expect(fns.fetchAgent).not.toHaveBeenCalled();
+});

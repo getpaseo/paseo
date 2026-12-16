@@ -1364,7 +1364,7 @@ describe("agent MCP protocol negotiation", () => {
         args: { agentId: shortId },
       });
       expect(archived.isError).not.toBe(true);
-      expect(getStructuredContent(archived)).toEqual({ success: true });
+      expect(getStructuredContent(archived)).toMatchObject({ success: true });
     } finally {
       await daemon.stop();
       await rm(agentCwd, { recursive: true, force: true });

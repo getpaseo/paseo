@@ -36,6 +36,7 @@ import {
   type BackgroundCaller,
 } from "../create-agent/intent.js";
 import { applyRecordPatch } from "../../record-patch.js";
+import { isTitleLocked, TitleLockedError } from "../../title-history.js";
 import {
   PaseoToolInputError,
   type PaseoToolExecutionContext,
@@ -73,6 +74,8 @@ export interface HostOperations {
   getStatus: HostOperation;
   getActivity: HostOperation;
   listAgents: HostOperation;
+  archiveAgent: HostOperation;
+  updateAgent: HostOperation;
 }
 /** Connection authority at the host boundary, independent of child lifecycle. */
 export class HostObservationError extends Error {
@@ -218,6 +221,48 @@ const remoteCreate = z
       .optional(),
   })
   .strict();
+const remoteUpdate = z
+  .object({
+    agentId: z.string().min(1),
+    name: z.string().optional(),
+    labels: z.record(z.string(), z.string()).optional(),
+    settings: z
+      .object({
+        modeId: z.string().optional(),
+        model: z.string().nullable().optional(),
+        thinkingOptionId: z.string().nullable().optional(),
+        features: z.record(z.string(), z.unknown()).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+type RemoteUpdateSettings = z.infer<typeof remoteUpdate>["settings"];
+
+/** Whether an update carries a setting to apply, as opposed to none or an empty `settings`. */
+export function changesAgentSettings(settings: RemoteUpdateSettings): boolean {
+  return (
+    settings !== undefined &&
+    (settings.modeId !== undefined ||
+      settings.model !== undefined ||
+      settings.thinkingOptionId !== undefined ||
+      settings.features !== undefined)
+  );
+}
+
+async function applyRemoteSettings(
+  client: DaemonClient,
+  agentId: string,
+  settings: RemoteUpdateSettings,
+): Promise<void> {
+  if (settings?.modeId !== undefined) await client.setAgentMode(agentId, settings.modeId);
+  if (settings?.model !== undefined) await client.setAgentModel(agentId, settings.model);
+  if (settings?.thinkingOptionId !== undefined) {
+    await client.setAgentThinkingOption(agentId, settings.thinkingOptionId);
+  }
+  if (settings?.features) await client.setAgentOptions(agentId, settings.features);
+}
+
 const result = (structuredContent: unknown): PaseoToolResult => ({
   content: [],
   structuredContent,
@@ -523,6 +568,42 @@ export function createHostResolver(input: {
               ),
               currentModeId: agent.currentModeId,
             });
+          },
+          async archiveAgent(args) {
+            const requestedId = args.agentId as string;
+            // The destination resolves ID prefixes, as the local tool does.
+            const agent = (await client.fetchAgent(requestedId))?.agent;
+            if (!agent) throw new Error(`Agent ${requestedId} not found`);
+            await client.archiveAgent(agent.id);
+            return result({ success: true });
+          },
+          async updateAgent(args) {
+            const { agentId: requestedId, name, labels, settings } = remoteUpdate.parse(args);
+            input.callerPolicy.assertMutableLabels(labels);
+            const agent = (await client.fetchAgent(requestedId))?.agent;
+            if (!agent) throw new Error(`Agent ${requestedId} not found`);
+            const agentId = agent.id;
+            // As on the local host, a locked title refuses the update before any setting changes.
+            // A destination too old to report the title source still refuses the rename itself.
+            if (
+              name?.trim() &&
+              changesAgentSettings(settings) &&
+              agent.title &&
+              isTitleLocked(agent, { source: "automation" })
+            ) {
+              throw new TitleLockedError(agent.title);
+            }
+            // Settings first, as on the local host, so a refused setting leaves the metadata alone.
+            // The destination loads an agent that is not running before it applies a setting.
+            await applyRemoteSettings(client, agentId, settings);
+            const title = name?.trim();
+            if (title || (labels && Object.keys(labels).length > 0)) {
+              await client.updateAgent(agentId, {
+                ...(title ? { name: title } : {}),
+                ...(labels ? { labels } : {}),
+              });
+            }
+            return result({ success: true });
           },
           async listAgents(args) {
             const parsed = parseListAgentsArgs(args);

@@ -5,7 +5,7 @@ import {
   formatAgentMessage,
   formatSystemNotificationPrompt,
 } from "./agent-messages/index.js";
-import { expect, test, vi, onTestFinished } from "vitest";
+import { describe, expect, test, vi, onTestFinished } from "vitest";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7135,6 +7135,162 @@ test("a queued user title lock prevents a combined update from touching settings
   expect(settingAttempted).not.toHaveBeenCalled();
   expect(manager.getAgent(id)?.config.model).toBe("initial");
   expect(await storage.get(id)).toMatchObject({ title: "My title", titleSource: "user" });
+});
+
+describe("settings updates on a stored agent that is not loaded", () => {
+  async function closedAgent(options: { archive?: boolean } = {}) {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-closed-settings-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const manager = new AgentManager({
+      clients: { codex: new TestAgentClient() },
+      registry: storage,
+      logger,
+    });
+    onTestFinished(async () => {
+      await manager.flush();
+      await storage.flush();
+      rmSync(workdir, { recursive: true, force: true });
+    });
+    const { id } = await manager.createAgent(
+      { provider: "codex", cwd: workdir, modeId: "plan", model: "gpt-5.2-codex" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    if (options.archive) await manager.archiveAgent(id);
+    else await manager.closeAgent(id);
+    await manager.flush();
+    expect(manager.getAgent(id)).toBeNull();
+    return { manager, storage, id };
+  }
+
+  test("loads the agent and applies mode, model, and thinking changes", async () => {
+    const { manager, storage, id } = await closedAgent();
+
+    await manager.setAgentMode(id, "build");
+    expect(manager.getAgent(id)?.currentModeId).toBe("build");
+    await manager.setAgentModel(id, "gpt-5.4");
+    await manager.setAgentThinkingOption(id, "high");
+    await manager.flush();
+
+    expect(await storage.get(id)).toMatchObject({
+      lastModeId: "build",
+      config: { model: "gpt-5.4", thinkingOptionId: "high" },
+    });
+  });
+
+  test("loads the agent for a combined update that asks for it", async () => {
+    const { manager, storage, id } = await closedAgent();
+
+    await manager.withAgentUpdate(
+      id,
+      async (ops) => {
+        await ops.setAgentMode("build");
+        await ops.setAgentModel("gpt-5.4");
+        await ops.updateAgentMetadata({ title: "Renamed", labels: { role: "worker" } });
+      },
+      { loadForSettings: true },
+    );
+    await manager.flush();
+
+    expect(manager.getAgent(id)?.currentModeId).toBe("build");
+    expect(await storage.get(id)).toMatchObject({
+      title: "Renamed",
+      labels: { role: "worker" },
+      config: { model: "gpt-5.4" },
+    });
+  });
+
+  test("waits for a close in flight, then reloads the agent", async () => {
+    const { manager, id } = await closedAgent();
+    await manager.setAgentMode(id, "plan");
+    expect(manager.getAgent(id)).not.toBeNull();
+
+    const closing = manager.closeAgent(id);
+    const updating = manager.setAgentMode(id, "build");
+    await closing;
+    await updating;
+
+    expect(manager.getAgent(id)?.currentModeId).toBe("build");
+  });
+
+  test("a combined update waits for a close in flight, then reloads the agent", async () => {
+    const { manager, id } = await closedAgent();
+    await manager.setAgentMode(id, "plan");
+
+    const closing = manager.closeAgent(id);
+    const updating = manager.withAgentUpdate(id, (ops) => ops.setAgentModel("gpt-5.4"), {
+      loadForSettings: true,
+    });
+    await closing;
+    await updating;
+
+    expect(manager.getAgent(id)?.config.model).toBe("gpt-5.4");
+  });
+
+  test("an archive in flight refuses the update as archived, not as unknown", async () => {
+    const { manager, id } = await closedAgent();
+    await manager.setAgentMode(id, "plan");
+
+    const archiving = manager.archiveAgent(id);
+    const updating = manager.setAgentMode(id, "build");
+    const refused = expect(updating).rejects.toThrow(`Agent is archived: ${id}`);
+    await archiving;
+    await refused;
+  });
+
+  test("a provider switch in flight refuses a combined update before the agent loads", async () => {
+    const { manager, id } = await closedAgent();
+    // Stands in for a switch that has closed the old session and is still opening the new one.
+    const switches = (manager as unknown as { activeProviderSwitches: Map<string, Set<object>> })
+      .activeProviderSwitches;
+    switches.set(id, new Set([{}]));
+
+    await expect(
+      manager.withAgentUpdate(id, (ops) => ops.setAgentModel("gpt-5.4"), {
+        loadForSettings: true,
+      }),
+    ).rejects.toThrow("while agent");
+    await expect(manager.setAgentMode(id, "build")).rejects.toThrow("while agent");
+    expect(manager.getAgent(id)).toBeNull();
+    switches.delete(id);
+  });
+
+  test("a metadata-only update does not load the agent", async () => {
+    const { manager, storage, id } = await closedAgent();
+
+    await manager.withAgentUpdate(id, (ops) => ops.updateAgentMetadata({ labels: { a: "b" } }), {
+      loadForSettings: false,
+    });
+
+    expect(manager.getAgent(id)).toBeNull();
+    expect((await storage.get(id))?.labels).toMatchObject({ a: "b" });
+  });
+
+  test("refuses an archived agent without loading it", async () => {
+    const { manager, id } = await closedAgent({ archive: true });
+
+    await expect(manager.setAgentMode(id, "build")).rejects.toThrow(`Agent is archived: ${id}`);
+    await expect(
+      manager.withAgentUpdate(id, (ops) => ops.setAgentModel("gpt-5.4"), {
+        loadForSettings: true,
+      }),
+    ).rejects.toThrow(`Agent is archived: ${id}`);
+    expect(manager.getAgent(id)).toBeNull();
+  });
+
+  test("still reports an agent that does not exist", async () => {
+    const { manager } = await closedAgent();
+    const missing = "00000000-0000-4000-8000-0000000000ff";
+
+    await expect(manager.setAgentMode(missing, "build")).rejects.toThrow(
+      `Unknown agent '${missing}'`,
+    );
+    await expect(
+      manager.withAgentUpdate(missing, (ops) => ops.setAgentMode("build"), {
+        loadForSettings: true,
+      }),
+    ).rejects.toThrow(`Unknown agent '${missing}'`);
+  });
 });
 
 test("persists live mode, model, and thinking changes without an external snapshot subscriber", async () => {
@@ -17785,6 +17941,22 @@ test("idle cleanup rechecks queued deliveries admitted during the safety probe",
   expect(h.closes).toBe(0);
 });
 
+test("a settings update racing idle cleanup waits for the close and reloads the agent", async () => {
+  const h = idleCleanupHarness();
+  const agent = await h.create();
+  h.probes[0] = async () => true;
+  const gate = deferred<void>();
+  h.holdClose(gate.promise);
+  const sweep = h.sweep({ now: h.later(61) });
+  await h.closeEntered.promise;
+  expect(h.manager.getAgent(agent.id)).not.toBeNull();
+  const update = h.manager.setAgentMode(agent.id, "build");
+  gate.resolve();
+  expect((await sweep).collected).toHaveLength(1);
+  await update;
+  expect(h.manager.getAgent(agent.id)?.currentModeId).toBe("build");
+});
+
 test("a prompt racing idle cleanup waits for close and resumes exactly once", async () => {
   const h = idleCleanupHarness();
   const agent = await h.create();
@@ -17949,6 +18121,18 @@ describe("agent options", () => {
       this.session.runtimeModel = this.runtimeModel;
       return this.session;
     }
+
+    override async resumeSession(
+      _handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+    ): Promise<AgentSession> {
+      this.session = new OptionsSession({
+        provider: this.provider,
+        cwd: config?.cwd ?? process.cwd(),
+        ...config,
+      });
+      return this.session;
+    }
   }
 
   async function createOptionsAgent(
@@ -18039,6 +18223,26 @@ describe("agent options", () => {
     );
 
     expect(payload.options).toEqual({ service_tier: "default", fast_mode: "false" });
+  });
+
+  test("setAgentOptions loads a closed agent and stores the patch", async () => {
+    const { manager, client, storage, agentId } = await createOptionsAgent({ web_search: true });
+    await manager.closeAgent(agentId);
+    await manager.flush();
+    expect(manager.getAgent(agentId)).toBeNull();
+
+    await manager.setAgentOptions(agentId, { service_tier: "fast" });
+
+    expect(client.session?.applied).toEqual([{ service_tier: "fast" }]);
+    expect(manager.getAgent(agentId)?.config.providerOptions).toEqual({
+      web_search: true,
+      service_tier: "fast",
+    });
+    await manager.flush();
+    expect((await storage.get(agentId))?.config?.providerOptions).toEqual({
+      web_search: true,
+      service_tier: "fast",
+    });
   });
 
   test("setAgentOptions hands the provider only the keys the patch sets", async () => {
