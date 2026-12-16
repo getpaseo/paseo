@@ -127,12 +127,85 @@ describe("findExecutable", () => {
       expectWindowsPathsEqual(await findExecutable("foo"), cmd);
     });
 
-    test("finds a .cmd for an extensionless absolute path", async () => {
-      const dir = makeTempDir();
-      const command = path.join(dir, "codex");
-      const cmd = writeExecutable(`${command}.cmd`, "@echo off\r\necho 0.1\r\n");
+    test.each([
+      { layout: "unquoted", quote: "" },
+      { layout: "quoted", quote: '"' },
+    ])(
+      "finds a provider binary on a $layout Path in a plain launch environment",
+      async ({ quote }) => {
+        const dir = makeTempDir();
+        const binary = path.join(dir, "paseo-custom-provider.exe");
+        copyFileSync(process.execPath, binary);
 
-      expectWindowsPathsEqual(await findExecutable(command), cmd);
+        const env = { Path: `${quote}${dir}${quote}`, PATHEXT: ".EXE" };
+        expectWindowsPathsEqual(await findExecutable("paseo-custom-provider", { env }), binary);
+      },
+    );
+
+    test("uses the launch environment's PathExt when searching for a script", async () => {
+      const dir = makeTempDir();
+      const script = writeExecutable(
+        path.join(dir, "paseo-wrapper.cmd"),
+        "@echo off\r\necho 0.1\r\n",
+      );
+      process.env.PATHEXT = ".EXE";
+
+      const env = { PATH: dir, PathExt: ".CMD" };
+      expectWindowsPathsEqual(await findExecutable("paseo-wrapper", { env }), script);
+    });
+
+    test.each([
+      { firstKey: "Path", secondKey: "PATH", firstWins: false },
+      { firstKey: "PATH", secondKey: "Path", firstWins: true },
+      { firstKey: "Path", secondKey: "path", firstWins: true },
+      { firstKey: "path", secondKey: "Path", firstWins: false },
+    ])(
+      "uses Node's PATH precedence for $firstKey and $secondKey",
+      async ({ firstKey, secondKey, firstWins }) => {
+        const first = makeTempDir();
+        const second = makeTempDir();
+        const firstScript = writeExecutable(
+          path.join(first, "paseo-wrapper.cmd"),
+          "@exit /b 0\r\n",
+        );
+        const secondScript = writeExecutable(
+          path.join(second, "paseo-wrapper.cmd"),
+          "@exit /b 0\r\n",
+        );
+
+        const env = { [firstKey]: first, [secondKey]: second, PATHEXT: ".CMD" };
+        const resolved = await findExecutable("paseo-wrapper", { env, probe: false });
+        expectWindowsPathsEqual(resolved, firstWins ? firstScript : secondScript);
+      },
+    );
+
+    test("does not search the daemon's PATH when the launch environment has an empty Path", async () => {
+      const dir = makeTempDir();
+      writeExecutable(path.join(dir, "paseo-daemon-only.cmd"), "@echo off\r\necho 0.1\r\n");
+      prependPath(dir);
+
+      const env = { Path: "", PATHEXT: ".CMD" };
+      await expect(findExecutable("paseo-daemon-only", { env })).resolves.toBeNull();
+    });
+
+    test.each(["cmd", "bat"])(
+      "finds a .%s script for an extensionless absolute path",
+      async (ext) => {
+        const command = path.join(makeTempDir(), "codex");
+        const script = writeExecutable(`${command}.${ext}`, "@echo off\r\necho 0.1\r\n");
+
+        expect(executableExists(command)).toBe(script);
+        await expect(findExecutable(command)).resolves.toBe(script);
+      },
+    );
+
+    test("finds a .com executable for an extensionless absolute path", async () => {
+      const command = path.join(makeTempDir(), "paseo-com-tool");
+      const binary = `${command}.com`;
+      copyFileSync(process.execPath, binary);
+
+      expect(executableExists(command)).toBe(binary);
+      await expect(findExecutable(command)).resolves.toBe(binary);
     });
 
     test("does not probe fabricated absolute path extensions that do not exist", async () => {
@@ -163,6 +236,30 @@ describe("findExecutable", () => {
         process.env.LOCALAPPDATA = originalLocalAppData;
       }
     });
+
+    test.each([
+      { key: "LocalAppData", subdirectory: "." },
+      { key: "LOCALAPPDATA", subdirectory: "bin" },
+    ])(
+      "finds a WinGet portable executable in '$subdirectory' using $key",
+      async ({ key, subdirectory }) => {
+        const appData = makeTempDir();
+        const packageDir = path.join(
+          appData,
+          "Microsoft",
+          "WinGet",
+          "Packages",
+          "Paseo.TestTool",
+          subdirectory,
+        );
+        mkdirSync(packageDir, { recursive: true });
+        const binary = path.join(packageDir, "paseo-portable-tool.exe");
+        copyFileSync(process.execPath, binary);
+
+        const env = { PATH: "", [key]: appData };
+        await expect(findExecutable("paseo-portable-tool", { env })).resolves.toBe(binary);
+      },
+    );
 
     test("ignores commands in the current working directory when not explicitly on PATH", async () => {
       const repoDir = makeTempDir();

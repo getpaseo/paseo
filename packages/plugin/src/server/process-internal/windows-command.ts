@@ -14,6 +14,8 @@ export function isWindowsCommandScript(
   return platform === "win32" && (extension === ".cmd" || extension === ".bat");
 }
 
+const DEFAULT_WINDOWS_PATHEXT = ".COM;.EXE;.BAT;.CMD";
+
 /**
  * Find a bare command name the way cmd.exe would on `PATH`, trying each `PATHEXT` extension. The
  * current directory is not searched. Returns undefined for a name with a path or an extension, and
@@ -21,8 +23,11 @@ export function isWindowsCommandScript(
  */
 export function findWindowsCommand(name: string, env: NodeJS.ProcessEnv): string | undefined {
   if (name.includes("/") || name.includes("\\") || extname(name)) return undefined;
-  const extensions = (readEnv(env, "PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
-  for (const directory of (readEnv(env, "PATH") ?? "").split(";").filter(Boolean)) {
+  const extensions = (readWindowsEnv(env, "PATHEXT") || DEFAULT_WINDOWS_PATHEXT)
+    .split(";")
+    .filter(Boolean);
+  const directories = (readWindowsEnv(env, "PATH") ?? "").split(";");
+  for (const directory of directories.map(stripWindowsPathQuotes).filter(Boolean)) {
     for (const extension of extensions) {
       const candidate = join(directory, name + extension);
       if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
@@ -33,13 +38,25 @@ export function findWindowsCommand(name: string, env: NodeJS.ProcessEnv): string
 
 /** The cmd.exe that runs a command line: the child's `ComSpec`, else the daemon's. */
 export function windowsCommandShell(env: NodeJS.ProcessEnv): string {
-  return readEnv(env, "ComSpec") ?? readEnv(process.env, "ComSpec") ?? "cmd.exe";
+  return readWindowsEnv(env, "ComSpec") || readWindowsEnv(process.env, "ComSpec") || "cmd.exe";
 }
 
-// Windows environment names ignore case, and a copied env object keeps whatever case it had.
-function readEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === name.toLowerCase());
-  return key === undefined ? undefined : env[key] || undefined;
+// Node's child_process keeps the lexicographically first spelling of a Windows env key. Own keys
+// only, like the command cache key in `process.ts`, so a cache hit matches a fresh lookup.
+export function readWindowsEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const normalizedName = name.toUpperCase();
+  let firstKey: string | undefined;
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() !== normalizedName) continue;
+    if (firstKey === undefined || key < firstKey) firstKey = key;
+  }
+  return firstKey === undefined ? undefined : env[firstKey];
+}
+
+// Node's spawn and cmd.exe both drop a leading or trailing quote on its own (measured on Node
+// v24.21.0, Windows 11). They disagree on a quote that spans `;`, so entries split on `;` first.
+export function stripWindowsPathQuotes(entry: string): string {
+  return entry.replace(/^"|"$/gu, "");
 }
 
 // The cmd.exe metacharacters, as cross-spawn's `lib/util/escape.js` lists them.
