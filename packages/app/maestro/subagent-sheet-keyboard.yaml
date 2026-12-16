@@ -1,0 +1,17 @@
+appId: sh.paseo.debug
+---
+# Start in a subagent sheet with a pending multiple-choice question and the
+# software keyboard closed. Keep the system keyboard enabled on emulators.
+- assertVisible:
+    id: "sheet-tab-header"
+- assertVisible:
+    id: "question-form-card"
+- tapOn: "Other..."
+- waitForAnimationToEnd
+- assertVisible: "Other..."
+- assertVisible:
+    text: "Submit"
+- hideKeyboard
+- waitForAnimationToEnd
+- assertVisible:
+    id: "question-form-card"
