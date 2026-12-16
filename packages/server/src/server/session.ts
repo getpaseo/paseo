@@ -105,7 +105,6 @@ import type { SpeechToTextProvider, TextToSpeechProvider } from "./speech/speech
 import type { TurnDetectionProvider } from "./speech/turn-detection-provider.js";
 import {
   buildConfigOverrides,
-  buildSessionConfig,
   isStoredAgentProviderAvailable,
   resolveStoredAgentUpdatedAt,
   toAgentPersistenceHandle,
@@ -114,6 +113,7 @@ import {
 import {
   ensureAgentLoaded,
   ensureUnarchivedAgentLoaded,
+  loadAgentCommands,
   loadAgentHistory,
 } from "./agent/agent-loading.js";
 import {
@@ -6392,21 +6392,14 @@ export class Session {
     );
 
     try {
-      const existing = this.agentManager.getAgent(agentId);
-      // Check the record even when loaded: a timeline read loads an archived agent for history,
-      // and listing its commands would start the provider process.
-      const stored = await this.agentStorage.get(agentId);
-      // An agent whose runtime was collected lists its commands from its stored config. Resuming
-      // it for a list nobody may use would start its provider process for another idle period.
-      const storedConfig =
-        !existing && stored && !stored.archivedAt
-          ? buildSessionConfig(stored, {
-              validProviders: this.agentManager.getRegisteredProviderIds(),
-            })
-          : null;
-      if (storedConfig?.model) {
+      const source = await loadAgentCommands(agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+      });
+      if (source?.kind === "draft") {
         const commands = dedupeSlashCommands(
-          await this.agentManager.listDraftCommands(storedConfig),
+          await this.agentManager.listDraftCommands(source.config),
         );
         this.emit({
           type: "list_commands_response",
@@ -6414,14 +6407,7 @@ export class Session {
         });
         return;
       }
-      const agent =
-        !stored?.archivedAt && (existing || stored)
-          ? await ensureAgentLoaded(agentId, {
-              agentManager: this.agentManager,
-              agentStorage: this.agentStorage,
-              logger: this.sessionLogger,
-            })
-          : null;
+      const agent = source?.agent ?? null;
 
       if (agent?.session?.listCommands) {
         const commands = dedupeSlashCommands(await agent.session.listCommands());

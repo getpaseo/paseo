@@ -1645,6 +1645,7 @@ function createStoredAgentRecord(
     attentionReason: overrides.attentionReason,
     attentionTimestamp: overrides.attentionTimestamp,
     internal: overrides.internal,
+    launchEnv: overrides.launchEnv,
     archivedAt: overrides.archivedAt ?? null,
   };
 }
@@ -6875,6 +6876,8 @@ test("deduplicates repeated command names in list_commands_response for live age
   const draftSession = createSessionForTest({
     messages: draftMessages,
     agentManager: {
+      waitForAgentClose: async () => undefined,
+      reconcilePendingProviderSwitch: async () => undefined,
       getAgent: () => undefined,
       listDraftCommands: async () => duplicateCommands,
     },
@@ -6985,6 +6988,104 @@ test("resumes a stored agent to list commands when its record names no model", a
 
   expect(findByType(messages, "list_commands_response")).toMatchObject({
     payload: { agentId: "imported-agent", error: null, commands },
+  });
+  expect(listDraftCommands).not.toHaveBeenCalled();
+});
+
+test("lists commands from the record repaired after a crash mid provider switch", async () => {
+  const commands = [
+    {
+      name: "goal",
+      description: "Goal",
+      argumentHint: "",
+      kind: "command" as const,
+    },
+  ];
+  let record = createStoredAgentRecord({
+    id: "switch-agent",
+    cwd: "/tmp/repo",
+    provider: "claude",
+    config: { model: "claude-haiku-5-5", modeId: "default" },
+    persistence: { provider: "claude", sessionId: "session-switch" },
+  });
+  const repaired = createStoredAgentRecord({
+    id: "switch-agent",
+    cwd: "/tmp/repo",
+    provider: "codex",
+    config: { model: "gpt-5", modeId: "default" },
+    persistence: { provider: "codex", sessionId: "session-switch" },
+  });
+  const listDraftCommands = vi.fn(async () => commands);
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    agentManager: {
+      waitForAgentClose: async () => undefined,
+      getAgent: () => undefined,
+      getRegisteredProviderIds: () => ["claude", "codex"],
+      reconcilePendingProviderSwitch: async () => {
+        record = repaired;
+      },
+      listDraftCommands,
+    },
+    agentStorage: { get: async () => record },
+  });
+
+  await session.handleMessage({
+    type: "list_commands_request",
+    agentId: "switch-agent",
+    requestId: "req-switch",
+  });
+
+  expect(listDraftCommands).toHaveBeenCalledWith(
+    expect.objectContaining({ provider: "codex", model: "gpt-5" }),
+  );
+});
+
+test("resumes a stored agent to list commands when its record carries a launch env", async () => {
+  const commands = [
+    {
+      name: "goal",
+      description: "Goal",
+      argumentHint: "",
+      kind: "command" as const,
+    },
+  ];
+  const record = createStoredAgentRecord({
+    id: "env-agent",
+    cwd: "/tmp/repo",
+    provider: "claude",
+    config: { model: "claude-haiku-5-5", modeId: "default" },
+    persistence: { provider: "claude", sessionId: "session-env" },
+    launchEnv: { CLAUDE_CONFIG_DIR: "/tmp/cfg" },
+  });
+  const listDraftCommands = vi.fn(async () => []);
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForTest({
+    messages,
+    agentManager: {
+      waitForAgentClose: async () => undefined,
+      getAgent: () => undefined,
+      getRegisteredProviderIds: () => ["claude"],
+      reconcilePendingProviderSwitch: async () => undefined,
+      resumeAgentFromPersistence: async () =>
+        ({
+          id: "env-agent",
+          session: { listCommands: async () => commands },
+        }) as never,
+      listDraftCommands,
+    },
+    agentStorage: { get: async () => record },
+  });
+
+  await session.handleMessage({
+    type: "list_commands_request",
+    agentId: "env-agent",
+    requestId: "req-env",
+  });
+
+  expect(findByType(messages, "list_commands_response")).toMatchObject({
+    payload: { agentId: "env-agent", error: null, commands },
   });
   expect(listDraftCommands).not.toHaveBeenCalled();
 });
