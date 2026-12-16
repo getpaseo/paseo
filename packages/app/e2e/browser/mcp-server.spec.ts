@@ -126,9 +126,28 @@ test.describe("MCP Server settings", () => {
     await expect(snippet).toHaveText(
       `export PASEO_MCP_TOKEN=${token}\ncodex mcp add paseo --url ${mcpUrl} --bearer-token-env-var PASEO_MCP_TOKEN`,
     );
-    await captureMcpScreenshot(page, "desktop-mcp-guide-codex");
+    const codexDocs = page.getByRole("link", { name: "Codex MCP docs" });
+    await expect(codexDocs).toBeVisible();
+    await captureMcpScreenshot(page, "desktop-mcp-guide-codex", codexDocs);
     await closeSheet(page);
     await expect(page.getByTestId("mcp-server-credentials")).toContainText("Codex");
+
+    await openSetupGuide(page, "hermes");
+    await page.getByTestId("mcp-server-token-create").click();
+    const hermesToken = (await page.getByTestId("mcp-server-token-value").textContent()) ?? "";
+    await expect(snippet).toHaveText(
+      `mcp_servers:\n  paseo:\n    url: "${mcpUrl}"\n    headers:\n      Authorization: "Bearer ${hermesToken}"`,
+    );
+    const hermesDocs = page.getByRole("link", { name: "Hermes Agent MCP docs" });
+    await expect(hermesDocs).toBeVisible();
+    await captureMcpScreenshot(page, "desktop-mcp-guide-hermes", hermesDocs);
+    await closeSheet(page);
+    await expect(page.getByTestId("mcp-server-credentials")).toContainText("Hermes Agent");
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openSetupGuide(page, "hermes");
+    await expect(hermesDocs).toBeVisible();
+    await captureMcpScreenshot(page, "compact-mcp-guide-hermes", hermesDocs);
   });
 
   for (const layout of [
@@ -252,6 +271,7 @@ test.describe("MCP Server settings", () => {
           `${FAKE_TUNNEL_ORIGIN}/mcp`,
         );
         await expect(page.getByTestId("mcp-server-connect-open")).toHaveText("Open Claude");
+        await expect(page.getByRole("link", { name: "Claude MCP docs" })).toBeVisible();
         await captureMcpScreenshot(page, "desktop-mcp-guide-claude");
         await closeSheet(page);
         await openSetupGuide(page, "chatgpt");

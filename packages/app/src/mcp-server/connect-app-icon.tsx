@@ -4,6 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { ACP_PROVIDER_ICON_SVGS } from "@/assets/acp-provider-icons";
 import { ClaudeIcon } from "@/components/icons/claude-icon";
 import { CodexIcon } from "@/components/icons/codex-icon";
+import { HermesIcon } from "@/components/icons/hermes-icon";
 import { OpenClawIcon } from "@/components/icons/openclaw-icon";
 import { PokeIcon } from "@/components/icons/poke-icon";
 import { SvgIcon } from "@/components/provider-icons";
@@ -37,6 +38,7 @@ const GLYPHS = {
   grok: GrokGlyph,
   poke: PokeIcon,
   openclaw: OpenClawIcon,
+  hermes: HermesIcon,
   other: OtherGlyph,
 } satisfies Record<ConnectAppId, (props: GlyphProps) => ReactElement>;
 

@@ -673,6 +673,32 @@ describe("setup guides", () => {
     expect(byTestId("mcp-server-connect-url").textContent).toBe("https://abc.tunnel.example/mcp");
     expect(byTestId("mcp-server-connect-open").textContent).toBe("Open Claude");
     expect(document.querySelector('[data-testid="mcp-server-token-create"]')).toBeNull();
+    expect(byTestId("mcp-server-connect-docs").textContent).toBe("Claude MCP docs");
+  });
+
+  it("puts a new token into Hermes Agent's config.yaml entry and links its MCP docs", async () => {
+    const { model } = recordingModel();
+    mount(
+      <ConnectAppSteps
+        model={model}
+        status={fakeStatus()}
+        signInSupported
+        app={connectApp("hermes")}
+      />,
+    );
+    expect(document.body.textContent).toContain("Add the setup below to ~/.hermes/config.yaml.");
+
+    await press("mcp-server-token-create");
+    expect(byTestId("mcp-server-connect-snippet").textContent).toBe(
+      [
+        "mcp_servers:",
+        "  paseo:",
+        '    url: "http://127.0.0.1:6767/mcp"',
+        "    headers:",
+        '      Authorization: "Bearer pmcp_0123456789abcdef_secret"',
+      ].join("\n"),
+    );
+    expect(byTestId("mcp-server-connect-docs").textContent).toBe("Hermes Agent MCP docs");
   });
 
   it("tells the owner what Claude needs before it can connect", () => {

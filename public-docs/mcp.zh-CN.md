@@ -74,10 +74,10 @@ nav: MCP 参考
 
 ## 连接其他 MCP 客户端 {#connect-other-mcp-clients}
 
-MCP 服务器通过 HTTP 为 Paseo 之外的客户端提供相同的顶层工具，例如 Claude Code、Codex、Cursor 或脚本。它默认关闭。
+MCP 服务器通过 HTTP 为 Paseo 之外的客户端提供相同的顶层工具，例如 Claude Code、Codex、Cursor、Hermes Agent 或脚本。它默认关闭。
 
 1. 在应用中打开 **设置 → 主机 → MCP 服务器**，开启 **启用 MCP 服务器**。
-2. 选择 **连接客户端**，然后选择客户端。设置指南会显示 MCP URL 以及命令或配置项。开启 **Bearer 令牌** 时，它会创建令牌并自动填入。
+2. 选择 **连接客户端**，然后选择客户端。设置指南会显示 MCP URL、命令或配置项，以及该客户端自己的 MCP 文档链接。开启 **Bearer 令牌** 时，它会创建令牌并自动填入。
 
 服务器挂载在 daemon 的 HTTP 地址 `/mcp` 上（默认为 `http://127.0.0.1:6767/mcp`）。在 daemon 端口上，`/mcp/agents` 作为 `/mcp` 的别名提供相同的认证与工具，以兼容已有客户端配置。
 

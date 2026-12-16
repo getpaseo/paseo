@@ -118,10 +118,13 @@ const en = {
       "Bearer tokens and OAuth are off. Anyone who can reach this URL gets the default access.",
     message: "Message",
     open: "Open {{app}}",
+    docs: "{{app}} MCP docs",
     needsPublic: "{{app}} connects from the internet. Add a tunnel or a custom URL first.",
     needsSignIn: "{{app}} cannot send a token. Turn on OAuth first.",
     needsHostUpdate: "Update this host so {{app}} can sign in.",
     tokenSteps: {
+      hermes:
+        "Create a token below.\nAdd the setup below to ~/.hermes/config.yaml.\nIn Hermes, run /reload mcp or start a new session.",
       openclaw: "Create a token below.\nRun the command below to save Paseo with the token.",
       "claude-code": "Create a token below.\nRun the command below in a terminal.",
       codex:
@@ -131,6 +134,8 @@ const en = {
         "Create a token below.\nAdd a remote MCP server with the MCP URL, and send the token in the Authorization header as Bearer <token>.",
     },
     signInSteps: {
+      hermes:
+        "Add the setup below to ~/.hermes/config.yaml.\nRun hermes mcp login paseo in a terminal, then approve the sign-in in Paseo.\nIn Hermes, run /reload mcp or start a new session.",
       claude: "Choose Open Claude, then Add.\nChoose Connect, then approve the sign-in in Paseo.",
       chatgpt:
         "Copy the MCP URL, then choose Open ChatGPT.\nChoose +, then Add custom MCP server. Paste the URL and choose OAuth.\nCreate it as a plugin, install it, then approve the sign-in in Paseo.",
@@ -148,6 +153,8 @@ const en = {
         "Add a remote MCP server with the MCP URL.\nSign in when the app asks, then approve the sign-in in Paseo.",
     },
     noAuthSteps: {
+      hermes:
+        "Add the setup below to ~/.hermes/config.yaml.\nIn Hermes, run /reload mcp or start a new session.",
       openclaw: "Run the command below to save Paseo.",
       "claude-code": "Run the command below in a terminal.",
       codex: "Run the command below in a terminal.",
@@ -277,10 +284,13 @@ const ar: McpServerStrings = {
       "رموز Bearer وOAuth متوقفة. يحصل كل من يمكنه الوصول إلى هذا العنوان على صلاحية الوصول الافتراضية.",
     message: "الرسالة",
     open: "افتح {{app}}",
+    docs: "وثائق MCP في {{app}}",
     needsPublic: "يتصل {{app}} من الإنترنت. أضف نفقًا أو عنوان URL مخصّصًا أولًا.",
     needsSignIn: "لا يستطيع {{app}} إرسال رمز وصول. فعّل OAuth أولًا.",
     needsHostUpdate: "حدّث هذا المضيف ليتمكن {{app}} من تسجيل الدخول.",
     tokenSteps: {
+      hermes:
+        "أنشئ رمز وصول أدناه.\nأضف الإعداد أدناه إلى ~/.hermes/config.yaml.\nفي Hermes، شغّل /reload mcp أو ابدأ جلسة جديدة.",
       openclaw: "أنشئ رمز وصول أدناه.\nشغّل الأمر أدناه لحفظ Paseo مع الرمز.",
       "claude-code": "أنشئ رمز وصول أدناه.\nشغّل الأمر أدناه في الطرفية.",
       codex:
@@ -290,6 +300,8 @@ const ar: McpServerStrings = {
         "أنشئ رمز وصول أدناه.\nأضف خادم MCP بعيدًا باستخدام عنوان MCP، وأرسل الرمز في ترويسة Authorization بالشكل Bearer <token>.",
     },
     signInSteps: {
+      hermes:
+        "أضف الإعداد أدناه إلى ~/.hermes/config.yaml.\nشغّل hermes mcp login paseo في الطرفية، ثم وافق على تسجيل الدخول في Paseo.\nفي Hermes، شغّل /reload mcp أو ابدأ جلسة جديدة.",
       claude: "اختر «افتح Claude»، ثم Add.\nاختر Connect، ثم وافق على تسجيل الدخول في Paseo.",
       chatgpt:
         "انسخ عنوان URL لـ MCP، ثم اختر «افتح ChatGPT».\nاختر +، ثم Add custom MCP server. الصق عنوان URL واختر OAuth.\nأنشئه كإضافة وثبّته، ثم وافق على تسجيل الدخول في Paseo.",
@@ -307,6 +319,8 @@ const ar: McpServerStrings = {
         "أضف خادم MCP بعيدًا باستخدام عنوان URL لـ MCP.\nسجّل الدخول عندما يطلب التطبيق ذلك، ثم وافق على تسجيل الدخول في Paseo.",
     },
     noAuthSteps: {
+      hermes:
+        "أضف الإعداد أدناه إلى ~/.hermes/config.yaml.\nفي Hermes، شغّل /reload mcp أو ابدأ جلسة جديدة.",
       openclaw: "شغّل الأمر أدناه لحفظ Paseo.",
       "claude-code": "شغّل الأمر أدناه في الطرفية.",
       codex: "شغّل الأمر أدناه في الطرفية.",
@@ -435,11 +449,14 @@ const es: McpServerStrings = {
       "Los tokens Bearer y OAuth están desactivados. Cualquiera que llegue a esta URL obtiene el acceso predeterminado.",
     message: "Mensaje",
     open: "Abrir {{app}}",
+    docs: "Documentación de MCP de {{app}}",
     needsPublic:
       "{{app}} se conecta desde internet. Añade primero un túnel o una URL personalizada.",
     needsSignIn: "{{app}} no puede enviar un token. Activa OAuth primero.",
     needsHostUpdate: "Actualiza este host para que {{app}} pueda iniciar sesión.",
     tokenSteps: {
+      hermes:
+        "Crea un token abajo.\nAñade la configuración de abajo a ~/.hermes/config.yaml.\nEn Hermes, ejecuta /reload mcp o inicia una sesión nueva.",
       openclaw:
         "Crea un token abajo.\nEjecuta el comando de abajo para guardar Paseo con el token.",
       "claude-code": "Crea un token abajo.\nEjecuta el comando de abajo en una terminal.",
@@ -450,6 +467,8 @@ const es: McpServerStrings = {
         "Crea un token abajo.\nAñade un servidor MCP remoto con la URL de MCP y envía el token en el encabezado Authorization como Bearer <token>.",
     },
     signInSteps: {
+      hermes:
+        "Añade la configuración de abajo a ~/.hermes/config.yaml.\nEjecuta hermes mcp login paseo en una terminal y aprueba el inicio de sesión en Paseo.\nEn Hermes, ejecuta /reload mcp o inicia una sesión nueva.",
       claude:
         "Elige Abrir Claude y luego Add.\nElige Connect y aprueba el inicio de sesión en Paseo.",
       chatgpt:
@@ -468,6 +487,8 @@ const es: McpServerStrings = {
         "Añade un servidor MCP remoto con la URL de MCP.\nInicia sesión cuando la app lo pida y aprueba el inicio de sesión en Paseo.",
     },
     noAuthSteps: {
+      hermes:
+        "Añade la configuración de abajo a ~/.hermes/config.yaml.\nEn Hermes, ejecuta /reload mcp o inicia una sesión nueva.",
       openclaw: "Ejecuta el comando de abajo para guardar Paseo.",
       "claude-code": "Ejecuta el comando de abajo en una terminal.",
       codex: "Ejecuta el comando de abajo en una terminal.",
@@ -599,11 +620,14 @@ const fr: McpServerStrings = {
       "Les jetons Bearer et OAuth sont désactivés. Toute personne qui peut joindre cette URL obtient l'accès par défaut.",
     message: "Message",
     open: "Ouvrir {{app}}",
+    docs: "Documentation MCP de {{app}}",
     needsPublic:
       "{{app}} se connecte depuis Internet. Ajoutez d'abord un tunnel ou une URL personnalisée.",
     needsSignIn: "{{app}} ne peut pas envoyer de jeton. Activez d'abord OAuth.",
     needsHostUpdate: "Mettez à jour cet hôte pour que {{app}} puisse se connecter.",
     tokenSteps: {
+      hermes:
+        "Créez un jeton ci-dessous.\nAjoutez la configuration ci-dessous à ~/.hermes/config.yaml.\nDans Hermes, exécutez /reload mcp ou démarrez une nouvelle session.",
       openclaw:
         "Créez un jeton ci-dessous.\nExécutez la commande ci-dessous pour enregistrer Paseo avec le jeton.",
       "claude-code":
@@ -616,6 +640,8 @@ const fr: McpServerStrings = {
         "Créez un jeton ci-dessous.\nAjoutez un serveur MCP distant avec l'URL MCP et envoyez le jeton dans l'en-tête Authorization sous la forme Bearer <token>.",
     },
     signInSteps: {
+      hermes:
+        "Ajoutez la configuration ci-dessous à ~/.hermes/config.yaml.\nExécutez hermes mcp login paseo dans un terminal, puis approuvez la connexion dans Paseo.\nDans Hermes, exécutez /reload mcp ou démarrez une nouvelle session.",
       claude:
         "Choisissez Ouvrir Claude, puis Add.\nChoisissez Connect, puis approuvez la connexion dans Paseo.",
       chatgpt:
@@ -634,6 +660,8 @@ const fr: McpServerStrings = {
         "Ajoutez un serveur MCP distant avec l’URL MCP.\nConnectez-vous quand l’app le demande, puis approuvez la connexion dans Paseo.",
     },
     noAuthSteps: {
+      hermes:
+        "Ajoutez la configuration ci-dessous à ~/.hermes/config.yaml.\nDans Hermes, exécutez /reload mcp ou démarrez une nouvelle session.",
       openclaw: "Exécutez la commande ci-dessous pour enregistrer Paseo.",
       "claude-code": "Exécutez la commande ci-dessous dans un terminal.",
       codex: "Exécutez la commande ci-dessous dans un terminal.",
@@ -763,11 +791,14 @@ const ja: McpServerStrings = {
       "Bearer トークンと OAuth はオフです。この URL に到達できる誰もが既定のアクセス権を得ます。",
     message: "メッセージ",
     open: "{{app}} を開く",
+    docs: "{{app}} の MCP ドキュメント",
     needsPublic:
       "{{app}} はインターネットから接続します。先にトンネルかカスタム URL を追加してください。",
     needsSignIn: "{{app}} はトークンを送れません。先に OAuth をオンにしてください。",
     needsHostUpdate: "{{app}} がサインインできるように、このホストを更新してください。",
     tokenSteps: {
+      hermes:
+        "下でトークンを作成します。\n下のセットアップを ~/.hermes/config.yaml に追加します。\nHermes で /reload mcp を実行するか、新しいセッションを開始します。",
       openclaw:
         "下でトークンを作成します。\n下のコマンドを実行して、トークン付きで Paseo を保存します。",
       "claude-code": "下でトークンを作成します。\n下のコマンドをターミナルで実行します。",
@@ -778,6 +809,8 @@ const ja: McpServerStrings = {
         "下でトークンを作成します。\nMCP URL でリモート MCP サーバーを追加し、Authorization ヘッダーで Bearer <token> としてトークンを送信します。",
     },
     signInSteps: {
+      hermes:
+        "下のセットアップを ~/.hermes/config.yaml に追加します。\nターミナルで hermes mcp login paseo を実行し、Paseo でサインインを承認します。\nHermes で /reload mcp を実行するか、新しいセッションを開始します。",
       claude:
         "「Claude を開く」を選び、Add を選びます。\nConnect を選び、Paseo でサインインを承認します。",
       chatgpt:
@@ -796,6 +829,8 @@ const ja: McpServerStrings = {
         "MCP URL でリモート MCP サーバーを追加します。\nアプリに求められたらサインインし、Paseo でサインインを承認します。",
     },
     noAuthSteps: {
+      hermes:
+        "下のセットアップを ~/.hermes/config.yaml に追加します。\nHermes で /reload mcp を実行するか、新しいセッションを開始します。",
       openclaw: "下のコマンドを実行して Paseo を保存します。",
       "claude-code": "下のコマンドをターミナルで実行します。",
       codex: "下のコマンドをターミナルで実行します。",
@@ -923,10 +958,13 @@ const ko: McpServerStrings = {
       "Bearer 토큰과 OAuth가 꺼져 있습니다. 이 URL에 접근할 수 있는 누구나 기본 접근 권한을 받습니다.",
     message: "메시지",
     open: "{{app}} 열기",
+    docs: "{{app}} MCP 문서",
     needsPublic: "{{app}}은(는) 인터넷에서 연결합니다. 먼저 터널이나 사용자 지정 URL을 추가하세요.",
     needsSignIn: "{{app}}은(는) 토큰을 보낼 수 없습니다. 먼저 OAuth를 켜세요.",
     needsHostUpdate: "{{app}}이(가) 로그인할 수 있도록 이 호스트를 업데이트하세요.",
     tokenSteps: {
+      hermes:
+        "아래에서 토큰을 만드세요.\n아래 설정을 ~/.hermes/config.yaml에 추가하세요.\nHermes에서 /reload mcp를 실행하거나 새 세션을 시작하세요.",
       openclaw: "아래에서 토큰을 만듭니다.\n아래 명령을 실행해 토큰과 함께 Paseo를 저장합니다.",
       "claude-code": "아래에서 토큰을 만드세요.\n아래 명령을 터미널에서 실행하세요.",
       codex:
@@ -936,6 +974,8 @@ const ko: McpServerStrings = {
         "아래에서 토큰을 만듭니다.\nMCP URL로 원격 MCP 서버를 추가하고 Authorization 헤더에 Bearer <token> 형식으로 토큰을 보냅니다.",
     },
     signInSteps: {
+      hermes:
+        "아래 설정을 ~/.hermes/config.yaml에 추가하세요.\n터미널에서 hermes mcp login paseo를 실행한 다음 Paseo에서 로그인을 승인하세요.\nHermes에서 /reload mcp를 실행하거나 새 세션을 시작하세요.",
       claude:
         "Claude 열기를 선택한 다음 Add를 선택하세요.\nConnect를 선택한 다음 Paseo에서 로그인을 승인하세요.",
       chatgpt:
@@ -954,6 +994,8 @@ const ko: McpServerStrings = {
         "MCP URL로 원격 MCP 서버를 추가하세요.\n앱이 요청하면 로그인한 다음 Paseo에서 로그인을 승인하세요.",
     },
     noAuthSteps: {
+      hermes:
+        "아래 설정을 ~/.hermes/config.yaml에 추가하세요.\nHermes에서 /reload mcp를 실행하거나 새 세션을 시작하세요.",
       openclaw: "아래 명령을 실행해 Paseo를 저장합니다.",
       "claude-code": "아래 명령을 터미널에서 실행하세요.",
       codex: "아래 명령을 터미널에서 실행합니다.",
@@ -1083,11 +1125,14 @@ const ptBR: McpServerStrings = {
       "Os tokens Bearer e o OAuth estão desativados. Qualquer pessoa que alcance esta URL recebe o acesso padrão.",
     message: "Mensagem",
     open: "Abrir {{app}}",
+    docs: "Documentação de MCP do {{app}}",
     needsPublic:
       "{{app}} se conecta pela internet. Adicione um túnel ou uma URL personalizada primeiro.",
     needsSignIn: "{{app}} não consegue enviar um token. Ative o OAuth primeiro.",
     needsHostUpdate: "Atualize este host para que {{app}} possa fazer login.",
     tokenSteps: {
+      hermes:
+        "Crie um token abaixo.\nAdicione a configuração abaixo em ~/.hermes/config.yaml.\nNo Hermes, execute /reload mcp ou inicie uma nova sessão.",
       openclaw: "Crie um token abaixo.\nExecute o comando abaixo para salvar o Paseo com o token.",
       "claude-code": "Crie um token abaixo.\nExecute o comando abaixo em um terminal.",
       codex:
@@ -1097,6 +1142,8 @@ const ptBR: McpServerStrings = {
         "Crie um token abaixo.\nAdicione um servidor MCP remoto com a URL de MCP e envie o token no cabeçalho Authorization como Bearer <token>.",
     },
     signInSteps: {
+      hermes:
+        "Adicione a configuração abaixo em ~/.hermes/config.yaml.\nExecute hermes mcp login paseo em um terminal e aprove o login no Paseo.\nNo Hermes, execute /reload mcp ou inicie uma nova sessão.",
       claude: "Escolha Abrir Claude e depois Add.\nEscolha Connect e aprove o login no Paseo.",
       chatgpt:
         "Copie a URL do MCP e escolha Abrir ChatGPT.\nEscolha + e depois Add custom MCP server. Cole a URL e escolha OAuth.\nCrie-o como plugin, instale-o e aprove o login no Paseo.",
@@ -1114,6 +1161,8 @@ const ptBR: McpServerStrings = {
         "Adicione um servidor MCP remoto com a URL do MCP.\nFaça login quando o app pedir e aprove o login no Paseo.",
     },
     noAuthSteps: {
+      hermes:
+        "Adicione a configuração abaixo em ~/.hermes/config.yaml.\nNo Hermes, execute /reload mcp ou inicie uma nova sessão.",
       openclaw: "Execute o comando abaixo para salvar o Paseo.",
       "claude-code": "Execute o comando abaixo em um terminal.",
       codex: "Execute o comando abaixo em um terminal.",
@@ -1245,10 +1294,13 @@ const ru: McpServerStrings = {
       "Bearer-токены и OAuth выключены. Любой, кто может обратиться к этому URL, получает доступ по умолчанию.",
     message: "Сообщение",
     open: "Открыть {{app}}",
+    docs: "Документация MCP для {{app}}",
     needsPublic: "{{app}} подключается из интернета. Сначала добавьте туннель или свой URL.",
     needsSignIn: "{{app}} не может отправить токен. Сначала включите OAuth.",
     needsHostUpdate: "Обновите этот хост, чтобы {{app}} мог войти.",
     tokenSteps: {
+      hermes:
+        "Создайте токен ниже.\nДобавьте настройку ниже в ~/.hermes/config.yaml.\nВ Hermes выполните /reload mcp или начните новый сеанс.",
       openclaw: "Создайте токен ниже.\nВыполните команду ниже, чтобы сохранить Paseo с токеном.",
       "claude-code": "Создайте токен ниже.\nВыполните команду ниже в терминале.",
       codex:
@@ -1258,6 +1310,8 @@ const ru: McpServerStrings = {
         "Создайте токен ниже.\nДобавьте удалённый MCP-сервер с URL MCP и отправляйте токен в заголовке Authorization в виде Bearer <token>.",
     },
     signInSteps: {
+      hermes:
+        "Добавьте настройку ниже в ~/.hermes/config.yaml.\nВыполните hermes mcp login paseo в терминале, затем подтвердите вход в Paseo.\nВ Hermes выполните /reload mcp или начните новый сеанс.",
       claude:
         "Выберите «Открыть Claude», затем «Add».\nВыберите «Connect», затем подтвердите вход в Paseo.",
       chatgpt:
@@ -1276,6 +1330,8 @@ const ru: McpServerStrings = {
         "Добавьте удалённый MCP-сервер с URL MCP.\nВойдите, когда приложение попросит, затем подтвердите вход в Paseo.",
     },
     noAuthSteps: {
+      hermes:
+        "Добавьте настройку ниже в ~/.hermes/config.yaml.\nВ Hermes выполните /reload mcp или начните новый сеанс.",
       openclaw: "Выполните команду ниже, чтобы сохранить Paseo.",
       "claude-code": "Выполните команду ниже в терминале.",
       codex: "Выполните команду ниже в терминале.",
@@ -1402,10 +1458,13 @@ const zhCN: McpServerStrings = {
     noAuthNotice: "Bearer 令牌和 OAuth 已关闭。任何能访问此 URL 的人都会获得默认访问权限。",
     message: "消息",
     open: "打开 {{app}}",
+    docs: "{{app}} MCP 文档",
     needsPublic: "{{app}} 从互联网连接。请先添加隧道或自定义 URL。",
     needsSignIn: "{{app}} 无法发送令牌。请先开启 OAuth。",
     needsHostUpdate: "请更新此主机，以便 {{app}} 可以登录。",
     tokenSteps: {
+      hermes:
+        "在下方创建令牌。\n将下方配置添加到 ~/.hermes/config.yaml。\n在 Hermes 中运行 /reload mcp，或开始新会话。",
       openclaw: "在下方创建令牌。\n运行下方命令，带令牌保存 Paseo。",
       "claude-code": "在下方创建令牌。\n在终端中运行下方命令。",
       codex:
@@ -1415,6 +1474,8 @@ const zhCN: McpServerStrings = {
         "在下方创建令牌。\n使用 MCP URL 添加远程 MCP 服务器，并在 Authorization 请求头中以 Bearer <token> 发送令牌。",
     },
     signInSteps: {
+      hermes:
+        "将下方配置添加到 ~/.hermes/config.yaml。\n在终端运行 hermes mcp login paseo，然后在 Paseo 中批准登录。\n在 Hermes 中运行 /reload mcp，或开始新会话。",
       claude: "选择“打开 Claude”，然后选择 Add。\n选择 Connect，然后在 Paseo 中批准登录。",
       chatgpt:
         "复制 MCP URL，然后选择“打开 ChatGPT”。\n选择 +，然后选择 Add custom MCP server。粘贴 URL 并选择 OAuth。\n将其创建为插件并安装，然后在 Paseo 中批准登录。",
@@ -1430,6 +1491,8 @@ const zhCN: McpServerStrings = {
       other: "使用 MCP URL 添加远程 MCP 服务器。\n在应用提示时登录，然后在 Paseo 中批准登录。",
     },
     noAuthSteps: {
+      hermes:
+        "将下方配置添加到 ~/.hermes/config.yaml。\n在 Hermes 中运行 /reload mcp，或开始新会话。",
       openclaw: "运行下方命令保存 Paseo。",
       "claude-code": "在终端中运行下方命令。",
       codex: "在终端中运行下方命令。",

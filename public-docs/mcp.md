@@ -82,10 +82,10 @@ that can access the host through a shell.
 
 ## Connect other MCP clients
 
-The MCP Server gives clients outside Paseo, such as Claude Code, Codex, Cursor, or a script, the same top-level tools over HTTP. It is off by default.
+The MCP Server gives clients outside Paseo, such as Claude Code, Codex, Cursor, Hermes Agent, or a script, the same top-level tools over HTTP. It is off by default.
 
 1. In the app, open **Settings → Host → MCP Server** and turn on **Enable MCP Server**.
-2. Choose **Connect a client**, then pick the client. The guide shows the MCP URL and the command or config entry. With **Bearer tokens** on, it creates a token and fills it in.
+2. Choose **Connect a client**, then pick the client. The guide shows the MCP URL, the command or config entry, and a link to the client's own MCP docs. With **Bearer tokens** on, it creates a token and fills it in.
 
 The server mounts on the daemon's HTTP address at `/mcp` (`http://127.0.0.1:6767/mcp` by default). On the daemon port, `/mcp/agents` aliases `/mcp` with the same authentication and tools for existing client configurations.
 
