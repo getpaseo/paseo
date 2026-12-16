@@ -8,6 +8,7 @@ import {
   BOT_SKILLS_PROMPT_MARKER,
   botPromptMarker,
   buildBotSkillsPrompt,
+  resolveBundledSkillsDir,
   resolveSessionBotProfile,
   withBotSkills,
 } from "./bot-runtime.js";
@@ -212,5 +213,16 @@ describe("buildBotSkillsPrompt", () => {
     expect(appendBotSkillsPrompt(["one"], prompt)).toEqual(["one", prompt]);
     expect(appendBotSkillsPrompt(undefined, prompt)).toEqual([prompt]);
     expect(appendBotSkillsPrompt(undefined, null)).toBeUndefined();
+  });
+
+  test("resolves bundled skills directory from module or cwd candidates", async () => {
+    const found = await resolveBundledSkillsDir(
+      "file:///repo/packages/server/src/server/agent/bot-runtime.ts",
+      {
+        cwd: "/repo",
+        exists: async (file) => file === "/repo/skills/video-studio/SKILL.md",
+      },
+    );
+    expect(found).toBe("/repo/skills");
   });
 });

@@ -1,3 +1,7 @@
+import { promises as fsPromises } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
@@ -65,7 +69,7 @@ export function withBotSkills<T extends Record<string, JsonValue>>(
 export interface BotSkillsPromptInput {
   profile: AgentProfile | null | undefined;
   /** Where the bundled playbooks live; their `SKILL.md` files are named from here. */
-  skillsDir: string | null;
+  skillsDir?: string | null;
   /**
    * False when another prompt already names the `video-studio` playbook, so the Bot lists only
    * the remaining skills.
@@ -73,6 +77,69 @@ export interface BotSkillsPromptInput {
   includeStudioSkill: boolean;
   /** Instructions already appended for this session open. */
   appendSystemPrompt?: readonly string[];
+}
+
+function resolveModuleDir(moduleUrl?: string): string | null {
+  if (typeof moduleUrl === "string" && moduleUrl.length > 0) {
+    if (moduleUrl.startsWith("file:")) {
+      try {
+        return path.dirname(fileURLToPath(moduleUrl));
+      } catch {
+        return null;
+      }
+    }
+    return path.dirname(moduleUrl);
+  }
+  if (typeof __dirname === "string" && __dirname.length > 0) {
+    return __dirname;
+  }
+  return null;
+}
+
+/** Resolves the bundled `skills/` directory next to the server build or repo checkout. */
+export async function resolveBundledSkillsDir(
+  moduleUrl: string = import.meta.url,
+  options: {
+    env?: NodeJS.ProcessEnv;
+    exists?: (file: string) => Promise<boolean>;
+    cwd?: string;
+  } = {},
+): Promise<string | null> {
+  const moduleDir = resolveModuleDir(moduleUrl);
+  const env = options.env ?? process.env;
+  const exists =
+    options.exists ??
+    (async (file: string) => {
+      try {
+        await fsPromises.access(file);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  const cwd = options.cwd ?? process.cwd();
+  const rawHome = env.PASEO_HOME ?? "~/.paseo";
+  const paseoHome = rawHome.startsWith("~") ? path.join(os.homedir(), rawHome.slice(1)) : rawHome;
+  const candidates = [
+    ...(moduleDir
+      ? [
+          path.resolve(moduleDir, "..", "..", "skills"),
+          path.resolve(moduleDir, "..", "..", "..", "skills"),
+          path.resolve(moduleDir, "..", "..", "..", "..", "skills"),
+        ]
+      : []),
+    path.resolve(cwd, "skills"),
+    path.resolve(cwd, "..", "..", "skills"),
+    path.resolve(cwd, "dist", "server", "skills"),
+    path.resolve(cwd, "packages", "server", "dist", "server", "skills"),
+    path.join(paseoHome, "skills"),
+  ];
+  for (const candidate of candidates) {
+    if (await exists(path.join(candidate, "video-studio", "SKILL.md"))) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 /**
@@ -89,7 +156,12 @@ export function buildBotSkillsPrompt(input: BotSkillsPromptInput): string | null
   if (skills.length === 0 && instructions.length === 0) return null;
   const marker = botPromptMarker(profile.name);
   if (input.appendSystemPrompt?.some((entry) => entry.includes(marker))) return null;
-  return renderBotSkillsPrompt({ profile, skills, instructions, skillsDir: input.skillsDir });
+  return renderBotSkillsPrompt({
+    profile,
+    skills,
+    instructions,
+    skillsDir: input.skillsDir ?? null,
+  });
 }
 
 export function botPromptMarker(profileName: string): string {

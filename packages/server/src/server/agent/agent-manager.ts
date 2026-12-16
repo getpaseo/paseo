@@ -165,6 +165,7 @@ import {
   appendBotSkillsPrompt,
   applyBotToolGroupsPolicy,
   buildBotSkillsPrompt,
+  resolveBundledSkillsDir,
   resolveSessionBotProfile,
   withBotSkills,
 } from "./bot-runtime.js";
@@ -9390,15 +9391,17 @@ export class AgentManager {
    * Adds the Bot's own skills after what plugins appended. A plugin prompt that already names a
    * playbook stays the only one that does, and a session re-opened with the Bot prompt keeps it.
    */
-  private appendBotSkillsPrompt(
+  private async appendBotSkillsPrompt(
     pluginPrompts: readonly string[] | undefined,
     botProfile: AgentProfile | null,
-  ): string[] | undefined {
+  ): Promise<string[] | undefined> {
+    if (!botProfile) return pluginPrompts ? [...pluginPrompts] : undefined;
+    const skillsDir = await resolveBundledSkillsDir();
     return appendBotSkillsPrompt(
       pluginPrompts,
       buildBotSkillsPrompt({
         profile: botProfile,
-        skillsDir: null,
+        skillsDir,
         // The Video Studio plugin names its own playbooks; this prompt lists only the rest.
         includeStudioSkill: false,
         appendSystemPrompt: pluginPrompts,
@@ -9521,7 +9524,10 @@ export class AgentManager {
       env = transformed.env;
       wrap = transformed.wrap;
       if (toolSupport.isInteractive) {
-        appendSystemPrompt = this.appendBotSkillsPrompt(transformed.appendSystemPrompt, botProfile);
+        appendSystemPrompt = await this.appendBotSkillsPrompt(
+          transformed.appendSystemPrompt,
+          botProfile,
+        );
         mcpServers = transformed.mcpServers;
         mcpServerOwners = transformed.mcpServerOwners;
       }
