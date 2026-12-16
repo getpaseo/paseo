@@ -335,6 +335,7 @@ export function runPluginClientBundle(
   function addSidebarItem(
     section: PluginSidebarSection,
     contribution: PluginSidebarItemContribution,
+    presentation?: "icon",
   ): PluginCleanup {
     const ids = sidebarItemIds[section];
     const normalizedId = requireId(contribution.id, `sidebar ${section} item id`);
@@ -348,7 +349,7 @@ export function runPluginClientBundle(
     ids.add(normalizedId);
     return register(
       collector.sidebarItems[section],
-      { id: normalizedId, title, Component: contribution.Component },
+      { id: normalizedId, title, Component: contribution.Component, presentation },
       () => ids.delete(normalizedId),
     );
   }
@@ -513,6 +514,9 @@ export function runPluginClientBundle(
     },
     addSidebarHeaderItem(contribution: PluginSidebarItemContribution) {
       return addSidebarItem("header", contribution);
+    },
+    addSidebarFooterIcon(contribution: PluginSidebarItemContribution) {
+      return addSidebarItem("footer", contribution, "icon");
     },
     addSidebarFooterItem(contribution: PluginSidebarItemContribution) {
       return addSidebarItem("footer", contribution);

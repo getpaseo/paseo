@@ -33,16 +33,22 @@ function pluginItems(section: SidebarSection): Holding<PluginSidebarNavItem> {
   };
 }
 
-function everyItem<Section extends SidebarSection>(
-  section: Section,
-): Holding<SidebarNavItem<Section>> {
-  return {
-    section,
-    holds: (item): item is SidebarNavItem<Section> =>
-      item.kind === "plugin" || isBuiltinSidebarItemId(section, item.id),
-    ordered: true,
-  };
+function isFooterIcon(item: SidebarNavItem): boolean {
+  return item.kind === "plugin" && item.group.kind === "item" && item.group.presentation === "icon";
 }
+
+const footerRows: Holding<SidebarNavItem<"footer">> = {
+  section: "footer",
+  holds: (item): item is SidebarNavItem<"footer"> =>
+    !isFooterIcon(item) && (item.kind === "plugin" || isBuiltinSidebarItemId("footer", item.id)),
+  ordered: true,
+};
+
+const footerIcons: Holding<PluginSidebarNavItem> = {
+  section: "footer",
+  holds: (item): item is PluginSidebarNavItem => isFooterIcon(item),
+  ordered: true,
+};
 
 interface PlaceDefinition {
   /** Translation keys for the place's name and what it is for. */
@@ -77,7 +83,7 @@ const ARRANGEMENTS = {
     footer: {
       title: "settings.appearance.sidebar.footer.title",
       info: "settings.appearance.sidebar.footer.description",
-      holdings: [everyItem("footer")],
+      holdings: [footerRows, footerIcons],
     },
   },
 } as const satisfies Record<SidebarLayout, Record<string, PlaceDefinition>>;

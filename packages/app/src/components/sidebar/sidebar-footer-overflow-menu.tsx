@@ -1,4 +1,7 @@
-import { useCallback, useMemo, useState, type ReactElement } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactElement } from "react";
+import type { View } from "react-native";
+import { PluginSidebarItem } from "@/plugins/sidebar-items";
+import type { PluginSidebarNavItem } from "@/sidebar-nav";
 import { useTranslation } from "react-i18next";
 import Archive from "lucide-react-native/icons/archive";
 import ChevronUp from "lucide-react-native/icons/chevron-up";
@@ -53,6 +56,8 @@ const HELP_PAGE_ID = "help";
 export interface SidebarFooterOverflowMenuProps {
   /** The footer actions that did not fit in the row, in row order. */
   actions: readonly SidebarFooterAction[];
+  pluginItems: readonly PluginSidebarNavItem[];
+  onBeforePluginNavigate?: () => void;
   labels: {
     addProject: string;
     archived: string;
@@ -77,6 +82,8 @@ export interface SidebarFooterOverflowMenuProps {
  */
 export function SidebarFooterOverflowMenu({
   actions,
+  pluginItems,
+  onBeforePluginNavigate,
   labels,
   onAddProject,
   onArchived,
@@ -88,6 +95,11 @@ export function SidebarFooterOverflowMenu({
 }: SidebarFooterOverflowMenuProps): ReactElement {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const triggerRef = useRef<View | null>(null);
+  const beforePluginNavigate = useCallback(() => {
+    setOpen(false);
+    onBeforePluginNavigate?.();
+  }, [onBeforePluginNavigate]);
   const openUsage = useOpenSidebarUsage();
   const newAgentKeys = useShortcutKeys("paseo/project.open");
   const settingsKeys = useShortcutKeys("paseo/settings.toggle");
@@ -209,6 +221,7 @@ export function SidebarFooterOverflowMenu({
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <SidebarFooterMenuTrigger
+        buttonRef={triggerRef}
         icon={ChevronUp}
         label={t("sidebar.actions.moreActions")}
         menuOpen={open}
@@ -224,6 +237,16 @@ export function SidebarFooterOverflowMenu({
         testID="sidebar-footer-overflow-menu"
       >
         {actions.map(renderAction)}
+        {pluginItems.map((item) => (
+          <PluginSidebarItem
+            key={item.key}
+            group={item.group}
+            section="footer"
+            presentation="menu"
+            fallbackAnchorRef={triggerRef}
+            onBeforeNavigate={beforePluginNavigate}
+          />
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   );

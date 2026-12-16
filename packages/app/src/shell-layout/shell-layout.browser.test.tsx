@@ -1,3 +1,6 @@
+import { router } from "expo-router";
+import { pluginRegistry } from "@/plugins/registry";
+import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -8,8 +11,9 @@ import { Dimensions, Text, View } from "react-native";
 import { Gesture, GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { FloatingHeaderLayout } from "@/components/floating-header";
+import appPackage from "../../package.json";
 import { LeftSidebar, SidebarFooter } from "@/components/left-sidebar";
 import { EditingTextInput } from "@/components/ui/text-input";
 import { SidebarModelProvider } from "@/components/sidebar/workspaces";
@@ -133,21 +137,38 @@ const FOOTER_TEST_INTENT = makeIntent({
   leadingUsageItemShown: false,
 });
 
-function SidebarFooterHarness({ queryClient }: { queryClient: QueryClient }) {
+function SidebarFooterHarness({
+  queryClient,
+  intent = FOOTER_TEST_INTENT,
+}: {
+  queryClient: QueryClient;
+  intent?: ShellIntent;
+}) {
+  const harnessStyle = useMemo(
+    () => ({
+      width: intent.leadingPreferredWidth,
+      height: 384,
+      justifyContent: "flex-end" as const,
+      backgroundColor: "#f8f8f8",
+    }),
+    [intent.leadingPreferredWidth],
+  );
   return (
     <TabRailProviders queryClient={queryClient}>
       <ViewportProvider>
-        <ShellLayoutProvider intent={FOOTER_TEST_INTENT} reconcileOverlayStore={false}>
-          <SidebarFooter
-            handleOpenProject={NOOP}
-            handleSchedules={NOOP}
-            handleArchived={NOOP}
-            handleSettings={NOOP}
-            labels={FOOTER_LABELS}
-            handleAddHost={NOOP}
-            handleManageHosts={NOOP}
-            handleOpenHostSettings={NOOP}
-          />
+        <ShellLayoutProvider intent={intent} reconcileOverlayStore={false}>
+          <View testID="footer-harness" style={harnessStyle}>
+            <SidebarFooter
+              handleOpenProject={NOOP}
+              handleSchedules={NOOP}
+              handleArchived={NOOP}
+              handleSettings={NOOP}
+              labels={FOOTER_LABELS}
+              handleAddHost={NOOP}
+              handleManageHosts={NOOP}
+              handleOpenHostSettings={NOOP}
+            />
+          </View>
         </ShellLayoutProvider>
       </ViewportProvider>
     </TabRailProviders>
@@ -349,6 +370,85 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     expect(container.querySelector('[data-testid="sidebar-settings"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sidebar-usage-icon"]')).toBeNull();
     expect(container.querySelector('[data-testid="sidebar-help"]')).toBeNull();
+  });
+
+  it("renders synthetic footer icons from the plugin catalog and opens an overflow action by keyboard", async () => {
+    await setBrowserViewport(1000, 700);
+    const host = "sample-host";
+    const plugin = "sample-footer";
+    const queryClient = new QueryClient();
+    const push = vi.spyOn(router, "push").mockImplementation(NOOP);
+    const bundle = `(function(require) {
+      const React = require("react");
+      const ui = require("@getpaseo/plugin/client/ui");
+      return { default: function(client) {
+        client.addScreen({ id: "details", title: "Details", Component() { return null; } });
+        const items = [
+          ["inbox", "Review queue", "Inbox", { text: "3", accessibilityLabel: "3 pending items" }],
+          ["environment", "Quick tools", "SlidersHorizontal"],
+        ];
+        const cleanups = items.map(([id, title, icon, badge]) =>
+          client.addSidebarFooterIcon({ id, title, Component({ openScreen }) {
+            return React.createElement(ui.SidebarFooterIcon, {
+              icon, badge, onPress: () => openScreen({ screenId: "details" }),
+            });
+          } }),
+        );
+        return () => cleanups.forEach((cleanup) => cleanup());
+      } };
+    })`;
+    try {
+      await act(async () => {
+        pluginExecutionApprovals.setDecision(host, plugin, "approved");
+        pluginRegistry.installCatalog(
+          host,
+          [
+            {
+              id: plugin,
+              clientBundle: bundle,
+              requirements: { paseo: `>=${appPackage.version}` },
+            },
+          ],
+          { audio: { play: async () => 0 } },
+        );
+        root.render(<SidebarFooterHarness queryClient={queryClient} />);
+      });
+      const inbox = page.getByRole("button", { name: "Review queue, 3 pending items" });
+      await expect.element(inbox).toBeVisible();
+      const screenshotDir = (import.meta as { env?: Record<string, string> }).env
+        ?.VITE_FOOTER_QA_SCREENSHOT_DIR;
+      if (screenshotDir) {
+        const wideIntent = makeIntent({ leadingPreferredWidth: 320, leadingUsageItemShown: true });
+        await act(async () =>
+          root.render(<SidebarFooterHarness queryClient={queryClient} intent={wideIntent} />),
+        );
+        await expect.element(page.getByRole("button", { name: "Quick tools" })).toBeVisible();
+        await page
+          .getByTestId("sidebar-footer")
+          .screenshot({ path: `${screenshotDir}/footer-inline.png` });
+        await act(async () => root.render(<SidebarFooterHarness queryClient={queryClient} />));
+      }
+      const overflow = page.getByTestId("sidebar-footer-overflow");
+      await overflow.click();
+      const environment = page.getByRole("menuitem", { name: "Quick tools" });
+      await expect.element(environment).toBeVisible();
+      if (screenshotDir) {
+        await page.screenshot({ path: `${screenshotDir}/footer-overflow.png` });
+      }
+      (environment.element() as HTMLElement).focus();
+      await userEvent.keyboard("{Enter}");
+      expect(push).toHaveBeenCalledWith(
+        expect.stringContaining("/h/sample-host/plugin/sample-footer/surface/details"),
+      );
+      await expect.element(environment).not.toBeInTheDocument();
+    } finally {
+      await act(async () => {
+        pluginRegistry.removeHost(host);
+        pluginExecutionApprovals.clearHost(host);
+      });
+      push.mockRestore();
+      queryClient.clear();
+    }
   });
 
   it("mounts FloatingHeaderLayout with deterministic Frame-1 topOverlayInset (never bounces from 0)", async () => {

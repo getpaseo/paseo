@@ -1269,12 +1269,16 @@ screen with other params shows the new params.
 
 ### Sidebar items
 
-`addSidebarHeaderItem` adds a row to the list at the top of the sidebar. `addSidebarFooterItem`
-adds a row to the footer, between **Add project** and the footer's icon row. The icon row is fixed;
-plugins can't add to it. Both take `{ id, title, Component }`. `title` labels the item in
-Settings > Sidebar, where users reorder and hide items, and is the default label and accessibility
-label of `SidebarRow`. Settings shows a generic plugin icon for these items; a row from the
-deprecated `addSidebarItem` keeps its registered icon.
+`addSidebarHeaderItem` adds a row at the top of the sidebar. `addSidebarFooterItem` adds a row
+above the footer icon line. `addSidebarFooterIcon` adds an action to that line. All three take
+`{ id, title, Component }` and return a cleanup function. The title labels the item in
+Settings > Sidebar, where users reorder and hide items.
+
+Render a footer icon with `SidebarFooterIcon` from `@getpaseo/plugin/client/ui`. Pass a Lucide
+name as `icon`, an `onPress` callback, and optionally `active` and `badge: { text, accessibilityLabel }`.
+The localized registration title labels the button and its tooltip. On phones the action appears
+in the sidebar's More menu. On wide layouts it moves into overflow when the icon line runs out of room.
+Detect `client.addSidebarFooterIcon` before registering and keep a header row as a fallback on older clients.
 
 With the plugin on several hosts, an item renders from the host of the screen the app shows. Off a
 host's screens, it uses the host last picked in one of the plugin's screens or last opened from one

@@ -34,7 +34,11 @@ interface PluginSidebarGroupBase {
  * `addSidebarItem` row: the app draws it with its registered icon and it opens its sidebar route.
  */
 export type PluginSidebarGroup =
-  | (PluginSidebarGroupBase & { kind: "item"; targets: PluginSidebarTarget[] })
+  | (PluginSidebarGroupBase & {
+      kind: "item";
+      presentation?: "icon";
+      targets: PluginSidebarTarget[];
+    })
   | (PluginSidebarGroupBase & {
       kind: "legacy";
       icon: PluginIcon;
@@ -77,6 +81,7 @@ export function groupPluginSidebarItems(
       else if (!existing) {
         groups.set(key, {
           kind: "item",
+          presentation: item.presentation,
           key,
           pluginId: plugin.id,
           contributionId: item.id,

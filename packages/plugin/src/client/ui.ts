@@ -196,6 +196,15 @@ export interface SidebarRowProps {
 }
 /** A sidebar navigation row. Render it from a sidebar item's `Component`. */
 export declare const SidebarRow: ComponentType<SidebarRowProps>;
+export interface SidebarFooterIconProps {
+  /** A Lucide icon name. */
+  icon: string;
+  active?: boolean;
+  onPress(): void;
+  badge?: { text: string; accessibilityLabel: string };
+}
+/** The action for an addSidebarFooterIcon contribution. Uses its localized title. */
+export declare const SidebarFooterIcon: ComponentType<SidebarFooterIconProps>;
 /** A line between groups of rows. Render it from a sidebar item's `Component`. */
 export declare const SidebarSeparator: ComponentType;
 

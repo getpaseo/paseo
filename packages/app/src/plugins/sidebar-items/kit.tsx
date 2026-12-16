@@ -117,6 +117,7 @@ function MenuRow({
 const ROW_VARIANTS = {
   row: "compact",
   inline: "inline",
+  icon: "inline",
 } as const;
 
 /** The sidebar's separator line, run edge to edge across the section like the app's own. */

@@ -400,6 +400,23 @@ describe("evaluatePluginClientBundle", () => {
     ).toThrow("Composer pill item inbox is not a component");
   });
 
+  it("exposes the footer icon kit and releases its registration id on cleanup", async () => {
+    const plugin = evaluatePluginClientBundle(
+      "footer-icon",
+      bundle(`
+        const ui = require("@getpaseo/plugin/client/ui");
+        const remove = plugin.addSidebarFooterIcon({ id: "inbox", title: "Inbox", Component: ui.SidebarFooterIcon });
+        remove();
+        plugin.addSidebarFooterIcon({ id: "inbox", title: "New inbox", Component: ui.SidebarFooterIcon });
+      `),
+    );
+    expect(plugin.sidebarItems.footer).toMatchObject([
+      { id: "inbox", title: "New inbox", presentation: "icon", Component: expect.any(Function) },
+    ]);
+    await plugin.cleanup();
+    expect(plugin.sidebarItems.footer).toEqual([]);
+  });
+
   it("expands the addSurface and addSidebarItem aliases to a screen and a legacy header item", () => {
     const plugin = evaluatePluginClientBundle(
       "example",

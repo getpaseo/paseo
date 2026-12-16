@@ -172,7 +172,16 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
   const insets = useMemoizedInsets(solved.insets);
   const footerInlineActions = useMemoizedFooterActions(solved.footerInlineActions);
   const footerOverflowActions = useMemoizedFooterActions(solved.footerOverflowActions);
-  const { placement, visible, interactive, width, height, resizable, footerRowWidth } = solved;
+  const {
+    placement,
+    visible,
+    interactive,
+    width,
+    height,
+    resizable,
+    footerRowWidth,
+    footerControlSize,
+  } = solved;
   return useMemo<LeadingRegionGeometry>(
     () => ({
       placement,
@@ -183,6 +192,7 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
       insets,
       resizable,
       footerRowWidth,
+      footerControlSize,
       footerInlineActions,
       footerOverflowActions,
     }),
@@ -195,6 +205,7 @@ function useMemoizedLeadingRegion(solved: LeadingRegionGeometry): LeadingRegionG
       insets,
       resizable,
       footerRowWidth,
+      footerControlSize,
       footerInlineActions,
       footerOverflowActions,
     ],

@@ -79,6 +79,21 @@ describe("sidebar footer layout", () => {
     });
   });
 
+  it("keeps plugin actions in preference order after Settings and Add project", () => {
+    expect(
+      resolveSidebarFooterLayout({
+        rowWidth: 4 * TOUCH + 2 * ROW_PADDING,
+        controlSize: TOUCH,
+        rowPadding: ROW_PADDING,
+        actions: sidebarFooterActions({ usageItemShown: true }),
+        pluginActions: ["plugin:sample:environment", "plugin:sample:inbox"],
+      }),
+    ).toEqual({
+      inline: ["add-project", "settings", "plugin:sample:environment"],
+      overflow: ["hosts", "schedules", "archived", "help", "plugin:sample:inbox"],
+    });
+  });
+
   it("puts everything behind the caret when only the caret fits", () => {
     expect(layout(TOUCH + 2 * ROW_PADDING - 10, TOUCH)).toEqual({
       inline: [],
