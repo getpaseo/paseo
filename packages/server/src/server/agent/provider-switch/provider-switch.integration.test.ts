@@ -197,6 +197,8 @@ class FakeClient implements AgentClient {
   initialPersistenceNull = false;
   persistAfterFirstTurn = false;
   echoBeforeStartResolves = false;
+  readonly archivedHandles: AgentPersistenceHandle[] = [];
+  readonly unarchivedHandles: AgentPersistenceHandle[] = [];
   onStartTurn?: (
     session: FakeSession,
     prompt: AgentPromptInput,
@@ -231,6 +233,14 @@ class FakeClient implements AgentClient {
     });
     this.createdSessions.push(session);
     return session;
+  }
+
+  async archiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
+    this.archivedHandles.push(handle);
+  }
+
+  async unarchiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
+    this.unarchivedHandles.push(handle);
   }
 
   async resumeSession(handle: AgentPersistenceHandle): Promise<AgentSession> {
@@ -384,6 +394,40 @@ describe("AgentManager provider switching", () => {
       includePreviousSessions: true,
     });
     expect(foundForImport.map((r) => r.id)).toEqual([agentId]);
+  });
+
+  it("archives and restores every native session the chat used, not only the current one", async () => {
+    const { cwd, manager, claude, codex } = createHarness();
+    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+    await runAndWaitIdle(manager, created.id, "First", "msg-1");
+    const toCodex = await manager.switchAgentProvider(created.id, {
+      toProvider: "codex",
+      prompt: "Second",
+      messageId: "msg-2",
+    });
+    await runAndWaitIdle(manager, created.id, toCodex.handoffPrompt, "msg-2");
+    const backToClaude = await manager.switchAgentProvider(created.id, {
+      toProvider: "claude",
+      prompt: "Third",
+      messageId: "msg-3",
+    });
+    await runAndWaitIdle(manager, created.id, backToClaude.handoffPrompt, "msg-3");
+
+    await manager.archiveAgent(created.id);
+
+    expect(claude.archivedHandles.map((handle) => handle.sessionId).sort()).toEqual([
+      "claude-sess-1",
+      "claude-sess-2",
+    ]);
+    expect(codex.archivedHandles.map((handle) => handle.sessionId)).toEqual(["codex-sess-1"]);
+
+    await manager.unarchiveSnapshot(created.id);
+
+    expect(claude.unarchivedHandles.map((handle) => handle.sessionId).sort()).toEqual([
+      "claude-sess-1",
+      "claude-sess-2",
+    ]);
+    expect(codex.unarchivedHandles.map((handle) => handle.sessionId)).toEqual(["codex-sess-1"]);
   });
 
   it("keeps the original session live and leaves no switch marker when target creation fails", async () => {
