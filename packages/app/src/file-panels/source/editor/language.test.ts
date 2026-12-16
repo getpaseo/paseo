@@ -34,6 +34,7 @@ const jsxView = [
   "    <span />",
   "{flag}",
   "<br />",
+  "    note",
   "    <Foo",
   '      a="1"',
   "    />",
@@ -58,7 +59,7 @@ test.each([
   ["view.tsx", "onClick={() => go()}", "// onClick={() => go()}"],
   ["view.tsx", 'a="1"', '// a="1"'],
   ["view.tsx", "const item = 1;", "// const item = 1;"],
-  ["view.tsx", "</span>", "{/* </span> */}"],
+  ["view.tsx", "note", "{/* note */}"],
 ])("toggles %s line %s as %s", (filename, line, commented) => {
   const language = getLanguageForFile(filename);
   if (!language) throw new Error(`Missing language for ${filename}`);
@@ -78,7 +79,9 @@ test.each([
 test.each([
   ["<Foo", "at the tag"],
   ["    <Foo", "at the indentation"],
-])("leaves the first line of a multi-line JSX tag alone %#: %s (%s)", (line) => {
+  ["<span>", "the opening tag of a multi-line element"],
+  ["</span>", "the closing tag of a multi-line element"],
+])("leaves a line that holds half of a multi-line JSX element alone %#: %s (%s)", (line) => {
   const target = tsxTarget(jsxView.indexOf(line));
   expect(toggleComment(target)).toBe(false);
   expect(target.state.doc.toString()).toBe(jsxView);
@@ -105,7 +108,11 @@ test.each(["const a = 1;", "a { color: red; }"])(
     const language = getLanguageForFile("page.html");
     if (!language) throw new Error("Missing HTML language");
     const target = editorTarget(
-      EditorState.create({ doc, extensions: [language], selection: { anchor: doc.indexOf(line) } }),
+      EditorState.create({
+        doc,
+        extensions: [language],
+        selection: { anchor: doc.indexOf(line) },
+      }),
     );
     expect(toggleComment(target)).toBe(false);
     expect(target.state.doc.toString()).toBe(doc);
@@ -116,7 +123,11 @@ function tsxTarget(anchor: number) {
   const language = getLanguageForFile("view.tsx");
   if (!language) throw new Error("Missing TSX language");
   return editorTarget(
-    EditorState.create({ doc: jsxView, extensions: [language], selection: { anchor } }),
+    EditorState.create({
+      doc: jsxView,
+      extensions: [language],
+      selection: { anchor },
+    }),
   );
 }
 

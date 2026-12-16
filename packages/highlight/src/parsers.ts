@@ -38,7 +38,7 @@ import { parser as rustParser } from "@lezer/rust";
 import { parser as xmlParser } from "@lezer/xml";
 import { parser as yamlParser } from "@lezer/yaml";
 import { parser as elixirParser } from "lezer-elixir";
-import type { Text } from "@codemirror/state";
+import type { EditorState, Text } from "@codemirror/state";
 import type { Parser, SyntaxNode } from "@lezer/common";
 import type { LRParser } from "@lezer/lr";
 import { csharpLanguage } from "./csharp/language.js";
@@ -85,11 +85,17 @@ function plain(parser: () => Parser): LazyLanguage {
   return once(() => new Language(defineLanguageFacet(), parser()));
 }
 
-const cStyleComments = { commentTokens: { line: "//", block: { open: "/*", close: "*/" } } };
+const cStyleComments = {
+  commentTokens: { line: "//", block: { open: "/*", close: "*/" } },
+};
 const hashComments = { commentTokens: { line: "#" } };
 const cssComments = { commentTokens: { block: { open: "/*", close: "*/" } } };
-const markupComments = { commentTokens: { block: { open: "<!--", close: "-->" } } };
-const jsxChildComments = { commentTokens: { block: { open: "{/*", close: "*/}" } } };
+const markupComments = {
+  commentTokens: { block: { open: "<!--", close: "-->" } },
+};
+const jsxChildComments = {
+  commentTokens: { block: { open: "{/*", close: "*/}" } },
+};
 
 // JSX children are text, so a `//` there renders on the page instead of commenting the line out.
 // Attribute lines of a multi-line tag are not children and keep `//`.
@@ -101,12 +107,12 @@ const jsxComments: Sublanguage = {
 // No marker comments out one line and keeps the file parsing in these places.
 const noComments = defineLanguageFacet({ commentTokens: {} });
 
-// The first line of a child tag that continues on the next line: `{/* <Foo */}` would leave the
-// attributes live.
-const jsxMultiLineTagComments: Sublanguage = {
+// A child element that spans lines cannot be commented one line at a time: `{/* <span> */}` or
+// `{/* </span> */}` leaves the other half of the element live and the file no longer compiles.
+const jsxMultiLineElementComments: Sublanguage = {
   test: (node, state) => {
-    const tag = tagStartingLine(node, state.doc);
-    return !!tag && spansLines(tag, state.doc);
+    const element = elementStartingLine(node, state);
+    return !!element && spansLines(element, state.doc);
   },
   facet: noComments,
 };
@@ -131,19 +137,23 @@ function childAt(node: SyntaxNode): SyntaxNode | null {
   return null;
 }
 
-// The open tag of the child element a line starts with, seen from the tag's `<` or from the
-// indentation before it.
-function tagStartingLine(node: SyntaxNode, doc: Text): SyntaxNode | null {
-  if (node.name === "JSXStartTag") return isJsxChild(node) ? node.parent : null;
+// The child element whose open or close tag begins the cursor's line, seen from the tag's `<` or
+// from the indentation before it.
+function elementStartingLine(node: SyntaxNode, state: EditorState): SyntaxNode | null {
+  if (node.name === "JSXStartTag") return isJsxChild(node) ? (node.parent?.parent ?? null) : null;
+  if (node.name === "JSXStartCloseTag")
+    return isJsxChild(node) ? (node.parent?.parent ?? null) : null;
   if (node.name !== "JSXText") return null;
   const element = node.nextSibling;
   if (element?.name !== "JSXElement") return null;
-  const indentation = doc.sliceString(doc.lineAt(element.from).from, element.from);
-  return indentation.trim() === "" ? element.firstChild : null;
+  const line = state.doc.lineAt(state.selection.main.head);
+  const onElementLine = line.from <= element.from && element.from <= line.to;
+  const indentation = state.doc.sliceString(line.from, element.from);
+  return onElementLine && indentation.trim() === "" ? element : null;
 }
 
-function spansLines(node: SyntaxNode | null, doc: Text): boolean {
-  return !!node && doc.lineAt(node.from).number !== doc.lineAt(node.to).number;
+function spansLines(node: SyntaxNode, doc: Text): boolean {
+  return doc.lineAt(node.from).number !== doc.lineAt(node.to).number;
 }
 
 function legacy(mode: () => StreamParser<unknown>): LazyLanguage {
@@ -152,12 +162,12 @@ function legacy(mode: () => StreamParser<unknown>): LazyLanguage {
 
 const javascript = lezer(() => jsParser, cStyleComments);
 const jsx = lezer(() => jsParser.configure({ dialect: "jsx" }), cStyleComments, [
-  jsxMultiLineTagComments,
+  jsxMultiLineElementComments,
   jsxComments,
 ]);
 const typescript = lezer(() => jsParser.configure({ dialect: "ts" }), cStyleComments);
 const tsx = lezer(() => jsParser.configure({ dialect: "ts jsx" }), cStyleComments, [
-  jsxMultiLineTagComments,
+  jsxMultiLineElementComments,
   jsxComments,
 ]);
 const cpp = lezer(() => cppParser, cStyleComments);
