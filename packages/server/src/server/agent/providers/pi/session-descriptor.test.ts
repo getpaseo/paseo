@@ -464,3 +464,26 @@ test.skipIf(process.platform === "win32")("workspace filtering accepts a symlink
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test.each(["Project plan", null])(
+  "Pi lists the prompt after a large system message (name %s)",
+  async (name) => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-pi-preamble-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    await writeSession(root, [
+      { type: "session", id: "large", cwd: root },
+      { type: "message", message: { role: "system", content: "x".repeat(198_000) } },
+      { type: "message", message: { role: "user", content: "Plan the release" } },
+      ...(name ? [{ type: "session_info", name }] : []),
+      { type: "message", message: { role: "assistant", content: "y".repeat(512 * 1024) } },
+    ]);
+
+    const sessions = await listPiImportableSessions({
+      sessionDir: path.join(root, "sessions"),
+      cwd: root,
+    });
+    expect(sessions).toMatchObject([
+      { title: name ?? "Plan the release", firstPromptPreview: "Plan the release" },
+    ]);
+  },
+);
