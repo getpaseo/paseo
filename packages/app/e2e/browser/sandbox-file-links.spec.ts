@@ -1,12 +1,11 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, test } from "../support/fixtures";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 
 test("a Codex sandbox:/ link in chat opens the file behind it", async ({ page }) => {
-  const repoDir = path.join(os.tmpdir(), "paseo-sandbox-link-repro");
-  await mkdir(repoDir, { recursive: true });
+  const repoDir = await mkdtemp(path.join(os.tmpdir(), "paseo-sandbox-link-"));
   const guide = path.join(repoDir, "guide.md");
   await writeFile(guide, "# Sandbox link destination\n");
   const agent = await seedMockAgentWorkspace({
@@ -29,5 +28,6 @@ test("a Codex sandbox:/ link in chat opens the file behind it", async ({ page })
     await expect(page.getByText("Sandbox link destination", { exact: true })).toBeVisible();
   } finally {
     await agent.cleanup();
+    await rm(repoDir, { recursive: true, force: true });
   }
 });

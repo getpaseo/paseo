@@ -477,6 +477,25 @@ describe("resolveMissingNestedRelativeFile", () => {
     lineEnd: 14,
   };
 
+  it("keeps a missing absolute sandbox:/ target instead of searching for a suffix", async () => {
+    const { getDirectorySuggestions, searches } = suggestionsFromMap({
+      "schema/x.md": [{ path: "repo-a/schema/x.md", kind: "file" }],
+    });
+    const sandboxTarget = {
+      raw: "sandbox:/Users/test/project/schema/x.md",
+      path: "/Users/test/project/schema/x.md",
+    };
+
+    const result = await resolveMissingNestedRelativeFile({
+      target: sandboxTarget,
+      workspaceRoot: "/Users/test/project",
+      getDirectorySuggestions,
+    });
+
+    expect(searches).toEqual([]);
+    expect(result).toEqual(sandboxTarget);
+  });
+
   it("opens a nested-repo suffix when the workspace-root path is missing", async () => {
     const { getDirectorySuggestions, searches } = suggestionsFromMap({
       "schema/x.md": [{ path: "repo-a/schema/x.md", kind: "file" }],
