@@ -20,7 +20,8 @@ private const val MATCH_TOLERANCE = 0.01f
 
 @RunWith(AndroidJUnit4::class)
 class TerminalRowLayoutTest {
-  private val font = TerminalFont("monospace", 40f, 1f)
+  private val resources = InstrumentationRegistry.getInstrumentation().targetContext.resources
+  private val font = TerminalFont(resources, "monospace", 40f, 1f)
   private val paints = TerminalPaints()
 
   /**

@@ -1,5 +1,6 @@
 package sh.paseo.terminal
 
+import android.content.res.Resources
 import android.graphics.Paint
 import android.graphics.Typeface
 import kotlin.math.max
@@ -12,10 +13,14 @@ private const val MEASURE_TEXT = "mmmmmmmmmm"
  * the cell those faces are laid out on. Cells are whole device pixels so every column origin is
  * exact. Platform fallback fonts cover characters the family lacks.
  */
-internal class TerminalFont(val family: String, val sizePx: Float, val density: Float) {
+internal class TerminalFont(resources: Resources, val family: String, val sizePx: Float, val density: Float) {
+  private val useBundledFont =
+    family.equals("monospace", ignoreCase = true) || family.equals("JetBrains Mono", ignoreCase = true)
+
   private val faces: Array<Paint> = Array(4) { face ->
     Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-      typeface = Typeface.create(family, typefaceStyle(face))
+      typeface = if (useBundledFont) resources.getFont(jetBrainsMonoResource(face))
+      else Typeface.create(family, typefaceStyle(face))
       textSize = sizePx
     }
   }
@@ -50,6 +55,13 @@ internal class TerminalFont(val family: String, val sizePx: Float, val density: 
     fun face(flags: Int): Int =
       (if (flags and TerminalStyleFlags.BOLD != 0) 1 else 0) +
         (if (flags and TerminalStyleFlags.ITALIC != 0) 2 else 0)
+
+    private fun jetBrainsMonoResource(face: Int): Int = when (face) {
+      1 -> R.font.jetbrains_mono_bold
+      2 -> R.font.jetbrains_mono_italic
+      3 -> R.font.jetbrains_mono_bold_italic
+      else -> R.font.jetbrains_mono_regular
+    }
 
     private fun typefaceStyle(face: Int): Int = when (face) {
       1 -> Typeface.BOLD
