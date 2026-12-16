@@ -55,6 +55,10 @@ describe("long-press file link decoding", () => {
     ["space after paren", `[x]( ${URL})`, URL, DECODED],
     ["reference", `[x][1]\n\n[1]: ${URL}`, URL, DECODED],
     ["literal percent text", URL, URL, URL],
+    ["reference in paragraph continuation", `Some prose\n[local]: ${URL}`, URL, URL],
+    ["reference in fenced code", "```\n[local]: " + URL + "\n```", URL, URL],
+    ["reference after blockquote fence", "> ```\n> code\n> ```\n\n[local]: " + URL, URL, DECODED],
+    ["reference in list item", "- [local]: " + URL, URL, DECODED],
     ["already decoded", `[x](<${DECODED}>)`, DECODED, DECODED],
     [
       "invalid escape",
