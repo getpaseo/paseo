@@ -174,7 +174,11 @@ import {
 } from "./background-work/index.js";
 import { countedBackgroundWork } from "@getpaseo/protocol/agent-state-bucket";
 import { withTimeout } from "../../utils/promise-timeout.js";
-import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
+import {
+  buildSessionConfig,
+  extractAttention,
+  resolveStoredAgentUpdatedAt,
+} from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 30_000;
@@ -339,6 +343,7 @@ async function assertUsableWorkingDirectory(cwd: string): Promise<void> {
 interface ResumeAgentOptions {
   createdAt?: Date;
   updatedAt?: Date;
+  lastActivityAt?: string;
   lastUserMessageAt?: Date | null;
   labels?: Record<string, string>;
   metadata?: AgentMetadata;
@@ -811,6 +816,7 @@ interface ManagedAgentBase {
   runtimeInfo?: AgentRuntimeInfo;
   createdAt: Date;
   updatedAt: Date;
+  lastActivityAt?: string;
   availableModes: AgentMode[];
   controls?: AgentOptionControl[];
   /** `config.json` defaults deep-merged with `config.providerOptions`; refreshed on every state emit. */
@@ -1247,7 +1253,8 @@ function toResumeConfigFromStored(storedRecord: StoredAgentRecord): AgentSession
 function toResumeOptionsFromStored(storedRecord: StoredAgentRecord) {
   return {
     createdAt: new Date(storedRecord.createdAt),
-    updatedAt: new Date(storedRecord.updatedAt),
+    updatedAt: new Date(resolveStoredAgentUpdatedAt(storedRecord)),
+    lastActivityAt: storedRecord.lastActivityAt,
     lastUserMessageAt: storedRecord.lastUserMessageAt
       ? new Date(storedRecord.lastUserMessageAt)
       : null,
@@ -1840,6 +1847,7 @@ export class AgentManager {
     const nextMs = nowMs > previousMs ? nowMs : previousMs + 1;
     const next = new Date(nextMs);
     agent.updatedAt = next;
+    agent.lastActivityAt = next.toISOString();
     return next;
   }
 
@@ -2762,6 +2770,7 @@ export class AgentManager {
       // or attention clear queued ahead of it has saved a newer record, the one the open hooks saw.
       ...(record
         ? {
+            lastActivityAt: record.lastActivityAt ?? options?.lastActivityAt,
             metadata: record.metadata,
             attention: extractAttention(record),
             // Shown until the reopened session reports its own.
@@ -4312,6 +4321,7 @@ export class AgentManager {
         lifecycle: "closed",
         createdAt: new Date(record.createdAt),
         updatedAt,
+        lastActivityAt: record.lastActivityAt,
         availableModes: [],
         controls: record.controls,
         effectiveOptions: this.effectiveOptionsFor(
@@ -7186,6 +7196,7 @@ export class AgentManager {
     options: {
       createdAt?: Date;
       updatedAt?: Date;
+      lastActivityAt?: string;
       lastUserMessageAt?: Date | null;
       labels?: Record<string, string>;
       metadata?: AgentMetadata;
@@ -7520,6 +7531,7 @@ export class AgentManager {
       | {
           createdAt?: Date;
           updatedAt?: Date;
+          lastActivityAt?: string;
           lastUserMessageAt?: Date | null;
           labels?: Record<string, string>;
           metadata?: AgentMetadata;
@@ -7556,6 +7568,7 @@ export class AgentManager {
       lifecycle: "initializing",
       createdAt: options.createdAt ?? now,
       updatedAt: options.updatedAt ?? now,
+      lastActivityAt: options.lastActivityAt,
       availableModes: [],
       currentModeId: null,
       pendingPermissions: new Map<string, AgentPermissionRequest>(),

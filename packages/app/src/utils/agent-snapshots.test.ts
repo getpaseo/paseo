@@ -3,6 +3,7 @@ import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { isControlActive, readSelectOption } from "@/agent-controls/option-controls";
 import { normalizeAgentSnapshot, projectAgentSnapshot } from "./agent-snapshots";
+import { groupAgents } from "./agent-grouping";
 
 function createSnapshot(
   input: Partial<Omit<AgentSnapshotPayload, "labels">> & {
@@ -16,6 +17,7 @@ function createSnapshot(
     model: input.model ?? null,
     createdAt: input.createdAt ?? "2026-04-20T00:00:00.000Z",
     updatedAt: input.updatedAt ?? "2026-04-20T00:01:00.000Z",
+    lastActivityAt: input.lastActivityAt,
     lastUserMessageAt: input.lastUserMessageAt ?? null,
     status: input.status ?? "idle",
     activeTurn: input.activeTurn,
@@ -137,6 +139,39 @@ describe("normalizeAgentSnapshot", () => {
     );
 
     expect(agent.parentAgentId).toBe("parent-1");
+  });
+
+  it("uses snapshot lastActivityAt over updatedAt for activity and grouping, with fallback", () => {
+    const oldActivity = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString();
+    const recentActivity = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const bumped = normalizeAgentSnapshot(
+      createSnapshot({
+        id: "bumped",
+        updatedAt: "2026-12-15T15:27:39.892Z",
+        lastActivityAt: oldActivity,
+        status: "idle",
+      }),
+      "server-1",
+    );
+    const fresh = normalizeAgentSnapshot(
+      createSnapshot({
+        id: "fresh",
+        updatedAt: recentActivity,
+        lastActivityAt: recentActivity,
+        status: "idle",
+      }),
+      "server-1",
+    );
+    expect(bumped.lastActivityAt.toISOString()).toBe(oldActivity);
+    expect(projectAgentSnapshot(bumped).lastActivityAt).toBe(oldActivity);
+    const grouped = groupAgents([bumped, fresh] as never);
+    const activeIds = grouped.activeGroups[0]?.agents.map((a) => a.id);
+    const inactiveIds = grouped.inactiveGroups[0]?.agents.map((a) => a.id);
+    expect(activeIds).toEqual(["fresh"]);
+    expect(inactiveIds).toEqual(["bumped"]);
+    expect(grouped.inactiveGroups[0]?.label).not.toBe("Recent");
+    const legacy = normalizeAgentSnapshot(createSnapshot({ id: "legacy" }), "server-1");
+    expect(legacy.lastActivityAt.toISOString()).toBe("2026-04-20T00:01:00.000Z");
   });
 
   it("maps missing, empty, and non-string parent labels to null", () => {
