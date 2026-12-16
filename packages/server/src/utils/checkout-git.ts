@@ -8,7 +8,7 @@ import {
   type CheckoutBaseBranch,
 } from "./worktree-base-ref.js";
 import { MAX_RELAY_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-message-limit";
-import { resolve, dirname, basename } from "path";
+import { resolve, dirname, basename, join } from "path";
 import {
   open as openFile,
   readFile,
@@ -1158,6 +1158,7 @@ async function getMainRepoRootFromCommonDir(
   cwd: string,
   commonDir: string | null,
   context?: CheckoutContext,
+  worktreeRoot?: string,
 ): Promise<string> {
   if (!commonDir) {
     throw new Error("Not in a git repository");
@@ -1166,6 +1167,12 @@ async function getMainRepoRootFromCommonDir(
 
   if (basename(normalized) === ".git") {
     return dirname(normalized);
+  }
+
+  // `git worktree list` names the Git directory, not the working tree, as the main worktree of a
+  // repository created with `--separate-git-dir`.
+  if (worktreeRoot && (await isMainCheckoutWithSeparateGitDir(worktreeRoot, normalized))) {
+    return realpath(worktreeRoot);
   }
 
   const session = context?.readSession;
@@ -1192,6 +1199,26 @@ async function getMainRepoRootFromCommonDir(
     },
   );
   return selectMainCheckout(parseWorktreeList(worktreeOut), normalized, context);
+}
+
+/**
+ * A main checkout whose Git directory lives elsewhere has a `.git` file pointing at the common
+ * directory itself. A linked worktree's `.git` file points at `<common dir>/worktrees/<name>`.
+ */
+async function isMainCheckoutWithSeparateGitDir(
+  worktreeRoot: string,
+  normalizedCommonDir: string,
+): Promise<boolean> {
+  try {
+    const pointer = (await readFile(join(worktreeRoot, ".git"), "utf8")).match(/^gitdir:\s*(.+)$/m);
+    if (!pointer) {
+      return false;
+    }
+    const gitDir = await realpath(resolve(worktreeRoot, pointer[1].trim()));
+    return areEquivalentPaths(gitDir, normalizedCommonDir);
+  } catch {
+    return false;
+  }
 }
 
 async function selectMainCheckout(
@@ -2373,6 +2400,7 @@ async function collectCheckoutSnapshotFacts(
     cwd,
     inspected.gitCommonDir,
     context,
+    inspected.worktreeRoot,
   ).catch(() => null);
   const comparisonBaseRef = resolvedBaseRef
     ? await resolveBestComparisonBaseRef(
@@ -2641,6 +2669,7 @@ export async function getCheckoutIdentity(
     cwd,
     inspected.gitCommonDir,
     context,
+    worktreeRoot,
   ).catch(() => null);
   // `getCheckoutStatus` reports a worktree as Paseo-owned only when it also resolves a base.
   const isPaseoOwnedWorktree =

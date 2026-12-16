@@ -81,6 +81,25 @@ describe("getCheckoutIdentity", () => {
     expect(await getCheckoutIdentity(plainDir, { paseoHome })).toEqual({ isGit: false });
   });
 
+  it("does not treat a checkout whose Git metadata lives elsewhere as a linked worktree", async () => {
+    const separateDir = join(tempDir, "separate");
+    const separateGitDir = join(tempDir, "separate-gitdir");
+    git(tempDir, "init", "-b", "main", `--separate-git-dir=${separateGitDir}`, separateDir);
+    git(separateDir, "config", "user.email", "test@test.com");
+    git(separateDir, "config", "user.name", "Test");
+    writeFileSync(join(separateDir, "tracked.txt"), "tracked\n");
+    git(separateDir, "add", ".");
+    git(separateDir, "commit", "-m", "initial");
+
+    const plain = await getCheckoutIdentity(repoDir, { paseoHome });
+    const separate = await getCheckoutIdentity(separateDir, { paseoHome });
+    const separateStatus = await getCheckoutStatus(separateDir, { paseoHome });
+
+    expect(plain).toMatchObject({ isGit: true, mainRepoRoot: null });
+    expect(separate).toMatchObject({ isGit: true, mainRepoRoot: null });
+    expect(separateStatus).toMatchObject({ isGit: true, mainRepoRoot: null });
+  });
+
   it("reads Git worktree registration once for all marked worktrees in a batch", async () => {
     const second = join(tempDir, "second");
     git(repoDir, "worktree", "add", "-b", "second", second);
