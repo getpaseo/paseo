@@ -83,6 +83,10 @@ import {
 } from "@/desktop/daemon/desktop-daemon-transport";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import {
+  archiveProviderSubagentsOptimistic,
+  type ArchiveProviderSubagentsOptimisticResult,
+} from "@/subagents/provider-store";
+import {
   useSessionStore,
   toDaemonServerInfo,
   type Agent,
@@ -3192,6 +3196,28 @@ export class HostRuntimeStore {
 
   whenAgentArchiveSettled(serverId: string, agentId: string): Promise<void> {
     return this.agentArchiveReconciler.whenSettled(serverId, agentId);
+  }
+
+  /**
+   * Optimistically archives provider subagents for a parent agent using the host's active client
+   * and capability flags, falling back to local hide on daemons before `providerSubagentArchive`.
+   */
+  archiveProviderSubagents(
+    serverId: string,
+    parentAgentId: string,
+    subagentIds: readonly string[],
+    options?: { parentSubagentId?: string | null },
+  ): Promise<ArchiveProviderSubagentsOptimisticResult> {
+    const session = useSessionStore.getState().sessions[serverId];
+    return archiveProviderSubagentsOptimistic({
+      client: this.getClient(serverId) ?? session?.client ?? null,
+      supportsProviderSubagentArchive:
+        session?.serverInfo?.features?.providerSubagentArchive === true,
+      serverId,
+      parentAgentId,
+      subagentIds,
+      parentSubagentId: options?.parentSubagentId,
+    });
   }
 
   flushAgentArchives(): void {

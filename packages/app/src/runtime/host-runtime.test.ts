@@ -6880,4 +6880,83 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     store.syncHosts([]);
     useSessionStore.getState().clearSession(host.serverId);
   });
+
+  it("archiveProviderSubagents resolves active client and feature support per host", async () => {
+    const fakeClient = makeConnectedProbeClient(5);
+    const archiveCalls: Array<{
+      parentId: string;
+      options: { subagentIds: readonly string[]; parentSubagentId?: string | null };
+    }> = [];
+    Object.assign(fakeClient, {
+      archiveProviderSubagents: async (
+        parentId: string,
+        options: { subagentIds: readonly string[]; parentSubagentId?: string | null },
+      ) => {
+        archiveCalls.push({ parentId, options });
+        return {
+          requestId: "req-1",
+          parentAgentId: parentId,
+          archived: options.subagentIds.map((subagentId) => ({
+            subagentId,
+            archivedAt: "2026-12-16T10:00:00.000Z",
+          })),
+          skippedIds: [],
+          error: null,
+        };
+      },
+    });
+    const host = makeHost({ preferredConnectionId: "direct:lan:6767" });
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async () => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: null,
+        }),
+        getClientId: async () => "cid_test_provider_archive",
+      },
+    });
+    store.syncHosts([host]);
+    await waitForHostOnline(store, host.serverId);
+    const releaseDemand = store.acquireDirectoryDemand(host.serverId);
+
+    useSessionStore.setState((state) => ({
+      sessions: {
+        ...state.sessions,
+        [host.serverId]: {
+          ...state.sessions[host.serverId]!,
+          serverInfo: {
+            serverId: host.serverId,
+            hostname: "test",
+            version: "0.23.0",
+            features: { providerSubagentArchive: true },
+          },
+        },
+      },
+    }));
+
+    const result = await store.archiveProviderSubagents(host.serverId, "parent-1", ["child-1"], {
+      parentSubagentId: "nested-1",
+    });
+
+    expect(archiveCalls).toEqual([
+      {
+        parentId: "parent-1",
+        options: { subagentIds: ["child-1"], parentSubagentId: "nested-1" },
+      },
+    ]);
+    expect(result).toEqual({
+      archivedIds: ["child-1"],
+      skippedIds: [],
+      dismissedIds: [],
+      failures: [],
+    });
+
+    releaseDemand();
+    store.dispose();
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession(host.serverId);
+  });
 });

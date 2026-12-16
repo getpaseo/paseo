@@ -204,11 +204,16 @@ function mergeTimelineDescriptor(
   incoming: ProviderSubagentDescriptorPayload,
 ): ProviderSubagentDescriptorPayload {
   if (!existing) return incoming;
-  if (incoming.archivedAt != null) return incoming;
-  if (existing.archivedAt != null) {
-    if (incoming.status === "running" && incoming.updatedAt > existing.updatedAt) {
-      return incoming;
-    }
+  if (incoming.updatedAt < existing.updatedAt) {
+    return existing;
+  }
+  if (incoming.updatedAt > existing.updatedAt) {
+    return incoming;
+  }
+  if (existing.status === "running" && existing.archivedAt == null && incoming.archivedAt != null) {
+    return existing;
+  }
+  if (existing.archivedAt != null && incoming.archivedAt == null && incoming.status !== "running") {
     return existing;
   }
   return incoming;
@@ -257,6 +262,7 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
       return { trackedParents: new Set(state.trackedParents).add(prefix) };
     });
   },
+  // COMPAT(providerSubagentArchive): added in v0.23.0, remove after 2027-06-16.
   hideFromTrack(serverId, parentAgentId, subagentIds) {
     set((state) => {
       const hiddenFromTrack = new Set(state.hiddenFromTrack);
@@ -342,17 +348,11 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
         if (isStaleArchiveFence && (existing?.archivedAt != null || pendingArchivedIds.has(key))) {
           continue;
         }
-        const nextDescriptor =
-          existing?.archivedAt != null &&
-          subagent.archivedAt == null &&
-          subagent.status !== "running"
-            ? { ...subagent, archivedAt: existing.archivedAt }
-            : subagent;
-        descriptors.set(key, nextDescriptor);
-        if (nextDescriptor.archivedAt != null) {
+        descriptors.set(key, subagent);
+        if (subagent.archivedAt != null) {
           pendingArchivedIds.delete(key);
           archiveFenceByParent = bumpArchiveFence(archiveFenceByParent, serverId, parentAgentId);
-        } else if (nextDescriptor.status === "running") {
+        } else if (subagent.status === "running") {
           pendingArchivedIds.delete(key);
           hiddenFromTrack.delete(key);
         }
@@ -578,6 +578,7 @@ export async function archiveProviderSubagentsOptimistic(input: {
     return { archivedIds: [], skippedIds: [], dismissedIds: [], failures: [] };
   }
   const store = useProviderSubagentStore.getState();
+  // COMPAT(providerSubagentArchive): added in v0.23.0, remove after 2027-06-16.
   if (!input.supportsProviderSubagentArchive) {
     store.hideFromTrack(input.serverId, input.parentAgentId, ids);
     return { archivedIds: [], skippedIds: [], dismissedIds: ids, failures: [] };

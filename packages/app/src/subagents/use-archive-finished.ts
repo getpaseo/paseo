@@ -10,7 +10,6 @@ import {
   type ArchiveFinishedState,
   type ArchiveFinishedSubagents,
 } from "./archive-finished";
-import { archiveProviderSubagentsOptimistic } from "./provider-store";
 import type { SubagentRow } from "./select";
 
 export type { ArchiveFinishedStatus } from "./archive-finished";
@@ -60,18 +59,10 @@ export function useArchiveFinishedSubagents({
         },
         whenManagedSubagentSettled: (address) =>
           runtime.whenAgentArchiveSettled(address.serverId, address.agentId),
-        archiveProviderSubagents: (ids) => {
-          const session = useSessionStore.getState().sessions[serverId];
-          return archiveProviderSubagentsOptimistic({
-            client: runtime.getClient(serverId) ?? session?.client ?? null,
-            supportsProviderSubagentArchive:
-              session?.serverInfo?.features?.providerSubagentArchive === true,
-            serverId,
-            parentAgentId,
-            subagentIds: ids,
+        archiveProviderSubagents: (ids) =>
+          runtime.archiveProviderSubagents(serverId, parentAgentId, ids, {
             parentSubagentId,
-          });
-        },
+          }),
         reportError: (error) => {
           toast.error(toErrorMessage(error));
         },
