@@ -10,7 +10,24 @@ export function formatForkBuild(fork: { name: string; build: number } = FORK_BUI
   return `${fork.name} fork ${fork.build}`;
 }
 
-/** The About version line: upstream's version, then the fork marker. */
+/** The About / UI version line: upstream's version, then the fork marker. */
 export function formatVersionWithForkBuild(versionText: string): string {
-  return `${versionText} · ${formatForkBuild()}`;
+  const marker = formatForkBuild();
+  const trimmed = versionText.trim();
+  if (!trimmed || trimmed === "\u2014") return marker;
+  if (trimmed.includes(marker)) return trimmed;
+  return `${trimmed} · ${marker}`;
+}
+
+/** Appends a remote daemon's advertised `forkBuild` marker when present. */
+export function formatVersionWithOptionalForkBuild(
+  versionText: string,
+  forkBuild: string | null | undefined,
+): string {
+  const marker = forkBuild?.trim();
+  if (!marker) return versionText;
+  const trimmed = versionText.trim();
+  if (!trimmed || trimmed === "\u2014") return marker;
+  if (trimmed.includes(marker)) return trimmed;
+  return `${trimmed} · ${marker}`;
 }

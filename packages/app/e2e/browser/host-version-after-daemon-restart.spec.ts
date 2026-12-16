@@ -92,7 +92,7 @@ function hostIdentity(page: Page) {
 }
 
 function hostVersionBadge(page: Page, version: string) {
-  return hostIdentity(page).getByText(`v${version}`, { exact: true });
+  return hostIdentity(page).getByText(`v${version}`, { exact: false });
 }
 
 async function markPageForNoReloadCheck(page: Page, marker: string): Promise<void> {

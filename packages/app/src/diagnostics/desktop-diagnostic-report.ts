@@ -12,6 +12,7 @@ import {
   type DesktopUpdaterDiagnostics,
 } from "@/desktop/daemon/desktop-daemon";
 import { formatDiagnosticSection } from "./app-diagnostic-report";
+import { formatVersionWithForkBuild } from "@/utils/fork-build";
 
 type DesktopDiagnosticStatus = "done" | "failed";
 
@@ -156,12 +157,18 @@ function formatDesktopDaemonSections(input: {
   appLogs: DesktopAppLogs | null;
 }): string[] {
   const { status, daemonLogs, appLogs } = input;
+  let daemonVersion = "unknown";
+  if (status.version) {
+    daemonVersion = status.desktopManaged
+      ? formatVersionWithForkBuild(status.version)
+      : status.version;
+  }
   return [
     formatDiagnosticSection("Desktop", [
       { label: "Daemon status", value: status.status },
       { label: "Desktop managed", value: String(status.desktopManaged) },
       { label: "Daemon PID", value: status.pid === null ? "none" : String(status.pid) },
-      { label: "Daemon version", value: status.version ?? "unknown" },
+      { label: "Daemon version", value: daemonVersion },
       { label: "Daemon home", value: status.home || "unknown" },
       { label: "Log path", value: daemonLogs.logPath || "unknown" },
       { label: "App log path", value: appLogs?.logPath || "unavailable" },

@@ -1,6 +1,7 @@
 import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import type { HostRuntimeSnapshot } from "@/runtime/host-runtime";
 import type { HostConnection, HostProfile } from "@/types/host-connection";
+import { formatVersionWithForkBuild, formatVersionWithOptionalForkBuild } from "@/utils/fork-build";
 
 interface DiagnosticEntry {
   label: string;
@@ -24,7 +25,10 @@ export function formatAppDiagnosticHeader(input: {
 }): string {
   return formatDiagnosticSection("Paseo app diagnostics", [
     { label: "Collected at", value: new Date().toISOString() },
-    { label: "App version", value: input.appVersion ?? "unknown" },
+    {
+      label: "App version",
+      value: input.appVersion ? formatVersionWithForkBuild(input.appVersion) : "unknown",
+    },
     { label: "Platform", value: input.platform },
     { label: "Desktop app", value: String(input.isDesktopApp) },
     { label: "Saved hosts", value: String(input.hostCount) },
@@ -81,7 +85,12 @@ export function formatServerInfoSection(serverInfo: ServerInfoStatusPayload | nu
   return formatDiagnosticSection("Server info", [
     { label: "Server ID", value: serverInfo.serverId },
     { label: "Hostname", value: serverInfo.hostname ?? "unknown" },
-    { label: "Version", value: serverInfo.version ?? "unknown" },
+    {
+      label: "Version",
+      value: serverInfo.version
+        ? formatVersionWithOptionalForkBuild(serverInfo.version, serverInfo.forkBuild)
+        : "unknown",
+    },
     {
       label: "Desktop managed",
       value: formatDiagnosticBoolean(serverInfo.desktopManaged),

@@ -3,6 +3,7 @@ import {
   collectDesktopDiagnosticSections,
   type DesktopDiagnosticSources,
 } from "./desktop-diagnostic-report";
+import { formatForkBuild } from "@/utils/fork-build";
 
 function makeSources(): DesktopDiagnosticSources {
   return {
@@ -113,6 +114,7 @@ describe("desktop diagnostic report", () => {
     const report = result.sections.join("\n\n");
 
     expect(result.status).toBe("done");
+    expect(report).toContain(`  Daemon version: 1.2.3 · ${formatForkBuild()}`);
     expect(report).toContain("  Log path: /paseo/home/daemon.log");
     expect(report).toContain("  App log path: /logs/Paseo/main.log");
     expect(report).toContain("Desktop daemon log tail\n  daemon line one\n  daemon line two");
@@ -130,6 +132,19 @@ describe("desktop diagnostic report", () => {
     expect(report).toContain("ShipIt stdout log tail");
     expect(report).toContain("  File not found");
     expect(report).toContain("Installation completed successfully");
+  });
+
+  test("keeps plain daemon version when desktopManaged is false", async () => {
+    const sources: DesktopDiagnosticSources = {
+      ...makeSources(),
+      getStatus: async () => ({
+        ...(await makeSources().getStatus()),
+        desktopManaged: false,
+      }),
+    };
+    const result = await collectDesktopDiagnosticSections(sources);
+    const report = result.sections.join("\n\n");
+    expect(report).toContain("  Daemon version: 1.2.3\n");
   });
 
   test("keeps daemon diagnostics when the Electron app log fails", async () => {

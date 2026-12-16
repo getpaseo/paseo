@@ -26,6 +26,7 @@ import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { HostProfile } from "@/types/host-connection";
 import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
 import { resolveAppVersion } from "@/utils/app-version";
+import { formatVersionWithForkBuild, formatVersionWithOptionalForkBuild } from "@/utils/fork-build";
 import { openChangelog } from "@/changelog";
 import { openExternalUrl } from "@/utils/open-external-url";
 
@@ -61,8 +62,11 @@ function HostVersionHint({ host }: { host: HostProfile }) {
   const daemonVersion = useSessionStore(
     (state) => state.sessions[host.serverId]?.serverInfo?.version ?? null,
   );
+  const daemonForkBuild = useSessionStore(
+    (state) => state.sessions[host.serverId]?.serverInfo?.forkBuild ?? null,
+  );
   const version = isConnected
-    ? formatVersionWithPrefix(daemonVersion)
+    ? formatVersionWithOptionalForkBuild(formatVersionWithPrefix(daemonVersion), daemonForkBuild)
     : t("settings.about.offline");
 
   return (
@@ -102,7 +106,7 @@ export function SidebarHelpMenuItems() {
   const shortcutsAvailable = useHardwareKeyboardPresent();
   const openAppDiagnostic = useAppDiagnosticStore((state) => state.open);
   const setShortcutsDialogOpen = useKeyboardShortcutsStore((state) => state.setShortcutsDialogOpen);
-  const version = formatVersionWithPrefix(resolveAppVersion());
+  const version = formatVersionWithForkBuild(formatVersionWithPrefix(resolveAppVersion()));
   const hosts = useHosts();
 
   const openKeyboardShortcuts = useCallback(() => {

@@ -5,9 +5,9 @@ import {
   addJsonAndDaemonHostOptions,
   withGlobalOptions,
 } from "./utils/command-options.js";
-import { resolveCliVersion } from "./version.js";
+import { formatCliVersionDisplay, resolveCliVersion } from "./version.js";
 
-const VERSION = resolveCliVersion();
+const VERSION = formatCliVersionDisplay(resolveCliVersion());
 
 interface CommandManifestEntry {
   readonly name: string;

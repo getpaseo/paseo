@@ -31,6 +31,7 @@ import { resolveHostRefusal } from "@/hosts/host-refusal";
 import { useHostMutations, useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
 import { HostAppearanceSection } from "@/screens/settings/host-appearance-section";
 import { HostConnectionError } from "@/screens/settings/host-page";
+import { formatVersionWithOptionalForkBuild } from "@/utils/fork-build";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -73,10 +74,14 @@ function formatConnectionEndpoint(
   return described.endpoint ?? undefined;
 }
 
-function formatDaemonVersion(version: string | null): string | undefined {
+function formatDaemonVersion(
+  version: string | null,
+  forkBuild?: string | null,
+): string | undefined {
   const trimmed = version?.trim();
   if (!trimmed) return undefined;
-  return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
+  const prefixed = trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
+  return formatVersionWithOptionalForkBuild(prefixed, forkBuild);
 }
 
 function ClientHostListRow({
@@ -145,7 +150,7 @@ function ClientHostListRow({
 
   let summary: string | undefined;
   if (status === "online") {
-    summary = formatDaemonVersion(serverInfo?.version ?? null);
+    summary = formatDaemonVersion(serverInfo?.version ?? null, serverInfo?.forkBuild);
   } else if (status === "offline" || status === "error") {
     summary = snapshot?.helloRejection
       ? resolveHostRefusal({

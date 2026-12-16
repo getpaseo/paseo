@@ -55,6 +55,7 @@ import { reloadWhenRendererExits } from "./window/renderer-recovery.js";
 import { showWindowWhenReady } from "./window/show-when-ready.js";
 import { resolveDesktopWindowChromeMode, windowChromeModeArgument } from "./window/chrome.js";
 import { registerDialogHandlers, showExternalProtocolPrompt } from "./features/dialogs.js";
+import { forkAboutPanelOptions } from "./features/fork-about-panel.js";
 import { createExternalProtocolPolicy } from "./features/external-protocol-policy.js";
 import {
   registerNotificationHandlers,
@@ -158,6 +159,7 @@ const bootstrapComplete = new Promise<void>((resolve) => {
 let bootstrapIsComplete = false;
 
 app.setName(APP_NAME);
+app.setAboutPanelOptions(forkAboutPanelOptions(app.getVersion(), process.platform));
 log.info("[desktop] app startup", {
   version: app.getVersion(),
   platform: process.platform,

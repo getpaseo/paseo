@@ -408,6 +408,7 @@ export interface DaemonServerInfo {
   serverId: string;
   hostname: string | null;
   version: string | null;
+  forkBuild?: string | null;
   machineKind?: string | null;
   desktopManaged?: boolean;
   passwordConfigured?: boolean;
@@ -423,6 +424,7 @@ export function toDaemonServerInfo(serverInfo: ServerInfoStatusPayload): DaemonS
     serverId: serverInfo.serverId,
     hostname: serverInfo.hostname ?? null,
     version: serverInfo.version ?? null,
+    ...(serverInfo.forkBuild !== undefined ? { forkBuild: serverInfo.forkBuild } : {}),
     ...(serverInfo.machineKind !== undefined ? { machineKind: serverInfo.machineKind } : {}),
     ...(serverInfo.desktopManaged !== undefined
       ? { desktopManaged: serverInfo.desktopManaged }
@@ -1027,6 +1029,7 @@ function isSessionServerInfoUnchanged(input: {
   currentServerInfo: SessionState["serverInfo"] | undefined;
   nextHostname: string | null;
   nextVersion: string | null;
+  nextForkBuild: string | null;
   nextMachineKind: string | null;
   nextDesktopManaged: boolean | undefined;
   nextPasswordConfigured: boolean | undefined;
@@ -1043,11 +1046,13 @@ function isSessionServerInfoUnchanged(input: {
   }
   const prevHostname = currentServerInfo.hostname?.trim() || null;
   const prevVersion = currentServerInfo.version?.trim() || null;
+  const prevForkBuild = currentServerInfo.forkBuild?.trim() || null;
   const prevMachineKind = currentServerInfo.machineKind?.trim() || null;
   return (
     currentServerInfo.serverId === input.nextServerId &&
     prevHostname === input.nextHostname &&
     prevVersion === input.nextVersion &&
+    prevForkBuild === input.nextForkBuild &&
     prevMachineKind === input.nextMachineKind &&
     currentServerInfo.desktopManaged === input.nextDesktopManaged &&
     areServerInfoAuthFieldsEqual(currentServerInfo, input) &&
@@ -1188,6 +1193,7 @@ export const useSessionStore = create<SessionStore>()(
 
           const nextHostname = info.hostname?.trim() || null;
           const nextVersion = info.version?.trim() || null;
+          const nextForkBuild = info.forkBuild?.trim() || null;
           const nextMachineKind = info.machineKind?.trim() || null;
           const nextDesktopManaged = info.desktopManaged;
           const nextPasswordConfigured = info.passwordConfigured;
@@ -1202,6 +1208,7 @@ export const useSessionStore = create<SessionStore>()(
               currentServerInfo: session.serverInfo,
               nextHostname,
               nextVersion,
+              nextForkBuild,
               nextMachineKind,
               nextDesktopManaged,
               nextPasswordConfigured,
@@ -1226,6 +1233,7 @@ export const useSessionStore = create<SessionStore>()(
                   serverId: info.serverId,
                   hostname: nextHostname,
                   version: nextVersion,
+                  ...(nextForkBuild !== null ? { forkBuild: nextForkBuild } : {}),
                   ...(nextMachineKind !== null ? { machineKind: nextMachineKind } : {}),
                   ...(nextDesktopManaged !== undefined
                     ? { desktopManaged: nextDesktopManaged }

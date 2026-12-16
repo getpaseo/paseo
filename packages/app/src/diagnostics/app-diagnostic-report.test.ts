@@ -1,9 +1,11 @@
 import { describe, expect, test } from "vitest";
 import {
+  formatAppDiagnosticHeader,
   formatHostRuntimeSection,
   formatServerInfoSection,
   redactAppDiagnosticReport,
 } from "./app-diagnostic-report";
+import { formatForkBuild } from "@/utils/fork-build";
 import type { HostRuntimeSnapshot } from "@/runtime/host-runtime";
 import type { HostProfile } from "@/types/host-connection";
 import { defaultHostAppearance } from "@/hosts/appearance";
@@ -83,6 +85,27 @@ describe("app diagnostics report", () => {
     });
 
     expect(report).toContain("Desktop managed: yes");
+    expect(report).toContain("Version: 0.1.108");
+  });
+
+  test("includes djbclark fork markers in app diagnostic header and server info version", () => {
+    const header = formatAppDiagnosticHeader({
+      appVersion: "0.21.1",
+      platform: "web",
+      isDesktopApp: true,
+      hostCount: 1,
+    });
+    expect(header).toContain(`App version: 0.21.1 · ${formatForkBuild()}`);
+
+    const serverReport = formatServerInfoSection({
+      status: "server_info",
+      serverId: "srv-fork",
+      hostname: "fork-host.local",
+      version: "0.21.1",
+      forkBuild: "djbclark fork 13",
+      desktopManaged: true,
+    });
+    expect(serverReport).toContain("Version: 0.21.1 · djbclark fork 13");
   });
 
   test("formats connection rows without raw connection details", () => {

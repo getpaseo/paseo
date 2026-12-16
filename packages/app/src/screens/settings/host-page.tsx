@@ -57,6 +57,7 @@ import type { HostConnection, HostProfile } from "@/types/host-connection";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { isVersionMismatch } from "@/desktop/updates/desktop-updates";
 import { resolveAppVersion } from "@/utils/app-version";
+import { formatVersionWithOptionalForkBuild } from "@/utils/fork-build";
 import { formatConnectionStatus, getConnectionStatusTone } from "@/utils/daemons";
 import { HostRefusalAlert } from "@/hosts/host-refusal-alert";
 import { ICON_SIZE } from "@/styles/theme";
@@ -144,10 +145,14 @@ function formatActiveConnectionBadge(
   };
 }
 
-function formatDaemonVersionBadge(version: string | null): string | null {
+function formatDaemonVersionBadge(
+  version: string | null,
+  forkBuild?: string | null,
+): string | null {
   const trimmed = version?.trim();
   if (!trimmed) return null;
-  return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
+  const prefixed = trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
+  return formatVersionWithOptionalForkBuild(prefixed, forkBuild);
 }
 
 function useHostProfile(serverId: string): HostProfile | null {
@@ -173,6 +178,9 @@ function HostStatusBadges({ serverId }: { serverId: string }) {
   const daemonVersion = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.version ?? null,
   );
+  const daemonForkBuild = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.forkBuild ?? null,
+  );
 
   const connectionStatus = snapshot?.connectionStatus ?? "connecting";
   const activeConnection = snapshot?.activeConnection ?? null;
@@ -191,7 +199,7 @@ function HostStatusBadges({ serverId }: { serverId: string }) {
     statusDotColor = theme.colors.statusDotDanger;
   }
   const connectionBadge = formatActiveConnectionBadge(activeConnection, theme, t);
-  const versionBadgeText = formatDaemonVersionBadge(daemonVersion);
+  const versionBadgeText = formatDaemonVersionBadge(daemonVersion, daemonForkBuild);
   const statusDotStyle = useMemo(
     () => [styles.statusDot, { backgroundColor: statusDotColor }],
     [statusDotColor],

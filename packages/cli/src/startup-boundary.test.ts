@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { formatCliVersionDisplay } from "./version.js";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -153,7 +154,7 @@ describe("CLI startup import boundary", () => {
       });
 
       expect(run.status).toBe(0);
-      expect(run.stdout.trim()).toBe(pkg.version);
+      expect(run.stdout.trim()).toBe(formatCliVersionDisplay(pkg.version));
       const loadedFileUrls = run.stderr
         .split("\n")
         .filter((line) => line.startsWith("LOAD:"))

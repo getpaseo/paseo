@@ -8,6 +8,7 @@ import type { ManagedAgent, ProviderAvailability } from "../../agent/agent-manag
 import type { WebSocketRuntimeDiagnosticSnapshot } from "../../websocket/runtime-metrics.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "../../workspace-registry.js";
 import { execCommand } from "../../../utils/spawn.js";
+import { formatDaemonVersionWithForkBuild } from "../../fork-build.js";
 import type { DaemonRuntimeConfig } from "./daemon-session.js";
 
 interface DiagnosticEntry {
@@ -65,7 +66,7 @@ export async function collectDaemonDiagnostics(options: DaemonDiagnosticsOptions
     formatSection("Paseo diagnostics", [
       { label: "Collected at", value: new Date().toISOString() },
       { label: "Server ID", value: options.serverId ?? "unknown" },
-      { label: "Daemon version", value: options.daemonVersion ?? "unknown" },
+      { label: "Daemon version", value: formatDaemonVersionWithForkBuild(options.daemonVersion) },
     ]),
   ];
 

@@ -1,4 +1,5 @@
 import { LRUCache } from "lru-cache";
+import { DAEMON_FORK_BUILD } from "./fork-build.js";
 import {
   FrameTransport,
   FrameTransportProtocolError,
@@ -2604,7 +2605,7 @@ export class VoiceAssistantWebSocketServer {
       serverId: this.serverId,
       hostname: getHostName(),
       version: this.daemonVersion,
-      forkBuild: "djbclark fork 13",
+      forkBuild: DAEMON_FORK_BUILD,
       ...(machineKind ? { machineKind } : {}),
       sourceId: session.getHostSourceId(),
       permissions: session.getPermissions(),
