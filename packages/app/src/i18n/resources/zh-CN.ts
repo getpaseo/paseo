@@ -923,14 +923,10 @@ export const zhCN: TranslationResources = {
         openUrl: "打开隧道 URL",
         copyUrl: "复制隧道 URL",
         stop: "停止隧道",
-        loadingProviders: "正在检查隧道提供程序...",
-        noProviders: "没有可用的隧道提供程序。",
         providersLoadFailed: "无法加载隧道提供程序。",
-        retry: "重试",
         openFailed: "无法为 {{scriptName}} 打开隧道",
         stopFailed: "无法停止 {{scriptName}} 的隧道",
         errorFallback: "隧道连接失败。",
-        unavailable: "不可用",
       },
       states: {
         exitCode: "exit {{code}}",
@@ -3853,6 +3849,12 @@ export const zhCN: TranslationResources = {
       switch: "打开",
       cancel: "取消",
     },
+  },
+  tunnels: {
+    unavailable: "不可用",
+    loadingProviders: "正在检查隧道提供程序...",
+    noProviders: "没有可用的隧道提供程序。",
+    retry: "重试",
   },
   mcpServer: mcpServer["zh-CN"],
 };

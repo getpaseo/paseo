@@ -930,14 +930,10 @@ export const ja: TranslationResources = {
         openUrl: "トンネルURLを開く",
         copyUrl: "トンネルURLをコピー",
         stop: "トンネルを停止",
-        loadingProviders: "トンネルプロバイダーを確認中...",
-        noProviders: "利用可能なトンネルプロバイダーがありません。",
         providersLoadFailed: "トンネルプロバイダーの読み込みに失敗しました。",
-        retry: "再試行",
         openFailed: "{{scriptName}}のトンネル開始に失敗しました",
         stopFailed: "{{scriptName}}のトンネル停止に失敗しました",
         errorFallback: "トンネルエラーが発生しました。",
-        unavailable: "利用不可",
       },
       states: {
         exitCode: "終了コード: {{code}}",
@@ -3938,6 +3934,12 @@ export const ja: TranslationResources = {
       switch: "切り替え",
       cancel: "キャンセル",
     },
+  },
+  tunnels: {
+    unavailable: "利用不可",
+    loadingProviders: "トンネルプロバイダーを確認中...",
+    noProviders: "利用可能なトンネルプロバイダーがありません。",
+    retry: "再試行",
   },
   mcpServer: mcpServer.ja,
 } as const;

@@ -854,7 +854,7 @@ describe("MCP Server sign-in", () => {
 
     // The last way in cannot be turned off while the tunnel is configured.
     await expect(owner.configureMcpServer({ auth: { oauth: false } })).rejects.toThrow(
-      "Keep tokens or sign-in on while a tunnel is configured.",
+      "Keep Bearer tokens or OAuth on while a tunnel is set.",
     );
   }, 60_000);
 });
