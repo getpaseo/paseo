@@ -416,14 +416,19 @@ const SHOWCASE_TEXT_CLASS = "mt-3.5 text-sm leading-normal text-pretty text-mute
 const SHOWCASE_META_CLASS =
   "mt-auto flex items-center gap-1.5 pt-5 font-mono text-[11px] text-extra-muted-foreground transition-colors group-hover:text-accent-text";
 
+const SHOWCASE_COLUMNS = 4;
+
 /**
- * The homepage's company sponsors, then one cell inviting the next sponsor while any
- * spot is open. The invite is a single cell, however many spots are open.
+ * The homepage's company sponsors, then one invite to the next sponsor while any spot is
+ * open, however many spots are open. The invite closes a partial row as a cell; when the
+ * sponsors fill their rows it becomes a strip across the grid instead of starting a row alone.
  */
 export function SponsorShowcase() {
   const { t } = useTranslation();
   const localize = useLocalizePath();
   const open = openSpotCount();
+  const spotsOpen = t("sponsor.company.spotsOpen", { open, count: SPONSOR_SPOT_COUNT });
+  const sponsorsFillTheirRows = SPONSORS.length % SHOWCASE_COLUMNS === 0;
   return (
     <section aria-labelledby="sponsors-heading">
       <div className="mb-7 flex items-center justify-between gap-4">
@@ -451,12 +456,29 @@ export function SponsorShowcase() {
             </span>
           </SponsorLink>
         ))}
-        {open > 0 ? (
+        {open > 0 && !sponsorsFillTheirRows ? (
           <a href={localize("/sponsor#spot")} className={SHOWCASE_CELL_CLASS}>
             <SpotIcon className="size-8 text-tick" />
             <span className={SHOWCASE_TEXT_CLASS}>{t("sponsor.becomeSponsor")}</span>
             <span className={SHOWCASE_META_CLASS}>
-              {t("sponsor.company.spotsOpen", { open, count: SPONSOR_SPOT_COUNT })}
+              {spotsOpen}
+              <ArrowRight aria-hidden="true" className="size-3" />
+            </span>
+          </a>
+        ) : null}
+        {open > 0 && sponsorsFillTheirRows ? (
+          <a
+            href={localize("/sponsor#spot")}
+            className={`group col-span-full flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-background px-7 py-4 transition-colors hover:bg-card ${CELL_FOCUS_CLASS}`}
+          >
+            <span className="flex items-center gap-3">
+              <SpotIcon className="size-5 text-tick" />
+              <span className="whitespace-nowrap text-sm text-muted-foreground transition-colors group-hover:text-foreground">
+                {t("sponsor.becomeSponsor")}
+              </span>
+            </span>
+            <span className="flex items-center gap-1.5 whitespace-nowrap font-mono text-[11px] text-extra-muted-foreground transition-colors group-hover:text-accent-text">
+              {spotsOpen}
               <ArrowRight aria-hidden="true" className="size-3" />
             </span>
           </a>
