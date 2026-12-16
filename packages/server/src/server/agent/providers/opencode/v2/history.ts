@@ -1,7 +1,9 @@
-import type { SessionMessageInfo } from "@opencode/client";
+import type { SessionInfo, SessionMessageInfo } from "@opencode/client";
 import type { V2Api } from "./api.js";
 import { STRUCTURED_OUTPUT_TOOL } from "./structured-output.js";
-import { isAssistantSettled } from "./timeline.js";
+import { isAssistantSettled, type V2Timeline } from "./timeline.js";
+import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
+import { replayedTurnMetrics, sessionMetrics } from "./metrics.js";
 
 const TAIL_PAGE_LIMIT = 25;
 const MAX_TAIL_PAGES = 8;
@@ -233,4 +235,28 @@ export function retainParentHistory(history: readonly SessionMessageInfo[]): Ses
 
   const start = Math.max(turnStart, history.length - MAX_PARENT_HISTORY_RETAINED);
   return history.slice(start).map(compactSettledMessage);
+}
+
+export async function replayHistoryTimeline(
+  history: V2Timeline,
+  list: SessionMessageInfo[],
+  info: SessionInfo | null,
+): Promise<AgentStreamEvent[]> {
+  const events: AgentStreamEvent[] = [];
+  const turnMetrics = replayedTurnMetrics(list);
+  await history.messages(
+    list,
+    (event) => {
+      events.push(event);
+    },
+    (message) => {
+      const metrics = turnMetrics.get(message.id);
+      if (metrics) events.push({ type: "turn_completed", provider: "opencode", metrics });
+    },
+  );
+  const metrics = info ? sessionMetrics(info, list) : [];
+  if (metrics.length > 0) {
+    events.push({ type: "session_metrics_updated", provider: "opencode", metrics });
+  }
+  return events;
 }

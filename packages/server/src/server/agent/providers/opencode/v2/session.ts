@@ -45,11 +45,16 @@ import { V2_CAPABILITIES } from "./capabilities.js";
 import { controls } from "./configuration.js";
 import { commands } from "./commands.js";
 import { createLinkedAbort } from "./abort-scope.js";
-import { messages, retainParentHistory, syncTailMessages } from "./history.js";
+import {
+  replayHistoryTimeline,
+  messages,
+  retainParentHistory,
+  syncTailMessages,
+} from "./history.js";
 import { SessionPermissions } from "./permissions.js";
 import { SessionUsage } from "./usage.js";
 import { createSessionMetricsReporter } from "../../metrics.js";
-import { findLastReplyTokens, replayedTurnMetrics, sessionMetrics } from "./metrics.js";
+import { findLastReplyTokens, sessionMetrics } from "./metrics.js";
 import type { SessionMcp } from "./session-mcp.js";
 
 /** Exceeds 3x OpenCode's 15s SSE keepalive heartbeat so half-open sockets reconnect without thrashing idle streams. */
@@ -403,7 +408,6 @@ export class OpenCodeV2Session implements AgentSession {
   async *streamHistory() {
     await this.reconnectIfExited();
     const history = new V2Timeline(false, this.mcp);
-    const events: AgentStreamEvent[] = [];
     const [info, list] = await Promise.all([
       // Session totals are extra; history replays without them.
       this.client.session.get({ sessionID: this.id }).catch((error: unknown) => {
@@ -412,22 +416,7 @@ export class OpenCodeV2Session implements AgentSession {
       }),
       messages(this.client, this.id),
     ]);
-    const turnMetrics = replayedTurnMetrics(list);
-    await history.messages(
-      list,
-      (event) => {
-        events.push(event);
-      },
-      (message) => {
-        const metrics = turnMetrics.get(message.id);
-        if (metrics) events.push({ type: "turn_completed", provider: "opencode", metrics });
-      },
-    );
-    const metrics = info ? sessionMetrics(info, list) : [];
-    if (metrics.length > 0) {
-      events.push({ type: "session_metrics_updated", provider: "opencode", metrics });
-    }
-    yield* events;
+    yield* await replayHistoryTimeline(history, list, info);
   }
   async getRuntimeInfo() {
     await this.reconnectIfExited();
