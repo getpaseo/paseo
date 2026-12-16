@@ -7,6 +7,11 @@ import { EditingTextInput } from "./text-input.native";
 import type { EditingTextInputHandle } from "./types";
 
 const bottomSheetTextInputRender = vi.hoisted(() => vi.fn());
+const keyboardTranslation = vi.hoisted(() => ({ enabled: false }));
+
+vi.mock("@/keyboard/shift", () => ({
+  useIsKeyboardTranslated: () => keyboardTranslation.enabled,
+}));
 
 vi.mock("@gorhom/bottom-sheet", async () => {
   const ReactModule = await import("react");
@@ -38,6 +43,7 @@ let root: Root | null = null;
 
 beforeEach(() => {
   bottomSheetTextInputRender.mockClear();
+  keyboardTranslation.enabled = false;
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -86,6 +92,20 @@ describe("EditingTextInputNative", () => {
     ).toBeNull();
     expect(bottomSheetTextInputRender).toHaveBeenCalledOnce();
     expect(bottomSheetTextInputRender.mock.calls[0]?.[0]).toMatchObject({ testID: "inside" });
+  });
+
+  it("renders the plain input inside a sheet when a translate view already lifts it", () => {
+    keyboardTranslation.enabled = true;
+    act(() => {
+      root?.render(
+        <BottomSheetScope attachContentDrag={attachNoContentDrag}>
+          <EditingTextInput testID="inside" />
+        </BottomSheetScope>,
+      );
+    });
+
+    expect(bottomSheetTextInputRender).not.toHaveBeenCalled();
+    expect(container?.querySelector('[data-testid="inside"]')).not.toBeNull();
   });
 
   it("keeps its editing handle and selection when native editing rerenders the leaf", () => {

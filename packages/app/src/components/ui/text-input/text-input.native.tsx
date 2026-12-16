@@ -13,7 +13,7 @@ import PasteInput, {
   type PastedFile,
   type PasteTextInputInstance,
 } from "@mattermost/react-native-paste-input";
-import { useSheetKeyboard } from "./sheet-aware";
+import { useRegistersWithSheet } from "./sheet-aware";
 import { reportNativeUserActivity } from "@/hooks/native-user-activity";
 import type { EditingTextInputHandle, EditingTextInputProps } from "./types";
 
@@ -30,13 +30,13 @@ type NativeInput = (TextInput | PasteTextInputInstance) & {
 
 export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextInputProps>(
   function EditingTextInputNative(allProps, ref) {
-    const sheetKeyboard = useSheetKeyboard();
+    const registersWithSheet = useRegistersWithSheet();
     const {
       initialValue = "",
       onChangeText,
       onPasteImages,
       onPasteError,
-      variant = sheetKeyboard ? "bottom-sheet" : "default",
+      variant = registersWithSheet ? "sheet-registered" : "default",
       value: _,
       defaultValue: __,
       ...props
@@ -172,7 +172,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         />
       );
     }
-    if (variant === "bottom-sheet") {
+    if (variant === "sheet-registered") {
       return (
         <BottomSheetTextInput
           {...props}
