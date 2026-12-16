@@ -13,6 +13,7 @@ import {
   ToolWriteInputSchema,
   ToolWriteOutputSchema,
   type ParsedToolSearchInput,
+  isWebUrl,
   toEditToolDetail,
   toReadToolDetail,
   toSearchToolDetail,
@@ -188,9 +189,9 @@ const CodexToolDetailPass2Schema = z.union([
 ]);
 
 // Codex passes web search hits through as opaque JSON so new result types can
-// ship without a Codex release; keep the ones that link somewhere.
+// ship without a Codex release; keep the ones that link to a web page.
 const CodexWebSearchHitSchema = z
-  .object({ url: z.string().min(1), title: z.string().nullable().optional() })
+  .object({ url: z.string().refine(isWebUrl), title: z.string().nullable().optional() })
   .passthrough();
 
 const CodexWebSearchResultsSchema = z.object({ results: z.array(z.unknown()) });

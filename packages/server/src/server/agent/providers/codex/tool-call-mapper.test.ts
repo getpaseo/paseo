@@ -902,6 +902,7 @@ describe("codex tool-call mapper", () => {
         { type: "text_result", title: "View", url: "https://reactnative.dev/docs/view" },
         { type: "text_result", title: "View (again)", url: "https://reactnative.dev/docs/view" },
         { type: "text_result", title: null, url: "https://github.com/facebook/react-native" },
+        { type: "text_result", title: "Local", url: "file:///etc/hosts" },
         { type: "image_result", thumbnail_url: "https://example.com/a.png" },
         "plain text summary",
       ],
