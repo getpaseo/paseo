@@ -306,7 +306,9 @@ describe("web disclosure hold", () => {
     const triggerTop = timeline.rowTop("message-5");
 
     timeline.hold("message-5", () =>
-      timeline.render({ historyMounted: [...history.slice(0, 5), row(7, 200), history[5]!] }),
+      timeline.render({
+        historyMounted: [...history.slice(0, 5), row(7, 200), history[5]!],
+      }),
     );
     await timeline.settle();
     expect(timeline.rowTop("message-5")).toBe(triggerTop);
@@ -323,7 +325,9 @@ describe("web disclosure hold", () => {
     const triggerTop = timeline.rowTop("message-5");
 
     timeline.hold("message-5", () =>
-      timeline.render({ historyMounted: [...history.slice(0, 4), row(5, 240), history[5]!] }),
+      timeline.render({
+        historyMounted: [...history.slice(0, 4), row(5, 240), history[5]!],
+      }),
     );
     await timeline.settle();
     expect(timeline.rowTop("message-5")).toBe(triggerTop);
@@ -338,7 +342,10 @@ describe("web disclosure hold", () => {
 
     timeline.hold(
       "message-5",
-      () => timeline.render({ historyMounted: [...history.slice(0, 4), row(5, 240), history[5]!] }),
+      () =>
+        timeline.render({
+          historyMounted: [...history.slice(0, 4), row(5, 240), history[5]!],
+        }),
       "bottom",
     );
     await timeline.settle();
@@ -381,7 +388,9 @@ describe("web disclosure hold", () => {
     const timeline = mountTimeline(history);
     await timeline.settle();
     timeline.hold("message-5", () =>
-      timeline.render({ historyMounted: [...history.slice(0, 4), row(5, 240), history[5]!] }),
+      timeline.render({
+        historyMounted: [...history.slice(0, 4), row(5, 240), history[5]!],
+      }),
     );
     await timeline.settle();
 
@@ -411,7 +420,9 @@ describe("web history start", () => {
     await timeline.settle();
     // Opening a row at the bottom stops following output without any scroll.
     timeline.hold("message-5", () =>
-      timeline.render({ historyMounted: [...history.slice(0, 5), row(7, 200), history[5]!] }),
+      timeline.render({
+        historyMounted: [...history.slice(0, 5), row(7, 200), history[5]!],
+      }),
     );
     await timeline.settle();
     expect(olderHistoryLoads).toBe(0);
@@ -433,7 +444,10 @@ describe("web virtualizer reconcile stability", () => {
     const readingTop = timeline.rowTop("message-500");
 
     const virtualized = Array.from({ length: 500 }, (_, index) => thoughtRow(index, 800));
-    timeline.render({ historyVirtualized: virtualized, historyMounted: mounted });
+    timeline.render({
+      historyVirtualized: virtualized,
+      historyMounted: mounted,
+    });
     await timeline.settle();
 
     expect(timeline.rowTop("message-500")).toBe(readingTop);
@@ -452,7 +466,10 @@ describe("web virtualizer reconcile stability", () => {
     const readingTop = timeline.rowTop("message-400");
 
     const virtualized = Array.from({ length: 170 }, (_, index) => thoughtRow(index, 800));
-    timeline.render({ historyVirtualized: virtualized, historyMounted: mounted });
+    timeline.render({
+      historyVirtualized: virtualized,
+      historyMounted: mounted,
+    });
     await timeline.settle();
 
     expect(timeline.rowTop("message-400")).toBe(readingTop);
@@ -488,7 +505,10 @@ describe("web virtualizer reconcile stability", () => {
     const readingTop = timeline.rowTop("message-44");
 
     const virtualized = Array.from({ length: 40 }, (_, index) => assistantRow(index, 40));
-    timeline.render({ historyVirtualized: virtualized, historyMounted: mounted });
+    timeline.render({
+      historyVirtualized: virtualized,
+      historyMounted: mounted,
+    });
     await timeline.settle();
 
     expect(timeline.rowTop("message-44")).toBe(readingTop);
@@ -984,11 +1004,56 @@ describe("web virtualizer reconcile stability", () => {
 
     // Collapse mounted rows (e.g. turn_completed folds 10 rows into 1 summary row) while at bottom.
     const collapsedMounted = [mounted[0]!, mounted.at(-1)!];
-    timeline.render({ historyVirtualized: virtualized, historyMounted: collapsedMounted });
+    timeline.render({
+      historyVirtualized: virtualized,
+      historyMounted: collapsedMounted,
+    });
     await timeline.settle(8);
 
     expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
     // Ensure virtualized rows right above the collapsed window are mounted and visible (no blank range).
     expect(host.querySelector('[data-history-row-id="message-109"]')).not.toBeNull();
+  });
+});
+
+describe("web virtualizer ResizeObserver errors", () => {
+  it("does not raise 'ResizeObserver loop completed with undelivered notifications' when a mounted virtualized row grows outside a React commit", async () => {
+    const errors: string[] = [];
+    const onError = (event: ErrorEvent) => {
+      if (event.message.includes("ResizeObserver loop")) {
+        errors.push(event.message);
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("error", onError);
+    try {
+      const virtualized = Array.from({ length: 60 }, (_, index) => thoughtRow(index, 40));
+      const mounted = Array.from({ length: 5 }, (_, index) => row(100 + index));
+      const timeline = mountTimeline(mounted, {
+        historyVirtualized: virtualized,
+        isMobileBreakpoint: false,
+        viewportHeight: 200,
+      });
+      await timeline.settle(8);
+      timeline.scrollUp(3000);
+      await timeline.settle(8);
+
+      const virtualizedRow = host.querySelector<HTMLElement>(
+        "[data-history-row-id^='thought-'][data-index]",
+      );
+      if (!virtualizedRow) throw new Error("Expected a mounted virtualized row");
+      const content = virtualizedRow.firstElementChild as HTMLElement;
+      const before = virtualizedRow.getBoundingClientRect().height;
+      errors.length = 0;
+
+      // Late layout (image, font, markdown) changes the row's height without a React commit.
+      content.style.height = "180px";
+      await timeline.settle(6);
+
+      expect(virtualizedRow.getBoundingClientRect().height).toBeGreaterThan(before);
+      expect(errors).toEqual([]);
+    } finally {
+      window.removeEventListener("error", onError);
+    }
   });
 });
