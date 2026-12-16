@@ -433,6 +433,8 @@ export function useGitActions({
     s.getStatus({ serverId, cwd, actionId: "merge-from-base" }),
   );
 
+  // The commit-message and PR-text helpers work for this workspace.
+  const helperWorkspaceId = workspaceId ?? undefined;
   const runCommit = useCheckoutGitActionsStore((s) => s.commit);
   const runPull = useCheckoutGitActionsStore((s) => s.pull);
   const runPush = useCheckoutGitActionsStore((s) => s.push);
@@ -466,7 +468,7 @@ export function useGitActions({
 
   // Handlers
   const handleCommit = useCallback(() => {
-    void runCommit({ serverId, cwd })
+    void runCommit({ serverId, cwd, workspaceId: helperWorkspaceId })
       .then(() => {
         toastActionSuccess(t("workspace.git.actions.commit.success"));
         return;
@@ -474,7 +476,7 @@ export function useGitActions({
       .catch((err) => {
         toastActionError(err, t("workspace.git.actions.toasts.failedCommit"));
       });
-  }, [cwd, runCommit, serverId, t, toastActionError, toastActionSuccess]);
+  }, [cwd, helperWorkspaceId, runCommit, serverId, t, toastActionError, toastActionSuccess]);
 
   const handlePull = useCallback(() => {
     void runPull({ serverId, cwd })
@@ -511,7 +513,7 @@ export function useGitActions({
 
   const handleCreatePr = useCallback(() => {
     void persistShipDefault("pr");
-    void runCreatePr({ serverId, cwd })
+    void runCreatePr({ serverId, cwd, workspaceId: helperWorkspaceId })
       .then(() => {
         toastActionSuccess(t("workspace.git.actions.createPr.success", forgeVocabulary(forge)));
         return;
@@ -528,6 +530,7 @@ export function useGitActions({
     t,
     toastActionError,
     toastActionSuccess,
+    helperWorkspaceId,
   ]);
 
   const handleMergePr = useCallback(
