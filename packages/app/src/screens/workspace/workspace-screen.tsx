@@ -94,11 +94,12 @@ import {
   findPaneById,
   getFocusedBrowserId,
   FOCUSED_PANE_PLACEMENT,
+  paneLocalPlacement,
   selectExplorerSidebarPaneId,
+  selectFocusedPaneId,
   selectPaneFocusSuspended,
   type WorkspaceLayout,
   type SheetTab,
-  type WorkspaceTabPlacement,
   useWorkspaceLayoutStore,
   usePendingWorkspaceOpen,
   useWorkspaceLayoutStoreHydrated,
@@ -1055,14 +1056,6 @@ function shouldShowWorkspaceScreenHeader(input: {
   return !input.isFocusModeEnabled || input.isMobile;
 }
 
-/**
- * A pane the user acted inside owns the tab: it opens there, and an existing tab
- * moves there. No pane means the open has no opinion beyond the focused pane.
- */
-function paneLocalPlacement(paneId: string | null | undefined): WorkspaceTabPlacement {
-  return paneId ? { mode: "pane", paneId } : FOCUSED_PANE_PLACEMENT;
-}
-
 interface WorkspaceTerminalTabActionsInput {
   tabCommands: Pick<WorkspaceTabCommands, "open" | "replace">;
   labels: {
@@ -1441,8 +1434,8 @@ function WorkspaceScreenContent({
   const workspaceLayout = useWorkspaceLayoutStore(
     (state) => state.layoutByWorkspace[workspaceKey] ?? null,
   );
-  const unfocusedPaneId = useWorkspaceLayoutStore(
-    (state) => state.focusRestorationByWorkspace[workspaceKey]?.restorePaneId,
+  const focusedPaneOrParkedId = useWorkspaceLayoutStore((state) =>
+    selectFocusedPaneId(state, workspaceKey),
   );
   const explorerSidebarPaneId = useWorkspaceLayoutStore((state) =>
     selectExplorerSidebarPaneId(state, workspaceKey),
@@ -1506,9 +1499,9 @@ function WorkspaceScreenContent({
       deriveWorkspacePaneState({
         layout: workspaceLayout,
         tabs: uiTabs,
-        paneId: workspaceLayout?.focusedPaneId ?? unfocusedPaneId,
+        paneId: focusedPaneOrParkedId,
       }),
-    [uiTabs, workspaceLayout, unfocusedPaneId],
+    [uiTabs, workspaceLayout, focusedPaneOrParkedId],
   );
   const viewedTimelineSync = useSessionStore(
     (state) => state.sessions[normalizedServerId]?.viewedTimelineSync ?? null,

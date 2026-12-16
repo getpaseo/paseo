@@ -7,7 +7,8 @@ import {
   collectAllTabs,
   findPaneById,
   findPaneContainingTab,
-  FOCUSED_PANE_PLACEMENT,
+  paneLocalPlacement,
+  selectFocusedPaneId,
   type WorkspaceLayout,
   type WorkspaceLayoutStore,
   type WorkspaceTabPlacement,
@@ -91,7 +92,6 @@ export interface WorkspaceTabCommands {
   reveal(tabId: string): void;
   selectInPane(paneId: string, tabId: string): void;
   close(tabId: string): Promise<void>;
-  closeMany(tabIds: readonly string[], scope: BulkCloseScope): Promise<void>;
   closeOthers(tabId: string, paneId?: string): Promise<void>;
   closeToLeft(tabId: string, paneId?: string): Promise<void>;
   closeToRight(tabId: string, paneId?: string): Promise<void>;
@@ -113,10 +113,6 @@ export interface WorkspacePaneCommands {
 export interface WorkspaceCommands {
   readonly tabs: WorkspaceTabCommands;
   readonly panes: WorkspacePaneCommands;
-}
-
-function paneLocalPlacement(paneId: string | null | undefined): WorkspaceTabPlacement {
-  return paneId ? { mode: "pane", paneId } : FOCUSED_PANE_PLACEMENT;
 }
 
 export function createWorkspaceCommands(
@@ -164,8 +160,7 @@ export function createWorkspaceCommands(
     }
     const paneState = deriveWorkspacePaneState({
       layout,
-      paneId:
-        layout.focusedPaneId ?? state.focusRestorationByWorkspace[workspaceKey]?.restorePaneId,
+      paneId: selectFocusedPaneId(state, workspaceKey),
       tabs: collectAllTabs(layout.root),
     });
     if (!paneState.pane) {
@@ -231,12 +226,6 @@ export function createWorkspaceCommands(
     async close(tabId) {
       host.onUserAction();
       await host.tabs.closeTab(workspaceKey, tabId);
-    },
-    async closeMany(tabIds, scope) {
-      if (tabIds.length === 0) {
-        return;
-      }
-      await host.tabs.closeTabs(workspaceKey, tabIds, scope);
     },
     async closeOthers(tabId, paneId) {
       const paneTabIds = resolvePaneTabIds(tabId, paneId);
