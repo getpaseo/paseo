@@ -9,6 +9,7 @@ import {
 } from "react";
 import {
   Pressable,
+  type GestureResponderEvent,
   type View,
   type PressableProps,
   type PressableStateCallbackType,
@@ -108,10 +109,19 @@ export function useMenuTrigger({
 }
 
 export const MenuTrigger = forwardRef<View, MenuTriggerProps>(function MenuTrigger(
-  { children, disabled, style, accessibilityState, ...props },
+  { children, disabled, style, accessibilityState, onPress, ...props },
   forwardedRef,
 ): ReactElement {
   const trigger = useMenuTrigger({ ref: forwardedRef, disabled: Boolean(disabled) });
+  const { onPress: toggle } = trigger;
+  const handlePress = useCallback(
+    (event: GestureResponderEvent) => {
+      if (disabled) return;
+      onPress?.(event);
+      toggle();
+    },
+    [disabled, onPress, toggle],
+  );
 
   const pressableStyle = useCallback(
     ({ pressed, hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => {
@@ -143,7 +153,7 @@ export const MenuTrigger = forwardRef<View, MenuTriggerProps>(function MenuTrigg
       collapsable={false}
       disabled={disabled}
       accessibilityState={resolvedAccessibilityState}
-      onPress={trigger.onPress}
+      onPress={handlePress}
       style={pressableStyle}
     >
       {renderChildren}

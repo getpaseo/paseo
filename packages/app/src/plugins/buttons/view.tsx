@@ -7,7 +7,9 @@ import type { PluginButtonIcon, PluginHostProps } from "@getpaseo/plugin/client"
 import type { PluginTheme } from "@getpaseo/plugin";
 import {
   useCallback,
+  useEffect,
   useMemo,
+  useState,
   useSyncExternalStore,
   type ReactElement,
   type ReactNode,
@@ -37,6 +39,7 @@ import {
 } from "@/components/ui/menu";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { HEADER_CONTROL_HEIGHT } from "@/components/ui/control-geometry";
 import {
   iconButtonChromeStyle,
@@ -69,6 +72,8 @@ interface ButtonView {
 }
 
 const ROOT_PATH: readonly string[] = [];
+/** Tracks which mounted ButtonControl instance opened a given store entry key. */
+const openButtonInstanceByKey = new Map<number, symbol>();
 
 const pluginThemeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -285,9 +290,53 @@ function buttonPages(
   });
 }
 
+function usePluginButtonOpenState({ key, open: entryOpen }: { key: number; open: boolean }) {
+  const [instanceId] = useState(() => Symbol("plugin-button-instance"));
+  const panelActive = useRetainedPanelActive();
+  const isOpen = panelActive && entryOpen && openButtonInstanceByKey.get(key) === instanceId;
+
+  useEffect(() => {
+    if (openButtonInstanceByKey.get(key) !== instanceId) return;
+    if (!entryOpen) {
+      openButtonInstanceByKey.delete(key);
+      return;
+    }
+    if (!panelActive) {
+      openButtonInstanceByKey.delete(key);
+      pluginButtonStore.setOpen(key, false);
+    }
+  }, [entryOpen, instanceId, key, panelActive]);
+
+  useEffect(
+    () => () => {
+      if (openButtonInstanceByKey.get(key) === instanceId) {
+        openButtonInstanceByKey.delete(key);
+        pluginButtonStore.setOpen(key, false);
+      }
+    },
+    [instanceId, key],
+  );
+
+  const setOpen = useCallback(
+    (open: boolean) => {
+      if (open && !panelActive) return;
+      if (open) {
+        openButtonInstanceByKey.set(key, instanceId);
+      } else if (openButtonInstanceByKey.get(key) === instanceId) {
+        openButtonInstanceByKey.delete(key);
+      }
+      pluginButtonStore.setOpen(key, open);
+    },
+    [instanceId, key, panelActive],
+  );
+
+  return { isOpen, setOpen };
+}
+
 function ButtonControl({ view }: { view: ButtonView }) {
   const { entry, props } = view;
   const { button } = entry;
+  const { isOpen, setOpen } = usePluginButtonOpenState({ key: entry.key, open: entry.open });
   const composer = entry.placement === "composer";
   const disabled = button.disabled || entry.pending;
   const expanded = button.behavior.kind !== "action";
@@ -300,14 +349,10 @@ function ButtonControl({ view }: { view: ButtonView }) {
   if (composer) label = button.label ?? button.title;
   else if (props.layout.compact) label = undefined;
   const press = useCallback(() => pressButton(view, []), [view]);
-  const setOpen = useCallback(
-    (open: boolean) => pluginButtonStore.setOpen(entry.key, open),
-    [entry.key],
-  );
   const headerStyle = useCallback(
     ({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) =>
-      headerButtonStyle(props.layout.compact, { hovered, pressed, open: entry.open }, disabled),
-    [disabled, entry.open, props.layout.compact],
+      headerButtonStyle(props.layout.compact, { hovered, pressed, open: isOpen }, disabled),
+    [disabled, isOpen, props.layout.compact],
   );
   const accessibilityState = useMemo(
     () => ({ busy: entry.pending, disabled }),
@@ -345,7 +390,7 @@ function ButtonControl({ view }: { view: ButtonView }) {
       accessibilityLabel: button.title,
       accessibilityState,
       disabled,
-      raised: entry.open,
+      raised: isOpen,
       icon: pillIcon,
       label,
       trailing: pillChevron,
@@ -409,8 +454,8 @@ function ButtonControl({ view }: { view: ButtonView }) {
     [view, entry.key, button.behavior],
   );
   return (
-    <MenuRoot compactMode="sheet" open={entry.open} onOpenChange={setOpen}>
-      <Tooltip enabledOnMobile={false}>
+    <MenuRoot compactMode="sheet" open={isOpen} onOpenChange={setOpen}>
+      <Tooltip open={isOpen ? false : undefined} enabledOnDesktop={!isOpen} enabledOnMobile={false}>
         <TooltipTrigger asChild>{trigger}</TooltipTrigger>
         <TooltipContent>
           <Text style={styles.tooltipLabel}>{button.title}</Text>
