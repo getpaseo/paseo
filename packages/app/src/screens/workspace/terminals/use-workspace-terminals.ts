@@ -267,6 +267,7 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
     createTerminal,
     handleScriptTerminalStarted,
     handleViewScriptTerminal,
+    hasSettled: query.isSuccess || query.isError,
     knownTerminalIds,
     liveTerminalIds,
     pendingCreateInput,

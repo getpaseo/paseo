@@ -1841,11 +1841,11 @@ export function createWorkspaceLayoutStore(
             }
             const sheetAgentGone = fittingSheets.length !== sheets.length;
             const layoutChanged = nextLayout !== rawLayout;
+            const terminalsSettled = snapshot.terminalsSettled ?? snapshot.terminalsHydrated;
             // Without a saved layout, hold off on materializing the fallback New tab until
             // either a real entity tab is added or both agents and terminals settle empty.
             const shouldWriteLayout =
-              layoutChanged ||
-              (!existingLayout && snapshot.agentsHydrated && snapshot.terminalsHydrated);
+              layoutChanged || (!existingLayout && snapshot.agentsHydrated && terminalsSettled);
             if (
               !shouldWriteLayout &&
               pinnedAgentIdsByWorkspace === state.pinnedAgentIdsByWorkspace &&

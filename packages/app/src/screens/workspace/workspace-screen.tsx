@@ -1328,6 +1328,7 @@ function WorkspaceScreenContent({
     createTerminal,
     handleScriptTerminalStarted,
     handleViewScriptTerminal,
+    hasSettled: terminalsSettledForTabs,
     knownTerminalIds,
     liveTerminalIds,
     pendingCreateInput: pendingTerminalCreateInput,
@@ -1650,6 +1651,7 @@ function WorkspaceScreenContent({
         agentVisibility: workspaceAgentVisibility,
         agentsHydrated: agentsHydratedForTabs,
         terminalsHydrated: terminalsQuery.isSuccess,
+        terminalsSettled: terminalsSettledForTabs,
         knownTerminalIds,
         standaloneTerminalIds,
         hasActivePendingTerminalCreate:
@@ -1670,6 +1672,7 @@ function WorkspaceScreenContent({
     knownTerminalIds,
     standaloneTerminalIds,
     terminalsQuery.isSuccess,
+    terminalsSettledForTabs,
     uiTabs,
     workspaceAgentVisibility,
   ]);
@@ -2625,7 +2628,7 @@ function WorkspaceScreenContent({
       activeTabDescriptor,
       hasHydratedLayout: hasHydratedWorkspaceLayoutStore,
       hasHydratedAgents: agentsHydratedForTabs,
-      hasLoadedTerminals: terminalsQuery.isSuccess,
+      hasLoadedTerminals: terminalsSettledForTabs,
     });
 
   const content = renderWorkspaceContent({
@@ -2633,7 +2636,7 @@ function WorkspaceScreenContent({
     activeTabDescriptor,
     hasHydratedWorkspaceLayoutStore,
     hasHydratedAgents: agentsHydratedForTabs,
-    hasLoadedTerminals: terminalsQuery.isSuccess,
+    hasLoadedTerminals: terminalsSettledForTabs,
     mountedFocusedPaneTabIds,
     focusedPaneTabDescriptorMap,
     isRouteFocused: isPaneRouteFocused,
