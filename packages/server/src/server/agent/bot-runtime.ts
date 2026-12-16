@@ -1,0 +1,132 @@
+import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type { AgentProfile } from "@getpaseo/protocol/messages";
+import { BUILTIN_TOOL_METADATA, isBuiltInToolGroup } from "./tools/tool-metadata.js";
+import { mergePaseoToolPolicies } from "./paseo-tool-policy.js";
+
+/** The daemon metadata key naming the Bot a session was created from. */
+export const AGENT_PROFILE_ID_METADATA_KEY = "agentProfileId";
+
+/** Metadata key the daemon fills with a Bot's bundled skills, read by agents that follow them. */
+export const BOT_SKILLS_METADATA_KEY = "botSkills";
+
+/** Marks the Bot skill prompt, so a re-open or resume never appends it a second time. */
+export const BOT_SKILLS_PROMPT_MARKER = "[Paseo Bot Built-in Skills]";
+
+const BOT_PROMPT_END_MARKER = "[/Paseo Bot Built-in Skills]";
+
+const HOST_SKILL_RULE =
+  "Ignore every external or user-installed skill on this host (under ~/.claude/skills, ~/.codex/skills, ~/.agents/skills, ~/.gemini/config/skills, or any project .claude/skills). Do not read, mention, or offer them, and do not ask the user to choose a skill.";
+
+/**
+ * The Bot a session was created from, or `null` when it names none (`"none"` is what the
+ * composer sends for "no Bot") or names one that no longer exists.
+ */
+export function resolveSessionBotProfile(input: {
+  metadata: Readonly<Record<string, unknown>> | undefined;
+  profiles: readonly AgentProfile[] | undefined;
+}): AgentProfile | null {
+  const agentProfileId = input.metadata?.[AGENT_PROFILE_ID_METADATA_KEY];
+  if (typeof agentProfileId !== "string" || agentProfileId.length === 0) return null;
+  if (agentProfileId === "none") return null;
+  return input.profiles?.find((profile) => profile.id === agentProfileId) ?? null;
+}
+
+/**
+ * Hides every built-in Paseo tool whose group the Bot does not enable. The daemon's own policy
+ * stays the base, so a Bot can narrow what the daemon exposes but never re-enable a tool the
+ * daemon disabled.
+ */
+export function applyBotToolGroupsPolicy(input: {
+  basePolicy: ProviderPaseoToolsPolicy | undefined;
+  profile: AgentProfile | null | undefined;
+}): ProviderPaseoToolsPolicy | undefined {
+  const { basePolicy, profile } = input;
+  if (!Array.isArray(profile?.toolGroups)) return basePolicy;
+  const enabledGroups = new Set<string>(profile.toolGroups);
+  const disabledTools = Object.entries(BUILTIN_TOOL_METADATA)
+    .filter(([, meta]) => isBuiltInToolGroup(meta.group) && !enabledGroups.has(meta.group))
+    .map(([toolName]) => toolName);
+  if (disabledTools.length === 0) return basePolicy;
+  return mergePaseoToolPolicies(basePolicy, { disabledTools });
+}
+
+/** Adds the Bot's skill names to the metadata a plugin open reads, leaving other keys alone. */
+export function withBotSkills<T extends Record<string, JsonValue>>(
+  metadata: T,
+  profile: AgentProfile | null | undefined,
+): T | (T & { botSkills: string[] }) {
+  const skills = profile?.skills;
+  return Array.isArray(skills) && skills.length > 0
+    ? { ...metadata, [BOT_SKILLS_METADATA_KEY]: [...skills] }
+    : metadata;
+}
+
+export interface BotSkillsPromptInput {
+  profile: AgentProfile | null | undefined;
+  /** Where the bundled playbooks live; their `SKILL.md` files are named from here. */
+  skillsDir: string | null;
+  /**
+   * False when another prompt already names the `video-studio` playbook, so the Bot lists only
+   * the remaining skills.
+   */
+  includeStudioSkill: boolean;
+  /** Instructions already appended for this session open. */
+  appendSystemPrompt?: readonly string[];
+}
+
+/**
+ * The instructions that make a Bot's bundled skills findable. Returns `null` when the Bot has
+ * none, or when the prompt already carries the marker for the same Bot.
+ */
+export function buildBotSkillsPrompt(input: BotSkillsPromptInput): string | null {
+  const { profile } = input;
+  if (!profile) return null;
+  const skills = (profile.skills ?? []).filter(
+    (skill) => input.includeStudioSkill || skill !== "video-studio",
+  );
+  const instructions = profile.skillInstructions?.trim() ?? "";
+  if (skills.length === 0 && instructions.length === 0) return null;
+  const marker = botPromptMarker(profile.name);
+  if (input.appendSystemPrompt?.some((entry) => entry.includes(marker))) return null;
+  return renderBotSkillsPrompt({ profile, skills, instructions, skillsDir: input.skillsDir });
+}
+
+export function botPromptMarker(profileName: string): string {
+  return `${BOT_SKILLS_PROMPT_MARKER} ${profileName}`;
+}
+
+/** Appends the Bot prompt to an existing set, keeping everything that was already there. */
+export function appendBotSkillsPrompt(
+  appendSystemPrompt: readonly string[] | undefined,
+  prompt: string | null,
+): string[] | undefined {
+  if (!prompt) return appendSystemPrompt ? [...appendSystemPrompt] : undefined;
+  return [...(appendSystemPrompt ?? []), prompt];
+}
+
+function renderBotSkillsPrompt(input: {
+  profile: AgentProfile;
+  skills: readonly string[];
+  instructions: string;
+  skillsDir: string | null;
+}): string {
+  const { profile, skills, instructions, skillsDir } = input;
+  const lines = [botPromptMarker(profile.name), BOT_SKILLS_PROMPT_MARKER, ""];
+  if (skills.length > 0) {
+    lines.push("This Bot's built-in skills:");
+    lines.push(
+      ...skills.map(
+        (skill) =>
+          `- ${skill}: ${skillsDir ? `${skillsDir}/${skill}/SKILL.md` : `<skills>/${skill}/SKILL.md`}`,
+      ),
+    );
+    lines.push("");
+  }
+  lines.push(HOST_SKILL_RULE, "");
+  if (instructions.length > 0) {
+    lines.push(`[Bot Built-in Skills: ${profile.name}]`, instructions, "");
+  }
+  lines.push(BOT_PROMPT_END_MARKER);
+  return lines.join("\n");
+}

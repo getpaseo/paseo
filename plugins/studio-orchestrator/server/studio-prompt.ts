@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { BUILTIN_VIDEO_BOT_ID } from "@getpaseo/protocol/messages";
 
 /** Marks instructions this plugin appends, so a repeated open never injects them twice. */
 export const STUDIO_PROMPT_MARKER = "[Paseo Video Studio]";
@@ -146,16 +147,41 @@ export interface StudioOpenRequest {
   appendSystemPrompt?: readonly string[];
 }
 
+/** Metadata key the daemon fills with the skills of the Bot a session was created from. */
+export const BOT_SKILLS_METADATA_KEY = "botSkills";
+
+/**
+ * Whether this session is one the plugin drives. A dispatched worker always is, because its
+ * prompt and `studio_report_result` are what the task loop waits on. Any other session is the
+ * Video Studio Director only when it runs the Video Bot, when its Bot bundles `video-studio`, or
+ * when it names no Bot at all, which keeps CLI callers and older clients on the Director.
+ */
+export function isStudioSession(metadata: Readonly<Record<string, unknown>> | undefined): boolean {
+  if (isStudioWorker(metadata)) return true;
+  const agentProfileId = metadata?.agentProfileId;
+  if (agentProfileId === undefined) return true;
+  if (agentProfileId === BUILTIN_VIDEO_BOT_ID) return true;
+  const botSkills = metadata?.[BOT_SKILLS_METADATA_KEY];
+  return Array.isArray(botSkills) && botSkills.includes(BUILTIN_VIDEO_BOT_ID);
+}
+
+export function isStudioWorker(metadata: Readonly<Record<string, unknown>> | undefined): boolean {
+  return (
+    metadata?.studioRole === "worker" ||
+    typeof metadata?.["studio-orchestrator/taskId"] === "string"
+  );
+}
+
 /** The instructions to append for one session open, or none when they are already present. */
 export function studioPromptForOpen(
   request: StudioOpenRequest,
   skillsDir: string | null = resolveStudioSkillsDir(),
 ): string | null {
+  if (!isStudioSession(request.metadata)) return null;
   if (request.appendSystemPrompt?.some((entry) => entry.includes(STUDIO_PROMPT_MARKER))) {
     return null;
   }
-  const isWorker =
-    request.metadata?.studioRole === "worker" ||
-    typeof request.metadata?.["studio-orchestrator/taskId"] === "string";
-  return isWorker ? buildWorkerPrompt(skillsDir) : buildDirectorPrompt(skillsDir);
+  return isStudioWorker(request.metadata)
+    ? buildWorkerPrompt(skillsDir)
+    : buildDirectorPrompt(skillsDir);
 }

@@ -1,0 +1,216 @@
+import { describe, expect, test } from "vitest";
+import type { AgentProfile } from "@getpaseo/protocol/messages";
+import {
+  AGENT_PROFILE_ID_METADATA_KEY,
+  appendBotSkillsPrompt,
+  applyBotToolGroupsPolicy,
+  BOT_SKILLS_METADATA_KEY,
+  BOT_SKILLS_PROMPT_MARKER,
+  botPromptMarker,
+  buildBotSkillsPrompt,
+  resolveSessionBotProfile,
+  withBotSkills,
+} from "./bot-runtime.js";
+import { isPaseoToolEnabled } from "./paseo-tool-policy.js";
+import { BUILTIN_TOOL_METADATA, isBuiltInToolGroup } from "./tools/tool-metadata.js";
+
+const videoBot: AgentProfile = {
+  id: "video-studio",
+  name: "Video Studio",
+  icon: "sparkles",
+  provider: "claude",
+  isBuiltin: true,
+  skills: ["video-studio", "huashu-art-motion", "video-talkcraft"],
+  toolGroups: ["video", "orchestration"],
+  notes: "Built-in multi-agent video production director.",
+};
+
+const customBot: AgentProfile = {
+  id: "my-bot",
+  name: "Docs Writer",
+  icon: "book",
+  provider: "claude",
+  skills: ["docs-style"],
+  skillInstructions: "Write short sentences.\n",
+};
+
+describe("resolveSessionBotProfile", () => {
+  const profiles = [videoBot, customBot];
+
+  test("finds the Bot a session names", () => {
+    expect(
+      resolveSessionBotProfile({
+        metadata: { [AGENT_PROFILE_ID_METADATA_KEY]: "my-bot" },
+        profiles,
+      }),
+    ).toBe(customBot);
+  });
+
+  test("treats none, a removed Bot, and an unnamed session as no Bot", () => {
+    for (const metadata of [
+      { [AGENT_PROFILE_ID_METADATA_KEY]: "none" },
+      { [AGENT_PROFILE_ID_METADATA_KEY]: "deleted-bot" },
+      { [AGENT_PROFILE_ID_METADATA_KEY]: "" },
+      { [AGENT_PROFILE_ID_METADATA_KEY]: 42 },
+      {},
+      undefined,
+    ]) {
+      expect(resolveSessionBotProfile({ metadata, profiles })).toBeNull();
+    }
+    expect(
+      resolveSessionBotProfile({ metadata: { [AGENT_PROFILE_ID_METADATA_KEY]: "video-studio" } }),
+    ).toBeNull();
+  });
+});
+
+describe("applyBotToolGroupsPolicy", () => {
+  function enabledToolNames(policy: ReturnType<typeof applyBotToolGroupsPolicy>): string[] {
+    return Object.keys(BUILTIN_TOOL_METADATA).filter((name) => isPaseoToolEnabled(policy, name));
+  }
+
+  test("hides every tool group the Bot does not enable", () => {
+    const policy = applyBotToolGroupsPolicy({ basePolicy: undefined, profile: videoBot });
+    const enabled = enabledToolNames(policy);
+
+    expect(policy?.disabledTools).toEqual(
+      expect.arrayContaining(["browser_new_tab", "list_schedules"]),
+    );
+    for (const name of ["video_render_scene", "video_assemble", "create_agent", "list_agents"]) {
+      expect(enabled).toContain(name);
+    }
+    for (const [name, meta] of Object.entries(BUILTIN_TOOL_METADATA)) {
+      const group = (meta as { group: string }).group;
+      if (isBuiltInToolGroup(group)) {
+        expect(enabled.includes(name)).toBe(group === "video" || group === "orchestration");
+      }
+    }
+  });
+
+  test("never re-enables a tool the daemon policy disabled", () => {
+    const policy = applyBotToolGroupsPolicy({
+      basePolicy: { disabledTools: ["video_render_scene"] },
+      profile: videoBot,
+    });
+
+    expect(policy?.disabledTools).toContain("video_render_scene");
+    expect(isPaseoToolEnabled(policy, "video_render_scene")).toBe(false);
+    expect(isPaseoToolEnabled(policy, "video_assemble")).toBe(true);
+  });
+
+  test("keeps a daemon policy that disables every Paseo tool", () => {
+    const policy = applyBotToolGroupsPolicy({
+      basePolicy: { enabled: false },
+      profile: videoBot,
+    });
+
+    expect(policy?.enabled).toBe(false);
+    expect(isPaseoToolEnabled(policy, "video_assemble")).toBe(false);
+  });
+
+  test("leaves the policy alone without a Bot or without tool groups", () => {
+    const base = { allowedTools: ["video_assemble"] };
+    expect(applyBotToolGroupsPolicy({ basePolicy: base, profile: null })).toBe(base);
+    expect(applyBotToolGroupsPolicy({ basePolicy: base, profile: customBot })).toBe(base);
+  });
+});
+
+describe("withBotSkills", () => {
+  test("adds the Bot's skills without clobbering existing metadata", () => {
+    expect(withBotSkills({ studioRole: "worker", nested: { a: 1 } }, videoBot)).toEqual({
+      studioRole: "worker",
+      nested: { a: 1 },
+      [BOT_SKILLS_METADATA_KEY]: ["video-studio", "huashu-art-motion", "video-talkcraft"],
+    });
+  });
+
+  test("leaves metadata without a Bot untouched", () => {
+    const metadata = { studioRole: "worker" };
+    expect(withBotSkills(metadata, null)).toBe(metadata);
+  });
+});
+
+describe("buildBotSkillsPrompt", () => {
+  const skillsDir = "/paseo/skills";
+
+  test("names each bundled skill by its SKILL.md path and isolates host skills", () => {
+    const prompt = buildBotSkillsPrompt({
+      profile: videoBot,
+      skillsDir,
+      includeStudioSkill: true,
+    })!;
+
+    expect(prompt).toContain(botPromptMarker("Video Studio"));
+    for (const skill of videoBot.skills!) {
+      expect(prompt).toContain(`${skillsDir}/${skill}/SKILL.md`);
+    }
+    for (const hostDir of [
+      "~/.claude/skills",
+      "~/.codex/skills",
+      "~/.agents/skills",
+      "~/.gemini/config/skills",
+      ".claude/skills",
+    ]) {
+      expect(prompt).toContain(hostDir);
+    }
+    expect(prompt).not.toContain("[Bot Built-in Skills:");
+  });
+
+  test("skips the video-studio listing when another prompt already provides it", () => {
+    const prompt = buildBotSkillsPrompt({
+      profile: videoBot,
+      skillsDir,
+      includeStudioSkill: false,
+    })!;
+
+    expect(prompt).not.toContain(`${skillsDir}/video-studio/SKILL.md`);
+    expect(prompt).toContain(`${skillsDir}/huashu-art-motion/SKILL.md`);
+    expect(prompt).toContain(`${skillsDir}/video-talkcraft/SKILL.md`);
+  });
+
+  test("appends a custom Bot's skill instructions", () => {
+    const prompt = buildBotSkillsPrompt({
+      profile: customBot,
+      skillsDir,
+      includeStudioSkill: true,
+    })!;
+
+    expect(prompt).toContain(`${skillsDir}/docs-style/SKILL.md`);
+    expect(prompt).toContain("[Bot Built-in Skills: Docs Writer]\nWrite short sentences.");
+  });
+
+  test("renders nothing for a Bot with no skills and a Bot session without a profile", () => {
+    const bare: AgentProfile = { id: "bare", name: "Bare", icon: "zap", provider: "claude" };
+    expect(buildBotSkillsPrompt({ profile: bare, skillsDir, includeStudioSkill: true })).toBeNull();
+    expect(buildBotSkillsPrompt({ profile: null, skillsDir, includeStudioSkill: true })).toBeNull();
+  });
+
+  test("is not injected twice into the same session", () => {
+    const first = buildBotSkillsPrompt({
+      profile: videoBot,
+      skillsDir,
+      includeStudioSkill: false,
+    });
+    const second = buildBotSkillsPrompt({
+      profile: videoBot,
+      skillsDir,
+      includeStudioSkill: false,
+      appendSystemPrompt: ["earlier plugin instructions", first!],
+    });
+
+    expect(first).toContain(BOT_SKILLS_PROMPT_MARKER);
+    expect(second).toBeNull();
+    expect(appendBotSkillsPrompt([first!], second)).toEqual([first]);
+  });
+
+  test("keeps every earlier append when the Bot prompt is added", () => {
+    const prompt = buildBotSkillsPrompt({
+      profile: customBot,
+      skillsDir,
+      includeStudioSkill: true,
+    });
+
+    expect(appendBotSkillsPrompt(["one"], prompt)).toEqual(["one", prompt]);
+    expect(appendBotSkillsPrompt(undefined, prompt)).toEqual([prompt]);
+    expect(appendBotSkillsPrompt(undefined, null)).toBeUndefined();
+  });
+});

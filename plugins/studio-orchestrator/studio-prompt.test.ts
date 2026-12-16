@@ -68,6 +68,47 @@ describe("studioPromptForOpen", () => {
     expect(prompt).not.toContain("studio_dispatch_work_order");
   });
 
+  test("gives the Video Studio Bot the Director instructions", () => {
+    const prompt = studioPromptForOpen(
+      { metadata: { agentProfileId: "video-studio" } },
+      "/bundled/skills",
+    )!;
+
+    expect(prompt).toContain("Built-in Video Studio Director");
+  });
+
+  test("gives a session whose Bot bundles video-studio the Director instructions", () => {
+    const prompt = studioPromptForOpen(
+      { metadata: { agentProfileId: "my-bot", botSkills: ["video-studio", "video-talkcraft"] } },
+      "/bundled/skills",
+    )!;
+
+    expect(prompt).toContain("Built-in Video Studio Director");
+  });
+
+  test("gives no instructions to a custom Bot that does not bundle video-studio", () => {
+    for (const metadata of [
+      { agentProfileId: "my-bot" },
+      { agentProfileId: "my-bot", botSkills: ["huashu-art-motion"] },
+      { agentProfileId: "my-bot", botSkills: [] },
+      { agentProfileId: "none" },
+      { agentProfileId: null },
+    ]) {
+      expect(studioPromptForOpen({ metadata }, "/bundled/skills")).toBeNull();
+    }
+  });
+
+  test("keeps a dispatched worker on the Worker instructions whatever Bot it names", () => {
+    for (const metadata of [
+      { studioRole: "worker", agentProfileId: "my-bot" },
+      { studioRole: "worker", agentProfileId: null },
+      { studioRole: "worker", agentProfileId: "none" },
+      { [STUDIO_TASK_METADATA_KEY]: "task-1", agentProfileId: "my-bot" },
+    ]) {
+      expect(studioPromptForOpen({ metadata }, "/bundled/skills")).toContain("Studio scene worker");
+    }
+  });
+
   test("does not inject twice when an earlier plugin already added the instructions", () => {
     expect(
       studioPromptForOpen(
@@ -170,6 +211,33 @@ describe("studio-orchestrator agent.open.before", () => {
     expect(result.appendSystemPrompt![0]).toContain("Built-in Video Studio Director");
   });
 
+  test("appends the Director instructions for the Video Studio Bot", async () => {
+    const result = await openHook()({
+      ...openRequest,
+      metadata: { agentProfileId: "video-studio" },
+    });
+
+    expect(result.tools.map((tool) => tool.name)).toContain("studio_init_task");
+    expect(result.appendSystemPrompt![0]).toContain("Built-in Video Studio Director");
+  });
+
+  test("leaves a custom Bot or a no-Bot session untouched", async () => {
+    for (const metadata of [
+      { agentProfileId: "my-bot" },
+      { agentProfileId: "my-bot", botSkills: ["huashu-art-motion"] },
+      { agentProfileId: "none" },
+      { agentProfileId: null },
+    ]) {
+      const result = await openHook()({
+        ...openRequest,
+        metadata,
+        tools: [{ name: "read_file", title: "Read", description: "", input: {} }],
+      });
+      expect(result.tools.map((tool) => tool.name)).toEqual(["read_file"]);
+      expect(result.appendSystemPrompt).toEqual([]);
+    }
+  });
+
   test("appends the Worker instructions for a dispatched worker and keeps earlier appends", async () => {
     const result = await openHook()({
       ...openRequest,
@@ -181,6 +249,17 @@ describe("studio-orchestrator agent.open.before", () => {
     expect(result.tools.map((tool) => tool.name)).toEqual(["studio_report_result"]);
     expect(result.appendSystemPrompt![0]).toBe("earlier plugin instructions");
     expect(result.appendSystemPrompt![1]).toContain("Studio scene worker");
+  });
+
+  test("keeps a worker on the Worker instructions whatever Bot it names", async () => {
+    const result = await openHook()({
+      ...openRequest,
+      agentId: "worker-agent",
+      metadata: { studioRole: "worker", agentProfileId: "my-bot" },
+    });
+
+    expect(result.tools.map((tool) => tool.name)).toEqual(["studio_report_result"]);
+    expect(result.appendSystemPrompt![0]).toContain("Studio scene worker");
   });
 
   test("leaves the open without prompt changes when the provider cannot append instructions", async () => {

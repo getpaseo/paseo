@@ -26,6 +26,8 @@ import { readSpeechSettings } from "./speech/speech-settings.js";
 import { mergeHostnames, parseHostnamesEnv, type HostnamesConfig } from "./hostnames.js";
 import { resolveGitProcessPolicy } from "../utils/git-process-scheduler.js";
 import { normalizeDaemonToolGroups, type ResolvedDaemonToolsConfig } from "./tools-config.js";
+import { BUILTIN_VIDEO_BOT_ID, type AgentProfile } from "@getpaseo/protocol/messages";
+import { createBuiltinVideoStudioBot } from "./agent/builtin-bots.js";
 
 export {
   loadPersistedConfig,
@@ -604,12 +606,61 @@ function resolveToolsConfig(
  * Both profile lists stay `undefined` when absent rather than defaulting to an
  * empty array: for terminal profiles that is what selects the built-in
  * defaults, so an empty array has to keep meaning "the user removed them all".
+ * Agent profiles seed the built-in Video Studio Bot instead; see `resolveAgentProfiles`.
  */
-function resolveProfileLists(persisted: ReturnType<typeof loadPersistedConfig>) {
+function resolveProfileLists(
+  persisted: ReturnType<typeof loadPersistedConfig>,
+  env: NodeJS.ProcessEnv,
+) {
   return {
     terminalProfiles: persisted.daemon?.terminalProfiles,
-    agentProfiles: persisted.daemon?.agentProfiles,
+    agentProfiles: resolveAgentProfiles(persisted, env),
   };
+}
+
+/**
+ * A saved list wins, including an empty one, which is how a user removes the built-in Bot. A
+ * daemon that never saved agent profiles gets the Video Studio Bot seeded, unless the host turned
+ * the built-in Bots off (`PASEO_BUILTIN_BOTS=off`).
+ */
+function resolveAgentProfiles(
+  persisted: ReturnType<typeof loadPersistedConfig>,
+  env: NodeJS.ProcessEnv,
+): AgentProfile[] | undefined {
+  const saved = persisted.daemon?.agentProfiles;
+  if (saved === undefined) {
+    return isBuiltinBotsDisabled(env)
+      ? undefined
+      : [createBuiltinVideoStudioBot(resolveBuiltinBotProvider(persisted))];
+  }
+  return saved.map((profile) =>
+    profile.id === BUILTIN_VIDEO_BOT_ID
+      ? (Object.assign({}, profile, { isBuiltin: true }) as AgentProfile)
+      : profile,
+  );
+}
+
+function isBuiltinBotsDisabled(env: NodeJS.ProcessEnv): boolean {
+  const value = env.PASEO_BUILTIN_BOTS?.trim().toLowerCase();
+  return value === "0" || value === "off" || value === "false";
+}
+
+/**
+ * Claude when the host still runs it. `agents.providers` holds the runtime settings, where the
+ * saved `enabled` flag does not appear, so that flag is read from `config.json` itself.
+ */
+function resolveBuiltinBotProvider(
+  persisted: ReturnType<typeof loadPersistedConfig>,
+): "claude" | "codex" {
+  return readPersistedProviderEnabled(persisted.agents?.providers?.claude) === false
+    ? "codex"
+    : "claude";
+}
+
+function readPersistedProviderEnabled(settings: unknown): boolean | undefined {
+  if (typeof settings !== "object" || settings === null) return undefined;
+  const enabled = (settings as { enabled?: unknown }).enabled;
+  return typeof enabled === "boolean" ? enabled : undefined;
 }
 
 function resolveStaticLoadConfigSettings(
@@ -631,7 +682,7 @@ function resolveStaticLoadConfigSettings(
     browserToolsEnabled: tools.groups.browser,
     autoArchiveAfterMerge: persisted.daemon?.autoArchiveAfterMerge ?? false,
     appendSystemPrompt: resolveAppendSystemPrompt(persisted),
-    ...resolveProfileLists(persisted),
+    ...resolveProfileLists(persisted, env),
     hostnames: mergeHostnames([
       persisted.daemon?.hostnames,
       parseHostnamesEnv(env.PASEO_HOSTNAMES ?? env.PASEO_ALLOWED_HOSTS),

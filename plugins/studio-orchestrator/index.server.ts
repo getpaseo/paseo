@@ -14,7 +14,11 @@ export default function contribute(server: PluginServerContext) {
     const prompt = request.capabilities.appendSystemPrompt ? studioPromptForOpen(request) : null;
     return {
       ...request,
-      tools: toolsForOpen(orchestrator, request),
+      tools: toolsForOpen(orchestrator, {
+        agentId: request.agentId,
+        metadata: request.metadata,
+        tools: request.tools,
+      }),
       ...(prompt ? { appendSystemPrompt: [...(request.appendSystemPrompt ?? []), prompt] } : {}),
     };
   });

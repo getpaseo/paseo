@@ -281,7 +281,10 @@ describe("studio_dispatch_work_order", () => {
       },
     });
     if (task.deadlineAt === null) throw new Error("expected a deadline");
-    expect(Date.parse(task.deadlineAt) - Date.parse(task.createdAt)).toBe(300_000);
+    // The task's own clock can tick between the record write and the deadline, so allow one ms.
+    expect(
+      Math.abs(Date.parse(task.deadlineAt) - Date.parse(task.createdAt) - 300_000),
+    ).toBeLessThanOrEqual(1);
     expect(await taskRecord(task.taskId)).toEqual(task);
     expect(options.metadata).toEqual({
       [STUDIO_TASK_METADATA_KEY]: task.taskId,
@@ -728,6 +731,49 @@ describe("toolsForOpen", () => {
       toolsForOpen(orchestrator, {
         agentId: "worker",
         metadata: { [STUDIO_TASK_METADATA_KEY]: "task-1" },
+      }).map((item) => item.name),
+    ).toEqual(["studio_report_result"]);
+  });
+
+  test("gives the Video Studio Bot the Master tools", () => {
+    expect(
+      toolsForOpen(orchestrator, {
+        agentId: "director",
+        metadata: { agentProfileId: "video-studio" },
+      }).map((item) => item.name),
+    ).toEqual([
+      "studio_init_task",
+      "studio_dispatch_work_order",
+      "studio_request_rework",
+      "studio_get_task_status",
+    ]);
+  });
+
+  test("keeps the session's own tools for a custom Bot, none, or no Bot at all", () => {
+    const own = [{ name: "read_file" }, { name: "run_command" }] as AgentToolDefinition[];
+    for (const metadata of [
+      { agentProfileId: "my-bot" },
+      { agentProfileId: "my-bot", botSkills: ["huashu-art-motion"] },
+      { agentProfileId: "none" },
+      { agentProfileId: null },
+    ]) {
+      expect(toolsForOpen(orchestrator, { agentId: "custom", metadata, tools: own })).toEqual(own);
+    }
+    expect(
+      toolsForOpen(orchestrator, { agentId: "cli", metadata: {} }).map((item) => item.name),
+    ).toEqual([
+      "studio_init_task",
+      "studio_dispatch_work_order",
+      "studio_request_rework",
+      "studio_get_task_status",
+    ]);
+  });
+
+  test("gives a worker the report tool even when it names a custom Bot", () => {
+    expect(
+      toolsForOpen(orchestrator, {
+        agentId: "worker",
+        metadata: { studioRole: "worker", agentProfileId: "my-bot" },
       }).map((item) => item.name),
     ).toEqual(["studio_report_result"]);
   });

@@ -79,6 +79,8 @@ import { AgentProfileSchema, AgentSkillSelectionSchema } from "./agent-profile.j
 export {
   AgentProfileSchema,
   AgentSkillSelectionSchema,
+  BUNDLED_STUDIO_SKILLS,
+  BUILTIN_VIDEO_BOT_ID,
   type AgentProfile,
   type AgentSkillSelection,
 } from "./agent-profile.js";

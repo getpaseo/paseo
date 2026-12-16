@@ -4857,6 +4857,70 @@ test("resumeAgentFromPersistence closes and rejects a session that cannot honor 
   }
 });
 
+test("scopes a session's tools and skills to the Bot its metadata names", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-bot-test-"));
+  onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
+  const client = new SessionRecordingAgentClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+  });
+  manager.setAgentProfilesResolver(() => [
+    {
+      id: "video-studio",
+      name: "Video Studio",
+      icon: "sparkles",
+      provider: "codex",
+      isBuiltin: true,
+      skills: ["video-studio", "huashu-art-motion"],
+      toolGroups: ["video", "orchestration"],
+      skillInstructions: "Render every scene before approving it.",
+    },
+    { id: "my-bot", name: "Plain", icon: "zap", provider: "codex" },
+  ]);
+  const runTurn = async (agentId: string) => {
+    for await (const _event of manager.streamAgent(agentId, "continue")) {
+      // Drain the turn through the same interface callers use.
+    }
+  };
+
+  try {
+    const bot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      metadata: { agentProfileId: "video-studio", studioRole: "worker" },
+    });
+    const plain = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      metadata: { agentProfileId: "my-bot" },
+    });
+
+    expect(manager.getPaseoToolPolicy(bot.id)?.disabledTools).toEqual(
+      expect.arrayContaining(["browser_new_tab", "list_schedules"]),
+    );
+    expect(manager.getPaseoToolPolicy(bot.id)?.disabledTools).not.toContain("video_assemble");
+    expect(manager.getPaseoToolPolicy(plain.id)).toBeUndefined();
+
+    const botPrompt = client.createdConfigs[0].daemonAppendSystemPrompt ?? "";
+    expect(botPrompt).toContain("[Paseo Bot Built-in Skills] Video Studio");
+    expect(botPrompt).toContain("/huashu-art-motion/SKILL.md");
+    expect(botPrompt).toContain(
+      "[Bot Built-in Skills: Video Studio]\nRender every scene before approving it.",
+    );
+    expect(client.createdConfigs[1].daemonAppendSystemPrompt).toBeUndefined();
+    expect(manager.getAgent(bot.id)?.metadata).toEqual({
+      agentProfileId: "video-studio",
+      studioRole: "worker",
+      botSkills: ["video-studio", "huashu-art-motion"],
+    });
+
+    // Resuming the Bot session rebuilds its instructions without a second copy.
+    await manager.closeAgent(bot.id);
+    await runTurn(bot.id);
+    expect(client.resumeOverrides.at(-1)?.daemonAppendSystemPrompt).toBe(botPrompt);
+  } finally {
+    await manager.close();
+  }
+});
+
 test("reloadAgentSession preserves the live session when its replacement cannot honor external MCP", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const original = new CloseRecordingTestAgentSession({ provider: "codex", cwd: workdir });
