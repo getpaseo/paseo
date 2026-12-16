@@ -20,6 +20,7 @@ import {
   useWorkspaceLayoutStore,
 } from "@/stores/workspace-layout-store";
 import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
+import { workspaceRef } from "@/workspace/ref";
 import { createPluginAgentActionContext, createPluginWorkspaceActionContext } from "../actions";
 import { createPluginClientStateSource } from "../client-state/source";
 import { buildPluginCommandCenterContributions } from "../command-center/contributions";
@@ -29,7 +30,8 @@ import { pluginWorkspaceLayoutSource } from "./index";
 
 const SERVER_ID = "server-layout";
 const WORKSPACE_ID = "workspace-1";
-const WORKSPACE_KEY = `${SERVER_ID}:${WORKSPACE_ID}`;
+const WORKSPACE = workspaceRef(SERVER_ID, WORKSPACE_ID);
+const WORKSPACE_KEY = WORKSPACE.key;
 const MODES = ["compact", "single-pane", "split-panes"] as const;
 const initialPanelState = usePanelStore.getState();
 
@@ -167,10 +169,7 @@ function setMode(mode: (typeof MODES)[number]): void {
 }
 
 function setModified(tabId: string, modified: boolean): void {
-  setPanelInstanceAttributes(
-    { serverId: SERVER_ID, workspaceId: WORKSPACE_ID, tabId },
-    { modified },
-  );
+  setPanelInstanceAttributes({ workspace: WORKSPACE, tabId }, { modified });
 }
 
 function tab(layout: PluginWorkspaceLayout, tabId: string) {
@@ -352,16 +351,13 @@ describe("reading the layout", () => {
     expect(tab(layout, tabId).title).toBe("overview");
 
     setPanelInstanceAttributes(
-      { serverId: SERVER_ID, workspaceId: WORKSPACE_ID, tabId },
+      { workspace: WORKSPACE, tabId },
       { modified: false, title: "Overview (3)" },
     );
     expect(tab(layout, tabId).title).toBe("Overview (3)");
     expect(events).toEqual([{ type: "changed" }]);
 
-    setPanelInstanceAttributes(
-      { serverId: SERVER_ID, workspaceId: WORKSPACE_ID, tabId },
-      { modified: false },
-    );
+    setPanelInstanceAttributes({ workspace: WORKSPACE, tabId }, { modified: false });
     expect(tab(layout, tabId).title).toBe("overview");
     expect(events).toHaveLength(2);
 
@@ -770,14 +766,13 @@ describe("panels", () => {
 
     layout.open({ panelId: "paseo/files", params: { reveal: "src/a.ts" } });
 
-    const stateKey = `workspace:${WORKSPACE_ID}`;
     await vi.waitFor(() =>
       expect(
-        useSessionStore.getState().sessions[SERVER_ID].fileExplorer.get(stateKey)
+        useSessionStore.getState().sessions[SERVER_ID].fileExplorer.get(WORKSPACE_KEY)
           ?.selectedEntryPath,
       ).toBe("src/a.ts"),
     );
-    expect(usePanelStore.getState().expandedPathsByWorkspace[stateKey]).toContain("src");
+    expect(usePanelStore.getState().expandedPathsByWorkspace[WORKSPACE_KEY]).toContain("src");
   });
 
   const rejected: PluginPanelTarget[] = [

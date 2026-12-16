@@ -1,4 +1,5 @@
-import { expect, test } from "../support/fixtures";
+import { readdirSync } from "node:fs";
+import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { expectWorkspaceBranch, openChangesPanel } from "../support/helpers/branch-switcher";
 import {
@@ -15,6 +16,7 @@ import {
   sidebarRow,
   toggleNoProjectGroup,
   type NoProjectHost,
+  type NoProjectWorkspace,
 } from "../support/helpers/no-project";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
@@ -31,7 +33,21 @@ import {
 } from "../support/helpers/sidebar-archived";
 import { unarchiveFromArchivedScreen } from "../support/helpers/workspace-recovery";
 import { openChangesTreePanel, openFilesPanel } from "../support/helpers/workspace-tabs";
-import { pressArchiveShortcut, undoButton } from "../support/helpers/workspace-archive-undo";
+import {
+  expectDirectoryPresence,
+  pressArchiveShortcut,
+  pressArchiveShortcutAnswering,
+  recordDialogs,
+  undoButton,
+} from "../support/helpers/workspace-archive-undo";
+
+async function openFromSidebar(page: Page, workspace: NoProjectWorkspace): Promise<void> {
+  await sidebarRow(page, workspace).click();
+  await expect(page.getByTestId("workspace-header-title").filter({ visible: true })).toHaveText(
+    workspace.title,
+    { timeout: 30_000 },
+  );
+}
 
 // Workspaces created here stay on the daemon as archived, so this spec gets a daemon of its own
 // and other specs never see a No project group they did not seed.
@@ -150,18 +166,47 @@ test.describe("Workspaces with no project", () => {
       await expect(pinned).toHaveCount(0);
     });
 
-    await test.step("Archiving can be undone", async () => {
-      await sidebarRow(page, notes).click();
+    await test.step("An empty workspace archives without asking, and Undo recreates its folder", async () => {
+      const scratch = await host.createWorkspace("Empty scratch");
+      await expectInNoProjectGroup(page, scratch);
+      const dialogs = recordDialogs(page);
+      await openFromSidebar(page, scratch);
       await pressArchiveShortcut(page);
-      await expectWorkspaceAbsentFromSidebar(page, notes.workspaceId);
+      await expectWorkspaceAbsentFromSidebar(page, scratch.workspaceId);
+      await expectDirectoryPresence(scratch.directory, false);
+      expect(dialogs).toEqual([]);
+
       await undoButton(page).click();
-      await expectInNoProjectGroup(page, notes);
+      await expect(undoButton(page)).toHaveCount(0);
+      await expectInNoProjectGroup(page, scratch);
+      await expectDirectoryPresence(scratch.directory, true);
+      expect(readdirSync(scratch.directory)).toEqual([]);
+      page.removeAllListeners("dialog");
     });
 
-    await test.step("An archived workspace shows in Archived without a project and restores", async () => {
-      await sidebarRow(page, notes).click();
+    await test.step("A workspace with files asks first: Cancel keeps them, Archive deletes the folder, Undo brings back an empty one", async () => {
+      await openFromSidebar(page, notes);
+      const cancelled = await pressArchiveShortcutAnswering(page, "dismiss");
+      expect(cancelled.message()).toContain(`Archive "${notes.title}"?`);
+      expect(cancelled.message()).toContain("2 items in the folder will be permanently deleted");
+      await expectInNoProjectGroup(page, notes);
+      expect(readdirSync(notes.directory).sort()).toEqual([".git", "notes.md"]);
+
+      await pressArchiveShortcutAnswering(page, "accept");
+      await expectWorkspaceAbsentFromSidebar(page, notes.workspaceId);
+      await expectDirectoryPresence(notes.directory, false);
+
+      await undoButton(page).click();
+      await expectInNoProjectGroup(page, notes);
+      await expectDirectoryPresence(notes.directory, true);
+      expect(readdirSync(notes.directory)).toEqual([]);
+    });
+
+    await test.step("An archived workspace shows in Archived without a project and restores with its folder", async () => {
+      await openFromSidebar(page, notes);
       await pressArchiveShortcut(page);
       await expectWorkspaceAbsentFromSidebar(page, notes.workspaceId);
+      await expectDirectoryPresence(notes.directory, false);
 
       await openArchivedTabFromSidebarFooter(page);
       const row = archivedResult(page, notes.workspaceId);
@@ -169,6 +214,7 @@ test.describe("Workspaces with no project", () => {
       await row.click();
       await unarchiveFromArchivedScreen(page);
       await expectInNoProjectGroup(page, notes);
+      await expectDirectoryPresence(notes.directory, true);
     });
 
     await test.step("Command Center search finds it and opens it", async () => {

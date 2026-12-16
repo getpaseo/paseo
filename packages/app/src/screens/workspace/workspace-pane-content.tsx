@@ -25,6 +25,7 @@ import { RenderProfile } from "@/utils/render-profiler";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import type { OpenInSidePaneSource } from "@/workspace-tabs/open-beside";
 import type { PaneHost } from "@/panels/panel-manifest";
+import type { WorkspaceRef } from "@/workspace/ref";
 
 export interface WorkspacePaneContentModel {
   key: string;
@@ -34,8 +35,7 @@ export interface WorkspacePaneContentModel {
 
 export interface BuildWorkspacePaneContentModelInput {
   tab: WorkspaceTabDescriptor;
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
+  workspace: WorkspaceRef;
   host: PaneHost;
   panelRevision?: number;
   onOpenTab: (target: WorkspaceTabDescriptor["target"]) => void;
@@ -53,8 +53,7 @@ export interface BuildWorkspacePaneContentModelInput {
 
 export function buildWorkspacePaneContentModel({
   tab,
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
   host,
   panelRevision,
   onOpenTab,
@@ -69,11 +68,10 @@ export function buildWorkspacePaneContentModel({
   const registration = getPanelRegistration(tab.kind);
   invariant(registration, `No panel registration for kind: ${tab.kind}`);
   return {
-    key: `${normalizedServerId}:${normalizedWorkspaceId}:${tab.tabId}`,
+    key: `${workspace.key}:${tab.tabId}`,
     Component: registration.component,
     paneContextValue: {
-      serverId: normalizedServerId,
-      workspaceId: normalizedWorkspaceId,
+      workspace,
       host,
       tabId: tab.tabId,
       target: tab.target,
@@ -144,8 +142,7 @@ export function WorkspacePaneContent({
   const openImportSheet = useStableEvent(paneContextValue.openImportSheet);
   const stablePaneContextValue = useMemo(
     () => ({
-      serverId: paneContextValue.serverId,
-      workspaceId: paneContextValue.workspaceId,
+      workspace: paneContextValue.workspace,
       host: paneContextValue.host,
       tabId: paneContextValue.tabId,
       target: paneContextValue.target,
@@ -167,12 +164,11 @@ export function WorkspacePaneContent({
       openTab,
       openPreferredTarget,
       openTargetToSide,
-      paneContextValue.serverId,
+      paneContextValue.workspace,
       paneContextValue.panelRevision,
       paneContextValue.tabId,
       paneContextValue.target,
       paneContextValue.state,
-      paneContextValue.workspaceId,
       paneContextValue.host,
       paneContextValue.openTargetToSide,
       retargetCurrentTab,

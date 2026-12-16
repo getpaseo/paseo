@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { afterEach, expect, test, vi } from "vitest";
 import { createPaseoApi, createPaseoClient } from "./index.js";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { DaemonClient } from "./daemon-client.js";
 import type { PaseoAgent, PaseoClient, PaseoWorkspace } from "./index.js";
 
@@ -645,6 +646,96 @@ test("workspace handles keep identity and refresh snapshots through existing dri
   expect(updates).toEqual(["sdk pushed"]);
 
   await client.close();
+});
+
+function sentHello(ws: FakeWebSocket): { capabilities: Record<string, unknown> } {
+  const hello = ws.sent
+    .map((frame) => parseSentFrame(frame))
+    .find((frame) => frame.type === "hello");
+  if (!hello) throw new Error("Expected a hello frame");
+  return hello as { capabilities: Record<string, unknown> };
+}
+
+test("createPaseoClient asks for archive warnings unless the caller opts out", async () => {
+  const { ws } = await connectClient();
+  expect(sentHello(ws).capabilities[CLIENT_CAPS.workspaceArchiveWarnings]).toBe(true);
+
+  const optedOut = createPaseoClient({
+    url: "ws://daemon.test",
+    webSocketFactory: (url) => new FakeWebSocket(url),
+    reconnect: { enabled: false },
+    capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: false },
+  });
+  void optedOut.connect().catch(() => undefined);
+  const optedOutWs = FakeWebSocket.instances.at(-1)!;
+  optedOutWs.open();
+  expect(sentHello(optedOutWs).capabilities[CLIENT_CAPS.workspaceArchiveWarnings]).toBe(false);
+  await optedOut.close();
+});
+
+test("workspace archive sends force and returns the daemon's warnings", async () => {
+  const { client, ws } = await connectClient();
+  const warning = { message: "Preview is live.", plugin: { id: "guard", name: "Guard" } };
+
+  const blocked = client.workspaces.archive("workspace_sdk", { requestId: "archive-blocked" });
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toEqual({
+    type: "archive_workspace_request",
+    workspaceId: "workspace_sdk",
+    requestId: "archive-blocked",
+  });
+  ws.message(
+    sessionMessage({
+      type: "archive_workspace_response",
+      payload: {
+        requestId: "archive-blocked",
+        workspaceId: "workspace_sdk",
+        archivedAt: null,
+        error: "Preview is live.",
+        warnings: [warning],
+      },
+    }),
+  );
+  await expect(blocked).resolves.toMatchObject({ archivedAt: null, warnings: [warning] });
+
+  const forced = client.workspaces.ref("workspace_sdk").archive({ force: true });
+  const forcedRequest = parseSentSessionMessage(ws.sent.at(-1));
+  expect(forcedRequest).toMatchObject({
+    type: "archive_workspace_request",
+    workspaceId: "workspace_sdk",
+    force: true,
+  });
+  ws.message(
+    sessionMessage({
+      type: "archive_workspace_response",
+      payload: {
+        requestId: forcedRequest.requestId,
+        workspaceId: "workspace_sdk",
+        archivedAt: "2026-12-15T00:00:00.000Z",
+        error: null,
+      },
+    }),
+  );
+  await expect(forced).resolves.toMatchObject({ archivedAt: "2026-12-15T00:00:00.000Z" });
+
+  // COMPAT(workspaceArchiveWarnings): the positional request id still works.
+  const positional = client.workspaces.archive("workspace_sdk", "archive-positional");
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toEqual({
+    type: "archive_workspace_request",
+    workspaceId: "workspace_sdk",
+    requestId: "archive-positional",
+  });
+  ws.message(
+    sessionMessage({
+      type: "archive_workspace_response",
+      payload: {
+        requestId: "archive-positional",
+        workspaceId: "workspace_sdk",
+        archivedAt: "2026-12-15T00:00:01.000Z",
+        error: null,
+      },
+    }),
+  );
+  await expect(positional).resolves.toMatchObject({ archivedAt: "2026-12-15T00:00:01.000Z" });
 });
 
 test("plugin-shaped PR workspace create and agent create use the existing daemon RPCs", async () => {
