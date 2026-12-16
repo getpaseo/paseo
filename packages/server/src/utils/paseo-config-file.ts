@@ -1,5 +1,5 @@
 import { constants, type Stats } from "node:fs";
-import { open, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, open, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import pLimit from "p-limit";
@@ -65,17 +65,37 @@ function revision(stats: Stats): PaseoConfigRevision {
   return { mtimeMs: stats.mtimeMs, size: stats.size };
 }
 
-async function inspect(repoRoot: string): Promise<Stats | null> {
+interface InspectedConfigPath {
+  stats: Stats | null;
+  isSymlink: boolean;
+}
+
+async function inspect(repoRoot: string): Promise<InspectedConfigPath> {
+  const configPath = resolvePaseoConfigPath(repoRoot);
+  let linkStats: Stats;
   try {
-    return await stat(resolvePaseoConfigPath(repoRoot));
+    linkStats = await lstat(configPath);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return { stats: null, isSymlink: false };
+    }
+    throw error;
+  }
+  if (!linkStats.isSymbolicLink()) {
+    return { stats: linkStats, isSymlink: false };
+  }
+  try {
+    return { stats: await stat(configPath), isSymlink: true };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return { stats: null, isSymlink: true };
+    }
     throw error;
   }
 }
 
 export async function statPaseoConfigPath(repoRoot: string): Promise<PaseoConfigRevision | null> {
-  const stats = await inspect(repoRoot);
+  const { stats } = await inspect(repoRoot);
   return stats ? revision(stats) : null;
 }
 
@@ -95,10 +115,11 @@ function admit(stats: Stats): void {
 
 class RetryableConfigReadError extends Error {}
 
-function fingerprint(stats: Stats | null): string {
-  return stats
+function fingerprint(stats: Stats | null, isSymlink = false): string {
+  const base = stats
     ? `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}`
     : "missing";
+  return isSymlink ? `symlink:${base}` : base;
 }
 
 function errorSummary(error: unknown): string {
@@ -145,6 +166,7 @@ async function validateConfig(json: unknown): Promise<{
 
 interface Snapshot {
   fingerprint: string;
+  isSymlink: boolean;
   edit: ReadPaseoConfigForEditResult;
   runtime: ReadPaseoConfigResult;
 }
@@ -249,7 +271,7 @@ export class ProjectConfigStore {
     const watch = this.watches.get(root);
     if (watch?.status === "ready") {
       const cached = this.snapshots.get(root);
-      if (cached) {
+      if (cached && !cached.isSymlink) {
         return cached.runtime;
       }
     }
@@ -395,8 +417,10 @@ export class ProjectConfigStore {
       }
       try {
         const checked = await this.check(root, "reload");
-        if (checked !== UNAVAILABLE) {
-          this.markWatchReadyIfAttached(root);
+        if (checked === UNAVAILABLE) {
+          this.demoteWatchAfterFailedReload(root, entry, false);
+        } else {
+          this.updateWatchReadiness(root, checked);
         }
         return;
       } catch (error) {
@@ -404,14 +428,40 @@ export class ProjectConfigStore {
           continue;
         }
         this.logger?.warn({ err: error, cwd: root }, "Failed to reload watched paseo.json");
+        this.demoteWatchAfterFailedReload(root, entry, true);
         return;
       }
     }
   }
 
-  private markWatchReadyIfAttached(root: string): void {
+  private demoteWatchAfterFailedReload(
+    root: string,
+    entry: WatchedRoot,
+    notifyExisting: boolean,
+  ): void {
+    if (entry.released || this.disposed || this.watches.get(root) !== entry) {
+      return;
+    }
+    if (entry.status === "ready") {
+      entry.status = "starting";
+    }
+    if (notifyExisting && this.snapshots.has(root)) {
+      this.notifyObservers(root);
+    }
+  }
+
+  private updateWatchReadiness(root: string, snapshot: Snapshot): void {
     const entry = this.watches.get(root);
-    if (entry && !entry.released && entry.unsubscribe !== null && entry.status === "starting") {
+    if (!entry || entry.released || entry.unsubscribe === null) {
+      return;
+    }
+    if (snapshot.isSymlink) {
+      // FileObserver resolves symlinks to their target directory, so replacing or retargeting
+      // paseo.json in the workspace root is not observed; retain bounded disk checks instead.
+      entry.status = "failed";
+      return;
+    }
+    if (entry.status === "starting") {
       entry.status = "ready";
     }
   }
@@ -466,7 +516,7 @@ export class ProjectConfigStore {
   private commitSnapshot(root: string, next: Snapshot, notifyIfCold = false): Snapshot {
     const previous = this.snapshots.get(root);
     this.remember(root, next);
-    this.markWatchReadyIfAttached(root);
+    this.updateWatchReadiness(root, next);
     const shouldNotify =
       previous === undefined ? notifyIfCold : !snapshotsEffectivelyEqual(previous, next);
     if (shouldNotify) {
@@ -510,6 +560,7 @@ export class ProjectConfigStore {
   private async readConfigJson(
     configPath: string,
     expectedKey: string,
+    isSymlink: boolean,
   ): Promise<{ ok: true; json: unknown } | { ok: false; error: unknown }> {
     // O_NONBLOCK prevents a regular-file -> FIFO replacement between stat and open
     // from waiting for a writer. Check the opened descriptor again before any read.
@@ -525,7 +576,7 @@ export class ProjectConfigStore {
     try {
       const openedStats = await handle.stat();
       if (!isAdmissible(openedStats)) {
-        if (fingerprint(openedStats) !== expectedKey) {
+        if (fingerprint(openedStats, isSymlink) !== expectedKey) {
           throw new RetryableConfigReadError(
             "paseo.json was replaced while reading; retry the operation",
           );
@@ -546,7 +597,7 @@ export class ProjectConfigStore {
       if (fingerprint(await handle.stat()) !== fingerprint(openedStats)) {
         throw new RetryableConfigReadError("paseo.json changed while reading; retry the operation");
       }
-      if (fingerprint(openedStats) !== expectedKey) {
+      if (fingerprint(openedStats, isSymlink) !== expectedKey) {
         throw new RetryableConfigReadError(
           "paseo.json was replaced while reading; retry the operation",
         );
@@ -563,26 +614,28 @@ export class ProjectConfigStore {
 
   private async load(root: string): Promise<Snapshot> {
     const configPath = resolvePaseoConfigPath(root);
-    const stats = await inspect(root);
-    const key = fingerprint(stats);
+    const { stats, isSymlink } = await inspect(root);
+    const key = fingerprint(stats, isSymlink);
     const cached = this.snapshots.get(root);
     if (cached?.fingerprint === key) {
-      this.markWatchReadyIfAttached(root);
+      this.updateWatchReadiness(root, cached);
       return this.remember(root, cached);
     }
     if (stats && !isAdmissible(stats)) {
       return this.commitSnapshot(root, {
         fingerprint: key,
+        isSymlink,
         edit: { ok: false, error: { code: "invalid_project_config" } },
         runtime: { ok: false, configPath, error: createAdmissionError() },
       });
     }
     let json: unknown = null;
     if (stats) {
-      const parsedFile = await this.readConfigJson(configPath, key);
+      const parsedFile = await this.readConfigJson(configPath, key, isSymlink);
       if (!parsedFile.ok) {
         return this.commitSnapshot(root, {
           fingerprint: key,
+          isSymlink,
           edit: { ok: false, error: { code: "invalid_project_config" } },
           runtime: { ok: false, configPath, error: parsedFile.error },
         });
@@ -599,6 +652,7 @@ export class ProjectConfigStore {
     }
     return this.commitSnapshot(root, {
       fingerprint: key,
+      isSymlink,
       edit,
       runtime: { ok: true, config: validated?.runtime ?? null },
     });
@@ -618,7 +672,7 @@ export class ProjectConfigStore {
         await writeFile(tempPath, content, { flag: "wx" });
         const savedStats = await stat(tempPath);
         const savedRevision = revision(savedStats);
-        const currentStats = await inspect(root);
+        const { stats: currentStats } = await inspect(root);
         if (currentStats) admit(currentStats);
         const currentRevision = currentStats ? revision(currentStats) : null;
         if (!paseoConfigRevisionsEqual(currentRevision, input.expectedRevision)) {
@@ -633,6 +687,7 @@ export class ProjectConfigStore {
           root,
           {
             fingerprint: fingerprint(savedStats),
+            isSymlink: false,
             edit: { ok: true, config: parsed.data, revision: savedRevision },
             runtime: { ok: true, config: runtime },
           },
@@ -646,11 +701,6 @@ export class ProjectConfigStore {
       }
     });
   }
-}
-
-/** Stateless one-shot disk read for utilities outside a daemon's ProjectConfigStore. */
-export async function readPaseoConfig(repoRoot: string): Promise<ReadPaseoConfigResult> {
-  return new ProjectConfigStore().read(repoRoot);
 }
 
 function paseoConfigRevisionsEqual(

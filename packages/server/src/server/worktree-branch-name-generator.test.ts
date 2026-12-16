@@ -13,6 +13,7 @@ import {
   type AttemptFirstAgentBranchAutoNameResult,
 } from "./paseo-worktree-service.js";
 import { createNoopWorkspaceGitService } from "./test-utils/workspace-git-service-stub.js";
+import { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { generateBranchNameFromFirstAgentContext } from "./worktree-branch-name-generator.js";
 import {
   writePaseoWorktreeFirstAgentBranchAutoNameMetadata,
@@ -432,6 +433,7 @@ describe("generateBranchNameFromFirstAgentContext", () => {
           workspaceGitService: createNoopWorkspaceGitService({
             resolveRepoRoot: async () => repoRoot,
           }),
+          projectConfigStore: new ProjectConfigStore(),
           firstAgentContext,
           logger: createLogger(),
           deps: { generateStructuredAgentResponseWithFallback: structured.generateStructured },
@@ -472,6 +474,7 @@ async function generateBranchPromptWithConfig(
     workspaceGitService: createNoopWorkspaceGitService({
       resolveRepoRoot: async () => repoRoot,
     }),
+    projectConfigStore: new ProjectConfigStore(),
     daemonConfig,
     firstAgentContext: { prompt: "Fix the login flow" },
     logger: createLogger(),

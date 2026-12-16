@@ -273,6 +273,7 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
       | "paseoWorktreesBaseRoot"
       | "worktreeManagers"
       | "workspaceGitService"
+      | "projectConfigStore"
       | "github"
       | "sessionLogger"
       | "assertWorkspaceAutomationAllowed"
@@ -315,6 +316,7 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
         await runWorktreeTeardownCommands({
           worktreePath: this.path,
           teardownCwd: teardownTarget.cwd,
+          projectConfigStore: this.dependencies.projectConfigStore,
           repoRootPath: this.descriptor.mainRepoRoot ?? undefined,
           prepareCommand: commandRunHook(this.dependencies.lifecycle, {
             workspaceId: teardownTarget.workspaceId,
@@ -386,6 +388,7 @@ export function createBackingFromDescriptor(
     | "paseoWorktreesBaseRoot"
     | "worktreeManagers"
     | "workspaceGitService"
+    | "projectConfigStore"
     | "github"
     | "sessionLogger"
     | "assertWorkspaceAutomationAllowed"

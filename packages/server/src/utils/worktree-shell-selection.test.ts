@@ -66,9 +66,11 @@ describe("worktree shell selection", () => {
         "utf8",
       );
 
+      const { ProjectConfigStore } = await import("./paseo-config-file.js");
       const { runWorktreeTeardownCommands } = await import("./worktree.js");
       await runWorktreeTeardownCommands({
         worktreePath,
+        projectConfigStore: new ProjectConfigStore(),
         repoRootPath: worktreePath,
         branchName: "main",
       });
@@ -118,10 +120,12 @@ describe("worktree shell selection", () => {
         "utf8",
       );
 
+      const { ProjectConfigStore } = await import("./paseo-config-file.js");
       const { runWorktreeSetupCommands } = await import("./worktree.js");
       await runWorktreeSetupCommands({
         worktreePath,
         branchName: "main",
+        projectConfigStore: new ProjectConfigStore(),
         runtimeEnv: {
           PASEO_SOURCE_CHECKOUT_PATH: worktreePath,
           PASEO_ROOT_PATH: worktreePath,

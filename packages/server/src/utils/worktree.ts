@@ -11,7 +11,7 @@ import {
   createStringCommandShellEnv,
   type StringCommandShellInvocation,
 } from "./string-command-shell.js";
-import { readPaseoConfig } from "./paseo-config-file.js";
+import type { ProjectConfigStore } from "./paseo-config-file.js";
 export {
   PaseoConfigRawSchema,
   PaseoLifecycleCommandRawSchema,
@@ -363,7 +363,9 @@ export class InvalidGitBranchNameError extends Error {
   }
 }
 
-export { readPaseoConfig, type ReadPaseoConfigResult } from "./paseo-config-file.js";
+export { type ReadPaseoConfigResult } from "./paseo-config-file.js";
+
+export type WorktreeProjectConfigReader = Pick<ProjectConfigStore, "read">;
 
 export function paseoConfigParseError(failure: { configPath: string; error: unknown }): Error {
   const detail = failure.error instanceof Error ? failure.error.message : String(failure.error);
@@ -372,33 +374,47 @@ export function paseoConfigParseError(failure: { configPath: string; error: unkn
   });
 }
 
-async function readPaseoConfigOrThrow(repoRoot: string): Promise<PaseoConfig | null> {
-  const result = await readPaseoConfig(repoRoot);
+async function readPaseoConfigOrThrow(
+  repoRoot: string,
+  projectConfigStore: WorktreeProjectConfigReader,
+): Promise<PaseoConfig | null> {
+  const result = await projectConfigStore.read(repoRoot);
   if (!result.ok) {
     throw paseoConfigParseError(result);
   }
   return result.config;
 }
 
-export async function getWorktreeSetupCommands(repoRoot: string): Promise<string[]> {
-  return (await readPaseoConfigOrThrow(repoRoot))?.worktree?.setup ?? [];
+export async function getWorktreeSetupCommands(
+  repoRoot: string,
+  projectConfigStore: WorktreeProjectConfigReader,
+): Promise<string[]> {
+  return (await readPaseoConfigOrThrow(repoRoot, projectConfigStore))?.worktree?.setup ?? [];
 }
 
-export async function getWorktreeTeardownCommands(repoRoot: string): Promise<string[]> {
-  return (await readPaseoConfigOrThrow(repoRoot))?.worktree?.teardown ?? [];
+export async function getWorktreeTeardownCommands(
+  repoRoot: string,
+  projectConfigStore: WorktreeProjectConfigReader,
+): Promise<string[]> {
+  return (await readPaseoConfigOrThrow(repoRoot, projectConfigStore))?.worktree?.teardown ?? [];
 }
 
-export async function getWorktreeTeardownTimeoutMs(repoRoot: string): Promise<number> {
+export async function getWorktreeTeardownTimeoutMs(
+  repoRoot: string,
+  projectConfigStore: WorktreeProjectConfigReader,
+): Promise<number> {
   return (
-    (await readPaseoConfigOrThrow(repoRoot))?.worktree?.teardownTimeoutMs ??
+    (await readPaseoConfigOrThrow(repoRoot, projectConfigStore))?.worktree?.teardownTimeoutMs ??
     DEFAULT_WORKTREE_TEARDOWN_TIMEOUT_MS
   );
 }
 
 export async function getWorktreeTerminalSpecs(
   repoRoot: string,
+  projectConfigStore: WorktreeProjectConfigReader,
 ): Promise<WorktreeTerminalConfig[]> {
-  const terminals = (await readPaseoConfigOrThrow(repoRoot))?.worktree?.terminals;
+  const terminals = (await readPaseoConfigOrThrow(repoRoot, projectConfigStore))?.worktree
+    ?.terminals;
   if (!Array.isArray(terminals) || terminals.length === 0) {
     return [];
   }
@@ -728,6 +744,7 @@ async function inferRepoRootPathFromWorktreePath(worktreePath: string): Promise<
 export async function runWorktreeSetupCommands(options: {
   worktreePath: string;
   branchName: string;
+  projectConfigStore: WorktreeProjectConfigReader;
   repoRootPath?: string;
   runtimeEnv?: WorktreeRuntimeEnv;
   signal?: AbortSignal;
@@ -735,7 +752,10 @@ export async function runWorktreeSetupCommands(options: {
   prepareCommand?: PrepareWorktreeLifecycleCommand;
 }): Promise<WorktreeSetupCommandResult[]> {
   // Read paseo.json from the worktree (it will have the same content as the source repo)
-  const setupCommands = await getWorktreeSetupCommands(options.worktreePath);
+  const setupCommands = await getWorktreeSetupCommands(
+    options.worktreePath,
+    options.projectConfigStore,
+  );
   if (setupCommands.length === 0) {
     return [];
   }
@@ -839,6 +859,7 @@ export async function resolveWorktreeRuntimeEnv(options: {
 
 export async function runWorktreeTeardownCommands(options: {
   worktreePath: string;
+  projectConfigStore: WorktreeProjectConfigReader;
   teardownCwd?: string;
   branchName?: string;
   repoRootPath?: string;
@@ -848,7 +869,10 @@ export async function runWorktreeTeardownCommands(options: {
   if ((await getOwnershipRelativePath(options.worktreePath, teardownCwd)) === null) {
     throw new Error(`Worktree teardown cwd is outside the worktree: ${teardownCwd}`);
   }
-  const teardownCommands = await getWorktreeTeardownCommands(teardownCwd);
+  const teardownCommands = await getWorktreeTeardownCommands(
+    teardownCwd,
+    options.projectConfigStore,
+  );
   if (teardownCommands.length === 0) {
     return [];
   }
@@ -872,7 +896,7 @@ export async function runWorktreeTeardownCommands(options: {
   };
 
   // One deadline covers every command. Reaching it counts as failure and keeps the worktree.
-  const timeoutMs = await getWorktreeTeardownTimeoutMs(teardownCwd);
+  const timeoutMs = await getWorktreeTeardownTimeoutMs(teardownCwd, options.projectConfigStore);
   const deadline = AbortSignal.timeout(timeoutMs);
   const results: WorktreeTeardownCommandResult[] = [];
   for (const [index, cmd] of teardownCommands.entries()) {
@@ -1469,6 +1493,7 @@ export interface DeletePaseoWorktreeOptions {
   force?: boolean;
   untrusted?: boolean;
   signal?: AbortSignal;
+  projectConfigStore?: WorktreeProjectConfigReader;
 }
 
 // Project scoping for delete: a proof for some other repo's worktree must
@@ -1535,6 +1560,7 @@ async function deletePaseoWorktreeAtRepositoryRoot({
   force = true,
   untrusted = false,
   signal,
+  projectConfigStore,
 }: DeletePaseoWorktreeOptions): Promise<void> {
   if (!worktreePath && !worktreeSlug) {
     throw new Error("worktreePath or worktreeSlug is required");
@@ -1585,6 +1611,7 @@ async function deletePaseoWorktreeAtRepositoryRoot({
       force,
       untrusted,
       signal,
+      projectConfigStore,
     });
     if (removedByPlugin) {
       await pruneWorktreesBestEffort(cwd);
@@ -1716,6 +1743,7 @@ async function prepareAndTryPluginWorktreeRemove(options: {
   force: boolean;
   untrusted: boolean;
   signal?: AbortSignal;
+  projectConfigStore?: WorktreeProjectConfigReader;
 }): Promise<boolean> {
   const {
     cwd,
@@ -1727,12 +1755,20 @@ async function prepareAndTryPluginWorktreeRemove(options: {
     force,
     untrusted,
     signal,
+    projectConfigStore,
   } = options;
-  for (const teardownCwd of teardownCwds ?? [resolvedWorktree]) {
-    await runWorktreeTeardownCommands({
-      worktreePath: resolvedWorktree,
-      teardownCwd,
-    });
+  const targets = teardownCwds ?? [resolvedWorktree];
+  if (targets.length > 0) {
+    if (!projectConfigStore) {
+      throw new Error("projectConfigStore is required to run worktree teardown commands");
+    }
+    for (const teardownCwd of targets) {
+      await runWorktreeTeardownCommands({
+        worktreePath: resolvedWorktree,
+        teardownCwd,
+        projectConfigStore,
+      });
+    }
   }
   if (!force) await assertCleanWorktree(resolvedWorktree);
 

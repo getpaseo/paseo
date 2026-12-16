@@ -1,5 +1,14 @@
 import { createHook } from "node:async_hooks";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -12,7 +21,6 @@ import type { FileVersion } from "@getpaseo/protocol/messages";
 import { isPlatform } from "../test-utils/platform.js";
 import { FileObserver } from "../server/file-explorer/observer.js";
 import {
-  readPaseoConfig,
   PaseoConfigSchema,
   PaseoConfigRawSchema,
   getWorktreeSetupCommands,
@@ -299,9 +307,12 @@ describe("paseo config file substrate", () => {
       }),
     );
 
-    expect(await getWorktreeSetupCommands(tempDir)).toEqual(["npm install"]);
-    expect(await getWorktreeTeardownCommands(tempDir)).toEqual(["npm run clean", "npm run reset"]);
-    expect(await readPaseoConfig(tempDir)).toEqual({
+    expect(await getWorktreeSetupCommands(tempDir, store)).toEqual(["npm install"]);
+    expect(await getWorktreeTeardownCommands(tempDir, store)).toEqual([
+      "npm run clean",
+      "npm run reset",
+    ]);
+    expect(await store.read(tempDir)).toEqual({
       ok: true,
       config: {
         worktree: {
@@ -313,14 +324,14 @@ describe("paseo config file substrate", () => {
   });
 
   it("reads the teardown time limit and defaults to one minute", async () => {
-    expect(await getWorktreeTeardownTimeoutMs(tempDir)).toBe(60_000);
+    expect(await getWorktreeTeardownTimeoutMs(tempDir, store)).toBe(60_000);
 
     for (const teardownTimeoutMs of [1, 300_000, 2_147_483_647]) {
       writeFileSync(
         join(tempDir, "paseo.json"),
         JSON.stringify({ worktree: { teardownTimeoutMs } }),
       );
-      expect(await getWorktreeTeardownTimeoutMs(tempDir)).toBe(teardownTimeoutMs);
+      expect(await getWorktreeTeardownTimeoutMs(tempDir, store)).toBe(teardownTimeoutMs);
     }
   });
 
@@ -330,8 +341,8 @@ describe("paseo config file substrate", () => {
       const config = { worktree: { teardown: "npm run clean", teardownTimeoutMs } };
       writeFileSync(join(tempDir, "paseo.json"), JSON.stringify(config));
 
-      expect(await getWorktreeTeardownTimeoutMs(tempDir)).toBe(60_000);
-      expect(await getWorktreeTeardownCommands(tempDir)).toEqual(["npm run clean"]);
+      expect(await getWorktreeTeardownTimeoutMs(tempDir, store)).toBe(60_000);
+      expect(await getWorktreeTeardownCommands(tempDir, store)).toEqual(["npm run clean"]);
       expect(await store.readForEdit(tempDir)).toEqual({
         ok: true,
         config,
@@ -1011,4 +1022,98 @@ describe("ProjectConfigStore observation and projection", () => {
       fileObserver.dispose();
     }
   });
+
+  // POSIX-only: chmod 000 does not prevent reads on Windows or as root.
+  it.skipIf(isPlatform("win32") || process.getuid?.() === 0)(
+    "falls back to disk checks after a failed watch reload and recovers when readable again",
+    async () => {
+      const root = makeRoot();
+      const configPath = join(root, "paseo.json");
+      writeFileSync(configPath, JSON.stringify({ scripts: { api: { command: "npm run api" } } }));
+      const observer = new ControlledFileObserver();
+      const store = makeStore(observer);
+
+      let notifications = 0;
+      const unsub = store.observe(root, () => {
+        notifications += 1;
+      });
+      try {
+        await waitUntilWatchedReady(store, root);
+        expect(await store.readForProjection(root)).toEqual({
+          ok: true,
+          config: { scripts: { api: { command: "npm run api" } } },
+        });
+
+        chmodSync(configPath, 0o000);
+        observer.emitChange(root);
+        await vi.waitFor(() => expect(notifications).toBe(1));
+
+        // Watch was demoted out of "ready": projection falls through to disk and reports the error.
+        const failed = await store.readForProjection(root);
+        expect(failed.ok).toBe(false);
+
+        // Restoring permissions lets projection recover and re-enter 0-syscall cached mode.
+        chmodSync(configPath, 0o644);
+        writeFileSync(configPath, JSON.stringify({ scripts: { web: { command: "npm run web" } } }));
+        expect(await store.readForProjection(root)).toEqual({
+          ok: true,
+          config: { scripts: { web: { command: "npm run web" } } },
+        });
+        const cached = await countFilesystemRequests(() => store.readForProjection(root));
+        expect(cached.fsRequests).toBe(0);
+      } finally {
+        chmodSync(configPath, 0o644);
+        unsub();
+      }
+    },
+  );
+
+  // POSIX-only: creates symlinks without Windows privileges.
+  it.skipIf(isPlatform("win32"))(
+    "retains disk checks when paseo.json is a symlink so retargeting or replacing it is never stale",
+    async () => {
+      const root = makeRoot();
+      const configsDir = join(root, "configs");
+      mkdirSync(configsDir);
+      const devPath = join(configsDir, "dev.json");
+      const prodPath = join(configsDir, "prod.json");
+      const linkPath = join(root, "paseo.json");
+      writeFileSync(devPath, JSON.stringify({ scripts: { dev: { command: "npm run dev" } } }));
+      writeFileSync(prodPath, JSON.stringify({ scripts: { prod: { command: "npm run prod" } } }));
+      symlinkSync(devPath, linkPath);
+
+      const fileObserver = new FileObserver();
+      const store = makeStore(fileObserver);
+      const unsub = store.observe(root, () => undefined);
+      try {
+        await flushAsyncWork();
+        expect(await store.readForProjection(root)).toEqual({
+          ok: true,
+          config: { scripts: { dev: { command: "npm run dev" } } },
+        });
+
+        // Retargeting the symlink changes the workspace root (not configs/), yet projection sees it.
+        await rm(linkPath);
+        symlinkSync(prodPath, linkPath);
+        expect(await store.readForProjection(root)).toEqual({
+          ok: true,
+          config: { scripts: { prod: { command: "npm run prod" } } },
+        });
+
+        // Replacing the symlink with a regular file is also seen even though FileObserver watched dev.json.
+        await rm(linkPath);
+        writeFileSync(
+          linkPath,
+          JSON.stringify({ scripts: { direct: { command: "npm run direct" } } }),
+        );
+        expect(await store.readForProjection(root)).toEqual({
+          ok: true,
+          config: { scripts: { direct: { command: "npm run direct" } } },
+        });
+      } finally {
+        unsub();
+        fileObserver.dispose();
+      }
+    },
+  );
 });

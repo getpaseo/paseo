@@ -75,6 +75,7 @@ import {
 import { createWorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
 import { createTestRegistries } from "../test-fixtures/reconciliation-registries.js";
 import { WorkspaceGitServiceImpl } from "../workspace-git-service.js";
+import { ProjectConfigStore } from "../../utils/paseo-config-file.js";
 import { WorkspaceAutoName } from "../workspace-auto-name.js";
 import { createGitMutationService } from "../session/git-mutation/git-mutation-service.js";
 import type { GeneratedWorkspaceName } from "../worktree-branch-name-generator.js";
@@ -853,10 +854,12 @@ function createPaseoWorktreeForMcpTest(options: {
     isDirectory: async () => true,
     logger: createTestLogger(),
   });
+  const projectConfigStore = new ProjectConfigStore();
   const workspaceAutoName = new WorkspaceAutoName({
     agentManager: buildAgentManagerSpies() as unknown as AgentManager,
     workspaceRegistry,
     workspaceGitService,
+    projectConfigStore,
     providerSnapshotManager: createOpenCodeManager().manager,
     readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
     gitMutation: createGitMutationService({
@@ -896,6 +899,7 @@ function createPaseoWorktreeForMcpTest(options: {
         sessionLogger: createTestLogger(),
         terminalManager: null,
         scriptRuntimeStore: null,
+        projectConfigStore,
         getDaemonTcpPort: null,
         getDaemonTcpHost: null,
         onScriptsChanged: null,
@@ -2283,6 +2287,7 @@ describe("create_agent MCP tool", () => {
         },
       },
       workspaceGitService,
+      projectConfigStore: new ProjectConfigStore(),
       providerSnapshotManager: createOpenCodeManager().manager,
       readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
       gitMutation: createGitMutationService({
@@ -2620,6 +2625,7 @@ describe("create_agent MCP tool", () => {
           WorkspaceGitService,
           "getSnapshot" | "listWorktrees" | "resolveRepoRoot"
         >,
+        projectConfigStore: new ProjectConfigStore(),
         findWorkspaceIdForCwd: vi.fn(async () => "ws-archive-tool-worktree"),
         listActiveWorkspaces,
         archiveWorkspaceRecord,
@@ -2738,6 +2744,7 @@ describe("create_agent MCP tool", () => {
           WorkspaceGitService,
           "getSnapshot" | "listWorktrees" | "resolveRepoRoot"
         >,
+        projectConfigStore: new ProjectConfigStore(),
         findWorkspaceIdForCwd: vi.fn(async () => "ws-mcp-A"),
         listActiveWorkspaces,
         archiveWorkspaceRecord,
@@ -2841,6 +2848,7 @@ describe("create_agent MCP tool", () => {
           WorkspaceGitService,
           "getSnapshot" | "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees"
         >,
+        projectConfigStore: new ProjectConfigStore(),
         findWorkspaceIdForCwd: vi.fn(async () => "ws-mcp-blocked"),
         listActiveWorkspaces,
         archiveWorkspaceRecord,
@@ -2928,6 +2936,7 @@ describe("create_agent MCP tool", () => {
           WorkspaceGitService,
           "getSnapshot" | "listWorktrees" | "resolveRepoRoot"
         >,
+        projectConfigStore: new ProjectConfigStore(),
         findWorkspaceIdForCwd: vi.fn(async () => "ws-archive-mcp"),
         listActiveWorkspaces: vi.fn(async () => []),
         archiveWorkspaceRecord: vi.fn(async () => undefined),

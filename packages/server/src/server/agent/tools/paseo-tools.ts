@@ -169,6 +169,7 @@ export interface PaseoToolHostDependencies {
     WorkspaceGitService,
     "getSnapshot" | "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees"
   >;
+  projectConfigStore?: ArchiveDependencies["projectConfigStore"];
   findWorkspaceIdForCwd?: ArchiveDependencies["findWorkspaceIdForCwd"];
   worktreeManagers?: ArchiveDependencies["worktreeManagers"];
   workspaceArchiveOperations?: ArchiveDependencies["workspaceArchiveOperations"];
@@ -4326,6 +4327,9 @@ function archiveWorktreeDependencies(
   if (!options.isCheckoutUntrusted) {
     throw new Error("Checkout trust lookup is required to archive worktrees");
   }
+  if (!options.projectConfigStore) {
+    throw new Error("Project config store is required to archive worktrees");
+  }
   return {
     lifecycle: options.lifecycle ?? null,
     paseoHome: options.paseoHome,
@@ -4336,6 +4340,7 @@ function archiveWorktreeDependencies(
     isCheckoutUntrusted: options.isCheckoutUntrusted,
     github: options.github,
     workspaceGitService: options.workspaceGitService,
+    projectConfigStore: options.projectConfigStore,
     agentManager: context.agentManager,
     agentStorage: context.agentStorage,
     findWorkspaceIdForCwd: options.findWorkspaceIdForCwd,

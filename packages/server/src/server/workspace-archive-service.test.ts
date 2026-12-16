@@ -25,6 +25,7 @@ import { createWorktree, listPaseoWorktrees, type WorktreeConfig } from "../util
 import type { ManagedAgent } from "./agent/agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
+import { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
 import {
   archiveByScope,
@@ -191,6 +192,7 @@ function createArchiveDeps(input: ArchiveDepsInput): ArchiveTestDependencies {
       getSnapshot: vi.fn(async () => null),
       invalidateWorktrees: () => {},
     } as unknown as Pick<WorkspaceGitService, "getSnapshot" | "invalidateWorktrees">,
+    projectConfigStore: new ProjectConfigStore(),
     agentManager: {
       listAgents: () => [],
       getAgent: () => null,

@@ -261,8 +261,8 @@ import {
   SpeechModelsSession,
   type SpeechModelsSessionOptions,
 } from "./session/speech/speech-models-session.js";
-import { FileObserver } from "./file-explorer/observer.js";
-import { ProjectConfigStore } from "../utils/paseo-config-file.js";
+import type { FileObserver } from "./file-explorer/observer.js";
+import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { WorkspaceFilesSession } from "./session/files/workspace-files-session.js";
 import { AgentConfigSession } from "./session/agent-config/agent-config-session.js";
 import { ProjectConfigSession } from "./session/project-config/project-config-session.js";
@@ -611,10 +611,10 @@ export interface SessionOptions {
   agentQueue?: AgentQueueBackend;
   /** The daemon's archive heads, shared by every session. A session without them builds its own. */
   archiveHeads?: ArchiveHeads;
-  /** The daemon's file observer, shared by every session. A session without one builds its own. */
-  workspaceFileObserver?: FileObserver;
-  /** The daemon's project config store, shared by every session. A session without one builds its own. */
-  projectConfigStore?: ProjectConfigStore;
+  /** The daemon's file observer, owned by bootstrap and shared by every session. */
+  workspaceFileObserver: FileObserver;
+  /** The daemon's project config store, owned by bootstrap and shared by every session. */
+  projectConfigStore: ProjectConfigStore;
   creationService: Pick<CreationService, "create" | "subscribe">;
   projectRegistry: ProjectRegistry;
   workspaceRegistry: WorkspaceRegistry;
@@ -892,32 +892,6 @@ const pendingAgentRefreshes = new WeakMap<
   >
 >();
 
-function resolveSessionConfigResources(
-  options: Pick<SessionOptions, "workspaceFileObserver" | "projectConfigStore">,
-  logger: pino.Logger,
-): {
-  workspaceFileObserver: FileObserver;
-  ownsWorkspaceFileObserver: boolean;
-  projectConfigStore: ProjectConfigStore;
-  ownsProjectConfigStore: boolean;
-} {
-  const ownsWorkspaceFileObserver = !options.workspaceFileObserver;
-  const workspaceFileObserver = options.workspaceFileObserver ?? new FileObserver();
-  const ownsProjectConfigStore = !options.projectConfigStore;
-  const projectConfigStore =
-    options.projectConfigStore ??
-    new ProjectConfigStore({
-      fileObserver: workspaceFileObserver,
-      logger,
-    });
-  return {
-    workspaceFileObserver,
-    ownsWorkspaceFileObserver,
-    projectConfigStore,
-    ownsProjectConfigStore,
-  };
-}
-
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly tunnelSession: TunnelSession | null;
@@ -1084,9 +1058,7 @@ export class Session {
   private readonly archiveHeads: ArchiveHeads;
   private readonly ownsArchiveHeads: boolean;
   private readonly workspaceFileObserver: FileObserver;
-  private readonly ownsWorkspaceFileObserver: boolean;
   private readonly projectConfigStore: ProjectConfigStore;
-  private readonly ownsProjectConfigStore: boolean;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
   private readonly creationService: Pick<CreationService, "create" | "subscribe">;
 
@@ -1208,11 +1180,8 @@ export class Session {
       clientId: this.clientId,
       sessionId: this.sessionId,
     });
-    const configResources = resolveSessionConfigResources(options, this.sessionLogger);
-    this.ownsWorkspaceFileObserver = configResources.ownsWorkspaceFileObserver;
-    this.workspaceFileObserver = configResources.workspaceFileObserver;
-    this.ownsProjectConfigStore = configResources.ownsProjectConfigStore;
-    this.projectConfigStore = configResources.projectConfigStore;
+    this.workspaceFileObserver = options.workspaceFileObserver;
+    this.projectConfigStore = options.projectConfigStore;
     this.workspaceFilesSession = new WorkspaceFilesSession({
       host: {
         emit: (msg, source) => this.emitForSource(msg, source),
@@ -1324,6 +1293,7 @@ export class Session {
       checkoutDiffManager,
       gitMetadataGenerator: createGitMetadataGenerator({
         workspaceGitService: this.workspaceGitService,
+        projectConfigStore: this.projectConfigStore,
         readHostInstructions: () =>
           this.readStructuredGenerationDaemonConfig().metadataGeneration?.instructions,
         generation: createAgentStructuredTextGeneration({
@@ -9565,6 +9535,7 @@ export class Session {
         sessionLogger: this.sessionLogger,
         terminalManager: this.terminalManager,
         scriptRuntimeStore: this.scriptRuntimeStore,
+        projectConfigStore: this.projectConfigStore,
         getDaemonTcpPort: this.getDaemonTcpPort,
         getDaemonTcpHost: this.getDaemonTcpHost,
         onScriptsChanged: (workspaceId, workspaceDirectory) => {
@@ -9617,6 +9588,7 @@ export class Session {
         sessionLogger: this.sessionLogger,
         terminalManager: this.terminalManager,
         scriptRuntimeStore: this.scriptRuntimeStore,
+        projectConfigStore: this.projectConfigStore,
         getDaemonTcpPort: this.getDaemonTcpPort,
         getDaemonTcpHost: this.getDaemonTcpHost,
         onScriptsChanged: (workspaceId, workspaceDirectory) =>
@@ -9635,6 +9607,7 @@ export class Session {
       workspaceArchiveOperations: this.workspaceArchiveOperations,
       github: this.github,
       workspaceGitService: this.workspaceGitService,
+      projectConfigStore: this.projectConfigStore,
       agentManager: this.agentManager,
       agentStorage: this.agentStorage,
       findWorkspaceIdForCwd: (cwd) => this.findWorkspaceIdForCwd(cwd),
@@ -11659,13 +11632,6 @@ export class Session {
     this.checkoutSession.cleanup();
 
     this.workspaceGitObserver.dispose();
-    this.workspaceFilesSession.dispose();
-    if (this.ownsProjectConfigStore) {
-      this.projectConfigStore.dispose();
-    }
-    if (this.ownsWorkspaceFileObserver) {
-      this.workspaceFileObserver.dispose();
-    }
   }
 }
 

@@ -13,7 +13,6 @@ import { buildServiceTunnelExposureId } from "./tunnels/index.js";
 import type { ScriptHealthState } from "./script-health-monitor.js";
 import { TunnelManager, type RegisteredTunnelProvider } from "./tunnels/index.js";
 import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
-import { readPaseoConfig } from "../utils/worktree.js";
 import { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import type { PaseoConfig } from "@getpaseo/protocol/paseo-config-schema";
 import { createTestLogger } from "../test-utils/test-logger.js";
@@ -54,7 +53,7 @@ function createWorkspaceRepo(options?: {
 }
 
 async function loadConfig(repoRoot: string): Promise<PaseoConfig | null> {
-  const result = await readPaseoConfig(repoRoot);
+  const result = await new ProjectConfigStore().read(repoRoot);
   return result.ok ? result.config : null;
 }
 
@@ -425,7 +424,7 @@ describe("script-status-projection", () => {
     }
   });
 
-  it("readPaseoConfig fails with configPath and error when paseo.json is malformed", async () => {
+  it("ProjectConfigStore.read fails with configPath and error when paseo.json is malformed", async () => {
     const workspace = createWorkspaceRepo();
     const configPath = path.join(workspace.repoDir, "paseo.json");
     writeFileSync(
@@ -434,7 +433,7 @@ describe("script-status-projection", () => {
     );
 
     try {
-      const result = await readPaseoConfig(workspace.repoDir);
+      const result = await new ProjectConfigStore().read(workspace.repoDir);
       expect(result.ok).toBe(false);
       if (result.ok) throw new Error("unreachable");
       expect(result.configPath).toBe(configPath);

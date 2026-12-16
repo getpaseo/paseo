@@ -7,7 +7,6 @@ import {
   isServiceScript,
   paseoConfigParseError,
   processCarriageReturns,
-  readPaseoConfig,
   runWorktreeSetupCommands,
   type WorktreeConfig,
   type WorktreeSetupCommandResult,
@@ -320,29 +319,32 @@ export async function runWorktreeAutoTerminals(options: {
   workspaceCwd: string;
   runtimeEnv: WorktreeRuntimeEnv;
   terminalManager: TerminalManager | null;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
   logger?: Logger;
 }): Promise<void> {
   if (!options.terminalManager) return;
   const terminalManager = options.terminalManager;
   await Promise.all(
-    (await getWorktreeTerminalSpecs(options.workspaceCwd)).map(async (spec) => {
-      try {
-        const terminal = await terminalManager.createTerminal({
-          origin: { source: "worktree", input: spec.command },
-          cwd: options.workspaceCwd,
-          name: spec.name,
-          env: options.runtimeEnv,
-          workspaceId: options.workspaceId,
-        });
-        await waitForTerminalBootstrapReadiness(terminal);
-        terminal.send({ type: "input", data: `${spec.command}\r` });
-      } catch (error) {
-        options.logger?.warn(
-          { workspaceId: options.workspaceId, command: spec.command, err: error },
-          "Failed to bootstrap worktree terminal",
-        );
-      }
-    }),
+    (await getWorktreeTerminalSpecs(options.workspaceCwd, options.projectConfigStore)).map(
+      async (spec) => {
+        try {
+          const terminal = await terminalManager.createTerminal({
+            origin: { source: "worktree", input: spec.command },
+            cwd: options.workspaceCwd,
+            name: spec.name,
+            env: options.runtimeEnv,
+            workspaceId: options.workspaceId,
+          });
+          await waitForTerminalBootstrapReadiness(terminal);
+          terminal.send({ type: "input", data: `${spec.command}\r` });
+        } catch (error) {
+          options.logger?.warn(
+            { workspaceId: options.workspaceId, command: spec.command, err: error },
+            "Failed to bootstrap worktree terminal",
+          );
+        }
+      },
+    ),
   );
 }
 
@@ -365,7 +367,7 @@ export interface SpawnWorkspaceScriptOptions {
   runtimeStore: WorkspaceScriptRuntimeStore;
   terminalManager: TerminalManager;
   tunnelManager?: Pick<TunnelManager, "close"> | null;
-  projectConfigStore?: Pick<ProjectConfigStore, "read">;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
   globalServicePorts?: PaseoServicePortAllocation;
   logger?: Logger;
   onLifecycleChanged?: () => void;
@@ -513,9 +515,7 @@ export async function spawnWorkspaceScript(
     logger,
     onLifecycleChanged,
   } = options;
-  const configResult = await (projectConfigStore
-    ? projectConfigStore.read(repoRoot)
-    : readPaseoConfig(repoRoot));
+  const configResult = await projectConfigStore.read(repoRoot);
   if (!configResult.ok) {
     throw paseoConfigParseError(configResult);
   }

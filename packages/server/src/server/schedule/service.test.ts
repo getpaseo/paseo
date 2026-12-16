@@ -33,6 +33,7 @@ import {
   FileBackedWorkspaceRegistry,
 } from "../workspace-registry.js";
 import { archiveByScope, type ActiveWorkspaceRef } from "../workspace-archive-service.js";
+import { ProjectConfigStore } from "../../utils/paseo-config-file.js";
 import {
   ScheduleService,
   ScheduleTargetGoneError,
@@ -177,6 +178,7 @@ function createScheduleService(options: TestScheduleServiceOptions): ScheduleSer
           killTerminalsForWorkspace: async () => {},
           assertWorkspaceAutomationAllowed: async () => {},
           isCheckoutUntrusted: async () => false,
+          projectConfigStore: new ProjectConfigStore(),
           sessionLogger: options.logger,
         },
         {

@@ -2,18 +2,20 @@ import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
 import {
   createWorktree as createWorktreePrimitive,
   deriveWorktreeProjectHash,
-  deletePaseoWorktree,
+  deletePaseoWorktree as deletePaseoWorktreePrimitive,
   readWorktreeHead,
   isPaseoOwnedWorktreeCwd,
   listPaseoWorktrees,
   mapWorkspaceCwdToWorktree,
-  runWorktreeSetupCommands,
-  runWorktreeTeardownCommands,
+  runWorktreeSetupCommands as runWorktreeSetupCommandsPrimitive,
+  runWorktreeTeardownCommands as runWorktreeTeardownCommandsPrimitive,
   slugify,
   WorktreeSetupError,
   type CreateWorktreeOptions,
+  type DeletePaseoWorktreeOptions,
   type WorktreeConfig,
 } from "./worktree";
+import { ProjectConfigStore } from "./paseo-config-file.js";
 import { execFileSync } from "child_process";
 import { rm } from "node:fs/promises";
 import {
@@ -31,6 +33,31 @@ import { join } from "path";
 import { createServer, type AddressInfo, type Socket } from "net";
 import { tmpdir } from "os";
 import { createRealpathAwarePathMatcher } from "./path";
+
+function runWorktreeSetupCommands(
+  options: Omit<Parameters<typeof runWorktreeSetupCommandsPrimitive>[0], "projectConfigStore">,
+) {
+  return runWorktreeSetupCommandsPrimitive({
+    ...options,
+    projectConfigStore: new ProjectConfigStore(),
+  });
+}
+
+function runWorktreeTeardownCommands(
+  options: Omit<Parameters<typeof runWorktreeTeardownCommandsPrimitive>[0], "projectConfigStore">,
+) {
+  return runWorktreeTeardownCommandsPrimitive({
+    ...options,
+    projectConfigStore: new ProjectConfigStore(),
+  });
+}
+
+function deletePaseoWorktree(options: DeletePaseoWorktreeOptions) {
+  return deletePaseoWorktreePrimitive({
+    ...options,
+    projectConfigStore: options.projectConfigStore ?? new ProjectConfigStore(),
+  });
+}
 
 interface LegacyCreateWorktreeTestOptions {
   branchName: string;
