@@ -13,8 +13,8 @@ describe("fork build marker", () => {
 
   it("exposes the current build", () => {
     expect(FORK_BUILD.name).toBe("djbclark");
-    expect(FORK_BUILD.build).toBe(13);
-    expect(formatForkBuild(FORK_BUILD)).toBe("djbclark fork 13");
+    expect(FORK_BUILD.build).toBe(14);
+    expect(formatForkBuild(FORK_BUILD)).toBe("djbclark fork 14");
   });
 
   it("appends the fork marker to UI version strings without duplicating it", () => {
@@ -25,8 +25,8 @@ describe("fork build marker", () => {
   });
 
   it("appends an advertised daemon forkBuild only when present", () => {
-    expect(formatVersionWithOptionalForkBuild("v0.21.1", "djbclark fork 13")).toBe(
-      "v0.21.1 · djbclark fork 13",
+    expect(formatVersionWithOptionalForkBuild("v0.21.1", "djbclark fork 14")).toBe(
+      "v0.21.1 · djbclark fork 14",
     );
     expect(formatVersionWithOptionalForkBuild("v0.21.1", null)).toBe("v0.21.1");
     expect(formatVersionWithOptionalForkBuild("v0.21.1", "   ")).toBe("v0.21.1");

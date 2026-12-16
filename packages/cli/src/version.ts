@@ -6,7 +6,7 @@ interface CliPackageJson {
   version?: unknown;
 }
 
-export const CLI_FORK_BUILD = "djbclark fork 13";
+export const CLI_FORK_BUILD = "djbclark fork 14";
 
 export function formatCliVersionDisplay(version: string): string {
   const trimmed = version.trim();

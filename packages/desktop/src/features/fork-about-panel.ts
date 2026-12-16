@@ -1,6 +1,6 @@
 import type { AboutPanelOptionsOptions } from "electron";
 
-export const DESKTOP_FORK_BUILD = "djbclark fork 13";
+export const DESKTOP_FORK_BUILD = "djbclark fork 14";
 
 /**
  * Formats Electron's native About panel options so the djbclark fork marker is
