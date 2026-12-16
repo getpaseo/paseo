@@ -3531,6 +3531,7 @@ class OpenCodeAgentSession implements AgentSession {
   private childHydrationPromise: Promise<void> | null = null;
   private childHydrationCompleted = false;
   private readonly unrelatedSessionIds = new Set<string>();
+  private readonly emittedToolImageIds = new Set<string>();
   private selectedModelContextWindowMaxTokens: number | undefined;
   private releaseBridge: (() => void) | null;
   private ingress = Promise.resolve();
@@ -5567,6 +5568,11 @@ class OpenCodeAgentSession implements AgentSession {
   ): Promise<void> {
     if (!translated.length) return;
     for (const item of await renderOpenCodeToolImages(part)) {
+      // A replayed completed part (e.g. after a stream gap) must not show its screenshot twice.
+      if (item.type === "assistant_message" && item.messageId) {
+        if (this.emittedToolImageIds.has(item.messageId)) continue;
+        this.emittedToolImageIds.add(item.messageId);
+      }
       translated.push(
         part.sessionID === this.sessionId
           ? { type: "timeline", provider: "opencode", item }

@@ -4470,6 +4470,7 @@ describe("OpenCode persisted sessions", () => {
         if (event.type === "timeline") live.push(event);
       });
       openCode.emitEvent({ type: "message.part.updated", properties: { part } });
+      openCode.emitEvent({ type: "message.part.updated", properties: { part } });
       const history = await Array.fromAsync(parent.streamHistory());
       expect(history).toMatchObject([
         { item: { type: "tool_call", detail: { output: part.state.output } } },
@@ -4483,6 +4484,10 @@ describe("OpenCode persisted sessions", () => {
       ]);
       expect(JSON.stringify(history)).not.toContain(png);
       await vi.waitFor(() => expect(live).toMatchObject(history));
+      const liveItemCount = (type: string) =>
+        live.filter((e) => e.type === "timeline" && e.item.type === type).length;
+      await vi.waitFor(() => expect(liveItemCount("tool_call")).toBe(2));
+      expect(liveItemCount("assistant_message")).toBe(1);
     } finally {
       await parent.close();
     }
