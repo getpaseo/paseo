@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -41,10 +42,11 @@ test("real Pi agent calls a Paseo tool when Pi has no codemode extension", async
   const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-pi-tools-cwd-"));
   // Pi without its codemode extension: declared tools are the only way to reach an MCP tool.
   const piAgentDir = await mkdtemp(path.join(os.tmpdir(), "paseo-pi-tools-agent-"));
-  await copyFile(
-    path.join(homedir(), ".pi", "agent", "auth.json"),
-    path.join(piAgentDir, "auth.json"),
-  );
+  // Without a stored login, Pi falls back to credentials from the environment.
+  const storedAuthPath = path.join(homedir(), ".pi", "agent", "auth.json");
+  if (existsSync(storedAuthPath)) {
+    await copyFile(storedAuthPath, path.join(piAgentDir, "auth.json"));
+  }
   await writeFile(
     path.join(piAgentDir, "settings.json"),
     JSON.stringify({ extensions: ["-builtin:codemode"] }),

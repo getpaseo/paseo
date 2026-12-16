@@ -4804,7 +4804,7 @@ describe("PiRpcAgentClient", () => {
     expect(await readRegisteredMcpServers(recoveredLaunch.extensionPaths![0]!)).toEqual({
       paseo: {
         url: "http://127.0.0.1:6767/mcp/agents",
-        toolExposure: { speak: "direct" },
+        exposure: "direct",
       },
     });
     expect(healed.capabilities.supportsMcpServers).toBe(true);
