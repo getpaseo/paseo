@@ -5268,6 +5268,139 @@ test("import_agent_request registers a workspace for a never-seen cwd", async ()
   ).toBe(true);
 });
 
+test("import_agent_request seeds and broadcasts the imported session title on an auto-created workspace", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => {
+      if (isSessionOutboundMessage(message)) emitted.push(message);
+    },
+  });
+  const projects = new Map<string, ReturnType<typeof createPersistedProjectRecord>>();
+  const workspaces = new Map<string, ReturnType<typeof createPersistedWorkspaceRecord>>();
+  const importedCwd = path.resolve("/tmp/imported-titled-project");
+
+  session.projectRegistry.get = async (projectId: string) => projects.get(projectId) ?? null;
+  session.projectRegistry.upsert = async (
+    record: ReturnType<typeof createPersistedProjectRecord>,
+  ) => {
+    projects.set(record.projectId, record);
+  };
+  session.workspaceRegistry.get = async (lookupWorkspaceId: string) =>
+    workspaces.get(lookupWorkspaceId) ?? null;
+  session.workspaceRegistry.upsert = async (
+    record: ReturnType<typeof createPersistedWorkspaceRecord>,
+  ) => {
+    workspaces.set(record.workspaceId, record);
+  };
+  session.workspaceRegistry.update = async (
+    lookupWorkspaceId: string,
+    updater: (
+      existing: ReturnType<typeof createPersistedWorkspaceRecord>,
+    ) => ReturnType<typeof createPersistedWorkspaceRecord>,
+  ) => {
+    const existing = workspaces.get(lookupWorkspaceId);
+    if (!existing) return null;
+    const next = updater(existing);
+    workspaces.set(lookupWorkspaceId, next);
+    return next;
+  };
+  session.projectRegistry.list = async () => Array.from(projects.values());
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () =>
+    Array.from(workspaces.values());
+  session.buildProjectPlacement = async (cwd: string) => ({
+    projectKey: cwd,
+    projectName: "imported-titled-project",
+    checkout: {
+      cwd,
+      isGit: false,
+      currentBranch: null,
+      remoteUrl: null,
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      mainRepoRoot: null,
+    },
+  });
+
+  const managed = makeManagedAgent({
+    id: "imported-titled-agent",
+    cwd: importedCwd,
+    lifecycle: "idle",
+    updatedAt: "2026-05-21T00:00:00.000Z",
+  });
+  session.agentManager.listAgents = () => [managed];
+  session.agentManager.importProviderSession = async () => managed;
+  session.agentManager.getTimeline = () => [];
+  session.agentManager.setTitle = async () => undefined;
+  session.agentStorage.listAll = async () => [];
+  session.agentStorage.get = async (agentId: string) =>
+    agentId === managed.id
+      ? {
+          id: managed.id,
+          provider: "codex",
+          cwd: importedCwd,
+          title: "Compare two projects",
+          createdAt: "2026-05-21T00:00:00.000Z",
+          updatedAt: "2026-05-21T00:00:00.000Z",
+        }
+      : null;
+  session.agentUpdates.forwardLiveAgent = async () => undefined;
+
+  await session.handleMessage({
+    type: "fetch_workspaces_request",
+    requestId: "sub-import-titled",
+    filter: undefined,
+    subscribe: { subscriptionId: "sub-import-titled" },
+  });
+  session.buildWorkspaceDescriptorMap = async () => {
+    const workspace = Array.from(workspaces.values()).find(
+      (candidate) => candidate.cwd === importedCwd,
+    );
+    if (!workspace) {
+      return new Map();
+    }
+    return new Map([
+      [
+        workspace.workspaceId,
+        {
+          id: workspace.workspaceId,
+          projectId: workspace.projectId,
+          projectDisplayName: "imported-titled-project",
+          projectRootPath: importedCwd,
+          workspaceDirectory: importedCwd,
+          projectKind: "non_git",
+          workspaceKind: "directory",
+          name: workspace.title ?? workspace.displayName,
+          status: "done",
+          activityAt: null,
+        },
+      ],
+    ]);
+  };
+
+  await session.handleMessage({
+    type: "import_agent_request",
+    requestId: "req-import-titled",
+    providerId: "codex",
+    providerHandleId: "session-titled",
+    cwd: importedCwd,
+    newWorkspace: true,
+  });
+
+  const importedWorkspace = Array.from(workspaces.values()).find(
+    (workspace) => workspace.cwd === importedCwd,
+  );
+  expect(importedWorkspace?.title).toBe("Compare two projects");
+  const workspaceUpdates = filterByType(emitted, "workspace_update");
+  expect(
+    workspaceUpdates.some(
+      (update) =>
+        update.payload.kind === "upsert" &&
+        update.payload.workspace.workspaceDirectory === importedCwd &&
+        update.payload.workspace.name === "Compare two projects",
+    ),
+  ).toBe(true);
+});
+
 test("import_agent_request imports into the workspace that opened the import sheet", async () => {
   const session = createSessionForWorkspaceTests();
   const workspaceId = "ws-repo-running";

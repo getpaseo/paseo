@@ -12,7 +12,7 @@ import { ensureAgentLoaded, type AgentLoaderManager } from "./agent-loading.js";
 import { unarchiveAgentState } from "./agent-prompt.js";
 import { toRecentProviderSessionDescriptorPayload } from "./agent-projections.js";
 import type { WorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
-import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
+import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../workspace-registry.js";
 import type {
   FetchRecentProviderSessionsRequestMessage,
   ImportAgentRequestMessageSchema,
@@ -90,6 +90,7 @@ export interface ListImportableProviderSessionsResult {
 export interface ImportProviderSessionInput {
   request: NormalizedImportAgentRequest;
   workspaceProvisioning: Pick<WorkspaceProvisioningService, "runInImportWorkspace">;
+  workspaceRegistry: Pick<WorkspaceRegistry, "update">;
   agentManager: ImportSessionAgentManager;
   agentStorage: AgentStorage;
   logger: Logger;
@@ -221,8 +222,48 @@ export async function importProviderSession(
       },
       (workspace) => importProviderSessionNow(input, cwd, workspace.workspaceId),
     );
-    return { ...placement.value, createdWorkspace: placement.createdWorkspace };
+    let createdWorkspace = placement.createdWorkspace;
+    if (createdWorkspace) {
+      createdWorkspace = await seedImportedWorkspaceTitle(
+        input.workspaceRegistry,
+        input.agentStorage,
+        createdWorkspace,
+        placement.value.snapshot,
+      );
+    }
+    return { ...placement.value, createdWorkspace };
   });
+}
+
+async function resolveImportedWorkspaceTitle(
+  agentStorage: Pick<AgentStorage, "get">,
+  snapshot: ManagedAgent,
+): Promise<string | null> {
+  const stored = await agentStorage.get(snapshot.id);
+  const raw = stored?.title ?? snapshot.config.title ?? null;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+async function seedImportedWorkspaceTitle(
+  workspaceRegistry: Pick<WorkspaceRegistry, "update">,
+  agentStorage: Pick<AgentStorage, "get">,
+  workspace: PersistedWorkspaceRecord,
+  snapshot: ManagedAgent,
+): Promise<PersistedWorkspaceRecord> {
+  if (workspace.title) return workspace;
+  const importedTitle = await resolveImportedWorkspaceTitle(agentStorage, snapshot);
+  if (!importedTitle) return workspace;
+  const updated = await workspaceRegistry.update(workspace.workspaceId, (current) => {
+    if (current.title) return current;
+    return {
+      ...current,
+      title: importedTitle,
+      updatedAt: new Date().toISOString(),
+    };
+  });
+  return updated ?? workspace;
 }
 
 async function importProviderSessionNow(
