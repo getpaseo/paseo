@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import invariant from "tiny-invariant";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   applyStreamEvent,
@@ -542,6 +542,35 @@ function findToolByCallId(state: StreamItem[], callId: string): AgentToolCallIte
       isAgentToolCallItem(item) && item.payload.data.callId === callId,
   );
 }
+
+describe("hydrating a long turn", () => {
+  // A single run can hold thousands of tool calls, and opening its chat hydrates them all at once.
+  // Each new call is matched against the rows before it; rebuilding every row's identity on each
+  // match made hydration quadratic (2,400 calls: about 1.4 s on a throttled phone profile).
+  it("builds each tool call's identity once", () => {
+    const calls = 200;
+    const events = Array.from({ length: calls }, (_, index) => ({
+      event: canonicalToolTimeline({
+        provider: "claude",
+        callId: `call-${index}`,
+        turnId: "turn-long",
+        name: "Bash",
+        status: "completed",
+      }),
+      timestamp: new Date(1_700_000_000_000 + index),
+      timelineCursor: { epoch: "epoch-1", seq: index + 1, anchorSeq: index + 1 },
+    }));
+    const encode = vi.spyOn(globalThis, "encodeURIComponent");
+    try {
+      const hydrated = hydrateStreamState(events, { source: "canonical" });
+      expect(hydrated).toHaveLength(calls);
+      // Two components per identity, a few lookups per call: linear, not calls squared.
+      expect(encode.mock.calls.length).toBeLessThanOrEqual(calls * 8);
+    } finally {
+      encode.mockRestore();
+    }
+  });
+});
 
 describe("stream reducer tool call idempotency", () => {
   it("returns the same detail reference when tool call detail is identical", () => {

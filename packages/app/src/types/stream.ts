@@ -1233,20 +1233,29 @@ function appendThought(
   return [...state, item];
 }
 
-function finalizeActiveThoughts(state: StreamItem[]): StreamItem[] {
-  let mutated = false;
-  const nextState = state.map((entry) => {
-    if (entry.kind === "thought" && entry.status !== "ready") {
-      mutated = true;
-      return markThoughtReady(entry);
-    }
-    return entry;
-  });
-
-  return mutated ? nextState : state;
+function isActiveThought(entry: StreamItem): entry is ThoughtItem {
+  return entry.kind === "thought" && entry.status !== "ready";
 }
 
+// Runs after nearly every event, so the usual no-op must not copy the whole timeline.
+function finalizeActiveThoughts(state: StreamItem[]): StreamItem[] {
+  if (!state.some(isActiveThought)) return state;
+  return state.map((entry) => (isActiveThought(entry) ? markThoughtReady(entry) : entry));
+}
+
+// Stream items are replaced, never mutated, so an item's identity never changes. Looking an item
+// up scans every earlier row; without the cache each scan rebuilt every row's identity string.
+const streamItemIdentities = new WeakMap<StreamItem, string | null>();
+
 export function streamTimelineItemIdentity(item: StreamItem): string | null {
+  const cached = streamItemIdentities.get(item);
+  if (cached !== undefined) return cached;
+  const identity = computeStreamTimelineItemIdentity(item);
+  streamItemIdentities.set(item, identity);
+  return identity;
+}
+
+function computeStreamTimelineItemIdentity(item: StreamItem): string | null {
   if (isAgentToolCallItem(item)) {
     return agentToolCallIdentity({
       callId: item.payload.data.callId,
@@ -1268,7 +1277,11 @@ function agentToolCallIdentity(input: AgentToolCallIdentityInput): string {
 }
 
 function findExistingTimelineIdentityIndex(state: StreamItem[], identity: string): number {
-  return state.findIndex((entry) => streamTimelineItemIdentity(entry) === identity);
+  return state.findIndex(
+    (entry) =>
+      (entry.kind === "tool_call" || entry.kind === "plugin") &&
+      streamTimelineItemIdentity(entry) === identity,
+  );
 }
 
 function hasNonEmptyObject(value: unknown): boolean {
@@ -1950,10 +1963,12 @@ function applyTimelineTurnId(
   if (!event.turnId || items === previous) return items;
   // Assign membership only to rows written by this event, before finalizing
   // unrelated reasoning rows. Late lifecycle updates can replace an earlier row.
+  const needsTurnId = (item: StreamItem, index: number) =>
+    item !== previous[index] && item.turnId !== event.turnId;
+  // Rows written by this event usually carry the turn already; then there is nothing to copy.
+  if (!items.some(needsTurnId)) return items;
   return items.map((item, index) =>
-    item === previous[index] || item.turnId === event.turnId
-      ? item
-      : ({ ...item, turnId: event.turnId } as StreamItem),
+    needsTurnId(item, index) ? ({ ...item, turnId: event.turnId } as StreamItem) : item,
   );
 }
 
