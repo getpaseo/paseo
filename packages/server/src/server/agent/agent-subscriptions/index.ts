@@ -139,7 +139,8 @@ export interface AgentSubscriptionsDependencies extends SubscriptionObservation 
   store: AgentSubscriptionStore;
   messages(): SubscriptionMessages;
   callerIsActive(agentId: string): Promise<boolean>;
-  isInternal?: (agentId: string) => Promise<boolean>;
+  /** Whether an agent is internal; null means its visibility is unknown. */
+  isInternal?: (agentId: string) => Promise<boolean | null>;
   serverId: string;
   logger: Logger;
   paseoHome?: string;
@@ -656,11 +657,17 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     messageId: string,
   ): Promise<void> {
     watch.record.lastNotifiedTurnId = token;
+    const hiddenFromDiscovery = async (
+      agentId: string,
+      targetServerId: string | null,
+    ): Promise<boolean> => {
+      if (targetServerId !== null) return true;
+      if (!deps.isInternal) return false;
+      return (await deps.isInternal(agentId)) !== false;
+    };
     const [subscriberInternal, targetInternal] = await Promise.all([
-      deps.isInternal?.(watch.record.subscriberAgentId) ?? false,
-      watch.record.targetServerId === null
-        ? (deps.isInternal?.(watch.record.targetAgentId) ?? false)
-        : false,
+      hiddenFromDiscovery(watch.record.subscriberAgentId, null),
+      hiddenFromDiscovery(watch.record.targetAgentId, watch.record.targetServerId),
     ]);
     await deps.store.recordReceipt({
       subscriptionId: watch.record.id,

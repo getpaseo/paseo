@@ -1050,6 +1050,7 @@ export class Session {
   private readonly messageReceipts: Pick<MessageReceipts, "send" | "accept">;
   private readonly agentMessages: AgentMessageDelivery;
   private readonly agentSubscriptions: Pick<AgentSubscriptions, "listReceipts"> | undefined;
+  private readonly serverId: string | undefined;
   private readonly agentQueue: AgentQueueBackend;
   private readonly ownsAgentQueue: boolean;
   private readonly archiveHeads: ArchiveHeads;
@@ -1147,6 +1148,7 @@ export class Session {
     this.messageReceipts = options.messageReceipts;
     this.agentMessages = options.agentMessages;
     this.agentSubscriptions = options.agentSubscriptions;
+    this.serverId = options.serverId;
     this.ownsAgentQueue = !options.agentQueue;
     this.agentQueue = this.resolveAgentQueue(options);
     this.ownsArchiveHeads = !options.archiveHeads;
@@ -3752,7 +3754,9 @@ export class Session {
           ? { subscriberAgentId: msg.subscriberAgentId }
           : {}),
         ...(msg.targetAgentId !== undefined ? { targetAgentId: msg.targetAgentId } : {}),
-        ...(msg.serverId !== undefined ? { targetServerId: msg.serverId } : {}),
+        ...(msg.serverId !== undefined
+          ? { targetServerId: msg.serverId === this.serverId ? null : msg.serverId }
+          : {}),
         ...(msg.turnId !== undefined ? { turnId: msg.turnId } : {}),
         limit: limit + 1,
         offset,
