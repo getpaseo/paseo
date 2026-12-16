@@ -3,6 +3,8 @@ import { useNavigation } from "expo-router/react-navigation";
 import { StyleSheet, View } from "react-native";
 import { useLocalSearchParams } from "expo-router";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
+import { useIsCompactFormFactor } from "@/constants/layout";
+import { useScreenShortestSide } from "@/hooks/use-screen-shortest-side";
 import { RetainedPanel } from "@/components/retained-panel";
 import { ShellLayoutFreezeBoundary } from "@/shell-layout/provider";
 import {
@@ -23,9 +25,10 @@ import {
   reconcileRetainedWorkspaceSelections,
   type RetainedWorkspaceSelection,
   resolveWorkspaceDeckEntries,
+  resolveWorkspaceDeckRetentionLimit,
   shouldKeepWorkspaceDeckEntryMounted,
 } from "@/screens/workspace/workspace-deck-retention";
-import { workspaceDeckRetentionLimit } from "@/constants/resource-budget";
+import { isNative } from "@/constants/platform";
 import {
   decodeWorkspaceIdFromPathSegment,
   parseWorkspaceOpenIntent,
@@ -152,6 +155,9 @@ function WorkspaceDeck() {
   "use no memo";
 
   const activeSelection = useActiveWorkspaceSelection();
+  // Screen, not window: the keyboard shrinks the window and must not re-decide retention.
+  const shortestSide = useScreenShortestSide();
+  const isCompact = useIsCompactFormFactor();
   const [retainedSelections, setRetainedSelections] = useState<RetainedWorkspaceSelection[]>(() =>
     activeSelection ? [{ selection: activeSelection, inactiveSince: null }] : [],
   );
@@ -168,9 +174,13 @@ function WorkspaceDeck() {
         currentEntries: retainedSelections,
         activeSelection,
         now: reconciliationNow,
-        maxMountedWorkspaces: workspaceDeckRetentionLimit,
+        maxMountedWorkspaces: resolveWorkspaceDeckRetentionLimit({
+          isNative,
+          isCompact,
+          shortestSide,
+        }),
       }),
-    [activeSelection, reconciliationNow, retainedSelections],
+    [activeSelection, reconciliationNow, retainedSelections, shortestSide, isCompact],
   );
   const renderedSelections = useMemo(
     () =>
@@ -205,12 +215,16 @@ function WorkspaceDeck() {
           currentEntries: current,
           activeSelection,
           now: Date.now(),
-          maxMountedWorkspaces: workspaceDeckRetentionLimit,
+          maxMountedWorkspaces: resolveWorkspaceDeckRetentionLimit({
+            isNative,
+            isCompact,
+            shortestSide,
+          }),
         }),
       );
     }, expirationDelay + 1);
     return () => clearTimeout(timeout);
-  }, [activeSelection, nextRetainedSelections, reconciliationNow]);
+  }, [activeSelection, nextRetainedSelections, reconciliationNow, shortestSide, isCompact]);
 
   return (
     <RenderProfile id="WorkspaceDeck">
