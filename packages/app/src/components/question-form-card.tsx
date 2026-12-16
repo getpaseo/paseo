@@ -1,9 +1,7 @@
 import { Alert } from "@/components/ui/alert";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { useState, useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
+import { useState, useCallback, useMemo, useRef, type RefObject } from "react";
 import {
-  Keyboard,
-  Platform,
   View,
   Text,
   Pressable,
@@ -330,14 +328,6 @@ function QuestionOtherInput({
     },
     [onChange, qIndex],
   );
-  useEffect(() => {
-    // Android hides the keyboard on back without blurring the field, which leaves the focus ring on.
-    if (Platform.OS !== "android") return;
-    const subscription = Keyboard.addListener("keyboardDidHide", () => {
-      inputRef.current?.blur();
-    });
-    return () => subscription.remove();
-  }, [inputRef]);
   return (
     <FormTextInput
       ref={inputRef}
