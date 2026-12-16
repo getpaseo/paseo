@@ -222,9 +222,10 @@ function ProviderSubagentPanel() {
   const childTrackClearance = resolveChildTrackClearance(childRows.length, isCompact);
   const sheetTabFor = useSubagentSheetTab(workspace.key, tabId);
   const openWorkspaceDirectory = useCallback(
-    (directoryPath: string) => {
+    (directoryPath: string, sourceRoot?: string) => {
       openWorkspaceExplorerDirectory({
         workspace,
+        sourceRoot,
         directoryPath,
         isCompact,
       });

@@ -413,9 +413,10 @@ export function AgentConversationPanel() {
   const { isInteractive } = usePaneFocus();
   const isCompact = useIsCompactFormFactor();
   const openWorkspaceDirectory = useCallback(
-    (directoryPath: string) => {
+    (directoryPath: string, sourceRoot?: string) => {
       openWorkspaceExplorerDirectory({
         workspace,
+        sourceRoot,
         directoryPath,
         isCompact,
       });
@@ -532,7 +533,7 @@ export function AgentPanelContent({
   surface: ConversationSurface;
   isPaneFocused: boolean;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
-  onOpenWorkspaceDirectory?: (directoryPath: string) => void;
+  onOpenWorkspaceDirectory?: (directoryPath: string, sourceRoot?: string) => void;
 }) {
   const { t } = useTranslation();
   const resolvedAgentId = resolveConversationAgentId(target);
@@ -616,7 +617,7 @@ function AgentPanelBody({
   isConnected: boolean;
   isConnectionRefused: boolean;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
-  onOpenWorkspaceDirectory?: (directoryPath: string) => void;
+  onOpenWorkspaceDirectory?: (directoryPath: string, sourceRoot?: string) => void;
 }) {
   const agentId = resolveConversationAgentId(target);
   const { isArchivingAgent: _isArchivingAgent } = useArchiveAgent();
@@ -820,7 +821,7 @@ function ChatAgentContent({
   isConnected: boolean;
   isConnectionRefused: boolean;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
-  onOpenWorkspaceDirectory?: (directoryPath: string) => void;
+  onOpenWorkspaceDirectory?: (directoryPath: string, sourceRoot?: string) => void;
 }) {
   const tabId = surface.id;
   const agentId = resolveConversationAgentId(target);
@@ -1243,7 +1244,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   onAttentionInputFocus: () => void;
   onAttentionPromptSend: () => void;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
-  onOpenWorkspaceDirectory?: (directoryPath: string) => void;
+  onOpenWorkspaceDirectory?: (directoryPath: string, sourceRoot?: string) => void;
 }) {
   const { t } = useTranslation();
   const showsComposer = draft !== null || surfaceShowsComposer(surface);
@@ -1675,7 +1676,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
   onInitialHistoryVisibilityChange?: (visible: boolean) => void;
   toast: ReturnType<typeof useToastHost>["api"];
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
-  onOpenWorkspaceDirectory?: (directoryPath: string) => void;
+  onOpenWorkspaceDirectory?: (directoryPath: string, sourceRoot?: string) => void;
 }) {
   const isCompactFormFactor = useIsCompactFormFactor();
   // The track bar's space is reserved whenever the bar is mounted, pills or not: pills come and go

@@ -276,7 +276,7 @@ export interface AgentStreamViewProps {
   bottomOverlayControlClearance?: number;
   toast?: ToastApi | null;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
-  onOpenWorkspaceDirectory?: (directoryPath: string) => void;
+  onOpenWorkspaceDirectory?: (directoryPath: string, sourceRoot?: string) => void;
   readOnly?: boolean;
   historyPagination?: {
     hasOlder: boolean;
@@ -533,7 +533,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       },
     );
     const openInlineDirectory = useStableEvent((directoryPath: string) => {
-      onOpenWorkspaceDirectory?.(directoryPath);
+      onOpenWorkspaceDirectory?.(directoryPath, workspaceRoot || undefined);
     });
     const openInlineOutsideDirectory = useOpenOutsideWorkspaceFolder(resolvedServerId);
     const inlinePathOpener = useMemo(

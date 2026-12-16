@@ -11,6 +11,8 @@ import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore, type AgentFileExplorerState } from "@/stores/session-store";
 import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
 import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
+import { isAbsolutePath } from "@/utils/path";
+import { isWorkspaceRootPath, resolveWorkspaceFilePaths } from "@/workspace/file-open";
 import type { WorkspaceRef } from "@/workspace/ref";
 
 /** The tree being driven: its workspace identity and the directory it lists. */
@@ -128,24 +130,144 @@ export async function revealWorkspaceExplorerEntry(
   return found;
 }
 
+function isDotDirectoryPath(value: string): boolean {
+  const trimmed = value.trim().replace(/\\/g, "/");
+  if (isAbsolutePath(trimmed)) {
+    return false;
+  }
+  return trimmed.split("/").every((segment) => segment.length === 0 || segment === ".");
+}
+
+function resolveDirectoryAgainstRoot(root: string | null, directoryPath: string): string {
+  const trimmed = directoryPath.trim();
+  if (!trimmed || isDotDirectoryPath(trimmed)) {
+    return ".";
+  }
+  const normalizedSlashes = trimmed.replace(/\\/g, "/");
+  if (!root) {
+    return normalizedSlashes;
+  }
+  if (
+    isAbsolutePath(normalizedSlashes) &&
+    isWorkspaceRootPath({ path: trimmed, workspaceRoot: root })
+  ) {
+    return ".";
+  }
+  return (
+    resolveWorkspaceFilePaths({ path: trimmed, workspaceRoot: root })?.relativePath ??
+    normalizedSlashes
+  );
+}
+
+/**
+ * Maps a directory path from `sourceRoot` (such as an agent `cwd`) onto `workspaceRoot` so the
+ * Files tree reveals the matching workspace-relative directory, falling back to `sourceRoot` when
+ * it lies outside `workspaceRoot`.
+ */
+function resolveWorkspaceExplorerDirectoryTarget({
+  workspaceRoot,
+  sourceRoot,
+  directoryPath,
+}: {
+  workspaceRoot: string | null;
+  sourceRoot?: string | null;
+  directoryPath: string;
+}): { workspaceRoot: string | null; directoryPath: string } {
+  const normalizedWorkspaceRoot = workspaceRoot?.trim() || null;
+  const normalizedSourceRoot = sourceRoot?.trim() || null;
+
+  if (!normalizedSourceRoot) {
+    return {
+      workspaceRoot: normalizedWorkspaceRoot,
+      directoryPath: resolveDirectoryAgainstRoot(normalizedWorkspaceRoot, directoryPath),
+    };
+  }
+
+  if (!normalizedWorkspaceRoot) {
+    return {
+      workspaceRoot: normalizedSourceRoot,
+      directoryPath: resolveDirectoryAgainstRoot(normalizedSourceRoot, directoryPath),
+    };
+  }
+
+  if (isWorkspaceRootPath({ path: normalizedSourceRoot, workspaceRoot: normalizedWorkspaceRoot })) {
+    return {
+      workspaceRoot: normalizedWorkspaceRoot,
+      directoryPath: resolveDirectoryAgainstRoot(normalizedWorkspaceRoot, directoryPath),
+    };
+  }
+
+  const sourceInWorkspace = resolveWorkspaceFilePaths({
+    path: normalizedSourceRoot,
+    workspaceRoot: normalizedWorkspaceRoot,
+  });
+  if (!sourceInWorkspace?.relativePath) {
+    return {
+      workspaceRoot: normalizedSourceRoot,
+      directoryPath: resolveDirectoryAgainstRoot(normalizedSourceRoot, directoryPath),
+    };
+  }
+
+  const sourceRelative = resolveDirectoryAgainstRoot(normalizedSourceRoot, directoryPath);
+  if (sourceRelative === ".") {
+    return {
+      workspaceRoot: normalizedWorkspaceRoot,
+      directoryPath: sourceInWorkspace.relativePath,
+    };
+  }
+
+  if (isAbsolutePath(sourceRelative)) {
+    if (isWorkspaceRootPath({ path: sourceRelative, workspaceRoot: normalizedWorkspaceRoot })) {
+      return { workspaceRoot: normalizedWorkspaceRoot, directoryPath: "." };
+    }
+    const directInWorkspace = resolveWorkspaceFilePaths({
+      path: sourceRelative,
+      workspaceRoot: normalizedWorkspaceRoot,
+    })?.relativePath;
+    return {
+      workspaceRoot: directInWorkspace ? normalizedWorkspaceRoot : normalizedSourceRoot,
+      directoryPath: directInWorkspace ?? sourceRelative,
+    };
+  }
+
+  const combined = resolveWorkspaceFilePaths({
+    path: `${sourceInWorkspace.relativePath}/${sourceRelative}`,
+    workspaceRoot: normalizedWorkspaceRoot,
+  });
+  return {
+    workspaceRoot: normalizedWorkspaceRoot,
+    directoryPath: combined?.relativePath ?? `${sourceInWorkspace.relativePath}/${sourceRelative}`,
+  };
+}
+
 /** Reveals a directory in the workspace Files tree and opens the Files explorer view. */
 export function openWorkspaceExplorerDirectory({
   workspace,
   workspaceRoot,
+  sourceRoot,
   directoryPath,
   isCompact,
 }: {
   workspace: WorkspaceRef;
   workspaceRoot?: string | null;
+  sourceRoot?: string | null;
   directoryPath: string;
   isCompact: boolean;
 }): void {
-  const resolvedRoot =
+  const resolvedWorkspaceRoot =
     workspaceRoot?.trim() ||
     selectWorkspace(useSessionStore.getState(), workspace.serverId, workspace.workspaceId)
       ?.workspaceDirectory ||
     null;
-  void revealWorkspaceExplorerDirectory({ workspace, workspaceRoot: resolvedRoot }, directoryPath);
+  const target = resolveWorkspaceExplorerDirectoryTarget({
+    workspaceRoot: resolvedWorkspaceRoot,
+    sourceRoot,
+    directoryPath,
+  });
+  void revealWorkspaceExplorerDirectory(
+    { workspace, workspaceRoot: target.workspaceRoot },
+    target.directoryPath,
+  );
   openExplorerSidebarView({
     isCompact,
     workspaceKey: workspace.key,

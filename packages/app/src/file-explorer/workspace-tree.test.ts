@@ -18,19 +18,54 @@ type DirectoryEntries = Record<
   Array<{ name: string; path: string; kind: "file" | "directory" }>
 >;
 
-function createFakeClient(directories: DirectoryEntries): DaemonClient {
+function createFakeClient(
+  directories: DirectoryEntries,
+  listedCalls?: Array<{ cwd: string; path: string }>,
+): DaemonClient {
   return {
-    listDirectory: async (_cwd: string, path: string) => ({
-      path,
-      entries: (directories[path] ?? []).map((entry) => ({
-        name: entry.name,
-        path: entry.path,
-        kind: entry.kind,
-        size: 0,
-        modifiedAt: "2026-12-15T00:00:00.000Z",
-      })),
-    }),
+    listDirectory: async (cwd: string, path: string) => {
+      listedCalls?.push({ cwd, path });
+      return {
+        path,
+        entries: (directories[path] ?? []).map((entry) => ({
+          name: entry.name,
+          path: entry.path,
+          kind: entry.kind,
+          size: 0,
+          modifiedAt: "2026-12-15T00:00:00.000Z",
+        })),
+      };
+    },
   } as unknown as DaemonClient;
+}
+
+function seedWorkspace(serverId: string, workspaceId: string, workspaceDirectory: string) {
+  useSessionStore.getState().setWorkspaces(
+    serverId,
+    new Map([
+      [
+        workspaceId,
+        {
+          id: workspaceId,
+          projectId: "project",
+          projectDisplayName: "Project",
+          projectCustomName: null,
+          projectRootPath: workspaceDirectory,
+          workspaceDirectory,
+          projectKind: "git",
+          workspaceKind: "local_checkout",
+          name: "main",
+          status: "done",
+          createdAt: null,
+          lastUserMessageAt: null,
+          statusEnteredAt: null,
+          archivingAt: null,
+          diffStat: null,
+          scripts: [],
+        },
+      ],
+    ]),
+  );
 }
 
 describe("workspace file explorer cross-host isolation", () => {
@@ -49,6 +84,8 @@ describe("workspace file explorer cross-host isolation", () => {
     });
 
     const sessions = useSessionStore.getState();
+    sessions.clearSession(hostA.serverId);
+    sessions.clearSession(hostB.serverId);
     sessions.initializeSession(
       hostA.serverId,
       createFakeClient({
@@ -155,5 +192,159 @@ describe("workspace file explorer cross-host isolation", () => {
       "files",
     );
     expect(useWorkspaceLayoutStore.getState().layoutByWorkspace[hostB.key]).toBeUndefined();
+  });
+
+  it("rebases a subdirectory sourceRoot onto workspaceDirectory when revealing a directory", async () => {
+    const listedCalls: Array<{ cwd: string; path: string }> = [];
+    const sessions = useSessionStore.getState();
+    sessions.clearSession(hostA.serverId);
+    sessions.initializeSession(
+      hostA.serverId,
+      createFakeClient(
+        {
+          ".": [{ name: "app", path: "app", kind: "directory" }],
+          app: [{ name: "src", path: "app/src", kind: "directory" }],
+          "app/src": [{ name: "index.ts", path: "app/src/index.ts", kind: "file" }],
+        },
+        listedCalls,
+      ),
+    );
+    seedWorkspace(hostA.serverId, hostA.workspaceId, "/repo");
+
+    openWorkspaceExplorerDirectory({
+      workspace: hostA,
+      sourceRoot: "/repo/app",
+      directoryPath: "src",
+      isCompact: false,
+    });
+
+    await vi.waitFor(() =>
+      expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostA)).toEqual([
+        ".",
+        "app",
+        "app/src",
+      ]),
+    );
+    expect(listedCalls).toEqual([
+      { cwd: "/repo", path: "." },
+      { cwd: "/repo", path: "app" },
+      { cwd: "/repo", path: "app/src" },
+    ]);
+  });
+
+  it("reveals sourceRoot itself inside workspaceDirectory when directoryPath is dot", async () => {
+    const listedCalls: Array<{ cwd: string; path: string }> = [];
+    const sessions = useSessionStore.getState();
+    sessions.clearSession(hostA.serverId);
+    sessions.initializeSession(
+      hostA.serverId,
+      createFakeClient(
+        {
+          ".": [{ name: "app", path: "app", kind: "directory" }],
+          app: [{ name: "src", path: "app/src", kind: "directory" }],
+        },
+        listedCalls,
+      ),
+    );
+    seedWorkspace(hostA.serverId, hostA.workspaceId, "/repo");
+
+    openWorkspaceExplorerDirectory({
+      workspace: hostA,
+      sourceRoot: "/repo/app",
+      directoryPath: ".",
+      isCompact: false,
+    });
+
+    await vi.waitFor(() =>
+      expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostA)).toEqual([
+        ".",
+        "app",
+      ]),
+    );
+    expect(listedCalls).toEqual([
+      { cwd: "/repo", path: "." },
+      { cwd: "/repo", path: "app" },
+    ]);
+  });
+
+  it("rebases Windows subdirectory sourceRoot with mixed drive casing and backslashes", async () => {
+    const listedCalls: Array<{ cwd: string; path: string }> = [];
+    const sessions = useSessionStore.getState();
+    sessions.clearSession(hostA.serverId);
+    sessions.initializeSession(
+      hostA.serverId,
+      createFakeClient(
+        {
+          ".": [{ name: "packages", path: "packages", kind: "directory" }],
+          packages: [{ name: "app", path: "packages/app", kind: "directory" }],
+          "packages/app": [{ name: "src", path: "packages/app/src", kind: "directory" }],
+          "packages/app/src": [
+            { name: "nested", path: "packages/app/src/nested", kind: "directory" },
+          ],
+          "packages/app/src/nested": [],
+        },
+        listedCalls,
+      ),
+    );
+    seedWorkspace(hostA.serverId, hostA.workspaceId, "C:\\Repo");
+
+    openWorkspaceExplorerDirectory({
+      workspace: hostA,
+      sourceRoot: "c:\\repo\\packages\\app\\",
+      directoryPath: "src\\nested",
+      isCompact: false,
+    });
+
+    await vi.waitFor(() =>
+      expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostA)).toEqual([
+        ".",
+        "packages",
+        "packages/app",
+        "packages/app/src",
+        "packages/app/src/nested",
+      ]),
+    );
+    expect(listedCalls).toEqual([
+      { cwd: "C:\\Repo", path: "." },
+      { cwd: "C:\\Repo", path: "packages" },
+      { cwd: "C:\\Repo", path: "packages/app" },
+      { cwd: "C:\\Repo", path: "packages/app/src" },
+      { cwd: "C:\\Repo", path: "packages/app/src/nested" },
+    ]);
+  });
+
+  it("falls back to sourceRoot when sourceRoot is outside workspaceDirectory", async () => {
+    const listedCalls: Array<{ cwd: string; path: string }> = [];
+    const sessions = useSessionStore.getState();
+    sessions.clearSession(hostA.serverId);
+    sessions.initializeSession(
+      hostA.serverId,
+      createFakeClient(
+        {
+          ".": [{ name: "src", path: "src", kind: "directory" }],
+          src: [],
+        },
+        listedCalls,
+      ),
+    );
+    seedWorkspace(hostA.serverId, hostA.workspaceId, "/repo");
+
+    openWorkspaceExplorerDirectory({
+      workspace: hostA,
+      sourceRoot: "/outside/cwd",
+      directoryPath: "src",
+      isCompact: false,
+    });
+
+    await vi.waitFor(() =>
+      expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostA)).toEqual([
+        ".",
+        "src",
+      ]),
+    );
+    expect(listedCalls).toEqual([
+      { cwd: "/outside/cwd", path: "." },
+      { cwd: "/outside/cwd", path: "src" },
+    ]);
   });
 });
