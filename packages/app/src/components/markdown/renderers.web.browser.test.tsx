@@ -473,11 +473,12 @@ describe("forge shorthand same-message URL", () => {
   });
   const P = "https://github.com/other-org/tool/pull/55";
   const M = "https://github.com/me/parent/issues/55";
-  function hrefFor(text: string, label: string) {
+  function hrefFor(text: string, label: string, streaming = false) {
     renderMarkdownWithProviders(text, {
       forgeShorthand: true,
       remoteUrl: "https://github.com/me/parent.git",
       referenceRepository: "me/parent",
+      streaming,
     });
     const a = [...container.querySelectorAll("a")].find((x) => x.textContent === label);
     const href = a?.getAttribute("href") ?? null;
@@ -494,5 +495,31 @@ describe("forge shorthand same-message URL", () => {
       "https://github.com/acme/tools/issues/55",
     );
     expect(hrefFor(`PR #55 in \`${P}\``, "#55")).toBe(M);
+  });
+
+  it("keeps #55 on the workspace when the URL is not a forge reference", () => {
+    expect(hrefFor("#55 https://github.com/other-org/tool/blob/main/issues/55.md", "#55")).toBe(M);
+  });
+
+  it("ignores a same-number URL inside a multiline single-backtick span", () => {
+    expect(hrefFor("#55\n`\nhttps://github.com/other-org/tool/pull/55\n`", "#55")).toBe(M);
+  });
+
+  it("binds #55 from the whole streaming message, not from one part", () => {
+    const ambiguous = `PR #55 is up. ${P}\n\nhttps://github.com/third/lib/issues/55\n`;
+    renderMarkdownWithProviders(ambiguous, {
+      forgeShorthand: true,
+      remoteUrl: "https://github.com/me/parent.git",
+      referenceRepository: "me/parent",
+      streaming: true,
+    });
+    expect(container.querySelectorAll(".enrm-text").length).toBeGreaterThan(1);
+    const href = [...container.querySelectorAll("a")]
+      .find((anchor) => anchor.textContent === "#55")
+      ?.getAttribute("href");
+    expect(href).toBe(M);
+    act(() => root.unmount());
+    root = createRoot(container);
+    expect(hrefFor(`PR #55 is up.\n\n${P}\n`, "#55", true)).toBe(P);
   });
 });

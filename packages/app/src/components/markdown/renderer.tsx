@@ -9,7 +9,11 @@ import {
 } from "@/assistant-file-links";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { matchCommandLink, useAgentCommandHints, type CommandHints } from "@/agent-commands";
-import { ForgeShorthandContext, useBoundForgeShorthand } from "@/git/forge-shorthand";
+import {
+  ForgeShorthandContext,
+  useBoundForgeShorthand,
+  type ForgeShorthand,
+} from "@/git/forge-shorthand";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { openExternalUrl } from "@/utils/open-external-url";
@@ -137,6 +141,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
     () => (isEphemeral ? retainEphemeralMarkdownOccurrence(imageOccurrence) : undefined),
     [imageOccurrence, isEphemeral],
   );
+  const boundMessage = useBoundForgeShorthand(props.text, props.forgeShorthand !== false);
   const Part = props.agentCommands ? CommandMarkdownPart : MarkdownPart;
   const { head, tail } = props.streaming ? split(props.text) : { head: [], tail: "" };
   // Without a head, the whole message is the first part.
@@ -162,6 +167,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
             {...props}
             text={part.text}
             streaming={part.streaming}
+            boundShorthand={boundMessage}
             imageOccurrence={imageOccurrence}
             ephemeralOccurrence={isEphemeral}
           />
@@ -174,6 +180,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer(props: MarkdownRe
           text={stableTail}
           streaming
           preStabilized
+          boundShorthand={boundMessage}
           imageOccurrence={imageOccurrence}
           ephemeralOccurrence={isEphemeral}
         />
@@ -187,6 +194,8 @@ interface MarkdownPartProps extends MarkdownRendererProps {
   /** Identity of the message's image acquisitions, shared by its parts. */
   imageOccurrence: string;
   ephemeralOccurrence?: boolean;
+  /** Binding for the whole message, shared by head and tail parts. */
+  boundShorthand: ForgeShorthand | null;
 }
 
 const CommandMarkdownPart = memo(function CommandMarkdownPart(props: MarkdownPartProps) {
@@ -238,12 +247,12 @@ const MarkdownPart = memo(function MarkdownPart({
   preStabilized = false,
   agentCommands: _agentCommands,
   destinations = "host",
-  forgeShorthand = true,
   softBreaks = "break",
   commandHints = null,
   occurrenceKey: _occurrenceKey,
   imageOccurrence,
   ephemeralOccurrence,
+  boundShorthand: bound,
   ...imageContext
 }: MarkdownPartProps & { commandHints?: CommandHints | null }) {
   const httpsOnly = destinations === "https";
@@ -254,7 +263,6 @@ const MarkdownPart = memo(function MarkdownPart({
     if (!streaming || preStabilized) return text;
     return (stabilizerRef.current ??= createStreamingMarkdownStabilizer()).stabilize(text);
   }, [streaming, preStabilized, text]);
-  const bound = useBoundForgeShorthand(stabilizedText, forgeShorthand);
   const { markdown, imageSources, linkRecognition, linkSource } = useMarkdownSource(
     stabilizedText,
     resolveHostImageContext(destinations, imageContext, environment),
