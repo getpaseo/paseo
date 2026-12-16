@@ -316,6 +316,73 @@ describe("ProjectIconStore and ProjectIconReader", () => {
     await expect(target.read()).resolves.toEqual(PNG_1X1_ALT_ICON);
   });
 
+  it("caches missing and corrupt custom icons, but retries after transient custom icon read errors", async () => {
+    const target = await createProjectFixture();
+    const stored = await target.set({ type: "upload", data: PNG_1X1.toString("base64") });
+
+    // 1. Transient read failure (EIO) returns no-icon without poisoning cache; next call recovers.
+    let transientReads = 0;
+    const transientStore = new ProjectIconStore({
+      paseoHome: target.paseoHome,
+      readCustomIconFile: async (filePath) => {
+        transientReads += 1;
+        if (transientReads === 1) {
+          throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+        }
+        return readFile(filePath);
+      },
+    });
+    await expect(transientStore.getSnapshot(stored)).resolves.toEqual({
+      icon: null,
+      revision: `custom:none:${stored.customIconRevision}`,
+    });
+    await expect(transientStore.getSnapshot(stored)).resolves.toMatchObject({
+      icon: PNG_1X1_ICON,
+    });
+    await expect(transientStore.getSnapshot(stored)).resolves.toMatchObject({
+      icon: PNG_1X1_ICON,
+    });
+    expect(transientReads).toBe(2);
+
+    // 2. Permanent ENOENT is cached until customIconRevision changes.
+    let enoentReads = 0;
+    const missingStore = new ProjectIconStore({
+      paseoHome: target.paseoHome,
+      readCustomIconFile: async () => {
+        enoentReads += 1;
+        throw Object.assign(new Error("ENOENT: missing"), { code: "ENOENT" });
+      },
+    });
+    await expect(missingStore.getSnapshot(stored)).resolves.toEqual({
+      icon: null,
+      revision: `custom:none:${stored.customIconRevision}`,
+    });
+    await expect(missingStore.getSnapshot(stored)).resolves.toEqual({
+      icon: null,
+      revision: `custom:none:${stored.customIconRevision}`,
+    });
+    expect(enoentReads).toBe(1);
+
+    // 3. Corrupt custom bytes (validation error) are cached until customIconRevision changes.
+    let corruptReads = 0;
+    const corruptStore = new ProjectIconStore({
+      paseoHome: target.paseoHome,
+      readCustomIconFile: async () => {
+        corruptReads += 1;
+        return Buffer.from("not-an-image");
+      },
+    });
+    await expect(corruptStore.getSnapshot(stored)).resolves.toEqual({
+      icon: null,
+      revision: `custom:none:${stored.customIconRevision}`,
+    });
+    await expect(corruptStore.getSnapshot(stored)).resolves.toEqual({
+      icon: null,
+      revision: `custom:none:${stored.customIconRevision}`,
+    });
+    expect(corruptReads).toBe(1);
+  });
+
   it("drops the stored image and invalidates cache when the project is removed", async () => {
     const target = await createProjectFixture();
     const stored = await target.set({ type: "upload", data: PNG_1X1.toString("base64") });

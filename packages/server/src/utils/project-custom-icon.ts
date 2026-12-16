@@ -42,30 +42,34 @@ export interface ProjectIconReadOptions {
   canAccessDaemonState?: boolean;
 }
 
-interface CachedCustomIconEntry {
+interface CachedCustomEntry {
   customIconRevision: string;
-  snapshot: ProjectIconSnapshot;
+  promise: Promise<ProjectIconSnapshot>;
 }
 
-interface CachedAutomaticIconEntry {
+interface CachedAutomaticEntry {
   rootPath: string;
-  snapshot: ProjectIconSnapshot;
   loadedAtMs: number;
+  promise: Promise<ProjectIconSnapshot>;
 }
 
 type AutomaticIconCacheSlot = "automaticScoped" | "automaticOwner";
 
 interface ProjectIconCacheBucket {
-  custom?: CachedCustomIconEntry;
-  automaticScoped?: CachedAutomaticIconEntry;
-  automaticOwner?: CachedAutomaticIconEntry;
+  custom?: CachedCustomEntry;
+  automaticScoped?: CachedAutomaticEntry;
+  automaticOwner?: CachedAutomaticEntry;
 }
 
-interface InFlightLoad {
-  projectId: string;
-  kind: "custom" | "automatic";
-  stale: boolean;
-  promise: Promise<ProjectIconSnapshot>;
+class InvalidProjectIconError extends Error {}
+
+function isEnoentError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "ENOENT"
+  );
 }
 
 /**
@@ -90,7 +94,8 @@ export class ProjectIconStore {
   // A save validates, writes bytes, and updates the registry. Two concurrent
   // saves for one project would interleave those steps.
   private readonly inFlightSaves = new Map<string, Promise<unknown>>();
-  private readonly inFlightLoads = new Map<string, InFlightLoad>();
+  // Stores in-flight and settled promises directly so concurrent cold loads share one scan
+  // and `invalidate(projectId)` prevents pre-invalidation loads from surviving in cache.
   private readonly cache = new Map<string, ProjectIconCacheBucket>();
 
   constructor(options: ProjectIconStoreOptions) {
@@ -117,13 +122,16 @@ export class ProjectIconStore {
     options?: ProjectIconReadOptions,
   ): Promise<ProjectIconSnapshot> {
     if (project.customIconRevision) {
-      return this.getCustomSnapshot(project.projectId, project.customIconRevision);
+      return this.getCustomSnapshot({
+        projectId: project.projectId,
+        customIconRevision: project.customIconRevision,
+      });
     }
-    return this.getAutomaticSnapshot(
-      project.projectId,
-      project.rootPath,
-      options?.canAccessDaemonState === true,
-    );
+    return this.getAutomaticSnapshot({
+      projectId: project.projectId,
+      rootPath: project.rootPath,
+      allowDaemonState: options?.canAccessDaemonState === true,
+    });
   }
 
   /**
@@ -141,24 +149,22 @@ export class ProjectIconStore {
       }
 
       let customIconRevision: string | null = null;
-      let diskTouched = false;
 
       if (input.source.type === "automatic") {
         await this.deleteCustomIconFile(input.projectId);
-        diskTouched = true;
         this.invalidate(input.projectId);
       } else {
         const bytes = Buffer.from(input.source.data, "base64");
         const uploadedIcon = validateIcon(bytes);
         await writeFileAtomic(cachePath(this.paseoHome, input.projectId), bytes);
-        diskTouched = true;
         customIconRevision = randomUUID();
-        this.invalidate(input.projectId);
-        this.setCustomCache(input.projectId, {
-          customIconRevision,
-          snapshot: {
-            icon: uploadedIcon,
-            revision: iconRevision("custom", uploadedIcon),
+        this.cache.set(input.projectId, {
+          custom: {
+            customIconRevision,
+            promise: Promise.resolve({
+              icon: uploadedIcon,
+              revision: iconRevision("custom", uploadedIcon),
+            }),
           },
         });
       }
@@ -171,9 +177,7 @@ export class ProjectIconStore {
           updatedAt: new Date().toISOString(),
         }));
       } catch (error) {
-        if (diskTouched) {
-          this.invalidate(input.projectId);
-        }
+        this.invalidate(input.projectId);
         throw error;
       }
 
@@ -184,10 +188,8 @@ export class ProjectIconStore {
         throw new Error("Project not found");
       }
 
-      if (customIconRevision !== null && updated.customIconRevision !== customIconRevision) {
-        this.invalidate(input.projectId);
-      } else if (customIconRevision === null) {
-        this.clearCustomCache(input.projectId);
+      if (customIconRevision === null) {
+        this.clearCustomEntry(input.projectId);
       }
 
       return updated;
@@ -206,178 +208,165 @@ export class ProjectIconStore {
 
   invalidate(projectId: string): void {
     this.cache.delete(projectId);
-    for (const [key, entry] of this.inFlightLoads) {
-      if (entry.projectId === projectId) {
-        entry.stale = true;
-        this.inFlightLoads.delete(key);
-      }
-    }
   }
 
-  private getCustomSnapshot(
-    projectId: string,
-    customIconRevision: string,
-  ): Promise<ProjectIconSnapshot> {
-    const cached = this.cache.get(projectId)?.custom;
-    if (cached && cached.customIconRevision === customIconRevision) {
-      return Promise.resolve(cached.snapshot);
-    }
-
-    const loadKey = JSON.stringify(["custom", projectId, customIconRevision]);
-    const existing = this.inFlightLoads.get(loadKey);
-    if (existing) {
+  private getCustomSnapshot(input: {
+    projectId: string;
+    customIconRevision: string;
+  }): Promise<ProjectIconSnapshot> {
+    const existing = this.cache.get(input.projectId)?.custom;
+    if (existing && existing.customIconRevision === input.customIconRevision) {
       return existing.promise;
     }
 
-    const entry: InFlightLoad = {
-      projectId,
-      kind: "custom",
-      stale: false,
-      promise: Promise.resolve().then(() => this.loadCustomSnapshot(projectId, customIconRevision)),
+    const entry: CachedCustomEntry = {
+      customIconRevision: input.customIconRevision,
+      promise: Promise.resolve().then(() => this.loadCustomSnapshot({ ...input, entry })),
     };
-    const tracked = entry.promise.then(
-      (snapshot) => {
-        if (this.inFlightLoads.get(loadKey) === entry) {
-          this.inFlightLoads.delete(loadKey);
-        }
-        if (!entry.stale) {
-          this.setCustomCache(projectId, { customIconRevision, snapshot });
-        }
-        return snapshot;
-      },
-      (error: unknown) => {
-        if (this.inFlightLoads.get(loadKey) === entry) {
-          this.inFlightLoads.delete(loadKey);
-        }
-        throw error;
-      },
-    );
-    entry.promise = tracked;
-    this.inFlightLoads.set(loadKey, entry);
-    return tracked;
+    this.cache.set(input.projectId, { custom: entry });
+    return entry.promise;
   }
 
-  private getAutomaticSnapshot(
-    projectId: string,
-    rootPath: string,
-    allowDaemonState: boolean,
-  ): Promise<ProjectIconSnapshot> {
-    const slot: AutomaticIconCacheSlot = allowDaemonState ? "automaticOwner" : "automaticScoped";
+  private getAutomaticSnapshot(input: {
+    projectId: string;
+    rootPath: string;
+    allowDaemonState: boolean;
+  }): Promise<ProjectIconSnapshot> {
+    const slot: AutomaticIconCacheSlot = input.allowDaemonState
+      ? "automaticOwner"
+      : "automaticScoped";
     const nowMs = this.now();
-    const cached = this.cache.get(projectId)?.[slot];
+    const existing = this.cache.get(input.projectId)?.[slot];
     if (
-      cached &&
-      cached.rootPath === rootPath &&
-      nowMs >= cached.loadedAtMs &&
-      nowMs - cached.loadedAtMs < this.automaticIconTtlMs
+      existing &&
+      this.isFreshAutomaticEntry({ entry: existing, rootPath: input.rootPath, nowMs })
     ) {
-      return Promise.resolve(cached.snapshot);
-    }
-
-    const loadKey = JSON.stringify(["automatic", slot, projectId, rootPath]);
-    const existing = this.inFlightLoads.get(loadKey);
-    if (existing) {
       return existing.promise;
     }
 
-    const startedAtMs = nowMs;
-    const entry: InFlightLoad = {
-      projectId,
-      kind: "automatic",
-      stale: false,
-      promise: Promise.resolve().then(() => this.loadAutomaticSnapshot(rootPath, allowDaemonState)),
+    const entry: CachedAutomaticEntry = {
+      rootPath: input.rootPath,
+      loadedAtMs: nowMs,
+      promise: Promise.resolve().then(() =>
+        this.loadAutomaticSnapshot({
+          projectId: input.projectId,
+          rootPath: input.rootPath,
+          allowDaemonState: input.allowDaemonState,
+          slot,
+          entry,
+        }),
+      ),
     };
-    const tracked = entry.promise.then(
-      (snapshot) => {
-        if (this.inFlightLoads.get(loadKey) === entry) {
-          this.inFlightLoads.delete(loadKey);
-        }
-        if (!entry.stale && this.automaticIconTtlMs > 0) {
-          this.setAutomaticCache(projectId, slot, {
-            rootPath,
-            snapshot,
-            loadedAtMs: startedAtMs,
-          });
-        }
-        return snapshot;
-      },
-      (error: unknown) => {
-        if (this.inFlightLoads.get(loadKey) === entry) {
-          this.inFlightLoads.delete(loadKey);
-        }
-        throw error;
-      },
-    );
-    entry.promise = tracked;
-    this.inFlightLoads.set(loadKey, entry);
-    return tracked;
+    this.storeAutomaticEntry({ projectId: input.projectId, slot, entry });
+    return entry.promise;
   }
 
-  private async loadCustomSnapshot(
-    projectId: string,
-    customIconRevision: string,
-  ): Promise<ProjectIconSnapshot> {
-    let icon: ProjectIcon | null = null;
+  private isFreshAutomaticEntry(input: {
+    entry: CachedAutomaticEntry;
+    rootPath: string;
+    nowMs: number;
+  }): boolean {
+    const matchesRootPath = input.entry.rootPath === input.rootPath;
+    const ageMs = input.nowMs - input.entry.loadedAtMs;
+    const isWithinTtl = ageMs >= 0 && ageMs < this.automaticIconTtlMs;
+    return matchesRootPath && isWithinTtl;
+  }
+
+  private async loadCustomSnapshot(input: {
+    projectId: string;
+    customIconRevision: string;
+    entry: CachedCustomEntry;
+  }): Promise<ProjectIconSnapshot> {
     try {
-      icon = validateIcon(await this.readCustomIconFile(cachePath(this.paseoHome, projectId)));
-    } catch {
-      // A missing/corrupt custom icon is itself a cacheable result until the
-      // registry revision changes.
-    }
-    return {
-      icon,
-      revision: icon ? iconRevision("custom", icon) : `custom:none:${customIconRevision}`,
-    };
-  }
-
-  private async loadAutomaticSnapshot(
-    rootPath: string,
-    allowDaemonState: boolean,
-  ): Promise<ProjectIconSnapshot> {
-    const daemonState = allowDaemonState ? this.ownerDaemonState : this.restrictedDaemonState;
-    const icon = await this.loadAutomaticIcon(rootPath, { daemonState });
-    if (!icon) {
-      return { icon: null, revision: "automatic:none:v1" };
-    }
-    return { icon, revision: iconRevision("automatic", icon) };
-  }
-
-  private setCustomCache(projectId: string, entry: CachedCustomIconEntry): void {
-    this.cache.set(projectId, { custom: entry });
-  }
-
-  private clearCustomCache(projectId: string): void {
-    const bucket = this.cache.get(projectId);
-    if (bucket?.custom) {
-      delete bucket.custom;
-      if (!bucket.automaticScoped && !bucket.automaticOwner) {
-        this.cache.delete(projectId);
+      const bytes = await this.readCustomIconFile(cachePath(this.paseoHome, input.projectId));
+      const icon = validateIcon(bytes);
+      return { icon, revision: iconRevision("custom", icon) };
+    } catch (error) {
+      const isPermanentFailure = isEnoentError(error) || error instanceof InvalidProjectIconError;
+      if (!isPermanentFailure) {
+        // Evict transient I/O errors (e.g. EMFILE, EIO, EACCES) so the next read recovers,
+        // while degrading this call to no-icon rather than failing the whole project.list.
+        this.evictEntry({ projectId: input.projectId, slot: "custom", entry: input.entry });
       }
-    }
-    for (const [key, entry] of this.inFlightLoads) {
-      if (entry.projectId === projectId && entry.kind === "custom") {
-        entry.stale = true;
-        this.inFlightLoads.delete(key);
-      }
+      return { icon: null, revision: `custom:none:${input.customIconRevision}` };
     }
   }
 
-  private setAutomaticCache(
-    projectId: string,
-    slot: AutomaticIconCacheSlot,
-    entry: CachedAutomaticIconEntry,
-  ): void {
-    const existing = this.cache.get(projectId);
+  private async loadAutomaticSnapshot(input: {
+    projectId: string;
+    rootPath: string;
+    allowDaemonState: boolean;
+    slot: AutomaticIconCacheSlot;
+    entry: CachedAutomaticEntry;
+  }): Promise<ProjectIconSnapshot> {
+    try {
+      const daemonState = input.allowDaemonState
+        ? this.ownerDaemonState
+        : this.restrictedDaemonState;
+      const icon = await this.loadAutomaticIcon(input.rootPath, { daemonState });
+      if (this.automaticIconTtlMs <= 0) {
+        this.evictEntry({
+          projectId: input.projectId,
+          slot: input.slot,
+          entry: input.entry,
+        });
+      }
+      if (!icon) {
+        return { icon: null, revision: "automatic:none:v1" };
+      }
+      return { icon, revision: iconRevision("automatic", icon) };
+    } catch (error) {
+      this.evictEntry({
+        projectId: input.projectId,
+        slot: input.slot,
+        entry: input.entry,
+      });
+      throw error;
+    }
+  }
+
+  private storeAutomaticEntry(input: {
+    projectId: string;
+    slot: AutomaticIconCacheSlot;
+    entry: CachedAutomaticEntry;
+  }): void {
+    const existing = this.cache.get(input.projectId);
     const otherSlot: AutomaticIconCacheSlot =
-      slot === "automaticOwner" ? "automaticScoped" : "automaticOwner";
+      input.slot === "automaticOwner" ? "automaticScoped" : "automaticOwner";
     const otherEntry = existing?.[otherSlot];
     const next: ProjectIconCacheBucket = {
-      [slot]: entry,
+      [input.slot]: input.entry,
     };
-    if (otherEntry && otherEntry.rootPath === entry.rootPath) {
+    if (otherEntry && otherEntry.rootPath === input.entry.rootPath) {
       next[otherSlot] = otherEntry;
     }
-    this.cache.set(projectId, next);
+    this.cache.set(input.projectId, next);
+  }
+
+  private clearCustomEntry(projectId: string): void {
+    const bucket = this.cache.get(projectId);
+    if (!bucket?.custom) {
+      return;
+    }
+    delete bucket.custom;
+    if (!bucket.automaticScoped && !bucket.automaticOwner) {
+      this.cache.delete(projectId);
+    }
+  }
+
+  private evictEntry(input: {
+    projectId: string;
+    slot: keyof ProjectIconCacheBucket;
+    entry: CachedCustomEntry | CachedAutomaticEntry;
+  }): void {
+    const bucket = this.cache.get(input.projectId);
+    if (bucket?.[input.slot] !== input.entry) {
+      return;
+    }
+    delete bucket[input.slot];
+    if (!bucket.custom && !bucket.automaticScoped && !bucket.automaticOwner) {
+      this.cache.delete(input.projectId);
+    }
   }
 
   private async deleteCustomIconFile(projectId: string): Promise<void> {
@@ -475,13 +464,13 @@ function detectMimeType(buffer: Buffer): string | null {
 
 function validateIcon(buffer: Buffer): ProjectIcon {
   if (buffer.length === 0 || buffer.length > MAX_ICON_BYTES) {
-    throw new Error(ICON_TOO_LARGE_ERROR);
+    throw new InvalidProjectIconError(ICON_TOO_LARGE_ERROR);
   }
   const mimeType = detectMimeType(buffer);
-  if (!mimeType) throw new Error("Unsupported or invalid icon file");
+  if (!mimeType) throw new InvalidProjectIconError("Unsupported or invalid icon file");
   const size = getImageDimensions(buffer, mimeType);
   if (!size || size.width <= 0 || size.width !== size.height || size.width > 1024) {
-    throw new Error("Icon must be a square image up to 1024×1024");
+    throw new InvalidProjectIconError("Icon must be a square image up to 1024×1024");
   }
   return { data: buffer.toString("base64"), mimeType };
 }

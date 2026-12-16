@@ -613,8 +613,8 @@ export interface SessionOptions {
   projectConfigStore: ProjectConfigStore;
   creationService: Pick<CreationService, "create" | "subscribe">;
   projectRegistry: ProjectRegistry;
-  /** Daemon-scoped project icon store shared by every session. A session without one builds its own. */
-  projectIconStore?: ProjectIconStore;
+  /** Daemon-scoped project icon store shared by every session. */
+  projectIconStore: ProjectIconStore;
   workspaceRegistry: WorkspaceRegistry;
   workspaceBaseBranch?: WorkspaceBaseBranchService;
   directorySync?: DirectorySyncService;
@@ -811,14 +811,6 @@ interface WorkspaceUpdateOptions {
 
 function resolveDirectorySync(service: DirectorySyncService | undefined): DirectorySyncService {
   return service ?? new DirectorySyncService();
-}
-
-function resolveProjectIconStore(
-  store: ProjectIconStore | undefined,
-  paseoHome: string,
-  worktreesRoot: string | undefined,
-): ProjectIconStore {
-  return store ?? new ProjectIconStore({ paseoHome, worktreesRoot });
 }
 
 function describeRegistryTransition(record: ArchivedRecordSnapshot | null): RegistryTransition {
@@ -1180,11 +1172,7 @@ export class Session {
       worktreesRoot,
       canAccessDaemonState,
     });
-    this.projectIconStore = resolveProjectIconStore(
-      options.projectIconStore,
-      paseoHome,
-      worktreesRoot,
-    );
+    this.projectIconStore = options.projectIconStore;
     this.projectIcons = new ProjectIconReader(this.projectIconStore, {
       canAccessDaemonState,
     });
