@@ -36,18 +36,37 @@ export const useBotTreeExpandStore = create<BotTreeExpandState>((set) => ({
     })),
   expandAncestors: (ancestors) =>
     set((state) => {
-      if (ancestors.length === 0) return state;
-      const expandedBotIds = new Set(state.expandedBotIds);
-      const expandedProjectKeys = new Set(state.expandedProjectKeys);
-      const expandedAgentKeys = new Set(state.expandedAgentKeys);
+      // React treats a setState from an effect that returns a new state object as an update and
+      // runs the effect again. Returning `state` when nothing is missing keeps this idempotent.
+      let changed = false;
+      let expandedBotIds: Set<string> | null = null;
+      let expandedProjectKeys: Set<string> | null = null;
+      let expandedAgentKeys: Set<string> | null = null;
       for (const ancestor of ancestors) {
-        expandedBotIds.add(ancestor.botId);
-        expandedProjectKeys.add(projectExpandKey(ancestor.botId, ancestor.projectKey));
-        expandedAgentKeys.add(
-          agentExpandKey(ancestor.botId, ancestor.projectKey, ancestor.agentKey),
-        );
+        const projectKey = projectExpandKey(ancestor.botId, ancestor.projectKey);
+        const agentKey = agentExpandKey(ancestor.botId, ancestor.projectKey, ancestor.agentKey);
+        if (!state.expandedBotIds.has(ancestor.botId)) {
+          expandedBotIds ??= new Set(state.expandedBotIds);
+          expandedBotIds.add(ancestor.botId);
+          changed = true;
+        }
+        if (!state.expandedProjectKeys.has(projectKey)) {
+          expandedProjectKeys ??= new Set(state.expandedProjectKeys);
+          expandedProjectKeys.add(projectKey);
+          changed = true;
+        }
+        if (!state.expandedAgentKeys.has(agentKey)) {
+          expandedAgentKeys ??= new Set(state.expandedAgentKeys);
+          expandedAgentKeys.add(agentKey);
+          changed = true;
+        }
       }
-      return { expandedBotIds, expandedProjectKeys, expandedAgentKeys };
+      if (!changed) return state;
+      return {
+        expandedBotIds: expandedBotIds ?? state.expandedBotIds,
+        expandedProjectKeys: expandedProjectKeys ?? state.expandedProjectKeys,
+        expandedAgentKeys: expandedAgentKeys ?? state.expandedAgentKeys,
+      };
     }),
 }));
 

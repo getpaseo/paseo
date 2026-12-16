@@ -118,6 +118,7 @@ const FOOTER_ROW_PADDING = SPACING[2];
 const LIST_INSET = SPACING[2];
 
 const DEV_BUILD_LABEL = process.env.EXPO_PUBLIC_PASEO_DEV_BUILD_LABEL?.trim() || null;
+const EMPTY_BOTS: readonly AgentProfile[] = [];
 
 const ThemedGitBranch = withUnistyles(GitBranch);
 const accentForegroundColorMapping = (theme: Theme) => ({
@@ -608,7 +609,7 @@ function SidebarWorkspaceBody({
           ) : (
             <BotSidebarTree
               serverId={botServerId}
-              bots={profiles ?? []}
+              bots={profiles ?? EMPTY_BOTS}
               projects={projects}
               unownedWorkspaces={unownedWorkspaces}
               leading={leading}

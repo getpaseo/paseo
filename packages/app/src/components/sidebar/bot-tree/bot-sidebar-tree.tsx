@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -40,6 +40,7 @@ import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { agentExpandKey, projectExpandKey, useBotTreeExpandStore } from "./bot-tree-expand-store";
+import type { BotTreeAncestorKeys } from "./bot-tree-expand-store";
 import {
   buildBotSidebarTreeModel,
   type BotSidebarTreeAgentNode,
@@ -142,6 +143,18 @@ export function BotSidebarTree({
     ],
   );
 
+  const activeWorkspaceAgentIds = useMemo(
+    () =>
+      activeWorkspaceSelection
+        ? findAgentsInWorkspace(
+            model.bots,
+            activeWorkspaceSelection.serverId,
+            activeWorkspaceSelection.workspaceId,
+          )
+        : EMPTY_ACTIVE_AGENT_IDS,
+    [activeWorkspaceSelection, model],
+  );
+
   useAutoExpandActiveAgents(model, activeWorkspaceSelection, focusedAgentId);
   useRefreshProviderSubagents(serverId, sessions);
 
@@ -174,15 +187,7 @@ export function BotSidebarTree({
             expanded={expandedBotIds.has(bot.id)}
             expandedProjectKeys={expandedProjectKeys}
             expandedAgentKeys={expandedAgentKeys}
-            activeAgentIds={
-              activeWorkspaceSelection
-                ? findAgentsInWorkspace(
-                    model.bots,
-                    activeWorkspaceSelection.serverId,
-                    activeWorkspaceSelection.workspaceId,
-                  )
-                : EMPTY_ACTIVE_AGENT_IDS
-            }
+            activeAgentIds={activeWorkspaceAgentIds}
             onEditBot={onEditBot}
             onInspectLockedBot={onInspectLockedBot}
             onStartNewSession={onStartNewSession}
@@ -810,13 +815,14 @@ function useAutoExpandActiveAgents(
   focusedAgentId: string | null,
 ) {
   const expandAncestors = useBotTreeExpandStore((state) => state.expandAncestors);
+  // Keyed by target, not by model: the model rebuilds on every session tick, and re-running the
+  // expansion then would also re-open branches the user collapsed.
+  const autoExpandedKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!selection || !focusedAgentId) return;
-    const ancestors: Array<{
-      botId: string;
-      projectKey: string;
-      agentKey: string;
-    }> = [];
+    const targetKey = `${selection.serverId}:${selection.workspaceId}:${focusedAgentId}`;
+    if (autoExpandedKeyRef.current === targetKey) return;
+    const ancestors: BotTreeAncestorKeys[] = [];
     for (const bot of model.bots) {
       for (const project of bot.projects) {
         const agent = project.agents.find(
@@ -830,6 +836,8 @@ function useAutoExpandActiveAgents(
         }
       }
     }
+    if (ancestors.length === 0) return;
+    autoExpandedKeyRef.current = targetKey;
     expandAncestors(ancestors);
   }, [expandAncestors, focusedAgentId, model, selection]);
 }
@@ -838,16 +846,27 @@ function useRefreshProviderSubagents(
   serverId: string | null,
   sessions: ReturnType<typeof useSessionStore.getState>["sessions"],
 ) {
+  // Sessions is replaced on every stream tick, so track what was refreshed to keep the effect off
+  // the message path. New root agents still get their first list.
+  const refreshedRef = useRef<{ readonly serverId: string; readonly keys: ReadonlySet<string> }>({
+    serverId: "",
+    keys: new Set(),
+  });
   useEffect(() => {
     if (!serverId) return;
     const session = sessions[serverId];
     const client = session?.client;
     if (!client || session.serverInfo?.features?.providerSubagents !== true) return;
+    const sameServer = refreshedRef.current.serverId === serverId;
+    const refreshed = sameServer ? refreshedRef.current.keys : EMPTY_ACTIVE_AGENT_IDS;
+    const next = new Set(refreshed);
     for (const agent of session.agents.values()) {
-      if (!agent.archivedAt && !agent.background && agent.parentAgentId === null) {
-        void refreshProviderSubagents(client, serverId, agent.id).catch(() => undefined);
-      }
+      if (agent.archivedAt || agent.background || agent.parentAgentId !== null) continue;
+      if (next.has(agent.id)) continue;
+      next.add(agent.id);
+      void refreshProviderSubagents(client, serverId, agent.id).catch(() => undefined);
     }
+    if (next.size !== refreshed.size) refreshedRef.current = { serverId, keys: next };
   }, [serverId, sessions]);
 }
 
