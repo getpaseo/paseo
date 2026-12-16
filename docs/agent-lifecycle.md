@@ -348,6 +348,15 @@ hides the row by the latest local intent, so a late remove or upsert from a supe
 does not flip it back. Tabs and layout are purged only once the undo window closes with the
 archive committed.
 
+A workspace with no project owns its folder, `$PASEO_HOME/workspaces/<workspaceId>`, and archiving
+it deletes that folder. An empty folder goes silently and Restore or Undo recreates it, always
+before the record is unarchived: the reconciler archives an active managed workspace whose folder
+is missing, so the other order would archive it again. A folder with any entry, including `.git`,
+blocks a non-forced archive with `directory.not_empty`, and a forced archive deletes it
+permanently. Restore brings back an empty folder, so a workspace that had become a git checkout
+returns as a plain directory. Clients without `workspace_archive_warnings` skip the check and the
+daemon removes the folder with `rmdir`, which refuses a non-empty one and leaves it on disk.
+
 Opening an archived agent shows it without changing either archive state. Workspace
 **Unarchive**, **Restore**, Undo, and reopening the directory recover the agents closed by that
 workspace archive, including

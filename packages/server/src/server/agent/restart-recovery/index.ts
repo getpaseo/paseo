@@ -30,10 +30,12 @@ export function createRestartRecovery(deps: Dependencies) {
         await deps.storage.upsert({
           ...record,
           resumeOnStartup: pending,
-          lastStatus:
-            record.lastStatus === "running" || record.lastStatus === "initializing"
-              ? "closed"
-              : record.lastStatus,
+          ...((record.lastStatus === "running" || record.lastStatus === "initializing") && {
+            lastStatus: "closed" as const,
+            updatedAt: new Date(
+              Math.max(Date.now(), Date.parse(record.updatedAt) + 1),
+            ).toISOString(),
+          }),
         });
         if (pending) {
           let resolve!: () => void;

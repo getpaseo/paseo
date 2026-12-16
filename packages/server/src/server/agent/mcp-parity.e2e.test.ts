@@ -1177,23 +1177,40 @@ describe("Suite E: Workspace Tools", () => {
         baseBranch: "main",
         branchName: `parity-archive-${force}`,
       });
+      const workspaceId = str(created.workspaceId);
       const cwd = str(created.cwd);
       const file = path.join(cwd, "untracked.txt");
       await writeFile(file, "keep this file");
 
-      const result = await callToolStructured(topLevelClient, "archive_workspace", {
-        workspaceId: str(created.workspaceId),
-        ...(force ? { force } : {}),
-      });
-      expect(result.removedDirectory).toBe(force);
       if (force) {
+        const result = await callToolStructured(topLevelClient, "archive_workspace", {
+          workspaceId,
+          force: true,
+        });
+        expect(result.removedDirectory).toBe(true);
         await expect(readFile(file, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
       } else {
-        expect(result.directoryLeftBehind).toEqual({
-          path: cwd,
-          reason: "The worktree has uncommitted changes.",
+        const response = await topLevelClient.callTool({
+          name: "archive_workspace",
+          args: { workspaceId },
         });
+        expect(response.isError).toBe(true);
+        const text = response.content
+          .filter((item): item is { type: "text"; text: string } => item.type === "text")
+          .map((item) => item.text)
+          .join("\n");
+        expect(text).toContain("1 file has uncommitted changes that will be deleted.");
+        expect(text).toContain("Nothing was changed.");
         await expect(readFile(file, "utf8")).resolves.toBe("keep this file");
+        const remaining = await callToolStructured(topLevelClient, "list_workspaces", {});
+        expect(recordArr(remaining.workspaces).map((workspace) => workspace.workspaceId)).toContain(
+          workspaceId,
+        );
+        // Clean up so the worktree does not linger for later tests.
+        await callToolStructured(topLevelClient, "archive_workspace", {
+          workspaceId,
+          force: true,
+        });
       }
     },
   );

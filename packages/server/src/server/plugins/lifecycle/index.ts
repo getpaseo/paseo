@@ -24,6 +24,7 @@ import type {
 } from "@getpaseo/plugin/server";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import type {
+  PluginArchiveWarning,
   PluginHookRequests,
   PluginHookWorkspace,
   PluginHookEvents,
@@ -315,6 +316,32 @@ export function validateBeforeRequest<Name extends keyof PluginWireBeforeRequest
   return beforeSchemas[name].parse(value) as PluginWireBeforeRequests[Name];
 }
 
+const archiveCheckResultSchema = z
+  .object({
+    warnings: z.array(
+      z
+        .object({
+          message: z.string().refine((message) => message.trim().length > 0, "Expected a message"),
+          code: z.string().optional(),
+        })
+        // Paseo attributes each warning to its plugin; a plugin cannot set `plugin` itself.
+        .strip(),
+    ),
+  })
+  .strip();
+
+/** Reads what a `workspace.archive.before` check returned. Throws when the shape is wrong. */
+export function validateArchiveCheckResult(value: unknown): { warnings: PluginArchiveWarning[] } {
+  const parsed = archiveCheckResultSchema.safeParse(value);
+  if (parsed.success) {
+    return parsed.data;
+  }
+  const issues = parsed.error.issues
+    .map((issue) => `${issue.path.join(".") || "result"}: ${issue.message}`)
+    .join("; ");
+  throw new Error(`workspace.archive.before returned an invalid result (${issues})`);
+}
+
 export function describeHookWorkspace(workspace: PersistedWorkspaceRecord): PluginHookWorkspace {
   return {
     id: workspace.workspaceId,
@@ -549,6 +576,9 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
     const controller = new AbortController();
     this.active.set(id, controller);
     try {
+      if (name === "workspace.archive.before") {
+        return await this.checkArchive(input, { paseo, signal: controller.signal });
+      }
       if (Object.hasOwn(beforeSchemas, name)) {
         const hookName = name as keyof PluginHookRequests;
         if (hookName === "agent.open.before") {
@@ -582,6 +612,36 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
     } finally {
       this.active.delete(id);
     }
+  }
+
+  // Checks are independent and only add warnings, so they run together. One failure fails the
+  // plugin's whole check, so it aborts the others and reports once they have all settled.
+  private async checkArchive(
+    input: unknown,
+    context: PluginHookContext,
+  ): Promise<{ warnings: PluginArchiveWarning[] }> {
+    const handlers = [...(this.handlers.get("workspace.archive.before") ?? [])];
+    const failed = new AbortController();
+    const signal = AbortSignal.any([context.signal, failed.signal]);
+    const results = await Promise.allSettled(
+      handlers.map(async (handler) => {
+        try {
+          const result = await handler(structuredClone(input), { ...context, signal });
+          return result === undefined ? [] : validateArchiveCheckResult(result).warnings;
+        } catch (error) {
+          failed.abort(error);
+          throw error;
+        }
+      }),
+    );
+    const warnings: PluginArchiveWarning[] = [];
+    for (const result of results) {
+      if (result.status === "rejected") {
+        throw failed.signal.reason;
+      }
+      warnings.push(...result.value);
+    }
+    return { warnings };
   }
 
   private async openSession(

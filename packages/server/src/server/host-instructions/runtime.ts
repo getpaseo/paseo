@@ -812,6 +812,8 @@ export class HostInstructionsRuntime {
     if (!window || !(await this.isSummaryWorkspace(workspaceId)))
       return { ok: false, state: "failed" };
     const { agentStorage, workspaceRegistry, agentManager } = this.options;
+    // The cutoff was captured above. Publish already pending records before reading the page.
+    await agentStorage.flush();
     const agents = await agentStorage.listByWorkspaces([workspaceId]);
     if (!(await this.summaryGrants.authorized(token, workspaceId))) {
       return { ok: false, state: "revoked" };

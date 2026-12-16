@@ -223,6 +223,7 @@ import {
   listImportableProviderSessions,
   normalizeImportAgentRequest,
 } from "./agent/import-sessions.js";
+import { resolvePaseoWorktreesBaseRoot } from "../utils/worktree.js";
 import { listProjectSuggestions, ProjectSuggestionsRequestError } from "./project-suggestions.js";
 import { DaemonStateGuard } from "./daemon-state-guard.js";
 import { checkoutFromPersistedWorkspacePlacement } from "./workspace-registry-model.js";
@@ -239,11 +240,7 @@ import {
   type WorkspaceRegistry,
 } from "./workspace-registry.js";
 import { wrapSpokenInput } from "./voice-config.js";
-import {
-  ProjectIconReader,
-  removeProjectCustomIcon,
-  setProjectCustomIcon,
-} from "../utils/project-custom-icon.js";
+import { ProjectIconReader, ProjectIconStore } from "../utils/project-custom-icon.js";
 import { VoiceSessions } from "./session/voice/index.js";
 import { CheckoutSession } from "./session/checkout/checkout-session.js";
 import {
@@ -261,6 +258,8 @@ import {
   SpeechModelsSession,
   type SpeechModelsSessionOptions,
 } from "./session/speech/speech-models-session.js";
+import type { FileObserver } from "./file-explorer/observer.js";
+import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { WorkspaceFilesSession } from "./session/files/workspace-files-session.js";
 import { AgentConfigSession } from "./session/agent-config/agent-config-session.js";
 import { ProjectConfigSession } from "./session/project-config/project-config-session.js";
@@ -275,7 +274,14 @@ import {
   archivePersistedWorkspaceRecord,
   archiveWorkspaceContents,
   unarchiveWorkspaceAgents,
+  type ArchiveDependencies,
 } from "./workspace-archive-service.js";
+import {
+  createWorkspaceArchive,
+  formatArchiveWarningsSummary,
+  type WorkspaceArchive,
+  type WorkspaceArchiveFactory,
+} from "./workspace-archive/index.js";
 import { createArchiveHeads, listArchivedWorkspaces, type ArchiveHeads } from "./archive/index.js";
 import { renameCurrentBranch as renameCurrentBranchDefault } from "../utils/checkout-git.js";
 import {
@@ -348,7 +354,6 @@ import {
   handleWorkspaceSetupRunRequest as handleWorkspaceSetupRunRequestMessage,
 } from "./worktree-session.js";
 import {
-  archiveByScope,
   resolveWorkspaceBackingPath,
   type ActiveWorkspaceRef,
 } from "./workspace-archive-service.js";
@@ -369,6 +374,12 @@ function resolveWorkspaceArchiveOperations(
   operations: WorkspaceArchiveOperations | undefined,
 ): WorkspaceArchiveOperations {
   return operations ?? new WorkspaceArchiveOperations();
+}
+
+function resolveWorkspaceArchiveFactory(
+  factory: WorkspaceArchiveFactory | undefined,
+): WorkspaceArchiveFactory {
+  return factory ?? createWorkspaceArchive;
 }
 import { WorktreeRequestError } from "./worktree-errors.js";
 import { toWireError } from "./wire-error.js";
@@ -598,8 +609,14 @@ export interface SessionOptions {
   agentQueue?: AgentQueueBackend;
   /** The daemon's archive heads, shared by every session. A session without them builds its own. */
   archiveHeads?: ArchiveHeads;
+  /** The daemon's file observer, owned by bootstrap and shared by every session. */
+  workspaceFileObserver: FileObserver;
+  /** The daemon's project config store, owned by bootstrap and shared by every session. */
+  projectConfigStore: ProjectConfigStore;
   creationService: Pick<CreationService, "create" | "subscribe">;
   projectRegistry: ProjectRegistry;
+  /** Daemon-scoped project icon store shared by every session. */
+  projectIconStore: ProjectIconStore;
   workspaceRegistry: WorkspaceRegistry;
   workspaceBaseBranch?: WorkspaceBaseBranchService;
   directorySync?: DirectorySyncService;
@@ -694,6 +711,8 @@ export interface SessionOptions {
   workspaceSetupRuntime?: WorkspaceSetupRuntime;
   /** Shared by every session so an undo from any connection reaches the archive it cancels. */
   workspaceArchiveOperations?: WorkspaceArchiveOperations;
+  /** Centralized daemon WorkspaceArchive factory so plugin archive checks plug in at one place. */
+  createWorkspaceArchive?: WorkspaceArchiveFactory;
   onBranchChanged?: (
     workspaceId: string,
     oldBranch: string | null,
@@ -938,6 +957,7 @@ export class Session {
   private readonly sessionLogger: pino.Logger;
   private readonly paseoHome: string;
   private readonly hostInstructions: HostInstructionsRuntime | undefined;
+  private readonly projectIconStore: ProjectIconStore;
   private readonly projectIcons: ProjectIconReader;
   private readonly worktreesRoot: string | undefined;
   private readonly daemonState: DaemonStateGuard;
@@ -1016,6 +1036,7 @@ export class Session {
   private readonly unsubscribeSetupObservation: () => void;
   private readonly workspaceSetupRuntime: WorkspaceSetupRuntime;
   private readonly workspaceArchiveOperations: WorkspaceArchiveOperations;
+  private readonly workspaceArchiveFactory: WorkspaceArchiveFactory;
   private readonly workspaceGitObserver: WorkspaceGitObserverService;
   private readonly workspaceDirectory: WorkspaceDirectory;
   private readonly voiceSessions: VoiceSessions;
@@ -1038,6 +1059,8 @@ export class Session {
   private readonly ownsAgentQueue: boolean;
   private readonly archiveHeads: ArchiveHeads;
   private readonly ownsArchiveHeads: boolean;
+  private readonly workspaceFileObserver: FileObserver;
+  private readonly projectConfigStore: ProjectConfigStore;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
   private readonly creationService: Pick<CreationService, "create" | "subscribe">;
 
@@ -1090,6 +1113,7 @@ export class Session {
       workspaceSetupObservation,
       workspaceSetupRuntime,
       workspaceArchiveOperations,
+      createWorkspaceArchive: workspaceArchiveFactory,
       onBranchChanged,
       getDaemonTcpPort,
       getDaemonTcpHost,
@@ -1145,14 +1169,18 @@ export class Session {
       });
     this.creationService = options.creationService;
     this.worktreesRoot = worktreesRoot;
+    const canAccessDaemonState = () =>
+      this.authorization.allowsPermission("daemon.manage") &&
+      this.authorization.allowsPermission("access.manage");
     this.daemonState = new DaemonStateGuard({
       paseoHome,
       worktreesRoot,
-      canAccessDaemonState: () =>
-        this.authorization.allowsPermission("daemon.manage") &&
-        this.authorization.allowsPermission("access.manage"),
+      canAccessDaemonState,
     });
-    this.projectIcons = new ProjectIconReader(paseoHome, { daemonState: this.daemonState });
+    this.projectIconStore = options.projectIconStore;
+    this.projectIcons = new ProjectIconReader(this.projectIconStore, {
+      canAccessDaemonState,
+    });
     this.pluginRuntime = pluginRuntime;
     this.orchestrationSkills = orchestrationSkills;
     this.sessionLogger = logger.child({
@@ -1160,6 +1188,8 @@ export class Session {
       clientId: this.clientId,
       sessionId: this.sessionId,
     });
+    this.workspaceFileObserver = options.workspaceFileObserver;
+    this.projectConfigStore = options.projectConfigStore;
     this.workspaceFilesSession = new WorkspaceFilesSession({
       host: {
         emit: (msg, source) => this.emitForSource(msg, source),
@@ -1169,6 +1199,7 @@ export class Session {
       downloadTokenStore,
       paseoHome,
       daemonState: this.daemonState,
+      fileObserver: this.workspaceFileObserver,
       logger: this.sessionLogger,
     });
     this.agentManager = agentManager;
@@ -1270,6 +1301,7 @@ export class Session {
       checkoutDiffManager,
       gitMetadataGenerator: createGitMetadataGenerator({
         workspaceGitService: this.workspaceGitService,
+        projectConfigStore: this.projectConfigStore,
         readHostInstructions: () =>
           this.readStructuredGenerationDaemonConfig().metadataGeneration?.instructions,
         generation: createAgentStructuredTextGeneration({
@@ -1287,6 +1319,7 @@ export class Session {
     });
     this.workspaceGitObserver = createWorkspaceGitObserverService({
       workspaceGitService: this.workspaceGitService,
+      projectConfigStore: this.projectConfigStore,
       emitWorkspaceUpdateForCwd: (cwd) => this.emitWorkspaceUpdateForCwd(cwd),
       emitStatusUpdate: (cwd, snapshot) => this.checkoutSession.emitStatusUpdate(cwd, snapshot),
       onBranchChanged,
@@ -1382,6 +1415,7 @@ export class Session {
         emit: (msg) => this.emit(msg),
       },
       projectRegistry: this.projectRegistry,
+      projectConfigStore: this.projectConfigStore,
       logger: this.sessionLogger,
     });
     this.getSourceLocalEndpoint = options.getSourceLocalEndpoint;
@@ -1495,34 +1529,16 @@ export class Session {
       logger: this.sessionLogger,
     });
     this.workspaceArchiveOperations = resolveWorkspaceArchiveOperations(workspaceArchiveOperations);
+    this.workspaceArchiveFactory = resolveWorkspaceArchiveFactory(workspaceArchiveFactory);
     this.createAgentLifecycleDispatch = new CreateAgentLifecycleDispatch({
-      lifecycle: this.commandLifecycle,
       paseoHome: this.paseoHome,
       worktreesRoot: this.worktreesRoot,
-      worktreeManagers: this.pluginRuntime,
-      workspaceArchiveOperations: this.workspaceArchiveOperations,
-      getWorkspace: (workspaceId) => this.workspaceRegistry.get(workspaceId),
-      assertWorkspaceAutomationAllowed: (workspaceId) =>
-        assertWorkspaceAutomationAllowedForWorkspace(this.workspaceRegistry, workspaceId),
-      isCheckoutUntrusted: (checkoutPath) =>
-        isCheckoutUntrusted(this.workspaceRegistry, checkoutPath),
       agentManager: this.agentManager,
-      agentStorage: this.agentStorage,
-      github: this.github,
-      workspaceGitService: this.workspaceGitService,
+      workspaceArchive: this.createWorkspaceArchive(),
       createPaseoWorktreeWorkflow: (input) => this.createPaseoWorktreeWorkflow(input),
       archiveAgentForClose: (agentId) => this.archiveAgentForClose(agentId),
-      findWorkspaceIdForCwd: (cwd) => this.findWorkspaceIdForCwd(cwd),
-      listActiveWorkspaces: () => this.listActiveWorkspaceRefs(),
-      archiveWorkspaceRecord: (workspaceId) => this.archiveWorkspaceRecord(workspaceId),
       emit: (message) => this.emit(message),
       emitAgentRemove: (agentId) => this.agentUpdates.removeAgent(agentId),
-      emitWorkspaceUpdatesForWorkspaceIds: this.publishWorkspaceArchiveUpdates,
-      markWorkspaceArchiving: (workspaceIds, archivingAt) =>
-        this.markWorkspaceArchiving(workspaceIds, archivingAt),
-      clearWorkspaceArchiving: (workspaceIds) => this.clearWorkspaceArchiving(workspaceIds),
-      killTerminalsForWorkspace: (workspaceId) =>
-        this.terminalController.killTerminalsForWorkspace(workspaceId),
       logger: this.sessionLogger,
     });
     this.providerSnapshotManager = providerSnapshotManager;
@@ -1549,6 +1565,7 @@ export class Session {
       scriptRuntimeStore: this.scriptRuntimeStore,
       terminalManager: this.terminalManager,
       tunnelManager: this.tunnelManager,
+      projectConfigStore: this.projectConfigStore,
       workspaceRegistry: this.workspaceRegistry,
       workspaceRuntimeStore: this.workspaceRuntimeStore,
       getDaemonTcpHost: this.getDaemonTcpHost,
@@ -4053,6 +4070,8 @@ export class Session {
     switch (msg.type) {
       case "workspace.recovery.inspect.request":
         return this.handleWorkspaceRecoveryInspectRequest(msg);
+      case "workspace.archive.inspect.request":
+        return this.handleWorkspaceArchiveInspectRequest(msg);
       case "workspace.archive.list.request":
         return this.handleWorkspaceArchiveListRequest(msg);
       case "workspace.recovery.restore.request":
@@ -4682,8 +4701,7 @@ export class Session {
   ): Promise<void> {
     const { projectId, requestId } = request;
     try {
-      const updated = await setProjectCustomIcon({
-        paseoHome: this.paseoHome,
+      const updated = await this.projectIconStore.setCustomIcon({
         projectId,
         source: request.source,
         projects: this.projectRegistry,
@@ -4736,63 +4754,92 @@ export class Session {
     request: Extract<SessionInboundMessage, { type: "project.remove.request" }>,
   ): Promise<void> {
     const { projectId, requestId } = request;
-    this.sessionLogger.info({ projectId, requestId }, "session: project.remove.request");
+    const force = request.force === true;
+    this.sessionLogger.info({ projectId, requestId, force }, "session: project.remove.request");
 
+    let removedWorkspaceIds: string[] = [];
     try {
       const project = await this.projectRegistry.get(projectId);
       const resolvedProjectId = project?.projectId ?? projectId;
       const projectWorkspaces = (await this.workspaceRegistry.listActive()).filter(
         (workspace) => workspace.projectId === resolvedProjectId,
       );
-      const activeWorkspaceIds = projectWorkspaces
-        .filter((workspace) => !workspace.archivedAt)
-        .map((workspace) => workspace.workspaceId);
+      const activeWorkspaces = projectWorkspaces.filter((workspace) => !workspace.archivedAt);
 
-      const removedWorkspaceIds: string[] = [];
-      this.markWorkspaceArchiving(activeWorkspaceIds, new Date().toISOString());
-      try {
-        if (activeWorkspaceIds.length > 0) {
-          await this.publishWorkspaceArchiveUpdates(activeWorkspaceIds);
-        }
-        for (const workspaceId of activeWorkspaceIds) {
-          const archivedAt = new Date().toISOString();
-          await archiveWorkspaceContents(
-            {
-              agentManager: this.agentManager,
-              agentStorage: this.agentStorage,
-              killTerminalsForWorkspace: (id) =>
-                this.terminalController.killTerminalsForWorkspace(id),
-              sessionLogger: this.sessionLogger,
-            },
-            workspaceId,
-            archivedAt,
-          );
-          await this.archiveWorkspaceRecord(workspaceId, archivedAt);
-          removedWorkspaceIds.push(workspaceId);
-        }
-
-        await this.projectRegistry.remove(resolvedProjectId);
-        await removeProjectCustomIcon({
-          paseoHome: this.paseoHome,
-          projectId: resolvedProjectId,
-        }).catch((error) => {
-          this.sessionLogger.warn(
-            { err: error, projectId: resolvedProjectId },
-            "Failed to clean up removed project icon",
-          );
+      // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15 once client floor >= v0.22.0.
+      // Clients without workspace_archive_warnings keep the legacy flow (records archived, directories untouched).
+      if (!this.supports(CLIENT_CAPS.workspaceArchiveWarnings)) {
+        await this.removeProjectLegacy({
+          projectId,
+          resolvedProjectId,
+          projectWorkspaces,
+          activeWorkspaceIds: activeWorkspaces.map((workspace) => workspace.workspaceId),
+          removedWorkspaceIds,
+          requestId,
         });
-
-        const updateIds =
-          removedWorkspaceIds.length > 0
-            ? removedWorkspaceIds
-            : [projectWorkspaces[0]?.workspaceId ?? projectId];
-        await this.emitWorkspaceUpdatesForWorkspaceIds(updateIds, { removedProjectId: projectId });
-      } finally {
-        this.clearWorkspaceArchiving(activeWorkspaceIds);
-        if (activeWorkspaceIds.length > 0) {
-          await this.publishWorkspaceArchiveUpdates(activeWorkspaceIds);
-        }
+        return;
       }
+
+      const archiveResult = await this.createWorkspaceArchive().archiveSet({
+        workspaces: activeWorkspaces,
+        force,
+        requestId,
+      });
+      removedWorkspaceIds = archiveResult.archivedWorkspaceIds;
+
+      if (archiveResult.status === "blocked") {
+        this.emit({
+          type: "project.remove.response",
+          payload: {
+            requestId,
+            projectId,
+            accepted: false,
+            removedWorkspaceIds,
+            error: formatArchiveWarningsSummary(
+              archiveResult.blocked.flatMap((entry) => entry.warnings),
+            ),
+            blocked: archiveResult.blocked,
+          },
+        });
+        return;
+      }
+
+      if (archiveResult.status === "directory_left_behind") {
+        const { path: leftBehindPath, reason } = archiveResult.leftBehind;
+        const message = `Couldn't delete ${leftBehindPath}: ${reason}. The project was kept.`;
+        this.sessionLogger.warn(
+          {
+            projectId,
+            requestId,
+            workspaceId: archiveResult.leftBehind.workspaceId,
+            path: leftBehindPath,
+            reason,
+          },
+          "session: project.remove.request kept project after disposal left directory behind",
+        );
+        this.emit({
+          type: "project.remove.response",
+          payload: {
+            requestId,
+            projectId,
+            accepted: false,
+            removedWorkspaceIds,
+            error: message,
+          },
+        });
+        return;
+      }
+
+      if (archiveResult.status === "failed") {
+        throw archiveResult.error;
+      }
+
+      await this.finalizeRemovedProject({
+        projectId,
+        resolvedProjectId,
+        projectWorkspaces,
+        removedWorkspaceIds,
+      });
 
       this.emit({
         type: "project.remove.response",
@@ -4824,11 +4871,98 @@ export class Session {
           requestId,
           projectId,
           accepted: false,
-          removedWorkspaceIds: [],
+          removedWorkspaceIds,
           error: getErrorMessageOr(error, "Failed to remove project"),
         },
       });
     }
+  }
+
+  // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15 once client floor >= v0.22.0.
+  private async removeProjectLegacy(input: {
+    projectId: string;
+    resolvedProjectId: string;
+    projectWorkspaces: readonly PersistedWorkspaceRecord[];
+    activeWorkspaceIds: string[];
+    removedWorkspaceIds: string[];
+    requestId: string;
+  }): Promise<void> {
+    const {
+      projectId,
+      resolvedProjectId,
+      projectWorkspaces,
+      activeWorkspaceIds,
+      removedWorkspaceIds,
+      requestId,
+    } = input;
+
+    this.markWorkspaceArchiving(activeWorkspaceIds, new Date().toISOString());
+    try {
+      if (activeWorkspaceIds.length > 0) {
+        await this.publishWorkspaceArchiveUpdates(activeWorkspaceIds);
+      }
+      for (const workspaceId of activeWorkspaceIds) {
+        const archivedAt = new Date().toISOString();
+        await archiveWorkspaceContents(
+          {
+            agentManager: this.agentManager,
+            agentStorage: this.agentStorage,
+            killTerminalsForWorkspace: (id) =>
+              this.terminalController.killTerminalsForWorkspace(id),
+            sessionLogger: this.sessionLogger,
+          },
+          workspaceId,
+          archivedAt,
+        );
+        await this.archiveWorkspaceRecord(workspaceId, archivedAt);
+        removedWorkspaceIds.push(workspaceId);
+      }
+
+      await this.finalizeRemovedProject({
+        projectId,
+        resolvedProjectId,
+        projectWorkspaces,
+        removedWorkspaceIds,
+      });
+    } finally {
+      this.clearWorkspaceArchiving(activeWorkspaceIds);
+      if (activeWorkspaceIds.length > 0) {
+        await this.publishWorkspaceArchiveUpdates(activeWorkspaceIds);
+      }
+    }
+
+    this.emit({
+      type: "project.remove.response",
+      payload: {
+        requestId,
+        projectId,
+        accepted: true,
+        removedWorkspaceIds,
+        error: null,
+      },
+    });
+  }
+
+  private async finalizeRemovedProject(input: {
+    projectId: string;
+    resolvedProjectId: string;
+    projectWorkspaces: readonly PersistedWorkspaceRecord[];
+    removedWorkspaceIds: readonly string[];
+  }): Promise<void> {
+    const { projectId, resolvedProjectId, projectWorkspaces, removedWorkspaceIds } = input;
+    await this.projectRegistry.remove(resolvedProjectId);
+    await this.projectIconStore.removeCustomIcon(resolvedProjectId).catch((error) => {
+      this.sessionLogger.warn(
+        { err: error, projectId: resolvedProjectId },
+        "Failed to clean up removed project icon",
+      );
+    });
+
+    const updateIds =
+      removedWorkspaceIds.length > 0
+        ? removedWorkspaceIds
+        : [projectWorkspaces[0]?.workspaceId ?? projectId];
+    await this.emitWorkspaceUpdatesForWorkspaceIds(updateIds, { removedProjectId: projectId });
   }
 
   private async handleWorkspaceTitleSetRequest(
@@ -6473,32 +6607,12 @@ export class Session {
   ): Promise<void> {
     return handleWorktreeArchiveRequest(
       {
-        lifecycle: this.commandLifecycle,
-        paseoHome: this.paseoHome,
-        paseoWorktreesBaseRoot: this.worktreesRoot,
-        worktreeManagers: this.pluginRuntime,
-        workspaceArchiveOperations: this.workspaceArchiveOperations,
-        github: this.github,
+        ...this.buildWorkspaceArchiveDependencies(),
         workspaceGitService: this.workspaceGitService,
-        agentManager: this.agentManager,
-        agentStorage: this.agentStorage,
-        findWorkspaceIdForCwd: (cwd) => this.findWorkspaceIdForCwd(cwd),
-        getWorkspace: (workspaceId) => this.workspaceRegistry.get(workspaceId),
-        listActiveWorkspaces: () => this.listActiveWorkspaceRefs(),
-        archiveWorkspaceRecord: (workspaceId, archivedAt) =>
-          this.archiveWorkspaceRecord(workspaceId, archivedAt),
+        workspaceArchive: this.createWorkspaceArchive(),
         emit: (message) => this.emit(message),
-        emitWorkspaceUpdatesForWorkspaceIds: this.publishWorkspaceArchiveUpdates,
-        markWorkspaceArchiving: (workspaceIds, archivingAt) =>
-          this.markWorkspaceArchiving(workspaceIds, archivingAt),
-        clearWorkspaceArchiving: (workspaceIds) => this.clearWorkspaceArchiving(workspaceIds),
-        killTerminalsForWorkspace: (workspaceId) =>
-          this.terminalController.killTerminalsForWorkspace(workspaceId),
-        assertWorkspaceAutomationAllowed: (workspaceId) =>
-          assertWorkspaceAutomationAllowedForWorkspace(this.workspaceRegistry, workspaceId),
-        isCheckoutUntrusted: (checkoutPath) =>
-          isCheckoutUntrusted(this.workspaceRegistry, checkoutPath),
-        sessionLogger: this.sessionLogger,
+        // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15 once client floor >= v0.22.0.
+        skipBuiltInChecks: !this.supports(CLIENT_CAPS.workspaceArchiveWarnings),
       },
       msg,
     );
@@ -7646,6 +7760,7 @@ export class Session {
         kind: workspace.kind,
         worktreeRoot: workspace.worktreeRoot,
         isPaseoOwnedWorktree: workspace.isPaseoOwnedWorktree,
+        isPaseoOwnedDirectory: workspace.isPaseoOwnedDirectory,
         mainRepoRoot: workspace.mainRepoRoot,
         worktreeManagerPluginId: workspace.worktreeManagerPluginId,
         untrustedSource: workspace.untrustedSource,
@@ -8308,6 +8423,10 @@ export class Session {
         agentManager: this.agentManager,
         projectRegistry: this.projectRegistry,
         workspaceGitService: this.workspaceGitService,
+        paseoWorktreesRoot: resolvePaseoWorktreesBaseRoot({
+          paseoHome: this.paseoHome,
+          worktreesRoot: this.worktreesRoot,
+        }),
       });
       this.emit({
         type: "project.suggestions.response",
@@ -9435,6 +9554,7 @@ export class Session {
         sessionLogger: this.sessionLogger,
         terminalManager: this.terminalManager,
         scriptRuntimeStore: this.scriptRuntimeStore,
+        projectConfigStore: this.projectConfigStore,
         getDaemonTcpPort: this.getDaemonTcpPort,
         getDaemonTcpHost: this.getDaemonTcpHost,
         onScriptsChanged: (workspaceId, workspaceDirectory) => {
@@ -9487,6 +9607,7 @@ export class Session {
         sessionLogger: this.sessionLogger,
         terminalManager: this.terminalManager,
         scriptRuntimeStore: this.scriptRuntimeStore,
+        projectConfigStore: this.projectConfigStore,
         getDaemonTcpPort: this.getDaemonTcpPort,
         getDaemonTcpHost: this.getDaemonTcpHost,
         onScriptsChanged: (workspaceId, workspaceDirectory) =>
@@ -9496,10 +9617,78 @@ export class Session {
     );
   }
 
+  private buildWorkspaceArchiveDependencies(): ArchiveDependencies {
+    return {
+      lifecycle: this.commandLifecycle,
+      paseoHome: this.paseoHome,
+      paseoWorktreesBaseRoot: this.worktreesRoot,
+      worktreeManagers: this.pluginRuntime,
+      workspaceArchiveOperations: this.workspaceArchiveOperations,
+      github: this.github,
+      workspaceGitService: this.workspaceGitService,
+      projectConfigStore: this.projectConfigStore,
+      agentManager: this.agentManager,
+      agentStorage: this.agentStorage,
+      findWorkspaceIdForCwd: (cwd) => this.findWorkspaceIdForCwd(cwd),
+      getWorkspace: (workspaceId) => this.workspaceRegistry.get(workspaceId),
+      listActiveWorkspaces: () => this.listActiveWorkspaceRefs(),
+      archiveWorkspaceRecord: (workspaceId, archivedAt) =>
+        this.archiveWorkspaceRecord(workspaceId, archivedAt),
+      emitWorkspaceUpdatesForWorkspaceIds: this.publishWorkspaceArchiveUpdates,
+      markWorkspaceArchiving: (workspaceIds, archivingAt) =>
+        this.markWorkspaceArchiving(workspaceIds, archivingAt),
+      clearWorkspaceArchiving: (workspaceIds) => this.clearWorkspaceArchiving(workspaceIds),
+      assertWorkspaceAutomationAllowed: (workspaceId) =>
+        assertWorkspaceAutomationAllowedForWorkspace(this.workspaceRegistry, workspaceId),
+      isCheckoutUntrusted: (checkoutPath) =>
+        isCheckoutUntrusted(this.workspaceRegistry, checkoutPath),
+      killTerminalsForWorkspace: (workspaceId) =>
+        this.terminalController.killTerminalsForWorkspace(workspaceId),
+      stopWorkspaceSetup: (workspaceId) => this.workspaceSetupRuntime.stop(workspaceId),
+      sessionLogger: this.sessionLogger,
+    };
+  }
+
+  private createWorkspaceArchive(): WorkspaceArchive {
+    return this.workspaceArchiveFactory(this.buildWorkspaceArchiveDependencies());
+  }
+
+  private async handleWorkspaceArchiveInspectRequest(
+    request: Extract<SessionInboundMessage, { type: "workspace.archive.inspect.request" }>,
+  ): Promise<void> {
+    try {
+      const results = await this.createWorkspaceArchive().inspect(request.workspaceIds);
+      this.emit({
+        type: "workspace.archive.inspect.response",
+        payload: {
+          requestId: request.requestId,
+          results,
+          error: null,
+        },
+      });
+    } catch (error) {
+      const message = getErrorMessageOr(error, "Failed to inspect workspace archive safety");
+      this.sessionLogger.error(
+        { err: error, workspaceIds: request.workspaceIds, requestId: request.requestId },
+        "Failed to inspect workspace archive safety",
+      );
+      this.emit({
+        type: "workspace.archive.inspect.response",
+        payload: {
+          requestId: request.requestId,
+          results: [],
+          error: message,
+        },
+      });
+    }
+  }
+
   private async handleArchiveWorkspaceRequest(
     request: Extract<SessionInboundMessage, { type: "archive_workspace_request" }>,
   ): Promise<void> {
     try {
+      // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15 once client floor >= v0.22.0.
+      const skipBuiltInChecks = !this.supports(CLIENT_CAPS.workspaceArchiveWarnings);
       // Claim the archive queue before any await, so an undo sent right behind this request
       // queues after it and cancels it instead of running first.
       const outcome = await this.workspaceArchiveOperations.archive(
@@ -9509,42 +9698,13 @@ export class Session {
           if (!existing) {
             throw new Error(`Workspace not found: ${request.workspaceId}`);
           }
-          return archiveByScope(
-            {
-              lifecycle: this.commandLifecycle,
-              paseoHome: this.paseoHome,
-              paseoWorktreesBaseRoot: this.worktreesRoot,
-              worktreeManagers: this.pluginRuntime,
-              workspaceArchiveOperations: this.workspaceArchiveOperations,
-              github: this.github,
-              workspaceGitService: this.workspaceGitService,
-              agentManager: this.agentManager,
-              agentStorage: this.agentStorage,
-              findWorkspaceIdForCwd: (cwd) => this.findWorkspaceIdForCwd(cwd),
-              getWorkspace: (workspaceId) => this.workspaceRegistry.get(workspaceId),
-              listActiveWorkspaces: () => this.listActiveWorkspaceRefs(),
-              archiveWorkspaceRecord: (workspaceId, archivedAt) =>
-                this.archiveWorkspaceRecord(workspaceId, archivedAt),
-              emitWorkspaceUpdatesForWorkspaceIds: this.publishWorkspaceArchiveUpdates,
-              markWorkspaceArchiving: (workspaceIds, archivingAt) =>
-                this.markWorkspaceArchiving(workspaceIds, archivingAt),
-              clearWorkspaceArchiving: (workspaceIds) => this.clearWorkspaceArchiving(workspaceIds),
-              assertWorkspaceAutomationAllowed: (workspaceId) =>
-                assertWorkspaceAutomationAllowedForWorkspace(this.workspaceRegistry, workspaceId),
-              isCheckoutUntrusted: (checkoutPath) =>
-                isCheckoutUntrusted(this.workspaceRegistry, checkoutPath),
-              killTerminalsForWorkspace: (workspaceId) =>
-                this.terminalController.killTerminalsForWorkspace(workspaceId),
-              stopWorkspaceSetup: (workspaceId) => this.workspaceSetupRuntime.stop(workspaceId),
-              sessionLogger: this.sessionLogger,
-            },
-            {
-              scope: { kind: "workspace", workspaceId: existing.workspaceId },
-              force: request.force,
-              requestId: request.requestId,
-              signal,
-            },
-          );
+          return this.createWorkspaceArchive().archive({
+            scope: { kind: "workspace", workspaceId: existing.workspaceId },
+            force: request.force,
+            requestId: request.requestId,
+            signal,
+            skipBuiltInChecks,
+          });
         },
         request.force,
       );
@@ -9558,6 +9718,20 @@ export class Session {
             archivedAt: null,
             error: "Workspace archive was undone",
             canceled: true,
+          },
+        });
+        return;
+      }
+
+      if (outcome.kind === "blocked") {
+        this.emit({
+          type: "archive_workspace_response",
+          payload: {
+            requestId: request.requestId,
+            workspaceId: request.workspaceId,
+            archivedAt: null,
+            error: formatArchiveWarningsSummary(outcome.warnings),
+            warnings: outcome.warnings,
           },
         });
         return;

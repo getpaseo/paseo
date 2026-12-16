@@ -78,7 +78,7 @@ test("opt-out consumes pending recovery and excludes archived, private, owned an
           provider: "codex",
           cwd: root,
           createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
+          updatedAt: new Date(0).toISOString(),
           ...extra,
         }),
       );
@@ -97,7 +97,11 @@ test("opt-out consumes pending recovery and excludes archived, private, owned an
     await recovery.captureRunningAgents();
     expect((await storage.get("running"))?.resumeOnStartup).toBe(true);
     enabled = false;
+    const checkpoint = Date.now();
     await recovery.prepareStartup();
+    const recovered = await storage.get("running");
+    expect(recovered?.lastStatus).toBe("closed");
+    expect(Date.parse(recovered!.updatedAt)).toBeGreaterThanOrEqual(checkpoint);
     enabled = true;
     recovery.resumePending();
     expect(dispatched).toEqual([]);

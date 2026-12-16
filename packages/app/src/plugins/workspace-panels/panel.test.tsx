@@ -14,6 +14,7 @@ import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
+import { workspaceRef } from "@/workspace/ref";
 import { pluginExecutionApprovals } from "../execution-approval";
 import { pluginRegistry } from "../registry";
 import { pluginWorkspaceLayoutSource } from "../workspace-layout";
@@ -167,8 +168,7 @@ describe("PluginPanel params, identity, revision, and tab.state delivery", () =>
         () =>
           tab
             ? {
-                serverId: SERVER_ID,
-                workspaceId: WORKSPACE_ID,
+                workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
                 host: "main" as const,
                 tabId: tab.tabId,
                 target: tab.target,

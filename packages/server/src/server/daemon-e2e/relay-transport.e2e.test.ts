@@ -37,6 +37,7 @@ import {
   projectAgentMessages,
 } from "../agent/agent-messages/index.js";
 import { HostInstructionInbox } from "../host-instructions/inbox.js";
+import * as atomicFile from "../atomic-file.js";
 import * as privateFiles from "../private-files.js";
 import { createConnectionOfferV2, encodeOfferToFragmentUrl } from "../connection-offer.js";
 import { generateLocalPairingOffer } from "../pairing-offer.js";
@@ -629,6 +630,30 @@ async function waitForCapturedLog(
           coverage: "available",
           rows: [],
         });
+        const writing = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const write = atomicFile.writeJsonFileAtomic;
+        const blocked = vi
+          .spyOn(atomicFile, "writeJsonFileAtomic")
+          .mockImplementationOnce(async (...args) => {
+            writing.resolve();
+            await release.promise;
+            await write(...args);
+          });
+        const clear = agentManager.clearAgentAttention(ids[0]!);
+        const flush = vi.spyOn(agentStorage, "flush");
+        try {
+          await withTimeout(writing.promise, 5000, "Expected pending attention write");
+          const poll = read({ since: second?.checkpoint });
+          await expect.poll(() => flush.mock.calls.length).toBeGreaterThan(0);
+          release.resolve();
+          expect(await poll).toMatchObject({ rows: [{ agentId: ids[0], needsAttention: false }] });
+        } finally {
+          release.resolve();
+          await clear;
+          blocked.mockRestore();
+          flush.mockRestore();
+        }
         const changedAt = new Date().toISOString();
         await agentStorage.upsert({
           ...record,
