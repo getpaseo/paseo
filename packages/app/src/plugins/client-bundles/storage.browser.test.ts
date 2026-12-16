@@ -48,26 +48,12 @@ test("a returning open reuses verified bundles on a page without Web Crypto (pla
     clientBundleHash: await sha256("original"),
   };
   const store = createHostPluginClientBundleStore("bundle-test-host-insecure");
-  await store.replace([entry, tampered]);
+  // `replace()` stores contents under the hash in the file name, so a changed body under the
+  // original hash is a stored bundle that no longer matches its hash.
+  await store.replace([entry, { ...tampered, clientBundle: "changed" }]);
   // A page served over plain http is not a secure context: `crypto.subtle` is undefined there.
   Object.defineProperty(globalThis.crypto, "subtle", { value: undefined, configurable: true });
   try {
-    const database = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open("paseo-plugin-client-bundles", 1);
-      request.addEventListener("success", () => resolve(request.result));
-      request.addEventListener("error", () => reject(request.error));
-    });
-    await new Promise<void>((resolve, reject) => {
-      const transaction = database.transaction("bundles", "readwrite");
-      transaction
-        .objectStore("bundles")
-        .put(
-          "changed",
-          `bundle-test-host-insecure/tampered-plugin.${tampered.clientBundleHash}.js`,
-        );
-      transaction.addEventListener("complete", () => resolve());
-      transaction.addEventListener("error", () => reject(transaction.error));
-    });
     expect(await createHostPluginClientBundleStore("bundle-test-host-insecure").load()).toEqual([
       entry,
     ]);

@@ -37,13 +37,11 @@ describe("sha256Hex", () => {
     const text = "plugin bundle ✓ 😀\n".repeat(5_000);
     const expected = createHash("sha256").update(text, "utf8").digest("hex");
     expect(await sha256Hex(text)).toBe(expected);
-    const subtle = Object.getOwnPropertyDescriptor(globalThis.crypto, "subtle");
     Object.defineProperty(globalThis.crypto, "subtle", { value: undefined, configurable: true });
     try {
       expect(await sha256Hex(text)).toBe(expected);
     } finally {
-      if (subtle) Object.defineProperty(globalThis.crypto, "subtle", subtle);
-      else delete (globalThis.crypto as { subtle?: unknown }).subtle;
+      delete (globalThis.crypto as { subtle?: unknown }).subtle;
     }
   });
 });
