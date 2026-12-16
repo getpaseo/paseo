@@ -831,12 +831,12 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
           }
         }
         ports.setAgentArchiveDesiredBatch(
-          agentIds.map((agentId, index) => ({
+          agentIds.map((agentId) => ({
             serverId,
             agentId,
             desired: "archived",
             agentSnapshot: snapshotByAgentId.get(agentId),
-            ...(index === 0 && terminalIds.length > 0 ? { terminalIds } : {}),
+            ...(terminalIds.length > 0 ? { terminalIds } : {}),
             onError: (error) => {
               console.warn(`[workspaceTabClose] Failed to bulk close tabs ${logLabel}`, {
                 error,

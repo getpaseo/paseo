@@ -700,25 +700,24 @@ describe("workspace agent visibility", () => {
       expect(select(useSessionStore.getState())).toBe(before);
     });
 
-    it("recomputes when agent details reveal a parent in the same workspace", () => {
+    it("recomputes when agent details reveal a parent in another workspace", () => {
       seedSession(new Map([[child.id, child]]));
       const select = createWorkspaceAgentVisibilitySelector({
         serverId: SERVER_ID,
         workspaceId: WORKSPACE_ID,
       });
-      // Archived/unloaded parent matches server resolveWorkspaceRootAgent until parent is known.
-      expect(select(useSessionStore.getState()).autoOpenAgentIds).toEqual(new Set([child.id]));
+      expect(select(useSessionStore.getState()).autoOpenAgentIds).toEqual(new Set<string>());
 
       useSessionStore
         .getState()
         .setAgentDetails(
           SERVER_ID,
-          new Map([[parent.id, { ...parent, workspaceId: WORKSPACE_ID }]]),
+          new Map([[parent.id, { ...parent, workspaceId: "ws-parent" }]]),
         );
       const after = select(useSessionStore.getState());
 
       expect(after.activeAgentIds).toEqual(new Set([child.id]));
-      expect(after.autoOpenAgentIds).toEqual(new Set<string>());
+      expect(after.autoOpenAgentIds).toEqual(new Set([child.id]));
     });
 
     it("recomputes when only a previously unknown agent's foreign ownership becomes known", () => {

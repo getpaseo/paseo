@@ -388,6 +388,63 @@ describe("DesiredStateReconciler", () => {
     reconciler.dispose();
   });
 
+  it("does not prematurely converge Undo on stale observed state when an in-flight archive times out", async () => {
+    const calls: string[] = [];
+    let failArchiveWithTimeout = true;
+    let rejectArchive!: (error: Error) => void;
+    let failUnarchiveOffline = true;
+
+    const { observed, errors, reconciler } = createHarness({
+      apply: async (key, target) => {
+        calls.push(`${key}:${target}`);
+        if (target === "archived" && failArchiveWithTimeout) {
+          return new Promise<void>((_resolve, reject) => {
+            rejectArchive = reject;
+          });
+        }
+        if (target === "active" && failUnarchiveOffline) {
+          throw new TransientError("Disconnected");
+        }
+        observed.set(key, target);
+      },
+    });
+    observed.set("a1", "active");
+
+    // 1. Archive goes in-flight, then Undo switches desired back to active before archive settles.
+    reconciler.setDesired("a1", "archived", { immediate: true });
+    reconciler.setDesired("a1", "active", { immediate: true });
+    expect(reconciler.getEntry("a1")).toMatchObject({
+      desired: "active",
+      phase: "in_flight",
+      inFlightTarget: "archived",
+    });
+
+    // 2. Slow archive times out while desired is active. Even though local observed is still active
+    //    and unarchive hits offline disconnect, the active overlay stays held rather than dropping.
+    rejectArchive(new TransientError("Request timed out"));
+    await vi.waitFor(() => {
+      expect(reconciler.getEntry("a1")).toMatchObject({ desired: "active", phase: "scheduled" });
+    });
+
+    expect(errors).toEqual([]);
+
+    // Late server update arrives from the timed-out archive: overlay still protects active desired state.
+    observed.set("a1", "archived");
+    reconciler.onObservedChange("a1");
+    expect(reconciler.getEntry("a1")).toMatchObject({ desired: "active", phase: "scheduled" });
+
+    // On reconnect flush, unarchive dispatches and settles cleanly.
+    failArchiveWithTimeout = false;
+    failUnarchiveOffline = false;
+    reconciler.flush();
+    await reconciler.whenSettled("a1");
+
+    expect(reconciler.getEntry("a1")).toBeUndefined();
+    expect(observed.get("a1")).toBe("active");
+    expect(calls).toEqual(["a1:archived", "a1:active", "a1:active"]);
+    reconciler.dispose();
+  });
+
   it("converges scheduled entry with 0 RPCs when another client updates observed", () => {
     const { observed, rpcLog, converged, reconciler } = createHarness();
     observed.set("a1", "active");

@@ -8,7 +8,7 @@ export function resolveCloseAgentTabPolicy(
     | (Parameters<typeof isWorkspaceRootAgent>[0] & Partial<Pick<Agent, "archivedAt">>)
     | null
     | undefined,
-  parentAgent?: Pick<Agent, "workspaceId">,
+  parentAgent?: Pick<Agent, "workspaceId" | "archivedAt">,
 ): CloseAgentTabPolicy {
   if (!agent) {
     return { kind: "archive-on-close" };
@@ -16,8 +16,11 @@ export function resolveCloseAgentTabPolicy(
   if (agent.archivedAt != null) {
     return { kind: "layout-only" };
   }
-  if (!isWorkspaceRootAgent(agent, parentAgent)) {
-    return { kind: "layout-only" };
+  if (isWorkspaceRootAgent(agent, parentAgent)) {
+    return { kind: "archive-on-close" };
   }
-  return { kind: "archive-on-close" };
+  if (!parentAgent || parentAgent.archivedAt != null) {
+    return { kind: "archive-on-close" };
+  }
+  return { kind: "layout-only" };
 }

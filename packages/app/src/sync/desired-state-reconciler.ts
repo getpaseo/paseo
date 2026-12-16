@@ -57,6 +57,8 @@ interface InternalEntry<TState, TMeta> {
   awaitingObserved: boolean;
   /** True when the last RPC failed with a transient transport error and awaits reconnect/flush. */
   heldOnError: boolean;
+  /** True when an in-flight RPC timed out after desired changed; local observed may lag server state. */
+  uncertainObserved: boolean;
 }
 
 interface PendingDispatch<TState, TMeta> {
@@ -157,6 +159,10 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
     return observed !== undefined && isEqual(target, observed);
   }
 
+  function canConvergeFromObserved(key: string, entry: InternalEntry<TState, TMeta>): boolean {
+    return !entry.uncertainObserved && matchesObserved(key, entry.desired);
+  }
+
   function convergeEntry(key: string, entry: InternalEntry<TState, TMeta>): void {
     clearTimer(entry);
     entries.delete(key);
@@ -185,7 +191,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
     entry.timer = setTimeout(() => {
       entry.timer = null;
       if (disposed || entries.get(key) !== entry) return;
-      if (matchesObserved(key, entry.desired)) {
+      if (canConvergeFromObserved(key, entry)) {
         convergeEntry(key, entry);
         return;
       }
@@ -200,7 +206,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
   }
 
   function scheduleOrDispatchAfterInFlight(key: string, entry: InternalEntry<TState, TMeta>): void {
-    if (matchesObserved(key, entry.desired)) {
+    if (canConvergeFromObserved(key, entry)) {
       convergeEntry(key, entry);
       return;
     }
@@ -222,6 +228,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
   function settleAttemptSuccess(item: PendingDispatch<TState, TMeta>): void {
     const entry = entries.get(item.key);
     if (disposed || !entry) return;
+    entry.uncertainObserved = false;
 
     if (matchesObserved(item.key, entry.desired)) {
       convergeEntry(item.key, entry);
@@ -247,7 +254,12 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
     if (disposed || !entry) return;
 
     if (options.shouldHoldOnError?.(error)) {
-      if (matchesObserved(item.key, entry.desired)) {
+      if (!Object.is(entry.desired, item.target)) {
+        entry.uncertainObserved = true;
+        scheduleOrDispatchAfterInFlight(item.key, entry);
+        return;
+      }
+      if (canConvergeFromObserved(item.key, entry)) {
         convergeEntry(item.key, entry);
         return;
       }
@@ -348,7 +360,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
       return { generation, dispatch: null };
     }
 
-    if (matchesObserved(key, desired)) {
+    if (!existing?.uncertainObserved && matchesObserved(key, desired)) {
       if (existing) {
         existing.desired = desired;
         existing.generation = generation;
@@ -369,6 +381,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
       timer: null,
       awaitingObserved: false,
       heldOnError: false,
+      uncertainObserved: false,
     };
     clearTimer(entry);
     entry.desired = desired;
@@ -446,7 +459,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
       if (disposed) return;
       const entry = entries.get(key);
       if (!entry || entry.phase === "in_flight") return;
-      if (matchesObserved(key, entry.desired)) {
+      if (canConvergeFromObserved(key, entry)) {
         convergeEntry(key, entry);
       }
     },
@@ -486,7 +499,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
           if (predicate && !predicate(key)) continue;
           if (entry.phase !== "scheduled" || entry.awaitingObserved) continue;
           clearTimer(entry);
-          if (matchesObserved(key, entry.desired)) {
+          if (canConvergeFromObserved(key, entry)) {
             convergeEntry(key, entry);
             continue;
           }

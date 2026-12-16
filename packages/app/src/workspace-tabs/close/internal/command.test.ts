@@ -629,6 +629,37 @@ describe("closing a pane", () => {
     expect(paneIds()).toContain(paneId);
     expect(openTabIds()).toEqual(expect.arrayContaining(tabIds));
   });
+
+  it("still closes terminalIds when another client archived all batch agents while confirming", async () => {
+    const { closeTabs, dialog, daemon, replica } = setup();
+    seedAgent("a-race-1", {}, replica);
+    const stayTab = open({ kind: "file", path: "src/stays.ts" });
+    const agentTab = open({ kind: "agent", agentId: "a-race-1" });
+    const terminalTab = open({ kind: "terminal", terminalId: "t-race-1" });
+
+    let resolveDialog!: (confirmed: boolean) => void;
+    dialog.answer(
+      new Promise<boolean>((resolve) => {
+        resolveDialog = resolve;
+      }),
+    );
+
+    const closePromise = closeTabs(WORKSPACE_KEY, [agentTab, terminalTab], "others");
+    await vi.waitFor(() => expect(dialog.prompts).toHaveLength(1));
+
+    // Another client archives a-race-1 before the user confirms the dialog.
+    replica.commitObservedArchived("a-race-1", "2026-11-01T00:00:00.000Z");
+    resolveDialog(true);
+    await expect(closePromise).resolves.toBe(true);
+
+    await vi.waitFor(() => {
+      expect(daemon.requests).toContainEqual([
+        "closeItems",
+        { agentIds: [], terminalIds: ["t-race-1"] },
+      ]);
+    });
+    expect(mainTabIds()).toEqual([stayTab]);
+  });
 });
 
 function mainTabIds(): string[] {
