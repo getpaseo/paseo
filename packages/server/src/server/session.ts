@@ -1494,7 +1494,6 @@ export class Session {
         this.agentDirectory.includes(agent, backgroundVisibility),
       emit: (message) => this.emit(message),
       enrichAgentPayload: (payload) => this.enrichAgentPayload(payload),
-      buildStoredAgentPayload: (record) => this.buildStoredAgentPayload(record),
       resolveLatestAgentPayload: async (agentId) => {
         const stored = await this.agentStorage.get(agentId);
         if (!stored) {
@@ -4429,7 +4428,7 @@ export class Session {
     let workspaceId = archivedRecord?.workspaceId ?? null;
     if (archivedRecord && this.agentUpdates.hasSubscription()) {
       const payload = await this.agentUpdates.emitStoredRecord(archivedRecord);
-      workspaceId = payload.workspaceId ?? workspaceId;
+      workspaceId = payload?.workspaceId ?? workspaceId;
     }
     if (options?.emitWorkspaceUpdate !== false && workspaceId) {
       await this.emitWorkspaceUpdateForWorkspaceId(workspaceId);
@@ -4491,7 +4490,7 @@ export class Session {
 
       if (!result.live) {
         const payload = await this.agentUpdates.emitStoredRecord(result.record);
-        if (payload.workspaceId) {
+        if (payload?.workspaceId) {
           affectedWorkspaceIds.add(payload.workspaceId);
         }
       } else if (result.record.workspaceId) {

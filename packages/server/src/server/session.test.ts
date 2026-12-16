@@ -8026,6 +8026,36 @@ describe("session agent_update and agent_stream ordering", () => {
     }
   });
 
+  function makeRaceManagedAgent(record: StoredAgentRecord) {
+    return {
+      id: record.id,
+      provider: "codex" as const,
+      cwd: record.cwd,
+      workspaceId: record.workspaceId,
+      session: null,
+      capabilities: {
+        supportsStreaming: true,
+        supportsSessionPersistence: true,
+        supportsDynamicModes: false,
+        supportsMcpServers: false,
+        supportsReasoningStream: false,
+        supportsToolInvocations: false,
+      },
+      config: { provider: "codex" as const, cwd: record.cwd },
+      lifecycle: "closed" as const,
+      createdAt: new Date(record.createdAt),
+      updatedAt: new Date(record.updatedAt),
+      availableModes: [],
+      currentModeId: null,
+      pendingPermissions: new Map(),
+      persistence: record.persistence,
+      lastUserMessageAt: null,
+      labels: {},
+      attention: { requiresAttention: false },
+      internal: false,
+    };
+  }
+
   test("archive_agent_request does not emit a stale remove when unarchive overtakes archiveAgentCommand before emitStoredRecord", async () => {
     const messages: SessionOutboundMessage[] = [];
     const cwd = "/tmp/paseo-archive-unarchive-race";
@@ -8115,33 +8145,7 @@ describe("session agent_update and agent_stream ordering", () => {
         notifyAgentState: () => {
           emitManagerEvent?.({
             type: "agent_state",
-            agent: {
-              id: storedRecord.id,
-              provider: "codex",
-              cwd,
-              workspaceId,
-              session: null,
-              capabilities: {
-                supportsStreaming: true,
-                supportsSessionPersistence: true,
-                supportsDynamicModes: false,
-                supportsMcpServers: false,
-                supportsReasoningStream: false,
-                supportsToolInvocations: false,
-              },
-              config: { provider: "codex", cwd },
-              lifecycle: "closed",
-              createdAt: new Date(storedRecord.createdAt),
-              updatedAt: new Date(storedRecord.updatedAt),
-              availableModes: [],
-              currentModeId: null,
-              pendingPermissions: new Map(),
-              persistence: storedRecord.persistence,
-              lastUserMessageAt: null,
-              labels: {},
-              attention: { requiresAttention: false },
-              internal: false,
-            },
+            agent: makeRaceManagedAgent(storedRecord),
           });
         },
         getRegisteredProviderIds: () => ["codex"],
@@ -8278,33 +8282,7 @@ describe("session agent_update and agent_stream ordering", () => {
         effectiveOptionsFor: () => ({}),
         waitForAgentClose: async () => undefined,
         reconcilePendingProviderSwitch: async () => undefined,
-        resumeAgentFromPersistence: async () => ({
-          id: storedRecord.id,
-          provider: "codex",
-          cwd,
-          workspaceId,
-          session: null,
-          capabilities: {
-            supportsStreaming: true,
-            supportsSessionPersistence: true,
-            supportsDynamicModes: false,
-            supportsMcpServers: false,
-            supportsReasoningStream: false,
-            supportsToolInvocations: false,
-          },
-          config: { provider: "codex", cwd },
-          lifecycle: "closed",
-          createdAt: new Date(storedRecord.createdAt),
-          updatedAt: new Date(storedRecord.updatedAt),
-          availableModes: [],
-          currentModeId: null,
-          pendingPermissions: new Map(),
-          persistence: storedRecord.persistence,
-          lastUserMessageAt: null,
-          labels: {},
-          attention: { requiresAttention: false },
-          internal: false,
-        }),
+        resumeAgentFromPersistence: async () => makeRaceManagedAgent(storedRecord),
         unarchiveSnapshot: async () => false,
         notifyAgentState: () => {},
         hasStoredHistory: async () => true,
@@ -8352,33 +8330,7 @@ describe("session agent_update and agent_stream ordering", () => {
       holdLiveUpdateStorageRead = true;
       emitManagerEvent({
         type: "agent_state",
-        agent: {
-          id: storedRecord.id,
-          provider: "codex",
-          cwd,
-          workspaceId,
-          session: null,
-          capabilities: {
-            supportsStreaming: true,
-            supportsSessionPersistence: true,
-            supportsDynamicModes: false,
-            supportsMcpServers: false,
-            supportsReasoningStream: false,
-            supportsToolInvocations: false,
-          },
-          config: { provider: "codex", cwd },
-          lifecycle: "closed",
-          createdAt: new Date(storedRecord.createdAt),
-          updatedAt: new Date(storedRecord.updatedAt),
-          availableModes: [],
-          currentModeId: null,
-          pendingPermissions: new Map(),
-          persistence: storedRecord.persistence,
-          lastUserMessageAt: null,
-          labels: {},
-          attention: { requiresAttention: false },
-          internal: false,
-        },
+        agent: makeRaceManagedAgent(storedRecord),
       });
       await enteredSlowEnrich;
 
@@ -8389,6 +8341,7 @@ describe("session agent_update and agent_stream ordering", () => {
         requestId: "req-refresh",
       });
       await postReconcileGet;
+      // Resume past `await this.agentStorage.get(agentId)` so forwardStoredAgent queues before archiving.
       await Promise.resolve();
 
       // Intervening archive lands in storage before forwardStoredAgent executes in liveAgentUpdateTails.
@@ -8489,33 +8442,7 @@ describe("session agent_update and agent_stream ordering", () => {
         notifyAgentState: () => {
           emitManagerEvent?.({
             type: "agent_state",
-            agent: {
-              id: storedRecord.id,
-              provider: "codex",
-              cwd,
-              workspaceId,
-              session: null,
-              capabilities: {
-                supportsStreaming: true,
-                supportsSessionPersistence: true,
-                supportsDynamicModes: false,
-                supportsMcpServers: false,
-                supportsReasoningStream: false,
-                supportsToolInvocations: false,
-              },
-              config: { provider: "codex", cwd },
-              lifecycle: "closed",
-              createdAt: new Date(storedRecord.createdAt),
-              updatedAt: new Date(storedRecord.updatedAt),
-              availableModes: [],
-              currentModeId: null,
-              pendingPermissions: new Map(),
-              persistence: storedRecord.persistence,
-              lastUserMessageAt: null,
-              labels: {},
-              attention: { requiresAttention: false },
-              internal: false,
-            },
+            agent: makeRaceManagedAgent(storedRecord),
           });
         },
         getRegisteredProviderIds: () => ["codex"],
@@ -8565,7 +8492,7 @@ describe("session agent_update and agent_stream ordering", () => {
       });
       await enteredPlacement;
 
-      // Second concurrent unarchive sees didUnarchive=false while reqA's upsert is still queued.
+      // Second concurrent unarchive sees archivedAt already cleared while reqA's upsert is still queued.
       let reqBSettled = false;
       const reqB = (async () => {
         await session.handleMessage({

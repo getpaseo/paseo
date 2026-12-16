@@ -64,7 +64,7 @@ export interface AgentUpdatesService {
   includesLiveAgent(agent: ManagedAgent, subscriptionIds?: ReadonlySet<string>): Promise<boolean>;
   forwardLiveAgent(agent: ManagedAgent): Promise<void>;
   forwardStoredAgent(record: StoredAgentRecord): Promise<void>;
-  emitStoredRecord(record: StoredAgentRecord): Promise<AgentSnapshotPayload>;
+  emitStoredRecord(record: StoredAgentRecord): Promise<AgentSnapshotPayload | null>;
   removeAgent(agentId: string): Promise<void>;
   /** Await all currently queued agent update emissions so callers can order follow-up broadcasts after them. */
   flushPendingUpdates(): Promise<void>;
@@ -86,9 +86,8 @@ export interface AgentUpdatesServiceDeps {
   ): Promise<boolean>;
   emit(message: SessionOutboundMessage): void;
   enrichAgentPayload(payload: AgentSnapshotPayload): Promise<AgentSnapshotPayload>;
-  buildStoredAgentPayload(record: StoredAgentRecord): AgentSnapshotPayload;
   /** Resolve current live/stored payload when publishing a stored snapshot inside `liveAgentUpdateTails`. */
-  resolveLatestAgentPayload?(agentId: string): Promise<AgentSnapshotPayload | null>;
+  resolveLatestAgentPayload(agentId: string): Promise<AgentSnapshotPayload | null>;
   isProviderVisibleToClient(provider: string): boolean;
   buildProjectPlacementForWorkspaceId(workspaceId: string): Promise<ProjectPlacementPayload | null>;
   resolveWorkspacePlacement?(workspaceId: string): Promise<{
@@ -412,23 +411,14 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     }
   }
 
-  async function resolveStoredPayload(
-    record: StoredAgentRecord,
-  ): Promise<AgentSnapshotPayload | null> {
-    if (deps.resolveLatestAgentPayload) {
-      return deps.resolveLatestAgentPayload(record.id);
-    }
-    return deps.buildStoredAgentPayload(record);
-  }
-
-  async function emitStoredRecord(record: StoredAgentRecord): Promise<AgentSnapshotPayload> {
+  async function emitStoredRecord(record: StoredAgentRecord): Promise<AgentSnapshotPayload | null> {
     let emittedPayload: AgentSnapshotPayload | null = null;
     await enqueueAgentUpdate(record.id, async () => {
-      emittedPayload = await resolveStoredPayload(record);
+      emittedPayload = await deps.resolveLatestAgentPayload(record.id);
       if (!emittedPayload) return;
       await publishPayload(emittedPayload);
     });
-    return emittedPayload ?? deps.buildStoredAgentPayload(record);
+    return emittedPayload;
   }
 
   function triggerWorkspaceUpdate(workspaceId: string): Promise<void> {
@@ -461,11 +451,13 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     const previous = liveAgentUpdateTails.get(agentId) ?? Promise.resolve();
     const next = previous.catch(() => undefined).then(emitUpdate);
     liveAgentUpdateTails.set(agentId, next);
-    void next.finally(() => {
-      if (liveAgentUpdateTails.get(agentId) === next) {
-        liveAgentUpdateTails.delete(agentId);
-      }
-    });
+    void next
+      .finally(() => {
+        if (liveAgentUpdateTails.get(agentId) === next) {
+          liveAgentUpdateTails.delete(agentId);
+        }
+      })
+      .catch(() => undefined);
     return next;
   }
 
@@ -502,7 +494,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
   function forwardStoredAgent(record: StoredAgentRecord): Promise<void> {
     if (!hasSubscription() && !record.workspaceId) return Promise.resolve();
     return forwardWithWorkspaceUpdate(record.id, record.workspaceId, () =>
-      resolveStoredPayload(record),
+      deps.resolveLatestAgentPayload(record.id),
     );
   }
 

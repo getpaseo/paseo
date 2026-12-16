@@ -129,16 +129,12 @@ function buildHarness() {
       }
       return registeredPayload;
     },
-    buildStoredAgentPayload: (record) => {
-      const payload = payloadById.get(record.id);
-      if (!payload) {
-        throw new Error(`no payload registered for ${record.id}`);
-      }
-      return payload;
-    },
     resolveLatestAgentPayload: async (agentId) => {
       if (resolveLatestAgentPayloadOverride) {
         return resolveLatestAgentPayloadOverride(agentId);
+      }
+      if (buildAgentPayloadError) {
+        throw buildAgentPayloadError;
       }
       const payload = payloadById.get(agentId);
       if (!payload) {
@@ -508,7 +504,7 @@ describe("emitStoredRecord", () => {
 
     const payload = await h.service.emitStoredRecord(h.stored("a"));
 
-    expect(payload.id).toBe("a");
+    expect(payload?.id).toBe("a");
     expect(h.agentUpdates()).toEqual([
       { kind: "upsert", agent: expect.objectContaining({ id: "a" }), project: makeProject() },
     ]);
@@ -544,7 +540,7 @@ describe("emitStoredRecord", () => {
 
     const payload = await h.service.emitStoredRecord(h.stored("a"));
 
-    expect(payload.id).toBe("a");
+    expect(payload?.id).toBe("a");
     expect(h.agentUpdates()).toEqual([]);
   });
 });
@@ -886,7 +882,7 @@ test("keeps projectless agents matching workspace title or branch in live query 
   const service = createAgentUpdatesService({
     emit: (message) => emitted.push(message),
     enrichAgentPayload: async (value) => value,
-    buildStoredAgentPayload: () => payload,
+    resolveLatestAgentPayload: async () => payload,
     isProviderVisibleToClient: () => true,
     buildProjectPlacementForWorkspaceId: async () => null,
     resolveWorkspacePlacement: async (workspaceId) =>
@@ -997,7 +993,7 @@ test("emitStoredRecord resolves latest state inside liveAgentUpdateTails and nev
   slowQueued.resolve(unarchivedPayload);
   const [_, returnedPayload] = await Promise.all([inFlight, staleArchiveEmit]);
 
-  expect(returnedPayload.archivedAt).toBeNull();
+  expect(returnedPayload?.archivedAt).toBeNull();
   expect(h.agentUpdates()).toEqual([
     { kind: "upsert", agent: unarchivedPayload, project: makeProject() },
     { kind: "upsert", agent: unarchivedPayload, project: makeProject() },
@@ -1037,4 +1033,24 @@ test("forwardStoredAgent resolves latest state inside liveAgentUpdateTails and e
   await Promise.all([inFlight, staleForwardStored]);
 
   expect(h.agentUpdates()).toEqual([{ kind: "remove", agentId: "a" }]);
+});
+
+test("emitStoredRecord rejects caller without triggering an unhandledRejection on queue cleanup", async () => {
+  const h = buildHarness();
+  h.setResolveLatestAgentPayload(async () => {
+    throw new Error("storage read failed");
+  });
+
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    await expect(h.service.emitStoredRecord(h.stored("a"))).rejects.toThrow("storage read failed");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
 });
