@@ -153,8 +153,8 @@ export const ar: TranslationResources = {
   },
   composer: {
     placeholders: {
-      desktop: "أرسل رسالة إلى الوكيل أو ضع علامة على @files أو استخدم /commands و /skills",
-      mobile: "الرسالة، @files ، /commands",
+      desktop: "صِف الفيديو الذي تريد إنشاءه، وحدد @files، أو استخدم /commands",
+      mobile: "صِف الفيديو، @files، /commands",
       fallback: "رسالة...",
       terminal: "Prompt",
     },

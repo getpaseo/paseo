@@ -153,8 +153,8 @@ export const zhCN: TranslationResources = {
   },
   composer: {
     placeholders: {
-      desktop: "给 Agent 发消息，标记 @files，或使用 /commands 和 /skills",
-      mobile: "发消息，@files，/commands",
+      desktop: "描述你想生成的视频，标记 @files，或使用 /commands",
+      mobile: "描述视频，@files，/commands",
       fallback: "输入消息...",
       terminal: "Prompt",
     },

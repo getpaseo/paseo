@@ -155,8 +155,8 @@ export const fr: TranslationResources = {
   },
   composer: {
     placeholders: {
-      desktop: "Écrivez à l’agent, mentionnez des @fichiers ou utilisez les /commandes et /skills",
-      mobile: "Message, @fichiers, /commandes",
+      desktop: "Décrivez la vidéo à créer, identifiez des @files ou utilisez /commands",
+      mobile: "Décrivez la vidéo, @files, /commands",
       fallback: "Message…",
       terminal: "Prompt",
     },

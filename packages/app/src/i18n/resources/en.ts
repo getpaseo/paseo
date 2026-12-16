@@ -151,8 +151,8 @@ export const en = {
   },
   composer: {
     placeholders: {
-      desktop: "Message the agent, tag @files, or use /commands and /skills",
-      mobile: "Message, @files, /commands",
+      desktop: "Describe the video to create, tag @files, or use /commands",
+      mobile: "Describe video, @files, /commands",
       fallback: "Message...",
       terminal: "Prompt",
     },

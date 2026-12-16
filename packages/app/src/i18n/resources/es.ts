@@ -154,8 +154,8 @@ export const es: TranslationResources = {
   },
   composer: {
     placeholders: {
-      desktop: "Envíe un mensaje al agente, etiquete@fileso use/commandsy/skills",
-      mobile: "Mensaje,@files,/commands",
+      desktop: "Describe el video que quieres crear, etiqueta @files o usa /commands",
+      mobile: "Describe el video, @files, /commands",
       fallback: "Mensaje...",
       terminal: "Prompt",
     },

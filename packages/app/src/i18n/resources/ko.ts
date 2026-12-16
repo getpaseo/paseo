@@ -153,8 +153,8 @@ export const ko: TranslationResources = {
   },
   composer: {
     placeholders: {
-      desktop: "에이전트에게 메시지를 보내거나 @files 태그, /commands, /skills를 사용하세요",
-      mobile: "메시지, @files, /commands",
+      desktop: "만들 동영상을 설명하고 @files를 태그하거나 /commands를 사용하세요",
+      mobile: "동영상 설명, @files, /commands",
       fallback: "메시지...",
       terminal: "프롬프트 입력",
     },

@@ -154,8 +154,8 @@ export const ptBR: TranslationResources = {
   },
   composer: {
     placeholders: {
-      desktop: "Envie uma mensagem ao agente, marque @files ou use /commands e /skills",
-      mobile: "Mensagem, @files, /commands",
+      desktop: "Descreva o vídeo que deseja criar, marque @files ou use /commands",
+      mobile: "Descreva o vídeo, @files, /commands",
       fallback: "Mensagem...",
       terminal: "Prompt",
     },

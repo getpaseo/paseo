@@ -431,7 +431,7 @@ describe("translation resources", () => {
 
   it("includes composer and agent workflow keys for the Batch 2 migration", () => {
     expect(en.composer.placeholders.desktop).toBe(
-      "Message the agent, tag @files, or use /commands and /skills",
+      "Describe the video to create, tag @files, or use /commands",
     );
     expect(en.composer.input.addAttachment).toBe("Add attachment");
     expect(en.composer.input.sendMessage).toBe("Send message");
@@ -451,6 +451,18 @@ describe("translation resources", () => {
     expect(en.agentPanel.unavailable.selectedHost).toBe("Selected host");
     expect(en.agentPanel.states.notFound).toBe("Agent not found");
     expect(en.panels.draft.newAgent).toBe("New Agent");
+  });
+
+  it("describes the built-in video workflow without skills in composer placeholders", () => {
+    const locales = [ar, en, es, fr, ja, ko, ptBR, ru, zhCN];
+    for (const resource of locales) {
+      const { desktop, mobile } = resource.composer.placeholders;
+      expect(desktop).toContain("@files");
+      expect(desktop).toContain("/commands");
+      expect(mobile).toContain("@files");
+      expect(mobile).toContain("/commands");
+      expect(`${desktop} ${mobile}`).not.toMatch(/\/skills|skills?|スキル|스킬|habilidade|مهارات/i);
+    }
   });
 
   it("includes Settings expansion keys for the Batch 3A migration", () => {

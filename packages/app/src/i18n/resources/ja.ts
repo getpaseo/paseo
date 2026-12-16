@@ -154,8 +154,8 @@ export const ja: TranslationResources = {
   },
   composer: {
     placeholders: {
-      desktop: "エージェントにメッセージ、@ファイル、/コマンドや/スキルを入力",
-      mobile: "メッセージ、@ファイル、/コマンド",
+      desktop: "作成する動画を説明し、@files を指定するか /commands を使用",
+      mobile: "動画を説明、@files、/commands",
       fallback: "メッセージ...",
       terminal: "Prompt",
     },

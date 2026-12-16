@@ -154,8 +154,8 @@ export const ru: TranslationResources = {
   },
   composer: {
     placeholders: {
-      desktop: "Напишите агенту сообщение, отметьте @files или используйте /commands и /skills.",
-      mobile: "Сообщение,@files,/commands",
+      desktop: "Опишите видео для создания, отметьте @files или используйте /commands.",
+      mobile: "Опишите видео, @files, /commands",
       fallback: "Сообщение...",
       terminal: "Prompt",
     },
