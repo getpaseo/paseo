@@ -34,3 +34,45 @@ test("browser bundles survive a fresh store and remain isolated by host", async 
     await second.replace([]);
   }
 });
+
+test("a returning open reuses verified bundles on a page without Web Crypto (plain http)", async () => {
+  const clientBundle = "insecure origin bundle ✓ ".repeat(40_000);
+  const entry = {
+    id: "plain-http-plugin",
+    clientBundle,
+    clientBundleHash: await sha256(clientBundle),
+  };
+  const tampered = {
+    id: "tampered-plugin",
+    clientBundle: "original",
+    clientBundleHash: await sha256("original"),
+  };
+  const store = createHostPluginClientBundleStore("bundle-test-host-insecure");
+  await store.replace([entry, tampered]);
+  // A page served over plain http is not a secure context: `crypto.subtle` is undefined there.
+  Object.defineProperty(globalThis.crypto, "subtle", { value: undefined, configurable: true });
+  try {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("paseo-plugin-client-bundles", 1);
+      request.addEventListener("success", () => resolve(request.result));
+      request.addEventListener("error", () => reject(request.error));
+    });
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction("bundles", "readwrite");
+      transaction
+        .objectStore("bundles")
+        .put(
+          "changed",
+          `bundle-test-host-insecure/tampered-plugin.${tampered.clientBundleHash}.js`,
+        );
+      transaction.addEventListener("complete", () => resolve());
+      transaction.addEventListener("error", () => reject(transaction.error));
+    });
+    expect(await createHostPluginClientBundleStore("bundle-test-host-insecure").load()).toEqual([
+      entry,
+    ]);
+  } finally {
+    delete (globalThis.crypto as { subtle?: unknown }).subtle;
+    await store.replace([]);
+  }
+});
