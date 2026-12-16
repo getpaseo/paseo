@@ -5,6 +5,10 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { expect, metroTest as test } from "../support/fixtures";
 import {
+  expectChatHistoryAttachment,
+  forkMostRecentAssistantTurnToNewTab,
+} from "../support/helpers/assistant-fork";
+import {
   attachComposerTestImage,
   expectComposerDraft,
   expectComposerEditable,
@@ -90,11 +94,23 @@ test("a first prompt the host loses in a crash goes back to the new session's co
         timeout: 30_000,
       });
 
+      const agentTabs = page.locator('[data-testid^="workspace-tab-agent_"]');
+      const visibleUserMessages = page.getByTestId("user-message").filter({ visible: true });
+
+      await test.step("a second draft carries the chat of a first agent", async () => {
+        await submitMessage(page, "Hello");
+        await expect(
+          page.getByTestId("assistant-message").filter({ hasText: "ok:Hello" }),
+        ).toBeVisible({ timeout: 60_000 });
+        await forkMostRecentAssistantTurnToNewTab(page);
+        await expectChatHistoryAttachment(page);
+      });
+
       await test.step("the session shows while its provider is still starting", async () => {
         await rm(providerStarts);
         await attachComposerTestImage(page);
         await submitMessage(page, PROMPT);
-        await expect(page.locator('[data-testid^="workspace-tab-agent_"]').first()).toBeVisible();
+        await expect(agentTabs).toHaveCount(2);
         await expectComposerEditable(page);
         await expect(page.getByTestId("user-message").filter({ hasText: PROMPT })).toBeVisible();
       });
@@ -104,22 +120,37 @@ test("a first prompt the host loses in a crash goes back to the new session's co
         await writeFile(providerStarts, "");
       });
 
-      await test.step("the prompt and its image are back in the composer, and the app says so", async () => {
+      await test.step("the prompt, its image and its chat history are back in the composer, and the app says so", async () => {
         await expect(page.getByText("It is back in the composer.")).toBeVisible({
           timeout: 75_000,
         });
         await expectComposerDraft(page, PROMPT);
         await expect(page.getByTestId("composer-image-attachment-pill")).toBeVisible();
-        await expect(page.getByTestId("user-message")).toHaveCount(0);
+        await expectChatHistoryAttachment(page);
+        await expect(visibleUserMessages).toHaveCount(0);
         await page.screenshot({ path: testInfo.outputPath("restored.png") });
       });
 
-      await test.step("sending it again runs it once", async () => {
+      await test.step("the first agent's composer does not offer that chat history", async () => {
+        const chatHistory = page
+          .getByRole("button", { name: "Open chat history attachment" })
+          .filter({ visible: true });
+        await agentTabs.first().click();
+        await expect(visibleUserMessages.filter({ hasText: "Hello" })).toBeVisible();
+        await expect(chatHistory).toHaveCount(0);
+        await agentTabs.last().click();
+        await expect(chatHistory).toHaveCount(1);
+      });
+
+      await test.step("sending it again runs it once, with the chat history", async () => {
         await submitMessage(page, PROMPT);
         await expect(
-          page.getByTestId("assistant-message").filter({ hasText: `ok:${PROMPT}` }),
+          page
+            .getByTestId("assistant-message")
+            .filter({ visible: true, hasText: "[User] Hello" })
+            .filter({ hasText: PROMPT }),
         ).toBeVisible({ timeout: 60_000 });
-        await expect(page.getByTestId("user-message")).toHaveCount(1);
+        await expect(visibleUserMessages).toHaveCount(1);
       });
     } finally {
       await client.close();

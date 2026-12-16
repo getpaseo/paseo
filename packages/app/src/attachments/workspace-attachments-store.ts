@@ -67,6 +67,15 @@ export function buildDraftWorkspaceAttachmentScopeKey(draftId: string): string {
   return ["workspace-attachments", `draft=${encodeScopePart(draftId)}`].join(":");
 }
 
+/** Context that only this agent's composer offers, unlike the scope its whole workspace shares. */
+export function buildAgentAttachmentScopeKey(input: { serverId: string; agentId: string }): string {
+  return [
+    "workspace-attachments",
+    `server=${encodeScopePart(input.serverId)}`,
+    `agent=${encodeScopePart(input.agentId)}`,
+  ].join(":");
+}
+
 function areWorkspaceAttachmentsEqual(
   left: readonly WorkspaceComposerAttachment[],
   right: readonly WorkspaceComposerAttachment[],

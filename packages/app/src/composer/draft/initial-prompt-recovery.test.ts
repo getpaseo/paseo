@@ -3,6 +3,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import type { ComposerAttachment } from "@/attachments/types";
 import {
+  buildAgentAttachmentScopeKey,
   resetWorkspaceAttachmentsStore,
   useWorkspaceAttachmentsStore,
 } from "@/attachments/workspace-attachments-store";
@@ -30,7 +31,6 @@ const image: ComposerAttachment = {
   },
 };
 
-const workspaceAttachmentScopeKey = "workspace-scope";
 const chatHistory: ComposerAttachment = {
   kind: "chat_history",
   id: "history-1",
@@ -94,7 +94,6 @@ function recover(
     creation: { result },
     serverId,
     agentId,
-    workspaceAttachmentScopeKey,
     prompt: { clientMessageId, ...prompt },
   });
 }
@@ -150,9 +149,10 @@ describe("recoverInitialPrompt", () => {
   it("puts back the context a prompt without text was made of", async () => {
     await recover(hostWithPrompts([]), undefined, { text: "", attachments: [chatHistory, review] });
 
-    expect(
-      useWorkspaceAttachmentsStore.getState().attachmentsByScope[workspaceAttachmentScopeKey],
-    ).toEqual([chatHistory]);
+    // Only this agent's scope: its workspace shares the other one with every agent in it.
+    expect(useWorkspaceAttachmentsStore.getState().attachmentsByScope).toEqual({
+      [buildAgentAttachmentScopeKey({ serverId, agentId })]: [chatHistory],
+    });
     expect(getReviewDraftComments("review-1")).toEqual([expect.objectContaining(reviewComment)]);
   });
 

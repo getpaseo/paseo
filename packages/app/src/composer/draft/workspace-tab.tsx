@@ -507,7 +507,6 @@ export function WorkspaceDraftComposer({
             creation,
             serverId,
             agentId: agent.id,
-            workspaceAttachmentScopeKey,
             prompt: {
               clientMessageId: attempt.clientMessageId,
               text: attempt.text,

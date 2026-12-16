@@ -1,6 +1,9 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ComposerAttachment } from "@/attachments/types";
-import { useWorkspaceAttachmentsStore } from "@/attachments/workspace-attachments-store";
+import {
+  buildAgentAttachmentScopeKey,
+  useWorkspaceAttachmentsStore,
+} from "@/attachments/workspace-attachments-store";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import type { AgentCreation } from "@/composer/draft/create-agent-request";
 import { retainComposerAttachments, whenDraftSubmissionsSettle } from "@/composer/submit";
@@ -14,8 +17,6 @@ interface InitialPromptRecoveryInput {
   creation: Pick<AgentCreation, "result">;
   serverId: string;
   agentId: string;
-  /** Where the agent's composer reads its context attachments from. */
-  workspaceAttachmentScopeKey: string;
   prompt: { clientMessageId: string; text: string; attachments: readonly ComposerAttachment[] };
 }
 
@@ -43,7 +44,7 @@ export async function recoverInitialPrompt(input: InitialPromptRecoveryInput): P
     await whenDraftSubmissionsSettle(draftKey);
     withdrawCreatedAgentMessageSubmission(serverId, agentId, prompt.clientMessageId);
     restoreDraft(draftKey, prompt);
-    restoreWorkspaceContext(input.workspaceAttachmentScopeKey, prompt.attachments);
+    restoreContext(buildAgentAttachmentScopeKey({ serverId, agentId }), prompt.attachments);
     return true;
   } finally {
     release();
@@ -86,11 +87,12 @@ function restoreDraft(draftKey: string, prompt: InitialPromptRecoveryInput["prom
   });
 }
 
-/** Context attachments live beside the draft: reviews as comments, the rest in the workspace. */
-function restoreWorkspaceContext(
-  scopeKey: string,
-  attachments: readonly ComposerAttachment[],
-): void {
+/**
+ * Context attachments live beside the draft. Review comments go back to the workspace's review,
+ * which every agent there shares. The rest goes to this agent alone: the diff pane overwrites the
+ * workspace's scope, and another agent there would send it.
+ */
+function restoreContext(scopeKey: string, attachments: readonly ComposerAttachment[]): void {
   for (const attachment of attachments) {
     if (!composerWorkspaceAttachment.is(attachment)) continue;
     if (attachment.kind !== "review") {
