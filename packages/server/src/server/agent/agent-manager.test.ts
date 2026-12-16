@@ -81,6 +81,7 @@ import type {
   AgentTimelineItem,
   ImportProviderSessionInput,
   ImportProviderSessionContext,
+  McpServerConfig,
   ResolveAgentDefaultModeInput,
 } from "./agent-sdk-types.js";
 import type { PaseoToolCatalog } from "./tools/types.js";
@@ -2866,6 +2867,81 @@ test("does not persist an initializing session after shutdown closes it", async 
       agents: [],
       record: { lastStatus: "closed" },
     });
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("removes only the removed plugin's saved MCP servers", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-plugin-mcp-cleanup-test-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: {}, registry: storage, logger });
+  const installDirectory = join(
+    workdir,
+    "plugins",
+    "context-mode",
+    "install-id",
+    "node_modules",
+    "context-mode",
+  );
+  const userServer: McpServerConfig = {
+    type: "stdio",
+    command: "/opt/user/bin/user-mcp",
+    args: ["--serve"],
+  };
+  const siblingServer: McpServerConfig = {
+    type: "stdio",
+    command: `${installDirectory}-legacy/bin/mcp.js`,
+  };
+  const pluginArgServer: McpServerConfig = {
+    type: "stdio",
+    command: "node",
+    args: [join(installDirectory, "cli.bundle.mjs")],
+  };
+  const pluginCommandServer: McpServerConfig = {
+    type: "stdio",
+    command: join(installDirectory, "bin", "mcp-server"),
+  };
+  const timestamp = "2026-12-14T00:00:00.000Z";
+  const storedRecord = (
+    id: string,
+    mcpServers: Record<string, McpServerConfig>,
+  ): StoredAgentRecord => ({
+    id,
+    provider: "codex",
+    cwd: workdir,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    labels: {},
+    metadata: {},
+    lastStatus: "closed",
+    config: { mcpServers },
+    persistence: { provider: "codex", sessionId: `session-${id}`, metadata: { mcpServers } },
+  });
+  const keep = { "user-mcp": userServer, sibling: siblingServer };
+  const withPlugin = "00000000-0000-4000-8000-0000000000a1";
+  const pluginOnly = "00000000-0000-4000-8000-0000000000a2";
+  try {
+    await storage.upsert(storedRecord(withPlugin, { plugin: pluginArgServer, ...keep }));
+    await storage.upsert(storedRecord(pluginOnly, { plugin: pluginCommandServer }));
+
+    await manager.removePluginMcpServers(installDirectory);
+
+    const first = await storage.get(withPlugin);
+    expect({
+      config: first?.config?.mcpServers,
+      persistence: first?.persistence?.metadata?.mcpServers,
+    }).toEqual({ config: keep, persistence: keep });
+    const second = await storage.get(pluginOnly);
+    expect({
+      config: second?.config?.mcpServers,
+      metadata: second?.persistence?.metadata,
+    }).toEqual({ config: undefined, metadata: {} });
+
+    const reloaded = new AgentStorage(join(workdir, "agents"), logger);
+    await reloaded.initialize();
+    expect((await reloaded.get(withPlugin))?.config?.mcpServers).toEqual(keep);
+    expect((await reloaded.get(pluginOnly))?.config?.mcpServers).toBeUndefined();
   } finally {
     rmSync(workdir, { recursive: true, force: true });
   }

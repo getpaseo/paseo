@@ -19,7 +19,7 @@ import type {
   PluginSessionOpenRequest,
 } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
-import { basename, resolve } from "node:path";
+import { basename, isAbsolute, resolve, sep } from "node:path";
 import { stat } from "node:fs/promises";
 import {
   AGENT_LIFECYCLE_STATUSES,
@@ -63,6 +63,7 @@ import {
   type AgentRunResult,
   type AgentSession,
   type AgentSessionConfig,
+  type McpServerConfig,
   type SteerResult,
   type AgentStreamEvent,
   type AgentTimelineItem,
@@ -3698,6 +3699,62 @@ export class AgentManager {
   /** Whether the timeline holds the agent's history, so reads need no provider session. */
   async hasStoredHistory(agentId: string): Promise<boolean> {
     return (await this.timeline.describe({ agentId })) !== null;
+  }
+
+  /**
+   * Drops the MCP servers a removed plugin installed into saved agent configs: an entry belongs
+   * to the plugin when its command or an argument is a path inside its installation directory.
+   * Entries the user configured elsewhere stay; one failed write does not stop the others.
+   */
+  async removePluginMcpServers(installDirectory: string): Promise<void> {
+    const directory = resolve(installDirectory);
+    const isPluginPath = (value: string): boolean => {
+      if (!isAbsolute(value)) return false;
+      const candidate = resolve(value);
+      return candidate === directory || candidate.startsWith(`${directory}${sep}`);
+    };
+    const isPluginServer = (server: McpServerConfig): boolean =>
+      server.type === "stdio" &&
+      [server.command, ...(server.args ?? [])].some((value) => isPluginPath(value));
+    const withoutPluginServers = (servers: Record<string, McpServerConfig> | null | undefined) => {
+      const entries = Object.entries(servers ?? {});
+      const kept = entries.filter(([, server]) => !isPluginServer(server));
+      return {
+        changed: kept.length < entries.length,
+        servers: kept.length > 0 ? Object.fromEntries(kept) : undefined,
+      };
+    };
+    const registry = this.requireRegistry();
+    for (const record of await registry.listAll()) {
+      const configServers = withoutPluginServers(record.config?.mcpServers);
+      const metadataServers = withoutPluginServers(
+        record.persistence?.metadata?.mcpServers as Record<string, McpServerConfig> | undefined,
+      );
+      if (!configServers.changed && !metadataServers.changed) continue;
+      let config = record.config;
+      if (configServers.changed && config) {
+        const { mcpServers: _dropped, ...rest } = config;
+        config = {
+          ...rest,
+          ...(configServers.servers ? { mcpServers: configServers.servers } : {}),
+        };
+      }
+      let persistence = record.persistence;
+      if (metadataServers.changed && persistence) {
+        const metadata = { ...persistence.metadata };
+        if (metadataServers.servers) metadata.mcpServers = metadataServers.servers;
+        else delete metadata.mcpServers;
+        persistence = { ...persistence, metadata };
+      }
+      await registry
+        .upsert({ ...record, config, persistence })
+        .catch((error) =>
+          this.logger.warn(
+            { err: error, agentId: record.id },
+            "Failed to drop a removed plugin's MCP servers from a saved session",
+          ),
+        );
+    }
   }
 
   /** Validates a reload's launch before it closes the running session. */
