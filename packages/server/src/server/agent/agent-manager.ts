@@ -602,6 +602,7 @@ interface AgentManagerRescueTimeouts {
 }
 
 interface ProviderEnabledFlag {
+  nativeSessionStoreKey?: AgentClient["nativeSessionStoreKey"];
   enabled: boolean;
   derivedFromProviderId?: string | null;
 }
@@ -1542,16 +1543,19 @@ export class AgentManager {
 
     this.clients.clear();
     this.sessionStoreProviders.clear();
-    const stores = new Map<string, AgentProvider[]>();
     for (const [provider, client] of Object.entries(input.clients)) {
-      if (client) {
-        this.clients.set(provider, client);
-        const key = client.nativeSessionStoreKey?.();
-        if (!key) continue;
-        const group = stores.get(key) ?? [];
-        group.push(provider);
-        stores.set(key, group);
-      }
+      if (client) this.clients.set(provider, client);
+    }
+    // Disabling a profile removes its client, but its unarchived agents still own threads.
+    const stores = new Map<string, AgentProvider[]>();
+    for (const provider of this.getConfiguredProviderIds()) {
+      const key =
+        this.clients.get(provider)?.nativeSessionStoreKey?.() ??
+        this.providerDefinitions.get(provider)?.nativeSessionStoreKey?.();
+      if (!key) continue;
+      const group = stores.get(key) ?? [];
+      group.push(provider);
+      stores.set(key, group);
     }
     for (const group of stores.values()) {
       // The first id represents this store for import filtering and serialization.
