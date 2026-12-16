@@ -2,7 +2,7 @@ import { ChildProcess } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { ClaudeAgentClient } from "./agent.js";
@@ -38,6 +38,21 @@ describe("getClaudeContextWindowMaxTokens", () => {
 });
 
 const createdClaudeConfigDirs: string[] = [];
+// Keeps `~/.claude/settings.json` on the developer's machine out of every provider this file builds.
+const isolatedConfigDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-isolated-"));
+const previousConfigDir = process.env.CLAUDE_CONFIG_DIR;
+if (previousConfigDir === undefined) {
+  process.env.CLAUDE_CONFIG_DIR = isolatedConfigDir;
+}
+
+afterAll(async () => {
+  if (previousConfigDir === undefined) {
+    delete process.env.CLAUDE_CONFIG_DIR;
+  } else {
+    process.env.CLAUDE_CONFIG_DIR = previousConfigDir;
+  }
+  await fs.rm(isolatedConfigDir, { recursive: true, force: true });
+});
 
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -1152,6 +1167,84 @@ describe("Claude model discovery process", () => {
     expect(models).toEqual(advertised);
     expect(closed).toBe(true);
     await expect(promptEnded).resolves.toEqual({ done: true, value: undefined });
+  });
+
+  it("passes discovery env through to the SDK query without loading setting sources", async () => {
+    let captured: Record<string, string | undefined> | undefined;
+    await discoverClaudeModels(
+      {
+        resolveBinary: async () => "/claude",
+        env: { CLAUDE_CONFIG_DIR: "/provider-config", ANTHROPIC_AUTH_TOKEN: "token" },
+      },
+      (input) => {
+        captured = input.options.env as Record<string, string | undefined>;
+        expect(input.options.settingSources).toEqual([]);
+        return {
+          supportedModels: async () => [],
+          close: () => undefined,
+        };
+      },
+    );
+    expect(captured).toMatchObject({
+      CLAUDE_CONFIG_DIR: "/provider-config",
+      ANTHROPIC_AUTH_TOKEN: "token",
+    });
+  });
+
+  it("forwards settings.json env into the provider's discovery launch", async () => {
+    const daemonConfigDir = await createClaudeConfigDir({ env: {} });
+    const configDir = await createClaudeConfigDir({
+      env: {
+        ANTHROPIC_BASE_URL: "https://ccswitch.example",
+        ANTHROPIC_AUTH_TOKEN: "ccswitch-token",
+        ANTHROPIC_DEFAULT_OPUS_MODEL: "glm-5.2",
+      },
+    });
+    // Model discovery picks its settings.json through the provider's env, which carries the
+    // provider's own CLAUDE_CONFIG_DIR. Process vars are stubbed so a shell that exports them
+    // cannot mask the file.
+    vi.stubEnv("CLAUDE_CONFIG_DIR", daemonConfigDir);
+    vi.stubEnv("ANTHROPIC_BASE_URL", "https://process.example");
+    vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "process-token");
+    vi.stubEnv("ANTHROPIC_DEFAULT_OPUS_MODEL", "process-model");
+    let captured: Record<string, string> | undefined;
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      resolveBinary: async () => "/claude",
+      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
+      discoverModels: async (options) => {
+        captured = options.settingsEnv;
+        return [];
+      },
+    });
+    await client.fetchCatalog({ scope: "workspace", cwd: os.tmpdir() });
+    expect(captured).toEqual({
+      ANTHROPIC_BASE_URL: "https://ccswitch.example",
+      ANTHROPIC_AUTH_TOKEN: "ccswitch-token",
+      ANTHROPIC_DEFAULT_OPUS_MODEL: "glm-5.2",
+    });
+  });
+
+  it("lets the discovery launch override settings.json env", async () => {
+    const configDir = await createClaudeConfigDir({
+      env: { ANTHROPIC_BASE_URL: "https://ccswitch.example", ANTHROPIC_AUTH_TOKEN: "cc-token" },
+    });
+    let captured: Record<string, string | undefined> | undefined;
+    await discoverClaudeModels(
+      {
+        resolveBinary: async () => "/claude",
+        env: { CLAUDE_CONFIG_DIR: configDir },
+        settingsEnv: {
+          ANTHROPIC_BASE_URL: "https://ccswitch.example",
+          ANTHROPIC_AUTH_TOKEN: "settings-token",
+        },
+      },
+      (input) => {
+        captured = input.options.env as Record<string, string | undefined>;
+        return { supportedModels: async () => [], close: () => undefined };
+      },
+    );
+    expect(captured).toMatchObject({ ANTHROPIC_AUTH_TOKEN: "settings-token" });
   });
 
   it("times out and closes an unresponsive discovery process", async () => {

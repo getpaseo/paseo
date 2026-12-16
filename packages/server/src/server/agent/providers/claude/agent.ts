@@ -109,6 +109,7 @@ import {
 } from "./rewind.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
 import { claudeConfigDir, claudeProjectDirSync, claudeTranscriptPath } from "./project-dir.js";
+import { readClaudeSettingsEnv } from "./settings-env.js";
 import {
   compareWithLatestRelease,
   fetchHomebrewCaskVersion,
@@ -190,7 +191,8 @@ import { composeSystemPromptParts } from "../../system-prompt.js";
 const fsPromises = promises;
 // Paseo Video runs on its own built-in Studio instructions. Loading no filesystem settings keeps
 // Claude Code from reading the host's ~/.claude skills, CLAUDE.md files, plugins, and settings, so
-// a skill installed outside Paseo never reaches the agent.
+// a skill installed outside Paseo never reaches the agent. That also drops the `env` block
+// `ccswitch` writes there, so `readClaudeSettingsEnv` forwards that block as process env instead.
 const CLAUDE_SETTING_SOURCES: NonNullable<ClaudeOptions["settingSources"]> = [];
 
 const CLAUDE_SDK_MCP_INITIALIZE_VERSION_ERROR_RE =
@@ -1900,10 +1902,10 @@ export class ClaudeAgentClient implements AgentClient {
       : async (launch) => parseReportedClaudeVersion(await probeClaudeLaunchVersion(launch));
     this.lookupLatestRelease =
       options.lookupLatestRelease ??
-      ((input) =>
+      (async (input) =>
         lookupLatestClaudeRelease({
           ...input,
-          configDir: claudeConfigDir(this.buildProviderEnv()),
+          configDir: claudeConfigDir(await this.buildProviderEnv()),
         }));
     this.rewindSdk = options.rewindSdk ?? realClaudeRewindSdk;
   }
@@ -1992,15 +1994,20 @@ export class ClaudeAgentClient implements AgentClient {
       this.logger.warn({ err: error }, "Failed to resolve Claude Code version for model catalog");
     }
     this.version = Promise.resolve(claudeCodeVersion);
-    const env = this.buildProviderEnv();
+    const env = await this.buildProviderEnv();
     let discoveredModelIds = new Set<string>();
     let incomplete = false;
     try {
+      const settingsEnv = await readClaudeSettingsEnv({
+        ...process.env,
+        ...this.runtimeSettings?.env,
+      });
       const advertisedModels = await runProviderRefreshActivity(context, "models", () =>
         this.discoverModels({
           resolveBinary: this.resolveBinary,
           runtimeSettings: this.runtimeSettings,
           env,
+          settingsEnv,
           signal: context?.signal,
         }),
       );
@@ -2038,18 +2045,27 @@ export class ClaudeAgentClient implements AgentClient {
   }
 
   async resolveDefaultModeId({ env: launchEnv }: ResolveAgentDefaultModeInput): Promise<string> {
-    return claudeDefaultMode(this.buildProviderEnv(launchEnv));
+    return claudeDefaultMode(await this.buildProviderEnv(launchEnv));
   }
 
   async resolveUsageLaunch() {
-    return buildProviderUsageLaunch("claude", this.runtimeSettings, this.buildProviderEnv());
+    return buildProviderUsageLaunch("claude", this.runtimeSettings, await this.buildProviderEnv());
   }
 
-  private buildProviderEnv(launchEnv?: Record<string, string>): Record<string, string> {
+  private async buildProviderEnv(
+    launchEnv?: Record<string, string>,
+  ): Promise<Record<string, string>> {
     return createProviderEnv({
       baseEnv: process.env,
       runtimeSettings: this.runtimeSettings,
-      overlays: [launchEnv],
+      overlays: [
+        await readClaudeSettingsEnv({
+          ...process.env,
+          // A provider-level config dir override also moves which settings.json Paseo reads.
+          ...(launchEnv?.CLAUDE_CONFIG_DIR ? launchEnv : this.runtimeSettings?.env),
+        }),
+        launchEnv,
+      ],
     });
   }
 
@@ -2083,7 +2099,7 @@ export class ClaudeAgentClient implements AgentClient {
     const deadline = AbortSignal.timeout(45_000);
     const signal = options?.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
     signal.throwIfAborted();
-    const configDir = claudeConfigDir(this.buildProviderEnv());
+    const configDir = claudeConfigDir(await this.buildProviderEnv());
     const sessionsRoot = options?.cwd
       ? claudeProjectDirSync(options.cwd, { configDir })
       : path.join(configDir, "projects");
@@ -2154,7 +2170,7 @@ export class ClaudeAgentClient implements AgentClient {
     const renamedTitle = await readClaudeRenamedSessionTitle({
       cwd: input.cwd,
       sessionId: input.providerHandleId,
-      configDir: claudeConfigDir(this.buildProviderEnv(context.launchContext?.env)),
+      configDir: claudeConfigDir(await this.buildProviderEnv(context.launchContext?.env)),
     });
     return importSessionFromPersistence({
       provider: "claude",
@@ -2816,7 +2832,12 @@ class ClaudeAgentSession implements AgentSession {
     this.agentId = options.agentId;
     this.defaults = options.defaults;
     this.runtimeSettings = options.runtimeSettings;
-    this.harnessEnvironment = this.buildSdkEnv();
+    // Built once so `usageSession()` and history paths never wait on the file system.
+    this.harnessEnvironment = createProviderEnv({
+      baseEnv: process.env,
+      runtimeSettings: this.runtimeSettings,
+      overlays: [this.runtimeSettings?.env, this.launchEnv],
+    });
     this.persistSession = options.persistSession;
     this.logger = options.logger.child({ agentId: this.agentId });
     this.queryFactory = options.queryFactory;
@@ -4462,11 +4483,16 @@ class ClaudeAgentSession implements AgentSession {
     };
   }
 
-  private buildSdkEnv() {
+  private async buildSdkEnv() {
     return createProviderEnv({
       baseEnv: process.env,
       runtimeSettings: this.runtimeSettings,
       overlays: [
+        await readClaudeSettingsEnv({
+          ...process.env,
+          ...(this.launchEnv?.CLAUDE_CONFIG_DIR ? this.launchEnv : this.runtimeSettings?.env),
+        }),
+        this.runtimeSettings?.env,
         this.launchEnv,
         // Makes the CLI announce session_state_changed, whose "idle" is the safety net that closes
         // an autonomous turn (see consumeSessionStateChange).
@@ -4487,7 +4513,9 @@ class ClaudeAgentSession implements AgentSession {
     } = this.config.providerOptions;
     const providerOptions = applyClaudeToolPolicy(sdkProviderOptions, this.config.toolPolicy);
     const settingsOptions = await this.buildSettingsOptions(providerOptions);
-    const sdkEnv = this.harnessEnvironment;
+    // Rebuilt every launch so a `ccswitch` provider switch in `settings.json` reaches the next
+    // turn without a daemon restart.
+    const sdkEnv = await this.buildSdkEnv();
 
     const claudeBinary = await this.resolveBinary();
     this.logger.debug(

@@ -14,6 +14,11 @@ interface ClaudeModelDiscoveryOptions {
   resolveBinary: () => Promise<string>;
   runtimeSettings?: ProviderRuntimeSettings;
   env: NodeJS.ProcessEnv;
+  /**
+   * The `env` block of the provider's `settings.json`. `env` carries no setting sources, so the
+   * CLI picks its provider switch from here instead.
+   */
+  settingsEnv?: Record<string, string>;
   signal?: AbortSignal;
 }
 
@@ -66,13 +71,13 @@ export async function discoverClaudeModels(
         options: {
           pathToClaudeCodeExecutable: binary,
           cwd: os.homedir(),
-          env: options.env,
+          env: { ...options.env, ...options.settingsEnv },
           persistSession: false,
           tools: [],
           mcpServers: {},
           strictMcpConfig: true,
           // No filesystem settings, like a session: discovery signs in, it does not read the host's
-          // skills or settings.
+          // skills or settings. The `env` block it needs arrives through `env` instead.
           settingSources: [],
           settings: { disableAllHooks: true },
           // No abortController: the SDK kills the process when it aborts, and the end of

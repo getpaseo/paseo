@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
+import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import pino from "pino";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { PermissionResult, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ClaudeQueryFactory } from "./query.js";
 
@@ -55,8 +56,19 @@ function isPermissionResolvedEvent(
   return event.type === "permission_resolved";
 }
 
+// Keeps `~/.claude/settings.json` on the developer's machine out of every launch this file builds.
+const isolatedConfigDir = fsSync.mkdtempSync(path.join(os.tmpdir(), "paseo-claude-isolated-"));
+
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+beforeEach(() => {
+  vi.stubEnv("CLAUDE_CONFIG_DIR", isolatedConfigDir);
+});
+
+afterAll(() => {
+  fsSync.rmSync(isolatedConfigDir, { recursive: true, force: true });
 });
 
 describe("convertClaudeHistoryEntry", () => {
@@ -644,6 +656,105 @@ describe("ClaudeAgentClient binary resolution", () => {
     expect(queryFactory.mock.calls[0]?.[0].options.settingSources).toEqual([]);
 
     await session.close();
+  });
+
+  test("forwards settings.json env into the launch without loading setting sources", async () => {
+    const configDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-ccswitch-"));
+    await fs.writeFile(
+      path.join(configDir, "settings.json"),
+      JSON.stringify({
+        env: {
+          ANTHROPIC_BASE_URL: "https://ccswitch.example",
+          ANTHROPIC_AUTH_TOKEN: "ccswitch-token",
+          ANTHROPIC_DEFAULT_SONNET_MODEL: "glm-5.2",
+          CLAUDE_CODE_SUBAGENT_MODEL: "glm-5.2",
+          NOT_A_STRING: 42,
+        },
+        skills: ["host-only-skill"],
+      }),
+    );
+    try {
+      const queryReturn = vi.fn().mockResolvedValue(undefined);
+      const queryFactory = vi.fn(() => ({ close: vi.fn(), return: queryReturn }));
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+        runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
+      });
+      const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+      await (session as unknown as { ensureQuery(): Promise<unknown> }).ensureQuery();
+      const options = queryFactory.mock.calls[0]?.[0].options;
+      expect(options.settingSources).toEqual([]);
+      expect(options.env).toMatchObject({
+        ANTHROPIC_BASE_URL: "https://ccswitch.example",
+        ANTHROPIC_AUTH_TOKEN: "ccswitch-token",
+        ANTHROPIC_DEFAULT_SONNET_MODEL: "glm-5.2",
+        CLAUDE_CODE_SUBAGENT_MODEL: "glm-5.2",
+      });
+      expect(options.env).not.toHaveProperty("NOT_A_STRING");
+      await session.close();
+    } finally {
+      await fs.rm(configDir, { recursive: true, force: true });
+    }
+  });
+
+  test("lets explicit launch env override settings.json env", async () => {
+    const configDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-ccswitch-"));
+    await fs.writeFile(
+      path.join(configDir, "settings.json"),
+      JSON.stringify({
+        env: { ANTHROPIC_BASE_URL: "https://ccswitch.example", ANTHROPIC_AUTH_TOKEN: "cc-token" },
+      }),
+    );
+    try {
+      const queryReturn = vi.fn().mockResolvedValue(undefined);
+      const queryFactory = vi.fn(() => ({ close: vi.fn(), return: queryReturn }));
+      vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "process-token");
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+        runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir, ANTHROPIC_AUTH_TOKEN: "runtime" } },
+      });
+      const session = await client.createSession(
+        { provider: "claude", cwd: process.cwd() },
+        {
+          env: { ANTHROPIC_BASE_URL: "https://launch.example" },
+        },
+      );
+      await (session as unknown as { ensureQuery(): Promise<unknown> }).ensureQuery();
+      expect(queryFactory.mock.calls[0]?.[0].options.env).toMatchObject({
+        ANTHROPIC_BASE_URL: "https://launch.example",
+        ANTHROPIC_AUTH_TOKEN: "runtime",
+      });
+      await session.close();
+    } finally {
+      await fs.rm(configDir, { recursive: true, force: true });
+    }
+  });
+
+  test("forwards settings.json env into model discovery", async () => {
+    const configDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-ccswitch-"));
+    await fs.writeFile(
+      path.join(configDir, "settings.json"),
+      JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: "ccswitch-token" } }),
+    );
+    const discovered: NodeJS.ProcessEnv[] = [];
+    try {
+      const client = new ClaudeAgentClient({
+        logger,
+        discoverModels: async (options) => {
+          discovered.push(options.env);
+          return [];
+        },
+        runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
+      });
+      await client.fetchCatalog({ scope: "workspace", cwd: "/tmp/claude-ccswitch" });
+      expect(discovered[0]).toMatchObject({ ANTHROPIC_AUTH_TOKEN: "ccswitch-token" });
+    } finally {
+      await fs.rm(configDir, { recursive: true, force: true });
+    }
   });
 
   test("uses the replace-command override binary when claude is not on PATH", async () => {
