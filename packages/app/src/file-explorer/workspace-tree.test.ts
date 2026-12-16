@@ -313,8 +313,9 @@ describe("workspace file explorer cross-host isolation", () => {
     ]);
   });
 
-  it("falls back to sourceRoot when sourceRoot is outside workspaceDirectory", async () => {
+  it("routes an outside sourceRoot to onOutsideDirectory without listing or opening the Files sidebar", async () => {
     const listedCalls: Array<{ cwd: string; path: string }> = [];
+    const onOutsideDirectory = vi.fn();
     const sessions = useSessionStore.getState();
     sessions.clearSession(hostA.serverId);
     sessions.initializeSession(
@@ -334,17 +335,24 @@ describe("workspace file explorer cross-host isolation", () => {
       sourceRoot: "/outside/cwd",
       directoryPath: "src",
       isCompact: false,
+      onOutsideDirectory,
+    });
+    openWorkspaceExplorerDirectory({
+      workspace: hostA,
+      sourceRoot: "/outside/cwd",
+      directoryPath: ".",
+      isCompact: false,
+      onOutsideDirectory,
     });
 
-    await vi.waitFor(() =>
-      expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostA)).toEqual([
-        ".",
-        "src",
-      ]),
-    );
-    expect(listedCalls).toEqual([
-      { cwd: "/outside/cwd", path: "." },
-      { cwd: "/outside/cwd", path: "src" },
-    ]);
+    await Promise.resolve();
+    expect(onOutsideDirectory).toHaveBeenNthCalledWith(1, "/outside/cwd/src");
+    expect(onOutsideDirectory).toHaveBeenNthCalledWith(2, "/outside/cwd");
+    expect(listedCalls).toEqual([]);
+    expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostA)).toBeUndefined();
+    expect(
+      useSessionStore.getState().sessions[hostA.serverId]?.fileExplorer.get(hostA.key),
+    ).toBeUndefined();
+    expect(useWorkspaceLayoutStore.getState().layoutByWorkspace[hostA.key]).toBeUndefined();
   });
 });

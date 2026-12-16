@@ -39,6 +39,7 @@ import { deriveSubagentStatusBucket } from "@/subagents";
 import { TIMELINE_FETCH_PAGE_SIZE } from "@/timeline/timeline-fetch-policy";
 import type { TurnPresentation } from "@/timeline/turn-liveness";
 import { openWorkspaceExplorerDirectory } from "@/file-explorer/workspace-tree";
+import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
 
 const EMPTY_PERMISSIONS = new Map<string, PendingPermission>();
 const EMPTY_STREAM_ITEMS: StreamItem[] = [];
@@ -221,6 +222,7 @@ function ProviderSubagentPanel() {
   });
   const childTrackClearance = resolveChildTrackClearance(childRows.length, isCompact);
   const sheetTabFor = useSubagentSheetTab(workspace.key, tabId);
+  const openOutsideDirectory = useOpenOutsideWorkspaceFolder(workspace.serverId);
   const openWorkspaceDirectory = useCallback(
     (directoryPath: string, sourceRoot?: string) => {
       openWorkspaceExplorerDirectory({
@@ -228,9 +230,10 @@ function ProviderSubagentPanel() {
         sourceRoot,
         directoryPath,
         isCompact,
+        onOutsideDirectory: openOutsideDirectory,
       });
     },
-    [isCompact, workspace],
+    [isCompact, openOutsideDirectory, workspace],
   );
   const openProviderChild = useCallback(
     (parentAgentId: string, subagentId: string) => {

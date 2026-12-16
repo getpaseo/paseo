@@ -119,6 +119,7 @@ import {
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { openWorkspaceExplorerDirectory } from "@/file-explorer/workspace-tree";
+import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
@@ -412,6 +413,7 @@ export function AgentConversationPanel() {
   const { workspace, target, openFileInWorkspace, tabId, host } = usePaneContext();
   const { isInteractive } = usePaneFocus();
   const isCompact = useIsCompactFormFactor();
+  const openOutsideDirectory = useOpenOutsideWorkspaceFolder(workspace.serverId);
   const openWorkspaceDirectory = useCallback(
     (directoryPath: string, sourceRoot?: string) => {
       openWorkspaceExplorerDirectory({
@@ -419,9 +421,10 @@ export function AgentConversationPanel() {
         sourceRoot,
         directoryPath,
         isCompact,
+        onOutsideDirectory: openOutsideDirectory,
       });
     },
-    [isCompact, workspace],
+    [isCompact, openOutsideDirectory, workspace],
   );
   const surface = useMemo<ConversationSurface>(
     () => ({ kind: "pane", id: tabId, host }),

@@ -159,10 +159,45 @@ function resolveDirectoryAgainstRoot(root: string | null, directoryPath: string)
   );
 }
 
+type ResolvedExplorerDirectoryTarget =
+  | { kind: "inside"; workspaceRoot: string | null; directoryPath: string }
+  | { kind: "outside"; absolutePath: string };
+
+function resolveAbsoluteDirectoryPath(root: string, directoryPath: string): string {
+  const trimmed = directoryPath.trim();
+  if (!trimmed || isDotDirectoryPath(trimmed)) {
+    return root;
+  }
+  const normalizedSlashes = trimmed.replace(/\\/g, "/");
+  if (isAbsolutePath(normalizedSlashes)) {
+    return (
+      resolveWorkspaceFilePaths({ path: normalizedSlashes, workspaceRoot: root })?.absolutePath ??
+      normalizedSlashes
+    );
+  }
+  return (
+    resolveWorkspaceFilePaths({ path: trimmed, workspaceRoot: root })?.absolutePath ??
+    (root.endsWith("/") || root.endsWith("\\")
+      ? `${root}${normalizedSlashes}`
+      : `${root}/${normalizedSlashes}`)
+  );
+}
+
+function resolveTargetInsideWorkspaceRoot(
+  workspaceRoot: string | null,
+  directoryPath: string,
+): ResolvedExplorerDirectoryTarget {
+  const resolved = resolveDirectoryAgainstRoot(workspaceRoot, directoryPath);
+  if (workspaceRoot && isAbsolutePath(resolved)) {
+    return { kind: "outside", absolutePath: resolved };
+  }
+  return { kind: "inside", workspaceRoot, directoryPath: resolved };
+}
+
 /**
  * Maps a directory path from `sourceRoot` (such as an agent `cwd`) onto `workspaceRoot` so the
- * Files tree reveals the matching workspace-relative directory, falling back to `sourceRoot` when
- * it lies outside `workspaceRoot`.
+ * Files tree stays rooted at `workspaceRoot`, returning `{ kind: "outside", absolutePath }` when
+ * the directory cannot be relativized inside `workspaceRoot`.
  */
 function resolveWorkspaceExplorerDirectoryTarget({
   workspaceRoot,
@@ -172,71 +207,57 @@ function resolveWorkspaceExplorerDirectoryTarget({
   workspaceRoot: string | null;
   sourceRoot?: string | null;
   directoryPath: string;
-}): { workspaceRoot: string | null; directoryPath: string } {
+}): ResolvedExplorerDirectoryTarget {
   const normalizedWorkspaceRoot = workspaceRoot?.trim() || null;
   const normalizedSourceRoot = sourceRoot?.trim() || null;
 
-  if (!normalizedSourceRoot) {
-    return {
-      workspaceRoot: normalizedWorkspaceRoot,
-      directoryPath: resolveDirectoryAgainstRoot(normalizedWorkspaceRoot, directoryPath),
-    };
+  if (
+    !normalizedSourceRoot ||
+    (normalizedWorkspaceRoot &&
+      isWorkspaceRootPath({ path: normalizedSourceRoot, workspaceRoot: normalizedWorkspaceRoot }))
+  ) {
+    return resolveTargetInsideWorkspaceRoot(normalizedWorkspaceRoot, directoryPath);
   }
 
   if (!normalizedWorkspaceRoot) {
     return {
-      workspaceRoot: normalizedSourceRoot,
-      directoryPath: resolveDirectoryAgainstRoot(normalizedSourceRoot, directoryPath),
+      kind: "outside",
+      absolutePath: resolveAbsoluteDirectoryPath(normalizedSourceRoot, directoryPath),
     };
   }
 
-  if (isWorkspaceRootPath({ path: normalizedSourceRoot, workspaceRoot: normalizedWorkspaceRoot })) {
-    return {
-      workspaceRoot: normalizedWorkspaceRoot,
-      directoryPath: resolveDirectoryAgainstRoot(normalizedWorkspaceRoot, directoryPath),
-    };
+  const sourceRelative = resolveDirectoryAgainstRoot(normalizedSourceRoot, directoryPath);
+  if (isAbsolutePath(sourceRelative)) {
+    return resolveTargetInsideWorkspaceRoot(normalizedWorkspaceRoot, sourceRelative);
   }
 
   const sourceInWorkspace = resolveWorkspaceFilePaths({
     path: normalizedSourceRoot,
     workspaceRoot: normalizedWorkspaceRoot,
-  });
-  if (!sourceInWorkspace?.relativePath) {
+  })?.relativePath;
+  if (!sourceInWorkspace) {
     return {
-      workspaceRoot: normalizedSourceRoot,
-      directoryPath: resolveDirectoryAgainstRoot(normalizedSourceRoot, directoryPath),
+      kind: "outside",
+      absolutePath: resolveAbsoluteDirectoryPath(normalizedSourceRoot, directoryPath),
     };
   }
 
-  const sourceRelative = resolveDirectoryAgainstRoot(normalizedSourceRoot, directoryPath);
-  if (sourceRelative === ".") {
-    return {
-      workspaceRoot: normalizedWorkspaceRoot,
-      directoryPath: sourceInWorkspace.relativePath,
-    };
-  }
-
-  if (isAbsolutePath(sourceRelative)) {
-    if (isWorkspaceRootPath({ path: sourceRelative, workspaceRoot: normalizedWorkspaceRoot })) {
-      return { workspaceRoot: normalizedWorkspaceRoot, directoryPath: "." };
-    }
-    const directInWorkspace = resolveWorkspaceFilePaths({
-      path: sourceRelative,
-      workspaceRoot: normalizedWorkspaceRoot,
-    })?.relativePath;
-    return {
-      workspaceRoot: directInWorkspace ? normalizedWorkspaceRoot : normalizedSourceRoot,
-      directoryPath: directInWorkspace ?? sourceRelative,
-    };
-  }
-
-  const combined = resolveWorkspaceFilePaths({
-    path: `${sourceInWorkspace.relativePath}/${sourceRelative}`,
+  const combined =
+    sourceRelative === "." ? sourceInWorkspace : `${sourceInWorkspace}/${sourceRelative}`;
+  const workspaceRelative = resolveWorkspaceFilePaths({
+    path: combined,
     workspaceRoot: normalizedWorkspaceRoot,
-  });
+  })?.relativePath;
+  if (!workspaceRelative) {
+    return {
+      kind: "outside",
+      absolutePath: resolveAbsoluteDirectoryPath(normalizedSourceRoot, directoryPath),
+    };
+  }
   return {
+    kind: "inside",
     workspaceRoot: normalizedWorkspaceRoot,
-    directoryPath: combined?.relativePath ?? `${sourceInWorkspace.relativePath}/${sourceRelative}`,
+    directoryPath: workspaceRelative,
   };
 }
 
@@ -247,12 +268,14 @@ export function openWorkspaceExplorerDirectory({
   sourceRoot,
   directoryPath,
   isCompact,
+  onOutsideDirectory,
 }: {
   workspace: WorkspaceRef;
   workspaceRoot?: string | null;
   sourceRoot?: string | null;
   directoryPath: string;
   isCompact: boolean;
+  onOutsideDirectory?: (absolutePath: string) => void;
 }): void {
   const resolvedWorkspaceRoot =
     workspaceRoot?.trim() ||
@@ -264,6 +287,10 @@ export function openWorkspaceExplorerDirectory({
     sourceRoot,
     directoryPath,
   });
+  if (target.kind === "outside") {
+    onOutsideDirectory?.(target.absolutePath);
+    return;
+  }
   void revealWorkspaceExplorerDirectory(
     { workspace, workspaceRoot: target.workspaceRoot },
     target.directoryPath,
