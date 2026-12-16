@@ -9,7 +9,11 @@ import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal"
 import { useDiffDocumentWorkspaceCacheBridge } from "@/git/diff-document/workspace-cache";
 import type { WorkspacePaneContentModel } from "@/screens/workspace/workspace-pane-content";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
-import { useWorkspaceRef, WorkspaceProvider } from "@/workspace/context";
+import {
+  useWorkspaceRef,
+  useWorkspaceScreenModelIfAny,
+  WorkspaceProvider,
+} from "@/workspace/context";
 
 /** What a sheet pane needs from the workspace it shows a tab of. */
 export interface SheetPaneHost {
@@ -51,6 +55,7 @@ export function useSheetPaneHost(): SheetPaneHost {
  */
 export function useSheetPaneBridge(): ContextBridge {
   const workspace = useWorkspaceRef();
+  const model = useWorkspaceScreenModelIfAny();
   const host = useSheetPaneHost();
   const editing = useComposerEditingEnvironmentBridge();
   const cache = useDiffDocumentWorkspaceCacheBridge();
@@ -63,7 +68,7 @@ export function useSheetPaneBridge(): ContextBridge {
     (children) => {
       const content = editing(cache(files(forgeShorthand(children))));
       return (
-        <WorkspaceProvider workspace={workspace}>
+        <WorkspaceProvider workspace={workspace} model={model ?? undefined}>
           <SheetPaneHostContext.Provider value={host}>
             <NavigationContext.Provider value={navigation}>
               <NavigationRouteContext.Provider value={route}>
@@ -74,6 +79,6 @@ export function useSheetPaneBridge(): ContextBridge {
         </WorkspaceProvider>
       );
     },
-    [workspace, host, editing, cache, files, forgeShorthand, active, navigation, route],
+    [workspace, model, host, editing, cache, files, forgeShorthand, active, navigation, route],
   );
 }

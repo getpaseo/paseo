@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigation } from "expo-router/react-navigation";
 import { StyleSheet, View } from "react-native";
 import { useLocalSearchParams } from "expo-router";
@@ -23,7 +23,13 @@ import {
 } from "@/screens/workspace/workspace-deck-retention";
 import { workspaceDeckRetentionLimit } from "@/constants/resource-budget";
 import { parseWorkspaceOpenIntent, type WorkspaceOpenIntent } from "@/utils/host-routes";
+import { useRelinquishWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import type { WorkspaceRef } from "@/workspace/ref";
+import {
+  createWorkspaceHostPort,
+  createWorkspaceScreenModels,
+  type WorkspaceScreenModel,
+} from "@/workspace/screen-model";
 import {
   replaceBrowserRouteWithCanonicalHostWorkspaceRoute,
   stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit,
@@ -138,6 +144,20 @@ function WorkspaceDeck({ activeSelection }: { activeSelection: WorkspaceRef | nu
   // The compiler caches render-time Date.now() without this directive.
   "use no memo";
 
+  const relinquishWorkspaceSwitch = useRelinquishWorkspaceSwitch();
+  const activeSelectionRef = useRef(activeSelection);
+  activeSelectionRef.current = activeSelection;
+  const [models] = useState(() =>
+    createWorkspaceScreenModels((workspace) =>
+      createWorkspaceHostPort({
+        onUserAction: () => {
+          if (activeSelectionRef.current === workspace) {
+            relinquishWorkspaceSwitch(workspace);
+          }
+        },
+      }),
+    ),
+  );
   const [retainedSelections, setRetainedSelections] = useState<RetainedWorkspaceSelection[]>(() =>
     activeSelection ? [{ selection: activeSelection, inactiveSince: null }] : [],
   );
@@ -174,7 +194,10 @@ function WorkspaceDeck({ activeSelection }: { activeSelection: WorkspaceRef | nu
     if (!areRetainedWorkspaceSelectionListsEqual(retainedSelections, nextRetainedSelections)) {
       setRetainedSelections(nextRetainedSelections);
     }
-  }, [nextRetainedSelections, retainedSelections]);
+    models.retain(new Set(nextRetainedSelections.map((entry) => entry.selection.key)));
+  }, [models, nextRetainedSelections, retainedSelections]);
+
+  useEffect(() => () => models.disposeAll(), [models]);
 
   useEffect(() => {
     const expirationDelay = getNextWorkspaceDeckExpirationDelay({
@@ -206,6 +229,7 @@ function WorkspaceDeck({ activeSelection }: { activeSelection: WorkspaceRef | nu
             <WorkspaceDeckEntry
               key={workspace.key}
               workspace={workspace}
+              model={models.get(workspace)}
               active={active}
               onUnmountInactive={unmountWorkspaceSelection}
             />
@@ -218,10 +242,12 @@ function WorkspaceDeck({ activeSelection }: { activeSelection: WorkspaceRef | nu
 
 function WorkspaceDeckEntry({
   workspace,
+  model,
   active,
   onUnmountInactive,
 }: {
   workspace: WorkspaceRef;
+  model: WorkspaceScreenModel;
   active: boolean;
   onUnmountInactive: (selection: WorkspaceRef) => void;
 }) {
@@ -240,8 +266,8 @@ function WorkspaceDeckEntry({
   }, [onUnmountInactive, workspace, shouldKeepMounted]);
 
   const workspaceScreen = useMemo(
-    () => <WorkspaceScreen workspace={workspace} isFocused={active} />,
-    [active, workspace],
+    () => <WorkspaceScreen workspace={workspace} model={model} isFocused={active} />,
+    [active, model, workspace],
   );
 
   if (!shouldKeepMounted) {
