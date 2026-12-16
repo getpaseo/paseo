@@ -26,8 +26,8 @@ import { readSpeechSettings } from "./speech/speech-settings.js";
 import { mergeHostnames, parseHostnamesEnv, type HostnamesConfig } from "./hostnames.js";
 import { resolveGitProcessPolicy } from "../utils/git-process-scheduler.js";
 import { normalizeDaemonToolGroups, type ResolvedDaemonToolsConfig } from "./tools-config.js";
-import { BUILTIN_VIDEO_BOT_ID, type AgentProfile } from "@getpaseo/protocol/messages";
-import { createBuiltinVideoStudioBot } from "./agent/builtin-bots.js";
+import { BUILTIN_BOT_BUILDER_ID, type AgentProfile } from "@getpaseo/protocol/messages";
+import { createBuiltinBotBuilderBot, createBuiltinVideoStudioBot } from "./agent/builtin-bots.js";
 
 export {
   loadPersistedConfig,
@@ -606,7 +606,8 @@ function resolveToolsConfig(
  * Both profile lists stay `undefined` when absent rather than defaulting to an
  * empty array: for terminal profiles that is what selects the built-in
  * defaults, so an empty array has to keep meaning "the user removed them all".
- * Agent profiles seed the built-in Video Studio Bot instead; see `resolveAgentProfiles`.
+ * Agent profiles always carry the locked Bot Builder and seed Video Studio when none were saved;
+ * see `resolveAgentProfiles`.
  */
 function resolveProfileLists(
   persisted: ReturnType<typeof loadPersistedConfig>,
@@ -619,25 +620,22 @@ function resolveProfileLists(
 }
 
 /**
- * A saved list wins, including an empty one, which is how a user removes the built-in Bot. A
- * daemon that never saved agent profiles gets the Video Studio Bot seeded, unless the host turned
- * the built-in Bots off (`PASEO_BUILTIN_BOTS=off`).
+ * The Bot Builder is always present: it is inserted at the front when missing and replaced with the
+ * canonical definition when its entry was tampered with. Every other saved profile, including
+ * Video Studio, is kept exactly as the user saved it.
  */
 function resolveAgentProfiles(
   persisted: ReturnType<typeof loadPersistedConfig>,
   env: NodeJS.ProcessEnv,
 ): AgentProfile[] | undefined {
+  if (isBuiltinBotsDisabled(env)) return persisted.daemon?.agentProfiles;
+  const provider = resolveBuiltinBotProvider(persisted);
+  const builder = createBuiltinBotBuilderBot(provider);
   const saved = persisted.daemon?.agentProfiles;
-  if (saved === undefined) {
-    return isBuiltinBotsDisabled(env)
-      ? undefined
-      : [createBuiltinVideoStudioBot(resolveBuiltinBotProvider(persisted))];
-  }
-  return saved.map((profile) =>
-    profile.id === BUILTIN_VIDEO_BOT_ID
-      ? (Object.assign({}, profile, { isBuiltin: true }) as AgentProfile)
-      : profile,
-  );
+  if (saved === undefined) return [createBuiltinVideoStudioBot(provider), builder];
+  return saved.some((profile) => profile.id === BUILTIN_BOT_BUILDER_ID)
+    ? saved.map((profile) => (profile.id === BUILTIN_BOT_BUILDER_ID ? builder : profile))
+    : [builder, ...saved];
 }
 
 function isBuiltinBotsDisabled(env: NodeJS.ProcessEnv): boolean {

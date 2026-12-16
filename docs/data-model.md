@@ -344,13 +344,33 @@ array, never merges entries, so a client sends the complete next list on every a
 and remove. List order is the display order.
 
 Absent and empty mean different things for terminal profiles — omitting the key falls back to
-`DEFAULT_TERMINAL_PROFILES`, while `[]` means the user removed them all. Agent profiles have no
-defaults, so both mean none.
+`DEFAULT_TERMINAL_PROFILES`, while `[]` means the user removed them all. A daemon that never saved
+agent profiles seeds Video Studio and the Bot Builder; once a list is saved, the locked Bot Builder
+is the only entry the daemon adds back. See [Built-in Bots](#built-in-bots).
 
 `PersistedConfigSchema` parses strictly, so a daemon that predates a field drops it on write
 rather than storing something it cannot describe. That is why the client gates the agent profiles
 UI on `server_info.features.agentProfiles` instead of letting a save appear to succeed against an
 older daemon.
+
+#### Built-in Bots
+
+Two Bots ship with the daemon (`PASEO_BUILTIN_BOTS=off` turns both off):
+
+- **Video Studio** (`video-studio`): seeded only when no agent profiles were ever saved. It is an
+  ordinary Bot — editable, renamable, deletable — and it is never re-inserted or re-locked after
+  a save removes it.
+- **Bot Builder** (`bot-builder`): locked. `config.ts` inserts it at the front when missing and
+  replaces a tampered entry with the canonical definition on every load, and
+  `daemon-config-store.ts` re-pins the held entry whenever a patch touches `agentProfiles`, so a
+  write that deletes, renames, or edits it is saved with the canonical Bot instead. A store only
+  enforces this when its held config already contains the Bot Builder.
+
+The Bot Builder is the only agent whose Paseo-tool policy enables the internal `bots` tool group
+(`list_bots`, `create_bot`, `update_bot`, `delete_bot`). The group is not in `BUILTIN_TOOL_GROUPS`,
+so no saved Bot can opt into it. The create, update, and delete tools require `daemon.manage`
+because every `daemonConfigStore.patch` re-records the launch settings carried in the surviving
+profiles.
 
 ### Agent provider Paseo tools
 

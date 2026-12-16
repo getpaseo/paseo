@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
 
+import { BUILTIN_BOT_BUILDER_ID, AgentProfileSchema } from "./agent-profile.js";
 import {
   HubMessageCorrelationError,
   SessionInboundMessageSchema,
@@ -422,5 +423,25 @@ describe("Hub session protocol", () => {
     },
   ])("accepts trusted management response $type", (message) => {
     expect(SessionOutboundMessageSchema.parse(message)).toEqual(message);
+  });
+});
+
+describe("Agent profile protocol", () => {
+  test("accepts the additive locked flag and keeps older profiles valid", () => {
+    const botBuilder = {
+      id: BUILTIN_BOT_BUILDER_ID,
+      name: "Bot Builder",
+      icon: "wrench",
+      provider: "claude",
+      isBuiltin: true,
+      locked: true,
+      toolGroups: ["orchestration"],
+    };
+    const saved = { id: "docs", name: "Docs", provider: "codex" };
+
+    expect(BUILTIN_BOT_BUILDER_ID).toBe("bot-builder");
+    expect(AgentProfileSchema.parse(botBuilder)).toEqual(botBuilder);
+    expect(AgentProfileSchema.parse(saved)).toEqual(saved);
+    expect(AgentProfileSchema.safeParse({ ...saved, locked: "yes" }).success).toBe(false);
   });
 });

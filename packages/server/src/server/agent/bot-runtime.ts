@@ -3,8 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
+import type { PaseoToolGroup } from "./tools/types.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import type { AgentProfile } from "@getpaseo/protocol/messages";
+import { BUILTIN_BOT_BUILDER_ID, type AgentProfile } from "@getpaseo/protocol/messages";
+import { createBuiltinBotBuilderBot } from "./builtin-bots.js";
 import { BUILTIN_TOOL_METADATA, isBuiltInToolGroup } from "./tools/tool-metadata.js";
 import { mergePaseoToolPolicies } from "./paseo-tool-policy.js";
 
@@ -24,7 +26,8 @@ const HOST_SKILL_RULE =
 
 /**
  * The Bot a session was created from, or `null` when it names none (`"none"` is what the
- * composer sends for "no Bot") or names one that no longer exists.
+ * composer sends for "no Bot") or names one that no longer exists. The Bot Builder always
+ * resolves to its canonical definition, even when no saved profile carries it.
  */
 export function resolveSessionBotProfile(input: {
   metadata: Readonly<Record<string, unknown>> | undefined;
@@ -33,13 +36,22 @@ export function resolveSessionBotProfile(input: {
   const agentProfileId = input.metadata?.[AGENT_PROFILE_ID_METADATA_KEY];
   if (typeof agentProfileId !== "string" || agentProfileId.length === 0) return null;
   if (agentProfileId === "none") return null;
-  return input.profiles?.find((profile) => profile.id === agentProfileId) ?? null;
+  const profile = input.profiles?.find((candidate) => candidate.id === agentProfileId) ?? null;
+  if (agentProfileId === BUILTIN_BOT_BUILDER_ID) {
+    return profile?.provider
+      ? createBuiltinBotBuilderBot(profile.provider)
+      : createBuiltinBotBuilderBot();
+  }
+  return profile;
 }
+
+/** The internal tool group that holds Bot management tools. */
+export const BOTS_TOOL_GROUP = "bots";
 
 /**
  * Hides every built-in Paseo tool whose group the Bot does not enable. The daemon's own policy
  * stays the base, so a Bot can narrow what the daemon exposes but never re-enable a tool the
- * daemon disabled.
+ * daemon disabled. The Bot management group is closed to every Bot except the Bot Builder.
  */
 export function applyBotToolGroupsPolicy(input: {
   basePolicy: ProviderPaseoToolsPolicy | undefined;
@@ -47,9 +59,14 @@ export function applyBotToolGroupsPolicy(input: {
 }): ProviderPaseoToolsPolicy | undefined {
   const { basePolicy, profile } = input;
   if (!Array.isArray(profile?.toolGroups)) return basePolicy;
+  const isBotBuilder = profile.id === BUILTIN_BOT_BUILDER_ID;
   const enabledGroups = new Set<string>(profile.toolGroups);
+  const isEnabled = (group: PaseoToolGroup) =>
+    group === BOTS_TOOL_GROUP
+      ? isBotBuilder
+      : isBuiltInToolGroup(group) && enabledGroups.has(group);
   const disabledTools = Object.entries(BUILTIN_TOOL_METADATA)
-    .filter(([, meta]) => isBuiltInToolGroup(meta.group) && !enabledGroups.has(meta.group))
+    .filter(([, meta]) => !isEnabled(meta.group))
     .map(([toolName]) => toolName);
   if (disabledTools.length === 0) return basePolicy;
   return mergePaseoToolPolicies(basePolicy, { disabledTools });

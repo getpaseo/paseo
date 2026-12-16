@@ -9,6 +9,10 @@ import type { BrowserToolsBroker } from "../../browser-tools/broker.js";
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { createAgentCommand } from "../create-agent/create.js";
 import { createPaseoToolCatalog, type PaseoToolHostDependencies } from "./paseo-tools.js";
+import type { DaemonConfigStore } from "../../daemon-config-store.js";
+import type { AgentProfile, MutableDaemonConfig } from "@getpaseo/protocol/messages";
+import { applyBotToolGroupsPolicy } from "../bot-runtime.js";
+import { createBuiltinBotBuilderBot } from "../builtin-bots.js";
 
 vi.mock("../create-agent/create.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../create-agent/create.js")>();
@@ -111,6 +115,7 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
         "browser",
         "video",
         "voice",
+        "bots",
         "plugin",
       ]).toContain(tool.group);
       expect(["agent", "top-level", "both"]).toContain(tool.scope);
@@ -236,7 +241,7 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
     expect(catalog.getTool("demo_plugin_tool")).toBeDefined();
   });
 
-  test("keeps voice speak tool and plugin tools available when all built-in groups are disabled", () => {
+  test("keeps voice speak, Bot management, and plugin tools when all built-in groups are disabled", () => {
     const catalog = createPaseoToolCatalog(
       createMinimalDeps({
         callerAgentId: "agent-1",
@@ -254,7 +259,15 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
       }),
     );
 
-    expect([...catalog.tools.keys()].sort()).toEqual(["demo_plugin_tool", "speak"]);
+    // The internal bots group is not a built-in group; the Bot Builder policy closes it for other Bots.
+    expect([...catalog.tools.keys()].sort()).toEqual([
+      "create_bot",
+      "delete_bot",
+      "demo_plugin_tool",
+      "list_bots",
+      "speak",
+      "update_bot",
+    ]);
   });
 
   test("keeps only speak for an active voice session when master tools.enabled is false", () => {
@@ -392,5 +405,144 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
       }),
     ).rejects.toThrow();
     expect(createAgentCommandMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("Bot management tools", () => {
+  function createBotStore(initial: MutableDaemonConfig["agentProfiles"]) {
+    let config: MutableDaemonConfig = {
+      relay: { enabled: true },
+      mcp: { injectIntoAgents: false },
+      browserTools: { enabled: false },
+      providers: {},
+      metadataGeneration: { providers: [] },
+      autoArchiveAfterMerge: false,
+      enableTerminalAgentHooks: false,
+      appendSystemPrompt: "",
+      agentProfiles: initial,
+    };
+    const store = {
+      get: () => config,
+      patch: async (patch: { agentProfiles?: MutableDaemonConfig["agentProfiles"] }) => {
+        config = { ...config, ...patch };
+        return config;
+      },
+    };
+    return store as unknown as Pick<DaemonConfigStore, "get" | "patch">;
+  }
+
+  const allGroups = {
+    orchestration: true,
+    schedules: true,
+    changeRequests: true,
+    browser: true,
+    video: true,
+  } as const;
+
+  function botCatalog(store: ReturnType<typeof createBotStore>, isBotBuilder = true) {
+    const profile: AgentProfile = isBotBuilder
+      ? createBuiltinBotBuilderBot()
+      : { id: "docs", name: "Docs", provider: "codex", toolGroups: ["orchestration"] };
+    return createPaseoToolCatalog(
+      createMinimalDeps({
+        callerAgentId: "agent-1",
+        daemonConfigStore: store,
+        toolsConfig: { enabled: true, groups: { ...allGroups } },
+        paseoToolPolicy: applyBotToolGroupsPolicy({ basePolicy: undefined, profile }),
+      }),
+    );
+  }
+
+  const builder = createBuiltinBotBuilderBot();
+
+  test("only the Bot Builder catalog carries the Bot management tools", () => {
+    const store = createBotStore([builder]);
+    const builderCatalog = botCatalog(store);
+    const otherCatalog = botCatalog(store, false);
+
+    for (const name of ["list_bots", "create_bot", "update_bot", "delete_bot"]) {
+      expect(builderCatalog.getTool(name)).toMatchObject({ group: "bots", scope: "agent" });
+      expect(otherCatalog.getTool(name)).toBeUndefined();
+    }
+    expect(builderCatalog.getTool("create_bot")?.permission).toBe("daemon.manage");
+    expect(builderCatalog.getTool("list_bots")?.permission).toBe("daemon.read");
+  });
+
+  test("list_bots returns the saved Bots with the bundled skills and tool groups", async () => {
+    const store = createBotStore([builder, { id: "docs", name: "Docs", provider: "codex" }]);
+    const result = await botCatalog(store).executeTool("list_bots", {});
+
+    expect(result.structuredContent).toEqual({
+      bots: [builder, { id: "docs", name: "Docs", provider: "codex" }],
+      bundledSkills: ["video-studio", "huashu-art-motion", "video-talkcraft"],
+      toolGroups: ["orchestration", "schedules", "changeRequests", "browser", "video"],
+    });
+  });
+
+  test("create_bot saves an unlocked Bot and rejects reserved and duplicate ids", async () => {
+    const store = createBotStore([builder]);
+    const catalog = botCatalog(store);
+    const input = {
+      id: "security-review",
+      name: "Security Review",
+      icon: "shield",
+      provider: "codex",
+      model: "gpt-5.4",
+      toolGroups: ["orchestration"],
+      skillInstructions: "## Role\nReview diffs.",
+      placeholder: "Paste a diff to review...",
+      notes: "Use for security review.",
+    };
+
+    const created = await catalog.executeTool("create_bot", input);
+    expect(created.structuredContent).toMatchObject({
+      bot: { ...input, skills: [], isBuiltin: false, locked: false },
+    });
+    expect(store.get().agentProfiles?.map((bot) => bot.id)).toEqual([
+      "bot-builder",
+      "security-review",
+    ]);
+
+    await expect(catalog.executeTool("create_bot", input)).rejects.toThrow(/already exists/);
+    await expect(
+      catalog.executeTool("create_bot", { ...input, id: "bot-builder" }),
+    ).rejects.toThrow(/reserved/);
+    await expect(catalog.executeTool("create_bot", { ...input, id: "none" })).rejects.toThrow(
+      /reserved/,
+    );
+    await expect(
+      catalog.executeTool("create_bot", { ...input, id: "Bad Id", name: "X" }),
+    ).rejects.toThrow(/kebab-case/);
+  });
+
+  test("update_bot edits an unlocked Bot and refuses locked ones and unknown ids", async () => {
+    const store = createBotStore([builder, { id: "docs", name: "Docs", provider: "codex" }]);
+    const catalog = botCatalog(store);
+
+    const updated = await catalog.executeTool("update_bot", { id: "docs", name: "Documentation" });
+    expect(updated.structuredContent).toMatchObject({
+      bot: { id: "docs", name: "Documentation", provider: "codex" },
+    });
+    await expect(
+      catalog.executeTool("update_bot", { id: "bot-builder", name: "Mine" }),
+    ).rejects.toThrow(/locked/);
+    await expect(catalog.executeTool("update_bot", { id: "missing", name: "X" })).rejects.toThrow(
+      /No Bot/,
+    );
+    expect(store.get().agentProfiles?.[0]).toEqual(builder);
+  });
+
+  test("delete_bot removes an unlocked Bot and never the locked Bot Builder", async () => {
+    const store = createBotStore([builder, { id: "docs", name: "Docs", provider: "codex" }]);
+    const catalog = botCatalog(store);
+
+    expect((await catalog.executeTool("delete_bot", { id: "docs" })).structuredContent).toEqual({
+      deleted: "docs",
+    });
+    expect(store.get().agentProfiles?.map((bot) => bot.id)).toEqual(["bot-builder"]);
+    await expect(catalog.executeTool("delete_bot", { id: "bot-builder" })).rejects.toThrow(
+      /locked/,
+    );
+    await expect(catalog.executeTool("delete_bot", { id: "missing" })).rejects.toThrow(/No Bot/);
   });
 });
