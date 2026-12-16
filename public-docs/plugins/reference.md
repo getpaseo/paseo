@@ -2386,7 +2386,7 @@ client.addWorkspacePanel({
 and its workspace is on screen. It turns `false` when the user switches tabs, hides the Explorer, or
 goes to another workspace or screen. Inactive tabs stay mounted, so use it to pause polling or
 animation. Sheets, dialogs, and menus over the panel do not change it. It is `undefined` on Paseo apps
-0.19.1 and older:
+0.21.5 and older:
 
 ```tsx
 function ReviewPanel({ visible }: PluginWorkspacePanelProps) {

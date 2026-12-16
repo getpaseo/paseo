@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { SidebarViewFrame } from "./frame";
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { router } from "expo-router";
 import { useMemo, useCallback, useSyncExternalStore, type ReactNode } from "react";
@@ -239,6 +240,7 @@ function SidebarView({
     }),
     [entry.plugin.id, entry.plugin.serverId, entry.view.id],
   );
+  const visible = useRetainedPanelActive();
   const Component = entry.view.Component;
   return (
     <PluginEnvironmentProvider environment={environment}>
@@ -249,6 +251,7 @@ function SidebarView({
           active={active}
           navigation={navigation}
           dismiss={dismiss}
+          visible={visible}
         />
       </MarkdownOccurrenceContext.Provider>
     </PluginEnvironmentProvider>

@@ -156,6 +156,12 @@ export interface PluginSidebarViewProps extends Pick<PluginHostProps, "theme" | 
     openProject(ref: ProjectRef): void;
   };
   dismiss(): void;
+  /**
+   * The user can see the sidebar: it is shown on a wide layout, or the phone drawer is open. The view
+   * stays mounted while the sidebar is collapsed or the drawer is closed. Undefined on apps that
+   * predate it.
+   */
+  readonly visible?: boolean;
 }
 
 export interface PluginSidebarViewContribution<Text extends PluginText = string> {

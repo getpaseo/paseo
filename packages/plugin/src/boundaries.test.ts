@@ -501,6 +501,27 @@ describe("plugin panel visibility SDK boundary", () => {
   });
 });
 
+describe("plugin sidebar view visibility SDK boundary", () => {
+  it("tells a sidebar view whether the sidebar is on screen, or nothing on older apps", () => {
+    expect(
+      typeErrors(`
+      import type { PluginClientContext, PluginSidebarViewProps } from "@getpaseo/plugin/client";
+      function View(props: PluginSidebarViewProps) {
+        const shown: boolean = props.visible ?? true;
+        // @ts-expect-error older apps leave it undefined
+        const known: boolean = props.visible;
+        // @ts-expect-error the host sets it
+        props.visible = false;
+        return null;
+      }
+      export default function contribute(client: PluginClientContext) {
+        return client.addSidebarView({ id: "live", title: "Live", Component: View });
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("plugin workspace layout reach SDK boundary", () => {
   it("reaches the handle from the entry context, workspace and agent commands, and a tab", () => {
     expect(
