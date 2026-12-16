@@ -1,4 +1,15 @@
 import { z } from "zod";
+import { BUILTIN_TOOL_GROUPS } from "./tool-groups.js";
+
+/** Id of the built-in Video Studio Bot preset. */
+export const BUILTIN_VIDEO_BOT_ID = "video-studio";
+
+/** Studio skill directories Paseo bundles and enables on the built-in Video Studio Bot. */
+export const BUNDLED_STUDIO_SKILLS = [
+  "video-studio",
+  "huashu-art-motion",
+  "video-talkcraft",
+] as const;
 
 /**
  * A named launch bundle: a provider plus the agent-config values a client would
@@ -28,6 +39,16 @@ export const AgentProfileSchema = z
     systemPrompt: z.string().optional(),
     /** Free text, surfaced to orchestrating agents by the `list_profiles` MCP tool. */
     notes: z.string().optional(),
+    /** Marks a built-in Bot preset shipped with Paseo, such as `video-studio`. */
+    isBuiltin: z.boolean().optional(),
+    /** Bundled built-in skill directory names enabled for this Bot. */
+    skills: z.array(z.string()).optional(),
+    /** Inline built-in skill/SOP markdown for user-created Bots. */
+    skillInstructions: z.string().optional(),
+    /** Paseo built-in tool groups enabled for this Bot. */
+    toolGroups: z.array(z.enum(BUILTIN_TOOL_GROUPS)).optional(),
+    /** Composer input placeholder override while this Bot is active. */
+    placeholder: z.string().optional(),
   })
   .passthrough();
 
