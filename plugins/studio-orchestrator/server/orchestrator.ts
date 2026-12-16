@@ -387,7 +387,10 @@ export class StudioOrchestrator {
       title: input.title ?? `Studio scene ${order.sceneId}`,
       prompt: formatWorkOrderPrompt(order),
       background: false,
-      metadata: { [STUDIO_TASK_METADATA_KEY]: order.taskId },
+      metadata: {
+        [STUDIO_TASK_METADATA_KEY]: order.taskId,
+        studioRole: "worker",
+      },
     });
 
     const startedAt = this.isoNow();

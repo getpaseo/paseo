@@ -283,7 +283,10 @@ describe("studio_dispatch_work_order", () => {
     if (task.deadlineAt === null) throw new Error("expected a deadline");
     expect(Date.parse(task.deadlineAt) - Date.parse(task.createdAt)).toBe(300_000);
     expect(await taskRecord(task.taskId)).toEqual(task);
-    expect(options.metadata).toEqual({ [STUDIO_TASK_METADATA_KEY]: task.taskId });
+    expect(options.metadata).toEqual({
+      [STUDIO_TASK_METADATA_KEY]: task.taskId,
+      studioRole: "worker",
+    });
   });
 
   test("keeps orchestration tools when the caller opts out", async () => {

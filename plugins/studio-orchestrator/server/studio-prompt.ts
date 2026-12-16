@@ -125,7 +125,8 @@ export function studioPromptForOpen(
   if (request.appendSystemPrompt?.some((entry) => entry.includes(STUDIO_PROMPT_MARKER))) {
     return null;
   }
-  return request.metadata?.studioRole === "worker"
-    ? buildWorkerPrompt(skillsDir)
-    : buildDirectorPrompt(skillsDir);
+  const isWorker =
+    request.metadata?.studioRole === "worker" ||
+    typeof request.metadata?.["studio-orchestrator/taskId"] === "string";
+  return isWorker ? buildWorkerPrompt(skillsDir) : buildDirectorPrompt(skillsDir);
 }
