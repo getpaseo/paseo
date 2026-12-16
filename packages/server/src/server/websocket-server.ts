@@ -367,6 +367,10 @@ function createFallbackWorkspaceGitService(): WorkspaceGitService {
       isPaseoOwnedWorktree: false,
       mainRepoRoot: null,
     }),
+    getGitSnapshot: async (cwd: string) => {
+      const { cwd: snapshotCwd, git, forgeWeb } = createFallbackWorkspaceGitSnapshot(cwd);
+      return { cwd: snapshotCwd, git, ...(forgeWeb ? { forgeWeb } : {}) };
+    },
     getSnapshot: async (cwd: string) => createFallbackWorkspaceGitSnapshot(cwd),
     resolveForge: async () => null,
     getCheckoutDiff: async () => ({ diff: "" }),

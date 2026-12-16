@@ -99,7 +99,7 @@ export interface ArchiveCommandDependencies extends Omit<
 > {
   workspaceGitService: Pick<
     WorkspaceGitService,
-    "getSnapshot" | "listWorktrees" | "invalidateWorktrees"
+    "listWorktrees" | "invalidateWorktrees" | "scheduleRefreshForCwd"
   >;
   workspaceArchive?: WorkspaceArchive;
 }

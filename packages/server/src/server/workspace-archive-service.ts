@@ -42,7 +42,7 @@ export interface ArchiveDependencies {
   workspaceArchiveOperations?: Pick<WorkspaceArchiveOperations, "withCheckout"> &
     Partial<Pick<WorkspaceArchiveOperations, "withBacking" | "waitForPendingRecovery" | "archive">>;
   github: ForgeService;
-  workspaceGitService: Pick<WorkspaceGitService, "getSnapshot" | "invalidateWorktrees">;
+  workspaceGitService: Pick<WorkspaceGitService, "invalidateWorktrees" | "scheduleRefreshForCwd">;
   projectConfigStore: Pick<ProjectConfigStore, "read">;
   agentManager: Pick<AgentManager, "listAgents" | "getAgent" | "archiveAgent" | "archiveSnapshot">;
   agentStorage: Pick<AgentStorage, "listByWorkspace">;

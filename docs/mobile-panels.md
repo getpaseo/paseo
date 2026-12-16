@@ -49,16 +49,20 @@ The UI worklet owns transient motion:
 - one normalized position (`-1` left, `0` center, `1` right)
 - the current motion target
 - the active gesture's starting revision
+- pending gesture commits awaiting their JS store echo
 - the last settled target
 
 React publishes the active panel only when the canonical target and the UI-thread position agree at
-the final anchor. Retained content never observes gesture previews, progress, or an unsettled target.
+the final anchor with no pending gesture commits. Retained content never observes gesture previews,
+progress, or an unsettled target.
 The gesture hosts stay mounted. A pointer capture on a paragraph confines browser selection to that
 paragraph, so the Gesture Handler web patch keeps it off: initially disabled hosts register no
 pointer listeners, and an enabled host captures only a pointer its handler still tracks after
 pointer-down. The touch-only navigation pans fail a mouse at pointer-down and never capture it.
-Native worklets own overlay opacity and pointer events while
-React owns settled panel activity and accessibility. Keep hidden native overlays laid out: collapsing
+UI-thread worklets own overlay visibility and pointer interactivity from `motionTarget` and
+`position` — an opening overlay accepts touches and close swipes immediately on the UI thread, and a
+closing overlay releases them immediately — while React owns settled panel activity and
+accessibility. Keep hidden native overlays laid out: collapsing
 their scroll ranges makes Android spring retained offsets back to zero during touch cancellation or
 release. Native panel hosts and their dependent draggable lists
 also retain identity across appearance hydration and settings changes. Do not wrap those hosts in
@@ -84,17 +88,21 @@ effect.
 
 ## Ordering and interruption
 
-A gesture captures the current revision when it becomes active. Per-frame updates are accepted only
-while that revision still owns the gesture.
+A gesture may begin against the current `motionTarget` on that drawer's side without waiting for an
+in-flight slide to settle, dragging smoothly from the live `position`. It captures the effective
+revision (including any gesture commits still awaiting their JS store echo) when it becomes active.
+Per-frame updates are accepted only while that revision still owns the gesture.
 
-When a React command arrives during a drag, its newer revision clears gesture ownership and starts
-motion toward its target, even an unchanged one: docking mid-swipe keeps `agent` and still returns
+When a delayed echo of an earlier gesture commit arrives from JS, it advances the canonical revision
+without interrupting a newer drag or reverse slide. When a genuinely new React command arrives
+during a drag, its newer revision clears pending commits and gesture ownership and starts motion
+toward its target, even an unchanged one: docking mid-swipe keeps `agent` and still returns
 the dragged position to its anchor. The older gesture's remaining updates and finish callback are
 ignored.
-Canceled gestures return to the latest canonical target. A successful gesture starts its finishing
+Canceled gestures return to the latest effective target. A successful gesture starts its finishing
 motion immediately; the matching React command adopts that motion instead of restarting it. Position
 settlement and command acceptance may arrive in either order. Activity changes after both agree on
-the same target.
+the same target with no pending gesture commits.
 
 Manual gesture arbitration has two phases:
 
