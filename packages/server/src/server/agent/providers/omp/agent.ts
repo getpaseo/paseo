@@ -802,6 +802,9 @@ export class OmpAgentSession implements AgentSession {
   private live: boolean;
   private lastProviderActivityAt = Date.now();
   private providerSilenceTimer: NodeJS.Timeout | null = null;
+  // Set after an agent_end hands the deadline to someone else; only the next
+  // model turn (agent_start or turn_start) puts the watchdog back on.
+  private providerSilenceSuspended = false;
   // True from an assistant message that ended in tool calls until the next turn starts. OMP sends
   // no events while those tools run, so that silence is the tools working, not a hung provider.
   private awaitingToolResults = false;
@@ -995,6 +998,7 @@ export class OmpAgentSession implements AgentSession {
     this.activeTurnTerminalAssistantMessage = null;
     this.messagesAwaitingAsyncWork = null;
     this.lastProviderActivityAt = Date.now();
+    this.providerSilenceSuspended = false;
     this.armProviderSilenceWatchdog(turnId);
     this.activeTurnStarted = false;
     this.outOfBandTurnStartAnnounced = false;
@@ -2249,7 +2253,7 @@ export class OmpAgentSession implements AgentSession {
     // as non-terminal. The final end owns the idle wait; starting the
     // failure clock here would fail a turn that is still running.
     if (event.isTerminal === false) {
-      this.clearProviderSilenceWatchdog();
+      this.suspendProviderSilenceWatchdog();
       return;
     }
     // OMP can end an internal extension-notice cycle before it starts the
@@ -2259,6 +2263,8 @@ export class OmpAgentSession implements AgentSession {
       return;
     }
     this.flushActiveAssistantContent(turnId);
+    // completeTurnAfterProviderIdle enforces the deadline from here on.
+    this.suspendProviderSilenceWatchdog();
     // A state request is processed after OMP's RPC loop becomes promptable,
     // so do not advertise Paseo idle until it reports that transition.
     void this.completeTurnAfterProviderIdle(turnId, terminalMessages);
@@ -2688,8 +2694,13 @@ export class OmpAgentSession implements AgentSession {
     }
   }
 
+  private suspendProviderSilenceWatchdog(): void {
+    this.providerSilenceSuspended = true;
+    this.clearProviderSilenceWatchdog();
+  }
+
   private armProviderSilenceWatchdogIfActive(): void {
-    if (this.activeTurnId && !this.awaitingToolResults) {
+    if (this.activeTurnId && !this.awaitingToolResults && !this.providerSilenceSuspended) {
       this.armProviderSilenceWatchdog(this.activeTurnId);
     } else {
       this.clearProviderSilenceWatchdog();
@@ -2701,6 +2712,7 @@ export class OmpAgentSession implements AgentSession {
       this.awaitingToolResults = event.message.stopReason?.toLowerCase() === "tooluse";
     } else if (event.type === "agent_start" || event.type === "turn_start") {
       this.awaitingToolResults = false;
+      this.providerSilenceSuspended = false;
     }
   }
 

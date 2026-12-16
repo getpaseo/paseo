@@ -314,6 +314,22 @@ function freezeProviderClock(): { advance(ms: number): void } {
   };
 }
 
+/**
+ * The silence watchdog is a real timer. Fake it and the clock together so the test advances
+ * across each deadline explicitly instead of sleeping.
+ */
+function controlProviderTimers(): { advance(ms: number): Promise<void> } {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  return {
+    advance: async (ms) => {
+      await vi.advanceTimersByTimeAsync(ms);
+    },
+  };
+}
+
 class ManualNoTurnScheduler implements OmpNoTurnScheduler {
   private settleResolve: (() => void) | null = null;
   private aborted = false;
@@ -989,23 +1005,16 @@ describe("OMP agent client and session", () => {
   });
 
   test("does not abort when a UI response arrives just before the deadline", async () => {
+    const timers = controlProviderTimers();
     const omp = new OmpHarness({ providerIdleDeadlineMs: 50 });
     await omp.start();
-    const session = omp.requireSession();
+    const { outcome } = await omp.startAcceptedPrompt("first");
     const runtime = omp.runtime();
-    const promptStarted = runtime.nextPrompt();
-    const outcome = session.run("first").then(
-      () => "resolved",
-      (error: unknown) => String(error),
-    );
-    await promptStarted;
-    runtime.beginTurn();
-    runtime.acceptPrompt("first", "user-1");
     omp.requestToolApproval({ id: "approval-1", tool: "bash", detail: "echo hi" });
 
-    await delay(40);
+    await timers.advance(40);
     await omp.respondToPermission("approval-1", { behavior: "allow" });
-    await delay(30);
+    await timers.advance(30);
 
     expect(omp.eventTypes()).not.toContain("turn_failed");
     runtime.streamAssistantText("done");
@@ -1014,18 +1023,11 @@ describe("OMP agent client and session", () => {
   });
 
   test("does not fail a turn while OMP runs the tools its last reply asked for", async () => {
+    const timers = controlProviderTimers();
     const omp = new OmpHarness({ providerIdleDeadlineMs: 50 });
     await omp.start();
-    const session = omp.requireSession();
+    const { outcome } = await omp.startAcceptedPrompt("run the build");
     const runtime = omp.runtime();
-    const promptStarted = runtime.nextPrompt();
-    const outcome = session.run("run the build").then(
-      () => "resolved",
-      (error: unknown) => String(error),
-    );
-    await promptStarted;
-    runtime.beginTurn();
-    runtime.acceptPrompt("run the build", "user-1");
     runtime.emit({
       type: "message_end",
       message: {
@@ -1036,7 +1038,7 @@ describe("OMP agent client and session", () => {
     });
 
     // OMP sends nothing while the tool runs, longer than the deadline.
-    await delay(120);
+    await timers.advance(120);
     expect(omp.eventTypes()).not.toContain("turn_failed");
     expect(omp.wasAborted()).toBe(false);
 
@@ -1046,21 +1048,59 @@ describe("OMP agent client and session", () => {
     await expect(outcome).resolves.toBe("resolved");
   });
 
-  test("fails a prompt that gets no provider event within the idle deadline", async () => {
+  test("keeps the watchdog off when a background job's event follows a non-terminal agent_end", async () => {
+    const timers = controlProviderTimers();
     const omp = new OmpHarness({ providerIdleDeadlineMs: 50 });
     await omp.start();
-    const completion = omp.requireSession().run("hung request");
+    const { outcome } = await omp.startAcceptedPrompt("start two jobs");
+    const runtime = omp.runtime();
+    runtime.emit({
+      type: "agent_end",
+      messages: [],
+      isTerminal: false,
+      awaitingAsyncWork: true,
+    });
+    // Stopping one job emits an event while the other keeps running quietly.
+    runtime.emit({
+      type: "tool_execution_start",
+      toolCallId: "stop-job",
+      toolName: "bash",
+      args: { command: "stop bg_1" },
+    });
 
-    await expect(completion).rejects.toThrow(/provider idle/i);
+    await timers.advance(120);
+    expect(omp.eventTypes()).not.toContain("turn_failed");
+    expect(omp.wasAborted()).toBe(false);
+
+    runtime.emit({ type: "turn_start" });
+    runtime.streamAssistantText("done");
+    runtime.finishTurn();
+    await expect(outcome).resolves.toBe("resolved");
+  });
+
+  test("fails a prompt that gets no provider event within the idle deadline", async () => {
+    const timers = controlProviderTimers();
+    const omp = new OmpHarness({ providerIdleDeadlineMs: 50 });
+    await omp.start();
+    const completion = omp.startUnansweredPrompt("hung request");
+    const rejection = expect(completion).rejects.toThrow(/provider idle/i);
+
+    await timers.advance(60);
+
+    await rejection;
     expect(omp.wasAborted()).toBe(true);
   });
 
   test("fails a terminal agent_end that never produced an assistant response", async () => {
+    const timers = controlProviderTimers();
     const omp = new OmpHarness({ providerIdleDeadlineMs: 50 });
     await omp.start();
     const { completion } = await omp.startPromptWithoutFinalResponse("zero token request");
+    const rejection = expect(completion).rejects.toThrow(/provider idle deadline/i);
 
-    await expect(completion).rejects.toThrow(/provider idle deadline/i);
+    await timers.advance(60);
+
+    await rejection;
     expect(omp.completedTurnCount()).toBe(0);
     expect(omp.wasAborted()).toBe(true);
   });
