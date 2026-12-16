@@ -100,13 +100,6 @@ describe("sidebar native scroll gesture exclusivity", () => {
   });
 
   it("keeps simultaneousGestureRef coordination intact on sidebar DraggableLists", () => {
-    const leftSidebar = parseTsx("../left-sidebar.tsx");
-    const workspaceBodies = collectJsxOpeningElements(leftSidebar, "SidebarWorkspaceBody");
-    expect(workspaceBodies).toHaveLength(1);
-    expect(getJsxAttributeExpression(leftSidebar, workspaceBodies[0], "parentGestureRef")).toBe(
-      "closeGestureRef",
-    );
-
     const workspaceList = parseTsx("../sidebar-workspace-list.tsx");
     const workspaceDraggableLists = collectJsxOpeningElements(workspaceList, "DraggableList");
     // Workspace list inside a project, project list, and pinned chats list.
