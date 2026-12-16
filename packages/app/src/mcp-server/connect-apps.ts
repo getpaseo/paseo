@@ -150,7 +150,7 @@ export const CONNECT_APPS: readonly ConnectApp[] = [
   {
     id: "cursor",
     name: "Cursor",
-    docsUrl: "https://docs.grok.com/build/agents-window/mcp",
+    docsUrl: "https://cursor.com/docs/context/mcp",
     reach: "local",
     snippet: {
       kind: "config",

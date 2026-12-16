@@ -187,7 +187,7 @@ describe("setup snippets", () => {
     ).toContain('    url: "https://x.example/a#b\\"c"');
   });
 
-  it("links every named app to its own MCP docs over HTTPS", () => {
+  it("gives every named app an HTTPS docs link, and Other none", () => {
     const named = CONNECT_APPS.filter((entry) => entry.id !== "other");
     expect(named.map((entry) => new URL(entry.docsUrl ?? "").protocol)).toEqual(
       named.map(() => "https:"),

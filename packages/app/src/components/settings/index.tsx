@@ -163,7 +163,6 @@ function RowHint({
   return typeof hint === "string" ? <Text style={hintStyle}>{hint}</Text> : hint;
 }
 
-/** A switch row. App screens may pass `null` while the value is not known yet; see `Switch`. */
 /** Actions on what a switch row turns on, in a kebab menu before the switch. */
 export interface SettingsSwitchMenu {
   /** Names the menu for assistive tech and the tooltip, such as "OAuth actions". */
@@ -173,6 +172,7 @@ export interface SettingsSwitchMenu {
   testID?: string;
 }
 
+/** A switch row. App screens may pass `null` while the value is not known yet; see `Switch`. */
 export function SettingsSwitch({
   value,
   onValueChange,
