@@ -1,3 +1,4 @@
+import type { AgentChatProps } from "@getpaseo/plugin/client/ui";
 import { useId, useMemo } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -21,6 +22,7 @@ export interface AgentEmbedProps {
   agentId: string;
   /** `null` shows the conversation without a composer. */
   composer: EmbeddedComposer | null;
+  renderPreviewHeader?: AgentChatProps["renderPreviewHeader"];
   testID?: string;
 }
 
@@ -35,7 +37,13 @@ export interface AgentEmbedProps {
  * composer's key handlers, and only while its pane or screen is the one in front. Each embed edits
  * in its own composer session, even inside a workspace panel that has one of its own.
  */
-export function AgentEmbed({ serverId, agentId, composer, testID }: AgentEmbedProps) {
+export function AgentEmbed({
+  serverId,
+  agentId,
+  composer,
+  renderPreviewHeader,
+  testID,
+}: AgentEmbedProps) {
   const viewerId = `embed:${useId()}`;
   useViewedAgent({ sourceId: viewerId, serverId, agentId });
   const isSurfaceActive = useEmbedSurfaceActive();
@@ -43,8 +51,15 @@ export function AgentEmbed({ serverId, agentId, composer, testID }: AgentEmbedPr
   const claimProps = useClaimFocusProps(claim);
   const isPaneFocused = composer !== null && isSurfaceActive && isFocused;
   const surface = useMemo<ConversationSurface>(
-    () => ({ kind: "embed", id: viewerId, composer, isActive: isSurfaceActive, claimFocus: claim }),
-    [claim, composer, isSurfaceActive, viewerId],
+    () => ({
+      kind: "embed",
+      id: viewerId,
+      composer,
+      renderPreviewHeader,
+      isActive: isSurfaceActive,
+      claimFocus: claim,
+    }),
+    [claim, composer, isSurfaceActive, renderPreviewHeader, viewerId],
   );
   const focus = useMemo(
     () => createPaneFocusContextValue({ isWorkspaceFocused: isSurfaceActive, isPaneFocused }),
