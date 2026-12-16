@@ -13,6 +13,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import {
   SIDEBAR_CONTENT_END_INSET,
   SIDEBAR_GROUP_HEADER_HEIGHT,
+  SIDEBAR_ROW_TITLE_LINE,
   SIDEBAR_TRAILING_CONTROL_GAP,
   TRAILING_GLYPH_INSET,
   trailingRailMargin,
@@ -54,12 +55,12 @@ export const sidebarGroupStyles = StyleSheet.create((theme) => ({
   headerPressed: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
   },
-  // Between the row title's 14 and the section title's 12; there is no token at 13. The section
+  // The row title's size, so a project name and its workspaces read at one scale. The section
   // titles' muted colour, never brighter than a row title: the rows are what the list is for.
   name: {
     color: theme.colors.foregroundMuted,
-    fontSize: 13,
-    lineHeight: 16,
+    fontSize: theme.fontSize.base,
+    lineHeight: SIDEBAR_ROW_TITLE_LINE,
     fontWeight: theme.fontWeight.medium,
     minWidth: 0,
     flexShrink: 1,
