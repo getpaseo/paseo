@@ -7,7 +7,6 @@ import {
 } from "../agent-prompt.js";
 import { randomUUID } from "node:crypto";
 import type { UploadedImage } from "@getpaseo/protocol/agent-types";
-import { isLeadingSlashCommand } from "@getpaseo/protocol/timeline-turn";
 import type {
   AgentAttachment,
   QueuedProviderSwitch,
@@ -347,7 +346,7 @@ function isCommand(prompt: AgentPromptInput): boolean {
   const first = typeof prompt === "string" ? prompt : prompt[0];
   if (typeof first !== "string" && first?.type !== "text") return false;
   const text = typeof first === "string" ? first : first.text;
-  return isLeadingSlashCommand(text);
+  return /^\/[^\s/]+(\s|$)/.test(text.trim());
 }
 
 function combine(prompts: AgentPromptInput[]): AgentPromptInput {

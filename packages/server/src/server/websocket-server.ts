@@ -1039,7 +1039,6 @@ export class VoiceAssistantWebSocketServer {
           ...(batch.uploadedImagesByMessageId.size > 0
             ? { uploadedImagesByMessageId: batch.uploadedImagesByMessageId }
             : {}),
-          publishPromptBeforeTurnStart: true,
           activeTurnBehavior: batch.activeTurnBehavior,
           idleOnly: batch.idleOnly,
           admit: batch.admit,

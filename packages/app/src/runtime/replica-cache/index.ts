@@ -219,6 +219,7 @@ const AgentCapabilitiesSchema = z.strictObject({
   supportsRewindConversation: z.boolean().optional(),
   supportsRewindFiles: z.boolean().optional(),
   supportsRewindBoth: z.boolean().optional(),
+  // COMPAT(supportsActiveTurnSteering): written by v0.21.1 caches, remove after 2027-06-16.
   supportsActiveTurnSteering: z.boolean().optional(),
 });
 
@@ -780,9 +781,6 @@ function serializeAgentCapabilities(
       : {}),
     ...(capabilities.supportsRewindBoth !== undefined
       ? { supportsRewindBoth: capabilities.supportsRewindBoth }
-      : {}),
-    ...(capabilities.supportsActiveTurnSteering !== undefined
-      ? { supportsActiveTurnSteering: capabilities.supportsActiveTurnSteering }
       : {}),
   };
 }

@@ -2683,8 +2683,6 @@ describe("PluginAgentClientRegistry", () => {
     const client = registry.clients()[harness.registration.id]!;
     const session = await client.createSession({ provider: harness.registration.id, cwd: "/tmp" });
     try {
-      expect(client.capabilities.supportsActiveTurnSteering).toBe(true);
-      expect(session.capabilities.supportsActiveTurnSteering).toBe(true);
       await expect(
         session.steerActiveTurn!("follow up", {
           expectedTurnId: "turn-1",
@@ -2724,7 +2722,6 @@ describe("PluginAgentClientRegistry", () => {
     });
     try {
       expect(session.steerActiveTurn).toBeUndefined();
-      expect(session.capabilities.supportsActiveTurnSteering).toBe(false);
     } finally {
       await session.close();
       registry.replace([]);
@@ -4769,6 +4766,7 @@ test("surfaces inline session.runtime_failed before session.prompt_result withou
   }
 });
 
+<<<<<<< HEAD
 test("propagates ACP createSessionObserver subsessions, nested timelines, replay, and close through AgentManager", async () => {
   const dir = await mkdtemp(join(tmpdir(), "paseo-acp-subsession-e2e-"));
   const logger = createTestLogger();
@@ -5019,5 +5017,281 @@ lines.on("line", (line) => {
     await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
     await plugins.shutdown();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("deferred ACP (AGY-shaped) mid-turn send: non-deferred replaces with prompt before turn_started, deferred steers T1, and expired deferred starts T2", async () => {
+  const home = await mkdtemp(join(tmpdir(), "paseo-agy-midturn-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(join(home, "agents"), logger);
+  let notifyAgent: ((message: AcpStreamMessage) => void) | null = null;
+  let promptCount = 0;
+  let cancelCount = 0;
+  let releaseActivePrompt: ((stopReason: "cancelled" | "end_turn") => void) | null = null;
+  const registration = runAcpProvider({
+    id: "agy-deferred-acp",
+    label: "AGY Deferred ACP",
+    acpOptions: {
+      deferTurnOnRunningTools: { settleDelayMs: 30, quietLimitMs: 1_000 },
+    },
+    connector() {
+      let controller!: ReadableStreamDefaultController<AcpStreamMessage>;
+      const readable = new ReadableStream<AcpStreamMessage>({
+        start(ctrl) {
+          controller = ctrl;
+        },
+      });
+      const send = (message: AcpStreamMessage) => controller.enqueue(message);
+      notifyAgent = send;
+      const writable = new WritableStream<AcpStreamMessage>({
+        write(message) {
+          if (!("method" in message)) return;
+          if (message.method === "session/cancel") {
+            cancelCount += 1;
+            const release = releaseActivePrompt;
+            releaseActivePrompt = null;
+            release?.("cancelled");
+            return;
+          }
+          if (!("id" in message)) return;
+          if (message.method === "initialize") {
+            send({
+              jsonrpc: "2.0",
+              id: message.id,
+              result: { protocolVersion: 1, agentCapabilities: { loadSession: true } },
+            });
+            return;
+          }
+          if (message.method === "session/new") {
+            send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "acp-agy-1" } });
+            return;
+          }
+          if (message.method === "session/prompt") {
+            promptCount += 1;
+            if (promptCount === 1) {
+              // Active non-deferred turn: stays open until cancelled.
+              send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "acp-agy-1",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Working on Turn 1" },
+                  },
+                },
+              });
+              releaseActivePrompt = (stopReason) => {
+                send({ jsonrpc: "2.0", id: message.id, result: { stopReason } });
+              };
+              return;
+            }
+            if (promptCount === 2) {
+              // Replacement T2 enters deferred state with an in-progress background tool.
+              send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "acp-agy-1",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Turn 2 reply" },
+                  },
+                },
+              });
+              send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "acp-agy-1",
+                  update: {
+                    sessionUpdate: "tool_call",
+                    toolCallId: "bg-deferred-1",
+                    name: "run_command",
+                    title: "Deferred job",
+                    status: "in_progress",
+                  },
+                },
+              });
+              send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+              return;
+            }
+            if (promptCount === 3) {
+              // Steer admitted while deferred on bg-deferred-1.
+              send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "acp-agy-1",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Deferred steer reply" },
+                  },
+                },
+              });
+              send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+              return;
+            }
+            // Prompt 4 after deferred turn expires -> fresh turn T3.
+            send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "acp-agy-1",
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "Post-expiry reply" },
+                },
+              },
+            });
+            send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+            return;
+          }
+          if (message.method === "session/close") {
+            send({ jsonrpc: "2.0", id: message.id, result: {} });
+          }
+        },
+      });
+      return { readable, writable };
+    },
+  });
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([registration]);
+  const manager = new AgentManager({ clients: plugins.clients(), registry: storage, logger });
+  const observed: Array<{ label: string; turnId?: string }> = [];
+  const unsubscribe = manager.subscribe((event) => {
+    if (event.type !== "agent_stream") return;
+    if (event.event.type === "turn_started") {
+      observed.push({ label: "turn_started", turnId: event.event.turnId });
+    } else if (event.event.type === "turn_canceled") {
+      observed.push({ label: "turn_canceled", turnId: event.event.turnId });
+    } else if (event.event.type === "turn_completed") {
+      observed.push({ label: "turn_completed", turnId: event.event.turnId });
+    } else if (event.event.type === "timeline" && event.event.item.type === "user_message") {
+      observed.push({
+        label: `user:${event.event.item.clientMessageId}`,
+        turnId: event.event.turnId,
+      });
+    } else if (event.event.type === "timeline" && event.event.item.type === "assistant_message") {
+      observed.push({
+        label: `assistant:${event.event.item.text}`,
+        turnId: event.event.turnId,
+      });
+    }
+  });
+
+  try {
+    const agent = await manager.createAgent({ provider: registration.id, cwd: home }, undefined, {
+      workspaceId: undefined,
+    });
+
+    // 1. Active non-deferred AGY turn -> mid-turn steer rejects & replaces T1 -> T2.
+    const first = await sendPreparedPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Start active task",
+      runOptions: { clientMessageId: "agy-u1" },
+      logger,
+    });
+    expect(first.disposition).toBe("turn_started");
+    if (first.disposition === "turn_started") await first.started;
+    await expect
+      .poll(() => observed.some((entry) => entry.label === "assistant:Working on Turn 1"))
+      .toBe(true);
+
+    const replaceSend = await sendPreparedPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Replace active turn",
+      activeTurnBehavior: "steer",
+      runOptions: { clientMessageId: "agy-u2" },
+      logger,
+    });
+    expect(replaceSend.disposition).toBe("turn_started");
+    if (replaceSend.disposition === "turn_started") await replaceSend.started;
+    expect(cancelCount).toBe(1);
+    await expect
+      .poll(() => observed.some((entry) => entry.label === "assistant:Turn 2 reply"))
+      .toBe(true);
+
+    const u2Idx = observed.findIndex((entry) => entry.label === "user:agy-u2");
+    const t2TurnId = observed[u2Idx]?.turnId;
+    const t2StartIdx = observed.findIndex(
+      (entry) => entry.label === "turn_started" && entry.turnId === t2TurnId,
+    );
+    const t2ReplyIdx = observed.findIndex((entry) => entry.label === "assistant:Turn 2 reply");
+    expect(t2TurnId).toBeDefined();
+    expect(t2TurnId).not.toBe(observed.find((entry) => entry.label === "user:agy-u1")?.turnId);
+    expect(u2Idx).toBeGreaterThanOrEqual(0);
+    expect(t2StartIdx).toBeGreaterThan(u2Idx);
+    expect(t2ReplyIdx).toBeGreaterThan(t2StartIdx);
+
+    // 2. Now T2 is deferred on bg-deferred-1 -> mid-turn steer succeeds inside T2 without cancel.
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
+
+    const deferredSteer = await sendPreparedPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Steer deferred turn",
+      activeTurnBehavior: "steer",
+      runOptions: { clientMessageId: "agy-u3" },
+      logger,
+    });
+    expect(deferredSteer.disposition).toBe("steered");
+    expect(cancelCount).toBe(1);
+    await expect
+      .poll(() => observed.some((entry) => entry.label === "assistant:Deferred steer reply"))
+      .toBe(true);
+    expect(observed.find((entry) => entry.label === "user:agy-u3")?.turnId).toBe(t2TurnId);
+
+    // 3. Deferred tool completes and settleDelayMs expires -> T2 completes -> next prompt starts T3.
+    notifyAgent!({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-agy-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bg-deferred-1",
+          status: "completed",
+        },
+      },
+    });
+    await expect.poll(() => manager.getAgent(agent.id)?.lifecycle, { timeout: 3_000 }).toBe("idle");
+
+    const afterExpiry = await sendPreparedPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "After deferred expiry",
+      activeTurnBehavior: "steer",
+      runOptions: { clientMessageId: "agy-u4" },
+      logger,
+    });
+    expect(afterExpiry.disposition).toBe("turn_started");
+    if (afterExpiry.disposition === "turn_started") await afterExpiry.started;
+    await expect.poll(() => manager.getAgent(agent.id)?.lifecycle, { timeout: 3_000 }).toBe("idle");
+
+    const u4Idx = observed.findIndex((entry) => entry.label === "user:agy-u4");
+    const t3TurnId = observed[u4Idx]?.turnId;
+    const t3StartIdx = observed.findIndex(
+      (entry) => entry.label === "turn_started" && entry.turnId === t3TurnId,
+    );
+    const t3ReplyIdx = observed.findIndex((entry) => entry.label === "assistant:Post-expiry reply");
+    expect(t3TurnId).toBeDefined();
+    expect(t3TurnId).not.toBe(t2TurnId);
+    expect(t3StartIdx).toBeGreaterThan(u4Idx);
+    expect(t3ReplyIdx).toBeGreaterThan(t3StartIdx);
+  } finally {
+    unsubscribe();
+    await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+    await plugins.shutdown();
+    await storage.flush();
+    await rm(home, { recursive: true, force: true });
   }
 });

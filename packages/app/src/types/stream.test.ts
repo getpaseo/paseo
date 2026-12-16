@@ -158,12 +158,11 @@ describe("plugin timeline rows", () => {
 });
 
 describe("user message identity", () => {
-  it("replaces provisional optimistic turn membership with canonical membership", () => {
+  it("adopts canonical turn membership on an optimistic user message", () => {
     const optimistic = createUserMessage({
       clientMessageId: "hello-client",
       text: "hello",
       timestamp: new Date("2026-08-15T10:00:00Z"),
-      turnId: "turn-a",
     });
 
     const result = applyStreamEvent({
@@ -194,12 +193,11 @@ describe("user message identity", () => {
     );
   });
 
-  it("clears provisional optimistic turn membership for a legacy canonical row", () => {
+  it("leaves turn membership omitted when a legacy canonical row has no turnId", () => {
     const optimistic = createUserMessage({
       clientMessageId: "hello-client",
       text: "hello",
       timestamp: new Date("2026-08-15T10:00:00Z"),
-      turnId: "turn-a",
     });
 
     const result = applyStreamEvent({
@@ -1753,7 +1751,7 @@ describe("stream reducer canonical tool calls", () => {
     );
   });
 
-  it("keeps live submitted assistant merge behavior", () => {
+  it("starts a new assistant row after a user message during live streaming", () => {
     const state: StreamItem[] = [
       {
         kind: "assistant_message",
@@ -1784,11 +1782,15 @@ describe("stream reducer canonical tool calls", () => {
 
     assert.deepStrictEqual(
       next.map((item) => item.kind),
-      ["assistant_message", "user_message"],
+      ["assistant_message", "user_message", "assistant_message"],
     );
     assert.strictEqual(
       next[0]?.kind === "assistant_message" ? next[0].text : null,
-      "Saved that preference. Right. And it probably isn't.",
+      "Saved that preference. ",
+    );
+    assert.strictEqual(
+      next[2]?.kind === "assistant_message" ? next[2].text : null,
+      "Right. And it probably isn't.",
     );
   });
 });
@@ -2527,6 +2529,120 @@ describe("notification timeline items", () => {
     ).toEqual([
       { kind: "assistant_message", text: "First second", messageId: "m1" },
       { kind: "notification", message: "Working" },
+    ]);
+  });
+
+  it("does not resume a live assistant message across a user_message boundary", () => {
+    let tail: StreamItem[] = [];
+    let head: StreamItem[] = [];
+
+    // 1. Streaming assistant message with messageId in tail, followed by user_message
+    const first = applyStreamEvent({
+      tail,
+      head,
+      event: {
+        type: "timeline",
+        provider: "claude",
+        turnId: "turn-1",
+        item: { type: "assistant_message", text: "Turn 1 prefix", messageId: "m1" },
+      },
+      timestamp: new Date(1),
+      source: "live",
+    });
+    const afterUser = applyStreamEvent({
+      tail: first.tail,
+      head: first.head,
+      event: {
+        type: "timeline",
+        provider: "claude",
+        turnId: "turn-1",
+        item: { type: "user_message", text: "Follow-up prompt", clientMessageId: "u2" },
+      },
+      timestamp: new Date(2),
+      source: "live",
+    });
+    const afterLateChunk = applyStreamEvent({
+      tail: afterUser.tail,
+      head: afterUser.head,
+      event: {
+        type: "timeline",
+        provider: "claude",
+        turnId: "turn-1",
+        item: { type: "assistant_message", text: " late suffix", messageId: "m1" },
+      },
+      timestamp: new Date(3),
+      source: "live",
+    });
+
+    expect([...afterLateChunk.tail, ...afterLateChunk.head]).toMatchObject([
+      { kind: "assistant_message", text: "Turn 1 prefix", messageId: "m1" },
+      { kind: "user_message", text: "Follow-up prompt" },
+      { kind: "assistant_message", text: " late suffix", messageId: "m1" },
+    ]);
+
+    // 2. Streaming assistant message in head with optimistic user_message appended to head
+    const headAssistant: StreamItem = {
+      kind: "assistant_message",
+      id: "a1-head",
+      messageId: "m1",
+      turnId: "turn-1",
+      text: "Streaming in head",
+      timestamp: new Date(1),
+    };
+    const optimisticUser = createUserMessage({
+      clientMessageId: "u2-head",
+      text: "Optimistic follow-up",
+      timestamp: new Date(2),
+    });
+    const afterHeadLateChunk = applyStreamEvent({
+      tail: [],
+      head: [headAssistant, optimisticUser],
+      event: {
+        type: "timeline",
+        provider: "claude",
+        turnId: "turn-1",
+        item: { type: "assistant_message", text: " more text", messageId: "m1" },
+      },
+      timestamp: new Date(3),
+      source: "live",
+    });
+    expect(afterHeadLateChunk.tail).toMatchObject([
+      { kind: "assistant_message", text: "Streaming in head" },
+      { kind: "user_message", text: "Optimistic follow-up" },
+    ]);
+    expect(afterHeadLateChunk.head).toMatchObject([
+      { kind: "assistant_message", text: " more text", messageId: "m1" },
+    ]);
+
+    // 3. MessageId-less live assistant chunk after user_message also starts a new row
+    const noIdState = reduceStreamUpdate(
+      [
+        {
+          kind: "assistant_message",
+          id: "a1-noid",
+          turnId: "turn-1",
+          text: "First reply",
+          timestamp: new Date(1),
+        },
+        createUserMessage({
+          clientMessageId: "u2-noid",
+          text: "Second prompt",
+          timestamp: new Date(2),
+        }),
+      ],
+      {
+        type: "timeline",
+        provider: "claude",
+        turnId: "turn-1",
+        item: { type: "assistant_message", text: "Second reply" },
+      },
+      new Date(3),
+      { source: "live" },
+    );
+    expect(noIdState).toMatchObject([
+      { kind: "assistant_message", text: "First reply" },
+      { kind: "user_message", text: "Second prompt" },
+      { kind: "assistant_message", text: "Second reply" },
     ]);
   });
 
