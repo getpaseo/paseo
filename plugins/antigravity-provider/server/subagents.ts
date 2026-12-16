@@ -871,26 +871,34 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     });
   }
 
-  private emitChildItem(child: ChildState, item: ProviderTimelineItem, timestamp?: string): void {
-    if (this.closed || !child.opened) return;
+  private emitChildItem(
+    child: ChildState,
+    item: ProviderTimelineItem,
+    timestamp?: string,
+    options?: { allowClosed?: boolean },
+  ): boolean {
+    if ((this.closed && !options?.allowClosed) || !child.opened) return false;
     // Cap what reaches the timeline, not what is read: lifecycle records past the limit still have
     // to settle turns and nested children.
     const seen = child.emittedItemIds.has(item.id);
-    if (!seen && child.emittedItemIds.size >= MAX_CHILD_ITEMS) return;
+    if (!seen && child.emittedItemIds.size >= MAX_CHILD_ITEMS) return false;
     let outgoing = item;
     if (child.emittedBytes + JSON.stringify(item).length > MAX_CHILD_EMITTED_BYTES) {
       // A call already on screen still needs its terminal status when its payload is over budget.
-      if (item.type !== "tool_call" || !seen || item.status === "running") return;
+      if (item.type !== "tool_call" || !seen || item.status === "running") return false;
       outgoing = omitToolCallPayload(item);
     }
     child.emittedItemIds.add(item.id);
     child.emittedBytes += JSON.stringify(outgoing).length;
-    this.emitEvent({
+    const event: AcpSessionObserverEvent = {
       type: "timeline.item",
       sessionId: child.id,
       item: outgoing,
       ...(timestamp ? { timestamp } : {}),
-    });
+    };
+    if (options?.allowClosed) this.context.emit(event);
+    else this.emitEvent(event);
+    return true;
   }
 
   private async seedBaseline(): Promise<void> {
@@ -967,7 +975,15 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
 
   private finishReplayTurns(): void {
     for (const child of this.children.values()) {
-      if (child.opened && !child.closed && child.running) {
+      if (!child.opened || child.closed) continue;
+      if (child.pendingToolCalls.length > 0) {
+        // A transcript can end between a planner tool call and its GENERIC result (for example
+        // an interrupted CLI run). Replay does not poll again once the child stops running, so
+        // settle admitted rows before closing the turn.
+        this.cancelPendingToolCalls(child);
+        child.pendingToolCalls.length = 0;
+      }
+      if (child.running) {
         this.finishChildTurn(child, plannerTerminalState(child), child.lastError);
       }
     }
@@ -1083,13 +1099,20 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     return true;
   }
 
+  private isAncestorSender(child: ChildState, senderId: string): boolean {
+    let parentId = child.parentId;
+    for (;;) {
+      if (parentId === this.rootOwner.id) return senderId === this.context.nativeSessionId;
+      const parent = this.children.get(parentId);
+      if (!parent) return false;
+      if (parent.id === senderId) return true;
+      parentId = parent.parentId;
+    }
+  }
+
   private handleParentMessage(ctx: StepContext, sender: string, content: string): void {
     const { childOwner, stepIndex, timestamp, emit } = ctx;
-    const expectedParentSender =
-      childOwner?.parentId === this.rootOwner.id
-        ? this.context.nativeSessionId
-        : childOwner?.parentId;
-    if (!childOwner || sender !== expectedParentSender || !emit) return;
+    if (!childOwner || !emit || !this.isAncestorSender(childOwner, sender)) return;
     if (!childOwner.running) this.startChildTurn(childOwner);
     const body = extractSystemMessageBody(content);
     if (!body) return;
@@ -1190,7 +1213,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     const todoItem = name === "update_steps" ? mapUpdateStepsTodo(args) : null;
     let emittedRunning = false;
     if (childOwner && emit && !(name === "update_steps" && todoItem)) {
-      this.emitChildItem(
+      emittedRunning = this.emitChildItem(
         childOwner,
         {
           type: "tool_call",
@@ -1203,7 +1226,6 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
         },
         timestamp,
       );
-      emittedRunning = true;
     }
     owner.pendingToolCalls.push({
       callId,
@@ -1690,11 +1712,11 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   private cancelPendingToolCalls(child: ChildState): void {
     for (const pending of child.pendingToolCalls) {
       if (!pending.emittedRunning) continue;
-      // Teardown sets `closed` before this runs on shutdown, so it cannot go through emitChildItem.
-      this.context.emit({
-        type: "timeline.item",
-        sessionId: child.id,
-        item: {
+      // Teardown sets `closed` before this runs on shutdown, so use the close-safe path; it still
+      // enforces the emitted-item and payload budgets.
+      this.emitChildItem(
+        child,
+        {
           type: "tool_call",
           id: pending.callId,
           callId: pending.callId,
@@ -1703,7 +1725,9 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
           error: null,
           detail: mapTranscriptToolDetail(pending.name, pending.args),
         },
-      });
+        undefined,
+        { allowClosed: true },
+      );
     }
   }
 

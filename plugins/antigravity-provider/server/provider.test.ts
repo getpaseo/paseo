@@ -68,6 +68,14 @@ function userMessageText(sessionId: string, text: string): ProviderEventPredicat
     event.item.text === text;
 }
 
+function userMessageOfLength(sessionId: string, length: number): ProviderEventPredicate {
+  return (event) =>
+    event.type === "timeline.item" &&
+    event.sessionId === sessionId &&
+    event.item.type === "user_message" &&
+    event.item.text.length === length;
+}
+
 function toolCallWithStatus(
   sessionId: string,
   callId: string,
@@ -2475,6 +2483,95 @@ describe("subagents", () => {
     }
   });
 
+  it("terminalizes pending replay tool rows before completing the child turn", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-replay-pending-1", update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/load") {
+          send({ id: message.id, result: { modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscriptLines(appDataDir, "agy-replay-pending-1", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [
+          { name: "invoke_subagent", args: { Role: '"Interrupted"', Prompt: '"Run a tool"' } },
+        ],
+      },
+      {
+        step_index: 1,
+        type: "GENERIC",
+        status: "DONE",
+        content:
+          'Created At: 2026-12-04T05:30:00Z\nCreated the following subagent:\n{"conversationId":"rep-pending"}\n',
+      },
+    ]);
+    await writeTranscriptLines(appDataDir, "rep-pending", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "read_file", args: { Path: '"/pend.txt"' } }],
+      },
+    ]);
+
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-replay-pending",
+        sessionId: "replay-pending-parent",
+        persistence: { version: 1, data: { sessionId: "agy-replay-pending-1" } },
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "replay",
+      });
+      await expect
+        .poll(() => events.find(isSettledEvent), { timeout: 4_000 })
+        .toMatchObject({ type: "session.ready" });
+      const readyIndex = events.findIndex((event) => event.type === "session.ready");
+      const beforeReady = events.slice(0, readyIndex);
+      expect(
+        beforeReady.some(toolCallWithStatus("rep-pending", "rep-pending:call:0:0", "running")),
+      ).toBe(true);
+      expect(
+        beforeReady.some(toolCallWithStatus("rep-pending", "rep-pending:call:0:0", "canceled")),
+      ).toBe(true);
+      expect(beforeReady).toContainEqual({
+        type: "session.turn",
+        sessionId: "rep-pending",
+        turnId: "rep-pending:turn:1",
+        state: "completed",
+      });
+      const canceledIndex = beforeReady.findIndex(
+        toolCallWithStatus("rep-pending", "rep-pending:call:0:0", "canceled"),
+      );
+      const completedIndex = beforeReady.findIndex(
+        turnEvent("rep-pending", "completed", "rep-pending:turn:1"),
+      );
+      expect(canceledIndex).toBeLessThan(completedIndex);
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("seeds historical baseline on history: skip without emitting old children and lazily opens on send_message", async () => {
     const { directory, launch } = await launchAgent(`
       const { createInterface } = require("node:readline");
@@ -3205,6 +3302,151 @@ describe("subagents", () => {
     }
   });
 
+  it("starts a grandchild's turn when its root sends a message", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-ancestor-wake-1", update } });
+      let prompts = 0;
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: "agy-ancestor-wake-1", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          prompts += 1;
+          if (prompts > 1) {
+            update({ sessionUpdate: "tool_call", toolCallId: "ancestor-wake-call", name: "send_message",
+              title: "Send message", kind: "other", status: "completed",
+              rawInput: { Recipient: "anc-b", Message: "Wake from root" } });
+          }
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const prompt = async (clientMessageId: string) => {
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "ancestor-wake-parent",
+        prompt: {
+          clientMessageId,
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Tick" }] },
+        },
+      });
+    };
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-ancestor-wake",
+        sessionId: "ancestor-wake-parent",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await writeTranscriptLines(appDataDir, "agy-ancestor-wake-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "invoke_subagent", args: { Role: '"Outer"', Prompt: '"A task"' } }],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T21:00:00Z\nCreated the following subagent:\n{"conversationId":"anc-a"}\n',
+        },
+        {
+          step_index: 2,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          content:
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T21:00:01Z sender=system content=Subagent anc-a has gone idle.\n</SYSTEM_MESSAGE>",
+        },
+      ]);
+      const parentPath = await writeTranscriptLines(appDataDir, "anc-a", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "invoke_subagent", args: { Role: '"Inner"', Prompt: '"B task"' } }],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T21:00:02Z\nCreated the following subagent:\n{"conversationId":"anc-b"}\n',
+        },
+        {
+          step_index: 2,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          content:
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T21:00:03Z sender=system content=Subagent anc-b has gone idle.\n</SYSTEM_MESSAGE>",
+        },
+      ]);
+      const childPath = await writeTranscriptLines(appDataDir, "anc-b", [
+        { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Initial reply" },
+      ]);
+      await prompt("ancestor-wake-turn-1");
+      await expect
+        .poll(() => events.some(turnEvent("anc-b", "completed", "anc-b:turn:1")))
+        .toBe(true);
+      await expect
+        .poll(() => events.some(turnEvent("anc-a", "completed", "anc-a:turn:1")))
+        .toBe(true);
+      await appendFile(
+        childPath,
+        `${JSON.stringify({
+          step_index: 1,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          content:
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T21:00:04Z sender=agy-ancestor-wake-1 content=Wake from root\n</SYSTEM_MESSAGE>",
+        })}\n${JSON.stringify({
+          step_index: 2,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          content: "Descendant follow-up reply",
+        })}\n`,
+      );
+      await appendFile(
+        parentPath,
+        `${JSON.stringify({
+          step_index: 3,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          content:
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T21:00:05Z sender=system content=Subagent anc-b has gone idle.\n</SYSTEM_MESSAGE>",
+        })}\n`,
+      );
+      await prompt("ancestor-wake-turn-2");
+      await expect.poll(() => events.some(userMessageText("anc-b", "Wake from root"))).toBe(true);
+      await expect
+        .poll(() => events.some(turnEvent("anc-b", "completed", "anc-b:turn:2")))
+        .toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(events.some(turnEvent("anc-b", "started", "anc-b:turn:3"))).toBe(false);
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("cancels pending tool rows when the observer shuts down", async () => {
     const { directory, launch } = await launchAgent(`
       const { createInterface } = require("node:readline");
@@ -3288,6 +3530,214 @@ describe("subagents", () => {
           events.some(toolCallWithStatus("shutdown-child", "shutdown-child:call:0:0", "canceled")),
         )
         .toBe(true);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("does not emit close-safe cancellations for tool rows suppressed by the history limit", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-huge-cancel-1", update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: "agy-huge-cancel-1", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-huge-cancel",
+        sessionId: "huge-cancel-parent",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await writeTranscriptLines(appDataDir, "agy-huge-cancel-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [
+            { name: "invoke_subagent", args: { Role: '"Huge"', Prompt: '"Big write"' } },
+          ],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T22:00:00Z\nCreated the following subagent:\n{"conversationId":"huge-child"}\n',
+        },
+      ]);
+      await writeTranscriptLines(appDataDir, "huge-child", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [
+            {
+              name: "write_file",
+              args: { Path: '"/huge.txt"', Content: "x".repeat(2 * 1024 * 1024 + 4096) },
+            },
+          ],
+        },
+        {
+          step_index: 1,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          content:
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T22:00:01Z sender=agy-huge-cancel-1 content=processed\n</SYSTEM_MESSAGE>",
+        },
+      ]);
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "huge-cancel-parent",
+        prompt: {
+          clientMessageId: "huge-cancel-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+      await expect.poll(() => events.some(userMessageText("huge-child", "processed"))).toBe(true);
+      await connection.send({
+        type: "session.close",
+        requestId: "huge-cancel-close",
+        sessionId: "huge-cancel-parent",
+      });
+      await expect.poll(() => events.some(sessionClosed("huge-child"))).toBe(true);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "timeline.item" &&
+            event.sessionId === "huge-child" &&
+            event.item.type === "tool_call" &&
+            event.item.callId === "huge-child:call:0:0",
+        ),
+      ).toBe(false);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("keeps the payload budget on close-safe pending tool cancellations", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-budget-cancel-1", update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: "agy-budget-cancel-1", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-budget-cancel",
+        sessionId: "budget-cancel-parent",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await writeTranscriptLines(appDataDir, "agy-budget-cancel-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [
+            { name: "invoke_subagent", args: { Role: '"Budget"', Prompt: '"Big write"' } },
+          ],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T22:10:00Z\nCreated the following subagent:\n{"conversationId":"budget-child"}\n',
+        },
+      ]);
+      const budgetBody = "y".repeat(900_000);
+      await writeTranscriptLines(appDataDir, "budget-child", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [
+            {
+              name: "write_file",
+              args: { Path: '"/budget.txt"', Content: "x".repeat(900_000) },
+            },
+          ],
+        },
+        {
+          step_index: 1,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T22:10:01Z sender=agy-budget-cancel-1 content=${budgetBody}\n</SYSTEM_MESSAGE>`,
+        },
+      ]);
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "budget-cancel-parent",
+        prompt: {
+          clientMessageId: "budget-cancel-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+      await expect
+        .poll(() => events.some(userMessageOfLength("budget-child", budgetBody.length)))
+        .toBe(true);
+      expect(
+        events.some(toolCallWithStatus("budget-child", "budget-child:call:0:0", "running")),
+      ).toBe(true);
+      await connection.send({
+        type: "session.close",
+        requestId: "budget-cancel-close",
+        sessionId: "budget-cancel-parent",
+      });
+      await expect
+        .poll(() =>
+          events.find(toolCallWithStatus("budget-child", "budget-child:call:0:0", "canceled")),
+        )
+        .toMatchObject({
+          item: { detail: { type: "plain_text", label: "write_file", text: "Output omitted" } },
+        });
     } finally {
       await connection.close();
     }
