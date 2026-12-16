@@ -14,6 +14,7 @@ import { AgentHeartbeatsTrack } from "@/schedules/agent-heartbeats-track";
 import { selectAgentTurnPresentation, useSessionStore } from "@/stores/session-store";
 import {
   useArchiveFinishedSubagents,
+  useArchiveProviderSubagent,
   useArchiveSubagent,
   useDetachSubagent,
   useSubagentSheetTab,
@@ -78,6 +79,7 @@ export const AgentTracks = memo(function AgentTracks({
     (state) => state.sessions[serverId]?.serverInfo?.features?.agentDetach === true,
   );
   const archiveSubagent = useArchiveSubagent();
+  const archiveProviderSubagent = useArchiveProviderSubagent(serverId);
   const detachSubagent = useDetachSubagent();
   const openSubagentTarget = useCallback(
     (target: WorkspaceTabTarget) => {
@@ -149,6 +151,7 @@ export const AgentTracks = memo(function AgentTracks({
         onOpenProviderSubagent={handleOpenProviderSubagent}
         sheetTabFor={sheetTabFor}
         onArchiveSubagent={archiveSubagent}
+        onArchiveProviderSubagent={archiveProviderSubagent}
         onArchiveFinished={archiveFinishedSubagents.archiveFinished}
         archiveFinishedStatus={archiveFinishedSubagents.status}
         onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}

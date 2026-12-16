@@ -207,9 +207,32 @@ function PaneEnvironment({ children }: { children: ReactNode }) {
   );
 }
 
+function providerRow(
+  id: string,
+  status: Extract<SubagentRow, { kind: "provider" }>["status"] = "completed",
+  title = "Explore",
+): Extract<SubagentRow, { kind: "provider" }> {
+  return {
+    kind: "provider",
+    id,
+    parentAgentId: "parent",
+    provider: "claude",
+    title,
+    description: `Task ${id}`,
+    subtitle: null,
+    status,
+    requiresAttention: status === "failed",
+    createdAt: CREATED_AT,
+  };
+}
+
 function mountTrack(
   rows: SubagentRow[],
-  handlers: { onOpenSubagent?: () => void } = {},
+  handlers: {
+    onOpenSubagent?: () => void;
+    onArchiveProviderSubagent?: (parentAgentId: string, subagentId: string) => void;
+    onArchiveFinished?: () => void;
+  } = {},
 ): HTMLDivElement {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -226,6 +249,8 @@ function mountTrack(
             onOpenProviderSubagent={noop}
             sheetTabFor={noSheet}
             onArchiveSubagent={noop}
+            onArchiveProviderSubagent={handlers.onArchiveProviderSubagent}
+            onArchiveFinished={handlers.onArchiveFinished}
           />
         </PaneEnvironment>
       </WorkspaceEnvironment>
@@ -507,5 +532,56 @@ describe("the change request link on a subagent row", () => {
 
     expect(onOpenSubagent).toHaveBeenCalledTimes(1);
     expect(open).not.toHaveBeenCalled();
+  });
+});
+
+describe("provider subagent row hover archive and archive finished popover close", () => {
+  it("renders per-row hover Archive on finished provider rows without confirm or detach, and hides it on running provider rows", () => {
+    const confirmSpy = vi.spyOn(window, "confirm");
+    const onArchiveProviderSubagent = vi.fn();
+    const finished = providerRow("prov-done", "completed");
+    const running = providerRow("prov-run", "running");
+    seed([workspace(WORKSPACE_ID)], []);
+    mountTrack([finished, running], { onArchiveProviderSubagent });
+    openPanel();
+
+    const finishedArchive = byTestId("subagents-track-archive-prov-done");
+    expect(finishedArchive).not.toBeNull();
+    expect(byTestId("subagents-track-detach-prov-done")).toBeNull();
+    expect(byTestId("subagents-track-archive-prov-run")).toBeNull();
+
+    click(finishedArchive as Element);
+
+    expect(onArchiveProviderSubagent).toHaveBeenCalledWith("parent", "prov-done");
+    expect(confirmSpy).not.toHaveBeenCalled();
+  });
+
+  it("closes the popover immediately on Archive finished when zero rows remain, and keeps it open when running rows remain", () => {
+    const onArchiveFinished = vi.fn();
+    const finishedOnly = [providerRow("prov-done", "completed")];
+    seed([workspace(WORKSPACE_ID)], []);
+    mountTrack(finishedOnly, { onArchiveFinished });
+    openPanel();
+    expect(isPanelOpen()).toBe(true);
+
+    click(byTestId("subagents-track-archive-finished") as Element);
+
+    expect(onArchiveFinished).toHaveBeenCalledTimes(1);
+    expect(isPanelOpen()).toBe(false);
+    expect(byTestId("subagents-track-archive-progress")).toBeNull();
+  });
+
+  it("keeps the popover open on Archive finished when running rows remain", () => {
+    const onArchiveFinished = vi.fn();
+    const mixed = [providerRow("prov-done", "completed"), providerRow("prov-run", "running")];
+    seed([workspace(WORKSPACE_ID)], []);
+    mountTrack(mixed, { onArchiveFinished });
+    openPanel();
+    expect(isPanelOpen()).toBe(true);
+
+    click(byTestId("subagents-track-archive-finished") as Element);
+
+    expect(onArchiveFinished).toHaveBeenCalledTimes(1);
+    expect(isPanelOpen()).toBe(true);
   });
 });

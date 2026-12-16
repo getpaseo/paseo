@@ -651,6 +651,8 @@ function createDefaultDeps(
     // The app inspects before archiving and confirms the host's warnings, so the host may block an
     // unconfirmed archive instead of archiving and keeping the files.
     [CLIENT_CAPS.workspaceArchiveWarnings]: true,
+    // The app filters archivedAt in provider-store selectors and hydrates archived tabs from timeline.get.
+    [CLIENT_CAPS.providerSubagentArchive]: true,
     ...(browserHostRegistration ? { [CLIENT_CAPS.browserHost]: browserHostRegistration } : {}),
   };
 
@@ -3482,7 +3484,7 @@ export function HostRuntimeStoreProvider({
   return createElement(HostRuntimeStoreContext.Provider, { value: store }, children);
 }
 
-function useHostRuntimeStore(): HostRuntimeStore {
+export function useHostRuntimeStore(): HostRuntimeStore {
   return useContext(HostRuntimeStoreContext) ?? getHostRuntimeStore();
 }
 

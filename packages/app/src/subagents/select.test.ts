@@ -75,6 +75,8 @@ afterEach(() => {
     descriptors: new Map(),
     timelines: new Map(),
     hiddenFromTrack: new Set(),
+    pendingArchivedIds: new Set(),
+    archiveFenceByParent: new Map(),
   });
 });
 
@@ -172,6 +174,57 @@ describe("selectSubagentsForParent", () => {
       ),
     ).toEqual([]);
     expect(useProviderSubagentStore.getState().descriptors.size).toBe(1);
+  });
+
+  it("filters out archivedAt and pendingArchivedIds rows while keeping descriptors for open tabs, and restores on running resume", () => {
+    const store = useProviderSubagentStore.getState();
+    const base = {
+      parentAgentId: "parent-a",
+      provider: "claude" as const,
+      title: "Explore",
+      description: null,
+      status: "completed" as const,
+      createdAt: "2026-03-08T10:01:00.000Z",
+      updatedAt: "2026-03-08T10:02:00.000Z",
+      toolCallId: "call-1",
+    };
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: {
+        ...base,
+        id: "confirmed-archived",
+        archivedAt: "2026-03-08T10:03:00.000Z",
+      },
+    });
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: { ...base, id: "pending-archived", archivedAt: null },
+    });
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: { ...base, id: "visible-finished", archivedAt: null },
+    });
+
+    store.markPendingArchive(SERVER_ID, "parent-a", ["pending-archived"]);
+
+    const params = { serverId: SERVER_ID, parentAgentId: "parent-a" };
+    expect(
+      selectProviderSubagentsForParent(useProviderSubagentStore.getState(), params, true).map(
+        (row) => row.id,
+      ),
+    ).toEqual(["visible-finished"]);
+    expect(useProviderSubagentStore.getState().descriptors.size).toBe(3);
+
+    // Resuming an archived subagent as running makes it reappear in the track.
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: { ...base, id: "confirmed-archived", status: "running", archivedAt: null },
+    });
+    expect(
+      selectProviderSubagentsForParent(useProviderSubagentStore.getState(), params, true).map(
+        (row) => row.id,
+      ),
+    ).toEqual(["confirmed-archived", "visible-finished"]);
   });
 
   it("places nested provider children only beneath their direct provider parent", () => {

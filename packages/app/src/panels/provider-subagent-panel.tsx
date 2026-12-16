@@ -35,7 +35,11 @@ import {
 import { useTranslation } from "react-i18next";
 import type { PendingPermission } from "@/types/shared";
 import type { StreamItem } from "@/types/stream";
-import { deriveSubagentStatusBucket } from "@/subagents";
+import {
+  deriveSubagentStatusBucket,
+  useArchiveFinishedSubagents,
+  useArchiveProviderSubagent,
+} from "@/subagents";
 import { TIMELINE_FETCH_PAGE_SIZE } from "@/timeline/timeline-fetch-policy";
 import type { TurnPresentation } from "@/timeline/turn-liveness";
 import { openWorkspaceExplorerDirectory } from "@/file-explorer/workspace-tree";
@@ -56,16 +60,27 @@ function resolveChildTrackClearance(childCount: number, isCompact: boolean) {
 function ProviderSubagentChildTrack({
   serverId,
   workspaceId,
+  parentAgentId,
+  parentSubagentId,
   rows,
   onOpenProviderSubagent,
   sheetTabFor,
 }: {
   serverId: string;
   workspaceId: string;
+  parentAgentId: string;
+  parentSubagentId: string;
   rows: ReturnType<typeof useSubagentsForParent>;
   onOpenProviderSubagent: (parentAgentId: string, subagentId: string) => void;
   sheetTabFor: (row: SubagentRow) => SheetTab | null;
 }) {
+  const archiveFinishedSubagents = useArchiveFinishedSubagents({
+    serverId,
+    parentAgentId,
+    parentSubagentId,
+    rows,
+  });
+  const archiveProviderSubagent = useArchiveProviderSubagent(serverId);
   if (rows.length === 0) return null;
   return (
     <ComposerTrackBar>
@@ -77,6 +92,9 @@ function ProviderSubagentChildTrack({
         onOpenProviderSubagent={onOpenProviderSubagent}
         sheetTabFor={sheetTabFor}
         onArchiveSubagent={NOOP_SUBAGENT}
+        onArchiveProviderSubagent={archiveProviderSubagent}
+        onArchiveFinished={archiveFinishedSubagents.archiveFinished}
+        archiveFinishedStatus={archiveFinishedSubagents.status}
       />
     </ComposerTrackBar>
   );
@@ -305,6 +323,8 @@ function ProviderSubagentPanel() {
         <ProviderSubagentChildTrack
           serverId={serverId}
           workspaceId={workspaceId}
+          parentAgentId={target.parentAgentId}
+          parentSubagentId={target.subagentId}
           rows={childRows}
           onOpenProviderSubagent={openProviderChild}
           sheetTabFor={sheetTabFor}
