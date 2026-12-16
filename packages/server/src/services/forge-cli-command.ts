@@ -234,26 +234,52 @@ export interface ForgeCommandFailureParams {
   stdout?: string;
 }
 
+// A failed command error is logged whole. Batched GraphQL polls pass their
+// query as one argument and print large bodies, so long arguments and stderr
+// are shortened, and stdout (read back for partial results) is kept off the
+// enumerable fields a logger serializes.
+const MAX_LOGGED_ARG_LENGTH = 200;
+const MAX_LOGGED_STDERR_LENGTH = 4_000;
+
+export function summarizeCliArgs(args: readonly string[]): string[] {
+  return args.map((arg) => {
+    if (arg.length <= MAX_LOGGED_ARG_LENGTH) return arg;
+    const separator = arg.indexOf("=");
+    const name = separator > 0 && separator < 64 ? arg.slice(0, separator + 1) : "";
+    return `${name}<${arg.length - name.length} chars>`;
+  });
+}
+
+function shortenStderr(stderr: string): string {
+  if (stderr.length <= MAX_LOGGED_STDERR_LENGTH) return stderr;
+  const omitted = stderr.length - MAX_LOGGED_STDERR_LENGTH;
+  return `${stderr.slice(0, MAX_LOGGED_STDERR_LENGTH)}... (${omitted} more chars)`;
+}
+
 export class ForgeCommandError extends Error {
   readonly kind = "command-error";
   readonly args: string[];
   readonly cwd: string;
   readonly exitCode: number | null;
   readonly stderr: string;
-  readonly stdout?: string;
+  declare readonly stdout?: string;
 
   constructor(label: { brand: string; binary: string }, params: ForgeCommandFailureParams) {
+    const args = summarizeCliArgs(params.args);
     super(
       params.responseProblem
         ? `Could not read ${label.binary} response: ${params.responseProblem}`
-        : `${label.brand} CLI command failed: ${label.binary} ${params.args.join(" ")}`,
+        : `${label.brand} CLI command failed: ${label.binary} ${args.join(" ")}`,
     );
-    this.args = [...params.args];
+    this.args = args;
     this.cwd = params.cwd;
     this.exitCode = params.exitCode;
-    this.stderr = params.stderr;
+    this.stderr = shortenStderr(params.stderr);
     if (params.stdout !== undefined) {
-      this.stdout = params.stdout;
+      Object.defineProperty(this, "stdout", {
+        value: params.stdout,
+        enumerable: false,
+      });
     }
   }
 }

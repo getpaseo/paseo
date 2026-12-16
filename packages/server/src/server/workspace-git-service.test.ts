@@ -3779,6 +3779,60 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     await service.dispose();
   });
 
+  test("a batched PR status poll failure shared by several workspaces is logged once with its target count", async () => {
+    const root = await createTemporaryFolder();
+    const cwds = Array.from({ length: 3 }, (_, i) => join(root, `wt-${i}`));
+    for (const cwd of cwds) {
+      await mkdir(join(cwd, ".git"), { recursive: true });
+    }
+    const retainedPolls: Array<{ cwd: string; onError?: (error: unknown) => void }> = [];
+    const githubStub: ForgeService = {
+      ...createGitHubServiceStub(),
+      retainCurrentPullRequestStatusPoll: vi.fn((options) => {
+        retainedPolls.push(options);
+        return { unsubscribe: vi.fn() };
+      }),
+    };
+    const logger = createLogger();
+    const service = createService({
+      logger,
+      getCheckoutStatus: vi.fn(async (cwd: string) =>
+        createCheckoutStatus(cwd, {
+          currentBranch: `feat-${path.basename(cwd)}`,
+          remoteUrl: "https://github.com/acme/repo.git",
+        }),
+      ),
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) => ({
+        ...createCheckoutSnapshotFacts(cwd),
+        currentBranch: `feat-${path.basename(cwd)}`,
+        pullRequestLookupTarget: { headRef: `feat-${path.basename(cwd)}` },
+      })),
+      forgeOverrides: { github: githubStub },
+    });
+    const ignoreSnapshot = () => {};
+    const subs = cwds.map((cwd) => service.registerWorkspace({ cwd }, ignoreSnapshot));
+    await settle(() => {
+      expect(retainedPolls).toHaveLength(cwds.length);
+    });
+
+    const batchError = new Error("batch timed out");
+    const ownError = new Error("one repository failed");
+    for (const poll of retainedPolls) poll.onError?.(batchError);
+    retainedPolls[0]?.onError?.(ownError);
+    await Promise.resolve();
+
+    const failures = logger.warn.mock.calls.filter(
+      ([, message]) => message === "Failed to run forge PR status self-heal refresh",
+    );
+    expect(failures).toEqual([
+      [expect.objectContaining({ err: batchError, targetCount: 3 }), expect.any(String)],
+      [expect.objectContaining({ err: ownError, targetCount: 1 }), expect.any(String)],
+    ]);
+
+    for (const sub of subs) sub.unsubscribe();
+    await service.dispose();
+  });
+
   test("generic non-batching forge polls immediately after cold local Git snapshot and surfaces auth errors", async () => {
     const root = await createTemporaryFolder();
     const okCwd = join(root, "gitlab-ok");
