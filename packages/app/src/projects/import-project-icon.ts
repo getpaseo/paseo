@@ -6,7 +6,10 @@ const MAX_HTML_BYTES = 512 * 1024;
 const MAX_ICON_CANDIDATES = 8;
 const SUPPORTED_ICON_TYPES = new Set([
   "image/png",
+  "image/x-png",
   "image/jpeg",
+  "image/jpg",
+  "image/pjpeg",
   "image/gif",
   "image/webp",
   "image/x-icon",

@@ -111,6 +111,21 @@ describe("project icon URL import", () => {
     expect(source.type).toBe("upload");
   });
 
+  it("keeps icons served with alternate PNG and JPEG content types", async () => {
+    for (const type of ["image/x-png", "image/jpg", "image/pjpeg"]) {
+      const requested: string[] = [];
+      await importProjectIconFromUrl("https://example.com", async (input) => {
+        const url = input.toString();
+        requested.push(url);
+        if (url === "https://example.com/") {
+          return response('<link rel="icon" href="/icon.img">', "text/html");
+        }
+        return response(IMAGE.buffer, type);
+      });
+      expect(requested).toEqual(["https://example.com/", "https://example.com/icon.img"]);
+    }
+  });
+
   it("rejects non-HTTP URLs without fetching", async () => {
     let fetched = false;
 
