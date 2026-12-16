@@ -1410,6 +1410,11 @@ export const ru: TranslationResources = {
         all: "Все проекты",
       },
     },
+    search: {
+      placeholder: "Фильтр рабочих пространств...",
+      accessibilityLabel: "Фильтр рабочих пространств и агентов",
+      clear: "Очистить фильтр",
+    },
     filterEmpty: {
       title: "Нет подходящих рабочих пространств",
       clear: "Очистить фильтры",

@@ -20,6 +20,7 @@ import {
   type SidebarShortcutModel,
   type SidebarShortcutSection,
 } from "@/utils/sidebar-shortcuts";
+import { orderFilteredWorkspacesByRank } from "./sidebar-agent-filter";
 import { statusWorkspaceGroups, type SidebarWorkspaceGroup } from "./sidebar-labels";
 import { resolveUngroupedSortForHosts, type SidebarSort } from "./sidebar-sort";
 
@@ -61,6 +62,7 @@ export interface SidebarProjectionInput {
   workspacesCollapsed: boolean;
   collapsedProjectKeys: ReadonlySet<string>;
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
+  rankByWorkspaceKey?: ReadonlyMap<string, number>;
   t: TFunction;
 }
 
@@ -68,13 +70,25 @@ export function buildSidebarStructuralProjection(input: {
   projects: SidebarProjectEntry[];
   pinnedKeys: PinnedSidebarKeys;
   pinnedWorkspaceOrder: string[];
+  rankByWorkspaceKey?: ReadonlyMap<string, number>;
 }): SidebarStructuralProjection {
+  const pinnedGroups = splitPinnedSidebarGroups({
+    projects: input.projects,
+    keys: input.pinnedKeys,
+    pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
+  });
+  const rankedPinnedGroups =
+    input.rankByWorkspaceKey && input.rankByWorkspaceKey.size > 0
+      ? {
+          ...pinnedGroups,
+          pinnedChats: orderFilteredWorkspacesByRank(
+            pinnedGroups.pinnedChats,
+            input.rankByWorkspaceKey,
+          ),
+        }
+      : pinnedGroups;
   return {
-    pinnedGroups: splitPinnedSidebarGroups({
-      projects: input.projects,
-      keys: input.pinnedKeys,
-      pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
-    }),
+    pinnedGroups: rankedPinnedGroups,
     projectIconTargets: resolveSidebarProjectIconTargets(input.projects),
   };
 }
@@ -86,6 +100,7 @@ export function buildSidebarWorkspaceGroups(input: {
   projectNamesByViewKey: Map<string, string>;
   workspaceSort: SidebarSort;
   workspaceSortSupported: boolean;
+  rankByWorkspaceKey?: ReadonlyMap<string, number>;
   t: TFunction;
 }): SidebarWorkspaceGroup[] {
   if (input.groupMode === "project") {
@@ -126,6 +141,7 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
     projects: input.projects,
     pinnedKeys: input.pinnedKeys,
     pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
+    rankByWorkspaceKey: input.rankByWorkspaceKey,
   });
   const workspaceGroups = buildSidebarWorkspaceGroups(input);
   const shortcutModel = buildSidebarShortcutModel({
@@ -178,31 +194,47 @@ function buildWorkspaceGroups(
     projectNamesByViewKey: Map<string, string>;
     workspaceSort: SidebarSort;
     workspaceSortSupported: boolean;
+    rankByWorkspaceKey?: ReadonlyMap<string, number>;
     t: TFunction;
   },
   unpinnedWorkspaces: SidebarWorkspaceEntry[],
 ): SidebarWorkspaceGroup[] {
+  const rankByWorkspaceKey = input.rankByWorkspaceKey;
+  const hasRank = Boolean(rankByWorkspaceKey && rankByWorkspaceKey.size > 0);
   switch (input.groupMode) {
     case "project":
       return EMPTY_WORKSPACE_GROUPS;
-    case "status":
-      return statusWorkspaceGroups(
+    case "status": {
+      const groups = statusWorkspaceGroups(
         buildStatusGroups(unpinnedWorkspaces, input.projectNamesByViewKey, input.t),
       );
-    case "none":
-      return unpinnedWorkspaces.length === 0
-        ? EMPTY_WORKSPACE_GROUPS
-        : [
-            {
-              key: UNGROUPED_GROUP_KEY,
-              label: "",
-              rows: sortUngroupedWorkspaces(
-                unpinnedWorkspaces,
-                resolveUngroupedSortForHosts(input.workspaceSort, input.workspaceSortSupported),
-                input.projectNamesByViewKey,
-              ),
-              leading: null,
-            },
-          ];
+      return hasRank && rankByWorkspaceKey
+        ? groups.map((group) => ({
+            ...group,
+            rows: orderFilteredWorkspacesByRank(group.rows, rankByWorkspaceKey),
+          }))
+        : groups;
+    }
+    case "none": {
+      if (unpinnedWorkspaces.length === 0) {
+        return EMPTY_WORKSPACE_GROUPS;
+      }
+      const rows =
+        hasRank && rankByWorkspaceKey
+          ? orderFilteredWorkspacesByRank(unpinnedWorkspaces, rankByWorkspaceKey)
+          : sortUngroupedWorkspaces(
+              unpinnedWorkspaces,
+              resolveUngroupedSortForHosts(input.workspaceSort, input.workspaceSortSupported),
+              input.projectNamesByViewKey,
+            );
+      return [
+        {
+          key: UNGROUPED_GROUP_KEY,
+          label: "",
+          rows,
+          leading: null,
+        },
+      ];
+    }
   }
 }

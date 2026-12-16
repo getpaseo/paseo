@@ -22,6 +22,7 @@ export interface AggregatedAgentsResult {
 
 const NO_AGENT_MAPS: Record<string, Map<string, Agent> | undefined> = Object.freeze({});
 const NO_AGENTS: AggregatedAgent[] = [];
+const noopUnsubscribe = () => {};
 
 export function useAggregatedAgents(options?: {
   includeArchived?: boolean;
@@ -33,10 +34,18 @@ export function useAggregatedAgents(options?: {
   const demand = options?.demand ?? true;
   const serverIds = useMemo(() => daemons.map((daemon) => daemon.serverId), [daemons]);
   useAllDirectoryDemand({ serverIds, enabled: demand });
+  const subscribeRuntime = useCallback(
+    (onStoreChange: () => void) => (demand ? runtime.subscribeAll(onStoreChange) : noopUnsubscribe),
+    [demand, runtime],
+  );
+  const getRuntimeVersion = useCallback(
+    () => (demand ? runtime.getVersion() : 0),
+    [demand, runtime],
+  );
   const runtimeVersion = useSyncExternalStore(
-    (onStoreChange) => runtime.subscribeAll(onStoreChange),
-    () => runtime.getVersion(),
-    () => runtime.getVersion(),
+    subscribeRuntime,
+    getRuntimeVersion,
+    getRuntimeVersion,
   );
 
   // The caller has said it does not need the directory, so stay off the agent maps entirely:

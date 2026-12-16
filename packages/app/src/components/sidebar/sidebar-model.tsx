@@ -9,6 +9,9 @@ import React, {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import type { CommandCenterWorkspaceAgent } from "@/command-center/results";
+import { useAggregatedAgents } from "@/hooks/use-aggregated-agents";
+import { useHosts } from "@/runtime/host-runtime";
 import {
   useSidebarWorkspacesList,
   type SidebarProjectEntry,
@@ -31,6 +34,11 @@ import {
   buildSidebarWorkspaceGroups,
 } from "./sidebar-projection";
 import type { SidebarProjectIconTarget } from "@/utils/sidebar-project-row-model";
+import {
+  filterWorkspacesByQuery,
+  hasActiveSidebarSearchQuery,
+  orderFilteredProjectsByRank,
+} from "./sidebar-agent-filter";
 import { filterWorkspacesByLabels, type SidebarWorkspaceGroup } from "./sidebar-labels";
 import { filterWorkspacesByProjects, resolveActiveProjectFilters } from "./sidebar-project-filter";
 import {
@@ -39,6 +47,9 @@ import {
 } from "@/workspace-labels";
 
 const EMPTY_WORKSPACE_ENTRIES: ReadonlyMap<string, SidebarWorkspaceEntry> = new Map();
+const EMPTY_MATCHED_AGENTS: ReadonlyMap<string, CommandCenterWorkspaceAgent> = new Map();
+const EMPTY_WORKSPACE_RANKS: ReadonlyMap<string, number> = new Map();
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 const useIsomorphicLayoutEffect = typeof document !== "undefined" ? useLayoutEffect : useEffect;
 
 export interface SidebarEntriesStore {
@@ -139,6 +150,8 @@ export interface SidebarListModel extends SidebarWorkspacesListResult {
   allProjects: SidebarProjectEntry[];
   resolvedProjectFilters: readonly string[];
   hasProjectsBeforeFilter: boolean;
+  hasActiveSearchQuery: boolean;
+  matchedAgentByWorkspaceKey: ReadonlyMap<string, CommandCenterWorkspaceAgent>;
   groupMode: SidebarGroupMode;
   workspaceGroups: SidebarWorkspaceGroup[];
   projectIconTargets: SidebarProjectIconTarget[];
@@ -173,7 +186,20 @@ export function SidebarModelProvider({
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const labelFilter = useSidebarViewStore((state) => state.labelFilter);
   const projectFilters = useSidebarViewStore((state) => state.projectFilters);
+  const searchQuery = useSidebarViewStore((state) => state.searchQuery);
   const reconcileLabelFilter = useSidebarViewStore((state) => state.reconcileLabelFilter);
+  const hasActiveSearchQuery = hasActiveSidebarSearchQuery(searchQuery);
+  const { agents: aggregatedAgents } = useAggregatedAgents({
+    demand: modelActive && hasActiveSearchQuery,
+  });
+  const hosts = useHosts();
+  const hostLabelsByServerId = useMemo(
+    () =>
+      hasActiveSearchQuery && hosts.length > 1
+        ? new Map(hosts.map((host) => [host.serverId, host.label] as const))
+        : undefined,
+    [hasActiveSearchQuery, hosts],
+  );
   const { hosts: labelHosts } = useWorkspaceLabelProjection();
   const collapsedProjectKeys = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedProjectKeys,
@@ -214,22 +240,54 @@ export function SidebarModelProvider({
   // live session-store subscription over every workspace on every visible host, so widening this
   // for a filter that does not need it costs a retained-but-inactive sidebar real work.
   // Hardware keyboard navigation needs the same filtered targets while the sidebar is hidden.
-  const needsWorkspaceEntries = groupMode !== "project" || hasActiveLabelFilter;
+  const needsWorkspaceEntries =
+    groupMode !== "project" || hasActiveLabelFilter || hasActiveSearchQuery;
   const workspaceEntriesByKey = useSidebarWorkspaceEntries(
     list.workspacePlacements,
     modelActive || needsWorkspaceEntries,
   );
-  const filteredWorkspaceEntriesByKey = useMemo(() => {
-    const byProject = filterWorkspacesByProjects({
-      workspaces: [...workspaceEntriesByKey.values()],
-      projectFilters: resolvedProjectFilters,
-    });
-    const filtered = filterWorkspacesByLabels({
-      workspaces: byProject.filter((workspace) => showBackground || !workspace.background),
-      ...labelFilter,
-    });
-    return new Map(filtered.map((workspace) => [workspace.workspaceKey, workspace]));
-  }, [showBackground, labelFilter, resolvedProjectFilters, workspaceEntriesByKey]);
+  const { filteredWorkspaceEntriesByKey, matchedAgentByWorkspaceKey, rankByWorkspaceKey } =
+    useMemo(() => {
+      const byProject = filterWorkspacesByProjects({
+        workspaces: [...workspaceEntriesByKey.values()],
+        projectFilters: resolvedProjectFilters,
+      });
+      const byLabels = filterWorkspacesByLabels({
+        workspaces: byProject.filter((workspace) => showBackground || !workspace.background),
+        ...labelFilter,
+      });
+      if (!hasActiveSearchQuery) {
+        return {
+          filteredWorkspaceEntriesByKey: new Map(
+            byLabels.map((workspace) => [workspace.workspaceKey, workspace]),
+          ),
+          matchedAgentByWorkspaceKey: EMPTY_MATCHED_AGENTS,
+          rankByWorkspaceKey: EMPTY_WORKSPACE_RANKS,
+        };
+      }
+      const queryResult = filterWorkspacesByQuery({
+        workspaces: byLabels,
+        agents: aggregatedAgents,
+        hostLabelsByServerId,
+        query: searchQuery,
+      });
+      return {
+        filteredWorkspaceEntriesByKey: new Map(
+          queryResult.workspaces.map((workspace) => [workspace.workspaceKey, workspace]),
+        ),
+        matchedAgentByWorkspaceKey: queryResult.matchedAgentByWorkspaceKey,
+        rankByWorkspaceKey: queryResult.rankByWorkspaceKey,
+      };
+    }, [
+      aggregatedAgents,
+      hasActiveSearchQuery,
+      hostLabelsByServerId,
+      labelFilter,
+      resolvedProjectFilters,
+      searchQuery,
+      showBackground,
+      workspaceEntriesByKey,
+    ]);
   const visibleWorkspaceKeysRef = useRef<Set<string>>(new Set());
   const visibleWorkspaceKeys = useMemo(() => {
     const next = new Set(filteredWorkspaceEntriesByKey.keys());
@@ -239,31 +297,37 @@ export function SidebarModelProvider({
     visibleWorkspaceKeysRef.current = next;
     return next;
   }, [filteredWorkspaceEntriesByKey]);
-  // The two filters prune differently on purpose. The project filter is a membership test on the
+  // The filters prune differently on purpose. The project filter is a membership test on the
   // project itself, so a project you filtered TO survives even with no workspaces — it still owns
-  // a header row you can create your first workspace under. The label filter can only ask about
-  // workspaces, so a project it empties has nothing left to show.
+  // a header row you can create your first workspace under. The label and search filters ask about
+  // workspaces (and their agents), so a project they empty has nothing left to show.
   const filteredProjects = useMemo(() => {
     let projects = list.projects;
     if (hasActiveProjectFilter) {
       const included = new Set(resolvedProjectFilters);
       projects = projects.filter((project) => included.has(project.viewKey));
     }
-    if (hasActiveLabelFilter || !showBackground) {
+    if (hasActiveLabelFilter || hasActiveSearchQuery || !showBackground) {
       projects = projects.flatMap((project) => {
         const workspaces = project.workspaces.filter((workspace) =>
           visibleWorkspaceKeys.has(workspace.workspaceKey),
         );
-        return workspaces.length > 0 || (!hasActiveLabelFilter && project.workspaces.length === 0)
+        return workspaces.length > 0 ||
+          (!hasActiveLabelFilter && !hasActiveSearchQuery && project.workspaces.length === 0)
           ? [workspaces.length === project.workspaces.length ? project : { ...project, workspaces }]
           : [];
       });
+    }
+    if (hasActiveSearchQuery) {
+      projects = orderFilteredProjectsByRank(projects, rankByWorkspaceKey);
     }
     return projects;
   }, [
     showBackground,
     hasActiveLabelFilter,
     hasActiveProjectFilter,
+    hasActiveSearchQuery,
+    rankByWorkspaceKey,
     resolvedProjectFilters,
     list.projects,
     visibleWorkspaceKeys,
@@ -275,8 +339,9 @@ export function SidebarModelProvider({
         projects: filteredProjects,
         pinnedKeys,
         pinnedWorkspaceOrder,
+        rankByWorkspaceKey,
       }),
-    [filteredProjects, pinnedKeys, pinnedWorkspaceOrder],
+    [filteredProjects, pinnedKeys, pinnedWorkspaceOrder, rankByWorkspaceKey],
   );
   // Project mode renders rows from structural placements and reads entries per block/row, so
   // status updates must not rebuild workspaceGroups or shortcutModel in project mode.
@@ -291,6 +356,7 @@ export function SidebarModelProvider({
         projectNamesByViewKey: list.projectNamesByViewKey,
         workspaceSort,
         workspaceSortSupported: list.workspaceSortSupported,
+        rankByWorkspaceKey,
         t,
       }),
     [
@@ -299,6 +365,7 @@ export function SidebarModelProvider({
       list.projectNamesByViewKey,
       list.workspaceSortSupported,
       pinnedKeys,
+      rankByWorkspaceKey,
       t,
       workspaceSort,
     ],
@@ -309,15 +376,18 @@ export function SidebarModelProvider({
         groupMode,
         pinnedGroups: structuralProjection.pinnedGroups,
         workspaceGroups,
-        pinnedCollapsed,
-        workspacesCollapsed,
-        collapsedProjectKeys,
-        collapsedWorkspaceGroupKeys,
+        pinnedCollapsed: pinnedCollapsed && !hasActiveSearchQuery,
+        workspacesCollapsed: workspacesCollapsed && !hasActiveSearchQuery,
+        collapsedProjectKeys: hasActiveSearchQuery ? EMPTY_STRING_SET : collapsedProjectKeys,
+        collapsedWorkspaceGroupKeys: hasActiveSearchQuery
+          ? EMPTY_STRING_SET
+          : collapsedWorkspaceGroupKeys,
       }),
     [
       collapsedProjectKeys,
       collapsedWorkspaceGroupKeys,
       groupMode,
+      hasActiveSearchQuery,
       pinnedCollapsed,
       structuralProjection.pinnedGroups,
       workspaceGroups,
@@ -350,6 +420,8 @@ export function SidebarModelProvider({
       allProjects: list.projects,
       resolvedProjectFilters,
       hasProjectsBeforeFilter: list.projects.length > 0,
+      hasActiveSearchQuery,
+      matchedAgentByWorkspaceKey,
       groupMode,
       workspaceGroups,
       projectIconTargets: structuralProjection.projectIconTargets,
@@ -364,7 +436,9 @@ export function SidebarModelProvider({
       entriesStore,
       filteredProjects,
       groupMode,
+      hasActiveSearchQuery,
       list,
+      matchedAgentByWorkspaceKey,
       resolvedProjectFilters,
       shortcutModel,
       structuralProjection,

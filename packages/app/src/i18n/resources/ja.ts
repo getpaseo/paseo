@@ -1403,6 +1403,11 @@ export const ja: TranslationResources = {
         all: "すべてのプロジェクト",
       },
     },
+    search: {
+      placeholder: "ワークスペースを絞り込む...",
+      accessibilityLabel: "ワークスペースとエージェントを絞り込む",
+      clear: "フィルターをクリア",
+    },
     filterEmpty: {
       title: "一致するワークスペースがありません",
       clear: "フィルターをクリア",

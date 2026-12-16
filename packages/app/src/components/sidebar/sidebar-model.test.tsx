@@ -7,7 +7,8 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
+import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
@@ -41,6 +42,40 @@ function makeWorkspace(overrides: Partial<WorkspaceDescriptor> = {}): WorkspaceD
     scripts: [],
     createdAt: null,
     lastUserMessageAt: null,
+    ...overrides,
+  };
+}
+
+function makeAgent(overrides: Partial<Agent> = {}): Agent {
+  const now = new Date("2026-12-10T12:00:00.000Z");
+  return {
+    serverId: SERVER_ID,
+    id: "ag-1",
+    provider: "claude",
+    status: "idle",
+    turn: { phase: "idle", cancellationRequestId: null },
+    createdAt: now,
+    updatedAt: now,
+    lastUserMessageAt: null,
+    lastActivityAt: now,
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: false,
+      supportsMcpServers: false,
+      supportsReasoningStream: false,
+      supportsToolInvocations: true,
+    },
+    currentModeId: null,
+    availableModes: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: null,
+    cwd: "/repo/prj-1/ws-1",
+    workspaceId: "ws-1",
+    model: null,
+    parentAgentId: null,
+    labels: {},
     ...overrides,
   };
 }
@@ -83,6 +118,15 @@ describe("sidebar model", () => {
   afterEach(() => {
     act(() => {
       useSidebarViewStore.getState().setGroupMode("project");
+      useSidebarViewStore.getState().clearSearchQuery();
+      useSidebarViewStore.getState().clearLabelFilter();
+      useSidebarViewStore.getState().clearProjectFilters();
+      useSidebarCollapsedSectionsStore.setState({
+        collapsedProjectKeys: new Set(),
+        collapsedWorkspaceGroupKeys: new Set(),
+        collapsedPinned: false,
+        collapsedWorkspaces: false,
+      });
       setHostProfiles([]);
       useSessionStore.getState().clearSession(SERVER_ID);
     });
@@ -280,5 +324,162 @@ describe("sidebar model", () => {
     });
 
     expect(listRenders).toBe(0);
+  });
+
+  it("incrementally filters workspaces by workspace name, agent title, and agent ID and composes with label filters", () => {
+    act(() => {
+      seedTwoProjects();
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          [
+            "ws-1",
+            makeWorkspace({
+              id: "ws-1",
+              projectId: "prj-1",
+              projectDisplayName: "Billing",
+              name: "Payments refactor",
+              labels: ["backend"],
+            }),
+          ],
+          [
+            "ws-2",
+            makeWorkspace({
+              id: "ws-2",
+              projectId: "prj-2",
+              projectDisplayName: "Growth",
+              name: "Onboarding flow",
+              labels: ["frontend"],
+            }),
+          ],
+        ]),
+      );
+      useSessionStore.getState().setAgents(
+        SERVER_ID,
+        new Map([
+          [
+            "fae60843-d019-47a4-97b0-a8ea56c814df",
+            makeAgent({
+              id: "fae60843-d019-47a4-97b0-a8ea56c814df",
+              workspaceId: "ws-2",
+              title: "Add receipt emails",
+              provider: "codex",
+            }),
+          ],
+        ]),
+      );
+    });
+
+    const { result } = renderHook(() => useSidebarListModel(), { wrapper: Provider });
+    expect(result.current.projects).toHaveLength(2);
+    expect(result.current.hasActiveSearchQuery).toBe(false);
+
+    // Filter by an agent's title: prunes non-matching project and surfaces matchedAgent.
+    act(() => {
+      useSidebarViewStore.getState().setSearchQuery("receipt");
+    });
+    expect(result.current.hasActiveSearchQuery).toBe(true);
+    expect(result.current.projects.map((p) => p.projectName)).toEqual(["Growth"]);
+    expect(result.current.matchedAgentByWorkspaceKey.get(`${SERVER_ID}:ws-2`)).toEqual({
+      id: "fae60843-d019-47a4-97b0-a8ea56c814df",
+      title: "Add receipt emails",
+      provider: "codex",
+    });
+
+    // Filter by agent ID prefix (4+ hex chars).
+    act(() => {
+      useSidebarViewStore.getState().setSearchQuery("fae6");
+    });
+    expect(result.current.projects.map((p) => p.projectName)).toEqual(["Growth"]);
+
+    // Compose with an incompatible label filter -> empty list while preserving hasProjectsBeforeFilter.
+    act(() => {
+      useSidebarViewStore.getState().toggleLabelFilter("backend");
+    });
+    expect(result.current.projects).toEqual([]);
+    expect(result.current.hasProjectsBeforeFilter).toBe(true);
+
+    // Clear search and label filters -> full list restored.
+    act(() => {
+      useSidebarViewStore.getState().clearSearchQuery();
+      useSidebarViewStore.getState().clearLabelFilter();
+    });
+    expect(result.current.hasActiveSearchQuery).toBe(false);
+    expect(result.current.projects).toHaveLength(2);
+    expect(result.current.matchedAgentByWorkspaceKey.size).toBe(0);
+  });
+
+  it("exposes matching workspaces in shortcutModel even when their project is collapsed, without mutating collapsed state", () => {
+    act(() => {
+      seedTwoProjects();
+    });
+
+    const { result } = renderHook(() => useSidebarListModel(), { wrapper: Provider });
+    const firstProjectKey = result.current.projects[0]?.viewKey;
+    expect(firstProjectKey).toBeDefined();
+
+    act(() => {
+      result.current.toggleProjectCollapsed(firstProjectKey!);
+    });
+    expect(result.current.collapsedProjectKeys.has(firstProjectKey!)).toBe(true);
+    expect(result.current.shortcutModel.shortcutIndexByWorkspaceKey.has(`${SERVER_ID}:ws-1`)).toBe(
+      false,
+    );
+
+    act(() => {
+      useSidebarViewStore.getState().setSearchQuery("Project 1");
+    });
+    expect(result.current.shortcutModel.shortcutIndexByWorkspaceKey.has(`${SERVER_ID}:ws-1`)).toBe(
+      true,
+    );
+    // Saved collapsed state stays intact so clearing restores it.
+    expect(result.current.collapsedProjectKeys.has(firstProjectKey!)).toBe(true);
+
+    act(() => {
+      useSidebarViewStore.getState().clearSearchQuery();
+    });
+    expect(result.current.shortcutModel.shortcutIndexByWorkspaceKey.has(`${SERVER_ID}:ws-1`)).toBe(
+      false,
+    );
+  });
+
+  it("does not subscribe to HostRuntimeStore.subscribeAll via useAggregatedAgents until a search query is active", () => {
+    act(() => {
+      seedTwoProjects();
+    });
+
+    const subscribeAllSpy = vi.spyOn(getHostRuntimeStore(), "subscribeAll");
+    try {
+      const inactive = renderHook(() => useSidebarListModel(), {
+        wrapper: ({ children }) => <Provider active={false}>{children}</Provider>,
+      });
+      const inactiveCalls = subscribeAllSpy.mock.calls.length;
+      inactive.unmount();
+
+      subscribeAllSpy.mockClear();
+      const active = renderHook(() => useSidebarListModel(), {
+        wrapper: ({ children }) => <Provider active>{children}</Provider>,
+      });
+      const baselineActiveCalls = subscribeAllSpy.mock.calls.length;
+
+      // Neither active nor inactive mounts register an extra subscribeAll listener while searchQuery is empty.
+      expect(inactiveCalls).toBe(0);
+
+      // Activating search subscribes useAggregatedAgents to runtime updates.
+      act(() => {
+        useSidebarViewStore.getState().setSearchQuery("Project 1");
+      });
+      expect(subscribeAllSpy.mock.calls.length).toBeGreaterThan(baselineActiveCalls);
+
+      // Clearing search returns without registering further listeners.
+      const callsAfterSearch = subscribeAllSpy.mock.calls.length;
+      act(() => {
+        useSidebarViewStore.getState().clearSearchQuery();
+      });
+      expect(subscribeAllSpy.mock.calls.length).toBe(callsAfterSearch);
+      active.unmount();
+    } finally {
+      subscribeAllSpy.mockRestore();
+    }
   });
 });

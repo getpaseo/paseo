@@ -50,7 +50,7 @@ import {
 import { ResizeHandle } from "@/components/resize-handle";
 import { resolveDraggedShare } from "@/components/resize-handle-share";
 import { useAppSettings } from "@/hooks/use-settings";
-import { clampSidebarNavShare } from "@/sidebar-nav/share";
+import { clampSidebarNavShare, effectiveSidebarNavShare } from "@/sidebar-nav/share";
 import { SidebarListTopScrimProvider } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarToastRegion, SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { SidebarSelectionHost } from "@/sidebar-selection";
@@ -556,6 +556,8 @@ function SidebarWorkspaceBody({
   const {
     projects,
     hasProjectsBeforeFilter,
+    hasActiveSearchQuery,
+    matchedAgentByWorkspaceKey,
     resolvedProjectFilters,
     entriesStore,
     workspaceEntriesByKey,
@@ -608,6 +610,8 @@ function SidebarWorkspaceBody({
             projects={projects}
             hasProjectsBeforeFilter={hasProjectsBeforeFilter}
             hasActiveProjectFilter={resolvedProjectFilters.length > 0}
+            hasActiveSearchQuery={hasActiveSearchQuery}
+            matchedAgentByWorkspaceKey={matchedAgentByWorkspaceKey}
             entriesStore={entriesStore}
             workspaceEntriesByKey={workspaceEntriesByKey}
             isRefreshing={isManualRefresh && isRevalidating}
@@ -1094,10 +1098,12 @@ function DesktopSidebarNav({
     return [share, 1 - share];
   }, [containerHeight, navHeight, savedShare]);
 
+  const effectiveMaxShare = effectiveSidebarNavShare(dragShare ?? savedShare, containerHeight);
+
   return (
     <>
       <SidebarNavViewport
-        maxShare={dragShare ?? savedShare}
+        maxShare={effectiveMaxShare}
         onLayout={handleViewportLayout}
         onContentSizeChange={handleContentSizeChange}
       >

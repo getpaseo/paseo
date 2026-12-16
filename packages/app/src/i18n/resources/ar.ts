@@ -1391,6 +1391,11 @@ export const ar: TranslationResources = {
         all: "كل المشاريع",
       },
     },
+    search: {
+      placeholder: "تصفية مساحات العمل...",
+      accessibilityLabel: "تصفية مساحات العمل والوكلاء",
+      clear: "مسح عامل التصفية",
+    },
     filterEmpty: {
       title: "لا توجد مساحات عمل مطابقة",
       clear: "مسح عوامل التصفية",

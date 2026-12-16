@@ -1394,6 +1394,11 @@ export const ko: TranslationResources = {
         all: "모든 프로젝트",
       },
     },
+    search: {
+      placeholder: "워크스페이스 필터링...",
+      accessibilityLabel: "워크스페이스 및 에이전트 필터링",
+      clear: "필터 지우기",
+    },
     filterEmpty: {
       title: "일치하는 워크스페이스가 없습니다",
       clear: "필터 지우기",

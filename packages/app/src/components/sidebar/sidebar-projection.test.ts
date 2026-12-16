@@ -355,4 +355,55 @@ describe("buildSidebarProjection", () => {
       expect(structural.projectIconTargets[0]?.projectViewKey).toBe("project");
     });
   });
+
+  it("orders pinned, ungrouped, and status-grouped workspaces by search rank when filtering", () => {
+    const first = makeWorkspace("first", "done");
+    const second = makeWorkspace("second", "done");
+    const third = makeWorkspace("third", "done");
+    const rankByWorkspaceKey = new Map([
+      [third.entry.workspaceKey, 0],
+      [first.entry.workspaceKey, 1],
+      [second.entry.workspaceKey, 2],
+    ]);
+
+    const ungrouped = buildSidebarProjection({
+      ...projectionInput({ groupMode: "none" }),
+      projects: [makeProject([first.placement, second.placement, third.placement])],
+      pinnedKeys: {
+        pinnedWorkspaceKeys: [second.entry.workspaceKey, third.entry.workspaceKey],
+        pinnedAtByKey: {
+          [second.entry.workspaceKey]: "2026-07-12T12:00:00.000Z",
+          [third.entry.workspaceKey]: "2026-07-12T11:00:00.000Z",
+        },
+      },
+      workspaceEntriesByKey: new Map([
+        [first.entry.workspaceKey, first.entry],
+        [second.entry.workspaceKey, second.entry],
+        [third.entry.workspaceKey, third.entry],
+      ]),
+      rankByWorkspaceKey,
+    });
+    expect(ungrouped.pinnedGroups.pinnedChats.map((w) => w.workspaceId)).toEqual([
+      "third",
+      "second",
+    ]);
+    expect(ungrouped.workspaceGroups[0]?.rows.map((w) => w.workspaceId)).toEqual(["first"]);
+
+    const byStatus = buildSidebarProjection({
+      ...projectionInput({ groupMode: "status" }),
+      projects: [makeProject([first.placement, second.placement, third.placement])],
+      pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
+      workspaceEntriesByKey: new Map([
+        [first.entry.workspaceKey, first.entry],
+        [second.entry.workspaceKey, second.entry],
+        [third.entry.workspaceKey, third.entry],
+      ]),
+      rankByWorkspaceKey,
+    });
+    expect(byStatus.workspaceGroups[0]?.rows.map((w) => w.workspaceId)).toEqual([
+      "third",
+      "first",
+      "second",
+    ]);
+  });
 });

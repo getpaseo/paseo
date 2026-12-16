@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
@@ -15,11 +16,30 @@ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sec
  * filter, so a list that a filter emptied still shows it. `ruled` is false when nothing sits
  * above it in the list and the nav separator already draws the line; `peek` is as on
  * `SidebarSectionHeader`.
+ *
+ * While a sidebar search query is active (`hasActiveSearchQuery`), the header displays expanded
+ * and ignores collapse clicks so the user's persisted collapse preference is restored untouched
+ * once the search query clears.
  */
-export function WorkspacesSectionHeader({ ruled, peek }: { ruled: boolean; peek: boolean }) {
+export function WorkspacesSectionHeader({
+  ruled,
+  peek,
+  hasActiveSearchQuery = false,
+}: {
+  ruled: boolean;
+  peek: boolean;
+  hasActiveSearchQuery?: boolean;
+}) {
   const isCompact = useIsCompactFormFactor();
-  const collapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedWorkspaces);
-  const toggle = useSidebarCollapsedSectionsStore((state) => state.toggleWorkspacesCollapsed);
+  const persistedCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedWorkspaces);
+  const togglePersisted = useSidebarCollapsedSectionsStore(
+    (state) => state.toggleWorkspacesCollapsed,
+  );
+  const collapsed = persistedCollapsed && !hasActiveSearchQuery;
+  const toggle = useCallback(() => {
+    if (hasActiveSearchQuery) return;
+    togglePersisted();
+  }, [hasActiveSearchQuery, togglePersisted]);
   return (
     <SidebarSectionHeader
       title="Workspaces"
