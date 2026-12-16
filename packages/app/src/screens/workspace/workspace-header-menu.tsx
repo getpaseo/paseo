@@ -31,6 +31,7 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useShortcutKeys } from "@/keyboard";
+import type { WorkspaceRef } from "@/workspace/ref";
 import {
   getTerminalProfileIcon,
   resolveTerminalProfiles,
@@ -182,22 +183,15 @@ function workspaceHeaderMenuButtonStyle({
  * Wide layouts make tabs from the tab strip's `+` menu, so this one carries workspace actions only.
  */
 export interface WorkspaceHeaderMenuDesktopProps extends WorkspaceHeaderWorkspaceActions {
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
+  workspace: WorkspaceRef;
 }
 
 export function WorkspaceHeaderMenuDesktop({
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
   ...workspaceActions
 }: WorkspaceHeaderMenuDesktopProps) {
   const { t } = useTranslation();
-  const archivedAgents = useArchivedAgentsMenu(
-    useMemo(
-      () => ({ serverId: normalizedServerId, workspaceId: normalizedWorkspaceId }),
-      [normalizedServerId, normalizedWorkspaceId],
-    ),
-  );
+  const archivedAgents = useArchivedAgentsMenu(workspace);
   const managementPages = workspaceActions.management.pages;
   const pages = useMemo(
     () => [...archivedAgents.pages, ...managementPages],
@@ -257,8 +251,7 @@ function HeaderMenuProfileItem({
 export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspaceActions {
   pane?: WorkspaceCompactHeaderActions["pane"];
   onExitFocusMode?: () => void;
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
+  workspace: WorkspaceRef;
   scripts: UseWorkspaceScriptsMenuPagesInput;
   showCreateBrowserTab: boolean;
   createTerminalDisabled: boolean;
@@ -277,8 +270,7 @@ export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspace
  * same reason.
  */
 export function WorkspaceHeaderMenuMobile({
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
   scripts,
   showCreateBrowserTab,
   createTerminalDisabled,
@@ -290,6 +282,7 @@ export function WorkspaceHeaderMenuMobile({
   onExitFocusMode,
   ...workspaceActions
 }: WorkspaceHeaderMenuMobileProps) {
+  const { serverId, workspaceId } = workspace;
   const paneId = pane?.id;
   const handleCreateBrowser = useCallback(
     () => onCreateBrowser({ paneId }),
@@ -302,23 +295,18 @@ export function WorkspaceHeaderMenuMobile({
   const { t } = useTranslation();
   const router = useRouter();
   const triggerStyle = useIconButtonChromeStyle({ size: "large" });
-  const { config } = useDaemonConfig(normalizedServerId);
+  const { config } = useDaemonConfig(serverId);
   const profiles = useMemo(
     () => resolveTerminalProfiles(config?.terminalProfiles),
     [config?.terminalProfiles],
   );
 
   const handleEditProfiles = useCallback(() => {
-    router.push(buildSettingsHostSectionRoute(normalizedServerId, "terminals") as Href);
-  }, [normalizedServerId, router]);
+    router.push(buildSettingsHostSectionRoute(serverId, "terminals") as Href);
+  }, [serverId, router]);
   const scriptsMenu = useWorkspaceScriptsMenuPages(scripts);
-  const pluginMenu = usePluginWorkspaceMenu(normalizedServerId, normalizedWorkspaceId);
-  const archivedAgents = useArchivedAgentsMenu(
-    useMemo(
-      () => ({ serverId: normalizedServerId, workspaceId: normalizedWorkspaceId }),
-      [normalizedServerId, normalizedWorkspaceId],
-    ),
-  );
+  const pluginMenu = usePluginWorkspaceMenu(serverId, workspaceId);
+  const archivedAgents = useArchivedAgentsMenu(workspace);
   const managementPages = workspaceActions.management.pages;
   const reopenShortcutKeys = useShortcutKeys("paseo/workspace.tab.reopen-closed");
   const reopenShortcut = useMemo(

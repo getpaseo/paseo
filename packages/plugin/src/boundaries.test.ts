@@ -711,7 +711,7 @@ describe("lifecycle hook SDK types", () => {
   it("infers payloads and replacement requests and requires async handlers and new names", () => {
     expect(
       typeErrors(`
-      import type { PluginServerContext, PluginHooks, PluginHookPayload, PluginHookResult, PluginLaunchWrap } from "@getpaseo/plugin/server";
+      import type { PluginServerContext, PluginHooks, PluginHookPayload, PluginHookResult, PluginLaunchWrap, PluginArchiveWarning } from "@getpaseo/plugin/server";
       import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
       export default function contribute(server: PluginServerContext) {
         server.addHook("worktree.create.before", async ({ request }) => {
@@ -758,6 +758,17 @@ describe("lifecycle hook SDK types", () => {
           // @ts-expect-error Trust status is read-only.
           workspace.untrusted = false;
         });
+        server.addHook("workspace.archive.before", async ({ workspace }, { signal }) => {
+          const cwd: string = workspace.cwd;
+          if (signal.aborted || cwd === "/") return;
+          const warning: PluginArchiveWarning = { message: "Preview is live.", code: "preview.live" };
+          return { warnings: [warning] };
+        });
+        server.addHook("workspace.archive.before", async () => {});
+        // @ts-expect-error A warning needs a message.
+        server.addHook("workspace.archive.before", async () => ({ warnings: [{ code: "preview.live" }] }));
+        // @ts-expect-error The archive check reports warnings; it has no request to replace.
+        server.addHook("workspace.archive.before", async ({ request }) => request);
         server.addHook("workspace.create.before", async ({ request }) => ({ ...request, title: "Changed" }));
         server.addHook("workspace.create.before", async () => {});
         server.addHook("agent.open.before", async () => {});
@@ -829,6 +840,40 @@ describe("lifecycle hook SDK types", () => {
         server.on("agent.turn_ended", () => {});
         return () => {};
       }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("workspace archive SDK boundary", () => {
+  it("archives with options, reports warnings, and keeps the positional request id", () => {
+    expect(
+      typeErrors(`
+      import type { PaseoApi, PaseoArchiveWarning, PaseoWorkspaceArchiveResult } from "@getpaseo/client";
+      async function archive(paseo: PaseoApi, forwardedRequestId?: string) {
+        const result: PaseoWorkspaceArchiveResult = await paseo.workspaces.archive("wks", {
+          force: true,
+          requestId: "archive-1",
+        });
+        const warnings: PaseoArchiveWarning[] | undefined = result.warnings;
+        const message: string | undefined = warnings?.[0]?.message;
+        const plugin: { id: string; name: string } | undefined = warnings?.[0]?.plugin;
+        await paseo.workspaces.archive("wks");
+        await paseo.workspaces.archive("wks", {});
+        await paseo.workspaces.ref("wks").archive({ force: true });
+        // Deprecated: a positional request id keeps compiling.
+        await paseo.workspaces.archive("wks", "archive-2");
+        await paseo.workspaces.ref("wks").archive("archive-3");
+        // Deprecated: an optional request id forwarded from a caller keeps compiling.
+        await paseo.workspaces.archive("wks", forwardedRequestId);
+        await paseo.workspaces.ref("wks").archive(forwardedRequestId);
+        await paseo.workspaces.ref("wks").archive();
+        // @ts-expect-error force is a boolean
+        await paseo.workspaces.archive("wks", { force: "yes" });
+        void message;
+        void plugin;
+      }
+      void archive;
     `),
     ).toEqual([]);
   });

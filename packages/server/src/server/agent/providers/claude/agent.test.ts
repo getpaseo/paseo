@@ -3375,6 +3375,38 @@ describe("ClaudeAgentClient.listImportableSessions", () => {
     );
   });
 
+  test("keeps task notifications out of import titles and prompt previews", async () => {
+    const fixture = await descriptorFixture(1);
+    try {
+      const user = { type: "user", sessionId: "session-0", cwd: "/errors" };
+      const notification = {
+        ...user,
+        origin: { kind: "task-notification" },
+        message: {
+          content:
+            "<task-notification>\n<task-id>bg-1</task-id>\n<status>completed</status>\n</task-notification>",
+        },
+      };
+      const question = "What does <task-notification> mean?";
+      const records = [
+        notification,
+        { ...user, message: { content: question } },
+        { ...user, message: { content: "Review the patch" } },
+        notification,
+      ];
+      await fs.writeFile(
+        fixture.files[0]!,
+        records.map((record) => JSON.stringify(record)).join("\n"),
+      );
+      const client = new ClaudeAgentClient(fixture.options);
+      await expect(client.listImportableSessions({ limit: 1 })).resolves.toMatchObject([
+        { title: question, firstPromptPreview: question, lastPromptPreview: "Review the patch" },
+      ]);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
   test("uses the latest native custom title and leaves fixture mtimes unchanged", async () => {
     const tmpConfigDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-import-"));
     const previousConfigDir = process.env.CLAUDE_CONFIG_DIR;

@@ -1,4 +1,12 @@
-import React, { act, Profiler, useCallback, useState, type PropsWithChildren } from "react";
+import React, {
+  act,
+  memo,
+  Profiler,
+  useCallback,
+  useState,
+  useSyncExternalStore,
+  type PropsWithChildren,
+} from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PortalProvider } from "@gorhom/portal";
@@ -8,6 +16,38 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+
+const testRouter = vi.hoisted(() => {
+  let pathname = "/";
+  let params: Record<string, string> = {};
+  const listeners = new Set<() => void>();
+  return {
+    getPathname: () => pathname,
+    getParams: () => params,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    setRoute: (nextPathname: string, nextParams: Record<string, string> = {}) => {
+      pathname = nextPathname;
+      params = nextParams;
+      for (const listener of listeners) listener();
+    },
+  };
+});
+
+vi.mock("expo-router", async (importActual) => {
+  const actual = await importActual<typeof import("expo-router")>();
+  return {
+    ...actual,
+    usePathname: () =>
+      useSyncExternalStore(testRouter.subscribe, testRouter.getPathname, testRouter.getPathname),
+    useLocalSearchParams: () =>
+      useSyncExternalStore(testRouter.subscribe, testRouter.getParams, testRouter.getParams),
+  };
+});
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { LoadingState } from "@/components/ui/loading-state";
 import { CoreActionsProvider } from "@/core-actions";
@@ -49,7 +89,9 @@ import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-vie
 import { seedRuntimeWorkspaces, seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
 import { WindowChromeProvider } from "@/utils/desktop-window";
+import { workspaceRef } from "@/workspace/ref";
 import { acceptWorkspaceRowPress } from "../../../../../modules/paseo-press-feedback/src/accept";
+import { useSidebarVisualSnapshot } from "./model-provider";
 
 beforeAll(async () => {
   await page.viewport(390, 844);
@@ -197,6 +239,7 @@ afterEach(() => {
     entry.container.remove();
   }
   act(() => {
+    testRouter.setRoute("/");
     const runtime = getHostRuntimeStore() as unknown as {
       setHostsAndSync: (hosts: HostProfile[]) => void;
     };
@@ -801,7 +844,7 @@ describe("persistent centered spinner host continuity", () => {
           {opening ? (
             <AgentPanelContent
               serverId={SERVER_A}
-              workspaceId="ws-2"
+              workspace={workspaceRef(SERVER_A, "ws-2")}
               target={UNAVAILABLE_TARGET}
               surface={UNAVAILABLE_SURFACE}
               isPaneFocused
@@ -1120,7 +1163,322 @@ describe("shared workspace row parity across grouping modes", () => {
       container.querySelector(`[data-testid="sidebar-workspace-row-${SERVER_A}:ws-2"]`),
     ).toBeNull();
   });
+});
 
+describe("sidebar one-way decoupling (selection, visibility, and live entry isolation)", () => {
+  async function mountStatefulSidebar(input: {
+    hosts: HostFixture[];
+    groupMode: SidebarGroupMode;
+    collapsedProjectKeys?: Set<string>;
+    initialRoute?: string;
+    readyTestId: string;
+  }) {
+    await page.viewport(390, 844);
+    act(() => {
+      testRouter.setRoute(input.initialRoute ?? "/");
+    });
+    seedHosts(input.hosts, { groupMode: input.groupMode });
+    if (input.collapsedProjectKeys) {
+      act(() => {
+        useSidebarCollapsedSectionsStore.setState({
+          collapsedProjectKeys: input.collapsedProjectKeys,
+        });
+      });
+    }
+
+    let setActive!: (active: boolean) => void;
+    let visualRenders = 0;
+    let listCommits = 0;
+    const VisualObserver = memo(function VisualObserver() {
+      useSidebarVisualSnapshot();
+      visualRenders += 1;
+      return null;
+    });
+    const MemoizedList = memo(function MemoizedList() {
+      const onRender = useCallback(() => {
+        listCommits += 1;
+      }, []);
+      return (
+        <Profiler id="sidebar-decoupled-list" onRender={onRender}>
+          <SidebarWorkspaceList />
+        </Profiler>
+      );
+    });
+
+    function Harness() {
+      const [active, updateActive] = useState(true);
+      setActive = updateActive;
+      return (
+        <CompactSidebarViewport>
+          <SidebarModelProvider active={active} keyboardNavigationActive={false}>
+            <VisualObserver />
+            <SidebarWorkspaceSwitchProvider value={NOOP_SWITCH_COMMAND}>
+              <View style={COMPACT_BOX}>
+                <MemoizedList />
+              </View>
+            </SidebarWorkspaceSwitchProvider>
+          </SidebarModelProvider>
+        </CompactSidebarViewport>
+      );
+    }
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.createElement("div");
+    container.style.width = "390px";
+    container.style.height = "700px";
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <GestureHandlerRootView style={GESTURE_ROOT_STYLE}>
+          <QueryClientProvider client={queryClient}>
+            <I18nextProvider i18n={i18n}>
+              <CoreActionsProvider>
+                <ToastProvider>
+                  <Harness />
+                </ToastProvider>
+              </CoreActionsProvider>
+            </I18nextProvider>
+          </QueryClientProvider>
+        </GestureHandlerRootView>,
+      );
+    });
+    mounted.push({ root, container });
+    await expect
+      .poll(() => container.querySelector(`[data-testid="${input.readyTestId}"]`))
+      .not.toBeNull();
+
+    return {
+      container,
+      setActive: (next: boolean) => act(() => setActive(next)),
+      resetCounts: () => {
+        visualRenders = 0;
+        listCommits = 0;
+      },
+      getVisualRenders: () => visualRenders,
+      getListCommits: () => listCommits,
+    };
+  }
+
+  it("updates visible row highlight live while active=true and active=false with 0 visualStore updates and frame-1 parity on reopen", async () => {
+    const hosts: HostFixture[] = [
+      {
+        serverId: SERVER_A,
+        label: "Host A",
+        workspaces: [
+          makeWorkspace({ id: "ws-1", name: "One" }),
+          makeWorkspace({ id: "ws-2", name: "Two" }),
+          makeWorkspace({ id: "ws-3", name: "Three" }),
+        ],
+      },
+    ];
+    const harness = await mountStatefulSidebar({
+      hosts,
+      groupMode: "project",
+      initialRoute: `/h/${SERVER_A}/workspace/ws-1`,
+      readyTestId: `sidebar-workspace-row-${SERVER_A}:ws-3`,
+    });
+
+    const rowEl = (id: string) =>
+      harness.container.querySelector<HTMLElement>(
+        `[data-testid="sidebar-workspace-row-${SERVER_A}:${id}"]`,
+      )!;
+
+    await expect.poll(() => rowEl("ws-1").getAttribute("aria-selected")).toBe("true");
+    expect(rowEl("ws-2").getAttribute("aria-selected")).toBe("false");
+    expect(rowEl("ws-3").getAttribute("aria-selected")).toBe("false");
+
+    // 1. Active visible switch ws-1 -> ws-2: 0 visualStore updates!
+    harness.resetCounts();
+    act(() => testRouter.setRoute(`/h/${SERVER_A}/workspace/ws-2`));
+    await expect.poll(() => rowEl("ws-2").getAttribute("aria-selected")).toBe("true");
+    expect(rowEl("ws-1").getAttribute("aria-selected")).toBe("false");
+    expect(rowEl("ws-3").getAttribute("aria-selected")).toBe("false");
+    expect(harness.getVisualRenders()).toBe(0);
+
+    // 2. Mobile drawer closes (active=false), then navigates ws-2 -> ws-3 offscreen.
+    harness.setActive(false);
+    harness.resetCounts();
+    act(() => testRouter.setRoute(`/h/${SERVER_A}/workspace/ws-3`));
+    await expect.poll(() => rowEl("ws-3").getAttribute("aria-selected")).toBe("true");
+    expect(rowEl("ws-2").getAttribute("aria-selected")).toBe("false");
+    expect(harness.getVisualRenders()).toBe(0);
+
+    // 3. Reopening the drawer already shows ws-3 highlighted on frame 1 with 0 visual updates or list commits!
+    harness.resetCounts();
+    harness.setActive(true);
+    expect(rowEl("ws-3").getAttribute("aria-selected")).toBe("true");
+    expect(rowEl("ws-2").getAttribute("aria-selected")).toBe("false");
+    expect(harness.getVisualRenders()).toBe(0);
+    expect(harness.getListCommits()).toBe(0);
+  });
+
+  it("updates collapsed section peeks and promoted overflow leaders with 0 visualStore updates, including while active=false", async () => {
+    const collapsedProjectId = "prj-collapsed";
+    const overflowWorkspaces = Array.from({ length: 9 }, (_, index) =>
+      makeWorkspace({
+        id: `w-${index + 1}`,
+        name: `Row ${index + 1}`,
+        createdAt: new Date(Date.UTC(2026, 11, 20 - index)),
+      }),
+    );
+    const collapsedWorkspaces = [
+      makeWorkspace({
+        id: "c-1",
+        name: "Collapsed One",
+        projectId: collapsedProjectId,
+        projectDisplayName: "Collapsed Project",
+      }),
+      makeWorkspace({
+        id: "c-2",
+        name: "Collapsed Two",
+        projectId: collapsedProjectId,
+        projectDisplayName: "Collapsed Project",
+      }),
+    ];
+    const harness = await mountStatefulSidebar({
+      hosts: [
+        {
+          serverId: SERVER_A,
+          label: "Host A",
+          workspaces: [...overflowWorkspaces, ...collapsedWorkspaces],
+        },
+      ],
+      groupMode: "project",
+      collapsedProjectKeys: new Set([collapsedProjectId]),
+      initialRoute: `/h/${SERVER_A}/workspace/w-1`,
+      readyTestId: `sidebar-project-show-more-${PROJECT_ID}`,
+    });
+    act(() => {
+      useSidebarOrderStore.setState({ projectOrder: [PROJECT_ID, collapsedProjectId] });
+    });
+
+    const queryRow = (id: string) =>
+      harness.container.querySelector<HTMLElement>(
+        `[data-testid="sidebar-workspace-row-${SERVER_A}:${id}"]`,
+      );
+    const showMore = () =>
+      harness.container.querySelector<HTMLElement>(
+        `[data-testid="sidebar-project-show-more-${PROJECT_ID}"]`,
+      );
+
+    await expect.poll(() => queryRow("w-1")?.getAttribute("aria-selected")).toBe("true");
+    expect(queryRow("w-8")).toBeNull();
+    expect(queryRow("c-1")).toBeNull();
+
+    // Hide drawer (active=false), then navigate into collapsed project: peek appears offscreen with 0 visualStore updates.
+    harness.setActive(false);
+    harness.resetCounts();
+    act(() => testRouter.setRoute(`/h/${SERVER_A}/workspace/c-1`));
+    await expect.poll(() => queryRow("c-1")?.getAttribute("aria-selected")).toBe("true");
+    expect(queryRow("c-2")).toBeNull();
+    expect(harness.getVisualRenders()).toBe(0);
+
+    // Switch inside collapsed project c-1 -> c-2 offscreen.
+    act(() => testRouter.setRoute(`/h/${SERVER_A}/workspace/c-2`));
+    await expect.poll(() => queryRow("c-2")?.getAttribute("aria-selected")).toBe("true");
+    expect(queryRow("c-1")).toBeNull();
+    expect(harness.getVisualRenders()).toBe(0);
+
+    // Switch to promoted overflow row w-8 offscreen: c-2 unpeeks, w-8 promotes above Show more (1 hidden).
+    act(() => testRouter.setRoute(`/h/${SERVER_A}/workspace/w-8`));
+    await expect.poll(() => queryRow("w-8")?.getAttribute("aria-selected")).toBe("true");
+    expect(queryRow("c-2")).toBeNull();
+    expect(showMore()?.textContent).toContain("1");
+    expect(harness.getVisualRenders()).toBe(0);
+
+    // Reopen drawer: promoted overflow row is already mounted and highlighted on frame 1!
+    harness.setActive(true);
+    expect(queryRow("w-8")?.getAttribute("aria-selected")).toBe("true");
+
+    // Leave overflow w-8 -> w-1: w-8 unpromotes, Show more returns to 2 hidden, 0 visualStore updates.
+    harness.resetCounts();
+    act(() => testRouter.setRoute(`/h/${SERVER_A}/workspace/w-1`));
+    await expect.poll(() => queryRow("w-8")).toBeNull();
+    expect(showMore()?.textContent).toContain("2");
+    expect(harness.getVisualRenders()).toBe(0);
+  });
+
+  it("isolates in-place live updates to 1 row, moves rows across status sections on bucket changes, and commits 0 times on idle reopen", async () => {
+    const hosts: HostFixture[] = [
+      {
+        serverId: SERVER_A,
+        label: "Host A",
+        workspaces: [
+          makeWorkspace({ id: "ws-1", name: "Alpha", status: "done" }),
+          makeWorkspace({ id: "ws-2", name: "Beta", status: "done" }),
+        ],
+      },
+    ];
+    const harness = await mountStatefulSidebar({
+      hosts,
+      groupMode: "status",
+      readyTestId: `sidebar-workspace-row-${SERVER_A}:ws-2`,
+    });
+
+    const titleEl = (id: string) =>
+      harness.container.querySelector<HTMLElement>(
+        `[data-testid="sidebar-workspace-title-${SERVER_A}:${id}"]`,
+      );
+
+    expect(titleEl("ws-2")?.textContent).toBe("Beta");
+
+    // 1. In-place diffStat + title update on ws-2: 0 visualStore updates, ws-2 updates live!
+    harness.resetCounts();
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_A,
+        new Map([
+          ["ws-1", makeWorkspace({ id: "ws-1", name: "Alpha", status: "done" })],
+          [
+            "ws-2",
+            makeWorkspace({
+              id: "ws-2",
+              name: "Beta Updated",
+              status: "done",
+              diffStat: { additions: 12, deletions: 3 },
+            }),
+          ],
+        ]),
+      );
+    });
+    await expect.poll(() => titleEl("ws-2")?.textContent).toBe("Beta Updated");
+    expect(titleEl("ws-1")?.textContent).toBe("Alpha");
+    expect(harness.getVisualRenders()).toBe(0);
+
+    // 2. Status-bucket change (done -> running) moves ws-2 into the Working section.
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_A,
+        new Map([
+          ["ws-1", makeWorkspace({ id: "ws-1", name: "Alpha", status: "done" })],
+          ["ws-2", makeWorkspace({ id: "ws-2", name: "Beta Updated", status: "running" })],
+        ]),
+      );
+    });
+    await expect
+      .poll(() =>
+        harness.container
+          .querySelector('[data-testid="sidebar-status-group-rows-running"]')
+          ?.querySelector(`[data-testid="sidebar-workspace-row-${SERVER_A}:ws-2"]`),
+      )
+      .not.toBeNull();
+    expect(
+      harness.container
+        .querySelector('[data-testid="sidebar-status-group-rows-done"]')
+        ?.querySelector(`[data-testid="sidebar-workspace-row-${SERVER_A}:ws-2"]`),
+    ).toBeNull();
+
+    // 3. Idle drawer hide & reopen with no changes -> 0 visualStore updates, 0 list/row commits!
+    harness.setActive(false);
+    harness.resetCounts();
+    harness.setActive(true);
+    expect(harness.getVisualRenders()).toBe(0);
+    expect(harness.getListCommits()).toBe(0);
+  });
+});
+
+describe("arrangement bucket transitions", () => {
   it("resets Show more expansion and scroll position on project <-> grouped transitions, preserving across status <-> none", async () => {
     const pinnedWorkspaces = Array.from({ length: 22 }, (_, index) =>
       makeWorkspace({

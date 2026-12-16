@@ -7,13 +7,14 @@ import { withUnistyles } from "react-native-unistyles";
 import { DropdownMenuItem, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
 import { useToast } from "@/contexts/toast-context";
 import { GIT_ACTION_ICONS } from "@/git/action-icons";
-import { useActiveWorkspaceArchive } from "@/hooks/use-active-workspace-archive";
 import { useWorkspaceReadState } from "@/hooks/use-workspace-read-state";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import { useWorkspaceLabelMenuPages, WORKSPACE_LABEL_PAGE_ID } from "@/workspace-labels/picker";
 import { useWorkspaceStatus } from "@/workspace-status";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
+import type { WorkspaceRef } from "@/workspace/ref";
+import { useWorkspaceArchiveAction } from "@/workspace/use-workspace-archive-action";
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const ThemedCircle = withUnistyles(Circle);
@@ -60,9 +61,9 @@ function WorkspaceReadStateMenuItem({
   );
 }
 
-function WorkspaceArchiveMenuItem() {
+function WorkspaceArchiveMenuItem({ workspace }: { workspace: WorkspaceRef }) {
   const { t } = useTranslation();
-  const { canArchive, archive } = useActiveWorkspaceArchive();
+  const { canArchive, archive } = useWorkspaceArchiveAction(workspace);
   return (
     <DropdownMenuItem
       testID="workspace-header-archive-workspace"
@@ -76,17 +77,18 @@ function WorkspaceArchiveMenuItem() {
 }
 
 export function useWorkspaceHeaderManagement({
-  serverId,
   workspace,
+  descriptor,
 }: {
-  serverId: string;
-  workspace: WorkspaceDescriptor | null;
+  workspace: WorkspaceRef;
+  descriptor: WorkspaceDescriptor | null;
 }) {
   const { t } = useTranslation();
-  const workspaceId = workspace?.id ?? "";
-  const workspaceDirectory = workspace?.workspaceDirectory ?? "";
+  const { serverId } = workspace;
+  const workspaceId = descriptor?.id ?? "";
+  const workspaceDirectory = descriptor?.workspaceDirectory ?? "";
   const statusBucket = useWorkspaceStatus(serverId, workspaceId);
-  const assignedLabels = workspace?.labels;
+  const assignedLabels = descriptor?.labels;
   const labelTarget = useMemo(
     () => (workspaceId ? { serverId, workspaceId, labels: assignedLabels ?? [] } : null),
     [assignedLabels, serverId, workspaceId],
@@ -113,10 +115,10 @@ export function useWorkspaceHeaderManagement({
             path={workspaceDirectory}
             testID="workspace-header-open-folder"
           />
-          <WorkspaceArchiveMenuItem />
+          <WorkspaceArchiveMenuItem workspace={workspace} />
         </>
       ) : null,
     }),
-    [pages, serverId, statusBucket, t, workspaceDirectory, workspaceId],
+    [pages, serverId, statusBucket, t, workspace, workspaceDirectory, workspaceId],
   );
 }

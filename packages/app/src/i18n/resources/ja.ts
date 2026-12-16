@@ -930,14 +930,10 @@ export const ja: TranslationResources = {
         openUrl: "トンネルURLを開く",
         copyUrl: "トンネルURLをコピー",
         stop: "トンネルを停止",
-        loadingProviders: "トンネルプロバイダーを確認中...",
-        noProviders: "利用可能なトンネルプロバイダーがありません。",
         providersLoadFailed: "トンネルプロバイダーの読み込みに失敗しました。",
-        retry: "再試行",
         openFailed: "{{scriptName}}のトンネル開始に失敗しました",
         stopFailed: "{{scriptName}}のトンネル停止に失敗しました",
         errorFallback: "トンネルエラーが発生しました。",
-        unavailable: "利用不可",
       },
       states: {
         exitCode: "終了コード: {{code}}",
@@ -1100,6 +1096,13 @@ export const ja: TranslationResources = {
             "実行中のエージェント{{count}}件が停止されます（取り消しても停止したターンは再開されません）",
           runningAgents:
             "実行中のエージェント{{count}}件が停止されます（取り消しても停止したターンは再開されません）",
+          uncommittedFileDeleted: "未コミットのファイル{{count}}件が完全に削除されます",
+          uncommittedFilesDeleted: "未コミットのファイル{{count}}件が完全に削除されます",
+          reasonWithDiffStat: "{{reason}}（{{diffStat}}）",
+          folderItemDeleted: "フォルダ内の{{count}}項目が完全に削除されます",
+          folderItemsDeleted: "フォルダ内の{{count}}項目が完全に削除されます",
+          checkFailed: "このワークスペースを確認できませんでした: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
@@ -1487,6 +1490,11 @@ export const ja: TranslationResources = {
           '"{{projectName}}"を削除しますか？\n\n{{workspaces}}と{{agents}}をアーカイブし、ターミナルを閉じます。ディスク上のファイルは変更されません。',
         removeMessageWithRunningAgents:
           '"{{projectName}}"を削除しますか？\n\n{{workspaces}}をアーカイブし、{{runningAgents}}を停止します（{{agents}}をアーカイブし、ターミナルを閉じます）。ディスク上のファイルは変更されません。',
+        removeMessageDisposingWorktrees:
+          '"{{projectName}}"を削除しますか？\n\n{{workspaces}}をアーカイブし、ターミナルを閉じ、Paseo の worktree を削除します。プロジェクトフォルダは変更されません。',
+        removeMessageDisposingWorktreesWithAgents:
+          '"{{projectName}}"を削除しますか？\n\n{{workspaces}}と{{agents}}をアーカイブし、ターミナルを閉じ、Paseo の worktree を削除します。プロジェクトフォルダは変更されません。',
+        removeMessageWithWarnings: '"{{projectName}}"を削除しますか？\n\n{{warnings}}',
         workspaceCount_one: "{{count}}件のワークスペース",
         workspaceCount_other: "{{count}}件のワークスペース",
         agentCount_one: "{{count}}件のエージェント",
@@ -1572,6 +1580,8 @@ export const ja: TranslationResources = {
         undoArchiveFailed: "アーカイブを元に戻せませんでした",
         markAsReadFailed: "ワークスペースを既読にできませんでした",
         markAsUnreadFailed: "ワークスペースを未読にできませんでした",
+        archivedDirectoryLeftBehind:
+          "ワークスペースをアーカイブしました。フォルダーはディスクに残っています: {{path}}",
       },
     },
   },
@@ -3926,6 +3936,12 @@ export const ja: TranslationResources = {
       switch: "切り替え",
       cancel: "キャンセル",
     },
+  },
+  tunnels: {
+    unavailable: "利用不可",
+    loadingProviders: "トンネルプロバイダーを確認中...",
+    noProviders: "利用可能なトンネルプロバイダーがありません。",
+    retry: "再試行",
   },
   mcpServer: mcpServer.ja,
 } as const;
