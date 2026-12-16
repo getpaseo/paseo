@@ -261,6 +261,8 @@ import {
   SpeechModelsSession,
   type SpeechModelsSessionOptions,
 } from "./session/speech/speech-models-session.js";
+import type { FileObserver } from "./file-explorer/observer.js";
+import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { WorkspaceFilesSession } from "./session/files/workspace-files-session.js";
 import { AgentConfigSession } from "./session/agent-config/agent-config-session.js";
 import { ProjectConfigSession } from "./session/project-config/project-config-session.js";
@@ -609,6 +611,10 @@ export interface SessionOptions {
   agentQueue?: AgentQueueBackend;
   /** The daemon's archive heads, shared by every session. A session without them builds its own. */
   archiveHeads?: ArchiveHeads;
+  /** The daemon's file observer, owned by bootstrap and shared by every session. */
+  workspaceFileObserver: FileObserver;
+  /** The daemon's project config store, owned by bootstrap and shared by every session. */
+  projectConfigStore: ProjectConfigStore;
   creationService: Pick<CreationService, "create" | "subscribe">;
   projectRegistry: ProjectRegistry;
   workspaceRegistry: WorkspaceRegistry;
@@ -1051,6 +1057,8 @@ export class Session {
   private readonly ownsAgentQueue: boolean;
   private readonly archiveHeads: ArchiveHeads;
   private readonly ownsArchiveHeads: boolean;
+  private readonly workspaceFileObserver: FileObserver;
+  private readonly projectConfigStore: ProjectConfigStore;
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
   private readonly creationService: Pick<CreationService, "create" | "subscribe">;
 
@@ -1172,6 +1180,8 @@ export class Session {
       clientId: this.clientId,
       sessionId: this.sessionId,
     });
+    this.workspaceFileObserver = options.workspaceFileObserver;
+    this.projectConfigStore = options.projectConfigStore;
     this.workspaceFilesSession = new WorkspaceFilesSession({
       host: {
         emit: (msg, source) => this.emitForSource(msg, source),
@@ -1181,6 +1191,7 @@ export class Session {
       downloadTokenStore,
       paseoHome,
       daemonState: this.daemonState,
+      fileObserver: this.workspaceFileObserver,
       logger: this.sessionLogger,
     });
     this.agentManager = agentManager;
@@ -1282,6 +1293,7 @@ export class Session {
       checkoutDiffManager,
       gitMetadataGenerator: createGitMetadataGenerator({
         workspaceGitService: this.workspaceGitService,
+        projectConfigStore: this.projectConfigStore,
         readHostInstructions: () =>
           this.readStructuredGenerationDaemonConfig().metadataGeneration?.instructions,
         generation: createAgentStructuredTextGeneration({
@@ -1299,6 +1311,7 @@ export class Session {
     });
     this.workspaceGitObserver = createWorkspaceGitObserverService({
       workspaceGitService: this.workspaceGitService,
+      projectConfigStore: this.projectConfigStore,
       emitWorkspaceUpdateForCwd: (cwd) => this.emitWorkspaceUpdateForCwd(cwd),
       emitStatusUpdate: (cwd, snapshot) => this.checkoutSession.emitStatusUpdate(cwd, snapshot),
       onBranchChanged,
@@ -1394,6 +1407,7 @@ export class Session {
         emit: (msg) => this.emit(msg),
       },
       projectRegistry: this.projectRegistry,
+      projectConfigStore: this.projectConfigStore,
       logger: this.sessionLogger,
     });
     this.getSourceLocalEndpoint = options.getSourceLocalEndpoint;
@@ -1543,6 +1557,7 @@ export class Session {
       scriptRuntimeStore: this.scriptRuntimeStore,
       terminalManager: this.terminalManager,
       tunnelManager: this.tunnelManager,
+      projectConfigStore: this.projectConfigStore,
       workspaceRegistry: this.workspaceRegistry,
       workspaceRuntimeStore: this.workspaceRuntimeStore,
       getDaemonTcpHost: this.getDaemonTcpHost,
@@ -9520,6 +9535,7 @@ export class Session {
         sessionLogger: this.sessionLogger,
         terminalManager: this.terminalManager,
         scriptRuntimeStore: this.scriptRuntimeStore,
+        projectConfigStore: this.projectConfigStore,
         getDaemonTcpPort: this.getDaemonTcpPort,
         getDaemonTcpHost: this.getDaemonTcpHost,
         onScriptsChanged: (workspaceId, workspaceDirectory) => {
@@ -9572,6 +9588,7 @@ export class Session {
         sessionLogger: this.sessionLogger,
         terminalManager: this.terminalManager,
         scriptRuntimeStore: this.scriptRuntimeStore,
+        projectConfigStore: this.projectConfigStore,
         getDaemonTcpPort: this.getDaemonTcpPort,
         getDaemonTcpHost: this.getDaemonTcpHost,
         onScriptsChanged: (workspaceId, workspaceDirectory) =>
@@ -9590,6 +9607,7 @@ export class Session {
       workspaceArchiveOperations: this.workspaceArchiveOperations,
       github: this.github,
       workspaceGitService: this.workspaceGitService,
+      projectConfigStore: this.projectConfigStore,
       agentManager: this.agentManager,
       agentStorage: this.agentStorage,
       findWorkspaceIdForCwd: (cwd) => this.findWorkspaceIdForCwd(cwd),

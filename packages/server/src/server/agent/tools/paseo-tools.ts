@@ -169,6 +169,7 @@ export interface PaseoToolHostDependencies {
     WorkspaceGitService,
     "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees" | "scheduleRefreshForCwd"
   >;
+  projectConfigStore: ArchiveDependencies["projectConfigStore"];
   findWorkspaceIdForCwd?: ArchiveDependencies["findWorkspaceIdForCwd"];
   worktreeManagers?: ArchiveDependencies["worktreeManagers"];
   workspaceArchiveOperations?: ArchiveDependencies["workspaceArchiveOperations"];
@@ -4336,6 +4337,7 @@ function archiveWorktreeDependencies(
     isCheckoutUntrusted: options.isCheckoutUntrusted,
     github: options.github,
     workspaceGitService: options.workspaceGitService,
+    projectConfigStore: options.projectConfigStore,
     agentManager: context.agentManager,
     agentStorage: context.agentStorage,
     findWorkspaceIdForCwd: options.findWorkspaceIdForCwd,

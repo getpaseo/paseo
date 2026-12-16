@@ -204,6 +204,8 @@ import type {
 } from "./agent/provider-launch-config.js";
 import { type PersistedConfig } from "./persisted-config.js";
 import { releaseWorkspaceServicePortPlan } from "./workspace-service-port-registry.js";
+import { FileObserver } from "./file-explorer/observer.js";
+import { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { ScriptHealthMonitor } from "./script-health-monitor.js";
 import { createScriptStatusEmitter } from "./script-status-projection.js";
 import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
@@ -814,6 +816,11 @@ async function assemblePaseoDaemon({
   applyTerminalAgentHookSetting({ store: daemonConfigStore, logger });
 
   const scriptRuntimeStore = new WorkspaceScriptRuntimeStore();
+  const workspaceFileObserver = new FileObserver();
+  const projectConfigStore = new ProjectConfigStore({
+    fileObserver: workspaceFileObserver,
+    logger: logger.child({ module: "project-config" }),
+  });
   const workspaceSetupRuntime = new WorkspaceSetupRuntime();
   const workspaceArchiveOperations = new WorkspaceArchiveOperations();
   let configuredHostnames = config.hostnames ?? config.allowedHosts;
@@ -832,6 +839,7 @@ async function assemblePaseoDaemon({
         emit: (message) => session.emitServerMessage(message),
       })) ?? [],
     runtimeStore: scriptRuntimeStore,
+    projectConfigStore,
     tunnelManager,
     resolveWorkspaceDirectory: async (workspaceId) =>
       (await workspaceRegistry?.get(workspaceId))?.cwd ?? null,
@@ -1322,6 +1330,7 @@ async function assemblePaseoDaemon({
     agentManager,
     workspaceRegistry,
     workspaceGitService,
+    projectConfigStore,
     providerSnapshotManager,
     readDaemonConfig: () => ({ metadataGeneration: daemonConfigStore.get().metadataGeneration }),
     gitMutation: createGitMutationService({
@@ -1353,6 +1362,7 @@ async function assemblePaseoDaemon({
     workspaceArchiveOperations,
     github,
     workspaceGitService,
+    projectConfigStore,
     agentManager,
     agentStorage,
     findWorkspaceIdForCwd: findWorkspaceIdForCwdExternal,
@@ -1388,6 +1398,7 @@ async function assemblePaseoDaemon({
     workspaceArchiveOperations,
     daemonConfigStore,
     workspaceGitService,
+    projectConfigStore,
     github,
     agentManager,
     agentStorage,
@@ -1446,6 +1457,7 @@ async function assemblePaseoDaemon({
         sessionLogger: logger,
         terminalManager,
         scriptRuntimeStore,
+        projectConfigStore,
         getDaemonTcpPort: () => (boundListenTarget?.type === "tcp" ? boundListenTarget.port : null),
         getDaemonTcpHost: () => (boundListenTarget?.type === "tcp" ? boundListenTarget.host : null),
         onScriptsChanged: null,
@@ -1802,6 +1814,7 @@ async function assemblePaseoDaemon({
     },
     github,
     workspaceGitService,
+    projectConfigStore,
     worktreeManagers: pluginRuntime,
     workspaceArchiveOperations,
     createWorkspaceArchive: createDaemonWorkspaceArchive,
@@ -1837,6 +1850,7 @@ async function assemblePaseoDaemon({
       scriptRuntimeStore,
       terminalManager,
       tunnelManager,
+      projectConfigStore,
       workspaceRegistry,
       workspaceRuntimeStore,
       getDaemonTcpHost: () => (boundListenTarget?.type === "tcp" ? boundListenTarget.host : null),
@@ -2206,6 +2220,8 @@ async function assemblePaseoDaemon({
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
                 relayConfig: dependencies.serverFeatureOverrides?.relayConfig,
                 startPaused: true,
+                workspaceFileObserver,
+                projectConfigStore,
               },
               workspaceAutoName,
               workspaceRuntimeStore,
@@ -2370,6 +2386,8 @@ async function assemblePaseoDaemon({
         await new Promise<void>((resolve) => httpServer.close(() => resolve()));
       }
       await wsServer?.agentMessages.close().catch(() => undefined);
+      projectConfigStore.dispose();
+      workspaceFileObserver.dispose();
       await timeline.close();
       database.close();
       throw error;
@@ -2489,6 +2507,8 @@ async function assemblePaseoDaemon({
     } finally {
       await ownerListener?.close().catch(() => undefined);
       ownerListener = null;
+      projectConfigStore.dispose();
+      workspaceFileObserver.dispose();
       // A failed shutdown step must not leave paseo.db open for the next daemon.
       await timeline.close();
       database.close();

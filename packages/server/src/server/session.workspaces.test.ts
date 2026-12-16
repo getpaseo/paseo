@@ -8,6 +8,7 @@ import { createAgentMessageDeliveryStub } from "./test-utils/session-stubs.js";
 import {
   createMessageReceiptsStub,
   createTestCreationService,
+  createTestProjectConfigResources,
 } from "./test-utils/session-stubs.js";
 import { execFileSync } from "node:child_process";
 import {
@@ -29,6 +30,7 @@ import { z } from "zod";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { createTestLogger } from "../test-utils/test-logger.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { Session } from "./session.js";
 import type { SessionOptions } from "./session.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
@@ -668,6 +670,7 @@ function createSessionForWorkspaceTests(
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       appVersion: options.appVersion ?? null,
@@ -751,6 +754,7 @@ function createSessionForWorkspaceTests(
         workspaceRegistry,
         workspaceGitService,
         providerSnapshotManager,
+        projectConfigStore: createTestProjectConfigStore(),
         readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
         gitMutation: { notifyGitMutation: async () => {} },
         emitWorkspaceUpdateForCwd: async () => {},
@@ -1033,6 +1037,7 @@ test("create_agent_request keeps requested child cwd when grouped under an exist
         messageReceipts: createMessageReceiptsStub(),
         agentMessages: createAgentMessageDeliveryStub(),
         creationService: createTestCreationService(),
+        ...createTestProjectConfigResources(),
         clientId: "test-client",
         serverId: "test-server",
         permissions: OWNER_PERMISSIONS,
@@ -1189,6 +1194,7 @@ test("create_agent_request launches from an exact subdirectory in a created work
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       appVersion: null,
@@ -1223,6 +1229,7 @@ test("create_agent_request launches from an exact subdirectory in a created work
         workspaceRegistry,
         workspaceGitService,
         providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+        projectConfigStore: createTestProjectConfigStore(),
         readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
         gitMutation: { notifyGitMutation: async () => {} },
         emitWorkspaceUpdateForCwd: async () => {},
@@ -1324,6 +1331,7 @@ test("create_agent_request does not title an existing workspace from the agent p
         messageReceipts: createMessageReceiptsStub(),
         agentMessages: createAgentMessageDeliveryStub(),
         creationService: createTestCreationService(),
+        ...createTestProjectConfigResources(),
         clientId: "test-client",
         permissions: OWNER_PERMISSIONS,
         appVersion: null,
@@ -1454,6 +1462,7 @@ test("create_agent_request does not publish the pre-prompt snapshot after the pr
         messageReceipts: createMessageReceiptsStub(),
         agentMessages: createAgentMessageDeliveryStub(),
         creationService: createTestCreationService(),
+        ...createTestProjectConfigResources(),
         clientId: "test-client",
         permissions: OWNER_PERMISSIONS,
         appVersion: null,
@@ -1765,6 +1774,7 @@ test("archive emits an authoritative agent_update upsert for subscribed clients"
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       onMessage: (message) => emitted.push(message),
@@ -2214,6 +2224,7 @@ test("close_items_request archives agents and kills terminals in one batch", asy
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       onMessage: (message) => emitted.push(message),
@@ -2386,6 +2397,7 @@ test("close_items_request archives stored agents that are not currently loaded",
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       onMessage: (message) => emitted.push(message),
@@ -2551,6 +2563,7 @@ test("close_items_request continues after an archive failure", async () => {
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       onMessage: (message) => emitted.push(message),
@@ -4055,6 +4068,7 @@ test("workspace update stream keeps persisted workspace visible after agents sto
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       onMessage: (message) => emitted.push(message),
@@ -10383,6 +10397,7 @@ test("workspace auto-name keeps a manual title written before the scheduled titl
     },
     workspaceGitService: createNoopWorkspaceGitService(),
     providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+    projectConfigStore: createTestProjectConfigStore(),
     readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
     gitMutation: { notifyGitMutation: async () => {} },
     emitWorkspaceUpdateForCwd: async () => {},
@@ -10439,6 +10454,7 @@ test("workspace auto-name replaces the unchanged prompt title", async () => {
     },
     workspaceGitService: createNoopWorkspaceGitService(),
     providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+    projectConfigStore: createTestProjectConfigStore(),
     readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
     gitMutation: { notifyGitMutation: async () => {} },
     emitWorkspaceUpdateForCwd: async () => {},
@@ -10514,6 +10530,7 @@ test("workspace auto-name uses the backing root for a nested worktree", async ()
     },
     workspaceGitService: createNoopWorkspaceGitService(),
     providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+    projectConfigStore: createTestProjectConfigStore(),
     readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
     gitMutation: {
       notifyGitMutation: async (_cwd, reason) => {

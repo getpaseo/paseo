@@ -31,6 +31,7 @@ export interface AutoArchiveArchiveOptions {
   isCheckoutUntrusted: ArchiveDependencies["isCheckoutUntrusted"];
   daemonConfigStore: DaemonConfigStore;
   workspaceGitService: WorkspaceGitServiceImpl;
+  projectConfigStore: ArchiveDependencies["projectConfigStore"];
   github: ForgeService;
   agentManager: AgentManager;
   agentStorage: AgentStorage;
@@ -134,6 +135,7 @@ export async function archiveIfSafe(input: {
             workspaceArchiveOperations: options.workspaceArchiveOperations,
             github: options.github,
             workspaceGitService: options.workspaceGitService,
+            projectConfigStore: options.projectConfigStore,
             agentManager: options.agentManager,
             agentStorage: options.agentStorage,
             findWorkspaceIdForCwd: options.findWorkspaceIdForCwd,

@@ -15,6 +15,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { createWorktree } from "../../utils/worktree.js";
 import type { ForgeService } from "../../services/forge-service.js";
+import { createTestProjectConfigStore } from "../../test-utils/project-config-store.js";
 import { WorkspaceArchiveOperations } from "../workspace-archive-operations.js";
 import type { ActiveWorkspaceRef, ArchiveDependencies } from "../workspace-archive-service.js";
 import {
@@ -92,6 +93,7 @@ function createDeps(input: {
       invalidateWorktrees,
       scheduleRefreshForCwd,
     },
+    projectConfigStore: createTestProjectConfigStore(),
     agentManager: {
       listAgents: vi.fn((opts?: { includeInternal?: boolean }) =>
         liveAgents.filter((agent) => opts?.includeInternal === true || !agent.internal),
