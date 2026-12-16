@@ -791,6 +791,9 @@ function createToolCatalog(
   }
   /** Settings apply to a running session, so a stored agent is resumed first, as the app does. */
   async function loadAgentForSettings(agentId: string): Promise<void> {
+    // Reject first, like the app's settings path: a call that waits out a provider switch would
+    // otherwise land on the replacement provider's session.
+    agentManager.assertSettingsMutationAllowedDuringSwitch(agentId);
     await ensureUnarchivedAgentLoaded(agentId, {
       agentManager,
       agentStorage,

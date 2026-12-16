@@ -646,6 +646,9 @@ describe("agent MCP end-to-end (offline)", () => {
       expect(updated.isError).not.toBe(true);
       expect(daemon.daemon.agentManager.getAgent(agentId)?.currentModeId).toBe("default");
 
+      await client.callTool({ name: "kill_agent", args: { agentId } });
+      expect(daemon.daemon.agentManager.getAgent(agentId)).toBeNull();
+
       const modeSet = await client.callTool({
         name: "set_agent_mode",
         args: { agentId, modeId: "bypassPermissions" },
