@@ -1129,6 +1129,24 @@ describe("Codex active-turn steering admission", () => {
         }),
       ).resolves.toEqual({ status: "unavailable" });
 
+      await expect(
+        session.steerActiveTurn!("same text", {
+          expectedTurnId: paseoTurnId,
+          clientMessageId: "client-accepted",
+        }),
+      ).resolves.toEqual({ status: "accepted" });
+
+      // The rejected steer must not claim this echo before completion clears pending entries.
+      const acceptedEcho = waitForNextTimelineItem(session, "user_message");
+      emitCodexUserMessage(appServer, {
+        id: "codex-msg-accepted",
+        text: "same text",
+        turnId: "native-A",
+      });
+      await expect(acceptedEcho).resolves.toMatchObject({
+        item: { type: "user_message", clientMessageId: "client-accepted" },
+      });
+
       // Accepted steer that never echoes before the turn completes must not leak into the next turn.
       await expect(
         session.steerActiveTurn!("same text", {
