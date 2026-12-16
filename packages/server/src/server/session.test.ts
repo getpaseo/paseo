@@ -8259,16 +8259,22 @@ describe("session agent_update and agent_stream ordering", () => {
       markEnteredSlowEnrich = resolve;
     });
 
+    let holdLiveUpdateStorageRead = false;
     let reconciledOnce = false;
     let markPostReconcileGet!: () => void;
     const postReconcileGet = new Promise<void>((resolve) => {
       markPostReconcileGet = resolve;
     });
+    let emitManagerEvent!: (event: unknown) => void;
 
     const session = createSessionForTest({
       messages,
       providerSnapshotManager: providers.manager,
       agentManager: {
+        subscribe: (listener: (event: unknown) => void) => {
+          emitManagerEvent = listener;
+          return () => {};
+        },
         effectiveOptionsFor: () => ({}),
         waitForAgentClose: async () => undefined,
         reconcilePendingProviderSwitch: async () => undefined,
@@ -8313,6 +8319,11 @@ describe("session agent_update and agent_stream ordering", () => {
       agentStorage: {
         get: async (id: string) => {
           if (id !== storedRecord.id) return null;
+          if (holdLiveUpdateStorageRead) {
+            holdLiveUpdateStorageRead = false;
+            markEnteredSlowEnrich();
+            await slowEnrichGate;
+          }
           if (reconciledOnce) {
             markPostReconcileGet();
           }
@@ -8337,50 +8348,41 @@ describe("session agent_update and agent_stream ordering", () => {
       });
       messages.length = 0;
 
-      const internals = session as unknown as {
-        agentUpdates: {
-          forwardLiveAgent: (agent: unknown) => Promise<void>;
-        };
-        enrichAgentPayload: (payload: AgentSnapshotPayload) => Promise<AgentSnapshotPayload>;
-      };
-      const origEnrich = internals.enrichAgentPayload.bind(session);
-      internals.enrichAgentPayload = async (payload) => {
-        markEnteredSlowEnrich();
-        await slowEnrichGate;
-        return origEnrich(payload);
-      };
-
-      // Queue an in-flight update on liveAgentUpdateTails so forwardStoredAgent queues behind it.
-      const queuedLive = internals.agentUpdates.forwardLiveAgent({
-        id: storedRecord.id,
-        provider: "codex",
-        cwd,
-        workspaceId,
-        session: null,
-        capabilities: {
-          supportsStreaming: true,
-          supportsSessionPersistence: true,
-          supportsDynamicModes: false,
-          supportsMcpServers: false,
-          supportsReasoningStream: false,
-          supportsToolInvocations: false,
+      // Drive an in-flight manager update via the public subscription so forwardStoredAgent queues behind it.
+      holdLiveUpdateStorageRead = true;
+      emitManagerEvent({
+        type: "agent_state",
+        agent: {
+          id: storedRecord.id,
+          provider: "codex",
+          cwd,
+          workspaceId,
+          session: null,
+          capabilities: {
+            supportsStreaming: true,
+            supportsSessionPersistence: true,
+            supportsDynamicModes: false,
+            supportsMcpServers: false,
+            supportsReasoningStream: false,
+            supportsToolInvocations: false,
+          },
+          config: { provider: "codex", cwd },
+          lifecycle: "closed",
+          createdAt: new Date(storedRecord.createdAt),
+          updatedAt: new Date(storedRecord.updatedAt),
+          availableModes: [],
+          currentModeId: null,
+          pendingPermissions: new Map(),
+          persistence: storedRecord.persistence,
+          lastUserMessageAt: null,
+          labels: {},
+          attention: { requiresAttention: false },
+          internal: false,
         },
-        config: { provider: "codex", cwd },
-        lifecycle: "closed",
-        createdAt: new Date(storedRecord.createdAt),
-        updatedAt: new Date(storedRecord.updatedAt),
-        availableModes: [],
-        currentModeId: null,
-        pendingPermissions: new Map(),
-        persistence: storedRecord.persistence,
-        lastUserMessageAt: null,
-        labels: {},
-        attention: { requiresAttention: false },
-        internal: false,
       });
       await enteredSlowEnrich;
 
-      // Refresh reads unarchived storedRecord, queues forwardStoredAgent behind queuedLive.
+      // Refresh reads unarchived storedRecord, queues forwardStoredAgent behind the in-flight event.
       const refreshPromise = session.handleMessage({
         type: "refresh_agent_request",
         agentId: storedRecord.id,
@@ -8393,7 +8395,7 @@ describe("session agent_update and agent_stream ordering", () => {
       const archivedAt = "2026-12-01T10:08:00.000Z";
       storedRecord = { ...storedRecord, archivedAt, updatedAt: archivedAt };
       releaseSlowEnrich();
-      await Promise.all([queuedLive, refreshPromise]);
+      await refreshPromise;
 
       const updates = messages
         .filter((m) => m.type === "agent_update")
@@ -8448,14 +8450,20 @@ describe("session agent_update and agent_stream ordering", () => {
 
     const providers = createProviderSnapshotManagerStub();
     providers.listRegisteredProviderIds.mockReturnValue(["codex"]);
-    let releaseEnrich!: () => void;
-    const blockEnrich = new Promise<void>((resolve) => {
-      releaseEnrich = resolve;
+    let releasePlacement!: () => void;
+    const blockPlacement = new Promise<void>((resolve) => {
+      releasePlacement = resolve;
     });
-    let markEnteredEnrich!: () => void;
-    const enteredEnrich = new Promise<void>((resolve) => {
-      markEnteredEnrich = resolve;
+    let markEnteredPlacement!: () => void;
+    const enteredPlacement = new Promise<void>((resolve) => {
+      markEnteredPlacement = resolve;
     });
+    let markReqBReachedFlush!: () => void;
+    const reqBReachedFlush = new Promise<void>((resolve) => {
+      markReqBReachedFlush = resolve;
+    });
+    let holdPlacementAfterSubscribe = false;
+    let unarchiveAttempts = 0;
     let emitManagerEvent!: (event: unknown) => void;
 
     const session = createSessionForTest({
@@ -8469,6 +8477,7 @@ describe("session agent_update and agent_stream ordering", () => {
         effectiveOptionsFor: () => ({}),
         getAgent: () => null,
         unarchiveSnapshot: async () => {
+          unarchiveAttempts += 1;
           if (!storedRecord.archivedAt) return false;
           storedRecord = {
             ...storedRecord,
@@ -8512,13 +8521,29 @@ describe("session agent_update and agent_stream ordering", () => {
         getRegisteredProviderIds: () => ["codex"],
       },
       agentStorage: {
-        get: async (id: string) => (id === storedRecord.id ? storedRecord : null),
+        get: async (id: string) => {
+          if (id !== storedRecord.id) return null;
+          if (unarchiveAttempts >= 2) {
+            markReqBReachedFlush();
+          }
+          return storedRecord;
+        },
         upsert: async (record: StoredAgentRecord) => {
           storedRecord = record;
         },
         listAll: async () => [storedRecord],
       },
-      workspaceRegistry: { get: async (id: string) => (id === workspaceId ? workspace : null) },
+      workspaceRegistry: {
+        get: async (id: string) => {
+          if (id !== workspaceId) return null;
+          if (holdPlacementAfterSubscribe) {
+            holdPlacementAfterSubscribe = false;
+            markEnteredPlacement();
+            await blockPlacement;
+          }
+          return workspace;
+        },
+      },
       projectRegistry: { get: async (id: string) => (id === cwd ? project : null) },
     });
 
@@ -8531,23 +8556,14 @@ describe("session agent_update and agent_stream ordering", () => {
         subscribe: { subscriptionId: "sub-all" },
       });
       messages.length = 0;
-
-      const internals = session as unknown as {
-        enrichAgentPayload: (payload: AgentSnapshotPayload) => Promise<AgentSnapshotPayload>;
-      };
-      const origEnrich = internals.enrichAgentPayload.bind(session);
-      internals.enrichAgentPayload = async (payload) => {
-        markEnteredEnrich();
-        await blockEnrich;
-        return origEnrich(payload);
-      };
+      holdPlacementAfterSubscribe = true;
 
       const reqA = session.handleMessage({
         type: "agent.unarchive.request",
         agentId: storedRecord.id,
         requestId: "req-unarchive-a",
       });
-      await enteredEnrich;
+      await enteredPlacement;
 
       // Second concurrent unarchive sees didUnarchive=false while reqA's upsert is still queued.
       let reqBSettled = false;
@@ -8559,10 +8575,12 @@ describe("session agent_update and agent_stream ordering", () => {
         });
         reqBSettled = true;
       })();
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      await reqBReachedFlush;
+      await Promise.resolve();
+      await Promise.resolve();
       expect(reqBSettled).toBe(false);
 
-      releaseEnrich();
+      releasePlacement();
       await Promise.all([reqA, reqB]);
 
       const eventOrder = messages
