@@ -5,10 +5,10 @@ import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import type { OpenInSidePaneSource } from "@/workspace-tabs/open-beside";
 import type { PaneHost } from "@/panels/panel-manifest";
+import type { WorkspaceRef } from "@/workspace/ref";
 
 export interface PaneContextValue {
-  serverId: string;
-  workspaceId: string;
+  workspace: WorkspaceRef;
   host: PaneHost;
   tabId: string;
   target: WorkspaceTabTarget;

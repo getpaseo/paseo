@@ -35,7 +35,6 @@ Paseo 可以运行任何使用 [Agent Client Protocol](https://agentclientprotoc
 
 通过 `npx` 或 `uvx` 启动的条目只需要 daemon 主机上有该工具。如果缺少 CLI，Provider 页面会显示 **未安装**，选择 **安装** 会打开它的安装说明。
 
-- [Agoragentic](https://agoragentic.com)：拥有 174 种以上 AI 能力的 Agent 市场。
 - [Amp](https://github.com/tao12345666333/amp-acp)：前沿的编程 Agent。
 - [Auggie CLI](https://www.augmentcode.com/)：Augment Code 的 Agent，由其上下文引擎支撑。
 - [Autohand Code](https://www.autohand.ai/cli/)：Autohand AI 的编程 Agent。

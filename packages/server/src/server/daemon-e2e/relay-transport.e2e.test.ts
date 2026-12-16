@@ -477,7 +477,7 @@ async function waitForCapturedLog(
           update() {},
         });
         const workspace = await remote.workspaces.create({
-          source: { kind: "directory", path: b.staticDir },
+          source: { kind: "directory", path: b.workDir },
           title: "Relayed workspace",
         });
         const terminal = await workspace.terminals.create({
@@ -650,10 +650,10 @@ async function waitForCapturedLog(
             },
           ];
           const creation = client.createWorkspace({
-            source: { kind: "directory", path: daemon.staticDir },
+            source: { kind: "directory", path: daemon.workDir },
             agent: {
               provider: "claude",
-              cwd: daemon.staticDir,
+              cwd: daemon.workDir,
               initialPrompt: "Describe these screens.",
               images,
             },
@@ -665,17 +665,17 @@ async function waitForCapturedLog(
         expect((await client.fetchAgents()).entries).toHaveLength(supportsDrain ? 2 : 0);
         await expect(
           client.createWorkspace({
-            source: { kind: "directory", path: daemon.staticDir },
+            source: { kind: "directory", path: daemon.workDir },
             agent: {
               provider: "claude",
-              cwd: daemon.staticDir,
+              cwd: daemon.workDir,
               initialPrompt: "Describe these screens.",
               images: [{ data: "A".repeat(101 * 1024 * 1024), mimeType: "image/png" }],
             },
           }),
         ).rejects.toThrow(/too large.*100\.0 MiB/);
         expect((await client.fetchAgents()).entries).toHaveLength(supportsDrain ? 2 : 0);
-        const agent = await client.createAgent({ provider: "claude", cwd: daemon.staticDir });
+        const agent = await client.createAgent({ provider: "claude", cwd: daemon.workDir });
         const attachment = client.sendMessage(agent.id, "Describe these screens.", {
           images: [{ data: "A".repeat(40 * 1024 * 1024), mimeType: "image/png" }],
         });
@@ -768,7 +768,7 @@ async function waitForCapturedLog(
       const statuses: string[] = [];
       client.subscribeConnectionStatus((state) => statuses.push(state.status));
 
-      const agent = await client.createAgent({ provider: "claude", cwd: daemon.staticDir });
+      const agent = await client.createAgent({ provider: "claude", cwd: daemon.workDir });
 
       // 13 photos × 2 MiB = 26 MiB (> 24 MiB) uploaded sequentially over encrypted relay
       const photoCount = 13;

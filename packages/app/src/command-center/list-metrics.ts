@@ -1,17 +1,7 @@
-import { SPACING } from "@/styles/theme";
+import { FONT_SIZE, SPACING } from "@/styles/theme";
 
-/**
- * Every vertical size in the Command Center list, in one place.
- *
- * The list is virtualized, so it needs each row's height before rendering it. Rather than keep
- * those numbers in sync with the styles by hand, rows render at exactly the height computed here
- * and center their content. The styles read the line heights below, so this arithmetic is the
- * layout.
- *
- * A layout chooses one thing: the inset above and below a row's text. Both layouts share the same
- * shape, so nothing downstream asks which one it got.
- */
-export const COMMAND_CENTER_LINE_HEIGHT = {
+/** Baseline line heights shared by the row styles and the virtual list. */
+const LINE_HEIGHT = {
   /** A row with no subtitle. Also the icon slot, so the icon centers on the title. */
   singleLine: 20,
   title: 18,
@@ -36,23 +26,29 @@ export interface CommandCenterListMetrics {
   sectionDivider: number;
 }
 
-function listMetrics(rowInset: number): CommandCenterListMetrics {
-  const line = COMMAND_CENTER_LINE_HEIGHT;
-  return {
-    singleLineRow: rowInset + line.singleLine + rowInset,
-    twoLineRow: rowInset + line.title + line.subtitle + rowInset,
-    threeLineRow: rowInset + line.title + line.subtitle + line.agent + rowInset,
-    sectionTitle: COMMAND_CENTER_SECTION_GAP + line.sectionLabel + COMMAND_CENTER_SECTION_GAP,
-    sectionDivider:
-      COMMAND_CENTER_SECTION_GAP + SECTION_DIVIDER_THICKNESS + COMMAND_CENTER_SECTION_GAP,
-  };
+function scaleHeight(height: number, baseFontSize: number): number {
+  const scale = Math.max(1, baseFontSize / FONT_SIZE.base);
+  return Math.round(height * scale);
 }
 
-/**
- * Desktop is dense for a pointer. Compact keeps single-line rows at the 44pt touch height that
- * `density.rowHeight` uses on compact layouts.
- */
-export const COMMAND_CENTER_LIST_METRICS = {
-  desktop: listMetrics(SPACING[1.5]),
-  compact: listMetrics(SPACING[3]),
-} as const satisfies Record<string, CommandCenterListMetrics>;
+export function getCommandCenterLineHeight(line: keyof typeof LINE_HEIGHT, baseFontSize: number) {
+  return scaleHeight(LINE_HEIGHT[line], baseFontSize);
+}
+
+export function getCommandCenterListMetrics(
+  baseFontSize: number,
+  compact: boolean,
+): CommandCenterListMetrics {
+  // At the baseline font size, compact single-line rows have a 44pt touch target.
+  const rowInsets = 2 * (compact ? SPACING[3] : SPACING[1.5]);
+  const { singleLine, title, subtitle, agent } = LINE_HEIGHT;
+  return {
+    singleLineRow: scaleHeight(rowInsets + singleLine, baseFontSize),
+    twoLineRow: scaleHeight(rowInsets + title + subtitle, baseFontSize),
+    threeLineRow: scaleHeight(rowInsets + title + subtitle + agent, baseFontSize),
+    // Section gaps and divider rules are independent of typography.
+    sectionTitle:
+      2 * COMMAND_CENTER_SECTION_GAP + getCommandCenterLineHeight("sectionLabel", baseFontSize),
+    sectionDivider: 2 * COMMAND_CENTER_SECTION_GAP + SECTION_DIVIDER_THICKNESS,
+  };
+}

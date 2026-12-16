@@ -19,6 +19,7 @@ export interface EditingTextInputProps extends Omit<
   "defaultValue" | "onChangeText" | "value"
 > {
   initialValue?: string;
+  androidIntrinsicHeight?: Readonly<{ minHeight: number; maxHeight: number }>;
   /** Changing this key resets the editor buffer to the current `initialValue`. */
   resetKey?: string | number;
   /** Default is `foregroundMuted`; `extraMuted` is reserved for the composer's empty placeholder. */

@@ -25,6 +25,7 @@ export default function contribute(server: PluginServerContext) {
 名称遵循 `subject.operation.position`：主体、操作、`before` 或 `after`。名称标识生命周期中的位置；Paseo 是否等待由每个钩子决定，见下表。`workspace` 包括所有工作区，`worktree` 仅包括 git worktree。`terminal` 包括 Paseo 在工作区中启动的所有终端，`command` 包括 worktree 的 setup 和 teardown 命令。
 
 - 等待型钩子结束后 Paseo 才继续。抛出错误、返回无效数据或超过 30 秒会让操作失败，错误包含 `Plugin <id> <hook> failed: …`。修改请求的钩子收到 `{ request }`，可以返回完整的替换请求或 `undefined`。
+- [`workspace.archive.before`](#workspacearchivebefore) 是例外。它报告警告而不修改请求；失败会变成一条警告，而不会让归档失败。
 - 通知收到事件对象，返回 `Promise<void>`。Paseo 不等待；错误会记录在插件名下，原操作继续。`agent.turn.before` 和 `agent.permission.before` 分别在轮次开始或权限进入待处理状态时发出通知。
 
 所有处理函数都必须为异步函数。轮次完成包括成功、失败和取消，请查看 `outcome`。权限完成包括所有处理结果，请查看 `resolution`。
@@ -47,24 +48,25 @@ Paseo 只观察返回的 Promise，因此独立任务没有错误报告，也没
 
 ## 钩子一览 {#hooks}
 
-| 钩子                      | 等待 | 载荷                                                   | 可修改                                                                  |
-| ------------------------- | ---- | ------------------------------------------------------ | ----------------------------------------------------------------------- |
-| `workspace.create.before` | 是   | `{ request }`                                          | 整个创建请求                                                            |
-| `workspace.create.after`  | 否   | `{ workspace }`                                        |                                                                         |
-| `workspace.archive.after` | 否   | `{ workspace }`                                        |                                                                         |
-| `worktree.create.before`  | 是   | `{ request }`                                          | 创建选项和目标路径                                                      |
-| `worktree.create.after`   | 是   | `{ worktree }`                                         | worktree 中的文件；抛出错误中止创建                                     |
-| `agent.create.before`     | 是   | `{ request: { config, env?, metadata, workspaceId } }` | 除 `cwd` 外的已保存配置；`env`；`metadata`                              |
-| `agent.create.after`      | 否   | `{ agent }`                                            |                                                                         |
-| `agent.open.before`       | 是   | `{ request }`                                          | 仅用于启动的 `env`、`appendSystemPrompt`、`tools`、`mcpServers`、`wrap` |
-| `agent.close.after`       | 否   | `{ agent }`                                            |                                                                         |
-| `agent.archive.after`     | 否   | `{ agent, archivedAt }`                                |                                                                         |
-| `agent.turn.before`       | 否   | `{ agent, turnId }`                                    |                                                                         |
-| `agent.turn.after`        | 否   | `{ agent, turnId, outcome }`                           |                                                                         |
-| `agent.permission.before` | 否   | `{ agent, request }`                                   |                                                                         |
-| `agent.permission.after`  | 否   | `{ agent, requestId, resolution }`                     |                                                                         |
-| `terminal.create.before`  | 是   | `{ request }`                                          | `env`、`wrap`；抛出错误则拒绝                                           |
-| `command.run.before`      | 是   | `{ request }`                                          | `env`、`wrap`；抛出错误则拒绝                                           |
+| 钩子                       | 等待 | 载荷                                                   | 可修改                                                                  |
+| -------------------------- | ---- | ------------------------------------------------------ | ----------------------------------------------------------------------- |
+| `workspace.create.before`  | 是   | `{ request }`                                          | 整个创建请求                                                            |
+| `workspace.create.after`   | 否   | `{ workspace }`                                        |                                                                         |
+| `workspace.archive.before` | 是   | `{ workspace }`                                        | 不修改；返回 `{ warnings }` 阻止非强制归档                              |
+| `workspace.archive.after`  | 否   | `{ workspace }`                                        |                                                                         |
+| `worktree.create.before`   | 是   | `{ request }`                                          | 创建选项和目标路径                                                      |
+| `worktree.create.after`    | 是   | `{ worktree }`                                         | worktree 中的文件；抛出错误中止创建                                     |
+| `agent.create.before`      | 是   | `{ request: { config, env?, metadata, workspaceId } }` | 除 `cwd` 外的已保存配置；`env`；`metadata`                              |
+| `agent.create.after`       | 否   | `{ agent }`                                            |                                                                         |
+| `agent.open.before`        | 是   | `{ request }`                                          | 仅用于启动的 `env`、`appendSystemPrompt`、`tools`、`mcpServers`、`wrap` |
+| `agent.close.after`        | 否   | `{ agent }`                                            |                                                                         |
+| `agent.archive.after`      | 否   | `{ agent, archivedAt }`                                |                                                                         |
+| `agent.turn.before`        | 否   | `{ agent, turnId }`                                    |                                                                         |
+| `agent.turn.after`         | 否   | `{ agent, turnId, outcome }`                           |                                                                         |
+| `agent.permission.before`  | 否   | `{ agent, request }`                                   |                                                                         |
+| `agent.permission.after`   | 否   | `{ agent, requestId, resolution }`                     |                                                                         |
+| `terminal.create.before`   | 是   | `{ request }`                                          | `env`、`wrap`；抛出错误则拒绝                                           |
+| `command.run.before`       | 是   | `{ request }`                                          | `env`、`wrap`；抛出错误则拒绝                                           |
 
 ## 共享载荷 {#shared-payloads}
 
@@ -82,7 +84,7 @@ interface PluginHookAgent {
 
 interface PluginHookWorkspace {
   id: string;
-  projectId: string;
+  projectId: string | null;
   cwd: string;
   name: string | null;
   archivedAt: string | null;
@@ -178,6 +180,32 @@ server.addHook("workspace.create.after", async ({ workspace }) => {
   console.log(workspace);
 });
 ```
+
+## workspace.archive.before {#workspacearchivebefore}
+
+报告归档工作区会销毁或中断、且恢复后无法找回的内容，例如正在运行的预览或未保存的导出。钩子收到 `{ workspace }`，返回 `{ warnings }` 或 `undefined`。
+
+```ts
+import type { PluginArchiveWarning } from "@getpaseo/plugin/server";
+
+server.addHook("workspace.archive.before", async ({ workspace }, { signal }) => {
+  const preview = await findPreview(workspace.cwd, { signal });
+  if (!preview) return;
+  const warning: PluginArchiveWarning = {
+    code: "preview.live",
+    message: `Preview ${preview.url} is live and will be shut down.`,
+  };
+  return { warnings: [warning] };
+});
+```
+
+任何警告都会阻止归档，且不做任何更改。用户会看到原样显示的每条 `message` 和你的插件名称，再决定是否仍要归档。`code` 是你自己可选的标识，Paseo 不读取它。
+
+- **何时运行。** 在应用、CLI、MCP、定时任务、自动归档和 SDK 发起非强制归档之前运行；客户端预览归档以先显示警告时也会运行。预览之后没有归档，被阻止的归档也一样。只有归档真正发生时才会触发 `workspace.archive.after`。
+- **不要做任何更改。** 预览和真正归档的载荷相同，处理函数无法区分两者。请在 `workspace.archive.after` 中清理。
+- **强制归档会跳过它。** 用户仍要归档（`force: true`）时，Paseo 不调用此钩子。
+- **插件并行运行。** 每个插件有 30 秒。归档被取消或时间用完时，Paseo 会中止 `signal`。
+- **失败即警告。** 抛出错误、返回无效结果或超时都会变成一条带有你插件名称的 `check_failed` 警告，归档会一直被阻止，直到用户强制归档。其他等待型钩子则会让操作失败。出错的插件可以推迟归档，但不能阻止归档。
 
 ## workspace.archive.after {#workspacearchiveafter}
 

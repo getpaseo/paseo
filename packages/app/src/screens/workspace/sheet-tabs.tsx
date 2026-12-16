@@ -17,13 +17,9 @@ import {
   useSheetPaneHostIfAny,
 } from "@/screens/workspace/sheet-pane";
 import { useWorkspaceLayoutStore, type SheetTab } from "@/stores/workspace-layout-store";
+import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
 
 const NO_SHEETS: readonly SheetTab[] = [];
-
-export interface SheetTabsProps {
-  /** The workspace's ordinary tab close, including its unsaved-changes guard. */
-  onCloseTab: (tabId: string) => Promise<void>;
-}
 
 interface SheetTabSheetProps {
   sheet: SheetTab;
@@ -38,28 +34,25 @@ interface SheetTabSheetProps {
  * crosses into the app overlay host so compact sheets cover both sidebars, and a sheet opened
  * from another one lands on top of it and uncovers it on close.
  */
-export function SheetTabs({ onCloseTab }: SheetTabsProps) {
+export function SheetTabs() {
   const host = useSheetPaneHostIfAny();
-  return host ? (
-    <WorkspaceSheetTabs workspaceKey={host.workspaceKey} onCloseTab={onCloseTab} />
-  ) : null;
+  return host ? <WorkspaceSheetTabs /> : null;
 }
 
-function WorkspaceSheetTabs({
-  workspaceKey,
-  onCloseTab,
-}: SheetTabsProps & { workspaceKey: string }) {
+function WorkspaceSheetTabs() {
+  const { key: workspaceKey } = useWorkspaceRef();
+  const { commands } = useWorkspaceScreenModel();
   const sheets = useWorkspaceLayoutStore(
     (state) => state.sheetsByWorkspace[workspaceKey] ?? NO_SHEETS,
   );
   const handleClose = useCallback(
     async (tabId: string) => {
-      await onCloseTab(tabId);
+      await commands.tabs.close(tabId);
       // A declined unsaved-changes prompt leaves the tab in its sheet.
       const open = useWorkspaceLayoutStore.getState().sheetsByWorkspace[workspaceKey];
       return open?.some((sheet) => sheet.tab.tabId === tabId) ?? false;
     },
-    [onCloseTab, workspaceKey],
+    [commands, workspaceKey],
   );
   return (
     <>

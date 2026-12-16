@@ -267,7 +267,7 @@ describe("classifyHostBrowserRouting for routed hosts", () => {
     expect(classify({}, localSocketOrigin)).toEqual({
       kind: "remote",
       support: "supported",
-      target: { via: "unix:///tmp/paseo.sock", serverId: "srv-b" },
+      target: { via: "unix:///tmp/paseo.sock", serverId: "srv-b", originServerId: "srv-a" },
     });
   });
 

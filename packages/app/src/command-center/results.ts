@@ -1,11 +1,11 @@
 import {
-  fuzzyPolicyForToken,
   type MatchClass,
   scoreMatch,
   textFieldsMatchClass,
   tokenizeQuery,
 } from "@getpaseo/protocol/search/text-match";
-import type { CommandCenterContribution } from "./contributions";
+import type { ShortcutKey } from "@/utils/format-shortcut";
+import type { CommandCenterContribution, CommandCenterIcon } from "./contributions";
 import type { CommandCenterListMetrics } from "./list-metrics";
 
 /** Sections pinned above every contribution section. */
@@ -85,7 +85,8 @@ export interface CommandCenterWorkspaceResult {
   subtitle: string;
   serverId: string;
   workspaceId: string;
-  project: CommandCenterWorkspaceProject;
+  /** Null for a workspace that belongs to no project. */
+  project: CommandCenterWorkspaceProject | null;
   /** PR/MR number backing this workspace, so a number query can match it exactly. */
   changeRequestNumber: number | null;
   /** Last activity, or when it was archived for an archived workspace. */
@@ -101,6 +102,8 @@ export interface CommandCenterWorkspaceResult {
   run(): void;
   /** Opens the workspace on this agent's tab. */
   openAgent(agentId: string): void;
+  /** Restores an archived workspace without opening it. Present for archived rows. */
+  unarchive?(): Promise<void>;
 }
 
 export interface CommandCenterFileResult {
@@ -112,6 +115,18 @@ export interface CommandCenterFileResult {
   run(): void;
 }
 
+export interface CommandCenterArchivedAgentResult {
+  kind: "archived-agent";
+  id: string;
+  serverId: string;
+  workspaceId: string;
+  agentId: string;
+  provider: string;
+  title: string;
+  activityAt: Date;
+  run(): void;
+}
+
 export interface CommandCenterContributionResult {
   kind: "contribution";
   id: string;
@@ -120,10 +135,23 @@ export interface CommandCenterContributionResult {
   run?: () => void | Promise<void>;
 }
 
+/** A row that shows more of the archive. Selecting it changes the list and keeps it open. */
+export interface CommandCenterShowAllResult {
+  kind: "show-all";
+  id: string;
+  title: string;
+  icon: CommandCenterIcon;
+  shortcutKeys?: ShortcutKey[][];
+  testId: string;
+  run(): void;
+}
+
 export type CommandCenterResult =
   | CommandCenterWorkspaceResult
   | CommandCenterFileResult
-  | CommandCenterContributionResult;
+  | CommandCenterArchivedAgentResult
+  | CommandCenterContributionResult
+  | CommandCenterShowAllResult;
 
 export interface CommandCenterResultSection {
   id: string;
@@ -134,8 +162,6 @@ export interface CommandCenterResultSection {
   /** Best score among this section's results. Absent when the query is empty. */
   score?: CommandCenterScore;
   results: readonly CommandCenterResult[];
-  /** A line under the last result, such as saying the list was cut. */
-  footnote?: string;
 }
 
 interface MutableCommandCenterResultSection {
@@ -170,14 +196,13 @@ export interface CommandCenterSearchFields {
 function scoreTokenInField(
   token: string,
   field: string,
-  options?: { subsequence?: boolean; typoTolerant?: boolean },
+  options?: { subsequence?: boolean },
 ): number | null {
   // Check start-of-field first: `scoreMatch` prefers a later whole word (tier 1) over a leading
   // prefix (tier 2), which would otherwise demote a field starting with the token when the same
   // token also appears as a standalone word later in the field.
   if (field.toLowerCase().startsWith(token)) return FIELD_START_RANK;
-  const fuzzy = options?.typoTolerant ? fuzzyPolicyForToken(token) : null;
-  const score = scoreMatch(token, field, { subsequence: options?.subsequence, fuzzy });
+  const score = scoreMatch(token, field, { subsequence: options?.subsequence });
   if (!score) return null;
   if (score.tier <= 3) return WORD_START_RANK;
   if (score.tier === 4) return INSIDE_WORD_RANK;
@@ -188,7 +213,7 @@ function bestFieldRank(
   token: string,
   fields: readonly string[],
   currentBest: number | null,
-  options?: { subsequence?: boolean; typoTolerant?: boolean },
+  options?: { subsequence?: boolean },
 ): number | null {
   let best = currentBest;
   for (const field of fields) {
@@ -205,20 +230,14 @@ function scoreFieldsLeftEdge(
   tokens: readonly string[],
   visibleFields: readonly string[],
   hiddenFields: readonly string[] = [],
-  options?: { typoTolerant?: boolean },
 ): number | null {
   let total = 0;
   for (const token of tokens) {
-    let best = bestFieldRank(token, visibleFields, null, {
-      typoTolerant: options?.typoTolerant,
-    });
+    let best = bestFieldRank(token, visibleFields, null);
     if (best !== FIELD_START_RANK && hiddenFields.length > 0) {
       // Hidden keywords (such as raw model IDs or action synonyms) are invisible on the row, so
       // require a contiguous substring match rather than scattered character coincidences.
-      best = bestFieldRank(token, hiddenFields, best, {
-        subsequence: false,
-        typoTolerant: options?.typoTolerant,
-      });
+      best = bestFieldRank(token, hiddenFields, best, { subsequence: false });
     }
     if (best === null) return null;
     total += best;
@@ -243,13 +262,12 @@ function scoreFieldsLeftEdge(
 export function scoreSearchFields(
   query: string,
   fields: CommandCenterSearchFields,
-  options?: { typoTolerant?: boolean },
 ): CommandCenterScore | null {
   const tokens = tokenizeQuery(query);
-  const visible = scoreFieldsLeftEdge(tokens, fields.visible, [], options);
+  const visible = scoreFieldsLeftEdge(tokens, fields.visible);
   if (visible !== null) return { fieldRank: VISIBLE_FIELD_RANK, matchRank: visible };
   if (fields.hidden.length === 0) return null;
-  const matchRank = scoreFieldsLeftEdge(tokens, fields.visible, fields.hidden, options);
+  const matchRank = scoreFieldsLeftEdge(tokens, fields.visible, fields.hidden);
   return matchRank !== null ? { fieldRank: KEYWORD_FIELD_RANK, matchRank } : null;
 }
 
@@ -257,9 +275,8 @@ export function scoreSearchFields(
 export function searchFieldsMatchClass(
   query: string,
   fields: CommandCenterSearchFields,
-  options?: { typoTolerant?: boolean },
 ): MatchClass | null {
-  return textFieldsMatchClass(query, [...fields.visible, ...fields.hidden], options);
+  return textFieldsMatchClass(query, [...fields.visible, ...fields.hidden]);
 }
 
 /** Join non-empty subtitle parts with " · ", dropping null/undefined/empty. */
@@ -284,7 +301,8 @@ function contributionSearchFields(
 /** How many lines of text the row draws, which decides its height. */
 function resultLineCount(result: CommandCenterResult): 1 | 2 | 3 {
   if (result.kind === "workspace") return result.matchedAgent ? 3 : 2;
-  if (result.kind === "file") return 1;
+  if (result.kind === "archived-agent") return 2;
+  if (result.kind === "file" || result.kind === "show-all") return 1;
   const presentation = result.contribution.presentation;
   return presentation.kind === "action" && presentation.subtitle ? 2 : 1;
 }
@@ -469,15 +487,6 @@ export function projectCommandCenterRows(
     for (const result of section.results) {
       push({ kind: "result", key: result.id, result, height: resultHeight(result, metrics) });
       selectableResults.push(result);
-    }
-    if (section.footnote) {
-      push({
-        kind: "section",
-        key: `footnote:${section.id}`,
-        title: section.footnote,
-        divider: false,
-        height: metrics.sectionTitle,
-      });
     }
     if (label && direction === "bottom-up") push(label);
   }

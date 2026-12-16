@@ -101,6 +101,9 @@ export function getRealProviderRuntimeSettings(provider: RealProvider): Provider
           ANTHROPIC_BASE_URL: OPENROUTER_BASE_URL,
           ANTHROPIC_AUTH_TOKEN: apiKey,
           ANTHROPIC_API_KEY: "",
+          // Claude Code prefers an OAuth token over ANTHROPIC_AUTH_TOKEN; clear it so a shell
+          // login never reaches the OpenRouter endpoint.
+          CLAUDE_CODE_OAUTH_TOKEN: "",
           ANTHROPIC_DEFAULT_HAIKU_MODEL: "~anthropic/claude-haiku-latest",
           ANTHROPIC_DEFAULT_SONNET_MODEL: "~anthropic/claude-sonnet-latest",
           ANTHROPIC_DEFAULT_OPUS_MODEL: "~anthropic/claude-opus-latest",
