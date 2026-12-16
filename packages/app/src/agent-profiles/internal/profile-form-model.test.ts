@@ -97,6 +97,7 @@ describe("openAgentProfileForm", () => {
 
     expect(state.name).toBe("");
     expect(state.isBuiltin).toBe(false);
+    expect(state.locked).toBe(false);
     expect(state.skills).toEqual([]);
     expect(state.skillInstructions).toBe("");
     expect(state.toolGroups).toEqual([]);
@@ -241,6 +242,44 @@ describe("openAgentProfileForm", () => {
     expect(model.getState().hasToolGroupRestriction).toBe(true);
     expect(model.getState().toolGroups).toEqual([]);
     expect(model.getState().submitValue?.toolGroups).toEqual([]);
+  });
+
+  it("keeps an editable built-in Bot submittable", () => {
+    const model = openWithCatalog({
+      mode: "edit",
+      profile: {
+        id: "video-studio",
+        name: "Video Studio",
+        provider: "claude",
+        model: "claude-opus-5",
+        isBuiltin: false,
+        locked: false,
+        skills: ["video-studio"],
+      },
+    });
+    expect(model.getState()).toMatchObject({ isBuiltin: false, locked: false });
+    expect(model.getState().canSubmit).toBe(true);
+    expect(model.getState().submitValue).not.toBeNull();
+  });
+
+  it("refuses to submit a locked Bot", () => {
+    const model = openWithCatalog({
+      mode: "edit",
+      profile: {
+        id: "bot-builder",
+        name: "Bot Builder",
+        provider: "claude",
+        model: "claude-opus-5",
+        locked: true,
+        systemPrompt: "Design Bots.",
+      },
+    });
+    expect(model.getState()).toMatchObject({ locked: true, canSubmit: false });
+    expect(model.getState().submitValue).toBeNull();
+
+    model.setNotes("Still read-only after an edit.");
+    expect(model.getState().canSubmit).toBe(false);
+    expect(model.getState().submitValue).toBeNull();
   });
 
   it("seeds and preserves built-in Bot fields on edit", () => {

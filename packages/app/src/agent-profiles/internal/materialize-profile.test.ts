@@ -16,6 +16,23 @@ function profile(overrides: Partial<AgentProfile> = {}): AgentProfile {
 }
 
 describe("materializeAgentProfile", () => {
+  it("carries locked only when the stored profile states it", () => {
+    expect(materializeAgentProfile(profile()).locked).toBeUndefined();
+    expect(materializeAgentProfile(profile({ locked: false })).locked).toBe(false);
+    expect(materializeAgentProfile(profile({ locked: true })).locked).toBe(true);
+  });
+
+  it("keeps an editable built-in Bot unlocked", () => {
+    const videoStudio = materializeAgentProfile(
+      profile({ id: "video-studio", isBuiltin: false, locked: false, skills: ["video-studio"] }),
+    );
+    expect(videoStudio).toMatchObject({
+      isBuiltin: false,
+      locked: false,
+      skills: ["video-studio"],
+    });
+  });
+
   it("resolves every field a full profile names", () => {
     expect(
       materializeAgentProfile(

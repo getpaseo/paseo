@@ -685,10 +685,15 @@ export function AgentProfileFormFields({
               accessibilityLabel={t("settings.host.agentProfiles.nameLabel")}
               testID="agent-profile-name-input"
             />
-            {state.isBuiltin ? (
-              <View style={styles.builtinBadge} testID="agent-profile-builtin-badge">
+            {state.isBuiltin || state.locked ? (
+              <View
+                style={styles.builtinBadge}
+                testID={state.locked ? "agent-profile-locked-badge" : "agent-profile-builtin-badge"}
+              >
                 <Text style={styles.builtinBadgeText}>
-                  {t("settings.host.agentProfiles.builtinBadge")}
+                  {state.locked
+                    ? t("settings.host.agentProfiles.lockedBadge")
+                    : t("settings.host.agentProfiles.builtinBadge")}
                 </Text>
               </View>
             ) : null}

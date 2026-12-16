@@ -97,6 +97,8 @@ export interface AgentProfileFormState {
   mode: "create" | "edit";
   name: string;
   isBuiltin: boolean;
+  /** A locked Bot (Bot Builder) is read-only: the form can never submit a change to it. */
+  locked: boolean;
   icon: string;
   color: string;
   systemPrompt: string;
@@ -478,6 +480,7 @@ function formDraftFingerprint(state: AgentProfileFormState): string {
   return JSON.stringify([
     state.name.trim(),
     state.isBuiltin,
+    state.locked,
     state.icon,
     state.color,
     state.provider,
@@ -501,7 +504,7 @@ function buildSubmitValue(state: AgentProfileFormState): AgentProfileValue | nul
   const skillInstructions = state.skillInstructions.trim();
   const placeholder = state.placeholder.trim();
   const notes = state.notes.trim();
-  if (!name || !state.provider) {
+  if (!name || !state.provider || state.locked) {
     return null;
   }
   return {
@@ -559,6 +562,7 @@ function buildInitialState(snapshot: AgentProfileFormSnapshot): AgentProfileForm
     mode: snapshot.mode,
     name,
     isBuiltin: profile.isBuiltin === true,
+    locked: Boolean(profile.locked),
     icon: profile.icon ?? "",
     color: profile.color ?? "",
     systemPrompt: profile.systemPrompt ?? "",
@@ -796,6 +800,7 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
     const canSubmit =
       withOptions.name.trim().length > 0 &&
       withOptions.provider.length > 0 &&
+      !withOptions.locked &&
       !withOptions.isSubmitting;
     const resolved: AgentProfileFormState = { ...withOptions, disclosure, canSubmit };
     const submitValue = canSubmit ? buildSubmitValue(resolved) : null;

@@ -24,11 +24,13 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useRouter } from "expo-router";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE } from "@/styles/theme";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { WindowChromeRegion } from "@/utils/desktop-window";
 import { toErrorMessage } from "@/utils/error-messages";
+import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { generateAgentProfileId } from "../internal/profile-id";
 import type { AgentProfileValue } from "../internal/profile-form-model";
 import { buildAgentProfileTags } from "../internal/profile-summary";
@@ -40,6 +42,7 @@ import {
 import { useAgentProfileFormSession } from "../internal/use-profile-form-model";
 import { AGENT_PROFILE_DRAWER_WIDTH, AgentProfileDrawer } from "./agent-profile-drawer";
 import { AgentProfileEditModal } from "./agent-profile-edit-modal";
+import { BotSpecReadOnlyModal } from "./bot-spec-readonly-modal";
 import {
   AgentProfileRow,
   ROSTER_COL_PROFILE_WIDTH,
@@ -58,6 +61,8 @@ const DRAWER_DOCKED_MIN_PANE_WIDTH = 1320;
 const WIDE_ROSTER_MIN_WIDTH = 720;
 
 type EditTarget = { mode: "create" } | { mode: "edit"; profileId: string };
+
+const createEditTarget: EditTarget = { mode: "create" };
 
 function profileKey(profile: AgentProfile): string {
   return profile.id;
@@ -400,7 +405,7 @@ function useAgentProfileRosterActions({
   const handleRemove = useCallback(
     (id: string) => {
       const profile = profiles?.find((entry) => entry.id === id);
-      if (!profile || profile.isBuiltin) {
+      if (!profile || profile.locked) {
         return;
       }
       const confirmAndRemove = async () => {
@@ -515,28 +520,11 @@ interface ActiveProfileFormHandle {
  * Owns the active form session above drawer/modal framing so resizing across breakpoints
  * never remounts the form or discards unsaved edits.
  */
-function AgentProfileEditorHost({
-  serverId,
-  sessionToken,
-  mode,
-  profile,
-  canUseDrawer,
-  dockDrawer,
-  canStepPrev,
-  canStepNext,
-  activeFormRef,
-  onDirtyChange,
-  onStepPrev,
-  onStepNext,
-  onClose,
-  onSaved,
-  onSave,
-  onDuplicate,
-  onRemove,
-}: {
+interface AgentProfileEditorHostProps {
   serverId: string;
-  sessionToken: number;
-  mode: "create" | "edit";
+  /** The edit session's token, which a saved value closes under. */
+  serverToken: number;
+  target: EditTarget;
   profile?: AgentProfile;
   canUseDrawer: boolean;
   dockDrawer: boolean;
@@ -551,7 +539,49 @@ function AgentProfileEditorHost({
   onSave: (value: AgentProfileValue) => Promise<void>;
   onDuplicate: (profileId: string) => void;
   onRemove: (profileId: string) => void;
-}): ReactElement {
+  onStartChat: () => void;
+}
+
+/**
+ * The open target's surface: the read-only spec for a locked Bot, else the drawer or
+ * modal editor. Both forms of the editor share one host so the form session survives a
+ * resize that swaps them.
+ */
+function AgentProfileEditorHost(props: AgentProfileEditorHostProps): ReactElement {
+  if (props.target.mode === "edit" && props.profile?.locked === true) {
+    return (
+      <BotSpecReadOnlyModal
+        visible
+        profile={props.profile}
+        onClose={props.onClose}
+        onStartChat={props.onStartChat}
+      />
+    );
+  }
+  return <AgentProfileFormHost {...props} />;
+}
+
+function AgentProfileFormHost({
+  serverId,
+  serverToken,
+  target,
+  profile,
+  canUseDrawer,
+  dockDrawer,
+  canStepPrev,
+  canStepNext,
+  activeFormRef,
+  onDirtyChange,
+  onStepPrev,
+  onStepNext,
+  onClose,
+  onSaved,
+  onSave,
+  onDuplicate,
+  onRemove,
+}: AgentProfileEditorHostProps): ReactElement {
+  const sessionToken = serverToken;
+  const mode = target.mode;
   const handleSaved = useCallback(() => onSaved(sessionToken), [onSaved, sessionToken]);
   const session = useAgentProfileFormSession({
     serverId,
@@ -721,18 +751,20 @@ export function AgentProfilesPage({
     setPaneWidth(event.nativeEvent.layout.width);
   }, []);
 
-  const { canUseDrawer, dockDrawer, drawerOpen, useCompactRows } = resolveRosterLayout({
-    isCompact,
-    paneWidth,
-    hasTarget: editTarget !== null,
-  });
-
   const activeProfile = useMemo(() => {
-    if (editTarget?.mode !== "edit" || !profiles) {
+    if (!profiles || editTarget?.mode !== "edit") {
       return undefined;
     }
     return profiles.find((entry) => entry.id === editTarget.profileId);
   }, [editTarget, profiles]);
+  // A locked Bot opens its read-only spec in the modal, so it never docks the drawer.
+  const isLockedSpec = editTarget?.mode === "edit" && activeProfile?.locked === true;
+
+  const { canUseDrawer, dockDrawer, drawerOpen, useCompactRows } = resolveRosterLayout({
+    isCompact,
+    paneWidth,
+    hasTarget: editTarget !== null && !isLockedSpec,
+  });
 
   const activeIndex = useMemo(() => {
     if (!activeProfile || !profiles) {
@@ -802,8 +834,21 @@ export function AgentProfilesPage({
     [applyDelayedEditTarget, commitEditTarget, confirmDiscardIfDirty, isDraftDirty],
   );
 
-  const handleAddOpen = useCallback(() => transitionTarget({ mode: "create" }), [transitionTarget]);
+  const handleAddOpen = useCallback(() => transitionTarget(createEditTarget), [transitionTarget]);
   const handleEditClose = useCallback(() => transitionTarget(null), [transitionTarget]);
+
+  // Bot Builder designs Bots in a chat, so its spec sheet opens one with Bot Builder selected.
+  const router = useRouter();
+  const lockedSpecIdRef = useRef<string | null>(null);
+  lockedSpecIdRef.current = isLockedSpec && activeProfile ? activeProfile.id : null;
+  const handleStartChatWithLockedBot = useCallback(() => {
+    const botId = lockedSpecIdRef.current;
+    if (!botId) {
+      return;
+    }
+    commitEditTarget(null);
+    router.push(buildNewWorkspaceRoute({ serverId, botId }));
+  }, [commitEditTarget, router, serverId]);
   const handleSavedClose = useCallback(
     (savedToken: number) => applyDelayedEditTarget(savedToken, null),
     [applyDelayedEditTarget],
@@ -939,11 +984,16 @@ export function AgentProfilesPage({
   }, [handleAddOpen, isAvailable, profiles, t]);
 
   const editorTarget =
-    editTarget && (editTarget.mode === "create" || activeProfile) ? editTarget : null;
+    editTarget && (editTarget.mode === "create" || Boolean(activeProfile)) ? editTarget : null;
+  const editorTargetKey = editTarget ? editTargetKey(editTarget) : "create";
   const canStepNext = activeIndex >= 0 && activeIndex < totalCount - 1;
 
   return (
-    <View style={styles.splitContainer} onLayout={handlePaneLayout} testID="agent-profiles-page">
+    <View
+      style={styles.splitContainer}
+      onLayout={isAvailable ? handlePaneLayout : undefined}
+      testID="agent-profiles-page"
+    >
       <WindowChromeRegion corners={drawerOpen ? "none" : "top-right"}>
         <View style={styles.rosterPane}>
           <PageLayout
@@ -990,10 +1040,10 @@ export function AgentProfilesPage({
 
       {editorTarget ? (
         <AgentProfileEditorHost
-          key={`${editTargetKey(editorTarget)}:${editorState.token}`}
-          sessionToken={editorState.token}
+          key={`${editorTargetKey}:${editorState.token}`}
           serverId={serverId}
-          mode={editorTarget.mode}
+          serverToken={editorState.token}
+          target={editorTarget}
           profile={activeProfile}
           canUseDrawer={canUseDrawer}
           dockDrawer={dockDrawer}
@@ -1008,6 +1058,7 @@ export function AgentProfilesPage({
           onSave={handleSave}
           onDuplicate={handleDuplicate}
           onRemove={handleRemove}
+          onStartChat={handleStartChatWithLockedBot}
         />
       ) : null}
     </View>

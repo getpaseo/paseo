@@ -9,6 +9,8 @@ import type { AgentConfigApply, AgentProfile, BuiltInToolGroup } from "@getpaseo
 export interface MaterializedAgentProfile {
   id?: string;
   isBuiltin?: boolean;
+  /** An immutable Bot definition, such as Bot Builder. Editable Bots, built-in or not, are not. */
+  locked?: boolean;
   provider: string;
   /** Empty when the profile names no model, meaning "leave the model alone". */
   modelId: string;
@@ -31,6 +33,7 @@ export function materializeAgentProfile(profile: AgentProfile): MaterializedAgen
   return {
     id: profile.id,
     ...(profile.isBuiltin === undefined ? {} : { isBuiltin: profile.isBuiltin }),
+    ...(profile.locked === undefined ? {} : { locked: profile.locked }),
     provider: trimmed(profile.provider),
     modelId: trimmed(profile.model),
     modeId: trimmed(profile.modeId),

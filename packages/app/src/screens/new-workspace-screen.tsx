@@ -526,8 +526,9 @@ function buildComposerConfig(input: {
   workspaceDirectory: string | null;
   sourceDirectory: string | null;
   initialSetup?: WorkspaceDraftTabSetup | null;
+  initialBotId?: string;
 }): Parameters<typeof useAgentInputDraft>[0]["composer"] {
-  const { serverId, workspaceDirectory, sourceDirectory, initialSetup } = input;
+  const { serverId, workspaceDirectory, sourceDirectory, initialSetup, initialBotId } = input;
   const workingDir = workspaceDirectory || sourceDirectory || undefined;
   return {
     initialServerId: serverId || null,
@@ -536,6 +537,7 @@ function buildComposerConfig(input: {
     context: "new-workspace" as const,
     isVisible: true,
     lockedWorkingDir: workingDir,
+    ...(initialBotId?.trim() ? { initialBotId: initialBotId.trim() } : {}),
   };
 }
 
@@ -855,6 +857,7 @@ export function NewWorkspaceScreen({
   projectId,
   displayName: displayNameProp,
   draftId,
+  botId,
   noProject: routeNoProject = false,
 }: NewWorkspaceScreenProps) {
   const queryClient = useQueryClient();
@@ -1023,6 +1026,7 @@ export function NewWorkspaceScreen({
       workspaceDirectory: workspace?.workspaceDirectory ?? null,
       sourceDirectory: selectedSourceDirectory,
       initialSetup: forkDraftSetup?.setup,
+      initialBotId: botId,
     }),
   });
   const composerState = chatDraft.composerState;

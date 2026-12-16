@@ -381,7 +381,7 @@ function AgentProfileDrawerContent({
             onStepPrev={onStepPrev}
             onStepNext={onStepNext}
             onDuplicate={profile && onDuplicate ? handleDuplicate : undefined}
-            onRemove={profile && onRemove && !profile.isBuiltin ? handleRemove : undefined}
+            onRemove={profile && onRemove && !profile.locked ? handleRemove : undefined}
             onAppearanceChange={handleAppearanceChange}
             onClose={onClose}
           />

@@ -8,6 +8,7 @@ import ChevronRight from "lucide-react-native/icons/chevron-right";
 import Copy from "lucide-react-native/icons/copy";
 import GripVertical from "lucide-react-native/icons/grip-vertical";
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
+import Lock from "lucide-react-native/icons/lock";
 import Pencil from "lucide-react-native/icons/pencil";
 import Trash2 from "lucide-react-native/icons/trash";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -60,6 +61,7 @@ const ThemedGripVertical = withUnistyles(GripVertical);
 const ThemedMoreVertical = withUnistyles(MoreVertical);
 const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedPencil = withUnistyles(Pencil);
+const ThemedLock = withUnistyles(Lock);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedArrowUp = withUnistyles(ArrowUp);
 const ThemedArrowDown = withUnistyles(ArrowDown);
@@ -69,6 +71,7 @@ const ThemedTrash2 = withUnistyles(Trash2);
 const destructiveIconColorMapping = (theme: Theme) => ({ color: theme.colors.destructive });
 
 const editMenuIcon = <ThemedPencil size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
+const viewSpecMenuIcon = <ThemedLock size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const duplicateMenuIcon = <ThemedCopy size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const moveUpMenuIcon = <ThemedArrowUp size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
 const moveDownMenuIcon = <ThemedArrowDown size={ICON_SIZE.sm} uniProps={mutedIconColorMapping} />;
@@ -106,7 +109,7 @@ export interface AgentProfileRowProps {
 function AgentProfileRowMenu({
   profileId,
   profileName,
-  isBuiltin,
+  isLocked,
   isFirst,
   isLast,
   reorderable,
@@ -120,7 +123,8 @@ function AgentProfileRowMenu({
 }: {
   profileId: string;
   profileName: string;
-  isBuiltin: boolean;
+  /** A locked Bot opens its read-only spec instead of the editor. */
+  isLocked: boolean;
   isFirst: boolean;
   isLast: boolean;
   reorderable: boolean;
@@ -145,11 +149,13 @@ function AgentProfileRowMenu({
       </ToolbarButton>
       <DropdownMenuContent side="bottom" align="end" width={180}>
         <DropdownMenuItem
-          leading={editMenuIcon}
+          leading={isLocked ? viewSpecMenuIcon : editMenuIcon}
           onSelect={onEdit}
           testID={`agent-profile-edit-${profileId}`}
         >
-          {t("settings.host.agentProfiles.editProfile")}
+          {isLocked
+            ? t("settings.host.agentProfiles.viewSpec")
+            : t("settings.host.agentProfiles.editProfile")}
         </DropdownMenuItem>
         <DropdownMenuItem
           leading={duplicateMenuIcon}
@@ -190,7 +196,7 @@ function AgentProfileRowMenu({
             ) : null}
           </>
         ) : null}
-        {isBuiltin ? null : (
+        {isLocked ? null : (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem
@@ -205,6 +211,26 @@ function AgentProfileRowMenu({
         )}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+function ProfileBadge({ profile }: { profile: AgentProfile }): ReactElement | null {
+  const { t } = useTranslation();
+  const locked = profile.locked === true;
+  if (!locked && !profile.isBuiltin) {
+    return null;
+  }
+  return (
+    <View
+      style={locked ? styles.lockedBadge : styles.builtinBadge}
+      testID={locked ? `agent-profile-locked-badge-${profile.id}` : undefined}
+    >
+      <Text style={styles.builtinBadgeText}>
+        {locked
+          ? t("settings.host.agentProfiles.lockedBadge")
+          : t("settings.host.agentProfiles.builtinBadge")}
+      </Text>
+    </View>
   );
 }
 
@@ -226,6 +252,7 @@ function AgentProfileRowContent({
   isStacked: boolean;
 }): ReactElement {
   const { t } = useTranslation();
+  const badge = <ProfileBadge profile={profile} />;
   const iconTile = (
     <View style={styles.iconTile}>
       <AgentProfileGlyph
@@ -247,13 +274,7 @@ function AgentProfileRowContent({
             <Text style={styles.nameText} numberOfLines={1}>
               {profile.name}
             </Text>
-            {profile.isBuiltin ? (
-              <View style={styles.builtinBadge}>
-                <Text style={styles.builtinBadgeText}>
-                  {t("settings.host.agentProfiles.builtinBadge")}
-                </Text>
-              </View>
-            ) : null}
+            {badge}
           </View>
           <Text style={styles.stackedSpecText} numberOfLines={1}>
             {fullSummary}
@@ -280,13 +301,7 @@ function AgentProfileRowContent({
           <Text style={styles.nameText} numberOfLines={1}>
             {profile.name}
           </Text>
-          {profile.isBuiltin ? (
-            <View style={styles.builtinBadge}>
-              <Text style={styles.builtinBadgeText}>
-                {t("settings.host.agentProfiles.builtinBadge")}
-              </Text>
-            </View>
-          ) : null}
+          {badge}
         </View>
       </View>
       <View style={styles.colRuntime}>
@@ -453,7 +468,7 @@ export function AgentProfileRow({
             <AgentProfileRowMenu
               profileId={profile.id}
               profileName={profile.name}
-              isBuiltin={profile.isBuiltin === true}
+              isLocked={profile.locked === true}
               isFirst={isFirst}
               isLast={isLast}
               reorderable={reorderable}
@@ -607,6 +622,15 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[0.5],
     borderRadius: theme.borderRadius.sm,
     backgroundColor: theme.colors.surface3,
+  },
+  lockedBadge: {
+    alignSelf: "flex-start",
+    paddingHorizontal: theme.spacing[1.5],
+    paddingVertical: theme.spacing[0.5],
+    borderRadius: theme.borderRadius.sm,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface1,
   },
   builtinBadgeText: {
     color: theme.colors.foregroundMuted,

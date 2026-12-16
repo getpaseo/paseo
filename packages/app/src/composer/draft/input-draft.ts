@@ -32,9 +32,10 @@ import type { ComposerTextSource } from "@/composer/text-source";
 import { isWeb } from "@/constants/platform";
 import {
   buildDraftAgentProfileMetadata,
+  buildInitialBotSeed,
   GENERAL_BOT_ID,
+  normalizeInitialBotId,
   readActiveDraftAgentProfile,
-  resolveActiveDraftAgentProfile,
 } from "@/composer/draft/agent-profile";
 
 const NO_METADATA: Record<string, JsonValue> = {};
@@ -51,6 +52,8 @@ interface AgentInputDraftComposerOptions {
   context?: "draft" | "new-workspace";
   isVisible?: boolean;
   lockedWorkingDir?: string;
+  /** A Bot a `/new?botId=` launch opens the draft with; applies only to an untouched draft. */
+  initialBotId?: string;
 }
 
 interface UseAgentInputDraftInput {
@@ -317,27 +320,59 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     () => readActiveDraftAgentProfile(agentProfiles, metadata),
     [agentProfiles, metadata],
   );
+  // A `/new` launch's Bot owns the draft until the user picks one. The ref reads the
+  // latest metadata inside the seeding effects without re-running them on every change.
+  const initialBotId = normalizeInitialBotId(composerOptions?.initialBotId);
+  const initialBotIdRef = useRef(initialBotId);
+  initialBotIdRef.current = initialBotId;
+  const metadataProfileId =
+    typeof metadata.agentProfileId === "string" ? metadata.agentProfileId : null;
+
   useEffect(() => {
-    const profile = resolveActiveDraftAgentProfile(agentProfiles, metadata);
-    if (!profile) {
+    // The launch's Bot seeds only an untouched draft. Seeding on every metadata change
+    // would undo the user's own model, provider or Bot choice, so the effect reacts to
+    // the catalog and the profiles alone.
+    if (typeof metadata.agentProfileId === "string" || agentProfiles === null) {
       return;
     }
-    const metadataProfileId =
-      typeof metadata.agentProfileId === "string" ? metadata.agentProfileId : null;
-    const defaultApplied = metadataProfileId === null && profile.id === BUILTIN_VIDEO_BOT_ID;
-    if (metadataProfileId === profile.id) {
+    const botId = initialBotIdRef.current;
+    const profile = botId ? agentProfiles.find((entry) => entry.id === botId) : undefined;
+    if (profile) {
+      const seed = buildInitialBotSeed({ botId: profile.id, profile });
+      formState.applyProfileFromUser(
+        materializeAgentProfile({ ...profile, model: seed.modelId ?? "" }),
+      );
+      applyProfileOptions({ provider: seed.provider, options: seed.options });
+      setMetadata(seed.metadata);
       return;
     }
-    const active = readActiveDraftAgentProfile(agentProfiles, metadata);
-    if (!active) {
+    // No launch Bot: an unset draft defaults to the bundled Video Studio Bot.
+    const hasProfiles = agentProfiles.length > 0;
+    const videoBot =
+      hasProfiles && !botId
+        ? agentProfiles.find((entry) => entry.id === BUILTIN_VIDEO_BOT_ID)
+        : undefined;
+    if (!videoBot) {
       return;
     }
-    if (defaultApplied) {
-      formState.applyProfileFromUser(materializeAgentProfile(profile));
+    formState.applyProfileFromUser(materializeAgentProfile(videoBot));
+    applyProfileOptions({ provider: videoBot.provider, options: videoBot.options ?? {} });
+    const active = readActiveDraftAgentProfile(agentProfiles, {});
+    if (active) {
+      setMetadata(buildDraftAgentProfileMetadata(active));
     }
-    applyProfileOptions({ provider: profile.provider, options: profile.options ?? {} });
-    setMetadata(buildDraftAgentProfileMetadata(active));
-  }, [agentProfiles, applyProfileOptions, formState, metadata, setMetadata]);
+  }, [agentProfiles, applyProfileOptions, formState, metadata.agentProfileId, setMetadata]);
+
+  useEffect(() => {
+    // A Bot the user picks after mount keeps the draft's options in step with that Bot.
+    if (metadataProfileId === null || metadataProfileId === GENERAL_BOT_ID) {
+      return;
+    }
+    const profile = agentProfiles?.find((entry) => entry.id === metadataProfileId);
+    if (profile) {
+      applyProfileOptions({ provider: profile.provider, options: profile.options ?? {} });
+    }
+  }, [agentProfiles, applyProfileOptions, metadataProfileId]);
 
   const applyDraftAgentProfile = useCallback(
     (profile: Parameters<typeof formState.applyProfileFromUser>[0]) => {
@@ -351,6 +386,8 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     [applyProfileOptions, formState, setMetadata],
   );
   const clearDraftAgentProfile = useCallback(() => {
+    // The user picked General: the launch's Bot must not claim the draft again.
+    initialBotIdRef.current = null;
     setMetadata({ agentProfileId: GENERAL_BOT_ID, botSkills: null });
   }, [setMetadata]);
   const setDraftThinking = useCallback(
