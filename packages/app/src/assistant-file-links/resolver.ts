@@ -272,8 +272,7 @@ export function shouldResolveDirectFileThroughSuggestions(input: {
 }
 
 function isAbsoluteInlineCodeToken(token: string): boolean {
-  const lower = token.toLowerCase();
-  return isAbsolutePath(token) || lower.startsWith("file://") || lower.startsWith("sandbox:/");
+  return isAbsolutePath(token) || token.toLowerCase().startsWith("file://");
 }
 
 function isLinkifiedSource(source: AssistantFileLinkSource): boolean {

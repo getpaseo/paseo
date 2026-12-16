@@ -14,6 +14,7 @@ import {
   type DirectorySuggestionResult,
   type GetDirectorySuggestions,
 } from "./resolver";
+import { classifyAssistantFileLink } from "./parse";
 
 const CONTEXT: AssistantFileLinkContext = {
   workspaceRoot: "/Users/test/project",
@@ -477,23 +478,23 @@ describe("resolveMissingNestedRelativeFile", () => {
     lineEnd: 14,
   };
 
-  it("keeps a missing absolute sandbox:/ target instead of searching for a suffix", async () => {
+  it("does not search for a suffix behind a classified sandbox:/ link", async () => {
     const { getDirectorySuggestions, searches } = suggestionsFromMap({
       "schema/x.md": [{ path: "repo-a/schema/x.md", kind: "file" }],
     });
-    const sandboxTarget = {
-      raw: "sandbox:/Users/test/project/schema/x.md",
-      path: "/Users/test/project/schema/x.md",
-    };
+    const classified = classifyAssistantFileLink("sandbox:/Users/test/project/schema/x.md", {
+      workspaceRoot: "/Users/test/project",
+    });
+    if (classified?.kind !== "directFile") throw new Error("expected a direct file");
 
     const result = await resolveMissingNestedRelativeFile({
-      target: sandboxTarget,
+      target: classified.target,
       workspaceRoot: "/Users/test/project",
       getDirectorySuggestions,
     });
 
     expect(searches).toEqual([]);
-    expect(result).toEqual(sandboxTarget);
+    expect(result).toEqual(classified.target);
   });
 
   it("opens a nested-repo suffix when the workspace-root path is missing", async () => {

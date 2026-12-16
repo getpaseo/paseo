@@ -227,7 +227,7 @@ export function classifyAssistantFileLink(
     return null;
   }
 
-  const sandboxTarget = parseSandboxAbsolutePathLink(trimmed, raw, options);
+  const sandboxTarget = parseSandboxAbsolutePathLink(trimmed, options);
   if (sandboxTarget) {
     return { kind: "directFile", target: sandboxTarget };
   }
@@ -263,31 +263,26 @@ export function classifyAssistantFileLink(
   };
 }
 
+/** A `sandbox:/abs/path` link is the plain absolute path; `raw` drops the prefix
+ * so every later absolute-path check treats it like any other absolute path. */
 function parseSandboxAbsolutePathLink(
   trimmed: string,
-  raw: string,
   options: AssistantHrefParseOptions,
 ): InlinePathTarget | null {
   const absolutePath = trimmed.match(SANDBOX_ABSOLUTE_PATH_LINK)?.[1];
   if (!absolutePath) {
     return null;
   }
-  const target = parseAssistantFileLink(absolutePath, {
+  return parseAssistantFileLink(absolutePath, {
     ...options,
     explicitLink: true,
   });
-  return target ? { ...target, raw } : null;
 }
 
 export function parseAssistantFileLink(
   value: string,
   options: AssistantHrefParseOptions = {},
 ): InlinePathTarget | null {
-  const sandboxTarget = parseSandboxAbsolutePathLink(value?.trim() ?? "", value, options);
-  if (sandboxTarget) {
-    return sandboxTarget;
-  }
-
   const fileUrlTarget = parseFileProtocolUrl(value);
   if (fileUrlTarget) {
     return fileUrlTarget;
