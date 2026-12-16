@@ -465,6 +465,58 @@ export const PASEO_TOOL_CATALOG = {
   browser_resize: browser("Resize browser", "Resized browser", viewportContext()),
   browser_logs: browser("Read browser logs", "Read browser logs"),
   browser_evaluate: browser("Run JavaScript", "Ran JavaScript", field("function")),
+
+  // Bots
+  list_bots: { label: "List bots", completedLabel: "Listed bots" },
+  create_bot: {
+    label: "Create bot",
+    completedLabel: "Created bot",
+    context: field("name", "id"),
+    detail: { inputOrder: ["id", "name", "provider", "model", "toolGroups", "skills"] },
+  },
+  update_bot: {
+    label: "Update bot",
+    completedLabel: "Updated bot",
+    context: field("id", "name"),
+    detail: { inputOrder: ["id", "name", "provider", "model", "toolGroups", "skills"] },
+  },
+  delete_bot: {
+    label: "Delete bot",
+    completedLabel: "Deleted bot",
+    context: field("id"),
+    detail: { inputOrder: ["id"] },
+  },
+
+  // Video studio
+  video_check_scene: {
+    label: "Check video scene",
+    completedLabel: "Checked video scene",
+    context: field("htmlPath"),
+  },
+  video_extract_keyframes: {
+    label: "Extract keyframes",
+    completedLabel: "Extracted keyframes",
+    context: field("htmlPath"),
+  },
+  video_render_scene: {
+    label: "Render video scene",
+    completedLabel: "Rendered video scene",
+    context: field("htmlPath", "outputPath"),
+  },
+  video_assemble: {
+    label: "Assemble video",
+    completedLabel: "Assembled video",
+    context: field("outputPath"),
+  },
+  video_tts_breezeblue: {
+    label: "Synthesize voiceover",
+    completedLabel: "Synthesized voiceover",
+    context: field("outputPath", "voiceId"),
+  },
+  video_tts_list_voices: {
+    label: "List TTS voices",
+    completedLabel: "Listed TTS voices",
+  },
 } satisfies Record<string, PaseoToolEntry>;
 
 export type PaseoToolName = keyof typeof PASEO_TOOL_CATALOG;
