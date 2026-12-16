@@ -123,16 +123,6 @@ async function pathExists(targetPath: string): Promise<boolean> {
   }
 }
 
-async function waitForPathRemoved(targetPath: string, timeoutMs = 2_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (await pathExists(targetPath)) {
-    if (Date.now() >= deadline) {
-      throw new Error(`Timed out waiting for ${targetPath} to be removed`);
-    }
-    await new Promise<void>((resolve) => setTimeout(resolve, 10));
-  }
-}
-
 async function assertPrivateTempDiscoveryCwd(cwd: string | undefined): Promise<string> {
   if (typeof cwd !== "string") {
     throw new Error("Expected discovery query options.cwd to be set");
@@ -380,7 +370,7 @@ describe("discoverClaudeModels", () => {
     resolveFirst([]);
     await expect(first.result).resolves.toEqual([]);
     first.child.exitOnItsOwn();
-    await waitForPathRemoved(safeCwd1);
+    await killExitingClaudeModelDiscoveries();
 
     await expect(pathExists(safeCwd1)).resolves.toBe(false);
     await expect(pathExists(safeCwd2)).resolves.toBe(true);
@@ -392,7 +382,7 @@ describe("discoverClaudeModels", () => {
     await expect(pathExists(safeCwd2)).resolves.toBe(true);
 
     second.child.exitOnItsOwn();
-    await waitForPathRemoved(safeCwd2);
+    await killExitingClaudeModelDiscoveries();
     await expect(pathExists(safeCwd2)).resolves.toBe(false);
   });
 
