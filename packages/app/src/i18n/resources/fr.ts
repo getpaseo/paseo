@@ -2637,6 +2637,15 @@ export const fr: TranslationResources = {
     },
     and: "et",
   },
+  browserLogin: {
+    title: "Se connecter à {{host}}",
+    realm: "Le site indique : « {{realm}} »",
+    insecure:
+      "Cette connexion n'est pas chiffrée. D'autres personnes sur le réseau pourraient lire votre mot de passe.",
+    username: "Nom d'utilisateur",
+    password: "Mot de passe",
+    submit: "Se connecter",
+  },
   renameModal: {
     rename: "Renommer",
     saving: "Enregistrement…",

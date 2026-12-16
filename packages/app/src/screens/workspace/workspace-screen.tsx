@@ -158,6 +158,8 @@ import {
   type FirstContent,
   type SwitchDestination,
 } from "@/mobile-panels/switch-cover";
+import { useDesktopBrowserLoginRequests } from "@/desktop/browser/login-requests";
+import { BrowserLoginDialog } from "@/desktop/browser/login-requests/browser-login-dialog";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { useWorkspaceExplorerControls } from "@/screens/workspace/workspace-explorer-toggle";
 import {
@@ -2116,6 +2118,16 @@ function WorkspaceScreenContent({
     openUrl: handleOpenUrlInBrowserTab,
   });
 
+  const browserLogin = useDesktopBrowserLoginRequests({
+    enabled: Boolean(persistenceKey),
+    workspaceLayout,
+  });
+  const { answer: answerBrowserLogin } = browserLogin;
+  const handleBrowserLoginCancel = useCallback(
+    () => answerBrowserLogin(null),
+    [answerBrowserLogin],
+  );
+
   const handleSelectSwitcherTab = useCallback(
     (key: string) => {
       navigateToTabId(key);
@@ -3778,6 +3790,11 @@ function WorkspaceScreenContent({
           renamingTab={isRouteFocused ? renamingTab : null}
           onSubmit={handleRenameModalSubmit}
           onClose={handleRenameModalClose}
+        />
+        <BrowserLoginDialog
+          request={isRouteFocused ? browserLogin.request : null}
+          onSubmit={browserLogin.answer}
+          onCancel={handleBrowserLoginCancel}
         />
       </View>
     </RenderProfile>

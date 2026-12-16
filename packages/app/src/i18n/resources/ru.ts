@@ -2633,6 +2633,14 @@ export const ru: TranslationResources = {
     },
     and: "и",
   },
+  browserLogin: {
+    title: "Вход на {{host}}",
+    realm: "Сайт сообщает: «{{realm}}»",
+    insecure: "Это соединение не зашифровано. Другие пользователи сети могут прочитать ваш пароль.",
+    username: "Имя пользователя",
+    password: "Пароль",
+    submit: "Войти",
+  },
   renameModal: {
     rename: "Переименовать",
     saving: "Сохранение...",

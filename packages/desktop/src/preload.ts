@@ -188,5 +188,10 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     ) => ipcRenderer.invoke("paseo:browser:capture-element", browserId, rect),
     copyElement: (payload: { text?: string; imageDataUrl?: string }) =>
       ipcRenderer.invoke("paseo:browser:copy-element", payload),
+    // Keep the channel in sync with BROWSER_LOGIN_ANSWER_CHANNEL (a preload cannot import it).
+    answerLogin: (input: {
+      requestId: string;
+      credentials: { username: string; password: string } | null;
+    }) => ipcRenderer.send("paseo:browser:answer-login", input),
   },
 });

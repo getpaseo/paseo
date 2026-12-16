@@ -2640,6 +2640,14 @@ export const es: TranslationResources = {
     },
     and: "y",
   },
+  browserLogin: {
+    title: "Iniciar sesión en {{host}}",
+    realm: "El sitio dice: “{{realm}}”",
+    insecure: "Esta conexión no está cifrada. Otras personas en la red podrían leer tu contraseña.",
+    username: "Usuario",
+    password: "Contraseña",
+    submit: "Iniciar sesión",
+  },
   renameModal: {
     rename: "Rebautizar",
     saving: "Guardando...",
