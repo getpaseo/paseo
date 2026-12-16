@@ -1626,7 +1626,7 @@ function createToolCatalog(
       {
         title: "List instruction targets",
         description:
-          "List conversations on hosts that have granted this daemon permission to send instructions. Pass a returned nextPages entry as input to continue listing that host.",
+          "List conversations on hosts that have granted this daemon permission to send instructions. Pass a returned nextPages entry as input to continue listing that host. For separately granted read-only status, use list_host_activity_summaries.",
         inputSchema: {
           serverId: z.string().min(1).max(256).optional().describe("Limit results to this host."),
           afterAgentId: z
@@ -1640,6 +1640,37 @@ function createToolCatalog(
       async (filters) => ({
         content: [],
         structuredContent: ensureValidJson(await instructions.listDestinations(filters)),
+      }),
+    );
+    registerTool(
+      "list_host_activity_summaries",
+      {
+        title: "List host activity summaries",
+        description:
+          "Discover separately granted read-only activity summaries, or read changed agent status for one receiver and workspace. Continue with nextCursor, or use the final checkpoint as since on the next poll. Unknown coverage means no page was available.",
+        inputSchema: {
+          serverId: z.string().min(1).max(256).optional(),
+          workspaceId: z.string().min(1).max(256).optional(),
+          since: z
+            .number()
+            .int()
+            .min(0)
+            .max(8_640_000_000_000_000)
+            .optional()
+            .describe("Previous checkpoint in Unix milliseconds."),
+          cursor: z
+            .string()
+            .min(1)
+            .max(4096)
+            .optional()
+            .describe(
+              "Previous nextCursor for this receiver and workspace. Omit since when continuing.",
+            ),
+        },
+      },
+      async (filters) => ({
+        content: [],
+        structuredContent: ensureValidJson(await instructions.listActivitySummaries(filters)),
       }),
     );
     registerTool(
@@ -1735,6 +1766,10 @@ function createToolCatalog(
       content: [],
       structuredContent: ensureValidJson({
         ...(await hostResolver.directory()),
+        ...(tools.has("list_host_activity_summaries") && {
+          activitySummaryHint:
+            "Call list_host_activity_summaries to find separately shared read-only activity summaries.",
+        }),
         ...(tools.has("list_instruction_targets") && {
           instructionHint:
             "For cross-host instructions, call list_instruction_targets to find shared conversations, including those on hosts absent from this list.",

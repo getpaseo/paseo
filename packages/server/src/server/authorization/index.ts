@@ -72,6 +72,8 @@ export class SessionAuthorization {
           this.allows(promptAuthority) &&
           this.allows(requiredPermissionForInbound("fetch_agents_request"))
         );
+      case "grant_summary":
+        return this.allows(requiredPermissionForInbound("fetch_agents_request"));
       case "grant":
         return this.allows(promptAuthority);
       case "decide":

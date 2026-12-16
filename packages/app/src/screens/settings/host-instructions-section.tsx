@@ -37,17 +37,16 @@ export function HostInstructionsSection({ host }: { host: HostProfile }) {
   const client = useHostRuntimeClient(host.serverId);
   const connected = useHostRuntimeIsConnected(host.serverId);
   const supported = useHostFeature(host.serverId, "hostInstructionWorkspacePolicies");
+  if (client && connected && supported) {
+    return <HostInstructionsForm key={host.serverId} host={host} client={client} />;
+  }
   return (
     <SettingsSection title={t("settings.host.instructions.title")}>
-      {client && connected && supported ? (
-        <HostInstructionsForm key={host.serverId} host={host} client={client} />
-      ) : (
-        <SettingsRow
-          hint={t(
-            connected ? "settings.host.instructions.update" : "settings.host.instructions.offline",
-          )}
-        />
-      )}
+      <SettingsRow
+        hint={t(
+          connected ? "settings.host.instructions.update" : "settings.host.instructions.offline",
+        )}
+      />
     </SettingsSection>
   );
 }
@@ -174,6 +173,7 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
     host.serverId,
     client,
   );
+  const summarySupported = useHostFeature(host.serverId, "hostActivitySummary");
   const [sourceId, setSourceId] = useState<string>();
   const [draftPolicy, setDraftPolicy] = useState<"ask" | "unattended">();
   const [draftOverrides, setDraftOverrides] = useState<HostInstructionWorkspaceOverrides>();
@@ -238,74 +238,249 @@ function HostInstructionsForm({ host, client }: { host: HostProfile; client: Dae
   const selectedSource = sources.find((entry) => entry.id === sourceId);
 
   return (
-    <SettingsCard testID="host-instructions-section">
-      <InstructionPolicyHelp errorKey={errorKey} issue={issue} source={selectedSource} />
-      <InstructionSourceField
-        destinationLabel={host.label}
-        sources={sources}
-        selectedSource={selectedSource}
-        disabled={busy}
-        issue={issue}
-        onChange={selectSource}
-      />
-      <SettingsRow label={t("settings.host.instructions.policy")} controlLayout="fill">
+    <>
+      <SettingsSection title={t("settings.host.instructions.title")}>
+        <SettingsCard testID="host-instructions-section">
+          <InstructionPolicyHelp errorKey={errorKey} issue={issue} source={selectedSource} />
+          <InstructionSourceField
+            destinationLabel={host.label}
+            sources={sources}
+            selectedSource={selectedSource}
+            disabled={busy}
+            issue={issue}
+            onChange={selectSource}
+          />
+          <SettingsRow label={t("settings.host.instructions.policy")} controlLayout="fill">
+            <SelectField
+              field={false}
+              triggerTestID="host-instruction-policy"
+              label={t("settings.host.instructions.policy")}
+              placeholder={t("settings.host.instructions.ask")}
+              emptyText={t("settings.host.instructions.ask")}
+              value={policy}
+              selectedDisplay={selectedPolicy}
+              options={policies}
+              disabled={!canEditPolicy}
+              onChange={setDraftPolicy}
+            />
+          </SettingsRow>
+          {sourceId ? (
+            <WorkspaceOverrideFields
+              key={sourceId}
+              workspaces={workspaces}
+              workspaceOverrides={workspaceOverrides}
+              busy={!canEditPolicy}
+              onChange={setDraftOverrides}
+            />
+          ) : null}
+          <SettingsRow>
+            <Button disabled={!canSave || !selectedSource} onPress={save}>
+              {t("settings.host.instructions.save")}
+            </Button>
+          </SettingsRow>
+          {directory?.hostPolicies?.map((grant) => (
+            <InstructionGrantRow
+              key={grant.id}
+              grant={grant}
+              title={`${hostLabel(grant.sourceId)} → ${host.label}`}
+              conversation={t("settings.host.instructions.allWorkspaces")}
+              busy={busy}
+              onCommand={runCommand}
+            />
+          ))}
+          {directory?.grants?.map((grant) => (
+            <InstructionGrantRow
+              key={grant.id}
+              grant={grant}
+              title={`${hostLabel(grant.sourceId)} → ${host.label}`}
+              conversation={`${t("settings.host.instructions.legacyConversation")} · ${grant.agentId}`}
+              busy={busy}
+              onCommand={runCommand}
+            />
+          ))}
+          {directory?.requests?.map((request) => (
+            <InstructionRequestRow
+              key={`${request.sourceId}/${request.id}`}
+              request={request}
+              title={`${hostLabel(request.sourceId)} → ${workspaceLabel(request.workspaceId)}`}
+              busy={busy}
+              onCommand={runCommand}
+            />
+          ))}
+        </SettingsCard>
+      </SettingsSection>
+      {summarySupported && (
+        <SettingsSection
+          title={t("settings.host.instructions.summaryTitle")}
+          testID="host-activity-summary-panel"
+        >
+          <ActivitySummaryCard
+            client={client}
+            destinationId={host.serverId}
+            sources={sources}
+            workspaces={workspaces}
+            grants={directory?.summaryGrants}
+            busy={busy}
+            mutate={mutate}
+            onCommand={runCommand}
+          />
+        </SettingsSection>
+      )}
+    </>
+  );
+}
+
+function ActivitySummaryCard({
+  client,
+  destinationId,
+  sources,
+  workspaces,
+  grants,
+  busy,
+  mutate,
+  onCommand,
+}: {
+  client: DaemonClient;
+  destinationId: string;
+  sources: InstructionSourceOption[];
+  workspaces: Workspace[];
+  grants: Directory["summaryGrants"];
+  busy: boolean;
+  mutate: (operation: () => Promise<unknown>) => void;
+  onCommand: RunCommand;
+}) {
+  const { t } = useTranslation();
+  const [sourceId, setSourceId] = useState<string>();
+  const [workspaceId, setWorkspaceId] = useState<string>();
+  const supported = useHostFeatureAvailability(sourceId, "hostActivitySummary");
+  const connected = useHostRuntimeIsConnected(sourceId ?? "");
+  const options = useMemo(
+    () => workspaces.map(({ id, name }) => ({ id, value: id, label: name })),
+    [workspaces],
+  );
+  const selectedWorkspace = options.find(({ id }) => id === workspaceId);
+  const selectedSource = sources.find(({ id }) => id === sourceId);
+  const grant = grants?.find(
+    (entry) => entry.sourceId === sourceId && entry.workspaceId === workspaceId,
+  );
+  const canShare = Boolean(
+    grants && sourceId && selectedWorkspace && connected && supported && !busy,
+  );
+  const share = useCallback(() => {
+    if (!sourceId || !workspaceId || !canShare) return;
+    mutate(async () => {
+      const source = getHostRuntimeStore().getClient(sourceId);
+      if (
+        !source?.isConnected ||
+        !source.getLastServerInfoMessage()?.features?.hostActivitySummary
+      ) {
+        throw new Error("Activity summary reader unavailable");
+      }
+      const { registration } = await client.manageHostInstructions({
+        action: "grant_summary",
+        sourceId,
+        workspaceId,
+      });
+      if (!registration) throw new Error("Activity summary grant unavailable");
+      try {
+        await source.manageHostInstructions({
+          action: "register",
+          destinationId,
+          workspaceId,
+          activitySummary: true,
+          offer: registration.offer,
+          token: registration.token,
+        });
+      } catch (error) {
+        await client.manageHostInstructions({ action: "revoke_summary", id: registration.id });
+        throw error;
+      }
+    });
+  }, [canShare, client, destinationId, mutate, sourceId, workspaceId]);
+
+  return (
+    <SettingsCard testID="host-activity-summary-section">
+      <SettingsRow hint={t("settings.host.instructions.summaryHelp")} />
+      <SettingsRow label={t("settings.host.instructions.summaryReader")} controlLayout="fill">
         <SelectField
           field={false}
-          triggerTestID="host-instruction-policy"
-          label={t("settings.host.instructions.policy")}
-          placeholder={t("settings.host.instructions.ask")}
-          emptyText={t("settings.host.instructions.ask")}
-          value={policy}
-          selectedDisplay={selectedPolicy}
-          options={policies}
-          disabled={!canEditPolicy}
-          onChange={setDraftPolicy}
+          triggerTestID="host-activity-summary-reader"
+          label={t("settings.host.instructions.summaryReader")}
+          placeholder={t("settings.host.instructions.summaryChooseReader")}
+          emptyText={t("settings.host.instructions.noSources")}
+          value={sourceId ?? null}
+          selectedDisplay={selectedSource ?? null}
+          options={sources}
+          disabled={busy}
+          onChange={setSourceId}
         />
       </SettingsRow>
-      {sourceId ? (
-        <WorkspaceOverrideFields
-          key={sourceId}
-          workspaces={workspaces}
-          workspaceOverrides={workspaceOverrides}
-          busy={!canEditPolicy}
-          onChange={setDraftOverrides}
+      <SettingsRow label={t("settings.host.instructions.summaryWorkspace")} controlLayout="fill">
+        <SelectField
+          field={false}
+          triggerTestID="host-activity-summary-workspace"
+          label={t("settings.host.instructions.summaryWorkspace")}
+          placeholder={t("settings.host.instructions.chooseWorkspace")}
+          emptyText={t("settings.host.instructions.noWorkspaces")}
+          value={workspaceId ?? null}
+          selectedDisplay={selectedWorkspace ?? null}
+          options={options}
+          searchable
+          disabled={busy}
+          onChange={setWorkspaceId}
         />
-      ) : null}
+      </SettingsRow>
+      {selectedSource && (!connected || supported !== true) && (
+        <SettingsRow
+          hint={t("settings.host.instructions.summaryReaderUnavailable", {
+            host: selectedSource.label,
+          })}
+        />
+      )}
       <SettingsRow>
-        <Button disabled={!canSave || !selectedSource} onPress={save}>
-          {t("settings.host.instructions.save")}
+        <Button disabled={!canShare} onPress={share}>
+          {t(
+            grant
+              ? "settings.host.instructions.summaryRefresh"
+              : "settings.host.instructions.summaryShare",
+          )}
         </Button>
       </SettingsRow>
-      {directory?.hostPolicies?.map((grant) => (
-        <InstructionGrantRow
-          key={grant.id}
-          grant={grant}
-          title={`${hostLabel(grant.sourceId)} → ${host.label}`}
-          conversation={t("settings.host.instructions.allWorkspaces")}
+      {grants?.map((entry) => (
+        <ActivitySummaryGrantRow
+          key={entry.id}
+          id={entry.id}
+          reader={sources.find(({ id }) => id === entry.sourceId)?.label ?? entry.sourceId}
+          workspace={options.find(({ id }) => id === entry.workspaceId)?.label ?? entry.workspaceId}
           busy={busy}
-          onCommand={runCommand}
-        />
-      ))}
-      {directory?.grants?.map((grant) => (
-        <InstructionGrantRow
-          key={grant.id}
-          grant={grant}
-          title={`${hostLabel(grant.sourceId)} → ${host.label}`}
-          conversation={`${t("settings.host.instructions.legacyConversation")} · ${grant.agentId}`}
-          busy={busy}
-          onCommand={runCommand}
-        />
-      ))}
-      {directory?.requests?.map((request) => (
-        <InstructionRequestRow
-          key={`${request.sourceId}/${request.id}`}
-          request={request}
-          title={`${hostLabel(request.sourceId)} → ${workspaceLabel(request.workspaceId)}`}
-          busy={busy}
-          onCommand={runCommand}
+          onCommand={onCommand}
         />
       ))}
     </SettingsCard>
+  );
+}
+
+function ActivitySummaryGrantRow({
+  id,
+  reader,
+  workspace,
+  busy,
+  onCommand,
+}: {
+  id: string;
+  reader: string;
+  workspace: string;
+  busy: boolean;
+  onCommand: RunCommand;
+}) {
+  const { t } = useTranslation();
+  const revoke = useCallback(() => onCommand({ action: "revoke_summary", id }), [id, onCommand]);
+  return (
+    <SettingsRow label={reader} hint={workspace}>
+      <Button variant="destructive" disabled={busy} onPress={revoke}>
+        {t("settings.host.instructions.revoke")}
+      </Button>
+    </SettingsRow>
   );
 }
 
@@ -437,7 +612,7 @@ function WorkspaceOverrideFields({
           placeholder={t("settings.host.instructions.chooseWorkspace")}
           emptyText={t("settings.host.instructions.noWorkspaces")}
           value={workspaceId ?? null}
-          selectedDisplay={selectedWorkspace}
+          selectedDisplay={selectedWorkspace ?? null}
           options={workspaceOptions}
           searchable
           disabled={busy}

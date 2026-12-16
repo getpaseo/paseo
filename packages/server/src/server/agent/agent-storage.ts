@@ -90,6 +90,7 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   sessionMetrics: z.array(AgentMetricSchema).optional(),
   lastError: z.string().nullable().optional(),
   lastSettledTurnId: z.string().nullable().optional(),
+  lastTurnOutcome: z.enum(["completed", "failed", "cancelled"]).optional(),
   requiresAttention: z.boolean().optional(),
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
   attentionTimestamp: z.string().nullable().optional(),
@@ -398,6 +399,10 @@ export class AgentStorage {
 
   async get(agentId: string): Promise<StoredAgentRecord | null> {
     await this.load();
+    return this.peekSync(agentId);
+  }
+
+  peekSync(agentId: string): StoredAgentRecord | null {
     return this.cache.get(agentId) ?? null;
   }
 

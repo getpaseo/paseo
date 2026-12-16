@@ -486,6 +486,276 @@ async function waitForCapturedLog(
   };
 
   test(
+    "connected hosts share only separately granted workspace activity summaries",
+    { timeout: 90000 },
+    async () => {
+      const cleanup: (() => Promise<unknown>)[] = [];
+      try {
+        await startRelay({ useLocalRelay: true });
+        const source = await createTestPaseoDaemon();
+        cleanup.push(() => source.close());
+        const destination = await createTestPaseoDaemon({
+          relayEnabled: true,
+          relayEndpoint: `127.0.0.1:${relayPort}`,
+          relayUseTls: false,
+          relayPublicUseTls: false,
+          agentClients: createTestAgentClients(),
+        });
+        cleanup.push(() => destination.close());
+        const reader = createHostClient(`127.0.0.1:${source.port}`, {
+          clientId: crypto.randomUUID(),
+        });
+        const receiver = createHostClient(`127.0.0.1:${destination.port}`, {
+          clientId: crypto.randomUUID(),
+        });
+        cleanup.push(
+          () => reader.close(),
+          () => receiver.close(),
+        );
+        await Promise.all([reader.connect(), receiver.connect()]);
+        const sourceId = reader.getLastServerInfoMessage()!.serverId;
+        const serverId = receiver.getLastServerInfoMessage()!.serverId;
+        const paseo = createPaseoApi(receiver);
+        cleanup.push(() => paseo.dispose());
+        const workspace = await paseo.workspaces.create({
+          source: { kind: "directory", path: destination.workDir },
+        });
+        const privateDirectory = await mkdtemp(path.join(destination.workDir, "private-"));
+        const other = await paseo.workspaces.create({
+          source: { kind: "directory", path: privateDirectory },
+        });
+        const { agentStorage, agentManager } = destination.daemon;
+        const updatedAt = new Date(Date.now() - 1000).toISOString();
+        const ids = Array.from(
+          { length: 101 },
+          (_, index) => `summary-agent-${String(index).padStart(3, "0")}`,
+        );
+        const record = {
+          provider: "claude/claude-test",
+          cwd: destination.workDir,
+          workspaceId: workspace.id,
+          config: null,
+          metadata: {},
+          labels: {},
+          title: "private-title",
+          lastError: "private-error",
+          createdAt: updatedAt,
+          updatedAt,
+          lastStatus: "closed" as const,
+          lastTurnOutcome: "failed" as const,
+          requiresAttention: true,
+          attentionReason: "error" as const,
+          attentionTimestamp: updatedAt,
+        };
+        for (const id of ids.toReversed()) await agentStorage.upsert({ ...record, id });
+        await agentStorage.upsert({ ...record, id: "other", workspaceId: other.id });
+        await agentStorage.upsert({ ...record, id: "hidden", background: true });
+        await agentStorage.upsert({ ...record, id: "internal", internal: true });
+        await agentStorage.upsert({ ...record, id: "archived", archivedAt: updatedAt });
+
+        const mcp = new McpClient({ name: "summary-reader", version: "1" });
+        cleanup.push(() => mcp.close());
+        await mcp.connect(instructionMcpTransport(source));
+        const target = { serverId, workspaceId: workspace.id };
+        const read = async (input: Record<string, unknown> = {}) =>
+          (
+            await mcp.callTool({
+              name: "list_host_activity_summaries",
+              arguments: { ...target, ...input },
+            })
+          ).structuredContent;
+        const grant = await receiver.manageHostInstructions({
+          action: "grant_summary",
+          sourceId,
+          workspaceId: workspace.id,
+        });
+        if (!grant.registration) throw new Error("Missing activity grant");
+        const register = {
+          action: "register" as const,
+          activitySummary: true as const,
+          destinationId: serverId,
+          workspaceId: workspace.id,
+          offer: grant.registration.offer,
+          token: grant.registration.token,
+        };
+        // A registration for a different workspace still reaches the receiver, which checks scope.
+        await reader.manageHostInstructions({ ...register, workspaceId: other.id });
+        expect(await read({ workspaceId: other.id })).toEqual({
+          serverId,
+          workspaceId: other.id,
+          coverage: "denied",
+        });
+        // Rotate the test credential before registering it for the real workspace.
+        const renewed = await receiver.manageHostInstructions({
+          action: "grant_summary",
+          sourceId,
+          workspaceId: workspace.id,
+        });
+        if (!renewed.registration) throw new Error("Missing renewed activity grant");
+        const valid = { ...register, token: renewed.registration.token };
+        await reader.manageHostInstructions(valid);
+        const instructions = await mcp.callTool({
+          name: "list_instruction_targets",
+          arguments: {},
+        });
+        expect(instructions.structuredContent).toEqual({ targets: [] });
+        const attemptedPrompt = await mcp.callTool({
+          name: "send_host_instruction",
+          arguments: { ...target, agentId: ids[0], prompt: "Denied" },
+        });
+        expect(attemptedPrompt.isError).toBe(true);
+        const first = await read();
+        expect(first).toMatchObject({
+          ...target,
+          coverage: "available",
+          rows: ids.slice(0, 100).map((agentId) => ({
+            agentId,
+            status: "closed",
+            outcome: "failed",
+            updatedAt: Date.parse(updatedAt),
+            needsAttention: true,
+            attentionReason: "error",
+            attentionAt: Date.parse(updatedAt),
+          })),
+        });
+        expect(JSON.stringify(first)).not.toMatch(/private-title|private-error/);
+        expect(first).not.toHaveProperty("checkpoint");
+        expect(typeof first?.nextCursor).toBe("string");
+        const second = await read({ cursor: first?.nextCursor });
+        expect(second).toMatchObject({ coverage: "available", rows: [{ agentId: ids[100] }] });
+        expect(typeof second?.checkpoint).toBe("number");
+        expect(second).not.toHaveProperty("nextCursor");
+        expect(await read({ since: second?.checkpoint })).toMatchObject({
+          coverage: "available",
+          rows: [],
+        });
+        const changedAt = new Date().toISOString();
+        await agentStorage.upsert({
+          ...record,
+          id: ids[0]!,
+          updatedAt: changedAt,
+          lastTurnOutcome: "completed",
+          requiresAttention: false,
+        });
+        await expect
+          .poll(() => read({ since: second?.checkpoint }))
+          .toMatchObject({
+            coverage: "available",
+            rows: [{ agentId: ids[0], outcome: "completed", needsAttention: false }],
+          });
+        expect(agentManager.getAgent(ids[0]!)).toBeNull();
+        const live = await workspace.agents.create({
+          config: { provider: "claude/claude-test", modeId: "default" },
+        });
+        const run = agentManager.runAgent(live.id, "echo hello");
+        void run.catch(() => undefined);
+        await expect
+          .poll(() => read({ since: second?.checkpoint }))
+          .toMatchObject({
+            coverage: "available",
+            rows: expect.arrayContaining([
+              expect.objectContaining({
+                agentId: live.id,
+                needsAttention: true,
+                attentionReason: "permission",
+              }),
+            ]),
+          });
+        const permissionId = agentManager.getAgent(live.id)?.pendingPermissions.keys().next().value;
+        if (!permissionId) throw new Error("Expected a pending permission");
+        expect(JSON.stringify(await read({ since: second?.checkpoint }))).not.toMatch(
+          /echo hello|Test permission request|Bash/,
+        );
+        await agentManager.respondToPermission(live.id, permissionId, { behavior: "allow" });
+        await run;
+        await agentManager.flush();
+        await expect
+          .poll(() => read({ since: second?.checkpoint }))
+          .toMatchObject({
+            coverage: "available",
+            rows: expect.arrayContaining([
+              expect.objectContaining({ agentId: live.id, outcome: "completed" }),
+            ]),
+          });
+
+        const protectedOffer = decodeOfferFromFragmentUrl(valid.offer);
+        const otherOffer = await createConnectionOfferV2({
+          ...protectedOffer,
+          relay: { endpoint: `127.0.0.1:${relayPort}`, useTls: false },
+          daemonPublicKeyB64: exportPublicKey(generateKeyPair().publicKey),
+          minimumSecurityMode: "protected",
+        });
+        await expect(
+          reader.manageHostInstructions({
+            ...valid,
+            offer: encodeOfferToFragmentUrl({
+              offer: otherOffer,
+              appBaseUrl: "https://app.paseo.sh",
+            }),
+          }),
+        ).rejects.toThrow("receiver identity");
+
+        await receiver.manageHostInstructions({
+          action: "revoke_summary",
+          id: renewed.registration.id,
+        });
+        expect(await read({ cursor: first?.nextCursor })).toEqual({
+          ...target,
+          coverage: "denied",
+        });
+        const instruction = await receiver.manageHostInstructions({
+          action: "set_policy",
+          sourceId,
+          policy: "ask",
+          workspaceOverrides: [],
+        });
+        if (!instruction.registration) throw new Error("Missing instruction grant");
+        await reader.manageHostInstructions({
+          ...valid,
+          offer: instruction.registration.offer,
+          token: instruction.registration.token,
+        });
+        expect(await read()).toEqual({ ...target, coverage: "denied" });
+        await reader.manageHostInstructions({
+          action: "register",
+          destinationId: serverId,
+          offer: instruction.registration.offer,
+          token: instruction.registration.token,
+        });
+        expect(await read()).toEqual({ ...target, coverage: "denied" });
+
+        const online = await receiver.manageHostInstructions({
+          action: "grant_summary",
+          sourceId,
+          workspaceId: workspace.id,
+        });
+        if (!online.registration) throw new Error("Missing activity grant");
+        const wrongReceiver = "srv_wrong_summary_receiver";
+        await reader.manageHostInstructions({
+          ...valid,
+          destinationId: wrongReceiver,
+          token: online.registration.token,
+        });
+        expect(await read({ serverId: wrongReceiver })).toEqual({
+          serverId: wrongReceiver,
+          workspaceId: workspace.id,
+          coverage: "denied",
+        });
+        await reader.manageHostInstructions({ ...valid, token: online.registration.token });
+        expect(await read({ since: second?.checkpoint })).toMatchObject({ coverage: "available" });
+        await destination.close();
+        expect(await read({ since: second?.checkpoint })).toEqual({
+          ...target,
+          coverage: "unknown",
+        });
+      } finally {
+        for (const dispose of cleanup.toReversed()) await dispose();
+        await stopRelay();
+      }
+    },
+  );
+
+  test(
     "connected hosts deliver a workspace override instructions according to the receiving policy",
     { timeout: 90000 },
     async () => {

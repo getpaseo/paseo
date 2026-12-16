@@ -212,6 +212,73 @@ test.describe("Settings host page", () => {
     await expect(deny).toBeEnabled();
   });
 
+  test("shares and revokes workspace activity independently of instructions", async ({
+    page,
+  }, testInfo) => {
+    const readerId = getServerId();
+    const receiver = await startIsolatedHostDaemon("srv_e2e_activity_receiver", {
+      mutableRelay: { enabled: true },
+    });
+    const client = await connectDaemonClient<DaemonClient>({
+      clientIdPrefix: "activity-summary",
+      port: receiver.port,
+    });
+    try {
+      const directory = path.join(receiver.paseoHome, "Release checks");
+      await mkdir(directory);
+      const { workspace } = await client.createWorkspace({
+        source: { kind: "directory", path: directory },
+      });
+      if (!workspace) throw new Error("Could not create summary workspace");
+      await seedSavedSettingsHosts(page, [
+        {
+          serverId: readerId,
+          label: "Build workstation",
+          endpoint: `127.0.0.1:${getE2EDaemonPort()}`,
+        },
+        {
+          serverId: receiver.serverId,
+          label: "Review host",
+          endpoint: `127.0.0.1:${receiver.port}`,
+        },
+      ]);
+      await page.reload();
+      await openSettings(page);
+      await selectSettingsHost(page, receiver.serverId);
+      await openSettingsHost(page, receiver.serverId);
+      await openHostSection(page, receiver.serverId, "devices");
+      const panel = page.getByTestId("host-activity-summary-panel");
+      const share = panel.getByRole("button", { name: "Share activity summary", exact: true });
+      await expect(share).toBeDisabled();
+      await panel.getByTestId("host-activity-summary-reader").click();
+      await page.getByRole("option", { name: "Build workstation", exact: true }).click();
+      await panel.getByTestId("host-activity-summary-workspace").click();
+      await page.getByRole("option", { name: "Release checks", exact: true }).click();
+      await expect(share).toBeEnabled();
+      await share.click();
+      const revoke = panel.getByRole("button", { name: "Revoke", exact: true });
+      await expect(revoke).toBeEnabled();
+      expect(await client.manageHostInstructions({ action: "list" })).toMatchObject({
+        hostPolicies: [],
+        summaryGrants: [{ sourceId: readerId, workspaceId: workspace.id }],
+      });
+      const screenshot = await panel.screenshot({
+        animations: "disabled",
+        path: testInfo.outputPath("host-activity-summary.png"),
+      });
+      await testInfo.attach("Shared activity summary", {
+        body: screenshot,
+        contentType: "image/png",
+      });
+      await revoke.click();
+      await expect(revoke).toHaveCount(0);
+      expect((await client.manageHostInstructions({ action: "list" })).summaryGrants).toEqual([]);
+    } finally {
+      await client.close();
+      await receiver.close();
+    }
+  });
+
   test("shows when the sending daemon lacks host instruction support", async ({ page }) => {
     const serverId = getServerId();
     const sender = await startIsolatedHostDaemon("srv_e2e_instruction_sender");
