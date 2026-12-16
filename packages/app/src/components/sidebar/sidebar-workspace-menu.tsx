@@ -192,6 +192,26 @@ const SidebarWorkspaceImportContext = createContext<{
   openImport: () => void;
 } | null>(null);
 
+type ImportWorkspace = Pick<
+  SidebarWorkspaceEntry,
+  "serverId" | "workspaceId" | "workspaceDirectory"
+>;
+const OpenSidebarWorkspaceImportContext = createContext<
+  ((workspace: ImportWorkspace) => void) | null
+>(null);
+
+export function SidebarWorkspaceImportProvider({ children }: PropsWithChildren) {
+  const [target, setTarget] = useState<ImportWorkspace | null>(null);
+  const close = useCallback(() => setTarget(null), []);
+
+  return (
+    <OpenSidebarWorkspaceImportContext.Provider value={setTarget}>
+      {children}
+      {target ? <SidebarWorkspaceImportSheet workspace={target} onClose={close} /> : null}
+    </OpenSidebarWorkspaceImportContext.Provider>
+  );
+}
+
 function SidebarWorkspaceImportItem({
   surface,
   workspace,
@@ -221,7 +241,7 @@ function SidebarWorkspaceImportSheet({
   workspace,
   onClose,
 }: {
-  workspace: SidebarWorkspaceEntry;
+  workspace: ImportWorkspace;
   onClose: () => void;
 }) {
   const { serverId, workspaceId, workspaceDirectory } = workspace;
@@ -521,15 +541,13 @@ export function SidebarWorkspaceContextMenu({
   });
   const { finePointer } = usePointerCapabilities();
   const isCompact = useIsCompactFormFactor();
-  const [importOpen, setImportOpen] = useState(false);
-  const closeImport = useCallback(() => setImportOpen(false), []);
-  // Both triggers are inside the row. Keep the sheet mounted independently of either menu.
+  const openImport = useContext(OpenSidebarWorkspaceImportContext);
   const importTarget = useMemo(
     () =>
-      isWeb && !isCompact && finePointer
-        ? { workspace, openImport: () => setImportOpen(true) }
+      isWeb && !isCompact && finePointer && openImport
+        ? { workspace, openImport: () => openImport(workspace) }
         : null,
-    [isCompact, finePointer, workspace],
+    [isCompact, finePointer, openImport, workspace],
   );
   const workspaceTarget = useMemo<WorkspaceLabelTarget | null>(
     () =>
@@ -619,9 +637,6 @@ export function SidebarWorkspaceContextMenu({
   return (
     <SidebarWorkspaceImportContext.Provider value={importTarget}>
       {menu}
-      {importOpen ? (
-        <SidebarWorkspaceImportSheet workspace={workspace} onClose={closeImport} />
-      ) : null}
     </SidebarWorkspaceImportContext.Provider>
   );
 }
