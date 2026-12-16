@@ -33,6 +33,7 @@ import type {
   CreatePaseoWorktreeInput,
   CreatePaseoWorktreeResult,
 } from "./paseo-worktree-service.js";
+import type { WorkspaceArchive } from "./workspace-archive/index.js";
 import type { ArchiveDependencies } from "./workspace-archive-service.js";
 import { toWireError } from "./wire-error.js";
 import {
@@ -194,6 +195,9 @@ export async function handlePaseoWorktreeArchiveRequest(
       "getSnapshot" | "listWorktrees" | "invalidateWorktrees"
     >;
     emitWorkspaceUpdatesForWorkspaceIds: (workspaceIds: Iterable<string>) => Promise<void>;
+    workspaceArchive?: WorkspaceArchive;
+    // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15 once client floor >= v0.22.0.
+    skipBuiltInChecks?: boolean;
   },
   msg: Extract<SessionInboundMessage, { type: "paseo_worktree_archive_request" }>,
 ): Promise<void> {
@@ -208,6 +212,7 @@ export async function handlePaseoWorktreeArchiveRequest(
       workspaceId: msg.workspaceId,
       scope: msg.scope,
       force: msg.force,
+      skipBuiltInChecks: dependencies.skipBuiltInChecks,
     });
     if (!result.ok) {
       dependencies.emit({
@@ -215,6 +220,7 @@ export async function handlePaseoWorktreeArchiveRequest(
         payload: {
           success: false,
           removedAgents: result.removedAgents,
+          ...(result.warnings ? { warnings: result.warnings } : {}),
           error: {
             code: result.code,
             message: result.message,

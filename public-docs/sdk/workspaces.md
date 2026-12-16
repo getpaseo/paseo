@@ -145,8 +145,19 @@ const workspace = client.workspaces.ref(savedWorkspaceId);
 const snapshot = await workspace.refresh();
 
 if (snapshot) {
-  await workspace.archive();
+  const result = await workspace.archive();
+  for (const warning of result.warnings ?? []) {
+    console.log(warning.message);
+  }
 }
+```
+
+Before archiving, Paseo checks for work the archive would lose: running agents, uncommitted changes in a worktree it would remove, files in a folder Paseo created, and warnings from plugins. Any warning blocks the archive and nothing changes. `archivedAt` is then `null` and `warnings` lists what was found. Each warning has a `message` to show as written, an optional `code`, and `plugin: { id, name }` when a plugin reported it.
+
+To archive anyway, pass `{ force: true }`. Paseo skips the checks, including plugin checks, and deletes what they warned about. Force only when the user agreed or your integration created the work.
+
+```ts
+await workspace.archive({ force: true });
 ```
 
 Workspace archive is separate from agent archive. Archive each resource according to the lifecycle your integration owns.

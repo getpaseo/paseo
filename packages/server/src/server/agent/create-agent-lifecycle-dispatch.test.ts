@@ -8,6 +8,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { ForgeService } from "../../services/forge-service.js";
 import { createWorktree } from "../../utils/worktree.js";
 import { WorkspaceAutomationBlockedError } from "../workspace-automation-gate.js";
+import { createWorkspaceArchive } from "../workspace-archive/index.js";
 import type { WorkspaceGitService } from "../workspace-git-service.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 import type { AgentManager, AgentManagerEvent, AgentSubscriber } from "./agent-manager.js";
@@ -112,7 +113,10 @@ async function createUntrustedWorktreeFixture(slug: string, markerName: string) 
     archiveAgent: vi.fn(async () => ({ archivedAt: new Date().toISOString() })),
     archiveSnapshot: vi.fn(async () => ({})),
   } as unknown as AgentManager;
-  const dispatch = new CreateAgentLifecycleDispatch({
+  const emitAgentRemove = vi.fn(async () => undefined);
+  const logger = pino({ level: "silent" });
+  const workspaceArchive = createWorkspaceArchive({
+    lifecycle: null,
     paseoHome,
     getWorkspace: async (id) => (id === workspace.workspaceId ? workspace : null),
     assertWorkspaceAutomationAllowed,
@@ -124,20 +128,26 @@ async function createUntrustedWorktreeFixture(slug: string, markerName: string) 
       getSnapshot: vi.fn(async () => null),
       invalidateWorktrees: () => {},
     } as unknown as WorkspaceGitService,
-    createPaseoWorktreeWorkflow: vi.fn(),
-    archiveAgentForClose: vi.fn(async () => undefined),
     findWorkspaceIdForCwd: async () => workspace.workspaceId,
     listActiveWorkspaces: async () => activeWorkspaces.filter((w) => !archived.has(w.workspaceId)),
     archiveWorkspaceRecord: async (id) => {
       archived.add(id);
     },
-    emit: vi.fn(),
-    emitAgentRemove: vi.fn(async () => undefined),
     emitWorkspaceUpdatesForWorkspaceIds: vi.fn(async () => undefined),
     markWorkspaceArchiving: vi.fn(),
     clearWorkspaceArchiving: vi.fn(),
     killTerminalsForWorkspace: vi.fn(async () => undefined),
-    logger: pino({ level: "silent" }),
+    sessionLogger: logger,
+  });
+  const dispatch = new CreateAgentLifecycleDispatch({
+    paseoHome,
+    agentManager,
+    workspaceArchive,
+    createPaseoWorktreeWorkflow: vi.fn(),
+    archiveAgentForClose: vi.fn(async () => undefined),
+    emit: vi.fn(),
+    emitAgentRemove,
+    logger,
   });
 
   return {
@@ -147,6 +157,7 @@ async function createUntrustedWorktreeFixture(slug: string, markerName: string) 
     createdWorktree: { worktree, workspace },
     archived,
     assertWorkspaceAutomationAllowed,
+    emitAgentRemove,
   };
 }
 
@@ -207,4 +218,24 @@ test("first-turn auto-archive skips teardown commands for an unapproved cross-re
   expect(archived.has(createdWorktree.workspace.workspaceId)).toBe(true);
   expect(existsSync(createdWorktree.worktree.worktreePath)).toBe(false);
   expect(existsSync(marker)).toBe(false);
+});
+
+test("first-turn auto-archive leaves a dirty worktree active and keeps its agent", async () => {
+  const { dispatch, events, createdWorktree, archived, emitAgentRemove } =
+    await createUntrustedWorktreeFixture("auto-archive-dirty", "auto-archive-dirty-teardown.log");
+  const dirtyFile = path.join(createdWorktree.worktree.worktreePath, "unsaved.txt");
+  writeFileSync(dirtyFile, "keep me\n");
+  const agentId = "agent-auto-archive-dirty";
+
+  const registration = dispatch.registerAutoArchiveIfRequested({
+    autoArchive: true,
+    agentId,
+    createdWorktree,
+  });
+  events.completeTurn(agentId);
+  await registration.cancel();
+
+  expect(archived.has(createdWorktree.workspace.workspaceId)).toBe(false);
+  expect(existsSync(dirtyFile)).toBe(true);
+  expect(emitAgentRemove).not.toHaveBeenCalled();
 });
