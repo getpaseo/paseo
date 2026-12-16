@@ -37,12 +37,14 @@ export function forgeWebForResolution(input: {
   if (previous) {
     return previous;
   }
+  const needsLookup =
+    input.resolution.service.getReferenceRepository || input.resolution.service.getWebScheme;
   return {
     remoteUrl: input.remoteUrl,
     remoteKey,
     forgeWeb: { host: forgeWebHost(input.resolution.forge, input.resolution.host) },
     // A lookup that has never run is due now; one that failed keeps its own retry time.
-    retryAtMs: input.resolution.service.getReferenceRepository ? input.nowMs : null,
+    retryAtMs: needsLookup ? input.nowMs : null,
   };
 }
 
@@ -59,16 +61,24 @@ export async function resolveForgeWebReference(input: {
 }): Promise<ForgeWebEntry> {
   const host = input.entry.forgeWeb.host;
   const lookup = input.resolution.service.getReferenceRepository;
-  if (!lookup) {
+  const schemeLookup = input.resolution.service.getWebScheme;
+  if (!lookup && !schemeLookup) {
     return input.entry.retryAtMs === null ? input.entry : { ...input.entry, retryAtMs: null };
   }
   try {
-    const referenceRepository = await lookup.call(input.resolution.service, { cwd: input.cwd });
-    return {
-      ...input.entry,
-      forgeWeb: referenceRepository ? { host, referenceRepository } : { host },
-      retryAtMs: null,
+    const referenceRepository = lookup
+      ? await lookup.call(input.resolution.service, { cwd: input.cwd })
+      : null;
+    // Scheme fails soft on its own: keep the reference repository either way.
+    const scheme = schemeLookup
+      ? await schemeLookup.call(input.resolution.service, { cwd: input.cwd }).catch(() => null)
+      : null;
+    const forgeWeb: ForgeWeb = {
+      host,
+      ...(referenceRepository ? { referenceRepository } : {}),
+      ...(scheme ? { scheme } : {}),
     };
+    return { ...input.entry, forgeWeb, retryAtMs: null };
   } catch {
     return {
       ...input.entry,
