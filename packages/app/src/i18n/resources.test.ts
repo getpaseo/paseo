@@ -385,6 +385,23 @@ describe("translation resources", () => {
     }
   });
 
+  it("nests the sidebar Bot tree keys under sidebar.bots", () => {
+    const bots = en.sidebar.view.bots;
+    expect(bots.title).toBe("Bots");
+    expect(bots.newBot).toBe("New Bot");
+    expect(bots.createWithBuilder).toBe("Create with Bot Builder");
+    expect(bots.startInBot).toBe("Start in this Bot");
+    expect(bots.expandSubagents).toBe("Expand subagents");
+    const botsKeys = flattenKeys(bots);
+    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+      const localized = resource.sidebar.view.bots;
+      expect(canonicalKeys(localized), "sidebar.bots").toEqual(canonicalKeys(bots));
+      for (const key of botsKeys) {
+        expect(flattenStrings(localized)[key], `sidebar.bots.${key}`).toBeDefined();
+      }
+    }
+  });
+
   it("keeps local connection fallback errors translated", () => {
     expect(findUntranslatedConnectionErrors()).toEqual([]);
   });
