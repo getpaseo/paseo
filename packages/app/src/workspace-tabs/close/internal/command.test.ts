@@ -6,6 +6,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setPanelInstanceAttributes } from "@/panels/panel-instance-attributes";
 import {
+  IDLE_ARCHIVE_DISPATCH_DELAY_MS,
   createAgentArchiveReconciler,
   type AgentArchiveDirectoryPort,
 } from "@/runtime/agent-archive-reconciler";
@@ -789,20 +790,25 @@ describe("closed-tab recovery and archive undo toast", () => {
   });
 
   it("shows a single Agent archived toast with Undo that collapses cleanly within the grace window", async () => {
-    const { closeTab, daemon, toasts } = setup();
-    seedAgent("a-undo-grace");
-    const stayedTab = open({ kind: "file", path: "src/stay.ts" });
-    const agentTab = open({ kind: "agent", agentId: "a-undo-grace" });
+    vi.useFakeTimers();
+    try {
+      const { closeTab, daemon, toasts } = setup();
+      seedAgent("a-undo-grace");
+      const stayedTab = open({ kind: "file", path: "src/stay.ts" });
+      const agentTab = open({ kind: "agent", agentId: "a-undo-grace" });
 
-    await expect(closeTab(WORKSPACE_KEY, agentTab)).resolves.toBe(true);
-    expect(toasts).toHaveLength(1);
-    expect(mainTabIds()).toEqual([stayedTab]);
+      await expect(closeTab(WORKSPACE_KEY, agentTab)).resolves.toBe(true);
+      expect(toasts).toHaveLength(1);
+      expect(mainTabIds()).toEqual([stayedTab]);
 
-    // Undo immediately inside the 250ms grace window collapses to 0 archive/unarchive RPCs.
-    toasts[0]!.onUndo();
-    await new Promise((resolve) => setTimeout(resolve, 280));
-    expect(daemon.requests).toEqual([]);
-    expect(mainTabIds()).toEqual([stayedTab, agentTab]);
+      // Undo immediately inside the grace window collapses to 0 archive/unarchive RPCs.
+      toasts[0]!.onUndo();
+      await vi.advanceTimersByTimeAsync(IDLE_ARCHIVE_DISPATCH_DELAY_MS);
+      expect(daemon.requests).toEqual([]);
+      expect(mainTabIds()).toEqual([stayedTab, agentTab]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows a single Agent archived toast with Undo that awaits in-flight archive and unarchives live", async () => {

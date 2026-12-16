@@ -102,40 +102,41 @@ export function useOpenAgentTabLabels(input: {
     };
   }, []);
 
-  const getStoreAgent = (agentId: string): Agent | null | undefined => {
-    const session = useSessionStore.getState().sessions[serverIdRef.current];
-    return session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
-  };
-
-  if (label && (!reconcilerRef.current || reconcilerRef.current.label !== label)) {
-    reconcilerRef.current?.reconciler.dispose();
-    reconcilerRef.current = {
-      label,
-      reconciler: createOpenAgentTabLabelReconciler({
-        label,
-        getAgent: getStoreAgent,
-        getClient: () => clientRef.current,
-        isConnected: () => isConnectedRef.current,
-        onError: (agentId, desired, error) => {
-          console.warn("[OpenAgentTabLabels] Failed to sync open subagent tab", {
-            error,
-            agentId,
-            desired,
-          });
-        },
-      }),
-    };
-  }
-
-  useEffect(
-    () => () => {
-      reconcilerRef.current?.reconciler.flush();
-      reconcilerRef.current?.reconciler.dispose();
+  useEffect(() => {
+    if (!label) {
       reconcilerRef.current = null;
       trackedSubagentIdsRef.current.clear();
-    },
-    [input.serverId],
-  );
+      return;
+    }
+
+    const reconciler = createOpenAgentTabLabelReconciler({
+      label,
+      getAgent: (agentId) => {
+        const session = useSessionStore.getState().sessions[serverIdRef.current];
+        return session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+      },
+      getClient: () => clientRef.current,
+      isConnected: () => isConnectedRef.current,
+      onError: (agentId, desired, error) => {
+        console.warn("[OpenAgentTabLabels] Failed to sync open subagent tab", {
+          error,
+          agentId,
+          desired,
+        });
+      },
+    });
+    const trackedSubagentIds = trackedSubagentIdsRef.current;
+    reconcilerRef.current = { label, reconciler };
+
+    return () => {
+      reconciler.flush();
+      reconciler.dispose();
+      if (reconcilerRef.current?.reconciler === reconciler) {
+        reconcilerRef.current = null;
+      }
+      trackedSubagentIds.clear();
+    };
+  }, [input.serverId, label]);
 
   useEffect(() => {
     const active = reconcilerRef.current;

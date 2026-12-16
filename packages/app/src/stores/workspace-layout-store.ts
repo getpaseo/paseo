@@ -863,13 +863,11 @@ function withSheets(
   return { sheetsByWorkspace };
 }
 
-export type CloseWorkspaceTabTarget =
-  | string
-  | {
-      tabId: string;
-      unpinAgent?: boolean;
-      hideAgent?: boolean;
-    };
+export interface CloseWorkspaceTabTarget {
+  tabId: string;
+  unpinAgent?: boolean;
+  hideAgent?: boolean;
+}
 
 function applySingleTabCloseToLayout(input: {
   layout: WorkspaceLayout;
@@ -1598,13 +1596,13 @@ export function createWorkspaceLayoutStore(
           }> = [];
           const seenTabIds = new Set<string>();
           for (const entry of targets) {
-            const tabId = trimNonEmpty(typeof entry === "string" ? entry : entry.tabId);
+            const tabId = trimNonEmpty(entry.tabId);
             if (!tabId || seenTabIds.has(tabId)) continue;
             seenTabIds.add(tabId);
             normalizedTargets.push({
               tabId,
-              unpinAgent: typeof entry === "string" ? true : entry.unpinAgent !== false,
-              hideAgent: typeof entry === "string" ? false : entry.hideAgent === true,
+              unpinAgent: entry.unpinAgent !== false,
+              hideAgent: entry.hideAgent === true,
             });
           }
           if (normalizedTargets.length === 0) {
