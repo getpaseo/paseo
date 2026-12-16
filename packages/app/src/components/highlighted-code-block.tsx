@@ -3,9 +3,15 @@ import { View, Text, type StyleProp, type TextStyle, type ViewStyle } from "reac
 import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
 import type { HighlightToken } from "@getpaseo/highlight";
-import { BlockCopyButton } from "@/components/markdown/block-copy-button";
+import {
+  BlockCopyButton,
+  blockCopyGlyphInset,
+  blockCopyRoom,
+} from "@/components/markdown/block-copy-button";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
+import { SPACING } from "@/styles/theme";
 import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { highlightToKeyedLines, type KeyedLine } from "@/utils/highlight-cache";
@@ -68,12 +74,13 @@ export const HighlightedCodeBlock = React.memo(function HighlightedCodeBlock({
   inheritedStyles,
   textStyle,
 }: HighlightedCodeBlockProps) {
+  const compact = useIsCompactFormFactor();
   // Box styles (bg / padding / border / radius / margin) go on the wrapper View
   // so the absolute copy button positions relative to the visible code area,
   // not to a parent that includes the Text's own marginVertical.
   const { containerStyle, innerTextStyle } = useMemo(
-    () => splitFenceStyle(inheritedStyles, textStyle),
-    [inheritedStyles, textStyle],
+    () => splitFenceStyle(inheritedStyles, textStyle, compact),
+    [inheritedStyles, textStyle, compact],
   );
   const renderedCode = useMemo(() => stripTerminalFenceNewline(code), [code]);
   const copyDataSet = useMemo(
@@ -164,9 +171,14 @@ interface SplitStyles {
 }
 
 const CONTAINER_BASE: ViewStyle = { position: "relative" };
+const COPY_GLYPH_INSET = blockCopyGlyphInset({ spacing: SPACING });
 const WEB_SELECTABLE: TextStyle = isWeb ? ({ userSelect: "text" } as TextStyle) : {};
 
-function splitFenceStyle(inheritedStyles: TextStyle, textStyle: TextStyle): SplitStyles {
+function splitFenceStyle(
+  inheritedStyles: TextStyle,
+  textStyle: TextStyle,
+  compact: boolean,
+): SplitStyles {
   const { fontFamily, fontSize, color, ...box } = textStyle;
   const textOnly: TextStyle = { ...WEB_SELECTABLE };
   if (fontFamily !== undefined) textOnly.fontFamily = fontFamily;
@@ -174,7 +186,7 @@ function splitFenceStyle(inheritedStyles: TextStyle, textStyle: TextStyle): Spli
   if (fontSize !== undefined) textOnly.lineHeight = Math.round(fontSize * 1.45);
   if (color !== undefined) textOnly.color = color;
   return {
-    containerStyle: [box as ViewStyle, CONTAINER_BASE],
+    containerStyle: [box as ViewStyle, CONTAINER_BASE, blockCopyRoom(compact, COPY_GLYPH_INSET)],
     innerTextStyle: [inheritedStyles, textOnly],
   };
 }
