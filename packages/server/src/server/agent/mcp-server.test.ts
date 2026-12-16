@@ -1,3 +1,4 @@
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { AgentRunState, ForegroundPromptStart } from "./agent-run-state.js";
 import {
   createAgentSubscriptions,
@@ -3786,6 +3787,62 @@ describe("create_agent MCP tool", () => {
         guidance: expect.stringContaining(includes),
       });
       expect(response.structuredContent.guidance).not.toContain(excludes);
+    },
+  );
+
+  it.each([
+    { callerCanSteer: true, expected: "Do not poll for status", forbidden: "current turn ends" },
+    { callerCanSteer: false, expected: "current turn ends", forbidden: "Do not poll for status" },
+  ])(
+    "send_agent_prompt to a connected host tells a subscribed caller who can steer: $callerCanSteer how to wait",
+    async ({ callerCanSteer, expected, forbidden }) => {
+      const { agentManager, agentStorage, spies } = createTestDeps();
+      spies.agentManager.canSteer.mockReturnValue(callerCanSteer);
+      spies.agentManager.getAgent.mockImplementation((agentId: string) =>
+        agentId === "parent-agent"
+          ? ({
+              id: "parent-agent",
+              config: {},
+              cwd: existingCwd,
+              workspaceId: "wks_parent",
+              provider: "codex",
+              currentModeId: "full-access",
+            } as ManagedAgent)
+          : null,
+      );
+      const hostClient = {
+        fetchAgent: async () => ({ agent: { id: "remote-agent", status: "running" } }),
+        sendMessage: async () => ({ deliveryStatus: "queued", guidance: "Queued." }),
+      } as unknown as DaemonClient;
+      const server = await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        callerAgentId: "parent-agent",
+        serverId: "self",
+        hosts: () => ({
+          directory: async () => ({ self: { serverId: "self", label: "Self" }, hosts: [] }),
+          use: (_serverId, action) => action(hostClient),
+        }),
+        logger,
+      });
+      await serverSubscriptions.get(server)!.subscribe({
+        subscriberAgentId: "parent-agent",
+        targetAgentId: "remote-agent",
+        targetServerId: "srv_remote",
+        boundToParent: false,
+        initiallyActive: false,
+        awaitingInitialRun: false,
+      });
+
+      const response = await invokeToolWithParsedInput(
+        registeredTool(server, "send_agent_prompt"),
+        { agentId: "remote-agent", prompt: "Follow up", serverId: "srv_remote" },
+      );
+
+      const guidance = (response.structuredContent as { guidance: string }).guidance;
+      expect(guidance).toContain(expected);
+      expect(guidance).not.toContain(forbidden);
     },
   );
 
