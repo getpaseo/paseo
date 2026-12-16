@@ -7188,4 +7188,20 @@ describe("deriveModelDefinitionsFromACP default thinking level", () => {
 
     expect(models.find((model) => model.id === "other")?.defaultThinkingOptionId).toBeUndefined();
   });
+
+  test("does not default a thinking_levels model to a level it does not list", () => {
+    const models = deriveModelDefinitionsFromACP(
+      "acp",
+      {
+        currentModelId: "active",
+        availableModels: [
+          { modelId: "active", name: "Active" },
+          { modelId: "flash", name: "Flash", _meta: { thinking_levels: ["off", "high"] } },
+        ],
+      },
+      [selectConfigOption("thought_level", ["low", "high", "max"], "max")],
+    );
+
+    expect(models.find((model) => model.id === "flash")?.defaultThinkingOptionId).toBeUndefined();
+  });
 });
