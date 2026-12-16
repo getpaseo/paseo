@@ -238,6 +238,16 @@ describe("global routes", () => {
     ).toBe("/new?serverId=local&dir=%2Frepo%2Fproject&draftId=draft-1");
   });
 
+  it("buildNewWorkspaceRoute carries a Bot id", () => {
+    expect(
+      buildNewWorkspaceRoute({
+        serverId: "local",
+        projectId: "project-1",
+        botId: "bot-1",
+      }),
+    ).toBe("/new?serverId=local&projectId=project-1&botId=bot-1");
+  });
+
   it("buildNewWorkspaceRoute starts with no project", () => {
     expect(buildNewWorkspaceRoute({ serverId: "local", noProject: true })).toBe(
       "/new?serverId=local&noProject=1",
@@ -251,7 +261,7 @@ describe("global routes", () => {
 describe("host settings section slugs", () => {
   it("keeps current host settings sections", () => {
     expect(normalizeHostSectionSlug("providers")).toBe("providers");
-    expect(normalizeHostSectionSlug("agent-profiles")).toBe("agent-profiles");
+    expect(normalizeHostSectionSlug("agent-profiles")).toBe("providers");
     expect(normalizeHostSectionSlug("tools")).toBe("tools");
     expect(normalizeHostSectionSlug("projects")).toBe("projects");
     expect(normalizeHostSectionSlug("workspaces")).toBe("workspaces");

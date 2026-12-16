@@ -418,6 +418,7 @@ interface NewWorkspaceRouteOptions {
   displayName?: string;
   projectId?: string;
   draftId?: string;
+  botId?: string;
   /** Starts the workspace with no project. */
   noProject?: boolean;
 }
@@ -439,6 +440,10 @@ function buildNewWorkspaceSearch(options: NewWorkspaceRouteOptions): string {
   }
   if (options.draftId) {
     params.set("draftId", options.draftId);
+  }
+  const botId = trimNonEmpty(options.botId);
+  if (botId) {
+    params.set("botId", botId);
   }
   if (options.noProject) {
     params.set("noProject", "1");
@@ -531,6 +536,7 @@ export function isHostSectionSlug(value: string): value is HostSectionSlug {
 
 export function normalizeHostSectionSlug(value: string): HostSectionSlug | null {
   if (isHostSectionSlug(value)) {
+    if (value === "agent-profiles") return "providers";
     return value;
   }
   return LEGACY_HOST_SECTION_SLUGS[value] ?? null;

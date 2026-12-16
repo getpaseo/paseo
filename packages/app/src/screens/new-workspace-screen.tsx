@@ -189,6 +189,7 @@ interface NewWorkspaceScreenProps {
   projectId?: string;
   displayName?: string;
   draftId?: string;
+  botId?: string;
   /** Start with no project, when the host supports it. */
   noProject?: boolean;
 }

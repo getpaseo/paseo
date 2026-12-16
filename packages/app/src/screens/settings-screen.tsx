@@ -34,7 +34,6 @@ import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import Sparkles from "lucide-react-native/icons/sparkles";
 import PanelLeft from "lucide-react-native/icons/panel-left";
 import MessageSquare from "lucide-react-native/icons/message-square";
-import Layers from "lucide-react-native/icons/layers";
 import Laptop from "lucide-react-native/icons/laptop";
 import { McpServerSettings } from "@/mcp-server";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
@@ -116,7 +115,6 @@ import { PairDeviceHeaderAction } from "@/devices";
 import {
   HostDevicesPage,
   HostToolsPage,
-  HostAgentProfilesPage,
   HostDaemonPage,
   HostWorkspacesPage,
   HostProvidersPage,
@@ -229,7 +227,6 @@ interface HostSectionItem {
 
 const HOST_SECTION_ITEMS: HostSectionItem[] = [
   { id: "providers", labelKey: "settings.hostSections.providers", icon: Boxes },
-  { id: "agent-profiles", labelKey: "settings.hostSections.agentProfiles", icon: Layers },
   { id: "tools", labelKey: "settings.hostSections.tools", icon: Sparkles },
   { id: "projects", labelKey: "settings.projects", icon: FolderOpen },
   { id: "workspaces", labelKey: "settings.hostSections.workspaces", icon: FolderGit2 },
@@ -241,9 +238,6 @@ function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>
   switch (view.section) {
     case "providers":
       return <HostProvidersPage serverId={view.serverId} />;
-    case "agent-profiles":
-      // Rendered directly in SettingsScreen so AgentProfilesPage owns its wide PageLayout + drawer split.
-      return null;
     case "tools":
       return <HostToolsPage serverId={view.serverId} />;
     case "projects":
@@ -1419,7 +1413,6 @@ function SettingsDetailPane({
   detailActions,
   detailWidth,
   onBack,
-  onRegisterBeforeLeave,
   content,
 }: {
   view: SettingsView;
@@ -1428,10 +1421,8 @@ function SettingsDetailPane({
   detailActions: React.ReactNode;
   detailWidth: React.ComponentProps<typeof PageLayout>["width"];
   onBack: () => void;
-  onRegisterBeforeLeave: (guard: SettingsBeforeLeaveGuard | null) => void;
   content: React.ReactNode;
 }) {
-  const isStandaloneAgentProfilesView = view.kind === "host" && view.section === "agent-profiles";
   const pageTitle =
     !isCompactLayout &&
     (view.kind === "project" || view.kind === "provider" || view.kind === "clientHost")
@@ -1444,25 +1435,17 @@ function SettingsDetailPane({
         style={isCompactLayout ? desktopStyles.compactContentPane : desktopStyles.contentPane}
         testID={isCompactLayout ? undefined : "settings-detail-pane"}
       >
-        {isStandaloneAgentProfilesView ? (
-          <HostAgentProfilesPage
-            serverId={view.serverId}
-            onBack={isCompactLayout ? onBack : undefined}
-            onRegisterBeforeLeave={onRegisterBeforeLeave}
-          />
-        ) : (
-          <PageLayout
-            // A project or provider page draws its own title on desktop, naming the list it came from.
-            title={pageTitle}
-            onBack={isCompactLayout ? onBack : undefined}
-            actions={detailActions}
-            width={detailWidth}
-            titleTestID={isCompactLayout ? undefined : "settings-detail-header-title"}
-            testID={isCompactLayout ? undefined : "settings-detail-scroll-body"}
-          >
-            {content}
-          </PageLayout>
-        )}
+        <PageLayout
+          // A project or provider page draws its own title on desktop, naming the list it came from.
+          title={pageTitle}
+          onBack={isCompactLayout ? onBack : undefined}
+          actions={detailActions}
+          width={detailWidth}
+          titleTestID={isCompactLayout ? undefined : "settings-detail-header-title"}
+          testID={isCompactLayout ? undefined : "settings-detail-scroll-body"}
+        >
+          {content}
+        </PageLayout>
       </View>
     </WindowChromeRegion>
   );
@@ -1565,7 +1548,7 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
 
   const handleAddHost = useAddHost({ onAdded: handleHostAdded });
   const enableBuiltInDaemonOption = useEnableBuiltInDaemonOption();
-  const { registerBeforeLeave, guardNavigation } = useSettingsBeforeLeaveGuard();
+  const { guardNavigation } = useSettingsBeforeLeaveGuard();
 
   const navigateRoute = useCallback(
     (target: Parameters<typeof router.push>[0]) => {
@@ -1874,7 +1857,6 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
           detailActions={detailActions}
           detailWidth={detailWidth}
           onBack={handleBackFromDetail}
-          onRegisterBeforeLeave={registerBeforeLeave}
           content={content}
         />
       </View>

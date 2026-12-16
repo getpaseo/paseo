@@ -19,9 +19,7 @@ import {
   getTerminalProfileIcon,
   DEFAULT_TERMINAL_PROFILES,
 } from "@getpaseo/protocol/terminal-profiles";
-import { AgentProfilesPage, type AgentProfilesBeforeLeaveGuard } from "@/agent-profiles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
-import { PageLayout } from "@/components/page-layout";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { FormTextInput } from "@/components/ui/form-field";
 import { Alert as InlineAlert } from "@/components/ui/alert";
@@ -293,39 +291,6 @@ export function HostToolsPage({ serverId }: { serverId: string }) {
         </View>
       )}
     </View>
-  );
-}
-
-export function HostAgentProfilesPage({
-  serverId,
-  onBack,
-  onRegisterBeforeLeave,
-}: {
-  serverId: string;
-  onBack?: () => void;
-  onRegisterBeforeLeave?: (guard: AgentProfilesBeforeLeaveGuard | null) => void;
-}) {
-  const { t } = useTranslation();
-  const host = useHostProfile(serverId);
-
-  if (!host) {
-    return (
-      <PageLayout
-        title={t("settings.host.agentProfiles.sectionTitle")}
-        onBack={onBack}
-        titleTestID="settings-detail-header-title"
-      >
-        <HostNotFound />
-      </PageLayout>
-    );
-  }
-
-  return (
-    <AgentProfilesPage
-      serverId={serverId}
-      onBack={onBack}
-      onRegisterBeforeLeave={onRegisterBeforeLeave}
-    />
   );
 }
 
