@@ -5351,31 +5351,6 @@ test("import_agent_request seeds and broadcasts the imported session title on an
     filter: undefined,
     subscribe: { subscriptionId: "sub-import-titled" },
   });
-  session.buildWorkspaceDescriptorMap = async () => {
-    const workspace = Array.from(workspaces.values()).find(
-      (candidate) => candidate.cwd === importedCwd,
-    );
-    if (!workspace) {
-      return new Map();
-    }
-    return new Map([
-      [
-        workspace.workspaceId,
-        {
-          id: workspace.workspaceId,
-          projectId: workspace.projectId,
-          projectDisplayName: "imported-titled-project",
-          projectRootPath: importedCwd,
-          workspaceDirectory: importedCwd,
-          projectKind: "non_git",
-          workspaceKind: "directory",
-          name: workspace.title ?? workspace.displayName,
-          status: "done",
-          activityAt: null,
-        },
-      ],
-    ]);
-  };
 
   await session.handleMessage({
     type: "import_agent_request",

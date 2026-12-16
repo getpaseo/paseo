@@ -28,7 +28,6 @@ import {
   FileBackedProjectRegistry,
   FileBackedWorkspaceRegistry,
   resolveWorkspaceDisplayName,
-  type WorkspaceRegistry,
 } from "../workspace-registry.js";
 import {
   createWorkspaceProvisioningService,
@@ -134,10 +133,6 @@ function makeManagedAgent(args: {
     activeForegroundTurnId: null,
   } satisfies ManagedAgent;
 }
-
-const NOOP_WORKSPACE_REGISTRY: Pick<WorkspaceRegistry, "update"> = {
-  update: async () => null,
-};
 
 function createImportWorkspace(
   workspaceId: string,
@@ -979,7 +974,6 @@ class ProviderImportHarness {
         labels: input.labels,
       },
       workspaceProvisioning: createImportWorkspace("ws-restored"),
-      workspaceRegistry: NOOP_WORKSPACE_REGISTRY,
       agentManager: this.manager,
       agentStorage: this.storage,
       logger: createTestLogger(),
@@ -1451,7 +1445,6 @@ test("importProviderSession reconciles newer external CLI turns when re-importin
       labels: { reimported: "yes" },
     },
     workspaceProvisioning: createImportWorkspace("ws-1"),
-    workspaceRegistry: NOOP_WORKSPACE_REGISTRY,
     agentManager: env.manager,
     agentStorage: env.storage,
     logger: env.logger,
@@ -1504,7 +1497,6 @@ test("importProviderSession keeps the archived timeline when the provider cannot
       cwd: env.workdir,
     },
     workspaceProvisioning: createImportWorkspace("ws-1"),
-    workspaceRegistry: NOOP_WORKSPACE_REGISTRY,
     agentManager: env.manager,
     agentStorage: env.storage,
     logger: env.logger,
@@ -1554,7 +1546,6 @@ test("importProviderSession preserves a rewound timeline when re-importing an ar
       cwd: env.workdir,
     },
     workspaceProvisioning: createImportWorkspace("ws-1"),
-    workspaceRegistry: NOOP_WORKSPACE_REGISTRY,
     agentManager: env.manager,
     agentStorage: env.storage,
     logger: env.logger,
@@ -1601,7 +1592,6 @@ test("importProviderSession imports history once for an archived agent without s
       cwd: env.workdir,
     },
     workspaceProvisioning: createImportWorkspace("ws-1"),
-    workspaceRegistry: NOOP_WORKSPACE_REGISTRY,
     agentManager: env.manager,
     agentStorage: env.storage,
     logger: env.logger,
@@ -1680,7 +1670,6 @@ test("Codex profiles reject a stale import selection from the same home", async 
       agentStorage: storage,
       logger,
       workspaceProvisioning: createImportWorkspace("ws"),
-      workspaceRegistry: NOOP_WORKSPACE_REGISTRY,
     }),
   ).rejects.toThrow("Provider session is already imported");
 });
@@ -1755,7 +1744,6 @@ test.each(["disabled", "symlink"] as const)(
         agentStorage: storage,
         logger,
         workspaceProvisioning: createImportWorkspace("ws"),
-        workspaceRegistry: NOOP_WORKSPACE_REGISTRY,
       }),
     ).rejects.toThrow("Provider session is already imported");
     const archive = vi
@@ -1896,7 +1884,6 @@ test("importProviderSession seeds titles for auto-created workspaces from the sa
       newWorkspace: true,
     },
     workspaceProvisioning: env.workspaceProvisioning,
-    workspaceRegistry: env.workspaceRegistry,
     agentManager: env.manager,
     agentStorage: env.storage,
     logger: env.logger,
@@ -1910,7 +1897,6 @@ test("importProviderSession seeds titles for auto-created workspaces from the sa
       newWorkspace: true,
     },
     workspaceProvisioning: env.workspaceProvisioning,
-    workspaceRegistry: env.workspaceRegistry,
     agentManager: env.manager,
     agentStorage: env.storage,
     logger: env.logger,
@@ -1944,7 +1930,6 @@ test("importProviderSession preserves existing workspace titles when targeting o
       cwd: env.cwd,
     },
     workspaceProvisioning: env.workspaceProvisioning,
-    workspaceRegistry: env.workspaceRegistry,
     agentManager: env.manager,
     agentStorage: env.storage,
     logger: env.logger,
@@ -1967,7 +1952,6 @@ test("importProviderSession preserves existing workspace titles when targeting o
       workspaceId,
     },
     workspaceProvisioning: env.workspaceProvisioning,
-    workspaceRegistry: env.workspaceRegistry,
     agentManager: env.manager,
     agentStorage: env.storage,
     logger: env.logger,
@@ -1989,7 +1973,6 @@ test("importProviderSession preserves existing workspace titles when targeting o
       cwd: env.cwd,
     },
     workspaceProvisioning: env.workspaceProvisioning,
-    workspaceRegistry: env.workspaceRegistry,
     agentManager: env.manager,
     agentStorage: env.storage,
     logger: env.logger,
@@ -2012,7 +1995,6 @@ test("importProviderSession leaves auto-created workspace title null when import
       newWorkspace: true,
     },
     workspaceProvisioning: env.workspaceProvisioning,
-    workspaceRegistry: env.workspaceRegistry,
     agentManager: env.manager,
     agentStorage: env.storage,
     logger: env.logger,
@@ -2036,7 +2018,6 @@ test("importProviderSession seeds the new workspace title when re-importing an a
       newWorkspace: true,
     },
     workspaceProvisioning: env.workspaceProvisioning,
-    workspaceRegistry: env.workspaceRegistry,
     agentManager: env.manager,
     agentStorage: env.storage,
     logger: env.logger,
@@ -2053,7 +2034,6 @@ test("importProviderSession seeds the new workspace title when re-importing an a
       newWorkspace: true,
     },
     workspaceProvisioning: env.workspaceProvisioning,
-    workspaceRegistry: env.workspaceRegistry,
     agentManager: env.manager,
     agentStorage: env.storage,
     logger: env.logger,
