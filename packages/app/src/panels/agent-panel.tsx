@@ -118,7 +118,8 @@ import {
 } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
-import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
+import { openWorkspaceExplorerDirectory } from "@/file-explorer/workspace-tree";
+import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
@@ -412,13 +413,18 @@ export function AgentConversationPanel() {
   const { workspace, target, openFileInWorkspace, tabId, host } = usePaneContext();
   const { isInteractive } = usePaneFocus();
   const isCompact = useIsCompactFormFactor();
-  const openWorkspaceDirectory = useCallback(() => {
-    openExplorerSidebarView({
-      isCompact,
-      workspaceKey: workspace.key,
-      view: "files",
-    });
-  }, [isCompact, workspace.key]);
+  const openOutsideDirectory = useOpenOutsideWorkspaceFolder(workspace.serverId);
+  const openWorkspaceDirectory = useCallback(
+    (directoryPath: string) => {
+      openWorkspaceExplorerDirectory({
+        workspace,
+        directoryPath,
+        isCompact,
+        onOutsideDirectory: openOutsideDirectory,
+      });
+    },
+    [isCompact, openOutsideDirectory, workspace],
+  );
   const surface = useMemo<ConversationSurface>(
     () => ({ kind: "pane", id: tabId, host }),
     [host, tabId],
@@ -1151,7 +1157,7 @@ function ChatAgentContent({
   return (
     <ChatAgentReadyContent
       serverId={serverId}
-      workspaceId={workspace?.workspaceId ?? null}
+      workspace={workspace}
       agentId={agentId ?? tabId}
       draft={draft}
       surface={surface}
@@ -1184,7 +1190,7 @@ function ChatAgentContent({
 
 const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   serverId,
-  workspaceId,
+  workspace,
   agentId,
   draft,
   surface,
@@ -1213,7 +1219,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   onOpenWorkspaceDirectory,
 }: {
   serverId: string;
-  workspaceId: string | null;
+  workspace: WorkspaceRef | null;
   /** The agent's id, or the tab id while a draft has no agent yet. */
   agentId: string;
   draft: DraftConversation | null;
@@ -1248,8 +1254,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const composerEditingSession = useComposerEditingSession("chat");
   const isComposerFullscreen = useComposerFullscreen(composerEditingSession);
   const isWorkspaceRestoring = useWorkspaceArchiveUndoRestoringAgent({
-    serverId,
-    workspaceId,
+    workspace,
     agentId,
   });
   const hasActiveComposer = !agentState.archivedAt && !isArchivingCurrentAgent;
@@ -1389,6 +1394,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         <AgentStreamSection
           streamViewRef={streamViewRef}
           serverId={serverId}
+          workspace={workspace}
           agentId={agentId}
           agent={effectiveAgent}
           draft={draft}
@@ -1643,6 +1649,7 @@ function SheetAgentFacts({ serverId, agentId }: { serverId: string; agentId: str
 const AgentStreamSection = memo(function AgentStreamSection({
   streamViewRef,
   serverId,
+  workspace,
   agentId,
   agent,
   draft,
@@ -1658,6 +1665,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
 }: {
   streamViewRef: React.RefObject<AgentStreamViewHandle | null>;
   serverId: string;
+  workspace: WorkspaceRef | null;
   agentId?: string;
   agent: AgentScreenAgent | null;
   draft: DraftConversation | null;
@@ -1733,6 +1741,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
         ref={streamViewRef}
         agentId={draftTimeline.agent.id}
         serverId={serverId}
+        workspace={workspace ?? undefined}
         context={draftTimeline.agent}
         streamItems={draftTimeline.streamItems}
         pendingPermissions={EMPTY_PENDING_PERMISSIONS}
@@ -1754,6 +1763,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
       ref={streamViewRef}
       agentId={agent.id}
       serverId={serverId}
+      workspace={workspace ?? undefined}
       context={agent}
       streamItems={streamItems}
       pendingPermissions={pendingPermissions}

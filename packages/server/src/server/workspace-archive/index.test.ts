@@ -66,6 +66,8 @@ function createDeps(input: {
     archiveAgent: ReturnType<typeof vi.fn>;
     killTerminalsForWorkspace: ReturnType<typeof vi.fn>;
     archiveWorkspaceRecord: ReturnType<typeof vi.fn>;
+    invalidateWorktrees: ReturnType<typeof vi.fn>;
+    scheduleRefreshForCwd: ReturnType<typeof vi.fn>;
   };
 } {
   let active = [...input.activeWorkspaces];
@@ -76,6 +78,8 @@ function createDeps(input: {
   const archiveWorkspaceRecord = vi.fn(async (workspaceId: string) => {
     active = active.filter((w) => w.workspaceId !== workspaceId);
   });
+  const invalidateWorktrees = vi.fn();
+  const scheduleRefreshForCwd = vi.fn();
 
   const liveAgents = input.liveAgents ?? [];
   const deps: ArchiveDependencies = {
@@ -85,8 +89,8 @@ function createDeps(input: {
       input.workspaceArchiveOperations ?? new WorkspaceArchiveOperations(),
     github: { invalidate: vi.fn() } as unknown as ForgeService,
     workspaceGitService: {
-      getSnapshot: vi.fn(async () => null),
-      invalidateWorktrees: vi.fn(),
+      invalidateWorktrees,
+      scheduleRefreshForCwd,
     },
     agentManager: {
       listAgents: vi.fn((opts?: { includeInternal?: boolean }) =>
@@ -121,6 +125,8 @@ function createDeps(input: {
       archiveAgent,
       killTerminalsForWorkspace,
       archiveWorkspaceRecord,
+      invalidateWorktrees,
+      scheduleRefreshForCwd,
     },
   };
 }
@@ -1145,5 +1151,110 @@ describe("WorkspaceArchive safety engine", () => {
     expect(childResult).toMatchObject({ status: "archived", removedDirectory: false });
     expect(parentResult).toMatchObject({ status: "archived", removedDirectory: true });
     expect(existsSync(managedDir)).toBe(false);
+  });
+
+  test("PaseoWorktreeBacking invalidates worktrees and schedules main-repo refresh only after disposal removes the directory", async () => {
+    const { repoDir, paseoHome } = createGitRepo();
+    const worktree = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "post-dispose-refresh",
+      paseoHome,
+      source: { kind: "branch-off", branchName: "post-dispose-refresh", baseBranch: "main" },
+    });
+
+    const workspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_post_dispose",
+      cwd: worktree.worktreePath,
+      kind: "worktree",
+      worktreeRoot: worktree.worktreePath,
+      isPaseoOwnedWorktree: true,
+      mainRepoRoot: repoDir,
+    };
+    const { deps, spies } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
+    const events: string[] = [];
+    spies.invalidateWorktrees.mockImplementation(() => {
+      events.push(`invalidateWorktrees:exists=${existsSync(worktree.worktreePath)}`);
+    });
+    spies.scheduleRefreshForCwd.mockImplementation((cwd: string) => {
+      events.push(`scheduleRefreshForCwd:${cwd}:exists=${existsSync(worktree.worktreePath)}`);
+    });
+
+    const archive = createWorkspaceArchive(deps);
+    const result = await archive.archive({
+      scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+      requestId: "req-post-dispose",
+    });
+
+    expect(result).toMatchObject({ status: "archived", removedDirectory: true });
+    expect(spies.invalidateWorktrees).toHaveBeenCalledTimes(1);
+    expect(spies.scheduleRefreshForCwd).toHaveBeenCalledTimes(1);
+    expect(spies.scheduleRefreshForCwd).toHaveBeenCalledWith(repoDir);
+    expect(events).toEqual([
+      "invalidateWorktrees:exists=false",
+      `scheduleRefreshForCwd:${repoDir}:exists=false`,
+    ]);
+  });
+
+  test("ExternalDirectoryBacking does not touch workspaceGitService when archiving", async () => {
+    const { repoDir, paseoHome } = createGitRepo();
+    const workspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_external_local",
+      cwd: repoDir,
+      kind: "local_checkout",
+      worktreeRoot: repoDir,
+      isPaseoOwnedWorktree: false,
+      mainRepoRoot: repoDir,
+    };
+    const { deps, spies } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
+
+    const archive = createWorkspaceArchive(deps);
+    const result = await archive.archive({
+      scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+      requestId: "req-external",
+    });
+
+    expect(result).toMatchObject({ status: "archived", removedDirectory: false });
+    expect(spies.invalidateWorktrees).not.toHaveBeenCalled();
+    expect(spies.scheduleRefreshForCwd).not.toHaveBeenCalled();
+  });
+
+  test("PaseoWorktreeBacking does not invalidate worktrees or schedule refresh when disposal fails", async () => {
+    const { repoDir, paseoHome } = createGitRepo();
+    const worktree = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "failed-dispose-refresh",
+      paseoHome,
+      source: { kind: "branch-off", branchName: "failed-dispose-refresh", baseBranch: "main" },
+    });
+
+    const workspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_failed_dispose",
+      cwd: worktree.worktreePath,
+      kind: "worktree",
+      worktreeRoot: worktree.worktreePath,
+      isPaseoOwnedWorktree: true,
+      mainRepoRoot: repoDir,
+      worktreeManagerPluginId: "plugin-wt",
+    };
+    const { deps, spies } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
+    deps.worktreeManagers = {
+      removeWorktree: vi.fn(async () => {
+        throw new Error("plugin remove failed");
+      }),
+    };
+
+    const archive = createWorkspaceArchive(deps);
+    const result = await archive.archive({
+      scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+      requestId: "req-failed-dispose",
+    });
+
+    expect(result).toMatchObject({
+      status: "archived",
+      removedDirectory: false,
+      directoryLeftBehind: { path: worktree.worktreePath },
+    });
+    expect(spies.invalidateWorktrees).not.toHaveBeenCalled();
+    expect(spies.scheduleRefreshForCwd).not.toHaveBeenCalled();
   });
 });

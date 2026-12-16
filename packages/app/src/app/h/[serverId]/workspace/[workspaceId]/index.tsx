@@ -24,6 +24,7 @@ import {
 import { workspaceDeckRetentionLimit } from "@/constants/resource-budget";
 import { parseWorkspaceOpenIntent, type WorkspaceOpenIntent } from "@/utils/host-routes";
 import type { WorkspaceRef } from "@/workspace/ref";
+import { useWorkspaceScreenModels, type WorkspaceScreenModel } from "@/workspace/screen-model";
 import {
   replaceBrowserRouteWithCanonicalHostWorkspaceRoute,
   stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit,
@@ -138,6 +139,7 @@ function WorkspaceDeck({ activeSelection }: { activeSelection: WorkspaceRef | nu
   // The compiler caches render-time Date.now() without this directive.
   "use no memo";
 
+  const models = useWorkspaceScreenModels(activeSelection);
   const [retainedSelections, setRetainedSelections] = useState<RetainedWorkspaceSelection[]>(() =>
     activeSelection ? [{ selection: activeSelection, inactiveSince: null }] : [],
   );
@@ -174,7 +176,8 @@ function WorkspaceDeck({ activeSelection }: { activeSelection: WorkspaceRef | nu
     if (!areRetainedWorkspaceSelectionListsEqual(retainedSelections, nextRetainedSelections)) {
       setRetainedSelections(nextRetainedSelections);
     }
-  }, [nextRetainedSelections, retainedSelections]);
+    models.retain(new Set(nextRetainedSelections.map((entry) => entry.selection.key)));
+  }, [models, nextRetainedSelections, retainedSelections]);
 
   useEffect(() => {
     const expirationDelay = getNextWorkspaceDeckExpirationDelay({
@@ -206,6 +209,7 @@ function WorkspaceDeck({ activeSelection }: { activeSelection: WorkspaceRef | nu
             <WorkspaceDeckEntry
               key={workspace.key}
               workspace={workspace}
+              model={models.get(workspace)}
               active={active}
               onUnmountInactive={unmountWorkspaceSelection}
             />
@@ -218,10 +222,12 @@ function WorkspaceDeck({ activeSelection }: { activeSelection: WorkspaceRef | nu
 
 function WorkspaceDeckEntry({
   workspace,
+  model,
   active,
   onUnmountInactive,
 }: {
   workspace: WorkspaceRef;
+  model: WorkspaceScreenModel;
   active: boolean;
   onUnmountInactive: (selection: WorkspaceRef) => void;
 }) {
@@ -240,8 +246,8 @@ function WorkspaceDeckEntry({
   }, [onUnmountInactive, workspace, shouldKeepMounted]);
 
   const workspaceScreen = useMemo(
-    () => <WorkspaceScreen workspace={workspace} isFocused={active} />,
-    [active, workspace],
+    () => <WorkspaceScreen workspace={workspace} model={model} isFocused={active} />,
+    [active, model, workspace],
   );
 
   if (!shouldKeepMounted) {

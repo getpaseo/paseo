@@ -934,14 +934,10 @@ export const es: TranslationResources = {
         openUrl: "Abrir URL del túnel",
         copyUrl: "Copiar URL del túnel",
         stop: "Detener túnel",
-        loadingProviders: "Comprobando proveedores de túnel...",
-        noProviders: "No hay proveedores de túnel disponibles.",
         providersLoadFailed: "No se pudieron cargar los proveedores de túnel.",
-        retry: "Reintentar",
         openFailed: "No se pudo abrir el túnel para {{scriptName}}",
         stopFailed: "No se pudo detener el túnel para {{scriptName}}",
         errorFallback: "Error en el túnel.",
-        unavailable: "No disponible",
       },
       states: {
         exitCode: "salir de{{code}}",
@@ -3977,6 +3973,12 @@ export const es: TranslationResources = {
       switch: "cambiar",
       cancel: "cancelar",
     },
+  },
+  tunnels: {
+    unavailable: "No disponible",
+    loadingProviders: "Comprobando proveedores de túnel...",
+    noProviders: "No hay proveedores de túnel disponibles.",
+    retry: "Reintentar",
   },
   mcpServer: mcpServer.es,
 };

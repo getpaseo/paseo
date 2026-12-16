@@ -99,8 +99,8 @@ export function waitingPage(input: WaitingPageInput): string {
 <dt>App</dt><dd>${escapeHtml(input.clientName)}</dd>
 <dt>Returns to</dt><dd>${escapeHtml(input.redirectHost)}</dd>
 </dl>
-<p class="muted">This page continues on its own after you approve.
-No Paseo app nearby? <a href="${escapeHtml(input.codePath)}">Enter an approval code</a>.</p>`,
+<p class="muted">This page continues on its own after you approve.</p>
+<p class="muted">Have an approval code? <a href="${escapeHtml(input.codePath)}">Enter an approval code</a></p>`,
   });
 }
 
