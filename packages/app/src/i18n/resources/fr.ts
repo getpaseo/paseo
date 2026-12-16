@@ -2609,6 +2609,7 @@ export const fr: TranslationResources = {
     },
   },
   toolCallDetails: {
+    exitCode: "Code de sortie : {{code}}",
     error: "Erreur",
     empty: "Aucun détail supplémentaire disponible",
     input: "Entrée",

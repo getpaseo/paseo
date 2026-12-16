@@ -46,6 +46,23 @@ describe("shared messages tool_call schema", () => {
     expect(canceled.type).toBe("tool_call");
   });
 
+  it("preserves the shell output header length through timeline parsing", () => {
+    const detail = {
+      ...canonicalBase().detail,
+      output: "Status\n/repo",
+      outputHeaderLength: 7,
+      exitCode: 0,
+    };
+    expect(
+      AgentTimelineItemPayloadSchema.parse({
+        ...canonicalBase(),
+        status: "completed",
+        error: null,
+        detail,
+      }),
+    ).toMatchObject({ detail });
+  });
+
   it("rejects non-recoverable invalid tool_call payloads", () => {
     const missingCallId = AgentTimelineItemPayloadSchema.safeParse({
       type: "tool_call",

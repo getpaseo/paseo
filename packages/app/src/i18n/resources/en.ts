@@ -2583,6 +2583,7 @@ export const en = {
     },
   },
   toolCallDetails: {
+    exitCode: "Exit code: {{code}}",
     error: "Error",
     empty: "No additional details available",
     input: "Input",
