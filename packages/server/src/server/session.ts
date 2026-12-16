@@ -1003,6 +1003,9 @@ export class Session {
   >();
   private unsubscribeTerminalWorkspaceContributionEvents: (() => void) | null = null;
   private readonly agentUpdates: AgentUpdatesService;
+  // Per-workspace hold counts for close_items_request: enqueueWorkspaceUpdates drains
+  // immediately on the first agent completion, so holding only the target workspaces stops
+  // mid-batch flushes while letting unrelated workspaces and in-batch archive hooks proceed.
   private readonly heldWorkspaceUpdateCounts = new Map<string, number>();
   private readonly heldWorkspaceUpdatesPending = new Set<string>();
   private readonly workspaceUpdatesSubscriptions = new Map<
@@ -7921,7 +7924,6 @@ export class Session {
     try {
       await work(affectedWorkspaceIds);
       await Promise.all(agentIds.map((agentId) => this.agentUpdates.flushAgentUpdates(agentId)));
-      await Promise.resolve();
     } finally {
       for (const workspaceId of targetWorkspaceIds) {
         const nextCount = (this.heldWorkspaceUpdateCounts.get(workspaceId) ?? 0) - 1;

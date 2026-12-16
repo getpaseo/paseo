@@ -5920,7 +5920,7 @@ export const ProviderSubagentDescriptorPayloadSchema = z.object({
   // Compact provider-owned context for the shared track. Providers choose what belongs here and
   // format it for display; clients must not parse provider-specific facts out of this string.
   subtitle: z.string().nullable().optional(),
-  // COMPAT(providerSubagentArchive): added in v0.23.0; null/absent = active.
+  // COMPAT(providerSubagentArchive): added in v0.23.0, remove after 2027-06-16; null/absent = active.
   archivedAt: z.string().nullable().optional(),
 });
 
@@ -6050,7 +6050,7 @@ export const ProviderSubagentTimelineResponseMessageSchema = z.object({
     }),
     hasOlder: z.boolean(),
     hasNewer: z.boolean(),
-    // COMPAT(providerSubagentArchive): added in v0.23.0; preserves metadata for open/reopened archived subagents.
+    // COMPAT(providerSubagentArchive): added in v0.23.0, remove after 2027-06-16; preserves metadata for open/reopened archived subagents.
     descriptor: ProviderSubagentDescriptorPayloadSchema.nullable().optional(),
     rows: z.array(
       z.object({
@@ -6593,7 +6593,7 @@ export const CloseItemsResponseSchema = z.object({
   type: z.literal("close_items_response"),
   payload: z.object({
     agents: z.array(CloseItemsAgentResultSchema),
-    // COMPAT(closeItemsFailedAgents): added in v0.23.0; absent on older daemons or full success.
+    // COMPAT(closeItemsFailedAgents): added in v0.23.0, remove after 2027-06-16; absent on older daemons or full success.
     failedAgents: z.array(CloseItemsFailedAgentResultSchema).optional(),
     terminals: z.array(CloseItemsTerminalResultSchema),
     requestId: z.string(),

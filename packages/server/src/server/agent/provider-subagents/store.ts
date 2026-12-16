@@ -261,12 +261,9 @@ export class ProviderSubagentStore {
       const skippedIds: string[] = [];
       const events: Array<Extract<ProviderSubagentStoreEvent, { type: "upsert" }>> = [];
       const ordered = children
-        .filter((child) => !child.retired && child.descriptor !== null)
-        .sort((left, right) =>
-          left.descriptor!.createdAt.localeCompare(right.descriptor!.createdAt),
-        );
-      for (const child of ordered) {
-        const descriptor = child.descriptor!;
+        .flatMap((child) => (!child.retired && child.descriptor ? [child.descriptor] : []))
+        .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+      for (const descriptor of ordered) {
         if (requestedIds && !requestedIds.has(descriptor.id)) continue;
         if (filterParent && (descriptor.parentSubagentId ?? null) !== options?.parentSubagentId) {
           continue;
