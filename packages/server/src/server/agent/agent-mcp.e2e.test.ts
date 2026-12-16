@@ -614,7 +614,7 @@ describe("agent MCP end-to-end (offline)", () => {
     const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-agent-cwd-closed-"));
     const client = await createMcpClient(
       `http://127.0.0.1:${daemon.port}/_internal/mcp/agents`,
-      ownerRequest(daemon.getOwnerEndpoint()!),
+      ownerRequest(daemon.ownerEndpoint!),
     );
     try {
       const created = await client.callTool({
