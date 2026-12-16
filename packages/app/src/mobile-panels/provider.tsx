@@ -60,6 +60,7 @@ const ANIMATION_EASING = Easing.bezier(0.25, 0.1, 0.25, 1);
 interface MobilePanelsRuntime {
   abortPendingCommit: (expectedRevision: number) => void;
   beginGesture: (input: BeginGestureInput) => number;
+  cancelGesture: (startedRevision: number) => void;
   finishGesture: (input: FinishGestureInput) => MobilePanelCommit | null;
   leftCloseGestureRef: RefObject<GestureType | undefined>;
   leftOpenGestureRef: RefObject<GestureType | undefined>;
@@ -200,6 +201,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     const currentState = motionState.value;
     const transition = transitionMobilePanel(currentState, {
       type: "gesture.cancel",
+      immediate: true,
     });
     if (transition.state === currentState) {
       return;
@@ -314,6 +316,23 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     [motionState, position],
   );
 
+  const cancelGesture = useCallback(
+    (startedRevision: number) => {
+      "worklet";
+      const currentState = motionState.value;
+      const transition = transitionMobilePanel(currentState, {
+        type: "gesture.cancel",
+        startedRevision,
+      });
+      if (transition.state === currentState) {
+        return;
+      }
+      motionState.value = transition.state;
+      animateTransition(transition);
+    },
+    [animateTransition, motionState],
+  );
+
   const finishGesture = useCallback(
     ({ startedRevision, target, success }: FinishGestureInput): MobilePanelCommit | null => {
       "worklet";
@@ -338,6 +357,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     () => ({
       abortPendingCommit,
       beginGesture,
+      cancelGesture,
       finishGesture,
       leftCloseGestureRef,
       leftOpenGestureRef,
@@ -351,6 +371,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     [
       abortPendingCommit,
       beginGesture,
+      cancelGesture,
       finishGesture,
       motionState,
       openGesturesBlocked,

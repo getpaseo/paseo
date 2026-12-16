@@ -100,7 +100,7 @@ export type MobilePanelEvent =
   | { type: "command"; selection: MobilePanelSelection }
   | { type: "viewport.snap"; target: MobilePanelView; revision: number }
   | { type: "gesture.begin"; origin: MobilePanelView }
-  | { type: "gesture.cancel" }
+  | { type: "gesture.cancel"; startedRevision?: number; immediate?: boolean }
   | {
       type: "gesture.finish";
       startedRevision: number;
@@ -179,6 +179,33 @@ function transitionMobilePanelCommand(
   };
 }
 
+function transitionMobilePanelGestureCancel(
+  state: MobilePanelMotionState,
+  event: Extract<MobilePanelEvent, { type: "gesture.cancel" }>,
+): MobilePanelTransition {
+  "worklet";
+  if (!state.gesture) {
+    return { state };
+  }
+  if (
+    event.startedRevision !== undefined &&
+    !isMobilePanelGestureCurrent(state, event.startedRevision)
+  ) {
+    return { state };
+  }
+  const currentTarget = getEffectiveTarget(state);
+  const nextState: MobilePanelMotionState = {
+    ...state,
+    gesture: null,
+    motionTarget: currentTarget,
+  };
+  // Resigning active snaps straight to the anchor so the iOS app-switcher snapshot never shows a
+  // partially open overlay; in-app cancellations (onFinalize without onEnd) animate back smoothly.
+  return event.immediate
+    ? { snapTarget: currentTarget, state: nextState }
+    : { animationTarget: currentTarget, state: nextState };
+}
+
 function transitionMobilePanelGestureFinish(
   state: MobilePanelMotionState,
   event: Extract<MobilePanelEvent, { type: "gesture.finish" }>,
@@ -250,18 +277,7 @@ export function transitionMobilePanel(
   }
 
   if (event.type === "gesture.cancel") {
-    if (!state.gesture) {
-      return { state };
-    }
-    const currentTarget = getEffectiveTarget(state);
-    return {
-      snapTarget: currentTarget,
-      state: {
-        ...state,
-        gesture: null,
-        motionTarget: currentTarget,
-      },
-    };
+    return transitionMobilePanelGestureCancel(state, event);
   }
 
   if (event.type === "gesture.finish") {

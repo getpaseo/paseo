@@ -1,14 +1,17 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { Dimensions, View } from "react-native";
+import { Dimensions, Platform, View } from "react-native";
 import {
   GestureDetector,
   GestureHandlerRootView,
+  PointerType,
   type GestureStateChangeEvent,
+  type GestureTouchEvent,
   type GestureUpdateEvent,
   type PanGesture,
   type PanGestureHandlerEventPayload,
 } from "react-native-gesture-handler";
+import type { GestureStateManagerType } from "react-native-gesture-handler/lib/typescript/handlers/gestures/gestureStateManager";
 import { expect, it } from "vitest";
 import { cdp, page } from "vitest/browser";
 import {
@@ -16,7 +19,8 @@ import {
   PointerCapabilitiesProvider,
 } from "@/hooks/pointer-capabilities";
 import { ShellLayoutProvider } from "@/shell-layout/provider";
-import type { ShellIntent } from "@/shell-layout/types";
+import type { ShellIntent, ViewportSnapshot } from "@/shell-layout/types";
+import { ViewportContext } from "@/shell-layout/viewport-context";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { usePanelStore } from "@/stores/panel-store";
 import {
@@ -51,6 +55,18 @@ const COMPACT_INTENT: ShellIntent = {
   hasTopLeftWindowControls: false,
   leadingUsageItemShown: false,
   consumesWideTopInset: true,
+};
+const IOS_VIEWPORT: ViewportSnapshot = {
+  width: 402,
+  height: 874,
+  safeArea: { top: 62, right: 0, bottom: 34, left: 0 },
+  topBand: null,
+  divisions: [],
+  verticalBarEdge: "none",
+  verticalBar: null,
+  occlusions: [],
+  fontScale: 1,
+  windowLayout: null,
 };
 
 function toPage(x: number, y: number): { x: number; y: number } {
@@ -540,6 +556,86 @@ it("snaps an active mid-drag gesture back to its canonical anchor when AppState 
     }
     document.dispatchEvent(new Event("visibilitychange"));
     await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await act(async () => root.unmount());
+    host.remove();
+    usePanelStore.setState(initial, true);
+  }
+});
+
+it("fails open-gesture touch-downs inside the iOS bottom home-indicator safe area", async () => {
+  const initial = usePanelStore.getState();
+  const originalOS = Platform.OS;
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const touchCapabilities = createNativePointerCapabilitiesSource();
+  let openLeft: PanGesture | null = null;
+  let openRight: PanGesture | null = null;
+
+  function OpenGestureProbe() {
+    openLeft = useOpenAgentListGesture(true);
+    openRight = useOpenFileExplorerGesture({
+      enabled: true,
+      onOpen: () => usePanelStore.getState().showMobileFileExplorer(),
+    });
+    return null;
+  }
+
+  function renderProbe() {
+    return act(async () => {
+      root.render(
+        <PointerCapabilitiesProvider value={touchCapabilities}>
+          <ViewportContext.Provider value={IOS_VIEWPORT}>
+            <ShellLayoutProvider intent={COMPACT_INTENT} reconcileOverlayStore={false}>
+              <MobilePanelsProvider>
+                <OpenGestureProbe />
+              </MobilePanelsProvider>
+            </ShellLayoutProvider>
+          </ViewportContext.Provider>
+        </PointerCapabilitiesProvider>,
+      );
+    });
+  }
+
+  function dispatchTouchDown(gesture: PanGesture, absoluteY: number): boolean {
+    let failed = false;
+    const stateManager = {
+      begin: () => {},
+      activate: () => {},
+      end: () => {},
+      fail: () => {
+        failed = true;
+      },
+    } as GestureStateManagerType;
+    const touchEvent = {
+      pointerType: PointerType.TOUCH,
+      numberOfTouches: 1,
+      changedTouches: [{ id: 1, x: 40, y: absoluteY, absoluteX: 40, absoluteY }],
+      allTouches: [{ id: 1, x: 40, y: absoluteY, absoluteX: 40, absoluteY }],
+    } as unknown as GestureTouchEvent;
+    gesture.handlers.onTouchesDown?.(touchEvent, stateManager);
+    return failed;
+  }
+
+  try {
+    usePanelStore.setState({ mobilePanel: { target: "agent", revision: 0 } });
+    (Platform as { OS: string }).OS = "ios";
+    await renderProbe();
+
+    // Inside bottom 34pt home indicator (874 - 34 = 840) -> both open gestures fail immediately.
+    expect(dispatchTouchDown(openLeft!, 858)).toBe(true);
+    expect(dispatchTouchDown(openRight!, 858)).toBe(true);
+    // Above bottom home indicator -> both open gestures accept the touch.
+    expect(dispatchTouchDown(openLeft!, 400)).toBe(false);
+    expect(dispatchTouchDown(openRight!, 400)).toBe(false);
+
+    // Non-iOS platforms do not exclude the bottom safe-area strip.
+    (Platform as { OS: string }).OS = "android";
+    await renderProbe();
+    expect(dispatchTouchDown(openLeft!, 858)).toBe(false);
+    expect(dispatchTouchDown(openRight!, 858)).toBe(false);
+  } finally {
+    (Platform as { OS: string }).OS = originalOS;
     await act(async () => root.unmount());
     host.remove();
     usePanelStore.setState(initial, true);
