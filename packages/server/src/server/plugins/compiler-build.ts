@@ -401,7 +401,8 @@ async function compileTarget(entryPath: string, target: PluginBuildTarget): Prom
   checkSharedDependencies(result.metafile.inputs, pluginDirectory);
   const output = result.outputFiles[0]?.text;
   if (!output) throw new Error(`Plugin ${target} compilation produced no output`);
-  return wrapCommonJsBundle(target === "client" ? await prepareClientBundle(output) : output);
+  if (target === "server") return wrapCommonJsBundle(output);
+  return wrapCommonJsBundle(await prepareClientBundle(output));
 }
 
 export async function compilePlugin(entryPaths: {
