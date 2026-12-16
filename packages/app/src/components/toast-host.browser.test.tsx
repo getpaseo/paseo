@@ -5,10 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TOAST_FADE_MS,
   ToastViewport,
+  useRegisterAppShellToastChrome,
   useToastHost,
   type ToastApi,
   type ToastState,
 } from "@/components/toast-host";
+import { SidebarToastRegion, SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
+import { ToastProvider, useToast } from "@/contexts/toast-context";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -336,6 +339,184 @@ describe("ToastViewport", () => {
       expect(frame.top).toBeCloseTo(rectBefore.top, 0);
     }
     expect(document.querySelector('[data-testid="app-shell-toast"]')).toBeNull();
+  });
+
+  it("clears desktop workspace chrome top/left/right insets when registered and resets on unmount", async () => {
+    let api: ToastApi | null = null;
+    let setChromeActive: ((active: boolean) => void) | null = null;
+    function ChromeHost() {
+      const host = useToastHost();
+      const [active, setActive] = useState(false);
+      api = host.api;
+      setChromeActive = setActive;
+      useRegisterAppShellToastChrome(active, { topExtra: 38, left: 260, right: 0 });
+      return <ToastViewport toast={host.toast} onDismiss={host.dismiss} placement="app-shell" />;
+    }
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() =>
+      root?.render(
+        <SafeAreaProvider>
+          <ChromeHost />
+        </SafeAreaProvider>,
+      ),
+    );
+    if (!api || !setChromeActive) throw new Error("Chrome host did not render");
+
+    act(() => {
+      api!.show("Agent archived", { durationMs: null, testID: "chrome-toast" });
+    });
+    const alert = document.querySelector<HTMLElement>('[data-testid="chrome-toast"]');
+    const slot = alert?.parentElement?.parentElement as HTMLElement | null;
+    if (!alert || !slot) throw new Error("Chrome toast is not mounted");
+    const defaultTop = alert.getBoundingClientRect().top;
+    const defaultLeft = Number.parseFloat(getComputedStyle(slot).left);
+
+    act(() => {
+      setChromeActive!(true);
+    });
+    const clearedRect = alert.getBoundingClientRect();
+    expect(clearedRect.top - defaultTop).toBe(42);
+    expect(Number.parseFloat(getComputedStyle(slot).left) - defaultLeft).toBe(260);
+
+    act(() => {
+      setChromeActive!(false);
+    });
+    expect(alert.getBoundingClientRect().top).toBe(defaultTop);
+    expect(Number.parseFloat(getComputedStyle(slot).left)).toBe(defaultLeft);
+  });
+
+  it("updates a toast in place with the same updateKey without resetting its dismiss timer", () => {
+    vi.useFakeTimers();
+    const { api: toast } = mountToastHost();
+    const updateKey = {};
+    let dismissCount = 0;
+
+    act(() => {
+      toast.show("Workspace archived", {
+        durationMs: 6000,
+        updateKey,
+        onDismiss: () => {
+          dismissCount += 1;
+        },
+      });
+    });
+    act(() => {
+      vi.advanceTimersByTime(4000);
+    });
+    expect(shownMessage()).toBe("Workspace archived");
+    expect(dismissCount).toBe(0);
+
+    // Updating in place with the same updateKey updates copy without resetting the 6s timer.
+    act(() => {
+      toast.show("Workspace archived. Folder left behind", {
+        variant: "warning",
+        durationMs: 6000,
+        updateKey,
+        onDismiss: () => {
+          dismissCount += 1;
+        },
+      });
+    });
+    expect(shownMessage()).toBe("Workspace archived. Folder left behind");
+    expect(dismissCount).toBe(0);
+
+    // Only the remaining 2000ms elapses before the toast dismisses.
+    act(() => {
+      vi.advanceTimersByTime(1999);
+    });
+    expect(dismissCount).toBe(0);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(dismissCount).toBe(1);
+  });
+
+  it("reports replaced vs dismissed onDismiss reasons and fires whenIdle once the host clears", () => {
+    vi.useFakeTimers();
+    const { api: toast } = mountToastHost();
+    const reasons: Array<string | undefined> = [];
+    let idleRan = false;
+    const showQueuedWarning = () => {
+      idleRan = true;
+      toast.show("Queued folder warning", { variant: "warning", durationMs: 5000 });
+    };
+    const handleUndoDismiss = (reason?: string) => {
+      reasons.push(reason);
+      if (reason === "replaced") {
+        toast.whenIdle?.(showQueuedWarning);
+      }
+    };
+
+    act(() => {
+      toast.show("Undo toast", {
+        durationMs: 6000,
+        onDismiss: handleUndoDismiss,
+      });
+    });
+
+    // Replacing with an error toast must NOT run whenIdle immediately or hide the error.
+    act(() => {
+      toast.error("Host disconnected");
+    });
+    expect(reasons).toEqual(["replaced"]);
+    expect(idleRan).toBe(false);
+    expect(shownMessage()).toBe("Host disconnected");
+
+    // Once the 3200ms error toast times out, whenIdle runs and shows the queued warning.
+    act(() => {
+      vi.advanceTimersByTime(3200);
+    });
+    expect(idleRan).toBe(true);
+    expect(shownMessage()).toBe("Queued folder warning");
+  });
+
+  it("forwards whenIdle through SidebarToastRegion so queued warnings appear after a replacing error clears", () => {
+    vi.useFakeTimers();
+    let sidebarApi: ToastApi | null = null;
+    function CaptureSidebarToast() {
+      sidebarApi = useToast();
+      return null;
+    }
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root?.render(
+        <SafeAreaProvider>
+          <ToastProvider>
+            <SidebarToastRegion active>
+              <SidebarToastStage>
+                <CaptureSidebarToast />
+              </SidebarToastStage>
+            </SidebarToastRegion>
+          </ToastProvider>
+        </SafeAreaProvider>,
+      );
+    });
+    const toast = sidebarApi!;
+    const showWarning = () => {
+      toast.show("Sidebar folder warning", { variant: "warning", durationMs: 5000 });
+    };
+    const handleUndoDismiss = (reason?: string) => {
+      if (reason === "replaced") {
+        toast.whenIdle?.(showWarning);
+      }
+    };
+
+    act(() => {
+      toast.show("Sidebar undo", { durationMs: 6000, onDismiss: handleUndoDismiss });
+    });
+    act(() => {
+      toast.error("Sidebar failure");
+    });
+    expect(shownMessage()).toBe("Sidebar failure");
+
+    act(() => {
+      vi.advanceTimersByTime(3200);
+    });
+    expect(shownMessage()).toBe("Sidebar folder warning");
   });
 });
 

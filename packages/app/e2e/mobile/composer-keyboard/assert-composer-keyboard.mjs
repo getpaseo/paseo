@@ -257,12 +257,31 @@ if (command === "stream-moved") {
   if (text.trimEnd() !== expected.trimEnd()) {
     throw new Error(`Composer text ${JSON.stringify(text)}, expected ${JSON.stringify(expected)}`);
   }
+} else if (command === "first-line") {
+  const [appId] = args;
+  let dump = "";
+  for await (const chunk of process.stdin) dump += chunk;
+  const anchor = dump
+    .split("\n")
+    .findLast(
+      (line) => line.includes(`fingerprint=${appId}/`) && line.includes("mSelection=11,11"),
+    );
+  // The caret starts the second line after ALPHAALPHA and Enter.
+  const matrix = anchor
+    ?.match(/mMatrix=\[([^\]]+)\]/)?.[1]
+    .split(",")
+    .map(Number);
+  const height = Number(anchor?.match(/mInsertionMarkerTop=([\d.]+)/)?.[1]);
+  if (!matrix || !Number.isFinite(matrix[5]) || !(height > 0)) {
+    throw new Error("Missing two-line Gboard cursor bounds");
+  }
+  process.stdout.write(`${Math.round(matrix[5])} ${Math.round(height)}\n`);
 } else if (command === "same-region") {
   const [firstPath, secondPath, topArgument, heightArgument, failureMessage] = args;
   const crop = {
     left: 0,
     top: Number(topArgument),
-    width: 1080,
+    width: (await sharp(firstPath).metadata()).width,
     height: Number(heightArgument),
   };
   const [first, second] = await Promise.all([

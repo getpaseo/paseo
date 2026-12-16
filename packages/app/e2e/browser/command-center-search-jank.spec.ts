@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
-import { createIdleAgent } from "../support/helpers/archive-tab";
+import { createIdleAgent, createMockIdleAgent } from "../support/helpers/archive-tab";
 import {
   openCommandCenter,
   selectCommandCenterTab,
@@ -122,23 +122,20 @@ test.describe("Command Center search jank-free QA", () => {
         title: "Clean up old plans",
       });
 
-      // Two agents: the older one matches "billing" so only the server search discovers it
-      // (unqueried warm-200 replies include only the latest agent).
+      // Only the oldest agent matches "billing", and 50 newer ones push it out of the row the
+      // host's archive head carries. The head is cut, so only the host's search finds it.
       const deepArchived = await seedWorkspace({
         repoPrefix: "cc-qa-deep-",
         title: "Ledger sync",
       });
       seeded.push(deepArchived);
-      await createIdleAgent(deepArchived.client, {
-        cwd: deepArchived.repoPath,
-        workspaceId: deepArchived.workspaceId,
-        title: "Audit billing ledger",
-      });
-      await createIdleAgent(deepArchived.client, {
-        cwd: deepArchived.repoPath,
-        workspaceId: deepArchived.workspaceId,
-        title: "Sync weekly totals",
-      });
+      const deep = { cwd: deepArchived.repoPath, workspaceId: deepArchived.workspaceId };
+      await createIdleAgent(deepArchived.client, { ...deep, title: "Audit billing ledger" });
+      await Promise.all(
+        Array.from({ length: 50 }, (_, index) =>
+          createMockIdleAgent(deepArchived.client, { ...deep, title: `Weekly totals ${index}` }),
+        ),
+      );
 
       // Archive deep first, warm second so warm is most recently archived.
       expect(
@@ -164,7 +161,7 @@ test.describe("Command Center search jank-free QA", () => {
         const desktopPanel = await openCommandCenter(page);
         await selectCommandCenterTab(desktopPanel, "Workspaces");
         await expect(desktopPanel.getByTestId(activeTestId)).toBeVisible({ timeout: 30_000 });
-        // Give the warm-200 slice a moment to settle on open before typing.
+        // Give the archive head a moment to settle on open before typing.
         await page.waitForTimeout(300);
 
         archiveGate.hold();

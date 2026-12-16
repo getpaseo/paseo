@@ -61,7 +61,8 @@ for the lifetime of a draft and reuses the first message ID after failures.
 
 The daemon journals the assigned agent ID before creation. Concurrent retries share one operation,
 and a retry after a lost acknowledgement or restart returns the durable agent without creating a
-workspace or starting a turn. Deleting that agent does not make its old creation key reusable.
+workspace or starting a turn. When a stop, such as a daemon shutdown, interrupts a creation without
+an initial prompt after the agent was saved, the retry returns that agent as the result. Deleting that agent does not make its old creation key reusable.
 Confirmed message delivery is also journaled, so retrying its message ID does not submit it again.
 A direct send (one without `sourceAgentId`) rejected before its prompt is handed to a run, for
 example because the agent could not be loaded or the requested mode could not be set, leaves no

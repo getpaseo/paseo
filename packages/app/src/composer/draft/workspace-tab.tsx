@@ -40,10 +40,8 @@ import {
 } from "@/attachments/workspace-attachments-store";
 import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
-import {
-  buildWorkspaceTabPersistenceKey,
-  type WorkspaceDraftTabSetup,
-} from "@/workspace-tabs/model";
+import type { WorkspaceDraftTabSetup } from "@/workspace-tabs/model";
+import type { WorkspaceRef } from "@/workspace/ref";
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
 import { draftCreationKey } from "@/composer/draft/creation-key";
@@ -287,8 +285,7 @@ function buildDraftInitialValues(input: {
 }
 
 interface WorkspaceDraftComposerProps {
-  serverId: string;
-  workspaceId: string;
+  workspace: WorkspaceRef;
   tabId: string;
   draftId: string;
   initialSetup?: WorkspaceDraftTabSetup;
@@ -313,8 +310,7 @@ function resolveImportPillPress(
  * the timeline from the create-flow store while the agent is created.
  */
 export function WorkspaceDraftComposer({
-  serverId,
-  workspaceId,
+  workspace,
   tabId,
   draftId,
   initialSetup = undefined,
@@ -323,6 +319,7 @@ export function WorkspaceDraftComposer({
   onCreated,
   onOpenImportSheet,
 }: WorkspaceDraftComposerProps) {
+  const { serverId, workspaceId } = workspace;
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
@@ -422,11 +419,11 @@ export function WorkspaceDraftComposer({
       }
       openWorkspaceChanges({
         isCompact: isCompactFormFactor,
-        workspaceKey: buildWorkspaceTabPersistenceKey({ serverId, workspaceId: workspaceId ?? "" }),
+        workspaceKey: workspace.key,
         preferences: openInSidePane,
       });
     },
-    [isCompactFormFactor, openInSidePane, serverId, workspaceId],
+    [isCompactFormFactor, openInSidePane, workspace.key],
   );
 
   const { formErrorMessage, isSubmitting, handleCreateFromInput, continueCreateFromAttempt } =
@@ -506,7 +503,7 @@ export function WorkspaceDraftComposer({
     if (!isReadyForPendingAutoSubmit) {
       return;
     }
-    const submitKey = `${serverId}:${workspaceId}:${draftId}`;
+    const submitKey = `${workspace.key}:${draftId}`;
     if (autoSubmitKeyRef.current === submitKey) {
       return;
     }
@@ -546,6 +543,7 @@ export function WorkspaceDraftComposer({
     serverId,
     setDraftAttachments,
     replaceDraftText,
+    workspace.key,
     workspaceId,
   ]);
 

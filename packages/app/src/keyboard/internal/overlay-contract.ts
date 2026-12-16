@@ -20,6 +20,12 @@ export interface OverlayRegistration {
    * such as a hover card or select mode.
    */
   manageFocus?: boolean;
+  /**
+   * Where focus lands when an overlay that manages focus opens. Defaults to `first-control`.
+   * Pass `container` for an overlay that opens without the user asking: keys typed for the screen
+   * beneath then reach the overlay itself, not a button in it, and Tab still enters it.
+   */
+  initialFocus?: "first-control" | "container";
   /** The action scope name the overlay covers the app with, such as `paseo/dialog`. */
   name?: string;
 }

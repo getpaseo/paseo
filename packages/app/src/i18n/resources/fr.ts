@@ -1,4 +1,5 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const fr: TranslationResources = {
@@ -108,12 +109,17 @@ export const fr: TranslationResources = {
       workspaces: "Espaces de travail",
       recentWorkspaces: "Espaces de travail récents",
       archivedWorkspaces: "Espaces de travail archivés",
+      moreArchivedAgents: "Plus d’agents archivés",
+      moreArchivedWorkspaces: "Plus d’espaces de travail archivés",
+      recentlyArchived: "Archivés récemment",
+      showAllArchived: "Afficher toutes les archives",
+      showAllArchivedAgents: "Afficher tous les agents archivés",
       archivedPlaceholder: "Rechercher dans les archives...",
-      archivedCut: "{{count}} plus récents affichés. Tapez pour chercher.",
-      archivedMatchesCut: "{{count}} résultats récents affichés. Précisez.",
+      noArchivedWorkspaces: "Aucun espace de travail archivé",
       tabs: {
         all: "Tout",
         workspaces: "Espaces de travail",
+        archived: "Archivés",
         actions: "Actions",
       },
       newAgent: "Nouvel agent",
@@ -228,6 +234,9 @@ export const fr: TranslationResources = {
       removeBrowserElement: "Retirer l’élément de navigateur joint",
       openReview: "Ouvrir la revue jointe",
       removeReview: "Retirer la revue jointe",
+      kindImage_one: "{{count}} image",
+      kindImage_other: "{{count}} images",
+      untitledImage: "Image",
     },
     errors: {
       removePluginCommandAttachments: "Retirez les pièces jointes pour exécuter /{{command}}.",
@@ -347,7 +356,6 @@ export const fr: TranslationResources = {
   },
   archivedAgents: {
     title: "Agents archivés",
-    placeholder: "Rechercher des agents archivés...",
     empty: "Aucun agent archivé",
     showAll: "Tout afficher",
     loading: "Chargement...",
@@ -803,6 +811,7 @@ export const fr: TranslationResources = {
         preparingTerminal: "Préparation de l’onglet de terminal…",
         preparingTerminalTooltip: "Préparation du terminal…",
         newBrowser: "Nouveau navigateur",
+        reopenClosedTab: "Rouvrir l’onglet fermé",
         maximizePane: "Agrandir le panneau",
         restorePane: "Restaurer le panneau",
         closePane: "Fermer le panneau",
@@ -835,6 +844,9 @@ export const fr: TranslationResources = {
           "Agent rechargé, mais l’historique du fournisseur ne correspond pas à cette conversation, il n’a donc pas été synchronisé",
         failedToReloadAgent: "Impossible de recharger l’agent",
         failedToCloseAgent: "Impossible de fermer l’agent",
+        agentArchived: "Agent archivé",
+        agentsArchivedCount: "{{count}} agents archivés",
+        undoArchive: "Annuler",
       },
       confirmations: {
         unsavedTitle: "Modifications non enregistrées",
@@ -924,14 +936,10 @@ export const fr: TranslationResources = {
         openUrl: "Ouvrir l’URL du tunnel",
         copyUrl: "Copier l’URL du tunnel",
         stop: "Arrêter le tunnel",
-        loadingProviders: "Vérification des fournisseurs de tunnel...",
-        noProviders: "Aucun fournisseur de tunnel disponible.",
         providersLoadFailed: "Impossible de charger les fournisseurs de tunnel.",
-        retry: "Réessayer",
         openFailed: "Impossible d’ouvrir le tunnel pour {{scriptName}}",
         stopFailed: "Impossible d’arrêter le tunnel pour {{scriptName}}",
         errorFallback: "Échec du tunnel.",
-        unavailable: "Indisponible",
       },
       states: {
         exitCode: "sortie {{code}}",
@@ -1097,6 +1105,18 @@ export const fr: TranslationResources = {
           deletedLines: "{{count}} lignes supprimées",
           unpushedCommit: "{{count}} commit non poussé",
           unpushedCommits: "{{count}} commits non poussés",
+          runningAgent:
+            "{{count}} agent en cours sera arrêté (Annuler ne peut pas reprendre un tour arrêté)",
+          runningAgents:
+            "{{count}} agents en cours seront arrêtés (Annuler ne peut pas reprendre un tour arrêté)",
+          uncommittedFileDeleted: "{{count}} fichier non commité sera définitivement supprimé",
+          uncommittedFilesDeleted:
+            "{{count}} fichiers non commités seront définitivement supprimés",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "{{count}} élément du dossier sera définitivement supprimé",
+          folderItemsDeleted: "{{count}} éléments du dossier seront définitivement supprimés",
+          checkFailed: "Impossible de vérifier cet espace de travail : {{message}}",
+          pluginWarning: "{{plugin}} : {{warning}}",
         },
       },
       diff: {
@@ -1421,6 +1441,10 @@ export const fr: TranslationResources = {
     pinned: {
       title: "Épinglés",
     },
+    noProject: {
+      title: "Sans projet",
+      createWorkspace: "Créer un espace de travail sans projet",
+    },
     plugins: {
       title: "Plugins",
     },
@@ -1476,7 +1500,24 @@ export const fr: TranslationResources = {
       confirmations: {
         removeTitle: "Retirer le projet ?",
         removeMessage:
-          "Retirer « {{projectName}} » de la barre latérale ?\n\nLes fichiers sur le disque ne seront pas modifiés.",
+          "Retirer « {{projectName}} » ?\n\nCela retirera le projet de Paseo. Les fichiers sur le disque ne seront pas modifiés.",
+        removeMessageWithWorkspaces:
+          "Retirer « {{projectName}} » ?\n\nCela archivera {{workspaces}} et fermera les terminaux. Les fichiers sur le disque ne seront pas modifiés.",
+        removeMessageWithAgents:
+          "Retirer « {{projectName}} » ?\n\nCela archivera {{workspaces}} et {{agents}}, et fermera les terminaux. Les fichiers sur le disque ne seront pas modifiés.",
+        removeMessageWithRunningAgents:
+          "Retirer « {{projectName}} » ?\n\nCela archivera {{workspaces}} et arrêtera {{runningAgents}} (en archivant {{agents}} et en fermant les terminaux). Les fichiers sur le disque ne seront pas modifiés.",
+        removeMessageDisposingWorktrees:
+          "Retirer « {{projectName}} » ?\n\nCela archivera {{workspaces}}, fermera les terminaux et supprimera les worktrees Paseo. Votre dossier de projet ne sera pas modifié.",
+        removeMessageDisposingWorktreesWithAgents:
+          "Retirer « {{projectName}} » ?\n\nCela archivera {{workspaces}} et {{agents}}, fermera les terminaux et supprimera les worktrees Paseo. Votre dossier de projet ne sera pas modifié.",
+        removeMessageWithWarnings: "Retirer « {{projectName}} » ?\n\n{{warnings}}",
+        workspaceCount_one: "{{count}} espace de travail",
+        workspaceCount_other: "{{count}} espaces de travail",
+        agentCount_one: "{{count}} agent",
+        agentCount_other: "{{count}} agents",
+        runningAgentCount_one: "{{count}} agent en cours",
+        runningAgentCount_other: "{{count}} agents en cours",
         removeConfirm: "Retirer",
         cancel: "Annuler",
       },
@@ -1554,6 +1595,8 @@ export const fr: TranslationResources = {
         archivedCount: "{{count}} espaces de travail archivés",
         undoArchive: "Annuler",
         undoArchiveFailed: "Impossible d’annuler l’archivage",
+        archivedDirectoryLeftBehind:
+          "Espace de travail archivé. Son dossier est toujours sur le disque : {{path}}",
       },
     },
   },
@@ -1571,6 +1614,7 @@ export const fr: TranslationResources = {
       branch: "Branche",
       baseNotApplicable: "Non applicable",
       host: "Hôte",
+      noProject: "Sans projet",
     },
     titlePlaceholder: "Titre (facultatif)",
     errors: {
@@ -1582,6 +1626,7 @@ export const fr: TranslationResources = {
         "{{branch}} est extraite dans le répertoire du projet. Choisissez Répertoire du projet pour y travailler, ou créez une branche à partir d’elle.",
       branchInWorktree:
         "{{branch}} est extraite dans {{path}}. Choisissez ce worktree dans Worktree existant, ou créez une branche à partir d’elle.",
+      noProjectUnsupported: "Mettez à jour l’hôte pour démarrer un espace de travail sans projet.",
     },
     tooltips: {
       project: "Choisir le projet",
@@ -2571,7 +2616,6 @@ export const fr: TranslationResources = {
   },
   turnSummary: {
     details: "Voir les détails du tour",
-    working: "En cours",
     sentBy: "Envoyé par {{name}}",
     showMore: "Afficher plus",
     showLess: "Afficher moins",
@@ -3116,10 +3160,18 @@ export const fr: TranslationResources = {
       versionDiffers: "Version différente de celle de cet appareil",
       releaseChannel: {
         label: "Canal de publication",
-        description:
-          "Passez à la Bêta pour recevoir les mises à jour plus tôt et contribuer à les façonner",
+        description: "Des builds Nightly sont disponibles les jours où main change",
+        nightlyDescription:
+          "Compilée depuis main les jours où elle change. Des choses peuvent casser.",
+        leavingNightly: "Cette Nightly reste installée jusqu'à ce que Stable la rattrape",
         stable: "Stable",
-        beta: "Bêta",
+        nightly: "Nightly",
+        reportIssue: "Signaler un problème",
+        viewChanges: "Voir les modifications",
+        confirmTitle: "Passer à Nightly ?",
+        confirmMessage:
+          "Une nouvelle Nightly est compilée depuis main les jours où elle change. Des choses peuvent casser. Choisissez Stable si vous comptez sur Paseo au quotidien.",
+        confirmLabel: "Utiliser Nightly",
       },
       autoUpdate: {
         label: "Mises à jour automatiques",
@@ -3278,6 +3330,7 @@ export const fr: TranslationResources = {
         archiveWorkspace: "Archiver l’espace de travail",
         newTab: "Nouvel onglet",
         closeCurrentTab: "Fermer l’onglet actuel",
+        reopenClosedTab: "Rouvrir l’onglet fermé",
         jumpToWorkspace: "Aller à l’espace de travail",
         switchRecentWorkspace: "Basculer vers un espace de travail récent",
         switchRecentWorkspaceReverse: "Basculer vers un espace de travail récent (sens inverse)",
@@ -3300,6 +3353,7 @@ export const fr: TranslationResources = {
         newTerminal: "Nouveau terminal",
         searchFiles: "Rechercher des fichiers",
         toggleCommandCenter: "Afficher/masquer la palette de commandes",
+        showArchived: "Afficher les archives",
         showKeyboardShortcuts: "Afficher les raccourcis clavier",
         toggleLeftSidebar: "Afficher/masquer la barre latérale gauche",
         toggleRightSidebar: "Afficher/masquer la barre latérale de l’explorateur",
@@ -3932,4 +3986,11 @@ export const fr: TranslationResources = {
       cancel: "annuler",
     },
   },
+  tunnels: {
+    unavailable: "Indisponible",
+    loadingProviders: "Vérification des fournisseurs de tunnel...",
+    noProviders: "Aucun fournisseur de tunnel disponible.",
+    retry: "Réessayer",
+  },
+  mcpServer: mcpServer.fr,
 };

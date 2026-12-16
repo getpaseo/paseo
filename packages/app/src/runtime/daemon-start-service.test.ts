@@ -9,6 +9,7 @@ interface RecordedUpsert {
   listenAddress: string;
   serverId: string;
   hostname: string | null;
+  prefer?: boolean;
 }
 
 function createFakeStore(hosts: HostProfile[] = []): {
@@ -409,6 +410,86 @@ describe("upsertDesktopDaemonConnection", () => {
     ]);
   });
 
+  it("adds and prefers the owner socket on an upgraded local daemon profile", async () => {
+    const legacyDirectHost: HostProfile = {
+      ...makeRelayOnlyHost("srv_desktop"),
+      connections: [
+        {
+          id: "direct:127.0.0.1:6767",
+          type: "directTcp",
+          endpoint: "127.0.0.1:6767",
+          useTls: false,
+        },
+      ],
+      preferredConnectionId: "direct:127.0.0.1:6767",
+    };
+    const fake = createFakeStore([legacyDirectHost]);
+    await upsertDesktopDaemonConnection(
+      fake.store,
+      makeStatus({ ownerEndpoint: "/tmp/owner.sock" }),
+    );
+    expect(fake.upserts).toEqual([
+      {
+        listenAddress: "/tmp/owner.sock",
+        serverId: "srv_desktop",
+        hostname: "desktop",
+        prefer: true,
+      },
+    ]);
+  });
+
+  it("switches preference to the owner socket even if it was already saved as a non-preferred connection", async () => {
+    const unpreferredOwnerHost: HostProfile = {
+      ...makeRelayOnlyHost("srv_desktop"),
+      connections: [
+        {
+          id: "direct:127.0.0.1:6767",
+          type: "directTcp",
+          endpoint: "127.0.0.1:6767",
+          useTls: false,
+        },
+        {
+          id: "socket:/tmp/owner.sock",
+          type: "directSocket",
+          path: "/tmp/owner.sock",
+        },
+      ],
+      preferredConnectionId: "direct:127.0.0.1:6767",
+    };
+    const fake = createFakeStore([unpreferredOwnerHost]);
+    await upsertDesktopDaemonConnection(
+      fake.store,
+      makeStatus({ ownerEndpoint: "/tmp/owner.sock" }),
+    );
+    expect(fake.upserts).toEqual([
+      {
+        listenAddress: "/tmp/owner.sock",
+        serverId: "srv_desktop",
+        hostname: "desktop",
+        prefer: true,
+      },
+    ]);
+  });
+
+  it("skips upsert when the owner socket is already saved and preferred", async () => {
+    const preferredOwnerHost: HostProfile = {
+      ...makeRelayOnlyHost("srv_desktop"),
+      connections: [
+        {
+          id: "socket:/tmp/owner.sock",
+          type: "directSocket",
+          path: "/tmp/owner.sock",
+        },
+      ],
+      preferredConnectionId: "socket:/tmp/owner.sock",
+    };
+    const fake = createFakeStore([preferredOwnerHost]);
+    await upsertDesktopDaemonConnection(
+      fake.store,
+      makeStatus({ ownerEndpoint: "/tmp/owner.sock" }),
+    );
+    expect(fake.upserts).toEqual([]);
+  });
   it("does not add localhost when desktop bootstrap finds its server id already registered", async () => {
     const fake = createFakeStore([makeRelayOnlyHost("srv_desktop")]);
 

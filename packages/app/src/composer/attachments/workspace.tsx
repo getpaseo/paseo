@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   ComposerAttachment,
@@ -6,7 +6,6 @@ import type {
   WorkspaceComposerAttachment,
 } from "@/attachments/types";
 import { getWorkspaceAttachmentPillContent } from "@/attachments/attachment-pill-content";
-import { AttachmentLabel, AttachmentPill } from "@/components/attachment-pill";
 import {
   isWorkspaceAttachment,
   isPullRequestContextAttachment,
@@ -88,16 +87,6 @@ function getPillTestID(attachment: WorkspaceComposerAttachment): string {
     return "composer-chat-history-attachment-pill";
   }
   return "composer-review-attachment-pill";
-}
-
-function renderPill(args: RenderWorkspaceAttachmentPillArgs): ReactElement {
-  return (
-    <WorkspaceAttachmentPill
-      key={`workspace:${getAttachmentKey(args.attachment)}`}
-      {...args}
-      attachment={args.attachment}
-    />
-  );
 }
 
 function useWorkspaceAttachmentBinding({
@@ -231,53 +220,22 @@ function useWorkspaceAttachmentBinding({
   };
 }
 
-interface RenderWorkspaceAttachmentPillArgs {
-  attachment: WorkspaceComposerAttachment;
-  index: number;
-  disabled: boolean;
-  onOpen: (attachment: ComposerAttachment) => void;
-  onRemove: (index: number) => void;
-}
-
-interface WorkspaceAttachmentPillProps extends Omit<
-  RenderWorkspaceAttachmentPillArgs,
-  "attachment"
-> {
-  attachment: WorkspaceComposerAttachment;
-}
-
-function WorkspaceAttachmentPill({
-  attachment,
-  index,
-  disabled,
-  onOpen,
-  onRemove,
-}: WorkspaceAttachmentPillProps) {
-  const { t } = useTranslation();
-  const content = getWorkspaceAttachmentPillContent(attachment, t);
-  const handleOpen = useCallback(() => {
-    onOpen(attachment);
-  }, [onOpen, attachment]);
-  const handleRemove = useCallback(() => {
-    onRemove(index);
-  }, [onRemove, index]);
-  return (
-    <AttachmentPill
-      testID={getPillTestID(attachment)}
-      onOpen={handleOpen}
-      onRemove={handleRemove}
-      openAccessibilityLabel={getOpenAccessibilityLabel(attachment, t)}
-      removeAccessibilityLabel={getRemoveAccessibilityLabel(attachment, t)}
-      disabled={disabled}
-    >
-      <AttachmentLabel icon={content.icon} title={content.title} subtitle={content.subtitle} />
-    </AttachmentPill>
-  );
+/** What a workspace attachment shows and says, in the terms every view of it shares. */
+function describeWorkspaceAttachment(
+  attachment: WorkspaceComposerAttachment,
+  t: ReturnType<typeof useTranslation>["t"],
+) {
+  return {
+    content: getWorkspaceAttachmentPillContent(attachment, t),
+    openLabel: getOpenAccessibilityLabel(attachment, t),
+    removeLabel: getRemoveAccessibilityLabel(attachment, t),
+    testID: getPillTestID(attachment),
+  };
 }
 
 export const composerWorkspaceAttachment = {
   is: isWorkspaceAttachment,
-  renderPill,
+  describe: describeWorkspaceAttachment,
   toSubmitAttachment: workspaceAttachmentToSubmitAttachment,
   userAttachmentsOnly,
   useBinding: useWorkspaceAttachmentBinding,

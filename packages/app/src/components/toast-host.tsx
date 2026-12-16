@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -54,6 +55,8 @@ export type ToastVariant = "default" | "info" | "success" | "warning" | "error";
  */
 export type ToastLayout = "default" | "action";
 
+export type ToastDismissReason = "dismissed" | "replaced";
+
 export interface ToastShowOptions {
   icon?: ReactNode;
   variant?: ToastVariant;
@@ -61,12 +64,18 @@ export interface ToastShowOptions {
   durationMs?: number | null;
   nativeAndroid?: boolean;
   testID?: string;
+  /**
+   * When the currently shown toast carries the same key, updates it in place (keeping its ID and
+   * dismiss timer without firing the previous `onDismiss`).
+   */
+  updateKey?: object;
   /** Runs once when this toast leaves the screen: timed out, dismissed, or replaced. */
-  onDismiss?: () => void;
+  onDismiss?: (reason?: ToastDismissReason) => void;
 }
 
 export interface ToastState {
   id: number;
+  updateKey?: object;
   content: ReactNode;
   nativeMessage: string | null;
   icon?: ReactNode;
@@ -74,7 +83,7 @@ export interface ToastState {
   layout?: ToastLayout;
   durationMs: number | null;
   testID?: string;
-  onDismiss?: () => void;
+  onDismiss?: (reason?: ToastDismissReason) => void;
 }
 
 /** Dismisses the toast it was returned for; a no-op once another toast replaced it. */
@@ -90,6 +99,8 @@ export interface ToastApi {
   show: (content: ReactNode, options?: ToastShowOptions) => DismissToast;
   copied: (label?: string) => void;
   error: (message: string) => void;
+  /** Runs `callback` immediately when no toast is shown, or once the current toast clears. */
+  whenIdle?: (callback: () => void) => void;
 }
 
 type ToastViewportPlacement = "app-shell" | "panel" | "sidebar";
@@ -101,6 +112,88 @@ const TOAST_MAX_WIDTH = 480;
 export const TOAST_FADE_MS = 140;
 const SIDEBAR_TOAST_INSET = SPACING[2];
 const ACTION_TOAST_INSET = SPACING[1.5];
+
+export interface AppShellToastChrome {
+  topExtra: number;
+  left: number;
+  right: number;
+}
+
+const ZERO_APP_SHELL_CHROME: AppShellToastChrome = { topExtra: 0, left: 0, right: 0 };
+const appShellChromeEntries: Array<{ id: symbol; chrome: AppShellToastChrome }> = [];
+const appShellChromeListeners = new Set<() => void>();
+
+function notifyAppShellChromeListeners() {
+  for (const listener of appShellChromeListeners) listener();
+}
+
+function subscribeAppShellChrome(listener: () => void) {
+  appShellChromeListeners.add(listener);
+  return () => {
+    appShellChromeListeners.delete(listener);
+  };
+}
+
+function getActiveAppShellChrome(): AppShellToastChrome {
+  return appShellChromeEntries.at(-1)?.chrome ?? ZERO_APP_SHELL_CHROME;
+}
+
+function upsertAppShellChrome(id: symbol, chrome: AppShellToastChrome): void {
+  const existingIndex = appShellChromeEntries.findIndex((entry) => entry.id === id);
+  if (existingIndex >= 0) {
+    const previous = appShellChromeEntries[existingIndex]!.chrome;
+    if (
+      previous.topExtra === chrome.topExtra &&
+      previous.left === chrome.left &&
+      previous.right === chrome.right
+    ) {
+      return;
+    }
+    appShellChromeEntries[existingIndex] = { id, chrome };
+  } else {
+    appShellChromeEntries.push({ id, chrome });
+  }
+  notifyAppShellChromeListeners();
+}
+
+function removeAppShellChrome(id: symbol): void {
+  const index = appShellChromeEntries.findIndex((entry) => entry.id === id);
+  if (index < 0) return;
+  appShellChromeEntries.splice(index, 1);
+  notifyAppShellChromeListeners();
+}
+
+/**
+ * Reports active desktop workspace chrome bounds (header/tab bar height and docked sidebars)
+ * so app-shell toasts clear the tab strip and center over the active workspace pane.
+ */
+export function useRegisterAppShellToastChrome(active: boolean, chrome: AppShellToastChrome): void {
+  const idRef = useRef<symbol | null>(null);
+  if (idRef.current === null) {
+    idRef.current = Symbol("app-shell-toast-chrome");
+  }
+  const { topExtra, left, right } = chrome;
+
+  useLayoutEffect(() => {
+    const id = idRef.current!;
+    if (!active) {
+      removeAppShellChrome(id);
+      return;
+    }
+    upsertAppShellChrome(id, { topExtra, left, right });
+    return () => {
+      removeAppShellChrome(id);
+    };
+  }, [active, left, right, topExtra]);
+}
+
+function useAppShellToastChrome(): AppShellToastChrome {
+  return useSyncExternalStore(
+    subscribeAppShellChrome,
+    getActiveAppShellChrome,
+    () => ZERO_APP_SHELL_CHROME,
+  );
+}
 const ACTION_TOAST_RADIUS = mapLayout(
   CONTROL_HEIGHTS.sm,
   (height) => height / 2 + ACTION_TOAST_INSET,
@@ -118,6 +211,14 @@ const successIcon = (theme: Theme) => ({ color: theme.colors.primary });
 const warningIcon = (theme: Theme) => ({ color: theme.colors.palette.amber[500] });
 const errorIcon = (theme: Theme) => ({ color: theme.colors.destructive });
 
+function isInPlaceToastUpdate(current: ToastState | null, updateKey: object | undefined): boolean {
+  return updateKey !== undefined && current !== null && current.updateKey === updateKey;
+}
+
+function resolveToastDuration(options?: ToastShowOptions): number | null {
+  return options?.durationMs === undefined ? DEFAULT_DURATION_MS : options.durationMs;
+}
+
 export function useToastHost(): {
   api: ToastApi;
   toast: ToastState | null;
@@ -126,14 +227,38 @@ export function useToastHost(): {
   const { t } = useTranslation();
   const [toast, setToastState] = useState<ToastState | null>(null);
   const toastRef = useRef<ToastState | null>(null);
+  const idleCallbacksRef = useRef<Array<() => void>>([]);
   const idRef = useRef(0);
 
-  const setToast = useCallback((next: ToastState | null) => {
-    const previous = toastRef.current;
-    if (previous === next) return;
-    toastRef.current = next;
-    setToastState(next);
-    previous?.onDismiss?.();
+  const flushIdleCallbacks = useCallback(() => {
+    if (toastRef.current !== null || idleCallbacksRef.current.length === 0) return;
+    for (const callback of idleCallbacksRef.current.splice(0)) {
+      callback();
+    }
+  }, []);
+
+  const setToast = useCallback(
+    (next: ToastState | null, options?: { notifyPreviousDismiss?: boolean }) => {
+      const previous = toastRef.current;
+      if (previous === next) return;
+      toastRef.current = next;
+      setToastState(next);
+      if (options?.notifyPreviousDismiss !== false) {
+        previous?.onDismiss?.(next === null ? "dismissed" : "replaced");
+      }
+      if (next === null) {
+        flushIdleCallbacks();
+      }
+    },
+    [flushIdleCallbacks],
+  );
+
+  const whenIdle = useCallback((callback: () => void) => {
+    if (toastRef.current === null) {
+      callback();
+      return;
+    }
+    idleCallbacksRef.current.push(callback);
   }, []);
 
   const dismiss = useCallback<DismissToastById>(
@@ -151,30 +276,32 @@ export function useToastHost(): {
       }
 
       const variant = options?.variant ?? "default";
-      const durationMs =
-        options?.durationMs === undefined ? DEFAULT_DURATION_MS : options.durationMs;
-      const nativeAndroid = options?.nativeAndroid ?? false;
+      const durationMs = resolveToastDuration(options);
 
-      if (Platform.OS === "android" && nativeAndroid && nativeMessage) {
+      if (Platform.OS === "android" && options?.nativeAndroid && nativeMessage) {
         const duration =
           durationMs !== null && durationMs <= 2500 ? ToastAndroid.SHORT : ToastAndroid.LONG;
         ToastAndroid.showWithGravity(nativeMessage, duration, ToastAndroid.TOP);
         return noopDismiss;
       }
 
-      idRef.current += 1;
-      const id = idRef.current;
-      setToast({
-        id,
-        content,
-        nativeMessage,
-        icon: options?.icon,
-        variant,
-        layout: options?.layout,
-        durationMs,
-        testID: options?.testID,
-        onDismiss: options?.onDismiss,
-      });
+      const inPlace = isInPlaceToastUpdate(toastRef.current, options?.updateKey);
+      const id = inPlace ? toastRef.current!.id : (idRef.current += 1);
+      setToast(
+        {
+          id,
+          updateKey: options?.updateKey,
+          content,
+          nativeMessage,
+          icon: options?.icon,
+          variant,
+          layout: options?.layout,
+          durationMs,
+          testID: options?.testID,
+          onDismiss: options?.onDismiss,
+        },
+        { notifyPreviousDismiss: !inPlace },
+      );
       return () => dismiss(id);
     },
     [dismiss, setToast],
@@ -189,8 +316,9 @@ export function useToastHost(): {
           icon: <ThemedCheckCircle size={18} uniProps={foregroundIcon} />,
         }),
       error: (message: string) => show(message, { variant: "error", durationMs: 3200 }),
+      whenIdle,
     }),
-    [show, t],
+    [show, t, whenIdle],
   );
 
   return { api, toast, dismiss };
@@ -279,17 +407,27 @@ export function ToastViewport({
   );
 
   const panelClearance = useFloatingHeaderOverlayClearance();
+  const appShellChrome = useAppShellToastChrome();
+  const activeChrome = placement === "app-shell" ? appShellChrome : ZERO_APP_SHELL_CHROME;
   const headerHeight = isMobile ? HEADER_INNER_HEIGHT_MOBILE : HEADER_INNER_HEIGHT;
   const headerTopPadding = isMobile ? HEADER_TOP_PADDING_MOBILE : 0;
   const topOffset =
-    placement === "app-shell" ? insets.top + headerTopPadding + headerHeight : panelClearance;
+    placement === "app-shell"
+      ? insets.top + headerTopPadding + headerHeight + activeChrome.topExtra
+      : panelClearance;
 
   const containerStyle = useMemo(
     () => [
       animatedStyles.container,
-      { top: topOffset + (placement === "app-shell" ? SPACING[2] : SPACING[3]) },
+      placement === "app-shell"
+        ? {
+            top: topOffset + (activeChrome.topExtra > 0 ? SPACING[3] : SPACING[2]),
+            left: SPACING[4] + activeChrome.left,
+            right: SPACING[4] + activeChrome.right,
+          }
+        : { top: topOffset + SPACING[3] },
     ],
-    [placement, topOffset],
+    [activeChrome.left, activeChrome.right, activeChrome.topExtra, placement, topOffset],
   );
 
   if (placement === "sidebar") {
