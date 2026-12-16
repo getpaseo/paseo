@@ -6,6 +6,7 @@ import { expect, onTestFinished, test } from "vitest";
 import {
   copyPiSessionFileWithCwd,
   listPiImportableSessions,
+  liveSessionLockPid,
   readPiImportSessionConfig,
 } from "./session-descriptor.js";
 
@@ -487,3 +488,84 @@ test.each(["Project plan", null])(
     ]);
   },
 );
+// ---------------------------------------------------------------- lux agent dir + session lock
+
+
+async function writeOneSession(root: string, id: string, cwd: string): Promise<string> {
+  const sessionsDir = path.join(root, "sessions", "project");
+  await mkdir(sessionsDir, { recursive: true });
+  const filePath = path.join(sessionsDir, `2026-06-09T00-00-00-000Z_${id}.jsonl`);
+  await writeFile(
+    filePath,
+    `${JSON.stringify({ type: "session", version: 3, id, timestamp: "2026-06-09T00:00:00.000Z", cwd })}\n` +
+      `${JSON.stringify({ type: "message", id: "m1", parentId: null, message: { role: "user", content: [{ type: "text", text: `hi ${id}` }] } })}\n`,
+    "utf8",
+  );
+  return filePath;
+}
+
+test("lists sessions from the lux agent dir as well as upstream pi's", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "paseo-pi-lux-home-"));
+  const luxRoot = path.join(home, ".lux", "agent");
+  const piRoot = path.join(home, ".pi", "agent");
+  const projectCwd = path.join(home, "project");
+  await writeOneSession(luxRoot, "lux-session", projectCwd);
+  await writeOneSession(piRoot, "pi-session", projectCwd);
+
+  const sessions = await listPiImportableSessions({
+    env: { LUX_CODING_AGENT_DIR: luxRoot, PI_CODING_AGENT_DIR: piRoot },
+    homeDir: home,
+  });
+
+  expect(sessions.map((s) => path.basename(s.providerHandleId)).sort()).toEqual([
+    "2026-06-09T00-00-00-000Z_lux-session.jsonl",
+    "2026-06-09T00-00-00-000Z_pi-session.jsonl",
+  ]);
+});
+
+test("skips a session whose lock is held by a live process", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "paseo-pi-lux-lock-"));
+  const luxRoot = path.join(home, ".lux", "agent");
+  const projectCwd = path.join(home, "project");
+  const free = await writeOneSession(luxRoot, "free", projectCwd);
+  const locked = await writeOneSession(luxRoot, "locked", projectCwd);
+  await writeFile(
+    `${locked}.lock`,
+    JSON.stringify({ pid: process.pid, startedAt: "2026-06-09T00:00:00.000Z" }),
+    "utf8",
+  );
+
+  const sessions = await listPiImportableSessions({
+    env: { LUX_CODING_AGENT_DIR: luxRoot },
+    homeDir: home,
+  });
+
+  expect(sessions.map((s) => s.providerHandleId)).toEqual([free]);
+});
+
+test("a stale lock (dead pid or bad json) does not hide the session", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "paseo-pi-lux-stale-"));
+  const luxRoot = path.join(home, ".lux", "agent");
+  const projectCwd = path.join(home, "project");
+  const deadLock = await writeOneSession(luxRoot, "dead-lock", projectCwd);
+  await writeFile(`${deadLock}.lock`, JSON.stringify({ pid: 999999 }), "utf8");
+  const badLock = await writeOneSession(luxRoot, "bad-lock", projectCwd);
+  await writeFile(`${badLock}.lock`, "not json", "utf8");
+
+  const sessions = await listPiImportableSessions({
+    env: { LUX_CODING_AGENT_DIR: luxRoot },
+    homeDir: home,
+  });
+
+  expect(sessions).toHaveLength(2);
+  expect(await liveSessionLockPid(deadLock)).toBeNull();
+  expect(await liveSessionLockPid(badLock)).toBeNull();
+});
+
+test("liveSessionLockPid reports the live writer's pid", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "paseo-pi-lux-pid-"));
+  const file = await writeOneSession(path.join(home, ".lux", "agent"), "one", home);
+  expect(await liveSessionLockPid(file)).toBeNull();
+  await writeFile(`${file}.lock`, JSON.stringify({ pid: process.pid }), "utf8");
+  expect(await liveSessionLockPid(file)).toBe(process.pid);
+});

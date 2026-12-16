@@ -103,6 +103,7 @@ import { revertPiConversation } from "./rewind.js";
 import {
   copyPiSessionFileWithCwd,
   listPiImportableSessions,
+  liveSessionLockPid,
   readPiImportSessionConfig,
 } from "./session-descriptor.js";
 import { modelDisplayLabel } from "../model-label.js";
@@ -725,7 +726,17 @@ async function resolveResumableSessionFile(input: {
   purpose: AgentResumeSessionOptions["purpose"];
   logger: Logger;
 }): Promise<SessionAdoptionResult> {
+  // Reading history is fine while someone else writes; resuming is not.
   if (input.purpose === "history") return { path: input.sessionFile, adopted: false };
+  // A transport layer (`lux acp` / `lux serve`) leaves a `.lock` while a process owns the session.
+  // Two writers on one append-only tree scramble the context — refuse instead of corrupting it.
+  const lockPid = await liveSessionLockPid(input.sessionFile);
+  if (lockPid !== null) {
+    throw new Error(
+      `Session is being written by another process (pid ${lockPid}): ${input.sessionFile}. ` +
+        "Close it there first, or send that session a message instead of resuming it.",
+    );
+  }
   return adoptSessionFile({
     sessionFile: input.sessionFile,
     cwd: input.cwd,

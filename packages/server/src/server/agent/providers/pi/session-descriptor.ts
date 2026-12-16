@@ -14,6 +14,15 @@ import { createRealpathAwarePathMatcher } from "../../../../utils/path.js";
 const PI_CONFIG_DIR_NAME = ".pi";
 const PI_AGENT_DIR_ENV = "PI_CODING_AGENT_DIR";
 const PI_SESSION_DIR_ENV = "PI_CODING_AGENT_SESSION_DIR";
+// A configured engine may be `lux` (a pi fork), whose agent dir is `.lux` —
+// its sessions are a separate store from `pi`'s, so both have to be listed.
+const LUX_CONFIG_DIR_NAME = ".lux";
+const LUX_AGENT_DIR_ENV = "LUX_CODING_AGENT_DIR";
+const LUX_SESSION_DIR_ENV = "LUX_CODING_AGENT_SESSION_DIR";
+/** Our transport layer leaves `<session file>.lock` while a process is writing the session. */
+const SESSION_LOCK_SUFFIX = ".lock";
+// Import listing intentionally bounds header parsing to this window. Sessions
+// with unusually large preambles may omit their first-prompt preview.
 const HEAD_BYTES = 64 * 1024;
 const PREVIEW_SCAN_BYTES = 1024 * 1024;
 const TAIL_BYTES = 256 * 1024;
@@ -87,8 +96,8 @@ export interface PiImportSessionConfig {
 export async function listPiImportableSessions(
   options: PiSessionDescriptorOptions = {},
 ): Promise<ImportableProviderSession[]> {
-  const sessionsDir = await resolvePiSessionsDir(options);
-  const files = await walkJsonlFiles(sessionsDir);
+  const sessionsDirs = await resolvePiSessionsDirs(options);
+  const files = (await Promise.all(sessionsDirs.map((dir) => walkJsonlFiles(dir)))).flat();
   const matchesCwd = options.cwd ? createRealpathAwarePathMatcher(options.cwd) : null;
   const limit = options.limit ?? 20;
   const ranked = await rankSessionFilesByMtime(files);
@@ -101,6 +110,8 @@ export async function listPiImportableSessions(
   const sessions: ImportableProviderSession[] = [];
 
   for (const entry of candidates) {
+    // 有活着的写者占着（另一个进程正在写这个会话）→ 不能导入：两个写者会把上下文写岔
+    if ((await liveSessionLockPid(entry.file)) !== null) continue;
     const session = await readPiImportableSession({
       filePath: entry.file,
       reader: options.reader,
@@ -177,32 +188,107 @@ export async function readPiImportSessionConfig(filePath: string): Promise<PiImp
   return toPiImportSessionConfig(descriptor);
 }
 
-async function resolvePiSessionsDir(options: PiSessionDescriptorOptions): Promise<string> {
+/**
+ * The session directories import listing reads, in priority order:
+ *
+ * 1. an explicit `sessionDir` (or a session-dir env override) — one place only
+ * 2. otherwise both agent dirs: `.lux` first, then `.pi`.
+ *    When the configured engine is `lux`, its sessions land in `~/.lux/agent/sessions` —
+ *    listing only `~/.pi` would hide every session that engine created.
+ */
+async function resolvePiSessionsDirs(options: PiSessionDescriptorOptions): Promise<string[]> {
   const env = options.env ?? process.env;
   const homeDir = options.homeDir ?? homedir();
   const baseDir = options.cwd ?? process.cwd();
 
   if (options.sessionDir?.trim()) {
-    return resolveConfigPath(options.sessionDir, { baseDir, homeDir });
+    return [resolveConfigPath(options.sessionDir, { baseDir, homeDir })];
   }
-
-  const agentDir = resolvePiAgentDir({ runtimeSettings: options.runtimeSettings, env, homeDir });
 
   const envSessionDir =
     options.runtimeSettings?.env?.[PI_SESSION_DIR_ENV] ?? env[PI_SESSION_DIR_ENV];
   if (envSessionDir?.trim()) {
-    return resolveConfigPath(envSessionDir, { baseDir, homeDir });
+    return [resolveConfigPath(envSessionDir, { baseDir, homeDir })];
+  }
+  const luxEnvSessionDir =
+    options.runtimeSettings?.env?.[LUX_SESSION_DIR_ENV] ?? env[LUX_SESSION_DIR_ENV];
+  if (luxEnvSessionDir?.trim()) {
+    return [resolveConfigPath(luxEnvSessionDir, { baseDir, homeDir })];
   }
 
-  const settingsSessionDir = await readConfiguredSessionDir({
-    agentDir,
+  const dirs: string[] = [];
+  const push = (dir: string | null | undefined): void => {
+    if (!dir?.trim()) return;
+    const resolved = path.resolve(dir);
+    if (!dirs.includes(resolved)) dirs.push(resolved);
+  };
+
+  const luxAgentDir = resolveLuxAgentDir({
+    runtimeSettings: options.runtimeSettings,
+    env,
+    homeDir,
+  });
+  const luxConfiguredSessionDir = await readConfiguredSessionDir({
+    agentDir: luxAgentDir,
     cwd: options.cwd,
   });
-  if (settingsSessionDir?.trim()) {
-    return resolveConfigPath(settingsSessionDir, { baseDir, homeDir });
-  }
+  push(
+    luxConfiguredSessionDir
+      ? resolveConfigPath(luxConfiguredSessionDir, { baseDir, homeDir })
+      : path.join(luxAgentDir, "sessions"),
+  );
 
-  return path.join(agentDir, "sessions");
+  const piAgentDir = resolvePiAgentDir({ runtimeSettings: options.runtimeSettings, env, homeDir });
+  const piConfiguredSessionDir = await readConfiguredSessionDir({
+    agentDir: piAgentDir,
+    cwd: options.cwd,
+  });
+  push(
+    piConfiguredSessionDir
+      ? resolveConfigPath(piConfiguredSessionDir, { baseDir, homeDir })
+      : path.join(piAgentDir, "sessions"),
+  );
+  return dirs;
+}
+
+/** Whether a pid is still alive (EPERM counts: the process exists, it just isn't ours). */
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+/**
+ * The pid of a live writer holding `<session file>.lock`, or null.
+ * A stale lock (pid gone) is ignored — the process it named is dead.
+ */
+export async function liveSessionLockPid(sessionFile: string): Promise<number | null> {
+  const raw = await readFile(`${sessionFile}${SESSION_LOCK_SUFFIX}`, "utf8").catch(() => null);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { pid?: unknown };
+    const pid = typeof parsed?.pid === "number" ? parsed.pid : null;
+    return pid !== null && isPidAlive(pid) ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveLuxAgentDir(input: {
+  runtimeSettings?: ProviderRuntimeSettings;
+  env: NodeJS.ProcessEnv;
+  homeDir: string;
+}): string {
+  const configured =
+    input.runtimeSettings?.env?.[LUX_AGENT_DIR_ENV] ?? input.env[LUX_AGENT_DIR_ENV];
+  if (configured?.trim()) {
+    return resolveConfigPath(configured, { baseDir: process.cwd(), homeDir: input.homeDir });
+  }
+  return path.join(input.homeDir, LUX_CONFIG_DIR_NAME, "agent");
 }
 
 function resolvePiAgentDir(input: {
