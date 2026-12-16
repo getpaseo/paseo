@@ -234,6 +234,17 @@ function describeSignIn(env: Readonly<Record<string, string>>): string {
 const relayedSubagentToolCallId =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:.+$/i;
 
+export function antigravityLoadReplayEndsAtResponse(
+  agentInfo: { name: string; version: string } | null | undefined,
+): boolean {
+  if (agentInfo?.name !== "Antigravity ACP Server") return false;
+  // Accept optional semver prerelease/build suffix (e.g. 1.5.30-beta.1) as well as bare x.y.z.
+  const version = /^(\d+)\.(\d+)\.(\d+)(?:[-+].+)?$/.exec(agentInfo.version);
+  if (!version) return false;
+  const [, major, minor, patch] = version.map(Number);
+  return major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 15)));
+}
+
 export function createAntigravityProvider(): ProviderRegistration {
   const provider = runAcpProvider({
     id: "antigravity",
@@ -245,7 +256,9 @@ export function createAntigravityProvider(): ProviderRegistration {
       // agy 1.5.14 lists thinking options for the selected model only, and none for Orchestrator.
       perModelThinkingOptions: true,
       waitForInitialCommands: true,
+      // COMPAT(antigravityLateLoadReplay): added in v0.18.0, remove once agy >=1.5.15 is required.
       loadReplayQuietPeriodMs: 200,
+      loadReplayEndsAtResponse: antigravityLoadReplayEndsAtResponse,
       includeToolCall: (toolCall) => !relayedSubagentToolCallId.test(toolCall.id),
       // COMPAT(antigravityAcpV1DeferredTurn): added in v0.18.0, remove once Antigravity CLI supports ACP v2 state_update.
       deferTurnOnRunningTools: {

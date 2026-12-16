@@ -453,6 +453,29 @@ test("Docker image installs the daemon closure traced from the lockfile tree", (
   assert.match(finalStage, /\/usr\/local\/bin\/paseo\b/, "paseo is on PATH");
 });
 
+test("Docker checks build every published platform on a native runner without publishing", () => {
+  const source = readFileSync(dockerWorkflowPath, "utf8");
+  const jobs = jobBlocks(source);
+  const build = jobs.get("build").join("\n");
+  const publish = jobs.get("publish").join("\n");
+  const platforms = /^  PLATFORMS: (.+)$/m.exec(source)[1].split(",");
+  const targets = [...build.matchAll(/- platform: (\S+)\s+runner: (\S+)/g)];
+  assert.deepEqual(
+    targets.map(([, platform]) => platform),
+    platforms,
+  );
+  for (const [, platform, runner] of targets) {
+    assert.equal(runner.endsWith("-arm"), platform === "linux/arm64");
+  }
+  assert.match(build, /runs-on: \$\{\{ matrix.runner \}\}/);
+  assert.match(build, /platforms: \$\{\{ matrix.platform \}\}/);
+  assert.match(build, /fail-fast: false/);
+  assert.match(build, /push: false/);
+  assert.doesNotMatch(build, /setup-qemu|packages: write|push: true/);
+  assert.match(publish, /platforms: \$\{\{ env.PLATFORMS \}\}/);
+  assert.match(publish, /push: true/);
+});
+
 test("Docker packaging runs on main while Nix verifies packaging PRs on Linux", () => {
   const docker = readFileSync(dockerWorkflowPath, "utf8");
   const dockerTrigger = docker.split("jobs:", 1)[0];
@@ -592,6 +615,7 @@ test("iOS App Store review queue EAS workflows and Fastlane lanes stay wired and
       "-e",
       'ARGV.each { |p| data = YAML.safe_load_file(p); raise "Invalid YAML: #{p}" unless data.is_a?(Hash) && data["jobs"].is_a?(Hash) }',
       "packages/app/.eas/workflows/release-mobile.yml",
+      "packages/app/.eas/workflows/nightly-ios.yml",
       "packages/app/.eas/workflows/resubmit-ios-review.yml",
       "packages/app/.eas/workflows/ios-review-status.yml",
       "packages/app/.eas/workflows/cancel-ios-review.yml",
@@ -1284,19 +1308,24 @@ test("release attestation jobs require checkout to match the workflow commit", (
 });
 
 test("android release jobs check out the explicit tag ref and verify it before running release scripts", () => {
-  const jobs = jobBlocks(
-    readFileSync(new URL(".github/workflows/android-apk-release.yml", repoRoot), "utf8"),
+  const workflowSource = readFileSync(
+    new URL(".github/workflows/android-apk-release.yml", repoRoot),
+    "utf8",
   );
-  for (const name of ["ensure-release", "publish-android-apk"]) {
-    const job = jobs.get(name).join("\n");
-    assert.match(
-      job,
-      /^\s+ref: \$\{\{ startsWith\(env\.SOURCE_TAG, 'refs\/tags\/'\) && env\.SOURCE_TAG \|\| format\('refs\/tags\/\{0\}', env\.SOURCE_TAG\) \}\}$/m,
-      name,
-    );
-  }
-
+  const jobs = jobBlocks(workflowSource);
   const ensureRelease = jobs.get("ensure-release").join("\n");
+  assert.match(
+    ensureRelease,
+    /^\s+ref: \$\{\{ startsWith\(env\.SOURCE_TAG, 'refs\/tags\/'\) && env\.SOURCE_TAG \|\| format\('refs\/tags\/\{0\}', env\.SOURCE_TAG\) \}\}$/m,
+    "ensure-release",
+  );
+  const publishAndroid = jobs.get("publish-android-apk").join("\n");
+  assert.match(publishAndroid, /^\s+ref: \$\{\{ env\.CHECKOUT_REF \}\}$/m, "publish-android-apk");
+  assert.match(
+    workflowSource,
+    /^\s+CHECKOUT_REF: \$\{\{ github\.event_name == 'workflow_dispatch' && \(github\.event\.inputs\.checkout_ref \|\| \(startsWith\(github\.event\.inputs\.tag, 'refs\/tags\/'\) && github\.event\.inputs\.tag \|\| format\('refs\/tags\/\{0\}', github\.event\.inputs\.tag\)\)\) \|\| github\.ref \}\}$/m,
+  );
+
   const verifyStep = ensureRelease.indexOf("Verify checkout is the release tag");
   assert.ok(verifyStep >= 0, "ensure-release verifies the checkout");
   const verifyScript = ensureRelease.slice(

@@ -161,6 +161,26 @@ describe("workspace create source", () => {
     );
   });
 
+  it("maps managed isolation and omitted flags to a managed_directory source", () => {
+    expect(buildWorkspaceSource({ isolation: "managed" })).toEqual({ kind: "managed_directory" });
+    expect(buildWorkspaceSource({})).toEqual({ kind: "managed_directory" });
+  });
+
+  it("rejects path, project, and worktree flags for managed isolation", () => {
+    expect(() => buildWorkspaceSource({ isolation: "managed", path: "/tmp/project" })).toThrow(
+      "--path cannot be set with --isolation managed",
+    );
+    expect(() => buildWorkspaceSource({ isolation: "managed", project: "project-1" })).toThrow(
+      "--project cannot be set with --isolation managed",
+    );
+    expect(() => buildWorkspaceSource({ isolation: "managed", mode: "branch-off" })).toThrow(
+      "Worktree options require --isolation worktree",
+    );
+    expect(() => buildWorkspaceSource({ path: "/tmp/project" })).toThrow(
+      "--isolation <local|worktree|managed> is required",
+    );
+  });
+
   it("rejects unknown isolation", () => {
     expect(() => buildWorkspaceSource({ isolation: "container" })).toThrow(
       "Unsupported workspace isolation",

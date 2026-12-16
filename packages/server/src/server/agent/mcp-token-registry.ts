@@ -11,7 +11,7 @@ function hashToken(token: string): string {
 
 /**
  * Owns per-agent capability tokens authenticating local agent processes to the
- * daemon's `/mcp/agents` endpoint. Tokens are 256-bit random values indexed by
+ * daemon's `/_internal/mcp/agents` endpoint. Tokens are 256-bit random values indexed by
  * SHA-256 hash for O(1) lookup, kept strictly in memory, and invalidated as
  * soon as the bound agent closes, archives, deletes, or the daemon stops.
  */

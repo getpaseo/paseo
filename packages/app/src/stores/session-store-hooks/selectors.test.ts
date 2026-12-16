@@ -4,7 +4,7 @@ import { createProjectViewKey } from "@/projects/workspace-structure";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
   composeWorkspaceStructure,
-  createWorkspaceStructureProjectsSelector,
+  createWorkspaceStructureSelector,
   selectHasWorkspaces,
   selectHydratedWorkspaceServerIds,
   selectWorkspaceDirectoryServerIds,
@@ -14,7 +14,7 @@ import {
   selectWorkspaceDirectory,
   selectWorkspaceFields,
   selectWorkspaceKeys,
-  selectWorkspaceStructureProjects,
+  selectWorkspaceStructure,
   workspaceEqualityFns,
   type SidebarOrderSnapshot,
 } from "./selectors";
@@ -30,9 +30,16 @@ function equivalenceViewKey(projectKey: string): string {
   return createProjectViewKey({ kind: "equivalence", projectKey });
 }
 
+type ProjectWorkspace = WorkspaceDescriptor & {
+  projectId: string;
+  projectDisplayName: string;
+  projectRootPath: string;
+  projectKind: ProjectDescriptor["projectKind"];
+};
+
 function createWorkspace(
-  input: Partial<WorkspaceDescriptor> & Pick<WorkspaceDescriptor, "id">,
-): WorkspaceDescriptor {
+  input: Partial<ProjectWorkspace> & Pick<WorkspaceDescriptor, "id">,
+): ProjectWorkspace {
   return {
     createdAt: null,
     lastUserMessageAt: null,
@@ -52,7 +59,18 @@ function createWorkspace(
   };
 }
 
-function projectDescriptorFromTestWorkspace(workspace: WorkspaceDescriptor): ProjectDescriptor {
+function createUnownedWorkspace(id: string): WorkspaceDescriptor {
+  return {
+    ...createWorkspace({ id, name: id, workspaceKind: "directory" }),
+    projectId: null,
+    projectDisplayName: null,
+    projectRootPath: null,
+    projectKind: null,
+    workspaceDirectory: `/home/me/.paseo/workspaces/${id}`,
+  };
+}
+
+function projectDescriptorFromTestWorkspace(workspace: ProjectWorkspace): ProjectDescriptor {
   return {
     projectId: workspace.projectId,
     projectKey: workspace.projectId,
@@ -64,7 +82,7 @@ function projectDescriptorFromTestWorkspace(workspace: WorkspaceDescriptor): Pro
   };
 }
 
-function initializeWorkspaces(workspaces: WorkspaceDescriptor[]): void {
+function initializeWorkspaces(workspaces: ProjectWorkspace[]): void {
   useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
   useSessionStore
     .getState()
@@ -119,6 +137,13 @@ function emptySidebarOrder(): SidebarOrderSnapshot {
   return {
     projectOrder: [],
   };
+}
+
+function selectWorkspaceStructureProjects(
+  state: Parameters<typeof selectWorkspaceStructure>[0],
+  serverIds: readonly string[],
+) {
+  return selectWorkspaceStructure(state, serverIds).projects;
 }
 
 function selectWorkspaceStructureProjectViewKeys(
@@ -341,7 +366,7 @@ describe("workspace structure composition", () => {
     const projects = new Map([
       [workspace.projectId, projectDescriptorFromTestWorkspace(workspace)],
     ]);
-    const selectProjects = createWorkspaceStructureProjectsSelector([SERVER_ID]);
+    const selectProjects = createWorkspaceStructureSelector([SERVER_ID]);
     const before = selectProjects({ sessions: { [SERVER_ID]: { workspaces, projects } } });
     const after = selectProjects({
       sessions: {
@@ -361,7 +386,7 @@ describe("workspace structure composition", () => {
     sidebar: SidebarOrderSnapshot,
   ): ReturnType<typeof composeWorkspaceStructure> {
     return composeWorkspaceStructure({
-      projects: selectWorkspaceStructureProjects(useSessionStore.getState(), [serverId]),
+      structure: selectWorkspaceStructure(useSessionStore.getState(), [serverId]),
       projectOrder: selectProjectOrder(sidebar),
     });
   }
@@ -593,7 +618,8 @@ it("a prompt changes only its project's structure and output preserves both proj
   const b = { ...createWorkspace({ id: "b", projectId: "p" }), createdAt: new Date("2026-02-01") };
   const c = { ...createWorkspace({ id: "c", projectId: "q" }), createdAt: new Date("2026-02-01") };
   const projects = new Map([a, c].map((w) => [w.projectId, projectDescriptorFromTestWorkspace(w)]));
-  const select = createWorkspaceStructureProjectsSelector([SERVER_ID], "lastPrompt");
+  const selectStructure = createWorkspaceStructureSelector([SERVER_ID], "lastPrompt");
+  const select = (state: Parameters<typeof selectStructure>[0]) => selectStructure(state).projects;
   const state = (workspaces: WorkspaceDescriptor[]) => ({
     sessions: { [SERVER_ID]: { projects, workspaces: new Map(workspaces.map((w) => [w.id, w])) } },
   });
@@ -620,7 +646,10 @@ it("applies manual order only when requested without mutating the automatic base
     hosts: [],
     workspaceKeys: ["h:new", "h:b", "h:a"],
   };
-  const input = { projects: [project], projectOrder: ["p"] };
+  const input = {
+    structure: { projects: [project], unownedWorkspaceKeys: [] },
+    projectOrder: ["p"],
+  };
   expect(
     composeWorkspaceStructure({
       ...input,
@@ -632,4 +661,56 @@ it("applies manual order only when requested without mutating the automatic base
     "h:b",
     "h:a",
   ]);
+});
+
+describe("workspaces with no project", () => {
+  it("lists them apart from projects, and never makes a project of them", () => {
+    const owned = createWorkspace({ id: "owned" });
+    const scratch = createUnownedWorkspace("scratch");
+    const state = {
+      sessions: {
+        [SERVER_ID]: {
+          projects: new Map([[owned.projectId, projectDescriptorFromTestWorkspace(owned)]]),
+          workspaces: new Map([
+            [owned.id, owned],
+            [scratch.id, scratch],
+          ]),
+        },
+        "host-without-projects": {
+          projects: new Map<string, ProjectDescriptor>(),
+          workspaces: new Map([["other", createUnownedWorkspace("other")]]),
+        },
+      },
+    };
+
+    const structure = selectWorkspaceStructure(state, [SERVER_ID, "host-without-projects"]);
+
+    expect(structure.projects.map((project) => project.workspaceKeys)).toEqual([
+      [`${SERVER_ID}:owned`],
+    ]);
+    expect(structure.unownedWorkspaceKeys).toEqual([
+      "host-without-projects:other",
+      `${SERVER_ID}:scratch`,
+    ]);
+  });
+
+  it("keeps their keys when only a project changes, and sidebar order leaves them alone", () => {
+    const owned = createWorkspace({ id: "owned" });
+    const scratch = createUnownedWorkspace("scratch");
+    const projects = new Map([[owned.projectId, projectDescriptorFromTestWorkspace(owned)]]);
+    const select = createWorkspaceStructureSelector([SERVER_ID]);
+    const state = (workspaces: WorkspaceDescriptor[]) => ({
+      sessions: {
+        [SERVER_ID]: { projects, workspaces: new Map(workspaces.map((w) => [w.id, w])) },
+      },
+    });
+
+    const before = select(state([owned, scratch]));
+    const after = select(state([{ ...owned, name: "renamed" }, scratch]));
+
+    expect(after.unownedWorkspaceKeys).toBe(before.unownedWorkspaceKeys);
+    expect(
+      composeWorkspaceStructure({ structure: after, projectOrder: [] }).unownedWorkspaceKeys,
+    ).toBe(after.unownedWorkspaceKeys);
+  });
 });

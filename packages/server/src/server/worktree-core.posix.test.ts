@@ -27,6 +27,7 @@ import {
   readPaseoWorktreeMetadata,
 } from "../utils/worktree-metadata.js";
 import { validateBeforeRequest, validateBeforeResult } from "./plugins/lifecycle/index.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import {
   deletePaseoWorktree,
   createWorktree,
@@ -2715,6 +2716,7 @@ exit 1
         worktreePath: prWorktree.worktree.worktreePath,
         paseoHome,
         untrusted: true,
+        projectConfigStore: createTestProjectConfigStore(),
       });
 
       // 1. Subsequent checkout-branch targeting the retained fork branch preserves untrustedSource.
@@ -2882,6 +2884,7 @@ exit 1
         worktreePath: rechecked.worktree.worktreePath,
         paseoHome,
         untrusted: true,
+        projectConfigStore: createTestProjectConfigStore(),
       });
       git(repoDir, "branch", "-D", "therainisme/fork-feature");
       expect(

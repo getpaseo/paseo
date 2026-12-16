@@ -1,3 +1,4 @@
+import { mcpServer } from "./mcp-server";
 import { pluginGallery } from "./plugin-gallery";
 
 export const en = {
@@ -229,6 +230,9 @@ export const en = {
       removeBrowserElement: "Remove browser element attachment",
       openReview: "Open review attachment",
       removeReview: "Remove review attachment",
+      kindImage_one: "{{count}} image",
+      kindImage_other: "{{count}} images",
+      untitledImage: "Image",
     },
     errors: {
       removePluginCommandAttachments: "Remove attachments to run /{{command}}.",
@@ -920,14 +924,10 @@ export const en = {
         openUrl: "Open tunnel URL",
         copyUrl: "Copy tunnel URL",
         stop: "Stop tunnel",
-        loadingProviders: "Checking tunnel providers...",
-        noProviders: "No tunnel providers available.",
         providersLoadFailed: "Failed to load tunnel providers.",
-        retry: "Retry",
         openFailed: "Failed to open tunnel for {{scriptName}}",
         stopFailed: "Failed to stop tunnel for {{scriptName}}",
         errorFallback: "Tunnel failed.",
-        unavailable: "Unavailable",
       },
       states: {
         exitCode: "exit {{code}}",
@@ -1094,6 +1094,13 @@ export const en = {
             "{{count}} running agent will be stopped (Undo cannot resume a stopped turn)",
           runningAgents:
             "{{count}} running agents will be stopped (Undo cannot resume a stopped turn)",
+          uncommittedFileDeleted: "{{count}} uncommitted file will be permanently deleted",
+          uncommittedFilesDeleted: "{{count}} uncommitted files will be permanently deleted",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "{{count}} item in the folder will be permanently deleted",
+          folderItemsDeleted: "{{count}} items in the folder will be permanently deleted",
+          checkFailed: "Couldn't check this workspace: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
@@ -1415,6 +1422,10 @@ export const en = {
     pinned: {
       title: "Pinned",
     },
+    noProject: {
+      title: "No project",
+      createWorkspace: "Create a new workspace with no project",
+    },
     plugins: {
       title: "Plugins",
     },
@@ -1477,6 +1488,11 @@ export const en = {
           'Remove "{{projectName}}"?\n\nThis will archive {{workspaces}} and {{agents}}, and close terminals. Files on disk will not be changed.',
         removeMessageWithRunningAgents:
           'Remove "{{projectName}}"?\n\nThis will archive {{workspaces}} and stop {{runningAgents}} (archiving {{agents}} and closing terminals). Files on disk will not be changed.',
+        removeMessageDisposingWorktrees:
+          'Remove "{{projectName}}"?\n\nThis will archive {{workspaces}}, close terminals, and remove Paseo worktrees. Your project folder will not be changed.',
+        removeMessageDisposingWorktreesWithAgents:
+          'Remove "{{projectName}}"?\n\nThis will archive {{workspaces}} and {{agents}}, close terminals, and remove Paseo worktrees. Your project folder will not be changed.',
+        removeMessageWithWarnings: 'Remove "{{projectName}}"?\n\n{{warnings}}',
         workspaceCount_one: "{{count}} workspace",
         workspaceCount_other: "{{count}} workspaces",
         agentCount_one: "{{count}} agent",
@@ -1560,6 +1576,7 @@ export const en = {
         archivedCount: "{{count}} workspaces archived",
         undoArchive: "Undo",
         undoArchiveFailed: "Couldn't undo the archive",
+        archivedDirectoryLeftBehind: "Workspace archived. Its folder is still on disk: {{path}}",
       },
     },
   },
@@ -1577,6 +1594,7 @@ export const en = {
       branch: "Branch",
       baseNotApplicable: "Not applicable",
       host: "Host",
+      noProject: "No project",
     },
     titlePlaceholder: "Title (optional)",
     errors: {
@@ -1588,6 +1606,7 @@ export const en = {
         "{{branch}} is checked out in the project directory. Choose Project directory to work on it, or branch off it.",
       branchInWorktree:
         "{{branch}} is checked out in {{path}}. Choose that worktree under Existing worktree, or branch off it.",
+      noProjectUnsupported: "Update the host to start a workspace with no project.",
     },
     tooltips: {
       project: "Choose the project",
@@ -3233,9 +3252,17 @@ export const en = {
       versionDiffers: "Version differs from this device",
       releaseChannel: {
         label: "Release channel",
-        description: "Switch to Beta to get updates sooner and help shape them",
+        description: "Nightly builds are available on days when main changes",
+        nightlyDescription: "Built from main on days it changes. Things may break.",
+        leavingNightly: "This Nightly stays installed until Stable catches up",
         stable: "Stable",
-        beta: "Beta",
+        nightly: "Nightly",
+        reportIssue: "Report an issue",
+        viewChanges: "View changes",
+        confirmTitle: "Switch to Nightly?",
+        confirmMessage:
+          "A new Nightly is built from main on days it changes. Things may break. Choose Stable if you rely on Paseo for everyday work.",
+        confirmLabel: "Use Nightly",
       },
       autoUpdate: {
         label: "Automatic updates",
@@ -4034,6 +4061,13 @@ export const en = {
       cancel: "cancel",
     },
   },
+  tunnels: {
+    unavailable: "Unavailable",
+    loadingProviders: "Checking tunnel providers...",
+    noProviders: "No tunnel providers available.",
+    retry: "Retry",
+  },
+  mcpServer: mcpServer.en,
 } as const;
 
 type WidenStringLeaves<T> = {
@@ -4045,12 +4079,20 @@ type PluralCategory = "zero" | "one" | "two" | "few" | "many" | "other";
 type DurationPluralKey = `${"days" | "hours" | "minutes"}_${PluralCategory}`;
 type AgoPluralKey = `${"daysAgo" | "hoursAgo" | "minutesAgo"}_${PluralCategory}`;
 type HeartbeatCountPluralKey = `heartbeatCount_${PluralCategory}`;
+type ComposerQueuePluralKey = `attachmentCount_${PluralCategory}`;
+type ComposerAttachmentsPluralKey = `kindImage_${PluralCategory}`;
 type ProjectConfirmationPluralKey =
   `${"workspaceCount" | "agentCount" | "runningAgentCount"}_${PluralCategory}`;
 
 // i18next plural categories differ by locale, so locale catalogs may add the
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
 export type TranslationResources = TranslationResourcesBase & {
+  composer: TranslationResourcesBase["composer"] & {
+    queue: TranslationResourcesBase["composer"]["queue"] &
+      Partial<Record<ComposerQueuePluralKey, string>>;
+    attachments: TranslationResourcesBase["composer"]["attachments"] &
+      Partial<Record<ComposerAttachmentsPluralKey, string>>;
+  };
   providerUsage: TranslationResourcesBase["providerUsage"] & {
     duration: TranslationResourcesBase["providerUsage"]["duration"] &
       Partial<Record<DurationPluralKey, string>>;

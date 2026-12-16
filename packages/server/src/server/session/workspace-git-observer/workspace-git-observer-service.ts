@@ -1,19 +1,22 @@
 import { resolve } from "node:path";
 import type pino from "pino";
-import { PASEO_CONFIG_FILE_NAME } from "../../../utils/paseo-config-file.js";
-import { workspaceFileObserver, type FileObserver } from "../../file-explorer/observer.js";
+import type { ProjectConfigStore } from "../../../utils/paseo-config-file.js";
 import type { WorkspaceDescriptorPayload } from "../../messages.js";
 import type {
   WorkspaceGitRuntimeSnapshot,
   WorkspaceGitService,
 } from "../../workspace-git-service.js";
 
-interface WorkspaceGitWatchTarget {
+interface WorkspaceCwdTarget {
   workspaceIds: Set<string>;
+  gitWorkspaceIds: Set<string>;
+  unsubscribeConfig: () => void;
+  unsubscribeGit: (() => void) | null;
 }
 
-interface WorkspaceGitWatchState {
+interface WorkspaceWatchState {
   cwd: string;
+  isGit: boolean;
   lastBranchName: string | null;
 }
 
@@ -24,19 +27,18 @@ export interface WorkspaceGitObserverMetrics {
 }
 
 /**
- * Observes a workspace's git state on disk (via WorkspaceGitService) and drives the
- * live update fan-out: branch-change notifications, workspace-card refreshes, and
- * checkout status updates. It owns the per-cwd watch targets and the WorkspaceGitService
- * subscription handles. Filesystem subscriptions are keyed by cwd while descriptor and
- * branch state remain keyed by workspace id, so same-directory workspace records share one
- * watch without sharing identity or teardown lifetime.
+ * Observes a workspace's git state on disk (via WorkspaceGitService) and its paseo.json
+ * (via ProjectConfigStore), driving live update fan-out: branch-change notifications,
+ * workspace-card refreshes, and checkout status updates. Filesystem subscriptions are keyed by
+ * cwd while descriptor and branch state remain keyed by workspace id, so same-directory
+ * workspace records share one watch without sharing identity or teardown lifetime.
  *
  * Branch changes reach `onBranchChanged` from two paths that share `lastBranchName`: the
  * on-disk snapshot listener (handleBranchSnapshot) and the workspace-emit loop's Git runtime
  * projection (recordDescriptorState). Both stay inside this module so the shared state is coherent.
  *
- * Every workspace, Git or not, also watches its paseo.json and refreshes its workspace cards on
- * change, so the Scripts menu follows edits made outside Paseo.
+ * Every workspace, Git or not, watches its paseo.json through the daemon's ProjectConfigStore
+ * and refreshes its workspace cards when the effective config changes.
  */
 export interface WorkspaceGitObserverService {
   syncObservers(workspaces: Iterable<WorkspaceDescriptorPayload>): void;
@@ -54,6 +56,7 @@ export interface WorkspaceGitObserverService {
 
 export function createWorkspaceGitObserverService(deps: {
   workspaceGitService: Pick<WorkspaceGitService, "registerWorkspace">;
+  projectConfigStore: Pick<ProjectConfigStore, "observe">;
   emitWorkspaceUpdateForCwd: (cwd: string) => Promise<void>;
   emitStatusUpdate: (cwd: string, snapshot: WorkspaceGitRuntimeSnapshot) => void;
   onBranchChanged?: (
@@ -61,87 +64,26 @@ export function createWorkspaceGitObserverService(deps: {
     oldBranch: string | null,
     newBranch: string | null,
   ) => void;
-  configObserver?: Pick<FileObserver, "subscribe">;
   logger: pino.Logger;
 }): WorkspaceGitObserverService {
   const {
     workspaceGitService,
+    projectConfigStore,
     emitWorkspaceUpdateForCwd,
     emitStatusUpdate,
     onBranchChanged,
-    configObserver = workspaceFileObserver,
     logger,
   } = deps;
 
-  const watchTargets = new Map<string, WorkspaceGitWatchTarget>();
-  const workspaceStates = new Map<string, WorkspaceGitWatchState>();
-  const subscriptions = new Map<string, () => void>();
-  const configWatches = new Map<string, { workspaceIds: Set<string>; release: () => void }>();
-  const configCwds = new Map<string, string>();
-
-  function observeConfig(cwd: string, workspaceId: string): void {
-    const currentCwd = configCwds.get(workspaceId);
-    if (currentCwd === cwd) return;
-    if (currentCwd !== undefined) unobserveConfig(workspaceId);
-    configCwds.set(workspaceId, cwd);
-    const existing = configWatches.get(cwd);
-    if (existing) {
-      existing.workspaceIds.add(workspaceId);
-      return;
-    }
-
-    let unsubscribe: (() => void) | null = null;
-    let released = false;
-    configWatches.set(cwd, {
-      workspaceIds: new Set([workspaceId]),
-      release: () => {
-        released = true;
-        unsubscribe?.();
-      },
-    });
-    const refresh = () => {
-      void emitWorkspaceUpdateForCwd(cwd).catch((error) => {
-        logger.warn({ err: error, cwd }, "Failed to emit workspace update after paseo.json change");
-      });
-    };
-    void (async () => {
-      try {
-        const subscription = await configObserver.subscribe(
-          { cwd, path: PASEO_CONFIG_FILE_NAME },
-          refresh,
-        );
-        if (released) {
-          subscription.unsubscribe();
-          return;
-        }
-        unsubscribe = subscription.unsubscribe;
-        // Catch an edit made between the client's snapshot and the watch starting.
-        // shortcut: a removal in that window stays stale until the next edit; drop the check if that matters.
-        if (subscription.initial.status !== "missing") refresh();
-      } catch (error) {
-        logger.warn({ err: error, cwd }, "Failed to observe paseo.json");
-      }
-    })();
-  }
-
-  function unobserveConfig(workspaceId: string): void {
-    const cwd = configCwds.get(workspaceId);
-    if (cwd === undefined) return;
-    configCwds.delete(workspaceId);
-    const watch = configWatches.get(cwd);
-    watch?.workspaceIds.delete(workspaceId);
-    if (watch?.workspaceIds.size === 0) {
-      configWatches.delete(cwd);
-      watch.release();
-    }
-  }
+  const cwdTargets = new Map<string, WorkspaceCwdTarget>();
+  const workspaces = new Map<string, WorkspaceWatchState>();
 
   function rememberDescriptorState(
     workspaceId: string,
     workspace: WorkspaceDescriptorPayload | null,
   ): void {
-    const state = workspaceStates.get(workspaceId);
-    if (!state) {
+    const state = workspaces.get(workspaceId);
+    if (!state?.isGit) {
       return;
     }
     const currentBranch = workspace?.gitRuntime?.currentBranch;
@@ -150,44 +92,51 @@ export function createWorkspaceGitObserverService(deps: {
     }
   }
 
-  function removeForCwd(cwd: string): void {
-    const normalizedCwd = resolve(cwd);
-    const target = watchTargets.get(normalizedCwd);
-    for (const workspaceId of target?.workspaceIds ?? []) {
-      workspaceStates.delete(workspaceId);
-    }
-    watchTargets.delete(normalizedCwd);
-    subscriptions.get(normalizedCwd)?.();
-    subscriptions.delete(normalizedCwd);
-  }
-
-  function removeGitObservation(workspaceId: string): void {
-    const state = workspaceStates.get(workspaceId);
-    if (!state) {
+  function removeGitMembership(workspaceId: string, state: WorkspaceWatchState): void {
+    if (!state.isGit) {
       return;
     }
-    workspaceStates.delete(workspaceId);
-    const target = watchTargets.get(state.cwd);
-    target?.workspaceIds.delete(workspaceId);
-    if (target?.workspaceIds.size === 0) {
-      removeForCwd(state.cwd);
+    state.isGit = false;
+    state.lastBranchName = null;
+    const target = cwdTargets.get(state.cwd);
+    if (!target) {
+      return;
+    }
+    target.gitWorkspaceIds.delete(workspaceId);
+    if (target.gitWorkspaceIds.size === 0 && target.unsubscribeGit) {
+      const unsubscribe = target.unsubscribeGit;
+      target.unsubscribeGit = null;
+      unsubscribe();
     }
   }
 
   function removeForWorkspaceId(workspaceId: string): void {
-    unobserveConfig(workspaceId);
-    removeGitObservation(workspaceId);
+    const state = workspaces.get(workspaceId);
+    if (!state) {
+      return;
+    }
+    removeGitMembership(workspaceId, state);
+    workspaces.delete(workspaceId);
+    const target = cwdTargets.get(state.cwd);
+    if (!target) {
+      return;
+    }
+    target.workspaceIds.delete(workspaceId);
+    if (target.workspaceIds.size === 0) {
+      cwdTargets.delete(state.cwd);
+      target.unsubscribeConfig();
+    }
   }
 
   function handleBranchSnapshot(cwd: string, branchName: string | null): void {
-    const target = watchTargets.get(resolve(cwd));
+    const target = cwdTargets.get(resolve(cwd));
     if (!target) {
       return;
     }
 
-    for (const workspaceId of target.workspaceIds) {
-      const state = workspaceStates.get(workspaceId);
-      if (!state) {
+    for (const workspaceId of target.gitWorkspaceIds) {
+      const state = workspaces.get(workspaceId);
+      if (!state?.isGit) {
         continue;
       }
       const previousBranchName = state.lastBranchName;
@@ -201,29 +150,52 @@ export function createWorkspaceGitObserverService(deps: {
 
   function syncObserver(cwd: string, options: { isGit: boolean; workspaceId: string }): void {
     const normalizedCwd = resolve(cwd);
-    observeConfig(normalizedCwd, options.workspaceId);
-    const currentState = workspaceStates.get(options.workspaceId);
-    if (currentState && currentState.cwd !== normalizedCwd) {
-      removeGitObservation(options.workspaceId);
+    const existingState = workspaces.get(options.workspaceId);
+    if (existingState && existingState.cwd !== normalizedCwd) {
+      removeForWorkspaceId(options.workspaceId);
     }
+
+    let target = cwdTargets.get(normalizedCwd);
+    if (!target) {
+      const unsubscribeConfig = projectConfigStore.observe({
+        repoRoot: normalizedCwd,
+        onChange: () => {
+          void emitWorkspaceUpdateForCwd(normalizedCwd).catch((error) => {
+            logger.warn(
+              { err: error, cwd: normalizedCwd },
+              "Failed to emit workspace update after paseo.json change",
+            );
+          });
+        },
+      });
+      target = {
+        workspaceIds: new Set<string>(),
+        gitWorkspaceIds: new Set<string>(),
+        unsubscribeConfig,
+        unsubscribeGit: null,
+      };
+      cwdTargets.set(normalizedCwd, target);
+    }
+    target.workspaceIds.add(options.workspaceId);
+
+    let state = workspaces.get(options.workspaceId);
+    if (!state) {
+      state = {
+        cwd: normalizedCwd,
+        isGit: false,
+        lastBranchName: null,
+      };
+      workspaces.set(options.workspaceId, state);
+    }
+
     if (!options.isGit) {
-      removeGitObservation(options.workspaceId);
+      removeGitMembership(options.workspaceId, state);
       return;
     }
 
-    const target = watchTargets.get(normalizedCwd) ?? {
-      workspaceIds: new Set<string>(),
-    };
-    watchTargets.set(normalizedCwd, target);
-    target.workspaceIds.add(options.workspaceId);
-    if (!workspaceStates.has(options.workspaceId)) {
-      workspaceStates.set(options.workspaceId, {
-        cwd: normalizedCwd,
-        lastBranchName: null,
-      });
-    }
-
-    if (subscriptions.has(normalizedCwd)) {
+    state.isGit = true;
+    target.gitWorkspaceIds.add(options.workspaceId);
+    if (target.unsubscribeGit) {
       return;
     }
 
@@ -240,14 +212,14 @@ export function createWorkspaceGitObserverService(deps: {
         emitStatusUpdate(normalizedCwd, snapshot);
       });
     } catch (error) {
-      removeGitObservation(options.workspaceId);
+      removeGitMembership(options.workspaceId, state);
       throw error;
     }
-    subscriptions.set(normalizedCwd, subscription.unsubscribe);
+    target.unsubscribeGit = subscription.unsubscribe;
   }
 
-  function syncObservers(workspaces: Iterable<WorkspaceDescriptorPayload>): void {
-    for (const workspace of workspaces) {
+  function syncObservers(descriptors: Iterable<WorkspaceDescriptorPayload>): void {
+    for (const workspace of descriptors) {
       syncObserver(workspace.workspaceDirectory, {
         isGit: workspace.workspaceKind !== "directory",
         workspaceId: workspace.id,
@@ -257,9 +229,9 @@ export function createWorkspaceGitObserverService(deps: {
   }
 
   return {
-    reconcileObservers(workspaces) {
-      const retained = new Map([...workspaces].map((workspace) => [workspace.id, workspace]));
-      for (const workspaceId of new Set([...workspaceStates.keys(), ...configCwds.keys()])) {
+    reconcileObservers(nextWorkspaces) {
+      const retained = new Map([...nextWorkspaces].map((workspace) => [workspace.id, workspace]));
+      for (const workspaceId of Array.from(workspaces.keys())) {
         if (!retained.has(workspaceId)) removeForWorkspaceId(workspaceId);
       }
       for (const workspace of retained.values()) {
@@ -271,9 +243,9 @@ export function createWorkspaceGitObserverService(deps: {
     },
     syncObservers,
     recordDescriptorState(workspaceId, nextWorkspace) {
-      const state = workspaceStates.get(workspaceId);
+      const state = workspaces.get(workspaceId);
       const newBranchName = nextWorkspace?.gitRuntime?.currentBranch;
-      if (state && onBranchChanged && newBranchName !== undefined) {
+      if (state?.isGit && onBranchChanged && newBranchName !== undefined) {
         if (newBranchName !== state.lastBranchName) {
           onBranchChanged(workspaceId, state.lastBranchName, newBranchName);
         }
@@ -284,27 +256,32 @@ export function createWorkspaceGitObserverService(deps: {
     handleBranchSnapshot,
 
     getMetrics() {
+      let watchedDirectoryCount = 0;
+      let subscriptionCount = 0;
+      for (const target of cwdTargets.values()) {
+        if (target.gitWorkspaceIds.size > 0) watchedDirectoryCount += 1;
+        if (target.unsubscribeGit) subscriptionCount += 1;
+      }
+      let workspaceRecordCount = 0;
+      for (const state of workspaces.values()) {
+        if (state.isGit) workspaceRecordCount += 1;
+      }
       return {
-        watchedDirectoryCount: watchTargets.size,
-        workspaceRecordCount: workspaceStates.size,
-        subscriptionCount: subscriptions.size,
+        watchedDirectoryCount,
+        workspaceRecordCount,
+        subscriptionCount,
       };
     },
 
     removeForWorkspaceId,
 
     dispose() {
-      for (const unsubscribe of subscriptions.values()) {
-        unsubscribe();
+      for (const target of cwdTargets.values()) {
+        target.unsubscribeGit?.();
+        target.unsubscribeConfig();
       }
-      subscriptions.clear();
-      watchTargets.clear();
-      workspaceStates.clear();
-      for (const watch of configWatches.values()) {
-        watch.release();
-      }
-      configWatches.clear();
-      configCwds.clear();
+      cwdTargets.clear();
+      workspaces.clear();
     },
   };
 }

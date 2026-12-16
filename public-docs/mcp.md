@@ -24,6 +24,8 @@ In the app, open **Settings → Host → Tools & prompts**. Turn on **Enable too
 
 Depending on the provider, Paseo delivers tools through its native tool interface or MCP. The capabilities are the same. Start a new agent or reload an existing one after changing tool settings.
 
+For Claude, Paseo delivers its built-in tools in-process through the Claude Agent SDK, so they work on older Claude Code binaries without extra configuration. External HTTP or stdio MCP servers injected by Paseo (such as custom or plugin MCP servers) require Claude Code `2.1.326` or later; on older binaries, Paseo skips those external servers with a warning in the session while keeping built-in Paseo tools and Claude Code's own `.mcp.json` working.
+
 If `daemon.tools` is absent, Paseo reads the older `daemon.mcp.injectIntoAgents` and `daemon.browserTools.enabled` settings.
 
 ## Limit Paseo tools by provider
@@ -78,6 +80,66 @@ voice-only `speak` tool is separate from this policy.
 This setting limits the catalog presented to an agent. It is not a security boundary for an agent
 that can access the host through a shell.
 
+## Connect other MCP clients
+
+The MCP Server gives clients outside Paseo, such as Claude Code, Codex, Cursor, Hermes Agent, or a script, the same top-level tools over HTTP. It is off by default.
+
+1. In the app, open **Settings → Host → MCP Server** and turn on **Enable MCP Server**.
+2. Choose **Connect a client**, then pick the client. The guide shows the MCP URL, the command or config entry, and a link to the client's own MCP docs. With **Bearer tokens** on, it creates a token and fills it in.
+
+The server mounts on the daemon's HTTP address at `/mcp` (`http://127.0.0.1:6767/mcp` by default). On the daemon port, `/mcp/agents` aliases `/mcp` with the same authentication and tools for existing client configurations.
+
+**URLs** lists every address that reaches the server, each with **Copy**:
+
+- The addresses on this computer and your network.
+- **Tunnel**, a public HTTPS address. Choose **Add tunnel** and pick a provider. The row shows **Connecting...** until the URL is ready. If the tunnel cannot open, the row shows the provider's error and **Retry**. A tunnel exposes only the MCP Server, and needs **Bearer tokens** or **OAuth** on.
+- **Custom URL**, for your own reverse proxy that forwards to the daemon. If the proxy forwards its own `Host` header, add that hostname to `daemon.hostnames` in `config.json`.
+
+A client sees only the tools its access allows:
+
+| Access      | Adds                                                      |
+| ----------- | --------------------------------------------------------- |
+| Read-only   | Hosts, workspaces, and agents.                            |
+| Orchestrate | Starting agents and sending them prompts.                 |
+| Full        | Creating and archiving workspaces and managing schedules. |
+
+**Enable tools** under Tools & prompts does not change this list. Tools meant only for Paseo's own agents, such as heartbeats, voice, and browser tools, never appear.
+
+### Tokens
+
+**Bearer tokens** is on by default. Each client sends a token created in Paseo, `Authorization: Bearer <token>`, and gets that token's access. Paseo shows a token once and keeps only its hash. **Revoke** ends a token's access on the next request.
+
+Claude Code:
+
+```bash
+claude mcp add --transport http paseo http://127.0.0.1:6767/mcp --header 'Authorization: Bearer <token>'
+```
+
+Codex reads the token from an environment variable, so it never lands in `config.toml`:
+
+```bash
+export PASEO_MCP_TOKEN='<token>'
+codex mcp add paseo --url http://127.0.0.1:6767/mcp --bearer-token-env-var PASEO_MCP_TOKEN
+```
+
+Set `PASEO_MCP_TOKEN` in your shell profile too. When it is missing, Codex reports only `MCP server unavailable … initialization failed`.
+
+### OAuth
+
+Turn on **OAuth** for clients that sign in instead of sending a token you paste, such as Claude, ChatGPT, Poke, and Grok. It works alongside **Bearer tokens**, or on its own.
+
+1. Add the MCP URL in the app. The app opens a Paseo sign-in page in your browser, which shows a code.
+2. Paseo asks you to approve the sign-in on every device connected to the host. Check that it shows the same code, choose the access, then choose **Approve**.
+3. The browser returns to the app, which can now use Paseo tools.
+
+Settings lists each app that signed in, marked **Signed in** with the address its browser returned to. **Revoke** ends its access. If you close the prompt, the sign-in stays under **Waiting for approval** for 3 minutes, and **Review** opens it again.
+
+To approve from the sign-in page instead, open the menu on the **OAuth** row and choose **Create approval code**. On the sign-in page, choose **Enter an approval code** and type it in. A code approves one sign-in and expires after 10 minutes.
+
+Apps that run in the cloud reach Paseo from the internet, so they need an HTTPS address. Their setup guides use the **Custom URL**, or the tunnel URL when no custom URL is set. A tunnel that restarts gets a new address, so apps saved with the old one must connect again.
+
+When **Bearer tokens** and **OAuth** are both off, every client that can reach an MCP URL gets **Default access**, with or without a token. Tokens neither add to nor narrow it. **Default access** starts at None, which exposes no tools. Tunnels cannot run while both are off.
+
 ## Mental model
 
 Workspaces decide where work happens; agent parentage decides who owns the work.
@@ -93,20 +155,23 @@ MCP does not expose an agent-detach tool. Detaching is a manual user action in t
 
 ### Agents
 
-| Tool                 | Function                                                                                                                                                                                                                                                                                                                             |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `create_agent`       | Create an agent, optionally placing it in an existing workspace with `workspaceId`. Use `initialPrompt` to start work; returns without waiting for completion. `background: true` hides it from tabs, default lists, your subagent track and notifications; you still get its finish notification. Omission inherits your own value. |
-| `send_agent_prompt`  | Send a prompt using `agentId` and `prompt`; returns without waiting for completion. With `activeTurnBehavior: "queue"`, ordinary prompts wait for a running turn to end. Some provider commands, such as Codex `/compact`, can run alongside an active turn.                                                                         |
-| `get_agent_status`   | Return the latest snapshot for an agent.                                                                                                                                                                                                                                                                                             |
-| `list_agents`        | List agents across the host as compact rows (up to `limit`, default `20`, max `100`, with `totalCount` and `hasMore`). Filter by `query`, `workspaceId`, `cwd`, `statuses`, `labels`, `includeArchived`, or `includeBackground: true`. Omitting `cwd` searches the whole host, and `sinceHours` is removed.                          |
-| `cancel_agent`       | Abort an agent's current run but keep the agent alive.                                                                                                                                                                                                                                                                               |
-| `archive_agent`      | Soft-delete an agent and remove it from the active list.                                                                                                                                                                                                                                                                             |
-| `kill_agent`         | Terminate an agent session permanently.                                                                                                                                                                                                                                                                                              |
-| `update_agent`       | Update an agent name, labels, or runtime settings such as mode/model/thinking/features.                                                                                                                                                                                                                                              |
-| `get_agent_activity` | Return recent agent timeline entries as a curated summary.                                                                                                                                                                                                                                                                           |
-| `set_agent_mode`     | Switch an agent's session mode.                                                                                                                                                                                                                                                                                                      |
+| Tool                       | Function                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create_agent`             | Create an agent, optionally placing it in an existing workspace with `workspaceId`. Use `initialPrompt` to start work; returns without waiting for completion. Pass `detached: true` for an independent agent with no parent link; pass `subscribe` to control durable lifecycle notifications (defaults to `true` for attached subagents, `false` when detached). `background: true` hides it from tabs, default lists, your subagent track and notifications. Omission inherits your own value. |
+| `send_agent_prompt`        | Send a prompt using `agentId` and `prompt`; returns without waiting for completion and leaves subscriptions untouched (reports `subscribed: true \| false`). With `activeTurnBehavior: "queue"`, ordinary prompts wait for a running turn to end. Some provider commands, such as Codex `/compact`, can run alongside an active turn.                                                                                                                                                             |
+| `subscribe_agent`          | Create a durable subscription to receive updates when another agent settles (idle with no active work or PR watches), errors, needs input, or closes while active.                                                                                                                                                                                                                                                                                                                                |
+| `unsubscribe_agent`        | Remove a durable subscription to another agent (idempotent).                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `list_agent_subscriptions` | List the calling agent's active durable agent subscriptions.                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `get_agent_status`         | Return the latest snapshot for an agent.                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `list_agents`              | List agents across the host as compact rows (up to `limit`, default `20`, max `100`, with `totalCount` and `hasMore`). Filter by `query`, `workspaceId`, `cwd`, `statuses`, `labels`, `includeArchived`, or `includeBackground: true`. Omitting `cwd` searches the whole host, and `sinceHours` is removed.                                                                                                                                                                                       |
+| `cancel_agent`             | Abort an agent's current run but keep the agent alive.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `archive_agent`            | Soft-delete an agent and remove it from the active list.                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `kill_agent`               | Terminate an agent session permanently.                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `update_agent`             | Update an agent name, labels, or runtime settings such as mode/model/thinking/features.                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `get_agent_activity`       | Return recent agent timeline entries as a curated summary.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `set_agent_mode`           | Switch an agent's session mode.                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
-Paseo agents receive finish, error, and permission notifications by default; set `notifyOnFinish: false` to disable them. External MCP clients use `get_agent_status` and `get_agent_activity` to check results.
+Attached subagents created by Paseo agents start with a durable subscription (`subscribe: true`) for settled finish, error, permission, and active-close notifications; set `subscribe: false` or call `unsubscribe_agent` to stop receiving them, and call `subscribe_agent` to watch other agents. External MCP clients use `get_agent_status` and `get_agent_activity` to check results.
 
 ### Workspaces
 

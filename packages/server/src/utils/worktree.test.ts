@@ -2,18 +2,20 @@ import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
 import {
   createWorktree as createWorktreePrimitive,
   deriveWorktreeProjectHash,
-  deletePaseoWorktree,
+  deletePaseoWorktree as deletePaseoWorktreePrimitive,
   readWorktreeHead,
   isPaseoOwnedWorktreeCwd,
   listPaseoWorktrees,
   mapWorkspaceCwdToWorktree,
-  runWorktreeSetupCommands,
-  runWorktreeTeardownCommands,
+  runWorktreeSetupCommands as runWorktreeSetupCommandsPrimitive,
+  runWorktreeTeardownCommands as runWorktreeTeardownCommandsPrimitive,
   slugify,
   WorktreeSetupError,
   type CreateWorktreeOptions,
+  type DeletePaseoWorktreeOptions,
   type WorktreeConfig,
 } from "./worktree";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { execFileSync } from "child_process";
 import { rm } from "node:fs/promises";
 import {
@@ -31,6 +33,35 @@ import { join } from "path";
 import { createServer, type AddressInfo, type Socket } from "net";
 import { tmpdir } from "os";
 import { createRealpathAwarePathMatcher } from "./path";
+
+function runWorktreeSetupCommands(
+  options: Omit<Parameters<typeof runWorktreeSetupCommandsPrimitive>[0], "projectConfigStore">,
+) {
+  return runWorktreeSetupCommandsPrimitive({
+    ...options,
+    projectConfigStore: createTestProjectConfigStore(),
+  });
+}
+
+function runWorktreeTeardownCommands(
+  options: Omit<Parameters<typeof runWorktreeTeardownCommandsPrimitive>[0], "projectConfigStore">,
+) {
+  return runWorktreeTeardownCommandsPrimitive({
+    ...options,
+    projectConfigStore: createTestProjectConfigStore(),
+  });
+}
+
+function deletePaseoWorktree(
+  options: Omit<DeletePaseoWorktreeOptions, "projectConfigStore"> & {
+    projectConfigStore?: DeletePaseoWorktreeOptions["projectConfigStore"];
+  },
+) {
+  return deletePaseoWorktreePrimitive({
+    ...options,
+    projectConfigStore: options.projectConfigStore ?? createTestProjectConfigStore(),
+  });
+}
 
 interface LegacyCreateWorktreeTestOptions {
   branchName: string;
@@ -99,6 +130,7 @@ describe("paseo worktree manager", () => {
     execFileSync("git", ["config", "user.name", "Test"], { cwd: templateRepoDir });
     execFileSync("git", ["config", "commit.gpgsign", "false"], { cwd: templateRepoDir });
     execFileSync("git", ["config", "gc.auto", "0"], { cwd: templateRepoDir });
+    execFileSync("git", ["config", "maintenance.auto", "false"], { cwd: templateRepoDir });
     writeFileSync(join(templateRepoDir, "file.txt"), "hello\n");
     execFileSync("git", ["add", "."], { cwd: templateRepoDir });
     execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "initial"], {

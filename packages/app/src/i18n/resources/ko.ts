@@ -1,4 +1,5 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
@@ -231,6 +232,9 @@ export const ko: TranslationResources = {
       removeBrowserElement: "브라우저 요소 첨부 제거",
       openReview: "리뷰 첨부 열기",
       removeReview: "리뷰 첨부 제거",
+      kindImage_one: "이미지 {{count}}개",
+      kindImage_other: "이미지 {{count}}개",
+      untitledImage: "이미지",
     },
     errors: {
       removePluginCommandAttachments: "/{{command}} 명령을 실행하려면 첨부 파일을 제거하세요.",
@@ -923,14 +927,10 @@ export const ko: TranslationResources = {
         openUrl: "터널 URL 열기",
         copyUrl: "터널 URL 복사",
         stop: "터널 중지",
-        loadingProviders: "터널 공급자 확인 중...",
-        noProviders: "사용 가능한 터널 공급자가 없습니다.",
         providersLoadFailed: "터널 공급자를 불러오지 못했습니다.",
-        retry: "다시 시도",
         openFailed: "{{scriptName}}의 터널을 열지 못했습니다",
         stopFailed: "{{scriptName}}의 터널을 중지하지 못했습니다",
         errorFallback: "터널에 실패했습니다.",
-        unavailable: "사용할 수 없음",
       },
       states: {
         exitCode: "종료 {{code}}",
@@ -1090,6 +1090,13 @@ export const ko: TranslationResources = {
             "실행 중인 에이전트 {{count}}개가 중단됩니다(실행 취소로 중단된 턴을 재개할 수 없습니다)",
           runningAgents:
             "실행 중인 에이전트 {{count}}개가 중단됩니다(실행 취소로 중단된 턴을 재개할 수 없습니다)",
+          uncommittedFileDeleted: "커밋되지 않은 파일 {{count}}개가 영구적으로 삭제됩니다",
+          uncommittedFilesDeleted: "커밋되지 않은 파일 {{count}}개가 영구적으로 삭제됩니다",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "폴더의 항목 {{count}}개가 영구적으로 삭제됩니다",
+          folderItemsDeleted: "폴더의 항목 {{count}}개가 영구적으로 삭제됩니다",
+          checkFailed: "이 워크스페이스를 확인하지 못했습니다: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
@@ -1411,6 +1418,10 @@ export const ko: TranslationResources = {
     pinned: {
       title: "고정됨",
     },
+    noProject: {
+      title: "프로젝트 없음",
+      createWorkspace: "프로젝트 없이 새 워크스페이스 생성",
+    },
     plugins: {
       title: "플러그인",
     },
@@ -1473,6 +1484,11 @@ export const ko: TranslationResources = {
           '"{{projectName}}"을(를) 제거할까요?\n\n{{workspaces}}와 {{agents}}를 보관하고 터미널을 닫습니다. 디스크의 파일은 변경되지 않습니다.',
         removeMessageWithRunningAgents:
           '"{{projectName}}"을(를) 제거할까요?\n\n{{workspaces}}를 보관하고 {{runningAgents}}를 중단합니다({{agents}} 보관 및 터미널 종료). 디스크의 파일은 변경되지 않습니다.',
+        removeMessageDisposingWorktrees:
+          '"{{projectName}}"을(를) 제거할까요?\n\n{{workspaces}}를 보관하고 터미널을 닫으며 Paseo 워크트리를 삭제합니다. 프로젝트 폴더는 변경되지 않습니다.',
+        removeMessageDisposingWorktreesWithAgents:
+          '"{{projectName}}"을(를) 제거할까요?\n\n{{workspaces}}와 {{agents}}를 보관하고 터미널을 닫으며 Paseo 워크트리를 삭제합니다. 프로젝트 폴더는 변경되지 않습니다.',
+        removeMessageWithWarnings: '"{{projectName}}"을(를) 제거할까요?\n\n{{warnings}}',
         workspaceCount_one: "워크스페이스 {{count}}개",
         workspaceCount_other: "워크스페이스 {{count}}개",
         agentCount_one: "에이전트 {{count}}개",
@@ -1556,6 +1572,8 @@ export const ko: TranslationResources = {
         archivedCount: "워크스페이스 {{count}}개를 보관했습니다",
         undoArchive: "실행 취소",
         undoArchiveFailed: "보관을 취소하지 못했습니다",
+        archivedDirectoryLeftBehind:
+          "워크스페이스를 보관했습니다. 폴더가 아직 디스크에 있습니다: {{path}}",
       },
     },
   },
@@ -1573,6 +1591,7 @@ export const ko: TranslationResources = {
       branch: "브랜치",
       baseNotApplicable: "해당 없음",
       host: "호스트",
+      noProject: "프로젝트 없음",
     },
     titlePlaceholder: "제목(선택 사항)",
     errors: {
@@ -1584,6 +1603,7 @@ export const ko: TranslationResources = {
         "{{branch}} 브랜치는 프로젝트 디렉터리에 체크아웃되어 있습니다. 거기서 작업하려면 프로젝트 디렉터리를 선택하거나, 새 브랜치를 만드세요.",
       branchInWorktree:
         "{{branch}} 브랜치는 {{path}}에 체크아웃되어 있습니다. 기존 워크트리에서 그 워크트리를 선택하거나, 새 브랜치를 만드세요.",
+      noProjectUnsupported: "프로젝트 없이 워크스페이스를 시작하려면 호스트를 업데이트하세요.",
     },
     tooltips: {
       project: "프로젝트 선택",
@@ -3151,9 +3171,17 @@ export const ko: TranslationResources = {
       versionDiffers: "이 기기와 버전이 다릅니다",
       releaseChannel: {
         label: "릴리스 채널",
-        description: "Beta로 전환하면 업데이트를 더 빨리 받고 개선에 참여할 수 있습니다",
+        description: "Nightly는 main이 변경된 날에 빌드됩니다",
+        nightlyDescription: "main이 변경된 날에 빌드됩니다. 문제가 생길 수 있습니다.",
+        leavingNightly: "안정 버전이 따라잡을 때까지 이 Nightly가 설치된 상태로 유지됩니다",
         stable: "안정",
-        beta: "베타",
+        nightly: "Nightly",
+        reportIssue: "문제 신고",
+        viewChanges: "변경 사항 보기",
+        confirmTitle: "Nightly로 전환할까요?",
+        confirmMessage:
+          "Nightly는 main이 변경된 날에 새로 빌드됩니다. 문제가 생길 수 있습니다. 일상 업무에 Paseo를 사용한다면 안정 버전을 선택하세요.",
+        confirmLabel: "Nightly 사용",
       },
       autoUpdate: {
         label: "자동 업데이트",
@@ -3956,4 +3984,11 @@ export const ko: TranslationResources = {
       cancel: "취소",
     },
   },
+  tunnels: {
+    unavailable: "사용할 수 없음",
+    loadingProviders: "터널 공급자 확인 중...",
+    noProviders: "사용 가능한 터널 공급자가 없습니다.",
+    retry: "다시 시도",
+  },
+  mcpServer: mcpServer.ko,
 };

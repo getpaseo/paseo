@@ -329,6 +329,7 @@ export function openSearch(...sources: SearchSource<TestScope, TestValue>[]): Op
             tab: "workspaces",
             query: session.getSnapshot().query,
             rankWorkspaces: createWorkspaceRanker(),
+            visitOrder: [],
             workspaces: [],
             archived: session.getSnapshot().rows.map((row) => ({
               key: row.key,

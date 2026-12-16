@@ -5,6 +5,8 @@ import {
   View,
   Text,
   Pressable,
+  ScrollView,
+  useWindowDimensions,
   type GestureResponderEvent,
   type PressableStateCallbackType,
 } from "react-native";
@@ -48,6 +50,9 @@ const IS_WEB = isWeb;
 // Native previews are uncapped: inside the option's Pressable, Android never hands a
 // drag to the preview's nested scroll, so lines past a cap would be unreachable.
 const OPTION_PREVIEW_MAX_HEIGHT = IS_WEB ? 240 : undefined;
+// The card never grows past this share of the window, so the question stays reachable and
+// Dismiss/Submit stay on screen above the composer. Its body scrolls when it is taller.
+const CARD_MAX_HEIGHT_FRACTION = 0.45;
 
 // Links are independent actions. Ignore repeat clicks so double-click text selection
 // toggles an option only once.
@@ -345,6 +350,7 @@ export function QuestionFormCard({
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const isMobile = useIsCompactFormFactor();
+  const { height: windowHeight } = useWindowDimensions();
   const outerOccurrence = useMarkdownOccurrenceContext();
   const occurrenceContext = useMemo(
     () => ({
@@ -527,9 +533,10 @@ export function QuestionFormCard({
       {
         backgroundColor: theme.colors.surface1,
         borderColor: theme.colors.border,
+        maxHeight: windowHeight * CARD_MAX_HEIGHT_FRACTION,
       },
     ],
-    [theme.colors.surface1, theme.colors.border],
+    [theme.colors.surface1, theme.colors.border, windowHeight],
   );
   // Single-select radios need a group; checkboxes are valid standalone.
   const optionsGroupAccessibility = useMemo(
@@ -575,50 +582,59 @@ export function QuestionFormCard({
           isResponding={isResponding}
           onSelect={handleSelectQuestion}
         />
-        <View style={styles.questionHeader}>
-          <View testID="question-form-current-question" style={styles.questionText}>
-            <MarkdownRenderer text={questions[resolvedActiveQuestionIndex].question} compact />
+        <ScrollView
+          key={resolvedActiveQuestionIndex}
+          style={styles.body}
+          contentContainerStyle={styles.bodyContent}
+          nestedScrollEnabled
+          keyboardShouldPersistTaps="handled"
+          testID="question-form-body"
+        >
+          <View style={styles.questionHeader}>
+            <View testID="question-form-current-question" style={styles.questionText}>
+              <MarkdownRenderer text={questions[resolvedActiveQuestionIndex].question} compact />
+            </View>
           </View>
-        </View>
 
-        {activeQuestion ? (
-          <View key={activeQuestion.question} style={styles.questionBlock}>
-            {activeQuestion.options.length > 0 ? (
-              <View style={styles.optionsWrap} {...optionsGroupAccessibility}>
-                {activeQuestion.options.map((opt, optIndex) => (
-                  <QuestionOptionRow
-                    key={opt.label}
-                    qIndex={resolvedActiveQuestionIndex}
-                    optIndex={optIndex}
-                    option={opt}
-                    isSelected={selected.has(optIndex)}
-                    multiSelect={activeQuestion.multiSelect}
-                    isResponding={isResponding}
-                    onToggle={toggleOption}
-                  />
-                ))}
-              </View>
-            ) : null}
-            {showTextInput ? (
-              <QuestionOtherInput
-                qIndex={resolvedActiveQuestionIndex}
-                inputRef={otherInputRef}
-                accessibilityLabel={activeQuestion.question}
-                value={otherText}
-                placeholder={getQuestionInputPlaceholder({
-                  question: activeQuestion,
-                  answerPlaceholder: t("message.question.answerPlaceholder"),
-                  otherPlaceholder: t("message.question.otherPlaceholder"),
-                })}
-                isResponding={isResponding}
-                onChange={setOtherText}
-                onSubmit={handlePrimaryAction}
-              />
-            ) : null}
-          </View>
-        ) : null}
+          {activeQuestion ? (
+            <View key={activeQuestion.question} style={styles.questionBlock}>
+              {activeQuestion.options.length > 0 ? (
+                <View style={styles.optionsWrap} {...optionsGroupAccessibility}>
+                  {activeQuestion.options.map((opt, optIndex) => (
+                    <QuestionOptionRow
+                      key={opt.label}
+                      qIndex={resolvedActiveQuestionIndex}
+                      optIndex={optIndex}
+                      option={opt}
+                      isSelected={selected.has(optIndex)}
+                      multiSelect={activeQuestion.multiSelect}
+                      isResponding={isResponding}
+                      onToggle={toggleOption}
+                    />
+                  ))}
+                </View>
+              ) : null}
+              {showTextInput ? (
+                <QuestionOtherInput
+                  qIndex={resolvedActiveQuestionIndex}
+                  inputRef={otherInputRef}
+                  accessibilityLabel={activeQuestion.question}
+                  value={otherText}
+                  placeholder={getQuestionInputPlaceholder({
+                    question: activeQuestion,
+                    answerPlaceholder: t("message.question.answerPlaceholder"),
+                    otherPlaceholder: t("message.question.otherPlaceholder"),
+                  })}
+                  isResponding={isResponding}
+                  onChange={setOtherText}
+                  onSubmit={handlePrimaryAction}
+                />
+              ) : null}
+            </View>
+          ) : null}
 
-        {responseError ? <Alert variant="error" description={responseError} size="sm" /> : null}
+          {responseError ? <Alert variant="error" description={responseError} size="sm" /> : null}
+        </ScrollView>
 
         <View style={actionsContainerStyle}>
           <Pressable
@@ -667,6 +683,13 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[3],
     borderRadius: theme.spacing[2],
     borderWidth: 1,
+    gap: theme.spacing[3],
+  },
+  body: {
+    flexShrink: 1,
+    minHeight: 0,
+  },
+  bodyContent: {
     gap: theme.spacing[3],
   },
   questionBlock: {
