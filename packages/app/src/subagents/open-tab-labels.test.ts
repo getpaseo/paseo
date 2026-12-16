@@ -106,6 +106,29 @@ describe("getAgentTabsNeedingOpenLabel", () => {
       }),
     ).toEqual([]);
   });
+
+  it("ignores children whose parent is missing/unloaded or already archived (matches archive-on-close)", () => {
+    const agents = new Map([
+      ["archived-parent", agent({ id: "archived-parent", workspaceId: "ws-1", archived: true })],
+      [
+        "child-of-archived",
+        agent({ id: "child-of-archived", parentAgentId: "archived-parent", workspaceId: "ws-1" }),
+      ],
+      [
+        "child-of-unloaded",
+        agent({ id: "child-of-unloaded", parentAgentId: "missing-parent", workspaceId: "ws-1" }),
+      ],
+    ]);
+
+    expect(
+      getAgentTabsNeedingOpenLabel({
+        tabs: [tab("child-of-archived", 1), tab("child-of-unloaded", 2)],
+        getAgent: (agentId) => agents.get(agentId),
+        label,
+        pendingAgentIds: new Set(),
+      }),
+    ).toEqual([]);
+  });
 });
 
 describe("createOpenAgentTabLabelReconciler", () => {

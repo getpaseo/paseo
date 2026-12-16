@@ -924,6 +924,31 @@ describe("dispatchComposerAgentMessage", () => {
 });
 
 describe("enqueueComposerAgentMessage", () => {
+  it("awaits waitForAgentArchiveSettled before calling sendAgentMessage", async () => {
+    const client = createFakeSendClient();
+    let resolveSettled!: () => void;
+    const settledPromise = new Promise<void>((resolve) => {
+      resolveSettled = resolve;
+    });
+
+    const enqueuePromise = enqueueComposerAgentMessage({
+      client,
+      agentId: "agent-reopened",
+      text: "follow up after reopen",
+      attachments: [],
+      waitForAgentArchiveSettled: () => settledPromise,
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(client.calls).toEqual([]);
+
+    resolveSettled();
+    await enqueuePromise;
+    expect(client.calls).toHaveLength(1);
+    expect(client.calls[0]?.agentId).toBe("agent-reopened");
+  });
+
   it("keeps all queued images available when garbage collection runs during upload", async () => {
     const fileSystem = createTestAttachmentFileSystem();
     const store = createLocalFileAttachmentStore({

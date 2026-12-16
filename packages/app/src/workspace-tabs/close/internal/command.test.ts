@@ -160,7 +160,6 @@ function setup() {
     reportError: (message) => errors.push(message),
     reportWarning: (message) => warnings.push(message),
     getClient: () => (connected ? (currentDaemon as unknown as DaemonClient) : null),
-    isConnected: () => connected,
     setAgentArchiveDesired: (serverId, agentId, desired, options) =>
       reconciler.setDesired(serverId, agentId, desired, options),
     setAgentArchiveDesiredBatch: (items, options) => reconciler.setDesiredBatch(items, options),

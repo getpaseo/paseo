@@ -9,7 +9,7 @@ export interface DesiredStateReconcilerOptions<TState, TMeta = void> {
   applyBatch?: (
     entries: ReadonlyArray<{ key: string; target: TState; meta: TMeta | undefined }>,
   ) => Promise<ReadonlyMap<string, unknown>>;
-  shouldHoldOnError?: (error: unknown) => boolean;
+  shouldHoldOnError?: (error: unknown, key: string) => boolean;
   onError?: (key: string, desired: TState, error: unknown, meta: TMeta | undefined) => void;
   onConverged?: (key: string, state: TState, meta: TMeta | undefined) => void;
 }
@@ -62,6 +62,7 @@ interface InternalEntry<TState, TMeta> {
 }
 
 interface PendingDispatch<TState, TMeta> {
+  entry: InternalEntry<TState, TMeta>;
   key: string;
   target: TState;
   generation: number;
@@ -196,6 +197,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
         return;
       }
       dispatchSingle({
+        entry,
         key,
         target: entry.desired,
         generation: entry.generation,
@@ -218,6 +220,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
       return;
     }
     dispatchSingle({
+      entry,
       key,
       target: entry.desired,
       generation: entry.generation,
@@ -227,15 +230,14 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
 
   function settleAttemptSuccess(item: PendingDispatch<TState, TMeta>): void {
     const entry = entries.get(item.key);
-    if (disposed || !entry) return;
-    entry.uncertainObserved = false;
+    if (disposed || entry !== item.entry) return;
 
-    if (matchesObserved(item.key, entry.desired)) {
-      convergeEntry(item.key, entry);
-      return;
-    }
-
-    if (entry.generation === item.generation || Object.is(entry.desired, item.target)) {
+    if (entry.generation === item.generation || isEqual(entry.desired, item.target)) {
+      entry.uncertainObserved = false;
+      if (matchesObserved(item.key, entry.desired)) {
+        convergeEntry(item.key, entry);
+        return;
+      }
       // The RPC succeeded for the current target, so hold the overlay until observed catches up.
       clearTimer(entry);
       entry.phase = "scheduled";
@@ -246,15 +248,18 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
       return;
     }
 
+    if (!matchesObserved(item.key, item.target)) {
+      entry.uncertainObserved = true;
+    }
     scheduleOrDispatchAfterInFlight(item.key, entry);
   }
 
   function settleAttemptError(item: PendingDispatch<TState, TMeta>, error: unknown): void {
     const entry = entries.get(item.key);
-    if (disposed || !entry) return;
+    if (disposed || entry !== item.entry) return;
 
-    if (options.shouldHoldOnError?.(error)) {
-      if (!Object.is(entry.desired, item.target)) {
+    if (options.shouldHoldOnError?.(error, item.key)) {
+      if (!isEqual(entry.desired, item.target)) {
         entry.uncertainObserved = true;
         scheduleOrDispatchAfterInFlight(item.key, entry);
         return;
@@ -282,7 +287,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
 
   function markInFlight(item: PendingDispatch<TState, TMeta>): void {
     const entry = entries.get(item.key);
-    if (!entry) return;
+    if (!entry || entry !== item.entry) return;
     clearTimer(entry);
     entry.phase = "in_flight";
     entry.inFlightTarget = item.target;
@@ -360,7 +365,11 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
       return { generation, dispatch: null };
     }
 
-    if (!existing?.uncertainObserved && matchesObserved(key, desired)) {
+    const uncertainObserved =
+      Boolean(existing?.uncertainObserved) ||
+      (Boolean(existing?.awaitingObserved) && !isEqual(desired, existing!.desired));
+
+    if (!uncertainObserved && matchesObserved(key, desired)) {
       if (existing) {
         existing.desired = desired;
         existing.generation = generation;
@@ -392,6 +401,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
     entry.inFlightTarget = null;
     entry.awaitingObserved = false;
     entry.heldOnError = false;
+    entry.uncertainObserved = uncertainObserved;
     entries.set(key, entry);
 
     const delayMs = immediate
@@ -404,7 +414,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
 
     return {
       generation,
-      dispatch: { key, target: desired, generation, meta },
+      dispatch: { entry, key, target: desired, generation, meta },
     };
   }
 
@@ -504,6 +514,7 @@ export function createDesiredStateReconciler<TState, TMeta = void>(
             continue;
           }
           ready.push({
+            entry,
             key,
             target: entry.desired,
             generation: entry.generation,

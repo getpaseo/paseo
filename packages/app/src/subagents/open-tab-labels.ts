@@ -1,6 +1,6 @@
 import type { Agent } from "@/stores/session-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
-import { isWorkspaceRootAgent } from "./workspace-root-policy";
+import { resolveCloseAgentTabPolicy } from "./close-tab-policy";
 
 export function isSameWorkspaceSubagent(
   agent: Agent | null | undefined,
@@ -10,7 +10,7 @@ export function isSameWorkspaceSubagent(
     return false;
   }
   const parentAgent = getAgent(agent.parentAgentId) ?? undefined;
-  return !isWorkspaceRootAgent(agent, parentAgent);
+  return resolveCloseAgentTabPolicy(agent, parentAgent).kind === "layout-only";
 }
 
 export function getAgentTabsNeedingOpenLabel(input: {

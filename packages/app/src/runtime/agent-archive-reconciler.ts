@@ -42,6 +42,7 @@ export interface AgentArchiveReconcilerPorts {
     | null;
   isConnected(serverId: string): boolean;
   getServerInfo(serverId: string): { features?: { unarchiveAgent?: boolean } } | null | undefined;
+  refreshDirectory?: (serverId: string) => Promise<void>;
   onConverged?: (serverId: string, agentId: string, state: AgentArchiveDesiredState) => void;
 }
 
@@ -73,6 +74,17 @@ function isTransportTimeoutOrDisconnectError(error: unknown): boolean {
   return (
     error instanceof DaemonConnectionError ||
     (error instanceof Error && error.name === "DaemonConnectionError")
+  );
+}
+
+function isRequestTimeoutError(error: unknown): boolean {
+  if (error instanceof DaemonConnectionError) {
+    return error.code === "DAEMON_REQUEST_TIMEOUT";
+  }
+  return (
+    error instanceof Error &&
+    error.name === "DaemonConnectionError" &&
+    Reflect.get(error, "code") === "DAEMON_REQUEST_TIMEOUT"
   );
 }
 
@@ -154,8 +166,68 @@ export function createAgentArchiveReconciler(
   >();
   const lastKnownSnapshotByKey = new Map<string, Agent>();
   const listeners = new Set<() => void>();
+  const pendingTimeoutKeysByServer = new Map<string, Map<string, number>>();
+  const exhaustedTimeoutGenerationByKey = new Map<string, number>();
+  const onlineTimeoutReconcileByServer = new Map<string, Promise<void>>();
   let pendingArchiveKeysCache: ReadonlySet<string> = new Set();
   let pendingArchiveKeysDirty = false;
+  let disposed = false;
+
+  function clearTimeoutTrackingForServer(serverId: string): void {
+    const prefix = `${serverId}:`;
+    pendingTimeoutKeysByServer.delete(serverId);
+    for (const key of Array.from(exhaustedTimeoutGenerationByKey.keys())) {
+      if (key.startsWith(prefix)) {
+        exhaustedTimeoutGenerationByKey.delete(key);
+      }
+    }
+  }
+
+  function scheduleOnlineTimeoutReconcile(serverId: string): void {
+    if (disposed || !ports.refreshDirectory || onlineTimeoutReconcileByServer.has(serverId)) {
+      return;
+    }
+    const task = (async () => {
+      // Allow the synchronous settleAttemptError loop to finish marking all timed-out batch keys.
+      await Promise.resolve();
+      while (ports.isConnected(serverId)) {
+        if (disposed) {
+          break;
+        }
+        const pendingKeys = pendingTimeoutKeysByServer.get(serverId);
+        if (!pendingKeys || pendingKeys.size === 0) {
+          break;
+        }
+        try {
+          await ports.refreshDirectory?.(serverId);
+        } catch {
+          // Handled below while connected; disconnect keeps keys held until reconnect.
+        }
+        if (disposed || !ports.isConnected(serverId)) {
+          break;
+        }
+        const batchKeys = pendingTimeoutKeysByServer.get(serverId);
+        if (!batchKeys || batchKeys.size === 0) {
+          break;
+        }
+        pendingTimeoutKeysByServer.delete(serverId);
+        const flushKeys = new Set<string>();
+        for (const [key, expectedGeneration] of batchKeys) {
+          const entry = reconciler.getEntry(key);
+          if (entry && entry.generation === expectedGeneration) {
+            exhaustedTimeoutGenerationByKey.set(key, expectedGeneration);
+            flushKeys.add(key);
+          }
+        }
+        if (flushKeys.size > 0) {
+          reconciler.flush((key) => flushKeys.has(key));
+        }
+      }
+    })().finally(() => {
+      onlineTimeoutReconcileByServer.delete(serverId);
+    });
+    onlineTimeoutReconcileByServer.set(serverId, task);
+  }
 
   async function applySingle(
     key: string,
@@ -310,13 +382,39 @@ export function createAgentArchiveReconciler(
         }
         return IDLE_ARCHIVE_DISPATCH_DELAY_MS;
       },
-      shouldHoldOnError: isTransportTimeoutOrDisconnectError,
+      shouldHoldOnError: (error, key) => {
+        if (!isTransportTimeoutOrDisconnectError(error)) {
+          return false;
+        }
+        const entry = reconciler.getEntry(key);
+        const { serverId } = parseServerAndAgent(key, entry?.meta);
+        if (
+          !ports.isConnected(serverId) ||
+          !isRequestTimeoutError(error) ||
+          !ports.refreshDirectory
+        ) {
+          return true;
+        }
+        if (entry && exhaustedTimeoutGenerationByKey.get(key) === entry.generation) {
+          exhaustedTimeoutGenerationByKey.delete(key);
+          return false;
+        }
+        if (entry) {
+          const keys = pendingTimeoutKeysByServer.get(serverId) ?? new Map<string, number>();
+          keys.set(key, entry.generation);
+          pendingTimeoutKeysByServer.set(serverId, keys);
+          scheduleOnlineTimeoutReconcile(serverId);
+        }
+        return true;
+      },
       apply: applySingle,
       applyBatch,
-      onError: (_key, _desired, error, meta) => {
+      onError: (key, _desired, error, meta) => {
+        exhaustedTimeoutGenerationByKey.delete(key);
         meta?.onError?.(error);
       },
       onConverged: (key, state, meta) => {
+        exhaustedTimeoutGenerationByKey.delete(key);
         const { serverId, agentId } = parseServerAndAgent(key, meta);
         meta?.onConverged?.(state);
         ports.onConverged?.(serverId, agentId, state);
@@ -481,11 +579,13 @@ export function createAgentArchiveReconciler(
     },
 
     flushForServer(serverId) {
+      clearTimeoutTrackingForServer(serverId);
       const prefix = `${serverId}:`;
       reconciler.flush((key) => key.startsWith(prefix));
     },
 
     clearForServer(serverId) {
+      clearTimeoutTrackingForServer(serverId);
       const prefix = `${serverId}:`;
       reconciler.clearWhere((key) => key.startsWith(prefix));
     },
@@ -498,10 +598,14 @@ export function createAgentArchiveReconciler(
     },
 
     dispose() {
+      disposed = true;
       stopReconcilerSub();
       reconciler.dispose();
       activeOverlays.clear();
       lastKnownSnapshotByKey.clear();
+      pendingTimeoutKeysByServer.clear();
+      exhaustedTimeoutGenerationByKey.clear();
+      onlineTimeoutReconcileByServer.clear();
       listeners.clear();
     },
   };

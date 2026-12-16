@@ -2109,6 +2109,7 @@ export class HostRuntimeStore {
       getServerInfo: (serverId) =>
         useSessionStore.getState().sessions[serverId]?.serverInfo ??
         this.getClient(serverId)?.getLastServerInfoMessage(),
+      refreshDirectory: (serverId) => this.refreshDirectoryForPendingArchives(serverId),
       onConverged: (serverId) => {
         void queryClient.invalidateQueries({ queryKey: agentHistoryQueryKey(serverId) });
         void queryClient.invalidateQueries({ queryKey: allAgentHistoryQueryRootKey() });
@@ -3155,14 +3156,17 @@ export class HostRuntimeStore {
     this.requireDirectory(serverId).archiveAgent(agentId, archivedAt);
   }
 
-  private async reconcilePendingArchivesAfterReconnect(serverId: string): Promise<void> {
+  private async refreshDirectoryForPendingArchives(serverId: string): Promise<void> {
     const directory = this.directorySyncByServer.get(serverId);
-    if (directory) {
-      await directory.waitForPendingDemandRefresh().catch(() => undefined);
-      if (this.agentArchiveReconciler.hasPendingForServer(serverId)) {
-        await directory.refreshAgents().catch(() => undefined);
-      }
+    if (!directory) return;
+    await directory.waitForPendingDemandRefresh().catch(() => undefined);
+    if (this.agentArchiveReconciler.hasPendingForServer(serverId)) {
+      await directory.refreshAgents();
     }
+  }
+
+  private async reconcilePendingArchivesAfterReconnect(serverId: string): Promise<void> {
+    await this.refreshDirectoryForPendingArchives(serverId).catch(() => undefined);
     if (isHostRuntimeConnected(this.getSnapshot(serverId))) {
       this.agentArchiveReconciler.flushForServer(serverId);
     }

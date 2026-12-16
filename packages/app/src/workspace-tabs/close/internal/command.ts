@@ -54,7 +54,6 @@ export interface WorkspaceTabClosePorts {
   reportError: (message: string) => void;
   reportWarning?: (message: string) => void;
   getClient: (serverId: string) => Pick<DaemonClient, "killTerminal" | "closeItems"> | null;
-  isConnected?: (serverId: string) => boolean;
   setAgentArchiveDesired: (
     serverId: string,
     agentId: string,

@@ -3,7 +3,7 @@ import { useStore } from "zustand";
 import type { ToastApi } from "@/components/toast-host";
 import { useToast } from "@/contexts/toast-api-context";
 import { queryClient } from "@/data/query-client";
-import { getHostRuntimeStore, isHostRuntimeConnected } from "@/runtime/host-runtime";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { showAgentArchivedToast } from "./internal/agent-archived-toast";
 import { createWorkspaceTabClose, type BulkCloseScope } from "./internal/command";
@@ -24,7 +24,6 @@ const workspaceTabClose = createWorkspaceTabClose({
     else console.warn("[workspaceTabClose]", message);
   },
   getClient: (serverId) => getHostRuntimeStore().getClient(serverId),
-  isConnected: (serverId) => isHostRuntimeConnected(getHostRuntimeStore().getSnapshot(serverId)),
   setAgentArchiveDesired: (serverId, agentId, desired, options) =>
     getHostRuntimeStore().setAgentArchiveDesired(serverId, agentId, desired, options),
   setAgentArchiveDesiredBatch: (items, options) =>

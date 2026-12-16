@@ -6624,7 +6624,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
         const terminalIds = input.terminalIds ?? [];
         closeItemsCalls.push({ agentIds, terminalIds });
         if (failSecondChunkTransient && agentIds.length === 3) {
-          throw new DaemonConnectionError("Request timed out", "DAEMON_REQUEST_TIMEOUT");
+          throw new DaemonConnectionError("Connection lost", "DAEMON_CONNECTION_LOST");
         }
         return {
           agents: agentIds.map((agentId) => ({
@@ -6715,6 +6715,104 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     });
     await store.whenAgentArchiveSettled(host.serverId, "agent-2");
     expect(refreshCalls).toEqual(["agent-2"]);
+
+    releaseDemand();
+    store.dispose();
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession(host.serverId);
+  });
+
+  it("resyncs directory and settles without deadlocking when DAEMON_REQUEST_TIMEOUT happens while online", async () => {
+    const host = makeHost({
+      serverId: "srv_online_timeout",
+      connections: [{ id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" }],
+    });
+    const fakeClient = new FakeDaemonClient();
+    fakeClient.setConnectionState({ status: "connected" });
+
+    const entry1 = makeFetchAgentsEntry({
+      id: "agent-timeout-1",
+      cwd: "/repo",
+      archivedAt: null,
+      updatedAt: "2026-10-01T00:00:00.000Z",
+    });
+    const entry2 = makeFetchAgentsEntry({
+      id: "agent-timeout-2",
+      cwd: "/repo",
+      archivedAt: null,
+      updatedAt: "2026-10-01T00:00:00.000Z",
+    });
+    fakeClient.fetchAgentsResponses.push(makeFetchAgentsPayload({ entries: [entry1, entry2] }));
+
+    let unarchiveAttempts = 0;
+    let persistentTimeoutError: unknown = null;
+    const unarchiveCalls: string[] = [];
+
+    Object.assign(fakeClient, {
+      getLastServerInfoMessage: () => ({
+        status: "server_info",
+        serverId: host.serverId,
+        hostname: "test",
+        version: "0.23.0",
+        features: { ownedSubscriptions: true, unarchiveAgent: true },
+      }),
+      unarchiveAgent: async (agentId: string) => {
+        unarchiveCalls.push(agentId);
+        unarchiveAttempts += 1;
+        throw new DaemonConnectionError("Request timed out", "DAEMON_REQUEST_TIMEOUT");
+      },
+      archiveAgent: async (agentId: string) => {
+        if (agentId === "agent-timeout-1") {
+          throw new DaemonConnectionError("Request timed out", "DAEMON_REQUEST_TIMEOUT");
+        }
+        return { archivedAt: "2026-10-01T00:00:00.000Z" };
+      },
+    });
+
+    const store = new HostRuntimeStore({
+      deps: {
+        createClient: () => fakeClient as unknown as DaemonClient,
+        connectToDaemon: async ({ host: profile }) => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: profile.serverId,
+          hostname: null,
+        }),
+        getClientId: async () => "cid_online_timeout",
+      },
+    });
+
+    store.syncHosts([host]);
+    await waitForHostOnline(store, host.serverId);
+    const releaseDemand = store.acquireDirectoryDemand(host.serverId);
+    await vi.waitFor(() => {
+      expect(store.getSnapshot(host.serverId)?.agentDirectoryStatus).toBe("ready");
+    });
+
+    // 1. Archive times out while WebSocket stays online, but daemon already archived agent-timeout-1.
+    //    Directory resync observes agent-timeout-1 absent and converges without hanging.
+    fakeClient.fetchAgentsResponses.push(makeFetchAgentsPayload({ entries: [entry2] }));
+    store.setAgentArchiveDesired(host.serverId, "agent-timeout-1", "archived", {
+      immediate: true,
+      confirmedRunning: true,
+    });
+    await store.whenAgentArchiveSettled(host.serverId, "agent-timeout-1");
+    expect(store.isAgentArchiving(host.serverId, "agent-timeout-1")).toBe(false);
+
+    // 2. Unarchive keeps timing out while WebSocket stays online: resync + single retry -> clears with onError cleanly.
+    fakeClient.fetchAgentsResponses.push(makeFetchAgentsPayload({ entries: [entry2] }));
+    store.setAgentArchiveDesired(host.serverId, "agent-timeout-1", "active", {
+      immediate: true,
+      optimisticProjection: true,
+      onError: (error) => {
+        persistentTimeoutError = error;
+      },
+    });
+    await store.whenAgentArchiveSettled(host.serverId, "agent-timeout-1");
+
+    expect(unarchiveAttempts).toBe(2);
+    expect(unarchiveCalls).toEqual(["agent-timeout-1", "agent-timeout-1"]);
+    expect(persistentTimeoutError).toBeInstanceOf(DaemonConnectionError);
+    expect(store.isAgentUnarchiving(host.serverId, "agent-timeout-1")).toBe(false);
 
     releaseDemand();
     store.dispose();

@@ -524,4 +524,169 @@ describe("DesiredStateReconciler", () => {
     resolveRpc();
     reconciler.dispose();
   });
+
+  it("does not falsely converge when in-flight apply resolves before observed catches up after desire flips back", async () => {
+    let resolveFirst!: () => void;
+    const calls: ArchiveState[] = [];
+    const { observed, reconciler } = createHarness({
+      apply: (key, target) => {
+        calls.push(target);
+        if (calls.length === 1) {
+          return new Promise<void>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        observed.set(key, target);
+        return Promise.resolve();
+      },
+    });
+    observed.set("a1", "active");
+
+    // 1. Toggle active -> archived (in flight), then immediately toggle back to active while observed lags.
+    reconciler.setDesired("a1", "archived", { immediate: true });
+    reconciler.setDesired("a1", "active", { immediate: true });
+
+    // 2. Archived RPC resolves BEFORE agent_update catches observed up (observed is still "active").
+    resolveFirst();
+    await reconciler.whenSettled("a1");
+
+    // Must dispatch the reverting "active" RPC rather than falsely converging on stale observed.
+    expect(calls).toEqual(["archived", "active"]);
+    expect(observed.get("a1")).toBe("active");
+    reconciler.dispose();
+  });
+
+  it("does not skip reverting RPC when reverting while awaitingObserved is true", async () => {
+    const calls: ArchiveState[] = [];
+    const { observed, reconciler } = createHarness({
+      apply: (key, target) => {
+        calls.push(target);
+        if (calls.length > 1) {
+          observed.set(key, target);
+        }
+        // First apply resolves before agent_update updates observed -> awaitingObserved = true.
+        return Promise.resolve();
+      },
+    });
+    observed.set("a1", "active");
+
+    reconciler.setDesired("a1", "archived", { immediate: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(reconciler.getEntry("a1")).toMatchObject({ desired: "archived", phase: "scheduled" });
+
+    // User reverts back to active before agent_update arrives (observed is still "active").
+    reconciler.setDesired("a1", "active", { immediate: true });
+    await reconciler.whenSettled("a1");
+
+    // Must dispatch "active" RPC rather than converging with 0 RPCs on stale observed.
+    expect(calls).toEqual(["archived", "active"]);
+    expect(observed.get("a1")).toBe("active");
+    reconciler.dispose();
+  });
+
+  it("ignores settlement from an orphaned pre-clearWhere RPC after re-adding the same key", async () => {
+    let resolveOrphan!: () => void;
+    let rejectOrphan!: (error: Error) => void;
+    let resolveCurrent!: () => void;
+    let attempt = 0;
+    const errors: Array<{ key: string; error: unknown }> = [];
+    const observed = new Map<string, ArchiveState>([["srv:a1", "active"]]);
+
+    const reconciler = createDesiredStateReconciler<ArchiveState>({
+      getObserved: (key) => observed.get(key),
+      apply: (_key, target) => {
+        attempt += 1;
+        if (attempt === 1) {
+          return new Promise<void>((resolve) => {
+            resolveOrphan = resolve;
+          });
+        }
+        if (attempt === 3) {
+          return new Promise<void>((_resolve, reject) => {
+            rejectOrphan = reject;
+          });
+        }
+        return new Promise<void>((resolve) => {
+          resolveCurrent = () => {
+            observed.set("srv:a1", target);
+            resolve();
+          };
+        });
+      },
+      onError: (key, _desired, error) => {
+        errors.push({ key, error });
+      },
+    });
+
+    reconciler.setDesired("srv:a1", "archived", { immediate: true });
+    reconciler.clearWhere((key) => key === "srv:a1");
+
+    // Re-add the same key cleanly while attempt 1 is still in flight.
+    reconciler.setDesired("srv:a1", "archived", { immediate: true });
+    expect(attempt).toBe(2);
+
+    resolveOrphan();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(reconciler.getEntry("srv:a1")?.phase).toBe("in_flight");
+
+    resolveCurrent();
+    await reconciler.whenSettled("srv:a1");
+    expect(errors).toEqual([]);
+
+    // Same isolation on orphaned rejection.
+    observed.set("srv:a1", "active");
+    reconciler.setDesired("srv:a1", "archived", { immediate: true });
+    reconciler.clearWhere((key) => key === "srv:a1");
+    reconciler.setDesired("srv:a1", "archived", { immediate: true });
+    expect(attempt).toBe(4);
+
+    rejectOrphan(new Error("orphaned boom"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(reconciler.getEntry("srv:a1")?.phase).toBe("in_flight");
+    expect(errors).toEqual([]);
+
+    resolveCurrent();
+    await reconciler.whenSettled("srv:a1");
+    expect(errors).toEqual([]);
+    reconciler.dispose();
+  });
+
+  it("uses custom isEqual for desired vs in-flight target comparisons", async () => {
+    interface BoxedState {
+      value: "open" | "closed";
+    }
+    let resolveFirst!: () => void;
+    const calls: string[] = [];
+    const observed = new Map<string, BoxedState>([["k1", { value: "closed" }]]);
+
+    const reconciler = createDesiredStateReconciler<BoxedState>({
+      getObserved: (key) => observed.get(key),
+      isEqual: (a, b) => a.value === b.value,
+      apply: (key, target) => {
+        calls.push(target.value);
+        if (calls.length === 1) {
+          return new Promise<void>((resolve) => {
+            resolveFirst = () => {
+              observed.set(key, target);
+              resolve();
+            };
+          });
+        }
+        observed.set(key, target);
+        return Promise.resolve();
+      },
+    });
+
+    reconciler.setDesired("k1", { value: "open" }, { immediate: true });
+    // Distinct object reference, equal logical state: should treat as matching target on settle.
+    reconciler.setDesired("k1", { value: "open" }, { immediate: true });
+    resolveFirst();
+    await reconciler.whenSettled("k1");
+
+    expect(calls).toEqual(["open"]);
+    reconciler.dispose();
+  });
 });
