@@ -1,8 +1,14 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import {
+  deriveWorkspacePaneState,
+  type WorkspacePaneState,
+} from "@/screens/workspace/workspace-pane-state";
+import {
+  collectAllTabs,
   findPaneById,
   findPaneContainingTab,
   FOCUSED_PANE_PLACEMENT,
+  type WorkspaceLayout,
   type WorkspaceLayoutStore,
   type WorkspaceTabPlacement,
 } from "@/stores/workspace-layout-store";
@@ -135,23 +141,37 @@ export function createWorkspaceCommands(
     if (!layout) {
       return null;
     }
-    const pane = paneId
-      ? findPaneById(layout.root, paneId)
-      : findPaneContainingTab(layout.root, tabId);
+    const pane =
+      paneId !== undefined
+        ? findPaneById(layout.root, paneId)
+        : findPaneContainingTab(layout.root, tabId);
     if (!pane) {
       return null;
     }
-    return pane.tabIds;
+    const paneState = deriveWorkspacePaneState({
+      pane,
+      tabs: collectAllTabs(layout.root),
+    });
+    return paneState.tabs.map((tab) => tab.descriptor.tabId);
   }
 
-  function resolveFocusedPaneId(state: WorkspaceLayoutStoreSnapshot): string | null {
+  function resolveFocusedPaneState(
+    state: WorkspaceLayoutStoreSnapshot,
+  ): { layout: WorkspaceLayout; paneState: WorkspacePaneState } | null {
     const layout = state.layoutByWorkspace[workspaceKey];
     if (!layout) {
       return null;
     }
-    return (
-      layout.focusedPaneId ?? state.focusRestorationByWorkspace[workspaceKey]?.restorePaneId ?? null
-    );
+    const paneState = deriveWorkspacePaneState({
+      layout,
+      paneId:
+        layout.focusedPaneId ?? state.focusRestorationByWorkspace[workspaceKey]?.restorePaneId,
+      tabs: collectAllTabs(layout.root),
+    });
+    if (!paneState.pane) {
+      return null;
+    }
+    return { layout, paneState };
   }
 
   const tabs: WorkspaceTabCommands = {
@@ -268,12 +288,15 @@ export function createWorkspaceCommands(
     },
     focusAdjacent(direction) {
       const state = host.layout.getState();
-      const layout = state.layoutByWorkspace[workspaceKey];
-      const focusedPaneId = resolveFocusedPaneId(state);
-      if (!layout || !focusedPaneId) {
+      const resolved = resolveFocusedPaneState(state);
+      if (!resolved?.paneState.pane) {
         return null;
       }
-      const adjacentPaneId = findAdjacentPane(layout.root, focusedPaneId, direction);
+      const adjacentPaneId = findAdjacentPane(
+        resolved.layout.root,
+        resolved.paneState.pane.id,
+        direction,
+      );
       if (!adjacentPaneId) {
         return null;
       }
@@ -297,21 +320,14 @@ export function createWorkspaceCommands(
     },
     moveActiveTabAdjacent(direction) {
       const state = host.layout.getState();
-      const layout = state.layoutByWorkspace[workspaceKey];
-      const focusedPaneId = resolveFocusedPaneId(state);
-      if (!layout || !focusedPaneId) {
+      const resolved = resolveFocusedPaneState(state);
+      const focusedPane = resolved?.paneState.pane;
+      const activeTabId = resolved?.paneState.activeTabId;
+      if (!resolved || !focusedPane || !activeTabId) {
         return false;
       }
-      const focusedPane = findPaneById(layout.root, focusedPaneId);
-      if (!focusedPane) {
-        return false;
-      }
-      const activeTabId =
-        focusedPane.focusedTabId && focusedPane.tabIds.includes(focusedPane.focusedTabId)
-          ? focusedPane.focusedTabId
-          : (focusedPane.tabIds[0] ?? null);
-      const adjacentPaneId = findAdjacentPane(layout.root, focusedPane.id, direction);
-      if (!activeTabId || !adjacentPaneId) {
+      const adjacentPaneId = findAdjacentPane(resolved.layout.root, focusedPane.id, direction);
+      if (!adjacentPaneId) {
         return false;
       }
       suppressPaneFocusForOneFrame();

@@ -8,22 +8,24 @@ const WorkspaceScreenModelContext = createContext<WorkspaceScreenModel | null>(n
 
 export function WorkspaceProvider({
   workspace,
-  model,
   children,
 }: {
   workspace: WorkspaceRef;
-  model?: WorkspaceScreenModel;
   children: ReactNode;
 }): ReactElement {
-  const content = (
-    <WorkspaceRefContext.Provider value={workspace}>{children}</WorkspaceRefContext.Provider>
-  );
-  if (!model) {
-    return content;
-  }
+  return <WorkspaceRefContext.Provider value={workspace}>{children}</WorkspaceRefContext.Provider>;
+}
+
+export function WorkspaceScreenModelProvider({
+  model,
+  children,
+}: {
+  model: WorkspaceScreenModel;
+  children: ReactNode;
+}): ReactElement {
   return (
     <WorkspaceScreenModelContext.Provider value={model}>
-      {content}
+      {children}
     </WorkspaceScreenModelContext.Provider>
   );
 }
@@ -38,11 +40,6 @@ export function useWorkspaceRef(): WorkspaceRef {
 /** Returns the enclosing workspace screen's model. Throws outside a workspace screen. */
 export function useWorkspaceScreenModel(): WorkspaceScreenModel {
   const model = useContext(WorkspaceScreenModelContext);
-  invariant(model, "WorkspaceProvider with model is required");
+  invariant(model, "WorkspaceScreenModelProvider is required");
   return model;
-}
-
-/** Returns the enclosing workspace screen's model if present, or null. */
-export function useWorkspaceScreenModelIfAny(): WorkspaceScreenModel | null {
-  return useContext(WorkspaceScreenModelContext);
 }

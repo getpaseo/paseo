@@ -437,4 +437,91 @@ describe("WorkspaceScreenModel tabs and panes commands", () => {
     models.disposeAll();
     expect(models.get(wsB)).not.toBe(firstB);
   });
+
+  it("shares normalized pane-state derivation when moving active tab or bulk-closing around dangling or duplicate tab IDs", async () => {
+    const ws = workspaceRef("srv-1", "wks-normalized");
+    const fake = createFakeWorkspaceHost();
+    const model = createWorkspaceScreenModel(ws, fake.host);
+
+    const t1 = model.commands.tabs.open({ kind: "file", path: "first.ts" })!;
+    const t2 = model.commands.tabs.open({ kind: "file", path: "second.ts" })!;
+    const t3 = model.commands.tabs.open({ kind: "file", path: "third.ts" })!;
+    const rightPaneId = model.commands.panes.splitEmpty({
+      targetPaneId: DEFAULT_PANE_ID,
+      position: "right",
+    })!;
+    model.commands.panes.focus(DEFAULT_PANE_ID);
+
+    function overwriteLeftPane(tabIds: string[], focusedTabId: string) {
+      const currentLayout = fake.layout.getState().layoutByWorkspace[ws.key];
+      if (currentLayout.root.kind !== "group") {
+        throw new Error("Expected split group root");
+      }
+      const group = currentLayout.root.group;
+      const [leftChild, rightChild] = group.children;
+      if (leftChild.kind !== "pane") {
+        throw new Error("Expected left split child to be a pane");
+      }
+      fake.layout.setState((state) => ({
+        ...state,
+        layoutByWorkspace: {
+          ...state.layoutByWorkspace,
+          [ws.key]: {
+            ...currentLayout,
+            focusedPaneId: DEFAULT_PANE_ID,
+            root: {
+              kind: "group",
+              group: {
+                ...group,
+                children: [
+                  {
+                    kind: "pane",
+                    pane: {
+                      ...leftChild.pane,
+                      tabIds,
+                      focusedTabId,
+                    },
+                  },
+                  rightChild,
+                ],
+              },
+            },
+          },
+        },
+      }));
+    }
+
+    // closeToLeft skips dangling and duplicate tab IDs.
+    overwriteLeftPane(["dangling-missing-id", t1, t2, t2, t3], "dangling-missing-id");
+    await model.commands.tabs.closeToLeft(t2, DEFAULT_PANE_ID);
+    expect(fake.bulkCloseCalls.at(-1)).toEqual({
+      workspaceKey: ws.key,
+      tabIds: [t1],
+      scope: "left",
+    });
+
+    // moveActiveTabAdjacent resolves activeTabId through deriveWorkspacePaneState -> skips dangling focusedTabId and moves t2.
+    const t4 = model.commands.tabs.open(
+      { kind: "file", path: "fourth.ts" },
+      { placement: { mode: "pane", paneId: DEFAULT_PANE_ID } },
+    )!;
+    overwriteLeftPane(["dangling-missing-id", t2, t2, t3, t4], "dangling-missing-id");
+    expect(model.commands.panes.moveActiveTabAdjacent("right")).toBe(true);
+    expect(
+      findPaneById(fake.layout.getState().layoutByWorkspace[ws.key].root, rightPaneId)?.tabIds,
+    ).toEqual([t2]);
+
+    // closeToRight and closeOthers skip dangling and duplicate tab IDs.
+    overwriteLeftPane(["dangling-missing-id", t3, t3, t4], t3);
+    await model.commands.tabs.closeToRight(t3, DEFAULT_PANE_ID);
+    expect(fake.bulkCloseCalls.at(-1)).toEqual({
+      workspaceKey: ws.key,
+      tabIds: [t4],
+      scope: "right",
+    });
+
+    const bulkCountBeforeOthers = fake.bulkCloseCalls.length;
+    await model.commands.tabs.closeOthers(t3, DEFAULT_PANE_ID);
+    expect(fake.bulkCloseCalls.length).toBe(bulkCountBeforeOthers);
+  });
 });

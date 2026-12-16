@@ -11,8 +11,9 @@ import type { WorkspacePaneContentModel } from "@/screens/workspace/workspace-pa
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import {
   useWorkspaceRef,
-  useWorkspaceScreenModelIfAny,
+  useWorkspaceScreenModel,
   WorkspaceProvider,
+  WorkspaceScreenModelProvider,
 } from "@/workspace/context";
 
 /** What a sheet pane needs from the workspace it shows a tab of. */
@@ -55,7 +56,7 @@ export function useSheetPaneHost(): SheetPaneHost {
  */
 export function useSheetPaneBridge(): ContextBridge {
   const workspace = useWorkspaceRef();
-  const model = useWorkspaceScreenModelIfAny();
+  const model = useWorkspaceScreenModel();
   const host = useSheetPaneHost();
   const editing = useComposerEditingEnvironmentBridge();
   const cache = useDiffDocumentWorkspaceCacheBridge();
@@ -68,14 +69,16 @@ export function useSheetPaneBridge(): ContextBridge {
     (children) => {
       const content = editing(cache(files(forgeShorthand(children))));
       return (
-        <WorkspaceProvider workspace={workspace} model={model ?? undefined}>
-          <SheetPaneHostContext.Provider value={host}>
-            <NavigationContext.Provider value={navigation}>
-              <NavigationRouteContext.Provider value={route}>
-                <RetainedPanelActivity active={active}>{content}</RetainedPanelActivity>
-              </NavigationRouteContext.Provider>
-            </NavigationContext.Provider>
-          </SheetPaneHostContext.Provider>
+        <WorkspaceProvider workspace={workspace}>
+          <WorkspaceScreenModelProvider model={model}>
+            <SheetPaneHostContext.Provider value={host}>
+              <NavigationContext.Provider value={navigation}>
+                <NavigationRouteContext.Provider value={route}>
+                  <RetainedPanelActivity active={active}>{content}</RetainedPanelActivity>
+                </NavigationRouteContext.Provider>
+              </NavigationContext.Provider>
+            </SheetPaneHostContext.Provider>
+          </WorkspaceScreenModelProvider>
         </WorkspaceProvider>
       );
     },

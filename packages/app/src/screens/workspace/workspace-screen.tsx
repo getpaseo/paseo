@@ -194,7 +194,7 @@ import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { SheetPaneHostProvider, type SheetPaneHost } from "@/screens/workspace/sheet-pane";
 import { SheetTabs } from "@/screens/workspace/sheet-tabs";
 import type { PaneHost } from "@/panels/panel-manifest";
-import { WorkspaceProvider } from "@/workspace/context";
+import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import type { WorkspaceRef } from "@/workspace/ref";
 import type {
   PaneDirection,
@@ -911,10 +911,12 @@ function WorkspaceContentProviders({
   sheetPaneHost: SheetPaneHost;
 }) {
   return (
-    <WorkspaceProvider workspace={workspace} model={model}>
-      <DiffDocumentWorkspaceCacheProvider>
-        <SheetPaneHostProvider value={sheetPaneHost}>{children}</SheetPaneHostProvider>
-      </DiffDocumentWorkspaceCacheProvider>
+    <WorkspaceProvider workspace={workspace}>
+      <WorkspaceScreenModelProvider model={model}>
+        <DiffDocumentWorkspaceCacheProvider>
+          <SheetPaneHostProvider value={sheetPaneHost}>{children}</SheetPaneHostProvider>
+        </DiffDocumentWorkspaceCacheProvider>
+      </WorkspaceScreenModelProvider>
     </WorkspaceProvider>
   );
 }
@@ -954,14 +956,16 @@ function renderWorkspaceScreenGateShell(input: {
 
   return (
     <SwitchDestinationProvider value={input.switchDestination}>
-      <WorkspaceProvider workspace={input.workspace} model={input.model}>
-        <View style={styles.container}>
-          <View style={styles.threePaneRow}>
-            <View style={styles.centerColumn}>
-              <WorkspaceScreenGateFrame>{input.gate}</WorkspaceScreenGateFrame>
+      <WorkspaceProvider workspace={input.workspace}>
+        <WorkspaceScreenModelProvider model={input.model}>
+          <View style={styles.container}>
+            <View style={styles.threePaneRow}>
+              <View style={styles.centerColumn}>
+                <WorkspaceScreenGateFrame>{input.gate}</WorkspaceScreenGateFrame>
+              </View>
             </View>
           </View>
-        </View>
+        </WorkspaceScreenModelProvider>
       </WorkspaceProvider>
     </SwitchDestinationProvider>
   );
