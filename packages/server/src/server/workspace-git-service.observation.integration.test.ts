@@ -676,7 +676,7 @@ test("Git refresh, command tracing and 10,000 ignored alias events do no synchro
       callback(null, [{ type: 'delete', path: join(worktree, 'tracked.txt') }]);
       assert.equal(notifications, 1);
       await marker('REFRESH_START');
-      const snapshot = await service.getSnapshot(worktree);
+      const snapshot = await service.getGitSnapshot(worktree);
       assert.equal(snapshot.git.isGit, true);
       assert.equal(snapshot.git.isPaseoOwnedWorktree, true);
       await runGitCommand(['status', '--porcelain'], { cwd: alias, logger });
@@ -1100,7 +1100,11 @@ async function snapshotOf(
   cleanup.push(() => service.dispose());
   return {
     service,
-    snapshot: await service.getSnapshot(repo, { force: true, reason: "forge-web-test" }),
+    snapshot: await service.getSnapshot(repo, {
+      includeForge: true,
+      force: true,
+      reason: "forge-web-test",
+    }),
   };
 }
 
@@ -1213,7 +1217,11 @@ test("changing the origin remote publishes the new remote's web location, not th
     },
   });
   cleanup.push(() => service.dispose());
-  const before = await service.getSnapshot(repo, { force: true, reason: "forge-web-test" });
+  const before = await service.getSnapshot(repo, {
+    includeForge: true,
+    force: true,
+    reason: "forge-web-test",
+  });
   await expectForgeWebEventually(service, repo, {
     host: "github.com",
     referenceRepository: "main-owner/repo",
@@ -1293,7 +1301,11 @@ test("a failed parent lookup is retried by the pull request status poll, keeping
     await service.dispose();
   });
 
-  const failed = await service.getSnapshot(repo, { force: true, reason: "forge-web-test" });
+  const failed = await service.getSnapshot(repo, {
+    includeForge: true,
+    force: true,
+    reason: "forge-web-test",
+  });
   expect(failed.forgeWeb).toEqual({ host: "github.com" });
   await expect.poll(() => pollStatus, { timeout: 10_000 }).toBeDefined();
   await expect.poll(() => lookups, { timeout: 10_000 }).toBe(1);
@@ -1308,7 +1320,11 @@ test("a failed parent lookup is retried by the pull request status poll, keeping
     host: "github.com",
     referenceRepository: "main-owner/repo",
   });
-  const forced = await service.getSnapshot(repo, { force: true, reason: "forge-web-test" });
+  const forced = await service.getSnapshot(repo, {
+    includeForge: true,
+    force: true,
+    reason: "forge-web-test",
+  });
   expect(forced.forgeWeb).toEqual({ host: "github.com", referenceRepository: "main-owner/repo" });
 }, 30_000);
 
@@ -1344,8 +1360,8 @@ test("a successful parent lookup is reused across forced refreshes of the same r
   });
   cleanup.push(() => service.dispose());
 
-  await service.getSnapshot(repo, { force: true, reason: "forge-web-test" });
-  await service.getSnapshot(repo, { force: true, reason: "forge-web-test" });
+  await service.getSnapshot(repo, { includeForge: true, force: true, reason: "forge-web-test" });
+  await service.getSnapshot(repo, { includeForge: true, force: true, reason: "forge-web-test" });
 
   await expectForgeWebEventually(service, repo, {
     host: "github.com",
@@ -1427,11 +1443,15 @@ test("a parent lookup that finishes during a refresh keeps its answer", async ()
     await service.dispose();
   });
 
-  await service.getSnapshot(repo, { force: true, reason: "forge-web-test" });
+  await service.getSnapshot(repo, { includeForge: true, force: true, reason: "forge-web-test" });
   await lookupStarted.promise;
 
   holdNextStatusLoad = true;
-  const second = service.getSnapshot(repo, { force: true, reason: "forge-web-test" });
+  const second = service.getSnapshot(repo, {
+    includeForge: true,
+    force: true,
+    reason: "forge-web-test",
+  });
   await statusLoadStarted.promise;
 
   // The first refresh's lookup finishes while the second refresh is still loading the PR status.
@@ -1483,7 +1503,7 @@ test("disposal waits for a background parent lookup", async () => {
   });
 
   try {
-    await service.getSnapshot(repo, { force: true, reason: "forge-web-test" });
+    await service.getSnapshot(repo, { includeForge: true, force: true, reason: "forge-web-test" });
     await lookupStarted.promise;
 
     let disposed = false;
@@ -1555,7 +1575,7 @@ test("the first snapshot publishes git state and pull request status without wai
 
   let snapshot: Awaited<ReturnType<typeof service.getSnapshot>> | null = null;
   const pending = service
-    .getSnapshot(repo, { force: true, reason: "forge-web-test" })
+    .getSnapshot(repo, { includeForge: true, force: true, reason: "forge-web-test" })
     .then((value) => {
       snapshot = value;
       return value;
@@ -1608,12 +1628,12 @@ test("a failed parent lookup is not repeated by forced refreshes before the retr
   });
   cleanup.push(() => service.dispose());
 
-  await service.getSnapshot(repo, { force: true, reason: "forge-web-test" });
+  await service.getSnapshot(repo, { includeForge: true, force: true, reason: "forge-web-test" });
   await expect.poll(() => lookups, { timeout: 10_000 }).toBe(1);
   // Let the failed lookup record its retry time.
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  await service.getSnapshot(repo, { force: true, reason: "forge-web-test" });
-  await service.getSnapshot(repo, { force: true, reason: "forge-web-test" });
+  await service.getSnapshot(repo, { includeForge: true, force: true, reason: "forge-web-test" });
+  await service.getSnapshot(repo, { includeForge: true, force: true, reason: "forge-web-test" });
 
   expect(lookups).toBe(1);
 }, 30_000);

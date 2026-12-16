@@ -640,6 +640,9 @@ function createDefaultDeps(
   const appCapabilities = {
     // The app lists, opens and resumes workspaces that belong to no project.
     [CLIENT_CAPS.projectlessWorkspaces]: true,
+    // The app inspects before archiving and confirms the host's warnings, so the host may block an
+    // unconfirmed archive instead of archiving and keeping the files.
+    [CLIENT_CAPS.workspaceArchiveWarnings]: true,
     ...(browserHostRegistration ? { [CLIENT_CAPS.browserHost]: browserHostRegistration } : {}),
   };
 

@@ -27,6 +27,14 @@ export async function runCreateEmptyWorkspace(input: CreateEmptyWorkspaceInput):
     attachments: [],
     withInitialAgent: false,
   });
-  await input.retireWorkspace(ensuredWorkspace.id);
+  const retire = async () => input.retireWorkspace(ensuredWorkspace.id);
+  try {
+    await retire();
+  } catch (error) {
+    console.warn("[NewWorkspace] Could not retire the completed empty workspace draft", error);
+    void retire().catch((retryError) =>
+      console.warn("[NewWorkspace] Empty workspace cleanup retry failed", retryError),
+    );
+  }
   navigate(serverId, ensuredWorkspace.id);
 }

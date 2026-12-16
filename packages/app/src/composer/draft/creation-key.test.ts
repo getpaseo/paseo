@@ -2229,9 +2229,14 @@ describe("automatic recovery after project re-registration", () => {
     const input = { ...scope, request: changed, host };
     expect(await creations.workspaceRetry(input)).toEqual({ kind: "create" });
     const send = vi.fn(async ({ idempotencyKey }: { idempotencyKey: string }) => idempotencyKey);
-    const key = await creations.submit({ ...input, kind: "workspace", send });
+    const onAdmitted = vi.fn(async (_refreshDestination: boolean) => {});
+    const key = await creations.submit({ ...input, kind: "workspace", onAdmitted, send });
+    expect(onAdmitted).toHaveBeenLastCalledWith(true);
     expect(key).not.toEqual(draftCreationKey(scope.draftId, original));
-    expect(await creationsFor(disk).submit({ ...input, kind: "workspace", send })).toBe(key);
+    expect(await creationsFor(disk).submit({ ...input, kind: "workspace", onAdmitted, send })).toBe(
+      key,
+    );
+    expect(onAdmitted).toHaveBeenLastCalledWith(false);
     expect(host.fetchWorkspace).toHaveBeenCalledWith("workspace-1");
   });
   it("reuses a confirmed active placement without cloning it", async () => {

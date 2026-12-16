@@ -181,13 +181,49 @@ for (const scenario of backgroundRecoveryScenarios) {
   });
 }
 
-test("successful empty workspace creation retires its draft identity across reloads", async ({
+test("successful empty workspace creation retires its draft identity after a retirement write fails", async ({
   creation,
   page,
-}) => {
+}, testInfo) => {
   await creation.openWorkspaceForm("local");
+  const sourceOwnerKey = JSON.stringify([getServerId(), "new-workspace"]);
+  await page.evaluate((ownerKey) => {
+    const write = Storage.prototype.setItem;
+    const warn = console.warn;
+    console.warn = function (...args: unknown[]) {
+      if (args[0] === "[NewWorkspace] Could not retire the completed empty workspace draft") {
+        write.call(localStorage, "test-empty-retirement-failed", "true");
+        Storage.prototype.setItem = write;
+        console.warn = warn;
+      }
+      warn.apply(this, args);
+    };
+    Storage.prototype.setItem = function (key, value) {
+      if (
+        key === "paseo-drafts" &&
+        JSON.parse(value).state?.creationIdByDraftKey?.[ownerKey] === null
+      )
+        throw new Error("Test: empty workspace owner retirement failed");
+      return write.call(this, key, value);
+    };
+  }, sourceOwnerKey);
   await creation.submitRepeatedly("Create");
   await expect(page).toHaveURL(/\/workspace\//);
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem("test-empty-retirement-failed")))
+    .toBe("true");
+  await expect(page.getByText(/Test: empty workspace owner retirement failed/)).toHaveCount(0);
+  await page.waitForFunction(
+    (ownerKey) =>
+      JSON.parse(localStorage.getItem("paseo-drafts") ?? "{}").state?.creationIdByDraftKey?.[
+        ownerKey
+      ] === null,
+    sourceOwnerKey,
+  );
+  await waitForSidebarHydration(page);
+  await page.screenshot({
+    path: testInfo.outputPath("empty-workspace-after-retirement-failure.png"),
+  });
   const firstWorkspaceUrl = page.url();
   await creation.returnToWorkspaceForm();
   await page.reload();
@@ -1317,6 +1353,64 @@ test("a corrected retry from New workspace survives a reload of its handed-off d
     expect((await client.fetchAgents()).entries).toHaveLength(1);
   } finally {
     await startup.release();
+    await client.close();
+  }
+});
+
+test("a corrected retry restores its handed-off draft after replacing a missing workspace", async ({
+  creation,
+  startup,
+  page,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const prompt = "Corrected task for the replacement workspace";
+  const client = await connectNewWorkspaceDaemonClient();
+  let readdedProjectId: string | undefined;
+  try {
+    await creation.openWorkspaceForm("local");
+    await creation.submitPrompt("Original handed-off task", "Create");
+    await creation.expectAgentStillStarting();
+    const oldUrl = page.url();
+    const tab = page.locator('[data-testid^="workspace-tab-draft_"][aria-selected="true"]:visible');
+    const originalTab = await tab.getAttribute("data-testid");
+    await startup.fail();
+    await creation.expectStartupFailure();
+    const [oldWorkspace] = await creation.expectCreatedWorkspaceCount(1);
+    if (!oldWorkspace?.projectId || !oldWorkspace.projectRootPath)
+      throw new Error("Expected a retained project workspace");
+    await client.removeProject(oldWorkspace.projectId);
+    expect(await client.fetchWorkspace(oldWorkspace.id)).toBeNull();
+    const readded = await client.addProject(oldWorkspace.projectRootPath);
+    if (!readded.project) throw new Error(readded.error ?? "Project was not re-registered");
+    readdedProjectId = readded.project.projectId;
+    expect(readdedProjectId).not.toBe(oldWorkspace.projectId);
+
+    await creation.returnToWorkspaceForm();
+    await selectWorkspaceIsolation(page, "local");
+    await startup.hold();
+    await attachComposerTestImage(page);
+    await expectAttachmentPill(page, "composer-image-attachment-pill");
+    await creation.submitPrompt(prompt, "Create");
+    await creation.expectAgentStillStarting();
+    expect(page.url()).not.toBe(oldUrl);
+    expect(await tab.getAttribute("data-testid")).toBe(originalTab);
+    await page.reload();
+    await expect(composerLocator(page)).toHaveValue(prompt);
+    await expectAttachmentPill(page, "composer-image-attachment-pill");
+    await startup.release();
+    await expect.poll(async () => (await client.fetchAgents()).entries.length).toBe(1);
+    await creation.submitPrompt(prompt);
+    await creation.expectPromptVisible(prompt);
+    await expect(
+      page.locator('[data-testid^="workspace-tab-agent_"][aria-selected="true"]:visible'),
+    ).toBeVisible();
+    expect((await client.fetchAgents()).entries).toHaveLength(1);
+    await page.screenshot({
+      path: testInfo.outputPath("corrected-replacement-workspace-agent.png"),
+    });
+  } finally {
+    await startup.release();
+    if (readdedProjectId) await client.removeProject(readdedProjectId).catch(() => undefined);
     await client.close();
   }
 });

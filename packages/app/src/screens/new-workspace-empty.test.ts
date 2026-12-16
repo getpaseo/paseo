@@ -51,6 +51,27 @@ describe("runCreateEmptyWorkspace", () => {
     });
     expect(recorded).toEqual([{ serverId: "server-abc", workspaceId: "workspace-123" }]);
   });
+
+  it("opens the created workspace while failed retirement is retried", async () => {
+    const ensureWorkspace = vi.fn().mockResolvedValue({ id: "workspace-123" });
+    const { navigate, recorded } = createRecordingNavigate();
+    const retireWorkspace = vi
+      .fn<(id: string) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("Draft storage unavailable"))
+      .mockResolvedValueOnce(undefined);
+
+    await runCreateEmptyWorkspace({
+      payload: payload(),
+      ensureWorkspace,
+      serverId: "server-abc",
+      navigate,
+      retireWorkspace,
+    });
+
+    expect(ensureWorkspace).toHaveBeenCalledOnce();
+    expect(retireWorkspace.mock.calls).toEqual([["workspace-123"], ["workspace-123"]]);
+    expect(recorded).toEqual([{ serverId: "server-abc", workspaceId: "workspace-123" }]);
+  });
 });
 
 describe("isEmptyWorkspaceSubmission", () => {

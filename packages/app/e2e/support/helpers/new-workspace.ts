@@ -11,6 +11,7 @@ import { withProjectOwnership } from "./project-ownership";
 
 type NewWorkspaceDaemonClient = Pick<
   InternalDaemonClient,
+  | "addProject"
   | "archivePaseoWorktree"
   | "archiveWorkspace"
   | "checkoutRefresh"
@@ -22,6 +23,7 @@ type NewWorkspaceDaemonClient = Pick<
   | "killTerminal"
   | "waitForCreation"
   | "fetchAgents"
+  | "fetchWorkspace"
   | "fetchWorkspaces"
   | "getPaseoWorktreeList"
   | "getDaemonConfig"

@@ -359,7 +359,7 @@ async function submitWorkspaceCreation(input: {
   serverId: string;
   launchTarget: LaunchTarget;
   validateNewWorkspace: () => void;
-  claimIdentity: (retryAfterFailure?: boolean) => Promise<void>;
+  claimIdentity: (refreshDestination?: boolean) => Promise<void>;
   onEvent?: (snapshot: CreationSnapshot) => void;
 }) {
   const { request, client } = input;
@@ -414,7 +414,7 @@ async function submitWorkspaceCreation(input: {
     serverId: input.serverId,
     draftId: input.draftId,
     kind: "workspace",
-    onAdmitted: () => input.claimIdentity(),
+    onAdmitted: input.claimIdentity,
     request: admissionRequest,
     onEvent: input.onEvent,
     send: (options) => client.createWorkspace({ ...request, ...options }),
@@ -1573,7 +1573,7 @@ function NewWorkspaceScreenReady({
             launchTarget,
             validateNewWorkspace,
             onEvent: input.onEvent,
-            claimIdentity: async (retryAfterFailure) => {
+            claimIdentity: async (refreshDestination) => {
               await claimDraftCreation({
                 serverId: selectedServerId,
                 draftKey,
@@ -1609,7 +1609,7 @@ function NewWorkspaceScreenReady({
                 await useWorkspaceAttachmentsStore.checkpoint({ scopeKey: draftContextScopeKey });
               }
               await workspaceDraftSetups.checkpoint({ draftId });
-              if (retryAfterFailure) await input.checkpointCorrectedDraft?.();
+              if (refreshDestination) await input.checkpointCorrectedDraft?.();
             },
           }),
       });

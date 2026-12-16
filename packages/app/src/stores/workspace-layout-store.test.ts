@@ -21,6 +21,7 @@ import { useSessionStore, type Agent } from "@/stores/session-store";
 import { setPanelInstanceAttributes } from "@/panels/panel-instance-attributes";
 import { createViewedTimelineSync } from "@/timeline/viewed-timeline-sync";
 import { buildWorkspaceTabPersistenceKey, type WorkspaceTab } from "@/workspace-tabs/model";
+import { workspaceRef } from "@/workspace/ref";
 import { defaultChangesState, type ChangesState } from "@/panels/changes/state";
 import { defaultFileState, type FileState } from "@/panels/file/state";
 import {
@@ -5261,9 +5262,9 @@ describe("compact workspace sheet", () => {
   });
 
   describe("unsaved sheet work", () => {
+    const sheetWorkspace = workspaceRef("server-1", "sheet-ws");
     const sheetPanel = (tabId: string) => ({
-      serverId: "server-1",
-      workspaceId: "sheet-ws",
+      workspace: sheetWorkspace,
       tabId,
     });
     let modifiedTabId: string | null = null;

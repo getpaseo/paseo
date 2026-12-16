@@ -148,10 +148,10 @@ Use the project ID from `paseo project ls` to rename, reset, or delete a project
 ```bash
 paseo project rename <project-id> "My app"
 paseo project rename <project-id> --reset
-paseo project delete <project-id>
+paseo project delete <project-id> [--force]
 ```
 
-`--reset` restores the name derived from the project directory. Deleting a project archives its active workspaces and removes the project from Paseo. It does not delete the project directory.
+`--reset` restores the name derived from the project directory. Deleting a project archives its active workspaces, disposes Paseo-managed worktrees, and removes the project from Paseo without deleting the project directory. If any active workspace warns (such as uncommitted changes, a running agent, or a plugin guard), `project delete` exits `1` with `PROJECT_REMOVE_BLOCKED` without changing anything; pass `--force` to remove anyway.
 
 For a local daemon, `paseo project create [path]` defaults to the current directory and resolves relative paths on the CLI machine. When you use the global `--host` option or `PASEO_HOST`, provide a path that the target daemon can access:
 

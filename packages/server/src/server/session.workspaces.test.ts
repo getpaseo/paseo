@@ -8,6 +8,7 @@ import { createAgentMessageDeliveryStub } from "./test-utils/session-stubs.js";
 import {
   createMessageReceiptsStub,
   createTestCreationService,
+  createTestProjectConfigResources,
 } from "./test-utils/session-stubs.js";
 import { execFileSync } from "node:child_process";
 import {
@@ -29,8 +30,12 @@ import { z } from "zod";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { createTestLogger } from "../test-utils/test-logger.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { Session } from "./session.js";
 import type { SessionOptions } from "./session.js";
+import { ProjectIconStore } from "../utils/project-custom-icon.js";
+import { getProjectIcon } from "../utils/project-icon.js";
+import { readFile } from "node:fs/promises";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import type { AgentUpdatesService } from "./session/agent-updates/agent-updates-service.js";
 import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
@@ -585,6 +590,7 @@ function createSessionForWorkspaceTests(
     agentManager?: { [K in keyof SessionOptions["agentManager"]]?: unknown };
     agentStorage?: { [K in keyof SessionOptions["agentStorage"]]?: unknown };
     projectRegistry?: SessionOptions["projectRegistry"];
+    projectIconStore?: ProjectIconStore;
     workspaceRegistry?: SessionOptions["workspaceRegistry"];
     github?: ForgeService;
     paseoHome?: string;
@@ -668,6 +674,7 @@ function createSessionForWorkspaceTests(
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       appVersion: options.appVersion ?? null,
@@ -707,6 +714,12 @@ function createSessionForWorkspaceTests(
         upsert: async () => {},
         ...options.agentStorage,
       }),
+      projectIconStore:
+        options.projectIconStore ??
+        new ProjectIconStore({
+          paseoHome: options.paseoHome ?? "/tmp/paseo-test",
+          worktreesRoot: options.worktreesRoot,
+        }),
       projectRegistry: options.projectRegistry ?? {
         initialize: async () => {},
         existsOnDisk: async () => true,
@@ -751,6 +764,7 @@ function createSessionForWorkspaceTests(
         workspaceRegistry,
         workspaceGitService,
         providerSnapshotManager,
+        projectConfigStore: createTestProjectConfigStore(),
         readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
         gitMutation: { notifyGitMutation: async () => {} },
         emitWorkspaceUpdateForCwd: async () => {},
@@ -1033,6 +1047,7 @@ test("create_agent_request keeps requested child cwd when grouped under an exist
         messageReceipts: createMessageReceiptsStub(),
         agentMessages: createAgentMessageDeliveryStub(),
         creationService: createTestCreationService(),
+        ...createTestProjectConfigResources(),
         clientId: "test-client",
         serverId: "test-server",
         permissions: OWNER_PERMISSIONS,
@@ -1042,6 +1057,7 @@ test("create_agent_request keeps requested child cwd when grouped under an exist
         downloadTokenStore: asDownloadTokenStore(),
         pushNotifications: asPushNotifications(),
         paseoHome: path.join(workdir, "paseo-home"),
+        projectIconStore: new ProjectIconStore({ paseoHome: path.join(workdir, "paseo-home") }),
         agentManager,
         agentStorage,
         projectRegistry,
@@ -1189,6 +1205,7 @@ test("create_agent_request launches from an exact subdirectory in a created work
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       appVersion: null,
@@ -1197,6 +1214,7 @@ test("create_agent_request launches from an exact subdirectory in a created work
       downloadTokenStore: asDownloadTokenStore(),
       pushNotifications: asPushNotifications(),
       paseoHome: path.join(workdir, "paseo-home"),
+      projectIconStore: new ProjectIconStore({ paseoHome: path.join(workdir, "paseo-home") }),
       agentManager,
       agentStorage,
       projectRegistry,
@@ -1223,6 +1241,7 @@ test("create_agent_request launches from an exact subdirectory in a created work
         workspaceRegistry,
         workspaceGitService,
         providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+        projectConfigStore: createTestProjectConfigStore(),
         readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
         gitMutation: { notifyGitMutation: async () => {} },
         emitWorkspaceUpdateForCwd: async () => {},
@@ -1324,6 +1343,7 @@ test("create_agent_request does not title an existing workspace from the agent p
         messageReceipts: createMessageReceiptsStub(),
         agentMessages: createAgentMessageDeliveryStub(),
         creationService: createTestCreationService(),
+        ...createTestProjectConfigResources(),
         clientId: "test-client",
         permissions: OWNER_PERMISSIONS,
         appVersion: null,
@@ -1332,6 +1352,7 @@ test("create_agent_request does not title an existing workspace from the agent p
         downloadTokenStore: asDownloadTokenStore(),
         pushNotifications: asPushNotifications(),
         paseoHome: path.join(workdir, "paseo-home"),
+        projectIconStore: new ProjectIconStore({ paseoHome: path.join(workdir, "paseo-home") }),
         agentManager,
         agentStorage,
         projectRegistry,
@@ -1454,6 +1475,7 @@ test("create_agent_request does not publish the pre-prompt snapshot after the pr
         messageReceipts: createMessageReceiptsStub(),
         agentMessages: createAgentMessageDeliveryStub(),
         creationService: createTestCreationService(),
+        ...createTestProjectConfigResources(),
         clientId: "test-client",
         permissions: OWNER_PERMISSIONS,
         appVersion: null,
@@ -1464,6 +1486,7 @@ test("create_agent_request does not publish the pre-prompt snapshot after the pr
         downloadTokenStore: asDownloadTokenStore(),
         pushNotifications: asPushNotifications(),
         paseoHome: path.join(workdir, "paseo-home"),
+        projectIconStore: new ProjectIconStore({ paseoHome: path.join(workdir, "paseo-home") }),
         agentManager,
         agentStorage,
         projectRegistry,
@@ -1765,6 +1788,7 @@ test("archive emits an authoritative agent_update upsert for subscribed clients"
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       onMessage: (message) => emitted.push(message),
@@ -1772,6 +1796,7 @@ test("archive emits an authoritative agent_update upsert for subscribed clients"
       downloadTokenStore: asDownloadTokenStore(),
       pushNotifications: asPushNotifications(),
       paseoHome: "/tmp/paseo-test",
+      projectIconStore: new ProjectIconStore({ paseoHome: "/tmp/paseo-test" }),
       agentManager: asAgentManager({
         subscribe: () => () => {},
         listAgents: () => [],
@@ -2214,6 +2239,7 @@ test("close_items_request archives agents and kills terminals in one batch", asy
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       onMessage: (message) => emitted.push(message),
@@ -2221,6 +2247,7 @@ test("close_items_request archives agents and kills terminals in one batch", asy
       downloadTokenStore: asDownloadTokenStore(),
       pushNotifications: asPushNotifications(),
       paseoHome: "/tmp/paseo-test",
+      projectIconStore: new ProjectIconStore({ paseoHome: "/tmp/paseo-test" }),
       agentManager: asAgentManager({
         subscribe: () => () => {},
         listAgents: () => [],
@@ -2386,6 +2413,7 @@ test("close_items_request archives stored agents that are not currently loaded",
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       onMessage: (message) => emitted.push(message),
@@ -2393,6 +2421,7 @@ test("close_items_request archives stored agents that are not currently loaded",
       downloadTokenStore: asDownloadTokenStore(),
       pushNotifications: asPushNotifications(),
       paseoHome: "/tmp/paseo-test",
+      projectIconStore: new ProjectIconStore({ paseoHome: "/tmp/paseo-test" }),
       agentManager: asAgentManager({
         subscribe: () => () => {},
         listAgents: () => [],
@@ -2551,6 +2580,7 @@ test("close_items_request continues after an archive failure", async () => {
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       onMessage: (message) => emitted.push(message),
@@ -2558,6 +2588,7 @@ test("close_items_request continues after an archive failure", async () => {
       downloadTokenStore: asDownloadTokenStore(),
       pushNotifications: asPushNotifications(),
       paseoHome: "/tmp/paseo-test",
+      projectIconStore: new ProjectIconStore({ paseoHome: "/tmp/paseo-test" }),
       agentManager: asAgentManager({
         subscribe: () => () => {},
         listAgents: () => [],
@@ -4055,6 +4086,7 @@ test("workspace update stream keeps persisted workspace visible after agents sto
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
+      ...createTestProjectConfigResources(),
       clientId: "test-client",
       permissions: OWNER_PERMISSIONS,
       onMessage: (message) => emitted.push(message),
@@ -4062,6 +4094,7 @@ test("workspace update stream keeps persisted workspace visible after agents sto
       downloadTokenStore: asDownloadTokenStore(),
       pushNotifications: asPushNotifications(),
       paseoHome: "/tmp/paseo-test",
+      projectIconStore: new ProjectIconStore({ paseoHome: "/tmp/paseo-test" }),
       agentManager: asAgentManager({
         subscribe: () => () => {},
         listAgents: () => [],
@@ -4440,6 +4473,401 @@ test("project.remove.request removes an already-empty project", async () => {
       },
     },
   ]);
+});
+
+test("project.remove.request leaves the project intact when archiving a workspace fails partway", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+  });
+  session.updateClientCapabilities({ [CLIENT_CAPS.workspaceArchiveWarnings]: true });
+
+  const project = createPersistedProjectRecord({
+    projectId: "proj-remove-partial-fail",
+    rootPath: REPO_CWD,
+    kind: "git",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const wsShallow = createPersistedWorkspaceRecord({
+    workspaceId: "ws-shallow",
+    projectId: project.projectId,
+    cwd: REPO_CWD,
+    kind: "local_checkout",
+    displayName: "main",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const wsDeep = createPersistedWorkspaceRecord({
+    workspaceId: "ws-deep",
+    projectId: project.projectId,
+    cwd: path.join(REPO_CWD, "packages", "nested"),
+    kind: "directory",
+    displayName: "nested",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const projects = new Map<string, PersistedProjectRecord>([[project.projectId, project]]);
+  const workspaces = new Map<string, PersistedWorkspaceRecord>([
+    [wsShallow.workspaceId, wsShallow],
+    [wsDeep.workspaceId, wsDeep],
+  ]);
+  const archiveOrder: string[] = [];
+
+  session.projectRegistry.get = async (projectId: string) => projects.get(projectId) ?? null;
+  session.projectRegistry.list = async () => Array.from(projects.values());
+  session.projectRegistry.remove = async (projectId: string) => {
+    projects.delete(projectId);
+  };
+  session.workspaceRegistry.get = async (workspaceId: string) =>
+    workspaces.get(workspaceId) ?? null;
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () =>
+    Array.from(workspaces.values()).filter((w) => !w.archivedAt);
+  session.workspaceRegistry.archive = async (workspaceId: string, archivedAt: string) => {
+    archiveOrder.push(workspaceId);
+    if (workspaceId === wsShallow.workspaceId) {
+      throw new Error("disk error archiving shallow workspace");
+    }
+    const existing = workspaces.get(workspaceId);
+    if (!existing) return;
+    workspaces.set(workspaceId, { ...existing, updatedAt: archivedAt, archivedAt });
+  };
+  session.listAgentPayloads = async () => [];
+  session.buildWorkspaceDescriptorMap = async () => new Map();
+
+  await session.handleMessage({
+    type: "project.remove.request",
+    projectId: project.projectId,
+    requestId: "req-remove-partial-fail",
+  });
+
+  // Deeper workspace archives first; when the second workspace fails, the project stays in
+  // projectRegistry so the already-archived deeper workspace remains restorable.
+  expect(archiveOrder).toEqual([wsDeep.workspaceId, wsShallow.workspaceId]);
+  expect(projects.has(project.projectId)).toBe(true);
+  expect(workspaces.get(wsDeep.workspaceId)?.archivedAt).toBeTruthy();
+  expect(workspaces.get(wsShallow.workspaceId)?.archivedAt).toBeNull();
+  expect(findByType(emitted, "project.remove.response")?.payload).toEqual({
+    requestId: "req-remove-partial-fail",
+    projectId: project.projectId,
+    accepted: false,
+    removedWorkspaceIds: [wsDeep.workspaceId],
+    error: expect.stringContaining(wsShallow.workspaceId),
+  });
+});
+
+test("project.remove.request blocks on running agent with nothing mutated, and force proceeds", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  let running = true;
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    agentManager: {
+      listAgents: () =>
+        running
+          ? [
+              {
+                id: "agent-running-1",
+                workspaceId: "ws-running-agent",
+                lifecycle: "running",
+                activeTurnId: "turn-1",
+              },
+            ]
+          : [],
+      archiveAgent: async () => {
+        running = false;
+        return { archivedAt: new Date().toISOString() };
+      },
+    },
+  });
+  session.updateClientCapabilities({ [CLIENT_CAPS.workspaceArchiveWarnings]: true });
+
+  const project = createPersistedProjectRecord({
+    projectId: "proj-running-agent",
+    rootPath: REPO_CWD,
+    kind: "git",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-running-agent",
+    projectId: project.projectId,
+    cwd: REPO_CWD,
+    kind: "local_checkout",
+    displayName: "main",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const projects = new Map<string, PersistedProjectRecord>([[project.projectId, project]]);
+  const workspaces = new Map<string, PersistedWorkspaceRecord>([
+    [workspace.workspaceId, workspace],
+  ]);
+
+  session.projectRegistry.get = async (projectId: string) => projects.get(projectId) ?? null;
+  session.projectRegistry.list = async () => Array.from(projects.values());
+  session.projectRegistry.remove = async (projectId: string) => {
+    projects.delete(projectId);
+  };
+  session.workspaceRegistry.get = async (workspaceId: string) =>
+    workspaces.get(workspaceId) ?? null;
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () =>
+    Array.from(workspaces.values()).filter((w) => !w.archivedAt);
+  session.workspaceRegistry.archive = async (workspaceId: string, archivedAt: string) => {
+    const existing = workspaces.get(workspaceId);
+    if (!existing) return;
+    workspaces.set(workspaceId, { ...existing, updatedAt: archivedAt, archivedAt });
+  };
+  session.listAgentPayloads = async () => [];
+  session.buildWorkspaceDescriptorMap = async () => new Map();
+
+  await session.handleMessage({
+    type: "project.remove.request",
+    projectId: project.projectId,
+    requestId: "req-remove-running-blocked",
+  });
+
+  expect(projects.has(project.projectId)).toBe(true);
+  expect(workspaces.get(workspace.workspaceId)?.archivedAt).toBeNull();
+  expect(running).toBe(true);
+  expect(findByType(emitted, "project.remove.response")?.payload).toEqual({
+    requestId: "req-remove-running-blocked",
+    projectId: project.projectId,
+    accepted: false,
+    removedWorkspaceIds: [],
+    error: "1 agent is still running and will be stopped.",
+    blocked: [
+      {
+        workspaceId: workspace.workspaceId,
+        warnings: [
+          {
+            code: "agents.running",
+            params: { count: 1 },
+            message: "1 agent is still running and will be stopped.",
+          },
+        ],
+      },
+    ],
+  });
+
+  emitted.length = 0;
+  await session.handleMessage({
+    type: "project.remove.request",
+    projectId: project.projectId,
+    force: true,
+    requestId: "req-remove-running-forced",
+  });
+
+  expect(projects.has(project.projectId)).toBe(false);
+  expect(workspaces.get(workspace.workspaceId)?.archivedAt).toBeTruthy();
+  expect(findByType(emitted, "project.remove.response")?.payload).toEqual({
+    requestId: "req-remove-running-forced",
+    projectId: project.projectId,
+    accepted: true,
+    removedWorkspaceIds: [workspace.workspaceId],
+    error: null,
+  });
+});
+
+test("project.remove.request leaves the project intact when a workspace becomes blocked mid-flight", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  let runningOnSecond = false;
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    agentManager: {
+      listAgents: () =>
+        runningOnSecond
+          ? [
+              {
+                id: "agent-midflight",
+                workspaceId: "ws-mid-shallow",
+                lifecycle: "running",
+                activeTurnId: "turn-mid",
+              },
+            ]
+          : [],
+    },
+  });
+  session.updateClientCapabilities({ [CLIENT_CAPS.workspaceArchiveWarnings]: true });
+
+  const project = createPersistedProjectRecord({
+    projectId: "proj-midflight-block",
+    rootPath: REPO_CWD,
+    kind: "git",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const wsShallow = createPersistedWorkspaceRecord({
+    workspaceId: "ws-mid-shallow",
+    projectId: project.projectId,
+    cwd: REPO_CWD,
+    kind: "local_checkout",
+    displayName: "main",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const wsDeep = createPersistedWorkspaceRecord({
+    workspaceId: "ws-mid-deep",
+    projectId: project.projectId,
+    cwd: path.join(REPO_CWD, "sub"),
+    kind: "directory",
+    displayName: "sub",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const projects = new Map<string, PersistedProjectRecord>([[project.projectId, project]]);
+  const workspaces = new Map<string, PersistedWorkspaceRecord>([
+    [wsShallow.workspaceId, wsShallow],
+    [wsDeep.workspaceId, wsDeep],
+  ]);
+
+  session.projectRegistry.get = async (projectId: string) => projects.get(projectId) ?? null;
+  session.projectRegistry.list = async () => Array.from(projects.values());
+  session.projectRegistry.remove = async (projectId: string) => {
+    projects.delete(projectId);
+  };
+  session.workspaceRegistry.get = async (workspaceId: string) =>
+    workspaces.get(workspaceId) ?? null;
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () =>
+    Array.from(workspaces.values()).filter((w) => !w.archivedAt);
+  session.workspaceRegistry.archive = async (workspaceId: string, archivedAt: string) => {
+    const existing = workspaces.get(workspaceId);
+    if (!existing) return;
+    workspaces.set(workspaceId, { ...existing, updatedAt: archivedAt, archivedAt });
+    // An agent starts on the remaining workspace after inspect succeeded.
+    if (workspaceId === wsDeep.workspaceId) {
+      runningOnSecond = true;
+    }
+  };
+  session.listAgentPayloads = async () => [];
+  session.buildWorkspaceDescriptorMap = async () => new Map();
+
+  await session.handleMessage({
+    type: "project.remove.request",
+    projectId: project.projectId,
+    requestId: "req-remove-midflight-block",
+  });
+
+  expect(projects.has(project.projectId)).toBe(true);
+  expect(workspaces.get(wsDeep.workspaceId)?.archivedAt).toBeTruthy();
+  expect(workspaces.get(wsShallow.workspaceId)?.archivedAt).toBeNull();
+  expect(findByType(emitted, "project.remove.response")?.payload).toEqual({
+    requestId: "req-remove-midflight-block",
+    projectId: project.projectId,
+    accepted: false,
+    removedWorkspaceIds: [wsDeep.workspaceId],
+    error: "1 agent is still running and will be stopped.",
+    blocked: [
+      {
+        workspaceId: wsShallow.workspaceId,
+        warnings: [
+          {
+            code: "agents.running",
+            params: { count: 1 },
+            message: "1 agent is still running and will be stopped.",
+          },
+        ],
+      },
+    ],
+  });
+});
+
+test("project.remove.request keeps the project when disposal leaves a directory behind", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "project-remove-left-behind-"));
+  const leftBehindPath = path.join(tempRoot, "wt-stuck");
+  mkdirSync(leftBehindPath, { recursive: true });
+  execFileSync("git", ["init", "-b", "main"], { cwd: leftBehindPath, stdio: "pipe" });
+  writeFileSync(
+    path.join(leftBehindPath, "paseo.json"),
+    JSON.stringify({
+      worktree: { teardown: ["node -e \"console.error('td-stuck'); process.exit(1)\""] },
+    }),
+  );
+  try {
+    const project = createPersistedProjectRecord({
+      projectId: "proj-left-behind",
+      rootPath: tempRoot,
+      kind: "git",
+      displayName: "repo",
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    });
+    // A Paseo-owned worktree whose teardown script fails naturally triggers prepareDisposal
+    // failure and returns directoryLeftBehind through WorkspaceArchive.archiveSet.
+    const wsStuck = createPersistedWorkspaceRecord({
+      workspaceId: "ws-stuck-disposal",
+      projectId: project.projectId,
+      cwd: leftBehindPath,
+      worktreeRoot: leftBehindPath,
+      mainRepoRoot: tempRoot,
+      isPaseoOwnedWorktree: true,
+      kind: "worktree",
+      displayName: "wt-stuck",
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    });
+    const wsRemaining = createPersistedWorkspaceRecord({
+      workspaceId: "ws-untouched-main",
+      projectId: project.projectId,
+      cwd: tempRoot,
+      kind: "local_checkout",
+      displayName: "main",
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    });
+    const projects = new Map<string, PersistedProjectRecord>([[project.projectId, project]]);
+    const workspaces = new Map<string, PersistedWorkspaceRecord>([
+      [wsStuck.workspaceId, wsStuck],
+      [wsRemaining.workspaceId, wsRemaining],
+    ]);
+
+    const session = createSessionForWorkspaceTests({
+      onMessage: (message) => emitted.push(message),
+    });
+    session.updateClientCapabilities({ [CLIENT_CAPS.workspaceArchiveWarnings]: true });
+
+    session.projectRegistry.get = async (projectId: string) => projects.get(projectId) ?? null;
+    session.projectRegistry.list = async () => Array.from(projects.values());
+    session.projectRegistry.remove = async (projectId: string) => {
+      projects.delete(projectId);
+    };
+    session.workspaceRegistry.get = async (workspaceId: string) =>
+      workspaces.get(workspaceId) ?? null;
+    session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () =>
+      Array.from(workspaces.values()).filter((w) => !w.archivedAt);
+    session.workspaceRegistry.archive = async (workspaceId: string, archivedAt: string) => {
+      const existing = workspaces.get(workspaceId);
+      if (!existing) return;
+      workspaces.set(workspaceId, { ...existing, updatedAt: archivedAt, archivedAt });
+    };
+    session.listAgentPayloads = async () => [];
+    session.buildWorkspaceDescriptorMap = async () => new Map();
+
+    await session.handleMessage({
+      type: "project.remove.request",
+      projectId: project.projectId,
+      force: true,
+      requestId: "req-remove-left-behind",
+    });
+
+    expect(projects.has(project.projectId)).toBe(true);
+    expect(workspaces.get(wsStuck.workspaceId)?.archivedAt).toBeTruthy();
+    expect(workspaces.get(wsRemaining.workspaceId)?.archivedAt).toBeNull();
+    const response = findByType(emitted, "project.remove.response")?.payload;
+    expect(response).toEqual({
+      requestId: "req-remove-left-behind",
+      projectId: project.projectId,
+      accepted: false,
+      removedWorkspaceIds: [wsStuck.workspaceId],
+      error: expect.stringContaining(leftBehindPath),
+    });
+    expect(response?.error).toContain("td-stuck");
+    expect(response?.error).toContain("The project was kept.");
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
 });
 
 test("create paseo worktree response preserves an explicit non-Git project", async () => {
@@ -8777,6 +9205,124 @@ test("project.icon.get.request drops cached daemon-state icons after setPermissi
   rmSync(tempDir, { recursive: true, force: true });
 });
 
+test("project.list.request shares daemon ProjectIconStore across sessions with 0 repeat disk scans on warm reads", async () => {
+  const tempDir = realpathSync(mkdtempSync(path.join(tmpdir(), "session-project-icon-store-")));
+  try {
+    const paseoHome = path.join(tempDir, "paseo-home");
+    const autoIconRoot = path.join(tempDir, "project-with-icon");
+    const noIconRoot = path.join(tempDir, "project-without-icon");
+    mkdirSync(path.join(autoIconRoot, "public"), { recursive: true });
+    mkdirSync(noIconRoot, { recursive: true });
+    writeFileSync(path.join(autoIconRoot, "public", "favicon.png"), ICON_PNG_1X1);
+
+    let automaticScans = 0;
+    let customReads = 0;
+    let nowMs = 1_000;
+    const projectIconStore = new ProjectIconStore({
+      paseoHome,
+      automaticIconTtlMs: 60_000,
+      now: () => nowMs,
+      loadAutomaticIcon: async (rootPath, options) => {
+        automaticScans += 1;
+        return getProjectIcon(rootPath, options);
+      },
+      readCustomIconFile: async (filePath) => {
+        customReads += 1;
+        return readFile(filePath);
+      },
+    });
+
+    const projectWithIcon = createPersistedProjectRecord({
+      projectId: "prj_auto_icon",
+      rootPath: autoIconRoot,
+      kind: "git",
+      displayName: "with-icon",
+      createdAt: "2026-07-22T12:00:00.000Z",
+      updatedAt: "2026-07-22T12:00:00.000Z",
+    });
+    const projectWithoutIcon = createPersistedProjectRecord({
+      projectId: "prj_no_icon",
+      rootPath: noIconRoot,
+      kind: "git",
+      displayName: "without-icon",
+      createdAt: "2026-07-22T12:00:00.000Z",
+      updatedAt: "2026-07-22T12:00:00.000Z",
+    });
+    const projects = new Map([
+      [projectWithIcon.projectId, projectWithIcon],
+      [projectWithoutIcon.projectId, projectWithoutIcon],
+    ]);
+
+    const sharedRegistry: Partial<SessionOptions["projectRegistry"]> = {
+      list: async () => [...projects.values()],
+      get: async (id: string) => projects.get(id) ?? null,
+      update: async (id, updater) => {
+        const current = projects.get(id);
+        if (!current) return null;
+        const updated = updater(current);
+        projects.set(id, updated);
+        return updated;
+      },
+    };
+
+    const emittedA: SessionOutboundMessage[] = [];
+    const emittedB: SessionOutboundMessage[] = [];
+    const sessionA = asTestSession(
+      createSessionForWorkspaceTests({
+        paseoHome,
+        projectIconStore,
+        onMessage: (message) => emittedA.push(message),
+      }),
+    );
+    const sessionB = asTestSession(
+      createSessionForWorkspaceTests({
+        paseoHome,
+        projectIconStore,
+        onMessage: (message) => emittedB.push(message),
+      }),
+    );
+    Object.assign(sessionA.projectRegistry, sharedRegistry);
+    Object.assign(sessionB.projectRegistry, sharedRegistry);
+    sessionA.workspaceRegistry.listAll = sessionA.workspaceRegistry.listActive = async () => [];
+    sessionB.workspaceRegistry.listAll = sessionB.workspaceRegistry.listActive = async () => [];
+
+    // First project.list on sessionA warms both automatic-icon and automatic-none entries.
+    await sessionA.handleMessage({ type: "project.list.request", requestId: "list-a-1" });
+    expect(automaticScans).toBe(2);
+
+    // Warm project.list on sessionA and sessionB perform 0 additional directory walks.
+    await sessionA.handleMessage({ type: "project.list.request", requestId: "list-a-2" });
+    await sessionB.handleMessage({ type: "project.list.request", requestId: "list-b-1" });
+    expect(automaticScans).toBe(2);
+
+    // Uploading a custom icon in sessionA immediately updates the shared store for sessionB with 0 extra reads.
+    emittedB.length = 0;
+    await sessionA.handleMessage({
+      type: "project.icon.set.request",
+      projectId: projectWithoutIcon.projectId,
+      source: { type: "upload", data: ICON_PNG_1X1.toString("base64") },
+      requestId: "set-custom-a",
+    });
+
+    await sessionB.handleMessage({ type: "project.list.request", requestId: "list-b-2" });
+    await sessionB.handleMessage({
+      type: "project.icon.get.request",
+      projectId: projectWithoutIcon.projectId,
+      requestId: "get-custom-b",
+    });
+    expect(customReads).toBe(0);
+    expect(automaticScans).toBe(2);
+    expect(findByType(emittedB, "project.icon.get.response")?.payload).toEqual({
+      projectId: projectWithoutIcon.projectId,
+      icon: { data: ICON_PNG_1X1.toString("base64"), mimeType: "image/png" },
+      error: null,
+      requestId: "get-custom-b",
+    });
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 test("project.rename.request stores customName and emits an updated workspace descriptor", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const session = asTestSession(
@@ -9988,6 +10534,7 @@ test("workspace auto-name keeps a manual title written before the scheduled titl
     },
     workspaceGitService: createNoopWorkspaceGitService(),
     providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+    projectConfigStore: createTestProjectConfigStore(),
     readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
     gitMutation: { notifyGitMutation: async () => {} },
     emitWorkspaceUpdateForCwd: async () => {},
@@ -10044,6 +10591,7 @@ test("workspace auto-name replaces the unchanged prompt title", async () => {
     },
     workspaceGitService: createNoopWorkspaceGitService(),
     providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+    projectConfigStore: createTestProjectConfigStore(),
     readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
     gitMutation: { notifyGitMutation: async () => {} },
     emitWorkspaceUpdateForCwd: async () => {},
@@ -10119,6 +10667,7 @@ test("workspace auto-name uses the backing root for a nested worktree", async ()
     },
     workspaceGitService: createNoopWorkspaceGitService(),
     providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+    projectConfigStore: createTestProjectConfigStore(),
     readDaemonConfig: () => ({ metadataGeneration: { providers: [] } }),
     gitMutation: {
       notifyGitMutation: async (_cwd, reason) => {

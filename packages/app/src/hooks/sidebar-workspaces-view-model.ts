@@ -631,14 +631,17 @@ export interface SidebarLoadingState {
 
 export function deriveSidebarLoadingState(input: {
   isActive: boolean;
+  hostRegistryLoaded: boolean;
   serverIds: string[];
   hydratedServerIds: string[];
   hasProjects: boolean;
 }): SidebarLoadingState {
   const hasRegisteredHosts = input.serverIds.length > 0;
-  const allHydrated =
-    input.serverIds.length > 0 && input.serverIds.length === input.hydratedServerIds.length;
-  const isLoading = input.isActive && hasRegisteredHosts && !allHydrated;
+  const awaitingHostRegistry = !hasRegisteredHosts && !input.hostRegistryLoaded;
+  const hydratedSet = new Set(input.hydratedServerIds);
+  const hasPendingServer = input.serverIds.some((serverId) => !hydratedSet.has(serverId));
+
+  const isLoading = input.isActive && (awaitingHostRegistry || hasPendingServer);
   const isInitialLoad = isLoading && !input.hasProjects;
   return { isLoading, isInitialLoad, isRevalidating: false };
 }

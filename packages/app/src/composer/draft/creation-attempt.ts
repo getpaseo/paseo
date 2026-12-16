@@ -103,7 +103,7 @@ interface Submission<Result> extends Identity {
   request: object;
   onEvent?: (snapshot: CreationSnapshot) => void;
   send: (options: CreationOptions) => Promise<Result>;
-  onAdmitted?: (retryAfterFailure: boolean) => Promise<void>;
+  onAdmitted?: (refreshDestination: boolean) => Promise<void>;
 }
 
 interface SubmissionProgress {
@@ -137,6 +137,13 @@ function workspaceKey(record: Record, input: Identity & { request: object }): st
       ? { request: input.request, replaces: record.replacedWorkspaceId }
       : input.request,
   );
+}
+
+function shouldRefreshDestination(input: { kind: Attempt["kind"]; previous: Record }): boolean {
+  const { kind, previous } = input;
+  if (previous.attempt) return previous.attempt.outcome === "failed";
+  // Replacement recovery clears the failed attempt while keeping its destination draft.
+  return kind === "workspace" && previous.replacedWorkspaceId !== undefined;
 }
 
 // Re-registration can change the project ID, but never relax branch, host or isolation.
@@ -678,7 +685,7 @@ export function createDraftCreations(deps: Dependencies) {
           if (prior && prior.outcome !== "failed" && !sameRequest && !firstAgentInReadyWorkspace) {
             throw new DraftCreationOutcomeUnknownError(prior, deps.outcomeUnknownMessage());
           }
-          await input.onAdmitted?.(prior?.outcome === "failed");
+          await input.onAdmitted?.(shouldRefreshDestination({ kind: input.kind, previous }));
           const revision = sameRequest ? prior.revision : 0;
           let rejectedRevision = sameRequest ? prior.rejectedRevision : undefined;
           if (sameRequest && prior.outcome === "failed") rejectedRevision = prior.revision;

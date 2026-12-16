@@ -170,6 +170,9 @@ test("publishing or editing the rolling prerelease deploys nothing", () => {
 
 test("only the Nightly workflow runs on a schedule, and it stays off until enabled", () => {
   assert.deepEqual(startedWorkflows({ name: "schedule" }), [".github/workflows/nightly.yml"]);
+  assert.deepEqual(triggersOf(workflows.get(".github/workflows/nightly.yml")).schedule, [
+    { cron: "0 22 * * *" },
+  ]);
   const github = { event_name: "schedule", ref: "refs/heads/main" };
   assert.deepEqual(
     runningJobs(".github/workflows/nightly.yml", { github }).includes("plan"),

@@ -790,6 +790,7 @@ describe("terminal emulator runtime in a real browser", () => {
     { name: "OSC-10-foreground-color", bytes: "\x1b]10;?\x07" },
     { name: "OSC-11-background-color", bytes: "\x1b]11;?\x07" },
     { name: "OSC-12-cursor-color", bytes: "\x1b]12;?\x07" },
+    { name: "OSC-4-palette-color", bytes: "\x1b]4;0;?\x07\x1b]4;15;?\x07" },
   ])("does not emit a PTY input reply for $name", async ({ bytes }) => {
     await page.viewport(900, 600);
     const mounted = createTerminalHost({ width: 720, height: 360 });
@@ -896,18 +897,18 @@ describe("incremental replay lifecycle", () => {
   it("suppresses generated replies until queued replay chunks commit after end", async () => {
     const mounted = createTerminalHost({ width: 720, height: 360 });
     mounted.runtime.replay({ type: "begin" });
-    mounted.runtime.replay({ type: "data", data: terminalOutput("\x1b]4;1;?\x07") });
-    mounted.runtime.replay({ type: "data", data: terminalOutput("\x1b]4;1;?\x07") });
+    mounted.runtime.replay({ type: "data", data: terminalOutput("\x1b[18t") });
+    mounted.runtime.replay({ type: "data", data: terminalOutput("\x1b[18t") });
     mounted.runtime.replay({ type: "end" });
     await new Promise<void>((resolve) =>
       mounted.runtime.write({ data: terminalOutput("committed"), onCommitted: resolve }),
     );
     expect(mounted.inputs).toEqual([]);
     await new Promise<void>((resolve) =>
-      mounted.runtime.write({ data: terminalOutput("\x1b]4;1;?\x07"), onCommitted: resolve }),
+      mounted.runtime.write({ data: terminalOutput("\x1b[18t"), onCommitted: resolve }),
     );
     expect(mounted.inputs).toHaveLength(1);
-    expect(mounted.inputs[0]?.startsWith("\x1b]4;1;rgb:")).toBe(true);
+    expect(mounted.inputs[0]?.startsWith("\x1b[8;")).toBe(true);
   });
 
   it("keeps what the user types, but not pastes, while a replay is still parsing", async () => {
