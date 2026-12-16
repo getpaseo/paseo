@@ -6698,6 +6698,18 @@ it("rejects steer on active non-deferred turn, accepts steer while deferred, and
             },
           });
           send({ id, result: { stopReason: "end_turn" } });
+          // Emit a post-end_turn update on the same FIFO stream so the test observes
+          // deferred state deterministically without a fixed sleep.
+          send({
+            method: "session/update",
+            params: {
+              sessionId: "agy-steer-test",
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Waiting on deferred job" },
+              },
+            },
+          });
         } else if (promptCount === 3) {
           send({ id, result: { stopReason: "end_turn" } });
           setTimeout(() => {
@@ -6809,11 +6821,12 @@ it("rejects steer on active non-deferred turn, accepts steer while deferred, and
       .poll(() =>
         events.find(
           (e) =>
-            e.type === "timeline.item" && e.item.type === "tool_call" && e.item.id === "bg-agy-1",
+            e.type === "timeline.item" &&
+            e.item.type === "assistant_message" &&
+            e.item.text === "Waiting on deferred job",
         ),
       )
       .toBeDefined();
-    await new Promise((resolve) => setTimeout(resolve, 60));
 
     // 2. While deferred on bg-agy-1, steer succeeds inside the same turn and completes bg-agy-1.
     await connection.send({

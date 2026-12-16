@@ -5114,6 +5114,19 @@ test("deferred ACP (AGY-shaped) mid-turn send: non-deferred replaces with prompt
                 },
               });
               send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+              // Emit a post-end_turn update on the same FIFO stream so the test observes
+              // deferred state deterministically without a fixed sleep.
+              send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "acp-agy-1",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Waiting on deferred job" },
+                  },
+                },
+              });
               return;
             }
             if (promptCount === 3) {
@@ -5229,8 +5242,10 @@ test("deferred ACP (AGY-shaped) mid-turn send: non-deferred replaces with prompt
     expect(t2StartIdx).toBeGreaterThan(u2Idx);
     expect(t2ReplyIdx).toBeGreaterThan(t2StartIdx);
 
-    // 2. Now T2 is deferred on bg-deferred-1 -> mid-turn steer succeeds inside T2 without cancel.
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    // 2. Wait for the post-end_turn update proving T2 is deferred on bg-deferred-1, then steer.
+    await expect
+      .poll(() => observed.some((entry) => entry.label === "assistant:Waiting on deferred job"))
+      .toBe(true);
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
 
     const deferredSteer = await sendPreparedPromptToAgent({

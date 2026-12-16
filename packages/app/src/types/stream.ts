@@ -2191,10 +2191,11 @@ function applyCanonicalUserMessageEvent(params: {
   head: StreamItem[];
   event: AgentStreamEventPayload;
   timestamp: Date;
+  source: StreamUpdateSource;
   timelineCursor?: TimelinePosition;
   unmatchedInsert?: "tail" | "head";
 }): ApplyStreamEventResult | null {
-  const { tail, head, event, timestamp, timelineCursor, unmatchedInsert = "tail" } = params;
+  const { tail, head, event, timestamp, source, timelineCursor, unmatchedInsert = "tail" } = params;
   if (event.type !== "timeline" || event.item.type !== "user_message") return null;
 
   const { canonical, hasContent } = buildCanonicalUserMessage({
@@ -2228,7 +2229,17 @@ function applyCanonicalUserMessageEvent(params: {
 
   const flushedTail = head.length > 0 ? flushHeadToTail(tail, head) : tail;
   const flushedHead = head.length > 0 ? [] : head;
-  const reconciled = placeCanonicalUserMessageAtTail(flushedTail, canonical, hasContent);
+  // Catch-up pages ("canonical") place the prompt at its authoritative sequence position;
+  // live acknowledgment updates a matched prompt in place so already-rendered rows never jump.
+  const reconciled =
+    source === "canonical"
+      ? placeCanonicalUserMessageAtTail(flushedTail, canonical, hasContent)
+      : produceUserMessage(
+          flushedTail,
+          canonical,
+          hasContent ? flushedTail.length : null,
+          "existing",
+        );
   const matchedClientMessageId = reconciled.matched
     ? reconciled.message.clientMessageId
     : undefined;
@@ -2262,16 +2273,17 @@ export function applyStreamEvent(params: {
   unmatchedUserMessageInsert?: "tail" | "head";
 }): ApplyStreamEventResult {
   const { tail, head, event, timestamp } = params;
+  const source = params.source ?? "live";
   const canonicalUserResult = applyCanonicalUserMessageEvent({
     tail,
     head,
     event,
     timestamp,
+    source,
     timelineCursor: params.timelineCursor,
     unmatchedInsert: params.unmatchedUserMessageInsert,
   });
   if (canonicalUserResult) return canonicalUserResult;
-  const source = params.source ?? "live";
   let nextTail = tail;
   let nextHead = head;
   let changedTail = false;

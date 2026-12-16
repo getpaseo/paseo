@@ -1059,9 +1059,16 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
     expect(frame2.assistantTops).toHaveLength(2);
     expect(frame2.assistantTops[1]).toBeGreaterThan(frame2.userTops[1]);
 
+    // Frame 3: canonical User #2 acknowledgment keeps User #2 in place (0px shift on every row).
     await deferred.dispatched;
+    harness.applyCanonicalUser(deferred.messageId(), text, "turn-1");
     deferred.resolve();
     await sendPromise;
+    renderFrame(baseProps(agentId, harness.getTail(), harness.getHead(), true));
+    const frame3 = measureRows();
+    expect(frame3.userTops).toEqual(frame2.userTops);
+    expect(frame3.assistantTops).toEqual(frame2.assistantTops);
+    expect(frame3.footerTops[0]).toBe(frame2.footerTops[0]);
   });
 
   it("holds every Turn 1 row at 0px shift across idle send and canonical turn start", async () => {
