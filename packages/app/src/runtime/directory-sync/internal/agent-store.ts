@@ -6,13 +6,12 @@ import { acceptAgentDirectoryUpdate } from "@/utils/agent-directory-update-polic
 import { buildAgentDirectoryState, type AgentDirectoryDelta } from "@/utils/agent-directory-sync";
 import { derivePendingPermissionKey, normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import { resolveProjectPlacement } from "@/utils/project-placement";
-import { clearArchiveAgentPending } from "@/hooks/use-archive-agent";
-import { clearUnarchiveAgentPending } from "@/stores/unarchive-agent-store";
-import { queryClient } from "@/data/query-client";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useDraftStore } from "@/stores/draft-store";
 import { getInitDeferred, getInitKey, rejectInitDeferred } from "@/utils/agent-initialization";
 import { reduceTurnLiveness, type TurnLivenessTransition } from "@/timeline/turn-liveness";
+
+export type PendingPermissionEntry = PendingPermission;
 
 function withoutAgent(agentId: string) {
   return <T>(current: Map<string, T>): Map<string, T> => {
@@ -29,7 +28,7 @@ function withoutAgent(agentId: string) {
  * and the stored agent when nothing changed, so a reader of one field sees a new value only when
  * that field changes.
  */
-function keepUnchangedFields(stored: Agent, incoming: Agent): Agent {
+export function keepUnchangedFields(stored: Agent, incoming: Agent): Agent {
   const next = { ...incoming };
   let changed = Object.keys(stored).length !== Object.keys(next).length;
   for (const key of Object.keys(next) as (keyof Agent)[]) {
@@ -43,7 +42,7 @@ function keepUnchangedFields(stored: Agent, incoming: Agent): Agent {
   return changed ? next : stored;
 }
 
-function mergeSnapshotTurn(previous: Agent | undefined, incoming: Agent): Agent {
+export function mergeSnapshotTurn(previous: Agent | undefined, incoming: Agent): Agent {
   if (!previous) return incoming;
   const activeTurn =
     incoming.turn.phase === "open"
@@ -94,7 +93,6 @@ export class AgentStoreProjection {
       return next;
     });
     if (!accepted.archivedAt) {
-      clearUnarchiveAgentPending({ serverId: this.serverId, agentId: accepted.id });
       store.setAgentDetails(this.serverId, withoutAgent(accepted.id));
     }
     return accepted;
@@ -103,10 +101,80 @@ export class AgentStoreProjection {
   /** Keeps an agent the active directory does not hold, such as an archived one opened for its history. */
   holdDetail(agent: Agent): void {
     useSessionStore.getState().setAgentDetails(this.serverId, (current) => {
+      if (current.get(agent.id) === agent) return current;
       const next = new Map(current);
       next.set(agent.id, agent);
       return next;
     });
+  }
+
+  /** Projects a single agent's effective active/detail slots into `useSessionStore`. */
+  projectSingle(
+    agentId: string,
+    projected: { active?: Agent; detail?: Agent },
+    options?: { cleanDirectorySideEffects?: boolean },
+  ): void {
+    const store = useSessionStore.getState();
+    store.setAgents(this.serverId, (current) => {
+      const previous = current.get(agentId);
+      if (projected.active) {
+        if (previous === projected.active) return current;
+        const next = new Map(current);
+        next.set(agentId, projected.active);
+        return next;
+      }
+      if (!previous) return current;
+      const next = new Map(current);
+      next.delete(agentId);
+      return next;
+    });
+
+    store.setAgentDetails(this.serverId, (current) => {
+      const previous = current.get(agentId);
+      if (projected.detail) {
+        if (previous === projected.detail) return current;
+        const next = new Map(current);
+        next.set(agentId, projected.detail);
+        return next;
+      }
+      if (!previous) return current;
+      const next = new Map(current);
+      next.delete(agentId);
+      return next;
+    });
+
+    if (projected.active) {
+      this.replacePendingPermissions(projected.active);
+      this.publishActivity(projected.active);
+      return;
+    }
+
+    if (projected.detail) {
+      this.replacePendingPermissions(projected.detail);
+    }
+
+    if (options?.cleanDirectorySideEffects) {
+      this.clearDirectorySideEffects(agentId);
+    }
+  }
+
+  /** Replaces the entire projected directory state in `useSessionStore`. */
+  replaceProjected(input: {
+    agents: Map<string, Agent>;
+    details: Map<string, Agent>;
+    pendingPermissions: Map<string, PendingPermissionEntry>;
+    markHydrated: boolean;
+  }): void {
+    const store = useSessionStore.getState();
+    store.setAgents(this.serverId, input.agents);
+    store.setAgentDetails(this.serverId, input.details);
+    store.setAgentLastActivityBatch(
+      new Map(Array.from(input.agents.values(), (agent) => [agent.id, agent.lastActivityAt])),
+    );
+    store.setPendingPermissions(this.serverId, input.pendingPermissions);
+    if (input.markHydrated) {
+      store.setHasHydratedAgents(this.serverId, true);
+    }
   }
 
   applyDelta(delta: AgentDirectoryDelta): {
@@ -136,9 +204,6 @@ export class AgentStoreProjection {
         cwd: normalized.cwd,
       }),
     });
-    if (accepted.archivedAt) {
-      clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId: accepted.id });
-    }
     this.replacePendingPermissions(accepted);
     useSessionStore.getState().setAgentLastActivity(accepted.id, accepted.lastActivityAt);
     return {
@@ -159,11 +224,6 @@ export class AgentStoreProjection {
       const existing = current.get(agentId);
       const merged = mergeSnapshotTurn(existing, fetchedAgent);
       agents.set(agentId, existing ? keepUnchangedFields(existing, merged) : merged);
-      if (fetchedAgent.archivedAt) {
-        clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId });
-      } else {
-        clearUnarchiveAgentPending({ serverId: this.serverId, agentId });
-      }
     }
     store.setAgents(this.serverId, agents);
     store.setAgentDetails(this.serverId, (previous) => {
@@ -197,20 +257,9 @@ export class AgentStoreProjection {
     });
   }
 
-  removeFromDirectory(agentId: string): void {
+  clearDirectorySideEffects(agentId: string): void {
     const store = useSessionStore.getState();
     const removeKey = withoutAgent(agentId);
-    clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId });
-    store.setAgents(this.serverId, removeKey);
-    // Leaving the active directory (for example an archived agent loaded for history) must not
-    // wipe an archived detail snapshot that an open pane is currently displaying.
-    store.setAgentDetails(this.serverId, (current) => {
-      const existing = current.get(agentId);
-      if (!existing || existing.archivedAt != null) return current;
-      const next = new Map(current);
-      next.delete(agentId);
-      return next;
-    });
     store.setInitializingAgents(this.serverId, removeKey);
     store.setPendingPermissions(this.serverId, (current) => {
       const next = new Map(current);
@@ -227,6 +276,22 @@ export class AgentStoreProjection {
     if (getInitDeferred(initKey)) {
       rejectInitDeferred(initKey, new Error("Agent was removed during initialization"));
     }
+  }
+
+  removeFromDirectory(agentId: string): void {
+    const store = useSessionStore.getState();
+    const removeKey = withoutAgent(agentId);
+    store.setAgents(this.serverId, removeKey);
+    // Leaving the active directory (for example an archived agent loaded for history) must not
+    // wipe an archived detail snapshot that an open pane is currently displaying.
+    store.setAgentDetails(this.serverId, (current) => {
+      const existing = current.get(agentId);
+      if (!existing || existing.archivedAt != null) return current;
+      const next = new Map(current);
+      next.delete(agentId);
+      return next;
+    });
+    this.clearDirectorySideEffects(agentId);
   }
 
   remove(agentId: string): void {

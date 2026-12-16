@@ -2,6 +2,14 @@ import { createHostPluginClientBundleStore } from "@/plugins/client-bundles";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { watchdog } from "@/watchdog";
 import { createHostLogger } from "./host-logger";
+import {
+  createAgentArchiveReconciler,
+  type AgentArchiveDesiredState,
+  type AgentArchiveReconciler,
+  type SetAgentArchiveDesiredBatchItem,
+  type SetAgentArchiveDesiredOptions,
+} from "./agent-archive-reconciler";
+import { agentHistoryQueryKey, allAgentHistoryQueryRootKey } from "@/hooks/agent-history-query-key";
 import { createHostChannelTransport } from "@getpaseo/client/internal/hosts";
 import type { OwnedSubscription } from "@getpaseo/client";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
@@ -2078,6 +2086,8 @@ export class HostRuntimeStore {
   private replicaCache: ReplicaCache;
   private readonly revokePushNotifications: typeof revokePushNotifications;
   private readonly onHostTrustReset: (serverId: string) => void;
+  private readonly agentArchiveReconciler: AgentArchiveReconciler;
+  private readonly beforeUnloadCleanup: (() => void) | null;
 
   constructor(input?: {
     deps?: HostRuntimeControllerDeps;
@@ -2092,6 +2102,29 @@ export class HostRuntimeStore {
     this.revokePushNotifications = input?.revokePushNotifications ?? revokePushNotifications;
     this.onHostTrustReset =
       input?.onHostTrustReset ?? ((serverId) => pluginExecutionApprovals.clearHost(serverId));
+    this.agentArchiveReconciler = createAgentArchiveReconciler({
+      getDirectory: (serverId) => this.directorySyncByServer.get(serverId),
+      getClient: (serverId) => this.getClient(serverId),
+      isConnected: (serverId) => isHostRuntimeConnected(this.getSnapshot(serverId)),
+      getServerInfo: (serverId) =>
+        useSessionStore.getState().sessions[serverId]?.serverInfo ??
+        this.getClient(serverId)?.getLastServerInfoMessage(),
+      onConverged: (serverId) => {
+        void queryClient.invalidateQueries({ queryKey: agentHistoryQueryKey(serverId) });
+        void queryClient.invalidateQueries({ queryKey: allAgentHistoryQueryRootKey() });
+      },
+    });
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      const handleBeforeUnload = () => {
+        this.agentArchiveReconciler.flush();
+      };
+      window.addEventListener("beforeunload", handleBeforeUnload);
+      this.beforeUnloadCleanup = () => {
+        window.removeEventListener("beforeunload", handleBeforeUnload);
+      };
+    } else {
+      this.beforeUnloadCleanup = null;
+    }
   }
 
   // --- Host registry ---
@@ -2319,6 +2352,7 @@ export class HostRuntimeStore {
         markAgentError: (error) => controller.markAgentDirectorySyncError(error),
       },
       this.replicaCache,
+      (agentIds) => this.agentArchiveReconciler.onObservedAgentsChanged(serverId, agentIds),
     );
     this.directorySyncByServer.set(serverId, directory);
     this.timelineReplicaByServer.set(
@@ -2354,6 +2388,7 @@ export class HostRuntimeStore {
     this.directorySyncByServer.get(oldServerId)?.dispose();
     this.directorySyncByServer.delete(oldServerId);
     this.timelineReplicaByServer.delete(oldServerId);
+    this.agentArchiveReconciler.clearForServer(oldServerId);
     const directory = this.startDirectory(newServerId, controller);
     controller.adoptReconciledServerId(newServerId);
     const snapshot = controller.getSnapshot();
@@ -2887,6 +2922,7 @@ export class HostRuntimeStore {
       this.directorySyncByServer.get(serverId)?.dispose();
       this.directorySyncByServer.delete(serverId);
       this.timelineReplicaByServer.delete(serverId);
+      this.agentArchiveReconciler.clearForServer(serverId);
       this.clearHostReplica(serverId);
       void controller.stop();
       this.emit(serverId);
@@ -3048,6 +3084,9 @@ export class HostRuntimeStore {
     if (snapshot.connectionStatus === "online") {
       this.lastOnlineEpochByServer.set(serverId, snapshot.connectionEpoch);
     }
+    if (previousStatus === "online" && snapshot.connectionStatus !== "online") {
+      this.agentArchiveReconciler.flushForServer(serverId);
+    }
     if (didTransitionOnline) {
       useSessionStore.getState().bumpHistorySyncGeneration(serverId);
       for (const child of this.controllers.values()) void child.reconnectVia(serverId);
@@ -3057,6 +3096,9 @@ export class HostRuntimeStore {
       void invalidateCheckoutGitQueriesForServer(queryClient, serverId);
       invalidateServerDataQueriesAfterReconnect({ queryClient, serverId });
       void queryClient.invalidateQueries({ queryKey: schedulesQueryBaseKey });
+      if (this.agentArchiveReconciler.hasPendingForServer(serverId)) {
+        void this.reconcilePendingArchivesAfterReconnect(serverId);
+      }
     }
   }
 
@@ -3111,6 +3153,64 @@ export class HostRuntimeStore {
 
   archiveAgentSnapshot(serverId: string, agentId: string, archivedAt: string): void {
     this.requireDirectory(serverId).archiveAgent(agentId, archivedAt);
+  }
+
+  private async reconcilePendingArchivesAfterReconnect(serverId: string): Promise<void> {
+    const directory = this.directorySyncByServer.get(serverId);
+    if (directory) {
+      await directory.waitForPendingDemandRefresh().catch(() => undefined);
+      if (this.agentArchiveReconciler.hasPendingForServer(serverId)) {
+        await directory.refreshAgents().catch(() => undefined);
+      }
+    }
+    if (isHostRuntimeConnected(this.getSnapshot(serverId))) {
+      this.agentArchiveReconciler.flushForServer(serverId);
+    }
+  }
+
+  setAgentArchiveDesired(
+    serverId: string,
+    agentId: string,
+    desired: AgentArchiveDesiredState,
+    options?: SetAgentArchiveDesiredOptions,
+  ): number {
+    return this.agentArchiveReconciler.setDesired(serverId, agentId, desired, options);
+  }
+
+  setAgentArchiveDesiredBatch(
+    items: readonly SetAgentArchiveDesiredBatchItem[],
+    options?: { immediate?: boolean },
+  ): void {
+    this.agentArchiveReconciler.setDesiredBatch(items, options);
+  }
+
+  whenAgentArchiveSettled(serverId: string, agentId: string): Promise<void> {
+    return this.agentArchiveReconciler.whenSettled(serverId, agentId);
+  }
+
+  flushAgentArchives(): void {
+    this.agentArchiveReconciler.flush();
+  }
+
+  isAgentArchiving(serverId: string, agentId: string): boolean {
+    return this.agentArchiveReconciler.isArchiving(serverId, agentId);
+  }
+
+  isAgentUnarchiving(serverId: string, agentId: string): boolean {
+    return this.agentArchiveReconciler.isUnarchiving(serverId, agentId);
+  }
+
+  getPendingArchiveAgentKeys(): ReadonlySet<string> {
+    return this.agentArchiveReconciler.getPendingArchiveKeys();
+  }
+
+  subscribeAgentArchive(listener: () => void): () => void {
+    return this.agentArchiveReconciler.subscribe(listener);
+  }
+
+  dispose(): void {
+    this.beforeUnloadCleanup?.();
+    this.agentArchiveReconciler.dispose();
   }
 
   restoreAgentSnapshot(serverId: string, agentId: string, agent: Agent | undefined): void {
@@ -3200,6 +3300,7 @@ export class HostRuntimeStore {
     // Keep normal reconnect backoff running while hidden, for as long as the OS
     // lets us execute. Foregrounding bypasses that backoff without closing healthy sockets.
     if (!visible) {
+      this.agentArchiveReconciler.flush();
       void this.replicaCache.flush();
       return;
     }

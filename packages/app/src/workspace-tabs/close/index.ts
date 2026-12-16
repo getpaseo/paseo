@@ -25,6 +25,12 @@ const workspaceTabClose = createWorkspaceTabClose({
   },
   getClient: (serverId) => getHostRuntimeStore().getClient(serverId),
   isConnected: (serverId) => isHostRuntimeConnected(getHostRuntimeStore().getSnapshot(serverId)),
+  setAgentArchiveDesired: (serverId, agentId, desired, options) =>
+    getHostRuntimeStore().setAgentArchiveDesired(serverId, agentId, desired, options),
+  setAgentArchiveDesiredBatch: (items, options) =>
+    getHostRuntimeStore().setAgentArchiveDesiredBatch(items, options),
+  isAgentArchiving: (serverId, agentId) =>
+    getHostRuntimeStore().isAgentArchiving(serverId, agentId),
   showAgentArchivedToast: (input) =>
     appToast ? showAgentArchivedToast(appToast, input) : () => {},
   queryClient,
@@ -52,6 +58,12 @@ export function useCanReopenClosedWorkspaceTab(workspaceKey: string | null): boo
   return useStore(workspaceTabClose.closedTabs, (state) =>
     Boolean(workspaceKey && (state[workspaceKey]?.length ?? 0) > 0),
   );
+}
+
+/** Reads whether this workspace has a closed tab synchronously for shortcut dispatch. */
+export function canReopenClosedWorkspaceTabNow(workspaceKey: string | null): boolean {
+  if (!workspaceKey) return false;
+  return (workspaceTabClose.closedTabs.getState()[workspaceKey]?.length ?? 0) > 0;
 }
 
 /** Shows close failures and undo prompts as app toasts. Mounted once, under the app's toast provider. */

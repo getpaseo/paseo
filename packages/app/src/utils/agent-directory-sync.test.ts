@@ -5,13 +5,6 @@ import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
 import { useSessionStore } from "@/stores/session-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
-import { isAgentArchiving, setAgentArchiving } from "@/hooks/use-archive-agent";
-import {
-  beginAgentUnarchive,
-  clearUnarchiveAgentPending,
-  isAgentUnarchiving,
-} from "@/stores/unarchive-agent-store";
-import { queryClient } from "@/data/query-client";
 import { createUserMessage } from "@/types/stream";
 import { AgentStoreProjection } from "@/runtime/directory-sync/internal/agent-store";
 
@@ -215,7 +208,6 @@ describe("replaceFetchedAgentDirectory", () => {
         new Map([["permission", { key: "permission", agentId, request: null as never }]]),
       );
       store.setInitializingAgents(serverId, new Map([[agentId, true]]));
-      setAgentArchiving({ queryClient, serverId, agentId, isArchiving: true });
 
       const projection = new AgentStoreProjection(serverId);
       if (kind === "directory") projection.applyDelta({ kind: "remove", agentId });
@@ -228,14 +220,12 @@ describe("replaceFetchedAgentDirectory", () => {
         cursor: session?.agentTimelineCursor.has(agentId),
         permissions: session?.pendingPermissions.size,
         initializing: session?.initializingAgents.has(agentId),
-        archivePending: isAgentArchiving({ queryClient, serverId, agentId }),
       }).toEqual({
         agents: false,
         details: false,
         cursor: kind === "directory",
         permissions: 0,
         initializing: false,
-        archivePending: false,
       });
 
       store.clearSession(serverId);
@@ -287,7 +277,6 @@ describe("replaceFetchedAgentDirectory", () => {
       project: createEntry(current).project,
     });
     store.flushAgentLastActivity();
-    setAgentArchiving({ queryClient, serverId, agentId, isArchiving: true });
 
     projection.applyDelta({
       kind: "upsert",
@@ -314,7 +303,6 @@ describe("replaceFetchedAgentDirectory", () => {
       permissions: Array.from(state.sessions[serverId]?.pendingPermissions.values() ?? []).map(
         ({ request }) => request.id,
       ),
-      archivePending: isAgentArchiving({ queryClient, serverId, agentId }),
       activity: state.agentLastActivity.get(agentId)?.toISOString(),
     }).toEqual({
       title: "current",
@@ -322,7 +310,6 @@ describe("replaceFetchedAgentDirectory", () => {
       usage: { inputTokens: 20, outputTokens: 8 },
       workspaceId: "legacy-workspace",
       permissions: ["current-permission"],
-      archivePending: true,
       activity: "2026-07-12T11:00:00.000Z",
     });
 
@@ -343,7 +330,6 @@ describe("replaceFetchedAgentDirectory", () => {
       projectPlacement: null,
     };
     store.setAgentDetails(serverId, new Map([[agentId, archivedAgent]]));
-    beginAgentUnarchive({ serverId, agentId });
 
     const projection = new AgentStoreProjection(serverId);
     projection.applyDelta({ kind: "remove", agentId });
@@ -351,7 +337,6 @@ describe("replaceFetchedAgentDirectory", () => {
     expect(useSessionStore.getState().sessions[serverId]?.agentDetails.get(agentId)?.id).toBe(
       agentId,
     );
-    expect(isAgentUnarchiving({ serverId, agentId })).toBe(true);
 
     const activePayload = createAgentPayload({
       id: agentId,
@@ -367,14 +352,12 @@ describe("replaceFetchedAgentDirectory", () => {
     const afterUnarchive = useSessionStore.getState().sessions[serverId];
     expect(afterUnarchive?.agents.get(agentId)?.archivedAt).toBeNull();
     expect(afterUnarchive?.agentDetails.has(agentId)).toBe(false);
-    expect(isAgentUnarchiving({ serverId, agentId })).toBe(false);
 
     // True entity deletion still removes archived agentDetails.
     store.setAgentDetails(serverId, new Map([[agentId, archivedAgent]]));
     projection.remove(agentId);
     expect(useSessionStore.getState().sessions[serverId]?.agentDetails.has(agentId)).toBe(false);
 
-    clearUnarchiveAgentPending({ serverId, agentId });
     store.clearSession(serverId);
   });
 });

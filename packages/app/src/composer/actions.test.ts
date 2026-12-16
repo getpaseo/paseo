@@ -447,6 +447,34 @@ describe("pickAndPersistImages", () => {
 });
 
 describe("dispatchComposerAgentMessage", () => {
+  it("awaits waitForAgentArchiveSettled before calling sendAgentMessage", async () => {
+    const client = createFakeSendClient();
+    const stream = createFakeStream();
+    let resolveSettled!: () => void;
+    const settledPromise = new Promise<void>((resolve) => {
+      resolveSettled = resolve;
+    });
+
+    const dispatchPromise = dispatchComposerAgentMessage({
+      client,
+      agentId: "agent-reopened",
+      text: "follow up after reopen",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: stream,
+      waitForAgentArchiveSettled: () => settledPromise,
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(client.calls).toEqual([]);
+
+    resolveSettled();
+    await dispatchPromise;
+    expect(client.calls).toHaveLength(1);
+    expect(client.calls[0]?.agentId).toBe("agent-reopened");
+  });
+
   it("forwards the configured active-turn intent without provider capability checks", async () => {
     const client = createFakeSendClient();
     const stream = createFakeStream();

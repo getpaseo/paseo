@@ -1,3 +1,4 @@
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
@@ -18,10 +19,12 @@ import {
 } from "../support/helpers/archived-agents";
 import { expectCommandCenterTab } from "../support/helpers/command-center";
 import { openCompactWorkspaceMenu } from "../support/helpers/compact-workspace-scripts";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { openFileExplorer, openFileFromExplorer } from "../support/helpers/file-explorer";
 import { gotoWorkspace, openNewTabMenuWithShortcut } from "../support/helpers/launcher";
 import { openAgentRoute } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
+import { getVisibleWorkspaceAgentTabIds } from "../support/helpers/workspace-tabs";
 
 const REOPEN_WEB_SHORTCUT = "Alt+Shift+T";
 
@@ -357,6 +360,199 @@ test.describe("compact phone tab recovery", () => {
       await expectAgentArchivedState(workspace.client, agent.id, false);
     } finally {
       await workspace.cleanup();
+    }
+  });
+});
+
+test.describe("tab recovery reconciliation", () => {
+  test("rapid Alt+Shift+w and Alt+Shift+T bursts collapse cleanly across grace, closed, and in-flight straddle", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const workspace = await seedWorkspace({ repoPrefix: "tab-rapid-reconcile-" });
+    try {
+      const gate = await installDaemonWebSocketGate(page);
+      const agentStay = await createMockIdleAgent(workspace.client, {
+        cwd: workspace.repoPath,
+        workspaceId: workspace.workspaceId,
+        title: "Rapid Stay Agent",
+      });
+      const agentTarget = await createMockIdleAgent(workspace.client, {
+        cwd: workspace.repoPath,
+        workspaceId: workspace.workspaceId,
+        title: "Rapid Toggle Target",
+      });
+      const agentRight = await createMockIdleAgent(workspace.client, {
+        cwd: workspace.repoPath,
+        workspaceId: workspace.workspaceId,
+        title: "Rapid Right Agent",
+      });
+
+      await openWorkspaceWithAgents(page, [agentStay, agentTarget, agentRight]);
+      const expectedTabOrder = [
+        `workspace-tab-agent_${agentStay.id}`,
+        `workspace-tab-agent_${agentTarget.id}`,
+        `workspace-tab-agent_${agentRight.id}`,
+      ];
+      await selectWorkspaceAgentTab(page, agentTarget.id);
+      const composer = page.getByRole("textbox", { name: "Message agent..." }).first();
+      await expect(composer).toBeVisible({ timeout: 10_000 });
+
+      // Step 1: 10x rapid toggle ending open in <1s fires 0 lifecycle RPCs and keeps composer active.
+      for (let step = 0; step < 5; step += 1) {
+        await page.keyboard.press("Alt+Shift+w");
+        await page.keyboard.press(REOPEN_WEB_SHORTCUT);
+      }
+
+      await expectWorkspaceTabVisible(page, agentTarget.id);
+      await expect(composer).toBeVisible();
+      await expect(page.getByTestId("agent-archived-callout")).toHaveCount(0);
+      await expect(page.getByTestId("agent-unarchiving-callout")).toHaveCount(0);
+      await expect.poll(() => getVisibleWorkspaceAgentTabIds(page)).toEqual(expectedTabOrder);
+
+      const settleDeadline = Date.now() + 400;
+      await expect.poll(() => Date.now()).toBeGreaterThanOrEqual(settleDeadline);
+      expect(gate.getClientRequestCount("archive_agent_request")).toBe(0);
+      expect(gate.getClientRequestCount("agent.unarchive.request")).toBe(0);
+      expect(gate.getClientRequestCount("refresh_agent_request")).toBe(0);
+      await expectAgentArchivedState(workspace.client, agentTarget.id, false);
+
+      // Step 2: 11x rapid toggle ending closed fires 1 archive RPC and reopens live.
+      for (let step = 0; step < 5; step += 1) {
+        await page.keyboard.press("Alt+Shift+w");
+        await page.keyboard.press(REOPEN_WEB_SHORTCUT);
+      }
+      await page.keyboard.press("Alt+Shift+w");
+
+      await expectWorkspaceTabHidden(page, agentTarget.id);
+      await expect.poll(() => gate.getClientRequestCount("archive_agent_request")).toBe(1);
+      expect(gate.getClientRequestCount("agent.unarchive.request")).toBe(0);
+      await expectAgentArchivedState(workspace.client, agentTarget.id, true);
+
+      await page.keyboard.press(REOPEN_WEB_SHORTCUT);
+      await expectWorkspaceTabVisible(page, agentTarget.id);
+      await expect.poll(() => getVisibleWorkspaceAgentTabIds(page)).toEqual(expectedTabOrder);
+      await expect(composer).toBeVisible();
+      await expect(page.getByTestId("agent-archived-callout")).toHaveCount(0);
+      await expect.poll(() => gate.getClientRequestCount("agent.unarchive.request")).toBe(1);
+      await expectAgentArchivedState(workspace.client, agentTarget.id, false);
+
+      // Step 3: reopening while archive_agent_request is in flight preserves position and serializes <=2 RPCs.
+      const archiveBefore = gate.getClientRequestCount("archive_agent_request");
+      const unarchiveBefore = gate.getClientRequestCount("agent.unarchive.request");
+      await selectWorkspaceAgentTab(page, agentTarget.id);
+
+      gate.holdNextClientRequest("archive_agent_request");
+      await page.keyboard.press("Alt+Shift+w");
+      await gate.waitForHeldClientRequest();
+
+      await page.keyboard.press(REOPEN_WEB_SHORTCUT);
+      await expectWorkspaceTabVisible(page, agentTarget.id);
+      await expect.poll(() => getVisibleWorkspaceAgentTabIds(page)).toEqual(expectedTabOrder);
+      await expect(composer).toBeVisible();
+      await expect(page.getByTestId("agent-archived-callout")).toHaveCount(0);
+      await expect(page.getByTestId("agent-unarchiving-callout")).toHaveCount(0);
+
+      gate.releaseHeldClientRequest();
+      await expect
+        .poll(() => gate.getClientRequestCount("agent.unarchive.request") - unarchiveBefore)
+        .toBe(1);
+      expect(gate.getClientRequestCount("archive_agent_request") - archiveBefore).toBe(1);
+      expect(gate.getClientRequestCount("refresh_agent_request")).toBe(0);
+      await expectAgentArchivedState(workspace.client, agentTarget.id, false);
+    } finally {
+      await workspace.cleanup();
+    }
+  });
+
+  test("bulk Close to the right across mixed normal and cross-workspace sub-agent tabs fires one close_items_request and immediate Alt+Shift+T reopens last closed tab", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const parentWorkspace = await seedWorkspace({ repoPrefix: "tab-bulk-parent-" });
+    const childWorkspace = await seedWorkspace({ repoPrefix: "tab-bulk-child-" });
+    try {
+      const gate = await installDaemonWebSocketGate(page);
+      const parent = await createMockIdleAgent(parentWorkspace.client, {
+        cwd: parentWorkspace.repoPath,
+        workspaceId: parentWorkspace.workspaceId,
+        title: "Parent Root",
+      });
+      const anchorLeft = await createMockIdleAgent(childWorkspace.client, {
+        cwd: childWorkspace.repoPath,
+        workspaceId: childWorkspace.workspaceId,
+        title: "Anchor Left Agent",
+      });
+      await openWorkspaceWithAgents(page, [anchorLeft]);
+
+      const middleNormal = await createMockIdleAgent(childWorkspace.client, {
+        cwd: childWorkspace.repoPath,
+        workspaceId: childWorkspace.workspaceId,
+        title: "Middle Normal Agent",
+      });
+      await openWorkspaceWithAgents(page, [middleNormal]);
+
+      const child = await childWorkspace.client.createAgent({
+        provider: "mock",
+        cwd: childWorkspace.repoPath,
+        workspaceId: childWorkspace.workspaceId,
+        title: "Cross Workspace Child",
+        modeId: "load-test",
+        model: "five-minute-stream",
+        initialPrompt: "stay running",
+        labels: {
+          [PARENT_AGENT_ID_LABEL]: parent.id,
+        },
+      });
+      await childWorkspace.client.waitForAgentUpsert(
+        child.id,
+        (snapshot) => snapshot.status === "running",
+        15_000,
+      );
+      await openWorkspaceWithAgents(page, [
+        {
+          id: child.id,
+          title: "Cross Workspace Child",
+          cwd: childWorkspace.repoPath,
+          workspaceId: childWorkspace.workspaceId,
+        },
+      ]);
+
+      await expect
+        .poll(() => getVisibleWorkspaceAgentTabIds(page))
+        .toEqual([
+          `workspace-tab-agent_${anchorLeft.id}`,
+          `workspace-tab-agent_${middleNormal.id}`,
+          `workspace-tab-agent_${child.id}`,
+        ]);
+
+      gate.holdNextClientRequest("close_items_request");
+      const confirmBulk = acceptNextDialog(page);
+      await page
+        .getByTestId(`workspace-tab-agent_${anchorLeft.id}`)
+        .filter({ visible: true })
+        .first()
+        .click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Close to the right", exact: true }).click();
+      await confirmBulk;
+
+      await expectWorkspaceTabHidden(page, middleNormal.id);
+      await expectWorkspaceTabHidden(page, child.id);
+      await gate.waitForHeldClientRequest();
+      expect(gate.getClientRequestCount("close_items_request")).toBe(1);
+
+      // Reopen the last closed tab immediately while close_items_request is still in flight.
+      await page.keyboard.press(REOPEN_WEB_SHORTCUT);
+      await expectWorkspaceTabVisible(page, child.id);
+      await expectWorkspaceTabHidden(page, middleNormal.id);
+
+      gate.releaseHeldClientRequest();
+      await expectAgentArchivedState(childWorkspace.client, middleNormal.id, true);
+      await expectAgentArchivedState(childWorkspace.client, child.id, false);
+      expect(gate.getClientRequestCount("close_items_request")).toBe(1);
+    } finally {
+      await childWorkspace.cleanup();
+      await parentWorkspace.cleanup();
     }
   });
 });

@@ -206,6 +206,7 @@ import {
 } from "@/workspace-tabs/launcher";
 import type { TerminalTabDestination } from "@/screens/workspace/terminals/use-workspace-terminals";
 import {
+  canReopenClosedWorkspaceTabNow,
   closeWorkspacePane,
   closeWorkspaceTab,
   closeWorkspaceTabs,
@@ -1498,6 +1499,7 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
   useOpenAgentTabLabels({
     client,
     serverId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
     tabs: uiTabs,
     enabled: hasHydratedWorkspaceLayoutStore,
   });
@@ -2363,24 +2365,39 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
     [activeTab, fileActions],
   );
 
+  const readFocusedTabIdNow = useCallback((): string | null => {
+    const layoutState = useWorkspaceLayoutStore.getState();
+    const currentSheets = layoutState.sheetsByWorkspace[workspaceKey];
+    const topSheetTabId = currentSheets?.at(-1)?.tab.tabId ?? null;
+    if (topSheetTabId) return topSheetTabId;
+    const currentLayout = layoutState.layoutByWorkspace[workspaceKey];
+    if (!currentLayout) return null;
+    return deriveWorkspacePaneState({
+      layout: currentLayout,
+      tabs: collectAllTabs(currentLayout.root),
+      paneId: currentLayout.focusedPaneId,
+    }).activeTabId;
+  }, [workspaceKey]);
+
   const handleWorkspaceCurrentTabCloseAction = useCallback(
     (invocation: ActionInvocation): void | ActionDeclined => {
-      if (!activeTabId) return;
+      const currentTabId = readFocusedTabIdNow();
+      if (!currentTabId) return;
       if (invocation.actionId === "paseo/workspace.tab.close-left") {
-        void handleCloseTabsToLeft(activeTabId);
+        void handleCloseTabsToLeft(currentTabId);
         return;
       }
       if (invocation.actionId === "paseo/workspace.tab.close-right") {
-        void handleCloseTabsToRight(activeTabId);
+        void handleCloseTabsToRight(currentTabId);
         return;
       }
       if (invocation.actionId === "paseo/workspace.tab.close-others") {
-        void handleCloseOtherTabs(activeTabId);
+        void handleCloseOtherTabs(currentTabId);
         return;
       }
       return DECLINED;
     },
-    [activeTabId, handleCloseOtherTabs, handleCloseTabsToLeft, handleCloseTabsToRight],
+    [handleCloseOtherTabs, handleCloseTabsToLeft, handleCloseTabsToRight, readFocusedTabIdNow],
   );
 
   const handleWorkspaceTabAction = useCallback(
@@ -2392,11 +2409,13 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
         case "paseo/workspace.tab.menu.open":
           handleCreateNewTab({ paneId: focusedPaneTabState.pane?.id });
           return;
-        case "paseo/workspace.tab.close-current":
-          if (activeTabId) {
-            void handleCloseTabById(activeTabId);
+        case "paseo/workspace.tab.close-current": {
+          const currentTabId = readFocusedTabIdNow();
+          if (currentTabId) {
+            void handleCloseTabById(currentTabId);
           }
           return;
+        }
         case "paseo/workspace.tab.navigate.index": {
           if (invocation.index === undefined) return DECLINED;
           const next = tabs[invocation.index - 1] ?? null;
@@ -2430,6 +2449,7 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
       handleCreateTerminal,
       focusedPaneTabState.pane?.id,
       navigateToTabId,
+      readFocusedTabIdNow,
       tabs,
     ],
   );
@@ -2662,7 +2682,7 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
     enabled: isRouteFocused && showWorkspaceSetup,
   });
   useActionHandler("paseo/workspace.tab.reopen-closed", handleReopenClosedTab, {
-    enabled: isRouteFocused && canReopenClosedTab,
+    enabled: () => isRouteFocused && canReopenClosedWorkspaceTabNow(workspaceKey),
   });
 
   const activeTabDescriptor = useMemo(() => activeTab?.descriptor ?? null, [activeTab]);

@@ -1419,6 +1419,8 @@ function ComposerContentImpl({
           currentProvider,
           currentModel,
           stagedProviderSwitch: stagedProviderSwitch?.snapshot,
+          waitForAgentArchiveSettled: () =>
+            getHostRuntimeStore().whenAgentArchiveSettled(serverId, targetAgentId),
           onProviderSwitchCommitted: async (agent) => {
             if (agent) {
               getHostRuntimeStore().tryAcceptAgentSnapshot(
@@ -1506,6 +1508,8 @@ function ComposerContentImpl({
           supportsForgeAttachments: supportsForgeSearch,
         }),
         stagedProviderSwitch: sent?.snapshot,
+        waitForAgentArchiveSettled: () =>
+          getHostRuntimeStore().whenAgentArchiveSettled(serverId, targetAgentId),
         // The host owns the switch now. A choice made since then stays staged.
         onProviderSwitchQueued: () => {
           if (sent) settleStagedProviderSwitch(serverId, targetAgentId, sent);
