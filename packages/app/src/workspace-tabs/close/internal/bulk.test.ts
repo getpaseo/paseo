@@ -107,9 +107,11 @@ describe("workspace bulk close helpers", () => {
     });
     const archiveAgentBatch = vi.fn();
 
+    const closeItems = vi.fn(async () => ({ agents: [], terminals: [], requestId: "req-1" }));
+
     closeBulkWorkspaceTabs({
       groups,
-      client: { closeItems: vi.fn() },
+      client: { closeItems },
       closeLayoutTabs,
       archiveAgentBatch,
       logLabel: "all tabs",
@@ -117,10 +119,8 @@ describe("workspace bulk close helpers", () => {
 
     expect(closeLayoutTabs).toHaveBeenCalledTimes(1);
     expect(archiveAgentBatch).toHaveBeenCalledTimes(1);
-    expect(archiveAgentBatch).toHaveBeenCalledWith({
-      agentIds: ["a1"],
-      terminalIds: ["t1", "t2"],
-    });
+    expect(archiveAgentBatch).toHaveBeenCalledWith(["a1"]);
+    expect(closeItems).toHaveBeenCalledWith({ agentIds: [], terminalIds: ["t1", "t2"] });
     expect(layoutCloses).toEqual([
       { tabId: "agent_a1", target: { kind: "agent", agentId: "a1" } },
       { tabId: "terminal_t1", target: { kind: "terminal", terminalId: "t1" } },
@@ -174,7 +174,7 @@ describe("workspace bulk close helpers", () => {
       logLabel: "others",
     });
 
-    expect(archiveAgentBatch).toHaveBeenCalledWith({ agentIds: ["root"], terminalIds: [] });
+    expect(archiveAgentBatch).toHaveBeenCalledWith(["root"]);
     expect(closedTargets).toEqual([
       { tabId: "agent_child", target: { kind: "agent", agentId: "child" } },
       { tabId: "agent_root", target: { kind: "agent", agentId: "root" } },

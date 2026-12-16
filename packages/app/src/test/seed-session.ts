@@ -1,4 +1,5 @@
-import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { getHostRuntimeStore, type HostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import {
   useSessionStore,
@@ -78,4 +79,25 @@ export function seedRuntimeWorkspaces(
     if (project) runtime.acceptProjectSnapshot(serverId, project);
   }
   runtime.acceptWorkspaceSnapshots(serverId, [...workspaces.values()]);
+}
+
+export function seedSessionHostClient(serverId: string, client: DaemonClient): void {
+  const controllers = (
+    getHostRuntimeStore() as unknown as {
+      controllers: Map<
+        string,
+        {
+          updateSnapshot: (
+            next: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
+          ) => void;
+        }
+      >;
+    }
+  ).controllers;
+  controllers.get(serverId)?.updateSnapshot({
+    client,
+    connectionStatus: "online",
+    lastOnlineAt: new Date().toISOString(),
+  });
+  useSessionStore.getState().updateSessionClient(serverId, client);
 }

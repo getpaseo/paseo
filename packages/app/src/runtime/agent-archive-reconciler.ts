@@ -19,7 +19,6 @@ export interface AgentArchiveMeta {
   readonly optimisticProjection?: boolean;
   readonly agentSnapshot?: Agent;
   readonly archivedAt?: Date;
-  readonly terminalIds?: readonly string[];
   readonly onHistoryDiverged?: () => void;
   readonly onError?: (error: unknown) => void;
   readonly onConverged?: (state: AgentArchiveDesiredState) => void;
@@ -62,7 +61,6 @@ export interface SetAgentArchiveDesiredBatchItem {
   desired: AgentArchiveDesiredState;
   optimisticProjection?: boolean;
   agentSnapshot?: Agent;
-  terminalIds?: readonly string[];
   onError?: (error: unknown) => void;
   onConverged?: (state: AgentArchiveDesiredState) => void;
 }
@@ -158,7 +156,6 @@ export function createAgentArchiveReconciler(
   const listeners = new Set<() => void>();
   let pendingArchiveKeysCache: ReadonlySet<string> = new Set();
   let pendingArchiveKeysDirty = false;
-  let unconsumedBatchTerminalsByServer: Map<string, readonly string[]> | null = null;
 
   async function applySingle(
     key: string,
@@ -244,20 +241,12 @@ export function createAgentArchiveReconciler(
       return;
     }
 
-    const terminalIds = Array.from(
-      new Set(serverEntries.flatMap((entry) => entry.meta?.terminalIds ?? [])),
-    );
     const chunks = chunkArray(serverEntries, CLOSE_ITEMS_MAX_CHUNK_SIZE);
-    for (let index = 0; index < chunks.length; index += 1) {
-      const chunk = chunks[index]!;
-      const chunkTerminals = index === 0 ? terminalIds : [];
+    for (const chunk of chunks) {
       try {
-        if (index === 0 && chunkTerminals.length > 0) {
-          unconsumedBatchTerminalsByServer?.delete(serverId);
-        }
         const response = await client.closeItems({
           agentIds: chunk.map((entry) => entry.agentId),
-          terminalIds: chunkTerminals,
+          terminalIds: [],
         });
         recordCloseChunkOutcome(serverId, chunk, response, failedKeys);
       } catch (error) {
@@ -415,67 +404,36 @@ export function createAgentArchiveReconciler(
     setDesiredBatch(items, options) {
       if (items.length === 0) return;
       const now = new Date();
-      const pendingTerminals = new Map<string, string[]>();
-      for (const item of items) {
-        if (item.desired !== "archived" || !item.terminalIds?.length) continue;
-        const existing = pendingTerminals.get(item.serverId) ?? [];
-        for (const terminalId of item.terminalIds) {
-          if (!existing.includes(terminalId)) {
-            existing.push(terminalId);
-          }
-        }
-        pendingTerminals.set(item.serverId, existing);
-      }
-
-      unconsumedBatchTerminalsByServer = pendingTerminals;
-      try {
-        reconciler.setDesiredBatch(
-          items.map((item) => {
-            const key = toAgentArchiveKey(item.serverId, item.agentId);
-            const existingOverlay = activeOverlays.get(key)?.overlay;
-            const agentSnapshot = resolveSnapshotForMeta(
-              item.serverId,
-              item.agentId,
-              item.agentSnapshot,
-            );
-            return {
-              key,
-              desired: item.desired,
-              meta: {
-                serverId: item.serverId,
-                agentId: item.agentId,
-                optimisticProjection: item.optimisticProjection ?? true,
-                agentSnapshot,
-                archivedAt:
-                  item.desired === "archived"
-                    ? ((existingOverlay?.desired === "archived"
-                        ? existingOverlay.archivedAt
-                        : undefined) ?? now)
-                    : undefined,
-                terminalIds: item.terminalIds,
-                onError: item.onError,
-                onConverged: item.onConverged,
-              },
-            };
-          }),
-          options,
-        );
-      } finally {
-        unconsumedBatchTerminalsByServer = null;
-      }
-
-      for (const [serverId, terminalIds] of pendingTerminals) {
-        if (terminalIds.length === 0) continue;
-        const client = ports.getClient(serverId);
-        if (!client || !ports.isConnected(serverId)) continue;
-        void client.closeItems({ agentIds: [], terminalIds }).catch((error) => {
-          console.warn("[AgentArchiveReconciler] Failed to close terminals for archived batch", {
-            error,
-            serverId,
-            terminalIds,
-          });
-        });
-      }
+      reconciler.setDesiredBatch(
+        items.map((item) => {
+          const key = toAgentArchiveKey(item.serverId, item.agentId);
+          const existingOverlay = activeOverlays.get(key)?.overlay;
+          const agentSnapshot = resolveSnapshotForMeta(
+            item.serverId,
+            item.agentId,
+            item.agentSnapshot,
+          );
+          return {
+            key,
+            desired: item.desired,
+            meta: {
+              serverId: item.serverId,
+              agentId: item.agentId,
+              optimisticProjection: item.optimisticProjection ?? true,
+              agentSnapshot,
+              archivedAt:
+                item.desired === "archived"
+                  ? ((existingOverlay?.desired === "archived"
+                      ? existingOverlay.archivedAt
+                      : undefined) ?? now)
+                  : undefined,
+              onError: item.onError,
+              onConverged: item.onConverged,
+            },
+          };
+        }),
+        options,
+      );
     },
 
     onObservedAgentsChanged(serverId, agentIds) {

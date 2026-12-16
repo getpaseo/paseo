@@ -614,7 +614,10 @@ describe("closing a pane", () => {
     await expect(closePane(WORKSPACE_KEY, paneId)).resolves.toBe(true);
 
     expect(dialog.prompts).toHaveLength(1);
-    expect(daemon.requests).toEqual([["closeItems", { agentIds: ["a1"], terminalIds: ["t1"] }]]);
+    expect(daemon.requests).toEqual([
+      ["closeItems", { agentIds: ["a1"], terminalIds: [] }],
+      ["closeItems", { agentIds: [], terminalIds: ["t1"] }],
+    ]);
     expect(paneIds()).not.toContain(paneId);
     for (const tabId of tabIds) expect(openTabIds()).not.toContain(tabId);
   });

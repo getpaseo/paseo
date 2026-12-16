@@ -4,7 +4,6 @@ import type { ToastApi } from "@/components/toast-host";
 import { useToast } from "@/contexts/toast-api-context";
 import { queryClient } from "@/data/query-client";
 import { getHostRuntimeStore, isHostRuntimeConnected } from "@/runtime/host-runtime";
-import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { showAgentArchivedToast } from "./internal/agent-archived-toast";
 import { createWorkspaceTabClose, type BulkCloseScope } from "./internal/command";
@@ -24,22 +23,8 @@ const workspaceTabClose = createWorkspaceTabClose({
     if (appToast) appToast.show(message, { variant: "warning" });
     else console.warn("[workspaceTabClose]", message);
   },
-  getClient: (serverId) => {
-    const runtime = getHostRuntimeStore();
-    const client = runtime.getClient(serverId);
-    if (client) return client;
-    if (runtime.getSnapshot(serverId)?.client == null) {
-      return useSessionStore.getState().sessions[serverId]?.client ?? null;
-    }
-    return null;
-  },
-  isConnected: (serverId) => {
-    const snapshot = getHostRuntimeStore().getSnapshot(serverId);
-    if (isHostRuntimeConnected(snapshot)) return true;
-    return (
-      snapshot?.client == null && useSessionStore.getState().sessions[serverId]?.client != null
-    );
-  },
+  getClient: (serverId) => getHostRuntimeStore().getClient(serverId),
+  isConnected: (serverId) => isHostRuntimeConnected(getHostRuntimeStore().getSnapshot(serverId)),
   setAgentArchiveDesired: (serverId, agentId, desired, options) =>
     getHostRuntimeStore().setAgentArchiveDesired(serverId, agentId, desired, options),
   setAgentArchiveDesiredBatch: (items, options) =>

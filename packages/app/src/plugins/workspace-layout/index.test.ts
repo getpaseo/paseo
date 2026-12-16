@@ -19,7 +19,11 @@ import {
   selectExplorerSidebarPaneId,
   useWorkspaceLayoutStore,
 } from "@/stores/workspace-layout-store";
-import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
+import {
+  seedSessionHostClient,
+  seedSessionHosts,
+  seedSessionWorkspaces,
+} from "@/test/seed-session";
 import { workspaceRef } from "@/workspace/ref";
 import { createPluginAgentActionContext, createPluginWorkspaceActionContext } from "../actions";
 import { createPluginClientStateSource } from "../client-state/source";
@@ -52,6 +56,8 @@ function createFakeDaemon() {
   return {
     archived,
     client: {
+      getLastServerInfoMessage: () => null,
+      subscribeRawMessages: () => () => undefined,
       observeEvents: () => ({
         ready: Promise.resolve({ subscriptionId: "events" }),
         subscribe: () => () => undefined,
@@ -263,7 +269,7 @@ beforeEach(async () => {
   await vi.waitFor(() =>
     expect(useSessionStore.getState().sessions[SERVER_ID]?.hasRestoredCachedDirectory).toBe(true),
   );
-  useSessionStore.getState().updateSessionClient(SERVER_ID, daemon.client);
+  seedSessionHostClient(SERVER_ID, daemon.client);
   seedSessionWorkspaces(SERVER_ID, new Map([[WORKSPACE_ID, descriptor()]]));
   install();
   showScreen(WORKSPACE_ID);

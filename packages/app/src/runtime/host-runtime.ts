@@ -2102,29 +2102,13 @@ export class HostRuntimeStore {
     this.revokePushNotifications = input?.revokePushNotifications ?? revokePushNotifications;
     this.onHostTrustReset =
       input?.onHostTrustReset ?? ((serverId) => pluginExecutionApprovals.clearHost(serverId));
-    const hasInjectedSessionClient = (serverId: string) => {
-      const snapshot = this.getSnapshot(serverId);
-      if (snapshot?.client != null) return false;
-      const host = this.hosts.find((candidate) => candidate.serverId === serverId);
-      return (
-        (!host || host.connections.length === 0) &&
-        useSessionStore.getState().sessions[serverId]?.client != null
-      );
-    };
-    const resolveArchiveClient = (serverId: string) =>
-      this.getClient(serverId) ??
-      (hasInjectedSessionClient(serverId)
-        ? (useSessionStore.getState().sessions[serverId]?.client ?? null)
-        : null);
-    const isArchiveConnected = (serverId: string) =>
-      isHostRuntimeConnected(this.getSnapshot(serverId)) || hasInjectedSessionClient(serverId);
     this.agentArchiveReconciler = createAgentArchiveReconciler({
       getDirectory: (serverId) => this.directorySyncByServer.get(serverId),
-      getClient: resolveArchiveClient,
-      isConnected: isArchiveConnected,
+      getClient: (serverId) => this.getClient(serverId),
+      isConnected: (serverId) => isHostRuntimeConnected(this.getSnapshot(serverId)),
       getServerInfo: (serverId) =>
         useSessionStore.getState().sessions[serverId]?.serverInfo ??
-        resolveArchiveClient(serverId)?.getLastServerInfoMessage(),
+        this.getClient(serverId)?.getLastServerInfoMessage(),
       onConverged: (serverId) => {
         void queryClient.invalidateQueries({ queryKey: agentHistoryQueryKey(serverId) });
         void queryClient.invalidateQueries({ queryKey: allAgentHistoryQueryRootKey() });

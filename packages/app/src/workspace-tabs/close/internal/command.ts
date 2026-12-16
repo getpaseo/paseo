@@ -823,7 +823,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
       closeLayoutTabs: (targets) => {
         removeTabsBatch(workspaceKey, serverId, targets);
       },
-      archiveAgentBatch: ({ agentIds, terminalIds }) => {
+      archiveAgentBatch: (agentIds) => {
         const snapshotByAgentId = new Map<string, Agent>();
         for (const snapshot of tabSnapshots) {
           if (snapshot.tab.target.kind === "agent" && snapshot.agentSnapshot) {
@@ -836,7 +836,6 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
             agentId,
             desired: "archived",
             agentSnapshot: snapshotByAgentId.get(agentId),
-            ...(terminalIds.length > 0 ? { terminalIds } : {}),
             onError: (error) => {
               console.warn(`[workspaceTabClose] Failed to bulk close tabs ${logLabel}`, {
                 error,

@@ -40,10 +40,7 @@ interface CloseBulkWorkspaceTabsInput {
   closeLayoutTabs: (
     targets: ReadonlyArray<{ tabId: string; target: WorkspaceTabDescriptor["target"] }>,
   ) => void;
-  archiveAgentBatch?: (input: {
-    agentIds: readonly string[];
-    terminalIds: readonly string[];
-  }) => void;
+  archiveAgentBatch?: (agentIds: readonly string[]) => void;
   logLabel: string;
   warn?: (message: string, payload: object) => void;
 }
@@ -143,16 +140,15 @@ export function closeBulkWorkspaceTabs(input: CloseBulkWorkspaceTabsInput): void
   // Remove all tabs in one atomic layout commit before dispatching background lifecycle RPCs.
   closeLayoutTabs(targetsToClose);
 
-  if (agentIds.length > 0) {
-    if (archiveAgentBatch) {
-      archiveAgentBatch({ agentIds, terminalIds });
-      return;
-    }
+  let remainingAgentIds = agentIds;
+  if (agentIds.length > 0 && archiveAgentBatch) {
+    archiveAgentBatch(agentIds);
+    remainingAgentIds = [];
   }
 
-  const hasDestructiveTabs = agentIds.length > 0 || terminalIds.length > 0;
+  const hasDestructiveTabs = remainingAgentIds.length > 0 || terminalIds.length > 0;
   if (hasDestructiveTabs && client) {
-    void client.closeItems({ agentIds, terminalIds }).catch((error) => {
+    void client.closeItems({ agentIds: remainingAgentIds, terminalIds }).catch((error) => {
       warn?.(`[workspaceTabClose] Failed to bulk close tabs ${logLabel}`, { error });
     });
   } else if (hasDestructiveTabs) {
