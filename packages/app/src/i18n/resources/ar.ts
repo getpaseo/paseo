@@ -248,6 +248,7 @@ export const ar: TranslationResources = {
       removePluginCommandAttachments: "أزل المرفقات لتشغيل الأمر /{{command}}.",
       failedToSend: "فشل في إرسال الرسالة",
       failedToCreateAgent: "فشل في إنشاء الوكيل",
+      firstMessageNotSent: "لم تُرسل رسالتك الأولى. أُعيدت إلى مربع الكتابة.",
       noHostSelected: "لم يتم تحديد مضيف",
       initialPromptRequired: "مطلوب موجه الأولي",
       alreadyLoading: "جارٍ التحميل بالفعل",

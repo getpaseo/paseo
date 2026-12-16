@@ -240,6 +240,7 @@ export const zhCN: TranslationResources = {
       removePluginCommandAttachments: "请先移除附件，再运行 /{{command}}。",
       failedToSend: "发送消息失败",
       failedToCreateAgent: "创建 Agent 失败",
+      firstMessageNotSent: "第一条消息未发送，已放回输入框。",
       noHostSelected: "未选择 Host",
       initialPromptRequired: "初始 prompt 必填",
       alreadyLoading: "正在加载",

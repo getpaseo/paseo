@@ -241,6 +241,7 @@ export const es: TranslationResources = {
       removePluginCommandAttachments: "Quita los archivos adjuntos para ejecutar /{{command}}.",
       failedToSend: "No se pudo enviar el mensaje",
       failedToCreateAgent: "No se pudo crear el agente",
+      firstMessageNotSent: "Tu primer mensaje no se envió. Está de nuevo en el cuadro de texto.",
       noHostSelected: "Ningún anfitrión seleccionado",
       initialPromptRequired: "Se requiere aviso inicial",
       alreadyLoading: "Ya cargando",

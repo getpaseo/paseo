@@ -34,7 +34,8 @@ const AGENT_REGISTERED_PHASES: ReadonlySet<CreationSnapshot["phase"]> = new Set(
  * The host answers a create only after the initial prompt has started, and starting it waits for
  * the provider's process: seconds on a cold Claude session. The agent exists well before that,
  * at `agent_ready`, so a draft can hand over to it then. A host without creation events settles
- * `ready` with the result. A failure after `ready` belongs to the agent, which shows it.
+ * `ready` with the result. The agent shows a first prompt that failed to start; `result` rejects
+ * after `ready` only when the host lost track of it (see `recoverInitialPrompt`).
  */
 export function trackAgentCreation(
   start: (onEvent: (snapshot: CreationSnapshot) => void) => Promise<AgentSnapshotPayload>,

@@ -241,6 +241,8 @@ export const ptBR: TranslationResources = {
       removePluginCommandAttachments: "Remova os anexos para executar /{{command}}.",
       failedToSend: "Falha ao enviar mensagem",
       failedToCreateAgent: "Falha ao criar agente",
+      firstMessageNotSent:
+        "Sua primeira mensagem não foi enviada. Ela voltou para o campo de texto.",
       noHostSelected: "Nenhum host selecionado",
       initialPromptRequired: "O prompt inicial é obrigatório",
       alreadyLoading: "Já está carregando",

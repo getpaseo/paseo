@@ -242,6 +242,8 @@ export const fr: TranslationResources = {
       removePluginCommandAttachments: "Retirez les pièces jointes pour exécuter /{{command}}.",
       failedToSend: "Impossible d’envoyer le message",
       failedToCreateAgent: "Impossible de créer l’agent",
+      firstMessageNotSent:
+        "Votre premier message n’a pas été envoyé. Il est de retour dans la zone de saisie.",
       noHostSelected: "Aucun hôte sélectionné",
       initialPromptRequired: "Un prompt initial est requis",
       alreadyLoading: "Chargement déjà en cours",

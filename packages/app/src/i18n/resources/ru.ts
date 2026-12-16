@@ -245,6 +245,7 @@ export const ru: TranslationResources = {
       removePluginCommandAttachments: "Чтобы выполнить /{{command}}, удалите вложения.",
       failedToSend: "Не удалось отправить сообщение",
       failedToCreateAgent: "Не удалось создать агента.",
+      firstMessageNotSent: "Первое сообщение не отправлено. Оно возвращено в поле ввода.",
       noHostSelected: "Хост не выбран",
       initialPromptRequired: "Необходим инициализирующий промпт",
       alreadyLoading: "Уже загружается",
