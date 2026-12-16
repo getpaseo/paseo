@@ -215,6 +215,7 @@ function createScheduleService(options: TestScheduleServiceOptions): ScheduleSer
           created: true,
         };
       }),
+    getWorkspace: options.getWorkspace ?? (async (id) => workspaces.get(id) ?? null),
     archiveWorkspace: options.archiveWorkspace ?? archiveDefaultWorkspace,
   });
 }
@@ -1088,6 +1089,238 @@ describe("ScheduleService", () => {
       cwd: tempDir,
     });
     expect(await workspaceRegistry.listAll()).toEqual([]);
+  });
+
+  test.each(["shared-workspace", "shared-agent"] as const)(
+    "%s retains its owned workspace through restart and handles collisions and edits",
+    async (sessionPolicy) => {
+      const expectSuccess = (run: StoredSchedule["runs"][number]) => {
+        expect(run.status, run.error ?? "").toBe("succeeded");
+      };
+      const { workspaceRegistry, createDirectoryWorkspace } =
+        await createRegistryBackedScheduleWorkspaceDeps(tempDir);
+      const makeManager = () =>
+        new AgentManager({
+          logger: createTestLogger(),
+          clients: createTestAgentClients(),
+          registry: agentStorage,
+        });
+      const createWorktree = vi.fn<ScheduleServiceOptions["createPaseoWorktreeWorkspace"]>(
+        async (input) => {
+          const workspace = await createDirectoryWorkspace(input);
+          return {
+            workspace,
+            worktree: { branchName: "schedule-test", worktreePath: workspace.cwd },
+            intent: { kind: "branch-off", baseBranch: "main", branchName: "schedule-test" },
+            repoRoot: input.cwd,
+            created: true,
+          };
+        },
+      );
+      const archiveWorkspace = vi.fn<ScheduleServiceOptions["archiveWorkspace"]>(async () => {});
+      const makeService = (agentManager: AgentManager) =>
+        createScheduleService({
+          paseoHome: tempDir,
+          logger: createTestLogger(),
+          agentManager,
+          agentStorage,
+          providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+          createDirectoryWorkspace,
+          createPaseoWorktreeWorkspace: createWorktree,
+          getWorkspace: (id) => workspaceRegistry.get(id),
+          archiveWorkspace,
+          now: () => now,
+        });
+
+      const firstManager = makeManager();
+      const firstService = makeService(firstManager);
+      await firstService.start();
+      onTestFinished(() => firstService.stop());
+      const created = await firstService.create({
+        prompt: "Inspect the synthetic repository",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: {
+          type: "new-agent",
+          config: {
+            provider: "claude",
+            model: "test-model",
+            modeId: "default",
+            cwd: tempDir,
+            archiveOnFinish: true,
+            isolation: sessionPolicy === "shared-agent" ? "worktree" : "local",
+            sessionPolicy,
+          },
+        },
+        runOnCreate: false,
+      });
+      const first = (await firstService.runOnce(created.id)).runs.at(-1)!;
+      expectSuccess(first);
+      const second = (await firstService.runOnce(created.id)).runs.at(-1)!;
+      expectSuccess(second);
+      expect(second.workspaceId).toBe(first.workspaceId);
+      expect(second.agentId === first.agentId).toBe(sessionPolicy === "shared-agent");
+      expect(await firstService.isWorkspaceRetained(first.workspaceId!)).toBe(true);
+      await firstService.stop();
+      for (const id of new Set([first.agentId!, second.agentId!]))
+        await firstManager.closeAgent(id);
+
+      const store = new ScheduleStore(join(tempDir, "schedules"), createTestLogger());
+      await store.update(created.id, (schedule) => ({
+        ...schedule,
+        runs: [
+          ...schedule.runs,
+          {
+            ...second,
+            id: "interrupted-run",
+            status: "running",
+            endedAt: null,
+          },
+        ],
+      }));
+
+      const manager = makeManager();
+      const service = makeService(manager);
+      await service.start();
+      onTestFinished(() => service.stop());
+      expect((await service.inspect(created.id)).runs.at(-1)).toMatchObject({
+        id: "interrupted-run",
+        status: "failed",
+        workspaceId: second.workspaceId,
+      });
+      expect(archiveWorkspace).not.toHaveBeenCalled();
+
+      const busy = vi
+        .spyOn(manager, "hasInFlightRun")
+        .mockImplementation((id) => id === second.agentId);
+      const blocked = (await service.runOnce(created.id)).runs.at(-1)!;
+      expect(blocked.error).toMatch(/busy/);
+      expect(await workspaceRegistry.listAll()).toHaveLength(1);
+      busy.mockRestore();
+
+      const permission = vi.spyOn(manager, "hasPendingPermissions").mockReturnValue(true);
+      const waiting = (await service.runOnce(created.id)).runs.at(-1)!;
+      expect(waiting.error).toMatch(/waiting for permission/);
+      permission.mockRestore();
+
+      const bound = (await agentStorage.get(second.agentId!))!;
+      await agentStorage.upsert({ ...bound, labels: {} });
+      const mismatched = (await service.runOnce(created.id)).runs.at(-1)!;
+      expect(mismatched.error).toMatch(/ownership/);
+      expect(await workspaceRegistry.listAll()).toHaveLength(1);
+      await agentStorage.upsert(bound);
+
+      // An old client saves the prompt and existing agent fields without the new option.
+      await service.update({
+        id: created.id,
+        prompt: "Inspect again",
+        newAgentConfig: { model: "test-model" },
+      });
+      const resumed = (await service.runOnce(created.id)).runs.at(-1)!;
+      expectSuccess(resumed);
+      expect(resumed.workspaceId).toBe(first.workspaceId);
+      expect(resumed.agentId === second.agentId).toBe(sessionPolicy === "shared-agent");
+
+      if (sessionPolicy === "shared-agent") {
+        const agentId = resumed.agentId!;
+        const original = manager.getAgent(agentId)!;
+        const mode = original.currentModeId ?? original.config.modeId ?? "default";
+        await manager.setAgentMode(agentId, "bypassPermissions");
+        const driftedMode = (await service.runOnce(created.id)).runs.at(-1)!;
+        expect(driftedMode.error).toMatch(/settings changed/);
+        await manager.setAgentMode(agentId, mode);
+        const restoredMode = (await service.runOnce(created.id)).runs.at(-1)!;
+        expectSuccess(restoredMode);
+
+        const model = original.config.model ?? null;
+        await manager.setAgentModel(agentId, "manually-changed-model");
+        const driftedModel = (await service.runOnce(created.id)).runs.at(-1)!;
+        expect(driftedModel.error).toMatch(/settings changed/);
+        await manager.setAgentModel(agentId, model);
+      }
+
+      await service.update({ id: created.id, newAgentConfig: { model: "changed-model" } });
+      const changed = (await service.runOnce(created.id)).runs.at(-1)!;
+      expectSuccess(changed);
+      expect(changed.workspaceId).toBe(first.workspaceId);
+      expect(changed.agentId).not.toBe(resumed.agentId);
+
+      await manager.closeAgent(changed.agentId!);
+      const record = (await agentStorage.get(changed.agentId!))!;
+      await agentStorage.upsert({ ...record, archivedAt: now.toISOString() });
+      const afterAgentArchive = (await service.runOnce(created.id)).runs.at(-1)!;
+      expectSuccess(afterAgentArchive);
+      expect(afterAgentArchive.workspaceId).toBe(first.workspaceId);
+      expect(afterAgentArchive.agentId).not.toBe(changed.agentId);
+      expect((await agentStorage.get(changed.agentId!))?.archivedAt).toBeTruthy();
+
+      await workspaceRegistry.archive(first.workspaceId!, now.toISOString());
+      const replacement = (await service.runOnce(created.id)).runs.at(-1)!;
+      expectSuccess(replacement);
+      expect(replacement.workspaceId).not.toBe(first.workspaceId);
+      expect((await workspaceRegistry.get(first.workspaceId!))?.archivedAt).toBeTruthy();
+      expect((await workspaceRegistry.get(replacement.workspaceId!))?.cwd).toBe(tempDir);
+      expect(createWorktree).toHaveBeenCalledTimes(sessionPolicy === "shared-agent" ? 2 : 0);
+      expect(archiveWorkspace).not.toHaveBeenCalled();
+
+      await service.update({
+        id: created.id,
+        newAgentConfig: { sessionPolicy: "shared-workspace" },
+      });
+      const sharedFresh = (await service.runOnce(created.id)).runs.at(-1)!;
+      expectSuccess(sharedFresh);
+      expect(sharedFresh.workspaceId).toBe(replacement.workspaceId);
+      expect(sharedFresh.agentId).not.toBe(replacement.agentId);
+
+      await service.update({ id: created.id, newAgentConfig: { sessionPolicy: "shared-agent" } });
+      const sharedReuse = (await service.runOnce(created.id)).runs.at(-1)!;
+      expectSuccess(sharedReuse);
+      expect(sharedReuse.agentId).toBe(sharedFresh.agentId);
+
+      await service.update({ id: created.id, newAgentConfig: { sessionPolicy: "fresh" } });
+      expect(await service.isWorkspaceRetained(replacement.workspaceId!)).toBe(false);
+      expect((await service.inspect(created.id)).retainedSession).toBeUndefined();
+      const fresh = (await service.runOnce(created.id)).runs.at(-1)!;
+      expectSuccess(fresh);
+      expect(fresh.workspaceId).not.toBe(replacement.workspaceId);
+      expect(fresh.agentId).not.toBe(sharedReuse.agentId);
+      await service.update({ id: created.id, newAgentConfig: { sessionPolicy: "shared-agent" } });
+      const reenabled = (await service.runOnce(created.id)).runs.at(-1)!;
+      expectSuccess(reenabled);
+      expect(reenabled.workspaceId).not.toBe(fresh.workspaceId);
+    },
+  );
+
+  test("an uncertain provisioning failure requires an explicit reset", async () => {
+    const provision = vi.fn(async () => {
+      throw new Error("lost workspace creation response");
+    });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      createDirectoryWorkspace: provision,
+      now: () => now,
+    });
+    await service.start();
+    onTestFinished(() => service.stop());
+    const { id } = await service.create({
+      prompt: "Run after provisioning",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: {
+        type: "new-agent",
+        config: { provider: "claude", cwd: tempDir, sessionPolicy: "shared-agent" },
+      },
+      runOnCreate: false,
+    });
+    expect((await service.runOnce(id)).runs.at(-1)?.error).toMatch(/lost workspace/);
+    expect((await service.runOnce(id)).runs.at(-1)?.error).toMatch(/provisioning is incomplete/);
+    expect(provision).toHaveBeenCalledTimes(1);
+    await service.update({ id, newAgentConfig: { sessionPolicy: "fresh" } });
+    await service.update({ id, newAgentConfig: { sessionPolicy: "shared-agent" } });
+    expect((await service.runOnce(id)).runs.at(-1)?.error).toMatch(/lost workspace/);
+    expect(provision).toHaveBeenCalledTimes(2);
   });
 
   test("archiveOnFinish=false local runs create one active workspace per run", async () => {

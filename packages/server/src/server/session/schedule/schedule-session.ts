@@ -29,7 +29,7 @@ export class ScheduleSession {
     SessionOutboundMessage,
     { type: "schedule/list/response" }
   >["payload"]["schedules"][number] {
-    const { runs: _runs, ...summary } = schedule;
+    const { runs: _runs, retainedSession: _retainedSession, ...summary } = schedule;
     return summary;
   }
 

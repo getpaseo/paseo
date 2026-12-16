@@ -187,6 +187,29 @@ function applyPreferences(form: ReturnType<typeof open>, preferences: FormPrefer
 }
 
 describe("schedule form model", () => {
+  it("sends session policy only to capable hosts and seeds it on edit", () => {
+    const schedule = scheduleOnHost({
+      serverId: "host-a",
+      serverName: "Host A",
+      cwd: "/repo/a",
+      model: "model-a",
+    });
+    if (schedule.target.type !== "new-agent") throw new Error("Expected new-agent schedule");
+    schedule.target.config.sessionPolicy = "shared-agent";
+    const snapshot: ScheduleFormSnapshot = {
+      mode: "edit",
+      schedule,
+      hosts: HOSTS,
+      defaults: { projectTargets: PROJECT_TARGETS, timezone: "UTC" },
+    };
+    const form = openWithHosts(snapshot);
+    expect(form.getState().submitSessionPolicy).toBeUndefined();
+    form.applyHosts([{ ...HOSTS[0], supportsScheduleSessionReuse: true }, HOSTS[1]]);
+    expect(form.getState().submitSessionPolicy).toBe("shared-agent");
+    form.setSessionPolicy("shared-workspace");
+    expect(form.getState().submitSessionPolicy).toBe("shared-workspace");
+  });
+
   it("keeps Ultra Code available in the schedule effort picker", () => {
     const model = "claude-opus-4-8";
     const form = open({
