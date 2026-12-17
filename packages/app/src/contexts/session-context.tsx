@@ -49,7 +49,10 @@ import { useToast } from "@/contexts/toast-context";
 import { toErrorMessage } from "@/utils/error-messages";
 import { showProviderNoticeToast } from "@/utils/provider-notice-toast";
 import { applyCheckoutStatusUpdateFromEvent } from "@/git/checkout-status-cache";
-import { resyncProviderSubagents, useProviderSubagentStore } from "@/subagents/provider-store";
+import {
+  createProviderSubagentUpdateQueue,
+  resyncProviderSubagents,
+} from "@/subagents/provider-store";
 
 // Re-export types from session-store and draft-store for backward compatibility
 export type { DraftInput } from "@/stores/draft-store";
@@ -419,13 +422,15 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       }
     });
 
+    const providerSubagentUpdates = createProviderSubagentUpdateQueue(serverId);
     const unsubProviderSubagentUpdate = feeds.subscribe({
       snapshot: () => {
+        providerSubagentUpdates.flush();
         void resyncProviderSubagents(client, serverId);
       },
       update: (message) => {
         if (message.type !== "agent.provider_subagents.update") return;
-        useProviderSubagentStore.getState().applyUpdate(serverId, message.payload);
+        providerSubagentUpdates.enqueue(message.payload);
       },
     });
 
@@ -581,6 +586,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
         .release()
         .catch((error) => console.warn("[Session] Failed to release feeds", error));
       unsubProviderSubagentUpdate();
+      providerSubagentUpdates.dispose();
       unsubAgentAttention();
       unsubCheckoutStatusUpdate();
       unsubStatus();

@@ -7,8 +7,10 @@ import { DaemonConnectionError, type DaemonClient } from "@getpaseo/client/inter
 import { create } from "zustand";
 import { applyStreamEvent } from "@/types/stream";
 import {
+  cancelAgentStreamReducerFlush,
   processTimelineResponse,
   processAgentStreamEvent,
+  scheduleAgentStreamReducerFlush,
   type TimelineCursor,
 } from "@/timeline/session-stream-reducers";
 import type { StreamItem } from "@/types/stream";
@@ -24,6 +26,11 @@ export interface ProviderSubagentTimelineState {
   needsRefresh: boolean;
 }
 
+type ProviderSubagentUpdate = Extract<
+  SessionOutboundMessage,
+  { type: "agent.provider_subagents.update" }
+>["payload"];
+
 interface ProviderSubagentState {
   descriptors: Map<string, ProviderSubagentDescriptorPayload>;
   timelines: Map<string, ProviderSubagentTimelineState>;
@@ -37,13 +44,7 @@ interface ProviderSubagentState {
     parentAgentId: string,
     subagents: ProviderSubagentDescriptorPayload[],
   ): void;
-  applyUpdate(
-    serverId: string,
-    payload: Extract<
-      SessionOutboundMessage,
-      { type: "agent.provider_subagents.update" }
-    >["payload"],
-  ): void;
+  applyUpdate(serverId: string, payload: ProviderSubagentUpdate): void;
   replaceTimeline(
     serverId: string,
     payload: Extract<
@@ -67,6 +68,37 @@ export function providerSubagentLifecycleStatus(
   if (status === "running") return "running";
   if (status === "failed") return "error";
   return "idle";
+}
+
+export function createProviderSubagentUpdateQueue(serverId: string) {
+  let frame: number | null = null;
+  let pending: ProviderSubagentUpdate[] = [];
+
+  const cancelFrame = () => {
+    if (frame === null) return;
+    cancelAgentStreamReducerFlush(frame);
+    frame = null;
+  };
+  const flush = () => {
+    cancelFrame();
+    const updates = pending;
+    pending = [];
+    const { applyUpdate } = useProviderSubagentStore.getState();
+    for (const update of updates) applyUpdate(serverId, update);
+  };
+  return {
+    enqueue(update: ProviderSubagentUpdate) {
+      pending.push(update);
+      // Match the ordinary chat's frame boundary: plugin listeners can receive the same
+      // live updates before the visible stream projects its new rows.
+      frame ??= scheduleAgentStreamReducerFlush(flush);
+    },
+    flush,
+    dispose() {
+      cancelFrame();
+      pending = [];
+    },
+  };
 }
 
 type ProviderSubagentListClient = Pick<DaemonClient, "listProviderSubagents">;
