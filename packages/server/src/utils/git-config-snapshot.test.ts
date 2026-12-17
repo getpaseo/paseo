@@ -55,8 +55,10 @@ describe("GitConfigSnapshot", () => {
       expect(snapshot?.get("remote.pushDefault")).toBe("origin");
       expect(snapshot?.has("test.valueless")).toBe(true);
       expect(snapshot?.get("test.valueless")).toBeNull();
+      expect(snapshot?.getRaw("test.valueless")).toBeNull();
       expect(snapshot?.has("test.empty")).toBe(true);
       expect(snapshot?.get("test.empty")).toBeNull();
+      expect(snapshot?.getRaw("test.empty")).toBe("");
       expect(snapshot?.get("test.multiline")).toBe("line1\nline2");
       expect(snapshot?.getRemotes()).toEqual(["team/company", "with.dot", "origin", "team"]);
     } finally {

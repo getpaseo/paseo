@@ -863,6 +863,7 @@ interface RepoGitTarget {
   packedRefsLoosePruneUntilMs: number;
   sharedConfig: GitConfigSections | null;
   sharedConfigResolve: CoalescedRepoReadState;
+  reftableDetected?: boolean;
   closed: boolean;
 }
 
@@ -3771,11 +3772,18 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           target.fallbackPollTimer = null;
         }
       }
-      const isReftable = await isReftableRepository(target.repoGitRoot);
-      if (watcherErrored) {
-        return false;
+      // Activate immediately in fail-closed mode (`isReftable: true`) so watch recovery never
+      // blocks on a libuv `stat` call, then upgrade to the 0-stat watch fast path once
+      // `isReftableRepository` confirms the files backend.
+      const activated = this.activateRepoMetadataWatch({
+        target,
+        subscription,
+        isReftable: true,
+      });
+      if (activated && !target.reftableDetected) {
+        void this.upgradeRepoMetadataWatchIfFilesBackend({ target, subscription });
       }
-      return this.activateRepoMetadataWatch({ target, subscription, isReftable });
+      return activated;
     } catch (error) {
       abandoned = true;
       if (openedSubscription) {
@@ -3800,6 +3808,21 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
   }
 
+  private async upgradeRepoMetadataWatchIfFilesBackend(input: {
+    readonly target: RepoGitTarget;
+    readonly subscription: FileObserverSubscription;
+  }): Promise<void> {
+    const { target, subscription } = input;
+    const isReftable = await isReftableRepository(target.repoGitRoot);
+    if (isReftable) {
+      target.reftableDetected = true;
+      return;
+    }
+    if (!target.reftableDetected) {
+      this.activateRepoMetadataWatch({ target, subscription, isReftable: false });
+    }
+  }
+
   private activateRepoMetadataWatch(input: {
     readonly target: RepoGitTarget;
     readonly subscription: FileObserverSubscription;
@@ -3807,6 +3830,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }): boolean {
     const { target, subscription, isReftable } = input;
     if (
+      this.disposed ||
       target.closed ||
       target.subscription !== subscription ||
       this.repoTargets.get(target.repoGitRoot) !== target
@@ -6016,6 +6040,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         continue;
       }
       if (commonRel?.startsWith("reftable/")) {
+        target.reftableDetected = true;
         if (!markedReftable) {
           this.metadataReader.setRepoWatchActive(target.repoGitRoot, true, { isReftable: true });
           markedReftable = true;

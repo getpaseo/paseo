@@ -63,6 +63,14 @@ export class GitConfigSnapshot {
   }
 
   /**
+   * Returns the raw stored value without collapsing `""` to `null`:
+   * `undefined` when absent, `null` for valueless keys, and `string` (including `""`) when set.
+   */
+  getRaw(key: string): string | null | undefined {
+    return this.values.get(normalizeGitConfigKey(key));
+  }
+
+  /**
    * Configured remote names sorted longest-first (then lexicographically), matching
    * `readRemotes` in `worktree-base-ref.ts`.
    */
@@ -73,7 +81,7 @@ export class GitConfigSnapshot {
 
 /**
  * Evaluates a boolean Git config key following Git's `git_config_bool` semantics:
- * valueless keys (`has(key)` with `get(key) === null`), `"true"`, `"yes"`, `"on"`,
+ * valueless keys (`getRaw(key) === null`), `"true"`, `"yes"`, `"on"`,
  * and non-zero integers are true; absent, `"false"`, `"no"`, `"off"`, `"0"`, and `""`
  * are false. Unrecognized values return `defaultOnUnknown` (default `true` to fail safe).
  */
@@ -83,20 +91,20 @@ export function isGitConfigBoolEnabled(input: {
   readonly defaultOnUnknown?: boolean;
 }): boolean {
   const { config, key, defaultOnUnknown = true } = input;
-  if (!config.has(key)) {
+  const raw = config.getRaw(key);
+  if (raw === undefined) {
     return false;
   }
-  const value = config.get(key);
-  if (value === null) {
+  if (raw === null) {
     // Valueless boolean key (e.g. `[extensions]\n\tworktreeConfig`) is true in Git.
     return true;
   }
-  const normalized = value.toLowerCase();
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "" || normalized === "false" || normalized === "no" || normalized === "off") {
+    return false;
+  }
   if (normalized === "true" || normalized === "yes" || normalized === "on") {
     return true;
-  }
-  if (normalized === "false" || normalized === "no" || normalized === "off") {
-    return false;
   }
   if (/^-?\d+$/.test(normalized)) {
     return Number(normalized) !== 0;

@@ -31,7 +31,6 @@ function tracked(s: RepoRefsSnapshot, branch: string): string | undefined {
   const upstream = s.upstreams.get(`refs/heads/${branch}`);
   return upstream?.startsWith("refs/remotes/") && s.refs.has(upstream) ? upstream : undefined;
 }
-export { isSyntheticPrRemote };
 
 function remoteForBranch(s: RepoRefsSnapshot, branch: string): string | undefined {
   const cached = (remote: string) => {
