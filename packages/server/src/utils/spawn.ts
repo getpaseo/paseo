@@ -36,6 +36,11 @@ let activeLauncherLease: ActiveLauncherLease | null = null;
 /**
  * Acquires a ref-counted lease on the daemon's `ProcessLauncher` and binds it as
  * the process spawn backend for `@getpaseo/plugin/server` (no-op in direct mode).
+ *
+ * When multiple daemons run concurrently in one Node process (such as multi-daemon
+ * E2E tests), they share the active launcher instance and the first lease's
+ * `socketBaseDir` and `logger` options win until all leases have been released.
+ *
  * Returns an idempotent release callback that unbinds and closes the launcher once
  * the final daemon in this process stops.
  */

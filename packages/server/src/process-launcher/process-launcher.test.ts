@@ -688,6 +688,32 @@ describe.runIf(isLinux)("ProcessLauncher Linux proxy-specific guarantees", () =>
     }
   });
 
+  test("returns synchronously before the helper reports spawned, offloading fork() off the main thread", async () => {
+    const launcher = createProcessLauncher({ mode: "proxy" });
+    launchers.push(launcher);
+    await launcher.start();
+
+    let spawnEventFired = false;
+    const child = launcher.spawn("echo", ["non-blocking"], { stdio: ["pipe", "pipe", "pipe"] });
+    child.once("spawn", () => {
+      spawnEventFired = true;
+    });
+
+    // Structural proof: spawn() returns immediately with live stream facades while the
+    // actual OS fork()/execve() executes asynchronously inside the tiny helper process.
+    expect(child.pid).toBeUndefined();
+    expect(spawnEventFired).toBe(false);
+    expect(child.stdin).not.toBeNull();
+    expect(child.stdout).not.toBeNull();
+    expect(child.stderr).not.toBeNull();
+
+    const result = await collectOutput(child);
+    expect(spawnEventFired).toBe(true);
+    expect(typeof child.pid).toBe("number");
+    expect(result.code).toBe(0);
+    expect(result.stdout.toString("utf8").trim()).toBe("non-blocking");
+  });
+
   test("spawns grandchildren under the helper PID and isolates helper stdio fds", async () => {
     const launcher = createProcessLauncher({ mode: "proxy" });
     launchers.push(launcher);

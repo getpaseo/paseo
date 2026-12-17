@@ -1,3 +1,20 @@
+/**
+ * Standalone Linux `fork()`-safe process launcher.
+ *
+ * On Linux runtimes with `libuv < 1.53.0`, Node's `child_process.spawn()` calls `fork()`
+ * synchronously on the main JS thread, copying the daemon's entire page table under
+ * `mmap_lock`. This module offloads `fork()` to a dedicated ~50 MiB pure-JS helper
+ * process with isolated stdio and hands child stdio fds directly to the daemon over a
+ * private `0700` Unix domain socket (zero data bytes pumped through IPC).
+ *
+ * Design tradeoff (unified blast radius): both short-lived commands (`git`, `gh`, `which`)
+ * and long-lived provider processes route through the same helper boundary rather than
+ * forcing callers to branch on command lifetime. This keeps the abstraction leak-free and
+ * avoids 70–120 ms main-thread `fork()` stalls during multi-agent startup bursts. Because
+ * the helper runs pure JS builtins with isolated stdio and carries zero data-plane traffic,
+ * its crash/OOM surface is minimal; if it ever dies unexpectedly, in-flight handles fail
+ * cleanly and the next spawn rotates to a fresh helper.
+ */
 import {
   execFile as nodeExecFile,
   spawn as nodeSpawn,
