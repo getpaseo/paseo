@@ -54,6 +54,7 @@ import {
   createGitMetadataReader,
   hasGitConfigFileEnvOverride,
   hasLegacyGitRemotesDir,
+  parseObjectId,
   readGitConfigSnapshot,
   readRebaseHeadBranch,
   readValidatedRefOid,
@@ -139,7 +140,14 @@ const pullRequestStatusInFlight = new Map<string, Promise<PullRequestStatusResul
 const lastSuccessfulPullRequestStatus = new Map<string, PullRequestStatusResult>();
 let shortstatCacheTtlMs = DEFAULT_SHORTSTAT_CACHE_TTL_MS;
 let shortstatCache = createShortstatCache(shortstatCacheTtlMs);
-const shortstatInFlight = new Map<string, Promise<CheckoutShortstat | null>>();
+const shortstatInFlight = new Map<string, Promise<CachedShortstatEntry>>();
+
+export interface KnownMergeBase {
+  readonly mergeBaseOid: string;
+  readonly headOid: string | null;
+  readonly comparisonRef: string;
+  readonly comparisonBaseOid: string | null;
+}
 
 interface CheckoutReadCacheOptions {
   force?: boolean;
@@ -148,17 +156,13 @@ interface CheckoutReadCacheOptions {
    * When known from a fresh `git status --porcelain=v2` read for the same refresh,
    * `false` lets `getCheckoutShortstat` skip `git ls-files --others`.
    */
-  hasUntracked?: boolean | Promise<boolean>;
+  hasUntracked?: boolean | Promise<boolean | undefined>;
   /**
    * When known from a fresh `git status --porcelain=v2` read for the same refresh,
    * `false` combined with `mergeBase === headOid` lets `getCheckoutShortstat` skip
    * `git diff --shortstat` and `git ls-files --others` (`null` shortstat).
    */
-  isDirty?: boolean | Promise<boolean>;
-  /** Pre-resolved merge-base OID when neither `HEAD` nor the comparison ref moved. */
-  knownMergeBaseOid?: string | null;
-  /** Notifies callers of the exact merge-base OID used to compute shortstat. */
-  onMergeBaseResolved?: (mergeBaseOid: string | null) => void;
+  isDirty?: boolean | Promise<boolean | undefined>;
   /** Origin remote URL already resolved for this checkout, forwarded to forge reads. */
   remoteUrl?: string | null;
 }
@@ -209,7 +213,7 @@ function createPullRequestStatusCache(ttlMs: number) {
 
 interface CachedShortstatEntry {
   shortstat: CheckoutShortstat | null;
-  mergeBaseOid: string | null;
+  mergeBase: KnownMergeBase | null;
 }
 
 function createShortstatCache(ttlMs: number) {
@@ -1036,10 +1040,10 @@ export interface CheckoutContext {
   gitConfigSnapshot?: GitConfigSnapshot | null;
   /** Shared instance-scoped Git metadata reader (validated topology cache + direct FS HEAD reads). */
   metadataReader?: GitMetadataReader;
-  /** Pre-resolved merge-base OID for working-tree-only refreshes where refs did not move. */
-  knownMergeBaseOid?: string | null;
-  /** Notifies callers of the merge-base OID resolved during shortstat calculation. */
-  onMergeBaseResolved?: (mergeBaseOid: string | null) => void;
+  /** Self-verifying merge-base resolved for `(headOid, comparisonRef, comparisonBaseOid)`. */
+  knownMergeBase?: KnownMergeBase | null;
+  /** Notifies callers of the merge-base resolved during shortstat or ref-derived calculation. */
+  onMergeBaseResolved?: (resolved: KnownMergeBase | null) => void;
   // `git config --get` results shared by the lookups of one snapshot, keyed by config key.
   // Several lookups read the same keys; this keeps each to one process.
   gitConfigReads?: Map<string, Promise<string | null>>;
@@ -2008,13 +2012,8 @@ async function resolveMostAheadBaseRef(cwd: string, baseRef: string): Promise<st
   return normalizedBaseRef;
 }
 
-const GIT_OBJECT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
-
 function normalizeObjectId(value: string | null | undefined): string | null {
-  if (!value || !GIT_OBJECT_ID_PATTERN.test(value)) {
-    return null;
-  }
-  return value.toLowerCase();
+  return value ? parseObjectId(value) : null;
 }
 
 function isSameObjectId(
@@ -2024,6 +2023,32 @@ function isSameObjectId(
   const normalizedLeft = normalizeObjectId(left);
   const normalizedRight = normalizeObjectId(right);
   return normalizedLeft !== null && normalizedLeft === normalizedRight;
+}
+
+function knownMergeBaseMatches(
+  known: KnownMergeBase | null | undefined,
+  input: {
+    headOid: string | null;
+    comparisonRef: string;
+    comparisonBaseOid: string | null;
+  },
+): boolean {
+  if (!known || !normalizeObjectId(known.mergeBaseOid)) {
+    return false;
+  }
+  if (known.comparisonRef !== input.comparisonRef) {
+    return false;
+  }
+  if (known.headOid === null || input.headOid === null) {
+    return false;
+  }
+  if (!isSameObjectId(known.headOid, input.headOid)) {
+    return false;
+  }
+  if (known.comparisonBaseOid === null || input.comparisonBaseOid === null) {
+    return false;
+  }
+  return isSameObjectId(known.comparisonBaseOid, input.comparisonBaseOid);
 }
 
 async function readFreshRefOidFromFacts(
@@ -3736,7 +3761,7 @@ async function countUntrackedAdditions(
   cwd: string,
   context?: CheckoutContext,
   throwOnGitError = false,
-): Promise<number> {
+): Promise<{ additions: number; complete: boolean }> {
   try {
     const { stdout } = await getRunGitCommand(context)(
       ["ls-files", "-z", "--others", "--exclude-standard"],
@@ -3763,12 +3788,12 @@ async function countUntrackedAdditions(
         // Skip unreadable files.
       }
     }
-    return additions;
+    return { additions, complete: true };
   } catch (error) {
     if (throwOnGitError) {
       throw error;
     }
-    return 0;
+    return { additions: 0, complete: false };
   }
 }
 
@@ -3797,24 +3822,22 @@ async function resolveCheckoutMergeBase(input: {
   comparisonRef: string;
   facts?: CheckoutSnapshotFacts | null;
   context?: CheckoutContext;
-  knownMergeBaseOid?: string | null;
   throwOnGitError?: boolean;
-}): Promise<string | null> {
-  const { cwd, comparisonRef, facts, context, knownMergeBaseOid, throwOnGitError } = input;
-  const knownOid = normalizeObjectId(knownMergeBaseOid);
-  if (knownOid) {
-    return knownOid;
-  }
-
+}): Promise<KnownMergeBase | null> {
+  const { cwd, comparisonRef, facts, context, throwOnGitError } = input;
   const headOid = facts?.isGit ? normalizeObjectId(facts.headSha) : null;
   const comparisonBaseOid = await resolveShortstatComparisonOid(facts, comparisonRef);
+
   if (headOid && comparisonBaseOid) {
     if (headOid === comparisonBaseOid) {
-      return headOid;
+      return { mergeBaseOid: headOid, headOid, comparisonRef, comparisonBaseOid };
     }
+    // Prefer metadataReader.readMergeBase over knownMergeBase so dynamic commit-graph
+    // immutability guards (refs/replace, info/grafts, shallow) are always checked while
+    // warm lookups still execute 0 git spawns.
     if (context?.metadataReader && facts?.isGit && facts.absoluteGitDir && facts.gitCommonDir) {
       try {
-        return await context.metadataReader.readMergeBase(
+        const mergeBaseOid = await context.metadataReader.readMergeBase(
           cwd,
           {
             worktreeRoot: facts.worktreeRoot,
@@ -3825,10 +3848,16 @@ async function resolveCheckoutMergeBase(input: {
           comparisonBaseOid,
           { runGit: getRunGitCommand(context) },
         );
+        return mergeBaseOid ? { mergeBaseOid, headOid, comparisonRef, comparisonBaseOid } : null;
       } catch (error) {
         return handleShortstatGitError(error, throwOnGitError);
       }
     }
+  }
+
+  const known = context?.knownMergeBase;
+  if (known && knownMergeBaseMatches(known, { headOid, comparisonRef, comparisonBaseOid })) {
+    return known;
   }
 
   try {
@@ -3839,8 +3868,8 @@ async function resolveCheckoutMergeBase(input: {
         envOverlay: READ_ONLY_GIT_ENV,
       },
     );
-    const mergeBase = mergeBaseOut.trim();
-    return mergeBase || null;
+    const mergeBaseOid = normalizeObjectId(mergeBaseOut.trim());
+    return mergeBaseOid ? { mergeBaseOid, headOid, comparisonRef, comparisonBaseOid } : null;
   } catch (error) {
     return handleShortstatGitError(error, throwOnGitError);
   }
@@ -3879,41 +3908,47 @@ async function computeCheckoutShortstatAgainstMergeBase(input: {
   cwd: string;
   mergeBase: string;
   context?: CheckoutContext;
-  hasUntracked?: boolean | Promise<boolean>;
+  hasUntracked?: boolean | Promise<boolean | undefined>;
   throwOnGitError?: boolean;
-}): Promise<CheckoutShortstat | null> {
+}): Promise<{ shortstat: CheckoutShortstat | null; complete: boolean }> {
   const { cwd, mergeBase, context, hasUntracked, throwOnGitError } = input;
   try {
-    const untrackedAdditionsPromise = (async (): Promise<number> => {
+    const untrackedPromise = (async (): Promise<{ additions: number; complete: boolean }> => {
       const resolvedHasUntracked = hasUntracked !== undefined ? await hasUntracked : undefined;
       if (resolvedHasUntracked === false) {
-        return 0;
+        return { additions: 0, complete: true };
       }
       return countUntrackedAdditions(cwd, context, throwOnGitError);
     })();
 
-    const [{ stdout }, untrackedAdditions] = await Promise.all([
+    const [{ stdout }, untracked] = await Promise.all([
       getRunGitCommand(context)(["diff", "--shortstat", mergeBase], {
         cwd,
         envOverlay: READ_ONLY_GIT_ENV,
       }),
-      untrackedAdditionsPromise,
+      untrackedPromise,
     ]);
 
     const tracked = parseCheckoutShortstat(stdout);
+    let shortstat: CheckoutShortstat | null = null;
     if (tracked) {
-      return { additions: tracked.additions + untrackedAdditions, deletions: tracked.deletions };
+      shortstat = {
+        additions: tracked.additions + untracked.additions,
+        deletions: tracked.deletions,
+      };
+    } else if (untracked.additions > 0) {
+      shortstat = { additions: untracked.additions, deletions: 0 };
     }
-    return untrackedAdditions > 0 ? { additions: untrackedAdditions, deletions: 0 } : null;
+    return { shortstat, complete: untracked.complete };
   } catch (error) {
-    return handleShortstatGitError(error, throwOnGitError);
+    return { shortstat: handleShortstatGitError(error, throwOnGitError), complete: false };
   }
 }
 
 async function isCleanAtMergeBase(
   facts: CheckoutSnapshotFacts | null | undefined,
   mergeBase: string,
-  isDirty: boolean | Promise<boolean> | undefined,
+  isDirty: boolean | Promise<boolean | undefined> | undefined,
 ): Promise<boolean> {
   if (isDirty === undefined || !facts?.isGit) {
     return false;
@@ -3929,16 +3964,13 @@ async function getCheckoutShortstatUncached(
   context?: CheckoutContext,
   options?: {
     throwOnGitError?: boolean;
-    hasUntracked?: boolean | Promise<boolean>;
-    isDirty?: boolean | Promise<boolean>;
-    knownMergeBaseOid?: string | null;
-    onMergeBaseResolved?: (mergeBaseOid: string | null) => void;
+    hasUntracked?: boolean | Promise<boolean | undefined>;
+    isDirty?: boolean | Promise<boolean | undefined>;
   },
-): Promise<CheckoutShortstat | null> {
+): Promise<CachedShortstatEntry> {
   const comparisonRef = await resolveShortstatComparisonRefForCwd(cwd, context);
   if (!comparisonRef) {
-    options?.onMergeBaseResolved?.(null);
-    return null;
+    return { shortstat: null, mergeBase: null };
   }
 
   const mergeBase = await resolveCheckoutMergeBase({
@@ -3946,21 +3978,23 @@ async function getCheckoutShortstatUncached(
     comparisonRef,
     facts: context?.facts,
     context,
-    knownMergeBaseOid: options?.knownMergeBaseOid ?? context?.knownMergeBaseOid,
     throwOnGitError: options?.throwOnGitError,
   });
-  options?.onMergeBaseResolved?.(mergeBase);
-  if (!mergeBase || (await isCleanAtMergeBase(context?.facts, mergeBase, options?.isDirty))) {
-    return null;
+  if (
+    !mergeBase ||
+    (await isCleanAtMergeBase(context?.facts, mergeBase.mergeBaseOid, options?.isDirty))
+  ) {
+    return { shortstat: null, mergeBase };
   }
 
-  return computeCheckoutShortstatAgainstMergeBase({
+  const { shortstat, complete } = await computeCheckoutShortstatAgainstMergeBase({
     cwd,
-    mergeBase,
+    mergeBase: mergeBase.mergeBaseOid,
     context,
     hasUntracked: options?.hasUntracked,
     throwOnGitError: options?.throwOnGitError,
   });
+  return { shortstat, mergeBase: complete ? mergeBase : null };
 }
 
 async function resolveShortstatComparisonRef(input: {
@@ -4007,40 +4041,40 @@ function getOrLoadCheckoutShortstat(
   options?: CheckoutReadCacheOptions,
 ): Promise<CheckoutShortstat | null> {
   const cacheKey = getShortstatCacheKey(cwd);
-  const onMergeBaseResolved = options?.onMergeBaseResolved ?? context?.onMergeBaseResolved;
+  const onMergeBaseResolved = context?.onMergeBaseResolved;
   if (!options?.force) {
     const cached = shortstatCache.get(cacheKey);
     if (cached !== undefined) {
-      onMergeBaseResolved?.(cached.mergeBaseOid);
+      onMergeBaseResolved?.(cached.mergeBase);
       return Promise.resolve(cached.shortstat);
     }
 
     const existing = shortstatInFlight.get(cacheKey);
     if (existing) {
-      return existing;
+      return existing.then((entry) => {
+        onMergeBaseResolved?.(entry.mergeBase);
+        return entry.shortstat;
+      });
     }
   }
 
-  let resolvedMergeBaseOid: string | null = null;
   const load = getCheckoutShortstatUncached(cwd, context, {
     hasUntracked: options?.hasUntracked,
     isDirty: options?.isDirty,
-    knownMergeBaseOid: options?.knownMergeBaseOid ?? context?.knownMergeBaseOid,
-    onMergeBaseResolved: (oid) => {
-      resolvedMergeBaseOid = oid;
-      onMergeBaseResolved?.(oid);
-    },
   })
-    .then((shortstat) => {
-      shortstatCache.set(cacheKey, { shortstat, mergeBaseOid: resolvedMergeBaseOid });
-      return shortstat;
+    .then((entry) => {
+      shortstatCache.set(cacheKey, entry);
+      return entry;
     })
     .finally(() => {
       shortstatInFlight.delete(cacheKey);
     });
 
   shortstatInFlight.set(cacheKey, load);
-  return load;
+  return load.then((entry) => {
+    onMergeBaseResolved?.(entry.mergeBase);
+    return entry.shortstat;
+  });
 }
 
 export async function getCheckoutShortstat(
@@ -4118,18 +4152,10 @@ async function refreshDerivedDiffStat(input: {
   freshFacts: Extract<CheckoutSnapshotFacts, { isGit: true }>;
   freshContext: CheckoutContext;
   currentDiffStat: CheckoutShortstat | null;
-  currentIsDirty?: boolean;
-  previousMergeBaseOid?: string | null;
-}): Promise<{ diffStat: CheckoutShortstat | null; mergeBaseOid: string | null }> {
-  const {
-    cwd,
-    currentBranch,
-    freshFacts,
-    freshContext,
-    currentDiffStat,
-    currentIsDirty,
-    previousMergeBaseOid,
-  } = input;
+  previousKnownMergeBase?: KnownMergeBase | null;
+}): Promise<{ diffStat: CheckoutShortstat | null; mergeBase: KnownMergeBase | null }> {
+  const { cwd, currentBranch, freshFacts, freshContext, currentDiffStat, previousKnownMergeBase } =
+    input;
   const shortstatComparisonRef = await resolveShortstatComparisonRef({
     cwd,
     currentBranch,
@@ -4138,30 +4164,36 @@ async function refreshDerivedDiffStat(input: {
     context: freshContext,
   });
   if (!shortstatComparisonRef) {
-    return { diffStat: null, mergeBaseOid: null };
+    return { diffStat: null, mergeBase: null };
   }
-  const nextMergeBaseOid = await resolveCheckoutMergeBase({
+  const nextMergeBase = await resolveCheckoutMergeBase({
     cwd,
     comparisonRef: shortstatComparisonRef,
     facts: freshFacts,
     context: freshContext,
     throwOnGitError: true,
   });
-  if (!nextMergeBaseOid) {
-    return { diffStat: null, mergeBaseOid: null };
+  if (!nextMergeBase) {
+    return { diffStat: null, mergeBase: null };
   }
-  if (previousMergeBaseOid && isSameObjectId(nextMergeBaseOid, previousMergeBaseOid)) {
+  const mergeBaseUnchanged =
+    previousKnownMergeBase !== null &&
+    previousKnownMergeBase !== undefined &&
+    previousKnownMergeBase.comparisonRef === shortstatComparisonRef &&
+    isSameObjectId(previousKnownMergeBase.headOid, nextMergeBase.headOid) &&
+    isSameObjectId(nextMergeBase.mergeBaseOid, previousKnownMergeBase.mergeBaseOid);
+  if (mergeBaseUnchanged) {
     // Merge-base did not change (e.g. origin/main fast-forward), and neither HEAD nor
     // the working tree moved — preserve existing diffStat without running diff/ls-files.
-    return { diffStat: currentDiffStat, mergeBaseOid: nextMergeBaseOid };
+    return { diffStat: currentDiffStat, mergeBase: nextMergeBase };
   }
-  const diffStat = await getCheckoutShortstatUncached(cwd, freshContext, {
+  const { shortstat, complete } = await computeCheckoutShortstatAgainstMergeBase({
+    cwd,
+    mergeBase: nextMergeBase.mergeBaseOid,
+    context: freshContext,
     throwOnGitError: true,
-    knownMergeBaseOid: nextMergeBaseOid,
-    isDirty: currentIsDirty,
-    hasUntracked: currentIsDirty === false ? false : undefined,
   });
-  return { diffStat, mergeBaseOid: nextMergeBaseOid };
+  return { diffStat: shortstat, mergeBase: complete ? nextMergeBase : null };
 }
 
 async function resolveDerivedUpstreamStatus(input: {
@@ -4210,14 +4242,7 @@ async function resolveDerivedUpstreamStatus(input: {
 export async function getCheckoutRefDerivedState(
   cwd: string,
   facts: Extract<CheckoutSnapshotFacts, { isGit: true }>,
-  current: Pick<CheckoutRefDerivedState, "aheadBehind" | "diffStat"> & {
-    isDirty?: boolean;
-    mergeBaseOid?: string | null;
-    onResolvedState?: (resolved: {
-      comparisonBaseOid: string | null;
-      mergeBaseOid: string | null;
-    }) => void;
-  },
+  current: Pick<CheckoutRefDerivedState, "aheadBehind" | "diffStat">,
   movedRemoteRefs: ReadonlySet<string>,
   context?: CheckoutContext,
 ): Promise<CheckoutRefDerivedState> {
@@ -4242,7 +4267,7 @@ export async function getCheckoutRefDerivedState(
       : current.aheadBehind;
 
   let diffStat = current.diffStat;
-  let resolvedMergeBaseOid = current.mergeBaseOid ?? null;
+  let resolvedMergeBase: KnownMergeBase | null = context?.knownMergeBase ?? null;
   if (baseMoved || (upstreamMoved && currentBranch === normalizedResolvedBase)) {
     const refreshedDiff = await refreshDerivedDiffStat({
       cwd,
@@ -4250,11 +4275,10 @@ export async function getCheckoutRefDerivedState(
       freshFacts,
       freshContext,
       currentDiffStat: current.diffStat,
-      currentIsDirty: current.isDirty,
-      previousMergeBaseOid: current.mergeBaseOid,
+      previousKnownMergeBase: context?.knownMergeBase,
     });
     diffStat = refreshedDiff.diffStat;
-    resolvedMergeBaseOid = refreshedDiff.mergeBaseOid;
+    resolvedMergeBase = refreshedDiff.mergeBase;
   }
 
   const upstreamStatus =
@@ -4271,10 +4295,7 @@ export async function getCheckoutRefDerivedState(
         })
       : freshFacts.upstreamStatus;
 
-  current.onResolvedState?.({
-    comparisonBaseOid: freshComparisonBaseOid,
-    mergeBaseOid: resolvedMergeBaseOid,
-  });
+  context?.onMergeBaseResolved?.(resolvedMergeBase);
 
   return { aheadBehind, diffStat, upstreamStatus };
 }
@@ -4289,14 +4310,29 @@ export async function getCheckoutWorktreeState(
   context: CheckoutContext,
 ): Promise<CheckoutWorktreeState> {
   const statusPromise = readGitWorktreeDirtyState(cwd, getRunGitCommand(context), context.logger);
+  // Handle rejections on the derived branch passed into getCheckoutShortstat so a failing
+  // status command cannot trigger an unhandled rejection while Promise.all awaits both.
+  const settledStatusPromise = statusPromise.then(
+    (value) => value,
+    () => null,
+  );
+  const expectedHeadSha = context.facts?.isGit ? context.facts.headSha : null;
   const [status, diffStat] = await Promise.all([
     statusPromise,
     getCheckoutShortstat(cwd, context, {
       force: true,
-      hasUntracked: statusPromise.then((value) => value.hasUntracked),
-      isDirty: statusPromise.then((value) => value.isDirty),
-      knownMergeBaseOid: context.knownMergeBaseOid,
-      onMergeBaseResolved: context.onMergeBaseResolved,
+      hasUntracked: settledStatusPromise.then((value) => (value ? value.hasUntracked : undefined)),
+      isDirty: settledStatusPromise.then((value) => {
+        if (!value) {
+          return undefined;
+        }
+        // If HEAD moved since facts were captured (e.g. a local commit raced ahead of the ref
+        // watcher), do not let the clean-at-base shortcut skip diffing against stale facts.
+        if (value.headOid !== undefined && !isSameObjectId(value.headOid, expectedHeadSha)) {
+          return undefined;
+        }
+        return value.isDirty;
+      }),
     }),
   ]);
   return { isDirty: status.isDirty, diffStat };

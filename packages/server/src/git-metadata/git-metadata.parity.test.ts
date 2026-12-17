@@ -1795,12 +1795,17 @@ describe("git-metadata parity matrix", () => {
         }),
       ).toBe(git(repoDir, "merge-base", advancedMainOid, baseOid).trim());
 
-      // 4. Disjoint histories return null without poisoning cache.
+      // 4. Disjoint histories return null without poisoning cache; unknown commit OID (exit 128) throws.
       expect(
         await reader.readMergeBase(repoDir, dirs, featureOid, orphanOid, {
           runGit: runGitCommand,
         }),
       ).toBeNull();
+      await expect(
+        reader.readMergeBase(repoDir, dirs, featureOid, "f".repeat(40), {
+          runGit: runGitCommand,
+        }),
+      ).rejects.toThrow();
 
       // 5. Concurrent cold reads coalesce to a single `git merge-base` spawn.
       reader.invalidateRepo(dirs.commonDir, "all");
@@ -1926,7 +1931,7 @@ describe("git-metadata parity matrix", () => {
       expect(spawns).toHaveLength(4);
     });
 
-    it("bypasses merge-base cache when grafts, shallow, reftable, or relocating env vars are present", async () => {
+    it("bypasses merge-base cache when grafts, shallow, or relocating env vars are present", async () => {
       const repoDir = join(tempDir, "merge-base-graft-shallow");
       const { headOid: c1 } = initCommitRepo(repoDir, "main");
       writeFileSync(join(repoDir, "two.txt"), "two\n");
@@ -1986,17 +1991,14 @@ describe("git-metadata parity matrix", () => {
         await envReader.readMergeBase(repoDir, dirs, c2, c1, { runGit: envTrackingRunGit }),
       ).toBe(c1);
       expect(envSpawns).toHaveLength(2);
+    });
 
-      // 4. Reftable repository falls through to `git merge-base` without caching.
-      const reftableDir = join(tempDir, "merge-base-reftable");
-      mkdirSync(reftableDir, { recursive: true });
-      let supportsReftable = true;
-      try {
+    it.skipIf(!SUPPORTS_REFTABLE)(
+      "bypasses merge-base cache for reftable repositories",
+      async () => {
+        const reftableDir = join(tempDir, "merge-base-reftable");
+        mkdirSync(reftableDir, { recursive: true });
         git(reftableDir, "init", "--ref-format=reftable", "-b", "main");
-      } catch {
-        supportsReftable = false;
-      }
-      if (supportsReftable) {
         git(reftableDir, "config", "user.email", "test@test.com");
         git(reftableDir, "config", "user.name", "Test");
         writeFileSync(join(reftableDir, "a.txt"), "1\n");
@@ -2008,6 +2010,7 @@ describe("git-metadata parity matrix", () => {
         git(reftableDir, "commit", "-m", "r2");
         const r2 = git(reftableDir, "rev-parse", "HEAD").trim();
 
+        const reader = createGitMetadataReader();
         const reftableDirs = requireDefined(
           await reader.readTopology(reftableDir, { runGit: runGitCommand }),
           "reftableDirs",
@@ -2028,7 +2031,7 @@ describe("git-metadata parity matrix", () => {
           }),
         ).toBe(r1);
         expect(reftableSpawns).toHaveLength(2);
-      }
-    });
+      },
+    );
   });
 });

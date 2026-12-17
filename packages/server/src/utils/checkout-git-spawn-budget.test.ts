@@ -15,14 +15,18 @@ import {
 import { createGitMetadataReader } from "../git-metadata/index.js";
 import { createGitHubService } from "../services/github-service.js";
 import {
+  type KnownMergeBase,
   getCheckoutIdentity,
   getCheckoutShortstat,
   getCheckoutSnapshotFacts,
   getCheckoutStatus,
   getCheckoutWorktreeState,
 } from "./checkout-git.js";
+import { isGitVersionAtLeast, readGitVersion } from "./git-version.js";
 import { withManagedGitDiscoveryCeiling } from "./managed-workspace.js";
 import { isolateTestGitEnv } from "./git-test-env.js";
+
+const SUPPORTS_FETCH_PORCELAIN = isGitVersionAtLeast(await readGitVersion(), [2, 41]);
 import {
   runGitCommand,
   snapshotGitCommandRuntimeMetrics,
@@ -1072,20 +1076,24 @@ describe("Checkout Git spawn budgets", () => {
 
     const metadataReader = createGitMetadataReader({ paseoHome });
     const facts = await getCheckoutSnapshotFacts(repoDir, { paseoHome, metadataReader });
-    let resolvedMergeBaseOid: string | null = null;
+    let resolvedMergeBase: KnownMergeBase | null = null;
     await getCheckoutShortstat(
       repoDir,
-      { paseoHome, metadataReader, facts },
+      {
+        paseoHome,
+        metadataReader,
+        facts,
+        onMergeBaseResolved: (resolved) => {
+          resolvedMergeBase = resolved;
+        },
+      },
       {
         force: true,
         isDirty: false,
         hasUntracked: false,
-        onMergeBaseResolved: (oid) => {
-          resolvedMergeBaseOid = oid;
-        },
       },
     );
-    expect(resolvedMergeBaseOid).toBeTruthy();
+    expect(resolvedMergeBase).not.toBeNull();
 
     // Warm tracked-only edit: 0 merge-base, 0 ls-files, <= 2 spawns (`status` + `diff`).
     writeFileSync(join(repoDir, "committed.txt"), "c1\nc2\nc3\n");
@@ -1094,7 +1102,7 @@ describe("Checkout Git spawn budgets", () => {
       paseoHome,
       metadataReader,
       facts,
-      knownMergeBaseOid: resolvedMergeBaseOid,
+      knownMergeBase: resolvedMergeBase,
     });
     const trackedMetrics = stopGitCommandMetrics();
     expect(trackedEdit).toEqual({ isDirty: true, diffStat: { additions: 3, deletions: 0 } });
@@ -1109,13 +1117,70 @@ describe("Checkout Git spawn budgets", () => {
       paseoHome,
       metadataReader,
       facts,
-      knownMergeBaseOid: resolvedMergeBaseOid,
+      knownMergeBase: resolvedMergeBase,
     });
     const untrackedMetrics = stopGitCommandMetrics();
     expect(untrackedEdit).toEqual({ isDirty: true, diffStat: { additions: 5, deletions: 0 } });
     expect(untrackedMetrics.commands.filter((c) => c.args[0] === "merge-base")).toHaveLength(0);
     expect(untrackedMetrics.commands.filter((c) => c.args[0] === "ls-files")).toHaveLength(1);
     expect(untrackedMetrics.commands.length).toBeLessThanOrEqual(3);
+
+    // Without metadataReader, a matching knownMergeBase still avoids git merge-base,
+    // while a stale knownMergeBase whose headOid does not match current facts is rejected.
+    startGitCommandMetrics();
+    const standaloneMatched = await getCheckoutWorktreeState(repoDir, {
+      paseoHome,
+      facts,
+      knownMergeBase: resolvedMergeBase,
+    });
+    const standaloneMatchedMetrics = stopGitCommandMetrics();
+    expect(standaloneMatched).toEqual({ isDirty: true, diffStat: { additions: 5, deletions: 0 } });
+    expect(
+      standaloneMatchedMetrics.commands.filter((c) => c.args[0] === "merge-base"),
+    ).toHaveLength(0);
+
+    const mismatchedMergeBase: KnownMergeBase = {
+      ...resolvedMergeBase!,
+      headOid: "0".repeat(40),
+    };
+    startGitCommandMetrics();
+    const recomputed = await getCheckoutWorktreeState(repoDir, {
+      paseoHome,
+      facts,
+      knownMergeBase: mismatchedMergeBase,
+    });
+    const recomputedMetrics = stopGitCommandMetrics();
+    expect(recomputed).toEqual({ isDirty: true, diffStat: { additions: 5, deletions: 0 } });
+    expect(recomputedMetrics.commands.filter((c) => c.args[0] === "merge-base")).toHaveLength(1);
+  });
+
+  it("does not skip diff --shortstat in getCheckoutWorktreeState when HEAD commits race ahead of stale facts", async () => {
+    const { repoDir } = initTrackedRepo(tempDir, "phase4-head-race");
+    const metadataReader = createGitMetadataReader({ paseoHome });
+
+    // Clean checkout at base: HEAD === origin/main.
+    const staleFacts = await getCheckoutSnapshotFacts(repoDir, { paseoHome, metadataReader });
+    expect(staleFacts.isGit).toBe(true);
+    if (!staleFacts.isGit) {
+      throw new Error("expected git facts");
+    }
+
+    // Commit a new file locally before staleFacts has been refreshed by the ref watcher.
+    writeFileSync(join(repoDir, "raced-commit.txt"), "r1\nr2\nr3\n");
+    git(repoDir, "add", "raced-commit.txt");
+    git(repoDir, "commit", "-m", "raced commit");
+
+    // Working tree is clean now, but `# branch.oid` differs from `staleFacts.headSha`,
+    // so getCheckoutWorktreeState must still run `diff --shortstat` and count the commit.
+    const state = await getCheckoutWorktreeState(repoDir, {
+      paseoHome,
+      metadataReader,
+      facts: staleFacts,
+    });
+    expect(state).toEqual({
+      isDirty: false,
+      diffStat: { additions: 3, deletions: 0 },
+    });
   });
 
   it("cuts warm no-op background fetch to 1 spawn and origin/main FF narrow refresh to <= 2 spawns per worktree in WorkspaceGitService", async () => {
@@ -1201,9 +1266,11 @@ describe("Checkout Git spawn budgets", () => {
     await waitForGitCommandMetricsIdle({ quietMs: 300, timeoutMs: 10_000 });
     const noOpMetrics = stopGitCommandMetrics();
 
-    expect(noOpMetrics.submissions).toHaveLength(1);
-    expect(noOpMetrics.submissions[0]?.args).toContain("fetch");
-    expect(noOpMetrics.submissions.filter((c) => c.args[0] === "for-each-ref")).toHaveLength(0);
+    if (SUPPORTS_FETCH_PORCELAIN) {
+      expect(noOpMetrics.submissions).toHaveLength(1);
+      expect(noOpMetrics.submissions[0]?.args).toContain("fetch");
+      expect(noOpMetrics.submissions.filter((c) => c.args[0] === "for-each-ref")).toHaveLength(0);
+    }
     expect(noOpMetrics.submissions.filter((c) => c.args[0] === "rev-parse")).toHaveLength(0);
 
     // 2. Push a new commit to remote `main`, then run background fetch:

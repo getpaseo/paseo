@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { stampFile, withBracketedStamp } from "./file-stamp.js";
 import { parseGitdirMarkerPayload } from "./git-dir-layout.js";
-import { bufferHasPackedReplaceRef } from "./merge-base-cache.js";
 import { ownRetainedString } from "./own-retained-string.js";
+import { bufferHasPackedRefWithPrefix } from "./packed-refs.js";
 import { isSafeRefName, trimGitSpace } from "./ref-name.js";
 
 function makeFixedNow(value: number): () => number {
@@ -125,7 +125,7 @@ describe("git-metadata internal primitives", () => {
       ].join("\r\n"),
       "utf8",
     );
-    expect(bufferHasPackedReplaceRef(clean)).toBe(false);
+    expect(bufferHasPackedRefWithPrefix(clean, "refs/replace/")).toBe(false);
 
     const withReplace = Buffer.from(
       [
@@ -136,6 +136,6 @@ describe("git-metadata internal primitives", () => {
       ].join("\r\n"),
       "utf8",
     );
-    expect(bufferHasPackedReplaceRef(withReplace)).toBe(true);
+    expect(bufferHasPackedRefWithPrefix(withReplace, "refs/replace/")).toBe(true);
   });
 });

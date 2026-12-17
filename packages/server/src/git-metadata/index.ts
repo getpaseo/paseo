@@ -60,6 +60,7 @@ export {
   hasGitConfigFileEnvOverride,
   hasLegacyGitRemotesDir,
   isSyntheticPrRemote,
+  parseObjectId,
   readGitConfigSnapshot,
   readRebaseHeadBranch,
   readRepoRefsSnapshot,

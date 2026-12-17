@@ -6,6 +6,7 @@ import type { RunGitCommand } from "../../utils/run-git-command.js";
 import type { GitConfigLogger } from "./config-snapshot.js";
 import { stampFile } from "./file-stamp.js";
 import { detectReftableStorage, type ValidatedGitDirs } from "./git-dir-layout.js";
+import { bufferHasPackedRefWithPrefix } from "./packed-refs.js";
 import { READ_ONLY_GIT_ENV } from "./read-only-git-env.js";
 import { parseObjectId, trimGitSpace } from "./ref-name.js";
 import { isMissingEntryError, readSafeFileBuffer } from "./safe-file-read.js";
@@ -21,7 +22,7 @@ const DEFAULT_MAX_MERGE_BASE_ENTRIES = 2048;
 const MAX_MERGE_BASE_PACKED_REFS_BYTES = 8 * 1024 * 1024;
 const MAX_CLEAN_PACKED_REFS_ENTRIES = 256;
 
-const REPLACE_REF_PREFIX_BYTES = Buffer.from("refs/replace/", "ascii");
+const REPLACE_REF_PREFIX = "refs/replace/";
 
 const GRAPH_RELOCATING_ENV_KEYS = [
   "GIT_DIR",
@@ -73,69 +74,6 @@ function hasGraphRelocatingEnv(env: NodeJS.ProcessEnv): boolean {
   return GRAPH_RELOCATING_ENV_KEYS.some((key) => Boolean(env[key]));
 }
 
-function isAsciiWhitespaceByte(byte: number): boolean {
-  return byte === 0x20 || (byte >= 0x09 && byte <= 0x0d);
-}
-
-function bufferStartsWithAt(buf: Buffer, start: number, end: number, prefix: Buffer): boolean {
-  const len = prefix.length;
-  if (end - start < len) {
-    return false;
-  }
-  for (let index = 0; index < len; index += 1) {
-    if (buf[start + index] !== prefix[index]) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function lineHasPackedReplaceRef(buf: Buffer, lineStart: number, lineEnd: number): boolean {
-  if (lineEnd <= lineStart) {
-    return false;
-  }
-  const firstByte = buf[lineStart];
-  if (firstByte === 0x23 || firstByte === 0x5e) {
-    return false;
-  }
-  const separator = buf.indexOf(0x20, lineStart);
-  if (separator <= lineStart || separator >= lineEnd) {
-    return false;
-  }
-  let refStart = separator + 1;
-  let refEnd = lineEnd;
-  while (refStart < refEnd && buf[refStart] <= 0x20) {
-    refStart += 1;
-  }
-  while (refEnd > refStart && buf[refEnd - 1] <= 0x20) {
-    refEnd -= 1;
-  }
-  return bufferStartsWithAt(buf, refStart, refEnd, REPLACE_REF_PREFIX_BYTES);
-}
-
-/**
- * Byte-level scanner checking whether a raw `packed-refs` Buffer contains any `refs/replace/*`
- * entry. Skips `#` comment/header lines and `^` peeled-tag lines without allocating UTF-8 strings.
- */
-export function bufferHasPackedReplaceRef(buf: Buffer): boolean {
-  const len = buf.length;
-  let lineStart = 0;
-  while (lineStart < len && isAsciiWhitespaceByte(buf[lineStart])) {
-    lineStart += 1;
-  }
-
-  while (lineStart < len) {
-    const nextNewline = buf.indexOf(0x0a, lineStart);
-    const lineEnd = nextNewline === -1 ? len : nextNewline;
-    if (lineHasPackedReplaceRef(buf, lineStart, lineEnd)) {
-      return true;
-    }
-    lineStart = nextNewline === -1 ? len : nextNewline + 1;
-  }
-
-  return false;
-}
-
 async function isDirectoryPath(targetPath: string): Promise<boolean> {
   try {
     const info = await stat(targetPath);
@@ -180,7 +118,7 @@ async function verifyPackedRefsFreeOfReplaceRefs(input: {
   if (read.kind !== "ok") {
     return null;
   }
-  if (bufferHasPackedReplaceRef(read.buffer)) {
+  if (bufferHasPackedRefWithPrefix(read.buffer, REPLACE_REF_PREFIX)) {
     packedRefsCleanCache.delete(repoKey);
     return null;
   }
@@ -297,7 +235,7 @@ export function createMergeBaseCache(options: MergeBaseCacheOptions): MergeBaseC
         const result = await effectiveRunGit(["merge-base", normalizedHead, normalizedBase], {
           cwd: normalizedCwd,
           envOverlay: READ_ONLY_GIT_ENV,
-          acceptExitCodes: [0, 1, 128],
+          acceptExitCodes: [0, 1],
           logger: options.logger,
         });
         if (result.exitCode !== 0 || result.truncated) {

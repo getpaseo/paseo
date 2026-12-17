@@ -19,6 +19,8 @@ export interface GitStatusPorcelainV2 {
 export interface GitWorktreeDirtyState {
   isDirty: boolean;
   hasUntracked: boolean;
+  /** Current `HEAD` commit OID from `# branch.oid`, when `--branch` header is present (`null` if unborn). */
+  headOid?: string | null;
 }
 
 const BRANCH_OID_PREFIX = "# branch.oid ";
@@ -135,8 +137,18 @@ export function parseGitStatusPorcelainV2(stdout: string): GitStatusPorcelainV2 
 export function parseGitWorktreePorcelainV2(stdout: string): GitWorktreeDirtyState {
   let isDirty = false;
   let hasUntracked = false;
+  let sawBranchOid = false;
+  let headOid: string | null = null;
   for (const line of stdout.split(/\r?\n/)) {
-    if (!line || line.startsWith("# ")) {
+    if (!line) {
+      continue;
+    }
+    if (line.startsWith("# ")) {
+      if (line.startsWith(BRANCH_OID_PREFIX)) {
+        sawBranchOid = true;
+        const rawOid = line.slice(BRANCH_OID_PREFIX.length).trim();
+        headOid = rawOid === "(initial)" || rawOid.length === 0 ? null : rawOid;
+      }
       continue;
     }
     const kind = classifyPorcelainV2EntryLine(line);
@@ -149,7 +161,7 @@ export function parseGitWorktreePorcelainV2(stdout: string): GitWorktreeDirtySta
       isDirty = true;
     }
   }
-  return { isDirty, hasUntracked };
+  return sawBranchOid ? { isDirty, hasUntracked, headOid } : { isDirty, hasUntracked };
 }
 
 export async function readGitStatusPorcelainV2(
@@ -177,10 +189,13 @@ export async function readGitWorktreeDirtyState(
   runGit: RunGitCommand,
   logger?: Pick<Logger, "trace" | "warn">,
 ): Promise<GitWorktreeDirtyState> {
-  const { stdout } = await runGit(["status", "--porcelain=v2", "--untracked-files=normal"], {
-    cwd,
-    envOverlay: READ_ONLY_GIT_ENV,
-    logger,
-  });
+  const { stdout } = await runGit(
+    ["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=normal"],
+    {
+      cwd,
+      envOverlay: READ_ONLY_GIT_ENV,
+      logger,
+    },
+  );
   return parseGitWorktreePorcelainV2(stdout);
 }

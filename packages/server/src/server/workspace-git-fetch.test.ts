@@ -13,9 +13,13 @@ import {
   isGitFetchAuthError,
   parseWorkspaceGitRefs,
 } from "./workspace-git-fetch.js";
+import { isGitVersionAtLeast, readGitVersion } from "../utils/git-version.js";
 import { runGitCommand, type RunGitCommand } from "../utils/run-git-command.js";
 import { execFileSync } from "node:child_process";
 import { readdir } from "node:fs/promises";
+
+// Git 2.41 added `fetch --porcelain`, which enables the 1-spawn dry-run no-op fast path.
+const SUPPORTS_FETCH_PORCELAIN = isGitVersionAtLeast(await readGitVersion(), [2, 41]);
 
 describe("buildBackgroundFetchEnvOverlay", () => {
   test("disables terminal and GUI prompts while guarding Linux headless D-Bus autolaunch", async () => {
@@ -640,8 +644,12 @@ describe("fetchWorkspaceGitRemote against a real remote", () => {
       expect(noOpResult.error).toBeNull();
       expect(noOpResult.changes).toEqual([]);
       expect(noOpResult.nonRemoteRefsChanged).toBe(false);
-      expect(noOpPhases).toEqual([]);
-      expect(noOpCommands.map(gitSubcommand)).toEqual(["fetch"]);
+      if (SUPPORTS_FETCH_PORCELAIN) {
+        expect(noOpPhases).toEqual([]);
+        expect(noOpCommands.map(gitSubcommand)).toEqual(["fetch"]);
+      } else {
+        expect(noOpCommands.map(gitSubcommand)).not.toContain("rev-parse");
+      }
 
       // Make a local commit on clone (must NOT be misclassified as nonRemoteRefsChanged on the next remote update).
       await writeFile(join(clone, "local-only.txt"), "local\n");

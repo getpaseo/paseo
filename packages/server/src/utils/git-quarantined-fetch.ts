@@ -28,20 +28,15 @@ export interface QuarantinedGitFetchOptions {
   /** Pre-resolved live object directory (`git rev-parse --git-path objects`), avoiding a spawn on repeated fetches. */
   objectsDir?: string;
   /**
-   * Called right before promoting staged objects / publishing refs whenever the fetch will
-   * mutate refs. Never called on a Git >= 2.41 empty `--dry-run --porcelain` no-op or a
-   * transfer that fails before ref publication.
+   * Called right before promoting staged objects / publishing refs. Skipped on a Git >= 2.41
+   * empty `--dry-run --porcelain` no-op or a transfer that fails before ref publication; always
+   * called on Git < 2.41 before the live fetch.
    */
   beforePublishRefs?: () => Promise<void> | void;
 }
 
 export interface QuarantinedGitFetchResult {
   readonly objectsDir: string;
-  /**
-   * True when Git >= 2.41 `--dry-run --porcelain` ran cleanly with zero planned updates,
-   * deletes, or rejections so no objects were promoted and no refs were modified.
-   */
-  readonly noOp: boolean;
 }
 
 export interface QuarantinedGitFetchDeps {
@@ -152,7 +147,10 @@ async function prepareStageDir(input: {
     return mkdtemp(join(objectsDir, `${STAGE_PREFIX}${nsId}-${process.pid}-${INSTANCE_ID}-`));
   };
 
-  if (options.objectsDir !== undefined) {
+  const hasObjectDirEnvOverride = Boolean(
+    options.envOverlay?.GIT_OBJECT_DIRECTORY || process.env.GIT_OBJECT_DIRECTORY,
+  );
+  if (options.objectsDir !== undefined && !hasObjectDirEnvOverride) {
     try {
       const stageDir = await createInObjectsDir(options.objectsDir);
       return { objectsDir: options.objectsDir, stageDir };
@@ -237,7 +235,7 @@ async function fetchWithPorcelainPlan(staged: StagedFetch): Promise<QuarantinedG
         `Git fetch rejected ref updates: ${plan.rejected.join(", ")}${stderrSuffix(result.stderr)}`,
       );
     }
-    return { objectsDir, noOp: true };
+    return { objectsDir };
   }
   await options.beforePublishRefs?.();
   if (plan.updates.length > 0) {
@@ -249,7 +247,7 @@ async function fetchWithPorcelainPlan(staged: StagedFetch): Promise<QuarantinedG
       `Git fetch rejected ref updates: ${plan.rejected.join(", ")}${stderrSuffix(result.stderr)}`,
     );
   }
-  return { objectsDir, noOp: false };
+  return { objectsDir };
 }
 
 // Git < 2.41 has no machine-readable plan. Stage the transfer, promote it, then let a live
@@ -276,7 +274,7 @@ async function fetchWithLiveRefUpdate(staged: StagedFetch): Promise<QuarantinedG
     timeout: options.timeout,
     envOverlay: options.envOverlay,
   });
-  return { objectsDir, noOp: false };
+  return { objectsDir };
 }
 
 function fetchFailure(result: GitCommandResult): Error {

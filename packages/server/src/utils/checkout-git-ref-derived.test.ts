@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import {
   type CheckoutSnapshotFacts,
+  type KnownMergeBase,
   getCheckoutRefDerivedState,
   getCheckoutSnapshotFacts,
 } from "./checkout-git.js";
@@ -240,8 +241,7 @@ test("skips diff and ls-files when origin/main fast-forwards with unchanged merg
   ]);
   git(cwd, ["update-ref", "refs/remotes/origin/main", advancedMain]);
 
-  let resolvedState: { comparisonBaseOid: string | null; mergeBaseOid: string | null } | null =
-    null;
+  let resolvedMergeBase: KnownMergeBase | null = null;
   startGitCommandMetrics();
   const ffResult = await getCheckoutRefDerivedState(
     cwd,
@@ -249,25 +249,38 @@ test("skips diff and ls-files when origin/main fast-forwards with unchanged merg
     {
       aheadBehind: { ahead: 1, behind: 0 },
       diffStat: { additions: 1, deletions: 0 },
-      isDirty: false,
-      mergeBaseOid: baseOid,
-      onResolvedState: (resolved) => {
-        resolvedState = resolved;
-      },
     },
     new Set(["origin/main"]),
+    {
+      knownMergeBase: {
+        mergeBaseOid: baseOid,
+        headOid: featureOid,
+        comparisonRef: "refs/remotes/origin/main",
+        comparisonBaseOid: baseOid,
+      },
+      onMergeBaseResolved: (resolved) => {
+        resolvedMergeBase = resolved;
+      },
+    },
   );
   await waitForGitCommandMetricsIdle({ quietMs: 50, timeoutMs: 5_000 });
   const ffMetrics = stopGitCommandMetrics();
 
   expect(ffResult.aheadBehind).toEqual({ ahead: 1, behind: 1 });
   expect(ffResult.diffStat).toEqual({ additions: 1, deletions: 0 });
-  expect(resolvedState).toEqual({ comparisonBaseOid: advancedMain, mergeBaseOid: baseOid });
+  expect(resolvedMergeBase).toEqual({
+    mergeBaseOid: baseOid,
+    headOid: featureOid,
+    comparisonRef: "refs/remotes/origin/main",
+    comparisonBaseOid: advancedMain,
+  });
   expect(ffMetrics.submissions.map((c) => c.args[0])).not.toContain("diff");
   expect(ffMetrics.submissions.map((c) => c.args[0])).not.toContain("ls-files");
   expect(ffMetrics.submissions.length).toBeLessThanOrEqual(2);
 
   // 2. Move origin/main directly onto featureOid: merge-base changes to featureOid === HEAD!
+  //    `rev-list` and `merge-base` short-circuit (0 spawns), while `diff` + `ls-files` still
+  //    refresh against the new merge-base so uncommitted edits are never dropped.
   git(cwd, ["update-ref", "refs/remotes/origin/main", featureOid]);
   startGitCommandMetrics();
   const caughtUpResult = await getCheckoutRefDerivedState(
@@ -276,19 +289,26 @@ test("skips diff and ls-files when origin/main fast-forwards with unchanged merg
     {
       aheadBehind: ffResult.aheadBehind,
       diffStat: ffResult.diffStat,
-      isDirty: false,
-      mergeBaseOid: baseOid,
-      onResolvedState: (resolved) => {
-        resolvedState = resolved;
-      },
     },
     new Set(["origin/main"]),
+    {
+      knownMergeBase: resolvedMergeBase,
+      onMergeBaseResolved: (resolved) => {
+        resolvedMergeBase = resolved;
+      },
+    },
   );
   await waitForGitCommandMetricsIdle({ quietMs: 50, timeoutMs: 5_000 });
   const caughtUpMetrics = stopGitCommandMetrics();
 
   expect(caughtUpResult.aheadBehind).toEqual({ ahead: 0, behind: 0 });
   expect(caughtUpResult.diffStat).toBeNull();
-  expect(resolvedState).toEqual({ comparisonBaseOid: featureOid, mergeBaseOid: featureOid });
-  expect(caughtUpMetrics.submissions).toEqual([]);
+  expect(resolvedMergeBase).toEqual({
+    mergeBaseOid: featureOid,
+    headOid: featureOid,
+    comparisonRef: "refs/remotes/origin/main",
+    comparisonBaseOid: featureOid,
+  });
+  expect(caughtUpMetrics.submissions.map((c) => c.args[0])).not.toContain("rev-list");
+  expect(caughtUpMetrics.submissions.map((c) => c.args[0])).not.toContain("merge-base");
 });
