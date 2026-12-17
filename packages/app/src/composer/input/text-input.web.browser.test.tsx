@@ -173,7 +173,7 @@ it("forgets picked suggestions once the editor resets", () => {
   expect(textarea.selectionEnd).toBe(14);
 });
 
-it("keeps the caret where the user typed when Undo reverts ordinary typing", () => {
+it("keeps the user's selection when Undo reverts ordinary typing", () => {
   const { inputRef, textarea } = mountInput(createTextRecorder().onChangeText);
   const input = inputRef.current!;
   act(() => {
@@ -186,7 +186,7 @@ it("keeps the caret where the user typed when Undo reverts ordinary typing", () 
   });
   expect(textarea.value).toBe("Review @README");
   act(() => {
-    textarea.setSelectionRange(0, 0);
+    textarea.setSelectionRange(0, 6);
     document.execCommand("insertText", false, "x");
   });
   act(() => {
@@ -194,6 +194,7 @@ it("keeps the caret where the user typed when Undo reverts ordinary typing", () 
   });
   expect(textarea.value).toBe("Review @README");
   expect(textarea.selectionStart).toBe(0);
+  expect(textarea.selectionEnd).toBe(6);
 });
 
 it("keeps an edit that is not undoable out of the native undo history", () => {
