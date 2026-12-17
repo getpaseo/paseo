@@ -1,0 +1,167 @@
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { userEvent } from "vitest/browser";
+import { expect } from "vitest";
+import {
+  PromptEditor,
+  type PromptEditorHandle,
+  type PromptEditorProps,
+  type PromptKeyEvent,
+  type PromptSelection,
+} from "@/rich-text";
+
+// Mounts a PromptEditor for browser tests and drives it the way a user does.
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+export const MIN_HEIGHT = 24;
+export const MAX_HEIGHT = 96;
+export const LINE_HEIGHT = 20;
+
+export const APPEARANCE: PromptEditorProps["appearance"] = {
+  fontFamily: "monospace",
+  fontSize: 16,
+  lineHeight: LINE_HEIGHT,
+  textColor: "#111111",
+  placeholderColor: "#888888",
+  caretColor: "#111111",
+  selectionColor: "#bbddff",
+};
+
+export interface Recorded {
+  changes: string[];
+  selections: PromptSelection[];
+  keys: PromptKeyEvent[];
+  lines: number[];
+  focusEvents: string[];
+}
+
+export type EditorOptions = Partial<Omit<PromptEditorProps, "ref">>;
+
+export interface MountedEditor {
+  handle: () => PromptEditorHandle;
+  editor: () => HTMLElement;
+  recorded: Recorded;
+  render: (options: EditorOptions & { mountKey?: string }) => void;
+}
+
+const cleanups: Array<() => void> = [];
+
+/** Runs `cleanup` after the current test. */
+export function onCleanup(cleanup: () => void): void {
+  cleanups.push(cleanup);
+}
+
+/** Unmounts every editor the test mounted. Call it from `afterEach`. */
+export function cleanUpMountedEditors(): void {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+}
+
+export function mountEditor(
+  initial: EditorOptions = {},
+  containerStyle?: Partial<CSSStyleDeclaration>,
+) {
+  const container = document.body.appendChild(document.createElement("div"));
+  Object.assign(container.style, { width: "400px" }, containerStyle);
+  const root: Root = createRoot(container);
+  const handleRef = React.createRef<PromptEditorHandle>();
+  const recorded: Recorded = {
+    changes: [],
+    selections: [],
+    keys: [],
+    lines: [],
+    focusEvents: [],
+  };
+  let current: EditorOptions & { mountKey?: string } = initial;
+  const recorders = {
+    onChangeText: (text) => recorded.changes.push(text),
+    onSelectionChange: (selection) => recorded.selections.push(selection),
+    onKeyPress: (event) => recorded.keys.push(event),
+    onFocus: () => recorded.focusEvents.push("focus"),
+    onBlur: () => recorded.focusEvents.push("blur"),
+    onRenderedLinesChange: (lines) => recorded.lines.push(lines),
+  } satisfies EditorOptions;
+
+  function render(options: EditorOptions & { mountKey?: string }) {
+    current = { ...current, ...options };
+    const { mountKey = "editor", ...props } = current;
+    act(() =>
+      root.render(
+        <PromptEditor
+          key={mountKey}
+          ref={handleRef}
+          initialText=""
+          resetKey="initial"
+          placeholder="Message agent..."
+          accessibilityLabel="Message agent"
+          editable
+          autoFocus={false}
+          minHeight={MIN_HEIGHT}
+          maxHeight={MAX_HEIGHT}
+          fullscreen={false}
+          appearance={APPEARANCE}
+          trailingInset={0}
+          reserveEnter={false}
+          {...recorders}
+          {...props}
+        />,
+      ),
+    );
+  }
+
+  render({});
+  onCleanup(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  const mounted: MountedEditor = {
+    handle: () => {
+      if (!handleRef.current) throw new Error("PromptEditor did not attach its handle");
+      return handleRef.current;
+    },
+    editor: () => {
+      const element = container.querySelector<HTMLElement>('[aria-label="Message agent"]');
+      if (!element) throw new Error("PromptEditor did not render a labelled editor");
+      return element;
+    },
+    recorded,
+    render,
+  };
+  return mounted;
+}
+
+export async function focusEditor(mounted: MountedEditor) {
+  await userEvent.click(mounted.editor());
+  await expect.poll(() => mounted.handle().isFocused()).toBe(true);
+}
+
+export function pasteInto(
+  element: HTMLElement,
+  data: { text: string; html?: string; files?: File[] },
+) {
+  const clipboard = new DataTransfer();
+  clipboard.setData("text/plain", data.text);
+  if (data.html) clipboard.setData("text/html", data.html);
+  for (const file of data.files ?? []) clipboard.items.add(file);
+  const event = new ClipboardEvent("paste", {
+    clipboardData: clipboard,
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => {
+    element.dispatchEvent(event);
+  });
+  return event;
+}
+
+export function ignore() {}
+
+/** The text the editor shows, including an IME composition the handle does not report yet. */
+export function shownText(element: HTMLElement): string {
+  return element instanceof HTMLTextAreaElement ? element.value : (element.textContent ?? "");
+}
+
+export function heightOf(element: HTMLElement): number {
+  return Math.round(element.getBoundingClientRect().height);
+}

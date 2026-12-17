@@ -1,0 +1,418 @@
+import type { Editor, EditorOptions } from "@tiptap/core";
+import { splitBlock } from "@tiptap/pm/commands";
+import type { Node } from "@tiptap/pm/model";
+import { EditorState, type Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
+import type { EditorView } from "@tiptap/pm/view";
+import { StarterKit } from "@tiptap/starter-kit";
+import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
+import { findTextChange, normalizeLineBreaks } from "../prompt/text-change";
+import type {
+  PromptEditorHandle,
+  PromptEditorProps,
+  PromptPaste,
+  PromptSelection,
+  PromptSnapshot,
+} from "../prompt/types";
+import { EditGrouping, markEdit } from "./edit-grouping.web";
+import {
+  endOf,
+  isEmptyPrompt,
+  positionOf,
+  promptDocument,
+  promptDocumentJSON,
+  promptSelection,
+  promptSlice,
+  promptText,
+  selectionAt,
+  sliceText,
+  textBetween,
+} from "./prompt-document.web";
+import {
+  installPromptEditorStyles,
+  PROMPT_EDITOR_CLASS,
+  promptEditorStyle,
+} from "./prompt-editor-styles.web";
+
+// One mounted prompt editor: the engine instance, what the caller has been told, and the work held
+// back while an IME composition is open.
+
+// Marks a change the caller asked for through the handle. It is never reported back.
+const PROGRAMMATIC_META = "paseoProgrammatic";
+
+// Paragraphs of plain text and undo history. Everything else the kit offers stays off.
+const PROMPT_EXTENSIONS = [
+  StarterKit.configure({
+    blockquote: false,
+    bold: false,
+    bulletList: false,
+    code: false,
+    codeBlock: false,
+    dropcursor: false,
+    gapcursor: false,
+    hardBreak: false,
+    heading: false,
+    horizontalRule: false,
+    italic: false,
+    link: false,
+    listItem: false,
+    listKeymap: false,
+    orderedList: false,
+    strike: false,
+    trailingNode: false,
+    underline: false,
+  }),
+  EditGrouping,
+];
+
+function readPaste(clipboard: DataTransfer | null): PromptPaste {
+  return {
+    text: clipboard?.getData("text/plain") ?? "",
+    html: clipboard?.getData("text/html") || null,
+    files: Array.from(clipboard?.files ?? [], (file) => ({ kind: "blob" as const, file })),
+  };
+}
+
+function sameSelection(a: PromptSelection, b: PromptSelection): boolean {
+  return a.start === b.start && a.end === b.end;
+}
+
+function editorAttributes(props: PromptEditorProps): Record<string, string> {
+  return {
+    class: PROMPT_EDITOR_CLASS,
+    "aria-label": props.accessibilityLabel,
+    "aria-multiline": "true",
+    "aria-placeholder": props.placeholder,
+    ...(props.editable ? null : { "aria-readonly": "true" }),
+    ...(props.testID ? { "data-testid": props.testID } : null),
+    // Global CSS reserves the scrollbar gutter for this attribute, so text does not reflow when
+    // the editor starts scrolling.
+    "data-prompt-editor": "",
+    dir: "auto",
+    spellcheck: "true",
+    autocapitalize: "sentences",
+    autocorrect: "on",
+    style: promptEditorStyle(props),
+  };
+}
+
+export class PromptSession {
+  readonly editorOptions: Partial<EditorOptions>;
+  readonly handle: PromptEditorHandle;
+  private props: PromptEditorProps;
+  private editor: Editor | null = null;
+  /** What the caller knows: the text and selection it was last told or asked for. */
+  private reported: PromptSnapshot;
+  private appliedResetKey: string;
+  private attributes: Record<string, string>;
+  private attributesKey: string;
+  private renderedLines: number | null = null;
+  private renderedWidth: number | null = null;
+  private heldForComposition: Array<() => void> = [];
+  private textCache: { doc: Node; text: string } | null = null;
+
+  constructor(props: PromptEditorProps) {
+    this.props = props;
+    this.appliedResetKey = props.resetKey;
+    this.reported = { text: props.initialText, selection: endOf(props.initialText) };
+    this.attributes = editorAttributes(props);
+    this.attributesKey = JSON.stringify(this.attributes);
+    this.editorOptions = {
+      extensions: PROMPT_EXTENSIONS,
+      content: promptDocumentJSON(props.initialText),
+      enableInputRules: false,
+      enablePasteRules: false,
+      editorProps: {
+        attributes: (state) =>
+          isEmptyPrompt(state.doc) ? { ...this.attributes, "data-empty": "" } : this.attributes,
+        handleKeyDown: (_view, event) => this.handleKeyDown(event),
+        clipboardTextSerializer: sliceText,
+        handleDOMEvents: {
+          beforeinput: (_view, event) => this.handleBeforeInput(event),
+          paste: (_view, event) => this.handlePaste(event),
+          copy: (_view, event) => this.handleCopy(event, { cut: false }),
+          cut: (_view, event) => this.handleCopy(event, { cut: true }),
+          focus: () => {
+            this.props.onFocus();
+            return false;
+          },
+          blur: () => {
+            this.props.onBlur();
+            setTimeout(this.finishComposition, 0);
+            return false;
+          },
+          compositionend: () => {
+            // The engine applies the committed text after this event; settle after it has.
+            setTimeout(this.finishComposition, 0);
+            return false;
+          },
+        },
+      },
+    };
+    this.handle = {
+      focus: () => this.view?.focus(),
+      blur: () => this.view?.dom.blur(),
+      isFocused: () => this.view?.hasFocus() ?? false,
+      getText: () => (this.view ? this.textOf(this.view.state.doc) : this.reported.text),
+      getSnapshot: () => (this.view ? this.snapshot(this.view.state) : this.reported),
+      replaceText: (text, selection) =>
+        this.whenNotComposing((view) => this.replace(view, text, selection ?? endOf(text))),
+      setSelection: (selection) =>
+        this.whenNotComposing((view) =>
+          this.dispatchProgrammatic(
+            view,
+            view.state.tr.setSelection(selectionAt(view.state.doc, selection)),
+          ),
+        ),
+      reset: () => this.whenNotComposing((view) => this.load(view, "")),
+      getOffsetRect: (offset) => {
+        const view = this.view;
+        if (!view) return null;
+        const rect = view.coordsAtPos(positionOf(view.state.doc, offset));
+        return {
+          x: rect.left,
+          y: rect.top,
+          width: rect.right - rect.left,
+          height: rect.bottom - rect.top,
+        };
+      },
+    };
+  }
+
+  /** The engine view while mounted. A detached editor reports its last text and ignores changes. */
+  private get view(): EditorView | null {
+    return this.editor?.view ?? null;
+  }
+
+  attach(editor: Editor): () => void {
+    installPromptEditorStyles();
+    this.editor = editor;
+    // Editability is applied here rather than as an editor option, so re-applied options never
+    // bring back the value the editor was created with.
+    editor.setEditable(this.props.editable, false);
+    const { view } = editor;
+    this.dispatchProgrammatic(
+      view,
+      view.state.tr.setSelection(selectionAt(view.state.doc, endOf(this.textOf(view.state.doc)))),
+    );
+    editor.on("transaction", this.handleTransaction);
+    const resizeObserver = new ResizeObserver(([entry]) => {
+      // Height follows the text; only a new width can rewrap it.
+      if (entry.contentRect.width === this.renderedWidth) return;
+      this.renderedWidth = entry.contentRect.width;
+      this.measureLines();
+    });
+    resizeObserver.observe(view.dom);
+    this.measureLines();
+    if (this.props.autoFocus) view.focus();
+    return () => {
+      resizeObserver.disconnect();
+      editor.off("transaction", this.handleTransaction);
+      this.editor = null;
+    };
+  }
+
+  update(props: PromptEditorProps): void {
+    const previous = this.props;
+    this.props = props;
+    const view = this.view;
+    if (!view) return;
+    if (props.editable !== previous.editable) this.editor?.setEditable(props.editable, false);
+    const attributes = editorAttributes(props);
+    const attributesKey = JSON.stringify(attributes);
+    if (attributesKey !== this.attributesKey) {
+      this.attributes = attributes;
+      this.attributesKey = attributesKey;
+      view.setProps({});
+    }
+    if (props.onRenderedLinesChange !== previous.onRenderedLinesChange) {
+      this.renderedLines = null;
+      this.measureLines();
+    }
+    if (props.resetKey !== this.appliedResetKey) {
+      this.appliedResetKey = props.resetKey;
+      this.whenNotComposing((current) => this.load(current, this.props.initialText));
+    }
+  }
+
+  private textOf(doc: Node): string {
+    if (this.textCache?.doc !== doc) this.textCache = { doc, text: promptText(doc) };
+    return this.textCache.text;
+  }
+
+  private snapshot(state: EditorState): PromptSnapshot {
+    return { text: this.textOf(state.doc), selection: promptSelection(state) };
+  }
+
+  private handleTransaction = ({ transaction }: { transaction: Transaction }) => {
+    const view = this.view;
+    if (!view) return;
+    if (transaction.docChanged) this.measureLines();
+    if (transaction.getMeta(PROGRAMMATIC_META)) {
+      this.reported = this.snapshot(view.state);
+      return;
+    }
+    if (view.composing) return;
+    this.report(view);
+  };
+
+  private report(view: EditorView): void {
+    const next = this.snapshot(view.state);
+    const previous = this.reported;
+    this.reported = next;
+    if (next.text !== previous.text) this.props.onChangeText(next.text);
+    if (!sameSelection(next.selection, previous.selection)) {
+      this.props.onSelectionChange(next.selection);
+    }
+  }
+
+  private finishComposition = () => {
+    const view = this.view;
+    if (!view || view.composing) return;
+    this.report(view);
+    for (const work of this.heldForComposition.splice(0)) work();
+  };
+
+  /** Programmatic work waits for an open IME composition to end, so it cannot break it. */
+  private whenNotComposing(work: (view: EditorView) => void): void {
+    const view = this.view;
+    if (!view) return;
+    if (!view.composing) {
+      work(view);
+      return;
+    }
+    this.heldForComposition.push(() => {
+      const current = this.view;
+      if (current) work(current);
+    });
+  }
+
+  private dispatchProgrammatic(view: EditorView, transaction: Transaction): void {
+    transaction.setMeta(PROGRAMMATIC_META, true);
+    if (view.hasFocus()) transaction.scrollIntoView();
+    view.dispatch(transaction);
+  }
+
+  private replace(view: EditorView, text: string, selection: PromptSelection): void {
+    const { state } = view;
+    const transaction = state.tr;
+    const change = findTextChange(this.textOf(state.doc), text);
+    if (change) {
+      transaction.replace(
+        positionOf(state.doc, change.start),
+        positionOf(state.doc, change.end),
+        promptSlice(state.schema, change.insert),
+      );
+      markEdit(transaction, "replacing");
+    }
+    transaction.setSelection(selectionAt(transaction.doc, selection));
+    this.dispatchProgrammatic(view, transaction);
+  }
+
+  /** Shows `text` as a fresh document with no undo history. */
+  private load(view: EditorView, text: string): void {
+    const { state } = view;
+    const doc = promptDocument(state.schema, text);
+    view.updateState(
+      EditorState.create({ doc, plugins: state.plugins, selection: TextSelection.atEnd(doc) }),
+    );
+    this.reported = this.snapshot(view.state);
+    this.measureLines();
+  }
+
+  private handleKeyDown(event: KeyboardEvent): boolean {
+    const view = this.view;
+    if (!view || isImeComposingKeyboardEvent(event)) return false;
+    let prevented = false;
+    this.props.onKeyPress?.({
+      key: event.key,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
+      snapshot: this.snapshot(view.state),
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    if (prevented) return true;
+    if (event.key !== "Enter" || event.altKey || event.ctrlKey || event.metaKey) return false;
+    if (this.props.reserveEnter && !event.shiftKey) return true;
+    return splitBlock(view.state, (transaction) => view.dispatch(transaction.scrollIntoView()));
+  }
+
+  /**
+   * Text with line breaks that the browser would insert itself, such as from a text service or
+   * autofill, goes in as paragraphs over the range the browser names. The browser's own markup for
+   * those breaks reads back with the caret in the wrong place, and the editor may not have read a
+   * selection made just before the insert.
+   */
+  private handleBeforeInput(event: InputEvent): boolean {
+    const view = this.view;
+    const isTextInsert =
+      event.inputType === "insertText" || event.inputType === "insertReplacementText";
+    const text = event.data ?? event.dataTransfer?.getData("text/plain") ?? "";
+    if (!view || view.composing || !isTextInsert || !/[\r\n]/.test(text)) return false;
+    event.preventDefault();
+    const { state } = view;
+    const transaction = state.tr.setSelection(targetSelection(view, event));
+    view.dispatch(
+      transaction
+        .replaceSelection(promptSlice(state.schema, normalizeLineBreaks(text)))
+        .scrollIntoView(),
+    );
+    return true;
+  }
+
+  private handlePaste(event: ClipboardEvent): boolean {
+    const view = this.view;
+    if (!view) return false;
+    const paste = readPaste(event.clipboardData);
+    const { onPaste } = this.props;
+    const inserted = onPaste ? onPaste(paste) : paste.text;
+    event.preventDefault();
+    if (!inserted) return true;
+    const { state } = view;
+    const transaction = state.tr
+      .replaceSelection(promptSlice(state.schema, normalizeLineBreaks(inserted)))
+      .scrollIntoView()
+      .setMeta("uiEvent", "paste");
+    view.dispatch(markEdit(transaction, "pasting"));
+    return true;
+  }
+
+  private handleCopy(event: ClipboardEvent, { cut }: { cut: boolean }): boolean {
+    const view = this.view;
+    const { selection, doc } = view?.state ?? {};
+    if (!view || !selection || !doc || selection.empty || !event.clipboardData) return false;
+    event.clipboardData.setData("text/plain", textBetween(doc, selection.from, selection.to));
+    event.preventDefault();
+    if (cut && view.editable) {
+      view.dispatch(view.state.tr.deleteSelection().scrollIntoView().setMeta("uiEvent", "cut"));
+    }
+    return true;
+  }
+
+  private measureLines(): void {
+    const report = this.props.onRenderedLinesChange;
+    const view = this.view;
+    if (!report || !view) return;
+    const first = view.dom.firstElementChild;
+    const last = view.dom.lastElementChild;
+    if (!first || !last) return;
+    const height = last.getBoundingClientRect().bottom - first.getBoundingClientRect().top;
+    const lines = Math.max(1, Math.round(height / this.props.appearance.lineHeight));
+    if (lines === this.renderedLines) return;
+    this.renderedLines = lines;
+    report(lines);
+  }
+}
+
+/** The selection an input event will edit: the range the browser names, else the editor's own. */
+function targetSelection(view: EditorView, event: InputEvent): Selection {
+  const [range] = event.getTargetRanges();
+  if (!range) return view.state.selection;
+  const { doc } = view.state;
+  const from = doc.resolve(view.posAtDOM(range.startContainer, range.startOffset));
+  const to = doc.resolve(view.posAtDOM(range.endContainer, range.endOffset));
+  return TextSelection.between(from, to);
+}

@@ -1,161 +1,33 @@
-import React, { act, useLayoutEffect, useRef } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { act, useLayoutEffect, useRef } from "react";
+import { createRoot } from "react-dom/client";
 import { cdp, userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   PromptEditor,
   type PromptEditorHandle,
-  type PromptEditorProps,
-  type PromptKeyEvent,
   type PromptPaste,
   type PromptSelection,
 } from "@/rich-text";
+import {
+  APPEARANCE,
+  cleanUpMountedEditors,
+  focusEditor,
+  heightOf,
+  ignore,
+  LINE_HEIGHT,
+  MAX_HEIGHT,
+  MIN_HEIGHT,
+  mountEditor,
+  onCleanup,
+  pasteInto,
+  shownText,
+} from "./prompt-editor.browser-support";
 
 // The contract every PromptEditor implementation keeps. It drives the editor the way a user does,
 // through real key presses, clipboard events and IME composition, and reads it back through the
 // handle and the callbacks.
 
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
-const MIN_HEIGHT = 24;
-const MAX_HEIGHT = 96;
-const LINE_HEIGHT = 20;
-
-const APPEARANCE: PromptEditorProps["appearance"] = {
-  fontFamily: "monospace",
-  fontSize: 16,
-  lineHeight: LINE_HEIGHT,
-  textColor: "#111111",
-  placeholderColor: "#888888",
-  caretColor: "#111111",
-  selectionColor: "#bbddff",
-};
-
-interface Recorded {
-  changes: string[];
-  selections: PromptSelection[];
-  keys: PromptKeyEvent[];
-  lines: number[];
-  focusEvents: string[];
-}
-
-type EditorOptions = Partial<Omit<PromptEditorProps, "ref">>;
-
-interface MountedEditor {
-  handle: () => PromptEditorHandle;
-  editor: () => HTMLElement;
-  recorded: Recorded;
-  render: (options: EditorOptions & { mountKey?: string }) => void;
-}
-
-const cleanups: Array<() => void> = [];
-
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0)) cleanup();
-});
-
-function mountEditor(initial: EditorOptions = {}, containerStyle?: Partial<CSSStyleDeclaration>) {
-  const container = document.body.appendChild(document.createElement("div"));
-  Object.assign(container.style, { width: "400px" }, containerStyle);
-  const root: Root = createRoot(container);
-  const handleRef = React.createRef<PromptEditorHandle>();
-  const recorded: Recorded = {
-    changes: [],
-    selections: [],
-    keys: [],
-    lines: [],
-    focusEvents: [],
-  };
-  let current: EditorOptions & { mountKey?: string } = initial;
-  const recorders = {
-    onChangeText: (text) => recorded.changes.push(text),
-    onSelectionChange: (selection) => recorded.selections.push(selection),
-    onKeyPress: (event) => recorded.keys.push(event),
-    onFocus: () => recorded.focusEvents.push("focus"),
-    onBlur: () => recorded.focusEvents.push("blur"),
-    onRenderedLinesChange: (lines) => recorded.lines.push(lines),
-  } satisfies EditorOptions;
-
-  function render(options: EditorOptions & { mountKey?: string }) {
-    current = { ...current, ...options };
-    const { mountKey = "editor", ...props } = current;
-    act(() =>
-      root.render(
-        <PromptEditor
-          key={mountKey}
-          ref={handleRef}
-          initialText=""
-          resetKey="initial"
-          placeholder="Message agent..."
-          accessibilityLabel="Message agent"
-          editable
-          autoFocus={false}
-          minHeight={MIN_HEIGHT}
-          maxHeight={MAX_HEIGHT}
-          fullscreen={false}
-          appearance={APPEARANCE}
-          trailingInset={0}
-          reserveEnter={false}
-          {...recorders}
-          {...props}
-        />,
-      ),
-    );
-  }
-
-  render({});
-  cleanups.push(() => {
-    act(() => root.unmount());
-    container.remove();
-  });
-
-  const mounted: MountedEditor = {
-    handle: () => {
-      if (!handleRef.current) throw new Error("PromptEditor did not attach its handle");
-      return handleRef.current;
-    },
-    editor: () => {
-      const element = container.querySelector<HTMLElement>('[aria-label="Message agent"]');
-      if (!element) throw new Error("PromptEditor did not render a labelled editor");
-      return element;
-    },
-    recorded,
-    render,
-  };
-  return mounted;
-}
-
-async function focusEditor(mounted: MountedEditor) {
-  await userEvent.click(mounted.editor());
-  await expect.poll(() => mounted.handle().isFocused()).toBe(true);
-}
-
-function pasteInto(element: HTMLElement, data: { text: string; html?: string; files?: File[] }) {
-  const clipboard = new DataTransfer();
-  clipboard.setData("text/plain", data.text);
-  if (data.html) clipboard.setData("text/html", data.html);
-  for (const file of data.files ?? []) clipboard.items.add(file);
-  const event = new ClipboardEvent("paste", {
-    clipboardData: clipboard,
-    bubbles: true,
-    cancelable: true,
-  });
-  act(() => {
-    element.dispatchEvent(event);
-  });
-  return event;
-}
-
-function ignore() {}
-
-/** The text the editor shows, including an IME composition the handle does not report yet. */
-function shownText(element: HTMLElement): string {
-  return element instanceof HTMLTextAreaElement ? element.value : (element.textContent ?? "");
-}
-
-function heightOf(element: HTMLElement): number {
-  return Math.round(element.getBoundingClientRect().height);
-}
+afterEach(cleanUpMountedEditors);
 
 it("is a labelled multi-line text box", () => {
   const mounted = mountEditor();
@@ -232,7 +104,7 @@ it("replaces text and selection from the handle without reporting it back", asyn
 it("replaces text while focus is elsewhere without taking focus", () => {
   const mounted = mountEditor();
   const other = document.body.appendChild(document.createElement("button"));
-  cleanups.push(() => other.remove());
+  onCleanup(() => other.remove());
   other.focus();
 
   mounted.handle().replaceText("from elsewhere");
@@ -376,13 +248,17 @@ describe("PromptEditor paste", () => {
     expect(mounted.recorded.changes).toEqual([]);
   });
 
-  it("leaves an unchanged paste to the platform", async () => {
+  it("inserts pasted text the caller keeps, with its line breaks as typed ones", async () => {
     const mounted = mountEditor({ onPaste: (paste) => paste.text });
     await focusEditor(mounted);
 
-    const event = pasteInto(mounted.editor(), { text: "native" });
+    pasteInto(mounted.editor(), { text: "first\r\nsecond\rthird" });
 
-    expect(event.defaultPrevented).toBe(false);
+    expect(mounted.handle().getSnapshot()).toEqual({
+      text: "first\nsecond\nthird",
+      selection: { start: 18, end: 18 },
+    });
+    expect(mounted.recorded.changes).toEqual(["first\nsecond\nthird"]);
   });
 });
 
@@ -487,7 +363,7 @@ it("takes back focus and selection after a remount", async () => {
 
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
-  cleanups.push(() => {
+  onCleanup(() => {
     act(() => root.unmount());
     container.remove();
   });
@@ -497,9 +373,11 @@ it("takes back focus and selection after a remount", async () => {
   const first = editorElement();
   await userEvent.click(first);
   await expect.poll(() => document.activeElement).toBe(first);
+  // From the end of "keep my place", select "my". Moving to the start right after focus is not
+  // used: an editor may take a caret at the start that soon after focus for a browser reset.
   await userEvent.keyboard(
-    "{Control>}{Home}{/Control}{ArrowRight}{ArrowRight}{ArrowRight}{ArrowRight}{ArrowRight}" +
-      "{Shift>}{ArrowRight}{ArrowRight}{/Shift}",
+    "{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}{ArrowLeft}" +
+      "{Shift>}{ArrowLeft}{ArrowLeft}{/Shift}",
   );
 
   act(() => root.render(<Host key={2} text="keep my place" />));

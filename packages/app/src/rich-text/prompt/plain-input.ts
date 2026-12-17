@@ -3,7 +3,7 @@ import type { NativeSyntheticEvent, TextInputKeyPressEventData } from "react-nat
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import type { PromptEditorProps, PromptSnapshot } from "./types";
 
-// Contract rules both plain implementations share, so the native and web adapters cannot drift.
+// Contract rules for the native prompt editor, a plain platform text input.
 
 export type PlainKeyPressEvent = NativeSyntheticEvent<
   TextInputKeyPressEventData & {

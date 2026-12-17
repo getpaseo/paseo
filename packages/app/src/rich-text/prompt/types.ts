@@ -64,9 +64,9 @@ export interface PromptEditorAppearance {
   lineHeight: number;
   textColor: string;
   placeholderColor: string;
-  /** Applied by a rich text editor. The plain platform inputs keep the caret in `textColor`. */
+  /** Applied on the web. The native text input keeps the caret in `textColor`. */
   caretColor: string;
-  /** Applied by a rich text editor. The plain platform inputs keep the platform's selection color. */
+  /** Applied on the web. The native text input keeps the platform's selection color. */
   selectionColor: string;
 }
 
@@ -88,8 +88,8 @@ export interface PromptEditorHandle {
   getText(): string;
   getSnapshot(): PromptSnapshot;
   /**
-   * Turns the current text into `text`. An editor that keeps its own undo history records this as
-   * one undo step. The plain platform input replaces its value, which drops the browser's history.
+   * Turns the current text into `text`. On the web this is one undo step. The native text input
+   * replaces its value, which drops the platform's undo history.
    */
   replaceText(text: string, selection?: PromptSelection): void;
   setSelection(selection: PromptSelection): void;

@@ -1,0 +1,323 @@
+import { act } from "react";
+import { cdp, userEvent } from "vitest/browser";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  cleanUpMountedEditors,
+  focusEditor,
+  LINE_HEIGHT,
+  type MountedEditor,
+  mountEditor,
+  pasteInto,
+  shownText,
+} from "./prompt-editor.browser-support";
+
+// What the web prompt editor adds to the shared contract: an undo history that follows what the
+// user did, IME compositions that programmatic changes cannot break, and plain-text clipboard.
+
+afterEach(cleanUpMountedEditors);
+
+const UNDO = "{Control>}z{/Control}";
+const REDO = "{Control>}{Shift>}z{/Shift}{/Control}";
+
+function clipboardEvent(element: HTMLElement, type: "copy" | "cut") {
+  const event = new ClipboardEvent(type, {
+    clipboardData: new DataTransfer(),
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => {
+    element.dispatchEvent(event);
+  });
+  return event;
+}
+
+async function composeAndCommit(text: string) {
+  const session = cdp();
+  await session.send("Input.imeSetComposition", {
+    text,
+    selectionStart: text.length,
+    selectionEnd: text.length,
+  });
+  await session.send("Input.insertText", { text });
+}
+
+async function expectText(mounted: MountedEditor, text: string) {
+  await expect.poll(() => mounted.handle().getText()).toBe(text);
+}
+
+describe("PromptEditor undo history", () => {
+  it("undoes typing, deleting and pasting as separate steps", async () => {
+    const mounted = mountEditor({ onPaste: (paste) => paste.text });
+    await focusEditor(mounted);
+
+    await userEvent.keyboard("hello world");
+    await userEvent.keyboard("{Backspace}{Backspace}{Backspace}{Backspace}{Backspace}");
+    pasteInto(mounted.editor(), { text: "there" });
+    await expectText(mounted, "hello there");
+
+    await userEvent.keyboard(UNDO);
+    await expectText(mounted, "hello ");
+    await userEvent.keyboard(UNDO);
+    await expectText(mounted, "hello world");
+    await userEvent.keyboard(UNDO);
+    await expectText(mounted, "");
+    await userEvent.keyboard(REDO);
+    await expectText(mounted, "hello world");
+    expect(mounted.recorded.changes.at(-1)).toBe("hello world");
+  });
+
+  it("undoes an accepted completion back to what was typed", async () => {
+    const mounted = mountEditor();
+    await focusEditor(mounted);
+    await userEvent.keyboard("run /co");
+
+    mounted.handle().replaceText("run /compact ");
+    await userEvent.keyboard(UNDO);
+
+    await expectText(mounted, "run /co");
+    expect(mounted.recorded.changes.at(-1)).toBe("run /co");
+  });
+
+  it("undoes a dictated transcript in one step", async () => {
+    const mounted = mountEditor();
+    await focusEditor(mounted);
+    await userEvent.keyboard("note: ");
+
+    mounted.handle().replaceText("note: ship the parser fix");
+    await userEvent.keyboard("!");
+    await userEvent.keyboard(UNDO);
+    await expectText(mounted, "note: ship the parser fix");
+    await userEvent.keyboard(UNDO);
+
+    await expectText(mounted, "note: ");
+  });
+
+  it("undoes a recalled message back to the empty prompt", async () => {
+    const mounted = mountEditor();
+    await focusEditor(mounted);
+
+    mounted.handle().replaceText("previous message");
+    await userEvent.keyboard(UNDO);
+
+    await expectText(mounted, "");
+  });
+
+  it("forgets the history of a sent prompt", async () => {
+    const mounted = mountEditor();
+    await focusEditor(mounted);
+    await userEvent.keyboard("sent already");
+
+    mounted.handle().reset();
+    await userEvent.keyboard(UNDO);
+
+    await expectText(mounted, "");
+    expect(mounted.recorded.changes).not.toContain("");
+  });
+
+  it("forgets the history of the text a new reset key replaces", async () => {
+    const mounted = mountEditor({ resetKey: "first" });
+    await focusEditor(mounted);
+    await userEvent.keyboard("typed before");
+
+    mounted.render({ resetKey: "second", initialText: "loaded draft" });
+    await userEvent.keyboard(UNDO);
+
+    await expectText(mounted, "loaded draft");
+  });
+});
+
+describe("PromptEditor IME composition on the web", () => {
+  it("replaces the selected text with the composed text", async () => {
+    const mounted = mountEditor({ initialText: "hello world" });
+    await focusEditor(mounted);
+    mounted.handle().setSelection({ start: 6, end: 11 });
+
+    await composeAndCommit("世界");
+
+    await expectText(mounted, "hello 世界");
+    expect(mounted.handle().getSnapshot().selection).toEqual({ start: 8, end: 8 });
+    expect(mounted.recorded.changes).toEqual(["hello 世界"]);
+  });
+
+  it("offers Enter to the caller only after the composition commits", async () => {
+    const mounted = mountEditor({ reserveEnter: true });
+    await focusEditor(mounted);
+    const session = cdp();
+
+    await session.send("Input.imeSetComposition", {
+      text: "に",
+      selectionStart: 1,
+      selectionEnd: 1,
+    });
+    await session.send("Input.dispatchKeyEvent", {
+      type: "rawKeyDown",
+      key: "Process",
+      code: "Enter",
+      windowsVirtualKeyCode: 229,
+      nativeVirtualKeyCode: 229,
+    });
+    await session.send("Input.insertText", { text: "に" });
+    await expectText(mounted, "に");
+    expect(mounted.recorded.keys.map((key) => key.key)).toEqual([]);
+
+    await userEvent.keyboard("{Enter}");
+
+    expect(mounted.recorded.keys.map((key) => key.key)).toEqual(["Enter"]);
+    expect(mounted.recorded.keys[0]?.snapshot.text).toBe("に");
+    expect(mounted.handle().getText()).toBe("に");
+  });
+
+  it("holds a programmatic change until the composition commits", async () => {
+    const mounted = mountEditor();
+    await focusEditor(mounted);
+    const session = cdp();
+    await session.send("Input.imeSetComposition", {
+      text: "か",
+      selectionStart: 1,
+      selectionEnd: 1,
+    });
+    await expect.poll(() => shownText(mounted.editor())).toBe("か");
+
+    mounted.handle().replaceText("replaced");
+    expect(shownText(mounted.editor())).toBe("か");
+    await session.send("Input.insertText", { text: "か" });
+
+    await expectText(mounted, "replaced");
+    expect(mounted.recorded.changes).toEqual(["か"]);
+  });
+});
+
+describe("PromptEditor clipboard on the web", () => {
+  it("copies the selection as plain text with its line breaks", async () => {
+    const mounted = mountEditor({ initialText: "first\nsecond" });
+    await focusEditor(mounted);
+    mounted.handle().setSelection({ start: 3, end: 9 });
+
+    const event = clipboardEvent(mounted.editor(), "copy");
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(event.clipboardData?.getData("text/plain")).toBe("st\nsec");
+    expect(mounted.handle().getText()).toBe("first\nsecond");
+  });
+
+  it("cuts the selection as plain text and reports the change", async () => {
+    const mounted = mountEditor({ initialText: "first\nsecond" });
+    await focusEditor(mounted);
+    mounted.handle().setSelection({ start: 3, end: 9 });
+
+    const event = clipboardEvent(mounted.editor(), "cut");
+
+    expect(event.clipboardData?.getData("text/plain")).toBe("st\nsec");
+    await expectText(mounted, "firond");
+    expect(mounted.recorded.changes).toEqual(["firond"]);
+  });
+});
+
+describe("PromptEditor text edges on the web", () => {
+  it("keeps a trailing line break as an empty last line", async () => {
+    const mounted = mountEditor();
+    await focusEditor(mounted);
+
+    await userEvent.keyboard("line{Shift>}{Enter}{/Shift}");
+
+    expect(mounted.handle().getSnapshot()).toEqual({
+      text: "line\n",
+      selection: { start: 5, end: 5 },
+    });
+    await expect.poll(() => mounted.recorded.lines.at(-1)).toBe(2);
+  });
+
+  it("puts the caret after multi-line text the browser inserts", async () => {
+    const mounted = mountEditor();
+    await focusEditor(mounted);
+
+    await userEvent.fill(mounted.editor(), "alpha\nbeta");
+    await userEvent.keyboard("{Shift>}{Enter}{/Shift}x");
+
+    expect(mounted.handle().getSnapshot()).toEqual({
+      text: "alpha\nbeta\nx",
+      selection: { start: 12, end: 12 },
+    });
+  });
+
+  it("inserts multi-line text over the range the browser targets", async () => {
+    const mounted = mountEditor({ initialText: "old\ndraft" });
+    await focusEditor(mounted);
+    const editor = mounted.editor();
+    // The browser names the range it is about to edit before the editor has read the page's
+    // selection, as when a test driver or text service selects everything and inserts at once.
+    const everything = new StaticRange({
+      startContainer: editor,
+      startOffset: 0,
+      endContainer: editor,
+      endOffset: editor.childNodes.length,
+    });
+
+    act(() => {
+      editor.dispatchEvent(
+        new InputEvent("beforeinput", {
+          inputType: "insertText",
+          data: "alpha\nbeta",
+          targetRanges: [everything],
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+
+    expect(mounted.handle().getSnapshot()).toEqual({
+      text: "alpha\nbeta",
+      selection: { start: 10, end: 10 },
+    });
+  });
+
+  it("pastes ten thousand lines as one undo step", async () => {
+    const mounted = mountEditor({ onPaste: (paste) => paste.text });
+    await focusEditor(mounted);
+    const lines = Array.from({ length: 10_000 }, (_, index) => `line ${index}`).join("\n");
+
+    pasteInto(mounted.editor(), { text: lines });
+    expect(mounted.handle().getSnapshot()).toEqual({
+      text: lines,
+      selection: { start: lines.length, end: lines.length },
+    });
+    await userEvent.keyboard(UNDO);
+
+    await expectText(mounted, "");
+  });
+
+  it("keeps an emoji whole at the edges of a replaced selection", async () => {
+    const mounted = mountEditor({ initialText: "a😀b😀c" });
+    await focusEditor(mounted);
+    mounted.handle().setSelection({ start: 3, end: 4 });
+
+    await userEvent.keyboard("x");
+
+    expect(mounted.handle().getSnapshot()).toEqual({
+      text: "a😀x😀c",
+      selection: { start: 4, end: 4 },
+    });
+  });
+
+  it("edits right-to-left text with offsets in text order", async () => {
+    const mounted = mountEditor({ initialText: "שלום" });
+    await focusEditor(mounted);
+
+    await userEvent.keyboard(" עולם");
+
+    expect(mounted.handle().getSnapshot()).toEqual({
+      text: "שלום עולם",
+      selection: { start: 9, end: 9 },
+    });
+  });
+
+  it("measures the place of a character offset", async () => {
+    const mounted = mountEditor({ initialText: "first\nsecond" });
+
+    const start = mounted.handle().getOffsetRect(0);
+    const secondLine = mounted.handle().getOffsetRect(6);
+
+    expect(start).not.toBeNull();
+    expect(secondLine?.y).toBe((start?.y ?? 0) + LINE_HEIGHT);
+  });
+});
