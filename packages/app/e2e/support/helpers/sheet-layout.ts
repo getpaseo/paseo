@@ -1,6 +1,11 @@
 import { expect, type Locator } from "@playwright/test";
 
-export const SHEET_SETTLE_POLL_INTERVALS = [100, 100, 150, 200, 250];
+const SHEET_SETTLE_POLL_INTERVALS = [100, 100, 150, 200, 250] as const;
+
+/** Fresh copy per poll: Playwright's `pollAgainstDeadline` mutates `intervals` via `pop()`/`shift()`. */
+export function sheetSettlePollIntervals(): number[] {
+  return [...SHEET_SETTLE_POLL_INTERVALS];
+}
 
 interface Box {
   x: number;
@@ -37,7 +42,7 @@ export async function waitForSettledPosition(locator: Locator): Promise<void> {
       },
       {
         message: "Expected the sheet to stop moving",
-        intervals: SHEET_SETTLE_POLL_INTERVALS,
+        intervals: sheetSettlePollIntervals(),
       },
     )
     .toBe(true);

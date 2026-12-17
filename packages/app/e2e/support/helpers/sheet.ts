@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { SHEET_SETTLE_POLL_INTERVALS, waitForSettledPosition } from "./sheet-layout";
+import { sheetSettlePollIntervals, waitForSettledPosition } from "./sheet-layout";
 
 /** A sheet tab's body, named after the tab it shows. */
 export function sheet(page: Page, label: string): Locator {
@@ -36,7 +36,7 @@ export async function expectSheetAtSnap(page: Page, label: string): Promise<void
           topAtSnap: top >= snapTop && top <= snapTop + SHEET_INDICATOR_MAX_HEIGHT,
         };
       },
-      { intervals: SHEET_SETTLE_POLL_INTERVALS },
+      { intervals: sheetSettlePollIntervals() },
     )
     .toEqual({ dockedToBottom: true, topAtSnap: true });
   await waitForSettledPosition(header);
