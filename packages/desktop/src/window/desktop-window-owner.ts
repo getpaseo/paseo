@@ -42,19 +42,7 @@ export function createDesktopWindowOwner<TNavigationTarget>(
   port: DesktopWindowOwnerPort<TNavigationTarget>,
 ): DesktopWindowOwner<TNavigationTarget> {
   const pendingProjects = new PendingOpenProjectStore();
-  // Only windows created through this owner (primary and additional) are app
-  // windows. Browser popups and other auxiliary windows report their
-  // webContents to Electron's global window list, but must never receive
-  // deep-link navigation or satisfy restoreWhenActivated.
-  const ownedWebContentsIds = new Set<number>();
   let navigationWindowCreation: Promise<void> | null = null;
-
-  const ownedWindows = (): OwnedDesktopWindow<TNavigationTarget>[] =>
-    port.windows().filter((window) => ownedWebContentsIds.has(window.webContentsId));
-  const focusedOwnedWindow = (): OwnedDesktopWindow<TNavigationTarget> | null => {
-    const focused = port.focusedWindow();
-    return focused && ownedWebContentsIds.has(focused.webContentsId) ? focused : null;
-  };
 
   const open = async (input: {
     initialRoute: string | null;
@@ -65,11 +53,9 @@ export function createDesktopWindowOwner<TNavigationTarget>(
       initialRoute: input.initialRoute,
       restoreWindowState: input.restoreWindowState,
       onCreated: (webContentsId) => {
-        ownedWebContentsIds.add(webContentsId);
         pendingProjects.set(webContentsId, input.pendingProjectPath);
       },
       onClosed: (webContentsId) => {
-        ownedWebContentsIds.delete(webContentsId);
         pendingProjects.delete(webContentsId);
       },
     });
@@ -90,12 +76,14 @@ export function createDesktopWindowOwner<TNavigationTarget>(
       }),
     async openOrFocusNavigation(target, options) {
       const preferred = options?.preferredWindow;
-      const windows = ownedWindows();
+      const windows = port.windows();
       const window =
-        (preferred && ownedWebContentsIds.has(preferred.webContentsId) && !preferred.isDestroyed()
+        (preferred &&
+        windows.some((candidate) => candidate.webContentsId === preferred.webContentsId) &&
+        !preferred.isDestroyed()
           ? preferred
           : null) ??
-        focusedOwnedWindow() ??
+        port.focusedWindow() ??
         windows.find((candidate) => candidate.isVisible()) ??
         windows[0];
       if (!window || window.isDestroyed()) {
@@ -119,7 +107,7 @@ export function createDesktopWindowOwner<TNavigationTarget>(
       if (deliverable) window.sendNavigation(deliverable);
     },
     async restoreWhenActivated() {
-      if (ownedWindows().length === 0) await owner.openPrimary();
+      if (port.windows().length === 0) await owner.openPrimary();
     },
     takePendingProject: (webContentsId) => pendingProjects.take(webContentsId),
   };

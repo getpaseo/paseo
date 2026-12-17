@@ -108,6 +108,7 @@ import {
   type DesktopWindowOwner,
   type OwnedDesktopWindow,
 } from "./window/desktop-window-owner.js";
+import { createOwnedWindowRegistry } from "./window/owned-window-registry.js";
 import { getDesktopSettingsStore } from "./settings/desktop-settings-electron.js";
 import { clampWindowStateToWorkAreas, createWindowStateStore } from "./settings/window-state.js";
 import {
@@ -856,6 +857,10 @@ const browserHostComputerName =
 const desktopOsVersion = resolveDesktopOsVersion();
 const browserHostSessionCode = randomBytes(3).toString("hex").toUpperCase();
 let browserHostWindowNumber = 0;
+const ownedDesktopWindows = createOwnedWindowRegistry<BrowserWindow>({
+  webContentsId: (win) => win.webContents.id,
+  isDestroyed: (win) => win.isDestroyed(),
+});
 
 async function createWindow(
   options: {
@@ -909,6 +914,7 @@ async function createWindow(
   applyDesktopWindowChromeMode({ win: mainWindow, mode: DESKTOP_WINDOW_CHROME_MODE });
 
   const webContentsId = mainWindow.webContents.id;
+  ownedDesktopWindows.add(mainWindow);
   desktopAttachments.registerWindow(webContentsId);
   registerTransportWindow(mainWindow.webContents);
   options.onCreated?.(webContentsId);
@@ -927,6 +933,7 @@ async function createWindow(
     desktopAttachments.unregisterWindow(webContentsId);
   });
   mainWindow.on("closed", () => {
+    ownedDesktopWindows.remove(webContentsId);
     options.onClosed?.(webContentsId);
     internalNavigationInbox.removeWindow(webContentsId);
     desktopAttachments.unregisterWindow(webContentsId);
@@ -1076,11 +1083,10 @@ desktopWindowOwner = createDesktopWindowOwner<PaseoInternalLinkTarget>({
     });
     return ownedDesktopWindow(win);
   },
-  windows: () => BrowserWindow.getAllWindows().map(ownedDesktopWindow),
+  windows: () => ownedDesktopWindows.windows().map(ownedDesktopWindow),
   focusedWindow: () => {
-    const win = BrowserWindow.getFocusedWindow();
-    if (!win) return null;
-    return ownedDesktopWindow(win);
+    const win = ownedDesktopWindows.focused(BrowserWindow.getFocusedWindow());
+    return win ? ownedDesktopWindow(win) : null;
   },
   navigationRoute: buildInternalLinkRoute,
   deliverNavigation: (webContentsId, target) =>

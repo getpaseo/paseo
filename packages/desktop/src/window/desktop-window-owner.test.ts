@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createDesktopWindowOwner, type OwnedDesktopWindow } from "./desktop-window-owner.js";
+import { createOwnedWindowRegistry } from "./owned-window-registry.js";
 
 interface Target {
   id: string;
@@ -9,20 +10,25 @@ function harness() {
   const windows: OwnedDesktopWindow<Target>[] = [];
   const launches: Array<{ initialRoute: string | null; restoreWindowState: boolean }> = [];
   const sent: Array<{ webContentsId: number; target: Target }> = [];
+  const closedHandlers = new Map<number, (webContentsId: number) => void>();
+  const registry = createOwnedWindowRegistry<OwnedDesktopWindow<Target>>({
+    webContentsId: (window) => window.webContentsId,
+    isDestroyed: (window) => window.isDestroyed(),
+  });
   let nextId = 1;
   let focused: OwnedDesktopWindow<Target> | null = null;
-  let closeWindow = (_id: number) => {};
+  const makeWindow = (webContentsId: number): OwnedDesktopWindow<Target> => ({
+    webContentsId,
+    isDestroyed: () => false,
+    isVisible: () => true,
+    isMinimized: () => false,
+    restore: () => {},
+    show: () => {},
+    focus: () => {},
+    sendNavigation: (target) => sent.push({ webContentsId, target }),
+  });
   const addUnownedWindow = (webContentsId: number): OwnedDesktopWindow<Target> => {
-    const window: OwnedDesktopWindow<Target> = {
-      webContentsId,
-      isDestroyed: () => false,
-      isVisible: () => true,
-      isMinimized: () => false,
-      restore: () => {},
-      show: () => {},
-      focus: () => {},
-      sendNavigation: (target) => sent.push({ webContentsId, target }),
-    };
+    const window = makeWindow(webContentsId);
     windows.push(window);
     return window;
   };
@@ -33,23 +39,15 @@ function harness() {
         restoreWindowState: input.restoreWindowState,
       });
       const id = nextId++;
-      closeWindow = input.onClosed;
-      const window: OwnedDesktopWindow<Target> = {
-        webContentsId: id,
-        isDestroyed: () => false,
-        isVisible: () => true,
-        isMinimized: () => false,
-        restore: () => {},
-        show: () => {},
-        focus: () => {},
-        sendNavigation: (target) => sent.push({ webContentsId: id, target }),
-      };
+      const window = makeWindow(id);
       windows.push(window);
+      registry.add(window);
+      closedHandlers.set(id, input.onClosed);
       input.onCreated(id);
       return window;
     },
-    windows: () => windows,
-    focusedWindow: () => focused,
+    windows: () => registry.windows(),
+    focusedWindow: () => registry.focused(focused),
     navigationRoute: (target) => `/agent/${target.id}`,
     deliverNavigation: (_id, target) => target,
   });
@@ -62,7 +60,10 @@ function harness() {
     setFocused: (window: OwnedDesktopWindow<Target>) => {
       focused = window;
     },
-    close: (id: number) => closeWindow(id),
+    close: (id: number) => {
+      registry.remove(id);
+      closedHandlers.get(id)?.(id);
+    },
   };
 }
 
@@ -98,6 +99,17 @@ describe("desktop window owner", () => {
     expect(h.sent).toEqual([{ webContentsId: 2, target: { id: "agent-9" } }]);
   });
 
+  it("accepts a preferred window wrapper matching an owned webContentsId", async () => {
+    const h = harness();
+    await h.owner.openPrimary();
+    await h.owner.openAdditional();
+    h.setFocused(h.windows[0]);
+
+    const preferredWrapper = { ...h.windows[1] };
+    await h.owner.openOrFocusNavigation({ id: "agent-10" }, { preferredWindow: preferredWrapper });
+    expect(h.sent).toEqual([{ webContentsId: 2, target: { id: "agent-10" } }]);
+  });
+
   it("removes pending routing state when a window closes", async () => {
     const h = harness();
     await h.owner.openAdditional({ pendingProjectPath: "/project/a" });
@@ -120,10 +132,8 @@ describe("desktop window owner", () => {
   it("ignores a visible popup when falling back to the first navigation target", async () => {
     const h = harness();
     await h.owner.openPrimary();
-    // Put an unowned popup first in the port's window list; it is visible and
-    // unfocused, but the fallback must still choose the first app-owned window.
-    h.addUnownedWindow(99);
-    h.windows.unshift(h.windows.pop()!);
+    const popup = h.addUnownedWindow(99);
+    h.setFocused(popup);
 
     await h.owner.openOrFocusNavigation({ id: "agent-2" });
 
