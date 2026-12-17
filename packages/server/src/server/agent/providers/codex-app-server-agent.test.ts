@@ -8346,6 +8346,33 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test.each([
+    { info: { httpConnectionFailed: { httpStatusCode: 503 } }, code: "httpConnectionFailed" },
+    { info: "serverOverloaded", code: "serverOverloaded" },
+    { info: null, code: undefined },
+    { info: {}, code: undefined },
+    { info: { one: 1, two: 2 }, code: undefined },
+  ])(
+    "forwards only the failure variant of $info as the turn_failed code",
+    async ({ info, code }) => {
+      const { appServer, session, terminalEvent } = await startCompactionTurnTest();
+
+      try {
+        appServer.completeTurn({
+          status: "failed",
+          error: { message: "Request failed.", codexErrorInfo: info },
+        });
+        const event = await terminalEvent;
+
+        expect(event).toMatchObject({ type: "turn_failed", error: "Request failed." });
+        expect((event as Extract<AgentStreamEvent, { type: "turn_failed" }>).code).toBe(code);
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
   test("emits and dedupes Codex thread/compacted notifications", async () => {
     const session = createSession();
     session.activeForegroundTurnId = null;
