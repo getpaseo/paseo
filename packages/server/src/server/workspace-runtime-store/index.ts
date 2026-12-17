@@ -3,7 +3,7 @@ import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
 
 export interface WorkspaceRuntimeStore {
   get(cwd: string): WorkspaceGitRuntimeSnapshot | null;
-  set(snapshot: WorkspaceGitRuntimeSnapshot): void;
+  set(snapshot: WorkspaceGitRuntimeSnapshot, options?: { clearStale?: boolean }): void;
   /**
    * Marks the cached snapshot for `cwd` as stale so the next observing session re-hydrates it
    * without erasing the last-known branch/PR shown in the sidebar while re-fetching.
@@ -20,10 +20,12 @@ export function createWorkspaceRuntimeStore(): WorkspaceRuntimeStore {
     get(cwd) {
       return snapshots.get(resolve(cwd)) ?? null;
     },
-    set(snapshot) {
+    set(snapshot, options) {
       const normalized = resolve(snapshot.cwd);
       snapshots.set(normalized, snapshot);
-      staleCwds.delete(normalized);
+      if (options?.clearStale !== false) {
+        staleCwds.delete(normalized);
+      }
     },
     markStale(cwd) {
       staleCwds.add(resolve(cwd));

@@ -123,6 +123,12 @@ function createWorkspaceRuntimeSnapshot(
   };
 }
 
+interface WorkspaceSubscription {
+  params: { cwd: string };
+  listener: WorkspaceGitListener;
+  unsubscribe: ReturnType<typeof vi.fn>;
+}
+
 function createSessionForWorkspaceGitWatchTests(options?: {
   onBranchChanged?: (
     workspaceId: string,
@@ -170,30 +176,14 @@ function createSessionForWorkspaceGitWatchTests(options?: {
     scheduleRefreshForCwd: ReturnType<typeof vi.fn>;
     dispose: ReturnType<typeof vi.fn>;
   };
-  subscriptions: Array<{
-    params: { cwd: string };
-    listener: WorkspaceGitListener;
-    unsubscribe: ReturnType<typeof vi.fn>;
-  }>;
-  forgeSubscriptions: Array<{
-    params: { cwd: string };
-    listener: WorkspaceGitListener;
-    unsubscribe: ReturnType<typeof vi.fn>;
-  }>;
+  subscriptions: WorkspaceSubscription[];
+  forgeSubscriptions: WorkspaceSubscription[];
 } {
   const emitted: Array<{ type: string; payload: unknown }> = [];
   const projects = new Map<string, ReturnType<typeof createPersistedProjectRecord>>();
   const workspaces = new Map<string, ReturnType<typeof createPersistedWorkspaceRecord>>();
-  const subscriptions: Array<{
-    params: { cwd: string };
-    listener: WorkspaceGitListener;
-    unsubscribe: ReturnType<typeof vi.fn>;
-  }> = [];
-  const forgeSubscriptions: Array<{
-    params: { cwd: string };
-    listener: WorkspaceGitListener;
-    unsubscribe: ReturnType<typeof vi.fn>;
-  }> = [];
+  const subscriptions: WorkspaceSubscription[] = [];
+  const forgeSubscriptions: WorkspaceSubscription[] = [];
   const logger = {
     child: () => logger,
     trace: vi.fn(),

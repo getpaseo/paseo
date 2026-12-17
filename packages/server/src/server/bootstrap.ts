@@ -1097,7 +1097,9 @@ async function assemblePaseoDaemon({
     },
   });
   const workspaceRuntimeStore = createWorkspaceRuntimeStore();
-  workspaceGitService.onSnapshotUpdated((snapshot) => workspaceRuntimeStore.set(snapshot));
+  workspaceGitService.onSnapshotUpdated((snapshot, meta) =>
+    workspaceRuntimeStore.set(snapshot, { clearStale: meta?.refreshed !== false }),
+  );
   workspaceGitService.onSnapshotInvalidated((cwd) => workspaceRuntimeStore.markStale(cwd));
   workspaceRegistry.subscribeToMutations(async (mutation) => {
     if (mutation.kind === "remove" && mutation.workspace) {

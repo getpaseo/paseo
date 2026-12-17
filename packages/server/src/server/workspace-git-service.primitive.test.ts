@@ -3062,7 +3062,9 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
       getPullRequestStatus,
     });
     const runtimeStore = createWorkspaceRuntimeStore();
-    service.onSnapshotUpdated((snapshot) => runtimeStore.set(snapshot));
+    service.onSnapshotUpdated((snapshot, meta) =>
+      runtimeStore.set(snapshot, { clearStale: meta?.refreshed !== false }),
+    );
     service.onSnapshotInvalidated((cwd) => runtimeStore.markStale(cwd));
 
     // Hydrate while connected (no PR yet), then disconnect and let orphan target release.
@@ -3106,6 +3108,81 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     service.markUnwatchedStateStale(REPO_CWD);
     expect(runtimeStore.isStale(REPO_CWD)).toBe(true);
 
+    await service.dispose();
+  });
+
+  test("Forge-only polls and invalidated in-flight refreshes do not clear runtimeStore staleness", async () => {
+    const firstGitDeferred = createDeferred<CheckoutSnapshotFacts>();
+    const secondGitDeferred = createDeferred<CheckoutSnapshotFacts>();
+    const openPr = createPullRequestStatusResult().status!;
+    const mergedPr = { ...openPr, state: "merged" as const, isMerged: true };
+    const getCheckoutSnapshotFacts = vi
+      .fn<(cwd: string) => Promise<CheckoutSnapshotFacts>>()
+      .mockResolvedValueOnce(createCheckoutFacts(REPO_CWD, { currentBranch: "feature" }))
+      .mockImplementationOnce(() => firstGitDeferred.promise)
+      .mockImplementationOnce(() => secondGitDeferred.promise);
+    const getPullRequestStatus = vi.fn<() => Promise<PullRequestStatusResult>>().mockResolvedValue({
+      featuresEnabled: true,
+      authState: "authenticated",
+      status: openPr,
+    });
+
+    let onPollStatus: ((status: PullRequestStatusResult["status"]) => void) | null = null;
+    const github = {
+      ...createGitHubServiceStub(),
+      retainCurrentPullRequestStatusPoll: vi.fn((input) => {
+        onPollStatus = input.onStatus ?? null;
+        return { unsubscribe: vi.fn() };
+      }),
+    };
+
+    const service = createService({
+      github,
+      getCheckoutSnapshotFacts,
+      getPullRequestStatus,
+    });
+    const runtimeStore = createWorkspaceRuntimeStore();
+    service.onSnapshotUpdated((snapshot, meta) =>
+      runtimeStore.set(snapshot, { clearStale: meta?.refreshed !== false }),
+    );
+    service.onSnapshotInvalidated((cwd) => runtimeStore.markStale(cwd));
+
+    // Initial hydration and switch to Mode 2 (Forge-only).
+    await service.getSnapshot(REPO_CWD, { includeForge: true, priority: "background" });
+    const forgeSub = service.observeForge({ cwd: REPO_CWD }, () => {});
+    await flushPromises();
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(false);
+
+    // Unwatched invalidation happens while Forge-only polling is active.
+    service.markUnwatchedStateStale(REPO_CWD);
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(true);
+
+    // A Forge-only poll emission updates the displayed PR without clearing staleness.
+    expect(onPollStatus).not.toBeNull();
+    onPollStatus!(mergedPr);
+    expect(runtimeStore.get(REPO_CWD)?.forge.pullRequest?.isMerged).toBe(true);
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(true);
+
+    // Start a refresh, then invalidate again before it finishes -> stale in-flight read must not clear staleness.
+    const staleInFlight = service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      force: true,
+      reason: "test-force",
+    });
+    await flushPromises();
+    service.markUnwatchedStateStale(REPO_CWD);
+    firstGitDeferred.resolve(createCheckoutFacts(REPO_CWD, { currentBranch: "feature" }));
+    await staleInFlight;
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(true);
+
+    // A fresh post-invalidation refresh clears staleness even when snapshot fields match.
+    const freshRefresh = service.getSnapshot(REPO_CWD, { includeForge: true });
+    await flushPromises();
+    secondGitDeferred.resolve(createCheckoutFacts(REPO_CWD, { currentBranch: "feature" }));
+    await freshRefresh;
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(false);
+
+    forgeSub.unsubscribe();
     await service.dispose();
   });
 });

@@ -405,7 +405,13 @@ export interface WorkspaceGitServiceMetrics {
 }
 
 export type WorkspaceGitListener = (snapshot: WorkspaceGitRuntimeSnapshot) => void;
-export type WorkspaceGitSnapshotUpdatedListener = (snapshot: WorkspaceGitRuntimeSnapshot) => void;
+export type WorkspaceGitSnapshotUpdatedListener = (
+  snapshot: WorkspaceGitRuntimeSnapshot,
+  meta?: {
+    /** False when only Forge metadata updated, Git/Forge wasn't both loaded, or the refresh was invalidated mid-flight. */
+    refreshed?: boolean;
+  },
+) => void;
 
 export interface WorkspaceGitSubscription {
   unsubscribe: () => void;
@@ -661,6 +667,7 @@ type WorkspaceGitRefreshState =
       promise: Promise<WorkspaceGitRuntimeSnapshot>;
       request: WorkspaceGitRefreshRequest;
       queued: WorkspaceGitRefreshRequest | null;
+      invalidated?: boolean;
     };
 
 interface WorkspaceGitServiceDependencies {
@@ -1306,11 +1313,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (request.force || target.folderMissing) {
       return null;
     }
+    const canServeUnwatchedSnapshot =
+      target.latestSnapshot !== null && !this.hasLiveGitSnapshot(target);
     if (
-      target.latestSnapshot &&
-      !this.hasLiveGitSnapshot(target) &&
+      canServeUnwatchedSnapshot &&
       this.snapshotSatisfiesForgeRequirement(
-        target.latestSnapshot,
+        target.latestSnapshot!,
         target.latestForgeLoadedAtMs !== null,
         request,
       )
@@ -1359,7 +1367,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   ): boolean {
     return (
       !request.force &&
-      target.latestSnapshot !== null &&
+      this.hasLiveGitSnapshot(target) &&
       target.latestFacts?.isGit === true &&
       this.needsInitialForgeHydration(target, request)
     );
@@ -1713,6 +1721,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target && !target.closed) {
       target.latestGitLoadedAtMs = null;
       target.latestForgeLoadedAtMs = null;
+      target.latestFingerprint = null;
+      if (target.refreshState.status === "in-flight") {
+        target.refreshState.invalidated = true;
+      }
     }
     this.notifySnapshotInvalidated(normalizedCwd);
   }
@@ -4649,6 +4661,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       ) {
         this.rememberSnapshot(target, target.latestSnapshot, {
           forceEmit: true,
+          refreshed: false,
         });
       }
       try {
@@ -4708,6 +4721,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       request = state.queued;
       state.queued = null;
       state.request = request;
+      state.invalidated = false;
     }
 
     if (failure) {
@@ -5023,7 +5037,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       };
     }
     if (forgeWebChanged || needsForgeId) {
-      this.rememberSnapshot(target, this.combineSnapshot(target), { forceEmit: false });
+      this.rememberSnapshot(target, this.combineSnapshot(target), {
+        forceEmit: false,
+        refreshed: false,
+      });
     }
     this.queueForgeWebReferenceLookupIfDue(target);
   }
@@ -5106,13 +5123,14 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     // self-managed GitLab hosts correctly instead of falling back to "github".
     // Preserve the last known PR across transient lookup errors on the same remote
     // so a temporary CLI timeout does not erase a known open PR or stop Forge polling.
-    const pullRequest =
+    const shouldPreservePreviousPullRequest =
       forgeSnapshot.error !== null &&
       forgeSnapshot.pullRequest === null &&
       !remoteChangedSinceLastForge &&
-      target.latestForge?.forge === resolution.forge
-        ? target.latestForge.pullRequest
-        : forgeSnapshot.pullRequest;
+      target.latestForge?.forge === resolution.forge;
+    const pullRequest = shouldPreservePreviousPullRequest
+      ? target.latestForge!.pullRequest
+      : forgeSnapshot.pullRequest;
     target.latestForge = { ...forgeSnapshot, pullRequest, forge: resolution.forge };
     // Publish the host with the snapshot; the parent lookup finishes in the background. Read the
     // previous entry after the wait: a lookup for the old entry may have completed meanwhile.
@@ -5260,7 +5278,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         return;
       }
       target.latestForgeWeb = next;
-      this.rememberSnapshot(target, this.combineSnapshot(target), { forceEmit: false });
+      this.rememberSnapshot(target, this.combineSnapshot(target), {
+        forceEmit: false,
+        refreshed: false,
+      });
     } finally {
       if (target.forgeWebLookupEntry === entry) {
         target.forgeWebLookupEntry = null;
@@ -5302,7 +5323,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private rememberSnapshot(
     target: WorkspaceGitTarget,
     snapshot: WorkspaceGitRuntimeSnapshot,
-    options?: { forceEmit?: boolean },
+    options?: { forceEmit?: boolean; refreshed?: boolean },
   ): void {
     if (target.folderMissing) {
       return;
@@ -5311,6 +5332,17 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       this.retainSnapshot(target, snapshot);
       return;
     }
+    const invalidatedInFlight =
+      target.refreshState.status === "in-flight" && target.refreshState.invalidated === true;
+    if (invalidatedInFlight) {
+      target.latestGitLoadedAtMs = null;
+      target.latestForgeLoadedAtMs = null;
+    }
+    const refreshed =
+      options?.refreshed !== false &&
+      !invalidatedInFlight &&
+      target.latestGitLoadedAtMs !== null &&
+      target.latestForgeLoadedAtMs !== null;
     target.latestSnapshot = snapshot;
     target.retainedSnapshot = null;
     this.retainedSnapshots.delete(target.cwd);
@@ -5322,10 +5354,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (fingerprintMatches && !options?.forceEmit) {
       return;
     }
-    target.latestFingerprint = fingerprint;
+    target.latestFingerprint = invalidatedInFlight ? null : fingerprint;
     for (const listener of this.snapshotUpdatedListeners) {
       try {
-        listener(snapshot);
+        listener(snapshot, { refreshed });
       } catch (error) {
         this.logger.warn(
           { err: error, cwd: snapshot.cwd },

@@ -33,6 +33,12 @@ test("markStale flags a cwd for re-hydration without erasing the displayed snaps
   expect(store.isStale(resolve(cwd))).toBe(true);
   expect(store.get(cwd)).toBe(snapshot);
 
+  // A Forge-only poll update (`clearStale: false`) updates the displayed snapshot without clearing staleness.
+  const forgeOnlyUpdate = createNoGitWorkspaceRuntimeSnapshot(cwd);
+  store.set(forgeOnlyUpdate, { clearStale: false });
+  expect(store.isStale(cwd)).toBe(true);
+  expect(store.get(cwd)).toBe(forgeOnlyUpdate);
+
   const refreshed = createNoGitWorkspaceRuntimeSnapshot(cwd);
   store.set(refreshed);
   expect(store.isStale(cwd)).toBe(false);

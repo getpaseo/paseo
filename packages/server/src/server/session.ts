@@ -145,7 +145,11 @@ import {
 } from "../utils/managed-workspace.js";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import { applyRecordPatch } from "./record-patch.js";
-import type { WorkspaceGitRuntimeSnapshot, WorkspaceGitService } from "./workspace-git-service.js";
+import type {
+  WorkspaceGitRuntimeSnapshot,
+  WorkspaceGitService,
+  WorkspaceGitSnapshotOptions,
+} from "./workspace-git-service.js";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
 import {
   CLIENT_SHUTDOWN_RPC_REASON,
@@ -1387,20 +1391,22 @@ export class Session {
       },
       getRuntimeSnapshot: (cwd) => this.workspaceRuntimeStore.get(cwd),
       isRuntimeSnapshotStale: (cwd) => this.workspaceRuntimeStore.isStale(cwd),
-      refreshWorkspaceSnapshot: (cwd, refreshOptions) =>
-        refreshOptions?.force
-          ? this.workspaceGitService.getSnapshot(cwd, {
+      refreshWorkspaceSnapshot: (cwd, refreshOptions) => {
+        const snapshotOptions: WorkspaceGitSnapshotOptions = refreshOptions?.force
+          ? {
               includeForge: true,
               force: true,
               afterInFlight: true,
               priority: "background",
               reason: "live-watch-exit-hydration",
-            })
-          : this.workspaceGitService.getSnapshot(cwd, {
+            }
+          : {
               includeForge: true,
               priority: "background",
               reason: "ambient-hydration",
-            }),
+            };
+        return this.workspaceGitService.getSnapshot(cwd, snapshotOptions);
+      },
       onOneShotSnapshot: async (cwd) => {
         await this.emitWorkspaceUpdateForCwd(cwd);
       },

@@ -76,7 +76,7 @@ export interface WorkspaceObservationCoordinatorDeps {
   resolveLiveAgentTarget: (agentId: string) => WorkspaceTargetRef | null;
   resolveStoredAgentTarget: (agentId: string) => Promise<WorkspaceTargetRef | null>;
   getRuntimeSnapshot: (cwd: string) => WorkspaceGitRuntimeSnapshot | null;
-  isRuntimeSnapshotStale?: (cwd: string) => boolean;
+  isRuntimeSnapshotStale: (cwd: string) => boolean;
   refreshWorkspaceSnapshot: (
     cwd: string,
     options?: { force?: boolean },
@@ -260,8 +260,7 @@ export function createWorkspaceObservationCoordinator(
     concurrency: oneShotRefreshConcurrency,
     refresh: (cwd) => {
       const force =
-        Boolean(cwdStateByCwd.get(cwd)?.needsForcedRefresh) ||
-        deps.isRuntimeSnapshotStale?.(cwd) === true;
+        Boolean(cwdStateByCwd.get(cwd)?.needsForcedRefresh) || deps.isRuntimeSnapshotStale(cwd);
       return deps.refreshWorkspaceSnapshot(cwd, force ? { force: true } : undefined);
     },
     onSuccess: async (cwd, snapshot) => {
@@ -269,9 +268,11 @@ export function createWorkspaceObservationCoordinator(
         return;
       }
       const state = getOrCreateCwdState(cwd);
-      state.needsForcedRefresh = false;
       const hydrated = isSnapshotHydrated(snapshot);
       if (hydrated) {
+        // Only clear `needsForcedRefresh` once an authoritative hydrated read succeeds so a
+        // retry after a failed live-watch exit flush still passes `{ force: true }`.
+        state.needsForcedRefresh = false;
         clearCwdRetryTracking(cwd);
         state.emittedSharedSnapshot = snapshot;
       } else {
@@ -303,8 +304,6 @@ export function createWorkspaceObservationCoordinator(
       if (disposed) {
         return;
       }
-      const state = getOrCreateCwdState(cwd);
-      state.needsForcedRefresh = false;
       recordAmbientRefreshFailure(cwd);
       deps.logger.warn({ err: error, cwd }, "Failed to run one-shot workspace git refresh");
     },
@@ -378,7 +377,7 @@ export function createWorkspaceObservationCoordinator(
   function applyRuntimeStateToCandidate(candidate: ReconcileCandidate, nowMs: number): void {
     const resolvedCwd = resolve(candidate.workspaceDirectory);
     const runtimeSnapshot = deps.getRuntimeSnapshot(resolvedCwd);
-    const stale = deps.isRuntimeSnapshotStale?.(resolvedCwd) === true;
+    const stale = deps.isRuntimeSnapshotStale(resolvedCwd);
     const hydrated = !stale && isSnapshotHydrated(runtimeSnapshot);
     if (hydrated) {
       clearCwdRetryTracking(resolvedCwd);
@@ -388,7 +387,7 @@ export function createWorkspaceObservationCoordinator(
     candidate.hasOpenPullRequest =
       hasOpenPullRequest(runtimeSnapshot) || (!hydrated && cwdState?.lastOpenPr === true);
     candidate.hasHydratedSnapshot = hydrated || suppressed;
-    candidate.needsForcedRefresh = Boolean(cwdState?.needsForcedRefresh) || (stale && !suppressed);
+    candidate.needsForcedRefresh = !suppressed && (Boolean(cwdState?.needsForcedRefresh) || stale);
   }
 
   async function buildCandidates(nowMs: number): Promise<ReconcileCandidate[]> {
@@ -493,7 +492,7 @@ export function createWorkspaceObservationCoordinator(
       if (
         excludedCwds.has(resolvedCwd) ||
         emittedThisPass.has(resolvedCwd) ||
-        deps.isRuntimeSnapshotStale?.(resolvedCwd) === true
+        deps.isRuntimeSnapshotStale(resolvedCwd)
       ) {
         continue;
       }
@@ -788,7 +787,7 @@ export function createWorkspaceObservationCoordinator(
         return;
       }
       const normalizedCwd = resolve(cwd);
-      if (isSnapshotHydrated(snapshot) && deps.isRuntimeSnapshotStale?.(normalizedCwd) !== true) {
+      if (isSnapshotHydrated(snapshot) && !deps.isRuntimeSnapshotStale(normalizedCwd)) {
         clearCwdRetryTracking(normalizedCwd);
       }
       const nextOpenPr = hasOpenPullRequest(snapshot);

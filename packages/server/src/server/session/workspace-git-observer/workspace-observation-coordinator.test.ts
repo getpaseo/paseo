@@ -121,6 +121,11 @@ interface CoordinatorHarnessOptions {
   ) => Promise<WorkspaceGitRuntimeSnapshot>;
 }
 
+interface RefreshCallRecord {
+  cwd: string;
+  force: boolean;
+}
+
 function createHarness(options?: CoordinatorHarnessOptions) {
   const registered: string[] = [];
   const unsubscribed: string[] = [];
@@ -129,7 +134,7 @@ function createHarness(options?: CoordinatorHarnessOptions) {
   const liveListeners = new Map<string, (snapshot: WorkspaceGitRuntimeSnapshot) => void>();
   const forgeListeners = new Map<string, (snapshot: WorkspaceGitRuntimeSnapshot) => void>();
   const refreshedCwds: string[] = [];
-  const refreshCalls: Array<{ cwd: string; force: boolean }> = [];
+  const refreshCalls: RefreshCallRecord[] = [];
   const emittedOneShotCwds: string[] = [];
   const warnings: unknown[][] = [];
   const runtimeStore = options?.runtimeStore ?? createWorkspaceRuntimeStore();
@@ -962,7 +967,10 @@ describe("createWorkspaceObservationCoordinator", () => {
     }
   });
 
-  test("transient timeout during live-watch exit flush does not tear down active Mode 2 Forge polling for a known open PR", async () => {
+  test("transient timeout during live-watch exit flush preserves active Mode 2 Forge polling and keeps force: true on retry", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW_MS);
+
     const openPrCwd = resolve("/repo/exit-flush-timeout");
     const openPrSnapshot = makeSnapshot(openPrCwd, {
       forge: {
@@ -987,7 +995,9 @@ describe("createWorkspaceObservationCoordinator", () => {
       },
     });
 
+    const attempts = [erroredSnapshot, openPrSnapshot];
     const h = createHarness({
+      transientRetryDelaysMs: [30_000, 120_000],
       descriptors: [makeDescriptor("ws-open", openPrCwd)],
       statusByWorkspaceId: new Map<string, WorkspaceObservationStatusSnapshot>([
         [
@@ -1001,7 +1011,7 @@ describe("createWorkspaceObservationCoordinator", () => {
           },
         ],
       ]),
-      refreshWorkspaceSnapshot: async () => erroredSnapshot,
+      refreshWorkspaceSnapshot: async () => attempts.shift() ?? openPrSnapshot,
     });
 
     try {
@@ -1017,14 +1027,21 @@ describe("createWorkspaceObservationCoordinator", () => {
         lastUserMessageAt: isoAt(NOW_MS),
       });
       await h.coordinator.reconcileNow();
-      await vi.waitFor(() => expect(h.refreshCalls).toHaveLength(1));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(h.refreshCalls).toEqual([{ cwd: openPrCwd, force: true }]);
 
       // Mode 2 Forge polling MUST remain active despite the transient timeout.
       expect(h.coordinator.isObservingGitCwd(openPrCwd)).toBe(false);
       expect(h.coordinator.isObservingForgeCwd(openPrCwd)).toBe(true);
       expect(h.forgeUnsubscribed).toEqual([]);
 
-      await h.coordinator.reconcileNow();
+      // Retry after 30s backoff must STILL pass `{ force: true }` until a hydrated read succeeds.
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(h.refreshCalls).toEqual([
+        { cwd: openPrCwd, force: true },
+        { cwd: openPrCwd, force: true },
+      ]);
       expect(h.coordinator.isObservingForgeCwd(openPrCwd)).toBe(true);
     } finally {
       h.coordinator.dispose();
@@ -1048,22 +1065,31 @@ describe("createWorkspaceObservationCoordinator", () => {
 
     let callsA = 0;
     let callsB = 0;
+    const handlersByCwd = new Map<string, () => Promise<WorkspaceGitRuntimeSnapshot>>([
+      [
+        cwdA,
+        async () => {
+          callsA += 1;
+          if (callsA === 1) return erroredA;
+          throw new Error("git directory removed");
+        },
+      ],
+      [
+        cwdB,
+        async () => {
+          callsB += 1;
+          return callsB === 1 ? deferredB.promise : okB;
+        },
+      ],
+    ]);
     const h = createHarness({
       transientRetryDelaysMs: [30_000, 120_000],
       descriptors: [
         makeDescriptor("ws-a", cwdA, { updatedAt: isoAt(NOW_MS - HOUR_MS) }),
         makeDescriptor("ws-b", cwdB, { updatedAt: isoAt(NOW_MS - 2 * HOUR_MS) }),
       ],
-      refreshWorkspaceSnapshot: async (cwd) => {
-        if (cwd === cwdA) {
-          callsA += 1;
-          if (callsA === 1) return erroredA;
-          throw new Error("git directory removed");
-        }
-        callsB += 1;
-        if (callsB === 1) return deferredB.promise;
-        return okB;
-      },
+      refreshWorkspaceSnapshot: (cwd) =>
+        handlersByCwd.get(cwd)?.() ?? Promise.resolve(makeSnapshot(cwd)),
     });
 
     try {
@@ -1189,6 +1215,33 @@ describe("createWorkspaceObservationCoordinator", () => {
     let outageAttempts = 0;
     let thrownAttempts = 0;
     let unauthAttempts = 0;
+    const handlersByCwd = new Map<string, () => Promise<WorkspaceGitRuntimeSnapshot>>([
+      [
+        outageCwd,
+        async () => {
+          outageAttempts += 1;
+          // Fail attempts 1, 2, 3, and 4 -> recover on attempt 5 (after capped 300s steady interval!).
+          return outageAttempts < 5 ? erroredSnapshot : recoveredSnapshot;
+        },
+      ],
+      [
+        thrownCwd,
+        async () => {
+          thrownAttempts += 1;
+          if (thrownAttempts < 4) {
+            throw new Error("transient spawn failure");
+          }
+          return makeSnapshot(thrownCwd);
+        },
+      ],
+      [
+        unauthCwd,
+        async () => {
+          unauthAttempts += 1;
+          return unauthSnapshot;
+        },
+      ],
+    ]);
     const h = createHarness({
       oneShotRefreshConcurrency: 3,
       transientRetryDelaysMs: [30_000, 120_000, 300_000],
@@ -1197,22 +1250,8 @@ describe("createWorkspaceObservationCoordinator", () => {
         makeDescriptor("ws-thrown", thrownCwd, { updatedAt: isoAt(NOW_MS - 2 * HOUR_MS) }),
         makeDescriptor("ws-unauth", unauthCwd, { updatedAt: isoAt(NOW_MS - 3 * HOUR_MS) }),
       ],
-      refreshWorkspaceSnapshot: async (cwd) => {
-        if (cwd === outageCwd) {
-          outageAttempts += 1;
-          // Fail attempts 1, 2, 3, and 4 -> recover on attempt 5 (after capped 300s steady interval!).
-          return outageAttempts < 5 ? erroredSnapshot : recoveredSnapshot;
-        }
-        if (cwd === thrownCwd) {
-          thrownAttempts += 1;
-          if (thrownAttempts < 4) {
-            throw new Error("transient spawn failure");
-          }
-          return makeSnapshot(thrownCwd);
-        }
-        unauthAttempts += 1;
-        return unauthSnapshot;
-      },
+      refreshWorkspaceSnapshot: (cwd) =>
+        handlersByCwd.get(cwd)?.() ?? Promise.resolve(makeSnapshot(cwd)),
     });
 
     try {
