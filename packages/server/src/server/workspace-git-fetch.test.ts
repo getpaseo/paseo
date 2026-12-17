@@ -609,7 +609,97 @@ describe("fetchWorkspaceGitRemote against a real remote", () => {
       await expectObjectStoreClean(clone);
     });
   });
+
+  test("warm no-op fetch with memoized objectsDir executes 1 git spawn and still detects subsequent remote updates accurately", async () => {
+    await withLocalRemote(async ({ clone, work, git, run }) => {
+      // Cold fetch resolves objectsDir and warms knownRefs.
+      const coldResult = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, run);
+      expect(coldResult.error).toBeNull();
+      expect(coldResult.objectsDir).toBeTruthy();
+
+      // Warm no-op fetch: 1 git spawn total (`fetch --dry-run --porcelain`), 0 for-each-ref, 0 rev-parse.
+      const noOpCommands: string[][] = [];
+      const noOpPhases: Array<"before" | "after"> = [];
+      const countingRun: RunGitCommand = (args, opts) => {
+        noOpCommands.push(args);
+        return run(args, opts);
+      };
+      const noOpResult = await fetchWorkspaceGitRemote(
+        clone,
+        {
+          onRefSnapshot(phase) {
+            noOpPhases.push(phase);
+          },
+        },
+        countingRun,
+        {
+          objectsDir: coldResult.objectsDir,
+          skipRefSnapshotsWhenNoOp: true,
+        },
+      );
+      expect(noOpResult.error).toBeNull();
+      expect(noOpResult.changes).toEqual([]);
+      expect(noOpResult.nonRemoteRefsChanged).toBe(false);
+      expect(noOpPhases).toEqual([]);
+      expect(noOpCommands.map(gitSubcommand)).toEqual(["fetch"]);
+
+      // Make a local commit on clone (must NOT be misclassified as nonRemoteRefsChanged on the next remote update).
+      await writeFile(join(clone, "local-only.txt"), "local\n");
+      git(clone, ["add", "local-only.txt"]);
+      git(clone, ["commit", "-m", "local commit"]);
+
+      // Advance origin/main on the remote, then run another warm fetch with memoized objectsDir.
+      const beforeOriginMain = git(clone, ["rev-parse", "refs/remotes/origin/main"]);
+      await writeFile(join(work, "remote-advance.txt"), "remote\n");
+      git(work, ["add", "remote-advance.txt"]);
+      git(work, ["commit", "-m", "remote advance"]);
+      git(work, ["push", "origin", "main"]);
+      const expectedAfterOriginMain = git(work, ["rev-parse", "HEAD"]);
+
+      const updateCommands: string[][] = [];
+      const updatePhases: Array<"before" | "after"> = [];
+      const updateRun: RunGitCommand = (args, opts) => {
+        updateCommands.push(args);
+        return run(args, opts);
+      };
+      const updateResult = await fetchWorkspaceGitRemote(
+        clone,
+        {
+          onRefSnapshot(phase) {
+            updatePhases.push(phase);
+          },
+        },
+        updateRun,
+        {
+          objectsDir: coldResult.objectsDir,
+          skipRefSnapshotsWhenNoOp: true,
+        },
+      );
+      expect(updateResult.error).toBeNull();
+      expect(updateResult.nonRemoteRefsChanged).toBe(false);
+      expect(updateResult.changes).toContainEqual({
+        kind: "moved",
+        ref: "origin/main",
+        beforeOid: beforeOriginMain,
+        afterOid: expectedAfterOriginMain,
+      });
+      expect(updatePhases).toEqual(["before", "after"]);
+      // Skipped rev-parse --git-path objects, captured exact before/after snapshots around publishRefs.
+      const updateSubcommands = updateCommands.map(gitSubcommand);
+      expect(updateSubcommands).not.toContain("rev-parse");
+      expect(countGitSubcommand(updateSubcommands, "for-each-ref")).toBe(2);
+      await expectObjectStoreClean(clone);
+    });
+  });
 });
+
+function countGitSubcommand(subcommands: readonly (string | undefined)[], target: string): number {
+  let count = 0;
+  for (const cmd of subcommands) {
+    if (cmd === target) count += 1;
+  }
+  return count;
+}
 
 function gitSubcommand(args: readonly string[]): string | undefined {
   let index = 0;

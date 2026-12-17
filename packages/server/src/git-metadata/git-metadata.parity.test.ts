@@ -1709,4 +1709,326 @@ describe("git-metadata parity matrix", () => {
       expect(after?.refs.has("refs/heads/unwatched-branch")).toBe(true);
     });
   });
+
+  describe("readMergeBase memoization & commit-graph immutability guards", () => {
+    it("matches real git merge-base for diverged branches, fast-forwards, disjoint histories, and headOid === baseOid (0 spawns)", async () => {
+      const repoDir = join(tempDir, "merge-base-parity");
+      const { headOid: baseOid } = initCommitRepo(repoDir, "main");
+      git(repoDir, "checkout", "-b", "feature/diverged");
+      writeFileSync(join(repoDir, "feature.txt"), "feature\n");
+      git(repoDir, "add", "feature.txt");
+      git(repoDir, "commit", "-m", "feature commit");
+      const featureOid = git(repoDir, "rev-parse", "HEAD").trim();
+
+      git(repoDir, "checkout", "main");
+      writeFileSync(join(repoDir, "main.txt"), "main\n");
+      git(repoDir, "add", "main.txt");
+      git(repoDir, "commit", "-m", "main advance");
+      const advancedMainOid = git(repoDir, "rev-parse", "HEAD").trim();
+
+      // Create an orphan branch for disjoint history parity.
+      git(repoDir, "checkout", "--orphan", "orphan-branch");
+      git(repoDir, "rm", "-rf", ".");
+      writeFileSync(join(repoDir, "orphan.txt"), "orphan\n");
+      git(repoDir, "add", "orphan.txt");
+      git(repoDir, "commit", "-m", "orphan commit");
+      const orphanOid = git(repoDir, "rev-parse", "HEAD").trim();
+      git(repoDir, "checkout", "feature/diverged");
+
+      const reader = createGitMetadataReader();
+      const dirs = requireDefined(
+        await reader.readTopology(repoDir, { runGit: runGitCommand }),
+        "dirs",
+      );
+
+      // 1. Same OID short-circuit: 0 spawns, exact OID returned (normalized lowercase).
+      const sameOidSpawns: string[][] = [];
+      const trackingRunGit: RunGitCommand = (args, opts) => {
+        sameOidSpawns.push(args);
+        return runGitCommand(args, opts);
+      };
+      expect(
+        await reader.readMergeBase(repoDir, dirs, featureOid.toUpperCase(), featureOid, {
+          runGit: trackingRunGit,
+        }),
+      ).toBe(featureOid);
+      expect(sameOidSpawns).toEqual([]);
+
+      // Invalid / empty OIDs must never short-circuit or spawn git.
+      expect(
+        await reader.readMergeBase(repoDir, dirs, "", "", { runGit: trackingRunGit }),
+      ).toBeNull();
+      expect(
+        await reader.readMergeBase(repoDir, dirs, "not-an-oid", "not-an-oid", {
+          runGit: trackingRunGit,
+        }),
+      ).toBeNull();
+      expect(sameOidSpawns).toEqual([]);
+
+      // 2. Diverged branches: 1 cold spawn, 0 warm spawns, matches real `git merge-base`.
+      const expectedDiverged = git(repoDir, "merge-base", featureOid, advancedMainOid).trim();
+      expect(expectedDiverged).toBe(baseOid);
+      const divergedSpawns: string[][] = [];
+      const divergedRunGit: RunGitCommand = (args, opts) => {
+        divergedSpawns.push(args);
+        return runGitCommand(args, opts);
+      };
+      expect(
+        await reader.readMergeBase(repoDir, dirs, featureOid, advancedMainOid, {
+          runGit: divergedRunGit,
+        }),
+      ).toBe(expectedDiverged);
+      expect(divergedSpawns).toHaveLength(1);
+
+      // Repeated warm read executes 0 spawns.
+      expect(
+        await reader.readMergeBase(repoDir, dirs, featureOid, advancedMainOid, {
+          runGit: divergedRunGit,
+        }),
+      ).toBe(expectedDiverged);
+      expect(divergedSpawns).toHaveLength(1);
+
+      // 3. Fast-forward ancestry matches real `git merge-base`.
+      expect(
+        await reader.readMergeBase(repoDir, dirs, advancedMainOid, baseOid, {
+          runGit: runGitCommand,
+        }),
+      ).toBe(git(repoDir, "merge-base", advancedMainOid, baseOid).trim());
+
+      // 4. Disjoint histories return null without poisoning cache.
+      expect(
+        await reader.readMergeBase(repoDir, dirs, featureOid, orphanOid, {
+          runGit: runGitCommand,
+        }),
+      ).toBeNull();
+
+      // 5. Concurrent cold reads coalesce to a single `git merge-base` spawn.
+      reader.invalidateRepo(dirs.commonDir, "all");
+      const coalescedSpawns: string[][] = [];
+      const coalescedRunGit: RunGitCommand = (args, opts) => {
+        coalescedSpawns.push(args);
+        return runGitCommand(args, opts);
+      };
+      const [first, second, third] = await Promise.all([
+        reader.readMergeBase(repoDir, dirs, featureOid, advancedMainOid, {
+          runGit: coalescedRunGit,
+        }),
+        reader.readMergeBase(repoDir, dirs, featureOid, advancedMainOid, {
+          runGit: coalescedRunGit,
+        }),
+        reader.readMergeBase(repoDir, dirs, featureOid, advancedMainOid, {
+          runGit: coalescedRunGit,
+        }),
+      ]);
+      expect(first).toBe(baseOid);
+      expect(second).toBe(baseOid);
+      expect(third).toBe(baseOid);
+      expect(coalescedSpawns).toHaveLength(1);
+    });
+
+    it("shares cached merge-base across linked worktrees and evicts on invalidateRepo('all') and clear()", async () => {
+      const repoDir = join(tempDir, "merge-base-shared-wt");
+      const { headOid: baseOid } = initCommitRepo(repoDir, "main");
+      const wtDir = join(tempDir, "merge-base-shared-wt2");
+      git(repoDir, "worktree", "add", "-b", "feature/wt2", wtDir, "main");
+      writeFileSync(join(wtDir, "wt2.txt"), "wt2\n");
+      git(wtDir, "add", "wt2.txt");
+      git(wtDir, "commit", "-m", "wt2 commit");
+      const wtOid = git(wtDir, "rev-parse", "HEAD").trim();
+
+      const reader = createGitMetadataReader();
+      const [mainDirs, wtDirs] = await readTopologiesOrThrow(reader, [repoDir, wtDir]);
+
+      const spawns: string[][] = [];
+      const trackingRunGit: RunGitCommand = (args, opts) => {
+        spawns.push(args);
+        return runGitCommand(args, opts);
+      };
+
+      expect(
+        await reader.readMergeBase(wtDir, wtDirs!, wtOid, baseOid, { runGit: trackingRunGit }),
+      ).toBe(baseOid);
+      expect(spawns).toHaveLength(1);
+
+      // Reading the same commit pair via the primary checkout hits the shared commonDir cache.
+      expect(
+        await reader.readMergeBase(repoDir, mainDirs!, wtOid, baseOid, { runGit: trackingRunGit }),
+      ).toBe(baseOid);
+      expect(spawns).toHaveLength(1);
+
+      // invalidateRepo("all") evicts the entry.
+      reader.invalidateRepo(mainDirs!.commonDir, "all");
+      expect(
+        await reader.readMergeBase(wtDir, wtDirs!, wtOid, baseOid, { runGit: trackingRunGit }),
+      ).toBe(baseOid);
+      expect(spawns).toHaveLength(2);
+
+      // clear() evicts the entry.
+      reader.clear();
+      expect(
+        await reader.readMergeBase(wtDir, wtDirs!, wtOid, baseOid, { runGit: trackingRunGit }),
+      ).toBe(baseOid);
+      expect(spawns).toHaveLength(3);
+    });
+
+    it("immediately bypasses merge-base cache when loose or packed refs/replace/ exists", async () => {
+      const repoDir = join(tempDir, "merge-base-replace-guard");
+      const { headOid: c1 } = initCommitRepo(repoDir, "main");
+      writeFileSync(join(repoDir, "main.txt"), "c2\n");
+      git(repoDir, "add", "main.txt");
+      git(repoDir, "commit", "-m", "c2");
+      const c2 = git(repoDir, "rev-parse", "HEAD").trim();
+
+      git(repoDir, "checkout", "-b", "feat", c1);
+      writeFileSync(join(repoDir, "feat.txt"), "c3\n");
+      git(repoDir, "add", "feat.txt");
+      git(repoDir, "commit", "-m", "c3");
+      const c3 = git(repoDir, "rev-parse", "HEAD").trim();
+
+      const reader = createGitMetadataReader();
+      const dirs = requireDefined(
+        await reader.readTopology(repoDir, { runGit: runGitCommand }),
+        "dirs",
+      );
+
+      // Warm cache before replace ref exists: merge-base(c3, c2) === c1.
+      const spawns: string[][] = [];
+      const trackingRunGit: RunGitCommand = (args, opts) => {
+        spawns.push(args);
+        return runGitCommand(args, opts);
+      };
+      expect(await reader.readMergeBase(repoDir, dirs, c3, c2, { runGit: trackingRunGit })).toBe(
+        c1,
+      );
+      expect(await reader.readMergeBase(repoDir, dirs, c3, c2, { runGit: trackingRunGit })).toBe(
+        c1,
+      );
+      expect(spawns).toHaveLength(1);
+
+      // Add a loose replace ref re-parenting c3 onto c2 -> merge-base(c3, c2) becomes c2 immediately!
+      git(repoDir, "replace", "--graft", c3, c2);
+      expect(await reader.readMergeBase(repoDir, dirs, c3, c2, { runGit: trackingRunGit })).toBe(
+        c2,
+      );
+      expect(spawns).toHaveLength(2);
+
+      // Pack refs and remove loose refs/replace dir so replace ref lives ONLY in packed-refs.
+      git(repoDir, "pack-refs", "--all");
+      rmSync(join(dirs.commonDir, "refs", "replace"), { recursive: true, force: true });
+      expect(await reader.readMergeBase(repoDir, dirs, c3, c2, { runGit: trackingRunGit })).toBe(
+        c2,
+      );
+      expect(spawns).toHaveLength(3);
+      // Still uncached while packed replace ref exists.
+      expect(await reader.readMergeBase(repoDir, dirs, c3, c2, { runGit: trackingRunGit })).toBe(
+        c2,
+      );
+      expect(spawns).toHaveLength(4);
+    });
+
+    it("bypasses merge-base cache when grafts, shallow, reftable, or relocating env vars are present", async () => {
+      const repoDir = join(tempDir, "merge-base-graft-shallow");
+      const { headOid: c1 } = initCommitRepo(repoDir, "main");
+      writeFileSync(join(repoDir, "two.txt"), "two\n");
+      git(repoDir, "add", "two.txt");
+      git(repoDir, "commit", "-m", "c2");
+      const c2 = git(repoDir, "rev-parse", "HEAD").trim();
+
+      const reader = createGitMetadataReader();
+      const dirs = requireDefined(
+        await reader.readTopology(repoDir, { runGit: runGitCommand }),
+        "dirs",
+      );
+
+      // Warm cache first.
+      const spawns: string[][] = [];
+      const trackingRunGit: RunGitCommand = (args, opts) => {
+        spawns.push(args);
+        return runGitCommand(args, opts);
+      };
+      expect(await reader.readMergeBase(repoDir, dirs, c2, c1, { runGit: trackingRunGit })).toBe(
+        c1,
+      );
+      expect(spawns).toHaveLength(1);
+
+      // 1. `<commonDir>/info/grafts` immediately disables caching (grafting c2 as root breaks ancestry to c1).
+      const graftsPath = join(dirs.commonDir, "info", "grafts");
+      mkdirSync(join(dirs.commonDir, "info"), { recursive: true });
+      writeFileSync(graftsPath, `${c2}\n`);
+      expect(
+        await reader.readMergeBase(repoDir, dirs, c2, c1, { runGit: trackingRunGit }),
+      ).toBeNull();
+      expect(spawns).toHaveLength(2);
+      rmSync(graftsPath, { force: true });
+
+      // 2. `<commonDir>/shallow` immediately disables caching.
+      const shallowPath = join(dirs.commonDir, "shallow");
+      writeFileSync(shallowPath, `${c2}\n`);
+      expect(
+        await reader.readMergeBase(repoDir, dirs, c2, c1, { runGit: trackingRunGit }),
+      ).toBeNull();
+      expect(spawns).toHaveLength(3);
+      rmSync(shallowPath, { force: true });
+
+      // 3. Relocating env var (`GIT_GRAFT_FILE` / `GIT_SHALLOW_FILE`) disables caching.
+      const envReader = createGitMetadataReader({
+        env: { ...process.env, GIT_GRAFT_FILE: join(tempDir, "custom-grafts") },
+      });
+      const envSpawns: string[][] = [];
+      const envTrackingRunGit: RunGitCommand = (args, opts) => {
+        envSpawns.push(args);
+        return runGitCommand(args, opts);
+      };
+      expect(
+        await envReader.readMergeBase(repoDir, dirs, c2, c1, { runGit: envTrackingRunGit }),
+      ).toBe(c1);
+      expect(
+        await envReader.readMergeBase(repoDir, dirs, c2, c1, { runGit: envTrackingRunGit }),
+      ).toBe(c1);
+      expect(envSpawns).toHaveLength(2);
+
+      // 4. Reftable repository falls through to `git merge-base` without caching.
+      const reftableDir = join(tempDir, "merge-base-reftable");
+      mkdirSync(reftableDir, { recursive: true });
+      let supportsReftable = true;
+      try {
+        git(reftableDir, "init", "--ref-format=reftable", "-b", "main");
+      } catch {
+        supportsReftable = false;
+      }
+      if (supportsReftable) {
+        git(reftableDir, "config", "user.email", "test@test.com");
+        git(reftableDir, "config", "user.name", "Test");
+        writeFileSync(join(reftableDir, "a.txt"), "1\n");
+        git(reftableDir, "add", "a.txt");
+        git(reftableDir, "commit", "-m", "r1");
+        const r1 = git(reftableDir, "rev-parse", "HEAD").trim();
+        writeFileSync(join(reftableDir, "b.txt"), "2\n");
+        git(reftableDir, "add", "b.txt");
+        git(reftableDir, "commit", "-m", "r2");
+        const r2 = git(reftableDir, "rev-parse", "HEAD").trim();
+
+        const reftableDirs = requireDefined(
+          await reader.readTopology(reftableDir, { runGit: runGitCommand }),
+          "reftableDirs",
+        );
+        const reftableSpawns: string[][] = [];
+        const reftableRunGit: RunGitCommand = (args, opts) => {
+          reftableSpawns.push(args);
+          return runGitCommand(args, opts);
+        };
+        expect(
+          await reader.readMergeBase(reftableDir, reftableDirs, r2, r1, {
+            runGit: reftableRunGit,
+          }),
+        ).toBe(r1);
+        expect(
+          await reader.readMergeBase(reftableDir, reftableDirs, r2, r1, {
+            runGit: reftableRunGit,
+          }),
+        ).toBe(r1);
+        expect(reftableSpawns).toHaveLength(2);
+      }
+    });
+  });
 });

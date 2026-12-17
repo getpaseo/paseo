@@ -25,6 +25,23 @@ export interface QuarantinedGitFetchOptions {
   timeout?: number;
   reflogMessage?: string;
   run?: RunGitCommand;
+  /** Pre-resolved live object directory (`git rev-parse --git-path objects`), avoiding a spawn on repeated fetches. */
+  objectsDir?: string;
+  /**
+   * Called right before promoting staged objects / publishing refs whenever the fetch will
+   * mutate refs. Never called on a Git >= 2.41 empty `--dry-run --porcelain` no-op or a
+   * transfer that fails before ref publication.
+   */
+  beforePublishRefs?: () => Promise<void> | void;
+}
+
+export interface QuarantinedGitFetchResult {
+  readonly objectsDir: string;
+  /**
+   * True when Git >= 2.41 `--dry-run --porcelain` ran cleanly with zero planned updates,
+   * deletes, or rejections so no objects were promoted and no refs were modified.
+   */
+  readonly noOp: boolean;
 }
 
 export interface QuarantinedGitFetchDeps {
@@ -104,30 +121,52 @@ interface RefTransaction extends RefChanges {
 export async function runQuarantinedGitFetch(
   options: QuarantinedGitFetchOptions,
   deps: QuarantinedGitFetchDeps = {},
-): Promise<void> {
+): Promise<QuarantinedGitFetchResult> {
   const run = options.run ?? runGitCommand;
-  const objectsDir = await resolveObjectsDir({ options, run });
   const nsId = await readHostNsId();
-  await sweepAbandonedStageDirs({ objectsDir, nsId });
-
-  const stageDir = await mkdtemp(
-    join(objectsDir, `${STAGE_PREFIX}${nsId}-${process.pid}-${INSTANCE_ID}-`),
-  );
+  const { objectsDir, stageDir } = await prepareStageDir({ options, run, nsId });
   activeStageDirs.add(stageDir);
   try {
     const version = await (deps.readGitVersion ?? readGitVersion)();
     const staged: StagedFetch = { options, run, objectsDir, stageDir };
     if (isGitVersionAtLeast(version, [2, 41])) {
-      await fetchWithPorcelainPlan(staged);
-    } else {
-      await fetchWithLiveRefUpdate(staged);
+      return await fetchWithPorcelainPlan(staged);
     }
+    return await fetchWithLiveRefUpdate(staged);
   } finally {
     await rm(stageDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(
       () => {},
     );
     activeStageDirs.delete(stageDir);
   }
+}
+
+async function prepareStageDir(input: {
+  options: QuarantinedGitFetchOptions;
+  run: RunGitCommand;
+  nsId: string;
+}): Promise<{ objectsDir: string; stageDir: string }> {
+  const { options, run, nsId } = input;
+  const createInObjectsDir = async (objectsDir: string): Promise<string> => {
+    await sweepAbandonedStageDirs({ objectsDir, nsId });
+    return mkdtemp(join(objectsDir, `${STAGE_PREFIX}${nsId}-${process.pid}-${INSTANCE_ID}-`));
+  };
+
+  if (options.objectsDir !== undefined) {
+    try {
+      const stageDir = await createInObjectsDir(options.objectsDir);
+      return { objectsDir: options.objectsDir, stageDir };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        throw error;
+      }
+    }
+  }
+
+  const objectsDir = await resolveObjectsDir({ options, run });
+  const stageDir = await createInObjectsDir(objectsDir);
+  return { objectsDir, stageDir };
 }
 
 async function resolveObjectsDir({ options, run }: GitInvocation): Promise<string> {
@@ -174,7 +213,7 @@ function quoteAlternateEntry(path: string): string {
 
 // Git >= 2.41: `--dry-run --porcelain` downloads the objects and prints the ref updates it
 // would make, so the transfer happens once and the refs are applied locally afterwards.
-async function fetchWithPorcelainPlan(staged: StagedFetch): Promise<void> {
+async function fetchWithPorcelainPlan(staged: StagedFetch): Promise<QuarantinedGitFetchResult> {
   const { options, run, objectsDir, stageDir } = staged;
   const result = await run(fetchArgs({ options, mode: ["--dry-run", "--porcelain"] }), {
     cwd: options.cwd,
@@ -192,6 +231,15 @@ async function fetchWithPorcelainPlan(staged: StagedFetch): Promise<void> {
   if (result.exitCode === 1 && plan.rejected.length === 0) {
     throw fetchFailure(result);
   }
+  if (plan.updates.length === 0 && plan.deletes.length === 0) {
+    if (result.exitCode === 1) {
+      throw new Error(
+        `Git fetch rejected ref updates: ${plan.rejected.join(", ")}${stderrSuffix(result.stderr)}`,
+      );
+    }
+    return { objectsDir, noOp: true };
+  }
+  await options.beforePublishRefs?.();
   if (plan.updates.length > 0) {
     await promoteStagedObjects({ stageDir, objectsDir });
   }
@@ -201,11 +249,12 @@ async function fetchWithPorcelainPlan(staged: StagedFetch): Promise<void> {
       `Git fetch rejected ref updates: ${plan.rejected.join(", ")}${stderrSuffix(result.stderr)}`,
     );
   }
+  return { objectsDir, noOp: false };
 }
 
 // Git < 2.41 has no machine-readable plan. Stage the transfer, promote it, then let a live
 // fetch update refs; it finds every object locally and downloads nothing.
-async function fetchWithLiveRefUpdate(staged: StagedFetch): Promise<void> {
+async function fetchWithLiveRefUpdate(staged: StagedFetch): Promise<QuarantinedGitFetchResult> {
   const { options, run, objectsDir, stageDir } = staged;
   const result = await run(fetchArgs({ options, mode: ["--dry-run"] }), {
     cwd: options.cwd,
@@ -220,12 +269,14 @@ async function fetchWithLiveRefUpdate(staged: StagedFetch): Promise<void> {
   if (result.exitCode === 1 && !REJECTED_REF_ROW.test(result.stderr)) {
     throw fetchFailure(result);
   }
+  await options.beforePublishRefs?.();
   await promoteStagedObjects({ stageDir, objectsDir });
   await run(fetchArgs({ options, mode: [] }), {
     cwd: options.cwd,
     timeout: options.timeout,
     envOverlay: options.envOverlay,
   });
+  return { objectsDir, noOp: false };
 }
 
 function fetchFailure(result: GitCommandResult): Error {

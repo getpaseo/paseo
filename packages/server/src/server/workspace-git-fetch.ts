@@ -109,11 +109,24 @@ async function findLinuxSessionBusSocket(
   return null;
 }
 
+export interface WorkspaceGitFetchOptions extends BackgroundFetchEnvOptions {
+  /** Pre-resolved `<commonDir>/objects` directory memoized on `RepoGitTarget`. */
+  objectsDir?: string;
+  /**
+   * When true, `RepoGitTarget.knownRefs` is already warm, so a no-op quarantined fetch
+   * (`git fetch --dry-run --porcelain` with an empty plan) skips both `before` and `after`
+   * `for-each-ref` snapshots. Any non-empty plan still captures both snapshots around ref
+   * publication.
+   */
+  skipRefSnapshotsWhenNoOp?: boolean;
+}
+
 export interface WorkspaceGitFetchResult {
   changes: WorkspaceGitRemoteRefChange[] | null;
   nonRemoteRefsChanged?: boolean;
   remoteRefs?: ReadonlySet<string>;
   allRefs?: ReadonlyMap<string, string>;
+  objectsDir?: string;
   error: unknown | null;
 }
 
@@ -130,39 +143,72 @@ export async function fetchWorkspaceGitRemote(
   cwd: string,
   observer: WorkspaceGitFetchObserver,
   run: RunGitCommand = runGitCommand,
-  envOptions?: BackgroundFetchEnvOptions,
+  options?: WorkspaceGitFetchOptions,
 ): Promise<WorkspaceGitFetchResult> {
+  const skipRefSnapshotsWhenNoOp = options?.skipRefSnapshotsWhenNoOp === true;
   let before: Map<string, string> | null = null;
   let after: Map<string, string> | null = null;
+  let resolvedObjectsDir: string | undefined;
   let error: unknown | null = null;
-  try {
-    before = await readWorkspaceGitRefs(cwd, run);
-    observer.onRefSnapshot("before");
-  } catch (caught) {
-    error = caught;
+  let didAttemptPublish = false;
+
+  const captureBeforeSnapshot = async (): Promise<void> => {
+    try {
+      before = await readWorkspaceGitRefs(cwd, run);
+      observer.onRefSnapshot("before");
+    } catch (caught) {
+      error = caught;
+    }
+  };
+
+  if (!skipRefSnapshotsWhenNoOp) {
+    await captureBeforeSnapshot();
   }
+
   try {
-    await runQuarantinedGitFetch({
+    const fetchResult = await runQuarantinedGitFetch({
       cwd,
       remote: "origin",
       prune: true,
       // Terminal prompting and graphical credential prompting have separate controls.
       // Keep cached credentials available, but never start a login or D-Bus autolaunch from a passive fetch.
-      envOverlay: await buildBackgroundFetchEnvOverlay(envOptions),
+      envOverlay: await buildBackgroundFetchEnvOverlay(options),
       timeout: 120_000,
       reflogMessage: "fetch origin --prune (paseo background fetch)",
       run,
+      objectsDir: options?.objectsDir,
+      beforePublishRefs: skipRefSnapshotsWhenNoOp
+        ? async () => {
+            didAttemptPublish = true;
+            await captureBeforeSnapshot();
+          }
+        : undefined,
     });
+    resolvedObjectsDir = fetchResult.objectsDir;
   } catch (caught) {
     error ??= caught;
   }
+
+  if (skipRefSnapshotsWhenNoOp && !didAttemptPublish) {
+    return {
+      changes: [],
+      nonRemoteRefsChanged: false,
+      ...(resolvedObjectsDir ? { objectsDir: resolvedObjectsDir } : {}),
+      error,
+    };
+  }
+
   try {
     after = await readWorkspaceGitRefs(cwd, run);
   } catch (caught) {
     error ??= caught;
   }
   if (!before || !after) {
-    return { changes: null, error };
+    return {
+      changes: null,
+      ...(resolvedObjectsDir ? { objectsDir: resolvedObjectsDir } : {}),
+      error,
+    };
   }
   const diff = diffWorkspaceGitRefs(before, after);
   const result = {
@@ -170,6 +216,7 @@ export async function fetchWorkspaceGitRemote(
     nonRemoteRefsChanged: diff.nonRemoteRefsChanged,
     remoteRefs: collectWorkspaceGitRemoteRefs(after),
     allRefs: after,
+    ...(resolvedObjectsDir ? { objectsDir: resolvedObjectsDir } : {}),
     error,
   } satisfies WorkspaceGitFetchResult;
   observer.onRefSnapshot("after");

@@ -1001,4 +1001,260 @@ describe("Checkout Git spawn budgets", () => {
     const warmMetrics = stopGitCommandMetrics();
     expect(warmMetrics.commands).toEqual([]);
   }, 20_000);
+
+  it("short-circuits rev-list, merge-base, and diff --shortstat on a clean checkout at base (headOid === comparisonBaseOid)", async () => {
+    const { repoDir } = initTrackedRepo(tempDir, "phase4-clean-at-base");
+    const created = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "clean-at-base",
+      source: { kind: "branch-off", baseBranch: "main", branchName: "feature/clean-at-base" },
+      paseoHome,
+    });
+    const metadataReader = createGitMetadataReader({ paseoHome });
+
+    // Warm topology/config/refs via primary checkout first so sibling worktree starts warm.
+    await getCheckoutSnapshotFacts(repoDir, { paseoHome, metadataReader });
+
+    startGitCommandMetrics();
+    const facts = await getCheckoutSnapshotFacts(created.worktreePath, {
+      paseoHome,
+      metadataReader,
+    });
+    const status = await getCheckoutStatus(created.worktreePath, {
+      paseoHome,
+      metadataReader,
+      facts,
+    });
+    const shortstat = await getCheckoutShortstat(
+      created.worktreePath,
+      { paseoHome, metadataReader, facts },
+      {
+        force: true,
+        isDirty: status.isGit ? status.isDirty : undefined,
+        hasUntracked: facts.isGit ? facts.worktreeStatus?.hasUntracked : undefined,
+      },
+    );
+    const cleanAtBaseMetrics = stopGitCommandMetrics();
+
+    expect(status).toMatchObject({
+      isGit: true,
+      currentBranch: "feature/clean-at-base",
+      isDirty: false,
+      aheadBehind: { ahead: 0, behind: 0 },
+    });
+    expect(shortstat).toBeNull();
+    expect(cleanAtBaseMetrics.commands.filter((c) => c.args[0] === "rev-list")).toHaveLength(0);
+    expect(cleanAtBaseMetrics.commands.filter((c) => c.args[0] === "merge-base")).toHaveLength(0);
+    expect(cleanAtBaseMetrics.commands.filter((c) => c.args[0] === "diff")).toHaveLength(0);
+    expect(cleanAtBaseMetrics.commands.filter((c) => c.args[0] === "ls-files")).toHaveLength(0);
+
+    // Editing a tracked file on the same-OID branch must still run diff --shortstat and report exact additions/deletions.
+    writeFileSync(join(created.worktreePath, "README.md"), "edited\nline2\n");
+    startGitCommandMetrics();
+    const dirtyWorktree = await getCheckoutWorktreeState(created.worktreePath, {
+      paseoHome,
+      metadataReader,
+      facts,
+    });
+    const dirtyMetrics = stopGitCommandMetrics();
+    expect(dirtyWorktree).toEqual({ isDirty: true, diffStat: { additions: 2, deletions: 1 } });
+    expect(dirtyMetrics.commands.filter((c) => c.args[0] === "merge-base")).toHaveLength(0);
+    expect(dirtyMetrics.commands.filter((c) => c.args[0] === "ls-files")).toHaveLength(0);
+    expect(dirtyMetrics.commands.length).toBeLessThanOrEqual(2);
+  });
+
+  it("reuses mergeBaseOid on warm working-tree edits (<= 2 spawns tracked-only, <= 3 with untracked)", async () => {
+    const { repoDir } = initTrackedRepo(tempDir, "phase4-worktree-edit");
+    git(repoDir, "checkout", "-b", "feature/diverged-edit");
+    writeFileSync(join(repoDir, "committed.txt"), "c1\nc2\n");
+    git(repoDir, "add", "committed.txt");
+    git(repoDir, "commit", "-m", "committed feature");
+
+    const metadataReader = createGitMetadataReader({ paseoHome });
+    const facts = await getCheckoutSnapshotFacts(repoDir, { paseoHome, metadataReader });
+    let resolvedMergeBaseOid: string | null = null;
+    await getCheckoutShortstat(
+      repoDir,
+      { paseoHome, metadataReader, facts },
+      {
+        force: true,
+        isDirty: false,
+        hasUntracked: false,
+        onMergeBaseResolved: (oid) => {
+          resolvedMergeBaseOid = oid;
+        },
+      },
+    );
+    expect(resolvedMergeBaseOid).toBeTruthy();
+
+    // Warm tracked-only edit: 0 merge-base, 0 ls-files, <= 2 spawns (`status` + `diff`).
+    writeFileSync(join(repoDir, "committed.txt"), "c1\nc2\nc3\n");
+    startGitCommandMetrics();
+    const trackedEdit = await getCheckoutWorktreeState(repoDir, {
+      paseoHome,
+      metadataReader,
+      facts,
+      knownMergeBaseOid: resolvedMergeBaseOid,
+    });
+    const trackedMetrics = stopGitCommandMetrics();
+    expect(trackedEdit).toEqual({ isDirty: true, diffStat: { additions: 3, deletions: 0 } });
+    expect(trackedMetrics.commands.filter((c) => c.args[0] === "merge-base")).toHaveLength(0);
+    expect(trackedMetrics.commands.filter((c) => c.args[0] === "ls-files")).toHaveLength(0);
+    expect(trackedMetrics.commands.length).toBeLessThanOrEqual(2);
+
+    // Warm edit with untracked file: 0 merge-base, <= 3 spawns (`status` + `diff` + `ls-files`).
+    writeFileSync(join(repoDir, "untracked.txt"), "u1\nu2\n");
+    startGitCommandMetrics();
+    const untrackedEdit = await getCheckoutWorktreeState(repoDir, {
+      paseoHome,
+      metadataReader,
+      facts,
+      knownMergeBaseOid: resolvedMergeBaseOid,
+    });
+    const untrackedMetrics = stopGitCommandMetrics();
+    expect(untrackedEdit).toEqual({ isDirty: true, diffStat: { additions: 5, deletions: 0 } });
+    expect(untrackedMetrics.commands.filter((c) => c.args[0] === "merge-base")).toHaveLength(0);
+    expect(untrackedMetrics.commands.filter((c) => c.args[0] === "ls-files")).toHaveLength(1);
+    expect(untrackedMetrics.commands.length).toBeLessThanOrEqual(3);
+  });
+
+  it("cuts warm no-op background fetch to 1 spawn and origin/main FF narrow refresh to <= 2 spawns per worktree in WorkspaceGitService", async () => {
+    const { repoDir, remoteDir } = initTrackedRepo(tempDir, "phase4-bg-fetch");
+    // Real cloned repos already have `refs/remotes/origin/HEAD`; set it before starting observation
+    // so the initial cold fetch warms `knownRefs` without creating `origin/HEAD` mid-test.
+    git(repoDir, "remote", "set-head", "origin", "main");
+    const wt = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "ff-feature",
+      source: { kind: "branch-off", baseBranch: "main", branchName: "feature/ff-feature" },
+      paseoHome,
+    });
+    writeFileSync(join(wt.worktreePath, "feat.txt"), "f1\nf2\n");
+    git(wt.worktreePath, "add", "feat.txt");
+    git(wt.worktreePath, "commit", "-m", "feature work");
+
+    let scheduledFetchCallback: (() => void) | null = null;
+    const observer = createFileObserver();
+    const service = new WorkspaceGitServiceImpl({
+      paseoHome,
+      logger: pino({ level: "silent" }),
+      fileObserver: observer,
+      deps: {
+        scheduleRepoFetch: (callback) => {
+          scheduledFetchCallback = callback;
+          return setTimeout(() => {}, 60 * 60 * 1000);
+        },
+      },
+    });
+    cleanups.push(async () => {
+      await service.dispose();
+      await observer.close();
+    });
+
+    const triggerScheduledFetch = async (): Promise<void> => {
+      await vi.waitFor(
+        () => {
+          expect(scheduledFetchCallback).not.toBeNull();
+          expect(service.getMetrics().fetchInFlightCount).toBe(0);
+        },
+        { timeout: 10_000, interval: 10 },
+      );
+      const runFetch = scheduledFetchCallback!;
+      scheduledFetchCallback = null;
+      runFetch();
+      await vi.waitFor(
+        () => {
+          expect(scheduledFetchCallback).not.toBeNull();
+          expect(service.getMetrics().fetchInFlightCount).toBe(0);
+          expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
+          expect(service.getMetrics().workspaceRefreshQueuedCount).toBe(0);
+        },
+        { timeout: 10_000, interval: 10 },
+      );
+    };
+
+    let latestEmittedGit: {
+      isGit: boolean;
+      currentBranch?: string | null;
+      aheadBehind?: { ahead: number; behind: number } | null;
+      diffStat?: { additions: number; deletions: number } | null;
+    } | null = null;
+    const subscription = service.registerWorkspace({ cwd: wt.worktreePath }, (snapshot) => {
+      if (snapshot.git.isGit) {
+        latestEmittedGit = snapshot.git;
+      }
+    });
+    cleanups.push(() => subscription.unsubscribe());
+    await vi.waitFor(() => expect(latestEmittedGit?.isGit).toBe(true), {
+      timeout: 10_000,
+      interval: 10,
+    });
+    await waitForObservationReady(service, 1);
+    await vi.waitFor(() => expect(scheduledFetchCallback).not.toBeNull(), {
+      timeout: 10_000,
+      interval: 10,
+    });
+
+    // 1. Warm no-op background fetch: exactly 1 git spawn (`fetch --dry-run --porcelain`).
+    startGitCommandMetrics();
+    await triggerScheduledFetch();
+    await waitForGitCommandMetricsIdle({ quietMs: 300, timeoutMs: 10_000 });
+    const noOpMetrics = stopGitCommandMetrics();
+
+    expect(noOpMetrics.submissions).toHaveLength(1);
+    expect(noOpMetrics.submissions[0]?.args).toContain("fetch");
+    expect(noOpMetrics.submissions.filter((c) => c.args[0] === "for-each-ref")).toHaveLength(0);
+    expect(noOpMetrics.submissions.filter((c) => c.args[0] === "rev-parse")).toHaveLength(0);
+
+    // 2. Push a new commit to remote `main`, then run background fetch:
+    //    `origin/main` fast-forwards -> narrow refresh executes <= 2 worktree spawns (no `diff`, no `ls-files`)
+    //    and accurately updates aheadBehind while preserving diffStat.
+    const remoteClone = join(tempDir, "phase4-remote-pusher");
+    git(tempDir, "clone", remoteDir, remoteClone);
+    git(remoteClone, "config", "user.email", "test@test.com");
+    git(remoteClone, "config", "user.name", "Test");
+    writeFileSync(join(remoteClone, "upstream.txt"), "u1\n");
+    git(remoteClone, "add", "upstream.txt");
+    git(remoteClone, "commit", "-m", "upstream advance");
+    git(remoteClone, "push", "origin", "main");
+
+    startGitCommandMetrics();
+    await triggerScheduledFetch();
+    await vi.waitFor(
+      () => {
+        expect(latestEmittedGit).toMatchObject({
+          isGit: true,
+          currentBranch: "feature/ff-feature",
+          aheadBehind: { ahead: 1, behind: 1 },
+          diffStat: { additions: 2, deletions: 0 },
+        });
+      },
+      { timeout: 10_000, interval: 20 },
+    );
+    await waitForGitCommandMetricsIdle({ quietMs: 300, timeoutMs: 10_000 });
+    const ffMetrics = stopGitCommandMetrics();
+
+    // Narrow worktree refresh commands (everything outside `background-fetch`): <= 2 (`rev-list` + `merge-base`), 0 `diff`, 0 `ls-files`.
+    const worktreeRefreshSpawns = ffMetrics.submissions.filter(
+      (c) => c.provenance !== "background-fetch",
+    );
+    expect(worktreeRefreshSpawns.filter((c) => c.args[0] === "diff")).toHaveLength(0);
+    expect(worktreeRefreshSpawns.filter((c) => c.args[0] === "ls-files")).toHaveLength(0);
+    expect(worktreeRefreshSpawns.length).toBeLessThanOrEqual(2);
+    expect(ffMetrics.submissions.filter((c) => c.args[0] === "rev-parse")).toHaveLength(0);
+
+    // 3. Force-push the feature commit onto remote `main` so `mergeBaseOid` DOES change -> diffStat resets to null!
+    git(wt.worktreePath, "push", "--force", "origin", "HEAD:main");
+    await triggerScheduledFetch();
+    await vi.waitFor(
+      () => {
+        expect(latestEmittedGit).toMatchObject({
+          isGit: true,
+          aheadBehind: { ahead: 0, behind: 0 },
+          diffStat: null,
+        });
+      },
+      { timeout: 10_000, interval: 20 },
+    );
+  }, 20_000);
 });

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { stampFile, withBracketedStamp } from "./file-stamp.js";
 import { parseGitdirMarkerPayload } from "./git-dir-layout.js";
+import { bufferHasPackedReplaceRef } from "./merge-base-cache.js";
 import { ownRetainedString } from "./own-retained-string.js";
 import { isSafeRefName, trimGitSpace } from "./ref-name.js";
 
@@ -108,5 +109,33 @@ describe("git-metadata internal primitives", () => {
     );
     expect(bracketed.value).toBe("read-result");
     expect(bracketed.stableStamp).toBeNull();
+  });
+
+  it("scans packed-refs buffers for refs/replace/ entries while ignoring comments and peeled tags", () => {
+    const oidA = "a".repeat(40);
+    const oidB = "b".repeat(40);
+    const clean = Buffer.from(
+      [
+        "# pack-refs with: peeled fully-peeled sorted refs/replace/comment",
+        `${oidA} refs/heads/main`,
+        `${oidB} refs/tags/v1`,
+        `^${oidA}`,
+        `${oidA} refs/heads/refs/replace/not-a-replace`,
+        "",
+      ].join("\r\n"),
+      "utf8",
+    );
+    expect(bufferHasPackedReplaceRef(clean)).toBe(false);
+
+    const withReplace = Buffer.from(
+      [
+        "# pack-refs with: peeled fully-peeled sorted",
+        `${oidA} refs/heads/main`,
+        `${oidB} refs/replace/${oidA}`,
+        "",
+      ].join("\r\n"),
+      "utf8",
+    );
+    expect(bufferHasPackedReplaceRef(withReplace)).toBe(true);
   });
 });

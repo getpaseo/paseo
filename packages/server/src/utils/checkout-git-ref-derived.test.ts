@@ -221,3 +221,74 @@ test("a fetch that moves the tracked default branch ahead makes the main checkou
     aheadBehind: { ahead: 0, behind: 1 },
   });
 });
+
+test("skips diff and ls-files when origin/main fast-forwards with unchanged mergeBaseOid, and refreshes diffStat when mergeBaseOid changes", async () => {
+  const { cwd } = seedFeatureCheckout();
+  const baseOid = git(cwd, ["rev-parse", "refs/remotes/origin/main"]);
+  const featureOid = git(cwd, ["rev-parse", "HEAD"]);
+  const initialFacts = await getCheckoutSnapshotFacts(cwd);
+  if (!initialFacts.isGit) throw new Error("expected a Git checkout");
+
+  // 1. Fast-forward origin/main: merge-base(feature, new origin/main) is STILL baseOid!
+  const advancedMain = git(cwd, [
+    "commit-tree",
+    `${baseOid}^{tree}`,
+    "-p",
+    baseOid,
+    "-m",
+    "advance main",
+  ]);
+  git(cwd, ["update-ref", "refs/remotes/origin/main", advancedMain]);
+
+  let resolvedState: { comparisonBaseOid: string | null; mergeBaseOid: string | null } | null =
+    null;
+  startGitCommandMetrics();
+  const ffResult = await getCheckoutRefDerivedState(
+    cwd,
+    initialFacts,
+    {
+      aheadBehind: { ahead: 1, behind: 0 },
+      diffStat: { additions: 1, deletions: 0 },
+      isDirty: false,
+      mergeBaseOid: baseOid,
+      onResolvedState: (resolved) => {
+        resolvedState = resolved;
+      },
+    },
+    new Set(["origin/main"]),
+  );
+  await waitForGitCommandMetricsIdle({ quietMs: 50, timeoutMs: 5_000 });
+  const ffMetrics = stopGitCommandMetrics();
+
+  expect(ffResult.aheadBehind).toEqual({ ahead: 1, behind: 1 });
+  expect(ffResult.diffStat).toEqual({ additions: 1, deletions: 0 });
+  expect(resolvedState).toEqual({ comparisonBaseOid: advancedMain, mergeBaseOid: baseOid });
+  expect(ffMetrics.submissions.map((c) => c.args[0])).not.toContain("diff");
+  expect(ffMetrics.submissions.map((c) => c.args[0])).not.toContain("ls-files");
+  expect(ffMetrics.submissions.length).toBeLessThanOrEqual(2);
+
+  // 2. Move origin/main directly onto featureOid: merge-base changes to featureOid === HEAD!
+  git(cwd, ["update-ref", "refs/remotes/origin/main", featureOid]);
+  startGitCommandMetrics();
+  const caughtUpResult = await getCheckoutRefDerivedState(
+    cwd,
+    { ...initialFacts, comparisonBaseOid: advancedMain },
+    {
+      aheadBehind: ffResult.aheadBehind,
+      diffStat: ffResult.diffStat,
+      isDirty: false,
+      mergeBaseOid: baseOid,
+      onResolvedState: (resolved) => {
+        resolvedState = resolved;
+      },
+    },
+    new Set(["origin/main"]),
+  );
+  await waitForGitCommandMetricsIdle({ quietMs: 50, timeoutMs: 5_000 });
+  const caughtUpMetrics = stopGitCommandMetrics();
+
+  expect(caughtUpResult.aheadBehind).toEqual({ ahead: 0, behind: 0 });
+  expect(caughtUpResult.diffStat).toBeNull();
+  expect(resolvedState).toEqual({ comparisonBaseOid: featureOid, mergeBaseOid: featureOid });
+  expect(caughtUpMetrics.submissions).toEqual([]);
+});
