@@ -118,16 +118,16 @@ async function githubRedirectTag(page: string, signal: AbortSignal): Promise<str
   return tag;
 }
 
+type ReleaseFieldInput = {
+  url: string;
+  signal: AbortSignal;
+} & (
+  | { field: string; githubReleasePage?: never }
+  | { field: "tag_name"; githubReleasePage: string }
+);
+
 /** Reads a string field from a JSON release document. */
-export async function fetchReleaseField(
-  input: {
-    url: string;
-    signal: AbortSignal;
-  } & (
-    | { field: string; githubReleasePage?: never }
-    | { field: "tag_name"; githubReleasePage: string }
-  ),
-): Promise<string> {
+export async function fetchReleaseField(input: ReleaseFieldInput): Promise<string> {
   const response = await fetchRelease(input.url, input.signal);
   if (input.githubReleasePage && isThrottled(response)) {
     await response.body?.cancel();

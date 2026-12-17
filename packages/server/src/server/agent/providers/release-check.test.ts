@@ -4,11 +4,15 @@ import type { AddressInfo } from "node:net";
 import { expect, test } from "vitest";
 import { fetchReleaseField } from "./release-check.js";
 
-async function latestTag(
-  status: number,
-  remaining: string,
+async function latestTag({
+  status,
+  remaining,
   location = "/openai/codex/releases/tag/rust-v0.178.0",
-) {
+}: {
+  status: number;
+  remaining: string;
+  location?: string;
+}) {
   const page = "/openai/codex/releases/latest";
   const server = createServer((request, response) => {
     if (request.url === "/api/latest") {
@@ -39,25 +43,33 @@ async function latestTag(
 }
 
 test("reads the public release tag when GitHub throttles the Codex update check", async () => {
-  await expect(latestTag(403, "0")).resolves.toBe("rust-v0.178.0");
+  await expect(latestTag({ status: 403, remaining: "0" })).resolves.toBe("rust-v0.178.0");
 });
 
 test("uses a successful API result even when it consumes the last request", async () => {
-  await expect(latestTag(200, "0")).resolves.toBe("rust-v0.177.0");
+  await expect(latestTag({ status: 200, remaining: "0" })).resolves.toBe("rust-v0.177.0");
 });
 
 test("keeps other forbidden responses as errors", async () => {
-  await expect(latestTag(403, "5")).rejects.toThrow("returned 403");
+  await expect(latestTag({ status: 403, remaining: "5" })).rejects.toThrow("returned 403");
 });
 
 test("rejects a redirect to a different repository", async () => {
-  await expect(latestTag(429, "0", "/other/repo/releases/tag/rust-v1.2.3")).rejects.toThrow(
-    "did not redirect",
-  );
+  await expect(
+    latestTag({
+      status: 429,
+      remaining: "0",
+      location: "/other/repo/releases/tag/rust-v1.2.3",
+    }),
+  ).rejects.toThrow("did not redirect");
 });
 
 test("rejects a matching tag path on a different origin", async () => {
   await expect(
-    latestTag(403, "0", "https://example.org/openai/codex/releases/tag/rust-v1.2.3"),
+    latestTag({
+      status: 403,
+      remaining: "0",
+      location: "https://example.org/openai/codex/releases/tag/rust-v1.2.3",
+    }),
   ).rejects.toThrow("did not redirect");
 });
