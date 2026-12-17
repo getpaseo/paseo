@@ -5,10 +5,12 @@ import {
   clearResidentBrowserWebviewsForTests,
   ensureResidentBrowserWebview,
   getResidentBrowserWebview,
+  mountPaneBrowserWebview,
   prepareBrowserWebview,
   presentBrowserWebview,
   rememberBrowserWebviewSize,
   releaseResidentBrowserWebview,
+  setPaneBrowserWebviewVisible,
   removeResidentBrowserWebview,
   resizeResidentBrowserWebview,
   suspendBrowserSurfacePointerEvents,
@@ -126,6 +128,44 @@ function expectResidentWebviewParking(webview: HTMLElement): void {
   expect(webview.style.top).toBe("0px");
   expect(webview.style.zIndex).toBe("0");
 }
+
+describe("pane browser webviews", () => {
+  it("keeps the guest in the pane when the pane moves without resizing", () => {
+    const pane = document.createElement("div");
+    Object.assign(pane.style, {
+      position: "fixed",
+      left: "300px",
+      top: "40px",
+      width: "300px",
+      height: "200px",
+      overflow: "hidden",
+    });
+    const guest = document.createElement("webview");
+    document.body.appendChild(pane);
+    try {
+      mountPaneBrowserWebview("pane-browser", guest, pane);
+      presentBrowserWebview("pane-browser", guest, pane, pane, { mode: "responsive" });
+      const originalParent = guest.parentElement;
+      const originalWidth = guest.getBoundingClientRect().width;
+      pane.style.left = "420px";
+      expect(guest.getBoundingClientRect().left).toBe(420);
+      expect(guest.getBoundingClientRect().width).toBe(originalWidth);
+      expect(pane.contains(guest)).toBe(true);
+
+      expect(setPaneBrowserWebviewVisible(guest, false)).toBe(true);
+      expect(originalParent?.style.pointerEvents).toBe("none");
+      expect(setPaneBrowserWebviewVisible(guest, true)).toBe(true);
+      expect(guest.parentElement).toBe(originalParent);
+      const releaseDrag = suspendBrowserSurfacePointerEvents();
+      expect(originalParent?.style.pointerEvents).toBe("none");
+      releaseDrag();
+      expect(originalParent?.style.pointerEvents).toBe("auto");
+    } finally {
+      removeResidentBrowserWebview("pane-browser");
+      pane.remove();
+    }
+  });
+});
 
 describe("resident browser webviews", () => {
   beforeEach(() => {
