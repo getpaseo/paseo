@@ -27,7 +27,7 @@ function encodeBase64UrlNoPad(bytes: Uint8Array): string {
 }
 
 function decodeStrictBase64Url32(input: string): Uint8Array | null {
-  if (typeof input !== "string" || !STRICT_SECRET_B64URL_PATTERN.test(input)) {
+  if (!STRICT_SECRET_B64URL_PATTERN.test(input)) {
     return null;
   }
   const standard = `${input.replace(/-/g, "+").replace(/_/g, "/")}=`;

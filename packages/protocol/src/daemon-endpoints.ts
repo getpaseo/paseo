@@ -83,16 +83,14 @@ export function serializeRelayConnectionUri(parts: ParsedRelayConnectionUri): st
     `relay://${parts.offer.relay.endpoint}/${encodeURIComponent(parts.offer.serverId)}`,
   );
   url.searchParams.set("key", parts.offer.daemonPublicKeyB64);
+  let useTls = parts.offer.relay.useTls;
   if (parts.offer.v === 3) {
     if (!isRelayPreimageRouteId(parts.offer.relay.routeId)) {
       throw new Error("Relay connection URI has an invalid route");
     }
     url.searchParams.set("route", parts.offer.relay.routeId);
+    useTls ??= shouldUseTlsForDefaultHostedRelay(parts.offer.relay.endpoint);
   }
-  const useTls =
-    parts.offer.v === 3
-      ? (parts.offer.relay.useTls ?? shouldUseTlsForDefaultHostedRelay(parts.offer.relay.endpoint))
-      : parts.offer.relay.useTls;
   if (useTls) url.searchParams.set("ssl", "true");
   if (parts.offer.minimumSecurityMode) {
     url.searchParams.set("security", parts.offer.minimumSecurityMode);

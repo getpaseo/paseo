@@ -6103,6 +6103,47 @@ describe("HostRuntimeStore", () => {
       });
       store.syncHosts([]);
     });
+
+    it("does not send a direct-only host's saved password when probing an unverified relay key", async () => {
+      const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+      const directOnly: HostConnection = {
+        id: "direct:127.0.0.1:6767",
+        type: "directTcp",
+        endpoint: "127.0.0.1:6767",
+      };
+      const storage = createMemoryHostRuntimeStorage({
+        "@paseo:daemon-registry": JSON.stringify([
+          makeHost({
+            serverId: "srv_offer",
+            label: "MacBook Pro",
+            password: "saved-secret",
+            connections: [directOnly],
+            preferredConnectionId: directOnly.id,
+          }),
+        ]),
+        "@paseo:e2e": "1",
+      });
+      const relayDials: Array<{ daemonPublicKeyB64: string; password: string | undefined }> = [];
+      const store = createPairingStore({ storage, relayDials, password: "saved-secret" });
+      answerHostConfirmations(store, true);
+
+      const v3OfferUrl = encodeOfferUrl({
+        v: 3,
+        serverId: "srv_offer",
+        daemonPublicKeyB64: "pk_unverified_relay",
+        relay: { endpoint: "relay.paseo.sh:443", useTls: true, routeId },
+      });
+      await expect(store.beginLinkPairing().submit(v3OfferUrl)).rejects.toThrow(
+        "Password required",
+      );
+      expect(relayDials).toEqual([
+        {
+          daemonPublicKeyB64: "pk_unverified_relay",
+          password: undefined,
+        },
+      ]);
+      store.syncHosts([]);
+    });
   });
 
   it("asks once per pairing flow and link when the host asks for a password", async () => {
