@@ -2103,9 +2103,11 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     execFileSync("git", ["init", "-b", "main"], { cwd: root, stdio: "pipe" });
     const listPaseoWorktrees = vi.fn(async () => []);
     const service = createService({
+      getCheckoutIdentity: getCheckoutIdentityUncached as never,
       getCheckoutSnapshotFacts: getCheckoutSnapshotFactsUncached as never,
       getCheckoutStatus: getCheckoutStatusUncached as never,
       listPaseoWorktrees,
+      runGitCommand: vi.fn(runGitCommandReal),
     });
     const child = join(root, ".git", "worktrees", "x");
     try {
@@ -2199,6 +2201,7 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "worktree-cache-")));
     writeFileSync(join(root, ".git"), "gitdir: missing\n");
     const service = createService({
+      getCheckoutIdentity: getCheckoutIdentityUncached as never,
       getCheckoutSnapshotFacts: getCheckoutSnapshotFactsUncached as never,
       getCheckoutStatus: getCheckoutStatusUncached as never,
     });
