@@ -856,6 +856,10 @@ test("old capabilities fail before execution and authentication errors recover t
   await expect
     .poll(async () => (await paseo.hosts.list()).hosts[0]!.error?.code)
     .toBe("authentication_failed");
+  expect((await paseo.hosts.list()).hosts[0]).toMatchObject({
+    status: "error",
+    nextRetryAt: null,
+  });
   expect(JSON.stringify(await paseo.hosts.list())).not.toContain("wrong-password");
   await paseo.hosts.update(saved.registrationId, {
     connection: `tcp://127.0.0.1:${b.port}?password=right-password`,
@@ -1224,7 +1228,7 @@ test("source-key registration remains idempotent at directory capacity", async (
     connection: "127.0.0.1:1",
   }));
   await writeFile(join(home, "hosts.json"), JSON.stringify(rows));
-  const registry = new ConnectedHosts(home, { serverId: "self", label: "self" });
+  const registry = new ConnectedHosts({ home, self: { serverId: "self", label: "self" } });
   cleanup.push(() => registry.close());
   const actor = { sourceId: "plugin:capacity", manageSources: false };
   await expect(
@@ -1576,12 +1580,22 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
     await writeFile(join(root, "authorized_keys"), "");
     await paseo.hosts.update(host.registrationId, { enabled: true });
     await expect
-      .poll(async () => (await paseo.hosts.list()).hosts[0]?.error?.code, { timeout: 15000 })
-      .toBe("authentication_failed");
-    expect((await paseo.hosts.list()).hosts[0]?.nextRetryAt).toBeNull();
+      .poll(async () => (await paseo.hosts.list()).hosts[0], { timeout: 15000 })
+      .toMatchObject({
+        status: "offline",
+        error: { code: "ssh_authentication_failed" },
+        nextRetryAt: expect.any(String),
+      });
+    const attemptsDuringFailure = await attempts();
     await writeFile(join(root, "authorized_keys"), authorized);
-    await paseo.hosts.update(host.registrationId, { enabled: true });
-    await online(paseo);
+    const recovered = (await online(paseo)).hosts[0];
+    expect(recovered).toMatchObject({
+      registrationId: host.registrationId,
+      serverId: b.daemon.getServerId(),
+      error: null,
+      nextRetryAt: null,
+    });
+    expect(await attempts()).toBeGreaterThan(attemptsDuringFailure);
   },
   60000,
 );
