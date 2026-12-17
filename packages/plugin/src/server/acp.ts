@@ -249,9 +249,10 @@ export interface AcpTransformer {
   toolCall?(toolCall: AcpToolCallSnapshot, context: AcpToolCallContext): AcpToolCallSnapshot;
   /**
    * Replaces a tool call update with canonical timeline items (for example turning a vendor
-   * step-tracking tool into a `todo` item). Return `undefined` to keep the standard tool row,
-   * `{ items: [] }` to suppress this update without emitting a row, or `{ items }` to emit
-   * replacement timeline items.
+   * step-tracking tool into a `todo` item). Runs after all `toolCall` rewrites; the first
+   * transformer returning a non-`undefined` result wins (including `{ items: [] }`). Return
+   * `undefined` to keep the standard tool row, `{ items: [] }` to suppress this update without
+   * emitting a row, or `{ items }` to emit replacement timeline items.
    */
   toolCallTimeline?(
     toolCall: AcpToolCallSnapshot,

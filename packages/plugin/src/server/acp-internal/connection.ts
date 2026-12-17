@@ -1349,13 +1349,17 @@ class AcpRuntime {
     return { retired: true, ...(error ? { error } : {}) };
   }
 
+  private markOpenToolsCanceled(): void {
+    for (const id of this.liveOpenToolIds) this.canceledToolCallIds.add(id);
+    for (const id of this.replacedOpenToolIds) this.canceledToolCallIds.add(id);
+  }
+
   private async retireUnresponsivePrompt(
     active: ActivePrompt,
     forceClose: boolean,
   ): Promise<InterruptResult> {
     active.retired = true;
-    for (const id of this.liveOpenToolIds) this.canceledToolCallIds.add(id);
-    for (const id of this.replacedOpenToolIds) this.canceledToolCallIds.add(id);
+    this.markOpenToolsCanceled();
     const killGraceMs =
       this.options.options.acpOptions?.interruptKillGraceMs ?? DEFAULT_INTERRUPT_KILL_GRACE_MS;
     const error: ProviderError | undefined = this.agentCapabilities.loadSession
@@ -1378,8 +1382,7 @@ class AcpRuntime {
     active.retired = true;
     // Record open tools owned by Stop before writing session/cancel so any failure
     // update arriving during cancel preserves their canceled state.
-    for (const id of this.liveOpenToolIds) this.canceledToolCallIds.add(id);
-    for (const id of this.replacedOpenToolIds) this.canceledToolCallIds.add(id);
+    this.markOpenToolsCanceled();
     let cancelTimedOut = false;
     if (!this.closing) {
       try {
@@ -2309,8 +2312,9 @@ class AcpRuntime {
       );
       return;
     }
+    const revealedAfterSuppression = tool?.included === true && !tool.publishedToolRow;
     this.publishToolCallRow(
-      update.sessionUpdate === "tool_call" || !tool?.publishedToolRow,
+      update.sessionUpdate === "tool_call" || revealedAfterSuppression,
       source,
       snapshot,
       wasOpenQualifying,
