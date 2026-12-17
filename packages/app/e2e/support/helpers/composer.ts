@@ -140,7 +140,10 @@ export async function typeInComposerAndClickBeforeRender(
             inputType: "insertText",
           }),
         );
-        (clicked as HTMLElement).click();
+        if (!(clicked instanceof HTMLElement)) {
+          throw new Error("Click target is not an HTML element");
+        }
+        clicked.click();
       },
       { input: composer, edit },
     );
