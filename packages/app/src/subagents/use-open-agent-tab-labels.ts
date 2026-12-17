@@ -12,14 +12,20 @@ function increment(value: number): number {
 }
 
 export function useOpenAgentTabLabels(input: {
-  client: DaemonClient | null;
+  client: Pick<DaemonClient, "updateAgent"> | null;
   serverId: string;
   tabs: WorkspaceTab[];
+  closingTabIds: ReadonlySet<string>;
   enabled: boolean;
 }): void {
+  // The close command clears the label before it removes the tab from the layout.
+  const tabs = useMemo(
+    () => input.tabs.filter((tab) => !input.closingTabIds.has(tab.tabId)),
+    [input.tabs, input.closingTabIds],
+  );
   const openAgentIds = useMemo(
-    () => input.tabs.flatMap((tab) => (tab.target.kind === "agent" ? [tab.target.agentId] : [])),
-    [input.tabs],
+    () => tabs.flatMap((tab) => (tab.target.kind === "agent" ? [tab.target.agentId] : [])),
+    [tabs],
   );
   const openAgentIdSet = useMemo(() => new Set(openAgentIds), [openAgentIds]);
   // Only the agents with open tabs can need a label. Subscribing to the whole agent map would
@@ -68,7 +74,7 @@ export function useOpenAgentTabLabels(input: {
         if (cancelled) return;
         const label = getOpenAgentTabLabel(clientId);
         const agentIds = getAgentTabsNeedingOpenLabel({
-          tabs: input.tabs,
+          tabs,
           getAgent: (agentId) => agentsById.get(agentId),
           label,
           pendingAgentIds: pendingAgentIdsRef.current,
@@ -103,5 +109,5 @@ export function useOpenAgentTabLabels(input: {
     return () => {
       cancelled = true;
     };
-  }, [input.client, input.enabled, input.tabs, openAgentIds, openAgents, retryVersion]);
+  }, [input.client, input.enabled, tabs, openAgentIds, openAgents, retryVersion]);
 }

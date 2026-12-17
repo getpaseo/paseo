@@ -1463,7 +1463,9 @@ function WorkspaceScreenContent({
     () => (workspaceLayout ? collectAllTabs(workspaceLayout.root) : EMPTY_UI_TABS),
     [workspaceLayout],
   );
+  const closingTabIds = useClosingWorkspaceTabIds(workspaceKey);
   useOpenAgentTabLabels({
+    closingTabIds,
     client,
     serverId: normalizedServerId,
     tabs: uiTabs,
@@ -1494,7 +1496,6 @@ function WorkspaceScreenContent({
     (state) => state.hiddenAgentIdsByWorkspace[workspaceKey] ?? EMPTY_SET,
   );
   const pendingByDraftId = useCreateFlowStore((state) => state.pendingByDraftId);
-  const closingTabIds = useClosingWorkspaceTabIds(workspaceKey);
 
   const focusedPaneTabState = useMemo(
     () =>

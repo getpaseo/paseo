@@ -1,28 +1,23 @@
 // @vitest-environment jsdom
 
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { getOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
+import { getOrCreateClientId } from "@/utils/client-id";
 import { useOpenAgentTabLabels } from "./use-open-agent-tab-labels";
 
-const clientIdMock = vi.hoisted(() => ({
-  getOrCreateClientId: vi.fn<() => Promise<string>>(),
-}));
-
-vi.mock("@/utils/client-id", () => ({
-  getOrCreateClientId: clientIdMock.getOrCreateClientId,
-}));
-
 const SERVER_ID = "server-open-labels";
-
-function openLabel(clientId: string): string {
-  return `paseo.open-agent-tab.${clientId}`;
-}
+const noClosingTabs = new Set<string>();
 
 function agentTab(agentId: string): WorkspaceTab {
-  return { tabId: `agent_${agentId}`, target: { kind: "agent", agentId }, createdAt: 1 };
+  return {
+    tabId: `agent_${agentId}`,
+    target: { kind: "agent", agentId },
+    createdAt: 1,
+  };
 }
 
 function seedAgent(agentId: string, overrides: Partial<Agent> = {}): void {
@@ -38,14 +33,11 @@ function seedAgent(agentId: string, overrides: Partial<Agent> = {}): void {
     .setAgents(SERVER_ID, (current) => new Map(current).set(agentId, agent));
 }
 
-function createClient(
-  updateAgent: (agentId: string, updates: { labels?: Record<string, string> }) => Promise<unknown>,
-): DaemonClient {
-  return { updateAgent } as unknown as DaemonClient;
+function createClient(updateAgent: DaemonClient["updateAgent"]) {
+  return { updateAgent };
 }
 
 beforeEach(() => {
-  clientIdMock.getOrCreateClientId.mockReset();
   useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
 });
 
@@ -54,129 +46,121 @@ afterEach(() => {
 });
 
 describe("useOpenAgentTabLabels", () => {
-  it("does not write the open label when the tab closes while the client ID resolves", async () => {
-    const deferred = Promise.withResolvers<string>();
-    clientIdMock.getOrCreateClientId.mockResolvedValue("cid_later");
-    clientIdMock.getOrCreateClientId.mockReturnValueOnce(deferred.promise);
-    const updateAgent = vi.fn(async () => undefined);
-    const client = createClient(updateAgent);
-    seedAgent("child");
-
-    const { rerender } = renderHook(
-      ({ tabs }: { tabs: WorkspaceTab[] }) =>
-        useOpenAgentTabLabels({ client, serverId: SERVER_ID, tabs, enabled: true }),
-      { initialProps: { tabs: [agentTab("child")] } },
-    );
-
-    rerender({ tabs: [] });
-
-    await act(async () => {
-      deferred.resolve("cid_discarded");
-      await new Promise((resolve) => setTimeout(resolve, 0));
+  it("ignores closing tabs until the close is canceled", async () => {
+    const child = agentTab("child");
+    const writes: string[] = [];
+    const client = createClient(async (id) => {
+      writes.push(id);
     });
-
-    expect(updateAgent).not.toHaveBeenCalled();
-
-    rerender({ tabs: [agentTab("child")] });
-
-    await waitFor(() =>
-      expect(updateAgent).toHaveBeenCalledWith("child", {
-        labels: { [openLabel("cid_later")]: "true" },
-      }),
+    seedAgent("child");
+    const { rerender } = renderHook(
+      (closingTabIds: Set<string>) =>
+        useOpenAgentTabLabels({
+          client,
+          serverId: SERVER_ID,
+          tabs: [child],
+          closingTabIds,
+          enabled: true,
+        }),
+      { initialProps: new Set([child.tabId]) },
     );
-    expect(updateAgent).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await getOrCreateClientId();
+    });
+    expect(writes).toEqual([]);
+    rerender(noClosingTabs);
+    await waitFor(() => expect(writes).toEqual(["child"]));
   });
 
-  it("does not mark a second agent when its tab closes while an earlier update is in flight", async () => {
-    clientIdMock.getOrCreateClientId.mockResolvedValue("cid_multi");
-    const firstUpdate = Promise.withResolvers<unknown>();
-    const updateAgent = vi.fn((agentId: string, _updates: { labels?: Record<string, string> }) =>
-      agentId === "first" ? firstUpdate.promise : Promise.resolve(undefined),
+  it("drops a pending open when the tab disappears and marks it again on reopen", async () => {
+    const writes: string[] = [];
+    const client = createClient(async (id) => {
+      writes.push(id);
+    });
+    seedAgent("child");
+    const { rerender } = renderHook(
+      (tabs: WorkspaceTab[]) =>
+        useOpenAgentTabLabels({
+          client,
+          serverId: SERVER_ID,
+          tabs,
+          closingTabIds: noClosingTabs,
+          enabled: true,
+        }),
+      { initialProps: [agentTab("child")] },
     );
-    const client = createClient(updateAgent);
+    rerender([]);
+    await act(async () => {
+      await getOrCreateClientId();
+    });
+    expect(writes).toEqual([]);
+    rerender([agentTab("child")]);
+    await waitFor(() => expect(writes).toEqual(["child"]));
+  });
+
+  it("skips a second tab closed while the first update is pending", async () => {
+    const first = Promise.withResolvers<void>();
+    const writes: string[] = [];
+    const client = createClient(async (id) => {
+      writes.push(id);
+      if (id === "first") await first.promise;
+    });
     seedAgent("first");
     seedAgent("second");
-
     const { rerender } = renderHook(
-      ({ tabs }: { tabs: WorkspaceTab[] }) =>
-        useOpenAgentTabLabels({ client, serverId: SERVER_ID, tabs, enabled: true }),
-      { initialProps: { tabs: [agentTab("first"), agentTab("second")] } },
+      (tabs: WorkspaceTab[]) =>
+        useOpenAgentTabLabels({
+          client,
+          serverId: SERVER_ID,
+          tabs,
+          closingTabIds: noClosingTabs,
+          enabled: true,
+        }),
+      { initialProps: [agentTab("first"), agentTab("second")] },
     );
-
-    await waitFor(() => expect(updateAgent).toHaveBeenCalledTimes(1));
-    expect(updateAgent).toHaveBeenNthCalledWith(1, "first", {
-      labels: { [openLabel("cid_multi")]: "true" },
-    });
-
-    rerender({ tabs: [agentTab("first")] });
-
+    await waitFor(() => expect(writes).toEqual(["first"]));
+    rerender([agentTab("first")]);
     await act(async () => {
-      firstUpdate.resolve(undefined);
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await getOrCreateClientId();
     });
-
-    expect(updateAgent).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      first.resolve();
+    });
+    expect(writes).toEqual(["first"]);
   });
 
-  it("marks parented open tabs and skips root agents", async () => {
-    clientIdMock.getOrCreateClientId.mockResolvedValue("cid_normal");
-    const updateAgent = vi.fn(async () => undefined);
-    const client = createClient(updateAgent);
-    seedAgent("child");
+  it("retries an open child's label after a failure and skips root agents", async () => {
+    const label = getOpenAgentTabLabel(await getOrCreateClientId());
+    const writes: string[] = [];
+    const client = createClient(async (id, updates) => {
+      if (!writes.length) {
+        writes.push("offline");
+        throw new Error("offline");
+      }
+      writes.push(id + "=" + updates.labels?.[label]);
+    });
     seedAgent("root", { parentAgentId: null });
-
-    renderHook(() =>
-      useOpenAgentTabLabels({
-        client,
-        serverId: SERVER_ID,
-        tabs: [agentTab("root"), agentTab("child")],
-        enabled: true,
-      }),
-    );
-
-    await waitFor(() =>
-      expect(updateAgent).toHaveBeenCalledWith("child", {
-        labels: { [openLabel("cid_normal")]: "true" },
-      }),
-    );
-    expect(updateAgent).toHaveBeenCalledTimes(1);
-  });
-
-  it("retries a failed label write after two seconds", async () => {
+    seedAgent("child");
     vi.useFakeTimers();
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     try {
-      clientIdMock.getOrCreateClientId.mockResolvedValue("cid_retry");
-      const updateAgent = vi
-        .fn()
-        .mockRejectedValueOnce(new Error("offline"))
-        .mockResolvedValue(undefined);
-      const client = createClient(updateAgent);
-      seedAgent("child");
-
       renderHook(() =>
         useOpenAgentTabLabels({
           client,
           serverId: SERVER_ID,
-          tabs: [agentTab("child")],
+          tabs: [agentTab("root"), agentTab("child")],
+          closingTabIds: noClosingTabs,
           enabled: true,
         }),
       );
-
       await act(async () => {
         await vi.advanceTimersByTimeAsync(0);
       });
-      expect(updateAgent).toHaveBeenCalledTimes(1);
-
+      expect(writes).toEqual(["offline"]);
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(2_000);
+        await vi.advanceTimersByTimeAsync(2000);
       });
-      expect(updateAgent).toHaveBeenCalledTimes(2);
-      expect(updateAgent).toHaveBeenLastCalledWith("child", {
-        labels: { [openLabel("cid_retry")]: "true" },
-      });
+      expect(writes).toEqual(["offline", "child=true"]);
     } finally {
-      warn.mockRestore();
       vi.useRealTimers();
     }
   });
