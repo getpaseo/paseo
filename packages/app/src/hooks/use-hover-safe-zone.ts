@@ -2,10 +2,7 @@ import { useEffect, type RefObject } from "react";
 import type { View } from "react-native";
 import { isWeb } from "@/constants/platform";
 import { useWindowExit } from "@/hooks/use-window-exit";
-import {
-  createHoverSafeZoneTracker,
-  type RectLike,
-} from "@/hooks/hover-safe-zone-tracker";
+import { createHoverSafeZoneTracker, type RectLike } from "@/hooks/hover-safe-zone-tracker";
 
 interface UseHoverSafeZoneParams {
   enabled: boolean;
