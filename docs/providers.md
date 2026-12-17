@@ -21,6 +21,7 @@ provider icon map. You do not need a core manifest entry or provider factory.
 | ----------- | ------------------------------------------ | ---------------------------------------------------------------- |
 | Antigravity | ACP over the installed `agy acp` CLI       | [Antigravity](../public-docs/supported-providers/antigravity.md) |
 | Muse Code   | MSP over one `muse serve` host per session | [Muse Code](../public-docs/supported-providers/muse-code.md)     |
+| Roder       | ACP over the installed `roder acp` CLI     | [Roder](../public-docs/supported-providers/roder.md)             |
 
 ## Provider-native session options
 

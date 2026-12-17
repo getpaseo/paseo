@@ -24,6 +24,7 @@ Paseo ships an integration for each of these agents. Most appear in Paseo automa
 - [Oh My Pi](/docs/supported-providers/omp), multi-provider coding agent (off by default).
 - [OpenCode](/docs/supported-providers/opencode), open-source coding assistant.
 - [Pi](/docs/supported-providers/pi), minimal terminal coding agent.
+- [Roder](/docs/supported-providers/roder), open-source local coding agent (add from Settings).
 
 ## More agents through ACP
 

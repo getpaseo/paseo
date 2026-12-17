@@ -98,6 +98,7 @@ You need at least one agent CLI installed and configured with your credentials:
 - [Muse Code](https://paseo.sh/docs/supported-providers/muse-code)
 - [fx](https://paseo.sh/docs/supported-providers/fx)
 - [Hoplite](https://paseo.sh/docs/supported-providers/hoplite)
+- [Roder](https://paseo.sh/docs/supported-providers/roder)
 
 Paseo also runs Cursor, Gemini CLI, and many other agents. See [Supported providers](https://paseo.sh/docs/supported-providers) for the full list and setup steps.
 

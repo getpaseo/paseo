@@ -22,6 +22,7 @@ Paseo 为以下每个 Agent 都提供了集成。大多数 Agent 在你安装并
 - [Oh My Pi](/docs/supported-providers/omp)：支持多家 Provider 的编程 Agent（默认关闭）。
 - [OpenCode](/docs/supported-providers/opencode)：开源编程助手。
 - [Pi](/docs/supported-providers/pi)：极简的终端编程 Agent。
+- [Roder](/docs/supported-providers/roder)：开源本地编程 Agent（从设置中添加）。
 
 ## 通过 ACP 运行的更多 Agent {#more-agents-through-acp}
 
