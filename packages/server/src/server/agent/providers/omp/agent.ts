@@ -91,7 +91,11 @@ import { applyProviderOptionsPatch } from "../../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../../provider-options.js";
 import { OmpSubagentCardTracker } from "./subagent-card-tracker.js";
 import { ompSkillPromptUserText, shouldDisplayOmpCustomMessage } from "./custom-message.js";
-import { getUserMessageText } from "./message-history.js";
+import {
+  getUserMessageImages,
+  getUserMessageText,
+  renderOmpUserMessage,
+} from "./message-history.js";
 import { mapOmpSystemNoticeToNotification } from "./system-notice.js";
 import { materializeProviderImage } from "../provider-image-output.js";
 import { OmpCliRuntime } from "./cli-runtime.js";
@@ -1166,17 +1170,21 @@ export class OmpAgentSession implements AgentSession {
     };
   }
 
+  private resolveBlobDirectory(): Promise<string> {
+    return resolveOmpBlobDirectory({
+      env: this.runtimeSession.environment,
+      cwd: this.config.cwd,
+      commandProfile: this.commandProfile,
+    });
+  }
+
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
     const replay = yield* streamOmpHistoryWithTodos({
       sessionFile: this.state.sessionFile,
       runtimeSession: this.runtimeSession,
       provider: this.provider,
       bridgedTools: this.hostTools?.bridge?.toolIdentities(),
-      blobDirectory: await resolveOmpBlobDirectory({
-        env: this.runtimeSession.environment,
-        cwd: this.config.cwd,
-        commandProfile: this.commandProfile,
-      }),
+      blobDirectory: await this.resolveBlobDirectory(),
       readTodos: () => mapOmpTodoState(this.state),
     });
     this.lastReply ??= replay.lastReply;
@@ -2577,7 +2585,8 @@ export class OmpAgentSession implements AgentSession {
       return;
     }
     const text = getUserMessageText(event.message.content);
-    if (!text) {
+    const rawImages = getUserMessageImages(event.message.content);
+    if (!text && rawImages.length === 0) {
       return;
     }
     const nativeMessage = event.message as OmpAgentMessage & { id?: unknown; entryId?: unknown };
@@ -2593,16 +2602,21 @@ export class OmpAgentSession implements AgentSession {
         this.emittedUserMessageIds.add(resolvedMessageId);
       }
       const clientMessageId = this.takeClientMessage()?.clientMessageId;
-      this.emit({
-        type: "timeline",
-        provider: this.provider,
-        turnId,
-        item: {
-          type: "user_message",
-          text,
-          ...(resolvedMessageId ? { messageId: resolvedMessageId } : {}),
-          ...(clientMessageId ? { clientMessageId } : {}),
-        },
+      const item = {
+        type: "user_message" as const,
+        text,
+        ...(resolvedMessageId ? { messageId: resolvedMessageId } : {}),
+        ...(clientMessageId ? { clientMessageId } : {}),
+      };
+      const timelineEvent = { type: "timeline" as const, provider: this.provider, turnId, item };
+      if (rawImages.length === 0) {
+        this.emit(timelineEvent);
+        return;
+      }
+      this.emitAsync(async () => {
+        const hasBlob = rawImages.some((image) => image.data.startsWith("blob:"));
+        const directory = hasBlob ? await this.resolveBlobDirectory() : undefined;
+        return renderOmpUserMessage(timelineEvent, rawImages, directory);
       });
     };
     if (messageId) {
