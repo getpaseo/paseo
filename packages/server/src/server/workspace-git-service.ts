@@ -9,6 +9,7 @@ import type { ForgeWeb, ProjectCheckoutLitePayload } from "@getpaseo/protocol/me
 import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import {
   createGitMetadataReader,
+  isReftableRepository,
   resolveGitCommonDir,
   type GitMetadataReader,
 } from "../git-metadata/index.js";
@@ -52,6 +53,7 @@ import type {
   PullRequestMergeable,
 } from "../services/forge-service.js";
 import { createForgeService } from "../services/forge-registry.js";
+import { createGitHubService } from "../services/github-service.js";
 import {
   createForgeResolver,
   type ForgeResolution,
@@ -861,6 +863,7 @@ interface RepoGitTarget {
   packedRefsLoosePruneUntilMs: number;
   sharedConfig: GitConfigSections | null;
   sharedConfigResolve: CoalescedRepoReadState;
+  reftableDetected?: boolean;
   closed: boolean;
 }
 
@@ -1127,17 +1130,28 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       paseoHome: this.paseoHome,
       deps: options.deps,
     });
-    this.forgeResolver =
-      this.deps.forgeResolver ??
-      createForgeResolver({
-        createService: (forge) => this.deps.forgeOverrides?.[forge] ?? createForgeService(forge),
-        resolveSshHostname: this.deps.resolveSshHostname,
-      });
     this.metadataReader = createGitMetadataReader({
       paseoHome: this.paseoHome,
       logger: this.logger,
       now: () => this.deps.now().getTime(),
     });
+    this.forgeResolver =
+      this.deps.forgeResolver ??
+      createForgeResolver({
+        createService: (forge) => {
+          const override = this.deps.forgeOverrides?.[forge];
+          if (override) {
+            return override;
+          }
+          if (forge === "github") {
+            return createGitHubService({
+              metadataReader: this.metadataReader,
+            });
+          }
+          return createForgeService(forge);
+        },
+        resolveSshHostname: this.deps.resolveSshHostname,
+      });
     this.checkoutReadGit = this.buildCheckoutGitCommand("checkout-read");
     this.checkoutReadBackgroundGit = this.buildCheckoutGitCommand("checkout-read", {
       priority: "background",
@@ -1777,13 +1791,21 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.scheduleWorkspaceRefresh(target, { origin: "demand", queueIfBusy: false });
   }
 
+  private getTargetRepoCommonDir(target: WorkspaceGitTarget | undefined): string | null {
+    return (
+      target?.repoGitRoot ?? (target?.latestFacts?.isGit ? target.latestFacts.gitCommonDir : null)
+    );
+  }
+
   onWorkspaceStateMayHaveChanged(cwd: string): void {
     this.assertNotDisposed();
     const normalizedCwd = resolve(cwd);
-    this.metadataReader.invalidateWorktree(normalizedCwd);
+    const target = this.workspaceTargets.get(normalizedCwd);
+    this.metadataReader.invalidateWorktree(normalizedCwd, {
+      commonDir: this.getTargetRepoCommonDir(target),
+    });
     this.checkoutIdentityCache.delete(normalizedCwd);
     this.invalidateForge(normalizedCwd);
-    const target = this.workspaceTargets.get(normalizedCwd);
     if (!target || target.closed) {
       this.retainedSnapshots.delete(normalizedCwd);
       this.notifySnapshotInvalidated(normalizedCwd);
@@ -1809,7 +1831,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target && !target.closed && target.listeners.size > 0) {
       return;
     }
-    this.metadataReader.invalidateWorktree(normalizedCwd);
+    this.metadataReader.invalidateWorktree(normalizedCwd, {
+      commonDir: this.getTargetRepoCommonDir(target),
+    });
     this.checkoutIdentityCache.delete(normalizedCwd);
     this.invalidateForge(normalizedCwd);
     this.retainedSnapshots.delete(normalizedCwd);
@@ -3695,6 +3719,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
               ignore.every((ignoredPath) => !isPathInsideRoot(ignoredPath, event.path)),
           );
           if (relevantEvents.length > 0) {
+            // Invalidate metadataReader immediately for all relevant repo events (including
+            // remote-ref events buffered during an in-flight fetch) so the watcher epoch
+            // never lags behind on-disk ref mutations.
+            this.invalidateMetadataReaderFromRepoEvents(target, relevantEvents);
             const immediateEvents =
               target.fetchState.kind === "in-flight"
                 ? relevantEvents.filter((event) => {
@@ -3744,8 +3772,18 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           target.fallbackPollTimer = null;
         }
       }
-      this.metadataReader.setRepoWatchActive(target.repoGitRoot, true);
-      return true;
+      // Activate immediately in fail-closed mode (`isReftable: true`) so watch recovery never
+      // blocks on a libuv `stat` call, then upgrade to the 0-stat watch fast path once
+      // `isReftableRepository` confirms the files backend.
+      const activated = this.activateRepoMetadataWatch({
+        target,
+        subscription,
+        isReftable: true,
+      });
+      if (activated && !target.reftableDetected) {
+        void this.upgradeRepoMetadataWatchIfFilesBackend({ target, subscription });
+      }
+      return activated;
     } catch (error) {
       abandoned = true;
       if (openedSubscription) {
@@ -3768,6 +3806,39 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       this.scheduleRepoMetadataWatchRecovery(target);
       return false;
     }
+  }
+
+  private async upgradeRepoMetadataWatchIfFilesBackend(input: {
+    readonly target: RepoGitTarget;
+    readonly subscription: FileObserverSubscription;
+  }): Promise<void> {
+    const { target, subscription } = input;
+    const isReftable = await isReftableRepository(target.repoGitRoot);
+    if (isReftable) {
+      target.reftableDetected = true;
+      return;
+    }
+    if (!target.reftableDetected) {
+      this.activateRepoMetadataWatch({ target, subscription, isReftable: false });
+    }
+  }
+
+  private activateRepoMetadataWatch(input: {
+    readonly target: RepoGitTarget;
+    readonly subscription: FileObserverSubscription;
+    readonly isReftable: boolean;
+  }): boolean {
+    const { target, subscription, isReftable } = input;
+    if (
+      this.disposed ||
+      target.closed ||
+      target.subscription !== subscription ||
+      this.repoTargets.get(target.repoGitRoot) !== target
+    ) {
+      return false;
+    }
+    this.metadataReader.setRepoWatchActive(target.repoGitRoot, true, { isReftable });
+    return true;
   }
 
   private degradeRepoMetadataWatch(target: RepoGitTarget): void {
@@ -5927,52 +5998,67 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     return effect.kind === "ref" && effect.namespace === "remote" && !effect.ref.includes("/");
   }
 
+  private invalidateWorktreeMetadataFromEvent(target: RepoGitTarget, eventPath: string): void {
+    for (const workspaceKey of target.workspaceKeys) {
+      const workspaceTarget = this.workspaceTargets.get(workspaceKey);
+      const worktreeRel = workspaceTarget?.gitDirPaths?.relative(eventPath)?.replaceAll("\\", "/");
+      if (
+        worktreeRel !== "commondir" &&
+        worktreeRel !== "config.worktree" &&
+        worktreeRel !== "HEAD"
+      ) {
+        continue;
+      }
+      this.metadataReader.invalidateWorktree(workspaceKey);
+      const worktreeGitDir = workspaceTarget?.latestFacts?.isGit
+        ? workspaceTarget.latestFacts.absoluteGitDir
+        : null;
+      if (worktreeGitDir) {
+        this.metadataReader.invalidateWorktree(worktreeGitDir);
+      }
+    }
+  }
+
   private invalidateMetadataReaderFromRepoEvents(
     target: RepoGitTarget,
     events: readonly FileChange[],
   ): void {
     let invalidatedConfig = false;
     let invalidatedRefs = false;
+    let markedReftable = false;
     for (const event of events) {
       const commonRel = target.paths.relative(event.path)?.replaceAll("\\", "/");
-      if (commonRel === "config") {
+      if (commonRel === "commondir") {
+        this.metadataReader.invalidateRepo(target.repoGitRoot, "all");
+        return;
+      }
+      if (isRepoConfigInvalidationPath(commonRel)) {
         if (!invalidatedConfig) {
           this.metadataReader.invalidateRepo(target.repoGitRoot, "config");
           invalidatedConfig = true;
         }
         continue;
       }
-      if (
-        commonRel === "packed-refs" ||
-        commonRel?.startsWith("refs/") ||
-        commonRel?.startsWith("reftable/")
-      ) {
+      if (commonRel?.startsWith("reftable/")) {
+        target.reftableDetected = true;
+        if (!markedReftable) {
+          this.metadataReader.setRepoWatchActive(target.repoGitRoot, true, { isReftable: true });
+          markedReftable = true;
+        }
         if (!invalidatedRefs) {
           this.metadataReader.invalidateRepo(target.repoGitRoot, "refs");
           invalidatedRefs = true;
         }
         continue;
       }
-      if (commonRel === "commondir") {
-        this.metadataReader.invalidateRepo(target.repoGitRoot, "all");
-        return;
-      }
-      if (commonRel === "HEAD") {
-        if (!invalidatedConfig) {
-          this.metadataReader.invalidateRepo(target.repoGitRoot, "config");
-          invalidatedConfig = true;
+      if (isRepoRefsInvalidationPath(commonRel)) {
+        if (!invalidatedRefs) {
+          this.metadataReader.invalidateRepo(target.repoGitRoot, "refs");
+          invalidatedRefs = true;
         }
         continue;
       }
-      for (const workspaceKey of target.workspaceKeys) {
-        const worktreeRel = this.workspaceTargets
-          .get(workspaceKey)
-          ?.gitDirPaths?.relative(event.path)
-          ?.replaceAll("\\", "/");
-        if (worktreeRel === "commondir" || worktreeRel === "config.worktree") {
-          this.metadataReader.invalidateWorktree(workspaceKey);
-        }
-      }
+      this.invalidateWorktreeMetadataFromEvent(target, event.path);
     }
   }
 
@@ -6499,6 +6585,30 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
     target.workspaceKeys.clear();
   }
+}
+
+function isRepoConfigInvalidationPath(commonRel: string | undefined): boolean {
+  if (!commonRel) {
+    return false;
+  }
+  return (
+    commonRel === "config" ||
+    commonRel === "config.worktree" ||
+    commonRel === "HEAD" ||
+    /^worktrees\/[^/]+\/config\.worktree$/.test(commonRel)
+  );
+}
+
+function isRepoRefsInvalidationPath(commonRel: string | undefined): boolean {
+  if (!commonRel) {
+    return false;
+  }
+  return (
+    commonRel === "packed-refs" ||
+    commonRel.startsWith("refs/") ||
+    commonRel.startsWith("remotes/") ||
+    commonRel.startsWith("branches/")
+  );
 }
 
 async function loadForgeSnapshot(options: {

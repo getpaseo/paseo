@@ -114,3 +114,21 @@ export function parseSymrefLine(
   }
   return { kind: "symref", target };
 }
+
+const SYNTHETIC_PR_REMOTE_PREFIX = "paseo-pr-";
+
+/** Returns true for synthetic per-PR remotes created by Paseo (e.g. `paseo-pr-123`). */
+export function isSyntheticPrRemote(remote: string): boolean {
+  return remote.startsWith(SYNTHETIC_PR_REMOTE_PREFIX);
+}
+
+/**
+ * Deduplicates and orders remote names longest-first (tie-breaking lexicographically) so
+ * slash-containing remotes like `team/company` claim `refs/remotes/team/company/main`
+ * before a shorter prefix remote like `team`.
+ */
+export function sortGitRemoteNames(remotes: Iterable<string>): string[] {
+  return Array.from(new Set(remotes), (remote) => ownRetainedString(remote)).sort(
+    (a, b) => b.length - a.length || a.localeCompare(b),
+  );
+}
