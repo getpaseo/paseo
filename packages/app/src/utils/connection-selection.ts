@@ -23,6 +23,9 @@ export interface SelectPriorityUpgradeInput {
   preferredConnectionId?: string | null;
 }
 
+const LOCAL_IPC_TIER = 0;
+const NETWORK_TIER = 1;
+
 /**
  * Private local IPC transports (Unix domain sockets and Windows named pipes)
  * authenticate directly as the local daemon owner over OS permissions rather
@@ -30,6 +33,17 @@ export interface SelectPriorityUpgradeInput {
  */
 export function isLocalIpcConnection(connection: HostConnection): boolean {
   return connection.type === "directSocket" || connection.type === "directPipe";
+}
+
+function transportPriorityTier(connection: HostConnection): number {
+  return isLocalIpcConnection(connection) ? LOCAL_IPC_TIER : NETWORK_TIER;
+}
+
+function isPreferredConnection(
+  connectionId: string,
+  preferredConnectionId: string | null | undefined,
+): boolean {
+  return preferredConnectionId != null && connectionId === preferredConnectionId;
 }
 
 function getAvailableLatency(input: {
@@ -40,32 +54,22 @@ function getAvailableLatency(input: {
   return probe?.status === "available" ? probe.latencyMs : null;
 }
 
-function probePriorityRank(
-  connection: HostConnection,
-  preferredConnectionId: string | null | undefined,
-): number {
-  const isLocalIpc = isLocalIpcConnection(connection);
-  const isPreferred = preferredConnectionId != null && connection.id === preferredConnectionId;
-  if (isLocalIpc && isPreferred) return 0;
-  if (isLocalIpc) return 1;
-  if (isPreferred) return 2;
-  return 3;
-}
-
 /**
- * Orders connections for probing so preferred private local IPC routes start
- * first, followed by other local IPC routes, the preferred network route, and
- * remaining routes in their original order.
+ * Orders connections for probing by transport tier (private local IPC before
+ * network routes), starting with `preferredConnectionId` inside each tier and
+ * preserving the original order otherwise.
  */
 export function orderConnectionsForProbe(
   connections: readonly HostConnection[],
   preferredConnectionId?: string | null,
 ): HostConnection[] {
-  return [...connections].sort(
-    (left, right) =>
-      probePriorityRank(left, preferredConnectionId) -
-      probePriorityRank(right, preferredConnectionId),
-  );
+  return [...connections].sort((left, right) => {
+    const tierDiff = transportPriorityTier(left) - transportPriorityTier(right);
+    if (tierDiff !== 0) return tierDiff;
+    const leftPreferred = isPreferredConnection(left.id, preferredConnectionId) ? 0 : 1;
+    const rightPreferred = isPreferredConnection(right.id, preferredConnectionId) ? 0 : 1;
+    return leftPreferred - rightPreferred;
+  });
 }
 
 function isBetterAvailableCandidate(input: {
@@ -76,18 +80,16 @@ function isBetterAvailableCandidate(input: {
   preferredConnectionId: string | null | undefined;
 }): boolean {
   const { candidate, candidateLatencyMs, best, bestLatencyMs, preferredConnectionId } = input;
-  const candidateIsIpc = isLocalIpcConnection(candidate.connection);
-  const bestIsIpc = isLocalIpcConnection(best.connection);
-  if (candidateIsIpc !== bestIsIpc) {
-    return candidateIsIpc;
+  const candidateTier = transportPriorityTier(candidate.connection);
+  const bestTier = transportPriorityTier(best.connection);
+  if (candidateTier !== bestTier) {
+    return candidateTier < bestTier;
   }
 
-  const candidateIsPreferred =
-    preferredConnectionId != null && candidate.connectionId === preferredConnectionId;
-  const bestIsPreferred =
-    preferredConnectionId != null && best.connectionId === preferredConnectionId;
+  const candidateIsPreferred = isPreferredConnection(candidate.connectionId, preferredConnectionId);
+  const bestIsPreferred = isPreferredConnection(best.connectionId, preferredConnectionId);
 
-  if (candidateIsIpc && bestIsIpc && candidateIsPreferred !== bestIsPreferred) {
+  if (candidateTier === LOCAL_IPC_TIER && candidateIsPreferred !== bestIsPreferred) {
     return candidateIsPreferred;
   }
 
