@@ -1028,6 +1028,7 @@ test("a branch switch made before the Git metadata watcher starts still reaches 
     logger: pino({ enabled: false }),
     paseoHome: path.join(root, "home"),
     deps: {
+      runGitFetch: async () => ({ changes: [], error: null }),
       subscribe: async (directory, callback, options) => {
         if (directory !== repo) await metadataWatchGate.promise;
         return observer.subscribe(directory, callback, options);
@@ -1040,7 +1041,7 @@ test("a branch switch made before the Git metadata watcher starts still reaches 
     subscription.unsubscribe();
     await service.dispose();
     await observer.close();
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   expect((await service.getSnapshot(repo, { includeForge: false })).git.currentBranch).toBe("main");
@@ -1076,6 +1077,7 @@ test("adding an origin remote before the Git metadata watcher starts still reach
     logger: pino({ enabled: false }),
     paseoHome: path.join(root, "home"),
     deps: {
+      runGitFetch: async () => ({ changes: [], error: null }),
       subscribe: async (directory, callback, options) => {
         if (directory !== repo) await metadataWatchGate.promise;
         return observer.subscribe(directory, callback, options);
@@ -1088,7 +1090,7 @@ test("adding an origin remote before the Git metadata watcher starts still reach
     subscription.unsubscribe();
     await service.dispose();
     await observer.close();
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   expect((await service.getSnapshot(repo, { includeForge: false })).git.remoteUrl).toBeNull();
@@ -1125,6 +1127,7 @@ test("committing on the same branch before the Git metadata watcher starts updat
     logger: pino({ enabled: false }),
     paseoHome: path.join(root, "home"),
     deps: {
+      runGitFetch: async () => ({ changes: [], error: null }),
       subscribe: async (directory, callback, options) => {
         if (directory !== repo) await metadataWatchGate.promise;
         return observer.subscribe(directory, callback, options);
@@ -1137,7 +1140,7 @@ test("committing on the same branch before the Git metadata watcher starts updat
     subscription.unsubscribe();
     await service.dispose();
     await observer.close();
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   expect((await service.getSnapshot(repo, { includeForge: false })).git.headSha).toBe(initialHead);
