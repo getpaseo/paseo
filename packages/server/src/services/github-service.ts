@@ -1748,15 +1748,20 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     syncProvidedRemoteUrl(input.cwd, input.remoteUrl);
   }
 
+  function getPreviousKnownRemoteUrl(cwd: string): string | null | undefined {
+    const previousKnown = lastKnownRemoteUrlByCwd.get(cwd);
+    if (previousKnown !== undefined) {
+      return previousKnown.value;
+    }
+    const cachedOrigin = originRemoteUrlByCwd.get(cwd);
+    return cachedOrigin?.resolved?.value;
+  }
+
   function syncProvidedRemoteUrl(cwd: string, remoteUrl: string | null | undefined): void {
     if (remoteUrl === undefined) {
       return;
     }
-    const previousKnown = lastKnownRemoteUrlByCwd.get(cwd);
-    const previousRemoteUrl =
-      previousKnown !== undefined
-        ? previousKnown.value
-        : originRemoteUrlByCwd.get(cwd)?.resolved?.value;
+    const previousRemoteUrl = getPreviousKnownRemoteUrl(cwd);
     if (previousRemoteUrl !== undefined && previousRemoteUrl !== remoteUrl) {
       clearCwdResponseCaches(cwd);
       clearCwdRemoteIdentityCaches(cwd);

@@ -2121,7 +2121,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private settlePendingInitialFacts(input: {
     target: WorkspaceGitTarget;
     pending: PendingInitialFacts | null;
-    outcome: PendingInitialFactsOutcome;
+    outcome?: PendingInitialFactsOutcome;
   }): void {
     if (!input.pending) {
       return;
@@ -2129,7 +2129,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (input.target.pendingInitialFacts === input.pending) {
       input.target.pendingInitialFacts = null;
     }
-    input.pending.resolve(input.outcome);
+    let outcome: PendingInitialFactsOutcome;
+    if (input.outcome) {
+      outcome = input.outcome;
+    } else if (input.target.latestFacts) {
+      outcome = { kind: "facts", facts: input.target.latestFacts };
+    } else {
+      outcome = { kind: "skipped" };
+    }
+    input.pending.resolve(outcome);
   }
 
   private scheduleInitialWorkspaceRefresh(target: WorkspaceGitTarget): void {
@@ -2145,10 +2153,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
     queueMicrotask(() => {
       if (!this.isActiveObservedWorkspaceTarget(target) || target.latestGitLoadedAtMs !== null) {
-        const outcome: PendingInitialFactsOutcome = target.latestFacts
-          ? { kind: "facts", facts: target.latestFacts }
-          : { kind: "skipped" };
-        this.settlePendingInitialFacts({ target, pending, outcome });
+        this.settlePendingInitialFacts({ target, pending });
         return;
       }
       void this.refreshWorkspaceTarget(target, {
@@ -2161,10 +2166,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         queueIfBusy: false,
         movedRemoteRefs: new Set(),
       }).finally(() => {
-        const outcome: PendingInitialFactsOutcome = target.latestFacts
-          ? { kind: "facts", facts: target.latestFacts }
-          : { kind: "skipped" };
-        this.settlePendingInitialFacts({ target, pending, outcome });
+        this.settlePendingInitialFacts({ target, pending });
       });
     });
   }
@@ -6347,10 +6349,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   private stopFilesystemObservation(target: WorkspaceGitTarget): void {
-    const outcome: PendingInitialFactsOutcome = target.latestFacts
-      ? { kind: "facts", facts: target.latestFacts }
-      : { kind: "skipped" };
-    this.settlePendingInitialFacts({ target, pending: target.pendingInitialFacts, outcome });
+    this.settlePendingInitialFacts({ target, pending: target.pendingInitialFacts });
     if (target.workingTreeWatchTarget) {
       this.removeWorkspaceWorkingTreeLink(target.workingTreeWatchTarget, target.cwd);
       target.workingTreeWatchTarget = null;
