@@ -5281,6 +5281,35 @@ describe("ClaudeAgentSession context window usage", () => {
     }
   });
 
+  test("setMode updates cached runtime info and persistence metadata", async () => {
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory: createQueryFactoryForTurns([
+        [{ ...createInitMessage(), permissionMode: "acceptEdits" }, createSuccessResult()],
+      ]),
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      modeId: "acceptEdits",
+    });
+    try {
+      await collectStreamEvents(session, "initialize");
+      // Prime both caches with the mode before the change.
+      expect((await session.getRuntimeInfo()).modeId).toBe("acceptEdits");
+      expect(session.describePersistence()?.metadata?.modeId).toBe("acceptEdits");
+
+      await session.setMode?.("bypassPermissions");
+
+      expect(await session.getCurrentMode()).toBe("bypassPermissions");
+      expect((await session.getRuntimeInfo()).modeId).toBe("bypassPermissions");
+      expect(session.describePersistence()?.metadata?.modeId).toBe("bypassPermissions");
+    } finally {
+      await session.close();
+    }
+  });
+
   test("reports the plan mode Claude enters on its own with EnterPlanMode", async () => {
     // Claude Code announces a mode it switched to itself as a status message
     // carrying the new permissionMode, right after the EnterPlanMode tool call.
@@ -5314,6 +5343,7 @@ describe("ClaudeAgentSession context window usage", () => {
         expect.objectContaining({ type: "mode_changed", currentModeId: "plan" }),
       );
       expect(await session.getCurrentMode()).toBe("plan");
+      expect(session.describePersistence()?.metadata?.modeId).toBe("plan");
     } finally {
       await session.close();
     }
