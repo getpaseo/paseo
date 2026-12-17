@@ -10908,7 +10908,7 @@ describe("toolCallTimeline", () => {
   const mapStepsTransformer: AcpTransformer = {
     toolCallTimeline(toolCall) {
       if (toolCall.name !== "update_steps" || toolCall.status === "failed") return undefined;
-      if (toolCall.status === "pending" || toolCall.status === "in_progress") return [];
+      if (toolCall.status === "pending" || toolCall.status === "in_progress") return { items: [] };
       const steps =
         typeof toolCall.input === "object" &&
         toolCall.input !== null &&
@@ -10918,17 +10918,21 @@ describe("toolCallTimeline", () => {
           : null;
       if (!steps) return undefined;
       return {
-        type: "todo",
-        id: "acp-plan",
-        items: steps.map((step, index) => {
-          const entry = step as { title: string; status: string };
-          return {
-            id: String(index),
-            text: entry.title,
-            status: entry.status === "done" ? "completed" : "pending",
-            completed: entry.status === "done",
-          };
-        }),
+        items: [
+          {
+            type: "todo",
+            id: "acp-plan",
+            items: steps.map((step, index) => {
+              const entry = step as { title: string; status: string };
+              return {
+                id: String(index),
+                text: entry.title,
+                status: entry.status === "done" ? "completed" : "pending",
+                completed: entry.status === "done",
+              };
+            }),
+          },
+        ],
       };
     },
   };
@@ -11323,6 +11327,89 @@ describe("toolCallTimeline", () => {
       ]);
     } finally {
       await session.connection.close();
+    }
+  });
+
+  it("lets the first non-undefined toolCallTimeline transformer win, including empty suppression", async () => {
+    const secondCalls: string[] = [];
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "suppressed-1",
+          name: "suppress_me",
+          title: "Suppress",
+          kind: "other",
+          status: "completed",
+        });
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "handled-by-second",
+          name: "second_tool",
+          title: "Second",
+          kind: "other",
+          status: "completed",
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "tool-call-timeline-chain",
+      label: "Tool Call Timeline Chain",
+      connector: harness.connector,
+      transformers: [
+        {
+          toolCallTimeline(call) {
+            if (call.name === "suppress_me") return { items: [] };
+            return undefined;
+          },
+        },
+        {
+          toolCallTimeline(call) {
+            secondCalls.push(call.id);
+            if (call.name === "second_tool") {
+              return {
+                items: [
+                  { type: "notification", id: "second-notice", level: "info", message: "ok" },
+                ],
+              };
+            }
+            return undefined;
+          },
+        },
+      ],
+    }).connect({ versions: [1], capabilities: ["prompt.message"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "turn-chain",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:turn-chain" &&
+          event.state === "completed",
+      );
+      expect(secondCalls).toEqual(["handled-by-second"]);
+      expect(
+        events.flatMap((e) =>
+          e.type === "timeline.item" && e.item.type !== "user_message" ? [e.item] : [],
+        ),
+      ).toEqual([{ type: "notification", id: "second-notice", level: "info", message: "ok" }]);
+    } finally {
+      await connection.close();
     }
   });
 });

@@ -1419,27 +1419,59 @@ describe("ACP session observer SDK boundary", () => {
 });
 
 describe("ACP transformer SDK boundary", () => {
-  it("types toolCallTimeline returning items, an empty suppression array, or undefined", () => {
+  it("types toolCallTimeline returning an AcpToolCallTimelineResult or undefined", () => {
     expect(
       typeErrors(`
-      import type { AcpTransformer } from "@getpaseo/plugin/server/acp";
+      import type {
+        AcpToolCallContext,
+        AcpToolCallSnapshot,
+        AcpToolCallTimelineResult,
+        AcpTransformer,
+      } from "@getpaseo/plugin/server/acp";
 
-      const single: AcpTransformer = {
-        toolCallTimeline(call, context) {
-          if (call.name !== "update_steps") return undefined;
-          if (call.status === "in_progress" && context.previous === undefined) return [];
+      function mapSteps(
+        call: AcpToolCallSnapshot,
+        context: AcpToolCallContext,
+      ): AcpToolCallTimelineResult | undefined {
+        if (call.name !== "update_steps") return undefined;
+        if (call.status === "in_progress" && context.previous === undefined) return { items: [] };
+        return {
+          items: [
+            {
+              type: "todo",
+              id: "acp-plan",
+              items: [{ text: call.title, completed: call.status === "completed" }],
+            },
+          ],
+        };
+      }
+
+      const valid: AcpTransformer = {
+        toolCallTimeline: mapSteps,
+      };
+
+      const invalidBareItem: AcpTransformer = {
+        // @ts-expect-error toolCallTimeline must return { items } or undefined, not a bare item
+        toolCallTimeline() {
           return {
             type: "todo",
             id: "acp-plan",
-            items: [{ text: call.title, completed: call.status === "completed" }],
+            items: [{ text: "Step", completed: false }],
           };
         },
       };
 
-      const invalidItem: AcpTransformer = {
-        // @ts-expect-error toolCallTimeline must return ProviderTimelineItem or undefined
+      const invalidBareArray: AcpTransformer = {
+        // @ts-expect-error toolCallTimeline must return { items } or undefined, not a bare array
         toolCallTimeline() {
-          return { type: "not_a_timeline_item" };
+          return [];
+        },
+      };
+
+      const invalidItem: AcpTransformer = {
+        // @ts-expect-error toolCallTimeline items must be ProviderTimelineItem
+        toolCallTimeline() {
+          return { items: [{ type: "not_a_timeline_item" }] };
         },
       };
 
@@ -1450,7 +1482,7 @@ describe("ACP transformer SDK boundary", () => {
         },
       };
 
-      void [single, invalidItem, invalidPrimitive];
+      void [valid, invalidBareItem, invalidBareArray, invalidItem, invalidPrimitive];
     `),
     ).toEqual([]);
   });

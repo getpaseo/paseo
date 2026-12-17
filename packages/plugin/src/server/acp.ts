@@ -145,6 +145,16 @@ export type AcpConfigChange =
   | { target: "thinking"; value: string | null }
   | { target: "setting"; id: string; value: JsonValue };
 
+export interface AcpToolCallContext extends AcpContext {
+  mcpServerNames?: readonly string[];
+  /** The call as Paseo last presented it, after every transformer. Absent on its first update. */
+  previous?: AcpToolCallSnapshot;
+}
+
+export interface AcpToolCallTimelineResult {
+  items: readonly ProviderTimelineItem[];
+}
+
 export interface AcpToolCallSnapshot {
   id: string;
   name?: string;
@@ -236,27 +246,17 @@ export interface AcpTransformer {
     context: AcpContext,
   ): AcpVendorUpdate | readonly AcpVendorUpdate[] | null;
   /** Rewrites each update of a tool call, merged with the call's earlier updates. */
-  toolCall?(
-    toolCall: AcpToolCallSnapshot,
-    context: AcpContext & {
-      mcpServerNames?: readonly string[];
-      /** The call as Paseo last presented it, after every transformer. Absent on its first update. */
-      previous?: AcpToolCallSnapshot;
-    },
-  ): AcpToolCallSnapshot;
+  toolCall?(toolCall: AcpToolCallSnapshot, context: AcpToolCallContext): AcpToolCallSnapshot;
   /**
    * Replaces a tool call update with canonical timeline items (for example turning a vendor
-   * step-tracking tool into a `todo` item). Return `undefined` to keep the normal tool row,
-   * `[]` to suppress this update without emitting a row, or one or more timeline items.
+   * step-tracking tool into a `todo` item). Return `undefined` to keep the standard tool row,
+   * `{ items: [] }` to suppress this update without emitting a row, or `{ items }` to emit
+   * replacement timeline items.
    */
   toolCallTimeline?(
     toolCall: AcpToolCallSnapshot,
-    context: AcpContext & {
-      mcpServerNames?: readonly string[];
-      /** The call as Paseo last presented it, after every transformer. Absent on its first update. */
-      previous?: AcpToolCallSnapshot;
-    },
-  ): ProviderTimelineItem | readonly ProviderTimelineItem[] | undefined;
+    context: AcpToolCallContext,
+  ): AcpToolCallTimelineResult | undefined;
   /**
    * Inspects an agent reply that resolved without being canceled, before Paseo accepts it.
    * Return `{ state: "failed", error }` to report it as a failure. It can run more than once

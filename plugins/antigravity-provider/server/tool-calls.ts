@@ -448,7 +448,7 @@ function mapUpdateStep(
 
 export const mapToolCallTimeline: NonNullable<AcpTransformer["toolCallTimeline"]> = (call) => {
   if (call.name !== "update_steps" || call.status === "failed") return undefined;
-  if (call.status === "pending" || call.status === "in_progress") return [];
+  if (call.status === "pending" || call.status === "in_progress") return { items: [] };
   const parsed = updateStepsInput.safeParse(call.input);
   if (!parsed.success) return undefined;
   const seenTitles = new Map<string, number>();
@@ -456,7 +456,7 @@ export const mapToolCallTimeline: NonNullable<AcpTransformer["toolCallTimeline"]
     const mapped = mapUpdateStep(step, seenTitles);
     return mapped ? [mapped] : [];
   });
-  return { type: "todo", id: "acp-plan", items };
+  return { items: [{ type: "todo", id: "acp-plan", items }] };
 };
 
 export const mapToolCall: NonNullable<AcpTransformer["toolCall"]> = (call, context) => {

@@ -5971,6 +5971,7 @@ const updateStepsCalls = [
     rawInput: {
       steps: [
         { title: "Inspect repo", status: "in_progress" },
+        { title: "   ", status: "pending" },
         { title: "Edit file", status: "pending" },
         { title: "Edit file", status: "pending" },
       ],
