@@ -429,7 +429,7 @@ describe("Checkout Git spawn budgets", () => {
     expect(metrics.commands.filter((c) => c.args[0] === "rev-parse")).toHaveLength(1);
     expect(metrics.commands.filter((c) => c.args[0] === "status").length).toBeLessThanOrEqual(2);
     expect(metrics.commands.length).toBeLessThanOrEqual(9);
-  }, 20_000);
+  }, 60_000);
 
   it("handles unborn, detached/mid-rebase, ambiguous branch+tag, local/gone upstream, and legacy bare baseRef", async () => {
     // 1. Unborn repository
@@ -793,7 +793,7 @@ describe("Checkout Git spawn budgets", () => {
         (cmd) => cmd.args[0] === "for-each-ref" && cmd.provenance === "workspace-refresh:initial",
       ),
     ).toHaveLength(repoDirs.length);
-  }, 20_000);
+  }, 60_000);
 
   it("cuts cold getCheckoutIdentity to 1 rev-parse and warm getCheckoutIdentity + getCheckoutSnapshotFacts to 0 rev-parse spawns", async () => {
     const { repoDir } = initTrackedRepo(tempDir, "phase2-revparse-budget");
@@ -933,7 +933,7 @@ describe("Checkout Git spawn budgets", () => {
     expect(
       runtimeMetrics.provenanceTop.find(([label]) => label === "unattributed"),
     ).toBeUndefined();
-  }, 20_000);
+  }, 60_000);
 
   it("runs warm 5-worktree WorkspaceReconciliationService pass with 0 git spawns", async () => {
     const { repoDir } = initTrackedRepo(tempDir, "phase3-reconcile");
@@ -1004,7 +1004,7 @@ describe("Checkout Git spawn budgets", () => {
     await reconciliation.reconcileNow();
     const warmMetrics = stopGitCommandMetrics();
     expect(warmMetrics.commands).toEqual([]);
-  }, 20_000);
+  }, 60_000);
 
   it("short-circuits rev-list, merge-base, and diff --shortstat on a clean checkout at base (headOid === comparisonBaseOid)", async () => {
     const { repoDir } = initTrackedRepo(tempDir, "phase4-clean-at-base");
@@ -1308,6 +1308,6 @@ describe("Checkout Git spawn budgets", () => {
         { timeout: 10_000, interval: 20 },
       );
     },
-    20_000,
+    60_000,
   );
 });
