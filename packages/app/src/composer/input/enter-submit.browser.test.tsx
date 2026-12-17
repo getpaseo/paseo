@@ -176,6 +176,10 @@ describe("MessageInput Enter-to-send across compact and desktop/touch capabiliti
     await userEvent.keyboard("{Enter}");
     await expect.poll(composer.draft).toBe("touch draft\n");
     expect(submitted).toEqual([]);
+
+    await userEvent.type(textbox, "second line");
+    await expect.poll(composer.draft).toBe("touch draft\nsecond line");
+    expect(submitted).toEqual([]);
   });
 
   // Keep this last: getIsElectron() latches true once window.paseoDesktop is observed.
