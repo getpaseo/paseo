@@ -352,11 +352,17 @@ class ProxyProcessLauncher implements ProcessLauncher {
           return;
         }
 
+        const resolvedCode = socketErrorCode ?? "EIO";
+        const errnoTable = os.constants.errno as Record<string, number | undefined>;
+        const matchedErrno = errnoTable[resolvedCode];
+        const resolvedErrno =
+          typeof matchedErrno === "number" ? -matchedErrno : -os.constants.errno.EIO;
+
         handle.failBeforeSpawn(
           createErrnoError(
             `Process launcher socket connection failed: ${socketErrorMessage}`,
-            socketErrorCode ?? "ENOENT",
-            -os.constants.errno.ENOENT,
+            resolvedCode,
+            resolvedErrno,
             `spawn ${dispatchPayload.command}`,
             dispatchPayload.command,
           ),

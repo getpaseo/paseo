@@ -646,25 +646,53 @@ describe.each(modesToTest)("ProcessLauncher parity (%s mode)", (mode) => {
   });
 
   test.runIf(isPosix)(
-    "execFile settles promptly on timeout even when a background child holds stdout/stderr open",
+    "execFile settles promptly when stopped even while a background child holds stdout/stderr open",
     async () => {
       const launcher = await makeLauncher();
       const pidFile = path.join(makeTempDir("pl-held-pipe-"), "bg.pid");
-      let heldTimeoutError: (ExecFileException & { stdout?: string; stderr?: string }) | null =
-        null;
-      const startedAt = Date.now();
+      const abortController = new AbortController();
+      const execPromise = launcher.execFile(
+        "sh",
+        ["-c", `sleep 60 & pid=$!; echo "$pid" > ${JSON.stringify(pidFile)}; sleep 60`],
+        { signal: abortController.signal, killSignal: "SIGKILL" },
+      );
+
+      let bgPid = 0;
       try {
-        await launcher.execFile(
-          "sh",
-          ["-c", `sleep 60 & echo $! > ${JSON.stringify(pidFile)}; sleep 60`],
-          { timeout: 100, killSignal: "SIGKILL" },
+        await waitUntil(
+          () => {
+            if (!fs.existsSync(pidFile)) {
+              return false;
+            }
+            const parsed = Number(fs.readFileSync(pidFile, "utf8").trim());
+            if (Number.isInteger(parsed) && parsed > 0) {
+              bgPid = parsed;
+              return true;
+            }
+            return false;
+          },
+          5_000,
+          "background child holding stdout/stderr open to write its pid",
         );
-      } catch (error) {
-        heldTimeoutError = error as ExecFileException & { stdout?: string; stderr?: string };
-      }
-      const elapsedMs = Date.now() - startedAt;
-      if (fs.existsSync(pidFile)) {
-        const bgPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+
+        const abortStartedAt = Date.now();
+        abortController.abort();
+
+        let abortError: NodeJS.ErrnoException | null = null;
+        try {
+          await execPromise;
+        } catch (error) {
+          abortError = error as NodeJS.ErrnoException;
+        }
+        const settleElapsedMs = Date.now() - abortStartedAt;
+
+        expect(abortError?.code).toBe("ABORT_ERR");
+        expect(settleElapsedMs).toBeLessThan(5_000);
+      } finally {
+        if (!abortController.signal.aborted) {
+          abortController.abort();
+        }
+        await execPromise.catch(() => undefined);
         if (bgPid > 0) {
           try {
             process.kill(bgPid, "SIGKILL");
@@ -673,8 +701,6 @@ describe.each(modesToTest)("ProcessLauncher parity (%s mode)", (mode) => {
           }
         }
       }
-      expect(heldTimeoutError?.killed).toBe(true);
-      expect(elapsedMs).toBeLessThan(5_000);
     },
   );
 });
