@@ -55,6 +55,7 @@ import {
   type ConversationRewindCut,
   type ConversationRewindResult,
   RewindNotAppliedError,
+  USAGE_LIMIT_TURN_FAILURE_CODE,
 } from "../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../provider-session-import.js";
 import { isDefaultAgentCreateConfigUnattended } from "../create-agent-mode.js";
@@ -2592,6 +2593,7 @@ const TurnCompletedNotificationSchema = z
         error: z
           .object({
             message: z.string().optional(),
+            codexErrorInfo: z.unknown().optional(),
           })
           .passthrough()
           .nullable()
@@ -2901,6 +2903,8 @@ type ParsedCodexNotification =
       kind: "turn_completed";
       status: string;
       errorMessage: string | null;
+      /** Codex's machine-readable failure, such as `usageLimitExceeded`. */
+      errorInfo?: string;
       threadId: string | null;
     }
   | {
@@ -3088,6 +3092,9 @@ const CodexNotificationSchema = z.union([
         kind: "turn_completed",
         status: params.turn.status,
         errorMessage: params.turn.error?.message ?? null,
+        ...(typeof params.turn.error?.codexErrorInfo === "string"
+          ? { errorInfo: params.turn.error.codexErrorInfo }
+          : {}),
         threadId: params.threadId ?? null,
       }),
     ),
@@ -7549,7 +7556,14 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (parsed.status === "failed") {
       const error = parsed.errorMessage ?? "Codex turn failed";
       this.settleStreamRetry({ status: "failed", error });
-      this.emitEvent({ type: "turn_failed", provider: CODEX_PROVIDER, error });
+      this.emitEvent({
+        type: "turn_failed",
+        provider: CODEX_PROVIDER,
+        error,
+        ...(parsed.errorInfo === "usageLimitExceeded"
+          ? { code: USAGE_LIMIT_TURN_FAILURE_CODE }
+          : {}),
+      });
     } else if (parsed.status === "interrupted") {
       this.finishInterruptedTurn();
       return;

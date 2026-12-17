@@ -452,6 +452,9 @@ export type AgentTimelineItem =
   | PluginTimelineItem
   | ProviderSwitchTimelineItem;
 
+/** `turn_failed.code` when the provider stopped the turn because the account reached its usage limit. */
+export const USAGE_LIMIT_TURN_FAILURE_CODE = "usage_limit_exceeded";
+
 export type AgentStreamEvent =
   | { type: "thread_started"; sessionId: string; provider: AgentProvider }
   | { type: "turn_started"; provider: AgentProvider; turnId?: string }

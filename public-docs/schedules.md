@@ -17,6 +17,8 @@ Both concepts use the same cron engine, but their product surfaces stay separate
 - **Schedules** create a new agent each run. You can inspect, pause, resume, run once, update, or delete them.
 - **Heartbeats** target one existing agent. They are intentionally lightweight: create or delete them over MCP; from the CLI you can also update only their cron period.
 
+When the agent's provider reports that its account reached a usage limit, the agent's heartbeats skip their runs for an hour instead of failing and notifying you on every run. Codex reports these limits.
+
 Cron is the canonical cadence. The CLI accepts simple presets such as `5m` or `1h`, but compiles them to cron rather than storing a separate interval type.
 
 Both run on a cadence you set. To start an agent from an external event instead — a comment, a mention — see [Hub](/docs/hub).

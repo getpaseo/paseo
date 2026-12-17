@@ -20,6 +20,7 @@ import type {
   AgentStreamEvent,
   AgentTimelineItem,
 } from "../agent-sdk-types.js";
+import { USAGE_LIMIT_TURN_FAILURE_CODE } from "../agent-sdk-types.js";
 import {
   buildCodexAppServerEnv,
   CodexAppServerAgentClient,
@@ -8604,6 +8605,30 @@ describe("Codex app-server provider", () => {
       expect(events[1]).toMatchObject({
         item: { error: "stream disconnected before completion: idle timeout waiting for SSE" },
       });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each([
+    ["usageLimitExceeded", USAGE_LIMIT_TURN_FAILURE_CODE],
+    ["serverOverloaded", undefined],
+  ])("reports Codex error info %s as turn failure code %s", async (codexErrorInfo, code) => {
+    const { appServer, session, terminalEvent } = await startStatusNoticeTurnTest();
+
+    try {
+      appServer.completeTurn({
+        status: "failed",
+        error: { message: "You've hit your usage limit. Try again at 10:50 PM.", codexErrorInfo },
+      });
+
+      const event = await terminalEvent;
+      expect(event).toMatchObject({
+        type: "turn_failed",
+        error: "You've hit your usage limit. Try again at 10:50 PM.",
+      });
+      expect(event.type === "turn_failed" ? event.code : null).toBe(code);
       appServer.assertNoErrors();
     } finally {
       await session.close();

@@ -76,7 +76,7 @@ export interface FakeCodexAppServer {
   completeTurn(params?: {
     threadId?: string;
     status?: "completed" | "failed" | "interrupted";
-    error?: { message: string } | null;
+    error?: { message: string; codexErrorInfo?: string } | null;
   }): void;
   reportsTurnError(params: {
     threadId: string;

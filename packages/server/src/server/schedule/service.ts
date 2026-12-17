@@ -4,7 +4,10 @@ import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { Logger } from "pino";
 import type { AgentManager } from "../agent/agent-manager.js";
-import type { AgentSessionConfig } from "../agent/agent-sdk-types.js";
+import {
+  USAGE_LIMIT_TURN_FAILURE_CODE,
+  type AgentSessionConfig,
+} from "../agent/agent-sdk-types.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import { curateAgentActivity } from "../agent/activity-curator.js";
 import { ensureAgentLoaded } from "../agent/agent-loading.js";
@@ -30,6 +33,9 @@ import type {
 import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 
 const SCHEDULE_TICK_INTERVAL_MS = 1000;
+// A heartbeat into an agent stopped by its provider's usage limit fails and notifies on every
+// run. Codex reports the limit without its reset time, so the next try waits this long.
+const USAGE_LIMIT_RETRY_MS = 60 * 60_000;
 
 // A run failed because its target no longer exists: the agent was deleted or
 // archived, or a new-agent cwd was removed. These are permanent, so the schedule
@@ -315,6 +321,7 @@ export class ScheduleService {
   ) => Promise<ScheduleExecutionResult>;
   private readonly runningScheduleIds = new Set<string>();
   private readonly heartbeatStops = new Map<string, () => Promise<void>>();
+  private readonly usageLimitedUntil = new Map<string, number>();
   private recovering = false;
   private recovery: Promise<void> | null = null;
   private dispatchReady: ReturnType<typeof createDispatchReadiness> | null =
@@ -699,8 +706,61 @@ export class ScheduleService {
       if (new Date(schedule.nextRunAt).getTime() > now.getTime()) {
         continue;
       }
+      if (this.isUsageLimited(schedule, now)) {
+        await this.skipDueRun(schedule.id, now);
+        continue;
+      }
       await this.runSchedule(schedule, now);
     }
+  }
+
+  private isUsageLimited(schedule: StoredSchedule, now: Date): boolean {
+    if (schedule.target.type !== "agent") {
+      return false;
+    }
+    const until = this.usageLimitedUntil.get(schedule.target.agentId);
+    if (until === undefined) {
+      return false;
+    }
+    if (until > now.getTime()) {
+      return true;
+    }
+    this.usageLimitedUntil.delete(schedule.target.agentId);
+    return false;
+  }
+
+  // A skipped slot records no run, so it does not count toward maxRuns.
+  private async skipDueRun(scheduleId: string, now: Date): Promise<void> {
+    await this.store.update(scheduleId, (schedule) => {
+      if (
+        schedule.status !== "active" ||
+        !schedule.nextRunAt ||
+        new Date(schedule.nextRunAt).getTime() > now.getTime()
+      ) {
+        return schedule;
+      }
+      return {
+        ...schedule,
+        nextRunAt: advanceNextRunAtPast(
+          schedule.cadence,
+          new Date(schedule.nextRunAt),
+          now,
+        ).toISOString(),
+        updatedAt: now.toISOString(),
+      };
+    });
+  }
+
+  private holdForUsageLimit(agentId: string): void {
+    if (this.agentManager.getAgent(agentId)?.lastErrorCode !== USAGE_LIMIT_TURN_FAILURE_CODE) {
+      return;
+    }
+    const retryAt = this.now().getTime() + USAGE_LIMIT_RETRY_MS;
+    this.usageLimitedUntil.set(agentId, retryAt);
+    this.logger.info(
+      { agentId, retryAt: new Date(retryAt).toISOString() },
+      "Skipping the agent's heartbeats after a usage limit",
+    );
   }
 
   private async completeScheduleIfDue(scheduleId: string, now: Date): Promise<void> {
@@ -1074,8 +1134,10 @@ export class ScheduleService {
         throw new Error(`Scheduled agent ${agent.id} is waiting for permission`);
       }
       if (waitResult.status === "error") {
+        this.holdForUsageLimit(agent.id);
         throw new Error(waitResult.lastMessage ?? `Scheduled agent ${agent.id} failed`);
       }
+      this.usageLimitedUntil.delete(agent.id);
       return {
         agentId: agent.id,
         output: buildRunOutput({

@@ -24,6 +24,7 @@ import type {
   FetchCatalogOptions,
 } from "../agent/agent-sdk-types.js";
 import type { AgentPermissionRequest, AgentPermissionResponse } from "../agent/agent-sdk-types.js";
+import { USAGE_LIMIT_TURN_FAILURE_CODE } from "../agent/agent-sdk-types.js";
 import { isLikelyExternalToolName } from "@getpaseo/protocol/tool-name-normalization";
 
 const TEST_CAPABILITIES: AgentCapabilityFlags = {
@@ -866,6 +867,18 @@ class FakeAgentSession implements AgentSession {
 
       if (textPrompt === "Start background work") {
         await this.emitBackgroundWorkTurn();
+        return;
+      }
+
+      if (textPrompt.toLowerCase().includes("emit a usage limit failure")) {
+        const failed: AgentStreamEvent = {
+          type: "turn_failed",
+          provider: this.providerName,
+          error: "Requested fake usage limit failure",
+          code: USAGE_LIMIT_TURN_FAILURE_CODE,
+        };
+        await this.appendHistoryEvent(failed);
+        this.notifySubscribers(failed);
         return;
       }
 
