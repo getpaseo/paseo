@@ -5519,6 +5519,20 @@ describe("subagents", () => {
         config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
       });
       await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "retry-parent",
+        prompt: {
+          clientMessageId: "retry-turn-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+      const isRetryTurnCompleted = (event: ProviderEvent) =>
+        event.type === "session.turn" &&
+        event.sessionId === "retry-parent" &&
+        event.state === "completed";
+      await expect.poll(() => events.some(isRetryTurnCompleted)).toBe(true);
       await writeTranscriptLines(appDataDir, "agy-retry-1", [
         {
           step_index: 0,
@@ -5539,16 +5553,6 @@ describe("subagents", () => {
       await writeTranscriptLines(appDataDir, "retry-child", [
         { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Retry child reply" },
       ]);
-
-      await connection.send({
-        type: "session.prompt",
-        sessionId: "retry-parent",
-        prompt: {
-          clientMessageId: "retry-turn-1",
-          delivery: "auto",
-          input: { type: "message", content: [{ type: "text", text: "Go" }] },
-        },
-      });
       await expect
         .poll(() => events.find(sessionOpenedFor("retry-child")))
         .toMatchObject({ toolCallId: "call-ok" });
