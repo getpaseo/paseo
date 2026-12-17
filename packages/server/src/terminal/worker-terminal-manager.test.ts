@@ -754,9 +754,9 @@ it("acknowledges a terminal rename only after the worker confirms it", async () 
 });
 
 it.each([
-  { outcome: "rejected", error: "Worker refused the title" },
+  { outcome: "rejected", error: "Unable to rename terminal" },
   { outcome: "missing", error: "Terminal not found" },
-  { outcome: "disconnected", error: "Terminal worker connection closed" },
+  { outcome: "disconnected", error: "Unable to rename terminal" },
 ] as const)(
   "reports $outcome terminal renames without publishing an unconfirmed title",
   async ({ outcome, error }) => {
@@ -795,7 +795,7 @@ it.each([
           type: "response",
           requestId: mutation.requestId,
           ok: false,
-          error,
+          error: "Worker refused the title",
         });
       } else if (outcome === "missing") {
         worker.emitWorkerMessage({

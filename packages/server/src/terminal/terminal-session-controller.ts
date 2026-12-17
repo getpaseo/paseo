@@ -42,6 +42,7 @@ import {
   claimInitialTerminalPaletteOwner,
 } from "./terminal-palette-ownership.js";
 import { TerminalWorkerIncompatibleError } from "./terminal-worker-pool.js";
+import { TerminalWorkerRenameUnsupportedError } from "./worker-terminal-manager.js";
 import { terminalSubscriptionKey } from "@getpaseo/protocol/terminal-subscription-key";
 
 const MAX_TERMINAL_STREAM_SLOTS = 256;
@@ -706,7 +707,12 @@ export class TerminalSessionController {
         { err: error, terminalId: msg.terminalId },
         "Failed to rename terminal",
       );
-      respond(false, error instanceof Error ? error.message : "Unable to rename terminal");
+      respond(
+        false,
+        error instanceof TerminalWorkerRenameUnsupportedError
+          ? error.message
+          : "Unable to rename terminal",
+      );
     }
   }
 
