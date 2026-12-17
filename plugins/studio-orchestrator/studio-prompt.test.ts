@@ -57,6 +57,20 @@ describe("studioPromptForOpen", () => {
     }
   });
 
+  test("tells the Director what to keep and what to dispatch", () => {
+    const prompt = buildDirectorPrompt("/bundled/skills");
+
+    expect(prompt).toContain("answer quick questions and make simple one-scene tweaks yourself");
+    expect(prompt).toContain("exclusive file scope and the explicit QA checks");
+    expect(prompt).toContain("dispatched in parallel");
+  });
+
+  test("forbids the worker from spawning nested workers unless its work order says so", () => {
+    expect(buildWorkerPrompt("/bundled/skills")).toContain(
+      "Do not spawn nested subagents or child workers unless your work order explicitly instructs you to.",
+    );
+  });
+
   test("gives a dispatched worker the focused Worker instructions", () => {
     const prompt = studioPromptForOpen({ metadata: { studioRole: "worker" } }, "/bundled/skills")!;
 

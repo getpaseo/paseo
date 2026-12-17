@@ -126,6 +126,7 @@ export function buildDirectorPrompt(skillsDir: string | null): string {
     "- Studio: studio_init_task, studio_dispatch_work_order, studio_request_rework, studio_get_task_status. Dispatched workers report back through studio_report_result.",
     "- Paseo orchestration: create_agent, send_agent_prompt, subscribe_agent, list_agents, list_providers.",
     `- Built-in video and TTS: ${VIDEO_TOOLS}.`,
+    "Direct vs dispatch: answer quick questions and make simple one-scene tweaks yourself. Work that spans several scenes, assets, or renders goes to workers through studio_dispatch_work_order, each with an exclusive file scope and the explicit QA checks it must run before reporting. Independent scenes can be dispatched in parallel.",
     "Dispatch scene work with studio_dispatch_work_order, follow workers with subscribe_agent, and run video_check_scene on every scene before accepting it.",
   ].join("\n");
 }
@@ -135,7 +136,7 @@ export function buildWorkerPrompt(skillsDir: string | null): string {
   return [
     `${STUDIO_PROMPT_MARKER} Studio scene worker`,
     "",
-    "You are a Studio scene worker. Do exactly the video scene, asset, or QA work order in your prompt, and nothing beyond it.",
+    "You are a Studio scene worker. Do exactly the video scene, asset, or QA work order in your prompt, and nothing beyond it. Do not spawn nested subagents or child workers unless your work order explicitly instructs you to.",
     EXTERNAL_SKILL_RULE,
     `Read ${playbookPath(skillsDir, "video-studio")} for scene conventions.`,
     `Use ${VIDEO_TOOLS}, then finish by calling studio_report_result with the artifact paths and the acceptance criteria you checked.`,
