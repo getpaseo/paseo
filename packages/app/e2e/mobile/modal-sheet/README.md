@@ -181,7 +181,7 @@ node packages/app/e2e/mobile/modal-sheet/assert-sheet-footer-keyboard.mjs /path/
 `custom-model-keyboard.android.sh` checks that the **Add custom model** sheet (one short snap
 point) keeps **Cancel** tappable while the keyboard is open, and that Model ID returns to its
 resting bounds after the keyboard closes. It does not tap **Add**. Open Claude's provider details on
-a connected device first, launch the app (`sh.paseo.debug` for debug builds, `sh.paseo` for release builds) with `--no-test-ime` so the soft keyboard is visible, and
+a connected device first, launch the app (package ID by app variant: `sh.paseo.debug` for Development, `sh.paseo.nightly` for Nightly, `sh.paseo` for Production) with `--no-test-ime` so the soft keyboard is visible, and
 have `jq` installed. Use the same device and session for the launch and the script: the script reads
 the keyboard state from `ANDROID_SERIAL` and taps through `AGENT_DEVICE_SESSION` (`default` when
 unset). Like the other journeys here, it stays outside the default suite.
