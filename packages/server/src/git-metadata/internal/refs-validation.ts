@@ -1,4 +1,4 @@
-import type { BoundedLruCache } from "./cache-utils.js";
+import type { BoundedLruCache } from "./scoped-cache.js";
 import type { ConfigSignatureScope, ConfigSigner } from "./config-signature.js";
 import type { GitConfigSnapshot } from "./config-snapshot.js";
 import type { ValidatedGitDirs } from "./git-dir-layout.js";

@@ -1,7 +1,7 @@
 import type { Logger } from "pino";
 import { withManagedGitDiscoveryCeiling } from "../utils/managed-workspace.js";
 import type { RunGitCommand } from "../utils/run-git-command.js";
-import { makeRepoKey } from "./internal/cache-utils.js";
+import { makeRepoKey } from "./internal/scoped-cache.js";
 import { createConfigCache } from "./internal/config-cache.js";
 import { createConfigSigner } from "./internal/config-signature.js";
 import {

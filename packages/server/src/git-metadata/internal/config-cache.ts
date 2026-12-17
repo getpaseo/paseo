@@ -2,14 +2,6 @@ import { resolve } from "node:path";
 import { readRepositoryRootGitDir } from "../../utils/git-repository-discovery.js";
 import type { RunGitCommand } from "../../utils/run-git-command.js";
 import {
-  createBoundedLruCache,
-  evictRepoCacheEntries,
-  evictWorktreeCacheEntries,
-  makeRepoKey,
-  makeWorktreeKey,
-  withOptionalManagedCeiling,
-} from "./cache-utils.js";
-import {
   areAllConfigPathsStamped,
   type ConfigSignatureResult,
   type ConfigSigner,
@@ -22,6 +14,14 @@ import {
 } from "./config-snapshot.js";
 import type { ValidatedGitDirs } from "./git-dir-layout.js";
 import { hasUnsignableGitConfigEnv, resolveGitHomeDirectories } from "./global-config-signature.js";
+import {
+  createBoundedLruCache,
+  evictRepoCacheEntries,
+  evictWorktreeCacheEntries,
+  makeRepoKey,
+  makeWorktreeKey,
+  withOptionalManagedCeiling,
+} from "./scoped-cache.js";
 
 const DEFAULT_MAX_CONFIG_ENTRIES = 512;
 
@@ -80,16 +80,17 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
   const worktreeInFlight = new Map<string, InFlightWorktreeRead>();
   let invalidationGeneration = 0;
 
-  const revalidateEntryWithRacyAnchor = async (
-    key: string,
-    entry: CachedConfigEntry,
-    dirs: ValidatedGitDirs,
-    currentSig: ConfigSignatureResult,
-    computeOptions: {
+  const revalidateEntryWithRacyAnchor = async (input: {
+    readonly key: string;
+    readonly entry: CachedConfigEntry;
+    readonly dirs: ValidatedGitDirs;
+    readonly currentSig: ConfigSignatureResult;
+    readonly computeOptions: {
       readonly requireWorktreeScope?: boolean;
       readonly forceOnBranchHead?: boolean;
-    },
-  ): Promise<GitConfigSnapshot | null> => {
+    };
+  }): Promise<GitConfigSnapshot | null> => {
+    const { key, entry, dirs, currentSig, computeOptions } = input;
     if (entry.stamp === currentSig.stamp) {
       entries.touch(key, entry);
       return entry.snapshot;
@@ -117,25 +118,26 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
     return null;
   };
 
-  const tryMatchCachedEntry = async (
-    dirs: ValidatedGitDirs,
-    repoKey: string,
-    worktreeKey: string,
-    currentSig: ConfigSignatureResult,
-  ): Promise<GitConfigSnapshot | null> => {
+  const tryMatchCachedEntry = async (input: {
+    readonly dirs: ValidatedGitDirs;
+    readonly repoKey: string;
+    readonly worktreeKey: string;
+    readonly currentSig: ConfigSignatureResult;
+  }): Promise<GitConfigSnapshot | null> => {
+    const { dirs, repoKey, worktreeKey, currentSig } = input;
     const sharedKey = `repo:${repoKey}`;
     const wtKey = `wt:${worktreeKey}`;
 
     if (currentSig.scope === "shared") {
       const sharedEntry = entries.get(sharedKey);
       if (sharedEntry) {
-        const matched = await revalidateEntryWithRacyAnchor(
-          sharedKey,
-          sharedEntry,
+        const matched = await revalidateEntryWithRacyAnchor({
+          key: sharedKey,
+          entry: sharedEntry,
           dirs,
           currentSig,
-          {},
-        );
+          computeOptions: {},
+        });
         if (matched !== null) {
           return matched;
         }
@@ -143,36 +145,57 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
     }
 
     const wtEntry = entries.get(wtKey);
-    if (wtEntry) {
-      if (currentSig.scope === "worktree" && !wtEntry.forceOnBranchHead) {
-        return revalidateEntryWithRacyAnchor(wtKey, wtEntry, dirs, currentSig, {});
-      }
-      const computeOptions = {
-        requireWorktreeScope: true,
-        forceOnBranchHead: wtEntry.forceOnBranchHead,
-      };
-      const wtSig = await options.configSigner.computeSignature(dirs, computeOptions);
-      if (wtSig !== null) {
-        return revalidateEntryWithRacyAnchor(wtKey, wtEntry, dirs, wtSig, computeOptions);
-      }
-      entries.delete(wtKey);
-    }
-
-    return null;
-  };
-
-  const resolveBeforeSignature = async (
-    dirs: ValidatedGitDirs,
-    effectiveCanCache: boolean,
-    precomputedBeforeSig: ConfigSignatureResult | null | undefined,
-  ): Promise<ConfigSignatureResult | null> => {
-    if (!effectiveCanCache) {
+    if (!wtEntry) {
       return null;
     }
-    if (precomputedBeforeSig !== undefined) {
-      return precomputedBeforeSig;
+    if (currentSig.scope === "worktree" && !wtEntry.forceOnBranchHead) {
+      return revalidateEntryWithRacyAnchor({
+        key: wtKey,
+        entry: wtEntry,
+        dirs,
+        currentSig,
+        computeOptions: {},
+      });
     }
-    return options.configSigner.computeSignature(dirs);
+    const computeOptions = {
+      requireWorktreeScope: true,
+      forceOnBranchHead: wtEntry.forceOnBranchHead,
+    };
+    const wtSig = await options.configSigner.computeSignature(dirs, computeOptions);
+    if (wtSig === null) {
+      entries.delete(wtKey);
+      return null;
+    }
+    return revalidateEntryWithRacyAnchor({
+      key: wtKey,
+      entry: wtEntry,
+      dirs,
+      currentSig: wtSig,
+      computeOptions,
+    });
+  };
+
+  const awaitSharedInFlightAndRecheck = async (input: {
+    readonly dirs: ValidatedGitDirs;
+    readonly repoKey: string;
+    readonly worktreeKey: string;
+    readonly existingShared: Promise<GitConfigSnapshot | null>;
+  }): Promise<{
+    readonly hit: GitConfigSnapshot | null;
+    readonly activeSig: ConfigSignatureResult | null;
+  }> => {
+    await input.existingShared;
+    const activeSig = await options.configSigner.computeSignature(input.dirs);
+    if (activeSig === null) {
+      return { hit: null, activeSig: null };
+    }
+    const hit = await tryMatchCachedEntry({
+      dirs: input.dirs,
+      repoKey: input.repoKey,
+      worktreeKey: input.worktreeKey,
+      currentSig: activeSig,
+    });
+    return { hit, activeSig };
   };
 
   const tryStoreValidatedConfig = async (input: {
@@ -249,26 +272,33 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
     }
   };
 
-  const readCold = async (
-    cwd: string,
-    dirs: ValidatedGitDirs,
-    repoKey: string,
-    worktreeKey: string,
-    readOptions: ConfigReadOptions,
-    precomputedBeforeSig: ConfigSignatureResult | null | undefined,
-    canCache: boolean,
-  ): Promise<GitConfigSnapshot | null> => {
+  const readCold = async (input: {
+    readonly cwd: string;
+    readonly dirs: ValidatedGitDirs;
+    readonly repoKey: string;
+    readonly worktreeKey: string;
+    readonly readOptions: ConfigReadOptions;
+    readonly precomputedBeforeSig: ConfigSignatureResult | null | undefined;
+    readonly canCache: boolean;
+  }): Promise<GitConfigSnapshot | null> => {
+    const { cwd, dirs, repoKey, worktreeKey, readOptions, precomputedBeforeSig, canCache } = input;
     const effectiveCanCache = canCache && maxEntries > 0;
     const generationBefore = invalidationGeneration;
-    const beforeSig = await resolveBeforeSignature(dirs, effectiveCanCache, precomputedBeforeSig);
+    let beforeSig: ConfigSignatureResult | null = null;
+    if (effectiveCanCache) {
+      beforeSig =
+        precomputedBeforeSig !== undefined
+          ? precomputedBeforeSig
+          : await options.configSigner.computeSignature(dirs);
+    }
 
     const home = beforeSig?.home ?? resolveGitHomeDirectories(options.getEnv()).home;
-    const parsed = await readGitConfigListWithOrigin(
+    const parsed = await readGitConfigListWithOrigin({
       cwd,
-      withOptionalManagedCeiling(readOptions.runGit, options.paseoHome),
+      runGit: withOptionalManagedCeiling(readOptions.runGit, options.paseoHome),
       home,
-      options.logger,
-    );
+      logger: options.logger,
+    });
     if (!parsed) {
       return null;
     }
@@ -314,18 +344,39 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
         hasUnsignableGitConfigEnv(env) ||
         readRepositoryRootGitDir(normalizedCwd) !== null
       ) {
-        return readCold(normalizedCwd, dirs, repoKey, worktreeKey, readOptions, null, false);
+        return readCold({
+          cwd: normalizedCwd,
+          dirs,
+          repoKey,
+          worktreeKey,
+          readOptions,
+          precomputedBeforeSig: null,
+          canCache: false,
+        });
       }
 
       if (readOptions.force) {
         entries.delete(`repo:${repoKey}`);
         entries.delete(`wt:${worktreeKey}`);
-        return readCold(normalizedCwd, dirs, repoKey, worktreeKey, readOptions, undefined, true);
+        return readCold({
+          cwd: normalizedCwd,
+          dirs,
+          repoKey,
+          worktreeKey,
+          readOptions,
+          precomputedBeforeSig: undefined,
+          canCache: true,
+        });
       }
 
       const initialSig = await options.configSigner.computeSignature(dirs);
       if (initialSig !== null) {
-        const hit = await tryMatchCachedEntry(dirs, repoKey, worktreeKey, initialSig);
+        const hit = await tryMatchCachedEntry({
+          dirs,
+          repoKey,
+          worktreeKey,
+          currentSig: initialSig,
+        });
         if (hit !== null) {
           return hit;
         }
@@ -333,19 +384,20 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
 
       let activeSig = initialSig;
       let waitedForShared = false;
-      if (activeSig !== null && activeSig.scope === "shared") {
-        const existingShared = sharedInFlight.get(repoKey);
-        if (existingShared) {
-          waitedForShared = true;
-          await existingShared;
-          activeSig = await options.configSigner.computeSignature(dirs);
-          if (activeSig !== null) {
-            const hitAfterWait = await tryMatchCachedEntry(dirs, repoKey, worktreeKey, activeSig);
-            if (hitAfterWait !== null) {
-              return hitAfterWait;
-            }
-          }
+      const existingShared =
+        activeSig !== null && activeSig.scope === "shared" ? sharedInFlight.get(repoKey) : null;
+      if (existingShared) {
+        waitedForShared = true;
+        const rechecked = await awaitSharedInFlightAndRecheck({
+          dirs,
+          repoKey,
+          worktreeKey,
+          existingShared,
+        });
+        if (rechecked.hit !== null) {
+          return rechecked.hit;
         }
+        activeSig = rechecked.activeSig;
       }
 
       const existingWorktree = worktreeInFlight.get(worktreeKey);
@@ -357,15 +409,15 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
         activeSig !== null && activeSig.scope === "shared" && !sharedInFlight.has(repoKey);
       const beforeSigForRead = waitedForShared ? undefined : activeSig;
 
-      const promise = readCold(
-        normalizedCwd,
+      const promise = readCold({
+        cwd: normalizedCwd,
         dirs,
         repoKey,
         worktreeKey,
         readOptions,
-        beforeSigForRead,
-        true,
-      ).finally(() => {
+        precomputedBeforeSig: beforeSigForRead,
+        canCache: true,
+      }).finally(() => {
         if (worktreeInFlight.get(worktreeKey)?.promise === promise) {
           worktreeInFlight.delete(worktreeKey);
         }

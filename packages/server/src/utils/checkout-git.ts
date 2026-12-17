@@ -2329,17 +2329,19 @@ async function readBranchFromValidatedTopology(
   }
 }
 
-function loadInspectionConfigSnapshot(
-  cwd: string,
-  topology: ValidatedGitDirs,
-  runGit: RunGitCommand,
-  context: CheckoutContext | undefined,
-): Promise<GitConfigSnapshot | null | undefined> {
-  if (context?.gitConfigSnapshot !== undefined) {
-    return Promise.resolve(context.gitConfigSnapshot);
+function loadInspectionConfigSnapshot(input: {
+  readonly cwd: string;
+  readonly topology: ValidatedGitDirs;
+  readonly runGit: RunGitCommand;
+  readonly context: CheckoutContext | undefined;
+}): Promise<GitConfigSnapshot | null | undefined> {
+  if (input.context?.gitConfigSnapshot !== undefined) {
+    return Promise.resolve(input.context.gitConfigSnapshot);
   }
-  if (context?.metadataReader) {
-    return context.metadataReader.readConfig(cwd, topology, { runGit });
+  if (input.context?.metadataReader) {
+    return input.context.metadataReader.readConfig(input.cwd, input.topology, {
+      runGit: input.runGit,
+    });
   }
   return Promise.resolve(undefined);
 }
@@ -2364,7 +2366,7 @@ async function inspectCheckoutContext(
   const runGit = getRunGitCommand(context);
   const [currentBranch, resolvedConfigSnapshot, paseoWorktree] = await Promise.all([
     readBranchFromValidatedTopology(cwd, topology, context),
-    loadInspectionConfigSnapshot(cwd, topology, runGit, context),
+    loadInspectionConfigSnapshot({ cwd, topology, runGit, context }),
     getPaseoWorktreeForCwd(cwd, {
       context,
       knownWorktreeRoot: topology.worktreeRoot,

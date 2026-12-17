@@ -247,12 +247,12 @@ export function createConfigSigner(options: ConfigSignerOptions): ConfigSigner {
       input.entries.push(`${wtKey}\0missing`);
       return { hasConditionalInclude: false, hasOnBranch: false, hasRacyHash: false };
     }
-    const wtTree = await globalConfigSigner.stampConfigTrees(
-      [input.worktreeConfigPath],
-      input.home,
-      input.visited,
-      input.racyAnchorMs,
-    );
+    const wtTree = await globalConfigSigner.stampConfigTrees({
+      configPaths: [input.worktreeConfigPath],
+      home: input.home,
+      visited: input.visited,
+      racyAnchorMs: input.racyAnchorMs,
+    });
     if (wtTree === null) {
       return null;
     }
@@ -264,25 +264,30 @@ export function createConfigSigner(options: ConfigSignerOptions): ConfigSigner {
     };
   };
 
-  const appendConfigPaths = async (
-    paths: readonly string[] | undefined,
-    home: string,
-    visited: Set<string>,
-    entries: string[],
-    racyAnchorMs?: number,
-  ): Promise<{
+  const appendConfigPaths = async (input: {
+    readonly paths: readonly string[] | undefined;
+    readonly home: string;
+    readonly visited: Set<string>;
+    readonly entries: string[];
+    readonly racyAnchorMs?: number;
+  }): Promise<{
     readonly hasConditionalInclude: boolean;
     readonly hasOnBranch: boolean;
     readonly hasRacyHash: boolean;
   } | null> => {
-    if (!paths || paths.length === 0) {
+    if (!input.paths || input.paths.length === 0) {
       return { hasConditionalInclude: false, hasOnBranch: false, hasRacyHash: false };
     }
-    const tree = await globalConfigSigner.stampConfigTrees(paths, home, visited, racyAnchorMs);
+    const tree = await globalConfigSigner.stampConfigTrees({
+      configPaths: input.paths,
+      home: input.home,
+      visited: input.visited,
+      racyAnchorMs: input.racyAnchorMs,
+    });
     if (tree === null) {
       return null;
     }
-    entries.push(...tree.entries);
+    input.entries.push(...tree.entries);
     return {
       hasConditionalInclude: tree.hasConditionalInclude,
       hasOnBranch: tree.hasOnBranch,
@@ -313,13 +318,13 @@ export function createConfigSigner(options: ConfigSignerOptions): ConfigSigner {
 
       const visited = new Set<string>(globalResult.visitedKeys);
       const entries = [...globalResult.entries];
-      const repoResult = await appendConfigPaths(
-        [join(dirs.commonDir, "config")],
-        globalResult.home,
+      const repoResult = await appendConfigPaths({
+        paths: [join(dirs.commonDir, "config")],
+        home: globalResult.home,
         visited,
         entries,
         racyAnchorMs,
-      );
+      });
       if (repoResult === null) {
         return null;
       }
@@ -351,13 +356,13 @@ export function createConfigSigner(options: ConfigSignerOptions): ConfigSigner {
         mergeConfigTreeFlags(flags, wtResult);
       }
 
-      const extraResult = await appendConfigPaths(
-        computeOptions.extraPaths,
-        globalResult.home,
+      const extraResult = await appendConfigPaths({
+        paths: computeOptions.extraPaths,
+        home: globalResult.home,
         visited,
         entries,
         racyAnchorMs,
-      );
+      });
       if (extraResult === null) {
         return null;
       }

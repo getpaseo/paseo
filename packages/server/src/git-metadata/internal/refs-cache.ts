@@ -2,14 +2,6 @@ import { resolve } from "node:path";
 import { readRepositoryRootGitDir } from "../../utils/git-repository-discovery.js";
 import { areEquivalentPaths } from "../../utils/path.js";
 import type { RunGitCommand } from "../../utils/run-git-command.js";
-import {
-  createBoundedLruCache,
-  evictRepoCacheEntries,
-  evictWorktreeCacheEntries,
-  makeRepoKey,
-  makeWorktreeKey,
-  withOptionalManagedCeiling,
-} from "./cache-utils.js";
 import type { ConfigSignatureScope, ConfigSigner } from "./config-signature.js";
 import {
   type GitConfigLogger,
@@ -31,6 +23,14 @@ import {
   type RepoWatchSnapshotState,
   storeValidatedRefsEntry,
 } from "./refs-validation.js";
+import {
+  createBoundedLruCache,
+  evictRepoCacheEntries,
+  evictWorktreeCacheEntries,
+  makeRepoKey,
+  makeWorktreeKey,
+  withOptionalManagedCeiling,
+} from "./scoped-cache.js";
 
 const DEFAULT_MAX_REFS_ENTRIES = 256;
 
@@ -95,13 +95,14 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
     return watchState;
   };
 
-  const resolveConfigForRefs = async (
-    cwd: string,
-    dirs: ValidatedGitDirs,
-    readOptions: RefsReadOptions,
-    hasLegacyRemotes: boolean,
-    expectedConfigStamp: string | null,
-  ): Promise<GitConfigSnapshot | null> => {
+  const resolveConfigForRefs = async (input: {
+    readonly cwd: string;
+    readonly dirs: ValidatedGitDirs;
+    readonly readOptions: RefsReadOptions;
+    readonly hasLegacyRemotes: boolean;
+    readonly expectedConfigStamp: string | null;
+  }): Promise<GitConfigSnapshot | null> => {
+    const { cwd, dirs, readOptions, hasLegacyRemotes, expectedConfigStamp } = input;
     if (
       hasLegacyRemotes ||
       hasGitConfigFileEnvOverride(options.getEnv()) ||
@@ -122,16 +123,26 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
     });
   };
 
-  const readCold = async (
-    cwd: string,
-    dirs: ValidatedGitDirs,
-    repoKey: string,
-    worktreeKey: string,
-    readOptions: RefsReadOptions,
-    precomputedBeforeSig: RefsSignatureResult | undefined,
-    precomputedWatchScope: ConfigSignatureScope | null | undefined,
-    canCache: boolean,
-  ): Promise<RepoRefsSnapshot | null> => {
+  const readCold = async (input: {
+    readonly cwd: string;
+    readonly dirs: ValidatedGitDirs;
+    readonly repoKey: string;
+    readonly worktreeKey: string;
+    readonly readOptions: RefsReadOptions;
+    readonly precomputedBeforeSig?: RefsSignatureResult;
+    readonly precomputedWatchScope?: ConfigSignatureScope | null;
+    readonly canCache: boolean;
+  }): Promise<RepoRefsSnapshot | null> => {
+    const {
+      cwd,
+      dirs,
+      repoKey,
+      worktreeKey,
+      readOptions,
+      precomputedBeforeSig,
+      precomputedWatchScope,
+      canCache,
+    } = input;
     const effectiveCanCache = canCache && maxEntries > 0;
     const generationBefore = invalidationGeneration;
     const watchBefore = effectiveCanCache ? isWatchFastPathActive(dirs.commonDir) : null;
@@ -150,13 +161,13 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
     const hasLegacyRemotes = await hasLegacyGitRemotesDir(dirs.commonDir);
     const expectedConfigStamp =
       beforeSig !== null && beforeSig.kind === "signed" ? beforeSig.configStamp : null;
-    const config = await resolveConfigForRefs(
+    const config = await resolveConfigForRefs({
       cwd,
       dirs,
       readOptions,
       hasLegacyRemotes,
       expectedConfigStamp,
-    );
+    });
     // Capture watch configRevision AFTER resolving config so a cold config load doesn't
     // self-invalidate the watch entry we are about to store, while any subsequent reload does.
     const configRevisionBefore = isWatchFastPathActive(dirs.commonDir)?.configRevision ?? 0;
@@ -212,31 +223,27 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
         hasUnsignableGitConfigEnv(env) ||
         readRepositoryRootGitDir(normalizedCwd) !== null
       ) {
-        return readCold(
-          normalizedCwd,
+        return readCold({
+          cwd: normalizedCwd,
           dirs,
           repoKey,
           worktreeKey,
           readOptions,
-          undefined,
-          undefined,
-          false,
-        );
+          canCache: false,
+        });
       }
 
       if (readOptions.force) {
         entries.delete(`repo:${repoKey}`);
         entries.delete(`wt:${worktreeKey}`);
-        return readCold(
-          normalizedCwd,
+        return readCold({
+          cwd: normalizedCwd,
           dirs,
           repoKey,
           worktreeKey,
           readOptions,
-          undefined,
-          undefined,
-          true,
-        );
+          canCache: true,
+        });
       }
 
       const watchState = isWatchFastPathActive(dirs.commonDir);
@@ -301,16 +308,16 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
       }
 
       const registerRepo = canCoalesceAtRepoLevel && !repoInFlight.has(repoKey);
-      const promise = readCold(
-        normalizedCwd,
+      const promise = readCold({
+        cwd: normalizedCwd,
         dirs,
         repoKey,
         worktreeKey,
         readOptions,
-        initialSig,
-        watchColdScope,
-        true,
-      ).finally(() => {
+        precomputedBeforeSig: initialSig,
+        precomputedWatchScope: watchColdScope,
+        canCache: true,
+      }).finally(() => {
         if (worktreeInFlight.get(worktreeKey)?.promise === promise) {
           worktreeInFlight.delete(worktreeKey);
         }

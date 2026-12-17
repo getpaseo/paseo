@@ -322,18 +322,22 @@ export async function hasLegacyGitRemotesDir(gitCommonDir: string | null): Promi
   return false;
 }
 
+export interface ReadGitConfigListWithOriginOptions {
+  readonly cwd: string;
+  readonly runGit: RunGitCommand;
+  readonly home: string;
+  readonly logger?: GitConfigLogger;
+}
+
 export async function readGitConfigListWithOrigin(
-  cwd: string,
-  runGit: RunGitCommand,
-  home: string,
-  logger?: GitConfigLogger,
+  options: ReadGitConfigListWithOriginOptions,
 ): Promise<ParsedGitConfigWithOrigin | null> {
   let result: GitCommandResult;
   try {
-    result = await runGit(["config", "--list", "--show-origin", "-z"], {
-      cwd,
+    result = await options.runGit(["config", "--list", "--show-origin", "-z"], {
+      cwd: options.cwd,
       envOverlay: READ_ONLY_GIT_ENV,
-      logger,
+      logger: options.logger,
     });
   } catch {
     return null;
@@ -341,7 +345,7 @@ export async function readGitConfigListWithOrigin(
   if (result.truncated) {
     return null;
   }
-  return parseGitConfigListWithOriginZ(result.stdout, cwd, home);
+  return parseGitConfigListWithOriginZ(result.stdout, options.cwd, options.home);
 }
 
 export async function readGitConfigSnapshot(
@@ -349,6 +353,11 @@ export async function readGitConfigSnapshot(
   runGit: RunGitCommand,
   logger?: GitConfigLogger,
 ): Promise<GitConfigSnapshot | null> {
-  const parsed = await readGitConfigListWithOrigin(cwd, runGit, os.homedir(), logger);
+  const parsed = await readGitConfigListWithOrigin({
+    cwd,
+    runGit,
+    home: os.homedir(),
+    logger,
+  });
   return parsed ? parsed.snapshot : null;
 }
