@@ -352,6 +352,7 @@ function buildElementSelectorScript(sessionToken: string): string {
         document.removeEventListener('keydown', onKey, true);
         document.removeEventListener('mousedown', blockEvent, true);
         document.removeEventListener('mouseup', blockEvent, true);
+        document.removeEventListener('auxclick', blockEvent, true);
         document.removeEventListener('pointerdown', blockEvent, true);
         document.removeEventListener('pointerup', blockEvent, true);
         document.removeEventListener('touchstart', blockEvent, true);
@@ -369,6 +370,7 @@ function buildElementSelectorScript(sessionToken: string): string {
       document.addEventListener('keydown', onKey, true);
       document.addEventListener('mousedown', blockEvent, true);
       document.addEventListener('mouseup', blockEvent, true);
+      document.addEventListener('auxclick', blockEvent, true);
       document.addEventListener('pointerdown', blockEvent, true);
       document.addEventListener('pointerup', blockEvent, true);
       document.addEventListener('touchstart', blockEvent, true);

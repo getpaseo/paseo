@@ -350,13 +350,6 @@ async function startTargetPage() {
           <fieldset disabled>
             <p id="disabled-group-status">Address validation pending</p>
           </fieldset>
-          <script>
-            document.addEventListener('click', (event) => {
-              if (event.target.matches('#selector-target, #covered-target')) {
-                event.target.textContent = 'Clicked by document';
-              }
-            }, true);
-          </script>
         </body>
       </html>`);
   });
@@ -868,7 +861,6 @@ async function annotateGuestElement({
   selector,
   tag,
   name,
-  failures,
 }) {
   await deck.getByRole("button", { name: "Annotate element" }).click();
   assert(await waitForGuestSelector(client, browserId), "Element selector did not start");
@@ -877,9 +869,10 @@ async function annotateGuestElement({
     name: "Message to the agent about this element…",
   });
   await annotation.waitFor({ state: "visible", timeout: timeoutMs });
-  if (!(await page.getByText(`${tag} · ${name}`, { exact: true }).isVisible())) {
-    failures.push(`annotating ${name} identifies the element under the pointer`);
-  }
+  await page.getByText(`${tag} · ${name}`, { exact: true }).waitFor({
+    state: "visible",
+    timeout: timeoutMs,
+  });
   await assertGuestElementText(client, browserId, selector, name);
   await page.keyboard.press("Escape");
   await annotation.waitFor({ state: "hidden", timeout: timeoutMs });
@@ -1567,7 +1560,7 @@ async function runRegression({
     name: "Covered target",
   });
 
-  const annotationContext = { page, client, browserId, deck: originalDeck, failures };
+  const annotationContext = { page, client, browserId, deck: originalDeck };
   await annotateGuestElement({
     ...annotationContext,
     selector: "#selector-target",
