@@ -657,6 +657,7 @@ class AcpRuntime {
   nativeSessionId = "";
   private readonly child: ChildProcessWithoutNullStreams | null;
   private emit: (event: ProviderEvent) => void;
+  private currentTitle: string | null = null;
   private readonly messages = new Map<string, string>();
   private readonly toolCalls = new Map<string, AcpToolCallState>();
   private mcpServerNames: readonly string[] = [];
@@ -716,19 +717,6 @@ class AcpRuntime {
   private autoAccept = false;
   private activePrompt: ActivePrompt | null = null;
   private lastUsage: ProviderUsage = {};
-  private currentTitle: string | null = null;
-
-  get nativeTitle(): string | null {
-    return this.currentTitle;
-  }
-
-  private recordSessionInfoUpdate(
-    update: Extract<SessionUpdate, { sessionUpdate: "session_info_update" }>,
-  ): void {
-    if (!("title" in update)) return;
-    this.currentTitle =
-      typeof update.title === "string" && update.title.trim() ? update.title.trim() : null;
-  }
 
   static async start(options: StartRuntimeOptions): Promise<AcpRuntime> {
     options.signal?.throwIfAborted();
@@ -878,6 +866,10 @@ class AcpRuntime {
     child?.once("close", (code, signal) => {
       this.handleUnexpectedExit(`ACP process exited (${signal ?? code ?? "unknown"})`);
     });
+  }
+
+  get nativeTitle(): string | null {
+    return this.currentTitle;
   }
 
   isUsable(): boolean {
@@ -2047,6 +2039,14 @@ class AcpRuntime {
       this.fallbackChunkIds.set(kind, id);
     }
     return id;
+  }
+
+  private recordSessionInfoUpdate(
+    update: Extract<SessionUpdate, { sessionUpdate: "session_info_update" }>,
+  ): void {
+    if (!("title" in update)) return;
+    this.currentTitle =
+      typeof update.title === "string" && update.title.trim() ? update.title.trim() : null;
   }
 
   private reduceStateUpdate(update: SessionUpdate, wireSeq: number): void {
