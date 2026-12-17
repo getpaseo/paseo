@@ -679,11 +679,14 @@ export async function createPaseoDaemon(
       releaseProcessLauncher,
     });
   } catch (error) {
-    if (timeline) {
-      await timeline.close();
+    try {
+      if (timeline) {
+        await timeline.close();
+      }
+      database?.close();
+    } finally {
+      await releaseProcessLauncher().catch(() => undefined);
     }
-    database?.close();
-    await releaseProcessLauncher().catch(() => undefined);
     throw error;
   }
 }
@@ -2409,9 +2412,12 @@ async function assemblePaseoDaemon({
       await wsServer?.agentMessages.close().catch(() => undefined);
       projectConfigStore.dispose();
       workspaceFileObserver.dispose();
-      await timeline.close();
-      database.close();
-      await releaseProcessLauncher().catch(() => undefined);
+      try {
+        await timeline.close();
+        database.close();
+      } finally {
+        await releaseProcessLauncher().catch(() => undefined);
+      }
       throw error;
     }
   };
@@ -2531,10 +2537,13 @@ async function assemblePaseoDaemon({
       ownerListener = null;
       projectConfigStore.dispose();
       workspaceFileObserver.dispose();
-      // A failed shutdown step must not leave paseo.db open for the next daemon.
-      await timeline.close();
-      database.close();
-      await releaseProcessLauncher().catch(() => undefined);
+      // A failed shutdown step must not leave paseo.db open or leak the launcher lease.
+      try {
+        await timeline.close();
+        database.close();
+      } finally {
+        await releaseProcessLauncher().catch(() => undefined);
+      }
     }
   };
 

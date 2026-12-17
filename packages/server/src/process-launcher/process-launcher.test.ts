@@ -500,14 +500,17 @@ describe.each(modesToTest)("ProcessLauncher parity (%s mode)", (mode) => {
         earlyKillChild.on("close", (code, signal) => resolve({ code, signal }));
       },
     );
-    expect(earlyClose.signal === "SIGKILL" || earlyClose.code !== 0).toBe(true);
-    if (earlyKillChild.pid !== undefined) {
-      await waitUntil(
-        () => isProcessGoneOrZombie(earlyKillChild.pid!),
-        3_000,
-        `early-killed child ${earlyKillChild.pid} to exit`,
-      );
+    if (isPosix) {
+      expect(earlyClose.signal).toBe("SIGKILL");
+    } else {
+      expect(earlyClose.code).not.toBe(0);
     }
+    expect(typeof earlyKillChild.pid).toBe("number");
+    await waitUntil(
+      () => isProcessGoneOrZombie(earlyKillChild.pid!),
+      3_000,
+      `early-killed child ${earlyKillChild.pid} to exit`,
+    );
 
     // 2) Pre-aborted AbortSignal.
     const preAborted = new AbortController();
@@ -551,13 +554,12 @@ describe.each(modesToTest)("ProcessLauncher parity (%s mode)", (mode) => {
     midAbort.abort();
     await new Promise<void>((resolve) => midChild.once("close", () => resolve()));
     expect(midErrors.some((err) => err.code === "ABORT_ERR")).toBe(true);
-    if (midChild.pid !== undefined) {
-      await waitUntil(
-        () => isProcessGoneOrZombie(midChild.pid!),
-        3_000,
-        `mid-aborted child ${midChild.pid} to exit`,
-      );
-    }
+    expect(typeof midChild.pid).toBe("number");
+    await waitUntil(
+      () => isProcessGoneOrZombie(midChild.pid!),
+      3_000,
+      `mid-aborted child ${midChild.pid} to exit`,
+    );
   });
 
   test("falls through transparently for stdio: 'inherit'", async () => {
