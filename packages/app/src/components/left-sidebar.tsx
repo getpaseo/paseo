@@ -7,6 +7,7 @@ import FolderPlus from "lucide-react-native/icons/folder-plus";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import Server from "lucide-react-native/icons/server";
 import Settings from "lucide-react-native/icons/settings";
+import Workflow from "lucide-react-native/icons/workflow";
 import { useTranslation } from "react-i18next";
 import {
   memo,
@@ -95,8 +96,15 @@ import {
   buildSettingsHostSectionRoute,
   buildSettingsSectionRoute,
 } from "@/utils/host-routes";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import {
+  navigateToWorkspace,
+  useActiveWorkspaceSelection,
+  useLastWorkspaceSelection,
+} from "@/stores/navigation-active-workspace-store";
 import { useSettingsSidebarWorkspace } from "@/navigation/settings-presentation";
+import { createWorkspaceBrowser } from "@/desktop/browser/store";
+import { getIsElectron } from "@/constants/platform";
+import { getWorkflowEditorUrl } from "@/workflow/workflow-editor-url";
 import { openSettingsFromSidebar } from "@/navigation/settings-navigation";
 import { UsageSidebarItem, UsageSidebarRoot, useOpenSidebarUsage } from "@/usage";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
@@ -821,6 +829,23 @@ export function SidebarFooter({
   const { footerInlineActions: inline, footerOverflowActions: overflow } = useLeadingRegionLayout();
   const isInline = (action: SidebarFooterAction) => inline.includes(action);
 
+  // Workflow 编辑器是 pi 扩展起的本机服务，用内建浏览器标签页打开。
+  // 在 open-project 这类没有选中工作区的页面上，找一个最近用过的；都没有就不响应。
+  const activeWorkspace = useActiveWorkspaceSelection();
+  const lastWorkspace = useLastWorkspaceSelection();
+  const workflowWorkspace = activeWorkspace ?? lastWorkspace;
+  const handleOpenWorkflow = useCallback(() => {
+    if (!workflowWorkspace || !getIsElectron()) {
+      return;
+    }
+    const { browserId } = createWorkspaceBrowser({ initialUrl: getWorkflowEditorUrl() });
+    navigateToWorkspace({
+      serverId: workflowWorkspace.serverId,
+      workspaceId: workflowWorkspace.workspaceId,
+      target: { kind: "browser", browserId },
+    });
+  }, [workflowWorkspace]);
+
   // One line of icons: Add project, Usage (unless the Usage item above opens it), Hosts,
   // Schedules, Archived, then Help and Settings at the end. Actions that don't fit move behind
   // a caret before Settings.
@@ -864,6 +889,14 @@ export function SidebarFooter({
             />
           ) : null}
           <View style={styles.footerSpacer} />
+          {getIsElectron() ? (
+            <FooterIconButton
+              onPress={handleOpenWorkflow}
+              testID="sidebar-workflow"
+              label="Workflow"
+              icon={Workflow}
+            />
+          ) : null}
           {isInline("help") ? <SidebarHelpMenu /> : null}
           {overflow.length > 0 ? (
             <SidebarFooterOverflowMenu
