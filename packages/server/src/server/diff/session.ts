@@ -10,19 +10,19 @@ import { DiffReadError } from "./git.js";
 import type { DiffSubscriptions, DiffSubscription } from "./index.js";
 
 export interface DiffSessionOptions {
-  retainWorkspaceDemand?: (key: string, cwd: string) => () => void;
+  retainWorkspaceDemand: (key: string, cwd: string) => () => void;
 }
 
 export class DiffSession {
   private slots = new Set<number>();
-  private readonly retainWorkspaceDemand?: (key: string, cwd: string) => () => void;
+  private readonly retainWorkspaceDemand: (key: string, cwd: string) => () => void;
 
   constructor(
     private subscriptions: DiffSubscriptions,
     private logger: Pick<Logger, "debug" | "error">,
-    options?: DiffSessionOptions,
+    options: DiffSessionOptions,
   ) {
-    this.retainWorkspaceDemand = options?.retainWorkspaceDemand;
+    this.retainWorkspaceDemand = options.retainWorkspaceDemand;
   }
   async subscribe(
     msg: DiffSubscribeRequest,
@@ -48,7 +48,7 @@ export class DiffSession {
       await subscription?.release();
     });
     if (!owner.signal.aborted) {
-      releaseDemand = this.retainWorkspaceDemand?.(`diff:${owner.id}`, msg.cwd);
+      releaseDemand = this.retainWorkspaceDemand(`diff:${owner.id}`, msg.cwd);
     }
     try {
       subscription = await this.subscriptions.subscribe(msg, async (frame) => {

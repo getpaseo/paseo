@@ -35,11 +35,12 @@ function makeStatus(cwd: string, currentBranch: string): CheckoutStatusPayload {
 function Probe(props: {
   client: ReturnType<typeof useHostRuntimeClient>;
   workspaceDirectory: string;
+  isRouteFocused?: boolean;
 }) {
   const { checkoutQuery } = useWorkspaceCheckoutStatus({
     client: props.client,
     isConnected: true,
-    isRouteFocused: true,
+    isRouteFocused: props.isRouteFocused ?? true,
     normalizedServerId: "srv-1",
     normalizedWorkspaceId: "ws-1",
     workspaceDirectory: props.workspaceDirectory,
@@ -79,5 +80,39 @@ describe("useWorkspaceCheckoutStatus", () => {
     await waitFor(() => expect(second.getByTestId("branch").textContent).toBe("after-edit"));
     expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
     second.unmount();
+  });
+
+  it("refetches checkout status when a retained mounted workspace regains route focus", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const getCheckoutStatus = vi
+      .fn<(cwd: string) => Promise<CheckoutStatusPayload>>()
+      .mockResolvedValueOnce(makeStatus("/repo/retained", "before-hide"))
+      .mockResolvedValueOnce(makeStatus("/repo/retained", "after-return"));
+    const client = makeClient(getCheckoutStatus);
+
+    const wrap = (children: ReactNode) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+
+    const view = render(
+      wrap(<Probe client={client} workspaceDirectory="/repo/retained" isRouteFocused />),
+    );
+    await waitFor(() => expect(view.getByTestId("branch").textContent).toBe("before-hide"));
+    expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
+
+    // Workspace stays mounted in deck while user switches away, then returns after lease expiry.
+    view.rerender(
+      wrap(<Probe client={client} workspaceDirectory="/repo/retained" isRouteFocused={false} />),
+    );
+    expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
+
+    view.rerender(
+      wrap(<Probe client={client} workspaceDirectory="/repo/retained" isRouteFocused />),
+    );
+    await waitFor(() => expect(view.getByTestId("branch").textContent).toBe("after-return"));
+    expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
+    view.unmount();
   });
 });

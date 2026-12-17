@@ -161,6 +161,26 @@ export interface WorkspaceDescriptor {
   project?: ProjectPlacementPayload;
 }
 
+/**
+ * Resolves the display branch for a workspace descriptor.
+ * When live `gitRuntime.currentBranch` is present (including `null` or `"HEAD"` for a detached
+ * HEAD), it is authoritative; when `gitRuntime` has not been hydrated yet (cold-started idle
+ * workspace), falls back to the persisted `workspace.branch`.
+ */
+export function resolveWorkspaceBranch(
+  workspace: Pick<WorkspaceDescriptor, "gitRuntime" | "branch">,
+): string | null {
+  const raw =
+    workspace.gitRuntime?.currentBranch !== undefined
+      ? workspace.gitRuntime.currentBranch
+      : workspace.branch;
+  if (!raw) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length === 0 || trimmed === "HEAD" ? null : trimmed;
+}
+
 function parseOptionalIsoDate(raw: string | null | undefined): Date | null {
   return typeof raw === "string" && raw.length > 0 ? new Date(raw) : null;
 }

@@ -982,6 +982,39 @@ export class WorkspaceDirectory {
       }));
   }
 
+  async listObservationStatusByWorkspaceId(
+    workspaceIds: ReadonlySet<string>,
+  ): Promise<Map<string, WorkspaceObservationStatusSnapshot>> {
+    if (workspaceIds.size === 0) {
+      return new Map();
+    }
+    const records = Array.from(workspaceIds, (workspaceId) => ({
+      workspaceId,
+    })) as PersistedWorkspaceRecord[];
+    const { statusHolders, activityEntriesByWorkspaceId, contributingAgentsByWorkspaceId } =
+      await this.computeStatusAggregation({
+        records,
+        activeWorkspaceIds: workspaceIds,
+      });
+
+    const result = new Map<string, WorkspaceObservationStatusSnapshot>();
+    for (const workspaceId of workspaceIds) {
+      const status = statusHolders.get(workspaceId)?.status ?? "done";
+      let activityAt: string | null = null;
+      for (const entry of activityEntriesByWorkspaceId.get(workspaceId) ?? []) {
+        activityAt = maxValidIsoTimestamp(activityAt, entry.changedAtIso);
+      }
+      let updatedAt: string | null = null;
+      let lastUserMessageAt: string | null = null;
+      for (const agent of contributingAgentsByWorkspaceId.get(workspaceId) ?? []) {
+        updatedAt = maxValidIsoTimestamp(updatedAt, agent.updatedAt);
+        lastUserMessageAt = maxValidIsoTimestamp(lastUserMessageAt, agent.lastUserMessageAt);
+      }
+      result.set(workspaceId, { status, activityAt, updatedAt, lastUserMessageAt });
+    }
+    return result;
+  }
+
   // Every active workspace, background ones included. Callers that answer a
   // listing go through matchesFilter so background workspaces stay opt-in.
   async listDescriptors(): Promise<WorkspaceDescriptorPayload[]> {
@@ -1666,10 +1699,38 @@ export interface WorkspaceObservationPriorityInput {
 
 const DONE_BUCKET_PRIORITY = getWorkspaceStateBucketPriority("done");
 
+function maxValidIsoTimestamp(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): string | null {
+  if (!left) {
+    return right ?? null;
+  }
+  if (!right) {
+    return left;
+  }
+  const leftMs = Date.parse(left);
+  const rightMs = Date.parse(right);
+  if (!Number.isFinite(leftMs)) {
+    return right;
+  }
+  if (!Number.isFinite(rightMs)) {
+    return left;
+  }
+  return rightMs > leftMs ? right : left;
+}
+
 function parseTimestampMs(value: string | null | undefined): number {
   if (!value) return Number.NEGATIVE_INFINITY;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
+}
+
+export interface WorkspaceObservationStatusSnapshot {
+  status: WorkspaceStateBucket;
+  activityAt: string | null;
+  updatedAt: string | null;
+  lastUserMessageAt: string | null;
 }
 
 export interface WorkspaceObservationTarget {

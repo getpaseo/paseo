@@ -80,12 +80,9 @@ export interface CheckoutSessionHost {
     cwd: string,
     branch: string,
   ): Promise<{ previousBranch: string | null; currentBranch: string | null }>;
-  isWorkspaceGitObserved?: (cwd: string) => boolean;
-  noteWorkspaceDemand?: (
-    cwd: string,
-    options?: { ensureObserved?: boolean },
-  ) => Promise<void> | void;
-  retainWorkspaceDemand?: (key: string, cwd: string) => () => void;
+  isWorkspaceObserved(cwd: string): boolean;
+  noteWorkspaceDemand(cwd: string, options?: { ensureObserved?: boolean }): Promise<void> | void;
+  retainWorkspaceDemand(key: string, cwd: string): () => void;
 }
 
 type CurrentWorkspacePullRequest = NonNullable<
@@ -269,8 +266,8 @@ export class CheckoutSession {
     const resolvedCwd = expandTilde(cwd);
 
     try {
-      const wasLiveObserved = this.host.isWorkspaceGitObserved?.(resolvedCwd) ?? true;
-      await this.host.noteWorkspaceDemand?.(resolvedCwd, { ensureObserved: !wasLiveObserved });
+      const wasLiveObserved = this.host.isWorkspaceObserved(resolvedCwd);
+      await this.host.noteWorkspaceDemand(resolvedCwd, { ensureObserved: !wasLiveObserved });
       const snapshot = wasLiveObserved
         ? await this.workspaceGitService.getGitSnapshot(resolvedCwd)
         : await this.workspaceGitService.getGitSnapshot(resolvedCwd, {
@@ -514,7 +511,7 @@ export class CheckoutSession {
       `diff:${msg.subscriptionId}`,
     );
     if (!owner.signal.aborted) {
-      releaseDemand = this.host.retainWorkspaceDemand?.(`checkout-diff:${owner.id}`, resolvedCwd);
+      releaseDemand = this.host.retainWorkspaceDemand(`checkout-diff:${owner.id}`, resolvedCwd);
     }
     let ready = false;
     let pending: CheckoutDiffSnapshotPayload | null = null;
@@ -565,7 +562,7 @@ export class CheckoutSession {
     const resolvedCwd = expandTilde(cwd);
 
     try {
-      await this.host.noteWorkspaceDemand?.(resolvedCwd);
+      await this.host.noteWorkspaceDemand(resolvedCwd);
       (await this.resolveForgeService(resolvedCwd))?.service.invalidate({ cwd: resolvedCwd });
       await this.workspaceGitService.getSnapshot(resolvedCwd, {
         force: true,
@@ -1249,7 +1246,7 @@ export class CheckoutSession {
     const { cwd, requestId } = msg;
 
     try {
-      await this.host.noteWorkspaceDemand?.(expandTilde(cwd));
+      await this.host.noteWorkspaceDemand(expandTilde(cwd));
       const snapshot = await this.workspaceGitService.getSnapshot(cwd, { includeForge: true });
       this.host.emit({
         type: "checkout_pr_status_response",

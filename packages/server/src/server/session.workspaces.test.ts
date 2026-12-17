@@ -8585,17 +8585,18 @@ test("subscribed fetch_workspaces includes git enrichment in the initial snapsho
 });
 
 test("workspace mutation handling does not let a delayed upsert recreate an archived observer", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(Date.parse("2026-03-01T12:00:00.000Z"));
   let mutationListener: ((mutation: WorkspaceMutation) => void | Promise<void>) | null = null;
   const registerCalls: string[] = [];
   const unsubscribeCalls: string[] = [];
-  const nowIso = new Date().toISOString();
   const project = createPersistedProjectRecord({
     projectId: "proj-race",
     rootPath: REPO_CWD,
     kind: "git",
     displayName: "repo",
-    createdAt: nowIso,
-    updatedAt: nowIso,
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
   });
   const workspace = createPersistedWorkspaceRecord({
     workspaceId: "ws-race",
@@ -8603,10 +8604,10 @@ test("workspace mutation handling does not let a delayed upsert recreate an arch
     cwd: REPO_CWD,
     kind: "local_checkout",
     displayName: "main",
-    createdAt: nowIso,
-    updatedAt: nowIso,
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
   });
-  let listedWorkspaces: PersistedWorkspaceRecord[] = [];
+  let listedWorkspaces: PersistedWorkspaceRecord[] = [workspace];
   const workspaceRegistry: SessionOptions["workspaceRegistry"] = {
     initialize: async () => {},
     existsOnDisk: async () => true,
@@ -8650,55 +8651,59 @@ test("workspace mutation handling does not let a delayed upsert recreate an arch
       },
     }),
   });
-  await session.handleMessage({
-    type: "fetch_workspaces_request",
-    requestId: "req-fetch-workspaces-subscribe",
-    subscribe: {},
-  });
-  listedWorkspaces = [workspace];
+  try {
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "req-fetch-workspaces-subscribe",
+      subscribe: {},
+    });
+    expect(registerCalls).toEqual([REPO_CWD]);
 
-  const getWorkspace = workspaceRegistry.get.bind(workspaceRegistry);
-  let resumeDescribe!: () => void;
-  const describeStarted = new Promise<void>((resolveStarted) => {
-    workspaceRegistry.get = async (workspaceId) => {
-      workspaceRegistry.get = getWorkspace;
-      resolveStarted();
-      await new Promise<void>((resolveResume) => {
-        resumeDescribe = resolveResume;
-      });
-      return listedWorkspaces.find((record) => record.workspaceId === workspaceId) ?? null;
-    };
-  });
+    const getWorkspace = workspaceRegistry.get.bind(workspaceRegistry);
+    let resumeDescribe!: () => void;
+    const describeStarted = new Promise<void>((resolveStarted) => {
+      workspaceRegistry.get = async (workspaceId) => {
+        workspaceRegistry.get = getWorkspace;
+        resolveStarted();
+        await new Promise<void>((resolveResume) => {
+          resumeDescribe = resolveResume;
+        });
+        return listedWorkspaces.find((record) => record.workspaceId === workspaceId) ?? null;
+      };
+    });
 
-  const upsertMutation = mutationListener?.({
-    kind: "upsert",
-    workspaceId: workspace.workspaceId,
-    workspace,
-  });
-  expect(upsertMutation).toBeDefined();
-  const upsertPromise = Promise.resolve(upsertMutation);
-  await describeStarted;
-
-  const archivedWorkspace = { ...workspace, archivedAt: new Date(Date.now() + 1000).toISOString() };
-  listedWorkspaces = [archivedWorkspace];
-  const archivePromise = Promise.resolve(
-    mutationListener?.({
-      kind: "archive",
+    const upsertMutation = mutationListener?.({
+      kind: "upsert",
       workspaceId: workspace.workspaceId,
-      workspace: archivedWorkspace,
-    }),
-  );
+      workspace,
+    });
+    expect(upsertMutation).toBeDefined();
+    const upsertPromise = Promise.resolve(upsertMutation);
+    await describeStarted;
 
-  await Promise.resolve();
-  expect(unsubscribeCalls).toEqual([]);
+    const archivedWorkspace = { ...workspace, archivedAt: "2026-03-01T12:00:01.000Z" };
+    listedWorkspaces = [archivedWorkspace];
+    const archivePromise = Promise.resolve(
+      mutationListener?.({
+        kind: "archive",
+        workspaceId: workspace.workspaceId,
+        workspace: archivedWorkspace,
+      }),
+    );
 
-  resumeDescribe();
-  await upsertPromise;
-  await archivePromise;
+    await Promise.resolve();
+    expect(unsubscribeCalls).toEqual([]);
 
-  expect(registerCalls).toEqual([]);
-  expect(unsubscribeCalls).toEqual([]);
-  await session.cleanup();
+    resumeDescribe();
+    await upsertPromise;
+    await archivePromise;
+
+    expect(registerCalls).toEqual([REPO_CWD]);
+    expect(unsubscribeCalls).toEqual([REPO_CWD]);
+  } finally {
+    await session.cleanup();
+    vi.useRealTimers();
+  }
 });
 
 test("workspace mutations outside a filtered subscription neither watch nor emit", async () => {
@@ -8897,17 +8902,18 @@ test("project removal mutation broadcasts the final delta to another subscribed 
 });
 
 test("workspace mutation handling drops queued observer sync after session cleanup", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(Date.parse("2026-03-01T12:00:00.000Z"));
   let mutationListener: ((mutation: WorkspaceMutation) => void | Promise<void>) | null = null;
   const registerCalls: string[] = [];
   const unsubscribeCalls: string[] = [];
-  const nowIso = new Date().toISOString();
   const project = createPersistedProjectRecord({
     projectId: "proj-cleanup-race",
     rootPath: REPO_CWD,
     kind: "git",
     displayName: "repo",
-    createdAt: nowIso,
-    updatedAt: nowIso,
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
   });
   const firstWorkspace = createPersistedWorkspaceRecord({
     workspaceId: "ws-cleanup-first",
@@ -8915,8 +8921,8 @@ test("workspace mutation handling drops queued observer sync after session clean
     cwd: REPO_CWD,
     kind: "local_checkout",
     displayName: "main",
-    createdAt: nowIso,
-    updatedAt: nowIso,
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
   });
   const queuedWorkspace = createPersistedWorkspaceRecord({
     workspaceId: "ws-cleanup-queued",
@@ -8924,14 +8930,14 @@ test("workspace mutation handling drops queued observer sync after session clean
     cwd: "/tmp/repo/queued",
     kind: "local_checkout",
     displayName: "queued",
-    createdAt: nowIso,
-    updatedAt: nowIso,
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
   });
   const workspaces = new Map([
     [firstWorkspace.workspaceId, firstWorkspace],
     [queuedWorkspace.workspaceId, queuedWorkspace],
   ]);
-  let listedWorkspaces: PersistedWorkspaceRecord[] = [];
+  let listedWorkspaces: PersistedWorkspaceRecord[] = [firstWorkspace];
   const workspaceRegistry: SessionOptions["workspaceRegistry"] = {
     initialize: async () => {},
     existsOnDisk: async () => true,
@@ -8975,63 +8981,54 @@ test("workspace mutation handling drops queued observer sync after session clean
     }),
   });
 
-  await session.handleMessage({
-    type: "fetch_workspaces_request",
-    requestId: "req-fetch-workspaces-cleanup-subscribe",
-    subscribe: {},
-  });
-  listedWorkspaces = Array.from(workspaces.values());
+  try {
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "req-fetch-workspaces-cleanup-subscribe",
+      subscribe: {},
+    });
+    expect(registerCalls).toEqual([REPO_CWD]);
+    listedWorkspaces = Array.from(workspaces.values());
 
-  session.describeWorkspaceRecordWithGitData = async (workspace) =>
-    ({
-      id: workspace.workspaceId,
-      projectId: workspace.projectId,
-      projectDisplayName: project.displayName,
-      projectRootPath: project.rootPath,
-      workspaceDirectory: workspace.cwd,
-      projectKind: project.kind,
-      workspaceKind: workspace.kind,
-      name: workspace.displayName,
-      status: "done",
-      activityAt: null,
-      diffStat: null,
-    }) as WorkspaceDescriptorPayload;
+    let resumeFirstEmit!: () => void;
+    const firstEmitStarted = new Promise<void>((resolveStarted) => {
+      session.emitWorkspaceUpdatesForWorkspaceIds = async () => {
+        resolveStarted();
+        await new Promise<void>((resolveResume) => {
+          resumeFirstEmit = resolveResume;
+        });
+      };
+    });
 
-  let resumeFirstEmit!: () => void;
-  const firstEmitStarted = new Promise<void>((resolveStarted) => {
-    session.emitWorkspaceUpdatesForWorkspaceIds = async () => {
-      resolveStarted();
-      await new Promise<void>((resolveResume) => {
-        resumeFirstEmit = resolveResume;
-      });
-    };
-  });
+    const firstMutationPromise = Promise.resolve(
+      mutationListener?.({
+        kind: "upsert",
+        workspaceId: firstWorkspace.workspaceId,
+        workspace: firstWorkspace,
+      }),
+    );
+    expect(firstMutationPromise).toBeDefined();
+    await firstEmitStarted;
 
-  const firstMutationPromise = Promise.resolve(
-    mutationListener?.({
-      kind: "upsert",
-      workspaceId: firstWorkspace.workspaceId,
-      workspace: firstWorkspace,
-    }),
-  );
-  expect(firstMutationPromise).toBeDefined();
-  await firstEmitStarted;
+    const queuedMutationPromise = Promise.resolve(
+      mutationListener?.({
+        kind: "upsert",
+        workspaceId: queuedWorkspace.workspaceId,
+        workspace: queuedWorkspace,
+      }),
+    );
 
-  const queuedMutationPromise = Promise.resolve(
-    mutationListener?.({
-      kind: "upsert",
-      workspaceId: queuedWorkspace.workspaceId,
-      workspace: queuedWorkspace,
-    }),
-  );
+    await session.cleanup();
+    resumeFirstEmit();
+    await firstMutationPromise;
+    await queuedMutationPromise;
 
-  await session.cleanup();
-  resumeFirstEmit();
-  await firstMutationPromise;
-  await queuedMutationPromise;
-
-  expect(registerCalls).toEqual([]);
-  expect(unsubscribeCalls).toEqual([]);
+    expect(registerCalls).toEqual([REPO_CWD]);
+    expect(unsubscribeCalls).toEqual([REPO_CWD]);
+  } finally {
+    await session.cleanup();
+    vi.useRealTimers();
+  }
 });
 
 test("a workspace leaving a filtered subscription after bootstrap emits a removal", async () => {

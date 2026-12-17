@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { checkoutStatusQueryKey } from "@/git/query-keys";
@@ -27,11 +27,11 @@ export function useWorkspaceCheckoutStatus(input: UseWorkspaceCheckoutStatusInpu
       }),
     [input.client, input.isConnected, input.isRouteFocused, input.workspaceDirectory],
   );
+  const queryTarget =
+    input.workspaceDirectory ?? `missing-workspace-directory:${input.normalizedWorkspaceId}`;
+  const activeQueryIdentity = `${input.normalizedServerId}\0${queryTarget}`;
   const checkoutQuery = useQuery({
-    queryKey: checkoutStatusQueryKey(
-      input.normalizedServerId,
-      input.workspaceDirectory ?? `missing-workspace-directory:${input.normalizedWorkspaceId}`,
-    ),
+    queryKey: checkoutStatusQueryKey(input.normalizedServerId, queryTarget),
     enabled: isCheckoutQueryEnabled,
     queryFn: async () => {
       if (!input.client || !input.workspaceDirectory) {
@@ -48,6 +48,24 @@ export function useWorkspaceCheckoutStatus(input: UseWorkspaceCheckoutStatusInpu
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
   });
+  // Retained deck screens stay mounted while hidden longer than the daemon's demand lease.
+  // Refetch whenever a focused checkout query becomes enabled again so an idle draft workspace
+  // re-promotes and catches up external Git edits without remounting.
+  const lastFocusedIdentityRef = useRef<string | null>(
+    isCheckoutQueryEnabled ? activeQueryIdentity : null,
+  );
+  const { refetch } = checkoutQuery;
+  useEffect(() => {
+    if (!isCheckoutQueryEnabled) {
+      lastFocusedIdentityRef.current = null;
+      return;
+    }
+    if (lastFocusedIdentityRef.current !== activeQueryIdentity) {
+      lastFocusedIdentityRef.current = activeQueryIdentity;
+      void refetch();
+    }
+  }, [activeQueryIdentity, isCheckoutQueryEnabled, refetch]);
+
   const isCheckoutStatusLoading = useMemo(
     () => isCheckoutQueryEnabled && checkoutQuery.data === undefined && !checkoutQuery.isError,
     [checkoutQuery.data, checkoutQuery.isError, isCheckoutQueryEnabled],

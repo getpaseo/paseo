@@ -1,4 +1,8 @@
-import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
+import {
+  resolveWorkspaceBranch,
+  type ProjectDescriptor,
+  type WorkspaceDescriptor,
+} from "@/stores/session-store";
 import type { HostProjectListItem } from "@/projects/host-project-model";
 import { buildWorkspaceStructure } from "@/projects/workspace-structure";
 import { selectPrHintFromStatus } from "@/git/pr-hint";
@@ -162,11 +166,6 @@ function toChangeRequestNumber(workspace: WorkspaceDescriptor): number | null {
 }
 
 function toWorkspaceSummary(workspace: WorkspaceDescriptor): WorkspaceSummary {
-  const rawBranch =
-    workspace.gitRuntime?.currentBranch !== undefined
-      ? workspace.gitRuntime.currentBranch
-      : workspace.branch;
-  const currentBranch = rawBranch?.trim();
   return {
     id: workspace.id,
     name: workspace.name,
@@ -174,7 +173,7 @@ function toWorkspaceSummary(workspace: WorkspaceDescriptor): WorkspaceSummary {
     workspaceKind: workspace.workspaceKind,
     background: workspace.background ?? false,
     status: workspace.status,
-    currentBranch: currentBranch && currentBranch !== "HEAD" ? currentBranch : null,
+    currentBranch: resolveWorkspaceBranch(workspace),
     ...(workspace.archivingAt ? { archivingAt: workspace.archivingAt } : {}),
     changeRequestNumber: toChangeRequestNumber(workspace),
     statusEnteredAt: workspace.statusEnteredAt,

@@ -1,6 +1,8 @@
 import { resolve } from "node:path";
 import { ACTIVE_WORKSPACE_POLICY_DEFAULTS } from "./active-workspace-policy.js";
 
+export const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 export interface WorkspaceDemandTrackerOptions {
   /** Lease duration in ms for explicit workspace touches. */
   demandLeaseMs?: number;
@@ -11,17 +13,15 @@ export interface WorkspaceDemandTrackerOptions {
 }
 
 export interface WorkspaceDemandTracker {
-  /** Records a timed demand lease for a workspace ID (e.g. create, import, recover). */
+  /** Records a timed demand lease for a workspace ID (e.g. create, import, recover, open). */
   touchWorkspace(workspaceId: string, nowMs?: number): void;
   /** Records a timed demand lease for a workspace directory (e.g. checkout status, refresh, git mutation). */
   touchCwd(cwd: string, nowMs?: number): void;
-  /** Tracks an active workspace-scoped subscription. Returns an idempotent release function. */
-  retainSubscription(key: string, workspaceId: string): () => void;
   /** Tracks an active cwd-scoped subscription (diff, file explorer). Returns an idempotent release function. */
   retainCwdSubscription(key: string, cwd: string): () => void;
-  /** Clears all timed leases and subscriptions for a workspace ID (e.g. on archive/remove). */
+  /** Clears timed leases for a workspace ID (e.g. on archive/remove). */
   clearWorkspace(workspaceId: string): boolean;
-  /** Returns all workspace IDs currently demanded by active subscriptions or unexpired leases. */
+  /** Returns all workspace IDs currently holding unexpired demand leases. */
   getDemandedWorkspaceIds(nowMs?: number): Set<string>;
   /** Returns all resolved cwds currently demanded by active subscriptions or unexpired leases. */
   getDemandedCwds(nowMs?: number): Set<string>;
@@ -35,8 +35,6 @@ interface SubscriptionEntry {
   value: string;
 }
 
-const MAX_TIMEOUT_MS = 2_147_483_647;
-
 export function createWorkspaceDemandTracker(
   options: WorkspaceDemandTrackerOptions = {},
 ): WorkspaceDemandTracker {
@@ -46,7 +44,6 @@ export function createWorkspaceDemandTracker(
 
   const workspaceLeases = new Map<string, number>();
   const cwdLeases = new Map<string, number>();
-  const workspaceSubscriptions = new Map<string, SubscriptionEntry>();
   const cwdSubscriptions = new Map<string, SubscriptionEntry>();
 
   let expiryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -83,7 +80,7 @@ export function createWorkspaceDemandTracker(
     if (nextExpiryMs === null) {
       return;
     }
-    const delayMs = Math.min(MAX_TIMEOUT_MS, Math.max(0, nextExpiryMs - referenceNowMs));
+    const delayMs = Math.min(MAX_TIMER_DELAY_MS, Math.max(0, nextExpiryMs - referenceNowMs));
     expiryTimer = setTimeout(() => {
       expiryTimer = null;
       if (disposed) {
@@ -131,23 +128,6 @@ export function createWorkspaceDemandTracker(
     scheduleNextExpiry(currentNowMs);
   }
 
-  function retainEntry(
-    entries: Map<string, SubscriptionEntry>,
-    key: string,
-    value: string,
-  ): () => void {
-    if (disposed) {
-      return () => {};
-    }
-    const entry: SubscriptionEntry = { value };
-    entries.set(key, entry);
-    return () => {
-      if (entries.get(key) === entry) {
-        entries.delete(key);
-      }
-    };
-  }
-
   return {
     touchWorkspace(workspaceId, nowMs) {
       touchLease(workspaceLeases, workspaceId, nowMs);
@@ -157,22 +137,21 @@ export function createWorkspaceDemandTracker(
       touchLease(cwdLeases, resolve(cwd), nowMs);
     },
 
-    retainSubscription(key, workspaceId) {
-      return retainEntry(workspaceSubscriptions, key, workspaceId);
-    },
-
     retainCwdSubscription(key, cwd) {
-      return retainEntry(cwdSubscriptions, key, resolve(cwd));
+      if (disposed) {
+        return () => {};
+      }
+      const entry: SubscriptionEntry = { value: resolve(cwd) };
+      cwdSubscriptions.set(key, entry);
+      return () => {
+        if (cwdSubscriptions.get(key) === entry) {
+          cwdSubscriptions.delete(key);
+        }
+      };
     },
 
     clearWorkspace(workspaceId) {
-      let removed = workspaceLeases.delete(workspaceId);
-      for (const [key, entry] of workspaceSubscriptions) {
-        if (entry.value === workspaceId) {
-          workspaceSubscriptions.delete(key);
-          removed = true;
-        }
-      }
+      const removed = workspaceLeases.delete(workspaceId);
       if (removed) {
         scheduleNextExpiry(now());
       }
@@ -182,9 +161,6 @@ export function createWorkspaceDemandTracker(
     getDemandedWorkspaceIds(nowMs) {
       const currentNowMs = nowMs ?? now();
       const result = new Set<string>();
-      for (const entry of workspaceSubscriptions.values()) {
-        result.add(entry.value);
-      }
       for (const [workspaceId, expiresAtMs] of workspaceLeases) {
         if (expiresAtMs > currentNowMs) {
           result.add(workspaceId);
@@ -214,7 +190,6 @@ export function createWorkspaceDemandTracker(
       clearExpiryTimer();
       workspaceLeases.clear();
       cwdLeases.clear();
-      workspaceSubscriptions.clear();
       cwdSubscriptions.clear();
     },
   };

@@ -1,5 +1,5 @@
 import { selectPrHintFromStatus, type PrHint } from "@/git/pr-hint";
-import type { WorkspaceDescriptor } from "@/stores/session-store";
+import { resolveWorkspaceBranch, type WorkspaceDescriptor } from "@/stores/session-store";
 import { projectDisplayNameFromProjectId } from "@/utils/project-display-name";
 
 /**
@@ -40,15 +40,11 @@ export function normalizeCurrentBranch(currentBranch: string | null | undefined)
 
 export function selectWorkspaceMetaFacts(workspace: WorkspaceDescriptor): WorkspaceMetaFacts {
   const { diffStat } = workspace;
-  const rawBranch =
-    workspace.gitRuntime?.currentBranch !== undefined
-      ? workspace.gitRuntime.currentBranch
-      : workspace.branch;
   return {
     projectId: workspace.projectId,
     projectName: projectNameForWorkspace(workspace),
     workspaceName: workspace.name,
-    currentBranch: normalizeCurrentBranch(rawBranch),
+    currentBranch: resolveWorkspaceBranch(workspace),
     prHint: selectPrHintFromStatus(workspace.githubRuntime?.pullRequest, workspace.forge),
     diffStat: diffStat && (diffStat.additions > 0 || diffStat.deletions > 0) ? diffStat : null,
   };
