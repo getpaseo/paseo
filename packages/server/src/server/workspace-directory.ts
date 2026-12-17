@@ -593,7 +593,7 @@ export class WorkspaceDirectory {
   }
 
   private async computeStatusAggregation(input: {
-    records: PersistedWorkspaceRecord[];
+    records: readonly Pick<PersistedWorkspaceRecord, "workspaceId">[];
     activeWorkspaceIds: ReadonlySet<string>;
   }): Promise<{
     statusHolders: Map<string, { status: WorkspaceStateBucket }>;
@@ -990,7 +990,7 @@ export class WorkspaceDirectory {
     }
     const records = Array.from(workspaceIds, (workspaceId) => ({
       workspaceId,
-    })) as PersistedWorkspaceRecord[];
+    }));
     const { statusHolders, activityEntriesByWorkspaceId, contributingAgentsByWorkspaceId } =
       await this.computeStatusAggregation({
         records,
@@ -1699,7 +1699,7 @@ export interface WorkspaceObservationPriorityInput {
 
 const DONE_BUCKET_PRIORITY = getWorkspaceStateBucketPriority("done");
 
-function maxValidIsoTimestamp(
+export function maxValidIsoTimestamp(
   left: string | null | undefined,
   right: string | null | undefined,
 ): string | null {
@@ -1709,8 +1709,8 @@ function maxValidIsoTimestamp(
   if (!right) {
     return left;
   }
-  const leftMs = Date.parse(left);
-  const rightMs = Date.parse(right);
+  const leftMs = parseTimestampMs(left);
+  const rightMs = parseTimestampMs(right);
   if (!Number.isFinite(leftMs)) {
     return right;
   }

@@ -242,10 +242,7 @@ import { wrapSpokenInput } from "./voice-config.js";
 import { ProjectIconReader, ProjectIconStore } from "../utils/project-custom-icon.js";
 import { VoiceSessions } from "./session/voice/index.js";
 import { CheckoutSession } from "./session/checkout/checkout-session.js";
-import {
-  createWorkspaceGitObserverService,
-  type WorkspaceGitObserverService,
-} from "./session/workspace-git-observer/workspace-git-observer-service.js";
+import { createWorkspaceGitObserverService } from "./session/workspace-git-observer/workspace-git-observer-service.js";
 import {
   createWorkspaceObservationCoordinator,
   type WorkspaceObservationCoordinator,
@@ -1037,7 +1034,6 @@ export class Session {
   private readonly workspaceSetupRuntime: WorkspaceSetupRuntime;
   private readonly workspaceArchiveOperations: WorkspaceArchiveOperations;
   private readonly workspaceArchiveFactory: WorkspaceArchiveFactory;
-  private readonly workspaceGitObserver: WorkspaceGitObserverService;
   private readonly workspaceObservation: WorkspaceObservationCoordinator;
   private readonly workspaceDirectory: WorkspaceDirectory;
   private readonly voiceSessions: VoiceSessions;
@@ -1326,7 +1322,7 @@ export class Session {
       worktreesRoot: this.worktreesRoot,
       logger: this.sessionLogger,
     });
-    this.workspaceGitObserver = createWorkspaceGitObserverService({
+    const workspaceGitObserver = createWorkspaceGitObserverService({
       workspaceGitService: this.workspaceGitService,
       projectConfigStore: this.projectConfigStore,
       emitWorkspaceUpdateForCwd: (cwd) => this.emitWorkspaceUpdateForCwd(cwd),
@@ -1335,7 +1331,7 @@ export class Session {
       logger: this.sessionLogger,
     });
     this.workspaceObservation = createWorkspaceObservationCoordinator({
-      observer: this.workspaceGitObserver,
+      observer: workspaceGitObserver,
       logger: this.sessionLogger,
       hasWorkspaceSubscriptions: () => this.workspaceUpdatesSubscriptions.size > 0,
       wantsCheckoutStatusUpdates: () => this.wantsEvent("checkout_status_update"),
@@ -1509,7 +1505,7 @@ export class Session {
           this.providerCatalogSession.isObserving,
           this.hubExecutionController?.isObserving,
         ].filter(Boolean).length,
-        "Git observations": this.workspaceGitObserver.getMetrics().subscriptionCount,
+        "Git observations": this.workspaceObservation.getMetrics().subscriptionCount,
         "Terminal directories": this.terminalController.getMetrics().directorySubscriptionCount,
         "Terminal output": this.terminalController.getMetrics().streamSubscriptionCount,
       }),
@@ -2141,7 +2137,7 @@ export class Session {
 
   public getRuntimeMetrics(): SessionRuntimeMetrics {
     const terminalMetrics = this.terminalController.getMetrics();
-    const workspaceGitMetrics = this.workspaceGitObserver.getMetrics();
+    const workspaceGitMetrics = this.workspaceObservation.getMetrics();
     return {
       terminalDirectorySubscriptionCount: terminalMetrics.directorySubscriptionCount,
       terminalSubscriptionCount: terminalMetrics.streamSubscriptionCount,

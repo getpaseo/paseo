@@ -21,32 +21,17 @@ import type {
   WorkspaceGitRuntimeSnapshot,
   WorkspaceGitService,
 } from "./workspace-git-service.js";
-import type { SessionOutboundMessage, WorkspaceDescriptorPayload } from "./messages.js";
+import type { SessionOutboundMessage } from "./messages.js";
 import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
 } from "./workspace-registry.js";
 import { createNoopWorkspaceGitService } from "./test-utils/workspace-git-service-stub.js";
 import { ACTIVE_WORKSPACE_POLICY_DEFAULTS } from "./session/workspace-git-observer/active-workspace-policy.js";
-import type { WorkspaceGitObserverService } from "./session/workspace-git-observer/workspace-git-observer-service.js";
 
 interface SessionInternals {
   buildWorkspaceDescriptorMap: () => Promise<Map<string, unknown>>;
-  workspaceGitObserver: WorkspaceGitObserverService;
   listAgentPayloads: () => Promise<unknown[]>;
-}
-
-// The observer's single public registration entry is syncObservers(descriptors); these
-// integration tests drive it with a minimal git descriptor for one workspace, then push
-// snapshots through the captured WorkspaceGitService listener.
-function syncGitObserver(session: Session, cwd: string, workspaceId: string): void {
-  asInternals<SessionInternals>(session).workspaceGitObserver.syncObservers([
-    {
-      id: workspaceId,
-      workspaceDirectory: cwd,
-      projectKind: "git",
-    } as unknown as WorkspaceDescriptorPayload,
-  ]);
 }
 
 type CheckoutStatusUpdatePayload = Extract<
@@ -333,7 +318,9 @@ function seedGitWorkspace(input: {
   workspaceId: string;
   cwd: string;
   name: string;
+  updatedAt?: string;
 }) {
+  const timestamp = input.updatedAt ?? new Date().toISOString();
   input.projects.set(
     input.projectId,
     createPersistedProjectRecord({
@@ -341,8 +328,8 @@ function seedGitWorkspace(input: {
       rootPath: input.cwd,
       displayName: "repo",
       kind: "git",
-      createdAt: "2026-03-01T12:00:00.000Z",
-      updatedAt: "2026-03-01T12:00:00.000Z",
+      createdAt: timestamp,
+      updatedAt: timestamp,
     }),
   );
   input.workspaces.set(
@@ -353,8 +340,8 @@ function seedGitWorkspace(input: {
       cwd: input.cwd,
       displayName: input.name,
       kind: "local_checkout",
-      createdAt: "2026-03-01T12:00:00.000Z",
-      updatedAt: "2026-03-01T12:00:00.000Z",
+      createdAt: timestamp,
+      updatedAt: timestamp,
     }),
   );
 }
@@ -393,8 +380,6 @@ describe("workspace git watch targets", () => {
     };
 
     sessionAny.buildWorkspaceDescriptorMap = async () => new Map([[descriptor.id, descriptor]]);
-
-    syncGitObserver(session, REPO_CWD, "ws-10");
 
     expect(workspaceGitService.registerWorkspace).toHaveBeenCalledWith(
       { cwd: REPO_CWD },
@@ -446,8 +431,6 @@ describe("workspace git watch targets", () => {
       requestId: "workspace-demand",
       subscribe: {},
     });
-
-    syncGitObserver(session, REPO_CWD, "ws-10");
     emitted.length = 0;
 
     subscriptions[0]?.listener(
@@ -609,15 +592,17 @@ describe("workspace git watch targets", () => {
       name: "main",
     });
 
-    syncGitObserver(session, REPO_CWD, "ws-10");
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "workspace-demand",
+      subscribe: {},
+    });
     expect(subscriptions).toHaveLength(1);
+    expect(subscriptions[0]?.unsubscribe).not.toHaveBeenCalled();
 
     await sessionAny.archiveWorkspaceRecord("ws-10");
 
-    // Re-observing the directory establishes a fresh subscription only if archive
-    // tore down the prior one, which is keyed by cwd — not the opaque workspace id.
-    syncGitObserver(session, REPO_CWD, "ws-10");
-    expect(subscriptions).toHaveLength(2);
+    expect(subscriptions[0]?.unsubscribe).toHaveBeenCalledTimes(1);
 
     await session.cleanup();
   });
@@ -638,8 +623,6 @@ describe("workspace git watch targets", () => {
       requestId: "workspace-demand",
       subscribe: {},
     });
-
-    syncGitObserver(session, REPO_CWD, "ws-10");
     emitted.length = 0;
 
     subscriptions[0]?.listener(

@@ -6,9 +6,10 @@ import {
   type WorkspaceStateBucket,
 } from "@getpaseo/protocol/agent-state-bucket";
 import type { WorkspaceDescriptorPayload } from "../../messages.js";
-import type {
-  WorkspaceObservationStatusSnapshot,
-  WorkspaceObservationTarget,
+import {
+  maxValidIsoTimestamp,
+  type WorkspaceObservationStatusSnapshot,
+  type WorkspaceObservationTarget,
 } from "../../workspace-directory.js";
 import { expandTilde } from "../../../utils/path.js";
 import {
@@ -247,9 +248,9 @@ export function createWorkspaceObservationCoordinator(
         continue;
       }
       mergeCandidateStatus(candidate, snapshot.status);
-      candidate.activityAt = maxIsoTimestamp(candidate.activityAt, snapshot.activityAt);
-      candidate.updatedAt = maxIsoTimestamp(candidate.updatedAt, snapshot.updatedAt);
-      candidate.lastUserMessageAt = maxIsoTimestamp(
+      candidate.activityAt = maxValidIsoTimestamp(candidate.activityAt, snapshot.activityAt);
+      candidate.updatedAt = maxValidIsoTimestamp(candidate.updatedAt, snapshot.updatedAt);
+      candidate.lastUserMessageAt = maxValidIsoTimestamp(
         candidate.lastUserMessageAt,
         snapshot.lastUserMessageAt,
       );
@@ -517,14 +518,17 @@ function mergeSubscriptionDescriptor(
     return;
   }
   mergeCandidateStatus(existing, workspace.status);
-  existing.lastUserMessageAt = maxIsoTimestamp(
+  existing.lastUserMessageAt = maxValidIsoTimestamp(
     existing.lastUserMessageAt,
     workspace.lastUserMessageAt,
   );
-  existing.activityAt = maxIsoTimestamp(existing.activityAt, workspace.activityAt);
-  existing.statusEnteredAt = maxIsoTimestamp(existing.statusEnteredAt, workspace.statusEnteredAt);
-  existing.updatedAt = maxIsoTimestamp(existing.updatedAt, workspace.updatedAt);
-  existing.createdAt = maxIsoTimestamp(existing.createdAt, workspace.createdAt);
+  existing.activityAt = maxValidIsoTimestamp(existing.activityAt, workspace.activityAt);
+  existing.statusEnteredAt = maxValidIsoTimestamp(
+    existing.statusEnteredAt,
+    workspace.statusEnteredAt,
+  );
+  existing.updatedAt = maxValidIsoTimestamp(existing.updatedAt, workspace.updatedAt);
+  existing.createdAt = maxValidIsoTimestamp(existing.createdAt, workspace.createdAt);
 }
 
 function mergePersistedTarget(
@@ -563,25 +567,4 @@ function mergeCandidateStatus(
   ) {
     candidate.status = nextStatus;
   }
-}
-
-function maxIsoTimestamp(
-  left: string | null | undefined,
-  right: string | null | undefined,
-): string | null {
-  if (!left) {
-    return right ?? null;
-  }
-  if (!right) {
-    return left;
-  }
-  const leftMs = Date.parse(left);
-  const rightMs = Date.parse(right);
-  if (!Number.isFinite(leftMs)) {
-    return right;
-  }
-  if (!Number.isFinite(rightMs)) {
-    return left;
-  }
-  return rightMs > leftMs ? right : left;
 }

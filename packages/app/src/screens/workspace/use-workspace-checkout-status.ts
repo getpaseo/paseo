@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { checkoutStatusQueryKey } from "@/git/query-keys";
-import { fetchCheckoutStatus } from "@/git/checkout-status-cache";
-import { canCreateWorkspaceTerminal } from "@/screens/workspace/terminals/state";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import {
+  buildWorkspaceCheckoutStatusQuerySpec,
+  createWorkspaceCheckoutStatusFocusTracker,
+  isWorkspaceCheckoutStatusLoading,
+} from "@/screens/workspace/workspace-checkout-status-query";
 
 interface UseWorkspaceCheckoutStatusInput {
   client: ReturnType<typeof useHostRuntimeClient>;
@@ -17,58 +19,55 @@ interface UseWorkspaceCheckoutStatusInput {
 
 export function useWorkspaceCheckoutStatus(input: UseWorkspaceCheckoutStatusInput) {
   const { t } = useTranslation();
-  const isCheckoutQueryEnabled = useMemo(
+  const disconnectedMessage = t("workspace.terminal.hostDisconnected");
+  const querySpec = useMemo(
     () =>
-      canCreateWorkspaceTerminal({
-        isRouteFocused: input.isRouteFocused,
+      buildWorkspaceCheckoutStatusQuerySpec({
         client: input.client,
         isConnected: input.isConnected,
+        isRouteFocused: input.isRouteFocused,
+        normalizedServerId: input.normalizedServerId,
+        normalizedWorkspaceId: input.normalizedWorkspaceId,
         workspaceDirectory: input.workspaceDirectory,
+        disconnectedMessage,
       }),
-    [input.client, input.isConnected, input.isRouteFocused, input.workspaceDirectory],
+    [
+      disconnectedMessage,
+      input.client,
+      input.isConnected,
+      input.isRouteFocused,
+      input.normalizedServerId,
+      input.normalizedWorkspaceId,
+      input.workspaceDirectory,
+    ],
   );
-  const queryTarget =
-    input.workspaceDirectory ?? `missing-workspace-directory:${input.normalizedWorkspaceId}`;
-  const activeQueryIdentity = `${input.normalizedServerId}\0${queryTarget}`;
   const checkoutQuery = useQuery({
-    queryKey: checkoutStatusQueryKey(input.normalizedServerId, queryTarget),
-    enabled: isCheckoutQueryEnabled,
-    queryFn: async () => {
-      if (!input.client || !input.workspaceDirectory) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
-      }
-      return await fetchCheckoutStatus({
-        client: input.client,
-        serverId: input.normalizedServerId,
-        cwd: input.workspaceDirectory,
-      });
-    },
-    staleTime: Infinity,
-    refetchOnMount: "always",
-    refetchOnReconnect: false,
-    refetchOnWindowFocus: false,
+    queryKey: querySpec.queryKey,
+    enabled: querySpec.enabled,
+    queryFn: querySpec.queryFn,
+    staleTime: querySpec.staleTime,
+    refetchOnMount: querySpec.refetchOnMount,
+    refetchOnReconnect: querySpec.refetchOnReconnect,
+    refetchOnWindowFocus: querySpec.refetchOnWindowFocus,
   });
-  // Retained deck screens stay mounted while hidden longer than the daemon's demand lease.
-  // Refetch whenever a focused checkout query becomes enabled again so an idle draft workspace
-  // re-promotes and catches up external Git edits without remounting.
-  const lastFocusedIdentityRef = useRef<string | null>(
-    isCheckoutQueryEnabled ? activeQueryIdentity : null,
+  const [focusTracker] = useState(() =>
+    createWorkspaceCheckoutStatusFocusTracker(querySpec.activeQueryIdentity),
   );
   const { refetch } = checkoutQuery;
   useEffect(() => {
-    if (!isCheckoutQueryEnabled) {
-      lastFocusedIdentityRef.current = null;
-      return;
+    if (focusTracker.shouldRefetchOnFocusTransition(querySpec.activeQueryIdentity)) {
+      void refetch({ cancelRefetch: false });
     }
-    if (lastFocusedIdentityRef.current !== activeQueryIdentity) {
-      lastFocusedIdentityRef.current = activeQueryIdentity;
-      void refetch();
-    }
-  }, [activeQueryIdentity, isCheckoutQueryEnabled, refetch]);
+  }, [focusTracker, querySpec.activeQueryIdentity, refetch]);
 
   const isCheckoutStatusLoading = useMemo(
-    () => isCheckoutQueryEnabled && checkoutQuery.data === undefined && !checkoutQuery.isError,
-    [checkoutQuery.data, checkoutQuery.isError, isCheckoutQueryEnabled],
+    () =>
+      isWorkspaceCheckoutStatusLoading({
+        enabled: querySpec.enabled,
+        data: checkoutQuery.data,
+        isError: checkoutQuery.isError,
+      }),
+    [checkoutQuery.data, checkoutQuery.isError, querySpec.enabled],
   );
 
   return { checkoutQuery, isCheckoutStatusLoading };

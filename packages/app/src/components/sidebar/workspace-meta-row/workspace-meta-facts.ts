@@ -29,15 +29,6 @@ export function projectNameForWorkspace(workspace: WorkspaceDescriptor): string 
   );
 }
 
-/** A detached HEAD has no branch to name. */
-export function normalizeCurrentBranch(currentBranch: string | null | undefined): string | null {
-  if (!currentBranch) {
-    return null;
-  }
-  const trimmed = currentBranch.trim();
-  return trimmed.length === 0 || trimmed === "HEAD" ? null : trimmed;
-}
-
 export function selectWorkspaceMetaFacts(workspace: WorkspaceDescriptor): WorkspaceMetaFacts {
   const { diffStat } = workspace;
   return {
