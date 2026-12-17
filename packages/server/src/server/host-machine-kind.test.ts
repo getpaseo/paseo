@@ -152,5 +152,6 @@ describe("Apple Silicon host icon (issue #10997)", () => {
     expect(await detectHostMachineKind({ platform: "darwin", runMacProbe: probe.run })).toBe(
       "mini",
     );
+    expect(probe.calls).toContain(productCommand);
   });
 });
