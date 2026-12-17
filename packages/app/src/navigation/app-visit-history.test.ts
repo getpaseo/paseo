@@ -107,6 +107,17 @@ describe("app visit history", () => {
     expect(history.move(-1, third, available)?.visit).toEqual(terminal);
   });
 
+  it("keeps Forward when reconciliation replaces a restored tab", () => {
+    const history = historyFromVisits(first, second, third);
+    expect(history.move(-1, third, available)?.visit).toEqual(second);
+    history.record(second);
+    history.record(first, { selectedByReconciliation: true });
+
+    expect(history.move(1, first, available)?.visit).toEqual(third);
+    history.record(third);
+    expect(history.move(-1, third, available)?.visit).toEqual(first);
+  });
+
   it("skips closed visits and drops forward history after a new visit", () => {
     const history = historyFromVisits(first, second, third);
 

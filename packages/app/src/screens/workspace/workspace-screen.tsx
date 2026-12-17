@@ -1482,7 +1482,7 @@ function WorkspaceScreenContent({
     (state) => state.sheetsByWorkspace[workspaceKey] ?? NO_SHEETS,
   );
   const reconcileWorkspaceTabs = useWorkspaceLayoutStore((state) => state.reconcileTabs);
-  const reconciledFromEmpty = useRef<WorkspaceLayout | undefined>(undefined);
+  const reconciledSelectionLayout = useRef<WorkspaceLayout | undefined>(undefined);
   const handleToggleExplorerSidebar = useCallback(() => {
     toggleExplorerSidebar({
       isCompact: isMobile,
@@ -1662,10 +1662,19 @@ function WorkspaceScreenContent({
         hasActivePendingDraftCreate: hasActivePendingDraftCreateInWorkspace,
       }),
     );
-    const after = useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+    const reconciled = useWorkspaceLayoutStore.getState();
+    const after = reconciled.layoutByWorkspace[workspaceKey];
     const target = focusedPaneTabState.activeTab?.descriptor.target;
-    if (after !== before && (!target || target.kind === "new_tab")) {
-      reconciledFromEmpty.current = after;
+    const previousTabId = focusedPaneTabState.activeTabId;
+    // Attribute the fallback to reconciliation only if it started from the rendered layout.
+    if (
+      (before ?? null) === workspaceLayout &&
+      after !== before &&
+      (!previousTabId ||
+        target?.kind === "new_tab" ||
+        !reconciled.getTabDestination(workspaceKey, previousTabId))
+    ) {
+      reconciledSelectionLayout.current = after;
     }
   }, [
     agentsHydratedForTabs,
@@ -1684,6 +1693,8 @@ function WorkspaceScreenContent({
     uiTabs,
     workspaceAgentVisibility,
     focusedPaneTabState.activeTab,
+    focusedPaneTabState.activeTabId,
+    workspaceLayout,
   ]);
 
   const activeTabId = focusedPaneTabState.activeTabId;
@@ -1694,7 +1705,7 @@ function WorkspaceScreenContent({
     pane: focusedPaneTabState,
     workspaceKey,
     layout: workspaceLayout,
-    reconciledFromEmpty,
+    reconciledSelectionLayout,
     routeFocused: isRouteFocused,
     workspaceExists: Boolean(workspaceDescriptor),
     layoutHydrated: hasHydratedWorkspaceLayoutStore,

@@ -65,7 +65,7 @@ export function useRecordWorkspaceVisit({
   pane,
   workspaceKey,
   layout,
-  reconciledFromEmpty,
+  reconciledSelectionLayout,
   routeFocused,
   workspaceExists,
   layoutHydrated,
@@ -74,7 +74,7 @@ export function useRecordWorkspaceVisit({
   pane: Pick<WorkspacePaneState, "activeTab" | "activeTabId">;
   workspaceKey: string;
   layout: WorkspaceLayout | null;
-  reconciledFromEmpty: RefObject<WorkspaceLayout | undefined>;
+  reconciledSelectionLayout: RefObject<WorkspaceLayout | undefined>;
   routeFocused: boolean;
   workspaceExists: boolean;
   layoutHydrated: boolean;
@@ -86,8 +86,8 @@ export function useRecordWorkspaceVisit({
       // Reconciliation runs in an earlier layout effect and may have selected a tab.
       const reconciledLayout = useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
       if ((reconciledLayout ?? null) !== layout) return;
-      const selectedByReconciliation = layout === reconciledFromEmpty.current;
-      if (selectedByReconciliation) reconciledFromEmpty.current = undefined;
+      const selectedByReconciliation = layout === reconciledSelectionLayout.current;
+      if (selectedByReconciliation) reconciledSelectionLayout.current = undefined;
       recordAppVisit({ kind: "workspace", serverId, workspaceId, tabId }, selectedByReconciliation);
     }
   }, [
@@ -100,7 +100,7 @@ export function useRecordWorkspaceVisit({
     tabId,
     workspaceKey,
     layout,
-    reconciledFromEmpty,
+    reconciledSelectionLayout,
   ]);
 }
 

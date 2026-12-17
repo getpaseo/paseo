@@ -172,6 +172,52 @@ test("keeps Forward when the restored workspace gets a delayed terminal update",
   }
 });
 
+test("keeps Forward when the restored active tab is archived", async ({ page }) => {
+  const first = await seedWorkspace({ repoPrefix: "archived-history-first-" });
+  const second = await seedWorkspace({ repoPrefix: "archived-history-second-" });
+  const tab = (agent: ArchiveTabAgent) =>
+    page.getByTestId(`workspace-tab-agent_${agent.id}`).filter({ visible: true });
+  try {
+    const alpha = await createMockIdleAgent(first.client, {
+      cwd: first.repoPath,
+      workspaceId: first.workspaceId,
+      title: "Alpha",
+    });
+    const beta = await createMockIdleAgent(first.client, {
+      cwd: first.repoPath,
+      workspaceId: first.workspaceId,
+      title: "Beta",
+    });
+    const gamma = await createMockIdleAgent(second.client, {
+      cwd: second.repoPath,
+      workspaceId: second.workspaceId,
+      title: "Gamma",
+    });
+    await openWorkspaceWithAgents(page, [gamma, beta, alpha]);
+    await expect(tab(alpha)).toHaveAttribute("aria-selected", "true");
+    await tab(beta).click({ position: { x: 12, y: 13 } });
+    await expect(tab(beta)).toHaveAttribute("aria-selected", "true");
+    await switchWorkspaceViaSidebar({
+      page,
+      serverId: getServerId(),
+      workspaceId: second.workspaceId,
+    });
+    await expect(tab(gamma)).toHaveAttribute("aria-selected", "true");
+
+    await page.keyboard.press("Alt+[");
+    await expect(tab(beta)).toHaveAttribute("aria-selected", "true");
+    await archiveAgentFromDaemon(first.client, beta.id);
+    await expect(tab(beta)).toHaveCount(0);
+    await expect(tab(alpha)).toHaveAttribute("aria-selected", "true");
+
+    await page.keyboard.press("Alt+]");
+    await expect(tab(gamma)).toHaveAttribute("aria-selected", "true");
+  } finally {
+    await second.cleanup();
+    await first.cleanup();
+  }
+});
+
 test("replays tabs, workspaces and plugin screens in both directions", async ({ page }) => {
   test.setTimeout(120_000);
   const first = await seedWorkspace({ repoPrefix: "visit-history-first-" });

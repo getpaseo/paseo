@@ -86,7 +86,7 @@ export function createAppVisitHistory() {
       if (
         selectedByReconciliation &&
         previous?.kind === "workspace" &&
-        previous.tabId === null &&
+        sameVisit(visits[cursor], previous) &&
         sameVisitRoute(visit, previous)
       ) {
         visits[cursor] = visit;
