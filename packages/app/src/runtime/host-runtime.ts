@@ -28,6 +28,7 @@ import {
 import {
   connectionFromListen,
   createRemoteSshHostConnection,
+  findReplacedRelayKey,
   forgetUnreadableHost,
   pinRelayProtectedSecurityInProfiles,
   readHostRegistry,
@@ -2642,7 +2643,10 @@ export class HostRuntimeStore {
         existing.type === "relay" &&
         existing.daemonPublicKeyB64 === baseConnection.daemonPublicKeyB64,
     );
-    const hasMatchingRelayKey = (matchingSavedRelay?.length ?? 0) > 0;
+    const hasMatchingRelayKey =
+      (matchingSavedRelay?.length ?? 0) > 0 &&
+      savedHost !== undefined &&
+      findReplacedRelayKey(savedHost.connections, baseConnection.daemonPublicKeyB64) === null;
     const pinnedProtected =
       matchingSavedRelay?.some((existing) => existing.minimumSecurityMode === "protected") ?? false;
     const connection =

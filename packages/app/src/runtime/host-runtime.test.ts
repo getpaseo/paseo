@@ -6144,6 +6144,54 @@ describe("HostRuntimeStore", () => {
       ]);
       store.syncHosts([]);
     });
+
+    it("does not send saved password during probe when saved profile has mixed relay keys", async () => {
+      const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+      const matchingRelay: HostConnection = {
+        id: "relay:wss:relay.paseo.sh:443",
+        type: "relay",
+        relayEndpoint: "relay.paseo.sh:443",
+        useTls: true,
+        daemonPublicKeyB64: "pk_saved_key",
+      };
+      const conflictingRelay: HostConnection = {
+        id: "relay:wss:other.paseo.sh:443",
+        type: "relay",
+        relayEndpoint: "other.paseo.sh:443",
+        useTls: true,
+        daemonPublicKeyB64: "pk_other_key",
+      };
+      const storage = createMemoryHostRuntimeStorage({
+        "@paseo:daemon-registry": JSON.stringify([
+          makeHost({
+            serverId: "srv_offer",
+            label: "MacBook Pro",
+            password: "saved-secret",
+            connections: [matchingRelay, conflictingRelay],
+            preferredConnectionId: matchingRelay.id,
+          }),
+        ]),
+        "@paseo:e2e": "1",
+      });
+      const relayDials: Array<{ daemonPublicKeyB64: string; password: string | undefined }> = [];
+      const store = createPairingStore({ storage, relayDials, password: "saved-secret" });
+      answerHostConfirmations(store, true);
+
+      const v3OfferUrl = encodeOfferUrl({
+        v: 3,
+        serverId: "srv_offer",
+        daemonPublicKeyB64: "pk_saved_key",
+        relay: { endpoint: "relay.paseo.sh:443", useTls: true, routeId },
+      });
+      await expect(store.beginLinkPairing().submit(v3OfferUrl)).rejects.toThrow(
+        "Password required",
+      );
+      expect(relayDials).toContainEqual({
+        daemonPublicKeyB64: "pk_saved_key",
+        password: undefined,
+      });
+      store.syncHosts([]);
+    });
   });
 
   it("asks once per pairing flow and link when the host asks for a password", async () => {
