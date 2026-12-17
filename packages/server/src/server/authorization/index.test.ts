@@ -14,6 +14,10 @@ import {
   permissionsForLegacyHubScopes,
   parseDaemonPermissions,
 } from "./index.js";
+import {
+  requiredPermissionForInbound,
+  requiredPermissionForOutbound,
+} from "./operation-permissions.js";
 
 function inboundOperationTypes(): SessionInboundMessage["type"][] {
   return SessionInboundMessageSchema.options.map((option) => option.shape.type.value);
@@ -228,6 +232,46 @@ describe("SessionAuthorization", () => {
     const both = new SessionAuthorization(["daemon.manage", "access.manage"]);
     expect(both.allowsInbound(inboundMessage("daemon.auth.password.set.request"))).toBe(true);
     expect(both.allowsOutbound(outboundMessage("daemon.auth.password.set.response"))).toBe(true);
+  });
+
+  test("requires daemon.manage to start or observe provider installation updates", () => {
+    const readOnly = new SessionAuthorization(["daemon.read"]);
+    const manager = new SessionAuthorization(["daemon.manage"]);
+
+    const inboundTypes = inboundOperationTypes().filter((type) =>
+      type.startsWith("provider.installation.update."),
+    );
+    const outboundTypes = outboundOperationTypes().filter((type) =>
+      type.startsWith("provider.installation.update."),
+    );
+
+    expect(inboundTypes).toContain("provider.installation.update.subscribe.request");
+    expect(outboundTypes).toEqual(
+      expect.arrayContaining([
+        "provider.installation.update.subscribe.response",
+        "provider.installation.update.progress",
+        "provider.installation.update.cleared",
+      ]),
+    );
+    for (const type of inboundTypes) {
+      expect(readOnly.allowsInbound(inboundMessage(type))).toBe(false);
+      expect(manager.allowsInbound(inboundMessage(type))).toBe(true);
+    }
+    for (const type of outboundTypes) {
+      expect(readOnly.allowsOutbound(outboundMessage(type))).toBe(false);
+      expect(manager.allowsOutbound(outboundMessage(type))).toBe(true);
+    }
+
+    expect(requiredPermissionForInbound("provider.installation.update.subscribe.request")).toBe(
+      "daemon.manage",
+    );
+    for (const type of [
+      "provider.installation.update.subscribe.response",
+      "provider.installation.update.progress",
+      "provider.installation.update.cleared",
+    ] as const) {
+      expect(requiredPermissionForOutbound(outboundMessage(type))).toBe("daemon.manage");
+    }
   });
 
   test("assertPermissionsWithinCeiling permits subsets and rejects permissions outside the ceiling", () => {
