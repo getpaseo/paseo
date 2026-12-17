@@ -15,6 +15,27 @@ const SERVER_ID = "server-1";
 const PARENT_ID = "parent-1";
 const SUBAGENT_ID = "child-1";
 
+/** The pane's history load is what opens a child's transcript. */
+function openTimeline(provider: "codex" | "claude" = "codex") {
+  useProviderSubagentStore.getState().replaceTimeline(SERVER_ID, {
+    projection: "projected",
+    requestId: "open-1",
+    parentAgentId: PARENT_ID,
+    subagentId: SUBAGENT_ID,
+    provider,
+    direction: "tail",
+    epoch: "epoch-1",
+    reset: false,
+    staleCursor: false,
+    gap: false,
+    window: { minSeq: 0, maxSeq: 0, nextSeq: 1 },
+    hasOlder: false,
+    hasNewer: false,
+    rows: [],
+    error: null,
+  });
+}
+
 afterEach(() => {
   useProviderSubagentStore.setState({
     descriptors: new Map(),
@@ -25,7 +46,61 @@ afterEach(() => {
 });
 
 describe("provider subagent client store", () => {
+  test("keeps a finished subagent listed without creating a transcript nobody opened", () => {
+    const store = useProviderSubagentStore.getState();
+    const subagent: ProviderSubagentDescriptorPayload = {
+      id: SUBAGENT_ID,
+      parentAgentId: PARENT_ID,
+      provider: "claude",
+      title: "Explore",
+      description: null,
+      toolCallId: null,
+      status: "running",
+      createdAt: "2026-07-12T10:00:00.000Z",
+      updatedAt: "2026-07-12T10:00:00.000Z",
+    };
+    store.applyUpdate(SERVER_ID, { kind: "upsert", subagent });
+    store.applyUpdate(SERVER_ID, {
+      kind: "timeline",
+      parentAgentId: PARENT_ID,
+      subagentId: SUBAGENT_ID,
+      provider: "claude",
+      epoch: "epoch-1",
+      seq: 1,
+      timestamp: "2026-07-12T10:00:01.000Z",
+      item: { type: "assistant_message", text: "Subagent output." },
+    });
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: { ...subagent, status: "completed", updatedAt: "2026-07-12T10:00:02.000Z" },
+    });
+
+    const key = providerSubagentKey(SERVER_ID, PARENT_ID, SUBAGENT_ID);
+    expect(useProviderSubagentStore.getState().descriptors.get(key)?.status).toBe("completed");
+    expect(useProviderSubagentStore.getState().timelines.has(key)).toBe(false);
+  });
+
+  test("keeps streaming output into a transcript that was opened", () => {
+    openTimeline("claude");
+    useProviderSubagentStore.getState().applyUpdate(SERVER_ID, {
+      kind: "timeline",
+      parentAgentId: PARENT_ID,
+      subagentId: SUBAGENT_ID,
+      provider: "claude",
+      epoch: "epoch-1",
+      seq: 1,
+      timestamp: "2026-07-12T10:00:01.000Z",
+      item: { type: "assistant_message", text: "Live output." },
+    });
+
+    const timeline = useProviderSubagentStore
+      .getState()
+      .timelines.get(providerSubagentKey(SERVER_ID, PARENT_ID, SUBAGENT_ID));
+    expect(timeline?.lastSeq).toBe(1);
+  });
+
   test("builds a shared stream model from ordered provider updates", () => {
+    openTimeline();
     const subagents = useProviderSubagentStore.getState();
     subagents.applyUpdate(SERVER_ID, {
       kind: "upsert",
@@ -124,6 +199,7 @@ describe("provider subagent client store", () => {
   });
 
   test("removes timelines for children no longer returned by the provider", () => {
+    openTimeline();
     const store = useProviderSubagentStore.getState();
     store.applyUpdate(SERVER_ID, {
       kind: "timeline",
@@ -146,6 +222,7 @@ describe("provider subagent client store", () => {
   });
 
   test("hides finished children locally without removing their timelines", () => {
+    openTimeline();
     const store = useProviderSubagentStore.getState();
     store.applyUpdate(SERVER_ID, {
       kind: "upsert",
@@ -263,6 +340,7 @@ describe("provider subagent client store", () => {
     expect(useProviderSubagentStore.getState().hiddenFromTrack.has(key)).toBe(true);
   });
   test("applies terminal list status to a timeline received before its descriptor", () => {
+    openTimeline();
     const store = useProviderSubagentStore.getState();
     store.applyUpdate(SERVER_ID, {
       kind: "timeline",
@@ -299,6 +377,7 @@ describe("provider subagent client store", () => {
   });
 
   test("keeps late timeline rows terminal after the descriptor completes", () => {
+    openTimeline();
     const store = useProviderSubagentStore.getState();
     store.applyUpdate(SERVER_ID, {
       kind: "upsert",
@@ -798,13 +877,14 @@ describe("projected child history", () => {
     ]);
   });
   test("retains projected display state rather than cumulative tool snapshots", () => {
+    openTimeline();
     for (let seq = 1; seq <= 2000; seq++) {
       useProviderSubagentStore.getState().applyUpdate(SERVER_ID, {
         kind: "timeline",
         parentAgentId: PARENT_ID,
         subagentId: SUBAGENT_ID,
         provider: "codex",
-        epoch: "e",
+        epoch: "epoch-1",
         seq,
         timestamp,
         item: {
