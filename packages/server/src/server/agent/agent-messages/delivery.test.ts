@@ -4854,3 +4854,66 @@ test("promote resolves dispatched: [] and holds the row queued when Stop or fail
   expect(errors.length).toBeGreaterThanOrEqual(1);
   await failDelivery.close();
 });
+
+test("Stop holds human prompts while system-origin messages stay unheld and drain passively on idle", async () => {
+  const clock = createClock();
+  let running = true;
+  const listeners = new Set<(id: string) => void>();
+  const stopListeners = new Set<(id: string) => void>();
+  const sent: string[][] = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    isRunning: () => running,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    onStop: (listener) => {
+      stopListeners.add(listener);
+      return () => stopListeners.delete(listener);
+    },
+    dispatch: async (request) => {
+      if (!request.admit()) throw new Error("not admitted");
+      sent.push([...request.messageIds]);
+      return "turn_started";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  const human = await delivery.enqueue({
+    recipientId: "lead",
+    messageId: "human-1",
+    text: "human prompt",
+    activeTurnBehavior: "queue",
+  });
+  const sys = await delivery.enqueue({
+    recipientId: "lead",
+    messageId: "sys-1",
+    source: { kind: "system", label: "load-watch" },
+    text: "load spike alert",
+  });
+
+  // User presses Stop while turn is running.
+  for (const listener of stopListeners) listener("lead");
+  running = false;
+  for (const listener of listeners) listener("lead");
+
+  // Human prompt is held; system-origin message stays unheld and drains passively on idle.
+  const listAfterStop = await delivery.list("lead");
+  expect(listAfterStop.items.find((i) => i.id === "human-1")?.held).toBe(true);
+  expect(listAfterStop.items.find((i) => i.id === "sys-1")?.held).toBe(false);
+
+  clock.advance(2000);
+  await expect(sys.dispatched).resolves.toBe("turn_started");
+  expect(sent).toEqual([["sys-1"]]);
+  expect(await delivery.list("lead")).toMatchObject({
+    held: true,
+    items: [{ id: "human-1", held: true }],
+  });
+  await delivery.promote("lead", "human-1", "steer");
+  await expect(human.dispatched).resolves.toBe("turn_started");
+  await delivery.close();
+});

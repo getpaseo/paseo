@@ -51,6 +51,7 @@ import {
 } from "./sync/index.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { z } from "zod";
+import { normalizeSystemOrigin } from "@getpaseo/protocol/system-origin";
 import type { SessionEventSubscription, WSOutboundMessage } from "@getpaseo/protocol/messages";
 import type { WirePath } from "@getpaseo/protocol/validation/unknown-variants";
 import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
@@ -737,6 +738,8 @@ export interface AgentMessageReceipt {
 export interface SendMessageOptions {
   sourceAgentId?: string;
   sourceAgentServerId?: string;
+  /** Non-human system/automation origin label (e.g. "load-watch", "cron"). */
+  sourceOrigin?: string;
   sessionMode?: string;
   unarchive?: false;
   messageId?: string;
@@ -5021,16 +5024,20 @@ export class DaemonClientCore {
     if (options.sourceAgentServerId && features?.agentMessageBatching !== true) {
       throw new Error("Update the Paseo host to send messages with a qualified agent address.");
     }
+    // COMPAT(systemMessageOrigin): added after v0.21.1, remove gate after 2027-06-17.
+    if (options.sourceOrigin !== undefined && features?.systemMessageOrigin !== true) {
+      throw new Error("Update the Paseo host to send messages with a system origin (--origin).");
+    }
+    const hasOrigin = Boolean(options.sourceAgentId) || options.sourceOrigin !== undefined;
     const isQueued =
-      activeTurnBehavior === "queue" ||
-      (Boolean(options.sourceAgentId) && activeTurnBehavior === undefined);
+      activeTurnBehavior === "queue" || (hasOrigin && activeTurnBehavior === undefined);
     if (options.unarchive === false && !isQueued) {
       throw new Error("unarchive: false is only supported for queued agent messages.");
     }
     // COMPAT(nonAgentMessageQueueArchiveGuard): added in v0.20.1, remove after 2027-06-01.
     if (
       options.unarchive === false &&
-      !options.sourceAgentId &&
+      !hasOrigin &&
       features?.nonAgentMessageQueueArchiveGuard !== true
     ) {
       throw new Error("Update the Paseo host to keep archived recipients archived when queueing.");
@@ -5042,28 +5049,47 @@ export class DaemonClientCore {
     text: string,
     options: SendMessageOptions = {},
   ): Promise<AgentMessageReceipt> {
-    const activeTurnBehavior = this.activeTurnBehaviorForHost(options);
-    this.assertSendMessageOptionsSupported(options, activeTurnBehavior);
+    let normalizedSourceOrigin: string | undefined;
+    if (options.sourceOrigin !== undefined) {
+      const normalized = normalizeSystemOrigin(options.sourceOrigin);
+      if (normalized === null) {
+        throw new Error(
+          "sourceOrigin must be a non-empty label of at most 128 characters without control characters.",
+        );
+      }
+      normalizedSourceOrigin = normalized;
+    }
+    const effectiveOptions =
+      normalizedSourceOrigin !== undefined
+        ? { ...options, sourceOrigin: normalizedSourceOrigin }
+        : options;
+    const activeTurnBehavior = this.activeTurnBehaviorForHost(effectiveOptions);
+    this.assertSendMessageOptionsSupported(effectiveOptions, activeTurnBehavior);
     const requestId = this.createRequestId();
-    const messageId = options.messageId ?? crypto.randomUUID();
+    const messageId = effectiveOptions.messageId ?? crypto.randomUUID();
     const message = this.codec.parseInbound({
       type: "send_agent_message_request",
       requestId,
       agentId,
       text,
-      sourceAgentId: options.sourceAgentId,
-      sourceAgentServerId: options.sourceAgentServerId,
-      sessionMode: options.sessionMode,
-      unarchive: options.unarchive,
+      sourceAgentId: effectiveOptions.sourceAgentId,
+      sourceAgentServerId: effectiveOptions.sourceAgentServerId,
+      ...(normalizedSourceOrigin !== undefined ? { sourceOrigin: normalizedSourceOrigin } : {}),
+      sessionMode: effectiveOptions.sessionMode,
+      unarchive: effectiveOptions.unarchive,
       ...(messageId ? { messageId } : {}),
       activeTurnBehavior,
-      ...(options.deliveryClass !== undefined ? { deliveryClass: options.deliveryClass } : {}),
-      ...(options.maxQueueWaitMs !== undefined ? { maxQueueWaitMs: options.maxQueueWaitMs } : {}),
-      ...(options.originTransport !== undefined
-        ? { originTransport: options.originTransport }
+      ...(effectiveOptions.deliveryClass !== undefined
+        ? { deliveryClass: effectiveOptions.deliveryClass }
         : {}),
-      images: options.images,
-      attachments: options.attachments,
+      ...(effectiveOptions.maxQueueWaitMs !== undefined
+        ? { maxQueueWaitMs: effectiveOptions.maxQueueWaitMs }
+        : {}),
+      ...(effectiveOptions.originTransport !== undefined
+        ? { originTransport: effectiveOptions.originTransport }
+        : {}),
+      images: effectiveOptions.images,
+      attachments: effectiveOptions.attachments,
     });
     const payload = await this.sendRequest({
       requestId,
@@ -5152,7 +5178,7 @@ export class DaemonClientCore {
     options: SendMessageOptions,
   ): AgentActiveTurnBehavior | undefined {
     const requested = options.activeTurnBehavior;
-    if (!options.sourceAgentId) {
+    if (!options.sourceAgentId && options.sourceOrigin === undefined) {
       // COMPAT(nonAgentMessageQueue): added in v0.18.2, remove after 2027-06-01 once daemon
       // floor >= v0.18.2. Older hosts reject activeTurnBehavior "queue" without sourceAgentId.
       if (
@@ -5163,6 +5189,9 @@ export class DaemonClientCore {
           "Update the Paseo host to queue a message behind a running turn without an agent sender.",
         );
       }
+      return requested;
+    }
+    if (options.sourceOrigin !== undefined && !options.sourceAgentId) {
       return requested;
     }
     if (this.lastServerInfoMessage?.features?.agentActiveTurnBehaviors === true) return requested;

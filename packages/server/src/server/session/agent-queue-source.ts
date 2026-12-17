@@ -41,6 +41,11 @@ function toQueuedMessageSender(source: PersistedQueuedMessage["source"]): Queued
         kind: "change_request_update",
         url: source.url,
       };
+    case "system":
+      return {
+        kind: "system",
+        label: source.label,
+      };
   }
 }
 

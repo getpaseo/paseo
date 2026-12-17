@@ -7,6 +7,7 @@ import type {
   AgentMessageOriginTransport,
   AgentSnapshotPayload,
 } from "@getpaseo/protocol/messages";
+import { normalizeSystemOrigin } from "@getpaseo/protocol/system-origin";
 import { randomUUID } from "node:crypto";
 import { posix, win32 } from "node:path";
 import { z } from "zod";
@@ -107,6 +108,68 @@ export interface ToolHosts {
     action: (client: DaemonClient) => Promise<T>,
     signal?: AbortSignal,
   ): Promise<T>;
+}
+
+function resolveRemoteSystemOrigin(
+  callerAgentId: string | undefined,
+  rawOrigin: unknown,
+): string | undefined {
+  if (callerAgentId || typeof rawOrigin !== "string") return undefined;
+  const normalized = normalizeSystemOrigin(rawOrigin);
+  if (normalized === null) {
+    throw new HostOperationRejectedError(
+      new Error(
+        "origin must be a non-empty label of at most 128 characters without control characters",
+      ),
+    );
+  }
+  return normalized;
+}
+
+function buildRemoteSendMessageOptions(
+  args: Record<string, unknown>,
+  ctx: {
+    callerAgentId: string | undefined;
+    serverId: string;
+    sourceOrigin: string | undefined;
+    queued: boolean;
+  },
+) {
+  return {
+    sessionMode:
+      ctx.callerAgentId || ctx.queued ? (args.sessionMode as string | undefined) : undefined,
+    ...(ctx.queued && !ctx.callerAgentId && !ctx.sourceOrigin ? { unarchive: false as const } : {}),
+    sourceAgentId: ctx.callerAgentId,
+    sourceAgentServerId: ctx.callerAgentId ? ctx.serverId : undefined,
+    ...(ctx.sourceOrigin ? { sourceOrigin: ctx.sourceOrigin } : {}),
+    activeTurnBehavior: args.activeTurnBehavior as AgentActiveTurnBehavior | undefined,
+    ...(args.deliveryClass !== undefined
+      ? { deliveryClass: args.deliveryClass as AgentMessageDeliveryClass }
+      : {}),
+    ...(args.maxQueueWaitMs !== undefined
+      ? { maxQueueWaitMs: args.maxQueueWaitMs as number | null }
+      : {}),
+    ...(args.originTransport !== undefined
+      ? { originTransport: args.originTransport as AgentMessageOriginTransport }
+      : {}),
+  };
+}
+
+function formatRemoteSendPromptGuidance(input: {
+  receipt: { deliveryStatus?: string; guidance?: string };
+  callerAgentId: string | undefined;
+  sourceOrigin: string | undefined;
+  queued: boolean;
+}): string {
+  if (input.receipt.deliveryStatus !== "queued") {
+    return "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.";
+  }
+  // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after
+  // 2027-05-22 once connected-host floor >= v0.17.2. Older hosts return no guidance.
+  if (!input.callerAgentId && !input.sourceOrigin && input.queued) {
+    return TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
+  }
+  return input.receipt.guidance ?? "Queued for delivery after the current turn ends.";
 }
 
 /** Daemon MCP has the daemon's authority, bounded by the destination's admission of its link. */
@@ -497,7 +560,8 @@ export function createHostResolver(input: {
             if (!agent)
               throw new HostOperationRejectedError(new Error(`Agent ${requestedId} not found`));
             const agentId = agent.id;
-            const queued = args.activeTurnBehavior === "queue";
+            const sourceOrigin = resolveRemoteSystemOrigin(input.callerAgentId, args.origin);
+            const queued = args.activeTurnBehavior === "queue" || Boolean(sourceOrigin);
             // Human sends retain the established mode RPC on older connected hosts.
             // Queued sends carry the mode with the request so it applies only at dispatch.
             if (!input.callerAgentId && !queued && args.sessionMode !== undefined) {
@@ -506,44 +570,29 @@ export function createHostResolver(input: {
             await context.beforeRemotePromptSend?.(agentId).catch((error) => {
               throw new HostOperationRejectedError(error);
             });
+            const sendOptions = buildRemoteSendMessageOptions(args, {
+              callerAgentId: input.callerAgentId,
+              serverId: input.serverId,
+              sourceOrigin,
+              queued,
+            });
             const receipt = await client
-              .sendMessage(agentId, args.prompt as string, {
-                sessionMode:
-                  input.callerAgentId || queued
-                    ? (args.sessionMode as string | undefined)
-                    : undefined,
-                ...(queued && !input.callerAgentId ? { unarchive: false as const } : {}),
-                sourceAgentId: input.callerAgentId,
-                sourceAgentServerId: input.callerAgentId ? input.serverId : undefined,
-                activeTurnBehavior: args.activeTurnBehavior as AgentActiveTurnBehavior | undefined,
-                ...(args.deliveryClass !== undefined
-                  ? { deliveryClass: args.deliveryClass as AgentMessageDeliveryClass }
-                  : {}),
-                ...(args.maxQueueWaitMs !== undefined
-                  ? { maxQueueWaitMs: args.maxQueueWaitMs as number | null }
-                  : {}),
-                ...(args.originTransport !== undefined
-                  ? { originTransport: args.originTransport as AgentMessageOriginTransport }
-                  : {}),
-              })
+              .sendMessage(agentId, args.prompt as string, sendOptions)
               .catch((error) => {
                 if (isAmbiguousPromptFailure(error)) throw error;
                 throw new HostOperationRejectedError(error);
               });
-            // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after
-            // 2027-05-22 once connected-host floor >= v0.17.2. Older hosts return no guidance.
-            const queuedGuidance =
-              !input.callerAgentId && queued
-                ? TOP_LEVEL_QUEUED_PROMPT_GUIDANCE
-                : (receipt.guidance ?? "Queued for delivery after the current turn ends.");
+            const guidance = formatRemoteSendPromptGuidance({
+              receipt,
+              callerAgentId: input.callerAgentId,
+              sourceOrigin,
+              queued,
+            });
             return result({
               success: true,
               ...receipt,
               status: agent.status,
-              guidance:
-                receipt.deliveryStatus === "queued"
-                  ? queuedGuidance
-                  : "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.",
+              guidance,
             });
           },
           async getStatus(args) {

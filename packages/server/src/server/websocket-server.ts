@@ -2921,6 +2921,8 @@ export class VoiceAssistantWebSocketServer {
         agentMessageQueue: true,
         // COMPAT(queueReadinessApi): added after v0.20.1, remove gate after 2027-06-10.
         queueReadinessApi: true,
+        // COMPAT(systemMessageOrigin): added after v0.21.1, remove gate after 2027-06-17.
+        systemMessageOrigin: true,
         nonResurrectingPeerMessages: true,
         // COMPAT(stableProjectIdentity): added in v0.1.109, remove gate after 2027-01-15.
         stableProjectIdentity: true,

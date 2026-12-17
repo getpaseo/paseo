@@ -138,6 +138,23 @@ describe("presentQueue", () => {
     ]);
   });
 
+  it("shows a system origin sender with its label and preview", () => {
+    const rows = present([
+      item("sys-1", {
+        text: "  load spike\n\ncheck host  ",
+        sender: { kind: "system", label: "load-watch" },
+      }),
+    ]).rows;
+    expect(rows).toMatchObject([
+      {
+        icon: "agent",
+        label: "load-watch",
+        preview: "load spike check host",
+        canEdit: false,
+      },
+    ]);
+  });
+
   it("disables a row that is dispatching or already running a command", () => {
     const rows = present([item("a", { state: "dispatching" }), item("b"), item("c")], {
       busy: ["b"],

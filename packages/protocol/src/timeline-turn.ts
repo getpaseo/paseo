@@ -15,6 +15,7 @@ export function continuesTimelineTurn(
 /** Tool calls the daemon projects from prompts it delivered: schedules, messages, notifications. */
 const DELIVERED_PROMPT_TOOL_NAMES: ReadonlySet<string> = new Set([
   "heartbeat",
+  "system_message",
   "agent_message",
   "agent_finished",
   "agent_errored",
