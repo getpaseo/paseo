@@ -1736,6 +1736,19 @@ describe("createGitLabService", () => {
     expect(result.items.map(({ number }) => number)).toEqual([item.iid]);
   });
 
+  it("refuses a lookup in another repository instead of answering from this one", async () => {
+    const { service, calls } = makeService(() => {
+      throw new Error("no glab call expected");
+    });
+    await expect(
+      service.searchIssuesAndPrs({ cwd: "/repo", query: "5", projectPath: "acme/other" }),
+    ).rejects.toThrow("or in another repository (acme/other)");
+    await expect(
+      service.searchIssuesAndPrs({ cwd: "/repo", query: "5", exact: true }),
+    ).rejects.toThrow("cannot look items up by exact number");
+    expect(calls).toEqual([]);
+  });
+
   it("keeps closed and missing merge requests out of number search results", async () => {
     const closedMr = { ...OPEN_MR, state: "closed" };
     const { service } = makeService((args) => {

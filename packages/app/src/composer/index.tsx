@@ -181,6 +181,7 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { insertAtSelection } from "@/composer/insert-text";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import { forgeItemKey } from "@/composer/attachments/forge-item-key";
+import { workspaceProjectPath } from "@/git/forge-refs";
 import { ComposerCompactAttachments } from "@/composer/attachments/compact-tray";
 import type { RestoredQueuedMessage } from "@/composer/queue/actions";
 import { ComposerQueueTrack } from "@/composer/queue/track";
@@ -1039,8 +1040,15 @@ function ComposerContentImpl({
   });
   const setSelectedAttachments = onChangeAttachments;
   const checkoutStatusQuery = useCheckoutStatusQuery({ serverId, cwd });
+  const forgeProjectPath = workspaceProjectPath(
+    resolveCheckoutRemoteUrl(checkoutStatusQuery.status),
+  );
   const supportsForgeSearch = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.forgeSearch === true,
+  );
+  // COMPAT(forgeSearchProjectPath): added in v0.21.6. Remove the gate after 2027-06-16.
+  const supportsOtherRepositories = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.forgeSearchProjectPath === true,
   );
   const forgeAutoAttachRef = useRef<ReturnType<typeof useComposerForgeAutoAttach>>(null);
   const [isForgeResolving, setIsForgeResolving] = useState(false);
@@ -1055,6 +1063,7 @@ function ComposerContentImpl({
       serverId,
       cwd,
       supportsForgeSearch,
+      supportsOtherRepositories,
       setAttachments: setSelectedAttachments,
       onChangeRequestDetected: onForgeChangeRequestDetected,
       onChangeRequestAdded: onForgeChangeRequestAutoAttach,
@@ -1068,6 +1077,7 @@ function ComposerContentImpl({
       serverId,
       cwd,
       supportsForgeSearch,
+      supportsOtherRepositories,
       setSelectedAttachments,
       onForgeChangeRequestDetected,
       onForgeChangeRequestAutoAttach,
@@ -1957,8 +1967,9 @@ function ComposerContentImpl({
   );
 
   const hasGithubAttachment = useMemo(
-    () => selectedAttachments.some((attachment) => forgeItemKey(attachment) !== null),
-    [selectedAttachments],
+    () =>
+      selectedAttachments.some((attachment) => forgeItemKey(attachment, forgeProjectPath) !== null),
+    [selectedAttachments, forgeProjectPath],
   );
   // Composer stays mounted for each focused agent, so avoid a forge CLI call
   // until the forge-specific picker or attachment presentation is visible.
@@ -2041,6 +2052,7 @@ function ComposerContentImpl({
       const nextAttachments = toggleForgeAttachmentFromPicker({
         current: attachments,
         item,
+        workspaceProjectPath: forgeProjectPath,
         markForgeAttachmentRemoved: (attachment) =>
           forgeAutoAttachRef.current?.markForgeAttachmentRemoved(attachment),
       });
@@ -2048,7 +2060,13 @@ function ComposerContentImpl({
       setIsGithubPickerOpen(false);
       setGithubSearchQuery("");
     },
-    [attachments, setSelectedAttachments, setGithubSearchQuery, setIsGithubPickerOpen],
+    [
+      attachments,
+      forgeProjectPath,
+      setSelectedAttachments,
+      setGithubSearchQuery,
+      setIsGithubPickerOpen,
+    ],
   );
 
   const leftContent = useMemo(() => {
@@ -2414,6 +2432,7 @@ function ComposerContentImpl({
                   }
                   emptyText={githubEmptyText}
                   selectedAttachments={selectedAttachments}
+                  workspaceProjectPath={forgeProjectPath}
                   open={isGithubPickerOpen}
                   anchorRef={attachButtonRef}
                   changeRequestContext={forgePresentation.changeRequestContext}

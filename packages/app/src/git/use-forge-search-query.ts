@@ -26,6 +26,8 @@ interface ForgeSearchOptions {
   query: string;
   limit?: number;
   kinds?: ForgeSearchKind[];
+  exact?: boolean;
+  projectPath?: string;
 }
 
 interface LegacyGitHubSearchOptions {
@@ -54,6 +56,10 @@ interface ForgeSearchQueryInput {
   cwd: string;
   query: string;
   kinds?: ForgeSearchKind[];
+  /** Look `query`, one number, up exactly (any state); needs `features.forgeSearchProjectPath`. */
+  exact?: boolean;
+  /** With `exact`, look the number up in this other `owner/repo`. */
+  projectPath?: string;
   enabled: boolean;
   supportsForgeSearch?: boolean;
   hostDisconnectedMessage?: string;
@@ -65,10 +71,18 @@ export function forgeSearchQueryKey(
   query: string,
   kinds?: ForgeSearchKind[],
   transport: "forge" | "github" = "forge",
+  projectPath?: string,
+  exact = false,
 ) {
   const trimmedQuery = query.trim();
+  // An exact lookup, and another repository's `#164`, are other answers: they join the key only
+  // then, so keys of the picker's own searches stay as they were.
+  const repository = [
+    ...(exact ? ["exact"] : []),
+    ...(projectPath ? [projectPath.toLowerCase()] : []),
+  ];
   if (!kinds) {
-    return ["forge-search", serverId, cwd, transport, trimmedQuery] as const;
+    return ["forge-search", serverId, cwd, transport, trimmedQuery, ...repository] as const;
   }
   return [
     "forge-search",
@@ -77,6 +91,7 @@ export function forgeSearchQueryKey(
     transport,
     trimmedQuery,
     [...kinds].sort().join(","),
+    ...repository,
   ] as const;
 }
 
@@ -85,16 +100,29 @@ export function buildForgeSearchQueryOptions(input: ForgeSearchQueryInput) {
   const transport = input.supportsForgeSearch === true ? "forge" : "github";
 
   return {
-    queryKey: forgeSearchQueryKey(input.serverId, input.cwd, query, input.kinds, transport),
+    queryKey: forgeSearchQueryKey(
+      input.serverId,
+      input.cwd,
+      query,
+      input.kinds,
+      transport,
+      input.projectPath,
+      input.exact,
+    ),
     queryFn: async (): Promise<ForgeSearchPayload> => {
       if (!input.client) {
         throw new Error(
           input.hostDisconnectedMessage ?? i18n.t("workspace.terminal.hostDisconnected"),
         );
       }
-      const request = input.kinds
-        ? { cwd: input.cwd, query, limit: 20, kinds: input.kinds }
-        : { cwd: input.cwd, query, limit: 20 };
+      const request = {
+        cwd: input.cwd,
+        query,
+        limit: 20,
+        ...(input.kinds ? { kinds: input.kinds } : {}),
+        ...(input.exact ? { exact: true } : {}),
+        ...(input.projectPath ? { projectPath: input.projectPath } : {}),
+      };
       // COMPAT(githubSearchRpc): use the legacy GitHub RPC with daemons that
       // predate forge.search.*. Remove after 2027-01-17 once the supported
       // daemon floor is >= v0.2.0.

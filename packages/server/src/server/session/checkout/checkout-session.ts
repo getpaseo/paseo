@@ -1487,6 +1487,10 @@ export class CheckoutSession {
         query,
         limit,
         kinds,
+        ...("exact" in msg && msg.exact === true ? { exact: true } : {}),
+        ...("projectPath" in msg && msg.projectPath !== undefined
+          ? { projectPath: msg.projectPath }
+          : {}),
       });
       const items = result.items.map((item) =>
         Object.assign({}, item, { forge: item.forge ?? forge }),

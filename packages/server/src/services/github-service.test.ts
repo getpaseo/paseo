@@ -4761,6 +4761,184 @@ describe("ForgeService", () => {
     ]);
   });
 
+  it("looks up an item of another repository by its number in that repository", async () => {
+    const pr = JSON.parse(searchPullRequestJson("Logger PR"))[0];
+    const runner = createRunner([
+      JSON.stringify({
+        ...pr,
+        number: 164,
+        url: "https://github.com/DTSL/custom-ua-logger/pull/164",
+      }),
+    ]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+    });
+
+    const result = await service.searchIssuesAndPrs({
+      cwd: "/repo",
+      query: "164",
+      kinds: ["change_request"],
+      projectPath: "DTSL/custom-ua-logger",
+    });
+
+    expect(runner.calls.map((call) => call.args)).toEqual([
+      [
+        "pr",
+        "view",
+        "164",
+        "--repo",
+        "DTSL/custom-ua-logger",
+        "--json",
+        "number,title,url,state,body,labels,baseRefName,headRefName,updatedAt",
+      ],
+    ]);
+    expect(result.items).toEqual([
+      expect.objectContaining({
+        kind: "change_request",
+        number: 164,
+        title: "Logger PR",
+        projectPath: "DTSL/custom-ua-logger",
+      }),
+    ]);
+  });
+
+  it("looks up an issue of another repository with gh issue view", async () => {
+    const issue = JSON.parse(issueJson("Logger issue"))[0];
+    const runner = createRunner([JSON.stringify({ ...issue, number: 9 })]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+    });
+
+    const result = await service.searchIssuesAndPrs({
+      cwd: "/repo",
+      query: "9",
+      kinds: ["issue"],
+      projectPath: "acme/lib",
+    });
+
+    expect(runner.calls.map((call) => call.args)).toEqual([
+      [
+        "issue",
+        "view",
+        "9",
+        "--repo",
+        "acme/lib",
+        "--json",
+        "number,title,url,state,body,labels,updatedAt",
+      ],
+    ]);
+    expect(result.items).toEqual([
+      expect.objectContaining({ kind: "issue", number: 9, projectPath: "acme/lib" }),
+    ]);
+  });
+
+  it("looks up an item of the workspace's own repository by number, whatever its state", async () => {
+    const pr = JSON.parse(searchPullRequestJson("Merged PR"))[0];
+    const runner = createRunner([JSON.stringify({ ...pr, number: 1019, state: "MERGED" })]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+    });
+
+    const result = await service.searchIssuesAndPrs({
+      cwd: "/repo",
+      query: "1019",
+      kinds: ["change_request"],
+      exact: true,
+    });
+
+    expect(runner.calls.map((call) => call.args)).toEqual([
+      [
+        "pr",
+        "view",
+        "1019",
+        "--json",
+        "number,title,url,state,body,labels,baseRefName,headRefName,updatedAt",
+      ],
+    ]);
+    expect(result.items).toEqual([
+      expect.objectContaining({ kind: "change_request", number: 1019, state: "MERGED" }),
+    ]);
+    expect(result.items[0]).not.toHaveProperty("projectPath");
+  });
+
+  it("answers no item when another repository has no such number", async () => {
+    const runner = createScriptedRunner([
+      { error: new Error("GraphQL: Could not resolve to a PullRequest with the number of 999.") },
+    ]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+    });
+
+    await expect(
+      service.searchIssuesAndPrs({
+        cwd: "/repo",
+        query: "999",
+        kinds: ["change_request"],
+        projectPath: "acme/lib",
+      }),
+    ).resolves.toMatchObject({ items: [] });
+  });
+
+  it.each([["acme/lib extra"], ["acme"], ["../etc/passwd"], ["acme/lib --web"], ["-R/x"]])(
+    "refuses the repository %j before running gh",
+    async (projectPath) => {
+      const runner = createRunner([]);
+      const service = createGitHubService({
+        runner: runner.runner,
+        resolveGhPath: async () => "/usr/bin/gh",
+        now: () => 100,
+      });
+
+      await expect(
+        service.searchIssuesAndPrs({ cwd: "/repo", query: "1", projectPath }),
+      ).rejects.toThrow(`Expected a repository such as owner/repo, got "${projectPath}"`);
+      expect(runner.calls).toEqual([]);
+    },
+  );
+
+  it.each([[undefined], [["issue", "change_request"] as ("issue" | "change_request")[]]])(
+    "refuses an exact lookup that does not name one kind (%j)",
+    async (kinds) => {
+      const runner = createRunner([]);
+      const service = createGitHubService({
+        runner: runner.runner,
+        resolveGhPath: async () => "/usr/bin/gh",
+        now: () => 100,
+      });
+      await expect(
+        service.searchIssuesAndPrs({
+          cwd: "/repo",
+          query: "5",
+          exact: true,
+          ...(kinds ? { kinds } : {}),
+        }),
+      ).rejects.toThrow("Expected one kind (issue or change_request) for an exact lookup");
+      expect(runner.calls).toEqual([]);
+    },
+  );
+
+  it("refuses a lookup in another repository that names no single number", async () => {
+    const runner = createRunner([]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+    });
+
+    await expect(
+      service.searchIssuesAndPrs({ cwd: "/repo", query: "cache", projectPath: "acme/lib" }),
+    ).rejects.toThrow('Expected an issue or pull request number for acme/lib, got "cache"');
+    expect(runner.calls).toEqual([]);
+  });
+
   it("searches only GitHub PRs when the search kinds request excludes issues", async () => {
     const runner = createRunner([searchPullRequestJson("PR title")]);
     const service = createGitHubService({

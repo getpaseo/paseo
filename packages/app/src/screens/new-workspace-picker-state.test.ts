@@ -55,6 +55,7 @@ describe("syncPickerPrAttachment", () => {
   it("selects a PR when no previous picker PR is set", () => {
     const pr = makePrItem(202, "Refactor picker");
     const result = syncPickerPrAttachment({
+      workspaceProjectPath: "acme/paseo",
       attachments: [],
       item: { kind: "github-pr", item: pr },
     });
@@ -64,6 +65,7 @@ describe("syncPickerPrAttachment", () => {
   it("selects a branch without modifying attachments when no previous picker PR", () => {
     const issue = issueAttachment(44);
     const result = syncPickerPrAttachment({
+      workspaceProjectPath: "acme/paseo",
       attachments: [issue],
       item: {
         kind: "branch",
@@ -79,6 +81,7 @@ describe("syncPickerPrAttachment", () => {
     const prA = makePrItem(202, "Refactor picker", "feature/picker");
     const prB = makePrItem(303, "Polish chip", "feature/chip");
     const result = syncPickerPrAttachment({
+      workspaceProjectPath: "acme/paseo",
       attachments: [prAttachment(prA, "new-workspace-picker")],
       item: { kind: "github-pr", item: prB },
     });
@@ -89,6 +92,7 @@ describe("syncPickerPrAttachment", () => {
     const pr = makePrItem(202, "Refactor picker");
     const issue = issueAttachment(44);
     const result = syncPickerPrAttachment({
+      workspaceProjectPath: "acme/paseo",
       attachments: [issue, prAttachment(pr, "new-workspace-picker")],
       item: {
         kind: "branch",
@@ -103,6 +107,7 @@ describe("syncPickerPrAttachment", () => {
   it("does not duplicate a PR that was already manually attached by the user", () => {
     const pr = makePrItem(202, "Refactor picker");
     const result = syncPickerPrAttachment({
+      workspaceProjectPath: "acme/paseo",
       attachments: [prAttachment(pr)],
       item: { kind: "github-pr", item: pr },
     });
@@ -112,10 +117,22 @@ describe("syncPickerPrAttachment", () => {
   it("does not duplicate a generalized PR attachment", () => {
     const pr = makePrItem(202, "Refactor picker");
     const result = syncPickerPrAttachment({
+      workspaceProjectPath: "acme/paseo",
       attachments: [forgePrAttachment(pr)],
       item: { kind: "github-pr", item: pr },
     });
     expect(result).toEqual([forgePrAttachment(pr)]);
+  });
+
+  it("adds the picker PR when another repository's PR with the same number is attached", () => {
+    const own = makePrItem(202, "Refactor picker");
+    const other = { ...makePrItem(202, "Logger PR"), projectPath: "acme/logger" };
+    const result = syncPickerPrAttachment({
+      workspaceProjectPath: "acme/paseo",
+      attachments: [forgePrAttachment(other)],
+      item: { kind: "github-pr", item: own },
+    });
+    expect(result).toEqual([forgePrAttachment(other), prAttachment(own, "new-workspace-picker")]);
   });
 
   it("clears a persisted picker selection without removing user-added attachments", () => {
@@ -124,6 +141,7 @@ describe("syncPickerPrAttachment", () => {
     const issue = issueAttachment(44);
 
     const result = syncPickerPrAttachment({
+      workspaceProjectPath: "acme/paseo",
       attachments: [issue, pickerPr, manuallyAttachedPr],
       item: null,
     });

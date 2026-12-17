@@ -3484,6 +3484,19 @@ describe("createGiteaService", () => {
     });
   });
 
+  it("refuses a lookup in another repository instead of answering from this one", async () => {
+    const { service, calls } = makeService(() => {
+      throw new Error("no tea call expected");
+    });
+    await expect(
+      service.searchIssuesAndPrs({ cwd: "/repo", query: "5", projectPath: "acme/other" }),
+    ).rejects.toThrow("or in another repository (acme/other)");
+    await expect(
+      service.searchIssuesAndPrs({ cwd: "/repo", query: "5", exact: true }),
+    ).rejects.toThrow("cannot look items up by exact number");
+    expect(calls).toEqual([]);
+  });
+
   it("restricts search to pull requests when only the PR kind is requested", async () => {
     const { service, calls } = makeService((args) => {
       if (args[0] === "pr") return ok(JSON.stringify([OPEN_PR]));

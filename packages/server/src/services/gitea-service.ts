@@ -27,6 +27,7 @@ import {
   compareTimelineItems,
   createUnavailableSearchResult,
   normalizeForgeSearchKinds,
+  refuseLookupByNumber,
   isOnDefaultBranch,
   parseOptionalTime,
 } from "./forge-service.js";
@@ -2229,6 +2230,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
       if (input.force && !input.reason) {
         throw new Error("ForgeService forced read requires a reason");
       }
+      refuseLookupByNumber("Gitea", input);
 
       const kinds = normalizeForgeSearchKinds(input.kinds);
       const shouldFetchIssues = kinds.includes("issue");

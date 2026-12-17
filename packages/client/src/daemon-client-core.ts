@@ -6408,7 +6408,14 @@ export class DaemonClientCore {
   }
 
   async searchForge(
-    options: { cwd: string; query: string; limit?: number; kinds?: ForgeSearchRequest["kinds"] },
+    options: {
+      cwd: string;
+      query: string;
+      limit?: number;
+      kinds?: ForgeSearchRequest["kinds"];
+      exact?: boolean;
+      projectPath?: string;
+    },
     requestId?: string,
   ): Promise<ForgeSearchPayload> {
     return this.sendCorrelatedSessionRequest({
@@ -6419,6 +6426,8 @@ export class DaemonClientCore {
         query: options.query,
         limit: options.limit,
         kinds: options.kinds,
+        ...(options.exact ? { exact: true } : {}),
+        ...(options.projectPath ? { projectPath: options.projectPath } : {}),
       },
       responseType: "forge.search.response",
       timeout: 15000,

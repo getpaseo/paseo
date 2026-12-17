@@ -15,6 +15,7 @@ import {
   parseGitHubRemoteUrl,
   parseGitRemoteLocation,
 } from "@getpaseo/protocol/git-remote";
+import type { ForgeSearchKind } from "@getpaseo/protocol/messages";
 import { findExecutable } from "../executable-resolution/executable-resolution.js";
 import { runGitCommand } from "../utils/run-git-command.js";
 import {
@@ -67,6 +68,7 @@ import type {
   PullRequestTimelineErrorKind,
   PullRequestTimelineItem,
   PullRequestTimelineReviewState,
+  SearchIssuesAndPrsOptions,
   SearchResult,
 } from "./forge-service.js";
 import {
@@ -158,6 +160,16 @@ const GIT_ORIGIN_URL_READ_TIMEOUT_MS = 5_000;
 const LabelSchema = z.object({
   name: z.string().optional(),
 });
+
+// A pasted link's one item, by number, rather than a search.
+const isLookupByNumber = (input: SearchIssuesAndPrsOptions) =>
+  input.exact === true || input.projectPath !== undefined;
+
+// `owner/repo` as GitHub allows them: no spaces, slashes beyond the one, or leading dashes `gh` could read as flags.
+const GITHUB_REPOSITORY_PATTERN = /^[A-Za-z0-9_.][A-Za-z0-9_.-]*\/[A-Za-z0-9_.][A-Za-z0-9_.-]*$/u;
+const ISSUE_SUMMARY_FIELDS = "number,title,url,state,body,labels,updatedAt";
+const PULL_REQUEST_SUMMARY_FIELDS =
+  "number,title,url,state,body,labels,baseRefName,headRefName,updatedAt";
 
 const GitHubIssueSummarySchema = z.object({
   number: z.number(),
@@ -1418,6 +1430,82 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         authByHost.delete(host ?? "github.com");
       }
       throw normalized;
+    }
+  }
+
+  /**
+   * One issue or pull request by number, in any state: what a message's link names. In the
+   * workspace's repository, or in another one on its host (`projectPath`); `gh … view` runs in the
+   * workspace either way, so it keeps the workspace's host (GH_HOST) and sign-in. An absent number
+   * is no item, not an error.
+   */
+  async function findByNumber(
+    input: SearchIssuesAndPrsOptions & { kinds: ForgeSearchKind[] },
+  ): Promise<SearchResult> {
+    const projectPath = input.projectPath;
+    if (projectPath !== undefined && !GITHUB_REPOSITORY_PATTERN.test(projectPath)) {
+      throw new Error(`Expected a repository such as owner/repo, got "${projectPath}"`);
+    }
+    const number = input.query.trim();
+    if (!/^[1-9]\d{0,9}$/u.test(number)) {
+      throw new Error(
+        `Expected an issue or pull request number${projectPath ? ` for ${projectPath}` : ""}, got "${input.query}"`,
+      );
+    }
+    if (input.kinds.length !== 1) {
+      throw new Error(
+        `Expected one kind (issue or change_request) for an exact lookup, got "${input.kinds.join(",")}"`,
+      );
+    }
+    const kind = input.kinds[0]!;
+    const item = await cached({
+      cwd: input.cwd,
+      method: "findByNumber",
+      args: { projectPath: projectPath?.toLowerCase() ?? null, number, kind },
+      readOptions: input,
+      load: () => viewByNumber({ cwd: input.cwd, projectPath, number, kind }),
+    });
+    return {
+      items: item ? [projectPath ? { ...item, projectPath } : item] : [],
+      featuresEnabled: true,
+      authState: "authenticated",
+      githubFeaturesEnabled: true,
+    };
+  }
+
+  async function viewByNumber(input: {
+    cwd: string;
+    projectPath: string | undefined;
+    number: string;
+    kind: ForgeSearchKind;
+  }): Promise<SearchResult["items"][number] | null> {
+    const repo = input.projectPath ? ["--repo", input.projectPath] : [];
+    try {
+      if (input.kind === "change_request") {
+        const pr = toPullRequestSummary(
+          await runGhJson(
+            ["pr", "view", input.number, ...repo, "--json", PULL_REQUEST_SUMMARY_FIELDS],
+            { cwd: input.cwd },
+            GitHubPullRequestSummarySchema,
+            "{}",
+          ),
+        );
+        return { kind: "change_request", ...pr };
+      }
+      const issue = toIssueSummary(
+        await runGhJson(
+          ["issue", "view", input.number, ...repo, "--json", ISSUE_SUMMARY_FIELDS],
+          { cwd: input.cwd },
+          GitHubIssueSummarySchema,
+          "{}",
+        ),
+      );
+      return { kind: "issue", ...issue, baseRefName: null, headRefName: null };
+    } catch (error) {
+      if (error instanceof GitHubCommandError && /could not resolve to/i.test(error.stderr)) {
+        return null;
+      }
+      throw error;
     }
   }
 
@@ -2843,6 +2931,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       }
 
       const kinds = normalizeForgeSearchKinds(input.kinds);
+      if (isLookupByNumber(input)) return findByNumber({ ...input, kinds });
       const shouldFetchIssues = kinds.includes("issue");
       const shouldFetchPullRequests = kinds.includes("change_request");
       const readOptions: ForgeReadOptions = input.force

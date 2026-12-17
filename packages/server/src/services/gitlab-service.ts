@@ -17,6 +17,7 @@ import {
   compareTimelineItems,
   createUnavailableSearchResult,
   normalizeForgeSearchKinds,
+  refuseLookupByNumber,
   isOnDefaultBranch,
   parseOptionalTime,
 } from "./forge-service.js";
@@ -1480,6 +1481,7 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
       if (input.force && !input.reason) {
         throw new Error("ForgeService forced read requires a reason");
       }
+      refuseLookupByNumber("GitLab", input);
 
       const kinds = normalizeForgeSearchKinds(input.kinds);
       const shouldFetchIssues = kinds.includes("issue");

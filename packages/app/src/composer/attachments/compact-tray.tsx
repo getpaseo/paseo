@@ -270,7 +270,8 @@ function describeComposerAttachment(input: DescribeComposerAttachmentInput): Att
   }
   const { kindLabel, numberLabel } = getForgeItemReference(attachment.item);
   return contentEntry({
-    key: `${attachment.item.kind}:${attachment.item.number}`,
+    // A row key, not an identity: the repository is always part of it, so two repositories' `#5` never share a row.
+    key: `${attachment.item.kind}:${attachment.item.projectPath ?? ""}#${attachment.item.number}`,
     content: getForgeItemPillContent(attachment.item),
     open: call,
     openLabel: labels.openGithub(kindLabel, numberLabel),

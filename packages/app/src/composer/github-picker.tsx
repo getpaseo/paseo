@@ -59,6 +59,8 @@ export interface ComposerGithubPickerProps {
   searchPending?: boolean;
   emptyText: string;
   selectedAttachments: readonly ComposerAttachment[];
+  /** The workspace's `owner/repo`, which decides whether an attachment is the same item as a listed one. */
+  workspaceProjectPath: string | null;
   open: boolean;
   anchorRef: RefObject<View | null>;
   changeRequestContext: ForgePresentation["changeRequestContext"];
@@ -73,6 +75,7 @@ export function ComposerGithubPicker({
   searchPending = false,
   emptyText,
   selectedAttachments,
+  workspaceProjectPath,
   open,
   anchorRef,
   changeRequestContext,
@@ -126,7 +129,11 @@ export function ComposerGithubPicker({
       if (!item) {
         return <View key={option.id} />;
       }
-      const selected = isAttachmentSelectedForForgeItem(selectedAttachments, item);
+      const selected = isAttachmentSelectedForForgeItem(
+        selectedAttachments,
+        item,
+        workspaceProjectPath,
+      );
       return (
         <GithubPickerOption
           key={option.id}
@@ -139,7 +146,7 @@ export function ComposerGithubPicker({
         />
       );
     },
-    [mutableItems, selectedAttachments],
+    [mutableItems, selectedAttachments, workspaceProjectPath],
   );
 
   return (
