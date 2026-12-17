@@ -151,11 +151,20 @@ export function parseMacIoregProductName(output: string): string | null {
   return modelMatch?.[1]?.trim() ?? null;
 }
 
+interface MacProbeOptions {
+  encoding: "utf8";
+  timeout: number;
+}
+
+interface MacProbeResult {
+  stdout: string;
+}
+
 type RunMacProbe = (
   file: string,
   args: string[],
-  options: { encoding: "utf8"; timeout: number },
-) => Promise<{ stdout: string }>;
+  options: MacProbeOptions,
+) => Promise<MacProbeResult>;
 
 async function detectMacMachineKind(runProbe: RunMacProbe): Promise<HostMachineKind | null> {
   // On Apple Silicon the expert node can return a generic identifier while
