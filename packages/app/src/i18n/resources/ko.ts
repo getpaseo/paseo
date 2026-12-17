@@ -3469,6 +3469,7 @@ export const ko: TranslationResources = {
         relay: "릴레이",
         local: "로컬",
         remoteSsh: "원격 SSH",
+        routedVia: "{{origin}} 경유",
       },
       connectionKinds: {
         local: "로컬",

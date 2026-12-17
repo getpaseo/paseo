@@ -3459,6 +3459,7 @@ export const es: TranslationResources = {
         relay: "Relé",
         local: "Local",
         remoteSsh: "SSH remoto",
+        routedVia: "Vía {{origin}}",
       },
       connectionKinds: {
         local: "Local",

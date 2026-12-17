@@ -139,7 +139,7 @@ function formatActiveConnectionBadge(
     case "routed":
       return {
         icon: <Monitor size={theme.iconSize.sm} color={color} />,
-        text: `${t("settings.host.connectionKinds.routed")} ${compact.endpoint}`,
+        text: t("settings.host.badges.routedVia", { origin: compact.endpoint }),
       };
   }
 }

@@ -3441,6 +3441,7 @@ export const ptBR: TranslationResources = {
         relay: "Relay",
         local: "Local",
         remoteSsh: "SSH remoto",
+        routedVia: "Via {{origin}}",
       },
       connectionKinds: {
         local: "Local",

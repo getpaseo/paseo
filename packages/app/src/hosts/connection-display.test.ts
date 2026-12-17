@@ -7,6 +7,7 @@ import {
   describeDisplayedConnection,
   describeHostConnection,
   formatConnectionEndpoint,
+  type HostConnectionDetailKind,
   isTailscaleEndpoint,
 } from "./connection-display";
 
@@ -275,7 +276,7 @@ describe("connection kind labels", () => {
         daemonPublicKeyB64: "key",
       },
     ];
-    const labels = en.settings.host.connectionKinds as Record<string, string>;
+    const labels: Record<HostConnectionDetailKind, string> = en.settings.host.connectionKinds;
     for (const route of routes) {
       const { compact, detail } = describeHostConnection(route, { isLocalHost: true });
       expect(labels[compact.kind], compact.kind).toBeTruthy();

@@ -3549,6 +3549,7 @@ export const en = {
         relay: "Relay",
         local: "Local",
         remoteSsh: "Remote SSH",
+        routedVia: "Via {{origin}}",
       },
       connectionKinds: {
         local: "Local",

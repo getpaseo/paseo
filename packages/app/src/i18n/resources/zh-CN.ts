@@ -3350,6 +3350,7 @@ export const zhCN: TranslationResources = {
         relay: "Relay",
         local: "本地",
         remoteSsh: "远程 SSH",
+        routedVia: "经由 {{origin}}",
       },
       connectionKinds: {
         local: "本地",
