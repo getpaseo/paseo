@@ -182,12 +182,22 @@ export class SessionDelivery {
     if (!source) return;
     source.active = false;
     source.cancellation.abort();
-    await Promise.all(
-      [...source.subscriptions.values(), ...source.operations].map((owner) =>
-        this.releaseOwner(owner),
-      ),
-    );
-    this.sources.delete(socket);
+    const owners = [...source.subscriptions.values(), ...source.operations];
+    try {
+      const results = await Promise.allSettled(owners.map((owner) => this.releaseOwner(owner)));
+      const failures = results.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : [],
+      );
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) {
+        const message = `Session delivery teardown failed: ${failures
+          .map((reason) => (reason instanceof Error ? reason.message : String(reason)))
+          .join("; ")}`;
+        throw new AggregateError(failures, message);
+      }
+    } finally {
+      this.sources.delete(socket);
+    }
   }
 
   close(): Promise<void> {
@@ -294,7 +304,7 @@ export class SessionDelivery {
     // COMPAT(ownedSubscriptions): added in v0.8.0, remove after 2027-03-09 once client floor >= v0.8.0.
     if (!source.modern) {
       for (const prior of source.subscriptions.values()) {
-        // Keep failed teardown registered so disconnect/close can report it.
+        // Best-effort release; a failed stop still forgets the owner and can be retried explicitly.
         if (prior.legacySlot === legacySlot) void this.releaseOwner(prior).catch(() => {});
       }
     }
@@ -445,21 +455,27 @@ export class SessionDelivery {
     owner.active = false;
     let resolve!: () => void;
     let reject!: (error: unknown) => void;
-    owner.release = new Promise<void>((accept, fail) => {
+    const release = new Promise<void>((accept, fail) => {
       resolve = accept;
       reject = fail;
     });
+    owner.release = release;
     owner.cancellation.abort();
+    const fail = (error: unknown): void => {
+      owner.forget();
+      if (owner.release === release) owner.release = undefined;
+      reject(error);
+    };
     try {
       void Promise.resolve(owner.stop()).then(() => {
         owner.forget();
         resolve();
         return undefined;
-      }, reject);
+      }, fail);
     } catch (error) {
-      reject(error);
+      fail(error);
     }
-    return owner.release;
+    return release;
   }
 }
 
