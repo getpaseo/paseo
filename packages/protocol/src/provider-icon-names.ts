@@ -45,6 +45,7 @@ export const ACP_PROVIDER_ICON_NAMES = [
   "poolside",
   "qoder",
   "qwen-code",
+  "roder",
   "sigit",
   "stakpak",
   "traecli",

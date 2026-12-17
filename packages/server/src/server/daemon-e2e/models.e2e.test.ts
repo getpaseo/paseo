@@ -369,6 +369,53 @@ test("bundled fx requires a config entry and lists models instead of its provide
   }
 }, 60000);
 
+test("bundled Roder requires a config entry and lists models for a workspace", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-roder-optin-"));
+  const record = path.join(root, "launches.txt");
+  await writeFile(record, "");
+  const daemon = await createTestPaseoDaemon({
+    paseoHomeRoot: root,
+    cleanup: false,
+    mcpEnabled: false,
+    builtinPlugins: new BuiltinPluginLoader(undefined, ["roder-provider"]),
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.21.5",
+  });
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    expect(client.getLastServerInfoMessage()?.features?.roderProvider).toBe(true);
+    const before = await client.getProvidersSnapshot();
+    expect(before.entries.some((entry) => entry.provider === "roder")).toBe(false);
+    expect(await readFile(record, "utf8")).toBe("");
+
+    await client.patchDaemonConfig({
+      providers: {
+        roder: {
+          enabled: true,
+          command: [process.execPath, path.resolve(import.meta.dirname, "fx-fixture.cjs")],
+          env: { FX_TEST_RECORD: record },
+        },
+      },
+    });
+    const globalModels = await client.listProviderModels("roder");
+    expect(globalModels.error).toBeNull();
+    expect(globalModels.models).toEqual([]);
+    const workspaceModels = await client.listProviderModels("roder", { cwd: root });
+    expect(workspaceModels.error).toBeNull();
+    expect(workspaceModels.models.map((model) => model.id)).toEqual([
+      "fixture-small",
+      "fixture-large",
+    ]);
+  } finally {
+    await client.close();
+    await daemon.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60000);
+
 test("bundled Hoplite requires a config entry and removal survives restart", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-hoplite-optin-"));
   const record = path.join(root, "launches.txt");

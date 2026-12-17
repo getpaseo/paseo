@@ -149,6 +149,7 @@ describe("provider documentation", () => {
               { href: "/docs/supported-providers/omp" },
               { href: "/docs/supported-providers/opencode" },
               { href: "/docs/supported-providers/pi" },
+              { href: "/docs/supported-providers/roder" },
             ],
           },
           { type: "page", href: "/docs/custom-providers" },
@@ -169,6 +170,7 @@ describe("provider documentation", () => {
         "supported-providers/antigravity.md",
         "supported-providers/codex.md",
         "supported-providers/pi.md",
+        "supported-providers/roder.md",
         "custom-providers.md",
       ].map((page) => llms.indexOf(`(${docsUrl}/${page})`));
 

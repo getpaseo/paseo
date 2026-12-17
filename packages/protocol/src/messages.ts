@@ -4742,6 +4742,8 @@ export const ServerInfoStatusPayloadSchema = z
         gooseProvider: z.boolean().optional(),
         // COMPAT(hermesProvider): added in v0.17.4, remove after 2027-05-23 once host floor includes the bundled adapter.
         hermesProvider: z.boolean().optional(),
+        // COMPAT(roderProvider): added after v0.21.5, remove after 2027-06-17 once host floor includes the bundled adapter.
+        roderProvider: z.boolean().optional(),
         // COMPAT(importSessionWorkspaceTarget): added in v0.1.110, remove gate after 2027-01-16.
         importSessionWorkspaceTarget: z.boolean().optional(),
         // COMPAT(importSessionSearch): added in v0.8.0, remove gate after 2027-03-02.

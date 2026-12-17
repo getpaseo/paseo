@@ -60,6 +60,7 @@ describe("ACP provider catalog", () => {
     expect(findProvider("junie").command).toEqual(["junie", "--acp", "true"]);
     expect(findProvider("kiro").command).toEqual(["kiro-cli", "acp"]);
     expect(findProvider("poolside").command).toEqual(["pool", "acp"]);
+    expect(findProvider("roder").command).toEqual(["roder", "acp"]);
     expect(findProvider("traecli").command).toEqual(["traecli", "acp", "serve"]);
   });
 
@@ -107,9 +108,29 @@ describe("ACP provider catalog", () => {
     expect(supported).toEqual(["fxProvider"]);
   });
 
+  it("offers Roder as a bundled provider gated on its own host feature", () => {
+    expect(findProvider("roder")).toMatchObject({
+      title: "Roder",
+      installLink: "https://github.com/RoderAI/roder#quick-start",
+    });
+    expect(findProvider("roder").iconSvg).toContain('fill="currentColor"');
+    const ids = getAcpProviderCatalog().map((entry) => entry.id);
+    expect(ids.indexOf("qwen-code")).toBeLessThan(ids.indexOf("roder"));
+    expect(ids.indexOf("roder")).toBeLessThan(ids.indexOf("sigit"));
+    const supported: string[] = [];
+    expect(
+      buildAcpProviderConfigPatch(findProvider("roder"), (feature) => {
+        supported.push(feature);
+        return true;
+      }),
+    ).toEqual({ providers: { roder: { enabled: true } } });
+    expect(supported).toEqual(["roderProvider"]);
+  });
+
   it.each([
     ["hoplite", "Hoplite"],
     ["fx", "fx"],
+    ["roder", "Roder"],
   ])("rejects unsupported bundled %s before producing a patch", (id, title) => {
     const unsupported = () => false;
     expect(() => buildAcpProviderConfigPatch(findProvider(id), unsupported)).toThrow(

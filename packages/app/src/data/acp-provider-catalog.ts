@@ -356,6 +356,16 @@ const CATALOG_DATA = [
     command: ["npx", "-y", "@qwen-code/qwen-code@0.26.0", "--acp", "--experimental-skills"],
   },
   {
+    id: "roder",
+    bundledProvider: { hostFeature: "roderProvider" },
+    title: "Roder",
+    description: "Open-source local coding agent with extensible providers and tools",
+    version: "manual",
+    iconId: "roder",
+    installLink: "https://github.com/RoderAI/roder#quick-start",
+    command: ["roder", "acp"],
+  },
+  {
     id: "sigit",
     title: "siGit Code",
     description:

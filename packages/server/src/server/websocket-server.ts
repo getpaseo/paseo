@@ -2841,6 +2841,8 @@ export class VoiceAssistantWebSocketServer {
         gooseProvider: this.providerSnapshotManager.supportsConfigRequiredProvider("goose"),
         // COMPAT(hermesProvider): added in v0.17.4, remove after 2027-05-23 once host floor includes the bundled adapter.
         hermesProvider: this.providerSnapshotManager.supportsConfigRequiredProvider("hermes"),
+        // COMPAT(roderProvider): added after v0.21.5, remove after 2027-06-17 once host floor includes the bundled adapter.
+        roderProvider: this.providerSnapshotManager.supportsConfigRequiredProvider("roder"),
         // COMPAT(importSessionWorkspaceTarget): added in v0.1.110, remove gate after 2027-01-16.
         importSessionWorkspaceTarget: true,
         // COMPAT(importSessionSearch): added in v0.7.3, remove gate after 2027-03-02.
