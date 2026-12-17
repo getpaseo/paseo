@@ -1535,19 +1535,10 @@ async function resolveBaseRefForCwd(
     return { storedBaseRef, resolvedBaseRef: storedBaseRef, defaultBaseRef: null };
   }
   const runGit = getRunGitCommand(context);
-  let refsSnapshot = null;
-  if (context?.metadataReader) {
-    const topology = await readCheckoutTopology(cwd, context);
-    if (topology) {
-      refsSnapshot = await context.metadataReader.readRefsSnapshot(cwd, topology, {
-        runGit,
-        config: context.gitConfigSnapshot,
-      });
-    }
-  }
+  const { refsSnapshot, remotes } = await readCheckoutRefs({ cwd, runGit, context });
   const { defaultBaseRef, baseRef } = await resolveCheckoutBase(
     cwd,
-    { storedBaseRef: null, currentBranch: null, ...(refsSnapshot ? { refsSnapshot } : {}) },
+    { storedBaseRef: null, currentBranch: null, refsSnapshot, remotes },
     runGit,
   );
   return { storedBaseRef: null, resolvedBaseRef: baseRef, defaultBaseRef };
@@ -2700,53 +2691,46 @@ async function readBranchTrackingConfig(input: {
   return { branchRemoteName, branchMergeRef, branchRemoteUrl };
 }
 
-function knownRemotesFromConfig(input: {
-  readonly refsSnapshot: RepoRefsSnapshot | null;
-  readonly configSnapshot: GitConfigSnapshot | null | undefined;
-  readonly hasLegacyRemotes: boolean;
-  readonly env?: NodeJS.ProcessEnv;
-}): readonly string[] | undefined {
-  const env = input.env ?? process.env;
-  if (
-    input.refsSnapshot !== null ||
-    input.configSnapshot === null ||
-    input.configSnapshot === undefined ||
-    input.hasLegacyRemotes ||
-    env.GIT_CONFIG !== undefined
-  ) {
-    return undefined;
+async function readCheckoutRefs(input: {
+  readonly cwd: string;
+  readonly runGit: RunGitCommand;
+  readonly context?: CheckoutContext;
+  readonly topology?: ValidatedGitDirs;
+  readonly configSnapshot?: GitConfigSnapshot | null;
+  readonly gitCommonDir?: string | null;
+  readonly hasLegacyRemotes?: boolean;
+}): Promise<{
+  readonly refsSnapshot: RepoRefsSnapshot | undefined;
+  readonly remotes: readonly string[] | undefined;
+}> {
+  const { cwd, runGit, context } = input;
+  const configSnapshot =
+    input.configSnapshot !== undefined ? input.configSnapshot : context?.gitConfigSnapshot;
+  let refsSnapshot: RepoRefsSnapshot | null = null;
+  if (context?.metadataReader) {
+    const topology = input.topology ?? (await readCheckoutTopology(cwd, context));
+    if (topology) {
+      refsSnapshot = await context.metadataReader.readRefsSnapshot(cwd, topology, {
+        runGit,
+        config: configSnapshot,
+      });
+    }
   }
-  return input.configSnapshot.getRemotes();
-}
-
-async function resolveCheckoutBaseWithMetadataReader(input: {
-  cwd: string;
-  topology: ValidatedGitDirs;
-  storedBaseRef: string | null;
-  currentBranch: string | null;
-  configSnapshot: GitConfigSnapshot | null;
-  hasLegacyRemotes: boolean;
-  runGit: RunGitCommand;
-  metadataReader: GitMetadataReader | undefined;
-}) {
-  const refsSnapshot = input.metadataReader
-    ? await input.metadataReader.readRefsSnapshot(input.cwd, input.topology, {
-        runGit: input.runGit,
-        config: input.configSnapshot,
-      })
-    : null;
-  const knownRemotes = knownRemotesFromConfig({
-    refsSnapshot,
-    configSnapshot: input.configSnapshot,
-    hasLegacyRemotes: input.hasLegacyRemotes,
-  });
-  const baseOptions: Parameters<typeof resolveCheckoutBase>[1] = {
-    storedBaseRef: input.storedBaseRef,
-    currentBranch: input.currentBranch,
-    remotes: knownRemotes,
-    refsSnapshot: refsSnapshot ?? undefined,
+  if (refsSnapshot !== null) {
+    return { refsSnapshot, remotes: undefined };
+  }
+  if (!configSnapshot || process.env.GIT_CONFIG !== undefined) {
+    return { refsSnapshot: undefined, remotes: undefined };
+  }
+  const commonDir = input.gitCommonDir ?? input.topology?.commonDir;
+  let hasLegacyRemotes = input.hasLegacyRemotes;
+  if (hasLegacyRemotes === undefined) {
+    hasLegacyRemotes = commonDir ? await hasLegacyGitRemotesDir(commonDir) : true;
+  }
+  return {
+    refsSnapshot: undefined,
+    remotes: hasLegacyRemotes ? undefined : configSnapshot.getRemotes(),
   };
-  return resolveCheckoutBase(input.cwd, baseOptions, input.runGit);
 }
 
 async function collectCheckoutSnapshotFacts(
@@ -2816,16 +2800,24 @@ async function collectCheckoutSnapshotFacts(
     : null;
   const storedBaseRef = storedBaseRefFromMetadata(paseoWorktreeMetadata);
 
-  const baseResolution = await resolveCheckoutBaseWithMetadataReader({
+  const checkoutRefs = await readCheckoutRefs({
     cwd,
+    runGit,
+    context,
     topology,
-    storedBaseRef,
-    currentBranch,
     configSnapshot,
     hasLegacyRemotes,
-    runGit,
-    metadataReader: context.metadataReader,
   });
+  const baseResolution = await resolveCheckoutBase(
+    cwd,
+    {
+      storedBaseRef,
+      currentBranch,
+      refsSnapshot: checkoutRefs.refsSnapshot,
+      remotes: checkoutRefs.remotes,
+    },
+    runGit,
+  );
 
   if (headSha === null && baseResolution.currentBranchHeadOid !== null) {
     headSha = baseResolution.currentBranchHeadOid;
@@ -3128,28 +3120,20 @@ export async function getCheckoutIdentity(
       hasResolvedBase = true;
     } else {
       const runGit = getRunGitCommand(context);
-      const refsSnapshot =
-        context?.metadataReader && inspected.topology
-          ? await context.metadataReader.readRefsSnapshot(cwd, inspected.topology, {
-              runGit,
-              config: inspected.configSnapshot,
-            })
-          : null;
-      const knownRemotes = knownRemotesFromConfig({
-        refsSnapshot,
+      const { refsSnapshot, remotes } = await readCheckoutRefs({
+        cwd,
+        runGit,
+        context,
+        topology: inspected.topology,
         configSnapshot: inspected.configSnapshot,
-        hasLegacyRemotes:
-          refsSnapshot === null && inspected.configSnapshot !== null
-            ? await hasLegacyGitRemotesDir(inspected.gitCommonDir)
-            : false,
+        gitCommonDir: inspected.gitCommonDir,
       });
-      const defaultBranchOptions: Parameters<typeof resolveRepositoryDefaultBranch>[2] = {
-        refsSnapshot: refsSnapshot ?? undefined,
-        remotes: knownRemotes,
-        currentBranch,
-      };
       hasResolvedBase = Boolean(
-        await resolveRepositoryDefaultBranch(cwd, runGit, defaultBranchOptions),
+        await resolveRepositoryDefaultBranch(cwd, runGit, {
+          refsSnapshot,
+          remotes,
+          currentBranch,
+        }),
       );
     }
   }
@@ -3460,20 +3444,12 @@ export async function listCheckoutCommits({
   if (!comparisonBaseRef && normalizedBaseRef && normalizedBaseRef !== currentBranch) {
     // Saved worktree metadata can outlive a renamed or deleted base branch.
     const runGit = getRunGitCommand(context);
-    let refsSnapshot = null;
-    if (context?.metadataReader) {
-      const topology = await readCheckoutTopology(cwd, context);
-      if (topology) {
-        refsSnapshot = await context.metadataReader.readRefsSnapshot(cwd, topology, {
-          runGit,
-          config: context.gitConfigSnapshot,
-        });
-      }
-    }
+    const { refsSnapshot, remotes } = await readCheckoutRefs({ cwd, runGit, context });
     comparisonBaseRef = await tryResolveCheckoutCommitsBaseRef(
       cwd,
       await resolveRepositoryDefaultBranch(cwd, runGit, {
-        ...(refsSnapshot ? { refsSnapshot } : {}),
+        refsSnapshot,
+        remotes,
         currentBranch,
       }),
       currentBranch,

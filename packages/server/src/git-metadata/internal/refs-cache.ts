@@ -76,7 +76,7 @@ export interface RefsCache {
   ): Promise<RepoRefsSnapshot | null>;
   invalidateWatchState(commonDir: string): void;
   invalidateRepo(commonDir: string): void;
-  invalidateWorktree(cwdOrGitDir: string): void;
+  invalidateWorktree(cwdOrGitDir: string): readonly string[];
   clear(): void;
 }
 
@@ -357,9 +357,9 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
       evictRepoCacheEntries(commonDir, entries, repoInFlight, worktreeInFlight);
     },
 
-    invalidateWorktree(cwdOrGitDir: string): void {
+    invalidateWorktree(cwdOrGitDir: string): readonly string[] {
       invalidationGeneration += 1;
-      evictWorktreeCacheEntries(cwdOrGitDir, entries, worktreeInFlight);
+      return evictWorktreeCacheEntries(cwdOrGitDir, entries, worktreeInFlight);
     },
 
     clear(): void {

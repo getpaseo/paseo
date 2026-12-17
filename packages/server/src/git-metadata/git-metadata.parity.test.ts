@@ -1652,5 +1652,59 @@ describe("git-metadata parity matrix", () => {
       expect(refsUnderGitConfig?.remotes).toContain("origin");
       expect(refsUnderGitConfig?.remotes).not.toContain("alt-only");
     });
+
+    it("invalidates shared watched refs on invalidateWorktree for primary and sibling worktrees", async () => {
+      const repoDir = join(tempDir, "watched-invalidate-worktree");
+      initCommitRepo(repoDir, "main");
+      const siblingDir = join(tempDir, "watched-invalidate-wt2");
+      git(repoDir, "worktree", "add", "-b", "wt2-branch", siblingDir, "main");
+
+      const reader = createGitMetadataReader();
+      const [mainDirs, siblingDirs] = await readTopologiesOrThrow(reader, [repoDir, siblingDir]);
+      reader.setRepoWatchActive(mainDirs!.commonDir, true, { isReftable: false });
+
+      const initialRefs = await reader.readRefsSnapshot(repoDir, mainDirs!, {
+        runGit: runGitCommand,
+      });
+      expect(initialRefs?.refs.has("refs/heads/feature-1")).toBe(false);
+
+      // Mutate a ref and call invalidateWorktree on the primary checkout (no watcher event yet).
+      git(repoDir, "branch", "feature-1");
+      reader.invalidateWorktree(repoDir);
+      const afterMainInvalidate = await reader.readRefsSnapshot(repoDir, mainDirs!, {
+        runGit: runGitCommand,
+      });
+      expect(afterMainInvalidate?.refs.has("refs/heads/feature-1")).toBe(true);
+
+      // Mutate another ref and call invalidateWorktree on a sibling worktree that did not
+      // originally populate the shared repo entry.
+      git(siblingDir, "branch", "feature-2");
+      reader.invalidateWorktree(siblingDir);
+      const afterSiblingInvalidate = await reader.readRefsSnapshot(siblingDir, siblingDirs!, {
+        runGit: runGitCommand,
+      });
+      expect(afterSiblingInvalidate?.refs.has("refs/heads/feature-2")).toBe(true);
+    });
+
+    it("fails closed to stamp validation when setRepoWatchActive omits isReftable", async () => {
+      const repoDir = join(tempDir, "watch-default-fail-closed");
+      initCommitRepo(repoDir, "main");
+
+      const reader = createGitMetadataReader();
+      const dirs = requireDefined(
+        await reader.readTopology(repoDir, { runGit: runGitCommand }),
+        "dirs",
+      );
+      reader.setRepoWatchActive(dirs.commonDir, true);
+
+      const before = await reader.readRefsSnapshot(repoDir, dirs, { runGit: runGitCommand });
+      expect(before?.refs.has("refs/heads/unwatched-branch")).toBe(false);
+
+      // Without an explicit `{ isReftable: false }`, the fast path is disabled so a ref
+      // mutation is still detected via filesystem stamps without calling invalidateRepo.
+      git(repoDir, "branch", "unwatched-branch");
+      const after = await reader.readRefsSnapshot(repoDir, dirs, { runGit: runGitCommand });
+      expect(after?.refs.has("refs/heads/unwatched-branch")).toBe(true);
+    });
   });
 });

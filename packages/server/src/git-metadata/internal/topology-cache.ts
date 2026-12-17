@@ -56,7 +56,7 @@ export interface TopologyReadOptions {
 
 export interface TopologyCache {
   readTopology(cwd: string, options: TopologyReadOptions): Promise<ValidatedGitDirs | null>;
-  invalidateWorktree(cwdOrGitDir: string): void;
+  invalidateWorktree(cwdOrGitDir: string): readonly string[];
   invalidateRepo(commonDir: string): void;
   clear(): void;
 }
@@ -543,15 +543,17 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
       return promise;
     },
 
-    invalidateWorktree(cwdOrGitDir: string): void {
+    invalidateWorktree(cwdOrGitDir: string): readonly string[] {
       invalidationGeneration += 1;
       const normalized = resolve(cwdOrGitDir);
+      const affectedCommonDirs: string[] = [];
       for (const [key, entry] of entries) {
         if (
           areEquivalentPaths(key, normalized) ||
           areEquivalentPaths(entry.dirs.worktreeRoot, normalized) ||
           areEquivalentPaths(entry.dirs.gitDir, normalized)
         ) {
+          affectedCommonDirs.push(entry.dirs.commonDir);
           entries.delete(key);
         }
       }
@@ -560,6 +562,7 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
           inFlight.delete(key);
         }
       }
+      return affectedCommonDirs;
     },
 
     invalidateRepo(commonDir: string): void {

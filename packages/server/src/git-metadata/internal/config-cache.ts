@@ -63,7 +63,7 @@ export interface ConfigCache {
     configStamp: string,
   ): boolean;
   invalidateRepo(commonDir: string): void;
-  invalidateWorktree(cwdOrGitDir: string): void;
+  invalidateWorktree(cwdOrGitDir: string): readonly string[];
   clear(): void;
 }
 
@@ -476,9 +476,9 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
       options.onRepoConfigChanged?.(normalized);
     },
 
-    invalidateWorktree(cwdOrGitDir: string): void {
+    invalidateWorktree(cwdOrGitDir: string): readonly string[] {
       invalidationGeneration += 1;
-      evictWorktreeCacheEntries(cwdOrGitDir, entries, worktreeInFlight, (entry) => {
+      return evictWorktreeCacheEntries(cwdOrGitDir, entries, worktreeInFlight, (entry) => {
         options.onRepoConfigChanged?.(entry.commonDir);
       });
     },

@@ -2136,3 +2136,52 @@ test("git push -u and repeat git push refresh only the pushed worktree even befo
     }
   }
 }, 60_000);
+
+test("onWorkspaceStateMayHaveChanged refreshes watched shared refs immediately", async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-watched-state-change-")));
+  const bare = path.join(root, "origin.git");
+  const repo = path.join(root, "repo");
+  mkdirSync(bare);
+  mkdirSync(repo);
+  const runGit = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "commit.gpgsign=false", ...args], { cwd, stdio: "pipe" });
+  runGit(bare, "init", "--bare", "-b", "main");
+  runGit(repo, "init", "-b", "main");
+  runGit(repo, "config", "user.email", "test@example.com");
+  runGit(repo, "config", "user.name", "Test");
+  writeFileSync(path.join(repo, "README.md"), "base\n");
+  runGit(repo, "add", ".");
+  runGit(repo, "commit", "-m", "base");
+  runGit(repo, "remote", "add", "origin", bare);
+  runGit(repo, "push", "-u", "origin", "main");
+
+  const service = new WorkspaceGitServiceImpl({
+    logger: pino({ enabled: false }),
+    paseoHome: path.join(root, "home"),
+  });
+  const updates: Array<number | null> = [];
+  const subscription = service.registerWorkspace({ cwd: repo }, (snapshot) => {
+    updates.push(snapshot.git.aheadOfOrigin);
+  });
+  cleanup.push(async () => {
+    subscription.unsubscribe();
+    await service.dispose();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  startGitCommandMetrics();
+  const initial = await service.getSnapshot(repo, { includeForge: false });
+  expect(initial.git.aheadOfOrigin).toBe(0);
+  await waitForGitCommandMetricsIdle({ quietMs: 300, timeoutMs: 10_000 });
+  stopGitCommandMetrics();
+
+  const deliveredBefore = updates.length;
+  writeFileSync(path.join(repo, "README.md"), "updated\n");
+  runGit(repo, "add", "README.md");
+  runGit(repo, "commit", "-m", "ahead commit");
+  service.onWorkspaceStateMayHaveChanged(repo);
+
+  await expect.poll(() => updates.slice(deliveredBefore), { timeout: 10_000 }).toContain(1);
+  const after = await service.getSnapshot(repo, { includeForge: false });
+  expect(after.git.aheadOfOrigin).toBe(1);
+}, 30_000);

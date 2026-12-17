@@ -44,7 +44,6 @@ export interface StampConfigTreesOptions {
 }
 
 export interface GlobalConfigSigner {
-  readGlobalAndSystemSignature(racyAnchorMs?: number): Promise<string | null>;
   readGlobalAndSystemStamp(racyAnchorMs?: number): Promise<GlobalAndSystemStampResult | null>;
   stampConfigTrees(input: StampConfigTreesOptions): Promise<StampedConfigTreeResult | null>;
   recordDiscoveredSystemConfigFiles(input: {
@@ -335,15 +334,6 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
   };
 
   return {
-    async readGlobalAndSystemSignature(racyAnchorMs?: number): Promise<string | null> {
-      const result = await readGlobalAndSystemStamp(racyAnchorMs);
-      if (result === null) {
-        return null;
-      }
-      const sorted = [...result.entries].sort();
-      return `${result.envKey}\0${sorted.join("\0")}`;
-    },
-
     readGlobalAndSystemStamp,
     stampConfigTrees,
 

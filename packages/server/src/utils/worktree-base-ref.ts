@@ -1,4 +1,9 @@
-import { readRepoRefsSnapshot, type RepoRefsSnapshot } from "../git-metadata/index.js";
+import {
+  isSyntheticPrRemote,
+  readRepoRefsSnapshot,
+  sortGitRemoteNames,
+  type RepoRefsSnapshot,
+} from "../git-metadata/index.js";
 import { buildBackgroundFetchEnvOverlay } from "../server/workspace-git-fetch.js";
 import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 import { branchNameFromRef } from "./worktree-metadata.js";
@@ -12,10 +17,7 @@ export function isConventionalDefaultBranch(branch: string): boolean {
 // Longest names first, so `team/company` claims `refs/remotes/team/company/main` before `team`.
 async function readRemotes(cwd: string, git: RunGitCommand): Promise<string[]> {
   const { stdout } = await git(["remote"], { cwd });
-  return stdout
-    .split("\n")
-    .filter(Boolean)
-    .sort((a, b) => b.length - a.length || a.localeCompare(b));
+  return sortGitRemoteNames(stdout.split(/\r?\n/).filter(Boolean));
 }
 
 function readRefs(
@@ -33,9 +35,7 @@ function tracked(s: RepoRefsSnapshot, branch: string): string | undefined {
   const upstream = s.upstreams.get(`refs/heads/${branch}`);
   return upstream?.startsWith("refs/remotes/") && s.refs.has(upstream) ? upstream : undefined;
 }
-export function isSyntheticPrRemote(remote: string): boolean {
-  return remote.startsWith("paseo-pr-");
-}
+export { isSyntheticPrRemote };
 
 function remoteForBranch(s: RepoRefsSnapshot, branch: string): string | undefined {
   const cached = (remote: string) => {
@@ -133,13 +133,13 @@ export async function resolveBaseRefInput(
   const requested = input.trim();
   if (!requested) throw new Error("Base branch is required");
   if (isInvalidBaseInput(requested)) throw baseNotFound(requested);
+  if (requested.startsWith("refs/tags/")) {
+    if (await isCommit(cwd, requested, git)) return requested;
+    throw baseNotFound(requested);
+  }
   const s = await readRefs(cwd, git);
   if (requested.startsWith("refs/heads/") || requested.startsWith("refs/remotes/")) {
     if (s.refs.has(requested)) return requested;
-    throw baseNotFound(requested);
-  }
-  if (requested.startsWith("refs/tags/")) {
-    if (await isCommit(cwd, requested, git)) return requested;
     throw baseNotFound(requested);
   }
   if (requested.startsWith("refs/")) throw baseNotFound(requested);

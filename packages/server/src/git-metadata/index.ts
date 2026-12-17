@@ -29,7 +29,13 @@ import {
 } from "./internal/head-reader.js";
 import { ownRetainedString } from "./internal/own-retained-string.js";
 import { READ_ONLY_GIT_ENV } from "./internal/read-only-git-env.js";
-import { branchNameFromHeadsRef, parseObjectId, trimGitSpace } from "./internal/ref-name.js";
+import {
+  branchNameFromHeadsRef,
+  isSyntheticPrRemote,
+  parseObjectId,
+  sortGitRemoteNames,
+  trimGitSpace,
+} from "./internal/ref-name.js";
 import { createRefsCache } from "./internal/refs-cache.js";
 import { createRefsSigner } from "./internal/refs-signature.js";
 import { readRepoRefsSnapshot, type RepoRefsSnapshot } from "./internal/refs-snapshot.js";
@@ -48,6 +54,7 @@ export type {
 export {
   GitConfigSnapshot,
   hasLegacyGitRemotesDir,
+  isSyntheticPrRemote,
   readGitConfigSnapshot,
   readRebaseHeadBranch,
   readRepoRefsSnapshot,
@@ -56,6 +63,7 @@ export {
   resolveGitCommonDir,
   resolveGitDirsFromAncestors,
   resolveGitDirsFromWorktreeRoot,
+  sortGitRemoteNames,
 };
 
 /**
@@ -314,7 +322,8 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
         refsCache.invalidateWatchState(commonDir);
         return;
       }
-      const isReftable = watchOptions?.isReftable ?? false;
+      // Fail closed to stamp validation when `isReftable` is omitted.
+      const isReftable = watchOptions?.isReftable ?? true;
       nextWatchEpoch += 1;
       repoWatchStates.set(key, {
         active: true,
@@ -347,9 +356,20 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
     },
 
     invalidateWorktree(cwdOrGitDir: string): void {
-      topologyCache.invalidateWorktree(cwdOrGitDir);
-      configCache.invalidateWorktree(cwdOrGitDir);
-      refsCache.invalidateWorktree(cwdOrGitDir);
+      const affectedCommonDirs = new Set<string>([
+        ...topologyCache.invalidateWorktree(cwdOrGitDir),
+        ...configCache.invalidateWorktree(cwdOrGitDir),
+        ...refsCache.invalidateWorktree(cwdOrGitDir),
+      ]);
+      for (const commonDir of affectedCommonDirs) {
+        const watchState = repoWatchStates.get(makeRepoKey(commonDir));
+        if (watchState) {
+          nextWatchEpoch += 1;
+          watchState.epoch = nextWatchEpoch;
+        }
+        configCache.invalidateRepo(commonDir);
+        refsCache.invalidateRepo(commonDir);
+      }
     },
 
     clear(): void {

@@ -6,6 +6,7 @@ import { INJECTED_GIT_CONFIG_ENTRIES } from "../../utils/git-repository-discover
 import type { GitCommandResult, RunGitCommand } from "../../utils/run-git-command.js";
 import { ownRetainedString } from "./own-retained-string.js";
 import { READ_ONLY_GIT_ENV } from "./read-only-git-env.js";
+import { sortGitRemoteNames } from "./ref-name.js";
 
 export type GitConfigLogger = Pick<Logger, "trace" | "warn"> & Partial<Pick<Logger, "debug">>;
 
@@ -41,9 +42,7 @@ export class GitConfigSnapshot {
 
   constructor(values: ReadonlyMap<string, string | null>, remotes: Iterable<string>) {
     this.values = values;
-    this.sortedRemotes = Array.from(new Set(remotes)).sort(
-      (a, b) => b.length - a.length || a.localeCompare(b),
-    );
+    this.sortedRemotes = sortGitRemoteNames(remotes);
   }
 
   /**

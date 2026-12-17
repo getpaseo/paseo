@@ -2,8 +2,7 @@ import type { GitCommandResult, RunGitCommand } from "../../utils/run-git-comman
 import type { GitConfigLogger, GitConfigSnapshot } from "./config-snapshot.js";
 import { ownRetainedString } from "./own-retained-string.js";
 import { READ_ONLY_GIT_ENV } from "./read-only-git-env.js";
-
-const SYNTHETIC_PR_REMOTE_PREFIX = "paseo-pr-";
+import { isSyntheticPrRemote, sortGitRemoteNames } from "./ref-name.js";
 
 const FOR_EACH_REF_ARGS = [
   "for-each-ref",
@@ -21,10 +20,6 @@ export interface RepoRefsSnapshot {
   readonly remotes: readonly string[];
 }
 
-function isSyntheticPrRemoteName(remote: string): boolean {
-  return remote.startsWith(SYNTHETIC_PR_REMOTE_PREFIX);
-}
-
 function collectRemoteHeads(
   symrefs: ReadonlyMap<string, string>,
   refs: ReadonlySet<string>,
@@ -35,7 +30,7 @@ function collectRemoteHeads(
       continue;
     }
     const remote = ref.slice("refs/remotes/".length, -"/HEAD".length);
-    if (isSyntheticPrRemoteName(remote)) {
+    if (isSyntheticPrRemote(remote)) {
       continue;
     }
     if (target.startsWith("refs/remotes/") && refs.has(target)) {
@@ -112,9 +107,7 @@ export function parseForEachRefOutput(
   }
 
   const remoteHeads = collectRemoteHeads(symrefs, refs);
-  const ownedRemotes = Array.from(new Set(remotes), (remote) => ownRetainedString(remote)).sort(
-    (a, b) => b.length - a.length || a.localeCompare(b),
-  );
+  const ownedRemotes = sortGitRemoteNames(remotes);
 
   return {
     refs,
@@ -127,11 +120,7 @@ export function parseForEachRefOutput(
 }
 
 function parseRemoteNames(stdout: string): readonly string[] {
-  return stdout
-    .split(/\r?\n/)
-    .filter(Boolean)
-    .map((remote) => ownRetainedString(remote))
-    .sort((a, b) => b.length - a.length || a.localeCompare(b));
+  return sortGitRemoteNames(stdout.split(/\r?\n/).filter(Boolean));
 }
 
 /**

@@ -19,7 +19,6 @@ export type RefsSignatureResult =
       readonly stampedAtMs: number;
       readonly hasRacyHash: boolean;
       readonly scope: ConfigSignatureScope;
-      readonly hasConditionalInclude: boolean;
     }
   | {
       readonly kind: "unsigned";
@@ -326,7 +325,6 @@ export function createRefsSigner(options: RefsSignerOptions): RefsSigner {
         stampedAtMs,
         hasRacyHash: configSig.hasRacyHash || stamps.hasRacyHash || walkState.hasRacyHash,
         scope: effectiveScope,
-        hasConditionalInclude: configSig.hasConditionalInclude,
       };
     },
   };

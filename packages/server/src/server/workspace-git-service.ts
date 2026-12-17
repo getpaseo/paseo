@@ -1793,10 +1793,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   onWorkspaceStateMayHaveChanged(cwd: string): void {
     this.assertNotDisposed();
     const normalizedCwd = resolve(cwd);
+    const target = this.workspaceTargets.get(normalizedCwd);
     this.metadataReader.invalidateWorktree(normalizedCwd);
+    const repoCommonDir =
+      target?.repoGitRoot ?? (target?.latestFacts?.isGit ? target.latestFacts.gitCommonDir : null);
+    if (repoCommonDir) {
+      this.metadataReader.invalidateRepo(repoCommonDir, "config");
+    }
     this.checkoutIdentityCache.delete(normalizedCwd);
     this.invalidateForge(normalizedCwd);
-    const target = this.workspaceTargets.get(normalizedCwd);
     if (!target || target.closed) {
       this.retainedSnapshots.delete(normalizedCwd);
       this.notifySnapshotInvalidated(normalizedCwd);
@@ -1823,6 +1828,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
     this.metadataReader.invalidateWorktree(normalizedCwd);
+    const repoCommonDir =
+      target?.repoGitRoot ?? (target?.latestFacts?.isGit ? target.latestFacts.gitCommonDir : null);
+    if (repoCommonDir) {
+      this.metadataReader.invalidateRepo(repoCommonDir, "config");
+    }
     this.checkoutIdentityCache.delete(normalizedCwd);
     this.invalidateForge(normalizedCwd);
     this.retainedSnapshots.delete(normalizedCwd);

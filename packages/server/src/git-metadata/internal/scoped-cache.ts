@@ -68,14 +68,15 @@ export function evictWorktreeCacheEntries<V extends ScopedCacheEntry>(
   entries: BoundedLruCache<V>,
   worktreeInFlight: Map<string, InFlightWorktreeEntry>,
   onEntryDeleted?: (entry: V) => void,
-): void {
+): readonly string[] {
   const normalized = resolve(cwdOrGitDir);
+  const affectedCommonDirs: string[] = [];
   for (const [key, entry] of entries.entries()) {
     if (
-      entry.scope === "worktree" &&
-      (areEquivalentPaths(entry.worktreeRoot, normalized) ||
-        areEquivalentPaths(entry.gitDir, normalized))
+      areEquivalentPaths(entry.worktreeRoot, normalized) ||
+      areEquivalentPaths(entry.gitDir, normalized)
     ) {
+      affectedCommonDirs.push(entry.commonDir);
       onEntryDeleted?.(entry);
       entries.delete(key);
     }
@@ -88,6 +89,7 @@ export function evictWorktreeCacheEntries<V extends ScopedCacheEntry>(
       worktreeInFlight.delete(key);
     }
   }
+  return affectedCommonDirs;
 }
 
 export function createBoundedLruCache<V>(maxEntries: number): BoundedLruCache<V> {
