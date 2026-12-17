@@ -5938,7 +5938,7 @@ export class Session {
           {
             currentSelection: this.getFocusedOrFallbackAgentSelectionForCwd(
               resolvedIntent.config.cwd,
-              this.getAgentSelectionFromSnapshot(resolvedIntent.config, liveSnapshot.runtimeInfo),
+              this.getAgentSelectionFromSnapshot(liveSnapshot.config, liveSnapshot.runtimeInfo),
             ),
           },
         );
@@ -8954,7 +8954,8 @@ export class Session {
     if (this.pluginRuntime) {
       const { type, requestId, ...input } = request;
       const transformed = await this.pluginRuntime.before("workspace.create.before", input);
-      creationRequest = { ...transformed, type, requestId };
+      // Launch uses the caller's agent input, so naming must read the same selection.
+      creationRequest = { ...transformed, type, requestId, agent: request.agent };
     }
     if (creationRequest.firstAgentContext && request.agent?.images?.length) {
       // Attach derived naming data after the public workspace hook has validated its result.
