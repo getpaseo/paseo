@@ -105,6 +105,45 @@ async function exerciseClickMatrix(page: Page, rows: readonly Locator[]) {
   await exitSelection(page);
 }
 
+/**
+ * On the docked sidebar a plain mouse-down opens the row at once, as Cmd+1/2/3 does, while
+ * right-click and the buttons inside the row leave the open workspace alone.
+ */
+async function exerciseMouseDownOpen(page: Page, rows: readonly Locator[]) {
+  const [first, second, third] = rows;
+  await first.click();
+  await expect(first).toHaveAttribute("aria-selected", "true");
+
+  // Right-button down neither opens the row nor starts a selection.
+  await second.hover();
+  await page.mouse.down({ button: "right" });
+  await expect(second).toHaveAttribute("aria-selected", "false");
+  await page.mouse.up({ button: "right" });
+  await page.keyboard.press("Escape");
+  await expect(second).toHaveAttribute("aria-selected", "false");
+
+  // The kebab inside a row opens its menu, not the row.
+  await third.hover();
+  const kebab = third.getByTestId(/^sidebar-workspace-kebab-/);
+  await expect(kebab).toBeVisible();
+  await kebab.hover();
+  await page.mouse.down();
+  await expect(third).toHaveAttribute("aria-selected", "false");
+  await page.mouse.up();
+  await page.keyboard.press("Escape");
+  await expect(third).toHaveAttribute("aria-selected", "false");
+
+  // Left-button down opens the row while the button is still held, and the release adds nothing.
+  await second.hover();
+  await page.mouse.down();
+  await expect(second).toHaveAttribute("aria-selected", "true");
+  await expect(first).toHaveAttribute("aria-selected", "false");
+  const openedUrl = page.url();
+  await page.mouse.up();
+  await expect(second).toHaveAttribute("aria-selected", "true");
+  expect(page.url()).toBe(openedUrl);
+}
+
 test.describe("sidebar workspace selection clicks", () => {
   let seeded: { project: SeededProject; workspaceIds: string[] } | null = null;
 
@@ -120,6 +159,7 @@ test.describe("sidebar workspace selection clicks", () => {
     await gotoAppShell(page);
     await waitForSidebarHydration(page);
     await exerciseClickMatrix(page, await rowsInSidebarOrder(page, seeded.workspaceIds));
+    await exerciseMouseDownOpen(page, await rowsInSidebarOrder(page, seeded.workspaceIds));
   });
 
   test("Shift+click enters select mode while Cmd/Ctrl+click navigates in status grouping", async ({
@@ -130,5 +170,6 @@ test.describe("sidebar workspace selection clicks", () => {
     await waitForSidebarHydration(page);
     await selectSidebarStatusGrouping(page);
     await exerciseClickMatrix(page, await rowsInSidebarOrder(page, seeded.workspaceIds));
+    await exerciseMouseDownOpen(page, await rowsInSidebarOrder(page, seeded.workspaceIds));
   });
 });

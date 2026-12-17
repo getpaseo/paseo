@@ -109,13 +109,15 @@ import {
 } from "~/components/mockup";
 import { FAQItem } from "~/components/faq-item";
 import { SiteFooter } from "~/components/site-footer";
-import { HomepageSponsorsSection } from "~/components/sponsorship";
+import { HomepageBackingSection, SponsorShowcase } from "~/components/sponsorship";
+import type { Contributors } from "~/contributors";
 import "~/styles.css";
 
 interface LandingPageProps {
   title: React.ReactNode;
   subtitle: React.ReactNode;
   pluginCount: Promise<number | null>;
+  contributors: Promise<Contributors | null>;
   showHubEyebrow?: boolean;
 }
 
@@ -123,6 +125,7 @@ export function LandingPage({
   title,
   subtitle,
   pluginCount,
+  contributors,
   showHubEyebrow = false,
 }: LandingPageProps) {
   return (
@@ -159,6 +162,10 @@ export function LandingPage({
             <SocialProofWall />
           </ChapterBand>
 
+          <ChapterBand spacing="compact">
+            <SponsorShowcase />
+          </ChapterBand>
+
           {/* Chapter 2: The product (Providers, Deployment, Extensibility, Automation) */}
           <ChapterBand spacing="none">
             <div className="py-16 md:py-20">
@@ -183,14 +190,14 @@ export function LandingPage({
             <HubSection />
           </ChapterBand>
 
-          {/* Chapter 4: Open source philosophy and consolidated sponsorship */}
+          {/* Chapter 4: Open source philosophy and backing the project */}
           <ChapterBand spacing="none">
             <div className="py-16 md:py-20">
               <PhilosophySection />
             </div>
             <ChapterDivider />
             <div className="py-16 md:py-20">
-              <HomepageSponsorsSection />
+              <HomepageBackingSection contributors={contributors} />
             </div>
           </ChapterBand>
 
@@ -226,7 +233,7 @@ function Hero({
       <h1 className="font-display text-4xl font-semibold tracking-[-0.025em] leading-[1.02] md:text-6xl">
         {title}
       </h1>
-      <p className="mx-auto max-w-lg text-base leading-relaxed text-white/70 md:text-lg">
+      <p className="mx-auto max-w-lg text-base leading-relaxed text-muted-foreground md:text-lg">
         {subtitle}
       </p>
     </div>
@@ -240,15 +247,15 @@ function HubHeroEyebrow() {
     <div className="flex justify-center">
       <a
         href={localize("/hub")}
-        className="group inline-flex max-w-full items-center gap-2 whitespace-nowrap rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-xs text-white/75 transition-colors hover:border-white/20 hover:bg-white/[0.08] hover:text-white"
+        className="group inline-flex max-w-full items-center gap-2 whitespace-nowrap rounded-full border border-hairline bg-surface-subtle px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground"
       >
-        <PaseoHubMark className="h-3.5 w-3.5 shrink-0 text-white/90" />
-        <span className="font-medium text-white/90">{t("landing.hubEyebrow.product")}</span>
-        <span aria-hidden="true" className="h-3 w-px shrink-0 bg-white/15" />
-        <span className="truncate text-white/65">{t("landing.hubEyebrow.label")}</span>
+        <PaseoHubMark className="h-3.5 w-3.5 shrink-0 text-foreground" />
+        <span className="font-medium text-foreground">{t("landing.hubEyebrow.product")}</span>
+        <span aria-hidden="true" className="h-3 w-px shrink-0 bg-hairline-strong" />
+        <span className="truncate text-muted-foreground">{t("landing.hubEyebrow.label")}</span>
         <ArrowRight
           aria-hidden="true"
-          className="h-3.5 w-3.5 shrink-0 text-white/45 transition-transform group-hover:translate-x-0.5 group-hover:text-white/80"
+          className="h-3.5 w-3.5 shrink-0 text-extra-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
         />
       </a>
     </div>
@@ -357,7 +364,7 @@ function AgentBadge({ name, Icon }: (typeof FEATURED_AGENTS)[number]) {
 
   return (
     <span
-      className="relative inline-flex items-center justify-center rounded-full p-1.5 text-white/60"
+      className="relative inline-flex items-center justify-center rounded-full p-1.5 text-muted-foreground transition-colors hover:text-foreground"
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
@@ -369,7 +376,7 @@ function AgentBadge({ name, Icon }: (typeof FEATURED_AGENTS)[number]) {
             animate={FADE_IN}
             exit={FADE_OUT_UP_4}
             transition={EASE_OUT_015}
-            className="absolute -top-8 left-1/2 -translate-x-1/2 px-2 py-1 rounded bg-white text-black text-xs whitespace-nowrap pointer-events-none"
+            className="absolute -top-8 left-1/2 -translate-x-1/2 px-2 py-1 rounded bg-foreground text-background text-xs whitespace-nowrap pointer-events-none shadow-md"
           >
             {name}
           </motion.span>
@@ -469,7 +476,7 @@ function SocialProofCard({ tweet, inert }: { tweet: SocialProofTweet; inert?: bo
       target="_blank"
       rel="noreferrer"
       tabIndex={inert ? -1 : undefined}
-      className="group flex h-[154px] w-[300px] shrink-0 flex-col justify-between overflow-hidden rounded-xl border border-white/[0.08] bg-white/[0.02] p-4 transition-colors hover:border-white/20 hover:bg-white/[0.04] md:w-[380px]"
+      className="group flex h-[154px] w-[300px] shrink-0 flex-col justify-between overflow-hidden rounded-xl border border-hairline bg-surface-subtle p-4 transition-colors hover:border-hairline-strong hover:bg-surface-hover md:w-[380px]"
       aria-label={t("landing.socialProof.readPost", { name: tweet.name })}
     >
       <div>
@@ -481,11 +488,11 @@ function SocialProofCard({ tweet, inert }: { tweet: SocialProofTweet; inert?: bo
             height={28}
             loading="lazy"
             decoding="async"
-            className="h-7 w-7 shrink-0 rounded-full bg-white/10 object-cover"
+            className="h-7 w-7 shrink-0 rounded-full bg-surface-active object-cover"
           />
-          <p className="truncate text-sm font-medium text-white/60">{tweet.handle}</p>
+          <p className="truncate text-sm font-medium text-muted-foreground">{tweet.handle}</p>
         </div>
-        <p className="social-proof-card-text mt-4 text-sm leading-relaxed text-white/72">
+        <p className="social-proof-card-text mt-4 text-sm leading-relaxed text-prose-strong">
           {tweet.text}
         </p>
       </div>
@@ -506,19 +513,19 @@ function MultiProviderSection() {
         {FEATURED_AGENTS.map((agent) => (
           <div
             key={agent.name}
-            className="flex items-center gap-3 bg-background px-5 py-4 transition-colors hover:bg-white/[0.025] sm:px-6 sm:py-5"
+            className="flex items-center gap-3 bg-background px-5 py-4 transition-colors hover:bg-surface-hover sm:px-6 sm:py-5"
           >
-            <span className="shrink-0 text-white/80">
+            <span className="shrink-0 text-foreground/80">
               <agent.Icon className="h-5 w-5 sm:h-6 sm:w-6" />
             </span>
-            <span className="truncate text-sm font-medium text-white/90 sm:text-base">
+            <span className="truncate text-sm font-medium text-foreground sm:text-base">
               {agent.name}
             </span>
           </div>
         ))}
         <a
           href={localize("/agents")}
-          className="flex items-center justify-between gap-2 bg-background px-5 py-4 text-white/55 transition-colors hover:bg-white/[0.025] hover:text-accent-text sm:px-6 sm:py-5"
+          className="flex items-center justify-between gap-2 bg-background px-5 py-4 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-accent-text sm:px-6 sm:py-5"
         >
           <span className="text-sm font-medium sm:text-base">
             {t("common.more", { count: ADDITIONAL_AGENT_COUNT })}
@@ -538,7 +545,7 @@ function TurnkeySection() {
       title={t("landing.runAnywhere.title")}
       description={t("landing.runAnywhere.description")}
     >
-      <div className="overflow-hidden rounded-xl border border-white/[0.08] bg-white/[0.08]">
+      <div className="overflow-hidden rounded-xl border border-hairline bg-hairline">
         <div className="bg-background p-6 md:p-7">
           <ProductLead
             icon={Monitor}
@@ -546,7 +553,7 @@ function TurnkeySection() {
             description={t("landing.runAnywhere.desktopDescription")}
           />
         </div>
-        <div className="grid gap-px border-t border-white/[0.08] md:grid-cols-3">
+        <div className="grid gap-px border-t border-hairline md:grid-cols-3">
           <TurnkeyExtensionCard
             icon={Smartphone}
             title={t("landing.runAnywhere.mobileTitle")}
@@ -621,13 +628,13 @@ function ProductLead({
   return (
     <div className="flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
       <div className="flex items-center gap-4">
-        <div className="rounded-lg border border-white/[0.08] bg-white/[0.04] p-3 text-accent-text">
+        <div className="rounded-lg border border-hairline bg-surface-subtle p-3 text-accent-text">
           <Icon className="h-5 w-5" strokeWidth={1.5} />
         </div>
         <div className="space-y-0.5">
-          <h3 className="text-lg font-medium text-white/95">{title}</h3>
+          <h3 className="text-lg font-medium text-foreground">{title}</h3>
           {description ? (
-            <p className="text-sm leading-relaxed text-white/55">{description}</p>
+            <p className="text-sm leading-relaxed text-muted-foreground">{description}</p>
           ) : null}
         </div>
       </div>
@@ -652,9 +659,9 @@ function FeatureCell({
     <div className="flex flex-col bg-background p-6">
       <div className="flex items-center gap-2.5">
         <Icon className="h-4 w-4 shrink-0 text-accent-text" strokeWidth={1.5} />
-        <h3 className="text-sm font-medium text-white/90">{title}</h3>
+        <h3 className="text-sm font-medium text-foreground">{title}</h3>
       </div>
-      <p className="mt-2.5 text-sm leading-relaxed text-white/55">{description}</p>
+      <p className="mt-2.5 text-sm leading-relaxed text-muted-foreground">{description}</p>
       {children ? <div className="mt-auto pt-5">{children}</div> : null}
     </div>
   );
@@ -691,9 +698,9 @@ function AutomationSection() {
       description={t("landing.automation.description")}
       links={links}
     >
-      <div className="grid gap-px overflow-hidden rounded-xl border border-white/[0.08] bg-white/[0.08] md:grid-cols-[15rem_minmax(0,1fr)]">
+      <div className="grid gap-px overflow-hidden rounded-xl border border-hairline bg-hairline md:grid-cols-[15rem_minmax(0,1fr)]">
         <div
-          className="grid grid-cols-3 gap-px bg-white/[0.08] md:grid-cols-1 md:content-start md:bg-background"
+          className="grid grid-cols-3 gap-px bg-hairline md:grid-cols-1 md:content-start md:bg-background"
           role="tablist"
         >
           {AUTOMATION_OPTIONS.map((option) => (
@@ -730,10 +737,10 @@ function AutomationSelector({
       role="tab"
       aria-selected={active}
       onClick={handleClick}
-      className={`cursor-pointer border-b-2 p-3.5 text-left transition-colors md:border-b md:border-b-white/[0.07] md:border-l-2 md:p-5 ${
+      className={`cursor-pointer border-b-2 p-3.5 text-left transition-colors md:border-b md:border-b-hairline md:border-l-2 md:p-5 ${
         active
-          ? "border-b-brand-green bg-white/[0.045] md:border-l-brand-green"
-          : "border-b-transparent bg-background hover:bg-white/[0.025] md:border-l-transparent"
+          ? "border-b-brand-green bg-surface-hover md:border-l-brand-green"
+          : "border-b-transparent bg-background hover:bg-surface-subtle md:border-l-transparent"
       }`}
     >
       <div className="flex shrink-0 items-center gap-2 font-mono md:mb-1.5">
@@ -745,7 +752,7 @@ function AutomationSelector({
           {option.label}
         </span>
       </div>
-      <p className="mt-1 text-xs leading-snug text-white/85 md:mt-0 md:text-sm">
+      <p className="mt-1 text-xs leading-snug text-foreground/85 md:mt-0 md:text-sm">
         {t(`landing.automation.${option.kind}Caption`)}
       </p>
     </button>
@@ -756,7 +763,7 @@ function AutomationDetail({ kind }: { kind: AutomationKind }) {
   return (
     <div
       role="tabpanel"
-      className="min-h-80 min-w-0 overflow-hidden bg-[#0c1110] p-5 md:h-[26rem] md:p-6"
+      className="min-h-80 min-w-0 overflow-hidden bg-surface-code p-5 md:h-[26rem] md:p-6"
     >
       {kind === "mcp" ? <McpAutomationTranscript /> : null}
       {kind === "cli" ? <CliAutomationExample /> : null}
@@ -793,14 +800,14 @@ function AgentTurn({ request, children }: { request: string; children: React.Rea
 
 function UserMessage({ children }: { children: React.ReactNode }) {
   return (
-    <div className="ml-auto w-fit max-w-md rounded-xl bg-white/[0.07] px-4 py-3">
-      <p className="text-sm leading-relaxed text-white/80">{children}</p>
+    <div className="ml-auto w-fit max-w-md rounded-xl bg-surface-active px-4 py-3">
+      <p className="text-sm leading-relaxed text-prose-strong">{children}</p>
     </div>
   );
 }
 
 function AgentText({ children }: { children: React.ReactNode }) {
-  return <p className="text-sm leading-relaxed text-white/80">{children}</p>;
+  return <p className="text-sm leading-relaxed text-prose-strong">{children}</p>;
 }
 
 function ToolCalls({ calls }: { calls: ReadonlyArray<ToolCall> }) {
@@ -816,34 +823,35 @@ function ToolCalls({ calls }: { calls: ReadonlyArray<ToolCall> }) {
 function CliAutomationExample() {
   const { t } = useTranslation();
   return (
-    <div className="font-mono text-[11px] leading-5 text-white/60">
+    <div className="font-mono text-[11px] leading-5 text-muted-foreground">
       <div className="space-y-6">
         <div>
           <ShellPrompt>
-            <span className="text-white">paseo run</span> <span className="text-white/35">\</span>
+            <span className="text-foreground">paseo run</span>{" "}
+            <span className="text-extra-muted-foreground">\</span>
           </ShellPrompt>
           <div className="pl-5">
-            <span className="text-sky-300/75">--provider</span>{" "}
-            <span className="text-white/75">codex/gpt-5.6-sol</span>{" "}
-            <span className="text-white/35">\</span>
+            <span className="text-syn-property">--provider</span>{" "}
+            <span className="text-foreground/85">codex/gpt-5.6-sol</span>{" "}
+            <span className="text-extra-muted-foreground">\</span>
           </div>
-          <div className="pl-5 text-emerald-300/80">{'"Fix issue #412 and add tests."'}</div>
-          <div className="mt-1 text-emerald-300/65">✓ Started agent a7f3c2</div>
+          <div className="pl-5 text-syn-tag">{'"Fix issue #412 and add tests."'}</div>
+          <div className="mt-1 text-accent-text">✓ Started agent a7f3c2</div>
         </div>
 
         <div className="space-y-1">
           <ShellPrompt>
-            <span className="text-white">paseo ls</span>
+            <span className="text-foreground">paseo ls</span>
           </ShellPrompt>
           <AgentListOutput />
         </div>
 
         <div>
-          <div className="text-white/30">{t("landing.automation.otherHostComment")}</div>
+          <div className="text-syn-comment">{t("landing.automation.otherHostComment")}</div>
           <ShellPrompt>
-            <span className="text-white">paseo ls</span>{" "}
-            <span className="text-sky-300/75">--host</span>{" "}
-            <span className="text-white/75">devbox:6767</span>
+            <span className="text-foreground">paseo ls</span>{" "}
+            <span className="text-syn-property">--host</span>{" "}
+            <span className="text-foreground/85">devbox:6767</span>
           </ShellPrompt>
         </div>
       </div>
@@ -854,7 +862,7 @@ function CliAutomationExample() {
 function ShellPrompt({ children }: { children: React.ReactNode }) {
   return (
     <div className="whitespace-nowrap">
-      <span className="select-none text-white/25">$ </span>
+      <span className="select-none text-extra-muted-foreground">$ </span>
       {children}
     </div>
   );
@@ -863,44 +871,43 @@ function ShellPrompt({ children }: { children: React.ReactNode }) {
 function AgentListOutput() {
   return (
     <div className="grid gap-x-5" style={AGENT_LIST_GRID_STYLE}>
-      <span className="text-white/30">AGENT</span>
-      <span className="text-white/30">STATUS</span>
-      <span className="text-white/30">PROVIDER/MODEL</span>
-      <span className="text-white/30">TITLE</span>
-      <span className="text-white/55">a7f3c2</span>
-      <span className="text-emerald-300/70">running</span>
-      <span className="text-white/55">codex/gpt-5.6-sol</span>
-      <span className="text-white/55">Fix issue #412 and add tests.</span>
+      <span className="text-extra-muted-foreground">AGENT</span>
+      <span className="text-extra-muted-foreground">STATUS</span>
+      <span className="text-extra-muted-foreground">PROVIDER/MODEL</span>
+      <span className="text-extra-muted-foreground">TITLE</span>
+      <span className="text-muted-foreground">a7f3c2</span>
+      <span className="text-accent-text">running</span>
+      <span className="text-muted-foreground">codex/gpt-5.6-sol</span>
+      <span className="text-muted-foreground">Fix issue #412 and add tests.</span>
     </div>
   );
 }
 
 function SdkAutomationExample() {
   return (
-    <pre className="overflow-x-auto font-mono text-[11px] leading-5 text-white/60">
-      <span className="text-purple-300">import</span> {"{"} createPaseoClient {"}"}{" "}
-      <span className="text-purple-300">from</span>{" "}
-      <span className="text-emerald-300/80">{'"@getpaseo/client"'}</span>;{"\n\n"}
-      <span className="text-purple-300">const</span> client ={" "}
-      <span className="text-sky-300">createPaseoClient</span>({"{"}
-      {"\n"} url: <span className="text-emerald-300/80">{'"ws://127.0.0.1:6767/ws"'}</span>,{"\n"}
+    <pre className="overflow-x-auto font-mono text-[11px] leading-5 text-muted-foreground">
+      <span className="text-syn-function">import</span> {"{"} createPaseoClient {"}"}{" "}
+      <span className="text-syn-function">from</span>{" "}
+      <span className="text-syn-tag">{'"@getpaseo/client"'}</span>;{"\n\n"}
+      <span className="text-syn-function">const</span> client ={" "}
+      <span className="text-syn-property">createPaseoClient</span>({"{"}
+      {"\n"} url: <span className="text-syn-tag">{'"ws://127.0.0.1:6767/ws"'}</span>,{"\n"}
       {"}"});
       {"\n"}
-      <span className="text-purple-300">await</span> client.
-      <span className="text-sky-300">connect</span>();
+      <span className="text-syn-function">await</span> client.
+      <span className="text-syn-property">connect</span>();
       {"\n\n"}
-      <span className="text-purple-300">const</span> agent ={" "}
-      <span className="text-purple-300">await</span> client.agents.
-      <span className="text-sky-300">create</span>({"{"}
-      {"\n"} config: {"{"} provider:{" "}
-      <span className="text-emerald-300/80">{'"codex/gpt-5.6-sol"'}</span> {"}"},{"\n"} cwd:{" "}
-      <span className="text-emerald-300/80">{'"/Users/me/dev/paseo"'}</span>,{"\n"} prompt:{" "}
-      <span className="text-emerald-300/80">{'"Fix issue #412 and add tests."'}</span>,{"\n"}
+      <span className="text-syn-function">const</span> agent ={" "}
+      <span className="text-syn-function">await</span> client.agents.
+      <span className="text-syn-property">create</span>({"{"}
+      {"\n"} config: {"{"} provider: <span className="text-syn-tag">{'"codex/gpt-5.6-sol"'}</span>{" "}
+      {"}"},{"\n"} cwd: <span className="text-syn-tag">{'"/Users/me/dev/paseo"'}</span>,{"\n"}{" "}
+      prompt: <span className="text-syn-tag">{'"Fix issue #412 and add tests."'}</span>,{"\n"}
       {"}"});
       {"\n\n"}
-      <span className="text-purple-300">const</span> result ={" "}
-      <span className="text-purple-300">await</span> agent.
-      <span className="text-sky-300">waitForFinish</span>();
+      <span className="text-syn-function">const</span> result ={" "}
+      <span className="text-syn-function">await</span> agent.
+      <span className="text-syn-property">waitForFinish</span>();
     </pre>
   );
 }
@@ -968,13 +975,13 @@ function PluginClient({
 }
 
 const PLUGIN_CLIENT_COMPONENTS = {
-  desktop: <PluginClient icon={Monitor} className="text-sky-300" />,
-  web: <PluginClient icon={Globe} className="text-emerald-300" />,
+  desktop: <PluginClient icon={Monitor} className="text-client-desktop" />,
+  web: <PluginClient icon={Globe} className="text-client-web" />,
   // Optical: the phone glyph is narrower than its box, so pull both sides in.
   mobile: (
     <PluginClient
       icon={Smartphone}
-      className="text-purple-300"
+      className="text-client-mobile"
       iconClassName="-ml-[0.12em] mr-[0.18em]"
     />
   ),
@@ -1005,7 +1012,7 @@ function ExtensibleSection({ pluginCount }: { pluginCount: Promise<number | null
     >
       <div className="space-y-6">
         <SelfModifyDemo />
-        <div className="overflow-hidden rounded-xl border border-white/[0.08] bg-white/[0.08]">
+        <div className="overflow-hidden rounded-xl border border-hairline bg-hairline">
           <div className="space-y-5 bg-background p-6">
             <ProductLead
               icon={Puzzle}
@@ -1015,8 +1022,8 @@ function ExtensibleSection({ pluginCount }: { pluginCount: Promise<number | null
             />
             <PluginCategoryLinks />
           </div>
-          <div className="flex flex-col gap-3 border-t border-white/[0.08] bg-background px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-sm text-white/50">{t("landing.plugins.license")}</p>
+          <div className="flex flex-col gap-3 border-t border-hairline bg-background px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-muted-foreground">{t("landing.plugins.license")}</p>
             <a
               href="https://github.com/getpaseo/paseo"
               target="_blank"
@@ -1093,7 +1100,7 @@ function SelfModifyDemo() {
       initial={reduceMotion ? "shown" : "hidden"}
       whileInView="shown"
       viewport={VIEWPORT_60}
-      className="grid min-h-[22rem] grid-cols-[minmax(0,1fr)] overflow-hidden rounded-xl border border-white/[0.08] bg-[#0c1110] md:grid-cols-[minmax(0,1fr)_17rem]"
+      className="grid min-h-[22rem] grid-cols-[minmax(0,1fr)] overflow-hidden rounded-xl border border-hairline bg-surface-code md:grid-cols-[minmax(0,1fr)_17rem]"
     >
       <div className="space-y-5 p-5 md:p-6">
         <DemoItem step={DEMO_STEPS.prompt}>
@@ -1132,21 +1139,23 @@ function ReviewQueuePreview() {
   return (
     <motion.div
       variants={DEMO_PANEL_VARIANTS}
-      className="border-t border-white/10 bg-white/[0.025] p-4 md:border-t-0 md:border-l"
+      className="border-t border-hairline bg-surface-code-header p-4 md:border-t-0 md:border-l"
     >
       <div className="mb-3 flex items-center gap-2">
         <GitPullRequest className="h-4 w-4 text-muted-foreground" strokeWidth={1.5} />
-        <span className="text-sm font-medium text-white/85">{t("landing.plugins.panelTitle")}</span>
-        <span className="ml-auto rounded-full bg-white/[0.07] px-2 py-0.5 text-[10px] text-white/55">
+        <span className="text-sm font-medium text-foreground">
+          {t("landing.plugins.panelTitle")}
+        </span>
+        <span className="ml-auto rounded-full bg-surface-active px-2 py-0.5 text-[10px] text-muted-foreground">
           {REVIEW_QUEUE.length}
         </span>
       </div>
       <div className="space-y-1">
         {REVIEW_QUEUE.map((pr, index) => (
           <DemoItem key={pr.number} step={DEMO_PANEL_STEP + 1.2 + index * 0.4}>
-            <div className="rounded-md px-2 py-2 hover:bg-white/[0.04]">
-              <p className="truncate text-xs text-white/80">{pr.title}</p>
-              <p className="mt-0.5 font-mono text-[10px] text-white/35">
+            <div className="rounded-md px-2 py-2 hover:bg-surface-hover">
+              <p className="truncate text-xs text-foreground/90">{pr.title}</p>
+              <p className="mt-0.5 font-mono text-[10px] text-extra-muted-foreground">
                 {pr.number} · {pr.author} · {pr.age}
               </p>
             </div>
@@ -1175,7 +1184,7 @@ function PluginCategoryLinks() {
         <a
           key={category}
           href={localize(categoryHref(category))}
-          className="rounded-full border border-white/10 bg-white/[0.025] px-3 py-1.5 text-xs text-white/70 transition-colors hover:border-white/15 hover:bg-white/[0.06] hover:text-white"
+          className="rounded-full border border-hairline bg-surface-subtle px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground"
         >
           {t(`plugins.categories.${category}.label`)}
         </a>
@@ -1203,7 +1212,7 @@ function PluginActions() {
       </a>
       <a
         href={localize("/docs/plugins")}
-        className="inline-flex items-center gap-1.5 rounded-full border border-white/12 px-3 py-1.5 text-xs text-white/80 transition-colors hover:bg-white/10"
+        className="inline-flex items-center gap-1.5 rounded-full border border-hairline-strong px-3 py-1.5 text-xs text-foreground/85 transition-colors hover:bg-surface-hover hover:text-foreground"
       >
         {t("landing.plugins.docs")}
       </a>
@@ -1290,14 +1299,11 @@ function ClosingCtaSection() {
   const { t } = useTranslation();
   return (
     <section aria-labelledby="closing-cta-heading" className="text-center">
-      <div className="mb-6 flex justify-center">
-        <span className="inline-flex h-12 w-12 items-center justify-center rounded-xl border border-brand-green/40 bg-brand-green/15 text-accent-text">
-          <PaseoMark className="h-6 w-6" />
-        </span>
+      <div className="mb-5 flex justify-center">
+        <PaseoMark className="h-8 w-8 text-foreground" />
       </div>
       <SectionOpener
         align="center"
-        eyebrow={t("landing.closingCta.eyebrow")}
         headingId="closing-cta-heading"
         title={t("landing.closingCta.title")}
         description={t("landing.closingCta.description")}
@@ -1311,7 +1317,7 @@ function ClosingCtaSection() {
 const PRIMARY_CTA_CLASS =
   "inline-flex items-center justify-center gap-2 rounded-lg bg-foreground px-4 py-2.5 text-sm font-medium text-background hover:bg-foreground/90 transition-colors";
 const SECONDARY_CTA_CLASS =
-  "inline-flex items-center justify-center gap-2 rounded-lg border border-white/12 px-3 py-2.5 text-sm text-white hover:bg-white/10 transition-colors";
+  "inline-flex items-center justify-center gap-2 rounded-lg border border-hairline-strong px-3 py-2.5 text-sm text-foreground hover:bg-surface-hover transition-colors";
 
 function DesktopDownloadButton({ platform }: { platform: DesktopPlatform }) {
   const { t } = useTranslation();
@@ -1376,7 +1382,7 @@ function StoreIconLinks() {
 }
 
 const SERVER_INSTALL_FOOTNOTE_COMPONENTS = {
-  code: <span className="font-mono text-white/40" />,
+  code: <span className="font-mono text-muted-foreground" />,
 };
 
 function ServerInstallButton() {
@@ -1384,7 +1390,7 @@ function ServerInstallButton() {
   const trigger = React.useMemo(
     () => (
       <span
-        className="inline-flex items-center justify-center rounded-lg border border-white/12 px-3 py-2.5 text-white hover:bg-white/10 transition-colors"
+        className="inline-flex items-center justify-center rounded-lg border border-hairline-strong px-3 py-2.5 text-foreground hover:bg-surface-hover transition-colors"
         aria-label={t("landing.getStarted.serverInstallLabel")}
       >
         <TerminalIcon className="h-5 w-5" />
@@ -1468,14 +1474,14 @@ function PhoneShowcase() {
           strokeLinecap="round"
           strokeLinejoin="round"
           viewBox="0 0 24 24"
-          className="text-white/20"
+          className="text-extra-muted-foreground"
         >
           <path d="M12 5v14M5 12l7 7 7-7" />
         </svg>
-        <p className="max-w-md text-balance text-center text-lg text-white/80">
+        <p className="max-w-md text-balance text-center text-lg text-foreground/90">
           {t("landing.showcase.heading")}
         </p>
-        <p className="max-w-sm text-balance text-center text-sm text-white/50">
+        <p className="max-w-sm text-balance text-center text-sm text-muted-foreground">
           {t("landing.showcase.subheading")}
         </p>
       </motion.div>
@@ -1553,20 +1559,20 @@ function TrustStrip() {
   const { t } = useTranslation();
   return (
     <div className="pb-10 md:pb-14">
-      <ul className="flex flex-col items-center justify-center gap-y-2 text-xs text-white/60 sm:flex-row sm:flex-wrap sm:gap-x-4 md:text-sm">
+      <ul className="flex flex-col items-center justify-center gap-y-2 text-xs text-muted-foreground sm:flex-row sm:flex-wrap sm:gap-x-4 md:text-sm">
         <li className="flex items-center gap-x-3 sm:gap-x-4">
           <span>{t("landing.trustStrip.noTelemetry")}</span>
-          <span aria-hidden="true" className="select-none text-white/25">
+          <span aria-hidden="true" className="select-none text-tick">
             ·
           </span>
           <span>{t("landing.trustStrip.e2eeRelay")}</span>
         </li>
-        <li aria-hidden="true" className="hidden select-none text-white/25 sm:block">
+        <li aria-hidden="true" className="hidden select-none text-tick sm:block">
           ·
         </li>
         <li className="flex items-center gap-x-3 sm:gap-x-4">
           <span>{t("landing.trustStrip.openSource")}</span>
-          <span aria-hidden="true" className="select-none text-white/25">
+          <span aria-hidden="true" className="select-none text-tick">
             ·
           </span>
           <span>{t("landing.trustStrip.independent")}</span>
@@ -1584,7 +1590,7 @@ function FAQ() {
       Object.fromEntries(
         Object.entries(FAQ_LINKS).map(([name, href]) => [
           name,
-          <a key={name} href={localize(href)} className="underline hover:text-white/80" />,
+          <a key={name} href={localize(href)} className="underline hover:text-foreground" />,
         ]),
       ),
     [localize],
@@ -1603,7 +1609,7 @@ function FAQ() {
         title={t("landing.faq.title")}
         className="mb-0 self-start"
       />
-      <div className="divide-y divide-white/[0.08] border-y border-white/[0.08]">
+      <div className="divide-y divide-hairline border-y border-hairline">
         {FAQ_ENTRIES.map((entry) => (
           <FAQItem key={entry} question={t(`landing.faq.${entry}Question`)}>
             <Trans i18nKey={`landing.faq.${entry}Answer`} components={links} />

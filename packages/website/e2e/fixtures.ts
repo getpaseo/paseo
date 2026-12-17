@@ -6,10 +6,42 @@ export type { Locator, Page } from "playwright/test";
 /**
  * Waits until the page has hydrated. Server-rendered content shows before that, but it has no
  * click handlers yet, and the router scrolls the window back to the top when it hydrates.
- * The language button stays disabled until the render after that reset.
+ * Wide layouts show the theme toggle, which keeps a generic label until hydration; compact layouts
+ * show the menu button, which stays disabled until then.
  */
 export async function waitForHydration(page: Page) {
-  await expect(page.getByRole("button", { name: /^(Language|语言)/ }).first()).toBeEnabled();
+  await expect(
+    page
+      .getByRole("button", {
+        name: /^(Switch to (light|dark) theme|切换到(浅色|深色)主题|Open navigation menu|打开导航菜单)$/,
+      })
+      .filter({ visible: true })
+      .first(),
+  ).toBeEnabled();
+}
+
+type ClipboardRecord = Window & { __copied?: string };
+
+/**
+ * Records what pages write to the clipboard; call it before navigating. WebKit has no clipboard
+ * permission to grant, so the real clipboard cannot be read back.
+ */
+export async function recordClipboard(page: Page) {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: (text: string) => {
+          (window as ClipboardRecord).__copied = text;
+          return Promise.resolve();
+        },
+      },
+    });
+  });
+}
+
+export function copiedText(page: Page) {
+  return page.evaluate(() => (window as ClipboardRecord).__copied);
 }
 
 export const test = base.extend({

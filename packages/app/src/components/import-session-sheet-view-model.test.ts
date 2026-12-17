@@ -349,27 +349,44 @@ describe("resolveImportTarget", () => {
     ).toEqual({ workspaceId: "ws-1", crossWorkspace: false });
   });
 
-  it("keeps the current workspace for a Show-all row in that workspace's directory", () => {
+  it.each([
+    ["/repo/paseo/", "/repo/paseo"],
+    ["C:\\Work\\repo", "C:\\Work\\Repo"],
+    ["c:/Work/Repo", "C:\\Work\\Repo\\"],
+    ["C:\\", "c:/"],
+    ["\\\\?\\C:\\Work\\Repo", "C:/work/repo"],
+    ["\\\\server\\share\\Repo", "//SERVER/share/repo/"],
+  ])("keeps the workspace after Show all for %s and %s", (entryCwd, workspaceCwd) => {
     expect(
       resolveImportTarget({
-        entryCwd: "/repo/paseo/",
-        workspaceCwd: "/repo/paseo",
+        entryCwd,
+        workspaceCwd,
         workspaceId: "ws-1",
         isScopedListing: false,
       }),
     ).toEqual({ workspaceId: "ws-1", crossWorkspace: false });
   });
 
-  it("drops the workspace for a Show-all row from another directory, which the daemon rejects", () => {
-    expect(
-      resolveImportTarget({
-        entryCwd: "/repo/other",
-        workspaceCwd: "/repo/paseo",
-        workspaceId: "ws-1",
-        isScopedListing: false,
-      }),
-    ).toEqual({ crossWorkspace: true });
-  });
+  it.each([
+    ["/repo/other", "/repo/paseo"],
+    ["/work/Repo", "/work/repo"],
+    ["D:/work/repo", "C:\\Work\\Repo"],
+    ["C:\\Work\\Repo\\.dev\\worktrees\\Zebra", "C:\\Work\\Repo"],
+    ["C:/work/repo-other", "C:\\Work\\Repo"],
+    ["\\\\server\\other\\Repo", "\\\\server\\share\\Repo"],
+  ])(
+    "drops the workspace after Show all for distinct paths %s and %s",
+    (entryCwd, workspaceCwd) => {
+      expect(
+        resolveImportTarget({
+          entryCwd,
+          workspaceCwd,
+          workspaceId: "ws-1",
+          isScopedListing: false,
+        }),
+      ).toEqual({ crossWorkspace: true });
+    },
+  );
 
   it("asks for a new workspace when the sheet was opened to create one", () => {
     expect(

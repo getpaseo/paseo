@@ -62,6 +62,7 @@ function makeSnapshot(host: HostProfile): HostRuntimeSnapshot {
     agentDirectoryStatus: "ready",
     agentDirectoryError: null,
     hasEverLoadedAgentDirectory: true,
+    hasEverSettledConnection: true,
     probeByConnectionId: new Map([
       ["direct:secret.example.test:6767", { status: "available", latencyMs: 42 }],
       ["relay:relay.secret.test:443", { status: "available", latencyMs: 8 }],
@@ -139,6 +140,7 @@ describe("app diagnostics report", () => {
         agentDirectoryStatus: "ready",
         agentDirectoryError: null,
         hasEverLoadedAgentDirectory: true,
+        hasEverSettledConnection: true,
         probeByConnectionId: new Map(),
         clientGeneration: 1,
         connectionEpoch: 1,

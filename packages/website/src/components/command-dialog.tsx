@@ -63,22 +63,25 @@ export function CommandDialog({
               animate={OVERLAY_ANIMATE}
               exit={OVERLAY_EXIT}
               transition={OVERLAY_TRANSITION}
-              className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm"
+              className="fixed inset-0 z-40 bg-overlay-backdrop backdrop-blur-sm"
               onClick={handleClose}
             />
             <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label={title}
               initial={PANEL_INITIAL}
               animate={PANEL_ANIMATE}
               exit={PANEL_EXIT}
               transition={PANEL_TRANSITION}
-              className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 w-full max-w-md rounded-xl border border-white/20 bg-background p-6 space-y-4"
+              className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 w-full max-w-md rounded-xl border border-hairline-strong bg-popover p-6 space-y-4 shadow-[0_24px_64px_-16px_var(--color-popover-shadow)]"
             >
               <div className="space-y-2">
-                <p className="text-base font-medium text-white">{title}</p>
+                <p className="text-base font-medium text-foreground">{title}</p>
                 {description && <p className="text-sm text-muted-foreground">{description}</p>}
               </div>
               <CodeBlock>{command}</CodeBlock>
-              {footnote && <p className="text-xs text-white/30">{footnote}</p>}
+              {footnote && <p className="text-xs text-extra-muted-foreground">{footnote}</p>}
             </motion.div>
           </>
         )}

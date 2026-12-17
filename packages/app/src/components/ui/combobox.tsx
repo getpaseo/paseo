@@ -5,6 +5,7 @@ import { Modal } from "@/components/ui/modal";
 import {
   createContext,
   createElement,
+  Fragment,
   useCallback,
   useContext,
   useEffect,
@@ -76,6 +77,7 @@ import { scrollActiveOptionIntoView } from "@/components/ui/scroll-active-option
 import { getOverlayRoot, OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import { density, densityIconBox } from "@/styles/density";
 import { DensityIcon } from "@/components/ui/density-icon";
+import { MenuSeparator } from "@/components/ui/menu/menu-item";
 import { buildDesktopFrameStyle } from "./combobox-frame-style";
 
 export { buildDesktopFrameStyle } from "./combobox-frame-style";
@@ -309,6 +311,24 @@ export interface ComboboxItemProps {
   testID?: string;
 }
 
+/**
+ * A button beside an option row's own pressable. Enter on it presses the button instead of choosing
+ * the active option, and focusing it leaves the active option where it was.
+ */
+export function ComboboxTrailingAction({
+  style,
+  children,
+}: {
+  style?: StyleProp<ViewStyle>;
+  children: ReactNode;
+}): ReactElement {
+  return (
+    <View style={style} dataSet={TRAILING_ACTION_DATASET}>
+      {children}
+    </View>
+  );
+}
+
 export function ComboboxItem({
   label,
   labelPrefix,
@@ -445,9 +465,9 @@ export function ComboboxItem({
       >
         {content}
       </Pressable>
-      <View style={styles.comboboxItemActionSlot} dataSet={TRAILING_ACTION_DATASET}>
+      <ComboboxTrailingAction style={styles.comboboxItemActionSlot}>
         {trailingAction}
-      </View>
+      </ComboboxTrailingAction>
     </View>
   );
 }
@@ -548,17 +568,22 @@ function OptionsList({
   return (
     <>
       {options.map((opt, index) => (
-        <OptionRow
-          key={opt.id}
-          index={index}
-          option={opt}
-          selected={opt.id === value}
-          active={index === activeIndex}
-          onSelect={onSelect}
-          renderOption={renderOption}
-          optionIdPrefix={optionIdPrefix}
-          rowTabIndex={rowTabIndex}
-        />
+        <Fragment key={opt.id}>
+          {/* Pinned options sit apart from the rest, in either list direction. */}
+          {index > 0 && Boolean(options[index - 1]?.pinned) !== Boolean(opt.pinned) ? (
+            <MenuSeparator testID="combobox-pinned-separator" />
+          ) : null}
+          <OptionRow
+            index={index}
+            option={opt}
+            selected={opt.id === value}
+            active={index === activeIndex}
+            onSelect={onSelect}
+            renderOption={renderOption}
+            optionIdPrefix={optionIdPrefix}
+            rowTabIndex={rowTabIndex}
+          />
+        </Fragment>
       ))}
     </>
   );
@@ -1844,6 +1869,7 @@ export function Combobox({
     const handleFocusIn = (event: FocusEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
+      if (target.closest("[data-combobox-trailing-action]")) return;
       const optionEl = target.closest("[data-combobox-option-index]");
       if (!optionEl) return;
       const nextIndex = Number.parseInt(
@@ -2224,7 +2250,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.borderAccent,
     ...theme.shadow.md,
     maxHeight: 400,
     overflow: "hidden",

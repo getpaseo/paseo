@@ -1,11 +1,21 @@
-import { memo, useMemo } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { ScrollView, StyleSheet, Text, View, type TextStyle, type ViewStyle } from "react-native";
+import {
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type TextStyle,
+  type ViewStyle,
+} from "react-native";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import { lineNumberGutterWidth } from "@/components/code-insets";
 import { buildUnifiedDiffLines } from "@/utils/diff-layout";
 import { compactHighlightTokens, formatDiffContentText } from "@/utils/diff-rendering";
 import { DocumentFileHeader } from "./document-file-header";
+import { horizontalOffsetForPath, retainHorizontalOffsetsForPaths } from "./horizontal-offsets";
 import type { DiffPalette, DiffSurfaceProps } from "./types";
 
 // GPUI has no Skia canvas, so this surface lays each diff line out with plain React Native
@@ -32,7 +42,13 @@ const MONOSPACE = "monospace";
 const CODE_PADDING = 8;
 
 export function DiffSurface(props: DiffSurfaceProps) {
-  const { displayPreferences, palette } = props;
+  const { displayPreferences, palette, scrollStateRef } = props;
+  const scrollRef = useRef<ScrollView>(null);
+  const pendingScrollRestoreRef = useRef<number | null>(
+    scrollStateRef && scrollStateRef.current.verticalOffset > 0
+      ? scrollStateRef.current.verticalOffset
+      : null,
+  );
   const code = useMemo<CodeStyle>(
     () => ({
       fontFamily: displayPreferences.monoFontFamily.trim() || MONOSPACE,
@@ -45,10 +61,47 @@ export function DiffSurface(props: DiffSurfaceProps) {
     () => ({ paddingBottom: props.contentInsetBottom ?? 0 }),
     [props.contentInsetBottom],
   );
+  useLayoutEffect(() => {
+    if (!scrollStateRef) return;
+    scrollStateRef.current.horizontalOffsets = retainHorizontalOffsetsForPaths(
+      scrollStateRef.current.horizontalOffsets,
+      props.files.map((file) => file.path),
+    );
+  }, [props.files, scrollStateRef]);
+  const handleScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (scrollStateRef) {
+        scrollStateRef.current.verticalOffset = event.nativeEvent.contentOffset.y;
+      }
+    },
+    [scrollStateRef],
+  );
+  const handleHorizontalScroll = useCallback(
+    (path: string, offset: number) => {
+      if (!scrollStateRef) return;
+      scrollStateRef.current.horizontalOffsets = {
+        ...scrollStateRef.current.horizontalOffsets,
+        [path]: offset,
+      };
+    },
+    [scrollStateRef],
+  );
+  const handleContentSizeChange = useCallback((_width: number, height: number) => {
+    const pendingRestore = pendingScrollRestoreRef.current;
+    if (pendingRestore !== null && height > 0) {
+      pendingScrollRestoreRef.current = null;
+      scrollRef.current?.scrollTo({ y: pendingRestore, animated: false });
+    }
+  }, []);
   return (
     <ScrollView
+      ref={scrollRef}
+      testID="git-diff-scroll"
       style={[styles.fill, { backgroundColor: palette.surface }]}
       contentContainerStyle={contentStyle}
+      onScroll={handleScroll}
+      onContentSizeChange={handleContentSizeChange}
+      scrollEventThrottle={16}
     >
       {props.files.map((file, fileIndex) => (
         <FileSection
@@ -57,6 +110,11 @@ export function DiffSurface(props: DiffSurfaceProps) {
           fileIndex={fileIndex}
           surface={props}
           code={code}
+          initialHorizontalOffset={horizontalOffsetForPath(
+            scrollStateRef?.current.horizontalOffsets ?? {},
+            file.path,
+          )}
+          onHorizontalScroll={handleHorizontalScroll}
         />
       ))}
     </ScrollView>
@@ -68,9 +126,18 @@ interface FileSectionProps {
   fileIndex: number;
   surface: DiffSurfaceProps;
   code: CodeStyle;
+  initialHorizontalOffset: number;
+  onHorizontalScroll: (path: string, offset: number) => void;
 }
 
-function FileSection({ file, fileIndex, surface, code }: FileSectionProps) {
+function FileSection({
+  file,
+  fileIndex,
+  surface,
+  code,
+  initialHorizontalOffset,
+  onHorizontalScroll,
+}: FileSectionProps) {
   const isCollapsed = surface.collapsedFilePaths.has(file.path);
   const section = useMemo(
     () => ({ file, fileIndex, path: file.path, isCollapsed }),
@@ -88,9 +155,12 @@ function FileSection({ file, fileIndex, surface, code }: FileSectionProps) {
       {isCollapsed ? null : (
         <FileBody
           file={file}
+          fileIndex={fileIndex}
           wrapLines={surface.displayPreferences.wrapLines}
           palette={surface.palette}
           code={code}
+          initialHorizontalOffset={initialHorizontalOffset}
+          onHorizontalScroll={onHorizontalScroll}
         />
       )}
     </View>
@@ -99,12 +169,23 @@ function FileSection({ file, fileIndex, surface, code }: FileSectionProps) {
 
 interface FileBodyProps {
   file: ParsedDiffFile;
+  fileIndex: number;
   wrapLines: boolean;
   palette: DiffPalette;
   code: CodeStyle;
+  initialHorizontalOffset: number;
+  onHorizontalScroll: (path: string, offset: number) => void;
 }
 
-const FileBody = memo(function FileBody({ file, wrapLines, palette, code }: FileBodyProps) {
+const FileBody = memo(function FileBody({
+  file,
+  fileIndex,
+  wrapLines,
+  palette,
+  code,
+  initialHorizontalOffset,
+  onHorizontalScroll,
+}: FileBodyProps) {
   const { t } = useTranslation();
   const bodyStyle = useMemo<ViewStyle>(
     () => ({ borderTopWidth: StyleSheet.hairlineWidth, borderColor: palette.border }),
@@ -145,11 +226,63 @@ const FileBody = memo(function FileBody({ file, wrapLines, palette, code }: File
   ));
   if (wrapLines) return <View style={bodyStyle}>{lines}</View>;
   return (
-    <ScrollView horizontal style={bodyStyle} contentContainerStyle={styles.unwrappedContent}>
-      <View style={styles.unwrappedRows}>{lines}</View>
-    </ScrollView>
+    <UnwrappedFileScroll
+      fileIndex={fileIndex}
+      path={file.path}
+      bodyStyle={bodyStyle}
+      initialOffset={initialHorizontalOffset}
+      onScrollOffset={onHorizontalScroll}
+    >
+      {lines}
+    </UnwrappedFileScroll>
   );
 });
+
+function UnwrappedFileScroll({
+  fileIndex,
+  path,
+  bodyStyle,
+  initialOffset,
+  onScrollOffset,
+  children,
+}: {
+  fileIndex: number;
+  path: string;
+  bodyStyle: ViewStyle;
+  initialOffset: number;
+  onScrollOffset: (path: string, offset: number) => void;
+  children: React.ReactNode;
+}) {
+  const scrollRef = useRef<ScrollView>(null);
+  const pendingRestoreRef = useRef<number | null>(initialOffset > 0 ? initialOffset : null);
+  const handleScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      onScrollOffset(path, event.nativeEvent.contentOffset.x);
+    },
+    [onScrollOffset, path],
+  );
+  const handleContentSizeChange = useCallback((width: number) => {
+    const pending = pendingRestoreRef.current;
+    if (pending !== null && width > 0) {
+      pendingRestoreRef.current = null;
+      scrollRef.current?.scrollTo({ x: pending, animated: false });
+    }
+  }, []);
+  return (
+    <ScrollView
+      ref={scrollRef}
+      horizontal
+      testID={`diff-file-${fileIndex}-horizontal-scroll`}
+      style={bodyStyle}
+      contentContainerStyle={styles.unwrappedContent}
+      onScroll={handleScroll}
+      onContentSizeChange={handleContentSizeChange}
+      scrollEventThrottle={16}
+    >
+      <View style={styles.unwrappedRows}>{children}</View>
+    </ScrollView>
+  );
+}
 
 function bodyRows(file: ParsedDiffFile): Array<{ key: string; cell: LineCell }> {
   return buildUnifiedDiffLines(file).map((entry) => ({

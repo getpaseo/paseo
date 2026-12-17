@@ -3,7 +3,7 @@ title: Build a provider plugin
 description: Add a coding agent to Paseo directly or adapt an ACP agent.
 nav: Provider plugins
 order: 46
-category: Plugins
+category: Guides
 ---
 
 # Build a provider plugin
@@ -214,6 +214,11 @@ A cancel can arrive after the request finished. Ignore a `requestId` you no long
 `session.open` contains the complete launch configuration: working directory, environment, system
 prompt, MCP servers, tool policy, model, mode, `providerOptions`, and persistence
 preference.
+
+`config.toolPolicy` lists MCP tools to approve without prompting. Paseo sends it only to a
+connection that supports `permission.tool_policy`. Add that capability if your agent blocks tools
+without asking. Otherwise leave it out: Paseo answers your permission requests from the policy
+itself. Set `mcp` on a permission request for an MCP tool so the policy can match it.
 
 For persisted host-scoped plugin settings, use the handle returned by `server.registerSettings()`.
 Read it in catalog and session callbacks, and subscribe when the provider keeps in-memory
@@ -776,6 +781,14 @@ early update, read it from `context.previous`, the call as Paseo last presented 
 [Hermes terminal transformer](https://github.com/getpaseo/paseo/blob/main/plugins/hermes-provider/server/terminal-command.ts)
 keeps the command from Hermes's first update this way.
 
+Use `toolCallTimeline` when an agent represents a non-tool timeline concept, such as a task
+checklist, as an ACP tool call. It runs after all `toolCall` rewrites, and the first transformer
+that returns a non-`undefined` result wins (including `{ items: [] }`). Return `{ items }` with
+canonical `ProviderTimelineItem` entries to replace the tool row, `{ items: [] }` to suppress an
+intermediate update without emitting anything, or `undefined` to keep the standard tool card. The
+[Antigravity tool transformer](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/tool-calls.ts)
+maps `update_steps` calls into `todo` items this way.
+
 Use `sessionOpen` when an ACP agent needs extension metadata on `session/new` or `session/load`.
 The hook receives the system prompt and the agent capabilities' `_meta` from `initialize`.
 Return `metadata` to add fields to the session request's `_meta`.
@@ -830,6 +843,14 @@ and does not keep the turn open.
 Set `acpOptions.perModelThinkingOptions` for an agent that lists `thought_level` choices only for
 the selected model. Catalog discovery selects each model in turn and gives it the thinking options
 the agent lists for it. A model without a `thought_level` option gets no thinking picker.
+
+Use `createSessionObserver` on an `AcpTransformer` to publish provider subsessions (`session.subsession`)
+or companion timeline updates alongside an ACP session. Paseo advertises `session.subsession` when a
+transformer implements this hook, passes the Paseo session ID, native ACP session ID, launch and
+wrap configuration, history mode (`replay` only when an existing native session was loaded), and
+`emit`, and calls `onToolCall`, `onTurnEnd`, `onReady` (awaited after any history replay settles
+and before `session.ready`), and `onClose`. Observer hook errors are isolated and logged so they
+never affect the parent session.
 
 ## Test and publish
 

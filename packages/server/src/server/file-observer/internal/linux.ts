@@ -7,6 +7,7 @@ import { isMissingPathError, toError } from "./paths.js";
 import { createScanSliceBudget, type ScanSliceBudget } from "./scan-slice.js";
 
 const MAX_WATCHED_DIRECTORIES = 5_000;
+const MAX_CONCURRENT_DIRECTORY_SCANS = 16;
 const RECONCILIATION_DELAY_MS = 50;
 // fs.stat runs on the libuv threadpool, which is four threads and shared by the
 // whole daemon. One stat per native event pins it and unrelated filesystem work
@@ -65,12 +66,19 @@ type WatchDirectory = (
 
 const watchDirectory: WatchDirectory = (directory, listener) => watch(directory, listener);
 
+export interface LinuxBackendOptions {
+  stat?: typeof stat;
+  readdir?: typeof readdir;
+  maxWatchedDirectories?: number;
+}
+
 export function createLinuxBackend(
   host: ObservationHost,
   paths: ObserverPaths,
   observe: WatchDirectory = watchDirectory,
+  options: LinuxBackendOptions = {},
 ): ObservationBackend {
-  return new LinuxBackend(host, paths, observe);
+  return new LinuxBackend(host, paths, observe, options);
 }
 
 class LinuxBackend implements ObservationBackend {
@@ -78,6 +86,9 @@ class LinuxBackend implements ObservationBackend {
   private readonly classifications = new Set<Promise<void>>();
   private readonly classificationQueue: Classification[] = [];
   private readonly pendingScopes = new Set<string>();
+  private readonly statPath: typeof stat;
+  private readonly readDir: typeof readdir;
+  private readonly maxWatchedDirectories: number;
   private reconcileTail: Promise<void> = Promise.resolve();
   private queueDepth = 0;
   private inFlight = false;
@@ -88,7 +99,12 @@ class LinuxBackend implements ObservationBackend {
     private readonly host: ObservationHost,
     private readonly paths: ObserverPaths,
     private readonly observe: WatchDirectory,
-  ) {}
+    options: LinuxBackendOptions = {},
+  ) {
+    this.statPath = options.stat ?? stat;
+    this.readDir = options.readdir ?? readdir;
+    this.maxWatchedDirectories = options.maxWatchedDirectories ?? MAX_WATCHED_DIRECTORIES;
+  }
 
   async start(): Promise<void> {
     const rootIdentity = await this.statDirectoryIdentity(this.host.root);
@@ -154,10 +170,10 @@ class LinuxBackend implements ObservationBackend {
     if (!this.host.isActive() || this.watchers.has(directory) || this.host.isIgnored(directory)) {
       return;
     }
-    if (this.watchers.size >= MAX_WATCHED_DIRECTORIES) {
+    if (this.watchers.size >= this.maxWatchedDirectories) {
       this.host.metrics.directoryLimitFailureCount += 1;
       throw new Error(
-        `Recursive file observation exceeded ${MAX_WATCHED_DIRECTORIES} directories under ${this.host.root}`,
+        `Recursive file observation exceeded ${this.maxWatchedDirectories} directories under ${this.host.root}`,
       );
     }
     const watcher = this.observe(directory, (eventType, filename) => {
@@ -274,7 +290,7 @@ class LinuxBackend implements ObservationBackend {
 
   private async statDirectoryIdentity(directory: string): Promise<DirectoryIdentity | null> {
     try {
-      const stats = await stat(directory, { bigint: true });
+      const stats = await this.statPath(directory, { bigint: true });
       if (!stats.isDirectory()) return null;
       return { dev: stats.dev, ino: stats.ino };
     } catch (error) {
@@ -290,11 +306,12 @@ class LinuxBackend implements ObservationBackend {
   // never left watching a moved-away directory.
   private async ensureDirectoryWatch(
     directory: string,
+    canContinue: () => boolean,
   ): Promise<{ identity: DirectoryIdentity; discovered: boolean } | null> {
     for (let attempt = 0; attempt < MAX_WATCH_ATTACH_ATTEMPTS; attempt += 1) {
-      if (!this.host.isActive() || this.host.isIgnored(directory)) return null;
+      if (!canContinue() || this.host.isIgnored(directory)) return null;
       const before = await this.statDirectoryIdentity(directory);
-      if (!before || !this.host.isActive() || this.host.isIgnored(directory)) return null;
+      if (!before || !canContinue() || this.host.isIgnored(directory)) return null;
       const existing = this.watchers.get(directory);
       if (existing && sameDirectoryIdentity(existing.identity, before)) {
         return { identity: before, discovered: false };
@@ -302,7 +319,7 @@ class LinuxBackend implements ObservationBackend {
       if (existing) this.closeWatcher(directory);
       if (!this.watchSnapshotDirectory(directory, before)) return null;
       const after = await this.statDirectoryIdentity(directory);
-      if (!after || !this.host.isActive() || this.host.isIgnored(directory)) {
+      if (!after || !canContinue() || this.host.isIgnored(directory)) {
         this.closeWatcher(directory);
         return null;
       }
@@ -315,17 +332,20 @@ class LinuxBackend implements ObservationBackend {
     return null;
   }
 
-  private async readDirectoryForScan(directory: string): Promise<{
+  private async readDirectoryForScan(
+    directory: string,
+    canContinue: () => boolean,
+  ): Promise<{
     entries: Dirent[];
     identity: DirectoryIdentity;
     discovered: boolean;
   } | null> {
     // Establish inotify coverage before taking the directory snapshot so files
     // written during readdir() or mid-directory scan yields are never missed.
-    const watched = await this.ensureDirectoryWatch(directory);
+    const watched = await this.ensureDirectoryWatch(directory, canContinue);
     if (!watched) return null;
     try {
-      const entries = await readdir(directory, { withFileTypes: true });
+      const entries = await this.readDir(directory, { withFileTypes: true });
       return { entries, identity: watched.identity, discovered: watched.discovered };
     } catch (error) {
       if (!isMissingPathError(error)) throw error;
@@ -359,24 +379,38 @@ class LinuxBackend implements ObservationBackend {
     const pending = [scope];
     const rescanAttempts = new Map<string, number>();
     const slice = createScanSliceBudget();
-    while (pending.length > 0 && this.host.isActive()) {
-      const directory = pending.pop();
-      if (!directory) continue;
+    const activeWorkers = new Set<Promise<void>>();
+    let hasError = false;
+    let scanError: unknown = null;
+    const canContinue = () => !hasError && this.host.isActive();
+
+    const recordError = (error: unknown) => {
+      if (!hasError) {
+        hasError = true;
+        scanError = error;
+      }
+    };
+
+    let resolveDone!: () => void;
+    const done = new Promise<void>((finish) => {
+      resolveDone = finish;
+    });
+
+    const processDirectory = async (directory: string): Promise<void> => {
+      if (!canContinue()) return;
       if (this.host.isIgnored(directory)) {
         directories.delete(directory);
-        continue;
+        return;
       }
-      const scanned = await this.readDirectoryForScan(directory);
+      const scanned = await this.readDirectoryForScan(directory, canContinue);
       if (!scanned) {
-        directories.delete(directory);
-        continue;
+        if (canContinue()) directories.delete(directory);
+        return;
       }
-      if (!this.host.isActive()) {
-        return { directories, filesDiscoveredBeforeCoverage };
-      }
+      if (!canContinue()) return;
       if (this.host.isIgnored(directory)) {
         directories.delete(directory);
-        continue;
+        return;
       }
       const outcome = await this.scanDirectoryEntries({
         directory,
@@ -388,9 +422,10 @@ class LinuxBackend implements ObservationBackend {
         filesDiscoveredBeforeCoverage,
         pending,
         slice,
+        canContinue,
       });
-      if (outcome === "aborted") {
-        return { directories, filesDiscoveredBeforeCoverage };
+      if (outcome === "aborted" || !canContinue()) {
+        return;
       }
       if (outcome === "replaced") {
         const retries = (rescanAttempts.get(directory) ?? 0) + 1;
@@ -401,12 +436,38 @@ class LinuxBackend implements ObservationBackend {
           directories.delete(directory);
           this.requestReconcile(directory);
         }
-        continue;
+        return;
       }
       if (slice.isExpired()) {
+        pump();
         await slice.yield();
       }
-    }
+    };
+
+    const pump = () => {
+      while (
+        canContinue() &&
+        pending.length > 0 &&
+        activeWorkers.size < MAX_CONCURRENT_DIRECTORY_SCANS
+      ) {
+        const directory = pending.pop();
+        if (!directory) break;
+        const worker = processDirectory(directory)
+          .catch(recordError)
+          .finally(() => {
+            activeWorkers.delete(worker);
+            pump();
+          });
+        activeWorkers.add(worker);
+      }
+      if (activeWorkers.size === 0 && (pending.length === 0 || !canContinue())) {
+        resolveDone();
+      }
+    };
+
+    pump();
+    await done;
+    if (hasError) throw scanError;
     return { directories, filesDiscoveredBeforeCoverage };
   }
 
@@ -420,6 +481,7 @@ class LinuxBackend implements ObservationBackend {
     filesDiscoveredBeforeCoverage: Set<string>;
     pending: string[];
     slice: ScanSliceBudget;
+    canContinue: () => boolean;
   }): Promise<DirectoryScanOutcome> {
     const {
       directory,
@@ -431,13 +493,14 @@ class LinuxBackend implements ObservationBackend {
       filesDiscoveredBeforeCoverage,
       pending,
       slice,
+      canContinue,
     } = input;
     const childDirectories: string[] = [];
     const childFiles: string[] = [];
     for (const entry of entries) {
       if (slice.shouldYield()) {
         await slice.yield();
-        if (!this.host.isActive()) return "aborted";
+        if (!canContinue()) return "aborted";
         if (this.host.isIgnored(directory)) {
           directories.delete(directory);
           return "ignored";
@@ -446,16 +509,17 @@ class LinuxBackend implements ObservationBackend {
           return "replaced";
         }
       }
+      if (!canContinue()) return "aborted";
       const child = resolve(directory, entry.name);
       if (this.host.isIgnoredRoot(child)) continue;
       if (!entry.isDirectory()) {
         if (collectDiscoveredFiles) childFiles.push(child);
         continue;
       }
-      if (directories.size + childDirectories.length + 1 > MAX_WATCHED_DIRECTORIES) {
+      if (directories.size + childDirectories.length + 1 > this.maxWatchedDirectories) {
         this.host.metrics.directoryLimitFailureCount += 1;
         throw new Error(
-          `Recursive file observation exceeded ${MAX_WATCHED_DIRECTORIES} directories under ${this.host.root}`,
+          `Recursive file observation exceeded ${this.maxWatchedDirectories} directories under ${this.host.root}`,
         );
       }
       childDirectories.push(child);
@@ -463,9 +527,16 @@ class LinuxBackend implements ObservationBackend {
     if (!(await this.isDirectoryIdentityCurrent(directory, identity, discovered))) {
       return "replaced";
     }
-    if (!this.host.isActive()) return "aborted";
+    if (!canContinue()) return "aborted";
     for (const file of childFiles) filesDiscoveredBeforeCoverage.add(file);
     for (const child of childDirectories) {
+      if (directories.has(child)) continue;
+      if (directories.size >= this.maxWatchedDirectories) {
+        this.host.metrics.directoryLimitFailureCount += 1;
+        throw new Error(
+          `Recursive file observation exceeded ${this.maxWatchedDirectories} directories under ${this.host.root}`,
+        );
+      }
       directories.add(child);
       pending.push(child);
     }
@@ -525,7 +596,7 @@ class LinuxBackend implements ObservationBackend {
 
   private async classifyPath({ path, directory }: Classification): Promise<void> {
     try {
-      await stat(path);
+      await this.statPath(path);
     } catch (error) {
       if (!isMissingPathError(error)) throw error;
       if (!(await this.isOwnDeletion({ path, directory }))) this.host.queueEvent("delete", path);
@@ -541,7 +612,7 @@ class LinuxBackend implements ObservationBackend {
   private async isOwnDeletion({ path, directory }: Classification): Promise<boolean> {
     if (path !== resolve(directory, basename(directory))) return false;
     try {
-      await stat(directory);
+      await this.statPath(directory);
       return false;
     } catch (error) {
       if (isMissingPathError(error)) return true;

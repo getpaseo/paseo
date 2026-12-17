@@ -1,5 +1,5 @@
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
-import { useAddHost } from "@/hosts/add-host";
+import { useOpenAddHost } from "@/hosts/add-host";
 import { Modal } from "@/components/ui/modal";
 import { createElement, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
@@ -24,7 +24,9 @@ type HostChoiceHandler = (serverId: string) => void | Promise<void>;
 export interface ChooseHostInput {
   title?: string;
   filter?: HostFilter;
+  requireExplicitChoice?: boolean;
   onChooseHost: HostChoiceHandler;
+  onDismiss?: () => void;
   onNoHosts?: () => void;
 }
 
@@ -33,6 +35,7 @@ interface HostChoiceRequest {
   title: string;
   serverIds: string[];
   onChooseHost: HostChoiceHandler;
+  onDismiss?: () => void;
 }
 
 interface HostChooserState {
@@ -61,7 +64,7 @@ function matchesHostQuery(host: HostProfile, query: string): boolean {
 }
 
 export function useHostChooser() {
-  const addHost = useAddHost();
+  const openAddHost = useOpenAddHost();
   const hosts = useHosts();
   const localServerId = useLocalDaemonServerId();
   const open = useHostChooserStore((state) => state.open);
@@ -73,11 +76,15 @@ export function useHostChooser() {
       );
 
       if (availableHosts.length === 0) {
-        (input.onNoHosts ?? addHost)();
+        if (input.onNoHosts) {
+          input.onNoHosts();
+        } else {
+          openAddHost({ onDismiss: input.onDismiss });
+        }
         return false;
       }
 
-      if (availableHosts.length === 1) {
+      if (availableHosts.length === 1 && !input.requireExplicitChoice) {
         void input.onChooseHost(availableHosts[0].serverId);
         return true;
       }
@@ -86,10 +93,11 @@ export function useHostChooser() {
         title: input.title ?? "Choose host",
         serverIds: availableHosts.map((host) => host.serverId),
         onChooseHost: input.onChooseHost,
+        onDismiss: input.onDismiss,
       });
       return true;
     },
-    [hosts, localServerId, open, addHost],
+    [hosts, localServerId, open, openAddHost],
   );
 }
 
@@ -202,6 +210,12 @@ export function HostChooserModal() {
     setActiveIndex(0);
   }, []);
 
+  const dismiss = useCallback(() => {
+    const currentRequest = request;
+    close();
+    currentRequest?.onDismiss?.();
+  }, [close, request]);
+
   const chooseHost = useCallback(
     (serverId: string) => {
       const currentRequest = request;
@@ -225,7 +239,7 @@ export function HostChooserModal() {
 
       if (event.key === "Escape") {
         event.preventDefault();
-        close();
+        dismiss();
         return true;
       }
 
@@ -251,7 +265,7 @@ export function HostChooserModal() {
       setActiveIndex(next);
       return true;
     },
-    [activeOptionIndex, chooseHost, close, options],
+    [activeOptionIndex, chooseHost, dismiss, options],
   );
   const overlayHandle = useOverlayRegistration({
     keys: ["Escape", "Enter", "ArrowUp", "ArrowDown"],
@@ -289,10 +303,10 @@ export function HostChooserModal() {
   }
 
   const modal = (
-    <Modal visible transparent animationType="fade" onRequestClose={close} testID="host-chooser">
+    <Modal visible transparent animationType="fade" onRequestClose={dismiss} testID="host-chooser">
       <OverlayLayerProvider layer={modalLayer}>
         <View style={styles.overlay}>
-          <Pressable style={styles.backdrop} onPress={close} />
+          <Pressable style={styles.backdrop} onPress={dismiss} />
           <View ref={overlayHandle.ref} tabIndex={isWeb ? -1 : undefined} style={styles.panel}>
             <View style={styles.header}>
               <Text style={styles.title}>{request.title}</Text>

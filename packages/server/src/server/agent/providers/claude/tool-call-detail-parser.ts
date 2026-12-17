@@ -67,7 +67,7 @@ const ClaudeSpeakToolDetailSchema = z
     } satisfies ToolCallDetail;
   });
 
-const ClaudeToolDetailPass2Schema = z.union([
+const ClaudeToolDetailPass2Schema = z.discriminatedUnion("name", [
   toolDetailBranchByName("Bash", ToolShellInputSchema, ToolShellOutputSchema, toShellToolDetail),
   toolDetailBranchByName("bash", ToolShellInputSchema, ToolShellOutputSchema, toShellToolDetail),
   toolDetailBranchByName("shell", ToolShellInputSchema, ToolShellOutputSchema, toShellToolDetail),
@@ -255,10 +255,15 @@ export function deriveClaudeToolDetail({
     if (detail) return detail;
   }
 
+  const structuredWebSearch =
+    name === "WebSearch" || name === "web_search"
+      ? ToolWebSearchOutputSchema.safeParse(toolUseResult)
+      : undefined;
+
   const pass1 = ClaudeToolEnvelopeSchema.safeParse({
     name,
     input: input ?? null,
-    output: output ?? null,
+    output: structuredWebSearch?.success ? structuredWebSearch.data : (output ?? null),
   });
   if (!pass1.success) {
     return {

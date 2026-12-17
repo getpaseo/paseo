@@ -17,7 +17,11 @@ fn main() {
         env!("RN_GPUI_APP_ID"),
     )
     .js_engine("v8")
-    .dev_menu(true);
+    .dev_menu(true)
+    // On macOS, disable GPUI canvas glyph dilation (matching Electron's
+    // `-webkit-font-smoothing: antialiased`) without modifying `AppleFontSmoothing`
+    // or thinning native AppKit menus; no-op on other platforms.
+    .font_smoothing(false);
     let app_id = config.app_id.clone();
     let config = config.configure_window(move |options| {
         // GPUI window options are public: titlebar, resizability, display,

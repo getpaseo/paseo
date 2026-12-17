@@ -1,6 +1,7 @@
 import type { FetchRecentProviderSessionEntry } from "@getpaseo/client/internal/daemon-client";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import { i18n } from "@/i18n/i18next";
+import { isSameWorkspacePath } from "@/utils/workspace-identity";
 
 export const PER_PROVIDER_LIMIT = 15;
 export const ALL_FILTER_VALUE = "__all__";
@@ -244,8 +245,7 @@ export function resolveImportTarget(input: {
   // workspace's directory with realpaths resolved, which the client cannot do.
   // "Show all" drops that guarantee, so each row is compared by path instead.
   const belongsToWorkspace =
-    input.isScopedListing ||
-    withoutTrailingSlash(input.entryCwd) === withoutTrailingSlash(input.workspaceCwd);
+    input.isScopedListing || isSameWorkspacePath(input.entryCwd, input.workspaceCwd);
   return belongsToWorkspace
     ? { workspaceId: input.workspaceId, crossWorkspace: false }
     : { crossWorkspace: true };

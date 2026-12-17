@@ -1,15 +1,11 @@
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { QueryClient } from "@tanstack/react-query";
 import type { PluginThemeContribution } from "@getpaseo/plugin";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { darkTheme, lightTheme } from "@/styles/theme";
 import { contrastRatio } from "@/utils/color";
-import {
-  buildPluginTheme,
-  collectPluginThemes,
-  parsePluginThemeContribution,
-  rememberPluginThemeHost,
-} from "./themes";
+import { collectPluginThemes, rememberPluginThemeHost, resolveContributedTheme } from "./themes";
+import { buildPluginTheme, parsePluginThemeContribution } from "./themes/palette";
 import { toPluginTheme } from "./theme";
 import type { InstalledPlugin } from "./types";
 
@@ -85,11 +81,12 @@ function installed(serverId: string, themes: PluginThemeContribution[]): Install
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
+    chatFooterItems: [],
   };
 }
 
 describe("toPluginTheme", () => {
-  it("maps the app theme into the plugin color tokens", () => {
+  it("maps the app theme into the plugin color and fontSize tokens", () => {
     expect(toPluginTheme(lightTheme)).toEqual({
       colors: {
         surface0: lightTheme.colors.surface0,
@@ -104,6 +101,46 @@ describe("toPluginTheme", () => {
         statusWarning: lightTheme.colors.statusWarning,
         statusDanger: lightTheme.colors.statusDanger,
       },
+      fontSize: {
+        sm: lightTheme.fontSize.sm,
+        base: lightTheme.fontSize.base,
+        lg: lightTheme.fontSize.lg,
+        xl: lightTheme.fontSize.xl,
+        "2xl": lightTheme.fontSize["2xl"],
+        "3xl": lightTheme.fontSize["3xl"],
+        "4xl": lightTheme.fontSize["4xl"],
+        content: lightTheme.fontSize.content,
+        code: lightTheme.fontSize.code,
+      },
+    });
+  });
+
+  it("preserves scaled interface, content, and code font sizes", () => {
+    const scaled = {
+      ...lightTheme,
+      fontSize: {
+        ...lightTheme.fontSize,
+        sm: 15,
+        base: 18,
+        lg: 21,
+        xl: 23,
+        "2xl": 26,
+        "3xl": 28,
+        "4xl": 33,
+        content: 20,
+        code: 16,
+      },
+    };
+    expect(toPluginTheme(scaled).fontSize).toEqual({
+      sm: 15,
+      base: 18,
+      lg: 21,
+      xl: 23,
+      "2xl": 26,
+      "3xl": 28,
+      "4xl": 33,
+      content: 20,
+      code: 16,
     });
   });
 });
@@ -236,7 +273,7 @@ describe("plugin theme roles", () => {
   ] as const)("accepts and applies %s independently", (input, output) => {
     const contribution = withColors(MOCHA, { [input]: "#123456" });
     const parsed = parsePluginThemeContribution(contribution);
-    const colors = buildPluginTheme(parsed).colors;
+    const colors = buildPluginTheme({ ...contribution, colors: parsed.colors }).colors;
     expect(colors[output]).toBe("#123456");
     expect(() => parsePluginThemeContribution(withColors(MOCHA, { [input]: "no" }))).toThrow();
     const baseline = buildPluginTheme(MOCHA).colors;
@@ -304,17 +341,27 @@ describe("plugin theme roles", () => {
     expect(buildPluginTheme(LATTE).colors.surfaceSidebar).toBe(LATTE.colors.control);
   });
 
-  it("accepts an optional hex `sidebar` and rejects unknown colors", () => {
-    expect(parsePluginThemeContribution(withColors(MOCHA, { sidebar: "#11111b" }))).toMatchObject({
-      colors: { sidebar: "#11111b" },
-    });
-    expect(() => parsePluginThemeContribution(withColors(MOCHA, { sidebar: "darker" }))).toThrow();
-    expect(() =>
-      parsePluginThemeContribution({
+  it("accepts an optional hex `sidebar`, rejects invalid colors, and warns/strips unknown keys", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(parsePluginThemeContribution(withColors(MOCHA, { sidebar: "#11111b" }))).toMatchObject(
+        {
+          colors: { sidebar: "#11111b" },
+        },
+      );
+      expect(() =>
+        parsePluginThemeContribution(withColors(MOCHA, { sidebar: "darker" })),
+      ).toThrow();
+      const parsed = parsePluginThemeContribution({
         ...MOCHA,
+        futureField: "ignored",
         colors: { ...MOCHA.colors, unknownColor: "#000000" },
-      }),
-    ).toThrow();
+      });
+      expect(parsed).toEqual(MOCHA);
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
@@ -372,5 +419,156 @@ describe("collectPluginThemes", () => {
     const withoutHostZ = collectPluginThemes([installed("host-a", [MOCHA])], SUPPORTED);
     expect(withoutHostZ[0]?.serverId).toBe("host-a");
     expect(withoutHostZ[0]?.theme.colors.surface0).toBe("#1e1e2e");
+  });
+
+  it("prefers an explicit preferredHost synchronously over an earlier peer host", () => {
+    const options = collectPluginThemes(
+      [installed("host-a", [MOCHA]), installed("host-z", [MOCHA_FORK])],
+      SUPPORTED,
+      { id: "catppuccin/theme/mocha", serverId: "host-z" },
+    );
+
+    expect(options).toHaveLength(1);
+    expect(options[0]?.serverId).toBe("host-z");
+    expect(options[0]?.theme.colors.surface0).toBe("#11111b");
+  });
+});
+
+const MOCHA_ID = "catppuccin/theme/mocha";
+const STORED_MOCHA = { id: MOCHA_ID, serverId: "host-a", contribution: MOCHA };
+
+describe("resolveContributedTheme", () => {
+  // Plugin themes arrive with a host's plugin catalog, seconds after start on a slow connection.
+  it("keeps the stored theme while its host catalog is loading", () => {
+    expect(
+      resolveContributedTheme({
+        pluginThemeId: MOCHA_ID,
+        options: [],
+        stored: STORED_MOCHA,
+        storedHostReady: false,
+        storedHostRemoved: false,
+      }),
+    ).toEqual({ selected: null, snapshot: STORED_MOCHA });
+  });
+
+  // A disconnected host's plugins are removed until it reconnects and sends its catalog again.
+  it("keeps the stored theme while its host reconnects even when another host is loaded", () => {
+    expect(
+      resolveContributedTheme({
+        pluginThemeId: MOCHA_ID,
+        options: [],
+        stored: STORED_MOCHA,
+        storedHostReady: false,
+        storedHostRemoved: false,
+      }),
+    ).toEqual({ selected: null, snapshot: STORED_MOCHA });
+  });
+
+  it("drops the stored theme once its host catalog reaches ready without it", () => {
+    expect(
+      resolveContributedTheme({
+        pluginThemeId: MOCHA_ID,
+        options: [],
+        stored: STORED_MOCHA,
+        storedHostReady: true,
+        storedHostRemoved: false,
+      }),
+    ).toEqual({ selected: null, snapshot: null });
+  });
+
+  it("drops the stored theme once the hydrated host list no longer includes its host", () => {
+    expect(
+      resolveContributedTheme({
+        pluginThemeId: MOCHA_ID,
+        options: [],
+        stored: STORED_MOCHA,
+        storedHostReady: false,
+        storedHostRemoved: true,
+      }),
+    ).toEqual({ selected: null, snapshot: null });
+  });
+
+  it("drops a stored theme that belongs to another selection", () => {
+    expect(
+      resolveContributedTheme({
+        pluginThemeId: "catppuccin/theme/latte",
+        options: [],
+        stored: STORED_MOCHA,
+        storedHostReady: false,
+        storedHostRemoved: false,
+      }),
+    ).toEqual({ selected: null, snapshot: null });
+  });
+
+  it("selects the live theme and keeps a stored snapshot that matches it", () => {
+    const options = collectPluginThemes([installed("host-a", [MOCHA])], new Set(["host-a"]));
+    const stored = structuredClone(STORED_MOCHA);
+
+    const resolved = resolveContributedTheme({
+      pluginThemeId: MOCHA_ID,
+      options,
+      stored,
+      storedHostReady: true,
+      storedHostRemoved: false,
+    });
+
+    expect(resolved.selected).toBe(options[0]);
+    expect(resolved.snapshot).toBe(stored);
+  });
+
+  it("replaces the snapshot when the plugin changes the theme's palette", () => {
+    const options = collectPluginThemes([installed("host-a", [MOCHA_FORK])], new Set(["host-a"]));
+
+    const resolved = resolveContributedTheme({
+      pluginThemeId: MOCHA_ID,
+      options,
+      stored: STORED_MOCHA,
+      storedHostReady: true,
+      storedHostRemoved: false,
+    });
+
+    expect(resolved.selected).toBe(options[0]);
+    expect(resolved.snapshot).toEqual({
+      id: MOCHA_ID,
+      serverId: "host-a",
+      contribution: MOCHA_FORK,
+    });
+  });
+
+  // Two hosts can contribute the same theme id with different palettes; the one that answers
+  // first must not repaint the app or overwrite the palette saved from the other.
+  it("keeps the stored palette while its host loads and another host offers the same theme", () => {
+    const options = collectPluginThemes([installed("host-z", [MOCHA_FORK])], SUPPORTED);
+
+    expect(
+      resolveContributedTheme({
+        pluginThemeId: MOCHA_ID,
+        options,
+        stored: STORED_MOCHA,
+        storedHostReady: false,
+        storedHostRemoved: false,
+      }),
+    ).toEqual({ selected: null, snapshot: STORED_MOCHA });
+  });
+
+  // Synchronous host preference ensures the snapshot's host wins even if both hosts loaded before effects run.
+  it("resolves to the stored snapshot's host once both hosts have loaded", () => {
+    const stored = structuredClone(STORED_MOCHA);
+    const options = collectPluginThemes(
+      [installed("host-z", [MOCHA_FORK]), installed("host-a", [MOCHA])],
+      SUPPORTED,
+      stored,
+    );
+
+    const resolved = resolveContributedTheme({
+      pluginThemeId: MOCHA_ID,
+      options,
+      stored,
+      storedHostReady: true,
+      storedHostRemoved: false,
+    });
+
+    expect(resolved.selected?.serverId).toBe("host-a");
+    expect(resolved.snapshot).toBe(stored);
   });
 });

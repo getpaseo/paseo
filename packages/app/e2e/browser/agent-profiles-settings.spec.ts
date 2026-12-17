@@ -353,7 +353,7 @@ test.describe("Agent profiles settings", () => {
 
       await test.step("confirming a two-step Back jump lands directly on the selected destination", async () => {
         await browserHistoryJumpWithConfirm(page, -2, "accept");
-        await expect(page).toHaveURL(/\/open-project/, { timeout: 15_000 });
+        await expect(page).toHaveURL(/\/new(?:\?|$)/, { timeout: 15_000 });
         await expect(page.getByTestId("agent-profile-edit-modal")).toHaveCount(0, {
           timeout: 30_000,
         });

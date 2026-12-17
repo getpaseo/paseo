@@ -11,6 +11,7 @@ import {
   computeGithubNextInterval,
   createGitHubService,
   parseStatusCheckRollup,
+  probeGitHubHost,
   type GitHubCommandRunner,
   type GitHubCommandRunnerOptions,
   type CurrentPullRequestStatus,
@@ -118,6 +119,7 @@ function createFakeGitHubCliFixture(input: {
   remoteUrl: string;
   authStatusSucceeds?: boolean;
   authStatusMode?: "success" | "unauthenticated" | "transient-once";
+  hostLogin?: "yes" | "no" | "unsupported";
 }): FakeGitHubCliFixture {
   const previousPath = process.env.PATH;
   const previousLog = process.env.GH_TEST_LOG;
@@ -139,10 +141,25 @@ function createFakeGitHubCliFixture(input: {
     `#!/bin/sh
 AUTH_STATUS_MODE=${JSON.stringify(authStatusMode)}
 AUTH_STATUS_STATE=${JSON.stringify(authStatusStatePath)}
+HOST_LOGIN=${JSON.stringify(input.hostLogin ?? "yes")}
 printf '%s|%s\\n' "$*" "\${GH_HOST:-}" >> "$GH_TEST_LOG"
 if [ "$1" = "--version" ]; then
   echo "gh version test"
   exit 0
+fi
+if [ "$1" = "auth" ] && [ "$2" = "token" ]; then
+  case "$HOST_LOGIN" in
+    yes)
+      echo "gho_test"
+      exit 0
+      ;;
+    unsupported)
+      echo "unknown flag: --hostname" >&2
+      exit 1
+      ;;
+  esac
+  echo "no oauth token found for $4" >&2
+  exit 1
 fi
 if [ "$1" = "api" ] && [ "$2" = "--hostname" ] && [ "$5" = "user" ]; then
   case "$AUTH_STATUS_MODE" in
@@ -835,6 +852,36 @@ describe("ForgeService", () => {
     expect(computeGithubNextInterval(stableStatus, 2)).toBe(240_000);
     expect(computeGithubNextInterval(stableStatus, 3)).toBe(EXPECTED_GITHUB_ERROR_BACKOFF_CAP_MS);
     expect(computeGithubNextInterval(stableStatus, 4)).toBe(EXPECTED_GITHUB_ERROR_BACKOFF_CAP_MS);
+  });
+
+  it("throws instead of classifying a pull request as same-repository when isCrossRepository is missing", async () => {
+    const withoutProvenance = JSON.parse(pullRequestCheckoutTargetJson());
+    delete withoutProvenance.data.repository.pullRequest.isCrossRepository;
+    const runner = createRunner([repoViewJson(), JSON.stringify(withoutProvenance)]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+    });
+
+    await expect(
+      service.getPullRequestCheckoutTarget?.({ cwd: "/repo", number: 526 }),
+    ).rejects.toThrow();
+  });
+
+  it("throws when isCrossRepository is malformed on a pull request checkout target", async () => {
+    const malformed = JSON.parse(pullRequestCheckoutTargetJson());
+    malformed.data.repository.pullRequest.isCrossRepository = "yes";
+    const runner = createRunner([repoViewJson(), JSON.stringify(malformed)]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+    });
+
+    await expect(
+      service.getPullRequestCheckoutTarget?.({ cwd: "/repo", number: 526 }),
+    ).rejects.toThrow();
   });
 
   it("loads pull request checkout target details through GraphQL", async () => {
@@ -5153,8 +5200,46 @@ describe("ForgeService", () => {
         const log = readFakeGitHubCliLog(fixture.logPath);
         // Only the host probe ran. No repository command reached GitHub.
         expect(log.filter((line) => !line.startsWith("--version|"))).toEqual([
+          "auth token --hostname github.acme.internal|",
           "api --hostname github.acme.internal --silent user|",
         ]);
+      } finally {
+        fixture.dispose();
+      }
+    },
+  );
+
+  it.skipIf(isPlatform("win32"))(
+    "does not treat a host without a gh login as GitHub Enterprise",
+    async () => {
+      vi.useRealTimers();
+      // Some self-hosted servers answer 200 to any path, including an anonymous /api/v3/user.
+      const fixture = createFakeGitHubCliFixture({
+        remoteUrl: "https://git.example.test/team/demo.git",
+        authStatusSucceeds: true,
+        hostLogin: "no",
+      });
+      try {
+        await expect(probeGitHubHost("git.example.test")).resolves.toBe(false);
+        const log = readFakeGitHubCliLog(fixture.logPath);
+        expect(log.some((line) => line.startsWith("api --hostname "))).toBe(false);
+      } finally {
+        fixture.dispose();
+      }
+    },
+  );
+
+  it.skipIf(isPlatform("win32"))(
+    "keeps probing GitHub Enterprise with a gh that has no auth token command",
+    async () => {
+      vi.useRealTimers();
+      const fixture = createFakeGitHubCliFixture({
+        remoteUrl: "https://github.acme.internal/acme/repo.git",
+        authStatusSucceeds: true,
+        hostLogin: "unsupported",
+      });
+      try {
+        await expect(probeGitHubHost("github.acme.internal")).resolves.toBe(true);
       } finally {
         fixture.dispose();
       }
@@ -5296,6 +5381,7 @@ describe("exact GitHub pull request observations", () => {
       comments: empty,
       reviews: empty,
       reviewThreads: empty,
+      timelineItems: { nodes: [] },
     };
     const paged = {
       pullRequest: {
@@ -5356,6 +5442,141 @@ describe("exact GitHub pull request observations", () => {
       vi.useRealTimers();
     }
   });
+
+  async function observePullRequest(fields: Record<string, unknown>) {
+    vi.useFakeTimers();
+    const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+    const runner = createRunner([
+      JSON.stringify({
+        data: {
+          rateLimit: {
+            limit: 5000,
+            remaining: 4900,
+            resetAt: new Date(Date.now() + 100_000).toISOString(),
+          },
+          request0: {
+            pullRequest: {
+              state: "OPEN",
+              headRefOid: "abc",
+              reviewDecision: null,
+              statusCheckRollup: null,
+              comments: empty,
+              reviews: empty,
+              reviewThreads: empty,
+              timelineItems: { nodes: [] },
+              ...fields,
+            },
+          },
+        },
+      }),
+    ]);
+    const service = createGitHubService({ runner: runner.runner, resolveGhPath: async () => "gh" });
+    const snapshots: unknown[] = [];
+    try {
+      service.changeRequests.observe("https://github.com/acme/widgets/pull/41", {
+        async snapshot(value) {
+          snapshots.push(value);
+        },
+        error(error) {
+          throw error;
+        },
+      });
+      await vi.advanceTimersByTimeAsync(25);
+      return snapshots;
+    } finally {
+      service.dispose?.();
+      vi.useRealTimers();
+    }
+  }
+
+  function observeChecks(rollup: { state: string; contexts: unknown[] }) {
+    return observePullRequest({
+      statusCheckRollup: {
+        state: rollup.state,
+        contexts: {
+          nodes: rollup.contexts,
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    });
+  }
+
+  function checkRun(input: { id: string; name: string; conclusion: string; workflowRun: number }) {
+    return {
+      __typename: "CheckRun",
+      id: input.id,
+      name: input.name,
+      status: "COMPLETED",
+      conclusion: input.conclusion,
+      checkSuite: { workflowRun: { databaseId: input.workflowRun } },
+    };
+  }
+
+  it("counts only the latest run of each check, so a superseded cancelled run does not block passing", async () => {
+    const snapshots = await observeChecks({
+      // GitHub's rollup state still counts the superseded cancelled run.
+      state: "FAILURE",
+      contexts: [
+        checkRun({ id: "plan-1", name: "plan", conclusion: "CANCELLED", workflowRun: 1 }),
+        checkRun({ id: "plan-2", name: "plan", conclusion: "SUCCESS", workflowRun: 2 }),
+        checkRun({ id: "build", name: "build", conclusion: "SUCCESS", workflowRun: 1 }),
+      ],
+    });
+
+    expect(snapshots).toEqual([
+      expect.objectContaining({
+        checksState: "passed",
+        checks: [
+          expect.objectContaining({ id: "plan-2", state: "passed" }),
+          expect.objectContaining({ id: "build", state: "passed" }),
+        ],
+      }),
+    ]);
+  });
+
+  it("reports a cancelled run that no newer run replaced as failed", async () => {
+    const snapshots = await observeChecks({
+      state: "FAILURE",
+      contexts: [
+        checkRun({ id: "lint", name: "lint", conclusion: "CANCELLED", workflowRun: 1 }),
+        checkRun({ id: "build", name: "build", conclusion: "SUCCESS", workflowRun: 1 }),
+      ],
+    });
+
+    expect(snapshots).toEqual([
+      expect.objectContaining({
+        checksState: "failed",
+        checks: [
+          expect.objectContaining({ id: "lint", state: "failed" }),
+          expect.objectContaining({ id: "build", state: "passed" }),
+        ],
+      }),
+    ]);
+  });
+
+  it("reports a removal from the merge queue as new activity, except the one for a merge", async () => {
+    const snapshots = await observePullRequest({
+      timelineItems: {
+        nodes: [
+          { id: "RFMQE_1", reason: "failed_checks" },
+          { id: "RFMQE_2", reason: "merged" },
+        ],
+      },
+    });
+
+    expect(snapshots).toEqual([
+      expect.objectContaining({
+        activity: [
+          {
+            id: "RFMQE_1",
+            kind: "merge queue removal",
+            url: "https://github.com/acme/widgets/pull/41",
+            message: "Removed from the merge queue (failed_checks).",
+          },
+        ],
+      }),
+    ]);
+  });
 });
 
 it("batches co-due workspace discovery and exact PR reads with one check rollup", async () => {
@@ -5405,6 +5626,7 @@ it("batches co-due workspace discovery and exact PR reads with one check rollup"
           comments: { nodes: [], pageInfo },
           reviews: { nodes: [], pageInfo },
           reviewThreads: { nodes: [], pageInfo },
+          timelineItems: { nodes: [] },
         },
       },
     }),
@@ -5494,6 +5716,7 @@ it("skips pagination after the last exact observer releases its PR", async () =>
             comments: { nodes: [], pageInfo: { hasNextPage: true, endCursor: "more-comments" } },
             reviews: empty,
             reviewThreads: empty,
+            timelineItems: { nodes: [] },
           },
         },
       }),
@@ -5550,4 +5773,368 @@ it("re-resolves gh and retries when the previously cached executable disappears"
 
   expect(secondResult.featuresEnabled).toBe(true);
   expect(seenExecutablePaths).toEqual(["/first/bin/gh", "/first/bin/gh", "/second/bin/gh"]);
+});
+
+describe("cold-start host auth, repo-view dedup, and active-wave batch coalescing", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("deduplicates and caches isAuthenticated per host across many workspaces and respects invalidate", async () => {
+    let now = 1_000;
+    const calls: Array<{ args: string[]; cwd: string }> = [];
+    const service = createGitHubService({
+      ttlMs: 30_000,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async (cwd) => (cwd.startsWith("/ghe/") ? "ghe.corp.test" : null),
+      now: () => now,
+      runner: async (args, options) => {
+        calls.push({ args, cwd: options.cwd });
+        await Promise.resolve();
+        return { stdout: "", stderr: "" };
+      },
+    });
+
+    // 20 concurrent worktrees on github.com share one auth probe.
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, i) => service.isAuthenticated({ cwd: `/gh/wt-${i}` })),
+    );
+    expect(results).toEqual(Array(20).fill(true));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.args).toEqual(["api", "--hostname", "github.com", "--silent", "user"]);
+
+    // Subsequent call within TTL on another github.com worktree reuses the host cache.
+    await expect(service.isAuthenticated({ cwd: "/gh/wt-99" })).resolves.toBe(true);
+    expect(calls).toHaveLength(1);
+
+    // Different host (GHE) runs its own host-scoped auth probe, also shared across worktrees.
+    await Promise.all([
+      service.isAuthenticated({ cwd: "/ghe/wt-1" }),
+      service.isAuthenticated({ cwd: "/ghe/wt-2" }),
+    ]);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.args).toEqual(["api", "--hostname", "ghe.corp.test", "--silent", "user"]);
+
+    // Invalidating a github.com cwd clears only github.com's cached auth.
+    service.invalidate({ cwd: "/gh/wt-0" });
+    await expect(service.isAuthenticated({ cwd: "/ghe/wt-1" })).resolves.toBe(true);
+    expect(calls).toHaveLength(2);
+    await expect(service.isAuthenticated({ cwd: "/gh/wt-5" })).resolves.toBe(true);
+    expect(calls).toHaveLength(3);
+
+    // Force read re-checks even within TTL.
+    now += 1_000;
+    await expect(
+      service.isAuthenticated({ cwd: "/gh/wt-5", force: true, reason: "recheck" }),
+    ).resolves.toBe(true);
+    expect(calls).toHaveLength(4);
+  });
+
+  it("caches repo views by (host, slug) across worktrees sharing the same repository", async () => {
+    const calls: Array<{ args: string[]; cwd: string }> = [];
+    const forkView = JSON.stringify({
+      owner: { login: "fork-owner" },
+      name: "paseo",
+      parent: { owner: { login: "getpaseo" }, name: "paseo" },
+      defaultBranchRef: { name: "main" },
+    });
+    const service = createGitHubService({
+      ttlMs: 30_000,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveOriginRepository: async () => "fork-owner/paseo",
+      runner: async (args, options) => {
+        calls.push({ args, cwd: options.cwd });
+        await Promise.resolve();
+        return { stdout: forkView, stderr: "" };
+      },
+    });
+
+    const refs = await Promise.all(
+      Array.from({ length: 10 }, (_, i) => service.getReferenceRepository?.({ cwd: `/wt-${i}` })),
+    );
+    expect(refs).toEqual(Array(10).fill("getpaseo/paseo"));
+    expect(calls).toHaveLength(1);
+
+    // A later worktree in the same repo reuses the cached (host, slug) repo view.
+    await expect(service.getReferenceRepository?.({ cwd: "/wt-11" })).resolves.toBe(
+      "getpaseo/paseo",
+    );
+    expect(calls).toHaveLength(1);
+  });
+
+  it("coalesces staggered immediate poll targets arriving during an active host wave into one batched query", async () => {
+    vi.useFakeTimers();
+    let now = 0;
+    let releaseFirstWave!: () => void;
+    const firstWaveGate = new Promise<void>((resolve) => {
+      releaseFirstWave = resolve;
+    });
+    const graphqlQueries: string[] = [];
+
+    const service = createGitHubService({
+      ttlMs: 30_000,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => now,
+      runner: async (args) => {
+        const query = args[3] ?? "";
+        graphqlQueries.push(query);
+        if (graphqlQueries.length === 1) {
+          await firstWaveGate;
+          return {
+            stdout: JSON.stringify({
+              data: {
+                rateLimit: { remaining: 4900, limit: 5000, resetAt: "2026-04-12T01:00:00Z" },
+                t0: {
+                  owner: { login: "acme" },
+                  name: "widgets",
+                  isFork: false,
+                  defaultBranchRef: { name: "main" },
+                  pullRequests: { nodes: [] },
+                },
+              },
+            }),
+            stderr: "",
+          };
+        }
+        const aliases: Record<string, unknown> = {
+          rateLimit: { remaining: 4899, limit: 5000, resetAt: "2026-04-12T01:00:00Z" },
+        };
+        const matches = [...query.matchAll(/\b(t\d+): repository\(/g)];
+        for (const match of matches) {
+          aliases[match[1]!] = {
+            owner: { login: "acme" },
+            name: "widgets",
+            isFork: false,
+            defaultBranchRef: { name: "main" },
+            pullRequests: { nodes: [] },
+          };
+        }
+        return { stdout: JSON.stringify({ data: aliases }), stderr: "" };
+      },
+    });
+
+    // pollRemoteUrl seeds github.com + acme/widgets synchronously so wave 1 launches immediately at t=0.
+    const subs: Array<{ unsubscribe: () => void } | undefined> = [];
+    subs.push(
+      service.retainCurrentPullRequestStatusPoll?.({
+        cwd: "/ws-0",
+        headRef: "feat-0",
+        pollRemoteUrl: "https://github.com/acme/widgets.git",
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(graphqlQueries).toHaveLength(1);
+
+    // While wave 1 is still in flight, retain 10 more targets staggered by 10ms each.
+    for (let i = 1; i <= 10; i += 1) {
+      subs.push(
+        service.retainCurrentPullRequestStatusPoll?.({
+          cwd: `/ws-${i}`,
+          headRef: `feat-${i}`,
+          pollRemoteUrl: "https://github.com/acme/widgets.git",
+        }),
+      );
+      now += 10;
+      await vi.advanceTimersByTimeAsync(10);
+    }
+
+    // Still only 1 query in flight — none of the 10 staggered targets launched separate 1-target waves.
+    expect(graphqlQueries).toHaveLength(1);
+
+    // Release wave 1 — all 10 staggered targets must coalesce into ONE single batched wave (2 queries total, NOT 11).
+    releaseFirstWave();
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.resolve();
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(graphqlQueries).toHaveLength(2);
+    for (let i = 0; i < 10; i += 1) {
+      expect(graphqlQueries[1]).toContain(`t${i}: repository(owner: "acme", name: "widgets")`);
+    }
+
+    for (const sub of subs) sub?.unsubscribe();
+    service.dispose?.();
+  });
+
+  it("scopes bare repo view defaults per clone while sharing explicit repo views across clones", async () => {
+    const repoViewCalls: Array<{ cwd: string; repo: string | null }> = [];
+    const graphqlCalls: Array<{ cwd: string; owner: string; name: string }> = [];
+    const service = createGitHubService({
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => "alice/widgets",
+      resolveOriginRepository: async () => "alice/widgets",
+      runner: async (args, options) => {
+        if (args[0] === "repo" && args[1] === "view") {
+          const explicitRepo = args[2]?.startsWith("--") ? null : (args[2] ?? null);
+          repoViewCalls.push({ cwd: options.cwd, repo: explicitRepo });
+          if (explicitRepo) {
+            return {
+              stdout: JSON.stringify({
+                name: "widgets",
+                owner: { login: "alice" },
+                parent: { name: "widgets", owner: { login: "upstream" } },
+              }),
+              stderr: "",
+            };
+          }
+          // Clone A has gh default set to upstream/widgets; clone B has gh default set to alice/widgets.
+          const owner = options.cwd === "/clone-a" ? "upstream" : "alice";
+          return {
+            stdout: JSON.stringify({ name: "widgets", owner: { login: owner } }),
+            stderr: "",
+          };
+        }
+        if (args[0] === "api" && args[1] === "graphql") {
+          const ownerArg = args.find((arg) => arg.startsWith("owner=")) ?? "";
+          const nameArg = args.find((arg) => arg.startsWith("name=")) ?? "";
+          const owner = ownerArg.slice("owner=".length);
+          const name = nameArg.slice("name=".length);
+          graphqlCalls.push({ cwd: options.cwd, owner, name });
+          return {
+            stdout: JSON.stringify({
+              data: {
+                repository: {
+                  pullRequest: {
+                    number: 42,
+                    baseRefName: "main",
+                    headRefName: `pr-from-${owner}`,
+                    headRepository: {
+                      name,
+                      url: `https://github.com/${owner}/${name}`,
+                      sshUrl: `git@github.com:${owner}/${name}.git`,
+                      owner: { login: owner },
+                    },
+                    headRepositoryOwner: { login: owner },
+                    isCrossRepository: false,
+                  },
+                },
+              },
+            }),
+            stderr: "",
+          };
+        }
+        return { stdout: "{}", stderr: "" };
+      },
+    });
+
+    // Two clones of the same fork (same origin slug) with different gh repo defaults must not collide.
+    const targetA = await service.getPullRequestCheckoutTarget({ cwd: "/clone-a", number: 42 });
+    const targetB = await service.getPullRequestCheckoutTarget({ cwd: "/clone-b", number: 42 });
+
+    expect(targetA.headOwnerLogin).toBe("upstream");
+    expect(targetB.headOwnerLogin).toBe("alice");
+    expect(graphqlCalls).toEqual([
+      { cwd: "/clone-a", owner: "upstream", name: "widgets" },
+      { cwd: "/clone-b", owner: "alice", name: "widgets" },
+    ]);
+
+    // Explicit repo views (getReferenceRepository) still dedupe across both clones.
+    const refA = await service.getReferenceRepository?.({ cwd: "/clone-a" });
+    const refB = await service.getReferenceRepository?.({ cwd: "/clone-b" });
+    expect(refA).toBe("upstream/widgets");
+    expect(refB).toBe("upstream/widgets");
+    expect(repoViewCalls.filter((call) => call.repo === "alice/widgets")).toHaveLength(1);
+    expect(repoViewCalls.filter((call) => call.repo === null)).toHaveLength(2);
+  });
+
+  it("evicts least-recently-used primary cache, repoView, and per-cwd host/slug entries past their caps", async () => {
+    let hostCalls = 0;
+    let slugCalls = 0;
+    let repoViewCalls = 0;
+    let prViewCalls = 0;
+    const service = createGitHubService({
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+      resolveRepoHost: async () => {
+        hostCalls += 1;
+        return "github.com";
+      },
+      resolveRepoSlug: async () => {
+        slugCalls += 1;
+        return "acme/repo";
+      },
+      resolveOriginRepository: async (cwd) => `acme/${cwd.slice(1)}`,
+      runner: async (args) => {
+        if (args[0] === "repo" && args[1] === "view") {
+          repoViewCalls += 1;
+          return {
+            stdout: JSON.stringify({
+              name: "repo",
+              owner: { login: "acme" },
+              parent: { name: "repo", owner: { login: "upstream" } },
+            }),
+            stderr: "",
+          };
+        }
+        if (args[0] === "pr" && args[1] === "view") {
+          prViewCalls += 1;
+          const prNumber = Number(args[2] ?? prViewCalls);
+          return {
+            stdout: JSON.stringify({
+              number: prNumber,
+              url: `https://github.com/acme/repo/pull/${prNumber}`,
+              title: "PR",
+              state: "OPEN",
+              isDraft: false,
+              baseRefName: "main",
+              headRefName: "feat",
+              body: null,
+              labels: [],
+              updatedAt: "2026-12-01T00:00:00Z",
+              mergedAt: null,
+              statusCheckRollup: [],
+              reviewDecision: null,
+            }),
+            stderr: "",
+          };
+        }
+        return { stdout: "[]", stderr: "" };
+      },
+    });
+
+    // Overflow per-cwd host cache (512) and default repoViewByKey cache (512) + primary cache (1024).
+    const CWD_CAP = 512;
+    const CACHE_CAP = 1024;
+    for (let i = 0; i < CWD_CAP + 4; i++) {
+      await service.getReferenceRepository?.({ cwd: `/repo-${i}` });
+    }
+    expect(hostCalls).toBe(CWD_CAP + 4);
+    expect(repoViewCalls).toBe(CWD_CAP + 4);
+
+    // Most recent cwd stays cached in repoHostByCwd; evicted oldest cwd must re-resolve host.
+    await service.isAuthenticated({ cwd: `/repo-${CWD_CAP + 3}` });
+    expect(hostCalls).toBe(CWD_CAP + 4);
+    await service.isAuthenticated({ cwd: "/repo-0" });
+    expect(hostCalls).toBe(CWD_CAP + 5);
+
+    // Overflow primary response cache past 1024 entries (which also evicts earlier getReferenceRepository entries).
+    for (let i = 0; i < CACHE_CAP + 4; i++) {
+      await service.getPullRequest({
+        cwd: `/repo-${i % 10}`,
+        number: i + 1,
+      });
+    }
+    const callsAfterFill = prViewCalls;
+    // Most recent PR stays cached.
+    await service.getPullRequest({
+      cwd: `/repo-${(CACHE_CAP + 3) % 10}`,
+      number: CACHE_CAP + 4,
+    });
+    expect(prViewCalls).toBe(callsAfterFill);
+
+    // Oldest PR was evicted and must re-query.
+    await service.getPullRequest({
+      cwd: "/repo-0",
+      number: 1,
+    });
+    expect(prViewCalls).toBe(callsAfterFill + 1);
+
+    // Evicted repoViewByKey entry for /repo-1 must re-query repo view.
+    await service.getReferenceRepository?.({ cwd: "/repo-1" });
+    expect(repoViewCalls).toBe(CWD_CAP + 5);
+    expect(slugCalls).toBe(0);
+  });
 });
