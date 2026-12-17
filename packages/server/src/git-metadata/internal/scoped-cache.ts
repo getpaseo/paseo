@@ -11,7 +11,8 @@ export interface ScopedCacheEntry {
   readonly worktreeRoot: string;
 }
 
-export interface InFlightWorktreeEntry {
+export interface InFlightWorktreeEntry<T = unknown> {
+  readonly promise: Promise<T>;
   readonly worktreeRoot: string;
   readonly gitDir: string;
 }
@@ -40,12 +41,48 @@ export function withOptionalManagedCeiling(
   return paseoHome ? withManagedGitDiscoveryCeiling(runGit, paseoHome) : runGit;
 }
 
-export function evictRepoCacheEntries<V extends ScopedCacheEntry, TInFlight>(
-  commonDir: string,
-  entries: BoundedLruCache<V>,
-  repoInFlight: Map<string, TInFlight>,
-  worktreeInFlight: Map<string, InFlightWorktreeEntry>,
-): string {
+export function registerScopedInFlight<T>(input: {
+  readonly repoKey: string;
+  readonly worktreeKey: string;
+  readonly worktreeRoot: string;
+  readonly gitDir: string;
+  readonly registerShared: boolean;
+  readonly repoInFlight: Map<string, Promise<T>>;
+  readonly worktreeInFlight: Map<string, InFlightWorktreeEntry<T>>;
+  readonly run: () => Promise<T>;
+}): Promise<T> {
+  const {
+    repoKey,
+    worktreeKey,
+    worktreeRoot,
+    gitDir,
+    registerShared,
+    repoInFlight,
+    worktreeInFlight,
+    run,
+  } = input;
+  const promise = run().finally(() => {
+    if (worktreeInFlight.get(worktreeKey)?.promise === promise) {
+      worktreeInFlight.delete(worktreeKey);
+    }
+    if (registerShared && repoInFlight.get(repoKey) === promise) {
+      repoInFlight.delete(repoKey);
+    }
+  });
+  worktreeInFlight.set(worktreeKey, { promise, worktreeRoot, gitDir });
+  if (registerShared) {
+    repoInFlight.set(repoKey, promise);
+  }
+  return promise;
+}
+
+export function evictRepoCacheEntries<V extends ScopedCacheEntry, TInFlight>(input: {
+  readonly commonDir: string;
+  readonly entries: BoundedLruCache<V>;
+  readonly repoInFlight: Map<string, TInFlight>;
+  readonly worktreeInFlight: Map<string, InFlightWorktreeEntry>;
+}): string {
+  const { commonDir, entries, repoInFlight, worktreeInFlight } = input;
   const normalized = resolve(commonDir);
   const repoKey = makeRepoKey(normalized);
   entries.delete(`repo:${repoKey}`);
@@ -63,12 +100,13 @@ export function evictRepoCacheEntries<V extends ScopedCacheEntry, TInFlight>(
   return normalized;
 }
 
-export function evictWorktreeCacheEntries<V extends ScopedCacheEntry>(
-  cwdOrGitDir: string,
-  entries: BoundedLruCache<V>,
-  worktreeInFlight: Map<string, InFlightWorktreeEntry>,
-  onEntryDeleted?: (entry: V) => void,
-): readonly string[] {
+export function evictWorktreeCacheEntries<V extends ScopedCacheEntry>(input: {
+  readonly cwdOrGitDir: string;
+  readonly entries: BoundedLruCache<V>;
+  readonly worktreeInFlight: Map<string, InFlightWorktreeEntry>;
+  readonly onEntryDeleted?: (entry: V) => void;
+}): readonly string[] {
+  const { cwdOrGitDir, entries, worktreeInFlight, onEntryDeleted } = input;
   const normalized = resolve(cwdOrGitDir);
   const affectedCommonDirs: string[] = [];
   for (const [key, entry] of entries.entries()) {

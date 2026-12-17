@@ -263,7 +263,11 @@ export function parseGitConfigListWithOriginZ(
     const isIncludePath = canonicalKey === "include.path";
     const isConditionalIncludePath = isConditional && canonicalKey.endsWith(".path");
     if ((isIncludePath || isConditionalIncludePath) && value) {
-      const target = resolveIncludeConfigPath(value, originFile ? dirname(originFile) : cwd, home);
+      const target = resolveIncludeConfigPath({
+        includePath: value,
+        baseDir: originFile ? dirname(originFile) : cwd,
+        home,
+      });
       if (target === null) {
         hasUnsupportedInclude = true;
       } else if (isIncludePath) {

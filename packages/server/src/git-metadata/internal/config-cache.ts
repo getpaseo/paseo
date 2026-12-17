@@ -19,8 +19,10 @@ import {
   createBoundedLruCache,
   evictRepoCacheEntries,
   evictWorktreeCacheEntries,
+  type InFlightWorktreeEntry,
   makeRepoKey,
   makeWorktreeKey,
+  registerScopedInFlight,
   withOptionalManagedCeiling,
 } from "./scoped-cache.js";
 
@@ -68,12 +70,6 @@ export interface ConfigCache {
   clear(): void;
 }
 
-interface InFlightWorktreeRead {
-  readonly promise: Promise<GitConfigSnapshot | null>;
-  readonly worktreeRoot: string;
-  readonly gitDir: string;
-}
-
 function isRepoScopedConfig(input: {
   readonly beforeSig: ConfigSignatureResult;
   readonly parsed: NonNullable<Awaited<ReturnType<typeof readGitConfigListWithOrigin>>>;
@@ -93,7 +89,7 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
   const maxEntries = options.maxEntries ?? DEFAULT_MAX_CONFIG_ENTRIES;
   const entries = createBoundedLruCache<CachedConfigEntry>(maxEntries);
   const sharedInFlight = new Map<string, Promise<GitConfigSnapshot | null>>();
-  const worktreeInFlight = new Map<string, InFlightWorktreeRead>();
+  const worktreeInFlight = new Map<string, InFlightWorktreeEntry<GitConfigSnapshot | null>>();
   let invalidationGeneration = 0;
 
   const revalidateEntryWithRacyAnchor = async (input: {
@@ -411,32 +407,25 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
         activeSig !== null && activeSig.scope === "shared" && !sharedInFlight.has(repoKey);
       const beforeSigForRead = waitedForShared ? undefined : activeSig;
 
-      const promise = readCold({
-        cwd: normalizedCwd,
-        dirs,
+      return registerScopedInFlight({
         repoKey,
         worktreeKey,
-        readOptions,
-        precomputedBeforeSig: beforeSigForRead,
-        canCache: true,
-      }).finally(() => {
-        if (worktreeInFlight.get(worktreeKey)?.promise === promise) {
-          worktreeInFlight.delete(worktreeKey);
-        }
-        if (registerShared && sharedInFlight.get(repoKey) === promise) {
-          sharedInFlight.delete(repoKey);
-        }
-      });
-
-      worktreeInFlight.set(worktreeKey, {
-        promise,
         worktreeRoot: dirs.worktreeRoot,
         gitDir: dirs.gitDir,
+        registerShared,
+        repoInFlight: sharedInFlight,
+        worktreeInFlight,
+        run: () =>
+          readCold({
+            cwd: normalizedCwd,
+            dirs,
+            repoKey,
+            worktreeKey,
+            readOptions,
+            precomputedBeforeSig: beforeSigForRead,
+            canCache: true,
+          }),
       });
-      if (registerShared) {
-        sharedInFlight.set(repoKey, promise);
-      }
-      return promise;
     },
 
     isSnapshotCurrentForStamp(
@@ -455,19 +444,24 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
 
     invalidateRepo(commonDir: string): void {
       invalidationGeneration += 1;
-      const normalized = evictRepoCacheEntries(
+      const normalized = evictRepoCacheEntries({
         commonDir,
         entries,
-        sharedInFlight,
+        repoInFlight: sharedInFlight,
         worktreeInFlight,
-      );
+      });
       options.onRepoConfigChanged?.(normalized);
     },
 
     invalidateWorktree(cwdOrGitDir: string): readonly string[] {
       invalidationGeneration += 1;
-      return evictWorktreeCacheEntries(cwdOrGitDir, entries, worktreeInFlight, (entry) => {
-        options.onRepoConfigChanged?.(entry.commonDir);
+      return evictWorktreeCacheEntries({
+        cwdOrGitDir,
+        entries,
+        worktreeInFlight,
+        onEntryDeleted: (entry) => {
+          options.onRepoConfigChanged?.(entry.commonDir);
+        },
       });
     },
 

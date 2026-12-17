@@ -2211,5 +2211,6 @@ test("onWorkspaceStateMayHaveChanged refreshes watched shared refs while watcher
     .toContain("release");
   const after = await service.getSnapshot(repo, { includeForge: false });
   expect(after.git.baseRef).toBe("release");
-  expect(suppressedEventCount).toBeGreaterThanOrEqual(0);
+  // Prove the real watcher did observe the ref edit and our wrapper suppressed it.
+  await expect.poll(() => suppressedEventCount, { timeout: 5_000 }).toBeGreaterThan(0);
 }, 30_000);

@@ -179,7 +179,11 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
       }
       configText = read.text;
     }
-    const parsed = parseIncludedConfigMetadata(configText, dirname(input.configPath), input.home);
+    const parsed = parseIncludedConfigMetadata({
+      configText,
+      baseDir: dirname(input.configPath),
+      home: input.home,
+    });
     if (parsed === null) {
       return null;
     }

@@ -27,20 +27,16 @@ import {
   createBoundedLruCache,
   evictRepoCacheEntries,
   evictWorktreeCacheEntries,
+  type InFlightWorktreeEntry,
   makeRepoKey,
   makeWorktreeKey,
+  registerScopedInFlight,
   withOptionalManagedCeiling,
 } from "./scoped-cache.js";
 
 const DEFAULT_MAX_REFS_ENTRIES = 256;
 
 export type { RepoWatchSnapshotState };
-
-interface InFlightWorktreeRefsRead {
-  readonly promise: Promise<RepoRefsSnapshot | null>;
-  readonly worktreeRoot: string;
-  readonly gitDir: string;
-}
 
 export interface RefsCacheOptions {
   readonly paseoHome?: string;
@@ -84,7 +80,7 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
   const maxEntries = options.maxEntries ?? DEFAULT_MAX_REFS_ENTRIES;
   const entries = createBoundedLruCache<CachedRefsEntry>(maxEntries);
   const repoInFlight = new Map<string, Promise<RepoRefsSnapshot | null>>();
-  const worktreeInFlight = new Map<string, InFlightWorktreeRefsRead>();
+  const worktreeInFlight = new Map<string, InFlightWorktreeEntry<RepoRefsSnapshot | null>>();
   let invalidationGeneration = 0;
 
   const isWatchFastPathActive = (commonDir: string): RepoWatchSnapshotState | null => {
@@ -313,33 +309,26 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
       }
 
       const registerRepo = canCoalesceAtRepoLevel && !repoInFlight.has(repoKey);
-      const promise = readCold({
-        cwd: normalizedCwd,
-        dirs,
+      return registerScopedInFlight({
         repoKey,
         worktreeKey,
-        readOptions,
-        precomputedBeforeSig: initialSig,
-        precomputedWatchScope: watchColdScope,
-        canCache: true,
-      }).finally(() => {
-        if (worktreeInFlight.get(worktreeKey)?.promise === promise) {
-          worktreeInFlight.delete(worktreeKey);
-        }
-        if (registerRepo && repoInFlight.get(repoKey) === promise) {
-          repoInFlight.delete(repoKey);
-        }
-      });
-
-      worktreeInFlight.set(worktreeKey, {
-        promise,
         worktreeRoot: dirs.worktreeRoot,
         gitDir: dirs.gitDir,
+        registerShared: registerRepo,
+        repoInFlight,
+        worktreeInFlight,
+        run: () =>
+          readCold({
+            cwd: normalizedCwd,
+            dirs,
+            repoKey,
+            worktreeKey,
+            readOptions,
+            precomputedBeforeSig: initialSig,
+            precomputedWatchScope: watchColdScope,
+            canCache: true,
+          }),
       });
-      if (registerRepo) {
-        repoInFlight.set(repoKey, promise);
-      }
-      return promise;
     },
 
     invalidateWatchState(commonDir: string): void {
@@ -354,12 +343,12 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
 
     invalidateRepo(commonDir: string): void {
       invalidationGeneration += 1;
-      evictRepoCacheEntries(commonDir, entries, repoInFlight, worktreeInFlight);
+      evictRepoCacheEntries({ commonDir, entries, repoInFlight, worktreeInFlight });
     },
 
     invalidateWorktree(cwdOrGitDir: string): readonly string[] {
       invalidationGeneration += 1;
-      return evictWorktreeCacheEntries(cwdOrGitDir, entries, worktreeInFlight);
+      return evictWorktreeCacheEntries({ cwdOrGitDir, entries, worktreeInFlight });
     },
 
     clear(): void {

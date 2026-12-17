@@ -8,11 +8,12 @@ export interface ParsedConfigIncludes {
   readonly hasOnBranch: boolean;
 }
 
-export function resolveIncludeConfigPath(
-  includePath: string,
-  baseDir: string,
-  home: string,
-): string | null {
+export function resolveIncludeConfigPath(input: {
+  readonly includePath: string;
+  readonly baseDir: string;
+  readonly home: string;
+}): string | null {
+  const { includePath, baseDir, home } = input;
   if (includePath === "~") {
     return ownRetainedString(home);
   }
@@ -187,11 +188,12 @@ function parseIncludedPathFromLine(line: string): string | null {
  * from a Git config file. Returns `null` if an unsupported `~user/` expansion is encountered
  * (caller declines signing).
  */
-export function parseIncludedConfigMetadata(
-  configText: string,
-  baseDir: string,
-  home: string,
-): ParsedConfigIncludes | null {
+export function parseIncludedConfigMetadata(input: {
+  readonly configText: string;
+  readonly baseDir: string;
+  readonly home: string;
+}): ParsedConfigIncludes | null {
+  const { configText, baseDir, home } = input;
   const logicalText = joinGitConfigContinuedLines(configText);
   const includedPaths: string[] = [];
   let inIncludeSection = false;
@@ -223,7 +225,11 @@ export function parseIncludedConfigMetadata(
     if (inIncludeSection) {
       const rawInclude = parseIncludedPathFromLine(line);
       if (rawInclude) {
-        const resolved = resolveIncludeConfigPath(rawInclude, baseDir, home);
+        const resolved = resolveIncludeConfigPath({
+          includePath: rawInclude,
+          baseDir,
+          home,
+        });
         if (resolved === null) {
           return null;
         }
