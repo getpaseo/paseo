@@ -3421,9 +3421,13 @@ export const ja: TranslationResources = {
         relay: "リレー",
         local: "ローカル",
         remoteSsh: "リモート SSH",
+        routedVia: "{{origin}} 経由",
       },
       connectionKinds: {
         local: "ローカル",
+        localSocket: "ローカルソケット",
+        localPipe: "ローカルパイプ",
+        localhost: "ローカルホスト",
         relay: "リレー",
         tailscale: "Tailscale",
         ssh: "SSH",

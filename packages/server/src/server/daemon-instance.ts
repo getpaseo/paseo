@@ -15,6 +15,7 @@ import {
   readDaemonInstance,
 } from "./daemon-files.js";
 import { daemonLaunchEnvironment } from "./config-environment.js";
+import { ensurePrivateDirectory } from "./private-files.js";
 import { readPersistedConfig } from "./persisted-config.js";
 import { reapTerminalWorkers } from "../terminal/terminal-worker-reaper.js";
 import treeKill from "tree-kill";
@@ -230,7 +231,12 @@ export async function startDaemonInstance(input: {
     onAcquired = () => {},
     onReady = () => {},
   } = input;
+  // A background daemon outlives its caller. It starts in the Paseo home, a directory that
+  // always exists, so deleting the caller's directory later cannot leave the daemon, its
+  // supervisor, and every process they spawn holding a directory that no longer exists.
+  if (!foreground) ensurePrivateDirectory(input.home);
   const child = spawn(input.command, input.args, {
+    cwd: foreground ? undefined : input.home,
     env: daemonLaunchEnvironment(input),
     detached: !foreground,
     stdio: foreground ? "inherit" : "ignore",
