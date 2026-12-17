@@ -583,3 +583,37 @@ test("restores surrounding chat when native system content uses text blocks", as
     { type: "assistant_message", text: "answer", messageId: "pi-history-assistant-1" },
   ]);
 });
+
+test("restores native Paseo tool identity from persisted toolResult details during replay", async () => {
+  const messages = [
+    {
+      role: "assistant" as const,
+      content: [
+        {
+          type: "toolCall" as const,
+          id: "tc-1",
+          name: "list_agents",
+          arguments: { includeArchived: false },
+        },
+      ],
+    },
+    {
+      role: "toolResult" as const,
+      toolCallId: "tc-1",
+      toolName: "list_agents",
+      content: [{ type: "text" as const, text: "[]" }],
+      details: { server: "paseo", tool: "list_agents" },
+      isError: false,
+    },
+  ];
+  const events = await collectHistory(messages, []);
+  const toolItems = events.map((event) => event.item).filter((item) => item.type === "tool_call");
+  expect(toolItems).toHaveLength(2);
+  expect(toolItems[1]).toMatchObject({
+    type: "tool_call",
+    callId: "tc-1",
+    name: "list_agents",
+    mcp: { server: "paseo", tool: "list_agents" },
+    status: "completed",
+  });
+});

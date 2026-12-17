@@ -836,6 +836,14 @@ Set `acpOptions.perModelThinkingOptions` for an agent that lists `thought_level`
 the selected model. Catalog discovery selects each model in turn and gives it the thinking options
 the agent lists for it. A model without a `thought_level` option gets no thinking picker.
 
+Use `createSessionObserver` on an `AcpTransformer` to publish provider subsessions (`session.subsession`)
+or companion timeline updates alongside an ACP session. Paseo advertises `session.subsession` when a
+transformer implements this hook, passes the Paseo session ID, native ACP session ID, launch and
+wrap configuration, history mode (`replay` only when an existing native session was loaded), and
+`emit`, and calls `onToolCall`, `onTurnEnd`, `onReady` (awaited after any history replay settles
+and before `session.ready`), and `onClose`. Observer hook errors are isolated and logged so they
+never affect the parent session.
+
 ## Test and publish
 
 Test the provider against the real agent, not only mocked frames:
