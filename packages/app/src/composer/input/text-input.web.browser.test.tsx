@@ -168,6 +168,29 @@ it("leaves the caret alone when Undo restores text from before a reset", () => {
   expect(textarea.value).toBe("");
 });
 
+it("keeps the caret where the user typed when Undo reverts ordinary typing", () => {
+  const { inputRef, textarea } = mountInput(createTextRecorder().onChangeText);
+  const input = inputRef.current!;
+  act(() => {
+    input.focus();
+    document.execCommand("insertText", false, "Review @README");
+  });
+  act(() => input.replaceText('Review "README.md"', undefined, { undoable: true }));
+  act(() => {
+    document.execCommand("undo");
+  });
+  expect(textarea.value).toBe("Review @README");
+  act(() => {
+    textarea.setSelectionRange(0, 0);
+    document.execCommand("insertText", false, "x");
+  });
+  act(() => {
+    document.execCommand("undo");
+  });
+  expect(textarea.value).toBe("Review @README");
+  expect(textarea.selectionStart).toBe(0);
+});
+
 it("keeps an edit that is not undoable out of the native undo history", () => {
   const recorder = createTextRecorder();
   const { inputRef, textarea } = mountInput(recorder.onChangeText);

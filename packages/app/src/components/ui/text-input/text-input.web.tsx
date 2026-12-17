@@ -86,6 +86,8 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
       // Undo selects the text the edit replaced. Put the caret at its end so typing continues it.
       const restoreCaretAfterUndo = (event: Event) => {
         if ((event as InputEvent).inputType !== "historyUndo") return;
+        // Undoing one of our edits re-selects the text it replaced; any other Undo leaves a caret.
+        if (input.selectionStart === input.selectionEnd) return;
         const edit = undoableEditsRef.current.findLast((e) => e.previousValue === input.value);
         if (edit) input.setSelectionRange(edit.caret, edit.caret);
       };

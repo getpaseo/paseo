@@ -106,6 +106,7 @@ import {
   EditingTextInput,
   type EditingTextInputHandle as ComposerTextInputHandle,
   type EditingTextInputProps,
+  type ReplaceTextOptions,
 } from "@/components/ui/text-input";
 import {
   resolveSendTooltipLabel,
@@ -243,7 +244,7 @@ export interface MessageInputRef {
   replaceText: (
     text: string,
     selection?: { start: number; end: number },
-    options?: { undoable?: boolean },
+    options?: ReplaceTextOptions,
   ) => void;
   /** Clamped to the text the input holds. */
   setSelection: (selection: { start: number; end: number }) => void;
@@ -1523,7 +1524,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       (
         nextText: string,
         selection?: { start: number; end: number },
-        options?: { undoable?: boolean },
+        options?: ReplaceTextOptions,
       ) => {
         updateComposerHeightForText?.(valueRef.current, nextText);
         valueRef.current = nextText;

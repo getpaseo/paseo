@@ -1,6 +1,11 @@
 import type { TextInputProps } from "react-native";
 import type { NativePastedFile } from "@/composer/native-pasted-image";
 
+export interface ReplaceTextOptions {
+  /** Record the edit in the editor's native Undo history instead of starting a fresh one. */
+  undoable?: boolean;
+}
+
 /** Stable for the mounted editor lifetime; reset() owns any inner input replacement. */
 export interface EditingTextInputHandle {
   focus(): void;
@@ -10,7 +15,7 @@ export interface EditingTextInputHandle {
   replaceText(
     text: string,
     selection?: { start: number; end: number },
-    options?: { undoable?: boolean },
+    options?: ReplaceTextOptions,
   ): void;
   setSelection(selection: { start: number; end: number }): void;
   /** Clear the editor and reset its intrinsic layout, preserving focus intent. */

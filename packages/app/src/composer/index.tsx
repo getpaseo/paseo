@@ -10,6 +10,7 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import type { ReplaceTextOptions } from "@/components/ui/text-input";
 import {
   beginStagedProviderSwitch,
   clearStagedProviderSwitch,
@@ -1118,11 +1119,7 @@ function ComposerContentImpl({
   const isComposerLocked = resolveIsComposerLocked(submitBehavior, isSubmitLoading);
 
   const replaceUserInput = useCallback(
-    (
-      text: string,
-      selection?: { start: number; end: number },
-      options?: { undoable?: boolean },
-    ) => {
+    (text: string, selection?: { start: number; end: number }, options?: ReplaceTextOptions) => {
       if (messageInputRef.current) {
         messageInputRef.current.replaceText(text, selection, options);
         return;
