@@ -1587,12 +1587,18 @@ export class ACPAgentClient implements AgentClient {
   }
 
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
-    return importSessionFromPersistence({
+    const imported = await importSessionFromPersistence({
       provider: this.provider,
       request: input,
       context,
       resumeSession: this.resumeSession.bind(this),
     });
+    const rawTitle = imported.persistence.metadata?.title;
+    const nativeTitle = typeof rawTitle === "string" && rawTitle.trim() ? rawTitle.trim() : null;
+    const importedTitle = imported.config.title ?? nativeTitle;
+    return importedTitle
+      ? { ...imported, config: { ...imported.config, title: importedTitle } }
+      : imported;
   }
 
   async getCatalogCacheKey(_options: FetchCatalogOptions): Promise<string> {
