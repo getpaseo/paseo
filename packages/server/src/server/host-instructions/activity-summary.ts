@@ -55,7 +55,10 @@ export function projectActivityRow(
   const row = ActivityRow.safeParse({
     agentId: stored.id,
     status: live?.lifecycle ?? lastStatus,
-    updatedAt: live?.updatedAt.getTime() ?? Date.parse(stored.updatedAt),
+    updatedAt: Math.max(
+      live?.updatedAt.getTime() ?? Date.parse(stored.updatedAt),
+      stored.lifecycleChangedAt ?? 0,
+    ),
     outcome: live?.lastTurnOutcome ?? stored.lastTurnOutcome ?? "unknown",
     ...summarizeAttention(stored, live),
   });

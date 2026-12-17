@@ -67,6 +67,7 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   title: z.string().nullable().optional(),
   labels: z.record(z.string(), z.string()).default({}),
   metadata: z.record(z.string(), z.custom<JsonValue>()).default({}),
+  lifecycleChangedAt: z.number().int().nonnegative().optional(),
   lastStatus: AgentStatusSchema.default("closed"),
   resumeOnStartup: z.boolean().optional(),
   lastModeId: z.string().nullable().optional(),
@@ -462,11 +463,20 @@ export class AgentStorage {
         return undefined;
       }
 
-      const record = mutate(this.cache.get(agentId) ?? null);
+      const previous = this.cache.get(agentId) ?? null;
+      const record = mutate(previous);
       if (!record) {
         return undefined;
       }
-      await this.writeRecord(record);
+      // Runtime collection preserves sidebar activity. Incremental readers also need the
+      // publication time of status transitions, even across later snapshot rewrites.
+      const lifecycleChangedAt =
+        previous && previous.lastStatus !== record.lastStatus
+          ? Date.now()
+          : (previous?.lifecycleChangedAt ?? record.lifecycleChangedAt);
+      await this.writeRecord(
+        lifecycleChangedAt === undefined ? record : { ...record, lifecycleChangedAt },
+      );
       return undefined;
     });
 

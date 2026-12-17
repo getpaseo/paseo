@@ -2810,6 +2810,7 @@ export class AgentManager {
         ? {
             metadata: record.metadata,
             attention: extractAttention(record),
+            lastTurnOutcome: record.lastTurnOutcome,
             // Shown until the reopened session reports its own.
             sessionMetrics: record.sessionMetrics,
             storedRuntimeInfo: record.runtimeInfo,

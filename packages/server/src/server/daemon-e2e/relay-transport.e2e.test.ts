@@ -29,6 +29,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 
+import { ensureAgentLoaded } from "../agent/agent-loading.js";
 import { AgentManager } from "../agent/agent-manager.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import {
@@ -64,6 +65,49 @@ import { WSOutboundMessageSchema } from "@getpaseo/protocol/messages";
 
 const nodeMajor = Number((process.versions.node ?? "0").split(".")[0] ?? "0");
 const shouldRunRelayE2e = process.env.FORCE_RELAY_E2E === "1" || nodeMajor < 25;
+
+async function verifyIdleCollectionSummary({
+  agentManager,
+  agentStorage,
+  agentId,
+  read,
+  checkpoint,
+}: {
+  agentManager: AgentManager;
+  agentStorage: AgentStorage;
+  agentId: string;
+  read: (input: Record<string, unknown>) => Promise<Record<string, unknown> | undefined>;
+  checkpoint: unknown;
+}) {
+  const idle = await read({ since: checkpoint });
+  expect(idle?.rows).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ agentId: agentId, status: "idle", outcome: "completed" }),
+    ]),
+  );
+  expect(typeof idle?.checkpoint).toBe("number");
+  const activity = (await agentStorage.get(agentId))?.updatedAt;
+  const candidate = agentManager
+    .getRuntimeCleanupCandidates()
+    .find((entry) => entry.agentId === agentId);
+  expect(await candidate?.closeIfEligible(() => true)).toBe(true);
+  expect((await agentStorage.get(agentId))?.updatedAt).toBe(activity);
+  await expect
+    .poll(() => read({ since: idle?.checkpoint }))
+    .toMatchObject({
+      rows: expect.arrayContaining([
+        expect.objectContaining({ agentId: agentId, status: "closed", outcome: "completed" }),
+      ]),
+    });
+  const reopened = await ensureAgentLoaded(agentId, {
+    agentManager,
+    agentStorage,
+    logger: pino({ level: "silent" }),
+  });
+  expect(reopened.lastTurnOutcome).toBe("completed");
+  await agentManager.flush();
+  expect((await agentStorage.get(agentId))?.lastTurnOutcome).toBe("completed");
+}
 
 function instructionMcpTransport(host: { port: number; ownerEndpoint: string | undefined }) {
   if (!host.ownerEndpoint) throw new Error("Expected isolated daemon owner endpoint");
@@ -702,6 +746,14 @@ async function waitForCapturedLog(
               expect.objectContaining({ agentId: live.id, outcome: "completed" }),
             ]),
           });
+
+        await verifyIdleCollectionSummary({
+          agentManager,
+          agentStorage,
+          agentId: live.id,
+          read,
+          checkpoint: second?.checkpoint,
+        });
 
         const protectedOffer = decodeOfferFromFragmentUrl(valid.offer);
         const otherOffer = await createConnectionOfferV2({
