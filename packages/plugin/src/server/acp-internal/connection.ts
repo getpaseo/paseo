@@ -2201,7 +2201,6 @@ class AcpRuntime {
       if (snapshot.status !== "pending" && snapshot.status !== "in_progress") continue;
       if (preserve && this.liveOpenToolIds.has(id) && this.toolKeepsTurnOpen(snapshot)) continue;
       this.liveOpenToolIds.delete(id);
-      if (options?.suppressTrailingToolEcho) this.canceledToolCallIds.add(id);
       const completed: AcpToolCallSnapshot = {
         ...snapshot,
         status: state === "completed" ? "completed" : "failed",
@@ -2618,9 +2617,7 @@ class AcpRuntime {
     options?: { preserveQualifyingOpenTools?: boolean; suppressTrailingToolEcho?: boolean },
   ): void {
     this.fallbackChunkIds.clear();
-    if (options?.suppressTrailingToolEcho) {
-      for (const id of this.replacedOpenToolIds) this.canceledToolCallIds.add(id);
-    }
+    if (options?.suppressTrailingToolEcho) this.markOpenToolsCanceled();
     this.replacedOpenToolIds.clear();
     this.terminalizeTransientItems(state, options);
     this.finishTurnPermissions(turnId);

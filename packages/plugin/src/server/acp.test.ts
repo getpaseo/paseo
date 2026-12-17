@@ -2932,6 +2932,19 @@ describe("ACP streamed message boundaries", () => {
     ]);
   });
 
+  it("continues text across a status update for an unseen tool", async () => {
+    expect(
+      await streamChunkTurns([
+        textChunk("Before"),
+        { sessionUpdate: "tool_call_update", toolCallId: "unseen", status: "completed" },
+        textChunk("After"),
+      ]),
+    ).toEqual([
+      { type: "assistant_message", text: "BeforeAfter" },
+      { type: "assistant_message", text: "Next turn" },
+    ]);
+  });
+
   it("keeps explicit messages separate from neighboring anonymous chunks", async () => {
     expect(
       await streamChunkTurns([
