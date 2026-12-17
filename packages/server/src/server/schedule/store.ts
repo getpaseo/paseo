@@ -11,6 +11,8 @@ import { isPathInsideRoot } from "../../utils/path.js";
 import { writeJsonFileAtomic } from "../atomic-file.js";
 
 const SCHEDULE_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+// Inspecting, updating, and running a schedule return its whole history to clients.
+const MAX_STORED_RUNS = 100;
 
 export class InvalidScheduleIdError extends Error {
   constructor(id: string) {
@@ -128,6 +130,20 @@ function parseStoredSchedule(
   return parsed;
 }
 
+// A running run stays so its finish, or restart recovery, can still find it.
+function pruneRunHistory(schedule: StoredSchedule): StoredSchedule {
+  const excess = schedule.runs.length - MAX_STORED_RUNS;
+  if (excess <= 0) {
+    return schedule;
+  }
+  const runs = schedule.runs.filter((run, index) => index >= excess || run.status === "running");
+  return {
+    ...schedule,
+    runs,
+    prunedRunCount: (schedule.prunedRunCount ?? 0) + schedule.runs.length - runs.length,
+  };
+}
+
 async function readScheduleFile(filePath: string): Promise<string | null> {
   try {
     return await readFile(filePath, "utf-8");
@@ -230,7 +246,7 @@ export class ScheduleStore {
         );
         continue;
       }
-      schedules.set(file.parsed.data.id, file.parsed.data);
+      schedules.set(file.parsed.data.id, pruneRunHistory(file.parsed.data));
     }
 
     this.schedules.clear();
@@ -273,8 +289,7 @@ export class ScheduleStore {
     const created = StoredScheduleSchema.parse({ ...schedule, id: generateScheduleId() });
     return this.serializeScheduleMutation(created.id, async () => {
       await this.ensureLoaded();
-      await this.write(created);
-      return structuredClone(created);
+      return this.write(created);
     });
   }
 
@@ -295,8 +310,7 @@ export class ScheduleStore {
         throw new Error(`Schedule update cannot change id: ${id}`);
       }
       const updated = StoredScheduleSchema.parse(next);
-      await this.write(updated);
-      return structuredClone(updated);
+      return this.write(updated);
     });
   }
 
@@ -323,8 +337,7 @@ export class ScheduleStore {
           }
           return this.serializeScheduleMutation(created.id, async () => {
             await this.ensureLoaded();
-            await this.write(created);
-            return structuredClone(created);
+            return this.write(created);
           });
         }
 
@@ -336,12 +349,13 @@ export class ScheduleStore {
     });
   }
 
-  private async write(schedule: StoredSchedule): Promise<void> {
+  private async write(schedule: StoredSchedule): Promise<StoredSchedule> {
     const filePath = this.filePath(schedule.id);
-    const persisted = structuredClone(schedule);
+    const persisted = pruneRunHistory(structuredClone(schedule));
     await writeJsonFileAtomic(filePath, persisted);
     this.trackSchedule(persisted);
     this.onChange?.(structuredClone(persisted), "write");
+    return structuredClone(persisted);
   }
 
   async delete(
@@ -415,8 +429,7 @@ export class ScheduleStore {
       if (!matchesNameAndTarget(updated, name, target)) {
         throw new Error("Updated schedule does not match requested identity");
       }
-      await this.write(updated);
-      return structuredClone(updated);
+      return this.write(updated);
     });
   }
 }

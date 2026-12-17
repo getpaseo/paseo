@@ -60,6 +60,7 @@ export interface ScheduleRecord {
   expiresAt: string | null;
   maxRuns: number | null;
   runs: ScheduleRunRecord[];
+  prunedRunCount?: number;
 }
 
 export interface ScheduleListItem {

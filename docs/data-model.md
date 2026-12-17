@@ -463,22 +463,25 @@ options from the previous variant.
 
 One file per schedule. ID is 8 hex characters. `ScheduleStore` loads this directory once on first access and serves reads from memory, so manual edits to files on disk take effect after a daemon restart.
 
-| Field       | Type                                  | Description                      |
-| ----------- | ------------------------------------- | -------------------------------- |
-| `id`        | `string`                              | 8-char hex ID                    |
-| `name`      | `string?`                             | Human-readable name              |
-| `prompt`    | `string`                              | The prompt to send               |
-| `cadence`   | `ScheduleCadence`                     | Timing (see below)               |
-| `target`    | `ScheduleTarget`                      | What to run (see below)          |
-| `status`    | `"active" \| "paused" \| "completed"` | Current state                    |
-| `createdAt` | `string` (ISO 8601)                   |                                  |
-| `updatedAt` | `string` (ISO 8601)                   |                                  |
-| `nextRunAt` | `string?` (ISO 8601)                  | Next scheduled execution         |
-| `lastRunAt` | `string?` (ISO 8601)                  | Last execution time              |
-| `pausedAt`  | `string?` (ISO 8601)                  | When paused                      |
-| `expiresAt` | `string?` (ISO 8601)                  | Auto-expire time                 |
-| `maxRuns`   | `number?`                             | Max executions before completing |
-| `runs`      | `ScheduleRun[]`                       | Execution history                |
+`runs` keeps the 100 most recent runs, plus any run still `running`, because inspecting, updating, and running a schedule return the whole history. `ScheduleStore` drops older finished runs when it loads a file and on every write, and adds them to `prunedRunCount`. `maxRuns` counts `prunedRunCount` plus the finished runs in `runs`, so a file written before pruning existed counts its full history.
+
+| Field            | Type                                  | Description                       |
+| ---------------- | ------------------------------------- | --------------------------------- |
+| `id`             | `string`                              | 8-char hex ID                     |
+| `name`           | `string?`                             | Human-readable name               |
+| `prompt`         | `string`                              | The prompt to send                |
+| `cadence`        | `ScheduleCadence`                     | Timing (see below)                |
+| `target`         | `ScheduleTarget`                      | What to run (see below)           |
+| `status`         | `"active" \| "paused" \| "completed"` | Current state                     |
+| `createdAt`      | `string` (ISO 8601)                   |                                   |
+| `updatedAt`      | `string` (ISO 8601)                   |                                   |
+| `nextRunAt`      | `string?` (ISO 8601)                  | Next scheduled execution          |
+| `lastRunAt`      | `string?` (ISO 8601)                  | Last execution time               |
+| `pausedAt`       | `string?` (ISO 8601)                  | When paused                       |
+| `expiresAt`      | `string?` (ISO 8601)                  | Auto-expire time                  |
+| `maxRuns`        | `number?`                             | Max executions before completing  |
+| `runs`           | `ScheduleRun[]`                       | 100 most recent runs              |
+| `prunedRunCount` | `number?`                             | Finished runs dropped from `runs` |
 
 ### Nested: ScheduleCadence (discriminated union on `type`)
 

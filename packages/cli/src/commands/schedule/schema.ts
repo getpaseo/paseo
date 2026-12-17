@@ -93,6 +93,6 @@ export function createScheduleInspectRows(schedule: ScheduleRecord): ScheduleIns
     { key: "PausedAt", value: schedule.pausedAt ?? "null" },
     { key: "ExpiresAt", value: schedule.expiresAt ?? "null" },
     { key: "MaxRuns", value: schedule.maxRuns == null ? "null" : `${schedule.maxRuns}` },
-    { key: "RunCount", value: `${schedule.runs.length}` },
+    { key: "RunCount", value: `${schedule.runs.length + (schedule.prunedRunCount ?? 0)}` },
   ];
 }
