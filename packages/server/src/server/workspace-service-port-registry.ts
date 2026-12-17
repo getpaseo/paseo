@@ -54,8 +54,8 @@ const pendingWorkspaceServicePortPlanTokens = new Map<
   string,
   PendingWorkspaceServicePortPlanToken
 >();
-const dynamicPortOwners = new Map<number, string>();
-const dynamicPortsByWorkspace = new Map<string, Map<string, number>>();
+const servicePortOwners = new Map<number, Set<string>>();
+const reservedPortsByWorkspace = new Map<string, Map<string, number>>();
 const MAX_DYNAMIC_PORT_ALLOCATION_ATTEMPTS = 10;
 const EMPTY_RESERVED_PORTS: ReadonlySet<number> = new Set();
 
@@ -96,10 +96,8 @@ export function getAllReservedWorkspaceServicePorts(): ReadonlySet<number> {
       ports.add(port);
     }
   }
-  for (const workspacePorts of dynamicPortsByWorkspace.values()) {
-    for (const port of workspacePorts.values()) {
-      ports.add(port);
-    }
+  for (const port of servicePortOwners.keys()) {
+    ports.add(port);
   }
   return ports;
 }
@@ -119,11 +117,8 @@ export async function adoptWorkspaceServicePort(options: {
     if (previous !== undefined && previous !== options.port) {
       throw new Error(`Service '${options.scriptName}' already owns a different port`);
     }
-    const owner = dynamicPortOwners.get(options.port);
-    if (owner !== undefined && owner !== toServiceOwner(options.workspaceId, options.scriptName)) {
-      throw new Error(`Recovered service port ${options.port} is already leased`);
-    }
-    reserveDynamicPort(options);
+    // Workspaces may explicitly share a port. Keep each surviving owner's claim.
+    reserveServicePort(options);
     plan.set(options.scriptName, options.port);
     workspaceServicePortPlans.set(options.workspaceId, plan);
   });
@@ -133,13 +128,13 @@ export function releaseWorkspaceServicePortPlan(workspaceId: string): void {
   const pendingToken = pendingWorkspaceServicePortPlanTokens.get(workspaceId);
   if (pendingToken) pendingToken.isReleased = true;
   workspaceServicePortPlans.delete(workspaceId);
-  const dynamicPorts = dynamicPortsByWorkspace.get(workspaceId);
-  if (!dynamicPorts) return;
+  const reservedPorts = reservedPortsByWorkspace.get(workspaceId);
+  if (!reservedPorts) return;
 
-  for (const [scriptName, port] of dynamicPorts) {
-    releaseDynamicPort({ workspaceId, scriptName, port });
+  for (const [scriptName, port] of reservedPorts) {
+    releaseServicePortReservation({ workspaceId, scriptName, port });
   }
-  dynamicPortsByWorkspace.delete(workspaceId);
+  reservedPortsByWorkspace.delete(workspaceId);
 }
 
 /** Releases one service lease when another runtime takes over its name. */
@@ -163,7 +158,7 @@ export async function releaseWorkspaceServicePorts(
       const port = plan.get(scriptName);
       if (port === undefined) continue;
       plan.delete(scriptName);
-      releaseDynamicPort({ workspaceId, scriptName, port });
+      releaseServicePortReservation({ workspaceId, scriptName, port });
     }
     if (plan?.size === 0) workspaceServicePortPlans.delete(workspaceId);
   });
@@ -192,7 +187,7 @@ async function createPendingWorkspaceServicePortPlan(
   // since this update was requested.
   const existingPlan =
     workspaceServicePortPlans.get(options.workspaceId) ?? new Map<string, number>();
-  const previousDynamicPorts = new Map(dynamicPortsByWorkspace.get(options.workspaceId));
+  const previousReservedPorts = new Map(reservedPortsByWorkspace.get(options.workspaceId));
   const retainedPlan = new Map(existingPlan);
   if (options.refreshScriptName !== undefined) retainedPlan.delete(options.refreshScriptName);
   try {
@@ -208,25 +203,25 @@ async function createPendingWorkspaceServicePortPlan(
     if (options.token.isReleased) {
       throw new WorkspaceServicePortPlanReleasedError(options.workspaceId);
     }
-    for (const [scriptName, port] of previousDynamicPorts) {
+    for (const [scriptName, port] of previousReservedPorts) {
       if (plan.get(scriptName) !== port) {
-        releaseDynamicPort({ workspaceId: options.workspaceId, scriptName, port });
+        releaseServicePortReservation({ workspaceId: options.workspaceId, scriptName, port });
       }
     }
     workspaceServicePortPlans.set(options.workspaceId, plan);
     return plan;
   } catch (error) {
-    const dynamicPorts = dynamicPortsByWorkspace.get(options.workspaceId);
-    if (dynamicPorts) {
-      for (const [scriptName, port] of dynamicPorts) {
-        if (options.token.isReleased || previousDynamicPorts.get(scriptName) !== port) {
-          releaseDynamicPort({ workspaceId: options.workspaceId, scriptName, port });
+    const reservedPorts = reservedPortsByWorkspace.get(options.workspaceId);
+    if (reservedPorts) {
+      for (const [scriptName, port] of reservedPorts) {
+        if (options.token.isReleased || previousReservedPorts.get(scriptName) !== port) {
+          releaseServicePortReservation({ workspaceId: options.workspaceId, scriptName, port });
         }
       }
     }
     if (!options.token.isReleased) {
-      for (const [scriptName, port] of previousDynamicPorts) {
-        reserveDynamicPort({ workspaceId: options.workspaceId, scriptName, port });
+      for (const [scriptName, port] of previousReservedPorts) {
+        reserveServicePort({ workspaceId: options.workspaceId, scriptName, port });
       }
     }
     if (options.token.isReleased)
@@ -318,20 +313,20 @@ async function resolveServicePort(options: {
     return service.port;
   }
 
+  const serviceOwner = toServiceOwner(workspaceId, service.scriptName);
   for (let attempt = 0; attempt < MAX_DYNAMIC_PORT_ALLOCATION_ATTEMPTS; attempt += 1) {
     const unavailablePorts = new Set(reservedPorts);
-    const serviceOwner = toServiceOwner(workspaceId, service.scriptName);
-    for (const [port, owner] of dynamicPortOwners) {
-      if (owner !== serviceOwner) unavailablePorts.add(port);
+    for (const [port, owners] of servicePortOwners) {
+      if (owners.size > 1 || !owners.has(serviceOwner)) unavailablePorts.add(port);
     }
     const port = await allocatePort({
       scriptName: service.scriptName,
       reservedPorts: unavailablePorts,
     });
     if (reservedPorts.has(port)) continue;
-    const owner = dynamicPortOwners.get(port);
-    if (owner !== undefined && owner !== serviceOwner) continue;
-    reserveDynamicPort({ workspaceId, scriptName: service.scriptName, port });
+    const owners = servicePortOwners.get(port);
+    if (owners && (owners.size > 1 || !owners.has(serviceOwner))) continue;
+    reserveServicePort({ workspaceId, scriptName: service.scriptName, port });
     return port;
   }
   throw new Error(
@@ -339,31 +334,32 @@ async function resolveServicePort(options: {
   );
 }
 
-function reserveDynamicPort(options: {
+function reserveServicePort(options: {
   workspaceId: string;
   scriptName: string;
   port: number;
 }): void {
-  dynamicPortOwners.set(options.port, toServiceOwner(options.workspaceId, options.scriptName));
-  const workspacePorts = dynamicPortsByWorkspace.get(options.workspaceId) ?? new Map();
+  const owners = servicePortOwners.get(options.port) ?? new Set<string>();
+  owners.add(toServiceOwner(options.workspaceId, options.scriptName));
+  servicePortOwners.set(options.port, owners);
+  const workspacePorts = reservedPortsByWorkspace.get(options.workspaceId) ?? new Map();
   workspacePorts.set(options.scriptName, options.port);
-  dynamicPortsByWorkspace.set(options.workspaceId, workspacePorts);
+  reservedPortsByWorkspace.set(options.workspaceId, workspacePorts);
 }
 
-function releaseDynamicPort(options: {
+function releaseServicePortReservation(options: {
   workspaceId: string;
   scriptName: string;
   port: number;
 }): void {
-  const owner = toServiceOwner(options.workspaceId, options.scriptName);
-  if (dynamicPortOwners.get(options.port) === owner) {
-    dynamicPortOwners.delete(options.port);
-  }
-  const workspacePorts = dynamicPortsByWorkspace.get(options.workspaceId);
+  const owners = servicePortOwners.get(options.port);
+  owners?.delete(toServiceOwner(options.workspaceId, options.scriptName));
+  if (owners?.size === 0) servicePortOwners.delete(options.port);
+  const workspacePorts = reservedPortsByWorkspace.get(options.workspaceId);
   if (workspacePorts?.get(options.scriptName) === options.port) {
     workspacePorts.delete(options.scriptName);
     if (workspacePorts.size === 0) {
-      dynamicPortsByWorkspace.delete(options.workspaceId);
+      reservedPortsByWorkspace.delete(options.workspaceId);
     }
   }
 }

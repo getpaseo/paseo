@@ -35,9 +35,21 @@ describe("ensureWorkspaceServicePortPlan", () => {
         },
       });
       expect(sibling.get("api")).toBe(61992);
-      await expect(
-        adoptWorkspaceServicePort({ workspaceId: siblingId, scriptName: "web", port: 61991 }),
-      ).rejects.toThrow("already leased");
+      await adoptWorkspaceServicePort({ workspaceId: siblingId, scriptName: "web", port: 61991 });
+      releaseWorkspaceServicePortPlan(workspaceId);
+      expect(getAllReservedWorkspaceServicePorts().has(61991)).toBe(true);
+
+      await releaseWorkspaceServicePort(siblingId, "web");
+      expect(getAllReservedWorkspaceServicePorts().has(61991)).toBe(false);
+      const reused = await ensureWorkspaceServicePortPlan({
+        workspaceId,
+        services: [{ scriptName: "api" }],
+        allocatePort: async ({ reservedPorts }) => {
+          expect(reservedPorts.has(61991)).toBe(false);
+          return 61991;
+        },
+      });
+      expect(reused.get("api")).toBe(61991);
     } finally {
       releaseWorkspaceServicePortPlan(workspaceId);
       releaseWorkspaceServicePortPlan(siblingId);
