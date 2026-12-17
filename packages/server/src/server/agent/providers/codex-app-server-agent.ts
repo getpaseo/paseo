@@ -8747,6 +8747,7 @@ const lookupLatestCodexRelease: LatestReleaseLookup = async ({ executablePath, s
   if (cask) return fetchHomebrewCaskVersion(cask, signal);
   const tag = await fetchReleaseField({
     url: "https://api.github.com/repos/openai/codex/releases/latest",
+    githubReleasePage: "https://github.com/openai/codex/releases/latest",
     field: "tag_name",
     signal,
   });
