@@ -69,7 +69,7 @@ export function addSendOptions(cmd: Command): Command {
     .addOption(
       new Option(
         "--delivery-class <class>",
-        "4-class cooperative tool-boundary soft-steer policy class (0: immediate, 1: 120s blocking, 2: 240-300s async, 3: queue-only)",
+        "4-class cooperative tool-boundary soft-steer policy class (0: immediate, 1: 120s blocking, 2: 240-300s async, 3: 600s default/low-priority)",
       ).choices(["0", "1", "2", "3"]),
     )
     .option(

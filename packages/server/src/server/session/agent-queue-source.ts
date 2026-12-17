@@ -52,22 +52,26 @@ function toQueuedMessageSender(source: PersistedQueuedMessage["source"]): Queued
 export function toQueuedAgentMessagePayload(
   record: PersistedQueuedMessage,
 ): QueuedAgentMessagePayload {
-  const steerEligibleAt =
-    record.deliveryClass !== undefined || record.maxQueueWaitMs !== undefined
-      ? computeSteerEligibleAt({
+  const computedSteerEligibleAt =
+    record.urgency !== null
+      ? null
+      : computeSteerEligibleAt({
           enqueuedAt: record.enqueuedAt,
           deliveryClass: record.deliveryClass,
           maxQueueWaitMs: record.maxQueueWaitMs,
           originTransport: record.originTransport,
           hasSource: record.source !== null,
-          hasRemoteServerId:
-            record.source?.kind === "agent-message" && Boolean(record.source.serverId),
           isChangeRequestUpdate: record.source?.kind === "change-request-update",
           isHeld: record.held,
           hasProviderSwitch: Boolean(record.providerSwitch),
           hasSessionMode: record.sessionMode !== undefined,
-        })
-      : undefined;
+        });
+  const hasExplicitPolicy =
+    record.deliveryClass !== undefined ||
+    record.maxQueueWaitMs !== undefined ||
+    record.originTransport !== undefined;
+  const steerEligibleAt =
+    hasExplicitPolicy || computedSteerEligibleAt !== null ? computedSteerEligibleAt : undefined;
   return {
     id: record.id,
     seq: record.seq,

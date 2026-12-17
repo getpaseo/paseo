@@ -574,6 +574,7 @@ export interface SessionOptions {
   tunnelManager?: TunnelManager;
   sourceId?: string;
   routed?: boolean;
+  routedProducerServerId?: string | null;
   browserToolsBroker?: BrowserToolsBroker | null;
   clientId: string;
   /** Durable ordering device identity when it differs from the transient `clientId`. */
@@ -885,7 +886,9 @@ const pendingAgentRefreshes = new WeakMap<
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly tunnelSession: TunnelSession | null;
+  private readonly serverId: string | undefined;
   private routed = false;
+  private routedProducerServerId: string | null = null;
   isRouted(): boolean {
     return this.routed;
   }
@@ -897,8 +900,9 @@ export class Session {
     this.hostSourceId = sourceId;
     this.connectedHostSession?.setSource(sourceId);
   }
-  setRouted(routed: boolean): void {
+  setRouted(routed: boolean, producerServerId: string | null = null): void {
     this.routed = routed;
+    this.routedProducerServerId = routed ? producerServerId : null;
   }
   readonly delivery = new SessionDelivery(
     (source, message) => {
@@ -1115,6 +1119,8 @@ export class Session {
     this.appVersion = appVersion ?? null;
     this.clientCapabilities = parseClientCapabilities(clientCapabilities);
     this.sessionId = uuidv4();
+    this.serverId = serverId;
+    this.setRouted(Boolean(options.routed), options.routedProducerServerId);
     this.hostSourceId = hostSource(options);
     this.connectedHostSession = createHostSession(options, this);
     this.tunnelSession = createTunnelSession(options, this);
@@ -10539,16 +10545,26 @@ export class Session {
     return normalized;
   }
 
+  private resolveNormalizedSourceAgentServerId(
+    rawServerId: string | undefined,
+  ): string | undefined {
+    if (!rawServerId) return undefined;
+    // Same-daemon serverId resolves locally so local external-review labels and titles apply.
+    if (this.serverId && rawServerId === this.serverId) return undefined;
+    return rawServerId;
+  }
+
   private resolveSendMessageSource(
     msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
     sourceOrigin: string | undefined,
+    sourceAgentServerId: string | undefined,
   ) {
     if (msg.sourceAgentId) {
       return {
         kind: "agent-message" as const,
         agentId: msg.sourceAgentId,
-        serverId: msg.sourceAgentServerId,
-        title: !msg.sourceAgentServerId
+        serverId: sourceAgentServerId,
+        title: !sourceAgentServerId
           ? (this.agentManager.getAgent(msg.sourceAgentId)?.config.title ?? undefined)
           : undefined,
       };
@@ -10557,6 +10573,22 @@ export class Session {
       return { kind: "system" as const, label: sourceOrigin };
     }
     return undefined;
+  }
+
+  private resolveEffectiveMaxQueueWaitMs(
+    msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
+    sourceAgentServerId: string | undefined,
+  ): number | null | undefined {
+    // Only authenticated paired-daemon routes whose producer.serverId matches the claimed
+    // sourceAgentServerId may soft-steer as cross-host peers. Direct/unpaired callers fail closed.
+    if (
+      msg.sourceAgentId &&
+      sourceAgentServerId &&
+      (!this.routed || this.routedProducerServerId !== sourceAgentServerId)
+    ) {
+      return null;
+    }
+    return msg.maxQueueWaitMs;
   }
 
   private resolveQueuedSendBehavior(
@@ -10655,7 +10687,14 @@ export class Session {
         if (storedRecipient?.archivedAt && !unarchive) throw new ArchivedAgentMessageError(agentId);
         const resolvedRequest = await getRequest();
         if (!hasNonHumanSource) await this.prepareAgentMessage(agentId, msg.text);
-        const source = this.resolveSendMessageSource(msg, sourceOrigin);
+        const sourceAgentServerId = this.resolveNormalizedSourceAgentServerId(
+          msg.sourceAgentServerId,
+        );
+        const source = this.resolveSendMessageSource(msg, sourceOrigin, sourceAgentServerId);
+        const effectiveMaxQueueWaitMs = this.resolveEffectiveMaxQueueWaitMs(
+          msg,
+          sourceAgentServerId,
+        );
         const receipt = await this.agentMessages.enqueue({
           recipientId: agentId,
           messageId: msg.messageId,
@@ -10666,7 +10705,9 @@ export class Session {
           ...(source ? { source } : {}),
           activeTurnBehavior: this.resolveQueuedSendBehavior(msg, sourceOrigin),
           ...(msg.deliveryClass !== undefined ? { deliveryClass: msg.deliveryClass } : {}),
-          ...(msg.maxQueueWaitMs !== undefined ? { maxQueueWaitMs: msg.maxQueueWaitMs } : {}),
+          ...(effectiveMaxQueueWaitMs !== undefined
+            ? { maxQueueWaitMs: effectiveMaxQueueWaitMs }
+            : {}),
           ...(msg.originTransport !== undefined ? { originTransport: msg.originTransport } : {}),
           sessionMode: msg.sessionMode,
           clearPendingPermissions: false,

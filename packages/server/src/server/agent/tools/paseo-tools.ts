@@ -2,7 +2,7 @@ import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
 import type { FinishSubscriptions, FinishRegistration } from "../finish-subscriptions/index.js";
-import type { AgentMessageDelivery } from "../agent-messages/index.js";
+import { isExternalReviewLabels, type AgentMessageDelivery } from "../agent-messages/index.js";
 import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
 import { TOP_LEVEL_QUEUED_PROMPT_GUIDANCE } from "../agent-messages/guidance.js";
 import {
@@ -1000,6 +1000,25 @@ function createToolCatalog(
             ? original.extend(selector)
             : { ...(original as z.ZodRawShape), ...selector },
       };
+      const applyRemoteSoftSteerPolicy = async (
+        destination: string | undefined,
+        rawInput: Record<string, unknown>,
+      ): Promise<Record<string, unknown>> => {
+        if (name !== "send_agent_prompt" || destination === options.serverId || !callerAgentId) {
+          return rawInput;
+        }
+        const liveLabels = agentManager.getAgentLabels?.(callerAgentId);
+        if (liveLabels !== undefined) {
+          return isExternalReviewLabels(liveLabels)
+            ? { ...rawInput, maxQueueWaitMs: null }
+            : rawInput;
+        }
+        const stored = await agentStorage.get(callerAgentId);
+        if (!stored || isExternalReviewLabels(stored.labels)) {
+          return { ...rawInput, maxQueueWaitMs: null };
+        }
+        return rawInput;
+      };
       handler = async ({ serverId, ...input }, context) => {
         const destination = serverId ?? options.serverId;
         let remoteNotification: FinishRegistration | undefined;
@@ -1017,9 +1036,10 @@ function createToolCatalog(
                 },
               }
             : context;
+        const forwardedInput = await applyRemoteSoftSteerPolicy(destination, input);
         try {
           const response = await hostResolver.use(serverId, (host) =>
-            host[operation](input, operationContext),
+            host[operation](forwardedInput, operationContext),
           );
           if (response.isError) await remoteNotification?.reject();
           else remoteNotification?.accept();
@@ -1554,7 +1574,7 @@ function createToolCatalog(
     prompt: z.string(),
     sessionMode: z.string().optional().describe("Optional mode to set before running the prompt."),
     deliveryClass: AgentMessageDeliveryClassSchema.optional().describe(
-      "Optional 4-class cooperative tool-boundary soft-steer policy class (0: 0s control/safety, 1: 120s blocking peer, 2: 240-300s async completion, 3: queue-only).",
+      "Optional 4-class cooperative tool-boundary soft-steer policy class (0: 0s control/safety, 1: 120s blocking peer, 2: 240-300s async completion, 3: 600s default/low-priority).",
     ),
     maxQueueWaitMs: z
       .number()
@@ -1563,7 +1583,7 @@ function createToolCatalog(
       .nullable()
       .optional()
       .describe(
-        "Optional soft-steer age threshold in ms (null disables soft-steer promotion; overrides class default for classes 0-2).",
+        "Optional soft-steer age threshold in ms (null disables soft-steer promotion; overrides class default for classes 0-3).",
       ),
     originTransport: AgentMessageOriginTransportSchema.optional().describe(
       "Origin transport for soft-steer eligibility; non-local transports (cloud, nats, holepunch, github) never soft-steer.",

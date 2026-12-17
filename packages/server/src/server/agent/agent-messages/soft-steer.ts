@@ -4,13 +4,12 @@ import type {
   AgentQueueReadiness,
 } from "@getpaseo/protocol/messages";
 
-export const DEFAULT_MAX_QUEUE_WAIT_MS: Readonly<Record<AgentMessageDeliveryClass, number | null>> =
-  {
-    0: 0,
-    1: 120_000,
-    2: 240_000,
-    3: null,
-  };
+export const DEFAULT_MAX_QUEUE_WAIT_MS: Readonly<Record<AgentMessageDeliveryClass, number>> = {
+  0: 0,
+  1: 120_000,
+  2: 240_000,
+  3: 600_000,
+};
 
 export const ADE_NOSTEER_UNTIL_LABEL = "ade.nosteer_until";
 export const ADE_KIND_LABEL = "ade.kind";
@@ -28,16 +27,14 @@ export interface SoftSteerPolicyConfig {
 
 /**
  * Resolve effective soft-steer wait threshold in ms (`null` means strictly queue-only).
- * Class 3 always resolves to `null`. When `deliveryClass` is omitted, no soft-steer
- * aging threshold is attached unless `maxQueueWaitMs` is explicitly supplied.
+ * Explicit `maxQueueWaitMs` overrides any class default (including Class 3, or `null` to disable
+ * soft steer). When both `deliveryClass` and `maxQueueWaitMs` are omitted, returns `undefined` so
+ * callers can distinguish explicit policy from the default Class 3 threshold (`600_000` ms).
  */
 export function resolveMaxQueueWaitMs(config: {
   deliveryClass?: AgentMessageDeliveryClass;
   maxQueueWaitMs?: number | null;
 }): number | null | undefined {
-  if (config.deliveryClass === 3) {
-    return null;
-  }
   if (config.maxQueueWaitMs !== undefined) {
     return config.maxQueueWaitMs;
   }
@@ -48,34 +45,53 @@ export function resolveMaxQueueWaitMs(config: {
 }
 
 /**
- * Compute when a queued message becomes eligible for cooperative tool-boundary soft steer.
- * Returns `null` when the message cannot soft-steer (Class 3, omitted wait, non-local origin,
- * human prompt, cross-host message, or unparseable timestamp).
+ * Compute when (in epoch ms) a queued message becomes eligible for cooperative tool-boundary soft
+ * steer. Local and paired-daemon cross-host peer/system messages use their class default
+ * (defaulting to Class 3 / 600s when omitted) unless overridden by `maxQueueWaitMs` (`null`
+ * disables soft steer). Returns `null` for human prompts, change-request updates, held/switch/mode
+ * items, non-local origin transports (`cloud`, `nats`, `holepunch`, `github`), explicit
+ * `maxQueueWaitMs: null`, or unparseable timestamps.
  */
+export function computeSteerEligibleAtMs(input: {
+  enqueuedAt: string | number;
+  deliveryClass?: AgentMessageDeliveryClass;
+  maxQueueWaitMs?: number | null;
+  originTransport?: AgentMessageOriginTransport;
+  hasSource: boolean;
+  isChangeRequestUpdate?: boolean;
+  isHeld?: boolean;
+  hasProviderSwitch?: boolean;
+  hasSessionMode?: boolean;
+}): number | null {
+  if (!input.hasSource || input.isChangeRequestUpdate) return null;
+  if (input.isHeld || input.hasProviderSwitch || input.hasSessionMode) return null;
+  if ((input.originTransport ?? "local") !== "local") return null;
+  const resolvedWaitMs = resolveMaxQueueWaitMs({
+    deliveryClass: input.deliveryClass,
+    maxQueueWaitMs: input.maxQueueWaitMs,
+  });
+  const waitMs = resolvedWaitMs === undefined ? DEFAULT_MAX_QUEUE_WAIT_MS[3] : resolvedWaitMs;
+  if (waitMs === null || !Number.isFinite(waitMs) || waitMs < 0) return null;
+  const enqueuedMs =
+    typeof input.enqueuedAt === "number" ? input.enqueuedAt : Date.parse(input.enqueuedAt);
+  if (!Number.isFinite(enqueuedMs)) return null;
+  return enqueuedMs + waitMs;
+}
+
+/** ISO-8601 wrapper around `computeSteerEligibleAtMs` for wire/snapshot payloads. */
 export function computeSteerEligibleAt(input: {
   enqueuedAt: string;
   deliveryClass?: AgentMessageDeliveryClass;
   maxQueueWaitMs?: number | null;
   originTransport?: AgentMessageOriginTransport;
   hasSource: boolean;
-  hasRemoteServerId?: boolean;
   isChangeRequestUpdate?: boolean;
   isHeld?: boolean;
   hasProviderSwitch?: boolean;
   hasSessionMode?: boolean;
 }): string | null {
-  if (!input.hasSource || input.hasRemoteServerId || input.isChangeRequestUpdate) return null;
-  if (input.isHeld || input.hasProviderSwitch || input.hasSessionMode) return null;
-  if ((input.originTransport ?? "local") !== "local") return null;
-  if (input.deliveryClass === 3) return null;
-  const waitMs = resolveMaxQueueWaitMs({
-    deliveryClass: input.deliveryClass,
-    maxQueueWaitMs: input.maxQueueWaitMs,
-  });
-  if (waitMs === undefined || waitMs === null || waitMs < 0) return null;
-  const enqueuedMs = Date.parse(input.enqueuedAt);
-  if (Number.isNaN(enqueuedMs)) return null;
-  return new Date(enqueuedMs + waitMs).toISOString();
+  const eligibleAtMs = computeSteerEligibleAtMs(input);
+  return eligibleAtMs === null ? null : new Date(eligibleAtMs).toISOString();
 }
 
 export function isExternalReviewLabels(

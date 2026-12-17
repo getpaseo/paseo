@@ -1,9 +1,16 @@
 import { describe, expect, test } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { openDaemonDatabase } from "../../database/index.js";
 import { AgentTurnBusyError, AgentTurnChangedError } from "../agent-prompt.js";
 import {
+  agentMessageQueueSchema,
   computeSteerEligibleAt,
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
+  createSqliteAgentMessageQueueStore,
+  DEFAULT_MAX_QUEUE_WAIT_MS,
   evaluateAgentQueueReadiness,
   parseNosteerUntil,
   resolveMaxQueueWaitMs,
@@ -146,17 +153,27 @@ function createHarness(
 }
 
 describe("soft-steer policy helpers", () => {
-  test("resolves class defaults and enforces Class 3 queue-only", () => {
+  test("resolves class defaults including Class 3 (600s) and honors maxQueueWaitMs overrides", () => {
+    expect(DEFAULT_MAX_QUEUE_WAIT_MS).toEqual({
+      0: 0,
+      1: 120_000,
+      2: 240_000,
+      3: 600_000,
+    });
     expect(resolveMaxQueueWaitMs({ deliveryClass: 0 })).toBe(0);
     expect(resolveMaxQueueWaitMs({ deliveryClass: 1 })).toBe(120_000);
     expect(resolveMaxQueueWaitMs({ deliveryClass: 2 })).toBe(240_000);
-    expect(resolveMaxQueueWaitMs({ deliveryClass: 3 })).toBeNull();
-    expect(resolveMaxQueueWaitMs({ deliveryClass: 3, maxQueueWaitMs: 0 })).toBeNull();
+    expect(resolveMaxQueueWaitMs({ deliveryClass: 3 })).toBe(600_000);
+    expect(resolveMaxQueueWaitMs({ deliveryClass: 3, maxQueueWaitMs: 0 })).toBe(0);
+    expect(resolveMaxQueueWaitMs({ deliveryClass: 3, maxQueueWaitMs: 300_000 })).toBe(300_000);
+    expect(resolveMaxQueueWaitMs({ deliveryClass: 3, maxQueueWaitMs: null })).toBeNull();
+    expect(resolveMaxQueueWaitMs({ deliveryClass: 1, maxQueueWaitMs: null })).toBeNull();
     expect(resolveMaxQueueWaitMs({ deliveryClass: 2, maxQueueWaitMs: 300_000 })).toBe(300_000);
+    expect(resolveMaxQueueWaitMs({ maxQueueWaitMs: null })).toBeNull();
     expect(resolveMaxQueueWaitMs({})).toBeUndefined();
   });
 
-  test("computes steerEligibleAt only for eligible local peer/system classes", () => {
+  test("computes steerEligibleAt for eligible local and paired-host classes (defaulting omitted class to 600s)", () => {
     const enqueuedAt = "2026-12-10T12:00:00.000Z";
     expect(computeSteerEligibleAt({ enqueuedAt, deliveryClass: 1, hasSource: true })).toBe(
       "2026-12-10T12:02:00.000Z",
@@ -169,14 +186,41 @@ describe("soft-steer policy helpers", () => {
         hasSource: true,
       }),
     ).toBe("2026-12-10T12:05:00.000Z");
-    expect(computeSteerEligibleAt({ enqueuedAt, deliveryClass: 3, hasSource: true })).toBeNull();
-    expect(computeSteerEligibleAt({ enqueuedAt, deliveryClass: 0, hasSource: false })).toBeNull();
+    expect(computeSteerEligibleAt({ enqueuedAt, deliveryClass: 3, hasSource: true })).toBe(
+      "2026-12-10T12:10:00.000Z",
+    );
     expect(
       computeSteerEligibleAt({
         enqueuedAt,
-        deliveryClass: 0,
+        deliveryClass: 3,
+        maxQueueWaitMs: 90_000,
         hasSource: true,
-        hasRemoteServerId: true,
+      }),
+    ).toBe("2026-12-10T12:01:30.000Z");
+    expect(computeSteerEligibleAt({ enqueuedAt, hasSource: true })).toBe(
+      "2026-12-10T12:10:00.000Z",
+    );
+    expect(
+      computeSteerEligibleAt({
+        enqueuedAt,
+        deliveryClass: 3,
+        maxQueueWaitMs: null,
+        hasSource: true,
+      }),
+    ).toBeNull();
+    expect(
+      computeSteerEligibleAt({ enqueuedAt, maxQueueWaitMs: null, hasSource: true }),
+    ).toBeNull();
+    expect(computeSteerEligibleAt({ enqueuedAt, deliveryClass: 0, hasSource: false })).toBeNull();
+    expect(computeSteerEligibleAt({ enqueuedAt, hasSource: false })).toBeNull();
+    expect(
+      computeSteerEligibleAt({ enqueuedAt, maxQueueWaitMs: Number.NaN, hasSource: true }),
+    ).toBeNull();
+    expect(
+      computeSteerEligibleAt({
+        enqueuedAt,
+        maxQueueWaitMs: Number.POSITIVE_INFINITY,
+        hasSource: true,
       }),
     ).toBeNull();
     expect(
@@ -192,6 +236,13 @@ describe("soft-steer policy helpers", () => {
         computeSteerEligibleAt({
           enqueuedAt,
           deliveryClass: 0,
+          originTransport,
+          hasSource: true,
+        }),
+      ).toBeNull();
+      expect(
+        computeSteerEligibleAt({
+          enqueuedAt,
           originTransport,
           hasSource: true,
         }),
@@ -299,7 +350,7 @@ describe("4-class cooperative tool-boundary soft-steer scheduler", () => {
     await h.delivery.close();
   });
 
-  test("Class 1 starts queued and promotes at 120s; Class 2 coalesces aged items into one batch while leaving Class 3 and human items queued", async () => {
+  test("Class 1 promotes at 120s, Class 2 coalesces at 240s, Class 3 and omitted-class promote at 600s, while maxQueueWaitMs=null and human items stay queued until idle", async () => {
     const h = createHarness({ running: true, canSteer: true });
     await h.delivery.enqueue({
       recipientId: "lead",
@@ -309,11 +360,27 @@ describe("4-class cooperative tool-boundary soft-steer scheduler", () => {
     });
     await h.delivery.enqueue({
       recipientId: "lead",
+      messageId: "optout-inf",
+      source: { kind: "agent-message", agentId: "worker-optout" },
+      text: "explicitly queue-only",
+      activeTurnBehavior: "queue",
+      deliveryClass: 3,
+      maxQueueWaitMs: null,
+    });
+    await h.delivery.enqueue({
+      recipientId: "lead",
       messageId: "ack-3",
       source: { kind: "agent-message", agentId: "worker-ack" },
       text: "ack",
       activeTurnBehavior: "queue",
       deliveryClass: 3,
+    });
+    await h.delivery.enqueue({
+      recipientId: "lead",
+      messageId: "default-peer",
+      source: { kind: "agent-message", agentId: "worker-default", serverId: "srv_paired" },
+      text: "cross-host update without explicit deliveryClass",
+      activeTurnBehavior: "queue",
     });
     await h.delivery.enqueue({
       recipientId: "lead",
@@ -368,20 +435,136 @@ describe("4-class cooperative tool-boundary soft-steer scheduler", () => {
       clearPendingPermissions: false,
     });
 
-    // Human prompt and Class 3 ack never steered; they remain queued until idle.
-    await h.advance(3_600_000);
+    // At t=599s (<600s), Class 3 and omitted-class peer messages have NOT promoted yet.
+    await h.advance(359_000);
     expect(h.dispatches).toHaveLength(2);
+
+    // At t=600s (10 min), Class 3 and omitted-class paired-host messages coalesce and soft-steer together.
+    await h.advance(1000);
+    expect(h.dispatches).toHaveLength(3);
+    expect(h.dispatches[2]).toEqual({
+      messageIds: ["ack-3", "default-peer"],
+      activeTurnBehavior: "steer",
+      idleOnly: false,
+      steerOnly: true,
+      replaceRunning: false,
+      clearPendingPermissions: false,
+    });
+
+    // Human prompt and maxQueueWaitMs=null never soft-steer even after an hour; they wait for idle.
+    await h.advance(3_600_000);
+    expect(h.dispatches).toHaveLength(3);
     const remaining = await h.delivery.list("lead");
-    expect(remaining.items.map((item) => item.id)).toEqual(["human-1", "ack-3"]);
+    expect(remaining.items.map((item) => item.id)).toEqual(["human-1", "optout-inf"]);
 
     // Passive drain on idle delivers remaining items in FIFO order.
     h.setRunning(false);
     await h.flushMicrotasks();
-    expect(h.dispatches).toHaveLength(3);
-    expect(h.dispatches[2]).toMatchObject({
-      messageIds: ["human-1", "ack-3"],
+    expect(h.dispatches).toHaveLength(4);
+    expect(h.dispatches[3]).toMatchObject({
+      messageIds: ["human-1", "optout-inf"],
       idleOnly: true,
     });
+    await h.delivery.close();
+  });
+
+  test("paired-daemon cross-host peer messages soft-steer by class while cloud/nats/holepunch/github remain queue-only", async () => {
+    const h = createHarness({
+      running: true,
+      canSteer: true,
+      // Local agent with the same ID as a remote sender must not falsely block the remote sender.
+      labelsByAgent: { "shared-id": { "ade.kind": "external-review" } },
+    });
+
+    await h.delivery.enqueue({
+      recipientId: "lead",
+      messageId: "remote-c0",
+      source: { kind: "agent-message", agentId: "shared-id", serverId: "srv_peer_host" },
+      text: "Cross-host urgent",
+      activeTurnBehavior: "queue",
+      deliveryClass: 0,
+    });
+    await h.flushMicrotasks();
+    expect(h.dispatches).toEqual([
+      {
+        messageIds: ["remote-c0"],
+        activeTurnBehavior: "steer",
+        idleOnly: false,
+        steerOnly: true,
+        replaceRunning: false,
+        clearPendingPermissions: false,
+      },
+    ]);
+
+    await h.delivery.enqueue({
+      recipientId: "lead",
+      messageId: "remote-c1",
+      source: { kind: "agent-message", agentId: "w-remote", serverId: "srv_peer_host" },
+      text: "Cross-host Class 1",
+      activeTurnBehavior: "queue",
+      deliveryClass: 1,
+    });
+    await h.delivery.enqueue({
+      recipientId: "lead",
+      messageId: "remote-c3",
+      source: { kind: "agent-message", agentId: "w-remote", serverId: "srv_peer_host" },
+      text: "Cross-host Class 3",
+      activeTurnBehavior: "queue",
+      deliveryClass: 3,
+    });
+    await h.delivery.enqueue({
+      recipientId: "lead",
+      messageId: "remote-c3-override",
+      source: { kind: "agent-message", agentId: "w-remote", serverId: "srv_peer_host" },
+      text: "Cross-host Class 3 overridden to 45s",
+      activeTurnBehavior: "queue",
+      deliveryClass: 3,
+      maxQueueWaitMs: 45_000,
+    });
+    for (const transport of ["cloud", "nats", "holepunch", "github"] as const) {
+      await h.delivery.enqueue({
+        recipientId: "lead",
+        messageId: `remote-${transport}`,
+        source: { kind: "agent-message", agentId: "w-remote", serverId: "srv_peer_host" },
+        text: `Cross-host over ${transport}`,
+        activeTurnBehavior: "queue",
+        deliveryClass: 0,
+        originTransport: transport,
+      });
+    }
+
+    await h.advance(44_000);
+    expect(h.dispatches).toHaveLength(1);
+    await h.advance(1000);
+    expect(h.dispatches[1]).toMatchObject({
+      messageIds: ["remote-c3-override"],
+      steerOnly: true,
+      replaceRunning: false,
+    });
+
+    await h.advance(75_000); // t=120s
+    expect(h.dispatches[2]).toMatchObject({
+      messageIds: ["remote-c1"],
+      steerOnly: true,
+      replaceRunning: false,
+    });
+
+    await h.advance(480_000); // t=600s
+    expect(h.dispatches[3]).toMatchObject({
+      messageIds: ["remote-c3"],
+      steerOnly: true,
+      replaceRunning: false,
+    });
+
+    // Non-local transports stay strictly queue-only even after an hour.
+    await h.advance(3_600_000);
+    expect(h.dispatches).toHaveLength(4);
+    expect((await h.delivery.list("lead")).items.map((item) => item.id)).toEqual([
+      "remote-cloud",
+      "remote-nats",
+      "remote-holepunch",
+      "remote-github",
+    ]);
     await h.delivery.close();
   });
 
@@ -463,7 +646,7 @@ describe("4-class cooperative tool-boundary soft-steer scheduler", () => {
     expect(hInvalidLease.dispatches).toEqual([]);
     await hInvalidLease.delivery.close();
 
-    // 5) external-review sender or recipient, non-local originTransport, cross-host, and canSteer=false never soft-steer.
+    // 5) external-review sender or recipient, non-local originTransport, change-request-update, and canSteer=false never soft-steer.
     const hExcluded = createHarness({
       running: true,
       canSteer: true,
@@ -488,21 +671,13 @@ describe("4-class cooperative tool-boundary soft-steer scheduler", () => {
     });
     await hExcluded.delivery.enqueue({
       recipientId: "lead",
-      messageId: "from-remote",
-      source: { kind: "agent-message", agentId: "w1", serverId: "remote-host" },
-      text: "Remote message",
-      activeTurnBehavior: "queue",
-      deliveryClass: 0,
-    });
-    await hExcluded.delivery.enqueue({
-      recipientId: "lead",
       messageId: "from-cr",
       source: { kind: "change-request-update", url: "https://github.com/org/repo/pull/1" },
       text: "CI failed",
       activeTurnBehavior: "queue",
       deliveryClass: 2,
     });
-    await hExcluded.advance(600_000);
+    await hExcluded.advance(3_600_000);
     expect(hExcluded.dispatches).toEqual([]);
     await hExcluded.delivery.close();
 
@@ -575,6 +750,79 @@ describe("4-class cooperative tool-boundary soft-steer scheduler", () => {
       originTransport: "local",
     });
 
+    // Paired-host peer messages without explicit deliveryClass surface default 600s steerEligibleAt.
+    expect(
+      toQueuedAgentMessagePayload({
+        id: "m-remote",
+        recipientId: "lead",
+        seq: 3,
+        enqueuedAt: "2026-12-10T12:00:00.000Z",
+        text: "remote update",
+        attachments: [],
+        source: { kind: "agent-message", agentId: "w1", serverId: "srv_remote" },
+        unarchive: false,
+        clearPendingPermissions: false,
+        urgency: null,
+        held: false,
+        state: "queued",
+      }).steerEligibleAt,
+    ).toBe("2026-12-10T12:10:00.000Z");
+
+    // Plain human prompts without policy metadata keep steerEligibleAt omitted.
+    expect(
+      toQueuedAgentMessagePayload({
+        id: "m-human",
+        recipientId: "lead",
+        seq: 4,
+        enqueuedAt: "2026-12-10T12:00:00.000Z",
+        text: "human follow-up",
+        attachments: [],
+        source: null,
+        unarchive: true,
+        clearPendingPermissions: false,
+        urgency: null,
+        held: false,
+        state: "queued",
+      }),
+    ).not.toHaveProperty("steerEligibleAt");
+
+    // Urgent queued items use the urgent release path, not the cooperative 600s timer.
+    expect(
+      toQueuedAgentMessagePayload({
+        id: "m-urgent",
+        recipientId: "lead",
+        seq: 5,
+        enqueuedAt: "2026-12-10T12:00:00.000Z",
+        text: "Worker finished",
+        attachments: [],
+        source: { kind: "agent-notification", agentId: "w1", event: "finished" },
+        unarchive: false,
+        clearPendingPermissions: false,
+        urgency: "steer",
+        held: false,
+        state: "queued",
+      }),
+    ).not.toHaveProperty("steerEligibleAt");
+
+    // Non-local originTransport without explicit deliveryClass/maxQueueWaitMs reports steerEligibleAt: null.
+    expect(
+      toQueuedAgentMessagePayload({
+        id: "m-cloud-default",
+        recipientId: "lead",
+        seq: 6,
+        enqueuedAt: "2026-12-10T12:00:00.000Z",
+        text: "Cloud notification",
+        attachments: [],
+        source: { kind: "agent-message", agentId: "w1" },
+        originTransport: "cloud",
+        unarchive: false,
+        clearPendingPermissions: false,
+        urgency: null,
+        held: false,
+        state: "queued",
+      }).steerEligibleAt,
+    ).toBeNull();
+
     // Held or sessionMode items report steerEligibleAt: null.
     expect(
       toQueuedAgentMessagePayload({
@@ -596,6 +844,91 @@ describe("4-class cooperative tool-boundary soft-steer scheduler", () => {
         state: "queued",
       }).steerEligibleAt,
     ).toBeNull();
+  });
+
+  test("SQLite persistence preserves maxQueueWaitMs=null opt-out separately from omitted default 600s across restart", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "paseo-soft-steer-sqlite-"));
+    const dbPath = path.join(dir, "daemon.db");
+    const db = openDaemonDatabase({ path: dbPath, modules: [agentMessageQueueSchema] });
+    try {
+      const store = createSqliteAgentMessageQueueStore(db);
+      const t0 = Date.parse("2026-12-10T12:00:00.000Z");
+      const first = createAgentMessageDelivery({
+        store,
+        now: () => t0,
+        schedule: () => () => {},
+        isRunning: () => true,
+        canSteer: () => true,
+        dispatch: async () => "steered",
+        onError: () => {},
+      });
+      await first.enqueue({
+        recipientId: "lead",
+        messageId: "sqlite-optout",
+        source: { kind: "agent-message", agentId: "w1", serverId: "srv_remote" },
+        text: "Never soft-steer",
+        activeTurnBehavior: "queue",
+        deliveryClass: 3,
+        maxQueueWaitMs: null,
+      });
+      await first.enqueue({
+        recipientId: "lead",
+        messageId: "sqlite-default",
+        source: { kind: "agent-message", agentId: "w1", serverId: "srv_remote" },
+        text: "Default 10m soft-steer",
+        activeTurnBehavior: "queue",
+      });
+      await first.close();
+
+      let nowMs = t0;
+      const timers: Array<{ at: number; callback: () => void; canceled: boolean }> = [];
+      const dispatches: string[][] = [];
+      const restarted = createAgentMessageDelivery({
+        store,
+        now: () => nowMs,
+        schedule: (delayMs, callback) => {
+          const entry = { at: nowMs + delayMs, callback, canceled: false };
+          timers.push(entry);
+          return () => {
+            entry.canceled = true;
+          };
+        },
+        isRunning: () => true,
+        canSteer: () => true,
+        dispatch: async (req) => {
+          req.admit();
+          dispatches.push([...req.messageIds]);
+          return "steered";
+        },
+        onError: () => {},
+      });
+      await restarted.start();
+      for (let i = 0; i < 4; i += 1) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      const target = t0 + 3_600_000;
+      for (;;) {
+        const next = timers
+          .filter((timer) => !timer.canceled && timer.at <= target)
+          .sort((a, b) => a.at - b.at)[0];
+        if (!next) break;
+        next.canceled = true;
+        nowMs = next.at;
+        next.callback();
+        for (let i = 0; i < 4; i += 1) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+      }
+      expect(dispatches).toEqual([["sqlite-default"]]);
+      const remaining = await restarted.list("lead");
+      expect(remaining.items.map((item) => ({ id: item.id, wait: item.maxQueueWaitMs }))).toEqual([
+        { id: "sqlite-optout", wait: null },
+      ]);
+      await restarted.close();
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("explicit activeTurnBehavior steer with soft-steer policy never sweeps Class 3/non-local items or overtakes on turn end", async () => {

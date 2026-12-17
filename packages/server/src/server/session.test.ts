@@ -7639,6 +7639,122 @@ test("archival preserves delivered peer receipts and leaves skipped peer sends u
   }
 });
 
+test("Session validates sourceAgentServerId provenance and normalizes local serverId for soft-steer eligibility", async () => {
+  const agentMessages = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => true,
+    canSteer: () => true,
+    getAgentLabels: (agentId) =>
+      agentId === "local-ext" ? { "ade.kind": "external-review" } : undefined,
+    dispatch: async () => "steered",
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const storedRecipient = createStoredAgentRecord({ id: "recipient-1", cwd: "/tmp/repo" });
+  const agentStorage = {
+    get: async (id: string) => (id === storedRecipient.id ? storedRecipient : null),
+    list: async () => [storedRecipient],
+  };
+
+  const agentManager = {
+    getAgent: (id: string) =>
+      id === "recipient-1"
+        ? ({ id: "recipient-1", config: { title: "Recipient" } } as never)
+        : undefined,
+  };
+  const directMessages: SessionOutboundMessage[] = [];
+  const routedMessages: SessionOutboundMessage[] = [];
+  const directSession = createSessionForTest({
+    messages: directMessages,
+    agentManager,
+    agentMessages,
+    agentStorage,
+    serverId: "srv_local",
+  });
+  const routedSession = createSessionForTest({
+    messages: routedMessages,
+    agentManager,
+    agentMessages,
+    agentStorage,
+    serverId: "srv_local",
+  });
+  routedSession.setRouted(true, "srv_paired_a");
+
+  try {
+    // 1) Direct session spoofing a remote serverId fails closed (maxQueueWaitMs: null).
+    await directSession.handleMessage({
+      type: "send_agent_message_request",
+      requestId: "r-spoof",
+      agentId: "recipient-1",
+      sourceAgentId: "local-ext",
+      sourceAgentServerId: "srv_paired_a",
+      text: "spoofed remote",
+      activeTurnBehavior: "queue",
+      deliveryClass: 0,
+    });
+    expect(directMessages.at(-1)).toMatchObject({
+      type: "send_agent_message_response",
+      payload: { requestId: "r-spoof", accepted: true },
+    });
+    // 2) Direct session passing this daemon's own serverId normalizes to local -> external-review blocks it.
+    await directSession.handleMessage({
+      type: "send_agent_message_request",
+      requestId: "r-self",
+      agentId: "recipient-1",
+      sourceAgentId: "local-ext",
+      sourceAgentServerId: "srv_local",
+      text: "self serverId local-ext",
+      activeTurnBehavior: "queue",
+      deliveryClass: 0,
+    });
+    // 3) Routed session claiming a DIFFERENT serverId fails closed (maxQueueWaitMs: null).
+    await routedSession.handleMessage({
+      type: "send_agent_message_request",
+      requestId: "r-mismatch",
+      agentId: "recipient-1",
+      sourceAgentId: "remote-peer",
+      sourceAgentServerId: "srv_other_b",
+      text: "mismatched route",
+      activeTurnBehavior: "queue",
+      deliveryClass: 3,
+    });
+    // 4) Routed session whose producer.serverId matches sourceAgentServerId keeps Class 3 (600_000ms).
+    await routedSession.handleMessage({
+      type: "send_agent_message_request",
+      requestId: "r-verified",
+      agentId: "recipient-1",
+      sourceAgentId: "remote-peer",
+      sourceAgentServerId: "srv_paired_a",
+      text: "verified paired peer",
+      activeTurnBehavior: "queue",
+      deliveryClass: 3,
+    });
+
+    const { items } = await agentMessages.list("recipient-1");
+    const byText = new Map(items.map((item) => [item.text, item]));
+    expect(byText.get("spoofed remote")).toMatchObject({
+      source: { kind: "agent-message", agentId: "local-ext", serverId: "srv_paired_a" },
+      maxQueueWaitMs: null,
+    });
+    expect(byText.get("self serverId local-ext")).toMatchObject({
+      source: { kind: "agent-message", agentId: "local-ext", serverId: undefined },
+      maxQueueWaitMs: null,
+    });
+    expect(byText.get("mismatched route")).toMatchObject({
+      source: { kind: "agent-message", agentId: "remote-peer", serverId: "srv_other_b" },
+      maxQueueWaitMs: null,
+    });
+    expect(byText.get("verified paired peer")).toMatchObject({
+      source: { kind: "agent-message", agentId: "remote-peer", serverId: "srv_paired_a" },
+      deliveryClass: 3,
+      maxQueueWaitMs: 600_000,
+    });
+  } finally {
+    await agentMessages.close();
+  }
+});
+
 describe("agent.queue RPCs and live updates in Session", () => {
   test("lists queued items with mapped senders and attachments, and rejects unknown or archived agents", async () => {
     const receiptDir = mkdtempSync(join(tmpdir(), "paseo-queue-list-"));
