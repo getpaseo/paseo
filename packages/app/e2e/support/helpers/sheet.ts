@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { SHEET_SETTLE_POLL_INTERVALS, waitForSettledPosition } from "./sheet-layout";
 
 /** A sheet tab's body, named after the tab it shows. */
 export function sheet(page: Page, label: string): Locator {
@@ -24,24 +25,21 @@ export async function expectSheetAtSnap(page: Page, label: string): Promise<void
   const snapTop = Math.round(viewportHeight * (1 - SHEET_SNAP_FRACTION));
   const header = sheetHeader(page, label);
   const body = sheet(page, label);
-  let previousTop: number | null = null;
   await expect
     .poll(
       async () => {
         const [headerBox, bodyBox] = await Promise.all([header.boundingBox(), body.boundingBox()]);
         if (!headerBox || !bodyBox) return null;
         const top = Math.round(headerBox.y);
-        const settled = previousTop === headerBox.y;
-        previousTop = headerBox.y;
         return {
           dockedToBottom: Math.round(bodyBox.y + bodyBox.height) === viewportHeight,
           topAtSnap: top >= snapTop && top <= snapTop + SHEET_INDICATOR_MAX_HEIGHT,
-          settled,
         };
       },
-      { intervals: [100, 100, 150, 200, 250] },
+      { intervals: SHEET_SETTLE_POLL_INTERVALS },
     )
-    .toEqual({ dockedToBottom: true, topAtSnap: true, settled: true });
+    .toEqual({ dockedToBottom: true, topAtSnap: true });
+  await waitForSettledPosition(header);
 }
 
 export async function expectOpenTabCount(page: Page, count: number): Promise<void> {

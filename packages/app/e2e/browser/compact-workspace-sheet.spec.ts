@@ -5,7 +5,7 @@ import { expectComposerVisible } from "../support/helpers/composer";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { installLocalDesktopHost } from "../support/helpers/local-desktop-host";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import { waitForSettledPosition } from "../support/helpers/sheet-layout";
+import { tapSettledRow } from "../support/helpers/sheet-layout";
 import {
   expectSubagentRowGone,
   expectSubagentRowVisible,
@@ -190,10 +190,7 @@ test("compact opens files and subagents in a sheet, leaving the tabs for agents"
     });
 
     await test.step("Close closes the list with the subagent", async () => {
-      const childRow = page.getByTestId(`subagents-track-row-${child.id}`);
-      await expect(childRow).toBeInViewport({ ratio: 1 });
-      await waitForSettledPosition(childRow);
-      await childRow.click();
+      await tapSettledRow(page.getByTestId(`subagents-track-row-${child.id}`));
       await expectSheetAtSnap(page, child.title);
       await closeSheet(page, child.title);
       await expectSubagentRowGone(page, child.id);
