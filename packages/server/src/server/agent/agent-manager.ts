@@ -165,6 +165,7 @@ import {
   appendBotSkillsPrompt,
   applyBotToolGroupsPolicy,
   buildBotSkillsPrompt,
+  buildDelegationGuidance,
   resolveBundledSkillsDir,
   resolveSessionBotProfile,
   withBotSkills,
@@ -9388,23 +9389,37 @@ export class AgentManager {
   }
 
   /**
-   * Adds the Bot's own skills after what plugins appended. A plugin prompt that already names a
-   * playbook stays the only one that does, and a session re-opened with the Bot prompt keeps it.
+   * Adds the Bot's own skills after what plugins appended, then the delegation rules its place in
+   * the agent tree earns. A plugin prompt that already names a playbook stays the only one that
+   * does, and a session re-opened with these prompts keeps them.
    */
   private async appendBotSkillsPrompt(
     pluginPrompts: readonly string[] | undefined,
     botProfile: AgentProfile | null,
+    delegation: { delegated: boolean; metadata: AgentMetadata | undefined },
   ): Promise<string[] | undefined> {
-    if (!botProfile) return pluginPrompts ? [...pluginPrompts] : undefined;
-    const skillsDir = await resolveBundledSkillsDir();
+    let appended = pluginPrompts;
+    if (botProfile) {
+      const skillsDir = await resolveBundledSkillsDir();
+      appended = appendBotSkillsPrompt(
+        pluginPrompts,
+        buildBotSkillsPrompt({
+          profile: botProfile,
+          skillsDir,
+          // The Video Studio plugin names its own playbooks; this prompt lists only the rest.
+          includeStudioSkill: false,
+          appendSystemPrompt: pluginPrompts,
+        }),
+      );
+    }
+    // Runs without a Bot too, so a delegated child of a non-Bot session still gets the rules.
     return appendBotSkillsPrompt(
-      pluginPrompts,
-      buildBotSkillsPrompt({
+      appended,
+      buildDelegationGuidance({
         profile: botProfile,
-        skillsDir,
-        // The Video Studio plugin names its own playbooks; this prompt lists only the rest.
-        includeStudioSkill: false,
-        appendSystemPrompt: pluginPrompts,
+        delegated: delegation.delegated,
+        metadata: delegation.metadata,
+        appendSystemPrompt: appended,
       }),
     );
   }
@@ -9527,6 +9542,7 @@ export class AgentManager {
         appendSystemPrompt = await this.appendBotSkillsPrompt(
           transformed.appendSystemPrompt,
           botProfile,
+          { delegated: isDelegatedAgent({ labels: opening?.labels }), metadata: botMetadata },
         );
         mcpServers = transformed.mcpServers;
         mcpServerOwners = transformed.mcpServerOwners;

@@ -5,7 +5,11 @@ import { fileURLToPath } from "node:url";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 import type { PaseoToolGroup } from "./tools/types.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { BUILTIN_BOT_BUILDER_ID, type AgentProfile } from "@getpaseo/protocol/messages";
+import {
+  BUILTIN_BOT_BUILDER_ID,
+  BUILTIN_VIDEO_BOT_ID,
+  type AgentProfile,
+} from "@getpaseo/protocol/messages";
 import { createBuiltinBotBuilderBot } from "./builtin-bots.js";
 import { BUILTIN_TOOL_METADATA, isBuiltInToolGroup } from "./tools/tool-metadata.js";
 import { mergePaseoToolPolicies } from "./paseo-tool-policy.js";
@@ -192,6 +196,82 @@ export function appendBotSkillsPrompt(
 ): string[] | undefined {
   if (!prompt) return appendSystemPrompt ? [...appendSystemPrompt] : undefined;
   return [...(appendSystemPrompt ?? []), prompt];
+}
+
+/** Marks the coordinator delegation protocol, so a re-open never appends it twice. */
+export const COORDINATOR_DELEGATION_MARKER = "[Paseo Coordinator Delegation Protocol]";
+
+/** Marks the delegated-worker execution rules, so a re-open never appends them twice. */
+export const WORKER_EXECUTION_MARKER = "[Paseo Worker Execution Rules]";
+
+export interface DelegationGuidanceInput {
+  profile: AgentProfile | null | undefined;
+  /** True when the session was spawned by another agent and carries a parent label. */
+  delegated: boolean;
+  metadata?: Readonly<Record<string, unknown>>;
+  /** Instructions already appended for this session open. */
+  appendSystemPrompt?: readonly string[];
+}
+
+/**
+ * The delegation rules a session gets from its place in the agent tree: the coordinator protocol
+ * for a root Bot that holds the orchestration group, and the execution rules for a worker another
+ * agent delegated. Studio sessions get their own prompts from the plugin, and the Bot Builder and
+ * Video Studio define their own delegation strategy, so they are skipped. Returns `null` when
+ * neither applies or the prompt already carries the marker.
+ */
+export function buildDelegationGuidance(input: DelegationGuidanceInput): string | null {
+  const prompt = input.delegated
+    ? workerExecutionPrompt(input)
+    : coordinatorDelegationPrompt(input);
+  if (!prompt) return null;
+  const marker = prompt.split("\n", 1)[0];
+  if (input.appendSystemPrompt?.some((entry) => entry.includes(marker))) return null;
+  return prompt;
+}
+
+function isStudioWorkerSession(metadata: Readonly<Record<string, unknown>> | undefined): boolean {
+  return (
+    metadata?.studioRole === "worker" ||
+    typeof metadata?.["studio-orchestrator/taskId"] === "string"
+  );
+}
+
+function workerExecutionPrompt(input: DelegationGuidanceInput): string | null {
+  if (isStudioWorkerSession(input.metadata)) return null;
+  return [
+    WORKER_EXECUTION_MARKER,
+    "",
+    "You are a delegated worker subagent. Execute only the assigned task yourself. Do not spawn nested subagents or child worker agents unless your prompt explicitly instructs you to.",
+    "- Stay strictly within your assigned file and task scope. Read only what the task needs.",
+    "- Run the verification checks the task asks for before you report.",
+    "- End with a concise factual report: the outcome, the files you modified, the verification output, and any open blockers. No status filler.",
+  ].join("\n");
+}
+
+function coordinatorDelegationPrompt(input: DelegationGuidanceInput): string | null {
+  const { profile } = input;
+  if (!profile?.toolGroups?.includes("orchestration")) return null;
+  if (profile.id === BUILTIN_BOT_BUILDER_ID) return null;
+  if (profile.id === BUILTIN_VIDEO_BOT_ID) return null;
+  return [
+    COORDINATOR_DELEGATION_MARKER,
+    "",
+    "You coordinate work that other agents execute. Decide what you do yourself and what you delegate.",
+    "",
+    "Direct vs delegate:",
+    "- Do yourself: quick lookups, single-file tight edits, and clarifications. Keep workspace search and reading in your own lightweight read-only subagent if your harness offers one.",
+    "- Delegate via create_agent, send_agent_prompt, and subscribe_agent: heavy, parallel, multi-module, cross-provider, or context-polluting work.",
+    "",
+    "Self-contained worker specs:",
+    "- Launch independent workers in parallel, up to about 4 at once.",
+    "- Every worker prompt states the target, the exact change, the constraints, an exclusive file and task scope, the required verification commands, and the deliverable. A worker that has to guess at any of these will answer with a question instead of a result.",
+    "",
+    "Reactive wait and verification:",
+    "- Follow completions through subscribe_agent. Do not poll or sleep.",
+    "- A worker reporting failed checks is valid evidence: inspect it, handle it, and say what it means.",
+    "- Summarize the verified results and the remaining gaps.",
+  ].join("\n");
 }
 
 function renderBotSkillsPrompt(input: {

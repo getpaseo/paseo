@@ -9,9 +9,12 @@ import {
   BOT_SKILLS_PROMPT_MARKER,
   botPromptMarker,
   buildBotSkillsPrompt,
+  buildDelegationGuidance,
+  COORDINATOR_DELEGATION_MARKER,
   resolveBundledSkillsDir,
   resolveSessionBotProfile,
   withBotSkills,
+  WORKER_EXECUTION_MARKER,
 } from "./bot-runtime.js";
 import { isPaseoToolEnabled } from "./paseo-tool-policy.js";
 import { createBuiltinBotBuilderBot } from "./builtin-bots.js";
@@ -173,6 +176,87 @@ describe("withBotSkills", () => {
   test("leaves metadata without a Bot untouched", () => {
     const metadata = { studioRole: "worker" };
     expect(withBotSkills(metadata, null)).toBe(metadata);
+  });
+});
+
+describe("buildDelegationGuidance", () => {
+  const orchestratorBot: AgentProfile = {
+    id: "release-manager",
+    name: "Release Manager",
+    icon: "rocket",
+    provider: "claude",
+    toolGroups: ["orchestration"],
+  };
+
+  test("gives a custom orchestration Bot the coordinator protocol", () => {
+    const prompt = buildDelegationGuidance({ profile: orchestratorBot, delegated: false })!;
+
+    expect(prompt.startsWith(COORDINATOR_DELEGATION_MARKER)).toBe(true);
+    for (const phrase of [
+      "quick lookups, single-file tight edits, and clarifications",
+      "create_agent, send_agent_prompt, and subscribe_agent",
+      "up to about 4 at once",
+      "exclusive file and task scope",
+      "Do not poll or sleep",
+      "failed checks is valid evidence",
+    ]) {
+      expect(prompt).toContain(phrase);
+    }
+  });
+
+  test("gives a delegated worker the execution rules and a nested worker none", () => {
+    const prompt = buildDelegationGuidance({
+      profile: orchestratorBot,
+      delegated: true,
+      metadata: { agentProfileId: "release-manager" },
+    })!;
+
+    expect(prompt.startsWith(WORKER_EXECUTION_MARKER)).toBe(true);
+    expect(prompt).toContain("Do not spawn nested subagents or child worker agents");
+    expect(prompt).toContain("the files you modified, the verification output");
+    expect(prompt).not.toContain(COORDINATOR_DELEGATION_MARKER);
+    expect(
+      buildDelegationGuidance({
+        profile: null,
+        delegated: true,
+        metadata: { studioRole: "worker" },
+      }),
+    ).toBeNull();
+    expect(
+      buildDelegationGuidance({
+        profile: null,
+        delegated: true,
+        metadata: { "studio-orchestrator/taskId": "task-1" },
+      }),
+    ).toBeNull();
+  });
+
+  test("is skipped for a root session without orchestration, or for the Bot Builder and Video Studio", () => {
+    expect(buildDelegationGuidance({ profile: customBot, delegated: false })).toBeNull();
+    expect(buildDelegationGuidance({ profile: videoBot, delegated: false })).toBeNull();
+    expect(
+      buildDelegationGuidance({ profile: createBuiltinBotBuilderBot(), delegated: false }),
+    ).toBeNull();
+  });
+
+  test("is not appended twice for the same marker", () => {
+    const first = buildDelegationGuidance({ profile: orchestratorBot, delegated: false })!;
+    expect(
+      buildDelegationGuidance({
+        profile: orchestratorBot,
+        delegated: false,
+        appendSystemPrompt: ["earlier plugin instructions", first],
+      }),
+    ).toBeNull();
+
+    const worker = buildDelegationGuidance({ profile: null, delegated: true })!;
+    expect(
+      buildDelegationGuidance({
+        profile: null,
+        delegated: true,
+        appendSystemPrompt: [worker],
+      }),
+    ).toBeNull();
   });
 });
 
