@@ -26,7 +26,7 @@ import {
   stopGitCommandMetrics,
   waitForGitCommandMetricsIdle,
 } from "./run-git-command.js";
-import { createWorktree } from "./worktree.js";
+import { createWorktree, isPaseoOwnedWorktreeCwd } from "./worktree.js";
 import { writePaseoWorktreeMetadata } from "./worktree-metadata.js";
 
 function git(cwd: string, ...args: string[]): string {
@@ -192,7 +192,7 @@ describe("parseGitStatusPorcelainV2", () => {
 
 describe("withManagedGitDiscoveryCeiling", () => {
   it("avoids double-wrapping for the same paseoHome", () => {
-    const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "paseo-ceiling-wrap-")));
+    const tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), "paseo-ceiling-wrap-")));
     try {
       const wrappedOnce = withManagedGitDiscoveryCeiling(runGitCommand, tempDir);
       const wrappedTwice = withManagedGitDiscoveryCeiling(wrappedOnce, tempDir);
@@ -209,7 +209,7 @@ describe("Git spawn reduction regression metrics", () => {
   const cleanups: Array<() => Promise<void> | void> = [];
 
   beforeEach(() => {
-    tempDir = realpathSync(mkdtempSync(join(tmpdir(), "paseo-git-spawn-metrics-")));
+    tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), "paseo-git-spawn-metrics-")));
     paseoHome = join(tempDir, "paseo-home");
     mkdirSync(paseoHome, { recursive: true });
   });
@@ -302,7 +302,7 @@ describe("Git spawn reduction regression metrics", () => {
     expect(dirtyMetrics.commands.filter((c) => c.args[0] === "ls-files")).toHaveLength(1);
   });
 
-  it("skips git status when includeWorktreeStatus is false (structure-only refresh)", async () => {
+  it("skips git status when preservedWorktreeDirty is supplied (structure-only refresh)", async () => {
     const { repoDir } = initTrackedRepo(tempDir);
     git(repoDir, "checkout", "-b", "feature/structure-only");
     writeFileSync(join(repoDir, "file.txt"), "a\n");
@@ -313,17 +313,18 @@ describe("Git spawn reduction regression metrics", () => {
     startGitCommandMetrics();
     const facts = await getCheckoutSnapshotFacts(repoDir, {
       paseoHome,
-      includeWorktreeStatus: false,
+      preservedWorktreeDirty: true,
     });
     const status = await getCheckoutStatus(repoDir, {
       paseoHome,
-      includeWorktreeStatus: false,
+      preservedWorktreeDirty: true,
       facts,
     });
     const metrics = stopGitCommandMetrics();
 
     expect(status).toMatchObject({
       isGit: true,
+      isDirty: true,
       currentBranch: "feature/structure-only",
       upstreamState: "tracked",
       upstreamRef: "refs/remotes/origin/feature/structure-only",
@@ -371,7 +372,7 @@ describe("Git spawn reduction regression metrics", () => {
     const remoteUrl = await service.resolveRepoRemoteUrl(repoDir);
     const coldMetrics = stopGitCommandMetrics();
 
-    expect(realpathSync(repoRoot)).toBe(repoDir);
+    expect(realpathSync.native(repoRoot)).toBe(repoDir);
     expect(slug).toBe("repo");
     expect(remoteUrl).toBe(join(tempDir, "repo-remote.git"));
     // One cached getCheckoutIdentity call: 3 spawns (rev-parse 3-in-1 + rev-parse HEAD branch + config --get).
@@ -385,7 +386,7 @@ describe("Git spawn reduction regression metrics", () => {
     // Warm snapshot serves subsequent identity reads with 0 git spawns.
     await service.getGitSnapshot(repoDir);
     startGitCommandMetrics();
-    expect(realpathSync(await service.resolveRepoRoot(repoDir))).toBe(repoDir);
+    expect(realpathSync.native(await service.resolveRepoRoot(repoDir))).toBe(repoDir);
     expect(await service.getProjectSlug(repoDir)).toBe("repo");
     expect(await service.resolveRepoRemoteUrl(repoDir)).toBe(join(tempDir, "repo-remote.git"));
     const warmMetrics = stopGitCommandMetrics();
@@ -424,7 +425,8 @@ describe("Git spawn reduction regression metrics", () => {
     await waitForGitCommandMetricsIdle({ quietMs: 500, timeoutMs: 10_000 });
     const metrics = stopGitCommandMetrics();
 
-    // Expect only ONE structural refresh (1 for-each-ref, 1 config --list -z, 1 rev-parse)
+    // Expect only ONE structural refresh:
+    // 7 initial refresh spawns (rev-parse, config, status, for-each-ref, rev-list, merge-base, diff)
     // + 1 ls-files for ignored dirs + 1 status --porcelain=v2 coverage probe = 9 spawns total.
     expect(metrics.commands.filter((c) => c.args[0] === "for-each-ref")).toHaveLength(1);
     expect(metrics.commands.filter((c) => c.args[0] === "config")).toHaveLength(1);
@@ -524,5 +526,42 @@ describe("Git spawn reduction regression metrics", () => {
     });
     expect(legacyMetrics.commands.filter((c) => c.args[0] === "show-ref")).toHaveLength(0);
     expect(legacyMetrics.commands.filter((c) => c.args[0] === "for-each-ref")).toHaveLength(1);
+  });
+
+  it("recognizes default-layout worktrees without git worktree list while resolving nested plugin worktrees to their own root", async () => {
+    const { repoDir } = initTrackedRepo(tempDir, "ownership-repo");
+    const defaultWt = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "default-layout",
+      source: { kind: "branch-off", baseBranch: "main", branchName: "feature/default-layout" },
+      paseoHome,
+    });
+
+    // Default `<worktreesRoot>/<hash>/<slug>` resolves by path shape with 0 `git worktree list` spawns.
+    startGitCommandMetrics();
+    const ownedDefault = await isPaseoOwnedWorktreeCwd(defaultWt.worktreePath, { paseoHome });
+    const defaultMetrics = stopGitCommandMetrics();
+    expect(ownedDefault).toMatchObject({
+      allowed: true,
+      worktreePath: defaultWt.worktreePath,
+    });
+    expect(defaultMetrics.commands.filter((c) => c.args[0] === "worktree")).toHaveLength(0);
+
+    // A registered plugin worktree nested deeper beneath `<worktreesRoot>/<hash>/<slug>/...`
+    // must still be recognized as owned without collapsing onto the outer path-shape directory.
+    const nestedDir = join(paseoHome, "worktrees", "plugin-vendor", "nested", "topic");
+    mkdirSync(join(paseoHome, "worktrees", "plugin-vendor", "nested"), { recursive: true });
+    git(repoDir, "worktree", "add", "-b", "feature/nested-plugin", nestedDir, "main");
+    await writePaseoWorktreeMetadata(nestedDir, { baseRefName: "refs/remotes/origin/main" });
+    mkdirSync(join(nestedDir, "sub"), { recursive: true });
+
+    expect(await isPaseoOwnedWorktreeCwd(nestedDir, { paseoHome })).toMatchObject({
+      allowed: true,
+      worktreePath: nestedDir,
+    });
+    expect(await isPaseoOwnedWorktreeCwd(join(nestedDir, "sub"), { paseoHome })).toMatchObject({
+      allowed: true,
+      worktreePath: nestedDir,
+    });
   });
 });

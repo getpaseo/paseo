@@ -17,8 +17,10 @@ import {
   findExecutable,
   invalidateExecutableCache,
 } from "./executable-resolution.js";
+import { getCachedOrInFlightExecutable } from "./cache.js";
 import { windowsExecutableResolution } from "./windows.js";
 import { isPlatform } from "../test-utils/platform.js";
+import { execCommand } from "../utils/spawn.js";
 
 const originalEnv = {
   PATH: process.env.PATH,
@@ -133,6 +135,53 @@ describe("findExecutable", () => {
       await expect(findExecutable("dual-cmd", { env: { PATH: dirB }, probe: false })).resolves.toBe(
         binB,
       );
+    });
+
+    test("evicts a cached positive hit immediately when the binary is deleted from disk", async () => {
+      const dir = makeTempDir();
+      const binPath = writeExecutable(path.join(dir, "ephemeral-cmd"), "#!/bin/sh\nexit 0\n");
+      const env = { PATH: dir };
+
+      await expect(findExecutable("ephemeral-cmd", { env })).resolves.toBe(binPath);
+
+      rmSync(binPath);
+
+      await expect(findExecutable("ephemeral-cmd", { env })).resolves.toBeNull();
+    });
+
+    test("invalidates cached resolution when execCommand fails with ENOENT", async () => {
+      const dir = makeTempDir();
+      const binPath = writeExecutable(path.join(dir, "launch-fail-cmd"), "#!/bin/sh\nexit 0\n");
+      const env = { PATH: dir };
+
+      await expect(findExecutable("launch-fail-cmd", { env })).resolves.toBe(binPath);
+      rmSync(binPath);
+      await expect(execCommand(binPath, ["--version"])).rejects.toMatchObject({ code: "ENOENT" });
+
+      // Recreating the binary after ENOENT invalidation discovers it without waiting for TTL.
+      writeExecutable(binPath, "#!/bin/sh\nexit 0\n");
+      await expect(findExecutable("launch-fail-cmd", { env })).resolves.toBe(binPath);
+    });
+
+    test("never caches lookup rejections as negative misses", async () => {
+      let attempts = 0;
+      const key = JSON.stringify(["test-error-no-cache"]);
+      async function rejectLookup(): Promise<string | null> {
+        attempts += 1;
+        throw Object.assign(new Error("EACCES reading PATH"), { code: "EACCES" });
+      }
+      async function resolveLookup(): Promise<string | null> {
+        attempts += 1;
+        return "/usr/bin/recovered-cmd";
+      }
+
+      await expect(getCachedOrInFlightExecutable(key, "failing-cmd", rejectLookup)).rejects.toThrow(
+        "EACCES reading PATH",
+      );
+      await expect(getCachedOrInFlightExecutable(key, "failing-cmd", resolveLookup)).resolves.toBe(
+        "/usr/bin/recovered-cmd",
+      );
+      expect(attempts).toBe(2);
     });
   });
 

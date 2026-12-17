@@ -5,6 +5,10 @@ import {
   type SpawnProcessOptions as CliSpawnOptions,
 } from "@getpaseo/plugin/server";
 import {
+  invalidateExecutableCache,
+  isExecutableLaunchFailure,
+} from "../executable-resolution/cache.js";
+import {
   createExternalCommandProcessEnv,
   createPaseoInternalEnv,
   stripAppImageRuntimeEnv,
@@ -54,11 +58,17 @@ export function spawnProcess(
           ...(envOverlay ? [envOverlay] : []),
         );
 
-  return spawnCli(command, args, {
+  const child = spawnCli(command, args, {
     ...spawnOptions,
     env: childEnv,
     signal: options?.signal,
   });
+  child.once("error", (error) => {
+    if (isExecutableLaunchFailure(error)) {
+      invalidateExecutableCache(command);
+    }
+  });
+  return child;
 }
 
 export async function execCommand(
@@ -77,14 +87,21 @@ export async function execCommand(
           ...(envOverlay ? [envOverlay] : []),
         );
 
-  return execCli(command, args, {
-    cwd: options?.cwd,
-    env: childEnv,
-    shell: options?.shell,
-    encoding: options?.encoding ?? "utf8",
-    signal: options?.signal,
-    killSignal: options?.killSignal,
-    timeout: options?.timeout,
-    maxBuffer: options?.maxBuffer,
-  }) as Promise<ExecCommandResult>;
+  try {
+    return (await execCli(command, args, {
+      cwd: options?.cwd,
+      env: childEnv,
+      shell: options?.shell,
+      encoding: options?.encoding ?? "utf8",
+      signal: options?.signal,
+      killSignal: options?.killSignal,
+      timeout: options?.timeout,
+      maxBuffer: options?.maxBuffer,
+    })) as ExecCommandResult;
+  } catch (error) {
+    if (isExecutableLaunchFailure(error)) {
+      invalidateExecutableCache(command);
+    }
+    throw error;
+  }
 }

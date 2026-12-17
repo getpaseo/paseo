@@ -308,10 +308,30 @@ function isCommitBaseRef(ref: string): boolean {
   return ref.startsWith("refs/tags/") || /^[0-9a-f]{40,64}$/i.test(ref);
 }
 
-interface SnapshotComparisonBase {
+export interface SnapshotComparisonBase {
   comparisonBaseRef: string | null;
   comparisonBaseOid: string | null;
   needsCommitBaseVerification: boolean;
+}
+
+/**
+ * With no stored base, the base is the default ref the checkout selected, and callers echo it by
+ * its display name. Resolving that name again can pick another remote, so comparisons and
+ * updates use the selected ref. Merging into the base and opening a PR target the branch name.
+ */
+export function selectComparisonBaseRefInput(
+  resolution: {
+    storedBaseRef: string | null;
+    resolvedBaseRef: string | null;
+    defaultBaseRef: string | null;
+  },
+  baseRef: string,
+): string {
+  return resolution.storedBaseRef === null &&
+    resolution.defaultBaseRef !== null &&
+    baseRef === resolution.resolvedBaseRef
+    ? resolution.defaultBaseRef
+    : baseRef;
 }
 
 function resolvedComparisonBase(s: Snapshot, ref: string): SnapshotComparisonBase {
@@ -351,11 +371,9 @@ function resolveBareComparisonBaseFromSnapshot(
     return resolvedComparisonBase(s, localRef);
   }
 
-  for (const remote of s.remotes) {
-    const remoteRef = `refs/remotes/${trimmed}`;
-    if (trimmed.startsWith(`${remote}/`) && s.refs.has(remoteRef)) {
-      return resolvedComparisonBase(s, remoteRef);
-    }
+  const remoteRef = `refs/remotes/${trimmed}`;
+  if (s.refs.has(remoteRef) && s.remotes.some((remote) => trimmed.startsWith(`${remote}/`))) {
+    return resolvedComparisonBase(s, remoteRef);
   }
   const singleRemoteRef = remoteForBranch(s, trimmed);
   if (singleRemoteRef) {
@@ -385,6 +403,19 @@ function resolveComparisonBaseFromSnapshot(
     return missingComparisonBase(false);
   }
   return resolveBareComparisonBaseFromSnapshot(s, exactBase);
+}
+
+/**
+ * Single owner for resolving a branch base ref (qualified or bare) into a verified
+ * fully-qualified comparison ref using `for-each-ref`.
+ */
+export async function resolveBranchComparisonBaseRef(
+  cwd: string,
+  baseRef: string,
+  git: RunGitCommand = runGitCommand,
+): Promise<SnapshotComparisonBase> {
+  const s = await readRefs(cwd, git);
+  return resolveComparisonBaseFromSnapshot(s, baseRef);
 }
 
 function checkoutBaseBranch(
@@ -422,10 +453,12 @@ export async function resolveCheckoutBase(
   const defaultBaseRef = await defaultRef(cwd, s, git, checkout.currentBranch);
   const baseRef =
     checkout.storedBaseRef ?? (defaultBaseRef ? defaultBranchName(s, defaultBaseRef) : null);
-  const exactComparisonBase =
-    checkout.storedBaseRef === null && defaultBaseRef !== null && baseRef !== null
-      ? defaultBaseRef
-      : baseRef;
+  const exactComparisonBase = baseRef
+    ? selectComparisonBaseRefInput(
+        { storedBaseRef: checkout.storedBaseRef, resolvedBaseRef: baseRef, defaultBaseRef },
+        baseRef,
+      )
+    : null;
   const comparison = resolveComparisonBaseFromSnapshot(s, exactComparisonBase);
   const currentBranchFullRef = checkout.currentBranch
     ? `refs/heads/${checkout.currentBranch}`

@@ -1154,12 +1154,12 @@ async function resolvePathShapeOwnedWorktree(
   const worktreesRoot = join(worktreesBaseRoot, parts[0]);
   const pathShapeWorktreePath = join(worktreesRoot, parts[1]);
   if (parts.length > 2 && options?.knownGitCommonDir !== null) {
-    const nestedMetadataProof = await resolveDeeperNestedMetadataOwnedWorktree(
+    const nestedMetadataProof = await resolveMetadataOwnedWorktree(
       cwd,
       repoRoot,
       worktreesBaseRoot,
-      pathShapeWorktreePath,
       options,
+      { requireStrictlyInside: pathShapeWorktreePath },
     );
     if (nestedMetadataProof) {
       return nestedMetadataProof;
@@ -1235,51 +1235,29 @@ export async function isPaseoOwnedWorktreeCwd(
   };
 }
 
-async function resolveDeeperNestedMetadataOwnedWorktree(
-  cwd: string,
-  repoRoot: string | undefined,
-  worktreesBaseRoot: string,
-  pathShapeWorktreePath: string,
-  options?: PaseoWorktreeOwnershipOptions,
-): Promise<{ worktreePath: string; worktreeRoot: string } | null> {
-  try {
-    const root = await findPaseoWorktreeRootForCwd(cwd);
-    if (!root) return null;
-    const candidate = await normalizePathForOwnership(root);
-    if (await areEquivalentOwnershipPaths(candidate, pathShapeWorktreePath)) {
-      return null;
-    }
-    const relativeToShape = await getOwnershipRelativePath(pathShapeWorktreePath, candidate);
-    if (relativeToShape === null || relativeToShape.length === 0) {
-      return null;
-    }
-    if (repoRoot !== undefined && (await areEquivalentOwnershipPaths(candidate, repoRoot))) {
-      return null;
-    }
-    if (
-      (await getOwnershipRelativePath(worktreesBaseRoot, cwd)) !== null &&
-      (await getOwnershipRelativePath(candidate, worktreesBaseRoot)) !== null
-    ) {
-      return null;
-    }
-    return (await isRegisteredGitWorktree(candidate, options))
-      ? { worktreePath: candidate, worktreeRoot: dirname(candidate) }
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 async function resolveMetadataOwnedWorktree(
   cwd: string,
   repoRoot: string | undefined,
   worktreesBaseRoot: string,
   options?: PaseoWorktreeOwnershipOptions,
+  constraints?: { requireStrictlyInside?: string },
 ): Promise<{ worktreePath: string; worktreeRoot: string } | null> {
   try {
     const root = await findPaseoWorktreeRootForCwd(cwd);
     if (!root) return null;
     const candidate = await normalizePathForOwnership(root);
+    if (constraints?.requireStrictlyInside) {
+      if (await areEquivalentOwnershipPaths(candidate, constraints.requireStrictlyInside)) {
+        return null;
+      }
+      const relativeToBoundary = await getOwnershipRelativePath(
+        constraints.requireStrictlyInside,
+        candidate,
+      );
+      if (relativeToBoundary === null || relativeToBoundary.length === 0) {
+        return null;
+      }
+    }
     if (repoRoot !== undefined && (await areEquivalentOwnershipPaths(candidate, repoRoot)))
       return null;
     // The marker search walks up from a deleted worktree to any Paseo worktree

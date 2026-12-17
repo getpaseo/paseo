@@ -35,6 +35,7 @@ import {
   hasOriginRemote,
   listBranchSuggestions,
   readCheckoutCoverageState,
+  readGitMetadataStatStamp,
   resolveBranchCheckout,
   resolveAbsoluteGitDir,
 } from "../utils/checkout-git.js";
@@ -941,6 +942,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private disposed = false;
   private disposePromise: Promise<void> | null = null;
   private readonly pendingRefreshes = new Set<Promise<WorkspaceGitRuntimeSnapshot>>();
+  private readonly pendingCoverageProbes = new Set<Promise<void>>();
   private readonly pendingForgeWebLookups = new Set<Promise<void>>();
   private readonly snapshotUpdatedListeners = new Set<WorkspaceGitSnapshotUpdatedListener>();
   private readonly workspaceTargets = new Map<string, WorkspaceGitTarget>();
@@ -1573,7 +1575,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     // Unsubscribing can remove a target while its Git command still owns the cwd.
     // Stop admission first, then drain those refreshes and the parent lookups they start.
     this.disposePromise = (async () => {
-      await Promise.all([this.fileObserver.close(), Promise.allSettled(this.pendingRefreshes)]);
+      await Promise.all([
+        this.fileObserver.close(),
+        Promise.allSettled(this.pendingRefreshes),
+        Promise.allSettled(this.pendingCoverageProbes),
+      ]);
       await Promise.allSettled(this.pendingForgeWebLookups);
     })();
     return this.disposePromise;
@@ -1897,32 +1903,70 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (!target.workingTreeWatchTarget?.subscription) {
       return;
     }
-    void this.runCoverageRefreshIfChanged(target).catch(() => {
-      // Target disposal or transient errors during probe are non-fatal; live watchers own updates.
+    const probePromise = this.runCoverageRefreshIfChanged(target)
+      .catch(() => {
+        // Target disposal or transient errors during probe are non-fatal; live watchers own updates.
+      })
+      .finally(() => {
+        this.pendingCoverageProbes.delete(probePromise);
+      });
+    this.pendingCoverageProbes.add(probePromise);
+  }
+
+  private hasActiveCoverageSubscription(target: WorkspaceGitTarget): boolean {
+    return (
+      this.isActiveObservedWorkspaceTarget(target) &&
+      Boolean(target.workingTreeWatchTarget?.subscription)
+    );
+  }
+
+  private scheduleCoverageRefresh(target: WorkspaceGitTarget, scope?: "worktree"): void {
+    void this.refreshWorkspaceTarget(
+      target,
+      this.buildScheduledRefreshRequest({
+        origin: "observation",
+        ...(scope ? { scope } : {}),
+        reason: "observation-established",
+      }),
+    );
+  }
+
+  private async hasMetadataStampChanged(
+    latestFacts: Extract<CheckoutSnapshotFacts, { isGit: true }>,
+  ): Promise<boolean> {
+    if (latestFacts.metadataStatStamp === undefined) {
+      return false;
+    }
+    const currentMetadataStamp = await readGitMetadataStatStamp({
+      absoluteGitDir: latestFacts.absoluteGitDir,
+      gitCommonDir: latestFacts.gitCommonDir,
+      watchedRefs: [latestFacts.comparisonBaseRef, latestFacts.defaultBaseRef],
     });
+    return currentMetadataStamp !== latestFacts.metadataStatStamp;
   }
 
   private async runCoverageRefreshIfChanged(target: WorkspaceGitTarget): Promise<void> {
     if (target.refreshState.status === "in-flight") {
       await target.refreshState.promise.catch(() => {});
     }
-    if (
-      !this.isActiveObservedWorkspaceTarget(target) ||
-      !target.workingTreeWatchTarget?.subscription
-    ) {
+    if (!this.hasActiveCoverageSubscription(target)) {
       return;
     }
 
     const latestGit = target.latestGit;
     const latestFacts = target.latestFacts;
     if (!latestGit?.isGit || !latestFacts?.isGit) {
-      void this.refreshWorkspaceTarget(
-        target,
-        this.buildScheduledRefreshRequest({
-          origin: "observation",
-          reason: "observation-established",
-        }),
-      );
+      this.scheduleCoverageRefresh(target);
+      return;
+    }
+
+    if (await this.hasMetadataStampChanged(latestFacts)) {
+      if (this.hasActiveCoverageSubscription(target)) {
+        this.scheduleCoverageRefresh(target);
+      }
+      return;
+    }
+    if (!this.hasActiveCoverageSubscription(target)) {
       return;
     }
 
@@ -1938,44 +1982,17 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       logger: this.logger,
       runGitCommand: runProbeGitCommand,
     });
-    if (
-      !this.isActiveObservedWorkspaceTarget(target) ||
-      !target.workingTreeWatchTarget?.subscription
-    ) {
+    if (!this.hasActiveCoverageSubscription(target)) {
       return;
     }
 
-    if (!probe) {
-      void this.refreshWorkspaceTarget(
-        target,
-        this.buildScheduledRefreshRequest({
-          origin: "observation",
-          reason: "observation-established",
-        }),
-      );
-      return;
-    }
-
-    if (hasCoverageStructuralChange(probe, latestGit, latestFacts)) {
-      void this.refreshWorkspaceTarget(
-        target,
-        this.buildScheduledRefreshRequest({
-          origin: "observation",
-          reason: "observation-established",
-        }),
-      );
+    if (!probe || hasCoverageStructuralChange(probe, latestGit, latestFacts)) {
+      this.scheduleCoverageRefresh(target);
       return;
     }
 
     if (probe.isDirty !== latestGit.isDirty || probe.isDirty) {
-      void this.refreshWorkspaceTarget(
-        target,
-        this.buildScheduledRefreshRequest({
-          origin: "observation",
-          scope: "worktree",
-          reason: "observation-established",
-        }),
-      );
+      this.scheduleCoverageRefresh(target, "worktree");
     }
   }
 
@@ -4445,7 +4462,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       paseoHome: this.paseoHome,
       worktreesRoot: this.worktreesRoot,
       logger: this.logger,
-      includeWorktreeStatus: refreshWorktree,
+      ...(!refreshWorktree && typeof target.latestGit?.isDirty === "boolean"
+        ? { preservedWorktreeDirty: target.latestGit.isDirty }
+        : {}),
       runGitCommand: runRefreshGitCommand,
     };
     const facts = await this.loadCheckoutFacts(target, baseContext);

@@ -1,9 +1,11 @@
 import {
   resolveBaseRefBranch,
   resolveBaseRefInput,
+  resolveBranchComparisonBaseRef,
   resolveCheckoutBase,
   resolveRepositoryDefaultBranch,
   resolveTrackedBaseRef,
+  selectComparisonBaseRefInput,
   type BaseBranch,
   type CheckoutBaseBranch,
 } from "./worktree-base-ref.js";
@@ -1005,10 +1007,11 @@ export interface CheckoutContext {
   readSession?: CheckoutReadSession;
   runGitCommand?: RunGitCommand;
   /**
-   * When false, `collectCheckoutSnapshotFacts` / `getCheckoutStatus` skip scanning the
-   * working tree (`git status`) because the caller will preserve the previous dirty state.
+   * When provided on structure-only refreshes, `collectCheckoutSnapshotFacts` and
+   * `getCheckoutStatus` skip scanning the working tree (`git status`) and report this
+   * caller-preserved dirty state rather than fabricating `false`.
    */
-  includeWorktreeStatus?: boolean;
+  preservedWorktreeDirty?: boolean;
   /** Consolidated `git config --list -z` snapshot shared across lookups of one refresh. */
   gitConfigSnapshot?: GitConfigSnapshot | null;
   // `git config --get` results shared by the lookups of one snapshot, keyed by config key.
@@ -1036,9 +1039,14 @@ export type CheckoutSnapshotFacts =
       mainRepoRoot: string | null;
       comparisonBaseRef: string | null;
       comparisonBaseOid?: string | null;
-      comparisonBaseRefVerified?: boolean;
       hasOriginForCurrentBranch?: boolean;
       worktreeStatus?: GitWorktreeDirtyState | null;
+      /**
+       * Zero-spawn `stat()` fingerprint of config, packed-refs, and active base refs taken
+       * when facts were read, so post-watcher coverage checks detect config/base-ref changes
+       * without running a second full refresh when untouched.
+       */
+      metadataStatStamp?: string;
       branchRemoteName: string | null;
       branchMergeRef: string | null;
       upstreamStatus: UpstreamStatus;
@@ -1545,11 +1553,7 @@ async function resolveBaseRefForCwd(
 // its display name. Resolving that name again can pick another remote, so comparisons and
 // updates use the selected ref. Merging into the base and opening a PR target the branch name.
 function exactComparisonBaseRef(resolution: BaseRefResolution, baseRef: string): string {
-  return resolution.storedBaseRef === null &&
-    resolution.defaultBaseRef !== null &&
-    baseRef === resolution.resolvedBaseRef
-    ? resolution.defaultBaseRef
-    : baseRef;
+  return selectComparisonBaseRefInput(resolution, baseRef);
 }
 
 // The worktree stores the exact ref it was cut from ("refs/remotes/upstream/main") while
@@ -1818,16 +1822,6 @@ async function abortGitPullConflictState(cwd: string, context?: CheckoutContext)
   }
 }
 
-interface ComparisonBaseRefName {
-  localName: string;
-  originRef: string;
-}
-
-function normalizeComparisonBaseRefName(input: string): ComparisonBaseRefName {
-  const localName = branchNameFromRef(input);
-  return { localName, originRef: `origin/${localName}` };
-}
-
 // Tags and commits stand for no branch. Legacy metadata and callers name a branch bare.
 async function resolveBaseBranch(cwd: string, baseRef: string): Promise<BaseBranch | null> {
   if (isExactCommitBaseRef(baseRef)) return null;
@@ -1888,32 +1882,17 @@ async function resolveBestComparisonBaseRef(
   baseRef: string,
   context?: CheckoutContext,
 ): Promise<string> {
-  if (isExactCommitBaseRef(baseRef)) return resolveCommitComparisonRef(cwd, baseRef, context);
-  // A fully qualified branch ref names the exact commit stream to compare against. Bare names
-  // keep going through the local-vs-origin heuristic below for legacy worktree metadata.
-  if (isQualifiedBranchRef(baseRef)) {
-    if (await doesGitRefExist(cwd, baseRef, context)) {
-      return baseRef;
-    }
-    throw new Error(`Base ref not found: ${baseRef}`);
+  if (isExactCommitBaseRef(baseRef)) {
+    return resolveCommitComparisonRef(cwd, baseRef, context);
   }
-  const normalized = normalizeComparisonBaseRefName(baseRef);
-  const [tracked, hasLocal, hasOrigin] = await Promise.all([
-    resolveBareBaseTrackedRef(cwd, baseRef, context),
-    doesGitRefExist(cwd, `refs/heads/${normalized.localName}`, context),
-    doesGitRefExist(cwd, `refs/remotes/origin/${normalized.localName}`, context),
-  ]);
-  if (tracked) {
-    return tracked;
+  const resolved = await resolveBranchComparisonBaseRef(cwd, baseRef, getRunGitCommand(context));
+  if (resolved.comparisonBaseRef !== null) {
+    return resolved.comparisonBaseRef;
   }
-  if (hasOrigin) {
-    return normalized.originRef;
+  if (resolved.needsCommitBaseVerification) {
+    return resolveUnmatchedBareBaseRef(cwd, baseRef, context);
   }
-  if (hasLocal) {
-    return normalized.localName;
-  }
-
-  return resolveUnmatchedBareBaseRef(cwd, baseRef, context);
+  throw new Error(`Base ref not found: ${baseRef}`);
 }
 
 // A bare name stands for the remote branch its local branch tracks, as it does when a worktree
@@ -1949,14 +1928,19 @@ async function resolveQualifiedComparisonBaseRef(
   baseRef: string,
   context: CheckoutContext,
 ): Promise<string> {
-  if (context.facts?.isGit && context.facts.comparisonBaseRefVerified) {
-    if (context.facts.comparisonBaseRef) {
-      return context.facts.comparisonBaseRef;
-    }
-    throw new Error(`Base ref not found: ${baseRef}`);
-  }
   const comparison = context.facts?.isGit ? context.facts.comparisonBaseRef : null;
-  const ref = comparison ?? (await resolveBestComparisonBaseRef(cwd, baseRef, context));
+  if (comparison) {
+    // Facts collected via `for-each-ref` or commit verification already carry a verified
+    // qualified ref; only unqualified caller-supplied refs still need `rev-parse`.
+    if (isQualifiedBranchRef(comparison) || isExactCommitBaseRef(comparison)) {
+      return comparison;
+    }
+    return resolveCommitComparisonRef(cwd, comparison, context);
+  }
+  const ref = await resolveBestComparisonBaseRef(cwd, baseRef, context);
+  if (isQualifiedBranchRef(ref) || isExactCommitBaseRef(ref)) {
+    return ref;
+  }
   return resolveCommitComparisonRef(cwd, ref, context);
 }
 
@@ -2266,6 +2250,56 @@ async function readHeadStateWithoutStatus(
     isDetached: true,
     headOid,
   };
+}
+
+async function statStampEntry(filePath: string): Promise<string> {
+  try {
+    const info = await statFile(filePath);
+    return `${info.dev}:${info.ino}:${info.mtimeMs}:${info.size}`;
+  } catch {
+    return "missing";
+  }
+}
+
+async function readWatchedRefsStatEntries(
+  gitCommonDir: string,
+  watchedRefs: ReadonlyArray<string | null | undefined> | undefined,
+): Promise<string[]> {
+  const paths: string[] = [];
+  const seenRefs = new Set<string>();
+  for (const ref of watchedRefs ?? []) {
+    if (ref && (ref.startsWith("refs/heads/") || ref.startsWith("refs/remotes/"))) {
+      if (!seenRefs.has(ref)) {
+        seenRefs.add(ref);
+        paths.push(resolve(gitCommonDir, ref));
+      }
+    }
+  }
+  return Promise.all(paths.map((filePath) => statStampEntry(filePath)));
+}
+
+export async function readGitMetadataStatStamp(input: {
+  absoluteGitDir: string | null;
+  gitCommonDir: string | null;
+  watchedRefs?: ReadonlyArray<string | null | undefined>;
+}): Promise<string> {
+  const { absoluteGitDir, gitCommonDir, watchedRefs } = input;
+  if (!gitCommonDir) {
+    return "";
+  }
+  const basePaths = [
+    resolve(gitCommonDir, "config"),
+    ...(absoluteGitDir ? [resolve(absoluteGitDir, "config.worktree")] : []),
+    resolve(gitCommonDir, "packed-refs"),
+    resolve(gitCommonDir, "refs", "heads"),
+    resolve(gitCommonDir, "refs", "remotes"),
+    resolve(gitCommonDir, "refs", "remotes", "origin", "HEAD"),
+  ];
+  const [baseEntries, refEntries] = await Promise.all([
+    Promise.all(basePaths.map((filePath) => statStampEntry(filePath))),
+    readWatchedRefsStatEntries(gitCommonDir, watchedRefs),
+  ]);
+  return [...baseEntries, ...refEntries].join("|");
 }
 
 export type CheckoutCoverageState = GitStatusPorcelainV2;
@@ -2595,6 +2629,20 @@ async function resolveCollectedBranchHead(input: {
   };
 }
 
+async function appendWatchedRefStatStamp(
+  baseMetadataStampPromise: Promise<string>,
+  gitCommonDir: string | null,
+  watchedRefs: ReadonlyArray<string | null | undefined>,
+): Promise<string> {
+  const [baseMetadataStamp, watchedRefEntries] = await Promise.all([
+    baseMetadataStampPromise,
+    gitCommonDir ? readWatchedRefsStatEntries(gitCommonDir, watchedRefs) : [],
+  ]);
+  return watchedRefEntries.length > 0
+    ? `${baseMetadataStamp}|${watchedRefEntries.join("|")}`
+    : baseMetadataStamp;
+}
+
 async function readBranchTrackingConfig(input: {
   cwd: string;
   storedBranchName: string | null;
@@ -2643,7 +2691,11 @@ async function collectCheckoutSnapshotFacts(
     return { isGit: false };
   }
 
-  const includeWorktreeStatus = context.includeWorktreeStatus !== false;
+  const includeWorktreeStatus = context.preservedWorktreeDirty === undefined;
+  const baseMetadataStampPromise = readGitMetadataStatStamp({
+    absoluteGitDir: topology.absoluteGitDir,
+    gitCommonDir: topology.gitCommonDir,
+  });
   const [configSnapshot, statusV2, headOnlyState, paseoWorktree, mainRepoRoot, hasLegacyRemotes] =
     await Promise.all([
       readGitConfigSnapshot(cwd, runGit, context.logger),
@@ -2709,7 +2761,6 @@ async function collectCheckoutSnapshotFacts(
 
   let comparisonBaseRef = baseResolution.comparisonBaseRef;
   let comparisonBaseOid = baseResolution.comparisonBaseOid;
-  const comparisonBaseRefVerified = true;
   if (comparisonBaseRef === null && baseResolution.needsCommitBaseVerification && resolvedBaseRef) {
     comparisonBaseRef = await resolveBestComparisonBaseRef(
       cwd,
@@ -2769,6 +2820,12 @@ async function collectCheckoutSnapshotFacts(
     branchMergeRef,
   });
 
+  const metadataStatStamp = await appendWatchedRefStatStamp(
+    baseMetadataStampPromise,
+    topology.gitCommonDir,
+    [comparisonBaseRef, defaultBaseRef],
+  );
+
   return {
     isGit: true,
     worktreeRoot: topology.worktreeRoot,
@@ -2785,9 +2842,9 @@ async function collectCheckoutSnapshotFacts(
     mainRepoRoot,
     comparisonBaseRef,
     comparisonBaseOid,
-    comparisonBaseRefVerified,
     hasOriginForCurrentBranch: baseResolution.hasOriginForCurrentBranch,
     worktreeStatus: collectedHead.worktreeStatus,
+    metadataStatStamp,
     branchRemoteName,
     branchMergeRef,
     upstreamStatus,
@@ -3021,8 +3078,8 @@ async function resolveCheckoutStatusDirty(
   if (facts.worktreeStatus !== undefined && facts.worktreeStatus !== null) {
     return facts.worktreeStatus.isDirty;
   }
-  if (context?.includeWorktreeStatus === false) {
-    return false;
+  if (context?.preservedWorktreeDirty !== undefined) {
+    return context.preservedWorktreeDirty;
   }
   return isWorkingTreeDirty(cwd, context);
 }

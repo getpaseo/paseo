@@ -1,5 +1,4 @@
 import { access } from "node:fs/promises";
-import { LRUCache } from "lru-cache";
 import { z } from "zod";
 import {
   findExecutable,
@@ -146,8 +145,9 @@ async function isUnlaunchableExecutableError(
  * trio. The three adapters differ only in the params passed here.
  */
 export function createForgeCliRunner(options: CreateForgeCliRunnerOptions): ForgeCliRunnerFactory {
-  const resolveBinaryPath = createCachedCliPathResolver(
-    options.resolveExecutablePath ?? (() => findExecutable(options.binary)),
+  const resolveBinaryPath = createForgeCliPathResolver(
+    options.binary,
+    options.resolveExecutablePath,
   );
 
   function execResolved(
@@ -259,7 +259,6 @@ export class ForgeCommandError extends Error {
 }
 
 const DEFAULT_NEGATIVE_CLI_CACHE_TTL_MS = 15_000;
-const MAX_SHARED_CLI_RESOLVERS = 64;
 
 export interface CachedCliPathResolver {
   (): Promise<string | null>;
@@ -331,29 +330,26 @@ export function createCachedCliPathResolver(
   return resolveCliPath;
 }
 
-const sharedCliPathResolvers = new LRUCache<string, CachedCliPathResolver>({
-  max: MAX_SHARED_CLI_RESOLVERS,
-});
-
 /**
- * Returns a shared cached CLI path resolver keyed by CLI name and active PATH/PATHEXT.
- * Used by standalone forge host probes so repeated probes reuse resolved paths and brief
- * negative misses without ignoring PATH changes.
+ * Return a CLI path resolver for a forge binary.
+ *
+ * When no custom resolver is supplied, delegates directly to `findExecutable(cli)` so
+ * there is a single cache (`executable-resolution/cache.ts`) with no stacked TTLs or
+ * per-service forever-memo layer. Custom resolvers (used by tests) still wrap with
+ * `createCachedCliPathResolver`.
  */
-export function getSharedCliPathResolver(cli: string): CachedCliPathResolver {
-  const key = JSON.stringify([
-    process.platform,
-    cli,
-    process.env.PATH ?? "",
-    process.env.PATHEXT ?? "",
-    process.platform === "win32" ? (process.env.LOCALAPPDATA ?? "") : "",
-  ]);
-  let resolver = sharedCliPathResolvers.get(key);
-  if (!resolver) {
-    resolver = createCachedCliPathResolver(() => findExecutable(cli));
-    sharedCliPathResolvers.set(key, resolver);
+export function createForgeCliPathResolver(
+  cli: string,
+  customResolver?: () => Promise<string | null>,
+): CachedCliPathResolver {
+  if (customResolver) {
+    return createCachedCliPathResolver(customResolver);
   }
-  return resolver;
+  const resolveCliPath = (() => findExecutable(cli)) as CachedCliPathResolver;
+  resolveCliPath.invalidate = (resolvedPath?: string) => {
+    invalidateExecutableCache(resolvedPath ?? cli);
+  };
+  return resolveCliPath;
 }
 
 /**
@@ -478,10 +474,9 @@ export async function defaultResolveRemoteUrl(cwd: string): Promise<string | nul
 export async function probeHostViaCliAuthStatus(
   options: ProbeHostViaCliAuthStatusOptions,
 ): Promise<boolean> {
-  const resolvePath = getSharedCliPathResolver(options.cli);
   try {
     return await runWithResolvedCliPath({
-      resolvePath,
+      resolvePath: createForgeCliPathResolver(options.cli),
       createMissingError: () => new Error(`CLI not found: ${options.cli}`),
       run: async (cliPath) => {
         await execCommand(cliPath, ["auth", "status", "--hostname", options.host], {

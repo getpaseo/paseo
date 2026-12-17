@@ -15,10 +15,7 @@ import {
   parseGitHubRemoteUrl,
   parseGitRemoteLocation,
 } from "@getpaseo/protocol/git-remote";
-import {
-  findExecutable,
-  isExecutableLaunchFailure,
-} from "../executable-resolution/executable-resolution.js";
+import { isExecutableLaunchFailure } from "../executable-resolution/executable-resolution.js";
 import { runGitCommand } from "../utils/run-git-command.js";
 import {
   buildForkLocalBranchName,
@@ -29,11 +26,10 @@ import { resolveSshHostname } from "../utils/ssh-hostname.js";
 import {
   type CachedCliPathResolver,
   CLI_AUTH_PROBE_TIMEOUT_MS,
-  createCachedCliPathResolver,
+  createForgeCliPathResolver,
   createForgeCliRunner,
   ForgeAuthenticationError,
   ForgeCliMissingError,
-  getSharedCliPathResolver,
   parseCliJsonOutput,
   runWithResolvedCliPath,
   ForgeCommandError,
@@ -1161,7 +1157,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   const ttlMs = options.ttlMs ?? DEFAULT_GITHUB_CACHE_TTL_MS;
   const deps: GitHubServiceDependencies = {
     runner: options.runner ?? runGhCommand,
-    resolveGhPath: createCachedCliPathResolver(options.resolveGhPath ?? resolveGhPath),
+    resolveGhPath: createForgeCliPathResolver("gh", options.resolveGhPath),
     now: options.now ?? Date.now,
     resolveRepoHost: options.resolveRepoHost ?? resolveGitHubEnterpriseHost,
     resolveRepoSlug: options.resolveRepoSlug ?? resolveGitHubSlugFromOrigin,
@@ -3367,10 +3363,6 @@ function isGitHubStatusPending(status: CurrentPullRequestStatus | null): boolean
   return status.checks.some((check) => check.status === "pending");
 }
 
-async function resolveGhPath(): Promise<string | null> {
-  return findExecutable("gh");
-}
-
 /**
  * Detect whether a self-hosted host is GitHub Enterprise Server by asking the
  * local gh CLI whether it is already authenticated to that exact hostname.
@@ -3391,7 +3383,7 @@ function githubHostAuthArgs(host: string): string[] {
 
 async function probeGitHubHostAuthentication(host: string): Promise<boolean> {
   return runWithResolvedCliPath({
-    resolvePath: getSharedCliPathResolver("gh"),
+    resolvePath: createForgeCliPathResolver("gh"),
     createMissingError: () => new GitHubCliMissingError(),
     run: async (ghPath) => {
       // Without a login for the host, gh api sends the request anonymously, and a server that

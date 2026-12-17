@@ -1,115 +1,20 @@
 import { constants as fsConstants, existsSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
-import { basename, delimiter, dirname, isAbsolute, resolve } from "node:path";
-import { LRUCache } from "lru-cache";
+import { delimiter, dirname, isAbsolute, resolve } from "node:path";
 import type { ProcessEnvRecord } from "../server/paseo-env.js";
 import { execCommand } from "../utils/spawn.js";
 import which from "which";
+import {
+  buildExecutableCacheKey,
+  getCachedOrInFlightExecutable,
+  invalidateExecutableCache,
+  isExecutableLaunchFailure,
+} from "./cache.js";
 import { windowsExecutableResolution } from "./windows.js";
 
+export { invalidateExecutableCache, isExecutableLaunchFailure };
+
 const PROBE_TIMEOUT_MS = 2000;
-const POSITIVE_CACHE_TTL_MS = 30_000;
-const NEGATIVE_CACHE_TTL_MS = 15_000;
-const MAX_EXECUTABLE_CACHE_ENTRIES = 256;
-
-interface ExecutableCacheEntry {
-  name: string;
-  value: string | null;
-  expiresAtMs: number;
-}
-
-interface InFlightExecutableLookup {
-  name: string;
-  promise: Promise<string | null>;
-}
-
-const executableResolutionCache = new LRUCache<string, ExecutableCacheEntry>({
-  max: MAX_EXECUTABLE_CACHE_ENTRIES,
-});
-const executableResolutionInFlight = new Map<string, InFlightExecutableLookup>();
-let executableCacheGeneration = 0;
-
-function matchesInvalidationTarget(lookupName: string, normalizedTarget: string): boolean {
-  if (lookupName === normalizedTarget) {
-    return true;
-  }
-  if (!hasPathSeparator(normalizedTarget)) {
-    return false;
-  }
-  const targetBase = basename(normalizedTarget);
-  if (process.platform === "win32") {
-    const lowerBase = targetBase.toLowerCase();
-    const lowerLookup = lookupName.toLowerCase();
-    return (
-      lowerBase === lowerLookup ||
-      lowerBase === `${lowerLookup}.exe` ||
-      lowerBase === `${lowerLookup}.cmd`
-    );
-  }
-  return targetBase === lookupName;
-}
-
-export function invalidateExecutableCache(target?: string): void {
-  executableCacheGeneration += 1;
-  if (target === undefined) {
-    executableResolutionCache.clear();
-    executableResolutionInFlight.clear();
-    return;
-  }
-  const normalizedTarget = target.trim();
-  for (const [key, entry] of executableResolutionCache.entries()) {
-    if (
-      entry.value === normalizedTarget ||
-      matchesInvalidationTarget(entry.name, normalizedTarget)
-    ) {
-      executableResolutionCache.delete(key);
-    }
-  }
-  for (const [key, entry] of executableResolutionInFlight.entries()) {
-    if (matchesInvalidationTarget(entry.name, normalizedTarget)) {
-      executableResolutionInFlight.delete(key);
-    }
-  }
-}
-
-export function isExecutableLaunchFailure(error: unknown): boolean {
-  if (!error || typeof error !== "object") {
-    return false;
-  }
-  const code = (error as NodeJS.ErrnoException).code;
-  return code === "ENOENT" || code === "EACCES";
-}
-
-function resolveWindowsLocalAppData(env: ProcessEnvRecord | undefined): string {
-  if (process.platform !== "win32") {
-    return "";
-  }
-  if (env?.LOCALAPPDATA !== undefined) {
-    return env.LOCALAPPDATA;
-  }
-  return process.env.LOCALAPPDATA ?? "";
-}
-
-function buildExecutableCacheKey(
-  trimmedName: string,
-  env: ProcessEnvRecord | undefined,
-  probe: boolean,
-): string {
-  const pathEnv = env?.PATH !== undefined ? env.PATH : (process.env.PATH ?? "");
-  const pathExtEnv = env?.PATHEXT !== undefined ? env.PATHEXT : (process.env.PATHEXT ?? "");
-  const localAppData = resolveWindowsLocalAppData(env);
-  const relativeCwd =
-    hasPathSeparator(trimmedName) && !isAbsolute(trimmedName) ? process.cwd() : "";
-  return JSON.stringify([
-    process.platform,
-    trimmedName,
-    pathEnv,
-    pathExtEnv,
-    localAppData,
-    probe,
-    relativeCwd,
-  ]);
-}
 
 async function pathExistsAsync(candidate: string): Promise<boolean> {
   try {
@@ -332,38 +237,12 @@ export async function findExecutable(
   }
 
   const cacheKey = buildExecutableCacheKey(trimmed, env, probe);
-  const nowMs = Date.now();
-  const cached = executableResolutionCache.get(cacheKey);
-  if (cached && nowMs < cached.expiresAtMs) {
-    return cached.value;
-  }
-
-  const existingInFlight = executableResolutionInFlight.get(cacheKey);
-  if (existingInFlight) {
-    return existingInFlight.promise;
-  }
-
-  const generation = executableCacheGeneration;
-  const lookup = findExecutableUncached(trimmed, { probeTimeoutMs, env, probe })
-    .then((resolved) => {
-      if (generation === executableCacheGeneration) {
-        const ttlMs = resolved !== null ? POSITIVE_CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS;
-        executableResolutionCache.set(cacheKey, {
-          name: trimmed,
-          value: resolved,
-          expiresAtMs: Date.now() + ttlMs,
-        });
-      }
-      return resolved;
-    })
-    .finally(() => {
-      if (executableResolutionInFlight.get(cacheKey)?.promise === lookup) {
-        executableResolutionInFlight.delete(cacheKey);
-      }
-    });
-
-  executableResolutionInFlight.set(cacheKey, { name: trimmed, promise: lookup });
-  return lookup;
+  return getCachedOrInFlightExecutable(
+    cacheKey,
+    trimmed,
+    () => findExecutableUncached(trimmed, { probeTimeoutMs, env, probe }),
+    isLocalExecutable,
+  );
 }
 
 /** Find a launcher on disk even if it cannot be executed. */

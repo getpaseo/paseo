@@ -1055,6 +1055,105 @@ test("a branch switch made before the Git metadata watcher starts still reaches 
     .toBe("feature");
 }, 30_000);
 
+test("adding an origin remote before the Git metadata watcher starts still reaches the cached snapshot", async () => {
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "paseo-git-remote-gap-")));
+  const repo = path.join(root, "repo");
+  const remote = path.join(root, "remote.git");
+  mkdirSync(repo);
+  mkdirSync(remote);
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "commit.gpgsign=false", ...args], { cwd, stdio: "pipe" });
+  git(remote, "init", "--bare", "-b", "main");
+  git(repo, "init", "-b", "main");
+  git(repo, "config", "user.email", "test@example.com");
+  git(repo, "config", "user.name", "Test");
+  writeFileSync(path.join(repo, "README.md"), "base\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-m", "base");
+  const observer = createFileObserver();
+  const metadataWatchGate = Promise.withResolvers<void>();
+  const service = new WorkspaceGitServiceImpl({
+    logger: pino({ enabled: false }),
+    paseoHome: path.join(root, "home"),
+    deps: {
+      subscribe: async (directory, callback, options) => {
+        if (directory !== repo) await metadataWatchGate.promise;
+        return observer.subscribe(directory, callback, options);
+      },
+    },
+  });
+  const subscription = service.registerWorkspace({ cwd: repo }, () => {});
+  cleanup.push(async () => {
+    metadataWatchGate.resolve();
+    subscription.unsubscribe();
+    await service.dispose();
+    await observer.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  expect((await service.getSnapshot(repo, { includeForge: false })).git.remoteUrl).toBeNull();
+  git(repo, "remote", "add", "origin", remote);
+  metadataWatchGate.resolve();
+
+  await expect
+    .poll(async () => (await service.getSnapshot(repo, { includeForge: false })).git.remoteUrl, {
+      timeout: 10_000,
+    })
+    .toBe(remote);
+}, 30_000);
+
+test("committing on the same branch before the Git metadata watcher starts updates headSha in the cached snapshot", async () => {
+  const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "paseo-git-commit-gap-")));
+  const repo = path.join(root, "repo");
+  mkdirSync(repo);
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "commit.gpgsign=false", ...args], {
+      cwd: repo,
+      encoding: "utf8",
+      stdio: "pipe",
+    }).trim();
+  git("init", "-b", "main");
+  git("config", "user.email", "test@example.com");
+  git("config", "user.name", "Test");
+  writeFileSync(path.join(repo, "README.md"), "base\n");
+  git("add", ".");
+  git("commit", "-m", "base");
+  const initialHead = git("rev-parse", "HEAD");
+  const observer = createFileObserver();
+  const metadataWatchGate = Promise.withResolvers<void>();
+  const service = new WorkspaceGitServiceImpl({
+    logger: pino({ enabled: false }),
+    paseoHome: path.join(root, "home"),
+    deps: {
+      subscribe: async (directory, callback, options) => {
+        if (directory !== repo) await metadataWatchGate.promise;
+        return observer.subscribe(directory, callback, options);
+      },
+    },
+  });
+  const subscription = service.registerWorkspace({ cwd: repo }, () => {});
+  cleanup.push(async () => {
+    metadataWatchGate.resolve();
+    subscription.unsubscribe();
+    await service.dispose();
+    await observer.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  expect((await service.getSnapshot(repo, { includeForge: false })).git.headSha).toBe(initialHead);
+  writeFileSync(path.join(repo, "README.md"), "second\n");
+  git("add", "README.md");
+  git("commit", "-m", "second");
+  const nextHead = git("rev-parse", "HEAD");
+  metadataWatchGate.resolve();
+
+  await expect
+    .poll(async () => (await service.getSnapshot(repo, { includeForge: false })).git.headSha, {
+      timeout: 10_000,
+    })
+    .toBe(nextHead);
+}, 30_000);
+
 function createCheckoutWithOrigin(origin: string): string {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-forge-web-")));
   const repo = path.join(root, "repo");
