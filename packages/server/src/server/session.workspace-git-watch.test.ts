@@ -1146,7 +1146,7 @@ describe("active workspace observation rule", () => {
     }
   });
 
-  test("reopening an idle workspace via checkout_status_request promotes it to Tier 1, catches up external edits, and expires after the lease", async () => {
+  test("reopening an idle workspace via checkout_status_request promotes it to live watch, catches up external edits, and expires after the lease", async () => {
     vi.useFakeTimers();
     const startMs = Date.parse("2026-12-07T12:00:00.000Z");
     vi.setSystemTime(startMs);
@@ -1203,7 +1203,7 @@ describe("active workspace observation rule", () => {
         requestId: "req-reopen-status",
       });
 
-      // Immediately promoted to Tier 1 and forced fresh catch-up read.
+      // Immediately promoted to live watch and forced fresh catch-up read.
       expect(workspaceGitService.registerWorkspace).toHaveBeenCalledTimes(1);
       expect(workspaceGitService.registerWorkspace).toHaveBeenCalledWith(
         { cwd: idleCwd },
@@ -1317,7 +1317,7 @@ describe("active workspace observation rule", () => {
         ),
       );
 
-      // Switching focus away drops Tier 1 demand and releases the idle observer cleanly.
+      // Switching focus away drops direct demand and releases the idle observer cleanly.
       await session.handleMessage(
         {
           type: "client_heartbeat",

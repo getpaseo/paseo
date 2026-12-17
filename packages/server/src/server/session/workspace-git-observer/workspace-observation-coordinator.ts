@@ -19,9 +19,9 @@ import {
   hasPendingPullRequestChecks,
   isSnapshotHydrated,
   planWorkspaceObservation,
+  snapshotHasForgeLookup,
   type ActiveWorkspaceCandidate,
 } from "./active-workspace-policy.js";
-import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import { createWorkspaceDemandTracker } from "./workspace-demand-tracker.js";
 import type {
   WorkspaceGitObserverMetrics,
@@ -74,7 +74,7 @@ export interface WorkspaceObservationCoordinatorDeps {
   resolveStoredAgentTarget: (agentId: string) => Promise<WorkspaceTargetRef | null>;
   getRuntimeSnapshot: (cwd: string) => WorkspaceGitRuntimeSnapshot | null;
   refreshWorkspaceSnapshot: (cwd: string) => Promise<WorkspaceGitRuntimeSnapshot>;
-  onOneShotSnapshot: (cwd: string, snapshot: WorkspaceGitRuntimeSnapshot) => Promise<void> | void;
+  onOneShotSnapshot: (cwd: string) => Promise<void> | void;
   now?: () => number;
   debounceMs?: number;
   demandLeaseMs?: number;
@@ -157,7 +157,7 @@ export function createWorkspaceObservationCoordinator(
       completedOneShotCwds.add(cwd);
       emittedSharedSnapshotByCwd.set(cwd, snapshot);
       try {
-        await deps.onOneShotSnapshot(cwd, snapshot);
+        await deps.onOneShotSnapshot(cwd);
       } catch (error) {
         deps.logger.warn(
           { err: error, cwd },
@@ -324,15 +324,7 @@ export function createWorkspaceObservationCoordinator(
     if (candidate.descriptorMissingGitRuntime) {
       return true;
     }
-    if (!candidate.descriptorMissingGithubRuntime) {
-      return false;
-    }
-    return Boolean(
-      runtimeSnapshot.git.isGit &&
-      runtimeSnapshot.git.currentBranch &&
-      runtimeSnapshot.git.remoteUrl &&
-      parseGitRemoteLocation(runtimeSnapshot.git.remoteUrl)?.host,
-    );
+    return candidate.descriptorMissingGithubRuntime && snapshotHasForgeLookup(runtimeSnapshot);
   }
 
   function emitSharedHydratedSnapshots(
@@ -365,7 +357,7 @@ export function createWorkspaceObservationCoordinator(
       }
       emittedThisPass.add(resolvedCwd);
       emittedSharedSnapshotByCwd.set(resolvedCwd, runtimeSnapshot);
-      void Promise.resolve(deps.onOneShotSnapshot(resolvedCwd, runtimeSnapshot)).catch((error) => {
+      void Promise.resolve(deps.onOneShotSnapshot(resolvedCwd)).catch((error) => {
         deps.logger.warn(
           { err: error, cwd: resolvedCwd },
           "Failed to emit workspace update for shared hydrated snapshot",

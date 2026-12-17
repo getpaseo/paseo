@@ -96,11 +96,22 @@ export function hasPendingPullRequestChecks(
 }
 
 /**
+ * Returns true when `snapshot` represents a Git branch on a hosted remote that has a
+ * Forge PR lookup to hydrate. Non-Git directories, detached HEADs, local-only repos,
+ * and filesystem remotes have no Forge PR lookup to run.
+ */
+export function snapshotHasForgeLookup(snapshot: WorkspaceGitRuntimeSnapshot): boolean {
+  if (!snapshot.git.isGit || !snapshot.git.currentBranch || !snapshot.git.remoteUrl) {
+    return false;
+  }
+  return Boolean(parseGitRemoteLocation(snapshot.git.remoteUrl)?.host);
+}
+
+/**
  * Returns true when `snapshot` already satisfies one-shot Git + Forge sidebar hydration.
- * Non-Git directories, detached HEADs, repositories without a remote, and local filesystem
- * remotes have no forge PR lookup to run. Repositories with a hosted remote require Forge
- * hydration (`authState !== "no_remote"`, since Git-only refreshes can seed `forge` from sync
- * remote resolution while leaving `authState: "no_remote"` until Forge actually loads).
+ * Snapshots with a Forge PR lookup require Forge hydration (`authState !== "no_remote"`,
+ * since Git-only refreshes can seed `forge` from sync remote resolution while leaving
+ * `authState: "no_remote"` until Forge actually loads).
  */
 export function isSnapshotHydrated(
   snapshot: WorkspaceGitRuntimeSnapshot | null | undefined,
@@ -108,10 +119,7 @@ export function isSnapshotHydrated(
   if (!snapshot) {
     return false;
   }
-  if (!snapshot.git.isGit || !snapshot.git.currentBranch || !snapshot.git.remoteUrl) {
-    return true;
-  }
-  if (!parseGitRemoteLocation(snapshot.git.remoteUrl)?.host) {
+  if (!snapshotHasForgeLookup(snapshot)) {
     return true;
   }
   return snapshot.forge.authState !== "no_remote";
@@ -184,11 +192,6 @@ export function compareOneShotRefreshPriority(
     if (leftBucket !== rightBucket) {
       return leftBucket - rightBucket;
     }
-    const pinnedOrder = Number(!left.pinnedAt) - Number(!right.pinnedAt);
-    if (pinnedOrder !== 0) {
-      return pinnedOrder;
-    }
-    return compareRecencyDescending(left, right);
   }
 
   const pinnedOrder = Number(!left.pinnedAt) - Number(!right.pinnedAt);
@@ -245,8 +248,7 @@ export function planWorkspaceObservation(
       continue;
     }
 
-    // Open-PR pending CI stays uncapped without an artificial TTL in Step 1 so live CI updates
-    // are never dropped mid-build; follow-up work splits PR polling off working-tree watchers.
+    // Open-PR pending CI stays live-watched until it settles so CI updates are never dropped mid-build.
     if (candidate.hasPendingChecks) {
       pendingChecks.push(candidate);
       if (candidate.workspaceKind !== "directory") {

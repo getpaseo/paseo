@@ -169,7 +169,7 @@ describe("planWorkspaceObservation", () => {
     const queueIds = plan.oneShotRefresh.map((candidate) => candidate.id);
     expect(queueIds).toHaveLength(53);
 
-    // Tier 1: attention/paused (needs_input [pinned first] -> failed -> waiting -> attention)
+    // Priority 1: attention/paused (needs_input [pinned first] -> failed -> waiting -> attention)
     expect(queueIds.slice(0, 5)).toEqual([
       "attn-needs-input-pinned",
       "attn-needs-input-unpinned",
@@ -178,12 +178,12 @@ describe("planWorkspaceObservation", () => {
       "attn-attention",
     ]);
 
-    // Tier 2: all 18 pinned workspaces, most recently active first (pinned-17 down to pinned-0)
+    // Priority 2: all 18 pinned workspaces, most recently active first (pinned-17 down to pinned-0)
     expect(queueIds.slice(5, 23)).toEqual(
       Array.from({ length: 18 }, (_, offset) => `pinned-${17 - offset}`),
     );
 
-    // Tier 3 & 4: all 30 idle foreground workspaces, descending by latestWorkspaceActivityMs
+    // Priority 3: all 30 idle foreground workspaces, descending by latestWorkspaceActivityMs
     expect(queueIds.slice(23)).toEqual(
       Array.from({ length: 30 }, (_, offset) => `idle-${29 - offset}`),
     );

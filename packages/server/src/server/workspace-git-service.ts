@@ -1175,10 +1175,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       }
       if (!request.force && !target.folderMissing && !target.latestSnapshot) {
         const retained = this.retainedSnapshots.get(cwd);
-        if (
-          retained &&
-          (!request.includeForge || !retained.snapshot.git.isGit || retained.forgeLoaded)
-        ) {
+        if (retained && this.retainedSnapshotSatisfiesRequest(retained, request)) {
           this.scheduleBackgroundRevalidation(target, request);
           scheduledBackgroundRevalidation = true;
           return retained.snapshot;
@@ -1194,6 +1191,17 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         this.scheduleOrphanWorkspaceRelease(target);
       }
     }
+  }
+
+  private retainedSnapshotSatisfiesRequest(
+    retained: RetainedWorkspaceSnapshot,
+    request: WorkspaceGitRefreshRequest,
+  ): boolean {
+    if (!request.includeForge || !retained.snapshot.git.isGit || retained.forgeLoaded) {
+      return true;
+    }
+    const remoteUrl = retained.snapshot.git.remoteUrl;
+    return !remoteUrl || !parseGitRemoteLocation(remoteUrl)?.host;
   }
 
   private snapshotSatisfiesRequest(

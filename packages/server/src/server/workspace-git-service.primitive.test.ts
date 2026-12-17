@@ -2732,6 +2732,30 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     expect(hydrated.forge.pullRequest?.url).toBe("https://github.com/acme/repo/pull/123");
     expect(isSnapshotHydrated(hydrated)).toBe(true);
 
+    // Local filesystem remotes (no forge host) satisfy retained includeForge reads immediately.
+    const localRemoteCwd = join(REPO_CWD, "local-remote");
+    const localService = createService({
+      getPullRequestStatus,
+      getCheckoutStatus: vi.fn(async (cwd: string) =>
+        createCheckoutStatus(cwd, { remoteUrl: "/tmp/upstream.git" }),
+      ),
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) =>
+        createCheckoutFacts(cwd, { remoteUrl: "/tmp/upstream.git" }),
+      ),
+    });
+    await localService.getGitSnapshot(localRemoteCwd);
+    await vi.advanceTimersByTimeAsync(90_000);
+    await flushPromises();
+    expect(localService.getMetrics().workspaceTargetCount).toBe(0);
+    const localRetained = await localService.getSnapshot(localRemoteCwd, {
+      includeForge: true,
+      priority: "background",
+      reason: "ambient-hydration",
+    });
+    expect(localRetained.git.remoteUrl).toBe("/tmp/upstream.git");
+    expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
+
+    await localService.dispose();
     await service.dispose();
   });
 });
