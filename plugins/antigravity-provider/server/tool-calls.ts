@@ -167,7 +167,7 @@ function mapUpdateStep(
   if (!title) return null;
   const occurrence = (seenTitles.get(title) ?? 0) + 1;
   seenTitles.set(title, occurrence);
-  const id = occurrence === 1 ? title : `${title}#${occurrence}`;
+  const id = JSON.stringify([title, occurrence]);
   switch (step.status) {
     case "done":
     case "completed":
@@ -410,6 +410,13 @@ function mapTranscriptSearchDetail(
 function readLineLimit(offset: number | undefined, end: number | undefined): number | undefined {
   return offset !== undefined && end !== undefined && end >= offset ? end - offset + 1 : undefined;
 }
+
+export const mapToolCallTimeline: NonNullable<AcpTransformer["toolCallTimeline"]> = (call) => {
+  if (call.name !== "update_steps" || call.status === "failed") return undefined;
+  if (call.status === "pending" || call.status === "in_progress") return { items: [] };
+  const todo = mapUpdateStepsTodo(call.input);
+  return todo ? { items: [todo] } : undefined;
+};
 
 export const mapToolCall: NonNullable<AcpTransformer["toolCall"]> = (call, context) => {
   if (call.name === "call_mcp_tool") {

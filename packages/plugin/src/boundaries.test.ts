@@ -1418,6 +1418,76 @@ describe("ACP session observer SDK boundary", () => {
   });
 });
 
+describe("ACP transformer SDK boundary", () => {
+  it("types toolCallTimeline returning an AcpToolCallTimelineResult or undefined", () => {
+    expect(
+      typeErrors(`
+      import type {
+        AcpToolCallContext,
+        AcpToolCallSnapshot,
+        AcpToolCallTimelineResult,
+        AcpTransformer,
+      } from "@getpaseo/plugin/server/acp";
+
+      function mapSteps(
+        call: AcpToolCallSnapshot,
+        context: AcpToolCallContext,
+      ): AcpToolCallTimelineResult | undefined {
+        if (call.name !== "update_steps") return undefined;
+        if (call.status === "in_progress" && context.previous === undefined) return { items: [] };
+        return {
+          items: [
+            {
+              type: "todo",
+              id: "acp-plan",
+              items: [{ text: call.title, completed: call.status === "completed" }],
+            },
+          ],
+        };
+      }
+
+      const valid: AcpTransformer = {
+        toolCallTimeline: mapSteps,
+      };
+
+      const invalidBareItem: AcpTransformer = {
+        // @ts-expect-error toolCallTimeline must return { items } or undefined, not a bare item
+        toolCallTimeline() {
+          return {
+            type: "todo",
+            id: "acp-plan",
+            items: [{ text: "Step", completed: false }],
+          };
+        },
+      };
+
+      const invalidBareArray: AcpTransformer = {
+        // @ts-expect-error toolCallTimeline must return { items } or undefined, not a bare array
+        toolCallTimeline() {
+          return [];
+        },
+      };
+
+      const invalidItem: AcpTransformer = {
+        // @ts-expect-error toolCallTimeline items must be ProviderTimelineItem
+        toolCallTimeline() {
+          return { items: [{ type: "not_a_timeline_item" }] };
+        },
+      };
+
+      const invalidPrimitive: AcpTransformer = {
+        // @ts-expect-error toolCallTimeline cannot return a primitive
+        toolCallTimeline() {
+          return 42;
+        },
+      };
+
+      void [valid, invalidBareItem, invalidBareArray, invalidItem, invalidPrimitive];
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("composer pill item SDK boundary", () => {
   it("types addComposerPillItem, PluginComposerPillItemProps, and ComposerPill", () => {
     expect(
