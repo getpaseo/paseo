@@ -2,15 +2,30 @@
 
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { getOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { useOpenAgentTabLabels } from "./use-open-agent-tab-labels";
 
+const { getOrCreateClientIdMock } = vi.hoisted(() => ({
+  getOrCreateClientIdMock: vi.fn<() => Promise<string>>(),
+}));
+
+vi.mock("@/utils/client-id", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/utils/client-id")>();
+  return { ...actual, getOrCreateClientId: getOrCreateClientIdMock };
+});
+
 const SERVER_ID = "server-open-labels";
 const noClosingTabs = new Set<string>();
+const TEST_CLIENT_ID = "cid_test";
+
+// Yields to a macrotask so every microtask chained by the hook's async effect has run.
+async function flushPendingAsyncWork(): Promise<void> {
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
 
 function agentTab(agentId: string): WorkspaceTab {
   return {
@@ -38,10 +53,14 @@ function createClient(updateAgent: DaemonClient["updateAgent"]) {
 }
 
 beforeEach(() => {
+  getOrCreateClientIdMock.mockReset();
+  getOrCreateClientIdMock.mockResolvedValue(TEST_CLIENT_ID);
   useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
 });
 
 afterEach(() => {
+  cleanup();
+  getOrCreateClientIdMock.mockReset();
   useSessionStore.getState().clearSession(SERVER_ID);
 });
 
@@ -49,9 +68,10 @@ describe("useOpenAgentTabLabels", () => {
   it("ignores closing tabs until the close is canceled", async () => {
     const child = agentTab("child");
     const writes: string[] = [];
-    const client = createClient(async (id) => {
+    const updateAgent = vi.fn<DaemonClient["updateAgent"]>(async (id) => {
       writes.push(id);
     });
+    const client = createClient(updateAgent);
     seedAgent("child");
     const { rerender } = renderHook(
       (closingTabIds: Set<string>) =>
@@ -64,19 +84,21 @@ describe("useOpenAgentTabLabels", () => {
         }),
       { initialProps: new Set([child.tabId]) },
     );
-    await act(async () => {
-      await getOrCreateClientId();
-    });
+    expect(getOrCreateClientIdMock).not.toHaveBeenCalled();
+    expect(updateAgent).not.toHaveBeenCalled();
     expect(writes).toEqual([]);
     rerender(noClosingTabs);
     await waitFor(() => expect(writes).toEqual(["child"]));
   });
 
   it("drops a pending open when the tab disappears and marks it again on reopen", async () => {
+    const clientId = Promise.withResolvers<string>();
+    getOrCreateClientIdMock.mockReturnValueOnce(clientId.promise);
     const writes: string[] = [];
-    const client = createClient(async (id) => {
+    const updateAgent = vi.fn<DaemonClient["updateAgent"]>(async (id) => {
       writes.push(id);
     });
+    const client = createClient(updateAgent);
     seedAgent("child");
     const { rerender } = renderHook(
       (tabs: WorkspaceTab[]) =>
@@ -89,10 +111,13 @@ describe("useOpenAgentTabLabels", () => {
         }),
       { initialProps: [agentTab("child")] },
     );
+    await waitFor(() => expect(getOrCreateClientIdMock).toHaveBeenCalledTimes(1));
     rerender([]);
     await act(async () => {
-      await getOrCreateClientId();
+      clientId.resolve(TEST_CLIENT_ID);
+      await flushPendingAsyncWork();
     });
+    expect(updateAgent).not.toHaveBeenCalled();
     expect(writes).toEqual([]);
     rerender([agentTab("child")]);
     await waitFor(() => expect(writes).toEqual(["child"]));
@@ -101,10 +126,11 @@ describe("useOpenAgentTabLabels", () => {
   it("skips a second tab closed while the first update is pending", async () => {
     const first = Promise.withResolvers<void>();
     const writes: string[] = [];
-    const client = createClient(async (id) => {
+    const updateAgent = vi.fn<DaemonClient["updateAgent"]>(async (id) => {
       writes.push(id);
       if (id === "first") await first.promise;
     });
+    const client = createClient(updateAgent);
     seedAgent("first");
     seedAgent("second");
     const { rerender } = renderHook(
@@ -121,11 +147,13 @@ describe("useOpenAgentTabLabels", () => {
     await waitFor(() => expect(writes).toEqual(["first"]));
     rerender([agentTab("first")]);
     await act(async () => {
-      await getOrCreateClientId();
+      await flushPendingAsyncWork();
     });
     await act(async () => {
       first.resolve();
+      await flushPendingAsyncWork();
     });
+    expect(updateAgent).toHaveBeenCalledTimes(1);
     expect(writes).toEqual(["first"]);
   });
 
