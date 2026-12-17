@@ -68,11 +68,18 @@ export const gooseModels = {
   },
 
   config(state) {
-    const provider = state.settings?.find((setting) => setting.id === "provider");
-    if (provider?.type !== "select" || !provider.value || provider.value === "goose") {
+    const providerFromOptions =
+      typeof state.providerOptions?.provider === "string"
+        ? state.providerOptions.provider
+        : undefined;
+    const legacyProvider = state.settings?.find((setting) => setting.id === "provider");
+    const provider =
+      providerFromOptions ??
+      (legacyProvider?.type === "select" ? (legacyProvider.value ?? undefined) : undefined);
+    if (!provider || provider === "goose") {
       return state;
     }
-    const namespace = (modelId: string) => `${provider.value}/${modelId}`;
+    const namespace = (modelId: string) => `${provider}/${modelId}`;
     return {
       ...state,
       model: state.model === undefined ? undefined : namespace(state.model),

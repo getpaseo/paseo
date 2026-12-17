@@ -132,4 +132,32 @@ describe("goose model transformer", () => {
     const snapshot = snapshotFor("goose");
     expect(gooseModels.config(snapshot)).toBe(snapshot);
   });
+
+  it("namespaces models when the provider is reported in providerOptions", () => {
+    const snapshot: ProviderConfigState = {
+      model: routerModel,
+      models: baseCatalog.models,
+      modes: [],
+      thinkingOptions: [],
+      controls: [{ type: "select", key: "provider", label: "Provider", choices: [] }],
+      providerOptions: { provider: "openrouter" },
+    };
+    expect(gooseModels.config(snapshot)).toEqual({
+      ...snapshot,
+      model: `openrouter/${routerModel}`,
+      models: [{ id: `openrouter/${routerModel}`, label: "Sonnet" }],
+    });
+  });
+
+  it("keeps the snapshot unchanged when providerOptions reports goose Default", () => {
+    const snapshot: ProviderConfigState = {
+      model: routerModel,
+      models: baseCatalog.models,
+      modes: [],
+      thinkingOptions: [],
+      controls: [{ type: "select", key: "provider", label: "Provider", choices: [] }],
+      providerOptions: { provider: "goose" },
+    };
+    expect(gooseModels.config(snapshot)).toBe(snapshot);
+  });
 });

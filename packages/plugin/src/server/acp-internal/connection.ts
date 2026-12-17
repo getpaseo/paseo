@@ -56,11 +56,11 @@ import {
   type ProviderInput,
   type ProviderLaunch,
   type ProviderModel,
+  type ProviderOptionControl,
   type ProviderPermissionResponse,
   type ProviderToolCallDetail,
   type ProviderPersistence,
   type ProviderSessionConfig,
-  type ProviderSetting,
   type ProviderTimelineItem,
   type ProviderUsage,
 } from "../provider.js";
@@ -1311,10 +1311,11 @@ class AcpRuntime {
     if (changes.thinkingOption !== undefined) {
       requested.push({ target: "thinking", value: changes.thinkingOption });
     }
-    for (const [id, value] of Object.entries(changes.settings ?? {})) {
+    for (const [id, value] of Object.entries(
+      mergeOptionRecords(changes.settings, changes.providerOptions),
+    )) {
       requested.push({ target: "setting", id, value });
     }
-    const ordered = this.inAgentOrder(requested);
     const previousAutoAccept = this.autoAccept;
     const previousModes = this.modes ? structuredClone(this.modes) : null;
     const previousOptions = structuredClone(this.configOptions);
@@ -1322,7 +1323,7 @@ class AcpRuntime {
     this.stagedTransformerConfig = null;
     let committedConfig: ProviderConfigState | null = null;
     try {
-      for (const change of ordered) await this.applyConfigChange(change);
+      await this.applyConfigChangesInAgentOrder(requested);
       committedConfig =
         this.stagedTransformerConfig ?? toProviderConfigState(this.modes, this.configOptions);
     } catch (error) {
@@ -1403,7 +1404,9 @@ class AcpRuntime {
     const requested: AcpConfigChange[] = [];
     if (config.model) requested.push({ target: "model", value: config.model });
     const autoAcceptMode = this.options.options.acpOptions?.autoAcceptMode;
-    const { settings, legacyAutoAccept } = this.withoutLegacyAutoAccept(config.settings);
+    const { settings, legacyAutoAccept } = this.withoutLegacyAutoAccept(
+      mergeOptionRecords(config.settings, config.providerOptions),
+    );
     // The toggle stays saved after a mode is chosen here, so it counts only while the saved mode
     // is one the generic adapter wrote.
     const mode =
@@ -1417,7 +1420,7 @@ class AcpRuntime {
     for (const [id, value] of Object.entries(settings)) {
       requested.push({ target: "setting", id, value });
     }
-    for (const change of this.inAgentOrder(requested)) await this.applyConfigChange(change);
+    await this.applyConfigChangesInAgentOrder(requested, { opening: true });
   }
 
   private offersMode(mode: string | undefined): boolean {
@@ -1449,16 +1452,31 @@ class AcpRuntime {
     return changes.toSorted((left, right) => position(left) - position(right));
   }
 
+  // Re-evaluate agent order after each applied change so options exposed or removed by an earlier
+  // change (such as switching model) are ordered and filtered against the refreshed `configOptions`.
+  private async applyConfigChangesInAgentOrder(
+    changes: readonly AcpConfigChange[],
+    options?: { opening?: boolean },
+  ): Promise<void> {
+    const remaining = [...changes];
+    while (remaining.length > 0) {
+      const [next] = this.inAgentOrder(remaining);
+      remaining.splice(remaining.indexOf(next!), 1);
+      await this.applyConfigChange(next!, options);
+    }
+  }
+
   private configIdFor(change: AcpConfigChange): string | undefined {
     if (change.target === "setting") return change.id;
     if (change.target === "model") return modelOption(this.configOptions)?.id;
-    if (change.target === "thinking") {
-      return this.configOptions.find((option) => option.category === "thought_level")?.id;
-    }
+    if (change.target === "thinking") return thoughtLevelOption(this.configOptions)?.id;
     return modeOption(this.configOptions)?.id;
   }
 
-  private async applyConfigChange(change: AcpConfigChange): Promise<void> {
+  private async applyConfigChange(
+    change: AcpConfigChange,
+    options?: { opening?: boolean },
+  ): Promise<void> {
     const autoAcceptMode = this.options.options.acpOptions?.autoAcceptMode;
     if (
       change.target === "mode" &&
@@ -1486,6 +1504,13 @@ class AcpRuntime {
       if ((await transformer.configure?.(change, context)) === "handled") {
         return;
       }
+    }
+    if (
+      options?.opening &&
+      change.target === "setting" &&
+      (change.value === null || !this.configOptions.some((option) => option.id === change.id))
+    ) {
+      return;
     }
     await this.applyNativeConfigChange(change);
   }
@@ -2748,8 +2773,11 @@ function toProviderConfigState(
   options: readonly SessionConfigOption[],
 ): ProviderConfigState {
   const model = modelOption(options);
-  const thinking = options.find((option) => option.category === "thought_level");
+  const thinking = thoughtLevelOption(options);
   const modeConfig = modeOption(options);
+  const extraOptions = options.filter(
+    (option) => option !== model && option !== thinking && option !== modeConfig,
+  );
   return {
     model: selectedValue(model),
     mode: selectedValue(modeConfig) ?? modes?.currentModeId,
@@ -2770,12 +2798,12 @@ function toProviderConfigState(
       id: option.value,
       label: option.label,
     })),
-    settings: options
-      .filter(
-        (option) =>
-          option !== model && option.category !== "thought_level" && option !== modeConfig,
-      )
-      .map(toProviderSetting),
+    controls: extraOptions.map(toProviderOptionControl),
+    providerOptions: Object.fromEntries(
+      extraOptions.flatMap((option) =>
+        option.currentValue === undefined ? [] : [[option.id, option.currentValue]],
+      ),
+    ),
   };
 }
 
@@ -2784,6 +2812,17 @@ function toProviderConfigState(
 function modelOption(options: readonly SessionConfigOption[]): SessionConfigOption | undefined {
   const candidates = options.filter((option) => option.category === "model");
   return candidates.find((option) => option.id === "model") ?? candidates[0];
+}
+
+// Mirrors `modelOption`: an agent may expose several `thought_level` controls (such as primary
+// and worker reasoning), so prefer `id === "thought_level"` and keep the rest as extra controls.
+function thoughtLevelOption(
+  options: readonly SessionConfigOption[],
+): SessionConfigOption | undefined {
+  const candidates = options.filter(
+    (option) => option.category === "thought_level" && option.type === "select",
+  );
+  return candidates.find((option) => option.id === "thought_level") ?? candidates[0];
 }
 
 function modeOption(options: readonly SessionConfigOption[]): SessionConfigOption | undefined {
@@ -2805,30 +2844,59 @@ function toProviderCatalog(
   };
 }
 
-function toProviderSetting(option: SessionConfigOption): ProviderSetting {
+function toProviderOptionControl(option: SessionConfigOption): ProviderOptionControl {
   if (option.type === "boolean") {
     return {
       type: "toggle",
-      id: option.id,
+      key: option.id,
       label: option.name,
-      description: option.description ?? undefined,
-      value: option.currentValue,
+      ...(option.description ? { description: option.description } : {}),
     };
   }
   return {
     type: "select",
-    id: option.id,
+    key: option.id,
     label: option.name,
-    description: option.description ?? undefined,
-    value: option.currentValue,
-    options: selectOptions(option).map(({ label, value }) => ({ label, value })),
+    ...(option.description ? { description: option.description } : {}),
+    choices: selectOptions(option).map(({ value, label, description }) =>
+      description ? { value, label, description } : { value, label },
+    ),
   };
+}
+
+const DISALLOWED_OPTION_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function mergeOptionRecords(
+  legacy: Readonly<Record<string, JsonValue>> | undefined,
+  modern: Readonly<Record<string, unknown>> | undefined,
+): Record<string, JsonValue> {
+  const merged: Record<string, JsonValue> = {};
+  const assign = (id: string, value: JsonValue) => {
+    if (DISALLOWED_OPTION_KEYS.has(id)) return;
+    Object.defineProperty(merged, id, {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  };
+  if (legacy) {
+    for (const [id, value] of Object.entries(legacy)) {
+      assign(id, value);
+    }
+  }
+  if (modern) {
+    for (const [id, value] of Object.entries(modern)) {
+      if (value !== undefined) assign(id, jsonValue(value));
+    }
+  }
+  return merged;
 }
 
 function selectOptions(
   option: SessionConfigOption | undefined,
 ): Array<{ label: string; value: string; description?: string }> {
-  if (!option || option.type === "boolean") return [];
+  if (!option || option.type === "boolean" || !Array.isArray(option.options)) return [];
   return option.options.flatMap((candidate) =>
     "group" in candidate
       ? candidate.options.map((nested) => ({

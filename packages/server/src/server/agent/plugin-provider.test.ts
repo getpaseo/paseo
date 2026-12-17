@@ -4419,3 +4419,287 @@ test("plugin provider receives only { type, data, mimeType } for uploaded images
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("ACP plugin provider exposes extra controls (including second thought_level), applies live providerOptions, and ignores stale cross-model options on open", async () => {
+  const logger = createTestLogger();
+  const sentConfigs: Array<{ sessionId: string; configId: string; type?: string; value: unknown }> =
+    [];
+  let sessionCounter = 0;
+
+  const registration = runAcpProvider({
+    id: "acp-controls-live",
+    label: "ACP Controls Live",
+    acpOptions: {
+      autoAcceptMode: {
+        mode: { id: "full-access", label: "Full access" },
+        nativeMode: "default",
+      },
+    },
+    connector() {
+      let controller!: ReadableStreamDefaultController<AcpStreamMessage>;
+      const readable = new ReadableStream<AcpStreamMessage>({
+        start(ctrl) {
+          controller = ctrl;
+        },
+      });
+      const send = (message: AcpStreamMessage) => controller.enqueue(message);
+      let nativeSessionId = "";
+      let model: "orchestrator" | "standard" = "orchestrator";
+      let mode = "default";
+      let thoughtLevel = "high";
+      let executorModel = "flash";
+      let executorThoughtLevel = "medium";
+      let fastMode = false;
+
+      const configOptions = () =>
+        model === "orchestrator"
+          ? [
+              {
+                id: "model",
+                name: "Model",
+                category: "model",
+                type: "select",
+                currentValue: model,
+                options: [
+                  { value: "orchestrator", name: "Orchestrator" },
+                  { value: "standard", name: "Standard" },
+                ],
+              },
+              {
+                id: "mode",
+                name: "Mode",
+                category: "mode",
+                type: "select",
+                currentValue: mode,
+                options: [{ value: "default", name: "Default" }],
+              },
+              {
+                id: "thought_level",
+                name: "Thinking",
+                category: "thought_level",
+                type: "select",
+                currentValue: thoughtLevel,
+                options: [
+                  { value: "low", name: "Low" },
+                  { value: "high", name: "High" },
+                ],
+              },
+              {
+                id: "executor_model",
+                name: "Worker model",
+                description: "Worker model override",
+                category: "model",
+                type: "select",
+                currentValue: executorModel,
+                options: [
+                  { value: "flash", name: "Flash", description: "Fast worker" },
+                  { value: "pro", name: "Pro", description: "Strong worker" },
+                ],
+              },
+              {
+                id: "executor_thought_level",
+                name: "Worker thinking",
+                description: "Worker reasoning effort",
+                category: "thought_level",
+                type: "select",
+                currentValue: executorThoughtLevel,
+                options: [
+                  { value: "medium", name: "Medium", description: "Balanced" },
+                  { value: "xhigh", name: "Extra high", description: "Deep" },
+                ],
+              },
+              {
+                id: "fast_mode",
+                name: "Fast mode",
+                description: "Prefer lower latency",
+                type: "boolean",
+                currentValue: fastMode,
+              },
+            ]
+          : [
+              {
+                id: "model",
+                name: "Model",
+                category: "model",
+                type: "select",
+                currentValue: model,
+                options: [
+                  { value: "orchestrator", name: "Orchestrator" },
+                  { value: "standard", name: "Standard" },
+                ],
+              },
+              {
+                id: "mode",
+                name: "Mode",
+                category: "mode",
+                type: "select",
+                currentValue: mode,
+                options: [{ value: "default", name: "Default" }],
+              },
+              {
+                id: "thought_level",
+                name: "Thinking",
+                category: "thought_level",
+                type: "select",
+                currentValue: thoughtLevel,
+                options: [
+                  { value: "low", name: "Low" },
+                  { value: "high", name: "High" },
+                ],
+              },
+            ];
+
+      const writable = new WritableStream<AcpStreamMessage>({
+        write(message) {
+          if (!("method" in message) || !("id" in message)) return;
+          if (message.method === "initialize") {
+            send({
+              jsonrpc: "2.0",
+              id: message.id,
+              result: { protocolVersion: 1, agentCapabilities: {} },
+            });
+            return;
+          }
+          if (message.method === "session/new") {
+            nativeSessionId = `acp-ctrl-${++sessionCounter}`;
+            send({
+              jsonrpc: "2.0",
+              id: message.id,
+              result: { sessionId: nativeSessionId, configOptions: configOptions() },
+            });
+            return;
+          }
+          if (message.method === "session/set_config_option") {
+            const params = message.params as {
+              sessionId: string;
+              configId: string;
+              type?: string;
+              value: unknown;
+            };
+            sentConfigs.push(params);
+            if (!configOptions().some((option) => option.id === params.configId)) {
+              send({
+                jsonrpc: "2.0",
+                id: message.id,
+                error: { code: -32602, message: `Invalid configId: ${params.configId}` },
+              });
+              return;
+            }
+            if (params.configId === "model") model = params.value as "orchestrator" | "standard";
+            else if (params.configId === "mode") mode = String(params.value);
+            else if (params.configId === "thought_level") thoughtLevel = String(params.value);
+            else if (params.configId === "executor_model") executorModel = String(params.value);
+            else if (params.configId === "executor_thought_level")
+              executorThoughtLevel = String(params.value);
+            else if (params.configId === "fast_mode") fastMode = Boolean(params.value);
+            send({
+              jsonrpc: "2.0",
+              id: message.id,
+              result: { configOptions: configOptions() },
+            });
+            return;
+          }
+          if (message.method === "session/close") {
+            send({ jsonrpc: "2.0", id: message.id, result: {} });
+          }
+        },
+      });
+      return { readable, writable };
+    },
+  });
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([registration]);
+  const client = plugins.clients()["acp-controls-live"]!;
+  try {
+    const orchestratorSession = await client.createSession({
+      provider: "acp-controls-live",
+      cwd: tmpdir(),
+      model: "orchestrator",
+    });
+    expect(orchestratorSession.controls).toEqual([
+      {
+        type: "select",
+        key: "executor_model",
+        label: "Worker model",
+        description: "Worker model override",
+        choices: [
+          { value: "flash", label: "Flash", description: "Fast worker" },
+          { value: "pro", label: "Pro", description: "Strong worker" },
+        ],
+      },
+      {
+        type: "select",
+        key: "executor_thought_level",
+        label: "Worker thinking",
+        description: "Worker reasoning effort",
+        choices: [
+          { value: "medium", label: "Medium", description: "Balanced" },
+          { value: "xhigh", label: "Extra high", description: "Deep" },
+        ],
+      },
+      {
+        type: "toggle",
+        key: "fast_mode",
+        label: "Fast mode",
+        description: "Prefer lower latency",
+      },
+    ]);
+
+    const diff = await orchestratorSession.applyOptions?.({
+      executor_model: "pro",
+      executor_thought_level: "xhigh",
+      fast_mode: true,
+    });
+    expect(diff).toEqual({});
+    expect(sentConfigs.filter((entry) => entry.sessionId === "acp-ctrl-1")).toEqual([
+      { sessionId: "acp-ctrl-1", configId: "model", value: "orchestrator" },
+      { sessionId: "acp-ctrl-1", configId: "executor_model", value: "pro" },
+      { sessionId: "acp-ctrl-1", configId: "executor_thought_level", value: "xhigh" },
+      { sessionId: "acp-ctrl-1", configId: "fast_mode", type: "boolean", value: true },
+    ]);
+    await orchestratorSession.close();
+
+    // Opening a session on "standard" with persisted orchestrator options + legacy auto_accept
+    // succeeds without triggering -32602 or leaking auto_accept.
+    const standardSession = await client.createSession({
+      provider: "acp-controls-live",
+      cwd: tmpdir(),
+      model: "standard",
+      providerOptions: {
+        executor_model: "pro",
+        executor_thought_level: "xhigh",
+        fast_mode: true,
+        auto_accept: true,
+      },
+    });
+    expect(standardSession.controls).toEqual([]);
+    expect(await standardSession.getCurrentMode()).toBe("full-access");
+    expect(sentConfigs.filter((entry) => entry.sessionId === "acp-ctrl-2")).toEqual([
+      { sessionId: "acp-ctrl-2", configId: "model", value: "standard" },
+    ]);
+    await standardSession.close();
+
+    // Opening with an explicit null override (clearing a config.json default back to the
+    // provider default) succeeds without failing session.open, while runtime null still rejects.
+    const clearedDefaultSession = await client.createSession({
+      provider: "acp-controls-live",
+      cwd: tmpdir(),
+      model: "orchestrator",
+      providerOptions: {
+        fast_mode: null,
+        executor_model: "pro",
+      },
+    });
+    expect(sentConfigs.filter((entry) => entry.sessionId === "acp-ctrl-3")).toEqual([
+      { sessionId: "acp-ctrl-3", configId: "model", value: "orchestrator" },
+      { sessionId: "acp-ctrl-3", configId: "executor_model", value: "pro" },
+    ]);
+    await expect(clearedDefaultSession.applyOptions?.({ fast_mode: null })).rejects.toThrow(
+      /cannot be cleared/,
+    );
+    await clearedDefaultSession.close();
+  } finally {
+    await plugins.shutdown();
+  }
+});

@@ -912,7 +912,12 @@ describe("runAcpProvider", () => {
         ),
       ).toMatchObject({
         type: "session.config",
-        config: { mode: "edit", modes: [{ id: "default" }, { id: "edit" }], settings: [] },
+        config: {
+          mode: "edit",
+          modes: [{ id: "default" }, { id: "edit" }],
+          controls: [],
+          providerOptions: {},
+        },
       });
       await waitForEvent(events, (event) => event.type === "session.ready");
       await connection.send({
@@ -2150,7 +2155,8 @@ lines.on("line", (line) => {
     const config = events.findLast((event) => event.type === "session.config");
     expect(config).toMatchObject({ config: { model: "large" } });
     if (config?.type !== "session.config") throw new Error("Expected session.config");
-    expect(config.config.settings?.map((setting) => setting.id)).toEqual(["provider", "fast"]);
+    expect(config.config.controls?.map((control) => control.key)).toEqual(["provider", "fast"]);
+    expect(config.config.providerOptions).toEqual({ provider: "gateway", fast: "false" });
     await connection.close();
   });
 
@@ -9268,6 +9274,606 @@ describe("includeToolCall", () => {
       expect(turn.toolRows()).toEqual([]);
     } finally {
       await turn.connection.close();
+    }
+  });
+});
+
+describe("runAcpProvider controls and providerOptions", () => {
+  it("reports controls and providerOptions, keeps additional thought_level options, and applies providerOptions live", async () => {
+    const state = {
+      model: "orchestrator",
+      thought_level: "high",
+      executor_model: "flash",
+      executor_thought_level: "medium",
+      fast_mode: false,
+    };
+    const currentOptions = () => [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: state.model,
+        options: [
+          { value: "orchestrator", name: "Orchestrator" },
+          { value: "standard", name: "Standard" },
+        ],
+      },
+      {
+        id: "executor_thought_level",
+        name: "Worker thinking",
+        description: "Reasoning effort for worker calls",
+        category: "thought_level",
+        type: "select",
+        currentValue: state.executor_thought_level,
+        options: [
+          { value: "medium", name: "Medium", description: "Balanced worker effort" },
+          { value: "xhigh", name: "Extra high", description: "Maximum worker effort" },
+        ],
+      },
+      {
+        id: "thought_level",
+        name: "Thinking",
+        category: "thought_level",
+        type: "select",
+        currentValue: state.thought_level,
+        options: [
+          { value: "low", name: "Low" },
+          { value: "high", name: "High" },
+        ],
+      },
+      {
+        id: "executor_model",
+        name: "Worker model",
+        description: "Model used for delegated steps",
+        category: "model",
+        type: "select",
+        currentValue: state.executor_model,
+        options: [
+          { value: "flash", name: "Flash", description: "Fast worker" },
+          { value: "pro", name: "Pro", description: "Capable worker" },
+        ],
+      },
+      {
+        id: "fast_mode",
+        name: "Fast mode",
+        description: "Prefer lower latency",
+        type: "boolean",
+        currentValue: state.fast_mode,
+      },
+    ];
+    const applied: Array<{ configId: string; type?: string; value: unknown }> = [];
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method === "session/new") {
+          instance.respond(request, {
+            sessionId: "connector-session",
+            modes: null,
+            configOptions: currentOptions(),
+          });
+          return true;
+        }
+        if (request.method === "session/set_config_option") {
+          const params = request.params as { configId: string; type?: string; value: unknown };
+          applied.push(params);
+          if (params.configId === "model") state.model = String(params.value);
+          else if (params.configId === "thought_level") state.thought_level = String(params.value);
+          else if (params.configId === "executor_model")
+            state.executor_model = String(params.value);
+          else if (params.configId === "executor_thought_level")
+            state.executor_thought_level = String(params.value);
+          else if (params.configId === "fast_mode") state.fast_mode = Boolean(params.value);
+          instance.respond(request, { configOptions: currentOptions() });
+          return true;
+        }
+        return false;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "multi-options",
+      label: "Multi options",
+      connector: harness.connector,
+    }).connect({ versions: [1], capabilities: ["prompt.message", "session.configure"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      const initialConfig = events.findLast((event) => event.type === "session.config");
+      if (initialConfig?.type !== "session.config") throw new Error("Expected session.config");
+      expect(initialConfig.config.thinkingOption).toBe("high");
+      expect(initialConfig.config.thinkingOptions).toEqual([
+        { id: "low", label: "Low" },
+        { id: "high", label: "High" },
+      ]);
+      expect(initialConfig.config.settings).toBeUndefined();
+      expect(initialConfig.config.controls).toEqual([
+        {
+          type: "select",
+          key: "executor_thought_level",
+          label: "Worker thinking",
+          description: "Reasoning effort for worker calls",
+          choices: [
+            { value: "medium", label: "Medium", description: "Balanced worker effort" },
+            { value: "xhigh", label: "Extra high", description: "Maximum worker effort" },
+          ],
+        },
+        {
+          type: "select",
+          key: "executor_model",
+          label: "Worker model",
+          description: "Model used for delegated steps",
+          choices: [
+            { value: "flash", label: "Flash", description: "Fast worker" },
+            { value: "pro", label: "Pro", description: "Capable worker" },
+          ],
+        },
+        {
+          type: "toggle",
+          key: "fast_mode",
+          label: "Fast mode",
+          description: "Prefer lower latency",
+        },
+      ]);
+      expect(initialConfig.config.providerOptions).toEqual({
+        executor_thought_level: "medium",
+        executor_model: "flash",
+        fast_mode: false,
+      });
+
+      await connection.send({
+        type: "session.configure",
+        requestId: "configure-provider-options",
+        sessionId: "session-1",
+        changes: {
+          thinkingOption: "low",
+          providerOptions: {
+            executor_model: "pro",
+            executor_thought_level: "xhigh",
+            fast_mode: true,
+          },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "request.completed" && event.requestId === "configure-provider-options",
+      );
+
+      expect(applied).toEqual([
+        { sessionId: "connector-session", configId: "executor_thought_level", value: "xhigh" },
+        { sessionId: "connector-session", configId: "thought_level", value: "low" },
+        { sessionId: "connector-session", configId: "executor_model", value: "pro" },
+        {
+          sessionId: "connector-session",
+          configId: "fast_mode",
+          type: "boolean",
+          value: true,
+        },
+      ]);
+      const updatedConfig = events.findLast((event) => event.type === "session.config");
+      if (updatedConfig?.type !== "session.config") throw new Error("Expected session.config");
+      expect(updatedConfig.config.thinkingOption).toBe("low");
+      expect(updatedConfig.config.providerOptions).toEqual({
+        executor_thought_level: "xhigh",
+        executor_model: "pro",
+        fast_mode: true,
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("strips legacy auto_accept from providerOptions without forwarding it to the ACP agent", async () => {
+    const sentIds: string[] = [];
+    const harness = connectorHarness({
+      configOptions: [
+        {
+          id: "edit_approval_policy",
+          name: "Edits",
+          category: "mode",
+          type: "select",
+          currentValue: "ask",
+          options: [
+            { value: "ask", name: "Default" },
+            { value: "session", name: "Don't Ask" },
+          ],
+        },
+        {
+          id: "executor_model",
+          name: "Worker model",
+          category: "model",
+          type: "select",
+          currentValue: "flash",
+          options: [
+            { value: "flash", name: "Flash" },
+            { value: "pro", name: "Pro" },
+          ],
+        },
+      ],
+      handleRequest(instance, request) {
+        if (request.method !== "session/set_config_option") return false;
+        const params = request.params as { configId: string; value: unknown };
+        sentIds.push(params.configId);
+        if (params.configId === "auto_accept") {
+          instance.respondError(request, -32602, "Unknown configId auto_accept");
+          return true;
+        }
+        return false;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "auto-accept-provider-options",
+      label: "Auto accept providerOptions",
+      connector: harness.connector,
+      acpOptions: {
+        autoAcceptMode: { mode: { id: "full-access", label: "Full access" }, nativeMode: "ask" },
+      },
+    }).connect({ versions: [1], capabilities: ["prompt.message", "session.configure"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      const input = openInput();
+      input.config.providerOptions = { auto_accept: true, executor_model: "pro" };
+      await connection.send(input);
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      const config = events.findLast((event) => event.type === "session.config");
+      if (config?.type !== "session.config") throw new Error("Expected session.config");
+      expect(config.config.mode).toBe("full-access");
+      expect(sentIds).toContain("executor_model");
+      expect(sentIds).not.toContain("auto_accept");
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("skips persisted options absent after initial model selection while preserving runtime errors and transformer hooks", async () => {
+    const createModelSwitchHarness = (initialModel: "orchestrator" | "standard") => {
+      let model: "orchestrator" | "standard" = initialModel;
+      let executorModel = "flash";
+      let executorThinking = "medium";
+      const sent: Array<{ configId: string; value: unknown }> = [];
+      const currentOptions = () =>
+        model === "orchestrator"
+          ? [
+              {
+                id: "model",
+                name: "Model",
+                category: "model",
+                type: "select",
+                currentValue: model,
+                options: [
+                  { value: "orchestrator", name: "Orchestrator" },
+                  { value: "standard", name: "Standard" },
+                ],
+              },
+              {
+                id: "thought_level",
+                name: "Thinking",
+                category: "thought_level",
+                type: "select",
+                currentValue: "high",
+                options: [
+                  { value: "low", name: "Low" },
+                  { value: "high", name: "High" },
+                ],
+              },
+              {
+                id: "executor_model",
+                name: "Worker model",
+                category: "model",
+                type: "select",
+                currentValue: executorModel,
+                options: [
+                  { value: "flash", name: "Flash" },
+                  { value: "pro", name: "Pro" },
+                ],
+              },
+              {
+                id: "executor_thought_level",
+                name: "Worker thinking",
+                category: "thought_level",
+                type: "select",
+                currentValue: executorThinking,
+                options: [
+                  { value: "medium", name: "Medium" },
+                  { value: "xhigh", name: "Extra high" },
+                ],
+              },
+            ]
+          : [
+              {
+                id: "model",
+                name: "Model",
+                category: "model",
+                type: "select",
+                currentValue: model,
+                options: [
+                  { value: "orchestrator", name: "Orchestrator" },
+                  { value: "standard", name: "Standard" },
+                ],
+              },
+              {
+                id: "thought_level",
+                name: "Thinking",
+                category: "thought_level",
+                type: "select",
+                currentValue: "high",
+                options: [
+                  { value: "low", name: "Low" },
+                  { value: "high", name: "High" },
+                ],
+              },
+            ];
+      const harness = connectorHarness({
+        handleRequest(instance, request) {
+          if (request.method === "session/new") {
+            instance.respond(request, {
+              sessionId: "connector-session",
+              modes: null,
+              configOptions: currentOptions(),
+            });
+            return true;
+          }
+          if (request.method === "session/set_config_option") {
+            const params = request.params as { configId: string; value: unknown };
+            sent.push({ configId: params.configId, value: params.value });
+            const allowed = currentOptions().some((option) => option.id === params.configId);
+            if (!allowed) {
+              instance.respondError(request, -32602, `Invalid configId: ${params.configId}`);
+              return true;
+            }
+            if (params.configId === "model") {
+              model = params.value as "orchestrator" | "standard";
+            } else if (params.configId === "executor_model") {
+              executorModel = String(params.value);
+            } else if (params.configId === "executor_thought_level") {
+              executorThinking = String(params.value);
+            }
+            instance.respond(request, { configOptions: currentOptions() });
+            return true;
+          }
+          return false;
+        },
+      });
+      return { harness, sent };
+    };
+
+    // Subcase A: opening on standard with persisted orchestrator options skips them after model switch,
+    // still lets a transformer handle custom keys, and still rejects unknown keys during runtime configure().
+    const transformerHandled: Array<{ id: string; value: unknown }> = [];
+    const standardRun = createModelSwitchHarness("orchestrator");
+    const standardConnection = await runAcpProvider({
+      id: "cross-model-skip",
+      label: "Cross model skip",
+      connector: standardRun.harness.connector,
+      transformers: [
+        {
+          async configure(change) {
+            if (change.target === "setting" && change.id === "custom_hook") {
+              transformerHandled.push({ id: change.id, value: change.value });
+              return "handled";
+            }
+            return "pass";
+          },
+        },
+      ],
+    }).connect({ versions: [1], capabilities: ["prompt.message", "session.configure"] });
+    const standardEvents: ProviderEvent[] = [];
+    standardConnection.onEvent((event) => standardEvents.push(event));
+    try {
+      const input = openInput();
+      input.config.model = "standard";
+      input.config.providerOptions = {
+        executor_model: "pro",
+        executor_thought_level: "xhigh",
+        custom_hook: "enabled",
+      };
+      await standardConnection.send(input);
+      await waitForEvent(standardEvents, (event) => event.type === "session.ready");
+
+      expect(standardRun.sent).toEqual([{ configId: "model", value: "standard" }]);
+      expect(transformerHandled).toEqual([{ id: "custom_hook", value: "enabled" }]);
+
+      // Runtime configure() with an unknown key must still surface the agent's error.
+      await standardConnection.send({
+        type: "session.configure",
+        requestId: "configure-invalid",
+        sessionId: "session-1",
+        changes: { providerOptions: { executor_model: "pro" } },
+      });
+      const failed = await waitForEvent(
+        standardEvents,
+        (event) => event.type === "request.failed" && event.requestId === "configure-invalid",
+      );
+      expect(failed).toMatchObject({ type: "request.failed", requestId: "configure-invalid" });
+    } finally {
+      await standardConnection.close();
+    }
+
+    // Subcase B: opening on orchestrator when the session defaults to standard switches model first,
+    // refreshes configOptions, then applies the newly available options in agent order.
+    const orchestratorRun = createModelSwitchHarness("standard");
+    const orchestratorConnection = await runAcpProvider({
+      id: "cross-model-apply",
+      label: "Cross model apply",
+      connector: orchestratorRun.harness.connector,
+    }).connect({ versions: [1], capabilities: ["prompt.message", "session.configure"] });
+    const orchestratorEvents: ProviderEvent[] = [];
+    orchestratorConnection.onEvent((event) => orchestratorEvents.push(event));
+    try {
+      const input = openInput();
+      input.config.model = "orchestrator";
+      input.config.providerOptions = {
+        executor_thought_level: "xhigh",
+        executor_model: "pro",
+      };
+      await orchestratorConnection.send(input);
+      await waitForEvent(orchestratorEvents, (event) => event.type === "session.ready");
+
+      expect(orchestratorRun.sent).toEqual([
+        { configId: "model", value: "orchestrator" },
+        { configId: "executor_model", value: "pro" },
+        { configId: "executor_thought_level", value: "xhigh" },
+      ]);
+      const config = orchestratorEvents.findLast((event) => event.type === "session.config");
+      if (config?.type !== "session.config") throw new Error("Expected session.config");
+      expect(config.config.providerOptions).toEqual({
+        executor_model: "pro",
+        executor_thought_level: "xhigh",
+      });
+    } finally {
+      await orchestratorConnection.close();
+    }
+  });
+
+  it("ignores explicit null providerOptions during session.open while still rejecting null in live configure", async () => {
+    const sent: Array<{ configId: string; value: unknown }> = [];
+    let executorModel = "flash";
+    const fastMode = false;
+    const currentOptions = () => [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "orchestrator",
+        options: [{ value: "orchestrator", name: "Orchestrator" }],
+      },
+      {
+        id: "executor_model",
+        name: "Worker model",
+        category: "model",
+        type: "select",
+        currentValue: executorModel,
+        options: [
+          { value: "flash", name: "Flash" },
+          { value: "pro", name: "Pro" },
+        ],
+      },
+      {
+        id: "fast_mode",
+        name: "Fast mode",
+        type: "boolean",
+        currentValue: fastMode,
+      },
+    ];
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method === "session/new") {
+          instance.respond(request, {
+            sessionId: "connector-session",
+            modes: null,
+            configOptions: currentOptions(),
+          });
+          return true;
+        }
+        if (request.method === "session/set_config_option") {
+          const params = request.params as { configId: string; value: unknown };
+          sent.push({ configId: params.configId, value: params.value });
+          if (params.configId === "executor_model") executorModel = String(params.value);
+          instance.respond(request, { configOptions: currentOptions() });
+          return true;
+        }
+        return false;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "null-open-option",
+      label: "Null open option",
+      connector: harness.connector,
+    }).connect({ versions: [1], capabilities: ["prompt.message", "session.configure"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      const input = openInput();
+      input.config.providerOptions = { fast_mode: null, executor_model: "pro" };
+      await connection.send(input);
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      expect(sent).toEqual([{ configId: "executor_model", value: "pro" }]);
+      const openedConfig = events.findLast((event) => event.type === "session.config");
+      if (openedConfig?.type !== "session.config") throw new Error("Expected session.config");
+      expect(openedConfig.config.providerOptions).toEqual({
+        executor_model: "pro",
+        fast_mode: false,
+      });
+
+      await connection.send({
+        type: "session.configure",
+        requestId: "configure-clear-null",
+        sessionId: "session-1",
+        changes: { providerOptions: { fast_mode: null } },
+      });
+      const failed = await waitForEvent(
+        events,
+        (event) => event.type === "request.failed" && event.requestId === "configure-clear-null",
+      );
+      expect(failed).toMatchObject({
+        type: "request.failed",
+        requestId: "configure-clear-null",
+        error: { message: expect.stringContaining("cannot be cleared") },
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("omits undefined currentValue entries from providerOptions without failing event validation", async () => {
+    const harness = connectorHarness({
+      configOptions: [
+        {
+          id: "optional_mode",
+          name: "Optional mode",
+          type: "select",
+          options: [
+            { value: "a", name: "Option A" },
+            { value: "b", name: "Option B" },
+          ],
+        },
+        {
+          id: "fast_mode",
+          name: "Fast mode",
+          type: "boolean",
+          currentValue: false,
+        },
+      ],
+    });
+    const connection = await runAcpProvider({
+      id: "missing-current-value",
+      label: "Missing currentValue",
+      connector: harness.connector,
+    }).connect({ versions: [1], capabilities: ["prompt.message", "session.configure"] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      const config = events.findLast((event) => event.type === "session.config");
+      if (config?.type !== "session.config") throw new Error("Expected session.config");
+      expect(config.config.controls).toEqual([
+        {
+          type: "select",
+          key: "optional_mode",
+          label: "Optional mode",
+          choices: [
+            { value: "a", label: "Option A" },
+            { value: "b", label: "Option B" },
+          ],
+        },
+        {
+          type: "toggle",
+          key: "fast_mode",
+          label: "Fast mode",
+        },
+      ]);
+      expect(config.config.providerOptions).toEqual({ fast_mode: false });
+      expect("optional_mode" in (config.config.providerOptions ?? {})).toBe(false);
+    } finally {
+      await connection.close();
     }
   });
 });
