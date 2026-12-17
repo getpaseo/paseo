@@ -456,6 +456,27 @@ function modeGroups(messages: readonly Admitted[]): Admitted[][] {
   return dispatchGroups({ entries: messages, boundaryOf: boundaryOfAdmitted });
 }
 
+/**
+ * The messages at the head of the queue that may
+ * share one prompt: the batchable run at the start of the first mode group. Empty when the head
+ * travels alone or is not batchable.
+ */
+function batchablePrefix(messages: readonly Admitted[]): Admitted[] {
+  if (messages[0]?.providerSwitch) return [];
+  const [group = []] = modeGroups(messages);
+  const boundary = group.findIndex((message) => !message.batchable);
+  return boundary < 0 ? group : group.slice(0, boundary);
+}
+
+/** An urgent message with the batchable prefix it opted into, when they fit one prompt. */
+function urgentWithPrefix(urgent: Admitted, before: readonly Admitted[]): Admitted[] {
+  if (!urgent.batchable) return [urgent];
+  const prefix = batchablePrefix(before);
+  if (!prefix.length) return [urgent];
+  const together = [...prefix, urgent];
+  return modeGroups(together).length === 1 ? together : [urgent];
+}
+
 function toUploadedImageAttachments(
   uploadedImages: readonly UploadedImage[] | undefined,
 ): Array<UploadedFileAttachment & { role: "image" }> {
@@ -888,6 +909,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       activeTurnBehavior?: QueuedMessageUrgency;
       allowReplace?: boolean;
       onDispatched?: (ids: readonly string[]) => void;
+      /** The batch is void without this message (an urgent one and its riders). */
+      required?: Admitted;
     },
   ): Promise<void> {
     for (;;) {
@@ -897,6 +920,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       if (!dispatching.length) return;
       const messages = messagesOf(dispatching);
       if (stopped() || closed) return handBack(recipientId, messages);
+      if (options.required && !messages.includes(options.required))
+        return handBack(recipientId, messages);
       if (messages.some(isWithdrawn)) {
         await handBack(recipientId, messages);
         continue;
@@ -986,6 +1011,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     stopped: () => boolean,
     onDispatched?: (ids: readonly string[]) => void,
   ): Promise<boolean> {
+    const own = await releaseAlone(recipientId, ahead, stopped);
+    if (own !== "sweep") return own;
     const last = ahead.findLastIndex(isUrgent);
     if (last < 0) return false;
     const prefix = ahead.slice(0, last + 1).filter(isQueued);
@@ -1031,6 +1058,52 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   }
 
   /**
+   * A steer or an interrupt goes on its own, ahead of
+   * the messages waiting for the turn to end, and carries the batchable messages at the head of
+   * the queue only when it was sent batchable. "sweep" hands the release to upstream's rule, which
+   * still owns Send now (a promoted prefix) and a provider switch at the head.
+   */
+  async function releaseAlone(
+    recipientId: string,
+    ahead: Admitted[],
+    stopped: () => boolean,
+  ): Promise<boolean | "sweep"> {
+    const currentProvider = beforeSwitch(ahead.filter(isQueued));
+    const index = currentProvider.findIndex(isUrgent);
+    const urgent = currentProvider[index];
+    if (!urgent) return "sweep";
+    if (currentProvider.slice(0, index + 1).some((message) => message.promoted)) return "sweep";
+    const running = isRunning(recipientId);
+    // Idle, nothing is running to join: the queue goes in admission order, each in its own turn.
+    // Messages a Stop held wait for this one, which reopens the queue.
+    if (!running && currentProvider.slice(0, index).some((message) => !message.held)) return false;
+    const behavior = urgent.urgency ?? "steer";
+    const replaceActiveTurn = behavior === "interrupt" || isDirectUrgent(urgent);
+    if (running && behavior === "steer" && !replaceActiveTurn && !canSteer(recipientId)) {
+      // A provider that cannot steer keeps agent steers queued until the turn ends.
+      await clearUrgency(
+        recipientId,
+        currentProvider.filter(
+          (message) => isUrgent(message) && message.urgency === "steer" && !isDirectUrgent(message),
+        ),
+      );
+      return false;
+    }
+    const batch = urgentWithPrefix(urgent, currentProvider.slice(0, index));
+    await deliver(recipientId, batch, stopped, {
+      idleOnly: false,
+      activeTurnBehavior: behavior,
+      allowReplace: replaceActiveTurn,
+      required: urgent,
+    });
+    // The next steer or interrupt ready now goes next, once this one left the queue.
+    const inbox = inboxes.get(recipientId);
+    if (inbox && !isQueued(urgent) && !stopped() && inbox.messages.some(isUrgent))
+      nudge(recipientId, inbox);
+    return true;
+  }
+
+  /**
    * Move the queue forward: a steer or an interrupt takes it now, a closed window once the turn
    * has ended.
    * `ahead` is what was admitted before this step got in line; it leaves later messages alone.
@@ -1055,12 +1128,21 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const running = (): boolean => waiting() && isRunning(recipientId);
     if (running())
       await offerOutOfBand(recipientId, beforeSwitch(ahead), stopped, running, onDispatched);
-    // Later mode groups stay queued for the turn ends that follow.
-    if (waiting() && !isRunning(recipientId))
-      await deliver(recipientId, modeGroups(ahead.filter(isQueued))[0] ?? [], stopped, {
+    // Adjacent batchable messages share a turn; anything else, a person's queued message first
+    // of all, starts a turn of its own.
+    if (waiting() && !isRunning(recipientId)) {
+      const queued = ahead.filter(isQueued);
+      const [head] = queued;
+      if (!head) return;
+      const prefix = batchablePrefix(queued);
+      await deliver(recipientId, prefix.length ? prefix : [head], stopped, {
         idleOnly: true,
         onDispatched,
       });
+      // A steer that waited behind the head joins the turn the head just started.
+      if (!stopped() && isRunning(recipientId) && inbox.messages.some(isUrgent))
+        lineUp(recipientId, inbox);
+    }
   }
 
   /**
