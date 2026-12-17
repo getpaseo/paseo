@@ -1,0 +1,368 @@
+import { describe, expect, it, vi } from "vitest";
+import type { AgentSnapshotPayload, WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
+import type { HostDirectory } from "@getpaseo/protocol/hosts";
+import { listInbox, safeInboxText } from "./inbox.js";
+
+const daemonTarget = { kind: "endpoint", host: "localhost:6767" } as const;
+
+function agent(id: string, updates: Partial<AgentSnapshotPayload> = {}): AgentSnapshotPayload {
+  return {
+    id,
+    provider: "codex",
+    cwd: "/repo",
+    status: "idle",
+    title: `Agent ${id}`,
+    createdAt: "2026-12-17T09:00:00.000Z",
+    updatedAt: "2026-12-17T10:00:00.000Z",
+    pendingPermissions: [],
+    requiresAttention: false,
+    attentionReason: null,
+    labels: {},
+    waitingOn: 0,
+    ...updates,
+  } as AgentSnapshotPayload;
+}
+
+function workspace(id: string, name: string): WorkspaceDescriptorPayload {
+  return { id, name } as WorkspaceDescriptorPayload;
+}
+
+function entry(snapshot: AgentSnapshotPayload, workspaceName = "Loop inbox") {
+  return {
+    agent: snapshot,
+    project: { projectName: "Moo Infra", workspaceName },
+  };
+}
+
+function fakeClient(input: {
+  directory?: HostDirectory;
+  agentPages?: ReturnType<typeof entry>[][];
+  workspaces?: WorkspaceDescriptorPayload[];
+}) {
+  const agentPages = input.agentPages ?? [[]];
+  const fetchAgents = vi.fn(async (options?: { page?: { cursor?: string } }) => {
+    const index = options?.page?.cursor ? Number(options.page.cursor.replace("page-", "")) : 0;
+    return {
+      entries: agentPages[index] ?? [],
+      pageInfo: {
+        nextCursor: index + 1 < agentPages.length ? `page-${index + 1}` : null,
+      },
+    };
+  });
+  return {
+    fetchAgents,
+    fetchWorkspaces: vi.fn(async () => ({
+      entries: input.workspaces ?? [],
+      pageInfo: { nextCursor: null },
+    })),
+    listHosts: vi.fn(
+      async () =>
+        input.directory ?? {
+          self: { serverId: "srv-self", label: "Self" },
+          hosts: [],
+        },
+    ),
+    close: vi.fn(async () => {}),
+  };
+}
+
+describe("paseo inbox", () => {
+  it("derives pending and historical items from every agent page without exposing secrets", async () => {
+    const client = fakeClient({
+      agentPages: [
+        [
+          entry(
+            agent("question", {
+              workspaceId: "wks-loop",
+              requiresAttention: true,
+              attentionReason: "permission",
+              pendingPermissions: [
+                {
+                  id: "request-question",
+                  provider: "codex",
+                  name: "AskUserQuestion",
+                  kind: "question",
+                  input: {
+                    questions: [{ question: "Which route uses TOKEN=super-secret?" }],
+                  },
+                  metadata: { credential: "must-not-appear" },
+                },
+              ],
+            }),
+          ),
+          entry(
+            agent("review", {
+              workspaceId: "wks-loop",
+              requiresAttention: true,
+              attentionReason: "finished",
+            }),
+          ),
+        ],
+        [
+          entry(
+            agent("failure", {
+              workspaceId: "wks-loop",
+              status: "error",
+              attentionReason: "error",
+              lastError: "Bearer secret-value",
+            }),
+          ),
+          entry(
+            agent("background", {
+              workspaceId: "wks-loop",
+              background: true,
+              requiresAttention: true,
+              attentionReason: "finished",
+            }),
+          ),
+        ],
+      ],
+    });
+
+    const result = await listInbox(
+      { daemonTarget, limit: 100 },
+      async () => client as never,
+      async () => {
+        throw new Error("unexpected route");
+      },
+    );
+
+    expect(result.data.counts).toEqual({ total: 3, pending: 1, historical: 2 });
+    expect(result.data.hosts).toEqual([
+      { serverId: "srv-self", host: "Self", agentPagesRead: 2, agentsScanned: 4 },
+    ]);
+    expect(result.data.items.map((item) => item.kind)).toEqual(["question", "failed", "review"]);
+    expect(result.data.items[0]).toMatchObject({
+      id: "srv-self:question:request-question",
+      state: "pending",
+      requestId: "request-question",
+      serverId: "srv-self",
+      workspaceId: "wks-loop",
+      deepLink: "paseo://h/srv-self/agent/question",
+    });
+    const serialized = JSON.stringify(result.data);
+    expect(serialized).not.toContain("super-secret");
+    expect(serialized).not.toContain("must-not-appear");
+    expect(serialized).not.toContain("secret-value");
+    expect(serialized).toContain("[redacted]");
+    expect(client.fetchAgents).toHaveBeenCalledTimes(2);
+    expect(client.close).toHaveBeenCalledOnce();
+  });
+
+  it("qualifies cross-host items and supports exact workspace filters and result cursors", async () => {
+    const directory: HostDirectory = {
+      self: { serverId: "srv-self", label: "Self" },
+      hosts: [
+        {
+          registrationId: "hst-loop",
+          serverId: "srv-loop",
+          label: "Loop host",
+          source: { id: "owner", key: "manual" },
+          metadata: {},
+          enabled: true,
+          status: "online",
+          targetDescription: "saved host",
+          lastOnlineAt: null,
+          nextRetryAt: null,
+          error: null,
+        },
+        {
+          registrationId: "hst-offline",
+          serverId: "srv-offline",
+          label: "Offline host",
+          source: { id: "owner", key: "manual" },
+          metadata: {},
+          enabled: true,
+          status: "offline",
+          targetDescription: "saved host",
+          lastOnlineAt: null,
+          nextRetryAt: null,
+          error: null,
+        },
+      ],
+    };
+    const origin = fakeClient({ directory });
+    const remote = fakeClient({
+      workspaces: [workspace("wks_69b6ad74b7dc22a5", "Loop inbox")],
+      agentPages: [
+        [
+          entry(
+            agent("newer", {
+              workspaceId: "wks_69b6ad74b7dc22a5",
+              requiresAttention: true,
+              attentionReason: "finished",
+              attentionTimestamp: "2026-12-17T11:00:00.000Z",
+            }),
+          ),
+          entry(
+            agent("older", {
+              workspaceId: "wks_69b6ad74b7dc22a5",
+              requiresAttention: true,
+              attentionReason: "finished",
+              attentionTimestamp: "2026-12-17T10:00:00.000Z",
+              labels: {
+                "paseo.parent-server-id": "srv-loop",
+                "paseo.parent-agent-id": "parent",
+              },
+            }),
+          ),
+          entry(
+            agent("other-workspace", {
+              workspaceId: "wks-other",
+              requiresAttention: true,
+              attentionReason: "finished",
+            }),
+            "Other",
+          ),
+        ],
+      ],
+    });
+    const connectRouted = vi.fn(async () => remote as never);
+
+    const first = await listInbox(
+      {
+        daemonTarget,
+        server: "Loop host",
+        workspace: "Loop inbox",
+        state: "historical",
+        limit: 1,
+      },
+      async () => origin as never,
+      connectRouted,
+    );
+
+    expect(first.data.counts).toEqual({ total: 2, pending: 0, historical: 2 });
+    expect(first.data.items).toHaveLength(1);
+    expect(first.data.items[0]).toMatchObject({
+      id: "srv-loop:newer:review",
+      serverId: "srv-loop",
+      host: "Loop host",
+      workspaceId: "wks_69b6ad74b7dc22a5",
+      workspaceName: "Loop inbox",
+    });
+    expect(first.data.pageInfo).toMatchObject({ hasMore: true, returned: 1 });
+    expect(first.data.unavailableHosts).toEqual([]);
+    expect(connectRouted).toHaveBeenCalledOnce();
+
+    const second = await listInbox(
+      {
+        daemonTarget,
+        server: "srv-loop",
+        workspace: "wks_69b6ad74b7dc22a5",
+        state: "historical",
+        limit: 1,
+        cursor: first.data.pageInfo.nextCursor!,
+      },
+      async () => origin as never,
+      connectRouted,
+    );
+    expect(second.data.items[0]).toMatchObject({
+      id: "srv-loop:older:review",
+      isSubagent: true,
+    });
+    expect(second.data.pageInfo).toMatchObject({ hasMore: false, nextCursor: null });
+  });
+
+  it("reports offline hosts in an all-host read and rejects an explicitly offline host", async () => {
+    const directory: HostDirectory = {
+      self: { serverId: "srv-self", label: "Self" },
+      hosts: [
+        {
+          registrationId: "hst-offline",
+          serverId: "srv-offline",
+          label: "Offline host",
+          source: { id: "owner", key: "manual" },
+          metadata: {},
+          enabled: true,
+          status: "offline",
+          targetDescription: "saved host",
+          lastOnlineAt: null,
+          nextRetryAt: null,
+          error: null,
+        },
+      ],
+    };
+    const origin = fakeClient({ directory });
+    const all = await listInbox(
+      { daemonTarget },
+      async () => origin as never,
+      async () => {
+        throw new Error("unexpected route");
+      },
+    );
+    expect(all.data.unavailableHosts).toEqual([
+      { serverId: "srv-offline", host: "Offline host", status: "offline" },
+    ]);
+
+    await expect(
+      listInbox(
+        { daemonTarget, server: "Offline host" },
+        async () => origin as never,
+        async () => {
+          throw new Error("unexpected route");
+        },
+      ),
+    ).rejects.toMatchObject({ code: "INBOX_HOST_UNAVAILABLE" });
+  });
+
+  it("keeps healthy host results when an online routed host read fails", async () => {
+    const directory: HostDirectory = {
+      self: { serverId: "srv-self", label: "Self" },
+      hosts: [
+        {
+          registrationId: "hst-broken",
+          serverId: "srv-broken",
+          label: "Broken host",
+          source: { id: "owner", key: "manual" },
+          metadata: {},
+          enabled: true,
+          status: "online",
+          targetDescription: "saved host",
+          lastOnlineAt: null,
+          nextRetryAt: null,
+          error: null,
+        },
+      ],
+    };
+    const origin = fakeClient({
+      directory,
+      agentPages: [
+        [
+          entry(
+            agent("healthy", {
+              requiresAttention: true,
+              attentionReason: "finished",
+            }),
+          ),
+        ],
+      ],
+    });
+
+    const result = await listInbox(
+      { daemonTarget },
+      async () => origin as never,
+      async () => {
+        throw new Error("Authorization: Bearer secret-route-token");
+      },
+    );
+
+    expect(result.data.items.map((item) => item.agentId)).toEqual(["healthy"]);
+    expect(result.data.unavailableHosts).toEqual([
+      {
+        serverId: "srv-broken",
+        host: "Broken host",
+        status: "error",
+        error: "Authorization: Bearer [redacted]",
+      },
+    ]);
+  });
+});
+
+describe("safeInboxText", () => {
+  it("redacts common credential shapes and bounds output", () => {
+    expect(safeInboxText("Authorization: Bearer abcdef", "fallback")).toBe(
+      "Authorization: Bearer [redacted]",
+    );
+    expect(safeInboxText(`prefix ${"x".repeat(600)}`, "fallback")).toHaveLength(500);
+  });
+});

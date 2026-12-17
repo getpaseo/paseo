@@ -638,12 +638,25 @@ Canonical automation uses `paseo project create/ls/rename/delete`, `paseo worksp
 ```bash
 npm run cli -- ls -a -g              # List all agents globally
 npm run cli -- ls -a -g --json       # Same, as JSON
+npm run cli -- inbox --json          # Read owner-action items across online hosts
 npm run cli -- inspect <id>          # Show detailed agent info
 npm run cli -- logs <id>             # View agent timeline
 npm run cli -- agent open <id>       # Focus an existing agent in Paseo Desktop
 npm run cli -- daemon status         # Check daemon status
 npm run cli -- clone owner/repo --dir ~/workspace # Clone GitHub repo and register project
 ```
+
+`paseo inbox` is the native read-only projection of Action inbox agent cards. It reads the
+authenticated, paginated agent and workspace APIs; there is no separate daemon plugin-state store
+for these cards. Pending questions and approvals remain distinct from historical failures and
+review-ready runs. Every item carries its source server ID, and connected hosts are scanned through
+their existing authority-limited routes. The CLI does not expose approval, reply, dismissal, or
+read-marker mutations. Device-local read markers and Action inbox pull-request rows are outside this
+command.
+
+Downstream adapters should consume `paseo inbox --json` instead of reimplementing the card
+derivation. Use exact `--workspace` and `--server` filters, and continue with
+`pageInfo.nextCursor` when `pageInfo.hasMore` is true.
 
 `attach <id> --json` (or `--format json` / `-o json`, including `agent attach`)
 streams compact NDJSON: one full received timeline item per line, first all

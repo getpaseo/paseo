@@ -15,6 +15,7 @@ Paseo CLI 让你在终端中管理 Agent。它与 daemon 的 API 提供的接口
 ```bash
 paseo run "fix the tests"            # Start an agent
 paseo ls                             # List running agents
+paseo inbox                          # List owner-action items
 paseo attach <id>                    # Stream agent output
 paseo send <id> "also fix linting"   # Send follow-up task
 paseo logs <id>                      # View agent timeline
@@ -85,6 +86,23 @@ JSON 输出不会包含连接凭据。
 `update --meta` 替换指定的键；`--remove-meta` 删除键。替换连接会保留已固定的 daemon 身份。
 只有确认目标已改变后，才应同时使用 `--replace-identity` 和 `--connection`。
 `rm` 删除已保存的连接；该主机上的 Agent 和工作区会继续运行。
+
+## 行动收件箱 {#action-inbox}
+
+只读查看问题、审批、失败以及待审查的 Agent 运行：
+
+```bash
+paseo inbox
+paseo inbox --workspace "Release prep"
+paseo inbox --workspace wks_123 --state pending
+paseo inbox --server build-box --json
+```
+
+该命令读取所选 daemon 及其在线的已连接主机。每个条目都包含来源服务器 ID、工作区 ID 和名称、Agent ID、状态、类型、安全摘要、时间戳以及 Paseo 深层链接。`pending` 表示 Agent 正在等待问题、审批或其他输入。`historical` 表示失败或已完成的运行仍需审查。带主机限定的 ID 可以区分不同机器上的 Agent 和请求。
+
+`--workspace` 精确匹配工作区 ID 或名称。`--server` 精确匹配服务器 ID、注册 ID 或主机标签。使用 `--state pending` 或 `--state historical` 选择一种状态。`--limit` 用于限制单页数量。在 JSON 输出中，当 `pageInfo.hasMore` 为 true 时，把 `pageInfo.nextCursor` 传给 `--cursor`。该命令会先读取来源 API 的所有分页，再应用结果分页，因此结果不会只包含 daemon 的第一页 Agent。
+
+行动收件箱的 Agent 卡片由经过认证的 Agent 和工作区 API 派生；它们没有单独的插件状态端点。该命令为只读接口，不能批准、拒绝、回答、忽略、标记已读或清除条目。设备本地的已读标记和行动收件箱中的拉取请求行不包含在结果中。
 
 ## Provider 诊断 {#provider-diagnostics}
 
