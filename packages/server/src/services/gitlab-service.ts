@@ -1,8 +1,7 @@
 import { z } from "zod";
 import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
-import { findExecutable } from "../executable-resolution/executable-resolution.js";
 import {
-  createCachedCliPathResolver,
+  createForgeCliPathResolver,
   createForgeCliRunner,
   ForgeAuthenticationError,
   ForgeCliMissingError,
@@ -290,10 +289,6 @@ type GitLabApprovals = z.infer<typeof GitLabApprovalsSchema>;
 const TIMELINE_PAGE_SIZE = 100;
 const PIPELINE_JOBS_PAGE_SIZE = 100;
 const MAX_PIPELINE_JOBS_PAGES = 10;
-
-async function resolveGlabPath(): Promise<string | null> {
-  return findExecutable("glab");
-}
 
 const glabCliRunner = createForgeCliRunner({
   binary: "glab",
@@ -962,7 +957,7 @@ function gitLabNumberQuery(query: string | undefined): string | null {
 
 export function createGitLabService(options: CreateGitLabServiceOptions = {}): ForgeService {
   const runner = options.runner ?? runGlabCommand;
-  const resolveGlab = createCachedCliPathResolver(options.resolveGlabPath ?? resolveGlabPath);
+  const resolveGlab = createForgeCliPathResolver("glab", options.resolveGlabPath);
   const resolveRemoteUrl = options.resolveRemoteUrl ?? defaultResolveRemoteUrl;
 
   async function runRaw(

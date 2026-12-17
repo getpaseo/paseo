@@ -3,7 +3,6 @@ import { CHECK_TRAIT_ACTION_REQUIRED, CHECK_TRAIT_WARNING } from "@getpaseo/prot
 import { mapGiteaCommitState } from "@getpaseo/protocol/gitea-status";
 import pLimit from "p-limit";
 import { parseGitHubRemoteIdentity, parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
-import { findExecutable } from "../executable-resolution/executable-resolution.js";
 import { runGitCommand } from "../utils/run-git-command.js";
 import {
   buildForkLocalBranchName,
@@ -11,7 +10,7 @@ import {
 } from "../utils/change-request-checkout.js";
 import { execCommand } from "../utils/spawn.js";
 import {
-  createCachedCliPathResolver,
+  createForgeCliPathResolver,
   createForgeCliRunner,
   ForgeAuthenticationError,
   ForgeCliMissingError,
@@ -393,10 +392,6 @@ type GiteaReviewComment = z.infer<typeof GiteaReviewCommentSchema>;
 interface GiteaTimelineBucket<T> {
   items: T[];
   truncated: boolean;
-}
-
-async function resolveTeaPath(): Promise<string | null> {
-  return findExecutable("tea");
 }
 
 const teaCliRunner = createForgeCliRunner({
@@ -1065,16 +1060,18 @@ function redactTeaArgs(args: string[]): string[] {
  * holds a usable token for it. Mirrors the role of `glab auth status` for GitLab.
  */
 export async function probeGiteaHost(host: string): Promise<boolean> {
-  const teaPath = await findExecutable("tea");
-  if (!teaPath) {
-    return false;
-  }
   try {
-    const { stdout } = await execCommand(teaPath, ["login", "list", "-o", "json"], {
-      envOverlay: TEA_ENV,
-      timeout: CLI_AUTH_PROBE_TIMEOUT_MS,
+    return await runWithResolvedCliPath({
+      resolvePath: createForgeCliPathResolver("tea"),
+      createMissingError: () => new Error("tea CLI not found"),
+      run: async (teaPath) => {
+        const { stdout } = await execCommand(teaPath, ["login", "list", "-o", "json"], {
+          envOverlay: TEA_ENV,
+          timeout: CLI_AUTH_PROBE_TIMEOUT_MS,
+        });
+        return hostHasLogin(stdout, host);
+      },
     });
-    return hostHasLogin(stdout, host);
   } catch {
     return false;
   }
@@ -1102,7 +1099,7 @@ export interface DetectGiteaFamilyOptions {
 }
 
 function createDefaultRunTea(): TeaApiRunner {
-  const resolveTea = createCachedCliPathResolver(resolveTeaPath);
+  const resolveTea = createForgeCliPathResolver("tea");
   return async (args: string[]): Promise<{ stdout: string; stderr: string }> => {
     const teaPath = await resolveTea();
     if (!teaPath) {
@@ -1245,7 +1242,7 @@ function throwFirstNonTeaAuthSearchRejection(results: PromiseSettledResult<unkno
 
 export function createGiteaService(options: CreateGiteaServiceOptions = {}): ForgeService {
   const runner = options.runner ?? runTeaCommand;
-  const resolveTea = createCachedCliPathResolver(options.resolveTeaPath ?? resolveTeaPath);
+  const resolveTea = createForgeCliPathResolver("tea", options.resolveTeaPath);
   const resolveRemoteUrl = options.resolveRemoteUrl ?? defaultResolveRemoteUrl;
   const resolveCurrentBranch = options.resolveCurrentBranch ?? defaultResolveCurrentBranch;
   const now = options.now ?? Date.now;
