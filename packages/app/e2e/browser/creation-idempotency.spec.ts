@@ -770,7 +770,7 @@ test("chat admission keeps its prepared ID when a late terminal retires it durin
   creation,
   startup,
   page,
-}) => {
+}, testInfo) => {
   test.setTimeout(120_000);
   const terminal = await holdTerminalCreationResponse(page);
   const client = await connectNewWorkspaceDaemonClient();
@@ -830,9 +830,66 @@ test("chat admission keeps its prepared ID when a late terminal retires it durin
         (entry) => entry.agent.workspaceId === created[0]!.id,
       ),
     ).toHaveLength(1);
+    await page.screenshot({ path: testInfo.outputPath("chat-retry-after-terminal.png") });
   } finally {
     terminal.release();
     await imageRead?.release();
+    await startup.release();
+    await client.close();
+  }
+});
+
+test("a completed background Chat consumes its original text and image across a failed retirement write", async ({
+  creation,
+  startup,
+  page,
+}, testInfo) => {
+  test.setTimeout(90_000);
+  const delay = await delayBrowserWorkspaceCreatedResponse(page);
+  const client = await connectNewWorkspaceDaemonClient();
+  const prompt = "Background launch with one image";
+  try {
+    await creation.openWorkspaceForm("local");
+    const before = new Set((await client.fetchWorkspaces()).entries.map((entry) => entry.id));
+    await fillComposerDraft(page, prompt);
+    await attachComposerTestImage(page);
+    await expectAttachmentPill(page, "composer-image-attachment-pill");
+    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await delay.waitForCreateRequest();
+    await creation.leaveWorkspaceForm();
+    delay.release();
+    const ownerKey = JSON.stringify([getServerId(), creation.workspaceDraftKey]);
+    await failLaunchCleanupCheckpoint({
+      page,
+      ownerKey,
+      warning: "[NewWorkspace] Could not clean up the completed creation",
+    });
+    await startup.release();
+    await page.waitForFunction(
+      (key) =>
+        localStorage.getItem("test-launch-checkpoint-failed") === "true" &&
+        JSON.parse(localStorage.getItem("paseo-drafts")!).state.creationIdByDraftKey[key] === null,
+      ownerKey,
+    );
+    await creation.returnToWorkspaceForm();
+    await page.reload();
+    await expect(composerLocator(page)).toBeVisible();
+    await expect(composerLocator(page)).toHaveValue("");
+    await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath("background-chat-consumed.png") });
+    const created = (await client.fetchWorkspaces()).entries.filter(
+      (entry) => !before.has(entry.id),
+    );
+    expect(created).toHaveLength(1);
+    await gotoWorkspace(page, created[0]!.id);
+    await creation.expectPromptVisible(prompt);
+    expect(
+      (await client.fetchAgents()).entries.filter(
+        (entry) => entry.agent.workspaceId === created[0]!.id,
+      ),
+    ).toHaveLength(1);
+  } finally {
+    delay.release();
     await startup.release();
     await client.close();
   }
@@ -862,7 +919,7 @@ test("a completed background creation releases its identity when cleanup storage
     );
     await creation.returnToWorkspaceForm();
     await fillComposerDraft(page, "A newer independent idea");
-    const sourceOwnerKey = JSON.stringify([getServerId(), "new-workspace"]);
+    const sourceOwnerKey = JSON.stringify([getServerId(), creation.workspaceDraftKey]);
     await page.evaluate((ownerKey) => {
       const write = Storage.prototype.setItem;
       const warn = console.warn;

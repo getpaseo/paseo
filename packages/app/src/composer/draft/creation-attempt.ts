@@ -86,6 +86,7 @@ interface WorkspaceRetryInput extends Identity {
     listProjects(): Promise<{ projects: { projectId: string; projectRootPath: string }[] }>;
   };
   observe?: ObserveCreation;
+  onReuse?: (admissionRevision: number) => void;
 }
 
 type WorkspaceRetry =
@@ -103,7 +104,7 @@ interface Submission<Result> extends Identity {
   request: object;
   onEvent?: (snapshot: CreationSnapshot) => void;
   send: (options: CreationOptions) => Promise<Result>;
-  onAdmitted?: (refreshDestination: boolean) => Promise<void>;
+  onAdmitted?: (refreshDestination: boolean, admissionRevision: number) => Promise<void>;
 }
 
 interface SubmissionProgress {
@@ -453,6 +454,15 @@ export function createDraftCreations(deps: Dependencies) {
     );
   }
 
+  function reuseWorkspace(
+    input: WorkspaceRetryInput,
+    retained: Record,
+    workspace: WorkspaceDescriptorPayload,
+  ): WorkspaceRetry {
+    input.onReuse?.(retained.admissionRevision ?? 0);
+    return { kind: "reuse", workspace };
+  }
+
   async function recoverPlacement(
     scope: Scope,
     retained: Record,
@@ -471,7 +481,7 @@ export function createDraftCreations(deps: Dependencies) {
       const live = await input.host.fetchWorkspace(ready.id);
       if (live) {
         validateLiveWorkspace(ready, live, source.projectId);
-        if (live.projectId !== ready.projectId) return { kind: "reuse", workspace: live };
+        if (live.projectId !== ready.projectId) return reuseWorkspace(input, retained, live);
       } else {
         const { projects } = await input.host.listProjects();
         const matches = projects.filter(
@@ -547,6 +557,7 @@ export function createDraftCreations(deps: Dependencies) {
       return { kind: "create" };
     }
     const retained = scope.record;
+    const workspace = scope.record.workspace;
     const prior = retained.attempt;
     const recovery = await recoverPlacement(scope, retained, input);
     if (recovery) return recovery;
@@ -567,7 +578,7 @@ export function createDraftCreations(deps: Dependencies) {
         "Workspace placement has changed. Restore the original project, branch, and isolation, or open a new draft.",
       );
     }
-    return { kind: "reuse", workspace: scope.record.workspace };
+    return reuseWorkspace(input, retained, workspace);
   }
 
   async function reconcileWorkspace(
@@ -614,12 +625,21 @@ export function createDraftCreations(deps: Dependencies) {
   }
 
   async function retireWorkspace(
-    input: Identity & { workspaceId: string; retire: () => void | Promise<void> },
+    input: Identity & {
+      workspaceId: string;
+      admissionRevision?: number;
+      retire: () => void | Promise<void>;
+    },
   ): Promise<boolean> {
     const scope = await scopeFor(input);
     return serialize(
       scope,
       async () => {
+        if (
+          input.admissionRevision !== undefined &&
+          input.admissionRevision !== (scope.record.admissionRevision ?? 0)
+        )
+          return false;
         const prior = scope.record.attempt;
         // COMPAT(creationLifecycle): added in v0.18.2, remove after 2027-06-01.
         // A retained workspace with no attempt is the legacy agent-not-sent rollback.
@@ -685,7 +705,11 @@ export function createDraftCreations(deps: Dependencies) {
           if (prior && prior.outcome !== "failed" && !sameRequest && !firstAgentInReadyWorkspace) {
             throw new DraftCreationOutcomeUnknownError(prior, deps.outcomeUnknownMessage());
           }
-          await input.onAdmitted?.(shouldRefreshDestination({ kind: input.kind, previous }));
+          const admissionRevision = (previous.admissionRevision ?? 0) + 1;
+          await input.onAdmitted?.(
+            shouldRefreshDestination({ kind: input.kind, previous }),
+            admissionRevision,
+          );
           const revision = sameRequest ? prior.revision : 0;
           let rejectedRevision = sameRequest ? prior.rejectedRevision : undefined;
           if (sameRequest && prior.outcome === "failed") rejectedRevision = prior.revision;
@@ -700,7 +724,7 @@ export function createDraftCreations(deps: Dependencies) {
           };
           const pending = {
             ...previous,
-            admissionRevision: (previous.admissionRevision ?? 0) + 1,
+            admissionRevision,
             attempt,
             ...(input.kind === "workspace"
               ? {

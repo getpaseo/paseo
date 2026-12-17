@@ -86,10 +86,11 @@ export function captureWorkspaceDraftCleanup(
     if (mode === "handoff") {
       return withOwnedDraft({ ...input, expectedId: draftId }, finishCleanup).then(() => undefined);
     }
-    return useDraftStore
-      .getState()
-      .clearDraftCreationId({ ...input, expectedId: draftId })
-      .then((retired) => (retired ? finishCleanup() : undefined));
+    // Consume while this creation still owns the draft, so a failed retirement write
+    // can retry the checkpoint with both the cleared content and the retired owner.
+    return retireDraftCreation({ ...input, expectedId: draftId }, finishCleanup).then(
+      () => undefined,
+    );
   };
 }
 

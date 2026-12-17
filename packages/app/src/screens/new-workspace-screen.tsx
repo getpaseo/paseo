@@ -352,6 +352,11 @@ interface WorkspaceDraftSubmissionConfig {
   target: WorkspaceTabTarget;
 }
 
+interface WorkspaceRetirementOwner {
+  draftId: string;
+  admissionRevision: number;
+}
+
 async function submitWorkspaceCreation(input: {
   request: CreateWorkspaceRequestOptions;
   client: DaemonClient;
@@ -359,6 +364,7 @@ async function submitWorkspaceCreation(input: {
   serverId: string;
   launchTarget: LaunchTarget;
   validateNewWorkspace: () => void;
+  captureAdmission: (admissionRevision: number) => void;
   claimIdentity: (refreshDestination?: boolean) => Promise<void>;
   onEvent?: (snapshot: CreationSnapshot) => void;
 }) {
@@ -370,6 +376,7 @@ async function submitWorkspaceCreation(input: {
     request: admissionRequest,
     validateNewWorkspace: input.validateNewWorkspace,
     host: input.client,
+    onReuse: request.agent ? undefined : input.captureAdmission,
     observe: (kind, key, onEvent) => client.waitForCreation(kind, key, onEvent),
   });
   if (retry.kind === "reuse") {
@@ -414,7 +421,10 @@ async function submitWorkspaceCreation(input: {
     serverId: input.serverId,
     draftId: input.draftId,
     kind: "workspace",
-    onAdmitted: input.claimIdentity,
+    onAdmitted: async (refreshDestination, admissionRevision) => {
+      await input.claimIdentity(refreshDestination);
+      input.captureAdmission(admissionRevision);
+    },
     request: admissionRequest,
     onEvent: input.onEvent,
     send: (options) => client.createWorkspace({ ...request, ...options }),
@@ -1120,7 +1130,7 @@ function NewWorkspaceScreenReady({
   }));
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [creationResult, setCreationResult] = useState<
-    WorkspaceCreationResult | { workspace: null }
+    (WorkspaceCreationResult & { retirementOwner?: WorkspaceRetirementOwner }) | { workspace: null }
   >({ workspace: null });
   const [pendingAction, setPendingAction] = useState<"chat" | "empty" | "terminal" | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -1561,6 +1571,7 @@ function NewWorkspaceScreenReady({
       } else {
         placement = { kind: projectChoice.kind };
       }
+      let retirementOwner: WorkspaceRetirementOwner | undefined;
       const normalizedWorkspace = await createNewWorkspace({
         placement,
         idempotencyKey: creationDraftId,
@@ -1588,6 +1599,9 @@ function NewWorkspaceScreenReady({
             launchTarget,
             validateNewWorkspace,
             onEvent: input.onEvent,
+            captureAdmission: (admissionRevision) => {
+              retirementOwner = { draftId: creationDraftId, admissionRevision };
+            },
             claimIdentity: async (refreshDestination) => {
               await claimDraftCreation({
                 serverId: selectedServerId,
@@ -1628,8 +1642,9 @@ function NewWorkspaceScreenReady({
             },
           }),
       });
-      setCreationResult(normalizedWorkspace);
-      return normalizedWorkspace;
+      const result = { ...normalizedWorkspace, retirementOwner };
+      setCreationResult(result);
+      return result;
     },
     [
       creationIdentity,
@@ -1791,18 +1806,16 @@ function NewWorkspaceScreenReady({
       await updateFormPreferences({ launchTarget });
       setPendingAction("terminal");
       let outcome: SubmitOutcome = "background";
-      let terminalIdentity: { draftId: string; workspaceId: string } | undefined;
+      let terminalIdentity: (WorkspaceRetirementOwner & { workspaceId: string }) | undefined;
       await runCreateTerminalWorkspace({
         cwd: workingDirectory ?? "",
         prompt: terminalPromptText,
         profile: selectedTerminalProfile,
         profileName: selectedTerminalProfile?.name,
         ensureWorkspace: async (request) => {
-          const { workspace: readyWorkspace } = await ensureWorkspace(request);
-          const id = useDraftStore
-            .getState()
-            .getDraftCreationId({ serverId: selectedServerId, draftKey });
-          if (id) terminalIdentity = { draftId: id, workspaceId: readyWorkspace.id };
+          const { workspace: readyWorkspace, retirementOwner } = await ensureWorkspace(request);
+          if (retirementOwner)
+            terminalIdentity = { ...retirementOwner, workspaceId: readyWorkspace.id };
           return readyWorkspace;
         },
         createTerminal: async (input) => {

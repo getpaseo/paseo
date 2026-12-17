@@ -982,6 +982,74 @@ describe("creation receipt reconciliation and retirement", () => {
     },
   );
 
+  it("prevents a delayed Terminal in another window from retiring a completed Chat admission", async () => {
+    const disk = storage();
+    const terminal = creationsFor(disk);
+    const chat = creationsFor(disk);
+    const capture = vi.fn<(revision: number) => void>();
+    await seedWorkspaceAttempt(disk);
+    // Use a workspace-only request after a conclusive initial Chat failure.
+    await chat.submit({
+      ...scope,
+      kind: "workspace",
+      request: handedOffRequest,
+      send: async ({ idempotencyKey }) => ({
+        creation: {
+          ...failure({ kind: "workspace", idempotencyKey, unknown: false }),
+          workspace: handedOffWorkspace,
+        },
+      }),
+    });
+    expect(
+      await terminal.workspaceRetry({
+        ...scope,
+        request: { source: handedOffRequest.source },
+        onReuse: capture,
+      }),
+    ).toEqual({ kind: "reuse", workspace: handedOffWorkspace });
+    expect(capture).toHaveBeenCalledTimes(1);
+    const admissionRevision = capture.mock.calls[0]![0];
+    const retire = vi.fn();
+    const retirement = { ...scope, workspaceId: handedOffWorkspace.id, admissionRevision, retire };
+
+    const response = deferredValue<void>();
+    const send = vi.fn<Parameters<typeof chat.submit>[0]["send"]>(
+      async ({ idempotencyKey, onEvent }) => {
+        onEvent({
+          ...failure({ kind: "agent", idempotencyKey, unknown: false }),
+          phase: "completed",
+          error: null,
+          workspace: handedOffWorkspace,
+          agent: recoveredAgent,
+        });
+        await response.promise;
+        return recoveredAgent;
+      },
+    );
+    const chatSubmission = { ...scope, kind: "agent" as const, request: destinationRequest, send };
+    const started = chat.submit(chatSubmission);
+    try {
+      await vi.waitFor(async () => {
+        const record = await disk.getItem(
+          `draft-creation:${JSON.stringify([scope.serverId, scope.draftId])}`,
+        );
+        expect(JSON.parse(record!).attempt.outcome).toBe("completed");
+      });
+      expect(await terminal.retireWorkspace(retirement)).toBe(false);
+      expect(retire).toHaveBeenCalledTimes(0);
+      const retry = chat.submit(chatSubmission);
+      response.resolve();
+      await expect(Promise.all([started, retry])).resolves.toEqual([
+        recoveredAgent,
+        recoveredAgent,
+      ]);
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      response.resolve();
+      await started;
+    }
+  });
+
   it.each(["pending", "unknown"] as const)(
     "does not retire a workspace whose Chat attempt is %s",
     async (outcome) => {
@@ -2231,12 +2299,12 @@ describe("automatic recovery after project re-registration", () => {
     const send = vi.fn(async ({ idempotencyKey }: { idempotencyKey: string }) => idempotencyKey);
     const onAdmitted = vi.fn(async (_refreshDestination: boolean) => {});
     const key = await creations.submit({ ...input, kind: "workspace", onAdmitted, send });
-    expect(onAdmitted).toHaveBeenLastCalledWith(true);
+    expect(onAdmitted).toHaveBeenLastCalledWith(true, expect.any(Number));
     expect(key).not.toEqual(draftCreationKey(scope.draftId, original));
     expect(await creationsFor(disk).submit({ ...input, kind: "workspace", onAdmitted, send })).toBe(
       key,
     );
-    expect(onAdmitted).toHaveBeenLastCalledWith(false);
+    expect(onAdmitted).toHaveBeenLastCalledWith(false, expect.any(Number));
     expect(host.fetchWorkspace).toHaveBeenCalledWith("workspace-1");
   });
   it("reuses a confirmed active placement without cloning it", async () => {
