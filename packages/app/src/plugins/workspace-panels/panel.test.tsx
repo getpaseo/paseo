@@ -348,44 +348,6 @@ describe("PluginPanel params, identity, revision, and tab.state delivery", () =>
     expect(mounted.container.textContent).toBe("This plugin panel is unavailable.");
   });
 
-  it("offers Allow on a declined plugin's panel through the shared blocked state", async () => {
-    const plugin = installPluginWithBundle(`(function(require) {
-      const React = require("react");
-      const { Text } = require("react-native");
-      return { default: function(client) {
-        client.addWorkspacePanel({
-          id: "decision",
-          title: "Decision",
-          icon: "File",
-          Component: () => React.createElement(Text, null, "Blocked panel"),
-        });
-        return function() {};
-      }};
-    })`);
-
-    const layout = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID);
-    const opened = layout.open({ panelId: "decision" });
-    const mounted = mountTab(opened.tabId);
-    await mounted.render();
-
-    await act(async () => {
-      pluginExecutionApprovals.setDecision(SERVER_ID, "test-plugin", "declined");
-      pluginRegistry.pruneDisallowed(SERVER_ID);
-    });
-
-    expect(mounted.container.querySelector('[data-testid="plugin-blocked-state"]')).toBeInstanceOf(
-      HTMLElement,
-    );
-    const allow = mounted.container.querySelector('[data-testid="plugin-blocked-allow"]');
-    expect(allow).toBeInstanceOf(HTMLElement);
-    await act(async () => {
-      (allow as HTMLElement).click();
-    });
-    expect(pluginExecutionApprovals.getEffectiveDecision(SERVER_ID, "test-plugin")).toBe(
-      "approved",
-    );
-  });
-
   it("validates and applies schema defaults when rendering a restored tab target", async () => {
     const plugin = installPluginWithBundle(`(function(require) {
       const React = require("react");

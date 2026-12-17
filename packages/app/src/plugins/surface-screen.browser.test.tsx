@@ -60,20 +60,7 @@ function setHostRuntimeSnapshot(
 }
 
 function setHostRuntimeClient(serverId: string, client: DaemonClient | null) {
-  const controllers = (
-    getHostRuntimeStore() as unknown as {
-      controllers: Map<string, HostRuntimeController>;
-    }
-  ).controllers;
-  const controller = controllers.get(serverId);
-  if (!controller) throw new Error(`Missing controller for ${serverId}`);
-  (
-    controller as unknown as {
-      updateSnapshot: (
-        patch: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
-      ) => void;
-    }
-  ).updateSnapshot({ client });
+  setHostRuntimeSnapshot(serverId, { client });
 }
 
 function createFakeClient() {
