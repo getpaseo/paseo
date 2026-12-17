@@ -9,7 +9,8 @@ import type {
   ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
-import { mapToolCall } from "./tool-calls.js";
+import { mapToolCall, mapToolCallTimeline } from "./tool-calls.js";
+import { createAntigravitySubagentObserver } from "./subagents.js";
 
 const legacySession = z.object({
   version: z.literal(1),
@@ -77,6 +78,7 @@ function decorateModes(modes: readonly ProviderMode[]): ProviderMode[] {
 }
 
 const antigravity: AcpTransformer = {
+  createSessionObserver: createAntigravitySubagentObserver,
   discover(catalog) {
     return { ...catalog, modes: decorateModes(catalog.modes) };
   },
@@ -87,6 +89,7 @@ const antigravity: AcpTransformer = {
     return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
   },
   toolCall: mapToolCall,
+  toolCallTimeline: mapToolCallTimeline,
   turnEnd({ stopReason, lastAssistantMessage }) {
     if (stopReason !== "end_turn" || !lastAssistantMessage) return null;
     const match =

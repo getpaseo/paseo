@@ -3,6 +3,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PortalProvider } from "@gorhom/portal";
+import { page } from "vitest/browser";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n as testI18n } from "@/i18n/i18next";
 import { AgentStreamView, type AgentStreamViewProps } from "@/agent-stream/view";
@@ -1111,5 +1113,38 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
     const frame3 = measureRows();
     expect(frame3.footerTops).toEqual(frame2.footerTops);
     expect(frame3.userTops).toEqual(frame2.userTops);
+  });
+
+  it("passes the resolved absolute directory path when opening an inline directory link", async () => {
+    const onOpenWorkspaceDirectory = vi.fn();
+    useSessionStore.getState().clearSession("host-a");
+    useSessionStore.getState().initializeSession("host-a", {
+      listDirectory: async (_cwd: string, path: string) => ({ path, entries: [] }),
+      getDirectorySuggestions: async () => ({ entries: [], error: null }),
+    } as unknown as DaemonClient);
+
+    try {
+      mountStream(
+        <AgentStreamView
+          {...baseProps(
+            "agent-inline-dir",
+            [assistantReply("a1", "Check [src/](src/)")],
+            [],
+            false,
+          )}
+          onOpenWorkspaceDirectory={onOpenWorkspaceDirectory}
+        />,
+      );
+
+      const link = page.getByRole("link", { name: "src/" });
+      await expect.element(link).toBeVisible();
+      await link.click();
+
+      await vi.waitFor(() => {
+        expect(onOpenWorkspaceDirectory).toHaveBeenCalledWith("/repo/app/src");
+      });
+    } finally {
+      useSessionStore.getState().clearSession("host-a");
+    }
   });
 });

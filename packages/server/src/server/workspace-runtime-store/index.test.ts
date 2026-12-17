@@ -56,7 +56,10 @@ test("retains refreshed Git changes without a workspace subscription", async () 
     writeFileSync(path.join(repo, "README.md"), "# Temp\none\ntwo\n");
     await service.refresh(repo);
     expect(service.getMetrics().workspaceListenerCount).toBe(0);
-    expect((await service.getSnapshot(repo)).git.diffStat).toEqual({ additions: 2, deletions: 0 });
+    expect((await service.getGitSnapshot(repo)).git.diffStat).toEqual({
+      additions: 2,
+      deletions: 0,
+    });
     expect(store.get(repo)?.git.diffStat).toEqual({ additions: 2, deletions: 0 });
 
     now += 3_000;

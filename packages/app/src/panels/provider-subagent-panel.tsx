@@ -38,7 +38,8 @@ import type { StreamItem } from "@/types/stream";
 import { deriveSubagentStatusBucket } from "@/subagents";
 import { TIMELINE_FETCH_PAGE_SIZE } from "@/timeline/timeline-fetch-policy";
 import type { TurnPresentation } from "@/timeline/turn-liveness";
-import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
+import { openWorkspaceExplorerDirectory } from "@/file-explorer/workspace-tree";
+import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
 
 const EMPTY_PERMISSIONS = new Map<string, PendingPermission>();
 const EMPTY_STREAM_ITEMS: StreamItem[] = [];
@@ -221,13 +222,18 @@ function ProviderSubagentPanel() {
   });
   const childTrackClearance = resolveChildTrackClearance(childRows.length, isCompact);
   const sheetTabFor = useSubagentSheetTab(workspace.key, tabId);
-  const openWorkspaceDirectory = useCallback(() => {
-    openExplorerSidebarView({
-      isCompact,
-      workspaceKey: workspace.key,
-      view: "files",
-    });
-  }, [isCompact, workspace.key]);
+  const openOutsideDirectory = useOpenOutsideWorkspaceFolder(workspace.serverId);
+  const openWorkspaceDirectory = useCallback(
+    (directoryPath: string) => {
+      openWorkspaceExplorerDirectory({
+        workspace,
+        directoryPath,
+        isCompact,
+        onOutsideDirectory: openOutsideDirectory,
+      });
+    },
+    [isCompact, openOutsideDirectory, workspace],
+  );
   const openProviderChild = useCallback(
     (parentAgentId: string, subagentId: string) => {
       openTab({ kind: "provider_subagent", parentAgentId, subagentId });
@@ -282,6 +288,7 @@ function ProviderSubagentPanel() {
         <AgentStreamView
           agentId={streamId}
           serverId={serverId}
+          workspace={workspace}
           context={streamContext}
           streamItems={timeline?.tail ?? EMPTY_STREAM_ITEMS}
           streamHead={timeline?.head ?? EMPTY_STREAM_ITEMS}

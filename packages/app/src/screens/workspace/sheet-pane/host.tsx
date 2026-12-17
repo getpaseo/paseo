@@ -9,7 +9,12 @@ import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal"
 import { useDiffDocumentWorkspaceCacheBridge } from "@/git/diff-document/workspace-cache";
 import type { WorkspacePaneContentModel } from "@/screens/workspace/workspace-pane-content";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
-import { useWorkspaceRef, WorkspaceProvider } from "@/workspace/context";
+import {
+  useWorkspaceRef,
+  useWorkspaceScreenModel,
+  WorkspaceProvider,
+  WorkspaceScreenModelProvider,
+} from "@/workspace/context";
 
 /** What a sheet pane needs from the workspace it shows a tab of. */
 export interface SheetPaneHost {
@@ -51,6 +56,7 @@ export function useSheetPaneHost(): SheetPaneHost {
  */
 export function useSheetPaneBridge(): ContextBridge {
   const workspace = useWorkspaceRef();
+  const model = useWorkspaceScreenModel();
   const host = useSheetPaneHost();
   const editing = useComposerEditingEnvironmentBridge();
   const cache = useDiffDocumentWorkspaceCacheBridge();
@@ -64,16 +70,18 @@ export function useSheetPaneBridge(): ContextBridge {
       const content = editing(cache(files(forgeShorthand(children))));
       return (
         <WorkspaceProvider workspace={workspace}>
-          <SheetPaneHostContext.Provider value={host}>
-            <NavigationContext.Provider value={navigation}>
-              <NavigationRouteContext.Provider value={route}>
-                <RetainedPanelActivity active={active}>{content}</RetainedPanelActivity>
-              </NavigationRouteContext.Provider>
-            </NavigationContext.Provider>
-          </SheetPaneHostContext.Provider>
+          <WorkspaceScreenModelProvider model={model}>
+            <SheetPaneHostContext.Provider value={host}>
+              <NavigationContext.Provider value={navigation}>
+                <NavigationRouteContext.Provider value={route}>
+                  <RetainedPanelActivity active={active}>{content}</RetainedPanelActivity>
+                </NavigationRouteContext.Provider>
+              </NavigationContext.Provider>
+            </SheetPaneHostContext.Provider>
+          </WorkspaceScreenModelProvider>
         </WorkspaceProvider>
       );
     },
-    [workspace, host, editing, cache, files, forgeShorthand, active, navigation, route],
+    [workspace, model, host, editing, cache, files, forgeShorthand, active, navigation, route],
   );
 }

@@ -807,6 +807,31 @@ test("commits timeline items through an injected asynchronous backend", async ()
   }
 });
 
+test("a closed agent leaves no resident timeline size behind and keeps its history", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-timeline-size-"));
+  const timeline = new AgentTimeline();
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    timeline,
+    logger,
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.appendTimelineItem(agent.id, { type: "assistant_message", text: "stored" });
+    await manager.flush();
+    expect(timeline.residentSize({ agentId: agent.id })).toBe(1);
+
+    await manager.closeAgent(agent.id);
+
+    expect(timeline.residentSize({ agentId: agent.id })).toBeNull();
+    expect((await timeline.describe({ agentId: agent.id }))?.size).toBe(1);
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("a subscriber that throws on publication leaves the committed item in history", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-publish-failure-"));
   const logs: Array<Record<string, unknown>> = [];
@@ -6908,6 +6933,68 @@ test("importProviderSession imports the selected session without listing and pub
   expect((await storage.get(imported.id))?.title).toBe("Trace provider imports");
 });
 
+test.each([
+  { name: "Named Codex thread", prompt: "First prompt", expected: "Named Codex thread" },
+  { name: null, prompt: "First prompt", expected: "First prompt" },
+  { name: "Empty history", prompt: null, expected: "Empty history" },
+])(
+  "imports a Codex thread title and retains local renames on reload: $name",
+  async ({ name, prompt, expected }) => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-codex-import-title-"));
+    onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const id = "codex-thread";
+    const turns = prompt
+      ? [
+          {
+            id: "turn-1",
+            items: [
+              { type: "userMessage", id: "user-1", content: [{ type: "text", text: prompt }] },
+            ],
+          },
+        ]
+      : [];
+    const codex = new CodexAppServerAgentClient(
+      logger,
+      { command: { mode: "replace", argv: [process.execPath] } },
+      {
+        appServerProcess: {
+          resolvePrefix: async () => ({ command: "codex", args: [] }),
+          spawn: () => {
+            const server = createFakeCodexAppServer({
+              "thread/resume": () => ({
+                thread: { id, name },
+                model: "gpt-5.4",
+                reasoningEffort: "medium",
+              }),
+              "thread/read": () => ({ thread: { id, turns } }),
+            });
+            onTestFinished(() => server.assertNoErrors());
+            return server.child;
+          },
+        },
+      },
+    );
+    const manager = new AgentManager({ clients: { codex }, registry: storage, logger });
+    const imported = await manager.importProviderSession({
+      provider: "codex",
+      providerHandleId: id,
+      cwd: workdir,
+      workspaceId: "ws-codex-import",
+    });
+    try {
+      expect((await storage.get(imported.id))?.title).toBe(expected);
+      await manager.setTitle(imported.id, "Renamed in Paseo");
+      await manager.reloadAgentSession(imported.id);
+      expect((await storage.get(imported.id))?.title).toBe("Renamed in Paseo");
+    } finally {
+      await manager.closeAgent(imported.id);
+      await manager.flush();
+      await storage.flush();
+    }
+  },
+);
+
 test("reloadAgentSession passes daemon launch env through the provider launch context", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-reload-context-"));
   const storagePath = join(workdir, "agents");
@@ -7738,6 +7825,43 @@ test("session config drift events update state through the stream channel", asyn
   const persisted = await storage.get(snapshot.id);
   expect(persisted?.lastModeId).toBe("build");
   expect(persisted?.config?.modeId).toBe("build");
+});
+
+test("provider-side model switch survives reload and is stored on disk", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-provider-model-switch-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let capturedSession: TestAgentSession | null = null;
+  class ModelSwitchClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      capturedSession = new TestAgentSession(config);
+      return capturedSession;
+    }
+  }
+  const client = new ModelSwitchClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000134",
+  });
+
+  const snapshot = await manager.createAgent(
+    { provider: "codex", cwd: workdir, model: "gpt-5.2-codex" },
+    undefined,
+    { workspaceId: undefined },
+  );
+  capturedSession!.pushEvent({
+    type: "model_changed",
+    provider: "codex",
+    runtimeInfo: { provider: "codex", sessionId: capturedSession!.id, model: "gpt-5.4" },
+  });
+  await manager.flush();
+
+  await manager.reloadAgentSession(snapshot.id);
+  expect(client.resumeOverrides.at(-1)?.model).toBe("gpt-5.4");
+  const reopenedStorage = new AgentStorage(join(workdir, "agents"), logger);
+  expect((await reopenedStorage.get(snapshot.id))?.config?.model).toBe("gpt-5.4");
+  rmSync(workdir, { recursive: true, force: true });
 });
 
 test("setLabels merges and persists labels", async () => {
@@ -19937,6 +20061,87 @@ test("streamAgent throws AgentTurnBusyError and non-replacing steerOrReplaceActi
     await expect(
       manager.steerOrReplaceActiveTurn(agent.id, "after settle", { allowReplace: false }),
     ).resolves.toEqual({ status: "inactive" });
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a provider question raised during a conversation rewind reaches the agent and its answer finishes the rewind", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-rewind-question-"));
+  class QuestioningRewindSession extends SteeringTestSession {
+    override readonly capabilities = {
+      ...TEST_CAPABILITIES,
+      supportsRewindConversation: true,
+    };
+    private answered: (() => void) | null = null;
+    override async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
+      this.startPrompts.push(prompt);
+      const turnId = `active-turn-${++this.startCount}`;
+      setTimeout(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "timeline",
+          provider: this.provider,
+          turnId,
+          item: {
+            type: "user_message",
+            text: "first prompt",
+            messageId: "provider-msg-1",
+            clientMessageId: "user-1",
+          },
+        });
+        this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+      }, 0);
+      return { turnId };
+    }
+    async revertConversation(): Promise<{ kind: "at_target" }> {
+      const answered = new Promise<void>((resolve) => {
+        this.answered = resolve;
+      });
+      this.pushEvent({
+        type: "permission_requested",
+        provider: this.provider,
+        request: {
+          id: "ui-1",
+          provider: this.provider,
+          name: "Pi select",
+          kind: "question",
+          title: "Restore Options",
+          input: { questions: [] },
+        },
+      });
+      await answered;
+      return { kind: "at_target" };
+    }
+    override async respondToPermission(): Promise<void> {
+      this.answered?.();
+    }
+  }
+  const session = new QuestioningRewindSession({ provider: "codex", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    await startAgentRun(manager, agent.id, "first prompt", logger, {
+      runOptions: { clientMessageId: "user-1" },
+    });
+    await manager.waitForAgentRunStart(agent.id);
+    await vi.waitFor(() => expect(manager.hasInFlightRun(agent.id)).toBe(false));
+
+    const rewind = manager.rewind(agent.id, "user-1", "conversation");
+    await vi.waitFor(() =>
+      expect([...(manager.getAgent(agent.id)?.pendingPermissions.keys() ?? [])]).toEqual(["ui-1"]),
+    );
+    await manager.respondToPermission(agent.id, "ui-1", { behavior: "allow" });
+    await rewind;
   } finally {
     await manager.closeAgent(agent.id);
     rmSync(workdir, { recursive: true, force: true });

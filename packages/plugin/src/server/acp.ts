@@ -9,6 +9,8 @@ import type {
   McpToolIdentity,
   ProviderConfigState,
   ProviderError,
+  ProviderEvent,
+  ProviderLaunch,
   ProviderMode,
   ProviderNotice,
   ProviderPersistence,
@@ -143,6 +145,16 @@ export type AcpConfigChange =
   | { target: "thinking"; value: string | null }
   | { target: "setting"; id: string; value: JsonValue };
 
+export interface AcpToolCallContext extends AcpContext {
+  mcpServerNames?: readonly string[];
+  /** The call as Paseo last presented it, after every transformer. Absent on its first update. */
+  previous?: AcpToolCallSnapshot;
+}
+
+export interface AcpToolCallTimelineResult {
+  items: readonly ProviderTimelineItem[];
+}
+
 export interface AcpToolCallSnapshot {
   id: string;
   name?: string;
@@ -171,7 +183,48 @@ export type AcpVendorUpdate =
   | { type: "timeline"; item: ProviderTimelineItem }
   | { type: "notice"; notice: ProviderNotice };
 
+export type AcpSessionObserverEvent =
+  | (Omit<Extract<ProviderEvent, { type: "session.opened" }>, "parentSessionId" | "restoration"> & {
+      parentSessionId: string;
+      restoration: "parent";
+    })
+  | Extract<ProviderEvent, { type: "timeline.item" }>
+  | Extract<ProviderEvent, { type: "session.turn" }>
+  | Extract<ProviderEvent, { type: "session.closed" }>;
+
+export interface AcpSessionObserverContext extends AcpContext {
+  nativeSessionId: string;
+  cwd: string;
+  launch?: ProviderLaunch;
+  wrap?: readonly [string, ...string[]];
+  /** "replay" only when an existing native session was loaded; otherwise "skip". */
+  history: "replay" | "skip";
+  emit(event: AcpSessionObserverEvent): void;
+}
+
+/**
+ * Session-scoped observer created by `AcpTransformer.createSessionObserver`.
+ * Errors thrown or rejected by any observer hook are logged and isolated so an observer cannot
+ * disrupt the parent ACP session or sibling observers.
+ */
+export interface AcpSessionObserver {
+  onToolCall?(toolCall: AcpToolCallSnapshot): void;
+  onTurnEnd?(outcome: {
+    turnId: string;
+    state: "completed" | "failed" | "canceled";
+    error?: ProviderError;
+  }): void;
+  /**
+   * Called once during `session.open`, after any history replay settles and before `session.ready`.
+   * Await setup or replay finalization that must finish before the first prompt can arrive.
+   */
+  onReady?(): Promise<void> | void;
+  onClose?(): Promise<void> | void;
+}
+
 export interface AcpTransformer {
+  /** Observes a session's lifecycle and publishes provider subsessions or companion timeline updates. */
+  createSessionObserver?(context: AcpSessionObserverContext): AcpSessionObserver | null | undefined;
   /** Decode an older saved session and supply extension metadata for session/new or session/load. */
   sessionOpen?(context: {
     persistence?: ProviderPersistence;
@@ -193,14 +246,18 @@ export interface AcpTransformer {
     context: AcpContext,
   ): AcpVendorUpdate | readonly AcpVendorUpdate[] | null;
   /** Rewrites each update of a tool call, merged with the call's earlier updates. */
-  toolCall?(
+  toolCall?(toolCall: AcpToolCallSnapshot, context: AcpToolCallContext): AcpToolCallSnapshot;
+  /**
+   * Replaces a tool call update with canonical timeline items (for example turning a vendor
+   * step-tracking tool into a `todo` item). Runs after all `toolCall` rewrites; the first
+   * transformer returning a non-`undefined` result wins (including `{ items: [] }`). Return
+   * `undefined` to keep the standard tool row, `{ items: [] }` to suppress this update without
+   * emitting a row, or `{ items }` to emit replacement timeline items.
+   */
+  toolCallTimeline?(
     toolCall: AcpToolCallSnapshot,
-    context: AcpContext & {
-      mcpServerNames?: readonly string[];
-      /** The call as Paseo last presented it, after every transformer. Absent on its first update. */
-      previous?: AcpToolCallSnapshot;
-    },
-  ): AcpToolCallSnapshot;
+    context: AcpToolCallContext,
+  ): AcpToolCallTimelineResult | undefined;
   /**
    * Inspects an agent reply that resolved without being canceled, before Paseo accepts it.
    * Return `{ state: "failed", error }` to report it as a failure. It can run more than once

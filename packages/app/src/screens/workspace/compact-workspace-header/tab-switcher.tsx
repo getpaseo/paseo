@@ -288,8 +288,7 @@ function MobileWorkspaceTabOption({
   const fallbackLabel = getFallbackTabOptionLabel(tab, fallbackLabels);
   const openWith = useFilePanelOpenWithMenu({ workspace, tabId: tab.tabId }, menuTestIDBase);
   const fileMenu = useFileTabMenu({
-    serverId: workspace.serverId,
-    workspaceId: workspace.workspaceId,
+    workspace,
     tab,
     testIDBase: menuTestIDBase,
     onRevealInFiles: onDismissSwitcher,

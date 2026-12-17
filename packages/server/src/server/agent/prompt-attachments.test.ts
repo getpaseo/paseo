@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import photon from "@silvia-odwyer/photon-node";
@@ -271,6 +271,66 @@ describe("resolveAgentPrompt uploaded images", () => {
         mimeType: "image/png",
         size: rawBytes.byteLength,
         path: imagePath,
+      },
+    ]);
+    expect(resolved.clientUploadedImages).toEqual(resolved.uploadedImages);
+  });
+
+  it("keeps only the client's uploaded images in clientUploadedImages when inline images are saved too", async () => {
+    const home = await makeHome();
+    const rawBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const imagePath = join(home, "uploads", "upload_1", "photo.png");
+    await writeFile(imagePath, rawBytes);
+
+    const resolved = await resolveAgentPrompt({
+      paseoHome: home,
+      text: "Two images",
+      images: [{ data: rawBytes.toString("base64"), mimeType: "image/png" }],
+      attachments: [
+        {
+          type: "uploaded_file",
+          id: "upload_1",
+          fileName: "photo.png",
+          mimeType: "image/png",
+          size: rawBytes.byteLength,
+          path: imagePath,
+          role: "image",
+        },
+      ],
+    });
+
+    expect(resolved.uploadedImages).toHaveLength(2);
+    expect(resolved.clientUploadedImages.map((image) => image.id)).toEqual(["upload_1"]);
+  });
+
+  it("saves inline images as uploaded files so history can show them", async () => {
+    const home = await makeHome();
+    const rawBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+    const resolved = await resolveAgentPrompt({
+      paseoHome: home,
+      text: "What is in this image?",
+      images: [{ data: rawBytes.toString("base64"), mimeType: "image/png" }],
+    });
+
+    expect(resolved.prompt).toEqual([
+      { type: "text", text: "What is in this image?" },
+      { type: "image", data: rawBytes.toString("base64"), mimeType: "image/png" },
+    ]);
+    expect(resolved.uploadedImages).toHaveLength(1);
+    expect(resolved.clientUploadedImages).toEqual([]);
+    const [saved] = resolved.uploadedImages;
+    expect(saved?.path.startsWith(join(home, "uploads"))).toBe(true);
+    expect(await readFile(saved!.path)).toEqual(rawBytes);
+    expect(resolved.attachments).toEqual([
+      {
+        type: "uploaded_file",
+        role: "image",
+        id: saved!.id,
+        fileName: saved!.fileName,
+        mimeType: "image/png",
+        size: rawBytes.byteLength,
+        path: saved!.path,
       },
     ]);
   });

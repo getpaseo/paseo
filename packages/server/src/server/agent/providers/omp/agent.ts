@@ -181,6 +181,19 @@ export interface OmpNoTurnScheduler {
 // guarantees prompt_result waits for queued extension work.
 const OMP_NO_TURN_SETTLE_MS = 5_000;
 const OMP_PROVIDER_IDLE_DEADLINE_MS = 600_000;
+// Methods the adapter renders itself. Anything else that OMP expects a reply for
+// is cancelled, so an unknown dialog cannot hold the turn open forever.
+const OMP_UI_METHODS_ANSWERED_BY_ADAPTER = new Set([
+  "cancel",
+  "confirm",
+  "editor",
+  "form",
+  "input",
+  "notify",
+  "open_url",
+  "select",
+  "setStatus",
+]);
 const OMP_FAST_INACTIVE_MESSAGE = "Fast is enabled but does not apply to this model.";
 const OMP_BACKGROUND_JOB_STOP_TIMEOUT_MS = 15_000;
 // OMP before this version consumes `/jobs kill` as a plain `/jobs` listing without cancelling.
@@ -788,6 +801,13 @@ export class OmpAgentSession implements AgentSession {
   private closed = false;
   private live: boolean;
   private lastProviderActivityAt = Date.now();
+  private providerSilenceTimer: NodeJS.Timeout | null = null;
+  // Set after an agent_end hands the deadline to someone else; only the next
+  // model turn (agent_start or turn_start) puts the watchdog back on.
+  private providerSilenceSuspended = false;
+  // True from an assistant message that ended in tool calls until the next turn starts. OMP sends
+  // no events while those tools run, so that silence is the tools working, not a hung provider.
+  private awaitingToolResults = false;
   private readonly extensionUiWaiters = new Set<() => void>();
   private readonly emittedUserMessageIds = new Set<string>();
 
@@ -1000,6 +1020,9 @@ export class OmpAgentSession implements AgentSession {
     this.activeAssistantContent.reset();
     this.activeTurnTerminalAssistantMessage = null;
     this.messagesAwaitingAsyncWork = null;
+    this.lastProviderActivityAt = Date.now();
+    this.providerSilenceSuspended = false;
+    this.armProviderSilenceWatchdog(turnId);
     this.activeTurnStarted = false;
     this.outOfBandTurnStartAnnounced = false;
     this.activeTurnHasUserMessage = false;
@@ -1440,6 +1463,7 @@ export class OmpAgentSession implements AgentSession {
     this.unsubscribeRuntime?.();
     this.usagePoller.close();
     this.cancelNoTurnPromptCompletion();
+    this.clearProviderSilenceWatchdog();
     this.clearPendingExtensionUiRequests();
     this.clearBackgroundWork();
     try {
@@ -1482,6 +1506,8 @@ export class OmpAgentSession implements AgentSession {
   }): void {
     this.flushActiveAssistantContent(turnId ?? this.currentTurnIdForEvent());
     if (terminalizeWork) this.terminalizeActiveWork();
+    this.clearProviderSilenceWatchdog();
+    this.awaitingToolResults = false;
     this.activeTurnId = null;
     this.activeAssistantMessageId = null;
     this.activeTurnTerminalAssistantMessage = null;
@@ -1890,6 +1916,11 @@ export class OmpAgentSession implements AgentSession {
         this.runtimeSession.respondToExtensionUiRequest(id, response),
       );
     if (!request) {
+      // An unrenderable request (including an ask form from a newer OMP) must
+      // be answered, or OMP waits on it for the rest of the turn.
+      if (!OMP_UI_METHODS_ANSWERED_BY_ADAPTER.has(event.method)) {
+        this.runtimeSession.respondToExtensionUiRequest(event.id, { cancelled: true });
+      }
       return;
     }
 
@@ -1938,6 +1969,39 @@ export class OmpAgentSession implements AgentSession {
     }
     this.pendingExtensionUiRequests.clear();
     this.wakeExtensionUiWaiters();
+  }
+
+  /**
+   * A prompt that stops producing provider events is not a long turn: a model
+   * request that returns nothing never starts one. Fail it within the idle
+   * deadline instead of leaving the agent running forever.
+   */
+  private armProviderSilenceWatchdog(turnId: string): void {
+    this.clearProviderSilenceWatchdog();
+    const timer = globalThis.setTimeout(() => {
+      this.providerSilenceTimer = null;
+      if (this.closed || this.activeTurnId !== turnId) return;
+      if (this.pendingExtensionUiRequests.size > 0) {
+        this.armProviderSilenceWatchdog(turnId);
+        return;
+      }
+      // Activity can arrive without rearming (a permission answer or steer).
+      // Recheck the elapsed time so the old timer cannot abort fresh work.
+      if (Date.now() - this.lastProviderActivityAt < this.providerIdleDeadlineMs) {
+        this.armProviderSilenceWatchdog(turnId);
+        return;
+      }
+      void this.failProviderIdleTurn(turnId);
+    }, this.providerIdleDeadlineMs);
+    timer.unref?.();
+    this.providerSilenceTimer = timer;
+  }
+
+  private clearProviderSilenceWatchdog(): void {
+    if (this.providerSilenceTimer) {
+      globalThis.clearTimeout(this.providerSilenceTimer);
+      this.providerSilenceTimer = null;
+    }
   }
 
   private mapExtensionUiSideEffect(
@@ -2115,6 +2179,8 @@ export class OmpAgentSession implements AgentSession {
     // The idle deadline measures provider silence. Any event, including a
     // non-terminal agent_end or a subagent update, proves OMP is still alive.
     this.lastProviderActivityAt = Date.now();
+    this.trackAwaitingToolResults(event);
+    this.armProviderSilenceWatchdogIfActive();
     if (isExtensionUiRequestEvent(event)) {
       this.handleExtensionUiRequest(event);
       return;
@@ -2210,6 +2276,7 @@ export class OmpAgentSession implements AgentSession {
     // as non-terminal. The final end owns the idle wait; starting the
     // failure clock here would fail a turn that is still running.
     if (event.isTerminal === false) {
+      this.suspendProviderSilenceWatchdog();
       return;
     }
     // OMP can end an internal extension-notice cycle before it starts the
@@ -2219,6 +2286,8 @@ export class OmpAgentSession implements AgentSession {
       return;
     }
     this.flushActiveAssistantContent(turnId);
+    // completeTurnAfterProviderIdle enforces the deadline from here on.
+    this.suspendProviderSilenceWatchdog();
     // A state request is processed after OMP's RPC loop becomes promptable,
     // so do not advertise Paseo idle until it reports that transition.
     void this.completeTurnAfterProviderIdle(turnId, terminalMessages);
@@ -2648,6 +2717,28 @@ export class OmpAgentSession implements AgentSession {
     }
   }
 
+  private suspendProviderSilenceWatchdog(): void {
+    this.providerSilenceSuspended = true;
+    this.clearProviderSilenceWatchdog();
+  }
+
+  private armProviderSilenceWatchdogIfActive(): void {
+    if (this.activeTurnId && !this.awaitingToolResults && !this.providerSilenceSuspended) {
+      this.armProviderSilenceWatchdog(this.activeTurnId);
+    } else {
+      this.clearProviderSilenceWatchdog();
+    }
+  }
+
+  private trackAwaitingToolResults(event: OmpRuntimeEvent): void {
+    if (event.type === "message_end" && event.message.role === "assistant") {
+      this.awaitingToolResults = event.message.stopReason?.toLowerCase() === "tooluse";
+    } else if (event.type === "agent_start" || event.type === "turn_start") {
+      this.awaitingToolResults = false;
+      this.providerSilenceSuspended = false;
+    }
+  }
+
   /**
    * The provider still owns the turn after the idle deadline. Abort it before
    * failing so the next prompt is not rejected with "Agent is already
@@ -2698,6 +2789,10 @@ export class OmpAgentSession implements AgentSession {
   private async refreshAfterTurn(finalUsage: Promise<void>): Promise<void> {
     await Promise.all([this.refreshState().catch(() => undefined), finalUsage]);
   }
+}
+
+function isRemovedRecordedModelError(error: unknown): boolean {
+  return error instanceof Error && /Could not restore model \S+/.test(error.message);
 }
 
 export class OmpAgentClient implements AgentClient {
@@ -2879,9 +2974,7 @@ export class OmpAgentClient implements AgentClient {
       launchContext,
       launchMode,
     });
-    const runtimeSession = await this.resolveRuntime(
-      resumeConfig.config.providerOptions,
-    ).startSession(startInput);
+    const runtimeSession = await this.startResumeRuntime({ resumeConfig, startInput });
     let hostTools: OmpHostToolRouter | undefined;
     try {
       hostTools = await this.configureNativePaseoTools(
@@ -2920,8 +3013,67 @@ export class OmpAgentClient implements AgentClient {
     }
   }
 
-  // OMP resumes a session on the model it recorded, or on its default when that model
-  // is gone. Switching afterwards keeps a removed model from blocking the resume.
+  // OMP resumes a session on the model it recorded. When that model is gone, a headless
+  // OMP exits at startup instead of falling back, so retry on a model that exists: the
+  // one requested for the resume, or else OMP's default.
+  private async startResumeRuntime(input: {
+    resumeConfig: OmpResumeConfig;
+    startInput: OmpStartSessionInput;
+  }): Promise<OmpRuntimeSession> {
+    const { resumeConfig, startInput } = input;
+    const runtime = this.resolveRuntime(resumeConfig.config.providerOptions);
+    try {
+      return await runtime.startSession(startInput);
+    } catch (error) {
+      if (!isRemovedRecordedModelError(error)) throw error;
+      const fallbackModel = await this.findResumeFallbackModel({
+        runtime,
+        startInput,
+        requestedModel: resumeConfig.model,
+      });
+      if (!fallbackModel) throw error;
+      this.logger.warn(
+        { requestedModel: resumeConfig.model, fallbackModel },
+        "OMP could not start the session on its recorded model, resuming on a model that exists",
+      );
+      return runtime.startSession({ ...startInput, model: fallbackModel });
+    }
+  }
+
+  private async findResumeFallbackModel(input: {
+    runtime: OmpRuntime;
+    startInput: OmpStartSessionInput;
+    requestedModel: string | undefined;
+  }): Promise<string | null> {
+    const { runtime, startInput, requestedModel } = input;
+    let probe: OmpRuntimeSession | undefined;
+    try {
+      probe = await runtime.startSession({
+        cwd: startInput.cwd,
+        protocolMode: "rpc-ui",
+        noSession: true,
+        env: startInput.env,
+        wrap: startInput.wrap,
+        modeId: startInput.modeId,
+        extraArgs: [...(startInput.extraArgs ?? []), "--no-skills", "--no-title"],
+      });
+      const requested = parseModelReference(requestedModel ?? null);
+      const available = await probe.getAvailableModels();
+      const requestedIsAvailable = available.some(
+        (model) => model.provider === requested?.provider && model.id === requested.id,
+      );
+      if (requested?.provider && requestedIsAvailable)
+        return `${requested.provider}/${requested.id}`;
+      return modelToId((await probe.getState()).model);
+    } catch {
+      return null;
+    } finally {
+      await probe?.close().catch(() => undefined);
+    }
+  }
+
+  // Switching to the requested model after the session is up keeps the stored model in
+  // step with what the user chose.
   private async applyResumeModel(
     runtimeSession: OmpRuntimeSession,
     requestedModel: string | undefined,

@@ -237,7 +237,10 @@ export interface ProviderDiagnosticResult {
 
 export interface AgentManagerProviderState {
   providerDefinitions: Partial<
-    Record<AgentProvider, Pick<ProviderDefinition, "enabled" | "derivedFromProviderId">>
+    Record<
+      AgentProvider,
+      Pick<ProviderDefinition, "enabled" | "derivedFromProviderId" | "nativeSessionStoreKey">
+    >
   >;
   clients: Partial<Record<AgentProvider, AgentClient>>;
   retiredProviders?: readonly AgentProvider[];
@@ -578,6 +581,7 @@ export class ProviderSnapshotManager {
       providerDefinitions[provider] = {
         enabled: definition.enabled,
         derivedFromProviderId: definition.derivedFromProviderId,
+        nativeSessionStoreKey: definition.nativeSessionStoreKey,
       };
       if (definition.enabled) {
         clients[provider] = this.ensureClient(provider, definition, providerClients);

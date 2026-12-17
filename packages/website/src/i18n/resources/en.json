@@ -628,7 +628,7 @@
         "readme": "Logo and tagline in the GitHub README",
         "listing": "Listing on this page"
       },
-      "note": "Subscribe directly above. I review each sponsor before publishing and issue a full refund if it is not a fit. Questions first? Email <email>{{email}}</email>."
+      "note": "Sponsorship covers site and README placement only, not social or Discord announcements. Subscribe directly above. I review each sponsor before publishing and issue a full refund if it is not a fit. Questions first? Email <email>{{email}}</email>."
     },
     "contributors": {
       "count": "<count>{{count}}</count> contributors",

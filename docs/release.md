@@ -333,7 +333,7 @@ npm run release:push         # Create tag vX.Y.Z on HEAD and push (starts releas
 
 ## Nightly
 
-`.github/workflows/nightly.yml` builds `main` at 05:00 UTC and publishes it for desktop, npm,
+`.github/workflows/nightly.yml` builds `main` at 22:00 UTC (05:00 `Asia/Ho_Chi_Minh`) and publishes it for desktop, npm,
 Android APK, and iOS TestFlight. `scripts/nightly-release.mjs` makes every decision (version, notes,
 which build is newest, what to delete); the workflow only moves files.
 

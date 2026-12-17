@@ -12,8 +12,9 @@ import { PaneProvider, type PaneContextValue } from "@/panels/pane-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
 import { SheetPaneHostProvider, type SheetPaneHost } from "@/screens/workspace/sheet-pane";
-import { WorkspaceProvider } from "@/workspace/context";
+import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
+import { createWorkspaceHostPort, createWorkspaceScreenModel } from "@/workspace/screen-model";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { SubagentsTrack } from "./track";
 import type { SubagentRow } from "./select";
@@ -26,6 +27,10 @@ const OTHER_SERVER_ID = "server-2";
 const WORKSPACE_ID = "workspace-here";
 const PROJECT_ID = "project-app";
 const WORKSPACE_REF = workspaceRef(SERVER_ID, WORKSPACE_ID);
+const WORKSPACE_MODEL = createWorkspaceScreenModel(
+  WORKSPACE_REF,
+  createWorkspaceHostPort({ onUserAction: () => {} }),
+);
 // The track builds sheet pages for rows that open in a sheet. These rows open as tabs, so no pane
 // content is ever built.
 const SHEET_PANE_HOST: SheetPaneHost = {
@@ -193,9 +198,11 @@ function WorkspaceEnvironment({ children }: { children: ReactNode }) {
 function PaneEnvironment({ children }: { children: ReactNode }) {
   return (
     <WorkspaceProvider workspace={WORKSPACE_REF}>
-      <SheetPaneHostProvider value={SHEET_PANE_HOST}>
-        <PaneProvider value={PANE}>{children}</PaneProvider>
-      </SheetPaneHostProvider>
+      <WorkspaceScreenModelProvider model={WORKSPACE_MODEL}>
+        <SheetPaneHostProvider value={SHEET_PANE_HOST}>
+          <PaneProvider value={PANE}>{children}</PaneProvider>
+        </SheetPaneHostProvider>
+      </WorkspaceScreenModelProvider>
     </WorkspaceProvider>
   );
 }
