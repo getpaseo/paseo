@@ -89,7 +89,11 @@ export function serializeRelayConnectionUri(parts: ParsedRelayConnectionUri): st
     }
     url.searchParams.set("route", parts.offer.relay.routeId);
   }
-  if (parts.offer.relay.useTls) url.searchParams.set("ssl", "true");
+  const useTls =
+    parts.offer.v === 3
+      ? (parts.offer.relay.useTls ?? shouldUseTlsForDefaultHostedRelay(parts.offer.relay.endpoint))
+      : parts.offer.relay.useTls;
+  if (useTls) url.searchParams.set("ssl", "true");
   if (parts.offer.minimumSecurityMode) {
     url.searchParams.set("security", parts.offer.minimumSecurityMode);
   }

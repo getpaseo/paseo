@@ -182,6 +182,7 @@ describe("app diagnostics report", () => {
         `route: directTcp`,
         `routeId: ${otherRouteId}`,
         `routeSecret=super-secret-value`,
+        `{"routeSecret":"json-route-secret","secretB64Url":"json-secret-b64url"}`,
         `Authorization: Bearer preimage.v1.${"A".repeat(43)}`,
       ].join("\n"),
       [host],
@@ -198,6 +199,8 @@ describe("app diagnostics report", () => {
     expect(redacted).not.toContain(otherRouteId);
     expect(redacted).toContain("route: directTcp");
     expect(redacted).not.toContain("super-secret-value");
+    expect(redacted).not.toContain("json-route-secret");
+    expect(redacted).not.toContain("json-secret-b64url");
     expect(redacted).not.toContain(`preimage.v1.${"A".repeat(43)}`);
   });
 });

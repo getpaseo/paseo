@@ -127,7 +127,7 @@ export function redactAppDiagnosticReport(report: string, hosts: HostProfile[]):
       "$1[redacted]",
     )
     .replace(
-      /((?:password|token|secret|authorization|api[_-]?key|daemonPublicKeyB64|relayKey|routeId|routeSecret|secretB64Url)\s*[:=]\s*)("[^"]+"|'[^']+'|[^\s,}]+)/gi,
+      /(["']?(?:password|token|secret|authorization|api[_-]?key|daemonPublicKeyB64|relayKey|routeId|routeSecret|secretB64Url)["']?\s*[:=]\s*)("[^"]+"|'[^']+'|[^\s,}]+)/gi,
       "$1[redacted]",
     );
 }

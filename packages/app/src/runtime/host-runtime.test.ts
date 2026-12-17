@@ -5835,6 +5835,7 @@ describe("HostRuntimeStore", () => {
         "@paseo:e2e": "1",
       });
       const dialedConnections: HostConnection[] = [];
+      const probeDials: Array<{ connection: HostConnection; password: string | undefined }> = [];
       const store = new HostRuntimeStore({
         storage,
         deps: {
@@ -5844,6 +5845,10 @@ describe("HostRuntimeStore", () => {
           },
           connectToDaemon: async ({ host, connection }) => {
             dialedConnections.push(connection);
+            probeDials.push({ connection, password: host.password });
+            if (host.password !== "saved-secret") {
+              throw new DaemonAuthenticationError("password_required");
+            }
             const client = makeConnectedProbeClient(5);
             return {
               client: client as unknown as DaemonClient,
@@ -5880,6 +5885,10 @@ describe("HostRuntimeStore", () => {
           relayEndpoint: "relay.paseo.sh:443",
         },
       ]);
+      expect(probeDials).toContainEqual({
+        connection: { ...savedV3Relay, routeId: routeB },
+        password: "saved-secret",
+      });
       const host = store.getHosts()[0];
       expect(host?.password).toBe("saved-secret");
       expect(host?.connections).toEqual([

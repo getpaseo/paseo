@@ -28,6 +28,7 @@ import {
 import {
   connectionFromListen,
   createRemoteSshHostConnection,
+  findReplacedRelayKey,
   forgetUnreadableHost,
   pinRelayProtectedSecurityInProfiles,
   readHostRegistry,
@@ -2635,10 +2636,27 @@ export class HostRuntimeStore {
     offer: ConnectionOffer,
     password: string | undefined,
   ): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
-    const connection = relayConnectionFromOffer(offer);
+    const baseConnection = relayConnectionFromOffer(offer);
+    const savedHost = this.hosts.find((host) => host.serverId === offer.serverId);
+    const sameIdentity =
+      savedHost !== undefined &&
+      findReplacedRelayKey(savedHost.connections, baseConnection.daemonPublicKeyB64) === null;
+    const pinnedProtected =
+      sameIdentity &&
+      savedHost.connections.some(
+        (existing) =>
+          existing.type === "relay" &&
+          existing.daemonPublicKeyB64 === baseConnection.daemonPublicKeyB64 &&
+          existing.minimumSecurityMode === "protected",
+      );
+    const connection =
+      pinnedProtected && baseConnection.minimumSecurityMode !== "protected"
+        ? { ...baseConnection, minimumSecurityMode: "protected" as const }
+        : baseConnection;
+    const probePassword = password ?? (sameIdentity ? savedHost.password : undefined);
     const probeHost: HostProfile = {
       serverId: offer.serverId,
-      ...(password ? { password } : {}),
+      ...(probePassword ? { password: probePassword } : {}),
       label: offer.serverId,
       appearance: defaultHostAppearance(),
       lifecycle: {},

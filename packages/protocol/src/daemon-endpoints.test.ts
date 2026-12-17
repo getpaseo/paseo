@@ -316,6 +316,31 @@ describe("relay connection URI security mode", () => {
     ).toEqual(parts);
   });
 
+  test("applies port-443 TLS default when serializing v3 offers that omit useTls while preserving explicit false", () => {
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const omittedTlsUri = serializeRelayConnectionUri({
+      offer: {
+        v: 3,
+        serverId: "srv_test",
+        daemonPublicKeyB64: "abc",
+        relay: { endpoint: "relay.paseo.sh:443", routeId },
+      },
+    });
+    expect(new URL(omittedTlsUri).searchParams.get("ssl")).toBe("true");
+    expect(parseRelayConnectionUri(omittedTlsUri).offer.relay.useTls).toBe(true);
+
+    const explicitFalseUri = serializeRelayConnectionUri({
+      offer: {
+        v: 3,
+        serverId: "srv_test",
+        daemonPublicKeyB64: "abc",
+        relay: { endpoint: "relay.paseo.sh:443", useTls: false, routeId },
+      },
+    });
+    expect(new URL(explicitFalseUri).searchParams.has("ssl")).toBe(false);
+    expect(parseRelayConnectionUri(explicitFalseUri).offer.relay.useTls).toBe(false);
+  });
+
   test.each([
     "relay://relay.example.com:443/srv_test?key=k&route=",
     "relay://relay.example.com:443/srv_test?key=k&route=srv_other",
