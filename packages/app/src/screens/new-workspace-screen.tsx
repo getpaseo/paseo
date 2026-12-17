@@ -1123,10 +1123,15 @@ function NewWorkspaceScreenReady({
   const isolationPickerAnchorRef = useRef<View>(null);
   const hostPickerAnchorRef = useRef<View | null>(null);
   const isDraftHandoffActive = useIsNewWorkspaceDraftHandoffActive({ draftId, selectedServerId });
+  const draftKey = buildNewWorkspaceDraftKey(draftId, {
+    serverId,
+    projectId,
+    sourceDirectory: sourceDirectoryProp,
+  });
   const isSubmissionInFlight = useIsSlotSubmissionInFlight(
     buildSubmissionSlot({
       serverId: selectedServerId,
-      draftKey: buildNewWorkspaceDraftKey(draftId),
+      draftKey,
     }),
   );
   const isStillOnCreateScreen = useNewWorkspaceScreenPresence();
@@ -1188,7 +1193,6 @@ function NewWorkspaceScreenReady({
   const { workspace } = creationResult;
   const client = useHostRuntimeClient(selectedServerId);
   const isConnected = useHostRuntimeIsConnected(selectedServerId);
-  const draftKey = buildNewWorkspaceDraftKey(draftId);
   const restoredPlacement = useMemo(() => {
     const identity = { serverId: selectedServerId, draftKey };
     const saved = useWorkspaceDraftSubmissionStore.getState().getPlacement(identity);

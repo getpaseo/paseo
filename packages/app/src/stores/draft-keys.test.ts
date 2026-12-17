@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildDraftStoreKey } from "./draft-keys";
+import {
+  buildDraftStoreKey,
+  buildNewWorkspaceDraftKey,
+  isLegacyNewWorkspaceDraftKey,
+} from "./draft-keys";
 
 describe("buildDraftStoreKey", () => {
   it("isolates agent drafts by server and agent ids", () => {
@@ -29,5 +33,33 @@ describe("buildDraftStoreKey", () => {
     });
 
     expect(key).toBe("draft:server-a:draft-123");
+  });
+});
+
+describe("project New workspace drafts", () => {
+  const route = { serverId: "minibox", projectId: "508-infra", sourceDirectory: "/dev/508-infra" };
+  const key = buildNewWorkspaceDraftKey(undefined, route);
+  it("isolates project launches from global drafts, other projects and other hosts", () => {
+    expect(key).not.toBe(buildNewWorkspaceDraftKey());
+    expect(key).not.toBe(
+      buildNewWorkspaceDraftKey(undefined, {
+        ...route,
+        projectId: "moo",
+        sourceDirectory: "/dev/moo",
+      }),
+    );
+    expect(key).not.toBe(buildNewWorkspaceDraftKey(undefined, { ...route, serverId: "mac" }));
+    expect(isLegacyNewWorkspaceDraftKey(key)).toBe(false);
+  });
+  it("retains a retry after remount and same-root re-registration", () => {
+    expect(buildNewWorkspaceDraftKey(undefined, { ...route })).toBe(key);
+    expect(buildNewWorkspaceDraftKey(undefined, { ...route, projectId: "replacement" })).toBe(key);
+  });
+  it("keeps explicit forks and untargeted drafts in their existing namespaces", () => {
+    expect(buildNewWorkspaceDraftKey("fork", route)).toBe("new-workspace:draft:fork");
+    expect(buildNewWorkspaceDraftKey(undefined, { serverId: "minibox" })).toBe("new-workspace");
+    expect(buildNewWorkspaceDraftKey(undefined, { serverId: "minibox", projectId: "x" })).not.toBe(
+      buildNewWorkspaceDraftKey(undefined, { serverId: "minibox", projectId: "y" }),
+    );
   });
 });

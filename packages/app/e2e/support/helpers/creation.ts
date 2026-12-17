@@ -179,6 +179,8 @@ export async function createCreationScenario(page: Page) {
   // Workspaces the scenario opens itself to evict the deck; they are not creations under test.
   const evictionWorkspaceIds = new Set<string>();
   return {
+    workspaceDraftKey:
+      "project-workspace:" + JSON.stringify([getServerId(), "root", project.repoPath]),
     cleanup: project.cleanup,
     async openWorkspaceForm(
       isolation: "local" | "worktree",

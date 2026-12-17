@@ -37,7 +37,7 @@ export default function NewWorkspaceRoute() {
 
   // The shell remounts this route when the viewport crosses the compact breakpoint;
   // the draft's editing session (fullscreen, retained caret) lives above the shell.
-  const draftKey = buildNewWorkspaceDraftKey(draftId);
+  const draftKey = buildNewWorkspaceDraftKey(draftId, { serverId, projectId, sourceDirectory });
   const sessionTabIds = useMemo(() => [draftKey], [draftKey]);
 
   return (

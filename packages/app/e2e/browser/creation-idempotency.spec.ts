@@ -676,7 +676,7 @@ test("chat admission keeps its prepared ID when a late terminal retires it durin
     await selectLaunchOption(page, "blank");
     await submitTerminalLaunch(page);
     await terminal.wait();
-    const scopeKey = JSON.stringify([getServerId(), "new-workspace"]);
+    const scopeKey = JSON.stringify([getServerId(), creation.workspaceDraftKey]);
     const preparedId = await page.evaluate(
       (key) =>
         JSON.parse(localStorage.getItem("paseo-drafts")!).state.creationIdByDraftKey[key] as string,
@@ -787,7 +787,7 @@ test("a completed background creation releases its identity when cleanup storage
     await page.waitForFunction(
       (key) =>
         JSON.parse(localStorage.getItem("paseo-drafts")!).state.creationIdByDraftKey[key] === null,
-      JSON.stringify([getServerId(), "new-workspace"]),
+      JSON.stringify([getServerId(), creation.workspaceDraftKey]),
     );
     await page.reload();
     await expect(
@@ -858,7 +858,7 @@ for (const target of ["terminal", "empty"] as const) {
         (key) =>
           JSON.parse(localStorage.getItem("paseo-drafts")!).state.creationIdByDraftKey[key] ===
           null,
-        JSON.stringify([getServerId(), "new-workspace"]),
+        JSON.stringify([getServerId(), creation.workspaceDraftKey]),
       );
       await creation.returnToWorkspaceForm();
       await page.reload();
@@ -1505,7 +1505,7 @@ test("New workspace keeps submitted metadata and retires its handed-off identity
     await page.waitForFunction(
       (key) =>
         JSON.parse(localStorage.getItem("paseo-drafts")!).state.creationIdByDraftKey[key] === null,
-      JSON.stringify([getServerId(), "new-workspace"]),
+      JSON.stringify([getServerId(), creation.workspaceDraftKey]),
     );
     await creation.returnToWorkspaceForm();
     await page.reload();
@@ -1836,7 +1836,7 @@ test("ordinary new-workspace retries stay gated until saved creation ownership h
     await delay.waitForCreateRequest();
     await creation.leaveWorkspaceForm();
     const saved = await page.evaluate(() => localStorage.getItem("paseo-drafts"));
-    const ownerKey = JSON.stringify([getServerId(), "new-workspace"]);
+    const ownerKey = JSON.stringify([getServerId(), creation.workspaceDraftKey]);
     const owner = JSON.parse(saved!).state.creationIdByDraftKey[ownerKey];
     expect(typeof owner).toBe("string");
     await page.addInitScript(() => {
@@ -1905,7 +1905,7 @@ test("a second window synchronizes draft text and retains an unresolved creation
     const route = page.url();
     await peer.goto(route);
     await expect(composerLocator(peer)).toBeEditable();
-    const ownerKey = JSON.stringify([getServerId(), "new-workspace"]);
+    const ownerKey = JSON.stringify([getServerId(), creation.workspaceDraftKey]);
     const stale = await peer.evaluate((key) => {
       const saved = JSON.parse(localStorage.getItem("paseo-drafts")!);
       saved.state.creationIdByDraftKey[key] = null;
@@ -1949,9 +1949,10 @@ test("a second window synchronizes draft text and retains an unresolved creation
       .toBe(owner);
     await fillComposerDraft(peer, "Edited in the second window");
     await peer.waitForFunction(
-      () =>
-        JSON.parse(localStorage.getItem("paseo-drafts")!).state.drafts["new-workspace"]?.input
-          .text === "Edited in the second window",
+      (draftKey) =>
+        JSON.parse(localStorage.getItem("paseo-drafts")!).state.drafts[draftKey]?.input.text ===
+        "Edited in the second window",
+      creation.workspaceDraftKey,
     );
     expect(
       await peer.evaluate(
@@ -2364,5 +2365,45 @@ test("ordinary new-workspace windows claim one owner before receiving ownership 
     await startup.release();
     await peer.close();
     await client.close();
+  }
+});
+
+test("a different project's plus opens a fresh composer after a retained workspace failure", async ({
+  creation,
+  page,
+  startup,
+}) => {
+  test.setTimeout(120_000);
+  const other = await seedWorkspace({ repoPrefix: "independent-project-" });
+  const delay = await delayBrowserWorkspaceCreatedResponse(page);
+  try {
+    await creation.openWorkspaceForm("local");
+    await creation.submitPrompt("Keep this failed task in the original project", "Create");
+    await delay.waitForCreateRequest();
+    await creation.leaveWorkspaceForm();
+    await startup.fail();
+    delay.release();
+    await expect(
+      page
+        .getByText(/Creation startup failed for test/)
+        .filter({ visible: true })
+        .first(),
+    ).toBeVisible();
+    await openNewWorkspaceComposer(page, other);
+    await expectNewWorkspaceProjectSelected(page, other.projectDisplayName);
+    await expect(composerLocator(page)).toHaveValue("");
+    await selectWorkspaceIsolation(page, "worktree");
+    await fillComposerDraft(page, "Independent task");
+    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await expectOneWorkspaceWithOneAgentCreated(other);
+    await expect(page.getByText(/Workspace placement has changed/)).toHaveCount(0);
+    await creation.returnToWorkspaceForm();
+    await expect(composerLocator(page)).toHaveValue(
+      "Keep this failed task in the original project",
+    );
+  } finally {
+    delay.release();
+    await startup.release();
+    await other.cleanup();
   }
 });
