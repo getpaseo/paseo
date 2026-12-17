@@ -252,10 +252,13 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
       }
       const key = providerSubagentKey(serverId, payload.parentAgentId, payload.subagentId);
       const existing = state.timelines.get(key);
-      if (existing?.epoch && existing.epoch !== payload.epoch) {
+      // Only a loaded history (replaceTimeline) creates a transcript, so children
+      // nobody opened do not accumulate live output.
+      if (!existing) return state;
+      if (existing.epoch && existing.epoch !== payload.epoch) {
         return state;
       }
-      const current = existing ?? EMPTY_TIMELINE;
+      const current = existing;
       if (payload.seq <= current.lastSeq) {
         return state;
       }
