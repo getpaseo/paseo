@@ -21,6 +21,7 @@ import {
   type ResolvedHeadState,
 } from "./internal/head-reader.js";
 import { ownRetainedString } from "./internal/own-retained-string.js";
+import { READ_ONLY_GIT_ENV } from "./internal/read-only-git-env.js";
 import { branchNameFromHeadsRef, parseObjectId, trimGitSpace } from "./internal/ref-name.js";
 import { createTopologyCache } from "./internal/topology-cache.js";
 
@@ -75,10 +76,6 @@ export interface GitMetadataReader {
   invalidateWorktree(cwdOrGitDir: string): void;
   clear(): void;
 }
-
-const READ_ONLY_GIT_ENV = {
-  GIT_OPTIONAL_LOCKS: "0",
-} as const;
 
 interface RepoWatchState {
   readonly active: boolean;

@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { isGitVersionAtLeast, parseGitVersion } from "../utils/git-version.js";
+import { isolateTestGitEnv } from "../utils/git-test-env.js";
 import { areEquivalentPaths } from "../utils/path.js";
 import {
   runGitCommand,
@@ -101,49 +102,14 @@ const SUPPORTS_REFTABLE = isGitVersionAtLeast(INSTALLED_GIT_VERSION, [2, 45]);
 const IS_POSIX = process.platform !== "win32";
 const IS_ROOT_USER = IS_POSIX && typeof process.getuid === "function" && process.getuid() === 0;
 
-const AMBIENT_GIT_ENV_KEYS = [
-  "GIT_CONFIG_COUNT",
-  "GIT_CONFIG_PARAMETERS",
-  "GIT_CONFIG_GLOBAL",
-  "GIT_CONFIG_SYSTEM",
-  "GIT_CONFIG_NOSYSTEM",
-  "GIT_DIR",
-  "GIT_COMMON_DIR",
-  "GIT_WORK_TREE",
-  "GIT_INDEX_FILE",
-  "GIT_CEILING_DIRECTORIES",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_REPLACE_REF_BASE",
-] as const;
-
-function scrubAmbientGitEnv(): () => void {
-  const saved = new Map<string, string | undefined>();
-  for (const key of AMBIENT_GIT_ENV_KEYS) {
-    if (key in process.env) {
-      saved.set(key, process.env[key]);
-      delete process.env[key];
-    }
-  }
-  return () => {
-    for (const [key, value] of saved) {
-      if (value === undefined) {
-        delete process.env[key];
-      } else {
-        process.env[key] = value;
-      }
-    }
-  };
-}
-
 describe("git-metadata parity matrix", () => {
   let tempDir: string;
   let restoreAmbientGitEnv: (() => void) | null = null;
   const chmodRestores: Array<() => void> = [];
 
   beforeEach(() => {
-    restoreAmbientGitEnv = scrubAmbientGitEnv();
     tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), "paseo-git-metadata-parity-")));
+    restoreAmbientGitEnv = isolateTestGitEnv();
   });
 
   afterEach(() => {

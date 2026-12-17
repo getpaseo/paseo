@@ -13,19 +13,22 @@ import {
 } from "../../utils/managed-workspace.js";
 import { areEquivalentPaths, isRealpathInsideRootAsync } from "../../utils/path.js";
 import type { RunGitCommand } from "../../utils/run-git-command.js";
-import { stampFile, withBracketedStamp } from "./file-stamp.js";
+import { stampFile, withBracketedStamp, type FileStampResult } from "./file-stamp.js";
 import { resolveGitDirsFromAncestors, type ValidatedGitDirs } from "./git-dir-layout.js";
 import type { GlobalConfigSigner } from "./global-config-signature.js";
 import { hasRelocatingGitRefEnv } from "./head-reader.js";
 import { ownRetainedString } from "./own-retained-string.js";
+import { READ_ONLY_GIT_ENV } from "./read-only-git-env.js";
 import { isMissingEntryError } from "./safe-file-read.js";
-
-const READ_ONLY_GIT_ENV = {
-  GIT_OPTIONAL_LOCKS: "0",
-} as const;
 
 const DEFAULT_MAX_TOPOLOGY_ENTRIES = 1024;
 const MAX_INTERVENING_DEPTH = 64;
+
+function isUsableFileStamp(
+  result: FileStampResult,
+): result is Extract<FileStampResult, { kind: "file" | "missing" }> {
+  return result.kind === "file" || result.kind === "missing";
+}
 
 interface CachedTopologyEntry {
   readonly cwd: string;
@@ -335,12 +338,9 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
     if (
       dotGitStamp === null ||
       gitDirStamp === null ||
-      commonDirStamp.kind === "unsignable" ||
-      commonDirStamp.kind === "directory" ||
-      repoConfigStamp.kind === "unsignable" ||
-      repoConfigStamp.kind === "directory" ||
-      worktreeConfigStamp.kind === "unsignable" ||
-      worktreeConfigStamp.kind === "directory" ||
+      !isUsableFileStamp(commonDirStamp) ||
+      !isUsableFileStamp(repoConfigStamp) ||
+      !isUsableFileStamp(worktreeConfigStamp) ||
       interveningStamp === null
     ) {
       return null;

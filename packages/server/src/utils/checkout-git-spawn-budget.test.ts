@@ -16,6 +16,7 @@ import {
   getCheckoutWorktreeState,
 } from "./checkout-git.js";
 import { withManagedGitDiscoveryCeiling } from "./managed-workspace.js";
+import { isolateTestGitEnv } from "./git-test-env.js";
 import {
   runGitCommand,
   snapshotGitCommandRuntimeMetrics,
@@ -185,41 +186,6 @@ describe("withManagedGitDiscoveryCeiling", () => {
   });
 });
 
-const AMBIENT_GIT_ENV_KEYS = [
-  "GIT_CONFIG_COUNT",
-  "GIT_CONFIG_PARAMETERS",
-  "GIT_CONFIG_GLOBAL",
-  "GIT_CONFIG_SYSTEM",
-  "GIT_CONFIG_NOSYSTEM",
-  "GIT_DIR",
-  "GIT_COMMON_DIR",
-  "GIT_WORK_TREE",
-  "GIT_INDEX_FILE",
-  "GIT_CEILING_DIRECTORIES",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_REPLACE_REF_BASE",
-] as const;
-
-function scrubAmbientGitEnv(): () => void {
-  const saved = new Map<string, string | undefined>();
-  for (const key of AMBIENT_GIT_ENV_KEYS) {
-    if (key in process.env) {
-      saved.set(key, process.env[key]);
-      delete process.env[key];
-    }
-  }
-  return () => {
-    for (const [key, value] of saved) {
-      if (value === undefined) {
-        delete process.env[key];
-      } else {
-        process.env[key] = value;
-      }
-    }
-  };
-}
-
 describe("Checkout Git spawn budgets", () => {
   let tempDir: string;
   let paseoHome: string;
@@ -227,8 +193,8 @@ describe("Checkout Git spawn budgets", () => {
   const cleanups: Array<() => Promise<void> | void> = [];
 
   beforeEach(() => {
-    restoreAmbientGitEnv = scrubAmbientGitEnv();
     tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), "paseo-git-spawn-metrics-")));
+    restoreAmbientGitEnv = isolateTestGitEnv();
     paseoHome = join(tempDir, "paseo-home");
     mkdirSync(paseoHome, { recursive: true });
   });
