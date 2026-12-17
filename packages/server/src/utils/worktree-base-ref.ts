@@ -3,6 +3,10 @@ import { buildBackgroundFetchEnvOverlay } from "../server/workspace-git-fetch.js
 import { branchNameFromRef } from "./worktree-metadata.js";
 
 const conventional = ["main", "master", "trunk", "develop"];
+
+export function isConventionalDefaultBranch(branch: string): boolean {
+  return conventional.includes(branch);
+}
 interface Snapshot {
   refs: Set<string>;
   refOids: Map<string, string>;
