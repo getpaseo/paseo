@@ -54,6 +54,14 @@ function sameVisit(a: AppVisit | undefined, b: AppVisit) {
   return b.kind === "plugin" || (a?.kind === "workspace" && a.tabId === b.tabId);
 }
 
+function acknowledgesReplay(replay: AppVisitReplay, visit: AppVisit): boolean {
+  const target = replay.visit;
+  if (replay.navigateRoute && target.kind === "workspace" && target.tabId === null) {
+    return sameVisitRoute(visit, target);
+  }
+  return sameVisit(target, visit);
+}
+
 export function createAppVisitHistory() {
   const visits: AppVisit[] = [];
   let cursor = -1;
@@ -67,8 +75,9 @@ export function createAppVisitHistory() {
     record(visit: AppVisit) {
       const previous = observed;
       observed = visit;
-      if (replaying && sameVisit(replaying.replay.visit, visit)) {
+      if (replaying && acknowledgesReplay(replaying.replay, visit)) {
         cursor = replaying.index;
+        visits[cursor] = visit;
         replaying = undefined;
         return queuedDirections.length > 0;
       }

@@ -83,6 +83,18 @@ describe("app visit history", () => {
     expect(history.move(-1, second, available)?.visit).toEqual(third);
   });
 
+  it("keeps Forward when a workspace-only replay selects a newly opened tab", () => {
+    const empty = { ...first, tabId: null };
+    const history = historyFromVisits(empty, third);
+
+    expect(history.move(-1, third, available)?.visit).toEqual(empty);
+    expect(history.move(1, third, available)).toBeNull();
+    expect(history.record(first)).toBe(true);
+    expect(history.takeNext(first, available)?.visit).toEqual(third);
+    history.record(third);
+    expect(history.move(-1, third, available)?.visit).toEqual(first);
+  });
+
   it("skips closed visits and drops forward history after a new visit", () => {
     const history = historyFromVisits(first, second, third);
 

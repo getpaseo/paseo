@@ -1683,7 +1683,9 @@ function WorkspaceScreenContent({
   useRecordWorkspaceVisit({
     serverId: normalizedServerId,
     workspaceId: normalizedWorkspaceId,
-    tabId: activeTabId,
+    pane: focusedPaneTabState,
+    workspaceKey,
+    layout: workspaceLayout,
     routeFocused: isRouteFocused,
     workspaceExists: Boolean(workspaceDescriptor),
     layoutHydrated: hasHydratedWorkspaceLayoutStore,

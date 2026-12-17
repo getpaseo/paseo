@@ -385,6 +385,19 @@ test("replays an empty workspace with Explorer tabs", async ({ page }) => {
     await expect(page).toHaveURL(emptyUrl);
     await page.keyboard.press("Alt+]");
     await expect(page).toHaveURL(firstUrl);
+
+    const arrived = await createMockIdleAgent(empty.client, {
+      cwd: empty.repoPath,
+      workspaceId: empty.workspaceId,
+      title: "Created while hidden",
+    });
+    await page.keyboard.press("Alt+[");
+    await expect(page).toHaveURL(emptyUrl);
+    await expect(
+      page.getByTestId(`workspace-tab-agent_${arrived.id}`).filter({ visible: true }),
+    ).toHaveAttribute("aria-selected", "true");
+    await page.keyboard.press("Alt+]");
+    await expect(page).toHaveURL(firstUrl);
   } finally {
     await empty.cleanup();
     await first.cleanup();

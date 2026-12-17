@@ -4,12 +4,13 @@ import { confirmRouteLeaveIfDirty } from "./route-leave-guard";
 import { pluginRegistry } from "@/plugins/registry";
 import { parsePluginSurfaceRoute } from "@/plugins/routes";
 import { resolvePluginSurfaceContribution } from "@/plugins/surface-contribution";
+import type { WorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import {
   navigateToWorkspace,
   type ActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore } from "@/stores/session-store";
-import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { useWorkspaceLayoutStore, type WorkspaceLayout } from "@/stores/workspace-layout-store";
 import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 import { canRestoreWorkspaceAgentTab } from "@/workspace-tabs/agent-visibility";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
@@ -61,22 +62,41 @@ export function recordAppVisit(visit: AppVisit): void {
 export function useRecordWorkspaceVisit({
   serverId,
   workspaceId,
-  tabId,
+  pane,
+  workspaceKey,
+  layout,
   routeFocused,
   workspaceExists,
   layoutHydrated,
   hasPendingOpen,
-}: Omit<WorkspaceVisit, "kind"> & {
+}: ActiveWorkspaceSelection & {
+  pane: Pick<WorkspacePaneState, "activeTab" | "activeTabId">;
+  workspaceKey: string;
+  layout: WorkspaceLayout | null;
   routeFocused: boolean;
   workspaceExists: boolean;
   layoutHydrated: boolean;
   hasPendingOpen: boolean;
 }): void {
+  const tabId = pane.activeTab?.descriptor.target.kind === "new_tab" ? null : pane.activeTabId;
   useLayoutEffect(() => {
     if (routeFocused && workspaceExists && layoutHydrated && !hasPendingOpen) {
+      // Reconciliation runs in an earlier layout effect and may have selected a tab.
+      const reconciledLayout = useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+      if ((reconciledLayout ?? null) !== layout) return;
       recordAppVisit({ kind: "workspace", serverId, workspaceId, tabId });
     }
-  }, [routeFocused, workspaceExists, layoutHydrated, hasPendingOpen, serverId, workspaceId, tabId]);
+  }, [
+    routeFocused,
+    workspaceExists,
+    layoutHydrated,
+    hasPendingOpen,
+    serverId,
+    workspaceId,
+    tabId,
+    workspaceKey,
+    layout,
+  ]);
 }
 
 function isMainPaneTab(
@@ -110,7 +130,11 @@ function replayNextVisit(activeRoute: ActiveVisitRoute, skippedVisits = new Set<
     const key = buildWorkspaceTabPersistenceKey(candidate);
     if (!workspace || !key) return false;
     if (!candidate.tabId) {
-      return !layout.getWorkspaceTabs(key).some(({ tabId }) => isMainPaneTab(layout, key, tabId));
+      return !layout
+        .getWorkspaceTabs(key)
+        .some(
+          ({ tabId, target }) => target.kind !== "new_tab" && isMainPaneTab(layout, key, tabId),
+        );
     }
 
     if (!isMainPaneTab(layout, key, candidate.tabId)) return false;
