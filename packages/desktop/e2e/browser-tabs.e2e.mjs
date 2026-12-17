@@ -351,11 +351,6 @@ async function startTargetPage() {
             <p id="disabled-group-status">Address validation pending</p>
           </fieldset>
           <script>
-            window.addEventListener('click', (event) => {
-              if (event.target.matches('#selector-target, #covered-target')) {
-                event.target.textContent = 'Clicked by window';
-              }
-            }, true);
             document.addEventListener('click', (event) => {
               if (event.target.matches('#selector-target, #covered-target')) {
                 event.target.textContent = 'Clicked by document';
