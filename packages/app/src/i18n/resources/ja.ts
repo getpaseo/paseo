@@ -3424,6 +3424,9 @@ export const ja: TranslationResources = {
       },
       connectionKinds: {
         local: "ローカル",
+        localSocket: "ローカルソケット",
+        localPipe: "ローカルパイプ",
+        localhost: "ローカルホスト",
         relay: "リレー",
         tailscale: "Tailscale",
         ssh: "SSH",

@@ -3462,6 +3462,9 @@ export const es: TranslationResources = {
       },
       connectionKinds: {
         local: "Local",
+        localSocket: "Socket local",
+        localPipe: "Canalización local",
+        localhost: "Localhost",
         relay: "Relé",
         tailscale: "Tailscale",
         ssh: "SSH",

@@ -3472,6 +3472,9 @@ export const ko: TranslationResources = {
       },
       connectionKinds: {
         local: "로컬",
+        localSocket: "로컬 소켓",
+        localPipe: "로컬 파이프",
+        localhost: "로컬호스트",
         relay: "릴레이",
         tailscale: "Tailscale",
         ssh: "SSH",

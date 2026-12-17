@@ -3552,6 +3552,9 @@ export const en = {
       },
       connectionKinds: {
         local: "Local",
+        localSocket: "Local socket",
+        localPipe: "Local pipe",
+        localhost: "Localhost",
         relay: "Relay",
         tailscale: "Tailscale",
         ssh: "SSH",

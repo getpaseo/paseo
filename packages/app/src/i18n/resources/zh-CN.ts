@@ -3353,6 +3353,9 @@ export const zhCN: TranslationResources = {
       },
       connectionKinds: {
         local: "本地",
+        localSocket: "本地套接字",
+        localPipe: "本地管道",
+        localhost: "本地主机",
         relay: "中继",
         tailscale: "Tailscale",
         ssh: "SSH",
