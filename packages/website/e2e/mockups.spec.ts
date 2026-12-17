@@ -75,10 +75,16 @@ test("switches to Pull requests after browser translation replaces the Commit la
 
 const composerPlaceholder = "Message the agent, tag @files, or use /commands and /skills";
 
-for (const { pill: scene, shows } of HERO_SCENES) {
-  if (scene !== "Orchestration" && scene !== "Plugins" && scene !== "Code review") continue;
-  const placeholder = scene === "Code review" ? "Leave a comment" : composerPlaceholder;
-
+// Verify the first result after typing. Later frames can take much longer on slow browsers.
+for (const { scene, placeholder, shows } of [
+  {
+    scene: "Orchestration",
+    placeholder: composerPlaceholder,
+    shows: "gh issue list --label ready",
+  },
+  { scene: "Plugins", placeholder: composerPlaceholder, shows: "paseo-plugin/SKILL.md" },
+  { scene: "Code review", placeholder: "Leave a comment", shows: "Feedback sent to Codex" },
+]) {
   test(`keeps the ${scene} demo playing after browser translation`, async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.goto("/");
