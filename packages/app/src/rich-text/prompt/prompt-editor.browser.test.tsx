@@ -334,8 +334,8 @@ describe("PromptEditor paste", () => {
     expect(paste.text).toBe("plain");
     expect(paste.html).toContain("<b>plain</b>");
     expect(paste.files).toHaveLength(1);
-    expect(paste.files[0]).toMatchObject({ kind: "blob" });
-    expect(paste.files[0].kind === "blob" && paste.files[0].file.name).toBe("shot.png");
+    expect(paste.files[0]).toEqual({ kind: "blob", file: expect.any(File) });
+    expect(paste.files[0]).toHaveProperty("file.name", "shot.png");
   });
 
   it("inserts the text the caller returns as one edit", async () => {

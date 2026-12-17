@@ -7,7 +7,12 @@ import React, {
   useState,
   type ReactElement,
 } from "react";
-import type { NativeSyntheticEvent, TextInputSelectionChangeEventData } from "react-native";
+import type {
+  NativeSyntheticEvent,
+  StyleProp,
+  TextInputSelectionChangeEventData,
+  TextStyle,
+} from "react-native";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { useMeasuredHeight } from "./measured-height.web";
 import { useKeyPress, useResetKey } from "./plain-input";
@@ -20,7 +25,8 @@ import type {
 } from "./types";
 
 // Plain implementation: a react-native-web textarea. It ignores `tokenize` and `renderToken`
-// and cannot measure character offsets.
+// and cannot measure character offsets. The caret takes the text color and selection keeps the
+// platform's color.
 
 // Global CSS reserves the scrollbar gutter for this attribute so text does not reflow when the
 // textarea starts scrolling.
@@ -127,7 +133,7 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
     [getSnapshot, measure, replaceText],
   );
 
-  useResetKey(resetKey, initialText, replaceText);
+  useResetKey({ resetKey, initialText, replaceText });
 
   const handleChangeText = useCallback(
     (text: string) => {
@@ -147,7 +153,7 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
     [onSelectionChange],
   );
 
-  const handleKeyPress = useKeyPress(getSnapshot, onKeyPress, reserveEnter);
+  const handleKeyPress = useKeyPress({ getSnapshot, onKeyPress, reserveEnter });
 
   const onPasteRef = useRef(onPaste);
   onPasteRef.current = onPaste;
@@ -170,17 +176,15 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
   }, [textarea]);
 
   const style = useMemo(
-    () => [
+    (): StyleProp<TextStyle> => [
       {
         // Preserve the caller's controls when an ancestor constrains an overlong prompt.
         flexShrink: 1,
         width: "100%",
         color: appearance.textColor,
-        caretColor: appearance.caretColor,
         fontFamily: appearance.fontFamily,
         fontSize: appearance.fontSize,
         lineHeight: appearance.lineHeight,
-        outlineStyle: "none",
         outlineWidth: 0,
         outlineColor: "transparent",
       },
@@ -199,7 +203,7 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
       placeholderTextColor={appearance.placeholderColor}
       accessibilityLabel={accessibilityLabel}
       testID={testID}
-      style={style as React.ComponentProps<typeof EditingTextInput>["style"]}
+      style={style}
       multiline
       scrollEnabled={height.scrollEnabled}
       editable={editable}

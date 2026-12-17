@@ -17,11 +17,15 @@ export type PlainKeyPressEvent = NativeSyntheticEvent<
 >;
 
 /** Reloads `initialText` through `replaceText` each time `resetKey` changes after mount. */
-export function useResetKey(
-  resetKey: string,
-  initialText: string,
-  replaceText: (text: string) => void,
-): void {
+export function useResetKey({
+  resetKey,
+  initialText,
+  replaceText,
+}: {
+  resetKey: string;
+  initialText: string;
+  replaceText: (text: string) => void;
+}): void {
   const initialTextRef = useRef(initialText);
   initialTextRef.current = initialText;
   const appliedResetKeyRef = useRef(resetKey);
@@ -37,11 +41,15 @@ export function useResetKey(
  * composition is never offered. With `reserveEnter`, plain Enter inserts nothing unless the
  * caller handled it.
  */
-export function useKeyPress(
-  getSnapshot: () => PromptSnapshot,
-  onKeyPress: PromptEditorProps["onKeyPress"],
-  reserveEnter: boolean,
-): (event: PlainKeyPressEvent) => void {
+export function useKeyPress({
+  getSnapshot,
+  onKeyPress,
+  reserveEnter,
+}: {
+  getSnapshot: () => PromptSnapshot;
+  onKeyPress: PromptEditorProps["onKeyPress"];
+  reserveEnter: boolean;
+}): (event: PlainKeyPressEvent) => void {
   return useCallback(
     (event: PlainKeyPressEvent) => {
       const { nativeEvent } = event;

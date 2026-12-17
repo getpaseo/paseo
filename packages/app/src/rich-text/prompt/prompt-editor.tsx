@@ -105,7 +105,7 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
     [getSnapshot, replaceText],
   );
 
-  useResetKey(resetKey, initialText, replaceText);
+  useResetKey({ resetKey, initialText, replaceText });
 
   const handleChangeText = useCallback(
     (text: string) => {
@@ -126,7 +126,7 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
   );
 
   // Key presses cannot be cancelled here, so `submitBehavior` reserves Enter instead.
-  const handleKeyPress = useKeyPress(getSnapshot, onKeyPress, false);
+  const handleKeyPress = useKeyPress({ getSnapshot, onKeyPress, reserveEnter: false });
 
   // The platform pastes text itself and reports only files.
   const handlePasteImages = useCallback(
