@@ -97,7 +97,7 @@ function ClientHostListRow({
     const parts: string[] = [];
     if (described) {
       parts.push(t(`settings.host.connectionKinds.${described.kind}`));
-      if (described.endpoint) {
+      if ("endpoint" in described) {
         parts.push(described.endpoint);
       }
     }
@@ -279,7 +279,7 @@ function ClientHostRoutesSection({
       const kindLabel = t(`settings.host.connectionKinds.${kind}`);
       setPendingRemoveConnection({
         connectionId: connection.id,
-        title: endpoint ? `${kindLabel} (${endpoint})` : kindLabel,
+        title: `${kindLabel} (${endpoint})`,
       });
     },
     [hosts, isLocalHost, t],

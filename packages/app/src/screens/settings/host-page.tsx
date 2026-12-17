@@ -38,10 +38,7 @@ import { ConnectedDevicesView } from "@/devices";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
-import {
-  describeDisplayedConnection,
-  type HostConnectionDisplay,
-} from "@/hosts/connection-display";
+import { describeActiveConnection, type HostConnectionDisplay } from "@/hosts/connection-display";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   getHostRuntimeStore,
@@ -115,9 +112,9 @@ function formatActiveConnectionBadge(
   t: TFunction,
 ): { icon: React.ReactNode; text: string } | null {
   if (!display) return null;
-  const { kind, endpoint } = display.compact;
+  const { compact } = display;
   const color = theme.colors.foregroundMuted;
-  switch (kind) {
+  switch (compact.kind) {
     case "relay":
       return {
         icon: <Globe size={theme.iconSize.sm} color={color} />,
@@ -137,12 +134,12 @@ function formatActiveConnectionBadge(
     case "direct":
       return {
         icon: <Monitor size={theme.iconSize.sm} color={color} />,
-        text: endpoint ?? t(`settings.host.connectionKinds.${kind}`),
+        text: compact.endpoint,
       };
     case "routed":
       return {
         icon: <Monitor size={theme.iconSize.sm} color={color} />,
-        text: [t("settings.host.connectionKinds.routed"), endpoint].filter(Boolean).join(" "),
+        text: `${t("settings.host.connectionKinds.routed")} ${compact.endpoint}`,
       };
   }
 }
@@ -196,12 +193,11 @@ function HostStatusBadges({ serverId }: { serverId: string }) {
     statusDotColor = theme.colors.statusDotDanger;
   }
   const connectionBadge = formatActiveConnectionBadge(
-    describeDisplayedConnection({
-      host: undefined,
-      activeConnection,
-      isLocalHost: serverId === localServerId,
-      hosts,
-    }),
+    activeConnection &&
+      describeActiveConnection(activeConnection, {
+        isLocalHost: serverId === localServerId,
+        hosts,
+      }),
     theme,
     t,
   );

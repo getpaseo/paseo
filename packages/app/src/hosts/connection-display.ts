@@ -11,10 +11,14 @@ export type HostConnectionDetailKind =
   | "localPipe"
   | "localhost";
 
-interface ConnectionFacet<Kind extends string> {
-  kind: Kind;
-  /** Address shown beside the connection kind. Omitted when the kind says it all. */
-  endpoint?: string;
+/** Plain "Local" says it all, so it is the only compact kind without an address. */
+export type CompactConnectionFacet =
+  | { kind: "local" }
+  | { kind: Exclude<HostConnectionKind, "local">; endpoint: string };
+
+export interface DetailConnectionFacet {
+  kind: HostConnectionDetailKind;
+  endpoint: string;
 }
 
 /**
@@ -22,8 +26,8 @@ interface ConnectionFacet<Kind extends string> {
  * by where they render, never by looking at the transport.
  */
 export interface HostConnectionDisplay {
-  compact: ConnectionFacet<HostConnectionKind>;
-  detail: ConnectionFacet<HostConnectionDetailKind>;
+  compact: CompactConnectionFacet;
+  detail: DetailConnectionFacet;
 }
 
 export interface DescribeConnectionOptions {
@@ -199,6 +203,14 @@ export function describeHostConnection(
   return describeRoute(routeOfHostConnection(connection), options);
 }
 
+/** Describes the active connection of a host that is up. */
+export function describeActiveConnection(
+  connection: ActiveConnection,
+  options: DescribeConnectionOptions = {},
+): HostConnectionDisplay {
+  return describeRoute(routeOfActiveConnection(connection), options);
+}
+
 /**
  * Describes the route a host is reached by: the active connection while one is up, otherwise
  * the preferred saved route, otherwise the first. Null when the host has no routes.
@@ -212,7 +224,7 @@ export function describeDisplayedConnection({
   activeConnection: ActiveConnection | null;
 }): HostConnectionDisplay | null {
   if (activeConnection) {
-    return describeRoute(routeOfActiveConnection(activeConnection), options);
+    return describeActiveConnection(activeConnection, options);
   }
   const preferred = host?.connections.find(
     (connection) => connection.id === host.preferredConnectionId,

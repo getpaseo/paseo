@@ -3,6 +3,7 @@ import { en } from "@/i18n/resources/en";
 import type { ActiveConnection } from "@/runtime/host-runtime";
 import type { HostConnection, HostProfile } from "@/types/host-connection";
 import {
+  describeActiveConnection,
   describeDisplayedConnection,
   describeHostConnection,
   formatConnectionEndpoint,
@@ -216,6 +217,18 @@ describe("describeDisplayedConnection", () => {
         hosts: [hostProfile({ serverId: "srv_origin", label: "Mac mini", connections: [] })],
       })?.compact,
     ).toEqual({ kind: "routed", endpoint: "Mac mini" });
+  });
+
+  it("describes only the active connection through describeActiveConnection", () => {
+    const active: ActiveConnection = {
+      type: "directPipe",
+      endpoint: "\\\\.\\pipe\\paseo-owner-9f3c2a",
+      display: "pipe",
+    };
+    expect(describeActiveConnection(active, { isLocalHost: true })).toEqual({
+      compact: { kind: "local" },
+      detail: { kind: "localPipe", endpoint: "paseo-owner-9f3c2a" },
+    });
   });
 
   it("falls back to the preferred connection, then the first one", () => {

@@ -111,7 +111,7 @@ export function HostConnectionLine({ serverId }: { serverId: string }): ReactEle
       <Text style={styles.connectionKind} numberOfLines={1}>
         {t(`settings.host.connectionKinds.${described.kind}`)}
       </Text>
-      {described.endpoint ? (
+      {"endpoint" in described ? (
         <Text style={styles.connectionEndpoint} numberOfLines={1}>
           {described.endpoint}
         </Text>
