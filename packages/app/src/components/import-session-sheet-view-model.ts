@@ -188,10 +188,13 @@ export function resolveDirectoryLabel(
   projects: ReadonlyArray<DirectoryProject>,
 ): DirectoryLabel {
   const windows = isWindowsPath(directory);
-  const labelPath = (path: string) =>
-    withoutTrailingSlash(windows ? (normalizeWorkspacePath(path) ?? path) : path);
+  const labelPath = (path: string) => {
+    if (!windows) return withoutTrailingSlash(path);
+    // Collapse internal separators but preserve the leading // of UNC paths.
+    const normalized = normalizeWorkspacePath(path) ?? path;
+    return withoutTrailingSlash(normalized.replace(/([^/])\/{2,}/g, "$1/"));
+  };
   const normalized = labelPath(directory);
-  const candidate = windows ? normalized.toLowerCase() : normalized;
   let bestRoot: string | null = null;
   let bestName: string | null = null;
   for (const project of projects) {
@@ -199,8 +202,11 @@ export function resolveDirectoryLabel(
     const root = labelPath(project.rootPath);
     if (!root) continue;
     if (bestRoot !== null && root.length <= bestRoot.length) continue;
-    const prefix = windows ? root.toLowerCase() : root;
-    if (candidate !== prefix && !candidate.startsWith(`${prefix}/`)) continue;
+    if (normalized.length < root.length) continue;
+    if (normalized.length > root.length && normalized[root.length] !== "/") continue;
+    // Check the boundary before case conversion, which can change string length.
+    const prefix = normalized.slice(0, root.length);
+    if (windows ? prefix.toLowerCase() !== root.toLowerCase() : prefix !== root) continue;
     bestRoot = root;
     bestName = project.name;
   }

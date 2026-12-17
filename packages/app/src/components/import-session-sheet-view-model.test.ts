@@ -306,6 +306,22 @@ describe("resolveDirectoryLabel", () => {
     });
   });
 
+  it("does not match Windows components of different lengths after case folding", () => {
+    const directory = "C:/\u0130/Data";
+    expect(resolveDirectoryLabel(directory, [{ rootPath: "C:/i\u0307", name: "Demo" }])).toEqual({
+      name: directory,
+    });
+  });
+
+  it("collapses repeated Windows separators without losing the UNC prefix", () => {
+    expect(
+      resolveDirectoryLabel("C:/Work/Repo//Src", [{ rootPath: "C:/Work/Repo", name: "Demo" }]),
+    ).toEqual({ name: "Demo", detail: "Src" });
+    expect(
+      resolveDirectoryLabel("//Host/Share//Docs", [{ rootPath: "//Host/Share", name: "Team" }]),
+    ).toEqual({ name: "Team", detail: "Docs" });
+  });
+
   it("preserves unmatched Windows paths and case-sensitive POSIX labels", () => {
     expect(
       resolveDirectoryLabel("C:\\Work\\Repo2", [{ rootPath: "C:/work/repo", name: "Demo" }]),
