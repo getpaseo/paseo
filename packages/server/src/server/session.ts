@@ -114,6 +114,7 @@ import {
   ensureUnarchivedAgentLoaded,
   loadAgentCommands,
   loadAgentHistory,
+  type AgentHistorySource,
 } from "./agent/agent-loading.js";
 import {
   sendPromptToAgent,
@@ -2716,7 +2717,17 @@ export class Session {
   }
 
   private async enrichAgentPayload(payload: AgentSnapshotPayload): Promise<AgentSnapshotPayload> {
-    const storedRecord = await this.agentStorage.get(payload.id);
+    return this.withAgentRecord({
+      payload,
+      storedRecord: await this.agentStorage.get(payload.id),
+    });
+  }
+
+  private withAgentRecord(input: {
+    payload: AgentSnapshotPayload;
+    storedRecord: StoredAgentRecord | null;
+  }): AgentSnapshotPayload {
+    const { payload, storedRecord } = input;
     payload.title = storedRecord?.title ?? null;
     payload.archivedAt = storedRecord?.archivedAt ?? null;
     if (!payload.internal && !storedRecord?.internal && !payload.archivedAt) {
@@ -2735,16 +2746,35 @@ export class Session {
   }
 
   /** The agent whose history a read serves, without opening its provider when it is stored. */
-  private async loadAgentHistoryPayload(agentId: string): Promise<AgentSnapshotPayload> {
-    const source = await loadAgentHistory(agentId, {
+  private resolveAgentHistorySource(agentId: string): Promise<AgentHistorySource> {
+    return loadAgentHistory(agentId, {
       agentManager: this.agentManager,
       agentStorage: this.agentStorage,
       logger: this.sessionLogger,
       purpose: "history",
     });
+  }
+
+  private async loadAgentHistoryPayload(agentId: string): Promise<AgentSnapshotPayload> {
+    const source = await this.resolveAgentHistorySource(agentId);
     return source.kind === "live"
       ? await this.buildAgentPayload(source.agent)
       : this.buildStoredAgentPayload(source.record);
+  }
+
+  private projectTimelineAgent(input: {
+    agentId: string;
+    source: AgentHistorySource;
+    record: StoredAgentRecord | null;
+  }): AgentSnapshotPayload {
+    const { agentId, source, record } = input;
+    // Sample the live agent after the timeline and metadata reads. Usage can change
+    // without advancing updatedAt, so a snapshot taken earlier can undo a live update.
+    const live = this.agentManager.getAgent(agentId);
+    if (live) return this.withAgentRecord({ payload: toAgentPayload(live), storedRecord: record });
+    if (source.kind === "stored") return this.buildStoredAgentPayload(source.record);
+    if (record) return this.buildStoredAgentPayload(record);
+    return this.withAgentRecord({ payload: toAgentPayload(source.agent), storedRecord: null });
   }
 
   private buildStoredAgentPayload(
@@ -10045,13 +10075,26 @@ export class Session {
     const cursor = msg.cursor ? this.readWireCursor(msg.cursor, source) : undefined;
 
     try {
-      const agentPayload = await this.loadAgentHistoryPayload(msg.agentId);
+      const historySource = await this.resolveAgentHistorySource(msg.agentId);
+      const historyProvider =
+        historySource.kind === "live"
+          ? historySource.agent.provider
+          : historySource.record.provider;
 
       const fetchedControlTimeline = await this.agentManager.fetchTimeline(msg.agentId, {
         direction,
         cursor,
         limit: msg.limit,
         wholeTurns: msg.wholeTurns,
+      });
+      const record =
+        historySource.kind === "stored"
+          ? historySource.record
+          : await this.agentStorage.get(msg.agentId);
+      const agentPayload = this.projectTimelineAgent({
+        agentId: msg.agentId,
+        source: historySource,
+        record,
       });
       const selectedTimeline = {
         timeline: fetchedControlTimeline,
@@ -10099,7 +10142,7 @@ export class Session {
           entries: entries.map((entry) => {
             const payloadEntry = {
               // A row keeps the provider that wrote it; older rows have none.
-              provider: entry.provider ?? agentPayload.provider,
+              provider: entry.provider ?? historyProvider,
               item: entry.item,
               timestamp: entry.timestamp,
               seqStart: entry.seqStart,
