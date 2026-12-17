@@ -206,21 +206,3 @@ export async function readSafeUtf8File(
     return { kind: "invalid_utf8" };
   }
 }
-
-/**
- * Convenience wrapper for simple callers that distinguish content (`string`),
- * missing (`null`), and transient/unsafe read failure (`UNREADABLE`).
- */
-export async function readSafeTextOrNull(
-  filePath: string,
-  options: SafeFileReadOptions,
-): Promise<string | null | Unreadable> {
-  const outcome = await readSafeUtf8File(filePath, options);
-  if (outcome.kind === "ok") {
-    return outcome.text;
-  }
-  if (outcome.kind === "missing") {
-    return null;
-  }
-  return UNREADABLE;
-}

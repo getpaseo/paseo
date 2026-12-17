@@ -42,50 +42,61 @@ export function parseGitdirMarkerPayload(content: string): string | null {
   return ownRetainedString(payload.slice(start, end));
 }
 
-async function isDirectory(targetPath: string): Promise<boolean> {
+async function inspectDirectoryTarget(
+  targetPath: string,
+): Promise<"directory" | "missing" | "invalid"> {
   try {
-    return (await stat(targetPath)).isDirectory();
-  } catch {
-    return false;
+    const info = await stat(targetPath);
+    return info.isDirectory() ? "directory" : "invalid";
+  } catch (error) {
+    return isMissingEntryError(error) ? "missing" : "invalid";
   }
+}
+
+async function isDirectory(targetPath: string): Promise<boolean> {
+  return (await inspectDirectoryTarget(targetPath)) === "directory";
+}
+
+function buildPointerCandidates(
+  logical: string,
+  physical: string | null,
+  hasParentTraversal: boolean,
+): readonly string[] {
+  if (!physical || physical === logical) {
+    return [logical];
+  }
+  return hasParentTraversal ? [physical, logical] : [logical, physical];
 }
 
 /**
  * Resolves a relative git pointer (`.git` `gitdir:` or `commondir`). When the pointer traverses
  * parent segments (`..`), resolves against `realpath(baseDir)` first so `..` through a symlinked
  * directory matches OS/Git resolution; otherwise tries the logical base first (preserving Windows
- * `subst` drives). Preserves the resolved path even when the target directory was deleted or moved
- * (dangling worktree gitfiles) so workspace reconciliation can match it back to its repository.
+ * `subst` drives). Preserves missing targets (dangling worktree gitfiles) so workspace
+ * reconciliation can match them back to their repository, while rejecting existing non-directories.
  */
-async function resolveRelativeGitDir(baseDir: string, pointer: string): Promise<string> {
+async function resolveRelativeGitDir(baseDir: string, pointer: string): Promise<string | null> {
   if (isAbsolute(pointer)) {
-    return ownRetainedString(pointer);
+    const status = await inspectDirectoryTarget(pointer);
+    return status === "invalid" ? null : ownRetainedString(pointer);
   }
   const hasParentTraversal = /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(pointer);
   const logical = resolve(baseDir, pointer);
   const physicalBase = await realpath(baseDir).catch(() => null);
   const physical = physicalBase && physicalBase !== baseDir ? resolve(physicalBase, pointer) : null;
 
-  if (hasParentTraversal && physical && physical !== logical) {
-    if (await isDirectory(physical)) {
-      return ownRetainedString(physical);
+  const candidates = buildPointerCandidates(logical, physical, hasParentTraversal);
+  let danglingCandidate: string | null = null;
+  for (const candidate of candidates) {
+    const status = await inspectDirectoryTarget(candidate);
+    if (status === "directory") {
+      return ownRetainedString(candidate);
     }
-    if (await isDirectory(logical)) {
-      return ownRetainedString(logical);
+    if (status === "missing" && danglingCandidate === null) {
+      danglingCandidate = candidate;
     }
-    return ownRetainedString(physical);
   }
-
-  if (await isDirectory(logical)) {
-    return ownRetainedString(logical);
-  }
-  if (physical && physical !== logical) {
-    if (await isDirectory(physical)) {
-      return ownRetainedString(physical);
-    }
-    return ownRetainedString(physical);
-  }
-  return ownRetainedString(logical);
+  return danglingCandidate ? ownRetainedString(danglingCandidate) : null;
 }
 
 /**

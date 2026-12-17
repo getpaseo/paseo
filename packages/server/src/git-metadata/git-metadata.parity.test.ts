@@ -101,11 +101,48 @@ const SUPPORTS_REFTABLE = isGitVersionAtLeast(INSTALLED_GIT_VERSION, [2, 45]);
 const IS_POSIX = process.platform !== "win32";
 const IS_ROOT_USER = IS_POSIX && typeof process.getuid === "function" && process.getuid() === 0;
 
+const AMBIENT_GIT_ENV_KEYS = [
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+  "GIT_CONFIG_NOSYSTEM",
+  "GIT_DIR",
+  "GIT_COMMON_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_CEILING_DIRECTORIES",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_REPLACE_REF_BASE",
+] as const;
+
+function scrubAmbientGitEnv(): () => void {
+  const saved = new Map<string, string | undefined>();
+  for (const key of AMBIENT_GIT_ENV_KEYS) {
+    if (key in process.env) {
+      saved.set(key, process.env[key]);
+      delete process.env[key];
+    }
+  }
+  return () => {
+    for (const [key, value] of saved) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  };
+}
+
 describe("git-metadata parity matrix", () => {
   let tempDir: string;
+  let restoreAmbientGitEnv: (() => void) | null = null;
   const chmodRestores: Array<() => void> = [];
 
   beforeEach(() => {
+    restoreAmbientGitEnv = scrubAmbientGitEnv();
     tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), "paseo-git-metadata-parity-")));
   });
 
@@ -114,6 +151,8 @@ describe("git-metadata parity matrix", () => {
     for (const restore of chmodRestores.splice(0).toReversed()) {
       restore();
     }
+    restoreAmbientGitEnv?.();
+    restoreAmbientGitEnv = null;
     rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -801,6 +840,31 @@ describe("git-metadata parity matrix", () => {
       );
       unlinkSync(join(repoDir, ".git", "HEAD"));
       expect(await reader.readTopology(repoDir, { runGit: runGitCommand })).toBeNull();
+    });
+
+    it("rejects gitfile pointing to a regular file and disables topology caching when GIT_CONFIG_COUNT is set", async () => {
+      const repoDir = join(tempDir, "config-count-repo");
+      initCommitRepo(repoDir, "main");
+
+      // A `.git` file pointing at a regular file (not a directory or missing target) is rejected.
+      const fakeCheckout = join(tempDir, "fake-file-target");
+      const regularTarget = join(tempDir, "not-a-dir.txt");
+      mkdirSync(fakeCheckout, { recursive: true });
+      writeFileSync(regularTarget, "plain text\n");
+      writeFileSync(join(fakeCheckout, ".git"), `gitdir: ${regularTarget}\n`);
+      expect(await resolveGitDirsFromWorktreeRoot(fakeCheckout)).toBeNull();
+
+      // Explicit GIT_CONFIG_COUNT disables topology caching cleanly without breaking discovery.
+      const uncachedReader = createGitMetadataReader({
+        env: { ...process.env, GIT_CONFIG_COUNT: "1" },
+      });
+      startGitCommandMetrics();
+      const first = await uncachedReader.readTopology(repoDir, { runGit: runGitCommand });
+      const second = await uncachedReader.readTopology(repoDir, { runGit: runGitCommand });
+      const metrics = stopGitCommandMetrics();
+      expectSamePath(first?.worktreeRoot, repoDir);
+      expect(second).toEqual(first);
+      expect(countRevParseCommands(metrics)).toBe(2);
     });
   });
 });

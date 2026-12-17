@@ -5,7 +5,7 @@ import { stampFile } from "./file-stamp.js";
 import { hasRelocatingGitRefEnv } from "./head-reader.js";
 import { ownRetainedString } from "./own-retained-string.js";
 import { trimGitSpace } from "./ref-name.js";
-import { isMissingEntryError, MAX_GITFILE_BYTES, readSafeUtf8File } from "./safe-file-read.js";
+import { MAX_GITFILE_BYTES, readSafeUtf8File } from "./safe-file-read.js";
 
 const MAX_INCLUDE_CACHE_ENTRIES = 64;
 const MAX_INCLUDE_DEPTH = 16;
@@ -449,22 +449,22 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
     parsedIncludesCache.set(key, entry);
   };
 
-  const readParsedIncludes = async (
-    configPath: string,
-    visitKey: string,
-    fileStamp: string,
-    prefetchedText: string | undefined,
-    home: string,
-  ): Promise<readonly string[] | null> => {
-    const cached = parsedIncludesCache.get(visitKey);
-    if (cached && cached.fileStamp === fileStamp) {
+  const readParsedIncludes = async (input: {
+    readonly configPath: string;
+    readonly visitKey: string;
+    readonly fileStamp: string;
+    readonly prefetchedText: string | undefined;
+    readonly home: string;
+  }): Promise<readonly string[] | null> => {
+    const cached = parsedIncludesCache.get(input.visitKey);
+    if (cached && cached.fileStamp === input.fileStamp) {
       return cached.paths;
     }
-    let configText = prefetchedText;
+    let configText = input.prefetchedText;
     if (configText === undefined) {
-      const read = await readSafeUtf8File(configPath, { maxBytes: MAX_GITFILE_BYTES });
+      const read = await readSafeUtf8File(input.configPath, { maxBytes: MAX_GITFILE_BYTES });
       if (read.kind === "missing") {
-        parsedIncludesCache.delete(visitKey);
+        parsedIncludesCache.delete(input.visitKey);
         return [];
       }
       if (read.kind !== "ok") {
@@ -472,11 +472,11 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
       }
       configText = read.text;
     }
-    const paths = parseIncludedConfigPaths(configText, dirname(configPath), home);
+    const paths = parseIncludedConfigPaths(configText, dirname(input.configPath), input.home);
     if (paths === null) {
       return null;
     }
-    setCachedIncludes(visitKey, { fileStamp, paths });
+    setCachedIncludes(input.visitKey, { fileStamp: input.fileStamp, paths });
     return paths;
   };
 
@@ -508,13 +508,13 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
     }
 
     const ownEntry = `${visitKey}\0${stamped.stamp}`;
-    const includedPaths = await readParsedIncludes(
+    const includedPaths = await readParsedIncludes({
       configPath,
       visitKey,
-      stamped.stamp,
-      stamped.contentText,
+      fileStamp: stamped.stamp,
+      prefetchedText: stamped.contentText,
       home,
-    );
+    });
     if (includedPaths === null) {
       return null;
     }
@@ -570,5 +570,3 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
     },
   };
 }
-
-export { isMissingEntryError };
