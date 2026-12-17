@@ -1813,3 +1813,216 @@ test("real git packed-refs rewrites scope refreshes to affected worktrees only",
     }
   }
 }, 30_000);
+
+test("git push -u and repeat git push refresh only the pushed worktree even before initial fetch or after pack-refs", async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-push-fanout-")));
+  const origin = path.join(root, "origin.git");
+  const repo = path.join(root, "repo");
+  const worktrees = Array.from({ length: 5 }, (_, index) => path.join(root, `wt-${index}`));
+  const branches = worktrees.map((_, index) => `feat/wt-${index}`);
+  const runGit = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "commit.gpgsign=false", ...args], {
+      cwd,
+      encoding: "utf8",
+      stdio: "pipe",
+    }).trim();
+
+  execFileSync("git", ["init", "--bare", "-b", "main", origin], { stdio: "pipe" });
+  mkdirSync(repo, { recursive: true });
+  runGit(repo, "init", "-b", "main");
+  runGit(repo, "config", "user.email", "test@paseo.local");
+  runGit(repo, "config", "user.name", "Paseo Test");
+  writeFileSync(path.join(repo, "README.md"), "base\n");
+  runGit(repo, "add", ".");
+  runGit(repo, "commit", "-m", "base");
+  runGit(repo, "remote", "add", "origin", origin);
+  runGit(repo, "push", "-u", "origin", "main");
+  for (let index = 0; index < worktrees.length; index += 1) {
+    runGit(repo, "worktree", "add", "-b", branches[index]!, worktrees[index]!, "main");
+  }
+  const realWorktrees = worktrees.map((wt) => realpathSync(wt));
+  const [wt0, ...unrelatedWorktrees] = realWorktrees;
+  const unrelatedSet = new Set(unrelatedWorktrees);
+
+  // Simulate cold start where background fetch has not populated knownRemoteRefs yet
+  // (e.g. offline/auth failure or before first fetch returns remoteRefs).
+  const service = new WorkspaceGitServiceImpl({
+    logger: pino({ enabled: false }),
+    paseoHome: path.join(root, "home"),
+    deps: {
+      runGitFetch: async () => ({
+        changes: null,
+        error: new Error("authentication failed"),
+      }),
+    },
+  });
+  const subscriptions = realWorktrees.map((cwd) => service.registerWorkspace({ cwd }, () => {}));
+  cleanup.push(async () => {
+    for (const sub of subscriptions) sub.unsubscribe();
+    await service.dispose();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  startGitCommandMetrics();
+  try {
+    await Promise.all(
+      realWorktrees.map((cwd) => service.getSnapshot(cwd, { includeForge: false })),
+    );
+    await expect
+      .poll(() => service.getMetrics(), { timeout: 10_000 })
+      .toMatchObject({
+        repositoryTargetCount: 1,
+        repositoryWorkspaceLinkCount: realWorktrees.length,
+        workspaceObservationSetupInFlightCount: 0,
+        workspaceRefreshInFlightCount: 0,
+        fileObserver: expect.objectContaining({
+          activeObservationCount: realWorktrees.length + 1,
+        }),
+      });
+    await waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 10_000 });
+    stopGitCommandMetrics();
+
+    // 1. Cold-start `git push -u` on wt0 (new slashed remote branch + .git/config branch section).
+    startGitCommandMetrics();
+    writeFileSync(path.join(wt0!, "feature.txt"), "commit 1\n");
+    runGit(wt0!, "add", "feature.txt");
+    runGit(wt0!, "commit", "-m", "commit 1");
+    await expect
+      .poll(
+        async () =>
+          (await service.getSnapshot(wt0!, { includeForge: false })).git.aheadBehind?.ahead,
+        { timeout: 10_000 },
+      )
+      .toBe(1);
+    await waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 10_000 });
+    stopGitCommandMetrics();
+
+    startGitCommandMetrics();
+    runGit(wt0!, "push", "-u", "origin", branches[0]!);
+    await expect
+      .poll(
+        async () => (await service.getSnapshot(wt0!, { includeForge: false })).git.aheadOfOrigin,
+        { timeout: 10_000 },
+      )
+      .toBe(0);
+    await waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 10_000 });
+    const firstPushCmds = stopGitCommandMetrics().submissions;
+    const firstPushUnrelated = firstPushCmds.filter((cmd) =>
+      unrelatedSet.has(realpathSync(cmd.cwd)),
+    );
+    const firstPushIgnoreScans = firstPushCmds.filter(
+      (cmd) =>
+        cmd.args[0] === "ls-files" && (cmd.args.includes("-i") || cmd.args.includes("--ignored")),
+    );
+    expect(firstPushUnrelated).toEqual([]);
+    expect(firstPushIgnoreScans).toEqual([]);
+
+    // 2. Cold-start repeat `git push` on wt0 (knownRemoteRefs is STILL null!).
+    startGitCommandMetrics();
+    writeFileSync(path.join(wt0!, "feature.txt"), "commit 2\n");
+    runGit(wt0!, "add", "feature.txt");
+    runGit(wt0!, "commit", "-m", "commit 2");
+    await expect
+      .poll(
+        async () => (await service.getSnapshot(wt0!, { includeForge: false })).git.aheadOfOrigin,
+        { timeout: 10_000 },
+      )
+      .toBe(1);
+    await waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 10_000 });
+    stopGitCommandMetrics();
+
+    startGitCommandMetrics();
+    runGit(wt0!, "push");
+    await expect
+      .poll(
+        async () => (await service.getSnapshot(wt0!, { includeForge: false })).git.aheadOfOrigin,
+        { timeout: 10_000 },
+      )
+      .toBe(0);
+    await waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 10_000 });
+    const repeatPushCmds = stopGitCommandMetrics().submissions;
+    const repeatPushUnrelated = repeatPushCmds.filter((cmd) =>
+      unrelatedSet.has(realpathSync(cmd.cwd)),
+    );
+    expect(repeatPushUnrelated).toEqual([]);
+
+    // 3. After `git pack-refs --all`, a repeat `git push` still refreshes only wt0.
+    startGitCommandMetrics();
+    runGit(repo, "pack-refs", "--all");
+    await waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 10_000 });
+    writeFileSync(path.join(wt0!, "feature.txt"), "commit 3\n");
+    runGit(wt0!, "add", "feature.txt");
+    runGit(wt0!, "commit", "-m", "commit 3");
+    await expect
+      .poll(
+        async () => (await service.getSnapshot(wt0!, { includeForge: false })).git.aheadOfOrigin,
+        { timeout: 10_000 },
+      )
+      .toBe(1);
+    await waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 10_000 });
+    stopGitCommandMetrics();
+
+    startGitCommandMetrics();
+    runGit(wt0!, "push");
+    await expect
+      .poll(
+        async () => (await service.getSnapshot(wt0!, { includeForge: false })).git.aheadOfOrigin,
+        { timeout: 10_000 },
+      )
+      .toBe(0);
+    await waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 10_000 });
+    const packedRepeatPushCmds = stopGitCommandMetrics().submissions;
+    const packedRepeatPushUnrelated = packedRepeatPushCmds.filter((cmd) =>
+      unrelatedSet.has(realpathSync(cmd.cwd)),
+    );
+    expect(packedRepeatPushUnrelated).toEqual([]);
+
+    // 4. Positive case: pushing a new commit to shared base `origin/main` refreshes all dependent worktrees.
+    startGitCommandMetrics();
+    writeFileSync(path.join(repo, "MAIN.md"), "advance main\n");
+    runGit(repo, "add", "MAIN.md");
+    runGit(repo, "commit", "-m", "advance main");
+    runGit(repo, "push", "origin", "main");
+    await expect
+      .poll(
+        async () =>
+          Promise.all(
+            realWorktrees.map(
+              async (cwd) =>
+                (await service.getSnapshot(cwd, { includeForge: false })).git.aheadBehind?.behind,
+            ),
+          ),
+        { timeout: 10_000 },
+      )
+      .toEqual(realWorktrees.map(() => 1));
+    await waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 10_000 });
+    stopGitCommandMetrics();
+
+    // 5. Positive case: deleting a packed remote ref used only by wt0 refreshes only wt0.
+    startGitCommandMetrics();
+    runGit(repo, "pack-refs", "--all");
+    await waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 10_000 });
+    stopGitCommandMetrics();
+
+    startGitCommandMetrics();
+    runGit(repo, "update-ref", "-d", `refs/remotes/origin/${branches[0]!}`);
+    await expect
+      .poll(
+        async () => (await service.getSnapshot(wt0!, { includeForge: false })).git.aheadOfOrigin,
+        { timeout: 10_000 },
+      )
+      .toBeNull();
+    await waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 10_000 });
+    const packedDeleteCmds = stopGitCommandMetrics().submissions;
+    const packedDeleteUnrelated = packedDeleteCmds.filter(
+      (cmd) => cmd.args[0] !== "for-each-ref" && unrelatedSet.has(realpathSync(cmd.cwd)),
+    );
+    expect(packedDeleteUnrelated).toEqual([]);
+  } finally {
+    try {
+      stopGitCommandMetrics();
+    } catch {
+      // Metrics may already be stopped.
+    }
+  }
+}, 60_000);

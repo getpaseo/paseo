@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { LRUCache } from "lru-cache";
@@ -68,7 +67,7 @@ import { READ_ONLY_GIT_ENV } from "./checkout-git-utils.js";
 import { classifyGitMetadataPath, getPrunedGitMetadataPaths } from "./git-metadata-event-rules.js";
 import {
   changedBranchSections,
-  parseGitConfigSections,
+  readSharedGitConfig,
   type GitConfigSections,
 } from "./git-config-sections.js";
 import {
@@ -638,6 +637,7 @@ interface WorkspaceGitServiceDependencies {
     runGitCommand: RunGitCommand,
   ) => Promise<WorkspaceGitFetchResult>;
   runGitCommand: typeof runGitCommand;
+  readSharedGitConfig: typeof readSharedGitConfig;
   getWorkspaceGitSelfHealPhaseMs: typeof getWorkspaceGitObservationReensurePhaseMs;
   createWatcherLivenessCanary: typeof createWatcherLivenessCanary;
   workspaceFolderExists: (cwd: string) => Promise<boolean>;
@@ -756,6 +756,8 @@ interface RepoGitTarget {
   packedRefsResolvePending: boolean;
   packedRefsResolvePendingRequiresRefresh: boolean;
   sharedConfig: GitConfigSections | null;
+  sharedConfigResolveInFlight: Promise<void> | null;
+  sharedConfigResolvePending: boolean;
   closed: boolean;
 }
 
@@ -834,6 +836,113 @@ interface WatchSetupTimeout {
   retryAtMs: number;
 }
 
+const CONVENTIONAL_DEFAULT_BRANCHES = new Set(["main", "master", "trunk", "develop"]);
+
+function isRemoteHeadRef(remoteRef: string): boolean {
+  return remoteRef === "HEAD" || remoteRef.endsWith("/HEAD");
+}
+
+function collectRemoteRefParentPrefixes(refs: Iterable<string>): Set<string> {
+  const prefixes = new Set<string>();
+  for (const ref of refs) {
+    let slash = ref.indexOf("/");
+    while (slash !== -1) {
+      const nextSlash = ref.indexOf("/", slash + 1);
+      if (nextSlash === -1) {
+        break;
+      }
+      prefixes.add(ref.slice(0, nextSlash));
+      slash = nextSlash;
+    }
+  }
+  return prefixes;
+}
+
+function deleteAncestorPrefixes(refs: Set<string>, ref: string): void {
+  let slash = ref.lastIndexOf("/");
+  while (slash > 0) {
+    const prefix = ref.slice(0, slash);
+    if (!prefix.includes("/")) {
+      break;
+    }
+    refs.delete(prefix);
+    slash = prefix.lastIndexOf("/");
+  }
+}
+
+interface RemoteBranchRefMatchInput {
+  remoteRef: string;
+  qualifiedRemoteRef: string;
+  remotePrefix: string;
+  changedBranch: string | null;
+  existenceChange?: "added" | "deleted" | "unknown";
+}
+
+function branchNameForRemotePrefix(
+  ref: string | null | undefined,
+  remotePrefix: string,
+): string | null {
+  if (!ref) {
+    return null;
+  }
+  const bare = ref.replace(/^refs\/(heads|remotes)\//, "");
+  return bare.startsWith(remotePrefix) ? bare.slice(remotePrefix.length) : bare;
+}
+
+// A ref appearing or disappearing can change which ref a branch name resolves to (a
+// base of "main" may resolve to "origin/main" once it exists) and whether a checkout's
+// own branch is published, so existence changes reach every checkout that names the
+// branch in any form, not only those already pointing at the exact remote ref.
+function workspaceUsesRemoteBranchRef(
+  facts: Extract<CheckoutSnapshotFacts, { isGit: true }>,
+  input: RemoteBranchRefMatchInput,
+): boolean {
+  const trackedBranch = facts.branchMergeRef?.startsWith("refs/heads/")
+    ? facts.branchMergeRef.slice("refs/heads/".length)
+    : null;
+  const configuredRemoteRef =
+    facts.branchRemoteName && facts.branchRemoteName !== "." && trackedBranch
+      ? `${facts.branchRemoteName}/${trackedBranch}`
+      : null;
+  const pushTargetRemoteRef =
+    facts.pushTarget && facts.pushTarget.kind !== "publish"
+      ? `${facts.pushTarget.remoteName}/${facts.pushTarget.headRef}`
+      : null;
+  const shortstatRemoteRef =
+    facts.currentBranch &&
+    (!facts.resolvedBaseRef || branchNameFromRef(facts.resolvedBaseRef) === facts.currentBranch)
+      ? `origin/${facts.currentBranch}`
+      : null;
+  const refs = [
+    facts.storedBaseRef,
+    facts.resolvedBaseRef,
+    facts.comparisonBaseRef,
+    configuredUpstreamRef(facts.upstreamStatus),
+    configuredRemoteRef,
+    pushTargetRemoteRef,
+    shortstatRemoteRef,
+  ];
+  if (refs.some((ref) => ref === input.remoteRef || ref === input.qualifiedRemoteRef)) {
+    return true;
+  }
+  if (input.changedBranch === null) {
+    return false;
+  }
+  if (
+    [...refs, facts.defaultBaseRef, facts.currentBranch, trackedBranch].some(
+      (ref) => branchNameForRemotePrefix(ref, input.remotePrefix) === input.changedBranch,
+    )
+  ) {
+    return true;
+  }
+  return (
+    CONVENTIONAL_DEFAULT_BRANCHES.has(input.changedBranch) &&
+    input.existenceChange !== "deleted" &&
+    facts.defaultBaseRef !== input.qualifiedRemoteRef &&
+    facts.defaultBaseRef !== input.remoteRef
+  );
+}
+
 // True when every remote ref that appeared or disappeared since the last snapshot is one
 // this fetch itself reported adding or deleting; anything else came from another client.
 function remoteRefShapeExplainedByChanges(
@@ -841,11 +950,22 @@ function remoteRefShapeExplainedByChanges(
   current: ReadonlySet<string>,
   changes: readonly WorkspaceGitRemoteRefChange[],
 ): boolean {
-  const reported = new Set(
-    changes.filter((change) => change.kind !== "moved").map((change) => change.ref),
+  const reportedAdded = new Set(
+    changes.filter((change) => change.kind === "added").map((change) => change.ref),
   );
-  for (const ref of current) if (!known.has(ref) && !reported.has(ref)) return false;
-  for (const ref of known) if (!current.has(ref) && !reported.has(ref)) return false;
+  const reportedDeleted = new Set(
+    changes.filter((change) => change.kind === "deleted").map((change) => change.ref),
+  );
+  for (const ref of current) {
+    if (!known.has(ref) && !reportedAdded.has(ref)) {
+      return false;
+    }
+  }
+  for (const ref of known) {
+    if (!current.has(ref) && !reportedDeleted.has(ref)) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -907,6 +1027,7 @@ function buildDefaultWorkspaceGitServiceDeps(
     hasOriginRemote,
     runGitFetch: fetchWorkspaceGitRemote,
     runGitCommand,
+    readSharedGitConfig,
     getWorkspaceGitSelfHealPhaseMs: getWorkspaceGitObservationReensurePhaseMs,
     createWatcherLivenessCanary,
     workspaceFolderExists,
@@ -2955,7 +3076,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
 
-    const paths = await GitObservationPaths.create(repoGitRoot);
+    const [paths, sharedConfig] = await Promise.all([
+      GitObservationPaths.create(repoGitRoot),
+      this.deps.readSharedGitConfig(repoGitRoot),
+    ]);
     if (!this.isActiveObservedWorkspaceTarget(workspaceTarget)) return;
     const establishedTarget = this.findRepoTarget(repoGitRoot);
     if (establishedTarget) {
@@ -2985,7 +3109,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       packedRefsResolveInFlight: null,
       packedRefsResolvePending: false,
       packedRefsResolvePendingRequiresRefresh: false,
-      sharedConfig: readSharedConfig(repoGitRoot),
+      sharedConfig,
+      sharedConfigResolveInFlight: null,
+      sharedConfigResolvePending: false,
       closed: false,
     };
     this.repoTargets.set(repoGitRoot, repoTarget);
@@ -3122,18 +3248,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
                   })
                 : relevantEvents;
             if (immediateEvents.length > 0) {
-              const configBranches = this.readSharedConfigBranchChanges(target, immediateEvents);
-              this.refreshWorkingTreeIgnoresFromRepoMetadataEvents(
-                target,
-                immediateEvents,
-                configBranches,
-              );
-              this.processRepoMetadataBatch(
-                target,
-                immediateEvents,
-                "git-metadata-watch",
-                configBranches,
-              );
+              this.refreshWorkingTreeIgnoresFromRepoMetadataEvents(target, immediateEvents);
+              this.processRepoMetadataBatch(target, immediateEvents, "git-metadata-watch");
             }
           }
         },
@@ -3198,6 +3314,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private degradeRepoMetadataWatch(target: RepoGitTarget): void {
     const subscription = target.subscription;
     target.subscription = null;
+    target.sharedConfig = null;
     if (subscription) {
       void this.unsubscribeWatcherSubscription(subscription, target.repoGitRoot);
     }
@@ -3232,37 +3349,54 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
     this.logger.info({ repoGitRoot: target.repoGitRoot }, "Repository metadata watcher recovered");
+    void this.seedSharedConfig(target);
     await this.refreshWorkingTreeIgnoresForWorkspaces(target.workspaceKeys);
     this.scheduleRepoMetadataRefresh(target, "git-metadata-watch-recovered", true);
   }
 
-  // Null when the batch has no shared-config event or that change reaches past
-  // `[branch "<name>"]` sections; otherwise the branch names it touched.
-  private readSharedConfigBranchChanges(
-    target: RepoGitTarget,
-    events: FileChange[],
-  ): Set<string> | null {
-    const touchesConfig = events.some(
-      (event) => target.paths.relative(event.path)?.replaceAll("\\", "/") === "config",
-    );
-    if (!touchesConfig) return null;
-    const previous = target.sharedConfig;
-    target.sharedConfig = readSharedConfig(target.repoGitRoot);
-    if (!previous || !target.sharedConfig) return null;
-    return changedBranchSections(previous, target.sharedConfig);
+  private async seedSharedConfig(target: RepoGitTarget): Promise<void> {
+    let next: GitConfigSections | null;
+    try {
+      next = await this.deps.readSharedGitConfig(target.repoGitRoot);
+    } catch {
+      return;
+    }
+    if (
+      target.closed ||
+      this.repoTargets.get(target.repoGitRoot) !== target ||
+      target.sharedConfig !== null ||
+      target.sharedConfigResolveInFlight !== null
+    ) {
+      return;
+    }
+    target.sharedConfig = next;
   }
 
   private routeRepoMetadataEvents(
     target: RepoGitTarget,
     events: FileChange[],
-    configBranches: Set<string> | null = null,
   ): Map<string, RepoMetadataWorkspaceRefresh> | null {
     const refreshes = new Map<string, RepoMetadataWorkspaceRefresh>();
     const matchesRepoGitRoot = target.paths.matches;
+    const remoteRefsInBatch: string[] = [];
+    for (const event of events) {
+      const commonRelativePath = target.paths.relative(event.path);
+      const effect = classifyGitMetadataPath("common", commonRelativePath ?? "");
+      if (effect.kind === "ref" && effect.namespace === "remote") {
+        remoteRefsInBatch.push(effect.ref);
+      }
+    }
+    const remoteRefPrefixesInBatch = collectRemoteRefParentPrefixes(remoteRefsInBatch);
 
     for (const event of events) {
       if (
-        !this.routeRepoMetadataEvent(target, event, matchesRepoGitRoot, refreshes, configBranches)
+        !this.routeRepoMetadataEvent(
+          target,
+          event,
+          matchesRepoGitRoot,
+          refreshes,
+          remoteRefPrefixesInBatch,
+        )
       ) {
         return null;
       }
@@ -3274,13 +3408,14 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private refreshWorkingTreeIgnoresFromRepoMetadataEvents(
     target: RepoGitTarget,
     events: FileChange[],
-    configBranches: Set<string> | null,
   ): void {
     const workspaceKeys = new Set<string>();
     for (const event of events) {
       const commonRelativePath = target.paths.relative(event.path)?.replaceAll("\\", "/");
-      if (commonRelativePath === "config" && configBranches) continue;
-      if (commonRelativePath === "config" || commonRelativePath === "info/exclude") {
+      // Shared `.git/config` ignore refreshes are decided asynchronously in
+      // `triggerSharedConfigResolution` once branch-only edits are ruled out.
+      if (commonRelativePath === "config") continue;
+      if (commonRelativePath === "info/exclude") {
         for (const workspaceKey of target.workspaceKeys) workspaceKeys.add(workspaceKey);
         continue;
       }
@@ -3332,7 +3467,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     event: FileChange,
     matchesRepoGitRoot: (candidate: string) => boolean,
     refreshes: Map<string, RepoMetadataWorkspaceRefresh>,
-    configBranches: Set<string> | null,
+    remoteRefPrefixesInBatch: ReadonlySet<string>,
   ): boolean {
     if (this.routePrivateGitDirEvent(target, event, matchesRepoGitRoot, refreshes)) return true;
 
@@ -3347,43 +3482,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       case "ref":
         if (effect.namespace === "local") {
           this.routeLocalBranchRef(target, effect.ref, refreshes);
-        } else {
-          if (event.type === "delete") {
-            target.recentFetchRemoteRefChanges.delete(effect.ref);
-            target.knownRemoteRefs?.delete(effect.ref);
-            this.routeRemoteBranchRef(target, effect.ref, refreshes, { addedOrDeleted: true });
-            return true;
-          }
-          const recent = target.recentFetchRemoteRefChanges.get(effect.ref);
-          if (recent && recent.expiresAtMs >= this.deps.now().getTime()) {
-            this.routeRemoteBranchRef(target, effect.ref, refreshes, {
-              narrow: recent.change.kind === "moved",
-              addedOrDeleted: recent.change.kind !== "moved",
-            });
-          } else {
-            target.recentFetchRemoteRefChanges.delete(effect.ref);
-            if (target.knownRemoteRefs?.has(effect.ref)) {
-              this.routeRemoteBranchRef(target, effect.ref, refreshes, { narrow: true });
-            } else if (
-              event.type === "create" &&
-              target.knownRemoteRefs &&
-              [...target.knownRemoteRefs].some((ref) => ref.startsWith(`${effect.ref}/`))
-            ) {
-              return true;
-            } else if (event.type === "create") {
-              target.knownRemoteRefs?.add(effect.ref);
-              this.routeRemoteBranchRef(target, effect.ref, refreshes, { addedOrDeleted: true });
-            } else {
-              return false;
-            }
-          }
-        }
-        return true;
-      case "all":
-        if (commonRelativePath === "config" && configBranches) {
-          for (const branch of configBranches) this.routeLocalBranchRef(target, branch, refreshes);
           return true;
         }
+        return this.routeLooseRemoteRefEvent(
+          target,
+          event,
+          effect.ref,
+          refreshes,
+          remoteRefPrefixesInBatch,
+        );
+      case "all":
         if (
           commonRelativePath === "packed-refs" ||
           commonRelativePath?.startsWith("reftable/") === true
@@ -3392,6 +3500,95 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         }
         return false;
     }
+  }
+
+  private routeLooseRemoteRefEvent(
+    target: RepoGitTarget,
+    event: FileChange,
+    remoteRef: string,
+    refreshes: Map<string, RepoMetadataWorkspaceRefresh>,
+    remoteRefPrefixesInBatch: ReadonlySet<string>,
+  ): boolean {
+    if (isRemoteHeadRef(remoteRef)) {
+      target.recentFetchRemoteRefChanges.delete(remoteRef);
+      if (event.type === "delete") {
+        target.knownRemoteRefs?.delete(remoteRef);
+      }
+      return false;
+    }
+
+    if (!remoteRef.includes("/")) {
+      if (event.type === "delete") {
+        target.knownRemoteRefs = null;
+        return false;
+      }
+      return true;
+    }
+
+    if (remoteRefPrefixesInBatch.has(remoteRef)) {
+      return true;
+    }
+
+    if (event.type === "delete") {
+      return this.routeLooseRemoteRefDelete(target, remoteRef, refreshes);
+    }
+
+    const recent = target.recentFetchRemoteRefChanges.get(remoteRef);
+    if (recent && recent.expiresAtMs >= this.deps.now().getTime()) {
+      return this.routeRemoteBranchRef(target, remoteRef, refreshes, {
+        narrow: recent.change.kind === "moved",
+        existenceChange: recent.change.kind === "moved" ? undefined : recent.change.kind,
+      });
+    }
+
+    target.recentFetchRemoteRefChanges.delete(remoteRef);
+    if (target.knownRemoteRefs?.has(remoteRef)) {
+      return this.routeRemoteBranchRef(target, remoteRef, refreshes, { narrow: true });
+    }
+    if (
+      event.type === "create" &&
+      target.knownRemoteRefs &&
+      [...target.knownRemoteRefs].some((ref) => ref.startsWith(`${remoteRef}/`))
+    ) {
+      return true;
+    }
+    if (target.knownRemoteRefs !== null) {
+      deleteAncestorPrefixes(target.knownRemoteRefs, remoteRef);
+      target.knownRemoteRefs.add(remoteRef);
+      return this.routeRemoteBranchRef(target, remoteRef, refreshes, {
+        existenceChange: "added",
+      });
+    }
+    return this.routeRemoteBranchRef(target, remoteRef, refreshes, {
+      existenceChange: "unknown",
+    });
+  }
+
+  private routeLooseRemoteRefDelete(
+    target: RepoGitTarget,
+    remoteRef: string,
+    refreshes: Map<string, RepoMetadataWorkspaceRefresh>,
+  ): boolean {
+    const deletedChildren = target.knownRemoteRefs
+      ? [...target.knownRemoteRefs].filter((ref) => ref.startsWith(`${remoteRef}/`))
+      : [];
+    if (deletedChildren.length > 0) {
+      for (const childRef of deletedChildren) {
+        target.recentFetchRemoteRefChanges.delete(childRef);
+        target.knownRemoteRefs?.delete(childRef);
+        if (
+          !this.routeRemoteBranchRef(target, childRef, refreshes, { existenceChange: "deleted" })
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }
+    target.recentFetchRemoteRefChanges.delete(remoteRef);
+    target.knownRemoteRefs?.delete(remoteRef);
+    return this.routeRemoteBranchRef(target, remoteRef, refreshes, {
+      existenceChange: "deleted",
+    });
   }
 
   private routePrivateGitDirEvent(
@@ -3458,56 +3655,61 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
   }
 
+  private routeConfigBranchChange(
+    target: RepoGitTarget,
+    branch: string,
+    refreshes: Map<string, RepoMetadataWorkspaceRefresh>,
+  ): void {
+    this.routeLocalBranchRef(target, branch, refreshes);
+    for (const workspaceKey of target.workspaceKeys) {
+      const facts = this.workspaceTargets.get(workspaceKey)?.latestFacts;
+      if (!facts?.isGit) continue;
+      if (
+        (facts.defaultBaseRef && branchNameFromRef(facts.defaultBaseRef) === branch) ||
+        (!facts.defaultBaseRef && CONVENTIONAL_DEFAULT_BRANCHES.has(branch))
+      ) {
+        this.addWorkspaceMetadataRefresh(refreshes, workspaceKey, true);
+      }
+    }
+  }
+
   private routeRemoteBranchRef(
     target: RepoGitTarget,
     remoteRef: string,
     refreshes: Map<string, RepoMetadataWorkspaceRefresh>,
-    options?: { narrow?: boolean; queueIfBusy?: boolean; addedOrDeleted?: boolean },
-  ): void {
+    options?: {
+      narrow?: boolean;
+      queueIfBusy?: boolean;
+      existenceChange?: "added" | "deleted" | "unknown";
+    },
+  ): boolean {
+    if (isRemoteHeadRef(remoteRef)) {
+      // Loose writes to `refs/remotes/<remote>/HEAD` are already handled repo-wide in
+      // `routeLooseRemoteRefEvent`. A narrow ("moved") diff from `for-each-ref` is only
+      // the symref dereferencing its moved target branch (routed alongside it); existence
+      // changes on `<remote>/HEAD` still require a repository-wide structural refresh.
+      return options?.narrow === true;
+    }
+    const firstSlash = remoteRef.indexOf("/");
+    if (firstSlash <= 0 || firstSlash === remoteRef.length - 1) {
+      return false;
+    }
     const qualifiedRemoteRef = `refs/remotes/${remoteRef}`;
-    // A ref appearing or disappearing can change which ref a branch name resolves to (a
-    // base of "main" may resolve to "origin/main" once it exists) and whether a checkout's
-    // own branch is published, so an add or delete reaches every checkout that names the
-    // branch in any form, not only those already pointing at the exact remote ref.
-    const changedBranch = options?.addedOrDeleted
-      ? remoteRef.slice(remoteRef.indexOf("/") + 1)
-      : null;
-    const remotePrefix = `${remoteRef.slice(0, remoteRef.indexOf("/"))}/`;
-    const branchNameOf = (ref: string | null | undefined): string | null => {
-      if (!ref) return null;
-      const bare = ref.replace(/^refs\/(heads|remotes)\//, "");
-      return bare.startsWith(remotePrefix) ? bare.slice(remotePrefix.length) : bare;
-    };
+    const existenceChange = options?.existenceChange;
+    const changedBranch = existenceChange ? remoteRef.slice(firstSlash + 1) : null;
+    const remotePrefix = remoteRef.slice(0, firstSlash + 1);
     for (const workspaceKey of target.workspaceKeys) {
       const facts = this.workspaceTargets.get(workspaceKey)?.latestFacts;
       if (!facts?.isGit) continue;
-      const trackedBranch = facts.branchMergeRef?.startsWith("refs/heads/")
-        ? facts.branchMergeRef.slice("refs/heads/".length)
-        : null;
-      const configuredRemoteRef =
-        facts.branchRemoteName && facts.branchRemoteName !== "." && trackedBranch
-          ? `${facts.branchRemoteName}/${trackedBranch}`
-          : null;
-      const shortstatRemoteRef =
-        facts.currentBranch &&
-        (!facts.resolvedBaseRef || branchNameFromRef(facts.resolvedBaseRef) === facts.currentBranch)
-          ? `origin/${facts.currentBranch}`
-          : null;
-      const refs = [
-        facts.storedBaseRef,
-        facts.resolvedBaseRef,
-        facts.comparisonBaseRef,
-        configuredUpstreamRef(facts.upstreamStatus),
-        configuredRemoteRef,
-        shortstatRemoteRef,
-      ];
-      const usesRemoteRef =
-        refs.some((ref) => ref === remoteRef || ref === qualifiedRemoteRef) ||
-        (changedBranch !== null &&
-          [...refs, facts.currentBranch, trackedBranch].some(
-            (ref) => branchNameOf(ref) === changedBranch,
-          ));
-      if (usesRemoteRef) {
+      if (
+        workspaceUsesRemoteBranchRef(facts, {
+          remoteRef,
+          qualifiedRemoteRef,
+          remotePrefix,
+          changedBranch,
+          existenceChange,
+        })
+      ) {
         this.addWorkspaceMetadataRefresh(refreshes, workspaceKey, true, {
           structural: options?.narrow !== true,
           movedRemoteRef: options?.narrow === true ? remoteRef : undefined,
@@ -3515,6 +3717,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         });
       }
     }
+    return true;
   }
 
   private addWorkspaceMetadataRefresh(
@@ -5128,10 +5331,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.recentFetchRemoteRefChanges.set(change.ref, { change, expiresAtMs });
     }
     this.flushBufferedFetchMetadataEvents(target);
-    if (
-      result.nonRemoteRefsChanged === true ||
-      remoteRefShapeChanged
-    ) {
+    if (result.nonRemoteRefsChanged === true || remoteRefShapeChanged) {
       this.scheduleRepoMetadataRefresh(target, "repo-fetch-ref-shape", false);
       return;
     }
@@ -5140,12 +5340,18 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
     const refreshes = new Map<string, RepoMetadataWorkspaceRefresh>();
     for (const change of result.changes) {
-      this.routeRemoteBranchRef(target, change.ref, refreshes, {
+      const routed = this.routeRemoteBranchRef(target, change.ref, refreshes, {
         narrow: change.kind === "moved",
-        addedOrDeleted: change.kind !== "moved",
+        existenceChange: change.kind === "moved" ? undefined : change.kind,
       });
+      if (!routed) {
+        this.scheduleRepoMetadataRefresh(target, "repo-fetch-ref-shape", false);
+        return;
+      }
     }
-    this.scheduleRepoMetadataRefresh(target, "repo-fetch", false, refreshes);
+    if (refreshes.size > 0) {
+      this.scheduleRepoMetadataRefresh(target, "repo-fetch", false, refreshes);
+    }
   }
 
   private flushBufferedFetchMetadataEvents(target: RepoGitTarget): void {
@@ -5170,27 +5376,60 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     );
   }
 
+  private isSharedConfigEvent(target: RepoGitTarget, event: FileChange): boolean {
+    return target.paths.relative(event.path)?.replaceAll("\\", "/") === "config";
+  }
+
+  private isLooseRefDeleteEvent(target: RepoGitTarget, event: FileChange): boolean {
+    if (event.type !== "delete") {
+      return false;
+    }
+    const relative = target.paths.relative(event.path);
+    if (!relative) {
+      return false;
+    }
+    const effect = classifyGitMetadataPath("common", relative);
+    if (effect.kind !== "ref") {
+      return false;
+    }
+    return effect.namespace !== "remote" || !isRemoteHeadRef(effect.ref);
+  }
+
   private processRepoMetadataBatch(
     target: RepoGitTarget,
     events: FileChange[],
     reason: string,
-    configBranches: Set<string> | null = null,
   ): void {
-    const nonPackedEvents: FileChange[] = [];
+    const nonDeferredEvents: FileChange[] = [];
     const packedRefEvents: FileChange[] = [];
+    const sharedConfigEvents: FileChange[] = [];
+    const hasPackedRefEvent = events.some((event) => this.isPackedRefStoreEvent(target, event));
     for (const event of events) {
       if (this.isPackedRefStoreEvent(target, event)) {
         packedRefEvents.push(event);
+      } else if (this.isSharedConfigEvent(target, event)) {
+        sharedConfigEvents.push(event);
+      } else if (hasPackedRefEvent && this.isLooseRefDeleteEvent(target, event)) {
+        // `git pack-refs` rewrites `packed-refs` and deletes the newly packed loose ref
+        // files (and empty parent dirs like `refs/remotes/origin`) in the same operation.
+        // Defer loose ref deletions in that batch to the authoritative `for-each-ref` diff.
+        continue;
       } else {
-        nonPackedEvents.push(event);
+        nonDeferredEvents.push(event);
       }
     }
 
     let scheduledRepoWide = false;
-    if (nonPackedEvents.length > 0) {
-      const routed = this.routeRepoMetadataEvents(target, nonPackedEvents, configBranches);
+    if (nonDeferredEvents.length > 0) {
+      const routed = this.routeRepoMetadataEvents(target, nonDeferredEvents);
       scheduledRepoWide = routed === null;
-      this.scheduleRepoMetadataRefresh(target, reason, true, routed);
+      if (routed === null || routed.size > 0) {
+        this.scheduleRepoMetadataRefresh(target, reason, true, routed);
+      }
+    }
+
+    if (sharedConfigEvents.length > 0) {
+      this.triggerSharedConfigResolution(target, reason);
     }
 
     if (packedRefEvents.length === 0) {
@@ -5207,6 +5446,57 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
 
     this.triggerPackedRefsResolution(target, reason, scheduledRepoWide);
+  }
+
+  private triggerSharedConfigResolution(target: RepoGitTarget, reason: string): void {
+    if (target.sharedConfigResolveInFlight) {
+      target.sharedConfigResolvePending = true;
+      return;
+    }
+
+    target.sharedConfigResolveInFlight = (async () => {
+      do {
+        target.sharedConfigResolvePending = false;
+        let next: GitConfigSections | null;
+        try {
+          next = await this.deps.readSharedGitConfig(target.repoGitRoot);
+        } catch {
+          next = null;
+        }
+        if (target.closed || this.repoTargets.get(target.repoGitRoot) !== target) {
+          return;
+        }
+        this.applySharedConfigSnapshot(target, reason, next);
+      } while (target.sharedConfigResolvePending && !target.closed);
+    })().finally(() => {
+      target.sharedConfigResolveInFlight = null;
+      target.sharedConfigResolvePending = false;
+    });
+  }
+
+  private applySharedConfigSnapshot(
+    target: RepoGitTarget,
+    reason: string,
+    next: GitConfigSections | null,
+  ): void {
+    const previous = target.sharedConfig;
+    target.sharedConfig = next;
+    const changedBranches = previous && next ? changedBranchSections(previous, next) : null;
+    if (changedBranches === null) {
+      void this.refreshWorkingTreeIgnoresForWorkspaces(target.workspaceKeys);
+      this.scheduleRepoMetadataRefresh(target, reason, true, null);
+      return;
+    }
+    if (changedBranches.size === 0) {
+      return;
+    }
+    const refreshes = new Map<string, RepoMetadataWorkspaceRefresh>();
+    for (const branch of changedBranches) {
+      this.routeConfigBranchChange(target, branch, refreshes);
+    }
+    if (refreshes.size > 0) {
+      this.scheduleRepoMetadataRefresh(target, reason, true, refreshes);
+    }
   }
 
   private triggerPackedRefsResolution(
@@ -5294,9 +5584,17 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     for (const ref of changedRefs) {
       const effect = classifyGitMetadataPath("common", ref);
       if (effect.kind === "ref" && effect.namespace === "remote") {
-        if (target.knownRemoteRefs?.has(effect.ref) && afterRemoteRefs.has(effect.ref)) {
-          this.routeRemoteBranchRef(target, effect.ref, refreshes, { narrow: true });
-        } else {
+        const existedBefore = target.knownRemoteRefs?.has(effect.ref) === true;
+        const existsAfter = afterRemoteRefs.has(effect.ref);
+        if (existedBefore && existsAfter) {
+          if (!this.routeRemoteBranchRef(target, effect.ref, refreshes, { narrow: true })) {
+            return null;
+          }
+        } else if (
+          !this.routeRemoteBranchRef(target, effect.ref, refreshes, {
+            existenceChange: existsAfter ? "added" : "deleted",
+          })
+        ) {
           return null;
         }
       } else if (effect.kind === "ref" && effect.namespace === "local") {
@@ -5755,12 +6053,4 @@ function computeGenericForgeNextInterval(
     baseInterval * 2 ** (consecutiveErrors - 1),
     FORGE_PR_STATUS_POLL_ERROR_BACKOFF_CAP_MS,
   );
-}
-
-function readSharedConfig(repoGitRoot: string): GitConfigSections | null {
-  try {
-    return parseGitConfigSections(readFileSync(join(repoGitRoot, "config"), "utf8"));
-  } catch {
-    return null;
-  }
 }
