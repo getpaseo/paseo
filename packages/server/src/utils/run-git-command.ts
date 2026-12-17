@@ -12,6 +12,7 @@ import {
   submitGitCommandTrace,
 } from "./git-command-trace.js";
 import {
+  DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES,
   readRepositoryRootGitDir,
   readSafeBareRepositorySupport,
   resolveGitDiscovery,
@@ -692,10 +693,7 @@ async function resolveGitLaunch(
   });
   return {
     configArgs: [
-      "-c",
-      "core.quotepath=false",
-      "-c",
-      "core.fsmonitor=false",
+      ...DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
       ...discovery.configArgs,
     ],
     envOverlay: discovery.envOverlay,

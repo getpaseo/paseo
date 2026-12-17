@@ -57,6 +57,7 @@ import {
   readRebaseHeadBranch,
   type GitConfigSnapshot,
   type GitMetadataReader,
+  type RepoRefsSnapshot,
   type ResolvedHeadState,
   type ValidatedGitDirs,
 } from "../git-metadata/index.js";
@@ -2697,6 +2698,25 @@ async function readBranchTrackingConfig(input: {
   return { branchRemoteName, branchMergeRef, branchRemoteUrl };
 }
 
+function knownRemotesFromConfig(input: {
+  readonly refsSnapshot: RepoRefsSnapshot | null;
+  readonly configSnapshot: GitConfigSnapshot | null | undefined;
+  readonly hasLegacyRemotes: boolean;
+  readonly env?: NodeJS.ProcessEnv;
+}): readonly string[] | undefined {
+  const env = input.env ?? process.env;
+  if (
+    input.refsSnapshot !== null ||
+    input.configSnapshot === null ||
+    input.configSnapshot === undefined ||
+    input.hasLegacyRemotes ||
+    env.GIT_CONFIG !== undefined
+  ) {
+    return undefined;
+  }
+  return input.configSnapshot.getRemotes();
+}
+
 async function resolveCheckoutBaseWithMetadataReader(input: {
   cwd: string;
   topology: ValidatedGitDirs;
@@ -2713,13 +2733,11 @@ async function resolveCheckoutBaseWithMetadataReader(input: {
         config: input.configSnapshot,
       })
     : null;
-  const knownRemotes =
-    !refsSnapshot &&
-    input.configSnapshot &&
-    !input.hasLegacyRemotes &&
-    process.env.GIT_CONFIG === undefined
-      ? input.configSnapshot.getRemotes()
-      : undefined;
+  const knownRemotes = knownRemotesFromConfig({
+    refsSnapshot,
+    configSnapshot: input.configSnapshot,
+    hasLegacyRemotes: input.hasLegacyRemotes,
+  });
   return resolveCheckoutBase(
     input.cwd,
     {
@@ -3118,13 +3136,14 @@ export async function getCheckoutIdentity(
               config: inspected.configSnapshot,
             })
           : null;
-      const knownRemotes =
-        !refsSnapshot &&
-        inspected.configSnapshot &&
-        process.env.GIT_CONFIG === undefined &&
-        !(await hasLegacyGitRemotesDir(inspected.gitCommonDir))
-          ? inspected.configSnapshot.getRemotes()
-          : undefined;
+      const knownRemotes = knownRemotesFromConfig({
+        refsSnapshot,
+        configSnapshot: inspected.configSnapshot,
+        hasLegacyRemotes:
+          refsSnapshot === null && inspected.configSnapshot !== null
+            ? await hasLegacyGitRemotesDir(inspected.gitCommonDir)
+            : false,
+      });
       hasResolvedBase = Boolean(
         await resolveRepositoryDefaultBranch(cwd, runGit, {
           ...(refsSnapshot ? { refsSnapshot } : {}),

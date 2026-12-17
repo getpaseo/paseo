@@ -903,7 +903,8 @@ test.skipIf(process.platform !== "linux")(
 test("observation-driven refreshes run their Git work in the background lane", async () => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-git-priority-")));
   const repo = path.join(root, "repo");
-  mkdirSync(repo);
+  const coldSubdir = path.join(repo, "nested");
+  mkdirSync(coldSubdir, { recursive: true });
   const git = (...args: string[]) =>
     execFileSync("git", ["-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "pipe" });
   git("init", "-b", "main");
@@ -941,21 +942,24 @@ test("observation-driven refreshes run their Git work in the background lane", a
   expect(observed.length).toBeGreaterThan(0);
   expect(new Set(observed.map((command) => command.priority))).toEqual(new Set(["background"]));
 
-  const coldSubdir = path.join(repo, "nested");
-  mkdirSync(coldSubdir);
   startGitCommandMetrics();
   await service.getSnapshot(repo, { force: true, reason: "test-demand", includeForge: false });
-  // Query a cold subdirectory so getCheckout actually spawns Git discovery and proves
-  // `{ priority: "background" }` routes into the background lane (warm `repo` spawns 0).
+  await waitForGitCommandMetricsIdle({ quietMs: 0, timeoutMs: 10_000 });
+  const demandSnapshot = stopGitCommandMetrics().submissions;
+  expect(demandSnapshot.length).toBeGreaterThan(0);
+  expect(new Set(demandSnapshot.map((command) => command.priority))).toEqual(new Set(["normal"]));
+
+  // Query a pre-created cold subdirectory so getCheckout runs Git discovery without emitting
+  // filesystem events on the live watcher, proving `{ priority: "background" }` routes into
+  // the background lane.
+  startGitCommandMetrics();
   await service.getCheckout(coldSubdir, { priority: "background" });
   await waitForGitCommandMetricsIdle({ quietMs: 0, timeoutMs: 10_000 });
-  const demand = stopGitCommandMetrics().submissions;
-  const checkoutStart = demand.findIndex((command) => command.priority === "background");
-  expect(checkoutStart).toBeGreaterThan(0);
-  expect(new Set(demand.slice(0, checkoutStart).map((command) => command.priority))).toEqual(
-    new Set(["normal"]),
+  const backgroundCheckout = stopGitCommandMetrics().submissions.filter(
+    (command) => command.cwd === coldSubdir,
   );
-  expect(new Set(demand.slice(checkoutStart).map((command) => command.priority))).toEqual(
+  expect(backgroundCheckout.length).toBeGreaterThan(0);
+  expect(new Set(backgroundCheckout.map((command) => command.priority))).toEqual(
     new Set(["background"]),
   );
 

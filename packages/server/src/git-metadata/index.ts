@@ -1,8 +1,7 @@
-import { resolve } from "node:path";
 import type { Logger } from "pino";
 import { withManagedGitDiscoveryCeiling } from "../utils/managed-workspace.js";
-import { looksLikeDefiniteWindowsPath, normalizePathForComparison } from "../utils/path.js";
 import type { RunGitCommand } from "../utils/run-git-command.js";
+import { makeRepoKey } from "./internal/cache-utils.js";
 import { createConfigCache } from "./internal/config-cache.js";
 import { createConfigSigner } from "./internal/config-signature.js";
 import {
@@ -31,12 +30,9 @@ import {
 import { ownRetainedString } from "./internal/own-retained-string.js";
 import { READ_ONLY_GIT_ENV } from "./internal/read-only-git-env.js";
 import { branchNameFromHeadsRef, parseObjectId, trimGitSpace } from "./internal/ref-name.js";
-import {
-  createRefsCache,
-  readRepoRefsSnapshot,
-  type RepoRefsSnapshot,
-} from "./internal/refs-cache.js";
+import { createRefsCache } from "./internal/refs-cache.js";
 import { createRefsSigner } from "./internal/refs-signature.js";
+import { readRepoRefsSnapshot, type RepoRefsSnapshot } from "./internal/refs-snapshot.js";
 import { createTopologyCache } from "./internal/topology-cache.js";
 
 export type {
@@ -121,11 +117,7 @@ interface RepoWatchState {
   readonly active: boolean;
   readonly isReftable: boolean;
   epoch: number;
-}
-
-function normalizeRepoKey(commonDir: string): string {
-  const resolvedPath = resolve(commonDir);
-  return normalizePathForComparison(resolvedPath, looksLikeDefiniteWindowsPath(resolvedPath));
+  configRevision: number;
 }
 
 async function readRebaseBranchViaGitDir(
@@ -235,6 +227,13 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
   const logger = options.logger;
 
   const repoWatchStates = new Map<string, RepoWatchState>();
+  let nextWatchEpoch = 0;
+  const bumpWatchedRepoConfigRevision = (commonDir: string): void => {
+    const watchState = repoWatchStates.get(makeRepoKey(commonDir));
+    if (watchState?.active) {
+      watchState.configRevision += 1;
+    }
+  };
   const globalConfigSigner = createGlobalConfigSigner({ getEnv, now });
   const configSigner = createConfigSigner({ globalConfigSigner, getEnv, now });
   const refsSigner = createRefsSigner({ configSigner, getEnv, now });
@@ -252,6 +251,7 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
     logger,
     getEnv,
     configSigner,
+    onRepoConfigChanged: bumpWatchedRepoConfigRevision,
     maxEntries: options.maxConfigEntries,
   });
   const refsCache = createRefsCache({
@@ -261,10 +261,9 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
     configSigner,
     refsSigner,
     readConfig: (cwd, dirs, readOptions) => configCache.readConfig(cwd, dirs, readOptions),
-    getRepoConfigRevision: (commonDir) => configCache.getRepoConfigRevision(commonDir),
     isConfigSnapshotCurrentForStamp: (dirs, snapshot, configStamp) =>
       configCache.isSnapshotCurrentForStamp(dirs, snapshot, configStamp),
-    getRepoWatchState: (commonDir) => repoWatchStates.get(normalizeRepoKey(commonDir)) ?? null,
+    getRepoWatchState: (commonDir) => repoWatchStates.get(makeRepoKey(commonDir)) ?? null,
     maxEntries: options.maxRefsEntries,
   });
 
@@ -309,18 +308,19 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
       active: boolean,
       watchOptions?: { readonly isReftable?: boolean },
     ): void {
-      const key = normalizeRepoKey(commonDir);
+      const key = makeRepoKey(commonDir);
       if (!active) {
         repoWatchStates.delete(key);
         refsCache.invalidateWatchState(commonDir);
         return;
       }
-      const existing = repoWatchStates.get(key);
       const isReftable = watchOptions?.isReftable ?? false;
+      nextWatchEpoch += 1;
       repoWatchStates.set(key, {
         active: true,
         isReftable,
-        epoch: (existing?.epoch ?? 0) + 1,
+        epoch: nextWatchEpoch,
+        configRevision: 0,
       });
       if (isReftable) {
         refsCache.invalidateWatchState(commonDir);
@@ -328,10 +328,11 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
     },
 
     invalidateRepo(commonDir: string, scope: "config" | "refs" | "all"): void {
-      const key = normalizeRepoKey(commonDir);
+      const key = makeRepoKey(commonDir);
       const watchState = repoWatchStates.get(key);
       if (watchState) {
-        watchState.epoch += 1;
+        nextWatchEpoch += 1;
+        watchState.epoch = nextWatchEpoch;
       }
       if (scope === "config" || scope === "all") {
         configCache.invalidateRepo(commonDir);
