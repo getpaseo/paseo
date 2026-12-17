@@ -399,7 +399,8 @@ export function createWorkspaceObservationCoordinator(
     const cwdState = cwdStateByCwd.get(resolvedCwd);
     const isStale = deps.isRuntimeSnapshotStale(resolvedCwd);
     const forcedByState = cwdState?.needsForcedRefresh === true;
-    const hydrated = !isStale && !forcedByState && isSnapshotHydrated(runtimeSnapshot);
+    const hasHydratedSnapshot = isSnapshotHydrated(runtimeSnapshot);
+    const hydrated = !isStale && !forcedByState && hasHydratedSnapshot;
     if (hydrated) {
       clearCwdRetryTracking(resolvedCwd);
     }
@@ -502,19 +503,17 @@ export function createWorkspaceObservationCoordinator(
     // without Git/Forge data, push the cached snapshot to this session without re-running Git.
     const emittedThisPass = new Set<string>();
     for (const candidate of candidates) {
-      if (
-        candidate.background ||
-        candidate.workspaceKind === "directory" ||
-        !candidate.hasSubscriptionDescriptor
-      ) {
+      const isBackground = candidate.background;
+      const isDirectoryOnly = candidate.workspaceKind === "directory";
+      const missingSubscriptionDescriptor = !candidate.hasSubscriptionDescriptor;
+      if (isBackground || isDirectoryOnly || missingSubscriptionDescriptor) {
         continue;
       }
       const resolvedCwd = resolve(candidate.workspaceDirectory);
-      if (
-        excludedCwds.has(resolvedCwd) ||
-        emittedThisPass.has(resolvedCwd) ||
-        deps.isRuntimeSnapshotStale(resolvedCwd)
-      ) {
+      const isExcluded = excludedCwds.has(resolvedCwd);
+      const alreadyHandled = emittedThisPass.has(resolvedCwd);
+      const isStale = deps.isRuntimeSnapshotStale(resolvedCwd);
+      if (isExcluded || alreadyHandled || isStale) {
         continue;
       }
       const runtimeSnapshot = deps.getRuntimeSnapshot(resolvedCwd);

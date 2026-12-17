@@ -161,4 +161,42 @@ describe("createWorkspaceRefreshQueue", () => {
     queue.sync([afterDispose]);
     expect(deferredByCwd.has(afterDispose)).toBe(false);
   });
+
+  test("routes async onSuccess rejections to onError and keeps draining subsequent cwds", async () => {
+    const errors: RefreshQueueErrorRecord[] = [];
+    const succeeded: string[] = [];
+    const failingCallback = resolve("/repo/failing-callback");
+    const nextCwd = resolve("/repo/next-cwd");
+
+    const onSuccessByCwd = new Map<string, () => Promise<void>>([
+      [
+        failingCallback,
+        async () => {
+          throw new Error("callback boom");
+        },
+      ],
+      [
+        nextCwd,
+        async () => {
+          succeeded.push(nextCwd);
+        },
+      ],
+    ]);
+
+    const queue = createWorkspaceRefreshQueue<string>({
+      concurrency: 1,
+      refresh: async (cwd) => `snapshot:${cwd}`,
+      onSuccess: (cwd) => onSuccessByCwd.get(cwd)?.(),
+      onError: (cwd, error) => {
+        errors.push({ cwd, message: error instanceof Error ? error.message : String(error) });
+      },
+    });
+
+    queue.sync([failingCallback, nextCwd]);
+    await vi.waitFor(() => expect(succeeded).toEqual([nextCwd]));
+
+    expect(errors).toEqual([{ cwd: failingCallback, message: "callback boom" }]);
+    expect(queue.getMetrics()).toEqual({ activeCount: 0, pendingCount: 0 });
+    queue.dispose();
+  });
 });

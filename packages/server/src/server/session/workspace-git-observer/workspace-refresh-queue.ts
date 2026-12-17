@@ -74,6 +74,10 @@ export function createWorkspaceRefreshQueue<T>(
       } else {
         options.onError?.(cwd, outcome.error);
       }
+    } catch (error) {
+      if (!disposed && !run.cancelled) {
+        options.onError?.(cwd, error);
+      }
     } finally {
       drain();
     }

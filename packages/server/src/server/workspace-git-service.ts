@@ -284,10 +284,13 @@ export type WorkspaceGitLocalSnapshot = Pick<
 >;
 
 export function snapshotHasForgeLookup(snapshot: WorkspaceGitRuntimeSnapshot): boolean {
-  if (!snapshot.git.isGit || !snapshot.git.currentBranch || !snapshot.git.remoteUrl) {
+  const isGitRepo = snapshot.git.isGit;
+  const hasBranch = Boolean(snapshot.git.currentBranch);
+  const remoteUrl = snapshot.git.remoteUrl;
+  if (!isGitRepo || !hasBranch || !remoteUrl) {
     return false;
   }
-  return Boolean(parseGitRemoteLocation(snapshot.git.remoteUrl)?.host);
+  return Boolean(parseGitRemoteLocation(remoteUrl)?.host);
 }
 
 /**
