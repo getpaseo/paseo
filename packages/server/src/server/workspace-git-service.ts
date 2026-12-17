@@ -1790,16 +1790,19 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.scheduleWorkspaceRefresh(target, { origin: "demand", queueIfBusy: false });
   }
 
+  private getTargetRepoCommonDir(target: WorkspaceGitTarget | undefined): string | null {
+    return (
+      target?.repoGitRoot ?? (target?.latestFacts?.isGit ? target.latestFacts.gitCommonDir : null)
+    );
+  }
+
   onWorkspaceStateMayHaveChanged(cwd: string): void {
     this.assertNotDisposed();
     const normalizedCwd = resolve(cwd);
     const target = this.workspaceTargets.get(normalizedCwd);
-    this.metadataReader.invalidateWorktree(normalizedCwd);
-    const repoCommonDir =
-      target?.repoGitRoot ?? (target?.latestFacts?.isGit ? target.latestFacts.gitCommonDir : null);
-    if (repoCommonDir) {
-      this.metadataReader.invalidateRepo(repoCommonDir, "config");
-    }
+    this.metadataReader.invalidateWorktree(normalizedCwd, {
+      commonDir: this.getTargetRepoCommonDir(target),
+    });
     this.checkoutIdentityCache.delete(normalizedCwd);
     this.invalidateForge(normalizedCwd);
     if (!target || target.closed) {
@@ -1827,12 +1830,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target && !target.closed && target.listeners.size > 0) {
       return;
     }
-    this.metadataReader.invalidateWorktree(normalizedCwd);
-    const repoCommonDir =
-      target?.repoGitRoot ?? (target?.latestFacts?.isGit ? target.latestFacts.gitCommonDir : null);
-    if (repoCommonDir) {
-      this.metadataReader.invalidateRepo(repoCommonDir, "config");
-    }
+    this.metadataReader.invalidateWorktree(normalizedCwd, {
+      commonDir: this.getTargetRepoCommonDir(target),
+    });
     this.checkoutIdentityCache.delete(normalizedCwd);
     this.invalidateForge(normalizedCwd);
     this.retainedSnapshots.delete(normalizedCwd);

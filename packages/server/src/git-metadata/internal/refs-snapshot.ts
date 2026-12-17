@@ -20,6 +20,18 @@ export interface RepoRefsSnapshot {
   readonly remotes: readonly string[];
 }
 
+export interface ReadRepoRefsSnapshotOptions {
+  readonly cwd: string;
+  readonly runGit: RunGitCommand;
+  readonly remotes?: readonly string[];
+  readonly logger?: GitConfigLogger;
+}
+
+type RepoRefsReadResult =
+  | { readonly kind: "ok"; readonly snapshot: RepoRefsSnapshot }
+  | { readonly kind: "truncated" }
+  | { readonly kind: "failed"; readonly error: unknown };
+
 function collectRemoteHeads(
   symrefs: ReadonlyMap<string, string>,
   refs: ReadonlySet<string>,
@@ -123,49 +135,9 @@ function parseRemoteNames(stdout: string): readonly string[] {
   return sortGitRemoteNames(stdout.split(/\r?\n/).filter(Boolean));
 }
 
-/**
- * Stateless `for-each-ref` (+ optional `git remote`) reader shared by both `GitMetadataReader`
- * and standalone callers such as `worktree-base-ref.ts`. Throws on Git failures or truncated
- * output so callers never mistake an incomplete listing for an empty repository.
- */
-export async function readRepoRefsSnapshot(
-  cwd: string,
-  runGit: RunGitCommand,
-  options?: { readonly remotes?: readonly string[]; readonly logger?: GitConfigLogger },
-): Promise<RepoRefsSnapshot> {
-  const [refsResult, remotesResult] = await Promise.all([
-    runGit([...FOR_EACH_REF_ARGS], {
-      cwd,
-      envOverlay: READ_ONLY_GIT_ENV,
-      logger: options?.logger,
-    }),
-    options?.remotes !== undefined
-      ? Promise.resolve<GitCommandResult | null>(null)
-      : runGit(["remote"], {
-          cwd,
-          envOverlay: READ_ONLY_GIT_ENV,
-          logger: options?.logger,
-        }),
-  ]);
-  if (refsResult.truncated || remotesResult?.truncated) {
-    throw new Error("Git ref or remote listing was truncated before completion.");
-  }
-  const remotes =
-    options?.remotes !== undefined
-      ? options.remotes
-      : parseRemoteNames(remotesResult?.stdout ?? "");
-  return parseForEachRefOutput(refsResult.stdout, remotes);
-}
-
-export async function runForEachRefSnapshotForCache(input: {
-  readonly cwd: string;
-  readonly runGit: RunGitCommand;
-  readonly config: GitConfigSnapshot | null;
-  readonly hasLegacyRemotes: boolean;
-  readonly logger?: GitConfigLogger;
-}): Promise<RepoRefsSnapshot | null> {
-  const knownRemotes =
-    input.config !== null && !input.hasLegacyRemotes ? input.config.getRemotes() : undefined;
+async function executeRepoRefsRead(
+  input: ReadRepoRefsSnapshotOptions,
+): Promise<RepoRefsReadResult> {
   let refsResult: GitCommandResult;
   let remotesResult: GitCommandResult | null;
   try {
@@ -175,7 +147,7 @@ export async function runForEachRefSnapshotForCache(input: {
         envOverlay: READ_ONLY_GIT_ENV,
         logger: input.logger,
       }),
-      knownRemotes !== undefined
+      input.remotes !== undefined
         ? Promise.resolve<GitCommandResult | null>(null)
         : input.runGit(["remote"], {
             cwd: input.cwd,
@@ -183,13 +155,52 @@ export async function runForEachRefSnapshotForCache(input: {
             logger: input.logger,
           }),
     ]);
-  } catch {
-    return null;
+  } catch (error) {
+    return { kind: "failed", error };
   }
   if (refsResult.truncated || remotesResult?.truncated) {
-    return null;
+    return { kind: "truncated" };
   }
   const remotes =
-    knownRemotes !== undefined ? knownRemotes : parseRemoteNames(remotesResult?.stdout ?? "");
-  return parseForEachRefOutput(refsResult.stdout, remotes);
+    input.remotes !== undefined ? input.remotes : parseRemoteNames(remotesResult?.stdout ?? "");
+  return {
+    kind: "ok",
+    snapshot: parseForEachRefOutput(refsResult.stdout, remotes),
+  };
+}
+
+/**
+ * Stateless `for-each-ref` (+ optional `git remote`) reader shared by both `GitMetadataReader`
+ * and standalone callers such as `worktree-base-ref.ts`. Throws on Git failures or truncated
+ * output so callers never mistake an incomplete listing for an empty repository.
+ */
+export async function readRepoRefsSnapshot(
+  options: ReadRepoRefsSnapshotOptions,
+): Promise<RepoRefsSnapshot> {
+  const result = await executeRepoRefsRead(options);
+  if (result.kind === "failed") {
+    throw result.error;
+  }
+  if (result.kind === "truncated") {
+    throw new Error("Git ref or remote listing was truncated before completion.");
+  }
+  return result.snapshot;
+}
+
+export async function runForEachRefSnapshotForCache(input: {
+  readonly cwd: string;
+  readonly runGit: RunGitCommand;
+  readonly config: GitConfigSnapshot | null;
+  readonly hasLegacyRemotes: boolean;
+  readonly logger?: GitConfigLogger;
+}): Promise<RepoRefsSnapshot | null> {
+  const remotes =
+    input.config !== null && !input.hasLegacyRemotes ? input.config.getRemotes() : undefined;
+  const result = await executeRepoRefsRead({
+    cwd: input.cwd,
+    runGit: input.runGit,
+    remotes,
+    logger: input.logger,
+  });
+  return result.kind === "ok" ? result.snapshot : null;
 }

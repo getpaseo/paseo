@@ -8,25 +8,25 @@ export interface ParsedConfigIncludes {
   readonly hasOnBranch: boolean;
 }
 
-function resolveIncludeConfigPath(
+export function resolveIncludeConfigPath(
   includePath: string,
   baseDir: string,
   home: string,
 ): string | null {
   if (includePath === "~") {
-    return home;
+    return ownRetainedString(home);
   }
   if (includePath.startsWith("~/")) {
-    return join(home, includePath.slice(2));
+    return ownRetainedString(join(home, includePath.slice(2)));
   }
   if (includePath.startsWith("~")) {
     // Named-user expansion (~user/path) depends on OS user DB; decline signing cleanly.
     return null;
   }
   if (isAbsolute(includePath)) {
-    return includePath;
+    return ownRetainedString(includePath);
   }
-  return resolve(baseDir, includePath);
+  return ownRetainedString(resolve(baseDir, includePath));
 }
 
 function joinGitConfigContinuedLines(configText: string): string {

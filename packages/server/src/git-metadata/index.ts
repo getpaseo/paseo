@@ -17,7 +17,10 @@ import {
   type ResolvedGitDirs,
   type ValidatedGitDirs,
 } from "./internal/git-dir-layout.js";
-import { createGlobalConfigSigner } from "./internal/global-config-signature.js";
+import {
+  createGlobalConfigSigner,
+  hasGitConfigFileEnvOverride,
+} from "./internal/global-config-signature.js";
 import {
   readRebaseHeadBranch,
   readValidatedHeadState,
@@ -53,6 +56,7 @@ export type {
 
 export {
   GitConfigSnapshot,
+  hasGitConfigFileEnvOverride,
   hasLegacyGitRemotesDir,
   isSyntheticPrRemote,
   readGitConfigSnapshot,
@@ -117,7 +121,13 @@ export interface GitMetadataReader {
     options?: { readonly isReftable?: boolean },
   ): void;
   invalidateRepo(commonDir: string, scope: "config" | "refs" | "all"): void;
-  invalidateWorktree(cwdOrGitDir: string): void;
+  /**
+   * Invalidates cached topology for `cwdOrGitDir` along with any shared repository config/refs
+   * snapshots and watch epoch belonging to its repository. Callers that already know the
+   * repository `commonDir` can pass it so repo-shared snapshots still invalidate even if the
+   * worktree's topology entry was previously evicted.
+   */
+  invalidateWorktree(cwdOrGitDir: string, options?: { readonly commonDir?: string | null }): void;
   clear(): void;
 }
 
@@ -355,12 +365,18 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
       }
     },
 
-    invalidateWorktree(cwdOrGitDir: string): void {
+    invalidateWorktree(
+      cwdOrGitDir: string,
+      invalidateOptions?: { readonly commonDir?: string | null },
+    ): void {
       const affectedCommonDirs = new Set<string>([
         ...topologyCache.invalidateWorktree(cwdOrGitDir),
         ...configCache.invalidateWorktree(cwdOrGitDir),
         ...refsCache.invalidateWorktree(cwdOrGitDir),
       ]);
+      if (invalidateOptions?.commonDir) {
+        affectedCommonDirs.add(invalidateOptions.commonDir);
+      }
       for (const commonDir of affectedCommonDirs) {
         const watchState = repoWatchStates.get(makeRepoKey(commonDir));
         if (watchState) {

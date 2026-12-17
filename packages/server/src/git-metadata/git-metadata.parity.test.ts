@@ -1475,7 +1475,9 @@ describe("git-metadata parity matrix", () => {
       expect(
         await reader.readRefsSnapshot(repoDir, dirs, { runGit: truncatedRunGit, config: null }),
       ).toBeNull();
-      await expect(readRepoRefsSnapshot(repoDir, truncatedRunGit)).rejects.toThrow(/truncated/i);
+      await expect(readRepoRefsSnapshot({ cwd: repoDir, runGit: truncatedRunGit })).rejects.toThrow(
+        /truncated/i,
+      );
 
       // Subsequent normal read must succeed (nothing truncated was cached).
       const recoveredCfg = await reader.readConfig(repoDir, dirs, { runGit: runGitCommand });

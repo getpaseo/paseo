@@ -25,11 +25,7 @@ function readRefs(
   git: RunGitCommand,
   knownRemotes?: readonly string[],
 ): Promise<RepoRefsSnapshot> {
-  return readRepoRefsSnapshot(
-    cwd,
-    git,
-    knownRemotes !== undefined ? { remotes: knownRemotes } : undefined,
-  );
+  return readRepoRefsSnapshot({ cwd, runGit: git, remotes: knownRemotes });
 }
 function tracked(s: RepoRefsSnapshot, branch: string): string | undefined {
   const upstream = s.upstreams.get(`refs/heads/${branch}`);

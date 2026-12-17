@@ -52,6 +52,7 @@ import {
 } from "../services/forge-cli-command.js";
 import {
   createGitMetadataReader,
+  hasGitConfigFileEnvOverride,
   hasLegacyGitRemotesDir,
   readGitConfigSnapshot,
   readRebaseHeadBranch,
@@ -2719,7 +2720,7 @@ async function readCheckoutRefs(input: {
   if (refsSnapshot !== null) {
     return { refsSnapshot, remotes: undefined };
   }
-  if (!configSnapshot || process.env.GIT_CONFIG !== undefined) {
+  if (!configSnapshot || hasGitConfigFileEnvOverride(process.env)) {
     return { refsSnapshot: undefined, remotes: undefined };
   }
   const commonDir = input.gitCommonDir ?? input.topology?.commonDir;
@@ -3450,7 +3451,6 @@ export async function listCheckoutCommits({
       await resolveRepositoryDefaultBranch(cwd, runGit, {
         refsSnapshot,
         remotes,
-        currentBranch,
       }),
       currentBranch,
     );

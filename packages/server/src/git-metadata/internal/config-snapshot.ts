@@ -1,9 +1,10 @@
 import { readdir } from "node:fs/promises";
 import os from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { Logger } from "pino";
 import { INJECTED_GIT_CONFIG_ENTRIES } from "../../utils/git-repository-discovery.js";
 import type { GitCommandResult, RunGitCommand } from "../../utils/run-git-command.js";
+import { resolveIncludeConfigPath } from "./config-include-parser.js";
 import { ownRetainedString } from "./own-retained-string.js";
 import { READ_ONLY_GIT_ENV } from "./read-only-git-env.js";
 import { sortGitRemoteNames } from "./ref-name.js";
@@ -149,26 +150,6 @@ function recordConfigEntry(
   return { canonicalKey, value: ownedValue };
 }
 
-function resolveGitIncludeTargetPath(
-  includePath: string,
-  baseDir: string,
-  home: string,
-): string | null {
-  if (includePath === "~") {
-    return ownRetainedString(home);
-  }
-  if (includePath.startsWith("~/")) {
-    return ownRetainedString(join(home, includePath.slice(2)));
-  }
-  if (includePath.startsWith("~")) {
-    return null;
-  }
-  if (isAbsolute(includePath)) {
-    return ownRetainedString(includePath);
-  }
-  return ownRetainedString(resolve(baseDir, includePath));
-}
-
 /**
  * Constant `-c` overrides injected by `runGitCommand` (`resolveGitLaunch`) on every Git
  * subprocess. They are identical across every call and worktree, so they do not represent
@@ -223,16 +204,21 @@ function classifyOriginField(
   };
 }
 
+export interface ParseGitConfigListWithOriginOptions {
+  readonly stdout: string;
+  readonly cwd: string;
+  readonly home: string;
+}
+
 /**
  * Parses `git config --list --show-origin -z` output where each record is two NUL-terminated
  * fields (`<origin>\0<key>\n<value>\0` or `<origin>\0<key>\0`). Detaches all retained strings
  * via `ownRetainedString` so multi-hundred-KB `.git/config` stdout buffers are never pinned in V8.
  */
 export function parseGitConfigListWithOriginZ(
-  stdout: string,
-  cwd: string,
-  home: string,
+  input: ParseGitConfigListWithOriginOptions,
 ): ParsedGitConfigWithOrigin {
+  const { stdout, cwd, home } = input;
   const values = new Map<string, string | null>();
   const remotes = new Set<string>();
   const originFiles: string[] = [];
@@ -277,11 +263,7 @@ export function parseGitConfigListWithOriginZ(
     const isIncludePath = canonicalKey === "include.path";
     const isConditionalIncludePath = isConditional && canonicalKey.endsWith(".path");
     if ((isIncludePath || isConditionalIncludePath) && value) {
-      const target = resolveGitIncludeTargetPath(
-        value,
-        originFile ? dirname(originFile) : cwd,
-        home,
-      );
+      const target = resolveIncludeConfigPath(value, originFile ? dirname(originFile) : cwd, home);
       if (target === null) {
         hasUnsupportedInclude = true;
       } else if (isIncludePath) {
@@ -350,7 +332,11 @@ export async function readGitConfigListWithOrigin(
   if (result.truncated) {
     return null;
   }
-  return parseGitConfigListWithOriginZ(result.stdout, options.cwd, options.home);
+  return parseGitConfigListWithOriginZ({
+    stdout: result.stdout,
+    cwd: options.cwd,
+    home: options.home,
+  });
 }
 
 export async function readGitConfigSnapshot(

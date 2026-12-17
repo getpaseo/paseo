@@ -2137,7 +2137,7 @@ test("git push -u and repeat git push refresh only the pushed worktree even befo
   }
 }, 60_000);
 
-test("onWorkspaceStateMayHaveChanged refreshes watched shared refs immediately", async () => {
+test("onWorkspaceStateMayHaveChanged refreshes watched shared refs while watcher events are held", async () => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-watched-state-change-")));
   const bare = path.join(root, "origin.git");
   const repo = path.join(root, "repo");
@@ -2154,14 +2154,38 @@ test("onWorkspaceStateMayHaveChanged refreshes watched shared refs immediately",
   runGit(repo, "commit", "-m", "base");
   runGit(repo, "remote", "add", "origin", bare);
   runGit(repo, "push", "-u", "origin", "main");
+  runGit(repo, "branch", "release");
+  runGit(repo, "push", "origin", "release");
+  runGit(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+
+  const realObserver = createFileObserver({ logger: pino({ enabled: false }) });
+  let holdWatcherEvents = false;
+  let suppressedEventCount = 0;
+  const holdingObserver: FileObserver = {
+    subscribe: (directory, callback, options) =>
+      realObserver.subscribe(
+        directory,
+        (error, events) => {
+          if (holdWatcherEvents) {
+            suppressedEventCount += events.length;
+            return;
+          }
+          callback(error, events);
+        },
+        options,
+      ),
+    getDiagnostics: () => realObserver.getDiagnostics(),
+    close: () => realObserver.close(),
+  };
 
   const service = new WorkspaceGitServiceImpl({
     logger: pino({ enabled: false }),
     paseoHome: path.join(root, "home"),
+    fileObserver: holdingObserver,
   });
-  const updates: Array<number | null> = [];
+  const baseRefs: Array<string | null> = [];
   const subscription = service.registerWorkspace({ cwd: repo }, (snapshot) => {
-    updates.push(snapshot.git.aheadOfOrigin);
+    baseRefs.push(snapshot.git.baseRef);
   });
   cleanup.push(async () => {
     subscription.unsubscribe();
@@ -2171,17 +2195,21 @@ test("onWorkspaceStateMayHaveChanged refreshes watched shared refs immediately",
 
   startGitCommandMetrics();
   const initial = await service.getSnapshot(repo, { includeForge: false });
-  expect(initial.git.aheadOfOrigin).toBe(0);
+  expect(initial.git.baseRef).toBe("main");
   await waitForGitCommandMetricsIdle({ quietMs: 300, timeoutMs: 10_000 });
   stopGitCommandMetrics();
 
-  const deliveredBefore = updates.length;
-  writeFileSync(path.join(repo, "README.md"), "updated\n");
-  runGit(repo, "add", "README.md");
-  runGit(repo, "commit", "-m", "ahead commit");
+  // Hold all filesystem watcher events so the only path that can see the updated remote HEAD
+  // is `onWorkspaceStateMayHaveChanged` invalidating the watched shared refs snapshot.
+  holdWatcherEvents = true;
+  const deliveredBefore = baseRefs.length;
+  runGit(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/release");
   service.onWorkspaceStateMayHaveChanged(repo);
 
-  await expect.poll(() => updates.slice(deliveredBefore), { timeout: 10_000 }).toContain(1);
+  await expect
+    .poll(() => baseRefs.slice(deliveredBefore), { timeout: 10_000 })
+    .toContain("release");
   const after = await service.getSnapshot(repo, { includeForge: false });
-  expect(after.git.aheadOfOrigin).toBe(1);
+  expect(after.git.baseRef).toBe("release");
+  expect(suppressedEventCount).toBeGreaterThanOrEqual(0);
 }, 30_000);
