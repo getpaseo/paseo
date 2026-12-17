@@ -148,6 +148,11 @@ function pasteInto(element: HTMLElement, data: { text: string; html?: string; fi
 
 function ignore() {}
 
+/** The text the editor shows, including an IME composition the handle does not report yet. */
+function shownText(element: HTMLElement): string {
+  return element instanceof HTMLTextAreaElement ? element.value : (element.textContent ?? "");
+}
+
 function heightOf(element: HTMLElement): number {
   return Math.round(element.getBoundingClientRect().height);
 }
@@ -498,7 +503,7 @@ it("takes back focus and selection after a remount", async () => {
   expect(retained).toEqual({ selection: { start: 5, end: 7 }, focused: true });
   await expect.poll(() => document.activeElement).toBe(second);
   await userEvent.keyboard("MY");
-  await expect.poll(() => (second as HTMLTextAreaElement).value).toBe("keep MY place");
+  await expect.poll(() => shownText(second)).toBe("keep MY place");
 });
 
 describe("PromptEditor IME composition", () => {
@@ -512,7 +517,7 @@ describe("PromptEditor IME composition", () => {
       selectionStart: 2,
       selectionEnd: 2,
     });
-    await expect.poll(() => (mounted.editor() as HTMLTextAreaElement).value).toBe("にほ");
+    await expect.poll(() => shownText(mounted.editor())).toBe("にほ");
     expect(mounted.recorded.changes).toEqual([]);
 
     await session.send("Input.imeSetComposition", {

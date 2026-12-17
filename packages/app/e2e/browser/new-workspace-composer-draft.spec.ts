@@ -114,11 +114,10 @@ test.describe("New workspace composer draft", () => {
       await expect(composer).toBeEditable({ timeout: 30_000 });
       await expect(createButton).toBeEnabled({ timeout: 30_000 });
 
-      await typeInComposerAndClickBeforeRender(
-        composer,
-        { text: DRAFT, inserted: DRAFT },
-        createButton,
-      );
+      await typeInComposerAndClickBeforeRender(composer, {
+        edit: { text: DRAFT, inserted: DRAFT },
+        click: createButton,
+      });
 
       await page.waitForURL((url) => url.pathname.includes("/workspace/"), { timeout: 30_000 });
       await openGlobalNewWorkspaceComposer(page);

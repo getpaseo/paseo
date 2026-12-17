@@ -102,20 +102,26 @@ export async function exposeComposerToPage(page: Page): Promise<void> {
   });
 }
 
+/** An edit applied as if typed: the resulting `text`, and what the browser reports as `inserted`. */
+export interface ComposerTypedEdit {
+  text: string;
+  inserted: string;
+  /** Where the caret lands. Defaults to the end of the text. */
+  caret?: number;
+}
+
 /**
- * Replace the composer text and click `element` in the same task, so the click arrives before the
- * app has rendered the edit. `inserted` is the text the browser reports as typed; `caret` places
- * the caret, and the caret otherwise ends after the text.
+ * Replace the composer text and click `click` in the same task, so the click arrives before the
+ * app has rendered the edit.
  */
 export async function typeInComposerAndClickBeforeRender(
   target: ComposerTarget,
-  edit: { text: string; inserted: string; caret?: number },
-  element: Locator,
+  { edit, click }: { edit: ComposerTypedEdit; click: Locator },
 ): Promise<void> {
   const composer = await resolveComposer(target).elementHandle();
   if (!composer) throw new Error("Composer input is not attached");
   try {
-    await element.evaluate(
+    await click.evaluate(
       (clicked, { input, edit: change }) => {
         if (!(input instanceof HTMLTextAreaElement)) {
           throw new Error("Composer input is not a textarea");
@@ -172,8 +178,7 @@ export async function typeInComposerAndPressBeforeRender(
  */
 export async function moveComposerCaretAndPressBeforeRender(
   target: ComposerTarget,
-  offset: number,
-  key: string,
+  { offset, key }: { offset: number; key: string },
 ): Promise<void> {
   await resolveComposer(target).evaluate(
     (element, input) => {

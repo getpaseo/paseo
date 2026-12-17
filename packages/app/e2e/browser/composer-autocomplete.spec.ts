@@ -747,7 +747,7 @@ test.describe("Composer autocomplete", () => {
           .first(),
       ).toBeVisible({ timeout: 30_000 });
 
-      await moveComposerCaretAndPressBeforeRender(page, 0, "Tab");
+      await moveComposerCaretAndPressBeforeRender(page, { offset: 0, key: "Tab" });
 
       await expectComposerText(page, "/tdd");
       expect((await readComposerSelection(page)).start).toBe(0);
@@ -770,11 +770,10 @@ test.describe("Composer autocomplete", () => {
         .first();
       await expect(option).toBeVisible({ timeout: 30_000 });
 
-      await typeInComposerAndClickBeforeRender(
-        page,
-        { text: "/tdd suffix", inserted: "d suffix", caret: 4 },
-        option,
-      );
+      await typeInComposerAndClickBeforeRender(page, {
+        edit: { text: "/tdd suffix", inserted: "d suffix", caret: 4 },
+        click: option,
+      });
 
       await expectComposerText(page, "/tdd suffix");
     } finally {

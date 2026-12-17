@@ -11,7 +11,13 @@ import type { NativeSyntheticEvent, TextInputSelectionChangeEventData } from "re
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { useMeasuredHeight } from "./measured-height.web";
 import { useKeyPress, useResetKey } from "./plain-input";
-import type { PromptEditorHandle, PromptEditorProps, PromptPaste, PromptSnapshot } from "./types";
+import type {
+  PromptEditorHandle,
+  PromptEditorProps,
+  PromptPaste,
+  PromptSelection,
+  PromptSnapshot,
+} from "./types";
 
 // Plain implementation: a react-native-web textarea. It ignores `tokenize` and `renderToken`
 // and cannot measure character offsets.
@@ -93,7 +99,7 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
   }, []);
 
   const replaceText = useCallback(
-    (text: string, selection?: { start: number; end: number }) => {
+    (text: string, selection?: PromptSelection) => {
       measure(text);
       textRef.current = text;
       inputRef.current?.replaceText(text, selection);
