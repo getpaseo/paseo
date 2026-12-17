@@ -114,12 +114,14 @@ export function redactAppDiagnosticReport(report: string, hosts: HostProfile[]):
   }
   return redacted
     .replace(/paseo:\/\/\S+/gi, "paseo://[redacted]")
+    .replace(/\brt-[a-z2-7]{52}\b/g, "rt-[redacted]")
+    .replace(/\b(?:preimage|grant)\.v1\.[^\s"']+/gi, "[redacted]")
     .replace(
-      /([?&](?:password|token|secret|key|publicKey|daemonPublicKeyB64)=)[^&\s"']+/gi,
+      /([?&](?:password|token|secret|key|publicKey|daemonPublicKeyB64|route|routeId|routeSecret)=)[^&\s"']+/gi,
       "$1[redacted]",
     )
     .replace(
-      /((?:password|token|secret|authorization|api[_-]?key|daemonPublicKeyB64|relayKey)\s*[:=]\s*)("[^"]+"|'[^']+'|[^\s,}]+)/gi,
+      /((?:password|token|secret|authorization|api[_-]?key|daemonPublicKeyB64|relayKey|route|routeId|routeSecret|secretB64Url)\s*[:=]\s*)("[^"]+"|'[^']+'|[^\s,}]+)/gi,
       "$1[redacted]",
     );
 }
@@ -135,6 +137,9 @@ function collectSensitiveHostValues(hosts: HostProfile[]): string[] {
       } else if (connection.type === "relay") {
         values.add(connection.relayEndpoint);
         values.add(connection.daemonPublicKeyB64);
+        if (connection.routeId) {
+          values.add(connection.routeId);
+        }
       } else if (connection.type === "directSocket" || connection.type === "directPipe") {
         values.add(connection.path);
       }

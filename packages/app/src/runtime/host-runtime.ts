@@ -732,6 +732,7 @@ function createDefaultDeps(
           endpoint: connection.relayEndpoint,
           useTls: connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
           serverId: host.serverId,
+          ...(connection.routeId ? { routeId: connection.routeId } : {}),
         }),
         e2ee: {
           enabled: true,

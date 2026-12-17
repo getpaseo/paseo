@@ -637,6 +637,18 @@ export interface PluginClientBundleStore {
   load(): Promise<PluginClientBundle[]>;
   replace(bundles: PluginClientBundle[]): Promise<void>;
 }
+function resolveLogServerId(url: string): string | null {
+  let parsedUrl: URL | null = null;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    return null;
+  }
+  const rawServerId = normalizeClientId(parsedUrl.searchParams.get("serverId"));
+  const serverId = rawServerId && rawServerId.startsWith("rt-") ? null : rawServerId;
+  return serverId ?? (parsedUrl.host || null);
+}
+
 /** Endpoint security negotiated on a relay connection. See docs/relay-endpoint-security.md. */
 export type RelaySecurityMode = "legacy" | "protected";
 
@@ -1895,14 +1907,7 @@ export class DaemonClientCore {
     this.logger = config.logger ?? consoleLogger;
     this.relaySecurityFloorValue = config.e2ee?.minimumMode;
     this.logConnectionPath = isRelayClientWebSocketUrl(this.config.url) ? "relay" : "direct";
-    let parsedUrlForLog: URL | null = null;
-    try {
-      parsedUrlForLog = new URL(this.config.url);
-    } catch {
-      parsedUrlForLog = null;
-    }
-    const parsedServerIdForLog = normalizeClientId(parsedUrlForLog?.searchParams.get("serverId"));
-    this.logServerId = parsedServerIdForLog ?? parsedUrlForLog?.host ?? null;
+    this.logServerId = resolveLogServerId(this.config.url);
     const resolvedClientId = normalizeClientId(this.config.clientId);
     if (!resolvedClientId) {
       throw new Error("Daemon client requires a non-empty clientId");

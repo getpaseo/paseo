@@ -1,9 +1,16 @@
 /**
  * Zero-Zod wire parser for relay-only pairing offers.
  *
- * `serverId` is a stable daemon identifier scoped to `PASEO_HOME`, and is also
- * used as the relay session identifier.
+ * `serverId` is a stable daemon identifier scoped to `PASEO_HOME`. On legacy
+ * v: 2 offers it is also the relay rendezvous slot; v: 3 offers carry a
+ * separate rotatable `relay.routeId` (`rt-<52 base32lower>`).
  */
+export const RELAY_ROUTE_ID_PATTERN = /^rt-[a-z2-7]{52}$/;
+
+export function isRelayPreimageRouteId(value: string): boolean {
+  return RELAY_ROUTE_ID_PATTERN.test(value);
+}
+
 export interface ConnectionOfferV2 {
   v: 2;
   serverId: string;
@@ -17,7 +24,28 @@ export interface ConnectionOfferV2 {
   minimumSecurityMode?: "protected";
 }
 
-export type ConnectionOffer = ConnectionOfferV2;
+export interface ConnectionOfferV3 {
+  v: 3;
+  serverId: string;
+  daemonPublicKeyB64: string;
+  relay: {
+    endpoint: string;
+    useTls?: boolean;
+    routeId: string;
+  };
+  minimumSecurityMode?: "protected";
+}
+
+export type ConnectionOffer = ConnectionOfferV2 | ConnectionOfferV3;
+
+function encodeUtf8ToBase64Url(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 1) {
+    binary += String.fromCharCode(bytes[index]!);
+  }
+  return globalThis.btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
 
 function decodeBase64UrlToUtf8(input: string): string {
   const base64 = input.replace(/-/g, "+").replace(/_/g, "/");
@@ -43,21 +71,10 @@ function extractOfferFragmentEncoded(input: string): string | null {
   return encoded.length > 0 ? encoded : null;
 }
 
-export function parseConnectionOffer(payload: unknown): ConnectionOffer {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new Error("Invalid connection offer payload");
-  }
-  const record = payload as Record<string, unknown>;
-  if (record.v !== 2) {
-    throw new Error("Unsupported connection offer version");
-  }
-  if (typeof record.serverId !== "string" || record.serverId.length === 0) {
-    throw new Error("Invalid connection offer serverId");
-  }
-  if (typeof record.daemonPublicKeyB64 !== "string" || record.daemonPublicKeyB64.length === 0) {
-    throw new Error("Invalid connection offer daemonPublicKeyB64");
-  }
-  const relay = record.relay;
+function parseConnectionOfferRelay(
+  relay: unknown,
+  requireRouteId: boolean,
+): { endpoint: string; useTls?: boolean; routeId?: string } {
   if (!relay || typeof relay !== "object" || Array.isArray(relay)) {
     throw new Error("Invalid connection offer relay");
   }
@@ -68,21 +85,62 @@ export function parseConnectionOffer(payload: unknown): ConnectionOffer {
   if (relayRecord.useTls !== undefined && typeof relayRecord.useTls !== "boolean") {
     throw new Error("Invalid connection offer relay useTls");
   }
+  const base = {
+    endpoint: relayRecord.endpoint,
+    ...(relayRecord.useTls !== undefined ? { useTls: relayRecord.useTls } : {}),
+  };
+  if (!requireRouteId) {
+    return base;
+  }
+  if (typeof relayRecord.routeId !== "string" || !isRelayPreimageRouteId(relayRecord.routeId)) {
+    throw new Error("Invalid connection offer relay routeId");
+  }
+  return { ...base, routeId: relayRecord.routeId };
+}
+
+export function parseConnectionOffer(payload: unknown): ConnectionOffer {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error("Invalid connection offer payload");
+  }
+  const record = payload as Record<string, unknown>;
+  if (record.v !== 2 && record.v !== 3) {
+    throw new Error("Unsupported connection offer version");
+  }
+  if (typeof record.serverId !== "string" || record.serverId.length === 0) {
+    throw new Error("Invalid connection offer serverId");
+  }
+  if (typeof record.daemonPublicKeyB64 !== "string" || record.daemonPublicKeyB64.length === 0) {
+    throw new Error("Invalid connection offer daemonPublicKeyB64");
+  }
   if (record.minimumSecurityMode !== undefined && record.minimumSecurityMode !== "protected") {
     throw new Error("Invalid connection offer minimumSecurityMode");
   }
+  const minimumSecurity: { minimumSecurityMode?: "protected" } =
+    record.minimumSecurityMode === "protected" ? { minimumSecurityMode: "protected" } : {};
+  const relay = parseConnectionOfferRelay(record.relay, record.v === 3);
+
+  if (record.v === 3) {
+    return {
+      v: 3,
+      serverId: record.serverId,
+      daemonPublicKeyB64: record.daemonPublicKeyB64,
+      relay: relay as ConnectionOfferV3["relay"],
+      ...minimumSecurity,
+    };
+  }
+
   return {
     v: 2,
     serverId: record.serverId,
     daemonPublicKeyB64: record.daemonPublicKeyB64,
-    relay: {
-      endpoint: relayRecord.endpoint,
-      ...(relayRecord.useTls !== undefined ? { useTls: relayRecord.useTls } : {}),
-    },
-    ...(record.minimumSecurityMode !== undefined
-      ? { minimumSecurityMode: record.minimumSecurityMode }
-      : {}),
+    relay,
+    ...minimumSecurity,
   };
+}
+
+export function encodeConnectionOffer(offer: ConnectionOffer): string {
+  const normalized = parseConnectionOffer(offer);
+  return encodeUtf8ToBase64Url(JSON.stringify(normalized));
 }
 
 /**
