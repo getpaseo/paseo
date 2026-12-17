@@ -4,6 +4,7 @@ import { createHostChannelTransport } from "@getpaseo/client/node";
 import { createLeanHostClient, type DaemonClientCore } from "@getpaseo/client/node/lean";
 import { buildAgentDeepLink } from "@getpaseo/protocol/agent-deep-link";
 import { isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
 import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
@@ -133,7 +134,7 @@ export function safeInboxText(value: unknown, fallback: string): string {
       "$1[redacted]",
     )
     .replace(
-      /((?:api[_-]?key|password|secret|token)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
+      /(["']?(?:api[_-]?key|password|secret|token)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}]+)/gi,
       "$1[redacted]",
     )
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, "$1[redacted]@");
@@ -378,7 +379,7 @@ function selectTargets(
   return { selected, unavailable };
 }
 
-async function connectRoutedHost(
+export async function connectRoutedHost(
   origin: DaemonClientCore,
   target: HostTarget,
 ): Promise<InboxClient> {
@@ -387,6 +388,11 @@ async function connectRoutedHost(
     clientId: scopeId,
     clientType: "cli",
     appVersion: resolveCliVersion(),
+    capabilities: {
+      // COMPAT(projectlessWorkspaces): added in v0.22.0, remove after 2027-06-10.
+      // Match the direct CLI connection so routed reads include projectless owner-action items.
+      [CLIENT_CAPS.projectlessWorkspaces]: true,
+    },
     reconnect: { enabled: false },
     transportFactory: createHostChannelTransport(origin, target.serverId, scopeId, null),
   });

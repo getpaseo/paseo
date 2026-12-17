@@ -1,7 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import type { AgentSnapshotPayload, WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
-import { listInbox, safeInboxText } from "./inbox.js";
+import { connectRoutedHost, inboxItemsForAgent, listInbox, safeInboxText } from "./inbox.js";
+
+const createLeanHostClientMock = vi.hoisted(() => vi.fn());
+
+vi.mock("@getpaseo/client/node/lean", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@getpaseo/client/node/lean")>()),
+  createLeanHostClient: createLeanHostClientMock,
+}));
 
 const daemonTarget = { kind: "endpoint", host: "localhost:6767" } as const;
 
@@ -67,6 +75,75 @@ function fakeClient(input: {
 }
 
 describe("paseo inbox", () => {
+  it.each([
+    {
+      description: 'Approve {"password":"synthetic-password"}',
+      secret: "synthetic-password",
+      expected: 'Approve {"password":[redacted]}',
+    },
+    {
+      description: 'Approve {"token": "synthetic-token"}',
+      secret: "synthetic-token",
+      expected: 'Approve {"token": [redacted]}',
+    },
+    {
+      description: 'Approve {"api_key" : "synthetic-api-key"}',
+      secret: "synthetic-api-key",
+      expected: 'Approve {"api_key" : [redacted]}',
+    },
+  ])(
+    "redacts quoted JSON credential keys in approval summaries",
+    ({ description, secret, expected }) => {
+      const [item] = inboxItemsForAgent(
+        {
+          serverId: "srv-self",
+          label: "Self",
+          registrationId: null,
+          status: "self",
+        },
+        entry(
+          agent("approval", {
+            pendingPermissions: [
+              {
+                id: "request-approval",
+                provider: "omp",
+                name: "Bash",
+                kind: "approval",
+                description,
+              },
+            ],
+          }),
+        ),
+      );
+
+      expect(item?.summary).toBe(expected);
+      expect(item?.summary).not.toContain(secret);
+    },
+  );
+
+  it("advertises projectless-workspace support to routed inbox hosts", async () => {
+    const routedClient = {
+      connect: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+    };
+    createLeanHostClientMock.mockReturnValueOnce(routedClient);
+
+    const connected = await connectRoutedHost({} as never, {
+      serverId: "srv-remote",
+      label: "Remote",
+      registrationId: "hst-remote",
+      status: "online",
+    });
+
+    expect(connected).toBe(routedClient);
+    expect(createLeanHostClientMock).toHaveBeenCalledWith(
+      "localhost:1",
+      expect.objectContaining({
+        capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
+      }),
+    );
+  });
+
   it("derives pending and historical items from every agent page without exposing secrets", async () => {
     const client = fakeClient({
       agentPages: [
