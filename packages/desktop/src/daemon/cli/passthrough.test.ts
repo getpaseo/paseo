@@ -107,6 +107,16 @@ describe("passthrough CLI", () => {
     ).toBeNull();
   });
 
+  it("strips launcher switches that trail the command", () => {
+    expect(
+      parsePassthroughCliArgs({
+        argv: ["/usr/bin/Paseo", "daemon", "start", "--no-sandbox"],
+        isDefaultApp: false,
+        forceCli: false,
+      }),
+    ).toEqual(["daemon", "start"]);
+  });
+
   it("preserves CLI flags for direct app invocations", () => {
     expect(
       parsePassthroughCliArgs({

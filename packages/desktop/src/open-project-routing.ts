@@ -1,6 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
-import { getRawLaunchArgs } from "./desktop-launch-args.js";
+import { getDesktopLaunchArgs } from "./desktop-launch-args.js";
 
 function isExistingDirectoryAbsolutePath(candidate: string): boolean {
   if (!path.isAbsolute(candidate) || !existsSync(candidate)) {
@@ -22,7 +22,7 @@ export function parseOpenProjectPathFromArgv(input: {
   argv: string[];
   isDefaultApp: boolean;
 }): string | null {
-  const args = getRawLaunchArgs(input);
+  const args = getDesktopLaunchArgs(input);
   const projectPath = args.at(-1);
   const switches = args.slice(0, -1);
   if (!projectPath || !switches.every((arg) => arg.startsWith("-"))) {

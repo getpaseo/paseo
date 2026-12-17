@@ -136,4 +136,20 @@ describe("open-project-routing", () => {
       }),
     ).toBe(projectPath);
   });
+
+  it("opens a project when launch-only switches follow the selector", () => {
+    const projectPath = mkdtempSync(path.join(tmpdir(), "paseo-open-project-"));
+    try {
+      for (const selector of [[], ["--open-project"]]) {
+        expect(
+          parseOpenProjectPathFromArgv({
+            argv: ["/usr/bin/Paseo", ...selector, projectPath, "--no-sandbox"],
+            isDefaultApp: false,
+          }),
+        ).toBe(projectPath);
+      }
+    } finally {
+      rmSync(projectPath, { recursive: true, force: true });
+    }
+  });
 });
