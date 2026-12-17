@@ -1,4 +1,5 @@
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
+import { isSnapshotHydrated } from "./session/workspace-git-observer/active-workspace-policy.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2606,7 +2607,6 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     const service = createService({
       subscribe,
       getPullRequestStatus,
-      releaseGraceMs: 90_000,
     });
     const runtimeStore = createWorkspaceRuntimeStore();
     service.onSnapshotUpdated((snapshot) => runtimeStore.set(snapshot));
@@ -2700,6 +2700,38 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     await Promise.all(inflight);
 
     sub.unsubscribe();
+    await service.dispose();
+  });
+
+  test("retained Git-only snapshots stay marked unhydrated for hosted repos and do not short-circuit background includeForge reads", async () => {
+    const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+    const service = createService({
+      getPullRequestStatus,
+    });
+    const runtimeStore = createWorkspaceRuntimeStore();
+    service.onSnapshotUpdated((snapshot) => runtimeStore.set(snapshot));
+
+    // Initial Git-only read on a hosted GitHub repo seeds forge identity ("github") while leaving forge unhydrated.
+    await service.getGitSnapshot(REPO_CWD);
+    expect(runtimeStore.get(REPO_CWD)?.forge.forge).toBe("github");
+    expect(isSnapshotHydrated(runtimeStore.get(REPO_CWD))).toBe(false);
+    expect(getPullRequestStatus).not.toHaveBeenCalled();
+
+    // Let the orphan target release into retainedSnapshots after the default 90s release grace.
+    await vi.advanceTimersByTimeAsync(90_000);
+    await flushPromises();
+    expect(service.getMetrics().workspaceTargetCount).toBe(0);
+
+    // Subsequent background includeForge hydration must wait for real Forge loading instead of returning the retained Git-only snapshot.
+    const hydrated = await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      priority: "background",
+      reason: "ambient-hydration",
+    });
+    expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
+    expect(hydrated.forge.pullRequest?.url).toBe("https://github.com/acme/repo/pull/123");
+    expect(isSnapshotHydrated(hydrated)).toBe(true);
+
     await service.dispose();
   });
 });

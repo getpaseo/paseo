@@ -21,6 +21,7 @@ import {
   planWorkspaceObservation,
   type ActiveWorkspaceCandidate,
 } from "./active-workspace-policy.js";
+import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import { createWorkspaceDemandTracker } from "./workspace-demand-tracker.js";
 import type {
   WorkspaceGitObserverMetrics,
@@ -48,6 +49,12 @@ export interface AgentObservationStateEvent {
   pendingPermissionCount: number;
   requiresAttention: boolean;
   attentionReason: Parameters<typeof deriveAgentStateBucket>[0]["attentionReason"];
+}
+
+interface ReconcileCandidate extends ActiveWorkspaceCandidate {
+  hasSubscriptionDescriptor: boolean;
+  descriptorMissingGitRuntime: boolean;
+  descriptorMissingGithubRuntime: boolean;
 }
 
 export interface WorkspaceObservationCoordinatorDeps {
@@ -131,7 +138,10 @@ export function createWorkspaceObservationCoordinator(
 
   const lastAgentObservationKeyById = new Map<string, string>();
   const lastPendingChecksByCwd = new Map<string, boolean>();
+  // Tracks cwds that completed or failed an ambient one-shot attempt in this session.
+  // Failed attempts stay single-attempt until the workspace is demanded, runs, or is removed.
   const completedOneShotCwds = new Set<string>();
+  const emittedSharedSnapshotByCwd = new Map<string, WorkspaceGitRuntimeSnapshot>();
   let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
   let reconcileInFlight: Promise<void> | null = null;
   let reconcilePending = false;
@@ -145,6 +155,7 @@ export function createWorkspaceObservationCoordinator(
         return;
       }
       completedOneShotCwds.add(cwd);
+      emittedSharedSnapshotByCwd.set(cwd, snapshot);
       try {
         await deps.onOneShotSnapshot(cwd, snapshot);
       } catch (error) {
@@ -231,8 +242,8 @@ export function createWorkspaceObservationCoordinator(
     return { demandedWorkspaceIds, demandedCwds };
   }
 
-  async function buildCandidates(): Promise<ActiveWorkspaceCandidate[]> {
-    const candidatesById = new Map<string, ActiveWorkspaceCandidate>();
+  async function buildCandidates(): Promise<ReconcileCandidate[]> {
+    const candidatesById = new Map<string, ReconcileCandidate>();
     for (const workspace of deps.listSubscriptionDescriptors()) {
       if (!workspace.workspaceDirectory) {
         continue;
@@ -288,6 +299,81 @@ export function createWorkspaceObservationCoordinator(
     return Array.from(candidatesById.values());
   }
 
+  function pruneInactiveCwdTracking(candidates: readonly ReconcileCandidate[]): void {
+    // Prune per-cwd hydration tracking when no active workspace still points at a directory,
+    // so a newly created workspace reusing a removed workspace's path hydrates cleanly.
+    const activeCwds = new Set(
+      candidates.map((candidate) => resolve(candidate.workspaceDirectory)),
+    );
+    for (const cwd of Array.from(completedOneShotCwds)) {
+      if (!activeCwds.has(cwd)) {
+        completedOneShotCwds.delete(cwd);
+      }
+    }
+    for (const cwd of Array.from(emittedSharedSnapshotByCwd.keys())) {
+      if (!activeCwds.has(cwd)) {
+        emittedSharedSnapshotByCwd.delete(cwd);
+      }
+    }
+  }
+
+  function shouldEmitSharedSnapshot(
+    candidate: ReconcileCandidate,
+    runtimeSnapshot: WorkspaceGitRuntimeSnapshot,
+  ): boolean {
+    if (candidate.descriptorMissingGitRuntime) {
+      return true;
+    }
+    if (!candidate.descriptorMissingGithubRuntime) {
+      return false;
+    }
+    return Boolean(
+      runtimeSnapshot.git.isGit &&
+      runtimeSnapshot.git.currentBranch &&
+      runtimeSnapshot.git.remoteUrl &&
+      parseGitRemoteLocation(runtimeSnapshot.git.remoteUrl)?.host,
+    );
+  }
+
+  function emitSharedHydratedSnapshots(
+    candidates: readonly ReconcileCandidate[],
+    excludedCwds: ReadonlySet<string>,
+  ): void {
+    // If another session hydrated a shared runtime snapshot after this session bootstrapped
+    // without Git/Forge data, push the cached snapshot to this session without re-running Git.
+    const emittedThisPass = new Set<string>();
+    for (const candidate of candidates) {
+      if (
+        candidate.background ||
+        candidate.workspaceKind === "directory" ||
+        !candidate.hasSubscriptionDescriptor
+      ) {
+        continue;
+      }
+      const resolvedCwd = resolve(candidate.workspaceDirectory);
+      if (excludedCwds.has(resolvedCwd) || emittedThisPass.has(resolvedCwd)) {
+        continue;
+      }
+      const runtimeSnapshot = deps.getRuntimeSnapshot(resolvedCwd);
+      if (
+        !runtimeSnapshot ||
+        !isSnapshotHydrated(runtimeSnapshot) ||
+        emittedSharedSnapshotByCwd.get(resolvedCwd) === runtimeSnapshot ||
+        !shouldEmitSharedSnapshot(candidate, runtimeSnapshot)
+      ) {
+        continue;
+      }
+      emittedThisPass.add(resolvedCwd);
+      emittedSharedSnapshotByCwd.set(resolvedCwd, runtimeSnapshot);
+      void Promise.resolve(deps.onOneShotSnapshot(resolvedCwd, runtimeSnapshot)).catch((error) => {
+        deps.logger.warn(
+          { err: error, cwd: resolvedCwd },
+          "Failed to emit workspace update for shared hydrated snapshot",
+        );
+      });
+    }
+  }
+
   async function runReconcilePass(): Promise<void> {
     if (disposed) {
       return;
@@ -295,6 +381,7 @@ export function createWorkspaceObservationCoordinator(
     if (!hasObservationInterest()) {
       refreshQueue.clear();
       lastPendingChecksByCwd.clear();
+      emittedSharedSnapshotByCwd.clear();
       deps.observer.reconcileObservers([]);
       return;
     }
@@ -309,6 +396,8 @@ export function createWorkspaceObservationCoordinator(
       return;
     }
 
+    pruneInactiveCwdTracking(candidates);
+
     const plan = planWorkspaceObservation({
       candidates,
       demandedWorkspaceIds,
@@ -322,6 +411,7 @@ export function createWorkspaceObservationCoordinator(
       if (candidate.workspaceKind !== "directory") {
         nextLiveGitCwds.add(resolvedCwd);
         completedOneShotCwds.delete(resolvedCwd);
+        emittedSharedSnapshotByCwd.delete(resolvedCwd);
         lastPendingChecksByCwd.set(resolvedCwd, candidate.hasPendingChecks === true);
       }
     }
@@ -333,7 +423,11 @@ export function createWorkspaceObservationCoordinator(
 
     deps.observer.reconcileObservers(plan.liveWatch);
     if (deps.hasWorkspaceSubscriptions()) {
-      refreshQueue.sync(plan.oneShotRefresh.map((candidate) => candidate.workspaceDirectory));
+      const oneShotCwds = plan.oneShotRefresh.map((candidate) =>
+        resolve(candidate.workspaceDirectory),
+      );
+      refreshQueue.sync(oneShotCwds);
+      emitSharedHydratedSnapshots(candidates, new Set([...nextLiveGitCwds, ...oneShotCwds]));
     } else {
       refreshQueue.clear();
     }
@@ -524,6 +618,7 @@ export function createWorkspaceObservationCoordinator(
       lastAgentObservationKeyById.clear();
       lastPendingChecksByCwd.clear();
       completedOneShotCwds.clear();
+      emittedSharedSnapshotByCwd.clear();
       demandTracker.dispose();
       deps.observer.dispose();
     },
@@ -568,9 +663,11 @@ function workspaceObservationInputsChanged(
 }
 
 function mergeSubscriptionDescriptor(
-  candidatesById: Map<string, ActiveWorkspaceCandidate>,
+  candidatesById: Map<string, ReconcileCandidate>,
   workspace: WorkspaceDescriptorPayload,
 ): void {
+  const missingGitRuntime = workspace.gitRuntime == null;
+  const missingGithubRuntime = workspace.githubRuntime == null;
   const existing = candidatesById.get(workspace.id);
   if (!existing) {
     candidatesById.set(workspace.id, {
@@ -586,13 +683,20 @@ function mergeSubscriptionDescriptor(
       statusEnteredAt: workspace.statusEnteredAt ?? null,
       updatedAt: workspace.updatedAt ?? null,
       createdAt: workspace.createdAt ?? null,
+      hasSubscriptionDescriptor: true,
+      descriptorMissingGitRuntime: missingGitRuntime,
+      descriptorMissingGithubRuntime: missingGithubRuntime,
     });
     return;
   }
-  mergeCandidateStatus(existing, workspace.status);
-  if (workspace.status === "running") {
-    existing.hasRunningActivity = true;
+  existing.hasSubscriptionDescriptor = true;
+  if (missingGitRuntime) {
+    existing.descriptorMissingGitRuntime = true;
   }
+  if (missingGithubRuntime) {
+    existing.descriptorMissingGithubRuntime = true;
+  }
+  mergeCandidateStatus(existing, workspace.status);
   existing.lastUserMessageAt = maxValidIsoTimestamp(
     existing.lastUserMessageAt,
     workspace.lastUserMessageAt,
@@ -607,12 +711,17 @@ function mergeSubscriptionDescriptor(
 }
 
 function mergePersistedTarget(
-  candidatesById: Map<string, ActiveWorkspaceCandidate>,
+  candidatesById: Map<string, ReconcileCandidate>,
   target: WorkspaceObservationTarget,
 ): void {
   const existing = candidatesById.get(target.id);
   if (!existing) {
-    candidatesById.set(target.id, { ...target });
+    candidatesById.set(target.id, {
+      ...target,
+      hasSubscriptionDescriptor: false,
+      descriptorMissingGitRuntime: false,
+      descriptorMissingGithubRuntime: false,
+    });
     return;
   }
   if (!existing.updatedAt) {
@@ -633,6 +742,9 @@ function mergeCandidateStatus(
 ): void {
   if (!nextStatus) {
     return;
+  }
+  if (nextStatus === "running") {
+    candidate.hasRunningActivity = true;
   }
   if (
     candidate.status === undefined ||

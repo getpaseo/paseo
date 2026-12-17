@@ -43,6 +43,7 @@ function makeCandidate(
 function makeSnapshot(
   overrides?: Partial<{
     isGit: boolean;
+    currentBranch: string | null;
     remoteUrl: string | null;
     forge: Partial<WorkspaceGitRuntimeSnapshot["forge"]>;
   }>,
@@ -54,7 +55,8 @@ function makeSnapshot(
       repoRoot: resolve("/repo/worktrees/ws"),
       mainRepoRoot: null,
       worktreeRelativeCwd: null,
-      currentBranch: "feature",
+      currentBranch:
+        overrides && "currentBranch" in overrides ? (overrides.currentBranch ?? null) : "feature",
       remoteUrl:
         overrides && "remoteUrl" in overrides
           ? (overrides.remoteUrl ?? null)
@@ -398,11 +400,57 @@ describe("snapshot policy predicates", () => {
         }),
       ),
     ).toBe(false);
+    // Closed and merged PRs never hold live observation even if an abandoned check stayed pending.
+    expect(
+      hasPendingPullRequestChecks(
+        makeSnapshot({
+          forge: {
+            pullRequest: {
+              url: "https://github.com/acme/repo/pull/2",
+              title: "Merged PR",
+              state: "merged",
+              baseRefName: "main",
+              headRefName: "feature",
+              isMerged: true,
+              checksStatus: "pending",
+              checks: [{ name: "ci", status: "pending" }],
+            },
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      hasPendingPullRequestChecks(
+        makeSnapshot({
+          forge: {
+            pullRequest: {
+              url: "https://github.com/acme/repo/pull/3",
+              title: "Closed PR",
+              state: "closed",
+              baseRefName: "main",
+              headRefName: "feature",
+              isMerged: false,
+              checksStatus: "pending",
+              checks: [{ name: "ci", status: "pending" }],
+            },
+          },
+        }),
+      ),
+    ).toBe(false);
   });
 
   test("isSnapshotHydrated distinguishes cold/git-only snapshots from forge-hydrated and non-remote snapshots", () => {
     expect(isSnapshotHydrated(null)).toBe(false);
     expect(isSnapshotHydrated(makeSnapshot({ isGit: false, remoteUrl: null }))).toBe(true);
+    expect(
+      isSnapshotHydrated(
+        makeSnapshot({
+          currentBranch: null,
+          remoteUrl: "https://github.com/acme/repo.git",
+          forge: { forge: "github", featuresEnabled: false, authState: "no_remote" },
+        }),
+      ),
+    ).toBe(true);
     expect(
       isSnapshotHydrated(
         makeSnapshot({
@@ -419,12 +467,21 @@ describe("snapshot policy predicates", () => {
         }),
       ),
     ).toBe(true);
-    // Git-only snapshot with a GitHub remote has NOT hydrated forge yet.
+    // Git-only snapshot with a GitHub remote has NOT hydrated forge yet — even when sync
+    // remote resolution pre-populated `forge: "github"` on the `no_remote` placeholder.
     expect(
       isSnapshotHydrated(
         makeSnapshot({
           remoteUrl: "https://github.com/acme/repo.git",
           forge: { forge: undefined, featuresEnabled: false, authState: "no_remote" },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isSnapshotHydrated(
+        makeSnapshot({
+          remoteUrl: "https://github.com/acme/repo.git",
+          forge: { forge: "github", featuresEnabled: false, authState: "no_remote" },
         }),
       ),
     ).toBe(false);

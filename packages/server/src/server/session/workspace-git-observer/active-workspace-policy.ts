@@ -30,7 +30,12 @@ export interface ActiveWorkspaceCandidate extends WorkspaceObservationPriorityIn
   hasRunningActivity?: boolean;
   /** True when the workspace's latest known runtime snapshot reports pending CI checks. */
   hasPendingChecks?: boolean;
-  /** True when the workspace already has an authoritative hydrated snapshot (or attempted one). */
+  /**
+   * True when the workspace already has an authoritative hydrated snapshot, or has already
+   * attempted ambient hydration in this session. Failed ambient attempts are intentionally not
+   * retried on a background timer to avoid retry loops on broken/missing directories; focusing,
+   * demanding, or running an agent in the workspace retries immediately.
+   */
   hasHydratedSnapshot?: boolean;
 }
 
@@ -63,16 +68,19 @@ const ATTENTION_REFRESH_BUCKETS: ReadonlySet<WorkspaceStateBucket> = new Set([
   "attention",
 ]);
 
+export type PullRequestChecksObservation = Pick<
+  NonNullable<WorkspaceGitRuntimeSnapshot["forge"]["pullRequest"]>,
+  "state" | "isMerged" | "checksStatus" | "checks"
+>;
+
+/**
+ * Returns true when an open pull request reports pending CI checks.
+ * Closed and merged PRs never hold live observation even if an abandoned check stayed pending.
+ */
 export function hasPendingChecksInPullRequest(
-  pullRequest:
-    | {
-        checksStatus?: string;
-        checks?: ReadonlyArray<{ status?: string }>;
-      }
-    | null
-    | undefined,
+  pullRequest: PullRequestChecksObservation | null | undefined,
 ): boolean {
-  if (!pullRequest) {
+  if (!pullRequest || pullRequest.isMerged || pullRequest.state.toLowerCase() !== "open") {
     return false;
   }
   if (pullRequest.checksStatus === "pending") {
@@ -89,9 +97,10 @@ export function hasPendingPullRequestChecks(
 
 /**
  * Returns true when `snapshot` already satisfies one-shot Git + Forge sidebar hydration.
- * Non-Git directories, repositories without a remote, and local filesystem remotes have no
- * forge to query. Repositories with a hosted remote require Forge hydration (not just a
- * Git-only placeholder with `authState: "no_remote"` and no resolved `forge`).
+ * Non-Git directories, detached HEADs, repositories without a remote, and local filesystem
+ * remotes have no forge PR lookup to run. Repositories with a hosted remote require Forge
+ * hydration (`authState !== "no_remote"`, since Git-only refreshes can seed `forge` from sync
+ * remote resolution while leaving `authState: "no_remote"` until Forge actually loads).
  */
 export function isSnapshotHydrated(
   snapshot: WorkspaceGitRuntimeSnapshot | null | undefined,
@@ -99,13 +108,13 @@ export function isSnapshotHydrated(
   if (!snapshot) {
     return false;
   }
-  if (!snapshot.git.isGit || !snapshot.git.remoteUrl) {
+  if (!snapshot.git.isGit || !snapshot.git.currentBranch || !snapshot.git.remoteUrl) {
     return true;
   }
   if (!parseGitRemoteLocation(snapshot.git.remoteUrl)?.host) {
     return true;
   }
-  return snapshot.forge.forge !== undefined || snapshot.forge.authState !== "no_remote";
+  return snapshot.forge.authState !== "no_remote";
 }
 
 function isCandidateDemanded(
@@ -236,6 +245,8 @@ export function planWorkspaceObservation(
       continue;
     }
 
+    // Open-PR pending CI stays uncapped without an artificial TTL in Step 1 so live CI updates
+    // are never dropped mid-build; follow-up work splits PR polling off working-tree watchers.
     if (candidate.hasPendingChecks) {
       pendingChecks.push(candidate);
       if (candidate.workspaceKind !== "directory") {

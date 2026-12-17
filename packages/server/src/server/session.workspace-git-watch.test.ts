@@ -323,24 +323,47 @@ function createSessionForWorkspaceGitWatchTests(options?: {
     getDaemonTcpPort: () => 6767,
   });
 
-  asInternals<SessionInternals>(session).listAgentPayloads = async () =>
-    Array.from(options?.liveAgents?.values() ?? []).map(
-      (agent) =>
-        ({
-          id: agent.id,
-          provider: "claude",
-          cwd: agent.cwd,
-          workspaceId: agent.workspaceId,
-          status: agent.lifecycle,
-          pendingPermissions: Array.from(agent.pendingPermissions?.values() ?? []),
-          requiresAttention: agent.attention?.requiresAttention === true,
-          attentionReason: agent.attention?.reason ?? null,
-          updatedAt: (agent.updatedAt ?? new Date()).toISOString(),
-          lastUserMessageAt: agent.lastUserMessageAt?.toISOString() ?? null,
-          archivedAt: null,
-          background: agent.background === true,
-        }) as unknown as AgentSnapshotPayload,
-    );
+  asInternals<SessionInternals>(session).listAgentPayloads = async (): Promise<
+    AgentSnapshotPayload[]
+  > =>
+    Array.from(options?.liveAgents?.values() ?? []).map((agent) => {
+      const timestamp = (agent.updatedAt ?? new Date()).toISOString();
+      const attentionReason =
+        agent.attention?.reason === "finished" ||
+        agent.attention?.reason === "error" ||
+        agent.attention?.reason === "permission"
+          ? agent.attention.reason
+          : null;
+      return {
+        id: agent.id,
+        provider: "claude",
+        cwd: agent.cwd,
+        workspaceId: agent.workspaceId,
+        model: null,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        lastUserMessageAt: agent.lastUserMessageAt?.toISOString() ?? null,
+        status: agent.lifecycle as AgentSnapshotPayload["status"],
+        capabilities: {
+          supportsStreaming: true,
+          supportsSessionPersistence: true,
+          supportsDynamicModes: false,
+          supportsMcpServers: false,
+          supportsReasoningStream: false,
+          supportsToolInvocations: true,
+        },
+        currentModeId: null,
+        availableModes: [],
+        pendingPermissions: [],
+        persistence: null,
+        title: null,
+        labels: {},
+        requiresAttention: agent.attention?.requiresAttention === true,
+        attentionReason,
+        archivedAt: null,
+        background: agent.background === true,
+      };
+    });
 
   return {
     session,

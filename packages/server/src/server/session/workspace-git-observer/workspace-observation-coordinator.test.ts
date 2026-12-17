@@ -709,4 +709,51 @@ describe("createWorkspaceObservationCoordinator", () => {
       h.coordinator.dispose();
     }
   });
+
+  test("prunes completed hydration markers when a workspace is removed so a re-added workspace at the same cwd hydrates", async () => {
+    const reusedCwd = resolve("/repo/reused-cwd");
+    const h = createHarness({
+      descriptors: [makeDescriptor("ws-old", reusedCwd)],
+    });
+
+    try {
+      await h.coordinator.reconcileNow();
+      await vi.waitFor(() => expect(h.refreshedCwds).toEqual([reusedCwd]));
+
+      // Remove the workspace and clear the shared runtime store (matching bootstrap.ts).
+      h.setDescriptors([]);
+      h.runtimeStore.remove(reusedCwd);
+      await h.coordinator.reconcileNow();
+
+      // Re-add a new workspace at the same directory -> must hydrate cleanly.
+      h.setDescriptors([makeDescriptor("ws-new", reusedCwd)]);
+      await h.coordinator.reconcileNow();
+      await vi.waitFor(() => expect(h.refreshedCwds).toEqual([reusedCwd, reusedCwd]));
+    } finally {
+      h.coordinator.dispose();
+    }
+  });
+
+  test("emits an already-hydrated shared runtime snapshot to a session whose bootstrap descriptor lacked Git/Forge data without re-running getSnapshot", async () => {
+    const sharedCwd = resolve("/repo/shared-hydrated");
+    const h = createHarness({
+      descriptors: [makeDescriptor("ws-shared", sharedCwd)],
+    });
+
+    // Simulate another session hydrating the shared runtime store before this session reconciles.
+    h.runtimeStore.set(makeSnapshot(sharedCwd));
+
+    try {
+      await h.coordinator.reconcileNow();
+      await vi.waitFor(() => expect(h.emittedOneShotCwds).toEqual([sharedCwd]));
+      // Zero duplicate getSnapshot calls because the shared store already had the hydrated snapshot.
+      expect(h.refreshedCwds).toEqual([]);
+
+      // Subsequent reconciles do not re-emit the same shared snapshot repeatedly.
+      await h.coordinator.reconcileNow();
+      expect(h.emittedOneShotCwds).toEqual([sharedCwd]);
+    } finally {
+      h.coordinator.dispose();
+    }
+  });
 });

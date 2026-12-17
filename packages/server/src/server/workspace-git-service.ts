@@ -738,6 +738,7 @@ interface RetainedWorkspaceSnapshot {
   generation: number;
   snapshot: WorkspaceGitRuntimeSnapshot;
   forgeWeb: ForgeWebEntry | null;
+  forgeLoaded: boolean;
 }
 
 type RepoFetchState =
@@ -1174,7 +1175,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       }
       if (!request.force && !target.folderMissing && !target.latestSnapshot) {
         const retained = this.retainedSnapshots.get(cwd);
-        if (retained) {
+        if (
+          retained &&
+          (!request.includeForge || !retained.snapshot.git.isGit || retained.forgeLoaded)
+        ) {
           this.scheduleBackgroundRevalidation(target, request);
           scheduledBackgroundRevalidation = true;
           return retained.snapshot;
@@ -4728,7 +4732,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const retained = !hadPreviousGit ? target.retainedSnapshot : null;
     if (retained && retainedSnapshotMatchesGit(retained.snapshot, target.latestGit)) {
       target.latestForge = retained.snapshot.forge;
-      target.latestForgeLoadedAtMs = target.latestGitLoadedAtMs;
+      target.latestForgeLoadedAtMs = retained.forgeLoaded ? target.latestGitLoadedAtMs : null;
       this.restoreRetainedForgeWeb(target, remoteUrl, retained);
       return;
     }
@@ -5043,6 +5047,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       generation: target.generation,
       snapshot,
       forgeWeb: retainedForgeWeb,
+      forgeLoaded: target.latestForgeLoadedAtMs !== null,
     });
   }
 
