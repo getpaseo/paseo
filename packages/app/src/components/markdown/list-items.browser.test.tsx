@@ -27,7 +27,7 @@ afterEach(() => {
   container.remove();
 });
 
-async function render(text: string) {
+function render(text: string) {
   flushSync(() => {
     root.render(
       <QueryClientProvider client={queryClient}>
@@ -39,7 +39,6 @@ async function render(text: string) {
       </QueryClientProvider>,
     );
   });
-  await new Promise((resolve) => setTimeout(resolve, 40));
 }
 
 /** The item's lines as the reader sees them, top to bottom. */
@@ -51,7 +50,7 @@ function linesOf(item: Element): string[] {
 }
 
 it("keeps a paragraph after a nested list below that list, on its own line", async () => {
-  await render(
+  render(
     [
       "1. **Which way?** (Compared on the page.)",
       "   - **a)** First option.",
@@ -74,14 +73,14 @@ it("keeps a paragraph after a nested list below that list, on its own line", asy
 });
 
 it("puts each paragraph of a list item on its own line", async () => {
-  await render(["- First paragraph.", "", "  Second paragraph."].join("\n"));
+  render(["- First paragraph.", "", "  Second paragraph."].join("\n"));
 
   const item = container.querySelector("ul > li");
   expect(linesOf(item!)).toEqual(["First paragraph.", "Second paragraph."]);
 });
 
 it("keeps a one-paragraph item and its marker on one line", async () => {
-  await render(["1. Only line.", "2. Another."].join("\n"));
+  render(["1. Only line.", "2. Another."].join("\n"));
 
   const items = container.querySelectorAll("ol > li");
   expect(Array.from(items, (item) => linesOf(item))).toEqual([["Only line."], ["Another."]]);
