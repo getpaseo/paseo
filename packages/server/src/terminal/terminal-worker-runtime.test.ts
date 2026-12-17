@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { builtinModules } from "node:module";
@@ -28,7 +31,26 @@ import {
 
 const temporaryDirs: string[] = [];
 
+const heldFiles: number[] = [];
+// libuv's UV_FS_O_EXLOCK: a Windows handle that does not let anyone else delete the file.
+const WINDOWS_EXCLUSIVE_OPEN = 0x10000000;
+
+// Antivirus opens each file as soon as it is written. Wrapping writeFile opens a real OS handle
+// right after each real write without mocking node:fs.
+function writeAndHold(flags: string | number): (filePath: string, data: string | Buffer) => void {
+  return (filePath, data) => {
+    writeFileSync(filePath, data);
+    heldFiles.push(openSync(filePath, flags));
+  };
+}
+
+function ageDirectory(directory: string, ageMs: number): void {
+  const past = new Date(Date.now() - ageMs);
+  utimesSync(directory, past, past);
+}
+
 afterEach(() => {
+  for (const file of heldFiles.splice(0)) closeSync(file);
   for (const dir of temporaryDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -90,7 +112,7 @@ describe("terminal worker runtime copy", () => {
     });
 
     const directory = path.join(terminalWorkerDirectory(home), entry.runtime!);
-    expect(entry.runtime).toMatch(/^1\.0\.0-beta\.1-[0-9a-f]{12}$/);
+    expect(entry.runtime).toMatch(/^runtime-1\.0\.0-beta\.1-[0-9a-f]{12}-[0-9a-f]{8}$/);
     expect(entry.scriptPath).toBe(path.join(directory, "terminal-worker.mjs"));
     expect(entry.execArgv).toEqual([]);
     expect(existsSync(path.join(directory, "shell-integration", "zsh", ".zshenv"))).toBe(true);
@@ -132,7 +154,7 @@ describe("terminal worker runtime copy", () => {
     expect(rebuilt.runtime).not.toBe(first.runtime);
   });
 
-  it("replaces a copy an earlier run left unfinished", () => {
+  it("removes abandoned attempts for the same build before creating a fresh copy", () => {
     const home = makeDir("tw-runtime-home-");
     const sources = makeSources();
     const first = prepareTerminalWorkerRuntime({
@@ -140,13 +162,163 @@ describe("terminal worker runtime copy", () => {
       paseoVersion: "1.0.0",
       ...sources,
     });
-    const directory = path.join(terminalWorkerDirectory(home), first.runtime!);
-    rmSync(directory, { recursive: true });
-    mkdirSync(directory);
+    const abandonedDirectory = path.join(terminalWorkerDirectory(home), first.runtime!);
+    rmSync(abandonedDirectory, { recursive: true });
+    mkdirSync(abandonedDirectory);
+    const otherBuildUnfinished = path.join(
+      terminalWorkerDirectory(home),
+      "runtime-0.9.0-0123456789ab-a1b2c3d4",
+    );
+    mkdirSync(otherBuildUnfinished);
 
-    prepareTerminalWorkerRuntime({ paseoHome: home, paseoVersion: "1.0.0", ...sources });
+    const second = prepareTerminalWorkerRuntime({
+      paseoHome: home,
+      paseoVersion: "1.0.0",
+      ...sources,
+    });
 
-    expect(existsSync(path.join(directory, "terminal-worker.mjs"))).toBe(true);
+    expect(second.runtime).not.toBe(first.runtime);
+    expect(existsSync(second.scriptPath)).toBe(true);
+    expect(existsSync(abandonedDirectory)).toBe(false);
+    expect(existsSync(otherBuildUnfinished)).toBe(true);
+  });
+
+  it.runIf(isPlatform("win32"))(
+    "ignores a locked abandoned attempt and removes it once unlocked on a later prepare",
+    () => {
+      const home = makeDir("tw-runtime-home-");
+      const brokenSources = makeSources();
+      rmSync(path.join(brokenSources.nodePtyDirectory, "prebuilds"), { recursive: true });
+
+      expect(() =>
+        prepareTerminalWorkerRuntime({
+          paseoHome: home,
+          paseoVersion: "1.0.0",
+          ...brokenSources,
+          writeFile: writeAndHold(WINDOWS_EXCLUSIVE_OPEN),
+        }),
+      ).toThrow(/has no native build/);
+
+      const abandoned = readdirSync(terminalWorkerDirectory(home));
+      expect(abandoned).toHaveLength(1);
+
+      // Still locked: another prepare still succeeds with a fresh attempt (same version/hash).
+      const validSources = makeSources();
+      const entryWhileLocked = prepareTerminalWorkerRuntime({
+        paseoHome: home,
+        paseoVersion: "1.0.0",
+        ...validSources,
+      });
+      expect(existsSync(entryWhileLocked.scriptPath)).toBe(true);
+      expect(existsSync(path.join(terminalWorkerDirectory(home), abandoned[0]!))).toBe(true);
+
+      // Release locks and remove the finished copy so the next prepare retries abandoned cleanup.
+      for (const file of heldFiles.splice(0)) closeSync(file);
+      rmSync(path.dirname(entryWhileLocked.scriptPath), { recursive: true, force: true });
+
+      const afterUnlock = prepareTerminalWorkerRuntime({
+        paseoHome: home,
+        paseoVersion: "1.0.0",
+        ...validSources,
+      });
+      expect(readdirSync(terminalWorkerDirectory(home))).toEqual([afterUnlock.runtime]);
+    },
+  );
+
+  // Windows will not rename a directory while any file inside it is open.
+  it("finishes while a virus scanner holds every file it has written", () => {
+    const home = makeDir("tw-runtime-home-");
+    const sources = makeSources();
+
+    const entry = prepareTerminalWorkerRuntime({
+      paseoHome: home,
+      paseoVersion: "1.0.0",
+      ...sources,
+      writeFile: writeAndHold("r"),
+    });
+
+    expect(heldFiles.length).toBeGreaterThan(0);
+    expect(existsSync(entry.scriptPath)).toBe(true);
+    expect(readdirSync(terminalWorkerDirectory(home))).toEqual([entry.runtime]);
+  });
+
+  it.runIf(isPlatform("win32"))(
+    "reports why the copy failed when the unfinished copy is locked too",
+    () => {
+      const home = makeDir("tw-runtime-home-");
+      const sources = makeSources();
+      rmSync(path.join(sources.nodePtyDirectory, "prebuilds"), { recursive: true });
+
+      expect(() =>
+        prepareTerminalWorkerRuntime({
+          paseoHome: home,
+          paseoVersion: "1.0.0",
+          ...sources,
+          writeFile: writeAndHold(WINDOWS_EXCLUSIVE_OPEN),
+        }),
+      ).toThrow(/has no native build/);
+    },
+  );
+
+  it("never deletes or overwrites a finished copy when another preparer races with it", () => {
+    const home = makeDir("tw-runtime-home-");
+    const sources = makeSources();
+    let winnerEntry: ReturnType<typeof prepareTerminalWorkerRuntime> | null = null;
+    const writesAfterWinner: string[] = [];
+
+    expect(() =>
+      prepareTerminalWorkerRuntime({
+        paseoHome: home,
+        paseoVersion: "1.0.0",
+        ...sources,
+        writeFile: (filePath, data) => {
+          if (!winnerEntry) {
+            writeFileSync(filePath, data);
+            winnerEntry = prepareTerminalWorkerRuntime({
+              paseoHome: home,
+              paseoVersion: "1.0.0",
+              ...sources,
+            });
+            return;
+          }
+          writesAfterWinner.push(filePath);
+          writeFileSync(filePath, data);
+        },
+      }),
+    ).toThrow(TerminalWorkerRuntimeError);
+
+    expect(winnerEntry).not.toBeNull();
+    const winnerDirectory = path.dirname(winnerEntry!.scriptPath);
+    expect(writesAfterWinner.some((file) => file.startsWith(winnerDirectory))).toBe(false);
+    expect(existsSync(winnerEntry!.scriptPath)).toBe(true);
+    expect(readFileSync(winnerEntry!.scriptPath, "utf8")).toBe("export {};\n");
+  });
+
+  it("keeps a concurrent winner's finished copy intact when the losing preparer fails", () => {
+    const home = makeDir("tw-runtime-home-");
+    const sources = makeSources();
+    let winnerEntry: ReturnType<typeof prepareTerminalWorkerRuntime> | null = null;
+
+    expect(() =>
+      prepareTerminalWorkerRuntime({
+        paseoHome: home,
+        paseoVersion: "1.0.0",
+        ...sources,
+        writeFile: (filePath, data) => {
+          writeFileSync(filePath, data);
+          winnerEntry = prepareTerminalWorkerRuntime({
+            paseoHome: home,
+            paseoVersion: "1.0.0",
+            ...sources,
+          });
+          throw new Error("simulated disk full");
+        },
+      }),
+    ).toThrow(/simulated disk full/);
+
+    expect(winnerEntry).not.toBeNull();
+    expect(existsSync(winnerEntry!.scriptPath)).toBe(true);
+    expect(readFileSync(winnerEntry!.scriptPath, "utf8")).toBe("export {};\n");
   });
 
   it("fails before copying anything when node-pty has no native build for this platform", () => {
@@ -160,7 +332,7 @@ describe("terminal worker runtime copy", () => {
     expect(readdirSync(terminalWorkerDirectory(home))).toEqual([]);
   });
 
-  it("removes only copies no worker record names", async () => {
+  it("removes only copies no worker record names once past the grace window", async () => {
     const home = makeDir("tw-runtime-home-");
     const used = prepareTerminalWorkerRuntime({
       paseoHome: home,
@@ -172,6 +344,9 @@ describe("terminal worker runtime copy", () => {
       paseoVersion: "0.9.0",
       ...makeSources(),
     });
+    const staleAgeMs = 15 * 60 * 1000;
+    ageDirectory(path.dirname(used.scriptPath), staleAgeMs);
+    ageDirectory(path.dirname(unused.scriptPath), staleAgeMs);
     writeTerminalWorkerRecord(home, recordNaming(used.runtime));
     const socketDirectory = path.join(terminalWorkerDirectory(home), "sock");
     mkdirSync(socketDirectory);
@@ -183,6 +358,98 @@ describe("terminal worker runtime copy", () => {
     expect(existsSync(socketDirectory)).toBe(true);
   });
 
+  it("keeps recently published copies during the grace window and removes them once past it", async () => {
+    const home = makeDir("tw-runtime-home-");
+    const freshFinished = prepareTerminalWorkerRuntime({
+      paseoHome: home,
+      paseoVersion: "1.0.0",
+      ...makeSources(),
+    });
+    const freshDirectory = path.dirname(freshFinished.scriptPath);
+
+    const duringGrace = await pruneTerminalWorkerRuntimes(home);
+
+    expect(duringGrace.removed).toEqual([]);
+    expect(existsSync(freshFinished.scriptPath)).toBe(true);
+
+    ageDirectory(freshDirectory, 15 * 60 * 1000);
+    const afterGrace = await pruneTerminalWorkerRuntimes(home);
+
+    expect(afterGrace.removed).toEqual([freshDirectory]);
+    expect(existsSync(freshDirectory)).toBe(false);
+  });
+
+  it("keeps in-progress copies and removes abandoned ones only once stale", async () => {
+    const home = makeDir("tw-runtime-home-");
+    const root = terminalWorkerDirectory(home);
+    const legacyTemp = path.join(
+      root,
+      ".tmp-0.18.2-1895aba18b2b-6f1c2d9e-0b7a-4c1d-9f3e-2a8b5c4d7e10",
+    );
+    const currentUnfinished = path.join(root, "runtime-1.0.0-0123456789ab-a1b2c3d4");
+    mkdirSync(legacyTemp, { recursive: true });
+    // Older daemons wrote the marker right before renameSync; keep fresh legacy .tmp dirs too.
+    writeFileSync(path.join(legacyTemp, "paseo-terminal-worker-runtime.json"), "{}\n");
+    mkdirSync(currentUnfinished, { recursive: true });
+
+    const freshResult = await pruneTerminalWorkerRuntimes(home);
+
+    expect(freshResult.removed).toEqual([]);
+    expect(existsSync(legacyTemp)).toBe(true);
+    expect(existsSync(currentUnfinished)).toBe(true);
+
+    const staleAgeMs = 15 * 60 * 1000;
+    ageDirectory(legacyTemp, staleAgeMs);
+    ageDirectory(currentUnfinished, staleAgeMs);
+
+    const staleResult = await pruneTerminalWorkerRuntimes(home);
+
+    expect(staleResult.removed.sort()).toEqual([legacyTemp, currentUnfinished].sort());
+  });
+
+  it("never deletes unrelated files or directories that share a hex suffix", async () => {
+    const home = makeDir("tw-runtime-home-");
+    const root = terminalWorkerDirectory(home);
+    mkdirSync(root, { recursive: true });
+    const atomicRecordTemp = path.join(
+      root,
+      ".4242.json.4242.6f1c2d9e-0b7a-4c1d-9f3e-2a8b5c4d7e10",
+    );
+    const unrelatedDir = path.join(root, "notes-0123456789ab");
+    const unrelatedTempDir = path.join(root, ".tmp-other-0123456789ab");
+    const regularFileWithRuntimeName = path.join(root, "runtime-1.0.0-0123456789ab-a1b2c3d4");
+    writeFileSync(atomicRecordTemp, "{}");
+    mkdirSync(unrelatedDir);
+    mkdirSync(unrelatedTempDir);
+    writeFileSync(regularFileWithRuntimeName, "not a directory");
+    const staleAgeMs = 15 * 60 * 1000;
+    ageDirectory(unrelatedDir, staleAgeMs);
+    ageDirectory(unrelatedTempDir, staleAgeMs);
+
+    const result = await pruneTerminalWorkerRuntimes(home);
+
+    expect(result.removed).toEqual([]);
+    expect(existsSync(atomicRecordTemp)).toBe(true);
+    expect(existsSync(unrelatedDir)).toBe(true);
+    expect(existsSync(unrelatedTempDir)).toBe(true);
+    expect(existsSync(regularFileWithRuntimeName)).toBe(true);
+  });
+
+  it("removes finished legacy runtime copies once past the grace window", async () => {
+    const home = makeDir("tw-runtime-home-");
+    const root = terminalWorkerDirectory(home);
+    const legacyFinished = path.join(root, "0.20.1-1895aba18b2b");
+    mkdirSync(legacyFinished, { recursive: true });
+    writeFileSync(path.join(legacyFinished, "paseo-terminal-worker-runtime.json"), "{}\n");
+
+    expect((await pruneTerminalWorkerRuntimes(home)).removed).toEqual([]);
+    ageDirectory(legacyFinished, 15 * 60 * 1000);
+
+    const result = await pruneTerminalWorkerRuntimes(home);
+
+    expect(result.removed).toEqual([legacyFinished]);
+  });
+
   it("removes nothing while a record cannot be read", async () => {
     const home = makeDir("tw-runtime-home-");
     const copy = prepareTerminalWorkerRuntime({
@@ -190,11 +457,35 @@ describe("terminal worker runtime copy", () => {
       paseoVersion: "1.0.0",
       ...makeSources(),
     });
+    ageDirectory(path.dirname(copy.scriptPath), 15 * 60 * 1000);
     writeFileSync(path.join(terminalWorkerDirectory(home), "4242.json"), "{ not json");
 
     expect((await pruneTerminalWorkerRuntimes(home)).removed).toEqual([]);
     expect(existsSync(copy.scriptPath)).toBe(true);
   });
+
+  it.runIf(isPlatform("win32"))(
+    "leaves a finished copy intact when its marker cannot be deleted",
+    async () => {
+      const home = makeDir("tw-runtime-home-");
+      const copy = prepareTerminalWorkerRuntime({
+        paseoHome: home,
+        paseoVersion: "1.0.0",
+        ...makeSources(),
+      });
+      const directory = path.dirname(copy.scriptPath);
+      const marker = path.join(directory, "paseo-terminal-worker-runtime.json");
+      ageDirectory(directory, 15 * 60 * 1000);
+      heldFiles.push(openSync(marker, WINDOWS_EXCLUSIVE_OPEN));
+
+      const result = await pruneTerminalWorkerRuntimes(home);
+
+      expect(result.removed).toEqual([]);
+      expect(result.failed.map((entry) => entry.directory)).toEqual([directory]);
+      expect(existsSync(marker)).toBe(true);
+      expect(existsSync(copy.scriptPath)).toBe(true);
+    },
+  );
 
   // On Linux and macOS, EACCES on a copy means the daemon user cannot delete it (a copy left by a
   // daemon that ran under sudo, say), so the delete fails at once. This copy turns deletable again
@@ -210,6 +501,7 @@ describe("terminal worker runtime copy", () => {
         ...makeSources(),
       });
       const directory = path.dirname(copy.scriptPath);
+      ageDirectory(directory, 15 * 60 * 1000);
       chmodSync(directory, 0o555);
       const restore = setTimeout(() => chmodSync(directory, 0o755), DELETABLE_AGAIN_AFTER_MS);
       try {
