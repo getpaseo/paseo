@@ -287,7 +287,9 @@ describe("toAgentPayload", () => {
     const fields = [
       "inputTokens",
       "cachedInputTokens",
+      "cacheWriteTokens",
       "outputTokens",
+      "reasoningTokens",
       "totalCostUsd",
       "contextWindowMaxTokens",
       "contextWindowUsedTokens",
@@ -298,7 +300,9 @@ describe("toAgentPayload", () => {
         lastUsage: {
           inputTokens: 10,
           cachedInputTokens: 5,
+          cacheWriteTokens: 3,
           outputTokens: 20,
+          reasoningTokens: 2,
           totalCostUsd: 0.5,
           contextWindowMaxTokens: 200_000,
           contextWindowUsedTokens: 100_000,
