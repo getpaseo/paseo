@@ -30,6 +30,8 @@ interface CachedConfigEntry {
   readonly worktreeRoot: string;
   readonly snapshot: GitConfigSnapshot;
   readonly stamp: string;
+  readonly stampedAtMs: number;
+  readonly hasRacyHash: boolean;
   readonly forceOnBranchHead: boolean;
 }
 
@@ -52,6 +54,12 @@ export interface ConfigCache {
     dirs: ValidatedGitDirs,
     options: ConfigReadOptions,
   ): Promise<GitConfigSnapshot | null>;
+  getRepoConfigRevision(commonDir: string): number;
+  isSnapshotCurrentForStamp(
+    dirs: ValidatedGitDirs,
+    snapshot: GitConfigSnapshot,
+    configStamp: string,
+  ): boolean;
   invalidateRepo(commonDir: string): void;
   invalidateWorktree(cwdOrGitDir: string): void;
   clear(): void;
@@ -76,7 +84,12 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
   const entries = new Map<string, CachedConfigEntry>();
   const sharedInFlight = new Map<string, Promise<GitConfigSnapshot | null>>();
   const worktreeInFlight = new Map<string, InFlightWorktreeRead>();
+  const repoConfigRevisions = new Map<string, number>();
   let invalidationGeneration = 0;
+
+  const bumpRepoConfigRevision = (repoKey: string): void => {
+    repoConfigRevisions.set(repoKey, (repoConfigRevisions.get(repoKey) ?? 0) + 1);
+  };
 
   const touchEntry = (key: string, entry: CachedConfigEntry): void => {
     if (maxEntries <= 0) {
@@ -96,6 +109,43 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
   const getEffectiveRunGit = (runGit: RunGitCommand): RunGitCommand =>
     options.paseoHome ? withManagedGitDiscoveryCeiling(runGit, options.paseoHome) : runGit;
 
+  const revalidateEntryWithRacyAnchor = async (
+    key: string,
+    entry: CachedConfigEntry,
+    dirs: ValidatedGitDirs,
+    currentSig: ConfigSignatureResult,
+    computeOptions: {
+      readonly requireWorktreeScope?: boolean;
+      readonly forceOnBranchHead?: boolean;
+    },
+  ): Promise<GitConfigSnapshot | null> => {
+    if (entry.stamp === currentSig.stamp) {
+      touchEntry(key, entry);
+      return entry.snapshot;
+    }
+    if (!entry.hasRacyHash) {
+      entries.delete(key);
+      return null;
+    }
+    const anchoredSig = await options.configSigner.computeSignature(dirs, {
+      ...computeOptions,
+      racyAnchorMs: entry.stampedAtMs,
+    });
+    if (anchoredSig !== null && anchoredSig.stamp === entry.stamp) {
+      // Content hash matched at the earlier racy anchor; upgrade to the aged stamp so
+      // future reads no longer need racy hashing.
+      touchEntry(key, {
+        ...entry,
+        stamp: currentSig.stamp,
+        stampedAtMs: currentSig.stampedAtMs,
+        hasRacyHash: currentSig.hasRacyHash,
+      });
+      return entry.snapshot;
+    }
+    entries.delete(key);
+    return null;
+  };
+
   const tryMatchCachedEntry = async (
     dirs: ValidatedGitDirs,
     repoKey: string,
@@ -108,11 +158,16 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
     if (currentSig.scope === "shared") {
       const sharedEntry = entries.get(sharedKey);
       if (sharedEntry) {
-        if (sharedEntry.stamp === currentSig.stamp) {
-          touchEntry(sharedKey, sharedEntry);
-          return sharedEntry.snapshot;
+        const matched = await revalidateEntryWithRacyAnchor(
+          sharedKey,
+          sharedEntry,
+          dirs,
+          currentSig,
+          {},
+        );
+        if (matched !== null) {
+          return matched;
         }
-        entries.delete(sharedKey);
       }
     }
 
@@ -125,9 +180,11 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
               requireWorktreeScope: true,
               forceOnBranchHead: wtEntry.forceOnBranchHead,
             });
-      if (wtSig !== null && wtSig.stamp === wtEntry.stamp) {
-        touchEntry(wtKey, wtEntry);
-        return wtEntry.snapshot;
+      if (wtSig !== null) {
+        return revalidateEntryWithRacyAnchor(wtKey, wtEntry, dirs, wtSig, {
+          requireWorktreeScope: true,
+          forceOnBranchHead: wtEntry.forceOnBranchHead,
+        });
       }
       entries.delete(wtKey);
     }
@@ -184,6 +241,7 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
     const afterSig = await options.configSigner.computeSignature(dirs, {
       requireWorktreeScope: !canShareAcrossWorktrees,
       forceOnBranchHead: parsed.hasOnBranchInclude,
+      ...(beforeSig.hasRacyHash ? { racyAnchorMs: beforeSig.stampedAtMs } : {}),
     });
     if (
       afterSig === null ||
@@ -201,6 +259,8 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
         worktreeRoot: dirs.worktreeRoot,
         snapshot: parsed.snapshot,
         stamp: afterSig.stamp,
+        stampedAtMs: beforeSig.stampedAtMs,
+        hasRacyHash: afterSig.hasRacyHash,
         forceOnBranchHead: false,
       });
       return;
@@ -213,6 +273,8 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
         worktreeRoot: dirs.worktreeRoot,
         snapshot: parsed.snapshot,
         stamp: afterSig.stamp,
+        stampedAtMs: beforeSig.stampedAtMs,
+        hasRacyHash: afterSig.hasRacyHash,
         forceOnBranchHead: parsed.hasOnBranchInclude,
       });
     }
@@ -241,6 +303,10 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
     if (!parsed) {
       return null;
     }
+    // Bump per-repo config revision whenever a fresh `git config` listing is loaded
+    // (including edits to `~/.gitconfig` or external `[include]` files outside `.git`)
+    // so watch-epoch `RepoRefsSnapshot` hits invalidate immediately with 0 extra stat calls.
+    bumpRepoConfigRevision(repoKey);
 
     if (beforeSig !== null) {
       options.configSigner.recordDiscoveredSystemConfigFiles({
@@ -351,10 +417,29 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
       return promise;
     },
 
+    getRepoConfigRevision(commonDir: string): number {
+      return repoConfigRevisions.get(makeRepoKey(commonDir)) ?? 0;
+    },
+
+    isSnapshotCurrentForStamp(
+      dirs: ValidatedGitDirs,
+      snapshot: GitConfigSnapshot,
+      configStamp: string,
+    ): boolean {
+      const repoKey = makeRepoKey(dirs.commonDir);
+      const sharedEntry = entries.get(`repo:${repoKey}`);
+      if (sharedEntry && sharedEntry.snapshot === snapshot && sharedEntry.stamp === configStamp) {
+        return true;
+      }
+      const wtEntry = entries.get(`wt:${makeWorktreeKey(dirs.commonDir, dirs.gitDir)}`);
+      return Boolean(wtEntry && wtEntry.snapshot === snapshot && wtEntry.stamp === configStamp);
+    },
+
     invalidateRepo(commonDir: string): void {
       invalidationGeneration += 1;
       const normalized = resolve(commonDir);
       const repoKey = makeRepoKey(normalized);
+      bumpRepoConfigRevision(repoKey);
       entries.delete(`repo:${repoKey}`);
       sharedInFlight.delete(repoKey);
       for (const [key, entry] of entries) {
@@ -378,6 +463,7 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
           (areEquivalentPaths(entry.worktreeRoot, normalized) ||
             areEquivalentPaths(entry.gitDir, normalized))
         ) {
+          bumpRepoConfigRevision(makeRepoKey(entry.commonDir));
           entries.delete(key);
         }
       }
@@ -396,6 +482,7 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
       entries.clear();
       sharedInFlight.clear();
       worktreeInFlight.clear();
+      repoConfigRevisions.clear();
     },
   };
 }

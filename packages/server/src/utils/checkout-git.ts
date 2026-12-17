@@ -52,7 +52,10 @@ import {
 } from "../services/forge-cli-command.js";
 import {
   createGitMetadataReader,
+  hasLegacyGitRemotesDir,
+  readGitConfigSnapshot,
   readRebaseHeadBranch,
+  type GitConfigSnapshot,
   type GitMetadataReader,
   type ResolvedHeadState,
   type ValidatedGitDirs,
@@ -69,11 +72,6 @@ import {
   resolveManagedWorkspaceScopeAsync,
 } from "./managed-workspace.js";
 import { parseGitRevParsePath, resolveGitRevParsePath } from "./git-rev-parse-path.js";
-import {
-  type GitConfigSnapshot,
-  hasLegacyGitRemotesDir,
-  readGitConfigSnapshot,
-} from "./git-config-snapshot.js";
 import {
   type GitStatusPorcelainV2,
   type GitWorktreeDirtyState,
@@ -2716,7 +2714,10 @@ async function resolveCheckoutBaseWithMetadataReader(input: {
       })
     : null;
   const knownRemotes =
-    !refsSnapshot && input.configSnapshot && !input.hasLegacyRemotes
+    !refsSnapshot &&
+    input.configSnapshot &&
+    !input.hasLegacyRemotes &&
+    process.env.GIT_CONFIG === undefined
       ? input.configSnapshot.getRemotes()
       : undefined;
   return resolveCheckoutBase(
@@ -3120,6 +3121,7 @@ export async function getCheckoutIdentity(
       const knownRemotes =
         !refsSnapshot &&
         inspected.configSnapshot &&
+        process.env.GIT_CONFIG === undefined &&
         !(await hasLegacyGitRemotesDir(inspected.gitCommonDir))
           ? inspected.configSnapshot.getRemotes()
           : undefined;

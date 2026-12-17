@@ -1153,8 +1153,8 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     resolveGhPath: createForgeCliPathResolver("gh", options.resolveGhPath),
     now: options.now ?? Date.now,
   };
-  const ownedMetadataReader = options.metadataReader ? null : createGitMetadataReader();
-  const metadataReader = options.metadataReader ?? ownedMetadataReader!;
+  const metadataReader = options.metadataReader ?? createGitMetadataReader();
+  const ownedMetadataReader = options.metadataReader ? null : metadataReader;
   const runGitHubOriginUrlWithTimeout: RunGitCommand = (args, runOptions) =>
     runGitHubOriginUrlGit(args, {
       ...runOptions,

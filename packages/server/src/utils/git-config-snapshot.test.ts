@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { hasLegacyGitRemotesDir, readGitConfigSnapshot } from "./git-config-snapshot.js";
+import { hasLegacyGitRemotesDir, readGitConfigSnapshot } from "../git-metadata/index.js";
 import { runGitCommand } from "./run-git-command.js";
 
 function git(cwd: string, ...args: string[]): string {
@@ -15,6 +15,55 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 describe("GitConfigSnapshot", () => {
+  it("preserves case-sensitive subsections, last-value-wins, valueless booleans, multiline values, and longest-first remotes", async () => {
+    const tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), "paseo-git-config-values-")));
+    try {
+      const repoDir = join(tempDir, "repo");
+      mkdirSync(repoDir, { recursive: true });
+      git(repoDir, "init", "-b", "main");
+      writeFileSync(
+        join(repoDir, ".git", "config"),
+        [
+          "[core]",
+          "\trepositoryformatversion = 0",
+          '[remote "team"]',
+          "\turl = https://example.com/team.git",
+          '[remote "team/company"]',
+          "\turl = https://example.com/team-company.git",
+          '[remote "with.dot"]',
+          "\turl = https://example.com/dot.git",
+          '[remote "origin"]',
+          "\turl = https://example.com/first.git",
+          "\turl = https://example.com/second.git",
+          '[branch "MyBranch"]',
+          "\tpushRemote = team/company",
+          "[remote]",
+          "\tpushDefault = origin",
+          "[test]",
+          "\tvalueless",
+          "\tempty =",
+          '\tmultiline = "line1\\nline2"',
+          "",
+        ].join("\n"),
+      );
+
+      const snapshot = await readGitConfigSnapshot(repoDir, runGitCommand);
+      expect(snapshot).not.toBeNull();
+      expect(snapshot?.get("remote.origin.url")).toBe("https://example.com/second.git");
+      expect(snapshot?.get("branch.MyBranch.pushRemote")).toBe("team/company");
+      expect(snapshot?.get("branch.mybranch.pushRemote")).toBeNull();
+      expect(snapshot?.get("remote.pushDefault")).toBe("origin");
+      expect(snapshot?.has("test.valueless")).toBe(true);
+      expect(snapshot?.get("test.valueless")).toBeNull();
+      expect(snapshot?.has("test.empty")).toBe(true);
+      expect(snapshot?.get("test.empty")).toBeNull();
+      expect(snapshot?.get("test.multiline")).toBe("line1\nline2");
+      expect(snapshot?.getRemotes()).toEqual(["team/company", "with.dot", "origin", "team"]);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it("respects extensions.worktreeConfig and detects legacy .git/remotes directories", async () => {
     const tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), "paseo-git-config-snap-")));
     try {

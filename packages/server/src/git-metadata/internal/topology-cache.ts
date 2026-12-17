@@ -26,10 +26,18 @@ function isUsableFileStamp(
   return result.kind === "file" || result.kind === "missing";
 }
 
+interface TopologyStamp {
+  readonly stamp: string;
+  readonly stampedAtMs: number;
+  readonly hasRacyHash: boolean;
+}
+
 interface CachedTopologyEntry {
   readonly cwd: string;
   readonly dirs: ValidatedGitDirs;
   readonly stamp: string;
+  readonly stampedAtMs: number;
+  readonly hasRacyHash: boolean;
 }
 
 export interface TopologyCacheOptions {
@@ -63,7 +71,8 @@ async function readDotGitTopologyStamp(
   worktreeRoot: string,
   dotGitPath: string,
   now: () => number,
-): Promise<string | null> {
+  racyAnchorMs?: number,
+): Promise<{ readonly stamp: string; readonly racyHashed: boolean } | null> {
   const [linkSig, targetStat, rootStat] = await Promise.all([
     readDotGitLinkSignature(dotGitPath),
     stat(dotGitPath).catch(() => null),
@@ -87,13 +96,16 @@ async function readDotGitTopologyStamp(
       ino === "-" && Number.isFinite(targetStat.birthtimeMs)
         ? `dir:${dev}:${ino}:${targetStat.birthtimeMs}`
         : `dir:${dev}:${ino}`;
-    return `${linkSig}\0${ownerStamp}\0${identity}`;
+    return { stamp: `${linkSig}\0${ownerStamp}\0${identity}`, racyHashed: false };
   }
-  const fileStamp = await stampFile(dotGitPath, { now });
+  const fileStamp = await stampFile(dotGitPath, { now, racyAnchorMs });
   if (fileStamp.kind !== "file") {
     return null;
   }
-  return `${linkSig}\0${ownerStamp}\0${fileStamp.stamp}`;
+  return {
+    stamp: `${linkSig}\0${ownerStamp}\0${fileStamp.stamp}`,
+    racyHashed: fileStamp.racyHashed,
+  };
 }
 
 /** Validates that the resolved gitDir still exists with a HEAD entry and captures its owner. */
@@ -331,8 +343,14 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
   const computeTopologyStamp = async (
     normalizedCwd: string,
     dirs: ValidatedGitDirs,
-    globalConfigSig: string,
-  ): Promise<string | null> => {
+    racyAnchorMs?: number,
+  ): Promise<TopologyStamp | null> => {
+    const stampedAtMs = options.now();
+    const globalResult = await options.globalConfigSigner.readGlobalAndSystemStamp(racyAnchorMs);
+    if (globalResult === null) {
+      return null;
+    }
+    const globalConfigSig = `${globalResult.envKey}\0${[...globalResult.entries].sort().join("\0")}`;
     const dotGitPath = join(dirs.worktreeRoot, ".git");
     const [
       dotGitStamp,
@@ -342,12 +360,12 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
       worktreeConfigStamp,
       interveningStamp,
     ] = await Promise.all([
-      readDotGitTopologyStamp(dirs.worktreeRoot, dotGitPath, options.now),
+      readDotGitTopologyStamp(dirs.worktreeRoot, dotGitPath, options.now, racyAnchorMs),
       readGitDirPresenceStamp(dirs.gitDir),
-      stampFile(join(dirs.gitDir, "commondir"), { now: options.now }),
-      stampFile(join(dirs.commonDir, "config"), { now: options.now }),
+      stampFile(join(dirs.gitDir, "commondir"), { now: options.now, racyAnchorMs }),
+      stampFile(join(dirs.commonDir, "config"), { now: options.now, racyAnchorMs }),
       dirs.gitDir !== dirs.commonDir
-        ? stampFile(join(dirs.gitDir, "config.worktree"), { now: options.now })
+        ? stampFile(join(dirs.gitDir, "config.worktree"), { now: options.now, racyAnchorMs })
         : Promise.resolve({ kind: "missing" as const, stamp: "missing" as const }),
       readInterveningDirsStamp(normalizedCwd, dirs.worktreeRoot),
     ]);
@@ -361,15 +379,25 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
     ) {
       return null;
     }
-    return [
-      dotGitStamp,
-      gitDirStamp,
-      commonDirStamp.stamp,
-      repoConfigStamp.stamp,
-      worktreeConfigStamp.stamp,
-      interveningStamp,
-      globalConfigSig,
-    ].join("\0");
+    const hasRacyHash =
+      globalResult.hasRacyHash ||
+      dotGitStamp.racyHashed ||
+      (commonDirStamp.kind === "file" && commonDirStamp.racyHashed) ||
+      (repoConfigStamp.kind === "file" && repoConfigStamp.racyHashed) ||
+      (worktreeConfigStamp.kind === "file" && worktreeConfigStamp.racyHashed);
+    return {
+      stamp: [
+        dotGitStamp.stamp,
+        gitDirStamp,
+        commonDirStamp.stamp,
+        repoConfigStamp.stamp,
+        worktreeConfigStamp.stamp,
+        interveningStamp,
+        globalConfigSig,
+      ].join("\0"),
+      stampedAtMs,
+      hasRacyHash,
+    };
   };
 
   const discoverCold = async (
@@ -385,15 +413,20 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
       ? withManagedGitDiscoveryCeiling(readOptions.runGit, options.paseoHome)
       : readOptions.runGit;
 
+    let beforeStampResult: TopologyStamp | null = null;
     const readBracketStamp = async (): Promise<string | null> => {
       if (!effectiveCanCache || !preDirs) {
         return null;
       }
-      const globalSig = await options.globalConfigSigner.readGlobalAndSystemSignature();
-      if (globalSig === null) {
-        return null;
+      const result = await computeTopologyStamp(
+        normalizedCwd,
+        preDirs,
+        beforeStampResult?.hasRacyHash ? beforeStampResult.stampedAtMs : undefined,
+      );
+      if (beforeStampResult === null) {
+        beforeStampResult = result;
       }
-      return computeTopologyStamp(normalizedCwd, preDirs, globalSig);
+      return result ? result.stamp : null;
     };
 
     const { value: dirs, stableStamp } = await withBracketedStamp(readBracketStamp, () =>
@@ -423,19 +456,47 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
         preDirs !== null &&
         areEquivalentPaths(preDirs.worktreeRoot, dirs.worktreeRoot) &&
         areEquivalentPaths(preDirs.gitDir, dirs.gitDir);
-      let finalStamp: string | null = sameDirs ? stableStamp : null;
+      let finalStamp: TopologyStamp | null = sameDirs ? beforeStampResult : null;
       if (!sameDirs) {
-        const globalSig = await options.globalConfigSigner.readGlobalAndSystemSignature();
-        if (globalSig !== null && invalidationGeneration === generationBefore) {
-          finalStamp = await computeTopologyStamp(normalizedCwd, dirs, globalSig);
-        }
+        finalStamp = await computeTopologyStamp(normalizedCwd, dirs);
       }
       if (finalStamp !== null && invalidationGeneration === generationBefore) {
-        touchEntry(normalizedCwd, { cwd: normalizedCwd, dirs, stamp: finalStamp });
+        touchEntry(normalizedCwd, {
+          cwd: normalizedCwd,
+          dirs,
+          stamp: finalStamp.stamp,
+          stampedAtMs: finalStamp.stampedAtMs,
+          hasRacyHash: finalStamp.hasRacyHash,
+        });
       }
     }
 
     return dirs;
+  };
+
+  const tryMatchCachedTopology = async (
+    normalizedCwd: string,
+    cached: CachedTopologyEntry,
+  ): Promise<ValidatedGitDirs | null> => {
+    const current = await computeTopologyStamp(normalizedCwd, cached.dirs);
+    if (current !== null && current.stamp === cached.stamp) {
+      touchEntry(normalizedCwd, cached);
+      return cached.dirs;
+    }
+    if (current !== null && cached.hasRacyHash) {
+      const anchored = await computeTopologyStamp(normalizedCwd, cached.dirs, cached.stampedAtMs);
+      if (anchored !== null && anchored.stamp === cached.stamp) {
+        touchEntry(normalizedCwd, {
+          ...cached,
+          stamp: current.stamp,
+          stampedAtMs: current.stampedAtMs,
+          hasRacyHash: current.hasRacyHash,
+        });
+        return cached.dirs;
+      }
+    }
+    entries.delete(normalizedCwd);
+    return null;
   };
 
   return {
@@ -457,15 +518,10 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
       if (!readOptions.force) {
         const cached = entries.get(normalizedCwd);
         if (cached) {
-          const globalSig = await options.globalConfigSigner.readGlobalAndSystemSignature();
-          if (globalSig !== null) {
-            const currentStamp = await computeTopologyStamp(normalizedCwd, cached.dirs, globalSig);
-            if (currentStamp !== null && currentStamp === cached.stamp) {
-              touchEntry(normalizedCwd, cached);
-              return cached.dirs;
-            }
+          const hit = await tryMatchCachedTopology(normalizedCwd, cached);
+          if (hit !== null) {
+            return hit;
           }
-          entries.delete(normalizedCwd);
         }
 
         const existingInFlight = inFlight.get(normalizedCwd);

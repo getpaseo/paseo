@@ -1432,5 +1432,186 @@ describe("git-metadata parity matrix", () => {
         expect(rtCfgSwitched?.get("paseo.reftableBranch")).toBeNull();
       },
     );
+
+    it("shares RepoRefsSnapshot between main and linked worktrees, rejects truncated git output, handles shallow/non-true worktreeConfig, and refreshes watched refs on external include edits", async () => {
+      const repoDir = join(tempDir, "main-linked-share");
+      initCommitRepo(repoDir, "main");
+      const linkedDir = join(tempDir, "main-linked-wt");
+      git(repoDir, "worktree", "add", "-b", "linked-branch", linkedDir, "main");
+
+      const reader = createGitMetadataReader();
+      const [mainDirs, linkedDirs] = await readTopologiesOrThrow(reader, [repoDir, linkedDir]);
+
+      // 1. Alternating main checkout and linked worktree shares one RepoRefsSnapshot (no thrashing).
+      startGitCommandMetrics();
+      const rMain = await reader.readRefsSnapshot(repoDir, mainDirs!, { runGit: runGitCommand });
+      const rLinked = await reader.readRefsSnapshot(linkedDir, linkedDirs!, {
+        runGit: runGitCommand,
+      });
+      const rMainAgain = await reader.readRefsSnapshot(repoDir, mainDirs!, {
+        runGit: runGitCommand,
+      });
+      expect(countCommands(stopGitCommandMetrics(), "for-each-ref")).toBe(1);
+      expect(rMain?.refs.has("refs/heads/linked-branch")).toBe(true);
+      expect(rLinked?.refs.has("refs/heads/linked-branch")).toBe(true);
+      expect(rMainAgain?.refs.has("refs/heads/linked-branch")).toBe(true);
+
+      // 2. Truncated git config / for-each-ref output returns null and is never cached.
+      const truncatedReader = createGitMetadataReader();
+      const truncatedRunGit: RunGitCommand = async (args, opts) => {
+        const res = await runGitCommand(args, opts);
+        return { ...res, truncated: true };
+      };
+      expect(
+        await truncatedReader.readConfig(repoDir, mainDirs!, { runGit: truncatedRunGit }),
+      ).toBeNull();
+      expect(
+        await truncatedReader.readRefsSnapshot(repoDir, mainDirs!, {
+          runGit: truncatedRunGit,
+          config: null,
+        }),
+      ).toBeNull();
+      // Subsequent normal read must succeed (nothing truncated was cached).
+      const recoveredCfg = await truncatedReader.readConfig(repoDir, mainDirs!, {
+        runGit: runGitCommand,
+      });
+      expect(recoveredCfg?.get("user.name")).toBe("Test");
+
+      // 3. Shallow boundary edit invalidates cached RepoRefsSnapshot.
+      const shallowPath = join(mainDirs!.commonDir, "shallow");
+      const headOid = git(repoDir, "rev-parse", "HEAD").trim();
+      writeFileSync(shallowPath, `${headOid}\n`);
+      startGitCommandMetrics();
+      await reader.readRefsSnapshot(repoDir, mainDirs!, { runGit: runGitCommand });
+      expect(countCommands(stopGitCommandMetrics(), "for-each-ref")).toBe(1);
+      unlinkSync(shallowPath);
+
+      // 4. Watched RepoRefsSnapshot invalidates when external [include] changes remotes and readConfig refreshes.
+      const extInclude = join(tempDir, "watched-ext.conf");
+      writeFileSync(extInclude, '[remote "ext1"]\n\turl = https://example.com/ext1.git\n');
+      const repoConfigPath = join(mainDirs!.commonDir, "config");
+      const originalConfig = readFileSync(repoConfigPath, "utf8");
+      writeFileSync(
+        repoConfigPath,
+        `${originalConfig}\n[include]\n\tpath = ${toGitConfigPosixPath(extInclude)}\n`,
+      );
+
+      reader.setRepoWatchActive(mainDirs!.commonDir, true, { isReftable: false });
+      const cfg1 = await reader.readConfig(repoDir, mainDirs!, { runGit: runGitCommand });
+      const refs1 = await reader.readRefsSnapshot(repoDir, mainDirs!, {
+        runGit: runGitCommand,
+        config: cfg1,
+      });
+      expect(refs1?.remotes).toContain("ext1");
+
+      // Edit the external include (outside .git, so watcher epoch does not advance).
+      writeFileSync(extInclude, '[remote "ext2"]\n\turl = https://example.com/ext2.git\n');
+      const cfg2 = await reader.readConfig(repoDir, mainDirs!, { runGit: runGitCommand });
+      const refs2 = await reader.readRefsSnapshot(repoDir, mainDirs!, {
+        runGit: runGitCommand,
+        config: cfg2,
+      });
+      expect(refs2?.remotes).toContain("ext2");
+      expect(refs2?.remotes).not.toContain("ext1");
+
+      // 5. Non-"true" Git boolean spelling (`extensions.worktreeConfig = yes`) still isolates worktree config on watched path.
+      writeFileSync(repoConfigPath, originalConfig);
+      git(repoDir, "config", "extensions.worktreeConfig", "yes");
+      git(linkedDir, "config", "--worktree", "remote.wtonly.url", "https://example.com/wtonly.git");
+      reader.invalidateRepo(mainDirs!.commonDir, "all");
+      const mainWatchedRefs = await reader.readRefsSnapshot(repoDir, mainDirs!, {
+        runGit: runGitCommand,
+      });
+      const linkedWatchedRefs = await reader.readRefsSnapshot(linkedDir, linkedDirs!, {
+        runGit: runGitCommand,
+      });
+      expect(mainWatchedRefs?.remotes).not.toContain("wtonly");
+      expect(linkedWatchedRefs?.remotes).toContain("wtonly");
+
+      // 6. Aging across the 2s racy window hits topology/config/refs caches with 0 spawns when
+      // unchanged, and still catches an earlier same-mtime racy rewrite after aging out.
+      let clockMs = Date.now() + 100;
+      const agingReader = createGitMetadataReader({ now: () => clockMs });
+      const agedDirs = requireDefined(
+        await agingReader.readTopology(linkedDir, { runGit: runGitCommand }),
+        "agedDirs",
+      );
+      await agingReader.readConfig(linkedDir, agedDirs, { runGit: runGitCommand });
+      await agingReader.readRefsSnapshot(linkedDir, agedDirs, { runGit: runGitCommand });
+
+      // Advance clock past the 2s racy window without changing any file -> 0 git spawns.
+      clockMs += 5_000;
+      startGitCommandMetrics();
+      await agingReader.readTopology(linkedDir, { runGit: runGitCommand });
+      await agingReader.readConfig(linkedDir, agedDirs, { runGit: runGitCommand });
+      await agingReader.readRefsSnapshot(linkedDir, agedDirs, { runGit: runGitCommand });
+      expect(stopGitCommandMetrics().commands).toHaveLength(0);
+
+      // Now populate inside a fresh racy window, perform a same-size same-mtime rewrite, then
+      // advance past 2s: the anchored hash check must catch the earlier racy rewrite.
+      const racyAgingRepo = join(tempDir, "racy-aging-catch");
+      initCommitRepo(racyAgingRepo, "main");
+      const racyCfgPath = join(racyAgingRepo, ".git", "config");
+      const racyBase = readFileSync(racyCfgPath, "utf8");
+      clockMs = Date.now() + 100;
+      const racyStampTime = new Date(clockMs - 30);
+      writeFileSync(racyCfgPath, `${racyBase}\n[paseo]\n\taged = v1\n`);
+      utimesSync(racyCfgPath, racyStampTime, racyStampTime);
+      const racyAgingReader = createGitMetadataReader({ now: () => clockMs });
+      const racyAgingDirs = requireDefined(
+        await racyAgingReader.readTopology(racyAgingRepo, { runGit: runGitCommand }),
+        "racyAgingDirs",
+      );
+      expect(
+        (
+          await racyAgingReader.readConfig(racyAgingRepo, racyAgingDirs, { runGit: runGitCommand })
+        )?.get("paseo.aged"),
+      ).toBe("v1");
+      writeFileSync(racyCfgPath, `${racyBase}\n[paseo]\n\taged = v2\n`);
+      utimesSync(racyCfgPath, racyStampTime, racyStampTime);
+      clockMs += 5_000;
+      expect(
+        (
+          await racyAgingReader.readConfig(racyAgingRepo, racyAgingDirs, { runGit: runGitCommand })
+        )?.get("paseo.aged"),
+      ).toBe("v2");
+
+      // 7. `GIT_CONFIG` overrides `git config` but not `git for-each-ref` / `git remote`:
+      // config caching must be skipped and `readRefsSnapshot` must fall back to `git remote`
+      // so remotes stay consistent with the repository's refs.
+      git(repoDir, "remote", "add", "origin", "https://example.com/origin.git");
+      const altGitConfig = join(tempDir, "alt-git-config");
+      writeFileSync(
+        altGitConfig,
+        '[remote "alt-only"]\n\turl = https://example.com/alt-only.git\n',
+      );
+      const activeEnv: NodeJS.ProcessEnv = { ...process.env };
+      delete activeEnv.GIT_CONFIG;
+      const envReader = createGitMetadataReader({ env: activeEnv });
+      const envRunGit: RunGitCommand = (args, runOptions) =>
+        runGitCommand(args, {
+          ...runOptions,
+          envOverlay: {
+            ...runOptions?.envOverlay,
+            ...(activeEnv.GIT_CONFIG !== undefined ? { GIT_CONFIG: activeEnv.GIT_CONFIG } : {}),
+          },
+        });
+      const envDirs = requireDefined(
+        await envReader.readTopology(repoDir, { runGit: envRunGit }),
+        "envDirs",
+      );
+      const initialCfg = await envReader.readConfig(repoDir, envDirs, { runGit: envRunGit });
+      expect(initialCfg?.getRemotes()).toContain("origin");
+
+      activeEnv.GIT_CONFIG = altGitConfig;
+      const altCfg = await envReader.readConfig(repoDir, envDirs, { runGit: envRunGit });
+      expect(altCfg?.getRemotes()).toEqual(["alt-only"]);
+      const refsUnderGitConfig = await envReader.readRefsSnapshot(repoDir, envDirs, {
+        runGit: envRunGit,
+        config: altCfg,
+      });
+      expect(refsUnderGitConfig?.remotes).toContain("origin");
+      expect(refsUnderGitConfig?.remotes).not.toContain("alt-only");
+    });
   });
 });

@@ -34,6 +34,7 @@ export interface StampedConfigTreeResult {
   readonly entries: string[];
   readonly hasConditionalInclude: boolean;
   readonly hasOnBranch: boolean;
+  readonly hasRacyHash: boolean;
 }
 
 export interface GlobalAndSystemStampResult {
@@ -44,15 +45,17 @@ export interface GlobalAndSystemStampResult {
   readonly candidateKeys: ReadonlySet<string>;
   readonly hasConditionalInclude: boolean;
   readonly hasOnBranch: boolean;
+  readonly hasRacyHash: boolean;
 }
 
 export interface GlobalConfigSigner {
-  readGlobalAndSystemSignature(): Promise<string | null>;
-  readGlobalAndSystemStamp(): Promise<GlobalAndSystemStampResult | null>;
+  readGlobalAndSystemSignature(racyAnchorMs?: number): Promise<string | null>;
+  readGlobalAndSystemStamp(racyAnchorMs?: number): Promise<GlobalAndSystemStampResult | null>;
   stampConfigTrees(
     configPaths: readonly string[],
     home: string,
     visited: Set<string>,
+    racyAnchorMs?: number,
   ): Promise<StampedConfigTreeResult | null>;
   recordDiscoveredSystemConfigFiles(input: {
     readonly originFiles: readonly string[];
@@ -136,8 +139,16 @@ function hasRelativeConfigEnvOverride(env: NodeJS.ProcessEnv): boolean {
   return false;
 }
 
+export function hasGitConfigFileEnvOverride(env: NodeJS.ProcessEnv): boolean {
+  return env.GIT_CONFIG !== undefined;
+}
+
 export function hasUnsignableGitConfigEnv(env: NodeJS.ProcessEnv): boolean {
-  if (hasRelocatingGitRefEnv(env) || hasRelativeConfigEnvOverride(env)) {
+  if (
+    hasRelocatingGitRefEnv(env) ||
+    hasRelativeConfigEnvOverride(env) ||
+    hasGitConfigFileEnvOverride(env)
+  ) {
     return true;
   }
   const count = env.GIT_CONFIG_COUNT;
@@ -564,18 +575,20 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
     home: string,
     visited: Set<string>,
     depth: number,
+    racyAnchorMs?: number,
   ): Promise<StampedConfigTreeResult | null> => {
     if (depth > MAX_INCLUDE_DEPTH) {
       return null;
     }
     const visitKey = normalizeConfigPathKey(configPath);
     if (visited.has(visitKey)) {
-      return { entries: [], hasConditionalInclude: false, hasOnBranch: false };
+      return { entries: [], hasConditionalInclude: false, hasOnBranch: false, hasRacyHash: false };
     }
     visited.add(visitKey);
 
     const stamped = await stampFile(configPath, {
       now: options.now,
+      racyAnchorMs,
       includeContentText: true,
     });
     if (stamped.kind === "unsignable" || stamped.kind === "directory") {
@@ -587,6 +600,7 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
         entries: [`${visitKey}\0missing`],
         hasConditionalInclude: false,
         hasOnBranch: false,
+        hasRacyHash: false,
       };
     }
 
@@ -604,39 +618,46 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
     const entries = [ownEntry];
     let hasConditionalInclude = included.hasConditionalInclude;
     let hasOnBranch = included.hasOnBranch;
+    let hasRacyHash = stamped.racyHashed;
     for (const includedPath of included.paths) {
-      const child = await stampConfigTree(includedPath, home, visited, depth + 1);
+      const child = await stampConfigTree(includedPath, home, visited, depth + 1, racyAnchorMs);
       if (child === null) {
         return null;
       }
       entries.push(...child.entries);
       hasConditionalInclude ||= child.hasConditionalInclude;
       hasOnBranch ||= child.hasOnBranch;
+      hasRacyHash ||= child.hasRacyHash;
     }
-    return { entries, hasConditionalInclude, hasOnBranch };
+    return { entries, hasConditionalInclude, hasOnBranch, hasRacyHash };
   };
 
   const stampConfigTrees = async (
     configPaths: readonly string[],
     home: string,
     visited: Set<string>,
+    racyAnchorMs?: number,
   ): Promise<StampedConfigTreeResult | null> => {
     const entries: string[] = [];
     let hasConditionalInclude = false;
     let hasOnBranch = false;
+    let hasRacyHash = false;
     for (const configPath of configPaths) {
-      const tree = await stampConfigTree(configPath, home, visited, 0);
+      const tree = await stampConfigTree(configPath, home, visited, 0, racyAnchorMs);
       if (tree === null) {
         return null;
       }
       entries.push(...tree.entries);
       hasConditionalInclude ||= tree.hasConditionalInclude;
       hasOnBranch ||= tree.hasOnBranch;
+      hasRacyHash ||= tree.hasRacyHash;
     }
-    return { entries, hasConditionalInclude, hasOnBranch };
+    return { entries, hasConditionalInclude, hasOnBranch, hasRacyHash };
   };
 
-  const readGlobalAndSystemStamp = async (): Promise<GlobalAndSystemStampResult | null> => {
+  const readGlobalAndSystemStamp = async (
+    racyAnchorMs?: number,
+  ): Promise<GlobalAndSystemStampResult | null> => {
     const env = options.getEnv();
     if (hasUnsignableGitConfigEnv(env)) {
       return null;
@@ -661,7 +682,7 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
       allPaths.map((configPath) => normalizeConfigContainmentKey(configPath)),
     );
     const visitedKeys = new Set<string>();
-    const tree = await stampConfigTrees(allPaths, home, visitedKeys);
+    const tree = await stampConfigTrees(allPaths, home, visitedKeys, racyAnchorMs);
     if (tree === null) {
       return null;
     }
@@ -673,12 +694,13 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
       candidateKeys,
       hasConditionalInclude: tree.hasConditionalInclude,
       hasOnBranch: tree.hasOnBranch,
+      hasRacyHash: tree.hasRacyHash,
     };
   };
 
   return {
-    async readGlobalAndSystemSignature(): Promise<string | null> {
-      const result = await readGlobalAndSystemStamp();
+    async readGlobalAndSystemSignature(racyAnchorMs?: number): Promise<string | null> {
+      const result = await readGlobalAndSystemStamp(racyAnchorMs);
       if (result === null) {
         return null;
       }

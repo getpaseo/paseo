@@ -941,9 +941,13 @@ test("observation-driven refreshes run their Git work in the background lane", a
   expect(observed.length).toBeGreaterThan(0);
   expect(new Set(observed.map((command) => command.priority))).toEqual(new Set(["background"]));
 
+  const coldSubdir = path.join(repo, "nested");
+  mkdirSync(coldSubdir);
   startGitCommandMetrics();
   await service.getSnapshot(repo, { force: true, reason: "test-demand", includeForge: false });
-  await service.getCheckout(repo, { priority: "background" });
+  // Query a cold subdirectory so getCheckout actually spawns Git discovery and proves
+  // `{ priority: "background" }` routes into the background lane (warm `repo` spawns 0).
+  await service.getCheckout(coldSubdir, { priority: "background" });
   await waitForGitCommandMetricsIdle({ quietMs: 0, timeoutMs: 10_000 });
   const demand = stopGitCommandMetrics().submissions;
   const checkoutStart = demand.findIndex((command) => command.priority === "background");

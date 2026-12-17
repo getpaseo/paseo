@@ -31,7 +31,11 @@ import {
 import { ownRetainedString } from "./internal/own-retained-string.js";
 import { READ_ONLY_GIT_ENV } from "./internal/read-only-git-env.js";
 import { branchNameFromHeadsRef, parseObjectId, trimGitSpace } from "./internal/ref-name.js";
-import { createRefsCache, type RepoRefsSnapshot } from "./internal/refs-cache.js";
+import {
+  createRefsCache,
+  readRepoRefsSnapshot,
+  type RepoRefsSnapshot,
+} from "./internal/refs-cache.js";
 import { createRefsSigner } from "./internal/refs-signature.js";
 import { createTopologyCache } from "./internal/topology-cache.js";
 
@@ -50,6 +54,7 @@ export {
   hasLegacyGitRemotesDir,
   readGitConfigSnapshot,
   readRebaseHeadBranch,
+  readRepoRefsSnapshot,
   readValidatedHeadState,
   readValidatedRefOid,
   resolveGitCommonDir,
@@ -256,6 +261,9 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
     configSigner,
     refsSigner,
     readConfig: (cwd, dirs, readOptions) => configCache.readConfig(cwd, dirs, readOptions),
+    getRepoConfigRevision: (commonDir) => configCache.getRepoConfigRevision(commonDir),
+    isConfigSnapshotCurrentForStamp: (dirs, snapshot, configStamp) =>
+      configCache.isSnapshotCurrentForStamp(dirs, snapshot, configStamp),
     getRepoWatchState: (commonDir) => repoWatchStates.get(normalizeRepoKey(commonDir)) ?? null,
     maxEntries: options.maxRefsEntries,
   });

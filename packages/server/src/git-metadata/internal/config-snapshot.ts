@@ -2,7 +2,7 @@ import { readdir } from "node:fs/promises";
 import os from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { Logger } from "pino";
-import type { RunGitCommand } from "../../utils/run-git-command.js";
+import type { GitCommandResult, RunGitCommand } from "../../utils/run-git-command.js";
 import { ownRetainedString } from "./own-retained-string.js";
 import { READ_ONLY_GIT_ENV } from "./read-only-git-env.js";
 
@@ -68,6 +68,38 @@ export class GitConfigSnapshot {
   getRemotes(): string[] {
     return [...this.sortedRemotes];
   }
+}
+
+/**
+ * Evaluates a boolean Git config key following Git's `git_config_bool` semantics:
+ * valueless keys (`has(key)` with `get(key) === null`), `"true"`, `"yes"`, `"on"`,
+ * and non-zero integers are true; absent, `"false"`, `"no"`, `"off"`, `"0"`, and `""`
+ * are false. Unrecognized values return `defaultOnUnknown` (default `true` to fail safe).
+ */
+export function isGitConfigBoolEnabled(
+  config: GitConfigSnapshot,
+  key: string,
+  defaultOnUnknown = true,
+): boolean {
+  if (!config.has(key)) {
+    return false;
+  }
+  const value = config.get(key);
+  if (value === null) {
+    // Valueless boolean key (e.g. `[extensions]\n\tworktreeConfig`) is true in Git.
+    return true;
+  }
+  const normalized = value.toLowerCase();
+  if (normalized === "true" || normalized === "yes" || normalized === "on") {
+    return true;
+  }
+  if (normalized === "false" || normalized === "no" || normalized === "off") {
+    return false;
+  }
+  if (/^-?\d+$/.test(normalized)) {
+    return Number(normalized) !== 0;
+  }
+  return defaultOnUnknown;
 }
 
 export interface ParsedGitConfigWithOrigin {
@@ -159,28 +191,6 @@ function isOnBranchIncludeKey(canonicalKey: string): boolean {
     return false;
   }
   return canonicalKey.slice("includeif.".length).toLowerCase().startsWith("onbranch:");
-}
-
-/**
- * Parses `git config --list -z` output where entries are NUL-terminated and each entry
- * is either `key\nvalue` (value may contain newlines) or `key` (valueless boolean).
- */
-export function parseGitConfigListZ(stdout: string): GitConfigSnapshot {
-  const values = new Map<string, string | null>();
-  const remotes = new Set<string>();
-
-  let start = 0;
-  while (start < stdout.length) {
-    const end = stdout.indexOf("\0", start);
-    const entry = end === -1 ? stdout.slice(start) : stdout.slice(start, end);
-    start = end === -1 ? stdout.length : end + 1;
-    if (!entry) {
-      continue;
-    }
-    recordConfigEntry(entry, values, remotes);
-  }
-
-  return new GitConfigSnapshot(values, remotes);
 }
 
 function addUniquePath(list: string[], seen: Set<string>, pathValue: string): void {
@@ -319,16 +329,20 @@ export async function readGitConfigListWithOrigin(
   home: string,
   logger?: GitConfigLogger,
 ): Promise<ParsedGitConfigWithOrigin | null> {
+  let result: GitCommandResult;
   try {
-    const { stdout } = await runGit(["config", "--list", "--show-origin", "-z"], {
+    result = await runGit(["config", "--list", "--show-origin", "-z"], {
       cwd,
       envOverlay: READ_ONLY_GIT_ENV,
       logger,
     });
-    return parseGitConfigListWithOriginZ(stdout, cwd, home);
   } catch {
     return null;
   }
+  if (result.truncated) {
+    return null;
+  }
+  return parseGitConfigListWithOriginZ(result.stdout, cwd, home);
 }
 
 export async function readGitConfigSnapshot(

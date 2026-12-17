@@ -15,6 +15,9 @@ export type RefsSignatureResult =
   | {
       readonly kind: "signed";
       readonly stamp: string;
+      readonly configStamp: string;
+      readonly stampedAtMs: number;
+      readonly hasRacyHash: boolean;
       readonly scope: ConfigSignatureScope;
       readonly hasConditionalInclude: boolean;
     }
@@ -31,11 +34,15 @@ export interface RefsSignerOptions {
 }
 
 export interface RefsSigner {
-  computeSignature(dirs: ValidatedGitDirs): Promise<RefsSignatureResult>;
+  computeSignature(
+    dirs: ValidatedGitDirs,
+    options?: { readonly racyAnchorMs?: number },
+  ): Promise<RefsSignatureResult>;
 }
 
 interface LooseWalkState {
   fileCount: number;
+  hasRacyHash: boolean;
   readonly entries: string[];
 }
 
@@ -51,11 +58,41 @@ function compareCodeUnits(a: string, b: string): number {
   return 0;
 }
 
+async function stampLooseRefEntry(
+  fullPath: string,
+  relPath: string,
+  isSymlink: boolean,
+  now: () => number,
+  racyAnchorMs: number | undefined,
+  state: LooseWalkState,
+): Promise<LooseWalkOutcome> {
+  state.fileCount += 1;
+  if (state.fileCount > MAX_LOOSE_REF_FILES) {
+    return "too_many_loose_refs";
+  }
+  const [target, stamped] = await Promise.all([
+    isSymlink ? readlink(fullPath).catch(() => null) : Promise.resolve(""),
+    stampFile(fullPath, { now, racyAnchorMs }),
+  ]);
+  if (target === null || stamped.kind === "unsignable" || stamped.kind === "directory") {
+    return "unsignable";
+  }
+  if (stamped.kind === "file" && stamped.racyHashed) {
+    state.hasRacyHash = true;
+  }
+  const entry = isSymlink
+    ? `${relPath}\0link:${target}\0${stamped.stamp}`
+    : `${relPath}\0${stamped.stamp}`;
+  state.entries.push(entry);
+  return "ok";
+}
+
 async function walkLooseRefsDir(
   dirPath: string,
   relPrefix: string,
   depth: number,
   now: () => number,
+  racyAnchorMs: number | undefined,
   state: LooseWalkState,
 ): Promise<LooseWalkOutcome> {
   if (depth > MAX_LOOSE_REF_DEPTH) {
@@ -85,39 +122,32 @@ async function walkLooseRefsDir(
     const relPath = `${relPrefix}/${dirent.name}`;
 
     if (dirent.isDirectory()) {
-      const childOutcome = await walkLooseRefsDir(fullPath, relPath, depth + 1, now, state);
+      const childOutcome = await walkLooseRefsDir(
+        fullPath,
+        relPath,
+        depth + 1,
+        now,
+        racyAnchorMs,
+        state,
+      );
       if (childOutcome !== "ok") {
         return childOutcome;
       }
       continue;
     }
 
-    if (dirent.isSymbolicLink()) {
-      state.fileCount += 1;
-      if (state.fileCount > MAX_LOOSE_REF_FILES) {
-        return "too_many_loose_refs";
+    if (dirent.isSymbolicLink() || dirent.isFile()) {
+      const entryOutcome = await stampLooseRefEntry(
+        fullPath,
+        relPath,
+        dirent.isSymbolicLink(),
+        now,
+        racyAnchorMs,
+        state,
+      );
+      if (entryOutcome !== "ok") {
+        return entryOutcome;
       }
-      const [target, stamped] = await Promise.all([
-        readlink(fullPath).catch(() => null),
-        stampFile(fullPath, { now }),
-      ]);
-      if (target === null || stamped.kind === "unsignable" || stamped.kind === "directory") {
-        return "unsignable";
-      }
-      state.entries.push(`${relPath}\0link:${target}\0${stamped.stamp}`);
-      continue;
-    }
-
-    if (dirent.isFile()) {
-      state.fileCount += 1;
-      if (state.fileCount > MAX_LOOSE_REF_FILES) {
-        return "too_many_loose_refs";
-      }
-      const stamped = await stampFile(fullPath, { now });
-      if (stamped.kind === "unsignable" || stamped.kind === "directory") {
-        return "unsignable";
-      }
-      state.entries.push(`${relPath}\0${stamped.stamp}`);
       continue;
     }
 
@@ -128,94 +158,172 @@ async function walkLooseRefsDir(
   return "ok";
 }
 
+interface OptionalMetadataFileStamp {
+  readonly stamp: string;
+  readonly racyHashed: boolean;
+}
+
 async function stampOptionalMetadataFile(
   filePath: string,
   now: () => number,
-): Promise<string | null> {
-  const stamped = await stampFile(filePath, { now });
-  if (stamped.kind === "file" || stamped.kind === "missing") {
-    return stamped.stamp;
+  racyAnchorMs: number | undefined,
+): Promise<OptionalMetadataFileStamp | null> {
+  const stamped = await stampFile(filePath, { now, racyAnchorMs });
+  if (stamped.kind === "file") {
+    return { stamp: stamped.stamp, racyHashed: stamped.racyHashed };
+  }
+  if (stamped.kind === "missing") {
+    return { stamp: stamped.stamp, racyHashed: false };
   }
   return null;
+}
+
+interface RepoMetadataFileStamps {
+  readonly packedRefs: OptionalMetadataFileStamp;
+  readonly commonReftable: OptionalMetadataFileStamp;
+  readonly worktreeReftable: OptionalMetadataFileStamp;
+  readonly shallow: OptionalMetadataFileStamp;
+  readonly grafts: OptionalMetadataFileStamp;
+  readonly hasRacyHash: boolean;
+}
+
+async function stampRepoRefsMetadataFiles(
+  dirs: ValidatedGitDirs,
+  now: () => number,
+  racyAnchorMs: number | undefined,
+): Promise<
+  | { readonly kind: "ok"; readonly stamps: RepoMetadataFileStamps }
+  | { readonly kind: "unsignable"; readonly hasWorktreeReftable: boolean }
+> {
+  const [hasLegacyRemotes, packedRefs, commonReftable, worktreeReftable, shallow, grafts] =
+    await Promise.all([
+      hasLegacyGitRemotesDir(dirs.commonDir),
+      stampOptionalMetadataFile(join(dirs.commonDir, "packed-refs"), now, racyAnchorMs),
+      stampOptionalMetadataFile(join(dirs.commonDir, "reftable", "tables.list"), now, racyAnchorMs),
+      areEquivalentPaths(dirs.gitDir, dirs.commonDir)
+        ? Promise.resolve<OptionalMetadataFileStamp>({ stamp: "missing", racyHashed: false })
+        : stampOptionalMetadataFile(
+            join(dirs.gitDir, "reftable", "tables.list"),
+            now,
+            racyAnchorMs,
+          ),
+      stampOptionalMetadataFile(join(dirs.commonDir, "shallow"), now, racyAnchorMs),
+      stampOptionalMetadataFile(join(dirs.commonDir, "info", "grafts"), now, racyAnchorMs),
+    ]);
+
+  const hasWorktreeReftable = worktreeReftable !== null && worktreeReftable.stamp !== "missing";
+  if (
+    hasLegacyRemotes ||
+    !packedRefs ||
+    !commonReftable ||
+    !worktreeReftable ||
+    !shallow ||
+    !grafts
+  ) {
+    return { kind: "unsignable", hasWorktreeReftable };
+  }
+
+  return {
+    kind: "ok",
+    stamps: {
+      packedRefs,
+      commonReftable,
+      worktreeReftable,
+      shallow,
+      grafts,
+      hasRacyHash:
+        packedRefs.racyHashed ||
+        commonReftable.racyHashed ||
+        worktreeReftable.racyHashed ||
+        shallow.racyHashed ||
+        grafts.racyHashed,
+    },
+  };
 }
 
 export function createRefsSigner(options: RefsSignerOptions): RefsSigner {
   const { configSigner, getEnv, now } = options;
 
   return {
-    async computeSignature(dirs: ValidatedGitDirs): Promise<RefsSignatureResult> {
+    async computeSignature(
+      dirs: ValidatedGitDirs,
+      computeOptions?: { readonly racyAnchorMs?: number },
+    ): Promise<RefsSignatureResult> {
       const env = getEnv();
-      if (hasUnsignableGitConfigEnv(env)) {
+      if (hasUnsignableGitConfigEnv(env) || env.GIT_SHALLOW_FILE || env.GIT_GRAFT_FILE) {
         return { kind: "unsigned", reason: "other", scope: "worktree" };
       }
 
-      const configSig = await configSigner.computeSignature(dirs);
+      const stampedAtMs = now();
+      const racyAnchorMs = computeOptions?.racyAnchorMs;
+      const configSig = await configSigner.computeSignature(
+        dirs,
+        racyAnchorMs !== undefined ? { racyAnchorMs } : undefined,
+      );
       if (configSig === null) {
         return { kind: "unsigned", reason: "other", scope: "worktree" };
       }
 
-      const [hasLegacyRemotes, packedRefsStamp, commonReftableStamp, worktreeReftableStamp] =
-        await Promise.all([
-          hasLegacyGitRemotesDir(dirs.commonDir),
-          stampOptionalMetadataFile(join(dirs.commonDir, "packed-refs"), now),
-          stampOptionalMetadataFile(join(dirs.commonDir, "reftable", "tables.list"), now),
-          areEquivalentPaths(dirs.gitDir, dirs.commonDir)
-            ? Promise.resolve("same")
-            : stampOptionalMetadataFile(join(dirs.gitDir, "reftable", "tables.list"), now),
-        ]);
-
-      if (
-        hasLegacyRemotes ||
-        packedRefsStamp === null ||
-        commonReftableStamp === null ||
-        worktreeReftableStamp === null
-      ) {
-        return { kind: "unsigned", reason: "other", scope: configSig.scope };
+      const metadataResult = await stampRepoRefsMetadataFiles(dirs, now, racyAnchorMs);
+      if (metadataResult.kind === "unsignable") {
+        const scope: ConfigSignatureScope =
+          configSig.scope === "worktree" || metadataResult.hasWorktreeReftable
+            ? "worktree"
+            : "shared";
+        return { kind: "unsigned", reason: "other", scope };
       }
 
-      const walkState: LooseWalkState = { fileCount: 0, entries: [] };
+      const { stamps } = metadataResult;
+      const effectiveScope: ConfigSignatureScope =
+        configSig.scope === "worktree" || stamps.worktreeReftable.stamp !== "missing"
+          ? "worktree"
+          : "shared";
+
+      const walkState: LooseWalkState = { fileCount: 0, hasRacyHash: false, entries: [] };
       const headsOutcome = await walkLooseRefsDir(
         join(dirs.commonDir, "refs", "heads"),
         "refs/heads",
         0,
         now,
+        racyAnchorMs,
         walkState,
       );
-      if (headsOutcome !== "ok") {
+      const looseOutcome =
+        headsOutcome === "ok"
+          ? await walkLooseRefsDir(
+              join(dirs.commonDir, "refs", "remotes"),
+              "refs/remotes",
+              0,
+              now,
+              racyAnchorMs,
+              walkState,
+            )
+          : headsOutcome;
+      if (looseOutcome !== "ok") {
         return {
           kind: "unsigned",
-          reason: headsOutcome === "too_many_loose_refs" ? "too_many_loose_refs" : "other",
-          scope: configSig.scope,
-        };
-      }
-
-      const remotesOutcome = await walkLooseRefsDir(
-        join(dirs.commonDir, "refs", "remotes"),
-        "refs/remotes",
-        0,
-        now,
-        walkState,
-      );
-      if (remotesOutcome !== "ok") {
-        return {
-          kind: "unsigned",
-          reason: remotesOutcome === "too_many_loose_refs" ? "too_many_loose_refs" : "other",
-          scope: configSig.scope,
+          reason: looseOutcome === "too_many_loose_refs" ? "too_many_loose_refs" : "other",
+          scope: effectiveScope,
         };
       }
 
       const stamp = [
         configSig.stamp,
-        `packed:${packedRefsStamp}`,
-        `reftable:${commonReftableStamp}`,
-        `wt-reftable:${worktreeReftableStamp}`,
+        `packed:${stamps.packedRefs.stamp}`,
+        `reftable:${stamps.commonReftable.stamp}`,
+        `wt-reftable:${stamps.worktreeReftable.stamp}`,
+        `shallow:${stamps.shallow.stamp}`,
+        `grafts:${stamps.grafts.stamp}`,
         ...walkState.entries,
       ].join("\0");
 
       return {
         kind: "signed",
         stamp,
-        scope: configSig.scope,
+        configStamp: configSig.stamp,
+        stampedAtMs,
+        hasRacyHash: configSig.hasRacyHash || stamps.hasRacyHash || walkState.hasRacyHash,
+        scope: effectiveScope,
         hasConditionalInclude: configSig.hasConditionalInclude,
       };
     },

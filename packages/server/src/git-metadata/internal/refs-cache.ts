@@ -2,15 +2,17 @@ import { resolve } from "node:path";
 import { readRepositoryRootGitDir } from "../../utils/git-repository-discovery.js";
 import { withManagedGitDiscoveryCeiling } from "../../utils/managed-workspace.js";
 import { areEquivalentPaths } from "../../utils/path.js";
-import type { RunGitCommand } from "../../utils/run-git-command.js";
+import type { GitCommandResult, RunGitCommand } from "../../utils/run-git-command.js";
 import type { ConfigSignatureScope, ConfigSigner } from "./config-signature.js";
 import {
   type GitConfigLogger,
   type GitConfigSnapshot,
   hasLegacyGitRemotesDir,
+  isGitConfigBoolEnabled,
 } from "./config-snapshot.js";
 import type { ValidatedGitDirs } from "./git-dir-layout.js";
 import {
+  hasGitConfigFileEnvOverride,
   hasUnsignableGitConfigEnv,
   normalizeConfigContainmentKey,
 } from "./global-config-signature.js";
@@ -20,6 +22,13 @@ import type { RefsSignatureResult, RefsSigner } from "./refs-signature.js";
 
 const DEFAULT_MAX_REFS_ENTRIES = 256;
 const SYNTHETIC_PR_REMOTE_PREFIX = "paseo-pr-";
+
+const FOR_EACH_REF_ARGS = [
+  "for-each-ref",
+  "--format=%(refname)%00%(symref)%00%(upstream)%00%(upstream:remoteref)%00%(objectname)%00%(upstream:track,nobracket)",
+  "refs/heads/",
+  "refs/remotes/",
+] as const;
 
 export interface RepoRefsSnapshot {
   readonly refs: ReadonlySet<string>;
@@ -37,8 +46,13 @@ export interface RepoWatchSnapshotState {
 }
 
 type RefsValidation =
-  | { readonly kind: "watch"; readonly epoch: number }
-  | { readonly kind: "stamp"; readonly stamp: string };
+  | { readonly kind: "watch"; readonly epoch: number; readonly configRevision: number }
+  | {
+      readonly kind: "stamp";
+      readonly stamp: string;
+      readonly stampedAtMs: number;
+      readonly hasRacyHash: boolean;
+    };
 
 interface CachedRefsEntry {
   readonly scope: ConfigSignatureScope;
@@ -46,6 +60,7 @@ interface CachedRefsEntry {
   readonly gitDir: string;
   readonly worktreeRoot: string;
   readonly snapshot: RepoRefsSnapshot;
+  readonly configSnapshot: GitConfigSnapshot | null;
   readonly hasWorktreeConfigExtension: boolean;
   readonly validation: RefsValidation;
 }
@@ -67,6 +82,12 @@ export interface RefsCacheOptions {
     dirs: ValidatedGitDirs,
     options: { readonly runGit: RunGitCommand; readonly force?: boolean },
   ) => Promise<GitConfigSnapshot | null>;
+  readonly getRepoConfigRevision: (commonDir: string) => number;
+  readonly isConfigSnapshotCurrentForStamp: (
+    dirs: ValidatedGitDirs,
+    snapshot: GitConfigSnapshot,
+    configStamp: string,
+  ) => boolean;
   readonly getRepoWatchState: (commonDir: string) => RepoWatchSnapshotState | null;
   readonly maxEntries?: number;
 }
@@ -156,6 +177,9 @@ function recordForEachRefLine(
       track: ownRetainedString(rawUpstreamTrack),
     });
   }
+  // A branch stands for its upstream only when the remote branch carries the same name. Git
+  // also tracks the start point (`git switch -c feature origin/main`), which says nothing about
+  // which branch the user means.
   if (rawUpstream && rawUpstreamSource === rawRef) {
     state.upstreams.set(ref, ownRetainedString(rawUpstream));
   }
@@ -199,16 +223,7 @@ export function parseForEachRefOutput(
   };
 }
 
-async function readRemotesViaGitCli(
-  cwd: string,
-  runGit: RunGitCommand,
-  logger?: GitConfigLogger,
-): Promise<readonly string[]> {
-  const { stdout } = await runGit(["remote"], {
-    cwd,
-    envOverlay: READ_ONLY_GIT_ENV,
-    logger,
-  });
+function parseRemoteNames(stdout: string): readonly string[] {
   return stdout
     .split(/\r?\n/)
     .filter(Boolean)
@@ -216,9 +231,39 @@ async function readRemotesViaGitCli(
     .sort((a, b) => b.length - a.length || a.localeCompare(b));
 }
 
-async function runForEachRefSnapshot(input: {
+/**
+ * Stateless `for-each-ref` (+ optional `git remote`) reader shared by both `GitMetadataReader`
+ * and standalone callers such as `worktree-base-ref.ts`. Throws on Git failures so callers
+ * without a fallback never mistake a Git error for an empty repository.
+ */
+export async function readRepoRefsSnapshot(
+  cwd: string,
+  runGit: RunGitCommand,
+  options?: { readonly remotes?: readonly string[]; readonly logger?: GitConfigLogger },
+): Promise<RepoRefsSnapshot> {
+  const [refsResult, remotesResult] = await Promise.all([
+    runGit([...FOR_EACH_REF_ARGS], {
+      cwd,
+      envOverlay: READ_ONLY_GIT_ENV,
+      logger: options?.logger,
+    }),
+    options?.remotes !== undefined
+      ? Promise.resolve<GitCommandResult | null>(null)
+      : runGit(["remote"], {
+          cwd,
+          envOverlay: READ_ONLY_GIT_ENV,
+          logger: options?.logger,
+        }),
+  ]);
+  const remotes =
+    options?.remotes !== undefined
+      ? options.remotes
+      : parseRemoteNames(remotesResult?.stdout ?? "");
+  return parseForEachRefOutput(refsResult.stdout, remotes);
+}
+
+async function runForEachRefSnapshotForCache(input: {
   readonly cwd: string;
-  readonly dirs: ValidatedGitDirs;
   readonly runGit: RunGitCommand;
   readonly config: GitConfigSnapshot | null;
   readonly hasLegacyRemotes: boolean;
@@ -226,29 +271,32 @@ async function runForEachRefSnapshot(input: {
 }): Promise<RepoRefsSnapshot | null> {
   const knownRemotes =
     input.config !== null && !input.hasLegacyRemotes ? input.config.getRemotes() : undefined;
+  let refsResult: GitCommandResult;
+  let remotesResult: GitCommandResult | null;
   try {
-    const [refsResult, remotes] = await Promise.all([
-      input.runGit(
-        [
-          "for-each-ref",
-          "--format=%(refname)%00%(symref)%00%(upstream)%00%(upstream:remoteref)%00%(objectname)%00%(upstream:track,nobracket)",
-          "refs/heads/",
-          "refs/remotes/",
-        ],
-        {
-          cwd: input.cwd,
-          envOverlay: READ_ONLY_GIT_ENV,
-          logger: input.logger,
-        },
-      ),
+    [refsResult, remotesResult] = await Promise.all([
+      input.runGit([...FOR_EACH_REF_ARGS], {
+        cwd: input.cwd,
+        envOverlay: READ_ONLY_GIT_ENV,
+        logger: input.logger,
+      }),
       knownRemotes !== undefined
-        ? Promise.resolve(knownRemotes)
-        : readRemotesViaGitCli(input.cwd, input.runGit, input.logger),
+        ? Promise.resolve<GitCommandResult | null>(null)
+        : input.runGit(["remote"], {
+            cwd: input.cwd,
+            envOverlay: READ_ONLY_GIT_ENV,
+            logger: input.logger,
+          }),
     ]);
-    return parseForEachRefOutput(refsResult.stdout, remotes);
   } catch {
     return null;
   }
+  if (refsResult.truncated || remotesResult?.truncated) {
+    return null;
+  }
+  const remotes =
+    knownRemotes !== undefined ? knownRemotes : parseRemoteNames(remotesResult?.stdout ?? "");
+  return parseForEachRefOutput(refsResult.stdout, remotes);
 }
 
 export function createRefsCache(options: RefsCacheOptions): RefsCache {
@@ -284,18 +332,35 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
     return watchState;
   };
 
+  const isWatchEntryConfigFresh = (
+    entry: CachedRefsEntry,
+    configRevision: number,
+    callerConfig: GitConfigSnapshot | null | undefined,
+  ): boolean => {
+    if (entry.validation.kind !== "watch" || entry.validation.configRevision !== configRevision) {
+      return false;
+    }
+    if (callerConfig !== undefined && entry.configSnapshot !== callerConfig) {
+      return false;
+    }
+    return true;
+  };
+
   const tryMatchWatchEntry = async (
     dirs: ValidatedGitDirs,
     repoKey: string,
     worktreeKey: string,
     watchState: RepoWatchSnapshotState,
+    callerConfig: GitConfigSnapshot | null | undefined,
   ): Promise<RepoRefsSnapshot | null> => {
+    const configRevision = options.getRepoConfigRevision(dirs.commonDir);
     const wtKey = `wt:${worktreeKey}`;
     const wtEntry = entries.get(wtKey);
     if (
       wtEntry &&
       wtEntry.validation.kind === "watch" &&
-      wtEntry.validation.epoch === watchState.epoch
+      wtEntry.validation.epoch === watchState.epoch &&
+      isWatchEntryConfigFresh(wtEntry, configRevision, callerConfig)
     ) {
       touchEntry(wtKey, wtEntry);
       return wtEntry.snapshot;
@@ -306,7 +371,8 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
     if (
       sharedEntry &&
       sharedEntry.validation.kind === "watch" &&
-      sharedEntry.validation.epoch === watchState.epoch
+      sharedEntry.validation.epoch === watchState.epoch &&
+      isWatchEntryConfigFresh(sharedEntry, configRevision, callerConfig)
     ) {
       if (!sharedEntry.hasWorktreeConfigExtension) {
         touchEntry(sharedKey, sharedEntry);
@@ -322,28 +388,54 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
     return null;
   };
 
-  const tryMatchStampEntry = (
+  const tryMatchStampEntry = async (
+    dirs: ValidatedGitDirs,
     repoKey: string,
     worktreeKey: string,
     sig: Extract<RefsSignatureResult, { kind: "signed" }>,
-    watchState: RepoWatchSnapshotState | null,
-  ): RepoRefsSnapshot | null => {
+    callerConfig: GitConfigSnapshot | null | undefined,
+  ): Promise<RepoRefsSnapshot | null> => {
     const cacheKey = sig.scope === "shared" ? `repo:${repoKey}` : `wt:${worktreeKey}`;
     const entry = entries.get(cacheKey);
-    if (!entry) {
+    if (!entry || entry.validation.kind !== "stamp") {
       return null;
     }
-    if (entry.validation.kind === "stamp" && entry.validation.stamp === sig.stamp) {
-      const latestWatch = watchState ? isWatchFastPathActive(entry.commonDir) : null;
-      const upgradedEntry: CachedRefsEntry =
-        latestWatch && watchState && latestWatch.epoch === watchState.epoch
-          ? { ...entry, validation: { kind: "watch", epoch: latestWatch.epoch } }
-          : entry;
-      touchEntry(cacheKey, upgradedEntry);
-      return upgradedEntry.snapshot;
+
+    let matched = entry.validation.stamp === sig.stamp;
+    let updatedValidation = entry.validation;
+    if (!matched && entry.validation.hasRacyHash) {
+      const anchoredSig = await options.refsSigner.computeSignature(dirs, {
+        racyAnchorMs: entry.validation.stampedAtMs,
+      });
+      if (anchoredSig.kind === "signed" && anchoredSig.stamp === entry.validation.stamp) {
+        matched = true;
+        updatedValidation = {
+          kind: "stamp",
+          stamp: sig.stamp,
+          stampedAtMs: sig.stampedAtMs,
+          hasRacyHash: sig.hasRacyHash,
+        };
+      }
     }
-    entries.delete(cacheKey);
-    return null;
+
+    if (!matched) {
+      entries.delete(cacheKey);
+      return null;
+    }
+
+    if (
+      callerConfig !== undefined &&
+      callerConfig !== null &&
+      entry.configSnapshot !== callerConfig &&
+      !options.isConfigSnapshotCurrentForStamp(dirs, callerConfig, sig.configStamp)
+    ) {
+      return null;
+    }
+
+    const nextEntry =
+      updatedValidation === entry.validation ? entry : { ...entry, validation: updatedValidation };
+    touchEntry(cacheKey, nextEntry);
+    return nextEntry.snapshot;
   };
 
   const resolveConfigForRefs = async (
@@ -351,12 +443,21 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
     dirs: ValidatedGitDirs,
     readOptions: RefsReadOptions,
     hasLegacyRemotes: boolean,
+    expectedConfigStamp: string | null,
   ): Promise<GitConfigSnapshot | null> => {
-    if (readOptions.config !== undefined) {
-      return readOptions.config;
-    }
-    if (hasLegacyRemotes) {
+    if (hasLegacyRemotes || hasGitConfigFileEnvOverride(options.getEnv())) {
       return null;
+    }
+    if (readOptions.config === null) {
+      return null;
+    }
+    if (readOptions.config !== undefined) {
+      if (
+        expectedConfigStamp === null ||
+        options.isConfigSnapshotCurrentForStamp(dirs, readOptions.config, expectedConfigStamp)
+      ) {
+        return readOptions.config;
+      }
     }
     return options.readConfig(cwd, dirs, {
       runGit: readOptions.runGit,
@@ -369,9 +470,11 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
     readonly repoKey: string;
     readonly worktreeKey: string;
     readonly snapshot: RepoRefsSnapshot;
+    readonly configSnapshot: GitConfigSnapshot | null;
     readonly hasWorktreeConfigExtension: boolean;
     readonly generationBefore: number;
     readonly watchBefore: RepoWatchSnapshotState | null;
+    readonly configRevisionBefore: number;
     readonly watchColdConfigScope: ConfigSignatureScope | null;
     readonly beforeSig: RefsSignatureResult | null;
   }): Promise<void> => {
@@ -380,18 +483,22 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
       repoKey,
       worktreeKey,
       snapshot,
+      configSnapshot,
       hasWorktreeConfigExtension,
       generationBefore,
       watchBefore,
+      configRevisionBefore,
       watchColdConfigScope,
       beforeSig,
     } = input;
 
     if (watchBefore !== null && watchColdConfigScope !== null) {
       const watchAfter = isWatchFastPathActive(dirs.commonDir);
+      const configRevisionAfter = options.getRepoConfigRevision(dirs.commonDir);
       if (
         watchAfter !== null &&
         watchAfter.epoch === watchBefore.epoch &&
+        configRevisionAfter === configRevisionBefore &&
         invalidationGeneration === generationBefore
       ) {
         const cacheKey =
@@ -402,15 +509,23 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
           gitDir: dirs.gitDir,
           worktreeRoot: dirs.worktreeRoot,
           snapshot,
+          configSnapshot,
           hasWorktreeConfigExtension,
-          validation: { kind: "watch", epoch: watchAfter.epoch },
+          validation: {
+            kind: "watch",
+            epoch: watchAfter.epoch,
+            configRevision: configRevisionAfter,
+          },
         });
       }
       return;
     }
 
     if (beforeSig !== null && beforeSig.kind === "signed") {
-      const afterSig = await options.refsSigner.computeSignature(dirs);
+      const afterSig = await options.refsSigner.computeSignature(
+        dirs,
+        beforeSig.hasRacyHash ? { racyAnchorMs: beforeSig.stampedAtMs } : undefined,
+      );
       if (
         afterSig.kind === "signed" &&
         afterSig.stamp === beforeSig.stamp &&
@@ -423,8 +538,14 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
           gitDir: dirs.gitDir,
           worktreeRoot: dirs.worktreeRoot,
           snapshot,
+          configSnapshot,
           hasWorktreeConfigExtension,
-          validation: { kind: "stamp", stamp: afterSig.stamp },
+          validation: {
+            kind: "stamp",
+            stamp: afterSig.stamp,
+            stampedAtMs: beforeSig.stampedAtMs,
+            hasRacyHash: afterSig.hasRacyHash,
+          },
         });
       }
     }
@@ -456,10 +577,20 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
     }
 
     const hasLegacyRemotes = await hasLegacyGitRemotesDir(dirs.commonDir);
-    const config = await resolveConfigForRefs(cwd, dirs, readOptions, hasLegacyRemotes);
-    const snapshot = await runForEachRefSnapshot({
+    const expectedConfigStamp =
+      beforeSig !== null && beforeSig.kind === "signed" ? beforeSig.configStamp : null;
+    const config = await resolveConfigForRefs(
       cwd,
       dirs,
+      readOptions,
+      hasLegacyRemotes,
+      expectedConfigStamp,
+    );
+    // Capture configRevision AFTER resolving config so a cold config load doesn't self-invalidate
+    // the watch entry we are about to store, while any subsequent config reload does.
+    const configRevisionBefore = options.getRepoConfigRevision(dirs.commonDir);
+    const snapshot = await runForEachRefSnapshotForCache({
+      cwd,
       runGit: getEffectiveRunGit(readOptions.runGit),
       config,
       hasLegacyRemotes,
@@ -471,15 +602,17 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
 
     if (effectiveCanCache && invalidationGeneration === generationBefore && !hasLegacyRemotes) {
       const hasWorktreeConfigExtension =
-        config === null || config.get("extensions.worktreeConfig")?.toLowerCase() === "true";
+        config === null || isGitConfigBoolEnabled(config, "extensions.worktreeConfig", true);
       await tryStoreValidatedRefs({
         dirs,
         repoKey,
         worktreeKey,
         snapshot,
+        configSnapshot: config,
         hasWorktreeConfigExtension,
         generationBefore,
         watchBefore,
+        configRevisionBefore,
         watchColdConfigScope,
         beforeSig,
       });
@@ -533,7 +666,13 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
 
       const watchState = isWatchFastPathActive(dirs.commonDir);
       if (watchState !== null) {
-        const watchHit = await tryMatchWatchEntry(dirs, repoKey, worktreeKey, watchState);
+        const watchHit = await tryMatchWatchEntry(
+          dirs,
+          repoKey,
+          worktreeKey,
+          watchState,
+          readOptions.config,
+        );
         if (watchHit !== null) {
           return watchHit;
         }
@@ -550,7 +689,13 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
       } else {
         initialSig = await options.refsSigner.computeSignature(dirs);
         if (initialSig.kind === "signed") {
-          const stampHit = tryMatchStampEntry(repoKey, worktreeKey, initialSig, watchState);
+          const stampHit = await tryMatchStampEntry(
+            dirs,
+            repoKey,
+            worktreeKey,
+            initialSig,
+            readOptions.config,
+          );
           if (stampHit !== null) {
             return stampHit;
           }

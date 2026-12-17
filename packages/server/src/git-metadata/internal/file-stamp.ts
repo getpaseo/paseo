@@ -10,6 +10,13 @@ export const MAX_RACY_HASH_BYTES = 64 * 1024;
 
 export interface FileStampOptions {
   readonly now?: () => number;
+  /**
+   * Earlier wall-clock anchor used when revalidating a cached or bracketed stamp whose files
+   * may have aged past the 2 s racy window since the original stamp was captured. Small files
+   * (<= 64 KiB) that were racy at `racyAnchorMs` are hashed again so aging across the 2 s
+   * boundary neither causes a spurious cache miss nor misses an earlier same-mtime racy write.
+   */
+  readonly racyAnchorMs?: number;
   /** When true and the file was hashed within the racy window, decode UTF-8 text to avoid a second read. */
   readonly includeContentText?: boolean;
 }
@@ -20,6 +27,7 @@ export type FileStampResult =
   | {
       readonly kind: "file";
       readonly stamp: string;
+      readonly racyHashed: boolean;
       readonly contentText?: string;
     }
   | { readonly kind: "unsignable" };
@@ -61,7 +69,13 @@ export async function stampFile(
 
   const nowMs = (options?.now ?? Date.now)();
   const newestMs = Math.max(info.mtimeMs, info.ctimeMs);
-  if (nowMs - newestMs < RACY_WRITE_MARGIN_MS) {
+  const currentlyRacy = nowMs - newestMs < RACY_WRITE_MARGIN_MS;
+  const anchoredRacy =
+    options?.racyAnchorMs !== undefined &&
+    options.racyAnchorMs - newestMs < RACY_WRITE_MARGIN_MS &&
+    info.size <= MAX_RACY_HASH_BYTES;
+
+  if (currentlyRacy || anchoredRacy) {
     if (info.size > MAX_RACY_HASH_BYTES) {
       return { kind: "unsignable" };
     }
@@ -76,11 +90,12 @@ export async function stampFile(
     return {
       kind: "file",
       stamp: `file:${baseTuple}:${hash}`,
+      racyHashed: true,
       ...(options?.includeContentText ? { contentText: read.buffer.toString("utf8") } : {}),
     };
   }
 
-  return { kind: "file", stamp: `file:${baseTuple}` };
+  return { kind: "file", stamp: `file:${baseTuple}`, racyHashed: false };
 }
 
 /**

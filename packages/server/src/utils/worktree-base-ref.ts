@@ -1,4 +1,4 @@
-import type { RepoRefsSnapshot } from "../git-metadata/index.js";
+import { readRepoRefsSnapshot, type RepoRefsSnapshot } from "../git-metadata/index.js";
 import { buildBackgroundFetchEnvOverlay } from "../server/workspace-git-fetch.js";
 import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 import { branchNameFromRef } from "./worktree-metadata.js";
@@ -18,52 +18,16 @@ async function readRemotes(cwd: string, git: RunGitCommand): Promise<string[]> {
     .sort((a, b) => b.length - a.length || a.localeCompare(b));
 }
 
-async function readRefs(
+function readRefs(
   cwd: string,
   git: RunGitCommand,
   knownRemotes?: readonly string[],
 ): Promise<RepoRefsSnapshot> {
-  const [refsResult, remotes] = await Promise.all([
-    git(
-      [
-        "for-each-ref",
-        "--format=%(refname)%00%(symref)%00%(upstream)%00%(upstream:remoteref)%00%(objectname)%00%(upstream:track,nobracket)",
-        "refs/heads/",
-        "refs/remotes/",
-      ],
-      { cwd },
-    ),
-    knownRemotes !== undefined ? Promise.resolve([...knownRemotes]) : readRemotes(cwd, git),
-  ]);
-  const refs = new Set<string>();
-  const refOids = new Map<string, string>();
-  const upstreams = new Map<string, string>();
-  const branchUpstreams = new Map<string, { ref: string; track: string }>();
-  const symrefs = new Map<string, string>();
-  for (const line of refsResult.stdout.split("\n")) {
-    if (!line) continue;
-    const [ref, symref, upstream, upstreamSource, objectName, upstreamTrack] = line.split("\0");
-    refs.add(ref);
-    if (objectName) refOids.set(ref, objectName);
-    if (symref) symrefs.set(ref, symref);
-    if (ref.startsWith("refs/heads/")) {
-      branchUpstreams.set(ref, { ref: upstream ?? "", track: upstreamTrack ?? "" });
-    }
-    // A branch stands for its upstream only when the remote branch carries the same name. Git
-    // also tracks the start point (`git switch -c feature origin/main`), which says nothing about
-    // which branch the user means.
-    if (upstream && upstreamSource === ref) upstreams.set(ref, upstream);
-  }
-  const remoteHeads = new Map<string, string>();
-  for (const [ref, target] of symrefs) {
-    if (!ref.startsWith("refs/remotes/") || !ref.endsWith("/HEAD")) continue;
-    const remote = ref.slice("refs/remotes/".length, -"/HEAD".length);
-    if (isSyntheticPrRemote(remote)) continue;
-    if (target.startsWith("refs/remotes/") && refs.has(target)) {
-      remoteHeads.set(remote, target);
-    }
-  }
-  return { refs, refOids, upstreams, branchUpstreams, remoteHeads, remotes };
+  return readRepoRefsSnapshot(
+    cwd,
+    git,
+    knownRemotes !== undefined ? { remotes: knownRemotes } : undefined,
+  );
 }
 function tracked(s: RepoRefsSnapshot, branch: string): string | undefined {
   const upstream = s.upstreams.get(`refs/heads/${branch}`);
