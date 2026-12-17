@@ -10,6 +10,13 @@ import {
 } from "./workspace-setup";
 import { waitForWorkspaceTabsVisible } from "./workspace-tabs";
 import { getServerId } from "./server-id";
+import { openFileExplorer, openFileFromExplorer } from "./file-explorer";
+import { expectTerminalOutputContains } from "./new-workspace-launch";
+import {
+  closeCompactWorkspaceMenu,
+  compactWorkspaceMenu,
+  openCompactWorkspaceMenu,
+} from "./compact-workspace-scripts";
 
 const configuredLaunches = {
   constructor: { command: "node -e 'process.exit(0)'" },
@@ -75,6 +82,71 @@ export async function verifyWorkspaceLaunchErrorRecovery(page: Page): Promise<vo
     await writeFile(join(repo.path, "paseo.json"), JSON.stringify(validConfig, null, 2));
     await retryLaunch(page, "dev");
     await stopLaunch(page, "dev");
+  } finally {
+    await client.close();
+    await repo.cleanup();
+  }
+}
+
+export async function verifyCompactLaunchOutput(page: Page, testInfo: TestInfo): Promise<void> {
+  const ready = "Dev launch ready";
+  const dev = {
+    command:
+      "node --no-warnings -e \"require('node:http').createServer((_, res) => res.end('ok')).listen(Number(process.env.PASEO_PORT_BASE), '127.0.0.1'); console.log('Dev launch ready')\"",
+  };
+  const validConfig = {
+    worktree: { servicePorts: { blockSize: 2 } },
+    launches: { dev },
+  };
+  const client = await connectWorkspaceSetupClient();
+  const repo = await createTempGitRepo("compact-launch-", {
+    paseoConfig: {
+      ...validConfig,
+      worktree: { servicePorts: { range: "41000-41000", blockSize: 2 } },
+    },
+  });
+
+  try {
+    const workspace = await createLaunchWorkspace(client, repo.path, "compact-launch");
+    await page.setViewportSize({ width: 430, height: 932 });
+    await page.goto(buildHostWorkspaceRoute(getServerId(), workspace.id));
+    await openCompactWorkspaceMenu(page);
+    const menu = compactWorkspaceMenu(page);
+    await expectLaunchError(page);
+    await expect(menu).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("compact-launch-error.png") });
+
+    const configPath = join(repo.path, "paseo.json");
+    await writeFile(configPath, JSON.stringify(validConfig));
+    await retryLaunch(page, "dev");
+    await expect(menu.getByTestId("workspace-launches-status-dev")).toHaveText("Running");
+    await writeFile(
+      configPath,
+      JSON.stringify({ ...validConfig, launches: { dev, worker: configuredLaunches.worker } }),
+    );
+    await expect(menu.getByTestId("workspace-launches-item-worker")).toBeVisible();
+
+    await closeCompactWorkspaceMenu(page);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openFileExplorer(page);
+    await openFileFromExplorer(page, "README.md");
+    const fileTab = page.getByTestId("workspace-tab-file_README.md").filter({ visible: true });
+    await expect(fileTab).toHaveAttribute("aria-selected", "true");
+    await page.getByTestId("workspace-explorer-toggle").first().click();
+
+    await page.setViewportSize({ width: 430, height: 932 });
+    await openCompactWorkspaceMenu(page);
+    const output = menu.getByTestId("workspace-launches-view-dev");
+    await expect(output).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("compact-launch-before-output.png") });
+    await output.click();
+    await expect(menu).toBeHidden();
+    await expectTerminalOutputContains(page, ready);
+    await page.screenshot({ path: testInfo.outputPath("compact-launch-output.png") });
+
+    await openCompactWorkspaceMenu(page);
+    await stopLaunch(page, "dev");
+    await expect(menu).toBeVisible();
   } finally {
     await client.close();
     await repo.cleanup();

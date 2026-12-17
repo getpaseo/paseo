@@ -1,7 +1,11 @@
 import { useCallback, useMemo, useState, type ReactElement } from "react";
 import { Text, View } from "react-native";
 import { useMutation } from "@tanstack/react-query";
-import { ChevronDown, Globe, Play, Square, SquareTerminal } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import Globe from "lucide-react-native/icons/globe";
+import Play from "lucide-react-native/icons/play";
+import Square from "lucide-react-native/icons/square";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
@@ -15,6 +19,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
+import { useMenuContext } from "@/components/ui/menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useToast } from "@/contexts/toast-context";
 import { getIsElectron } from "@/constants/platform";
@@ -406,6 +411,7 @@ function LaunchRow({
   remotePreviewServerId,
 }: LaunchRowProps): ReactElement {
   const { t } = useTranslation();
+  const { selectItem } = useMenuContext("LaunchRow");
   const isRunning = launch.lifecycle === "running";
   const isStartPending = pendingStartLaunchName === launch.launchName;
   const isStopPending = pendingStopLaunchName === launch.launchName;
@@ -437,8 +443,9 @@ function LaunchRow({
     [launch.launchName, onClearLaunchError],
   );
   const handleViewTerminal = useCallback(() => {
-    if (liveTerminalId) onViewTerminal?.(liveTerminalId);
-  }, [liveTerminalId, onViewTerminal]);
+    if (!liveTerminalId || !onViewTerminal) return;
+    selectItem(() => onViewTerminal(liveTerminalId), true);
+  }, [liveTerminalId, onViewTerminal, selectItem]);
 
   return (
     <View
