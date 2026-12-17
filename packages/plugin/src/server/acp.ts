@@ -9,6 +9,8 @@ import type {
   McpToolIdentity,
   ProviderConfigState,
   ProviderError,
+  ProviderEvent,
+  ProviderLaunch,
   ProviderMode,
   ProviderNotice,
   ProviderPersistence,
@@ -171,7 +173,48 @@ export type AcpVendorUpdate =
   | { type: "timeline"; item: ProviderTimelineItem }
   | { type: "notice"; notice: ProviderNotice };
 
+export type AcpSessionObserverEvent =
+  | (Omit<Extract<ProviderEvent, { type: "session.opened" }>, "parentSessionId" | "restoration"> & {
+      parentSessionId: string;
+      restoration: "parent";
+    })
+  | Extract<ProviderEvent, { type: "timeline.item" }>
+  | Extract<ProviderEvent, { type: "session.turn" }>
+  | Extract<ProviderEvent, { type: "session.closed" }>;
+
+export interface AcpSessionObserverContext extends AcpContext {
+  nativeSessionId: string;
+  cwd: string;
+  launch?: ProviderLaunch;
+  wrap?: readonly [string, ...string[]];
+  /** "replay" only when an existing native session was loaded; otherwise "skip". */
+  history: "replay" | "skip";
+  emit(event: AcpSessionObserverEvent): void;
+}
+
+/**
+ * Session-scoped observer created by `AcpTransformer.createSessionObserver`.
+ * Errors thrown or rejected by any observer hook are logged and isolated so an observer cannot
+ * disrupt the parent ACP session or sibling observers.
+ */
+export interface AcpSessionObserver {
+  onToolCall?(toolCall: AcpToolCallSnapshot): void;
+  onTurnEnd?(outcome: {
+    turnId: string;
+    state: "completed" | "failed" | "canceled";
+    error?: ProviderError;
+  }): void;
+  /**
+   * Called once during `session.open`, after any history replay settles and before `session.ready`.
+   * Await setup or replay finalization that must finish before the first prompt can arrive.
+   */
+  onReady?(): Promise<void> | void;
+  onClose?(): Promise<void> | void;
+}
+
 export interface AcpTransformer {
+  /** Observes a session's lifecycle and publishes provider subsessions or companion timeline updates. */
+  createSessionObserver?(context: AcpSessionObserverContext): AcpSessionObserver | null | undefined;
   /** Decode an older saved session and supply extension metadata for session/new or session/load. */
   sessionOpen?(context: {
     persistence?: ProviderPersistence;

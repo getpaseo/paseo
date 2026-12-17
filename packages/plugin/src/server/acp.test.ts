@@ -21,6 +21,7 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AgentTimelineItemPayloadSchema } from "@getpaseo/protocol/messages";
 import {
   runAcpProvider,
+  type AcpSessionObserverContext,
   type AcpStreamMessage,
   type AcpTransformer,
   type AcpTurnEndContext,
@@ -10199,6 +10200,664 @@ lines.on("line", (line) => {
       await connection.close();
     }
   }, 15_000);
+});
+
+describe("session.subsession observer", () => {
+  it("negotiates session.subsession only when a transformer defines createSessionObserver and host offers it", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-1" } });
+  }
+});
+`);
+    let createdCount = 0;
+    const withObserver: AcpTransformer = {
+      createSessionObserver() {
+        createdCount += 1;
+        return {};
+      },
+    };
+    const withoutReg = runAcpProvider({
+      id: "no-observer",
+      label: "No Observer",
+      command: [process.execPath, executable],
+    });
+    const noCapConn = await withoutReg.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    expect(noCapConn.capabilities).not.toContain("session.subsession");
+    await noCapConn.close();
+
+    const withReg = runAcpProvider({
+      id: "with-observer",
+      label: "With Observer",
+      command: [process.execPath, executable],
+      transformers: [withObserver],
+    });
+    const omittedConn = await withReg.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    expect(omittedConn.capabilities).not.toContain("session.subsession");
+    try {
+      const events: ProviderEvent[] = [];
+      omittedConn.onEvent((event) => events.push(event));
+      await omittedConn.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(createdCount).toBe(0);
+    } finally {
+      await omittedConn.close();
+    }
+
+    const offeredConn = await withReg.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    expect(offeredConn.capabilities).toContain("session.subsession");
+    await offeredConn.close();
+  });
+
+  it("delivers tool, turn, and idempotent close hooks and guards root session events", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-live" } });
+  } else if (message.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "native-live",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-1",
+          name: "spawn_child",
+          title: "Spawn child",
+          status: "in_progress",
+          rawInput: { task: "scan" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "native-live",
+        update: { sessionUpdate: "tool_call_update", toolCallId: "call-1", status: "completed" },
+      },
+    });
+    send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    let capturedContext: AcpSessionObserverContext | undefined;
+    const seenToolStatuses: string[] = [];
+    const seenTurnOutcomes: string[] = [];
+    let closeCalls = 0;
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        capturedContext = context;
+        expect(() =>
+          context.emit({
+            type: "session.opened",
+            sessionId: context.sessionId,
+            parentSessionId: context.sessionId,
+            capabilities: [],
+            restoration: "parent",
+            cwd: context.cwd,
+          }),
+        ).toThrow(/cannot reopen the parent session/);
+        expect(() =>
+          context.emit({
+            type: "session.turn",
+            sessionId: context.sessionId,
+            turnId: "bad",
+            state: "started",
+          }),
+        ).toThrow(/cannot emit session.turn/);
+        expect(() =>
+          context.emit({ type: "session.closed", sessionId: context.sessionId }),
+        ).toThrow(/cannot emit session.closed/);
+
+        context.emit({
+          type: "session.opened",
+          sessionId: "child-live",
+          parentSessionId: context.sessionId,
+          toolCallId: "call-1",
+          capabilities: [],
+          restoration: "parent",
+          title: "Research",
+          cwd: context.cwd,
+        });
+        return {
+          onToolCall(snapshot) {
+            seenToolStatuses.push(`${snapshot.id}:${snapshot.status}`);
+            if (snapshot.status === "completed") {
+              context.emit({
+                type: "timeline.item",
+                sessionId: "child-live",
+                item: { type: "assistant_message", id: "child-msg", text: "Done" },
+              });
+            }
+          },
+          onTurnEnd(outcome) {
+            seenTurnOutcomes.push(`${outcome.turnId}:${outcome.state}`);
+          },
+          async onClose() {
+            closeCalls += 1;
+            context.emit({
+              type: "session.turn",
+              sessionId: "child-live",
+              turnId: "child-turn",
+              state: "canceled",
+            });
+            context.emit({ type: "session.closed", sessionId: "child-live" });
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-live",
+      label: "Observer Live",
+      command: [process.execPath, executable],
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession", "session.launch_wrap"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-1",
+        sessionId: "session-1",
+        config: {
+          cwd: process.cwd(),
+          env: { EXTRA_VAR: "hello" },
+          mcpServers: {},
+          settings: {},
+          persist: true,
+        },
+        history: "skip",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(capturedContext).toMatchObject({
+        sessionId: "session-1",
+        nativeSessionId: "native-live",
+        cwd: process.cwd(),
+        history: "skip",
+      });
+      expect(capturedContext?.launch?.env.EXTRA_VAR).toBe("hello");
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "msg-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.sessionId === "session-1" &&
+          event.state === "completed",
+      );
+      expect(seenToolStatuses).toEqual(["call-1:in_progress", "call-1:completed"]);
+      expect(seenTurnOutcomes).toEqual(["acp:msg-1:completed"]);
+
+      await connection.send({
+        type: "session.close",
+        requestId: "close-1",
+        sessionId: "session-1",
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.closed" && event.sessionId === "session-1",
+      );
+      const childClosedIndex = events.findIndex(
+        (event) => event.type === "session.closed" && event.sessionId === "child-live",
+      );
+      const parentClosedIndex = events.findIndex(
+        (event) => event.type === "session.closed" && event.sessionId === "session-1",
+      );
+      expect(childClosedIndex).toBeGreaterThan(-1);
+      expect(childClosedIndex).toBeLessThan(parentClosedIndex);
+      expect(closeCalls).toBe(1);
+    } finally {
+      await connection.close();
+      expect(closeCalls).toBe(1);
+    }
+  });
+
+  it("closes every observer when one onClose throws synchronously", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-throw" } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    const closed: string[] = [];
+    const throwing: AcpTransformer = {
+      createSessionObserver() {
+        return {
+          onClose() {
+            closed.push("throwing");
+            throw new Error("observer close failed");
+          },
+        };
+      },
+    };
+    const recording: AcpTransformer = {
+      createSessionObserver() {
+        return {
+          onClose() {
+            closed.push("recording");
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-throw",
+      label: "Observer Throw",
+      command: [process.execPath, executable],
+      transformers: [throwing, recording],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-1",
+        sessionId: "session-1",
+        config: {
+          cwd: process.cwd(),
+          env: {},
+          mcpServers: {},
+          settings: {},
+          persist: true,
+        },
+        history: "skip",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+    } finally {
+      await connection.close();
+    }
+    expect(closed.sort()).toEqual(["recording", "throwing"]);
+  });
+
+  it("isolates errors thrown by createSessionObserver, onReady, onToolCall, and onTurnEnd from the parent session and sibling observers", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-isolated" } });
+  } else if (message.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "native-isolated",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-iso-1",
+          name: "spawn_child",
+          title: "Spawn child",
+          status: "completed",
+          rawInput: { task: "scan" },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    const siblingCalls: string[] = [];
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const brokenCreate: AcpTransformer = {
+      createSessionObserver() {
+        throw new Error("create failed");
+      },
+    };
+    const brokenHooks: AcpTransformer = {
+      createSessionObserver() {
+        return {
+          async onReady() {
+            throw new Error("ready failed");
+          },
+          onToolCall() {
+            throw new Error("toolCall failed");
+          },
+          onTurnEnd() {
+            throw new Error("turnEnd failed");
+          },
+        };
+      },
+    };
+    const healthySibling: AcpTransformer = {
+      createSessionObserver() {
+        return {
+          onReady() {
+            siblingCalls.push("ready");
+          },
+          onToolCall(snapshot) {
+            siblingCalls.push(`tool:${snapshot.id}`);
+          },
+          onTurnEnd(outcome) {
+            siblingCalls.push(`turn:${outcome.state}`);
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-isolated",
+      label: "Observer Isolated",
+      command: [process.execPath, executable],
+      transformers: [brokenCreate, brokenHooks, healthySibling],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-iso",
+        sessionId: "session-iso",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-iso",
+        prompt: {
+          clientMessageId: "msg-iso",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.sessionId === "session-iso" &&
+          event.state === "completed",
+      );
+      expect(siblingCalls).toEqual(["ready", "tool:call-iso-1", "turn:completed"]);
+      expect(errorSpy).toHaveBeenCalledTimes(4);
+    } finally {
+      errorSpy.mockRestore();
+      await connection.close();
+    }
+  });
+
+  it("awaits onReady before emitting session.ready and feeds pre-opened replayed tool calls", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: { protocolVersion: message.params.protocolVersion, agentCapabilities: { loadSession: true } },
+    });
+  } else if (message.method === "session/load") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: message.params.sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "replay-call-1",
+          name: "spawn_child",
+          title: "Spawn child",
+          status: "completed",
+          rawInput: { Role: "Explorer" },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: message.id, result: { modes: null, configOptions: [] } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    const replayCalls: string[] = [];
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        return {
+          onToolCall(snapshot) {
+            replayCalls.push(snapshot.id);
+          },
+          async onReady() {
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            context.emit({
+              type: "session.opened",
+              sessionId: "replayed-child",
+              parentSessionId: context.sessionId,
+              toolCallId: replayCalls[0],
+              capabilities: [],
+              restoration: "parent",
+              title: "Explorer",
+              cwd: context.cwd,
+            });
+            context.emit({
+              type: "session.turn",
+              sessionId: "replayed-child",
+              turnId: "replayed-turn",
+              state: "completed",
+            });
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-replay",
+      label: "Observer Replay",
+      command: [process.execPath, executable],
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-replay",
+        sessionId: "session-replay",
+        persistence: { version: 1, data: { sessionId: "native-replay" } },
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "replay",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const childOpenIndex = events.findIndex(
+        (event) => event.type === "session.opened" && event.sessionId === "replayed-child",
+      );
+      const childTurnIndex = events.findIndex(
+        (event) => event.type === "session.turn" && event.sessionId === "replayed-child",
+      );
+      const readyIndex = events.findIndex((event) => event.type === "session.ready");
+      expect(childOpenIndex).toBeGreaterThan(-1);
+      expect(childTurnIndex).toBeGreaterThan(childOpenIndex);
+      expect(readyIndex).toBeGreaterThan(childTurnIndex);
+      expect(replayCalls).toEqual(["replay-call-1"]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("awaits onReady before emitting session.ready when history is skipped", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-ready", modes: null, configOptions: [] } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    const readyGate = Promise.withResolvers<void>();
+    let readyEntered = false;
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        return {
+          async onReady() {
+            readyEntered = true;
+            await readyGate.promise;
+            context.emit({
+              type: "session.opened",
+              sessionId: "baseline-child",
+              parentSessionId: context.sessionId,
+              capabilities: [],
+              restoration: "parent",
+              title: "Baseline",
+              cwd: context.cwd,
+            });
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-ready",
+      label: "Observer Ready",
+      command: [process.execPath, executable],
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      const opened = connection.send({
+        type: "session.open",
+        requestId: "open-ready",
+        sessionId: "session-ready",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await expect.poll(() => readyEntered).toBe(true);
+      expect(events.some((event) => event.type === "session.ready")).toBe(false);
+      readyGate.resolve();
+      await opened;
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const childIndex = events.findIndex(
+        (event) => event.type === "session.opened" && event.sessionId === "baseline-child",
+      );
+      const readyIndex = events.findIndex((event) => event.type === "session.ready");
+      expect(childIndex).toBeGreaterThan(-1);
+      expect(readyIndex).toBeGreaterThan(childIndex);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("reports skip history to observers when replay is requested without a loaded session", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-replay-new", modes: null, configOptions: [] } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    let history: string | undefined;
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        history = context.history;
+        return {};
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-replay-new",
+      label: "Observer Replay New",
+      command: [process.execPath, executable],
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-replay-new",
+        sessionId: "session-replay-new",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "replay",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(history).toBe("skip");
+    } finally {
+      await connection.close();
+    }
+  });
 });
 
 describe("runAcpProvider MCP tool identity", () => {
