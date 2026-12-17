@@ -17,10 +17,7 @@ import {
   type AgentMessageQueueStore,
 } from "./agent/agent-messages/index.js";
 import type { AgentQueueBackend } from "./session/agent-queue-source.js";
-import {
-  createWorkspaceRuntimeStore,
-  retainSnapshotsForActiveWorkspaces,
-} from "./workspace-runtime-store/index.js";
+import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
 import { describeHookWorkspace } from "./plugins/lifecycle/index.js";
 import express from "express";
@@ -1083,8 +1080,15 @@ async function assemblePaseoDaemon({
   });
   const workspaceRuntimeStore = createWorkspaceRuntimeStore();
   workspaceGitService.onSnapshotUpdated((snapshot) => workspaceRuntimeStore.set(snapshot));
-  retainSnapshotsForActiveWorkspaces({ store: workspaceRuntimeStore, workspaceRegistry });
   workspaceRegistry.subscribeToMutations(async (mutation) => {
+    if (mutation.kind === "remove" && mutation.workspace) {
+      const cwd = path.resolve(mutation.workspace.cwd);
+      const workspaces = await workspaceRegistry.listActive();
+      const hasActiveWorkspace = workspaces.some(
+        (workspace) => !workspace.archivedAt && path.resolve(workspace.cwd) === cwd,
+      );
+      if (!hasActiveWorkspace) workspaceRuntimeStore.remove(cwd);
+    }
     if (mutation.kind === "archive" && mutation.workspace) {
       pluginRuntime.emit("workspace.archive.after", {
         workspace: describeHookWorkspace(mutation.workspace),

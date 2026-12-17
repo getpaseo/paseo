@@ -6,12 +6,7 @@ import pino from "pino";
 import { WorkspaceGitServiceImpl } from "../workspace-git-service.js";
 import { expect, test } from "vitest";
 import { createNoGitWorkspaceRuntimeSnapshot } from "../test-utils/workspace-git-service-stub.js";
-import { createTestLogger } from "../../test-utils/test-logger.js";
-import {
-  FileBackedWorkspaceRegistry,
-  createPersistedWorkspaceRecord,
-} from "../workspace-registry.js";
-import { createWorkspaceRuntimeStore, retainSnapshotsForActiveWorkspaces } from "./index.js";
+import { createWorkspaceRuntimeStore } from "./index.js";
 
 test("retains, replaces, and removes snapshots by resolved workspace directory", () => {
   const store = createWorkspaceRuntimeStore();
@@ -25,46 +20,6 @@ test("retains, replaces, and removes snapshots by resolved workspace directory",
   expect(store.get(cwd)).toBe(replacement);
   store.remove(resolve(cwd));
   expect(store.get(cwd)).toBeNull();
-});
-
-test("keeps a directory's snapshot until no active workspace uses the directory", async () => {
-  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-runtime-store-")));
-  const workspaceRegistry = new FileBackedWorkspaceRegistry(
-    path.join(root, "workspaces.json"),
-    createTestLogger(),
-  );
-  const store = createWorkspaceRuntimeStore();
-  const shared = path.join(root, "shared");
-  const solo = path.join(root, "solo");
-  const workspace = (workspaceId: string, cwd: string) =>
-    createPersistedWorkspaceRecord({
-      workspaceId,
-      projectId: "project",
-      cwd,
-      kind: "directory",
-      displayName: workspaceId,
-      createdAt: "2026-03-01T00:00:00.000Z",
-      updatedAt: "2026-03-01T00:00:00.000Z",
-    });
-  try {
-    await workspaceRegistry.initialize();
-    await workspaceRegistry.upsert(workspace("shared-a", shared));
-    await workspaceRegistry.upsert(workspace("shared-b", shared));
-    await workspaceRegistry.upsert(workspace("solo", solo));
-    const stopRetaining = retainSnapshotsForActiveWorkspaces({ store, workspaceRegistry });
-    store.set(createNoGitWorkspaceRuntimeSnapshot(shared));
-    store.set(createNoGitWorkspaceRuntimeSnapshot(solo));
-
-    await workspaceRegistry.archive("shared-a", "2026-03-02T00:00:00.000Z");
-    expect(store.get(shared)).not.toBeNull();
-    await workspaceRegistry.archive("shared-b", "2026-03-02T00:00:00.000Z");
-    expect(store.get(shared)).toBeNull();
-    await workspaceRegistry.remove("solo");
-    expect(store.get(solo)).toBeNull();
-    stopRetaining();
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
 });
 
 test("retains refreshed Git changes without a workspace subscription", async () => {

@@ -25,6 +25,13 @@ import {
   type PushPayload,
 } from "./push/index.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
+import {
+  FileBackedWorkspaceRegistry,
+  createPersistedWorkspaceRecord,
+  type WorkspaceRegistry,
+} from "./workspace-registry.js";
+import type { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
+import { createTestLogger } from "../test-utils/test-logger.js";
 
 const WORKSPACE_ID = "workspace-1";
 
@@ -60,6 +67,7 @@ import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
 
 interface WebSocketServerInternals {
   sessions: Map<unknown, unknown>;
+  workspaceSetupObservation: WorkspaceSetupObservation;
   broadcastAgentAttention(params: AgentAttentionEvent): Promise<void>;
 }
 
@@ -95,6 +103,7 @@ class RecordingPushNotificationSender implements PushNotificationSender {
 function createServer(
   agentManagerOverrides?: Record<string, unknown>,
   customPushSender?: PushNotificationSender,
+  workspaceRegistry?: WorkspaceRegistry,
 ) {
   const pushNotifications = new RecordingPushNotificationSender();
   const sender = customPushSender ?? pushNotifications;
@@ -142,7 +151,7 @@ function createServer(
     "1.2.3-test",
     undefined,
     undefined,
-    undefined,
+    workspaceRegistry,
     createStub<ScheduleService>({}),
     createStub<CheckoutDiffManager>({
       subscribe: vi.fn(),
@@ -588,5 +597,63 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       attentionTimestamp: unreadFinish,
     });
     expect(pushNotifications.sent).toHaveLength(CAP + 7);
+  });
+});
+
+describe("VoiceAssistantWebSocketServer workspace setup", () => {
+  it("forgets a workspace's setup once the workspace is archived or removed", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-ws-setup-"));
+    const workspaceRegistry = new FileBackedWorkspaceRegistry(
+      path.join(home, "workspaces.json"),
+      createTestLogger(),
+    );
+    try {
+      await workspaceRegistry.initialize();
+      for (const workspaceId of ["ws-archived", "ws-removed"]) {
+        await workspaceRegistry.upsert(
+          createPersistedWorkspaceRecord({
+            workspaceId,
+            projectId: "project",
+            cwd: path.join(home, workspaceId),
+            kind: "directory",
+            displayName: workspaceId,
+            createdAt: "2026-03-01T00:00:00.000Z",
+            updatedAt: "2026-03-01T00:00:00.000Z",
+          }),
+        );
+      }
+      const { server } = createServer(undefined, undefined, workspaceRegistry);
+      const setup = asInternals<WebSocketServerInternals>(server).workspaceSetupObservation;
+      for (const workspaceId of ["ws-archived", "ws-removed"]) {
+        server.broadcast({
+          type: "session",
+          message: {
+            type: "workspace_setup_progress",
+            payload: {
+              workspaceId,
+              status: "failed",
+              error: "setup failed",
+              detail: {
+                type: "worktree_setup",
+                worktreePath: path.join(home, workspaceId),
+                branchName: "main",
+                log: "",
+                commands: [],
+              },
+            },
+          },
+        });
+      }
+      expect(setup.get("ws-archived")).toBeDefined();
+      expect(setup.get("ws-removed")).toBeDefined();
+
+      await workspaceRegistry.archive("ws-archived", "2026-03-02T00:00:00.000Z");
+      await workspaceRegistry.remove("ws-removed");
+
+      expect(setup.get("ws-archived")).toBeUndefined();
+      expect(setup.get("ws-removed")).toBeUndefined();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
