@@ -2,11 +2,7 @@ import { lstat, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { Logger } from "pino";
 import { readRepositoryRootGitDir } from "../../utils/git-repository-discovery.js";
-import {
-  parseGitRevParsePath,
-  parseGitTopologyRevParse,
-  resolveGitRevParsePath,
-} from "../../utils/git-rev-parse-path.js";
+import { parseGitTopologyRevParse } from "../../utils/git-rev-parse-path.js";
 import {
   resolveManagedWorkspaceScopeAsync,
   withManagedGitDiscoveryCeiling,
@@ -235,6 +231,24 @@ async function readInterveningDirsStamp(
   return null;
 }
 
+async function parseRevParseDirectoryWithEmbeddedNewline(
+  cwd: string,
+  stdout: string,
+  resolveRelative: boolean,
+): Promise<string | null> {
+  const raw = stdout.replace(/\r?\n$/, "");
+  if (!raw) {
+    return null;
+  }
+  const lines = raw.split(/\r?\n/);
+  if (lines.some((line) => line.startsWith("--"))) {
+    return null;
+  }
+  const candidate = resolveRelative ? resolve(cwd, raw) : raw;
+  const info = await stat(candidate).catch(() => null);
+  return info?.isDirectory() ? candidate : null;
+}
+
 async function runColdRevParseTopology(
   cwd: string,
   runGit: RunGitCommand,
@@ -269,9 +283,11 @@ async function runColdRevParseTopology(
       runGit(["rev-parse", "--absolute-git-dir"], { cwd, envOverlay: READ_ONLY_GIT_ENV, logger }),
       runGit(["rev-parse", "--git-common-dir"], { cwd, envOverlay: READ_ONLY_GIT_ENV, logger }),
     ]);
-    const worktreeRoot = parseGitRevParsePath(topRes.stdout);
-    const gitDir = parseGitRevParsePath(gitDirRes.stdout);
-    const commonDir = resolveGitRevParsePath(cwd, commonDirRes.stdout);
+    const [worktreeRoot, gitDir, commonDir] = await Promise.all([
+      parseRevParseDirectoryWithEmbeddedNewline(cwd, topRes.stdout, false),
+      parseRevParseDirectoryWithEmbeddedNewline(cwd, gitDirRes.stdout, false),
+      parseRevParseDirectoryWithEmbeddedNewline(cwd, commonDirRes.stdout, true),
+    ]);
     if (!worktreeRoot || !gitDir || !commonDir) {
       return null;
     }

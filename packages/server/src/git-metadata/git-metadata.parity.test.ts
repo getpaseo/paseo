@@ -192,9 +192,12 @@ describe("git-metadata parity matrix", () => {
       git(repoDir, "worktree", "add", "-b", "branch-a", wtA);
       git(repoDir, "worktree", "add", "-b", "branch-b", wtB);
 
-      // Rewrite wtB's .git to use a relative gitdir pointer (Git 2.48+ style)
+      // Rewrite wtB's .git to use a relative gitdir pointer (Git 2.48+ style).
+      // Unlink first because Git marks `.git` with FILE_ATTRIBUTE_HIDDEN on Windows,
+      // which causes Node's open(O_WRONLY|O_TRUNC) to fail with EPERM.
       const wtBDirsAbs = requireDefined(await resolveGitDirsFromWorktreeRoot(wtB), "wtBDirsAbs");
       const relGitDir = relative(wtB, wtBDirsAbs.gitDir).replaceAll("\\", "/");
+      rmSync(join(wtB, ".git"), { force: true });
       writeFileSync(join(wtB, ".git"), `gitdir: ${relGitDir}\n`);
 
       const nestedDir = join(wtB, "packages", "nested");
@@ -222,6 +225,44 @@ describe("git-metadata parity matrix", () => {
       expect(headA).toMatchObject({ kind: "branch", branch: "branch-a-2" });
       expect(headB).toMatchObject({ kind: "branch", branch: "branch-b" });
     });
+
+    it.skipIf(!IS_POSIX)(
+      "resolves linked worktrees whose base repo path contains embedded newlines or trailing spaces",
+      async () => {
+        for (const [slug, baseName] of [
+          ["nl", "base\ncheckout"],
+          ["sp", "base "],
+        ] as const) {
+          const baseDir = join(tempDir, baseName);
+          const { headOid } = initCommitRepo(baseDir, "main");
+          const wtDir = join(tempDir, `wt-${slug}`);
+          git(baseDir, "worktree", "add", "-b", `feat-${slug}`, wtDir);
+
+          const fsDirs = requireDefined(
+            await resolveGitDirsFromWorktreeRoot(wtDir),
+            `fsDirs-${slug}`,
+          );
+          expectSamePath(fsDirs.commonDir, join(baseDir, ".git"));
+
+          const reader = createGitMetadataReader();
+          const topo = requireDefined(
+            await reader.readTopology(wtDir, { runGit: runGitCommand }),
+            `topo-${slug}`,
+          );
+          expectSamePath(topo.worktreeRoot, wtDir);
+          expectSamePath(topo.gitDir, fsDirs.gitDir);
+          expectSamePath(topo.commonDir, join(baseDir, ".git"));
+
+          const head = await reader.readHead(wtDir, topo, { runGit: runGitCommand });
+          expect(head).toEqual({
+            kind: "branch",
+            branch: `feat-${slug}`,
+            ref: `refs/heads/feat-${slug}`,
+            headOid,
+          });
+        }
+      },
+    );
 
     it("resolves linked worktree off a bare repository", async () => {
       const seedDir = join(tempDir, "seed");

@@ -68,6 +68,25 @@ function buildPointerCandidates(
   return hasParentTraversal ? [physical, logical] : [logical, physical];
 }
 
+function parseMultilineGitdirPayload(content: string): string | null {
+  if (!/^gitdir:/i.test(content)) {
+    return null;
+  }
+  let start = "gitdir:".length;
+  let end = content.length;
+  while (start < end && ASCII_PADDING.includes(content[start])) {
+    start += 1;
+  }
+  while (end > start && (content[end - 1] === "\n" || content[end - 1] === "\r")) {
+    end -= 1;
+  }
+  if (start === end) {
+    return null;
+  }
+  const candidate = content.slice(start, end);
+  return candidate.includes("\n") ? ownRetainedString(candidate) : null;
+}
+
 /**
  * Resolves a relative git pointer (`.git` `gitdir:` or `commondir`). When the pointer traverses
  * parent segments (`..`), resolves against `realpath(baseDir)` first so `..` through a symlinked
@@ -75,10 +94,17 @@ function buildPointerCandidates(
  * `subst` drives). Preserves missing targets (dangling worktree gitfiles) so workspace
  * reconciliation can match them back to their repository, while rejecting existing non-directories.
  */
-async function resolveRelativeGitDir(baseDir: string, pointer: string): Promise<string | null> {
+async function resolveRelativeGitDir(
+  baseDir: string,
+  pointer: string,
+  allowDangling: boolean,
+): Promise<string | null> {
   if (isAbsolute(pointer)) {
     const status = await inspectDirectoryTarget(pointer);
-    return status === "invalid" ? null : ownRetainedString(pointer);
+    if (status === "directory") {
+      return ownRetainedString(pointer);
+    }
+    return allowDangling && status === "missing" ? ownRetainedString(pointer) : null;
   }
   const hasParentTraversal = /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(pointer);
   const logical = resolve(baseDir, pointer);
@@ -92,7 +118,7 @@ async function resolveRelativeGitDir(baseDir: string, pointer: string): Promise<
     if (status === "directory") {
       return ownRetainedString(candidate);
     }
-    if (status === "missing" && danglingCandidate === null) {
+    if (allowDangling && status === "missing" && danglingCandidate === null) {
       danglingCandidate = candidate;
     }
   }
@@ -117,7 +143,7 @@ export async function resolveGitCommonDir(gitDir: string): Promise<string | null
   if (pointer.length === 0) {
     return ownRetainedString(gitDir);
   }
-  return resolveRelativeGitDir(gitDir, pointer);
+  return resolveRelativeGitDir(gitDir, pointer, true);
 }
 
 async function resolveGitDirFromDotGitEntry(
@@ -148,11 +174,19 @@ async function resolveGitDirFromDotGitEntry(
     return null;
   }
 
+  const multilinePointer = parseMultilineGitdirPayload(outcome.text);
+  if (multilinePointer) {
+    const resolvedMultiline = await resolveRelativeGitDir(worktreeRoot, multilinePointer, false);
+    if (resolvedMultiline) {
+      return resolvedMultiline;
+    }
+  }
+
   const pointer = parseGitdirMarkerPayload(outcome.text);
   if (!pointer) {
     return null;
   }
-  return resolveRelativeGitDir(worktreeRoot, pointer);
+  return resolveRelativeGitDir(worktreeRoot, pointer, true);
 }
 
 /**
