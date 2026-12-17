@@ -50,6 +50,12 @@ import {
   ForgeCliMissingError,
   ForgeCommandError,
 } from "../services/forge-cli-command.js";
+import {
+  readRebaseHeadBranch,
+  readValidatedHeadState,
+  type GitMetadataReader,
+  type ResolvedHeadState,
+} from "../git-metadata/index.js";
 import type { CheckoutReadSession } from "./checkout-read-session.js";
 import {
   areEquivalentPaths,
@@ -1015,6 +1021,8 @@ export interface CheckoutContext {
   preservedWorktreeDirty?: boolean;
   /** Consolidated `git config --list -z` snapshot shared across lookups of one refresh. */
   gitConfigSnapshot?: GitConfigSnapshot | null;
+  /** Shared instance-scoped Git metadata reader (validated topology cache + direct FS HEAD reads). */
+  metadataReader?: GitMetadataReader;
   // `git config --get` results shared by the lookups of one snapshot, keyed by config key.
   // Several lookups read the same keys; this keeps each to one process.
   gitConfigReads?: Map<string, Promise<string | null>>;
@@ -1150,37 +1158,35 @@ async function addHeadShaToPullRequestLookupTarget(
   return headSha ? { ...target, headSha } : target;
 }
 
+function branchNameFromResolvedHead(head: ResolvedHeadState | null): string | null {
+  if (!head) {
+    return null;
+  }
+  if (head.kind === "branch") {
+    return head.branch;
+  }
+  if (head.kind === "detached") {
+    return head.rebaseBranch;
+  }
+  return null;
+}
+
 async function getRebaseHeadBranch(
   cwd: string,
   context?: CheckoutContext,
   knownAbsoluteGitDir?: string | null,
 ): Promise<string | null> {
-  const paths = ["rebase-merge/head-name", "rebase-apply/head-name"];
-  const results = await Promise.all(
-    paths.map(async (path): Promise<string | null> => {
-      try {
-        const targetPath = knownAbsoluteGitDir
-          ? resolve(knownAbsoluteGitDir, path)
-          : resolve(
-              cwd,
-              (
-                await getRunGitCommand(context)(["rev-parse", "--git-path", path], {
-                  cwd,
-                  envOverlay: READ_ONLY_GIT_ENV,
-                })
-              ).stdout.trim(),
-            );
-        const headName = (await readFile(targetPath, "utf8")).trim();
-        if (headName.startsWith("refs/heads/")) {
-          return headName.slice("refs/heads/".length) || null;
-        }
-        return headName || null;
-      } catch {
-        return null;
-      }
-    }),
-  );
-  return results.find((result): result is string => result !== null) ?? null;
+  if (knownAbsoluteGitDir) {
+    return readRebaseHeadBranch(knownAbsoluteGitDir);
+  }
+  if (context?.metadataReader) {
+    const dirs = await context.metadataReader.readTopology(cwd, {
+      runGit: getRunGitCommand(context),
+    });
+    return dirs ? readRebaseHeadBranch(dirs.gitDir) : null;
+  }
+  const gitDir = await resolveAbsoluteGitDir(cwd, context).catch(() => null);
+  return gitDir ? readRebaseHeadBranch(gitDir) : null;
 }
 
 interface CheckoutTopology {
@@ -1193,6 +1199,18 @@ async function readCheckoutTopology(
   cwd: string,
   context?: CheckoutContext,
 ): Promise<CheckoutTopology | null> {
+  if (context?.metadataReader) {
+    const dirs = await context.metadataReader.readTopology(cwd, {
+      runGit: getRunGitCommand(context),
+    });
+    return dirs
+      ? {
+          worktreeRoot: dirs.worktreeRoot,
+          absoluteGitDir: dirs.gitDir,
+          gitCommonDir: dirs.commonDir,
+        }
+      : null;
+  }
   try {
     const { stdout } = await getRunGitCommand(context)(
       ["rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"],
@@ -2239,14 +2257,50 @@ interface HeadStateWithoutStatus {
   branchName: string | null;
   isDetached: boolean;
   headOid: string | null;
+  /** True only when symbolic-ref fell back to CLI without resolving HEAD's OID (unborn check needed). */
+  needsUnbornCheck: boolean;
 }
 
 async function readHeadStateWithoutStatus(
   cwd: string,
   runGit: RunGitCommand,
-  absoluteGitDir: string | null,
+  topology: CheckoutTopology,
   context: CheckoutContext,
 ): Promise<HeadStateWithoutStatus> {
+  if (topology.absoluteGitDir && topology.gitCommonDir) {
+    const dirs = {
+      worktreeRoot: topology.worktreeRoot,
+      gitDir: topology.absoluteGitDir,
+      commonDir: topology.gitCommonDir,
+    };
+    const resolved = context.metadataReader
+      ? await context.metadataReader.readHead(cwd, dirs, { runGit })
+      : await readValidatedHeadState(dirs).then((state) =>
+          state.kind === "fallback" ? undefined : state,
+        );
+    if (resolved !== undefined) {
+      if (resolved === null) {
+        return { branchName: null, isDetached: true, headOid: null, needsUnbornCheck: false };
+      }
+      if (resolved.kind === "branch") {
+        return {
+          branchName: resolved.branch,
+          isDetached: false,
+          headOid: resolved.headOid,
+          needsUnbornCheck: false,
+        };
+      }
+      if (resolved.kind === "unborn") {
+        return { branchName: null, isDetached: false, headOid: null, needsUnbornCheck: false };
+      }
+      return {
+        branchName: resolved.rebaseBranch,
+        isDetached: true,
+        headOid: resolved.headOid,
+        needsUnbornCheck: false,
+      };
+    }
+  }
   const symref = await runGit(["symbolic-ref", "--quiet", "HEAD"], {
     cwd,
     envOverlay: READ_ONLY_GIT_ENV,
@@ -2256,7 +2310,7 @@ async function readHeadStateWithoutStatus(
   if (symref.exitCode === 0) {
     const rawRef = symref.stdout.trim();
     const branchName = rawRef.startsWith("refs/heads/") ? rawRef.slice("refs/heads/".length) : null;
-    return { branchName, isDetached: false, headOid: null };
+    return { branchName, isDetached: false, headOid: null, needsUnbornCheck: true };
   }
   // Detached HEAD (exit 1) or unreadable HEAD (exit 128).
   const [headOidResult, rebaseBranch] = await Promise.all([
@@ -2266,13 +2320,14 @@ async function readHeadStateWithoutStatus(
       acceptExitCodes: [0, 1, 128],
       logger: context.logger,
     }),
-    getRebaseHeadBranch(cwd, context, absoluteGitDir),
+    getRebaseHeadBranch(cwd, context, topology.absoluteGitDir),
   ]);
   const headOid = headOidResult.exitCode === 0 ? headOidResult.stdout.trim() || null : null;
   return {
     branchName: rebaseBranch,
     isDetached: true,
     headOid,
+    needsUnbornCheck: false,
   };
 }
 
@@ -2349,6 +2404,31 @@ interface CheckoutInspectionContext {
   paseoWorktree: PaseoWorktreeForCwd;
 }
 
+async function readBranchFromValidatedTopology(
+  cwd: string,
+  topology: CheckoutTopology,
+  context: CheckoutContext | undefined,
+): Promise<string | null> {
+  if (topology.absoluteGitDir && topology.gitCommonDir) {
+    const dirs = {
+      worktreeRoot: topology.worktreeRoot,
+      gitDir: topology.absoluteGitDir,
+      commonDir: topology.gitCommonDir,
+    };
+    if (context?.metadataReader) {
+      const head = await context.metadataReader.readHead(cwd, dirs, {
+        runGit: getRunGitCommand(context),
+      });
+      return branchNameFromResolvedHead(head);
+    }
+    const head = await readValidatedHeadState(dirs);
+    if (head.kind !== "fallback") {
+      return branchNameFromResolvedHead(head);
+    }
+  }
+  return getCurrentBranch(cwd, context, topology.absoluteGitDir);
+}
+
 async function inspectCheckoutContext(
   cwd: string,
   context: CheckoutContext | undefined,
@@ -2367,7 +2447,7 @@ async function inspectCheckoutContext(
   }
 
   const [currentBranch, remoteUrl, paseoWorktree] = await Promise.all([
-    getCurrentBranch(cwd, context, topology.absoluteGitDir),
+    readBranchFromValidatedTopology(cwd, topology, context),
     getOriginRemoteUrl(cwd, context),
     getPaseoWorktreeForCwd(cwd, {
       context,
@@ -2642,7 +2722,10 @@ async function resolveCollectedBranchHead(input: {
       currentBranch: headOnlyState.branchName,
       headSha: headOnlyState.headOid,
       worktreeStatus: null,
-      isUnbornFromSymbolicRef: !headOnlyState.isDetached && headOnlyState.branchName !== null,
+      isUnbornFromSymbolicRef:
+        headOnlyState.needsUnbornCheck &&
+        !headOnlyState.isDetached &&
+        headOnlyState.branchName !== null,
     };
   }
   const fallbackBranch = await getCurrentBranch(cwd, configContext, absoluteGitDir);
@@ -2727,9 +2810,7 @@ async function collectCheckoutSnapshotFacts(
     await Promise.all([
       readGitConfigSnapshot(cwd, runGit, context.logger),
       includeWorktreeStatus ? readGitStatusPorcelainV2(cwd, runGit, context.logger) : null,
-      !includeWorktreeStatus
-        ? readHeadStateWithoutStatus(cwd, runGit, topology.absoluteGitDir, context)
-        : null,
+      !includeWorktreeStatus ? readHeadStateWithoutStatus(cwd, runGit, topology, context) : null,
       getPaseoWorktreeForCwd(cwd, {
         context,
         knownWorktreeRoot: topology.worktreeRoot,
