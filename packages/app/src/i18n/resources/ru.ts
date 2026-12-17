@@ -2553,6 +2553,7 @@ export const ru: TranslationResources = {
           markdown: "Markdown",
           html: "HTML",
           image: "Изображение",
+          video: "Видео",
           source: "Исходный текст",
         },
       },
@@ -2562,6 +2563,8 @@ export const ru: TranslationResources = {
       binaryPreviewUnavailable: "Предварительный просмотр двоичного файла недоступен.",
       tooLargeToDisplay: "Этот файл слишком велик для отображения",
       documentUnsupported: "Файлы {{type}} нельзя показать на этом устройстве",
+      videoPlaybackUnsupported:
+        "Этот формат видео нельзя воспроизвести здесь. Скачайте файл и откройте его во внешнем проигрывателе.",
       failedToLoad: "Не удалось загрузить файл",
       notFound: "Файл не найден",
       failedToLoadPreview: "Не удалось загрузить предварительный просмотр файла.",
