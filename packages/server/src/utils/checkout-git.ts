@@ -65,7 +65,6 @@ import {
   parseGitRevParsePath,
   parseGitTopologyRevParse,
   resolveGitRevParsePath,
-  type GitCheckoutTopologyPaths,
 } from "./git-rev-parse-path.js";
 import {
   type GitConfigSnapshot,
@@ -1182,10 +1181,16 @@ async function getRebaseHeadBranch(
   return results.find((result): result is string => result !== null) ?? null;
 }
 
+interface CheckoutTopology {
+  worktreeRoot: string;
+  absoluteGitDir: string | null;
+  gitCommonDir: string | null;
+}
+
 async function readCheckoutTopology(
   cwd: string,
   context?: CheckoutContext,
-): Promise<GitCheckoutTopologyPaths | null> {
+): Promise<CheckoutTopology | null> {
   try {
     const { stdout } = await getRunGitCommand(context)(
       ["rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"],
@@ -1195,7 +1200,30 @@ async function readCheckoutTopology(
         logger: context?.logger,
       },
     );
-    return parseGitTopologyRevParse(cwd, stdout);
+    const parsed = parseGitTopologyRevParse(cwd, stdout);
+    if (parsed) {
+      return parsed;
+    }
+    // If a linked worktree's common git dir path contains an embedded newline (e.g.
+    // a main repo directory named `base\ncheckout`), the 3-in-1 output spans >3 lines
+    // even though `--show-toplevel` itself is valid. Fall back to individual queries so
+    // `worktreeRoot` is preserved while rejecting newline-containing paths individually.
+    const [worktreeRoot, absoluteGitDir, gitCommonDir] = await Promise.all([
+      getWorktreeRoot(cwd, context),
+      resolveAbsoluteGitDir(cwd, context),
+      getRunGitCommand(context)(["rev-parse", "--git-common-dir"], {
+        cwd,
+        envOverlay: READ_ONLY_GIT_ENV,
+        logger: context?.logger,
+      }).then(
+        (res) => resolveGitRevParsePath(cwd, res.stdout),
+        () => null,
+      ),
+    ]);
+    if (!worktreeRoot) {
+      return null;
+    }
+    return { worktreeRoot, absoluteGitDir, gitCommonDir };
   } catch (error) {
     if (!isNotGitRepositoryError(error)) {
       context?.logger?.warn(
@@ -2206,6 +2234,9 @@ function resolveUpstreamStatusFromStatusAndRefs(input: {
     if (status.upstreamAheadBehind) {
       return { state: "tracked", ref: fullRef, aheadBehind: status.upstreamAheadBehind };
     }
+    if (forEachRefUpstream) {
+      return resolveUpstreamStatus(forEachRefUpstream, hasConfiguredUpstream);
+    }
     return { state: "unknown" };
   }
   return resolveUpstreamStatus(forEachRefUpstream, hasConfiguredUpstream);
@@ -2706,7 +2737,7 @@ async function collectCheckoutSnapshotFacts(
       getPaseoWorktreeForCwd(cwd, {
         context,
         knownWorktreeRoot: topology.worktreeRoot,
-        knownGitCommonDir: topology.gitCommonDir,
+        knownGitCommonDir: topology.gitCommonDir ?? undefined,
       }),
       getMainRepoRootFromCommonDir({
         cwd,

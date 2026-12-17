@@ -73,6 +73,23 @@ describe("parseGitStatusPorcelainV2", () => {
       hasUntracked: false,
     });
 
+    // Non-numeric `# branch.ab +? -?` (e.g. `status.aheadBehind=false`) means upstream exists, not gone.
+    expect(
+      parseGitStatusPorcelainV2(
+        [
+          "# branch.oid 0123456789abcdef0123456789abcdef01234567",
+          "# branch.head feature",
+          "# branch.upstream origin/feature",
+          "# branch.ab +? -?",
+        ].join("\n"),
+      ),
+    ).toMatchObject({
+      branchHead: "feature",
+      upstreamName: "origin/feature",
+      upstreamGone: false,
+      upstreamAheadBehind: null,
+    });
+
     expect(parseGitStatusPorcelainV2("not porcelain output\n")).toBeNull();
   });
 });

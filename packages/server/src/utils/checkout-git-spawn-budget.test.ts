@@ -325,8 +325,9 @@ describe("Checkout Git spawn budgets", () => {
     });
     expect(ambiguousMetrics.commands.filter((c) => c.args[0] === "symbolic-ref")).toHaveLength(0);
 
-    // 3. Local upstream (`remote = .`)
+    // 3. Local upstream (`remote = .`), including when `status.aheadBehind=false` is configured
     git(repoDir, "checkout", "-b", "local-tracked", "--track", "refs/heads/main");
+    git(repoDir, "config", "status.aheadBehind", "false");
     writeFileSync(join(repoDir, "lt.txt"), "lt\n");
     git(repoDir, "add", "lt.txt");
     git(repoDir, "commit", "-m", "lt");
@@ -339,6 +340,7 @@ describe("Checkout Git spawn budgets", () => {
       aheadOfOrigin: 1,
       behindOfOrigin: 0,
     });
+    git(repoDir, "config", "--unset", "status.aheadBehind");
 
     // 4. Detached HEAD + mid-rebase (`rebase-merge/head-name` read without `rev-parse --git-path`)
     git(repoDir, "checkout", "--detach", "HEAD");

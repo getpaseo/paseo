@@ -40,6 +40,7 @@ interface PorcelainV2HeaderState {
   rawOid: string | null;
   rawHead: string | null;
   upstreamName: string | null;
+  sawBranchAb: boolean;
   upstreamAheadBehind: { ahead: number; behind: number } | null;
 }
 
@@ -58,6 +59,7 @@ function applyPorcelainV2HeaderLine(state: PorcelainV2HeaderState, line: string)
     return;
   }
   if (line.startsWith(BRANCH_AB_PREFIX)) {
+    state.sawBranchAb = true;
     const match = line
       .slice(BRANCH_AB_PREFIX.length)
       .trim()
@@ -72,7 +74,7 @@ function applyPorcelainV2HeaderLine(state: PorcelainV2HeaderState, line: string)
 }
 
 /**
- * Parses `git status --porcelain=v2 --branch --untracked-files=normal` output.
+ * Parses `git status --porcelain=v2 --branch --ahead-behind --untracked-files=normal` output.
  * Returns `null` if the required `# branch.oid` header is missing (e.g., malformed output).
  */
 export function parseGitStatusPorcelainV2(stdout: string): GitStatusPorcelainV2 | null {
@@ -80,6 +82,7 @@ export function parseGitStatusPorcelainV2(stdout: string): GitStatusPorcelainV2 
     rawOid: null,
     rawHead: null,
     upstreamName: null,
+    sawBranchAb: false,
     upstreamAheadBehind: null,
   };
   let isDirty = false;
@@ -111,8 +114,10 @@ export function parseGitStatusPorcelainV2(stdout: string): GitStatusPorcelainV2 
   const headOid = isUnborn ? null : header.rawOid || null;
   const isDetached = !isUnborn && header.rawHead === "(detached)";
   const branchHead = isUnborn || isDetached ? null : header.rawHead || null;
-  const upstreamGone =
-    !isUnborn && header.upstreamName !== null && header.upstreamAheadBehind === null;
+  // Git omits `# branch.ab` when the configured upstream ref no longer exists.
+  // When `status.aheadBehind=false` is configured, Git still emits `# branch.ab +? -?`,
+  // which means the upstream exists even though numeric counts were not computed.
+  const upstreamGone = !isUnborn && header.upstreamName !== null && !header.sawBranchAb;
 
   return {
     headOid,
@@ -154,7 +159,7 @@ export async function readGitStatusPorcelainV2(
 ): Promise<GitStatusPorcelainV2 | null> {
   try {
     const { stdout } = await runGit(
-      ["status", "--porcelain=v2", "--branch", "--untracked-files=normal"],
+      ["status", "--porcelain=v2", "--branch", "--ahead-behind", "--untracked-files=normal"],
       {
         cwd,
         envOverlay: READ_ONLY_GIT_ENV,
