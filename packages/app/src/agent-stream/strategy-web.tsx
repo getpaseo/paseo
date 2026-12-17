@@ -1090,6 +1090,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     const measured = measureRows();
     if (!measured) return;
     const { rows, hiddenIds } = measured;
+    const allRowsHidden = rows.length === 0 && hiddenIds.size > 0;
     const shouldAnchor = !followOutputRef.current && !isJumpSettling();
     if (!shouldAnchor) readingAnchor.reset();
     const anchorScrollTop = shouldAnchor
@@ -1097,6 +1098,11 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       : container.scrollTop;
     // A hidden panel may briefly shrink and clamp scrollTop, then grow again
     // before it is measurable. The final offset no longer looks clamped.
+    if (allRowsHidden) {
+      // Keep the pending reading resume and the last committed geometry until
+      // the rows become measurable again (e.g. reactivating retained panel).
+      return;
+    }
     const resumeReading = shouldAnchor && pendingReadingResumeRef.current;
     pendingReadingResumeRef.current = false;
     const correctedTop = readingAnchor.reconcile(
@@ -1379,8 +1385,12 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         // Matching the pre-hide geometry only proves nothing moved while hidden. A sibling
         // in the same frozen subtree (the composer editor) can still resize during the
         // reveal commit, after the activation scroll measured the viewport.
+        // Releasing rows while inactive can also clamp scrollTop to 0; following output
+        // must re-pin to the bottom even when the restored geometry matches the old one.
         const needsBottomCorrection =
-          followOutputRef.current && !isScrollContainerAtBottom(scrollContainer);
+          followOutputRef.current &&
+          isScrollContainerMeasurable(scrollContainer) &&
+          !isScrollContainerAtBottom(scrollContainer);
         if (
           previousGeometry &&
           observedViewportGeometriesEqual(previousGeometry, nextGeometry) &&
@@ -1775,31 +1785,33 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
           {historyStartSlot}
           <div ref={rowsHostRef} style={streamRowsHostStyle}>
             <div ref={virtualSpacerRef} style={virtualRowsContainerStyle} />
-            {[
-              ...virtualRows.map((virtualRow) => {
-                const item = segments.historyVirtualized[virtualRow.index];
-                if (!item) return null;
-                return (
-                  <div
-                    key={virtualRow.key}
-                    data-index={virtualRow.index}
-                    data-history-row-id={item.id}
-                    data-message-id={getStreamItemMessageId(item)}
-                    data-plugin-row={item.kind === "plugin" ? "true" : undefined}
-                    ref={measureVirtualizedRowElement}
-                    style={renderVirtualRowStyle(virtualRow.start)}
-                  >
-                    <StreamRowContent
-                      item={item}
-                      index={virtualRow.index}
-                      items={segments.historyVirtualized}
-                      render={renderHistoryVirtualizedRow}
-                    />
-                  </div>
-                );
-              }),
-              ...mountedRows,
-            ]}
+            {isActive
+              ? [
+                  ...virtualRows.map((virtualRow) => {
+                    const item = segments.historyVirtualized[virtualRow.index];
+                    if (!item) return null;
+                    return (
+                      <div
+                        key={virtualRow.key}
+                        data-index={virtualRow.index}
+                        data-history-row-id={item.id}
+                        data-message-id={getStreamItemMessageId(item)}
+                        data-plugin-row={item.kind === "plugin" ? "true" : undefined}
+                        ref={measureVirtualizedRowElement}
+                        style={renderVirtualRowStyle(virtualRow.start)}
+                      >
+                        <StreamRowContent
+                          item={item}
+                          index={virtualRow.index}
+                          items={segments.historyVirtualized}
+                          render={renderHistoryVirtualizedRow}
+                        />
+                      </div>
+                    );
+                  }),
+                  ...mountedRows,
+                ]
+              : []}
           </div>
           {shouldRenderEmpty ? listEmptyComponent : null}
           <div ref={auxiliaryRef} style={streamRowStyle}>

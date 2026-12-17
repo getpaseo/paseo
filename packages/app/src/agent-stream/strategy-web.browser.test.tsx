@@ -1,6 +1,7 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { RetainedPanelActivity } from "@/components/retained-panel";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import type { StreamItem } from "@/types/stream";
 import type { DisclosureTriggerEdge, StreamRenderInput, StreamViewportHandle } from "./strategy";
@@ -153,6 +154,7 @@ function mountTimeline(
   host.style.marginTop = hostMarginTop > 0 ? `${hostMarginTop}px` : "";
   const strategy = createWebStreamStrategy({ isMobileBreakpoint });
   const viewportRef = React.createRef<StreamViewportHandle>();
+  let active = true;
   let currentInput: StreamRenderInput = {
     agentId: "agent",
     segments: { historyVirtualized, historyMounted, liveHead },
@@ -185,6 +187,9 @@ function mountTimeline(
     contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
     ...olderHistory,
   };
+  const renderViewport = () => (
+    <RetainedPanelActivity active={active}>{strategy.render(currentInput)}</RetainedPanelActivity>
+  );
   const render = (
     segments: Partial<StreamRenderInput["segments"]>,
     overrides: Partial<Omit<StreamRenderInput, "segments">> = {},
@@ -200,7 +205,7 @@ function mountTimeline(
         hasLiveHead: nextSegments.liveHead.length > 0,
       },
     };
-    root.render(strategy.render(currentInput));
+    root.render(renderViewport());
   };
   act(() => render({}));
 
@@ -217,6 +222,11 @@ function mountTimeline(
       segments: Partial<StreamRenderInput["segments"]>,
       overrides?: Partial<Omit<StreamRenderInput, "segments">>,
     ) => act(() => render(segments, overrides)),
+    setActive: (nextActive: boolean) => {
+      if (nextActive === active) return;
+      active = nextActive;
+      act(() => root.render(renderViewport()));
+    },
     hold: (rowId: string, apply: () => void, triggerEdge: DisclosureTriggerEdge = "top") =>
       act(() => viewportRef.current!.holdRow(rowId, apply, triggerEdge)),
     rowTop: (id: string) =>
@@ -990,5 +1000,62 @@ describe("web virtualizer reconcile stability", () => {
     expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
     // Ensure virtualized rows right above the collapsed window are mounted and visible (no blank range).
     expect(host.querySelector('[data-history-row-id="message-109"]')).not.toBeNull();
+  });
+});
+
+describe("web retained panel", () => {
+  const history = Array.from({ length: 30 }, (_, index) =>
+    index % 2 === 0 ? row(index, 60) : assistantRow(index, 60),
+  );
+
+  it("releases timeline rows while inactive and restores the reading position on return", async () => {
+    const reportedReadingIds: (string | null)[] = [];
+    const timeline = mountTimeline(history, {
+      viewportHeight: 200,
+      onReadingPositionChange: (rowId) => {
+        reportedReadingIds.push(rowId);
+      },
+    });
+    await timeline.settle(8);
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+
+    timeline.scrollUp(700);
+    await timeline.settle(8);
+    const scrollTopBeforeHide = timeline.scrollTop();
+    const readingIdBeforeHide = reportedReadingIds.at(-1);
+    expect(scrollTopBeforeHide).toBeGreaterThan(0);
+    expect(timeline.distanceFromEnd()).toBeGreaterThan(0);
+    expect(readingIdBeforeHide).not.toBeNull();
+
+    const scrollContainer = host.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]');
+    expect(scrollContainer).not.toBeNull();
+    expect(scrollContainer!.querySelectorAll("[data-history-row-id]").length).toBeGreaterThan(0);
+
+    timeline.setActive(false);
+    await timeline.settle(8);
+    expect(host.querySelector('[data-testid="agent-chat-scroll"]')).toBe(scrollContainer);
+    expect(scrollContainer!.querySelectorAll("[data-history-row-id]").length).toBe(0);
+
+    timeline.setActive(true);
+    await timeline.settle(8);
+    expect(scrollContainer!.querySelectorAll("[data-history-row-id]").length).toBeGreaterThan(0);
+    expect(Math.abs(timeline.scrollTop() - scrollTopBeforeHide)).toBeLessThanOrEqual(1);
+    expect(reportedReadingIds.at(-1)).toBe(readingIdBeforeHide);
+  });
+
+  it("stays pinned to the bottom across an inactive retained panel cycle", async () => {
+    const timeline = mountTimeline(history, { viewportHeight: 200 });
+    await timeline.settle(8);
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+
+    timeline.setActive(false);
+    await timeline.settle(8);
+    const scrollContainer = host.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]')!;
+    expect(scrollContainer.querySelectorAll("[data-history-row-id]").length).toBe(0);
+
+    timeline.setActive(true);
+    await timeline.settle(8);
+    expect(scrollContainer.querySelectorAll("[data-history-row-id]").length).toBeGreaterThan(0);
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
   });
 });
