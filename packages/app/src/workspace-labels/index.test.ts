@@ -7,14 +7,61 @@ import {
   mergeWorkspaceLabelCatalogs,
   projectWorkspaceLabels,
   selectWorkspaceLabelDefinitions,
+  useWorkspaceLabels,
   type WorkspaceLabelHostSnapshot,
 } from "./index";
+import { HostWorkspaceLabelReplica } from "./internal/host-replica";
 // A label's color is no longer a table of its own: `swatch.tsx` hands every surface the
 // identity color of the same name, and `identityForeground` typechecking against
 // `WorkspaceLabelColor` is what keeps the protocol's ten names and the identity table's ten in
 // step. There is nothing left here to assert that the compiler does not.
 
 describe("workspace label projection", () => {
+  test("keeps catalog identity through an empty catch-up and republishes a changed definition", () => {
+    const replica = new HostWorkspaceLabelReplica();
+    const sync = { generation: "generation", headSeq: 1, removals: [] };
+    replica.applyList({
+      requestId: "initial",
+      labels: [{ name: "Urgent", color: "red" }],
+      sync: { ...sync, mode: "snapshot" },
+    });
+    const labels = replica.readLabels();
+    replica.applyList({
+      requestId: "empty",
+      labels: [],
+      sync: { ...sync, mode: "changes", headSeq: 2 },
+    });
+    expect(replica.readLabels()).toBe(labels);
+    expect(replica.readCursor()).toEqual({ generation: sync.generation, afterSeq: 2 });
+    replica.applyList({
+      requestId: "updated",
+      labels: [{ name: "Urgent", color: "sky" }],
+      sync: { ...sync, mode: "changes", headSeq: 3 },
+    });
+    expect(replica.readLabels()).toEqual([{ name: "Urgent", color: "sky" }]);
+    expect(labels).toEqual([{ name: "Urgent", color: "red" }]);
+  });
+
+  test("publishes host status changes while suppressing identical replica publications", () => {
+    const state = useWorkspaceLabels.getState();
+    try {
+      const host = {
+        serverId: "test-catalog-host",
+        status: "online",
+        labels: [],
+        error: null,
+      } as const;
+      state.setHost(host);
+      const online = useWorkspaceLabels.getState();
+      state.setHost({ ...host });
+      expect(useWorkspaceLabels.getState()).toBe(online);
+      state.setHost({ ...host, status: "offline" });
+      expect(useWorkspaceLabels.getState().hosts[host.serverId]?.status).toBe("offline");
+    } finally {
+      useWorkspaceLabels.setState(state);
+    }
+  });
+
   test("does not treat a failed online catalog as authoritative", () => {
     expect(
       hasAuthoritativeWorkspaceLabelCatalog([
