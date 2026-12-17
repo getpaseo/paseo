@@ -35,6 +35,7 @@ import { runSettingsMemoryRegression } from "./settings-memory.electron.mjs";
 
 import { seedPluginLinks, runPluginLinksRegression } from "./plugin-links.electron.mjs";
 import { runWorkspaceSwitcherDesktopRegression } from "./workspace-switcher.electron.mjs";
+import { readComposerText } from "./support/composer.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(scriptDir, "..");
@@ -1103,7 +1104,7 @@ async function verifyBackgroundTypingStaysInGuest({ page, client, serverId, brow
       })
     ).resultJson,
   );
-  const composerValue = await composer.inputValue();
+  const composerValue = await readComposerText(composer);
   assert(
     composerValue === draft,
     `browser_type and browser_keypress in a background tab changed the focused composer: ${JSON.stringify(composerValue)}`,
