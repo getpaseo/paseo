@@ -208,10 +208,11 @@ test("explicit interrupt and conflicting session modes retain ordered dispatch b
   ]);
 });
 
-test("dispatch failures hold queued batches instead of discarding them and recover on reopen", async () => {
+test("dispatch failures retry non-human messages with bounded backoff without holding them", async () => {
   const clock = createClock();
   const failed = new Error("provider rejected");
   const errors: unknown[] = [];
+  const failures: Array<{ recipientId: string; ids: string[]; attempts: number }> = [];
   let shouldFail = true;
   const sent: string[][] = [];
   const store = createMemoryAgentMessageQueueStore();
@@ -226,6 +227,13 @@ test("dispatch failures hold queued batches instead of discarding them and recov
     onError: (error) => {
       errors.push(error);
     },
+    onDeliveryFailed: (report) => {
+      failures.push({
+        recipientId: report.recipientId,
+        ids: report.messages.map((m) => m.id),
+        attempts: report.attempts,
+      });
+    },
   });
   const message = {
     recipientId: "parent",
@@ -233,26 +241,242 @@ test("dispatch failures hold queued batches instead of discarding them and recov
     text: "report",
   };
   const bad = await delivery.enqueue({ ...message, messageId: "bad" });
-  const before = delivery.waitForDispatch("parent", new AbortController().signal);
   clock.advance(2000);
-  await before;
-  await delivery.waitForDispatch("parent", new AbortController().signal);
-  // Failed batch stays queued and held rather than being deleted.
-  expect(errors).toEqual([failed]);
+  await vi.waitFor(() => {
+    expect(errors).toEqual([failed]);
+  });
+  // Failed non-human message stays unheld and enters backoff rather than stranding behind a hold.
+  expect(failures).toEqual([]);
   expect(await delivery.list("parent")).toMatchObject({
-    held: true,
-    items: [{ id: "bad", state: "queued", held: true }],
+    held: false,
+    items: [{ id: "bad", state: "queued", held: false }],
   });
 
-  // A new prompt reopens the queue and preserves order: held bad first, then next.
+  // Does not retry before the 5s backoff expires, then retries automatically and succeeds.
   shouldFail = false;
-  const next = await delivery.enqueue({ ...message, messageId: "next" });
+  clock.advance(4999);
+  await Promise.resolve();
+  expect(sent).toEqual([]);
+  clock.advance(1);
+  await expect(bad.dispatched).resolves.toBe("steered");
+  expect(sent).toEqual([["bad"]]);
+  expect(failures).toEqual([]);
+  await delivery.close();
+});
+
+test("dispatch failures drop non-human messages after bounded backoff retries, report failure, and unblock later items", async () => {
+  const clock = createClock();
+  const failed = new Error("provider stuck");
+  const errors: unknown[] = [];
+  const failures: Array<{ recipientId: string; ids: string[]; attempts: number; error: unknown }> =
+    [];
+  const sent: string[][] = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    dispatch: async (request) => {
+      if (request.messageIds.includes("bad")) throw failed;
+      sent.push([...request.messageIds]);
+      return "turn_started";
+    },
+    onError: (error) => {
+      errors.push(error);
+    },
+    onDeliveryFailed: (report) => {
+      failures.push({
+        recipientId: report.recipientId,
+        ids: report.messages.map((m) => m.id),
+        attempts: report.attempts,
+        error: report.error,
+      });
+    },
+  });
+  const source = { kind: "agent-message" as const, agentId: "worker" };
+  const bad = await delivery.enqueue({
+    recipientId: "parent",
+    source,
+    text: "broken",
+    messageId: "bad",
+  });
+  // Initial attempt (t=2s) fails -> retry 1 at +5s, retry 2 at +15s, retry 3 at +45s.
   clock.advance(2000);
-  await Promise.all([
-    expect(bad.dispatched).resolves.toBe("steered"),
-    expect(next.dispatched).resolves.toBe("steered"),
-  ]);
-  expect(sent).toEqual([["bad", "next"]]);
+  await vi.waitFor(() => expect(errors).toHaveLength(1));
+  expect(failures).toHaveLength(0);
+
+  clock.advance(5000);
+  await vi.waitFor(() => expect(errors).toHaveLength(2));
+  expect(failures).toHaveLength(0);
+
+  clock.advance(15_000);
+  await vi.waitFor(() => expect(errors).toHaveLength(3));
+  expect(failures).toHaveLength(0);
+
+  // Enqueue a follow-up item in a different sessionMode group so it stays behind `bad`.
+  const good = await delivery.enqueue({
+    recipientId: "parent",
+    source,
+    text: "follow-up",
+    messageId: "good",
+    sessionMode: "auto",
+  });
+
+  // Final retry (+45s) exhausts budget: `bad` is discarded, sender failure reported, `good` delivers.
+  clock.advance(45_000);
+  await expect(bad.dispatched).rejects.toBe(failed);
+  expect(errors).toHaveLength(4);
+  await vi.waitFor(() =>
+    expect(failures).toEqual([{ recipientId: "parent", ids: ["bad"], attempts: 4, error: failed }]),
+  );
+
+  clock.advance(2000);
+  await expect(good.dispatched).resolves.toBe("turn_started");
+  expect(sent).toEqual([["good"]]);
+  await delivery.close();
+});
+
+test("dispatch failures hold only human prompts while non-human peers still retry without human intervention", async () => {
+  const clock = createClock();
+  const failed = new Error("transient rpc error");
+  let running = true;
+  let failOnce = true;
+  const listeners = new Set<(id: string) => void>();
+  const errors: unknown[] = [];
+  const sent: string[][] = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    isRunning: () => running,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    dispatch: async (request) => {
+      if (failOnce) {
+        failOnce = false;
+        throw failed;
+      }
+      sent.push([...request.messageIds]);
+      return "turn_started";
+    },
+    onError: (error) => {
+      errors.push(error);
+    },
+  });
+
+  // Queue a human prompt and a peer message while a turn is running so they drain together on idle.
+  const human = await delivery.enqueue({
+    recipientId: "lead",
+    text: "human instruction",
+    messageId: "human-1",
+    activeTurnBehavior: "queue",
+  });
+  const peer = await delivery.enqueue({
+    recipientId: "lead",
+    source: { kind: "agent-message", agentId: "worker" },
+    text: "peer report",
+    messageId: "peer-1",
+  });
+
+  // Turn finishes -> combined dispatch fails once.
+  running = false;
+  for (const listener of listeners) listener("lead");
+  await vi.waitFor(() => expect(errors).toHaveLength(1));
+
+  // Human prompt is held; peer message is NOT held and retries automatically after backoff.
+  const afterFailure = await delivery.list("lead");
+  const humanItem = afterFailure.items.find((item) => item.id === "human-1");
+  const peerItem = afterFailure.items.find((item) => item.id === "peer-1");
+  expect(humanItem?.held).toBe(true);
+  expect(peerItem?.held).toBe(false);
+
+  clock.advance(5000);
+  await expect(peer.dispatched).resolves.toBe("turn_started");
+  expect(sent).toEqual([["peer-1"]]);
+  // Human prompt remains held until explicitly reopened.
+  expect(await delivery.list("lead")).toMatchObject({
+    held: true,
+    items: [{ id: "human-1", held: true }],
+  });
+  await delivery.promote("lead", "human-1", "steer");
+  await expect(human.dispatched).resolves.toBe("turn_started");
+  await delivery.close();
+});
+
+test("promote ahead of a cooling-down peer preserves the peer retry timer, hasReadyFollowUp respects head backoff, and uninvolved human prompts are not held", async () => {
+  const clock = createClock();
+  let running = true;
+  let failPeerOnce = true;
+  const listeners = new Set<(id: string) => void>();
+  const errors: unknown[] = [];
+  const sent: string[][] = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    isRunning: () => running,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    dispatch: async (request) => {
+      if (failPeerOnce && request.messageIds.includes("peer-1")) {
+        failPeerOnce = false;
+        throw new Error("transient peer failure");
+      }
+      sent.push([...request.messageIds]);
+      return "turn_started";
+    },
+    onError: (error) => {
+      errors.push(error);
+    },
+  });
+
+  // 1. Human prompt waits while a peer steer fails -> uninvolved human prompt stays unheld!
+  const human = await delivery.enqueue({
+    recipientId: "lead",
+    text: "human waiting",
+    messageId: "human-1",
+    activeTurnBehavior: "queue",
+  });
+  const peer = await delivery.enqueue({
+    recipientId: "lead",
+    source: { kind: "agent-message", agentId: "worker" },
+    text: "peer steer",
+    messageId: "peer-1",
+    activeTurnBehavior: "steer",
+  });
+  await vi.waitFor(() => expect(errors).toHaveLength(1));
+  const afterPeerFail = await delivery.list("lead");
+  expect(afterPeerFail.items.find((i) => i.id === "human-1")?.held).toBe(false);
+  expect(afterPeerFail.items.find((i) => i.id === "peer-1")?.held).toBe(false);
+
+  // 2. Promote human-1 ahead of cooling-down peer-1 -> human-1 delivers and peer-1's retry timer is NOT stranded!
+  await delivery.promote("lead", "human-1", "steer");
+  await expect(human.dispatched).resolves.toBe("turn_started");
+  expect(sent).toEqual([["human-1"]]);
+
+  // 3. While peer-1 is cooling down at the head, even with a newer peer-2 behind it, hasReadyFollowUp stays false.
+  running = false;
+  const peer2 = await delivery.enqueue({
+    recipientId: "lead",
+    source: { kind: "agent-message", agentId: "worker" },
+    text: "peer follow-up",
+    messageId: "peer-2",
+    sessionMode: "auto",
+  });
+  clock.advance(2000);
+  await Promise.resolve();
+  expect(delivery.hasReadyFollowUp("lead")).toBe(false);
+
+  // After remaining 3s of the 5s backoff, peer-1 retries and succeeds, then peer-2 drains.
+  clock.advance(3000);
+  await expect(peer.dispatched).resolves.toBe("turn_started");
+  // Wait for peer-1's post-dispatch store removal & rest() to arm peer-2's follow-up timer.
+  await vi.waitFor(async () =>
+    expect((await delivery.list("lead")).items.map((i) => i.id)).toEqual(["peer-2"]),
+  );
+  delivery.notifyTurnEnded("lead");
+  await expect(peer2.dispatched).resolves.toBe("turn_started");
+  expect(sent).toEqual([["human-1"], ["peer-1"], ["peer-2"]]);
   await delivery.close();
 });
 
@@ -3863,18 +4087,17 @@ test("deliver preserves queued batches across AgentTurnBusyError on steer and tr
     });
   });
 
-  // 2. AbortError (120s timeout) preserves batch and holds rather than discarding.
+  // 2. AbortError (120s timeout) preserves non-human batch without holding and enters backoff.
   running = false;
   mode = "abort_timeout";
   for (const listener of listeners) listener("agent");
-  await delivery.waitForDispatch("agent", new AbortController().signal);
+  await vi.waitFor(() => expect(errors).toHaveLength(1));
   expect(await delivery.list("agent")).toMatchObject({
-    held: true,
-    items: [{ id: "steer-1", state: "queued", held: true }],
+    held: false,
+    items: [{ id: "steer-1", state: "queued", held: false }],
   });
-  expect(errors).toHaveLength(1);
 
-  // 3. RPC error on retry also holds instead of discarding.
+  // 3. RPC error on retry also preserves batch unheld instead of discarding immediately.
   mode = "rpc_error";
   const second = await delivery.enqueue({
     recipientId: "agent",
@@ -3883,17 +4106,16 @@ test("deliver preserves queued batches across AgentTurnBusyError on steer and tr
     text: "Follow-up",
     activeTurnBehavior: "steer",
   });
-  await delivery.waitForDispatch("agent", new AbortController().signal);
+  await vi.waitFor(() => expect(errors).toHaveLength(2));
   expect(await delivery.list("agent")).toMatchObject({
-    held: true,
+    held: false,
     items: [
-      { id: "steer-1", state: "queued", held: true },
-      { id: "msg-2", state: "queued", held: true },
+      { id: "steer-1", state: "queued", held: false },
+      { id: "msg-2", state: "queued", held: false },
     ],
   });
-  expect(errors).toHaveLength(2);
 
-  // 4. Reopening delivers all preserved messages cleanly.
+  // 4. Explicit promote (Send now) overrides backoff and delivers all preserved messages cleanly.
   mode = "ok";
   await delivery.promote("agent", "msg-2", "steer");
   await Promise.all([

@@ -677,22 +677,40 @@ test("startup drops what a deleted agent, or an archived one it may not reopen, 
   await second.delivery.close();
 });
 
-test("a provider that refuses to start the turn leaves the queue held, not retried", async () => {
+test("a provider that refuses to start the turn holds human prompts and retries non-human messages", async () => {
   let refuse = true;
   const daemon = openDaemon(await createHome(), { refuseStart: () => refuse });
-  const receipt = await queue(daemon.delivery, "report", { activeTurnBehavior: "steer" });
+  const humanReceipt = await queue(daemon.delivery, "human-prompt", {
+    source: null,
+    activeTurnBehavior: "steer",
+  });
   await daemon.settle();
   await daemon.tick();
   await daemon.endTurn();
 
-  expect(await daemon.saved("parent")).toEqual([{ id: "report", state: "queued", held: true }]);
+  expect(await daemon.saved("parent")).toEqual([
+    { id: "human-prompt", state: "queued", held: true },
+  ]);
   expect(daemon.errors).toHaveLength(1);
-  // A caller waiting for the recipient is not left waiting for a held message.
+  // A caller waiting for the recipient is not left waiting for a held human message.
   await daemon.delivery.waitForDispatch("parent", new AbortController().signal);
 
   refuse = false;
-  await daemon.delivery.promote("parent", "report", "steer");
-  await expect(receipt.dispatched).resolves.toBe("turn_started");
+  await daemon.delivery.promote("parent", "human-prompt", "steer");
+  await expect(humanReceipt.dispatched).resolves.toBe("turn_started");
+  await daemon.endTurn();
+
+  // Non-human peer messages are not held on dispatch failure; bounded backoff retries them.
+  refuse = true;
+  const peerReceipt = await queue(daemon.delivery, "report", { activeTurnBehavior: "steer" });
+  await daemon.settle();
+  expect(await daemon.saved("parent")).toEqual([{ id: "report", state: "queued", held: false }]);
+  expect(daemon.errors).toHaveLength(2);
+
+  refuse = false;
+  await daemon.tick();
+  await expect(peerReceipt.dispatched).resolves.toBe("turn_started");
+  expect(await daemon.saved("parent")).toEqual([]);
   await daemon.delivery.close();
 });
 

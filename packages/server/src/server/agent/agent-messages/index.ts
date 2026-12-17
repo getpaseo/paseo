@@ -8,7 +8,11 @@ export {
   formatSystemNotificationPrompt,
   type AgentPromptSource,
 } from "./envelope.js";
-export { createAgentMessageDelivery, type AgentMessageDelivery } from "./delivery.js";
+export {
+  createAgentMessageDelivery,
+  type AgentMessageDelivery,
+  type DeliveryFailureReport,
+} from "./delivery.js";
 export type { AgentMessageBehavior } from "./guidance.js";
 export {
   MAX_AGENT_QUEUE_DEPTH,

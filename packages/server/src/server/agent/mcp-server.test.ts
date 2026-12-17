@@ -4793,22 +4793,13 @@ describe("send_agent_prompt MCP tool", () => {
         await vi.waitFor(() => expect(session.prompts).toHaveLength(2));
         expect(client.sessions[0]!.prompts).toHaveLength(0);
         release();
-        // A refused turn start keeps the message and holds it, which ends the wait.
+        // A refused non-human turn start is NOT held; bounded backoff retries it automatically
+        // without requiring a manual recovery prompt, keeping completion tied to actual dispatch.
         await dispatch;
-        await expect(serverDeliveries.get(server)!.list(child.id)).resolves.toMatchObject(
-          rejected
-            ? { held: true, items: [{ text: "New message", state: "queued" }] }
-            : { items: [] },
-        );
-        if (rejected) {
-          // The sender's report waits until the held message reaches the child.
-          expect(client.sessions[0]!.prompts).toHaveLength(0);
-          await sendMcpAndAwaitDispatch(mcpClient, server, {
-            agentId: child.id,
-            prompt: "Recovery",
-            notifyOnFinish: false,
-          });
-        }
+        await expect(serverDeliveries.get(server)!.list(child.id)).resolves.toMatchObject({
+          held: false,
+          items: [],
+        });
         await vi.waitFor(() => expect(client.sessions[0]!.prompts).toHaveLength(1), {
           timeout: 5000,
         });
@@ -5211,19 +5202,14 @@ describe("send_agent_prompt MCP tool", () => {
             prompt: "Replacement task",
             activeTurnBehavior: "interrupt",
           });
+          // Non-human interrupt is not held on a one-shot startup failure; bounded backoff
+          // retries it automatically and delivers it without a manual recovery prompt.
           await expect(serverDeliveries.get(server)!.list(child.id)).resolves.toMatchObject({
-            held: true,
-            items: [{ text: "Replacement task", state: "queued" }],
+            held: false,
+            items: [],
           });
           expect(parentClient.sessions[0]!.prompts).toHaveLength(0);
-          // The next message carries the held one, so its sender hears about that turn.
-          await invokeToolWithParsedInput(tool, {
-            agentId: child.id,
-            prompt: "Recovery",
-            notifyOnFinish: false,
-          });
           expect(String(childClient.sessions[0]!.prompts.at(-1))).toContain("Replacement task");
-          expect(String(childClient.sessions[0]!.prompts.at(-1))).toContain("Recovery");
           childClient.sessions[0]!.finishTurn("Recovered");
           await vi.waitFor(() => expect(parentClient.sessions[0]!.prompts).toHaveLength(1));
         }

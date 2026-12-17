@@ -46,6 +46,8 @@ const MAX_COLLECTING_MS = 10_000;
 const SOFT_STEER_BUSY_RETRY_MS = 5000;
 /** Maximum safe 32-bit signed delay for Node.js timers (avoids 1ms overflow clamping). */
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
+/** Exponential backoff delays (ms) for bounded retries of failed non-human dispatches. */
+const DEFAULT_DISPATCH_FAILURE_RETRY_DELAYS_MS: readonly number[] = [5_000, 15_000, 45_000];
 
 interface Message {
   recipientId: string;
@@ -98,6 +100,10 @@ interface Admitted extends QueuedContent {
   outOfBandDeclined: boolean;
   /** Earliest timestamp (ms) to retry cooperative soft steer after a busy rejection. */
   softSteerRetryAfterMs: number | null;
+  /** Consecutive non-human dispatch failures seen in this daemon run. */
+  dispatchFailures: number;
+  /** True while waiting for a scheduled backoff timer after a non-human dispatch failure. */
+  retryCoolingDown: boolean;
   /** Settles once the store holds it. Nothing dispatches it before that. */
   saved: Promise<void>;
   /** True once the record exists in the store (for ordering concurrent lazy saves). */
@@ -134,6 +140,8 @@ interface Inbox {
   cancelCap: (() => void) | null;
   /** Timer for aged Class 0/1/2 soft-steer promotion or nosteer lease expiry. */
   cancelSoftSteerTimer: (() => void) | null;
+  /** Timer for bounded backoff retry after a non-human dispatch failure. */
+  cancelRetryTimer: (() => void) | null;
   /** A polling queue step is already in line behind the recipient's current operation. */
   advancing: boolean;
   /** Stops seen. A queue step reserved before a Stop is void, whatever is admitted afterwards. */
@@ -196,6 +204,13 @@ interface JoinedPrompt {
 }
 /** The messages an error concerns. */
 type ErrorContext = Pick<DispatchRequest, "recipientId" | "messageIds">;
+/** Context reported once non-human messages exhaust bounded dispatch retries. */
+export interface DeliveryFailureReport {
+  recipientId: string;
+  messages: readonly Pick<PersistedQueuedMessage, "id" | "source" | "text">[];
+  error: unknown;
+  attempts: number;
+}
 interface Dependencies {
   /** Holds every admitted message until the provider takes it. */
   store: AgentMessageQueueStore;
@@ -239,6 +254,10 @@ interface Dependencies {
   /** Bound the wait for the provider to admit a direct prompt. Unbounded when absent. */
   awaitStart?(recipientId: string, started: Promise<void>): Promise<void>;
   onError(error: unknown, context: ErrorContext): void;
+  /** Called once non-human messages exhaust bounded dispatch retries and are discarded. */
+  onDeliveryFailed?: (failure: DeliveryFailureReport) => void | Promise<void>;
+  /** Backoff delays (ms) for retrying failed non-human dispatches. Defaults to [5000, 15000, 45000]. */
+  dispatchFailureRetryDelaysMs?: readonly number[];
   /** Return a cancellation function. Production uses the daemon's event loop. */
   schedule?: (delayMs: number, callback: () => void) => () => void;
 }
@@ -327,6 +346,7 @@ const canInterruptOrDirectSteer = (message: Admitted): boolean =>
 const isOfferable = (message: Admitted): boolean =>
   isQueued(message) &&
   !message.held &&
+  !message.retryCoolingDown &&
   !message.outOfBandDeclined &&
   message.sessionMode === undefined &&
   message.providerSwitch === undefined;
@@ -563,7 +583,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     });
 
   function softSteerDueAtMs(message: Admitted): number | null {
-    if (!isQueued(message) || message.held || message.urgency !== null) return null;
+    if (!isQueued(message) || message.held || message.retryCoolingDown || message.urgency !== null)
+      return null;
     if (!message.source || message.providerSwitch || message.sessionMode !== undefined) return null;
     if (message.source.kind === "change-request-update") return null;
     if (
@@ -724,6 +745,25 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     inbox.cancelSoftSteerTimer = null;
   }
 
+  function clearRetryTimer(inbox: Inbox): void {
+    inbox.cancelRetryTimer?.();
+    inbox.cancelRetryTimer = null;
+  }
+
+  function scheduleDispatchRetry(recipientId: string, inbox: Inbox, delayMs: number): boolean {
+    clearRetryTimer(inbox);
+    if (closed || inbox.phase === "held" || inbox.restoring) return false;
+    const boundedDelay = Math.max(0, Math.min(delayMs, MAX_TIMER_DELAY_MS));
+    inbox.cancelRetryTimer = schedule(boundedDelay, () => {
+      inbox.cancelRetryTimer = null;
+      for (const message of inbox.messages) {
+        message.retryCoolingDown = false;
+      }
+      attempt(recipientId);
+    });
+    return true;
+  }
+
   function scheduleSoftSteer(recipientId: string, inbox: Inbox): void {
     clearSoftSteerTimer(inbox);
     if (closed || inbox.phase === "held" || inbox.restoring) return;
@@ -764,6 +804,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     inbox.cancelTimer();
     clearCap(inbox);
     clearSoftSteerTimer(inbox);
+    clearRetryTimer(inbox);
     if (inboxes.get(recipientId) === inbox) inboxes.delete(recipientId);
   }
 
@@ -778,6 +819,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     else if (inbox.messages.every((entry) => entry.held)) {
       inbox.cancelTimer();
       clearCap(inbox);
+      clearSoftSteerTimer(inbox);
+      clearRetryTimer(inbox);
       inbox.phase = "held";
     }
     notifyIfFollowUpCleared(message.recipientId);
@@ -875,11 +918,16 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   }
 
   /** These can never be delivered. They leave the queue so later messages are not stuck. */
-  async function discard(recipientId: string, messages: Admitted[], error: unknown): Promise<void> {
+  async function discard(
+    recipientId: string,
+    messages: Admitted[],
+    error: unknown,
+    options: { reportError?: boolean } = {},
+  ): Promise<void> {
     const ids = idsOf(messages);
     const removed = write(store.remove(recipientId, ids), recipientId, ids);
     for (const message of messages) fail(message, error);
-    report(error, recipientId, ids);
+    if (options.reportError !== false) report(error, recipientId, ids);
     await removed;
   }
 
@@ -924,7 +972,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const inbox = inboxes.get(recipientId);
     if (closed || !inbox || inbox.phase !== "waiting" || inbox.restoring) return false;
     if (dependencies.hasPendingPermission?.(recipientId)) return false;
-    return inbox.messages.some(isQueued);
+    const group = headGroup(inbox.messages);
+    return group.length > 0 && !group.some((message) => message.retryCoolingDown);
   }
 
   function notifyIfFollowUpCleared(recipientId: string): void {
@@ -941,6 +990,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       scheduleSoftSteer(recipientId, inbox);
     }
     if (inbox.phase !== "waiting") return;
+    const nextGroup = headGroup(inbox.messages);
+    if (nextGroup.some((message) => message.retryCoolingDown)) {
+      // Backoff timer owns the next retry; avoid spinning a 2s poll while cooling down.
+      return;
+    }
     inbox.cancelTimer();
     inbox.cancelTimer = schedule(QUIET_MS, () => attempt(recipientId));
   }
@@ -953,6 +1007,66 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     }
     const ids = idsOf(messages);
     await write(store.clearUrgency(recipientId, ids), recipientId, ids);
+  }
+
+  async function handleNonHumanDispatchFailure(
+    recipientId: string,
+    nonHumanMessages: Admitted[],
+    error: unknown,
+  ): Promise<void> {
+    await clearUrgency(recipientId, nonHumanMessages);
+    if (closed) return;
+    // Skip any message that was withdrawn while `clearUrgency` was in flight.
+    const activeNonHuman = nonHumanMessages.filter(isQueued);
+    if (!activeNonHuman.length) {
+      notifyIfFollowUpCleared(recipientId);
+      return;
+    }
+    const retryDelays =
+      dependencies.dispatchFailureRetryDelaysMs ?? DEFAULT_DISPATCH_FAILURE_RETRY_DELAYS_MS;
+    const exhausted: Admitted[] = [];
+    const retryable: Admitted[] = [];
+    let nextDelayMs: number | null = null;
+    let maxAttempts = 0;
+    for (const message of activeNonHuman) {
+      message.dispatchFailures += 1;
+      if (message.dispatchFailures > retryDelays.length) {
+        exhausted.push(message);
+        maxAttempts = Math.max(maxAttempts, message.dispatchFailures);
+      } else {
+        retryable.push(message);
+        const delayMs = retryDelays[message.dispatchFailures - 1]!;
+        nextDelayMs = nextDelayMs === null ? delayMs : Math.max(nextDelayMs, delayMs);
+      }
+    }
+    if (exhausted.length > 0) {
+      await discard(recipientId, exhausted, error, { reportError: false });
+      try {
+        await dependencies.onDeliveryFailed?.({
+          recipientId,
+          messages: exhausted.map(({ id, source, text }) => ({ id, source, text })),
+          error,
+          attempts: maxAttempts,
+        });
+      } catch (notifyError) {
+        report(notifyError, recipientId, idsOf(exhausted));
+      }
+    }
+    if (closed) return;
+    const currentInbox = inboxes.get(recipientId);
+    if (currentInbox && currentInbox.messages.some((entry) => isQueued(entry) && !entry.held)) {
+      currentInbox.phase = "waiting";
+      if (
+        nextDelayMs !== null &&
+        retryable.length > 0 &&
+        scheduleDispatchRetry(recipientId, currentInbox, nextDelayMs)
+      ) {
+        for (const message of retryable) {
+          message.retryCoolingDown = isQueued(message);
+        }
+      }
+    }
+    notifyIfFollowUpCleared(recipientId);
   }
 
   /** Return `"retry"` to loop with remaining messages, or `"done"` once handled. */
@@ -1015,12 +1129,23 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       await handBack(recipientId, messages);
       return "done";
     }
-    // Transient timeouts, non-fatal RPC failures, and rejected turn starts stay queued
-    // and hold until the next user prompt instead of dropping batches.
+    // Transient timeouts, non-fatal RPC failures, and rejected turn starts:
+    // hold only human prompts for explicit confirmation, and retry non-human messages with bounded
+    // backoff so peer/system traffic is never stranded behind a human hold.
     await handBack(recipientId, messages);
-    const inbox = inboxes.get(recipientId);
-    if (inbox) hold(recipientId, inbox);
     report(error, recipientId, request.messageIds);
+    const inbox = inboxes.get(recipientId);
+    const humanMessages = messages.filter((message) => message.source === null);
+    const nonHumanMessages = messages.filter((message) => message.source !== null);
+    if (inbox && humanMessages.length > 0) {
+      hold(recipientId, inbox, {
+        humanOnly: true,
+        scheduleIdleRetry: nonHumanMessages.length === 0,
+      });
+    }
+    if (nonHumanMessages.length > 0) {
+      await handleNonHumanDispatchFailure(recipientId, nonHumanMessages, error);
+    }
     return "done";
   }
 
@@ -1223,6 +1348,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (running())
       await offerOutOfBand(recipientId, beforeSwitch(ahead), stopped, running, onDispatched);
     const group = headGroup(ahead);
+    if (group.some((message) => message.retryCoolingDown)) return;
     if (waiting() && (!isRunning(recipientId) || canSteerDeferred(recipientId, group)))
       await deliver(recipientId, group, stopped, { idleOnly: true, onDispatched });
   }
@@ -1279,24 +1405,28 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     clearSoftSteerTimer(inbox);
     inbox.phase = "waiting";
     const running = isRunning(recipientId);
+    const group = headGroup(inbox.messages);
+    const hasSteerableUrgent = inbox.messages.some(
+      (message) =>
+        canInterruptOrDirectSteer(message) || (isUrgent(message) && canSteer(recipientId)),
+    );
+    const hasOfferable = Boolean(dependencies.tryRunOutOfBand) && inbox.messages.some(isOfferable);
+    if (group.some((message) => message.retryCoolingDown) && !hasSteerableUrgent && !hasOfferable) {
+      return;
+    }
     if (!running) {
       for (const message of inbox.messages) message.softSteerRetryAfterMs = null;
     } else {
       inbox.cancelTimer = schedule(QUIET_MS, () => attempt(recipientId));
     }
-    const hasSteerableUrgent = inbox.messages.some(
-      (message) =>
-        canInterruptOrDirectSteer(message) || (isUrgent(message) && canSteer(recipientId)),
-    );
     const hasAgedSoftSteer =
       running && collectAgedSoftSteerBatch(recipientId, inbox.messages, currentTimeMs()).length > 0;
-    const hasOfferable = Boolean(dependencies.tryRunOutOfBand) && inbox.messages.some(isOfferable);
     if (
       running &&
       !hasOfferable &&
       !hasSteerableUrgent &&
       !hasAgedSoftSteer &&
-      !canSteerDeferred(recipientId, headGroup(inbox.messages))
+      !canSteerDeferred(recipientId, group)
     ) {
       scheduleSoftSteer(recipientId, inbox);
       return;
@@ -1312,6 +1442,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       cancelTimer: () => {},
       cancelCap: null,
       cancelSoftSteerTimer: null,
+      cancelRetryTimer: null,
       advancing: false,
       stops: 0,
     };
@@ -1404,6 +1535,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       promoted: false,
       outOfBandDeclined: false,
       softSteerRetryAfterMs: null,
+      dispatchFailures: 0,
+      retryCoolingDown: false,
       saved: Promise.resolve(),
       persisted: false,
     };
@@ -1497,17 +1630,24 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
    * human prompts (`source === null`) stay held until a later human prompt or promotion reopens
    * them, while peer/system messages (`source !== null`) drop urgency and drain passively on idle.
    */
-  function hold(recipientId: string, inbox: Inbox, options: { humanOnly?: boolean } = {}): void {
-    const { humanOnly = false } = options;
+  function hold(
+    recipientId: string,
+    inbox: Inbox,
+    options: { humanOnly?: boolean; scheduleIdleRetry?: boolean } = {},
+  ): void {
+    const { humanOnly = false, scheduleIdleRetry = true } = options;
     inbox.cancelTimer();
     clearCap(inbox);
     clearSoftSteerTimer(inbox);
+    clearRetryTimer(inbox);
     inbox.stops++;
     for (const message of inbox.messages) {
       message.urgency = null;
       message.promoted = false;
       if (!humanOnly || message.source === null) {
         message.held = true;
+      } else {
+        message.retryCoolingDown = false;
       }
     }
     const allHeld = inbox.messages.every((message) => message.held);
@@ -1516,7 +1656,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       store.markHeld(recipientId, humanOnly ? { humanOnly: true } : undefined),
       recipientId,
     );
-    if (!allHeld && !closed && !inbox.restoring) {
+    if (!allHeld && scheduleIdleRetry && !closed && !inbox.restoring) {
       inbox.cancelTimer = schedule(QUIET_MS, () => attempt(recipientId));
     }
     notifyIfFollowUpCleared(recipientId);
@@ -1546,6 +1686,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       inbox.cancelTimer();
       clearCap(inbox);
       clearSoftSteerTimer(inbox);
+      clearRetryTimer(inbox);
       inbox.phase = "held";
     }
   }
@@ -1623,6 +1764,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   /** The recipient's restart resume is over, so its restored queue may move. */
   function releaseRestored(recipientId: string, inbox: Inbox): void {
     inbox.restoring = false;
+    for (const message of inbox.messages) {
+      message.retryCoolingDown = false;
+    }
     if (closed || inboxes.get(recipientId) !== inbox) return;
     if (inbox.messages.some(isUrgent)) lineUp(recipientId, inbox);
     else attempt(recipientId);
@@ -1960,9 +2104,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         message.urgency = urgency;
         message.held = false;
         message.promoted = true;
+        message.retryCoolingDown = false;
       }
       inbox.cancelTimer();
       clearCap(inbox);
+      if (!inbox.messages.some((message) => message.retryCoolingDown)) {
+        clearRetryTimer(inbox);
+      }
       inbox.phase = "waiting";
       let resolveDispatched!: (ids: readonly string[]) => void;
       const dispatched = new Promise<readonly string[]>((resolve) => {
@@ -2080,6 +2228,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         inbox.cancelTimer();
         clearCap(inbox);
         clearSoftSteerTimer(inbox);
+        clearRetryTimer(inbox);
         dependencies.onFollowUpCleared?.(recipientId);
       }
       closing = drain();
