@@ -132,11 +132,39 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
     [clearCloseTimer],
   );
 
+  const dismissShortOutline = useCallback(() => {
+    hoverIntent.leave();
+    setFocusedIndex(null);
+  }, [hoverIntent]);
+
   useEffect(() => {
     if (!isLong || !panelActive) {
       dismissLongOutline();
     }
   }, [dismissLongOutline, isLong, panelActive]);
+
+  useEffect(() => {
+    if (!panelActive) {
+      dismissShortOutline();
+    }
+  }, [dismissShortOutline, panelActive]);
+
+  // A hidden pane and a blurred window fire no pointerleave, so the short rail would keep its
+  // hovered tick and show the preview card again with nothing pointing at it.
+  useEffect(() => {
+    if (isLong) return;
+    const handlePointerOut = (event: PointerEvent) => {
+      if (event.relatedTarget === null) {
+        dismissShortOutline();
+      }
+    };
+    window.addEventListener("blur", dismissShortOutline);
+    window.addEventListener("pointerout", handlePointerOut);
+    return () => {
+      window.removeEventListener("blur", dismissShortOutline);
+      window.removeEventListener("pointerout", handlePointerOut);
+    };
+  }, [dismissShortOutline, isLong]);
 
   useEffect(() => {
     if (isLong) {
