@@ -3,7 +3,6 @@ import { getOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { useSessionStore } from "@/stores/session-store";
-import { getOrCreateClientId } from "@/utils/client-id";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 import { getAgentTabsNeedingOpenLabel, selectOpenTabAgents } from "./open-tab-labels";
 
@@ -17,6 +16,7 @@ export function useOpenAgentTabLabels(input: {
   tabs: WorkspaceTab[];
   closingTabIds: ReadonlySet<string>;
   enabled: boolean;
+  getClientId: () => Promise<string>;
 }): void {
   // The close command clears the label before it removes the tab from the layout.
   const tabs = useMemo(
@@ -37,9 +37,9 @@ export function useOpenAgentTabLabels(input: {
   );
   const pendingAgentIdsRef = useRef(new Set<string>());
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // An in-flight write must know whether its agent still has an open tab after it resumes.
+  // Updated by an effect so the catch of a canceled run still sees the current open tabs and
+  // decides whether to schedule a retry.
   const openAgentIdSetRef = useRef<ReadonlySet<string>>(openAgentIdSet);
-  openAgentIdSetRef.current = openAgentIdSet;
   const [retryVersion, setRetryVersion] = useState(0);
 
   useEffect(
@@ -52,10 +52,15 @@ export function useOpenAgentTabLabels(input: {
   );
 
   useEffect(() => {
+    openAgentIdSetRef.current = openAgentIdSet;
+  }, [openAgentIdSet]);
+
+  useEffect(() => {
     const client = input.client;
     if (!client || !input.enabled) {
       return;
     }
+    const getClientId = input.getClientId;
     let cancelled = false;
 
     const agentsById = new Map(openAgentIds.map((agentId, index) => [agentId, openAgents[index]]));
@@ -70,7 +75,7 @@ export function useOpenAgentTabLabels(input: {
 
     void (async () => {
       try {
-        const clientId = await getOrCreateClientId();
+        const clientId = await getClientId();
         if (cancelled) return;
         const label = getOpenAgentTabLabel(clientId);
         const agentIds = getAgentTabsNeedingOpenLabel({
@@ -80,7 +85,7 @@ export function useOpenAgentTabLabels(input: {
           pendingAgentIds: pendingAgentIdsRef.current,
         });
         for (const agentId of agentIds) {
-          if (cancelled || !openAgentIdSetRef.current.has(agentId)) continue;
+          if (cancelled) continue;
           pendingAgentIdsRef.current.add(agentId);
           try {
             await client.updateAgent(agentId, { labels: { [label]: "true" } });
@@ -109,5 +114,13 @@ export function useOpenAgentTabLabels(input: {
     return () => {
       cancelled = true;
     };
-  }, [input.client, input.enabled, tabs, openAgentIds, openAgents, retryVersion]);
+  }, [
+    input.client,
+    input.enabled,
+    input.getClientId,
+    tabs,
+    openAgentIds,
+    openAgents,
+    retryVersion,
+  ]);
 }

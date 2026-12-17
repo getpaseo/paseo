@@ -73,6 +73,7 @@ import { useNavigateToImportedAgent } from "@/hooks/use-import-session";
 import { useToast } from "@/contexts/toast-context";
 import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
 import { selectIsAgentListOpen, usePanelStore } from "@/stores/panel-store";
+import { getOrCreateClientId } from "@/utils/client-id";
 import { toggleDesktopSidebarsWithCheckoutIntent } from "@/utils/desktop-sidebar-toggle";
 import {
   isExplorerSidebarOpen,
@@ -1470,6 +1471,7 @@ function WorkspaceScreenContent({
     serverId: normalizedServerId,
     tabs: uiTabs,
     enabled: hasHydratedWorkspaceLayoutStore,
+    getClientId: getOrCreateClientId,
   });
   useSyncWorkspaceActiveBrowser({
     workspaceLayout,
