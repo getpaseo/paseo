@@ -1035,6 +1035,8 @@ export interface PluginTimelineStreamItem {
   itemKind: string;
   version: number;
   data: JsonValue;
+  /** The transformer asked to keep this row outside a folded turn; set only by projection. */
+  keepVisible?: boolean;
 }
 
 /**

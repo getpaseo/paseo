@@ -116,7 +116,12 @@ function summaryRow(
 }
 
 function staysVisibleWhenCollapsed(item: StreamItem): boolean {
-  return isTurnTrigger(item) || item.kind === "compaction" || item.kind === "provider_switch";
+  return (
+    isTurnTrigger(item) ||
+    item.kind === "compaction" ||
+    item.kind === "provider_switch" ||
+    (item.kind === "plugin" && item.keepVisible === true)
+  );
 }
 
 function findLastReplyIndex(tail: StreamItem[], start: number, end: number): number {

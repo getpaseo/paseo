@@ -99,6 +99,39 @@ describe("plugin timeline transforms", () => {
     ]);
   });
 
+  it("passes keepVisible through and rejects a non-boolean value", () => {
+    const run = (keepVisible: unknown) =>
+      transformTimelineItem({
+        item: toolCall,
+        phase: "complete",
+        sourceId: "agent_tool_call-1",
+        plugins: [
+          plugin({
+            id: "forms",
+            transform: () => ({
+              items: [
+                {
+                  type: "plugin" as const,
+                  kind: "question",
+                  version: 1,
+                  data: null,
+                  keepVisible: keepVisible as boolean,
+                },
+              ],
+            }),
+          }),
+        ],
+      });
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    expect(run(true)).toMatchObject([{ kind: "question", keepVisible: true }]);
+    expect(run(false)?.[0]).not.toHaveProperty("keepVisible");
+    expect(run(undefined)?.[0]).not.toHaveProperty("keepVisible");
+    expect(run("yes")).toBeUndefined();
+    expect(warning).toHaveBeenCalledOnce();
+    warning.mockRestore();
+  });
+
   it("keeps the source item when no transformer returns a result", () => {
     expect(
       transformTimelineItem({

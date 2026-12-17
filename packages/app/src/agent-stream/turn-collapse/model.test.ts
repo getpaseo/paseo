@@ -192,6 +192,45 @@ describe("collapseTurns", () => {
     });
   });
 
+  it("keeps plugin cards that ask to stay visible outside the folded turn", () => {
+    const card = (sourceId: string, keepVisible: boolean): StreamItem => ({
+      kind: "plugin",
+      id: `forms/${sourceId}`,
+      source: shell(sourceId),
+      timestamp: at,
+      pluginId: "forms",
+      pluginItemId: sourceId,
+      itemKind: "question",
+      version: 1,
+      data: { prompt: "Pick a color" },
+      ...(keepVisible ? { keepVisible } : {}),
+    });
+    const items = [
+      user("u1"),
+      card("asked", true),
+      card("answered", false),
+      shell("c1"),
+      reply("done"),
+    ];
+
+    const folded = collapse(items);
+    expect(ids(folded.tail)).toEqual(["u1", "turn-summary:u1", "forms/asked", "done"]);
+    expect(folded.hostIdByHiddenRowId.has("forms/asked")).toBe(false);
+    expect(folded.hostIdByHiddenRowId.get("forms/answered")).toBe("u1");
+
+    const expanded = collapse(items, { expandedHostIds: new Set(["u1"]) });
+    expect(ids(expanded.tail)).toEqual([
+      "u1",
+      "turn-summary:u1",
+      "forms/asked",
+      "forms/answered",
+      "c1",
+      "done",
+    ]);
+    expect(expanded.nestedItemIds.has("forms/asked")).toBe(false);
+    expect(expanded.nestedItemIds.has("forms/answered")).toBe(true);
+  });
+
   it("folds a finished turn's work into a summary row under its user message and keeps the reply", () => {
     const result = collapse([
       user("u1"),

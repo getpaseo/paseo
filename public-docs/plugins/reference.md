@@ -1980,6 +1980,11 @@ return `undefined` until recognizable if the first text is insufficient to ident
 Each replacement may set an optional plugin-local `id`; otherwise Paseo uses its index within that
 source item's output.
 
+When Collapse turns folds a finished turn, replacements fold with the rest of its work. Set
+`keepVisible: true` on a replacement that still needs the reader, such as an unanswered question,
+to keep it in the chat beside the folded summary. Paseo reads it each time the transformer runs for
+that source item, so return the item without it once the reader no longer needs it.
+
 A tool-call item can carry provider-specific values in `item.metadata`, typed as
 `Record<string, unknown>`. Check that a key exists and has the type you expect before you use it.
 
