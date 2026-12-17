@@ -109,6 +109,7 @@ import {
   resolveComposerSubmitBehavior,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
+  resolvePromptResetKey,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
   resolveShouldSubmitOnEnter,
@@ -686,6 +687,8 @@ const ThemedPromptEditor = withUnistyles(PromptEditor);
 const FULLSCREEN_GLYPH_INSET = 36;
 
 interface ComposerTextSurfaceProps {
+  /** Changing it reloads `value` into the editor with a fresh undo history. */
+  resetKey: string;
   readOnly: boolean;
   value: string;
   editorRef: React.Ref<PromptEditorHandle>;
@@ -711,9 +714,6 @@ interface ComposerTextSurfaceProps {
   focusInputKeys: ShortcutChord | null | undefined;
   focusHintLabel: string;
 }
-
-// Programmatic changes go through the handle, so the editor never reloads its initial text.
-const PROMPT_RESET_KEY = "composer";
 
 /**
  * The composer's content: an editable input, or static text when there is
@@ -757,7 +757,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         ref={props.editorRef}
         uniProps={props.monospace ? monoPromptAppearance : uiPromptAppearance}
         initialText={props.value}
-        resetKey={PROMPT_RESET_KEY}
+        resetKey={props.resetKey}
         placeholder={props.placeholder}
         accessibilityLabel={props.accessibilityLabel}
         editable={props.editable}
@@ -1334,6 +1334,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const paneFocusedRef = useRef(isPaneFocused);
     paneFocusedRef.current = isPaneFocused;
     const appliedTextReplacementKeyRef = useRef(textReplacement.key);
+    const [promptResetKey, setPromptResetKey] = useState(textReplacement.key);
+    const nextPromptResetKey = resolvePromptResetKey(promptResetKey, textReplacement);
+    if (nextPromptResetKey !== promptResetKey) setPromptResetKey(nextPromptResetKey);
     const updateLiveTextPresence = useCallback((text: string) => {
       const nextHasLiveText = text.trim().length > 0;
       if (hasLiveTextRef.current === nextHasLiveText) return;
@@ -2086,6 +2089,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
                     appliedTextReplacementKeyRef.current,
                   )
             }
+            resetKey={nextPromptResetKey}
             editorRef={textInputRef}
             monospace={mode.isMonospace}
             minHeight={MIN_INPUT_HEIGHT}
@@ -2121,6 +2125,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [
         readOnly,
         textReplacement,
+        nextPromptResetKey,
         mode.isMonospace,
         maxInputHeight,
         readOnlyTextStyle,

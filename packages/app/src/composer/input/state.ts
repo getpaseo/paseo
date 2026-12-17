@@ -271,6 +271,14 @@ export function resolveComposerSurfaceText(
   return replacement.key === appliedReplacementKey ? liveText : replacement.text;
 }
 
+/**
+ * The prompt editor's reset key. A loaded draft starts a fresh undo history; a rewrite of the text
+ * the user is editing stays one undo step in it.
+ */
+export function resolvePromptResetKey(currentKey: string, replacement: TextReplacement): string {
+  return replacement.kind === "replace" ? currentKey : replacement.key;
+}
+
 /** A retained caret must fit the text the remounted editor shows. */
 export function resolveRetainedSelection(
   retained: { start: number; end: number },
