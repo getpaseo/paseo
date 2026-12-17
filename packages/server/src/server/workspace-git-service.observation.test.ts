@@ -2595,6 +2595,7 @@ describe("WorkspaceGitService checkout observation", () => {
       worktrees[1],
       expect.anything(),
       expect.anything(),
+      expect.any(Object),
     );
 
     for (const subscription of subscriptions.slice(1)) {

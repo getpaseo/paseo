@@ -19,8 +19,8 @@ export interface GitStatusPorcelainV2 {
 export interface GitWorktreeDirtyState {
   isDirty: boolean;
   hasUntracked: boolean;
-  /** Current `HEAD` commit OID from `# branch.oid`, when `--branch` header is present (`null` if unborn). */
-  headOid?: string | null;
+  /** Current `HEAD` commit OID from `# branch.oid`, or `null` when unborn/missing. */
+  headOid: string | null;
 }
 
 const BRANCH_OID_PREFIX = "# branch.oid ";
@@ -75,6 +75,13 @@ function applyPorcelainV2HeaderLine(state: PorcelainV2HeaderState, line: string)
   }
 }
 
+function parsePorcelainV2HeadOid(rawOid: string | null): string | null {
+  if (rawOid === null || rawOid === "(initial)" || rawOid.length === 0) {
+    return null;
+  }
+  return rawOid;
+}
+
 /**
  * Parses `git status --porcelain=v2 --branch --ahead-behind --untracked-files=normal` output.
  * Returns `null` if the required `# branch.oid` header is missing (e.g., malformed output).
@@ -113,7 +120,7 @@ export function parseGitStatusPorcelainV2(stdout: string): GitStatusPorcelainV2 
   }
 
   const isUnborn = header.rawOid === "(initial)";
-  const headOid = isUnborn ? null : header.rawOid || null;
+  const headOid = parsePorcelainV2HeadOid(header.rawOid);
   const isDetached = !isUnborn && header.rawHead === "(detached)";
   const branchHead = isUnborn || isDetached ? null : header.rawHead || null;
   // Git omits `# branch.ab` when the configured upstream ref no longer exists.
@@ -135,20 +142,21 @@ export function parseGitStatusPorcelainV2(stdout: string): GitStatusPorcelainV2 
 }
 
 export function parseGitWorktreePorcelainV2(stdout: string): GitWorktreeDirtyState {
+  const header: PorcelainV2HeaderState = {
+    rawOid: null,
+    rawHead: null,
+    upstreamName: null,
+    sawBranchAb: false,
+    upstreamAheadBehind: null,
+  };
   let isDirty = false;
   let hasUntracked = false;
-  let sawBranchOid = false;
-  let headOid: string | null = null;
   for (const line of stdout.split(/\r?\n/)) {
     if (!line) {
       continue;
     }
     if (line.startsWith("# ")) {
-      if (line.startsWith(BRANCH_OID_PREFIX)) {
-        sawBranchOid = true;
-        const rawOid = line.slice(BRANCH_OID_PREFIX.length).trim();
-        headOid = rawOid === "(initial)" || rawOid.length === 0 ? null : rawOid;
-      }
+      applyPorcelainV2HeaderLine(header, line);
       continue;
     }
     const kind = classifyPorcelainV2EntryLine(line);
@@ -161,7 +169,7 @@ export function parseGitWorktreePorcelainV2(stdout: string): GitWorktreeDirtySta
       isDirty = true;
     }
   }
-  return sawBranchOid ? { isDirty, hasUntracked, headOid } : { isDirty, hasUntracked };
+  return { isDirty, hasUntracked, headOid: parsePorcelainV2HeadOid(header.rawOid) };
 }
 
 export async function readGitStatusPorcelainV2(

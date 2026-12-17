@@ -2027,49 +2027,28 @@ function isSameObjectId(
   return normalizedLeft !== null && normalizedLeft === normalizedRight;
 }
 
-function knownMergeBaseMatches(
-  known: KnownMergeBase | null | undefined,
-  input: {
-    headOid: string | null;
-    comparisonRef: string;
-    comparisonBaseOid: string | null;
-  },
-): boolean {
-  if (!known || !normalizeObjectId(known.mergeBaseOid)) {
-    return false;
+function getValidatedGitDirsFromFacts(
+  facts: CheckoutSnapshotFacts | null | undefined,
+): ValidatedGitDirs | null {
+  if (!facts?.isGit || !facts.absoluteGitDir || !facts.gitCommonDir) {
+    return null;
   }
-  if (known.comparisonRef !== input.comparisonRef) {
-    return false;
-  }
-  if (known.headOid === null || input.headOid === null) {
-    return false;
-  }
-  if (!isSameObjectId(known.headOid, input.headOid)) {
-    return false;
-  }
-  if (known.comparisonBaseOid === null || input.comparisonBaseOid === null) {
-    return false;
-  }
-  return isSameObjectId(known.comparisonBaseOid, input.comparisonBaseOid);
+  return {
+    worktreeRoot: facts.worktreeRoot,
+    gitDir: facts.absoluteGitDir,
+    commonDir: facts.gitCommonDir,
+  };
 }
 
 async function readFreshRefOidFromFacts(
   facts: Extract<CheckoutSnapshotFacts, { isGit: true }> | null | undefined,
   ref: string | null | undefined,
 ): Promise<string | null> {
-  if (
-    !facts?.isGit ||
-    !facts.absoluteGitDir ||
-    !facts.gitCommonDir ||
-    !ref ||
-    !ref.startsWith("refs/")
-  ) {
+  const dirs = getValidatedGitDirsFromFacts(facts);
+  if (!dirs || !ref?.startsWith("refs/")) {
     return null;
   }
-  const result = await readValidatedRefOid(
-    { gitDir: facts.absoluteGitDir, commonDir: facts.gitCommonDir },
-    ref,
-  );
+  const result = await readValidatedRefOid(dirs, ref);
   return result.kind === "oid" ? normalizeObjectId(result.oid) : null;
 }
 
@@ -2718,7 +2697,11 @@ async function resolveCollectedBranchHead(input: {
 }): Promise<CollectedBranchHead> {
   const { cwd, absoluteGitDir, statusV2, headOnlyState, configContext } = input;
   if (statusV2) {
-    const worktreeStatus = { isDirty: statusV2.isDirty, hasUntracked: statusV2.hasUntracked };
+    const worktreeStatus: GitWorktreeDirtyState = {
+      isDirty: statusV2.isDirty,
+      hasUntracked: statusV2.hasUntracked,
+      headOid: statusV2.headOid,
+    };
     if (statusV2.isUnborn) {
       return { currentBranch: null, headSha: null, worktreeStatus };
     }
@@ -3834,18 +3817,12 @@ async function resolveCheckoutMergeBase(input: {
     if (headOid === comparisonBaseOid) {
       return { mergeBaseOid: headOid, headOid, comparisonRef, comparisonBaseOid };
     }
-    // Prefer metadataReader.readMergeBase over knownMergeBase so dynamic commit-graph
-    // immutability guards (refs/replace, info/grafts, shallow) are always checked while
-    // warm lookups still execute 0 git spawns.
-    if (context?.metadataReader && facts?.isGit && facts.absoluteGitDir && facts.gitCommonDir) {
+    const dirs = context?.metadataReader ? getValidatedGitDirsFromFacts(facts) : null;
+    if (dirs && context?.metadataReader) {
       try {
         const mergeBaseOid = await context.metadataReader.readMergeBase({
           cwd,
-          dirs: {
-            worktreeRoot: facts.worktreeRoot,
-            gitDir: facts.absoluteGitDir,
-            commonDir: facts.gitCommonDir,
-          },
+          dirs,
           headOid,
           baseOid: comparisonBaseOid,
           runGit: getRunGitCommand(context),
@@ -3855,11 +3832,6 @@ async function resolveCheckoutMergeBase(input: {
         return handleShortstatGitError(error, throwOnGitError);
       }
     }
-  }
-
-  const known = context?.knownMergeBase;
-  if (known && knownMergeBaseMatches(known, { headOid, comparisonRef, comparisonBaseOid })) {
-    return known;
   }
 
   try {
@@ -4344,9 +4316,9 @@ export async function getCheckoutWorktreeState(
         if (!value) {
           return undefined;
         }
-        // If HEAD moved since facts were captured (e.g. a local commit raced ahead of the ref
-        // watcher), do not let the clean-at-base shortcut skip diffing against stale facts.
-        if (value.headOid !== undefined && !isSameObjectId(value.headOid, expectedHeadSha)) {
+        // If HEAD moved since facts were captured (or status lacked a valid OID), fail closed
+        // so the clean-at-base shortcut never skips diffing against stale facts.
+        if (!isSameObjectId(value.headOid, expectedHeadSha)) {
           return undefined;
         }
         return value.isDirty;

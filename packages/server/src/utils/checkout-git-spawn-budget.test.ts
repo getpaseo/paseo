@@ -1095,14 +1095,14 @@ describe("Checkout Git spawn budgets", () => {
     );
     expect(resolvedMergeBase).not.toBeNull();
 
-    // Warm tracked-only edit: 0 merge-base, 0 ls-files, <= 2 spawns (`status` + `diff`).
+    // Warm tracked-only edit: metadataReader serves cached merge-base in 0 spawns,
+    // 0 ls-files, <= 2 spawns (`status` + `diff`).
     writeFileSync(join(repoDir, "committed.txt"), "c1\nc2\nc3\n");
     startGitCommandMetrics();
     const trackedEdit = await getCheckoutWorktreeState(repoDir, {
       paseoHome,
       metadataReader,
       facts,
-      knownMergeBase: resolvedMergeBase,
     });
     const trackedMetrics = stopGitCommandMetrics();
     expect(trackedEdit).toEqual({ isDirty: true, diffStat: { additions: 3, deletions: 0 } });
@@ -1117,7 +1117,6 @@ describe("Checkout Git spawn budgets", () => {
       paseoHome,
       metadataReader,
       facts,
-      knownMergeBase: resolvedMergeBase,
     });
     const untrackedMetrics = stopGitCommandMetrics();
     expect(untrackedEdit).toEqual({ isDirty: true, diffStat: { additions: 5, deletions: 0 } });
@@ -1125,33 +1124,18 @@ describe("Checkout Git spawn budgets", () => {
     expect(untrackedMetrics.commands.filter((c) => c.args[0] === "ls-files")).toHaveLength(1);
     expect(untrackedMetrics.commands.length).toBeLessThanOrEqual(3);
 
-    // Without metadataReader, a matching knownMergeBase still avoids git merge-base,
-    // while a stale knownMergeBase whose headOid does not match current facts is rejected.
+    // Cold metadataReader recomputes merge-base once (proving the 0-spawn fast path comes from
+    // metadataReader.readMergeBase with its commit-graph immutability guards).
+    const coldReader = createGitMetadataReader({ paseoHome });
     startGitCommandMetrics();
-    const standaloneMatched = await getCheckoutWorktreeState(repoDir, {
+    const coldEdit = await getCheckoutWorktreeState(repoDir, {
       paseoHome,
+      metadataReader: coldReader,
       facts,
-      knownMergeBase: resolvedMergeBase,
     });
-    const standaloneMatchedMetrics = stopGitCommandMetrics();
-    expect(standaloneMatched).toEqual({ isDirty: true, diffStat: { additions: 5, deletions: 0 } });
-    expect(
-      standaloneMatchedMetrics.commands.filter((c) => c.args[0] === "merge-base"),
-    ).toHaveLength(0);
-
-    const mismatchedMergeBase: KnownMergeBase = {
-      ...resolvedMergeBase!,
-      headOid: "0".repeat(40),
-    };
-    startGitCommandMetrics();
-    const recomputed = await getCheckoutWorktreeState(repoDir, {
-      paseoHome,
-      facts,
-      knownMergeBase: mismatchedMergeBase,
-    });
-    const recomputedMetrics = stopGitCommandMetrics();
-    expect(recomputed).toEqual({ isDirty: true, diffStat: { additions: 5, deletions: 0 } });
-    expect(recomputedMetrics.commands.filter((c) => c.args[0] === "merge-base")).toHaveLength(1);
+    const coldMetrics = stopGitCommandMetrics();
+    expect(coldEdit).toEqual({ isDirty: true, diffStat: { additions: 5, deletions: 0 } });
+    expect(coldMetrics.commands.filter((c) => c.args[0] === "merge-base")).toHaveLength(1);
   });
 
   it("does not skip diff --shortstat in getCheckoutWorktreeState when HEAD commits race ahead of stale facts", async () => {

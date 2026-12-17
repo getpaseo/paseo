@@ -5144,7 +5144,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       facts,
       runGitCommand: runRefreshGitCommand,
       metadataReader: this.metadataReader,
-      knownMergeBase: target.latestMergeBase,
       onMergeBaseResolved: (resolved) => {
         mergeBaseUpdate.value = resolved;
       },
@@ -5915,6 +5914,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     let result: WorkspaceGitFetchResult | null = null;
     let thrownError: unknown = null;
     const eventsBeforeFetchSnapshot: FileChange[] = [];
+    let sawPackedRefEventDuringFetch = false;
     try {
       try {
         const memoizedObjectsDir = target.objectsDir ?? undefined;
@@ -5922,6 +5922,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         const fetchObserver: WorkspaceGitFetchObserver = {
           onRefSnapshot: (phase) => {
             const events = target.bufferedFetchMetadataEvents.splice(0);
+            if (events.some((event) => this.isPackedRefStoreEvent(target, event))) {
+              sawPackedRefEventDuringFetch = true;
+            }
             if (phase === "before") {
               eventsBeforeFetchSnapshot.push(...events);
             }
@@ -5929,18 +5932,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         };
         const fetchRunGit = createRunGitCommand("background-fetch", { priority: "background" });
         const fetchOptions: WorkspaceGitFetchOptions = {};
-        let hasFetchOptions = false;
         if (memoizedObjectsDir !== undefined) {
           fetchOptions.objectsDir = memoizedObjectsDir;
-          hasFetchOptions = true;
         }
         if (skipRefSnapshotsWhenNoOp) {
           fetchOptions.skipRefSnapshotsWhenNoOp = true;
-          hasFetchOptions = true;
         }
-        result = hasFetchOptions
-          ? await this.deps.runGitFetch(target.cwd, fetchObserver, fetchRunGit, fetchOptions)
-          : await this.deps.runGitFetch(target.cwd, fetchObserver, fetchRunGit);
+        result = await this.deps.runGitFetch(target.cwd, fetchObserver, fetchRunGit, fetchOptions);
       } catch (error) {
         thrownError = error;
       }
@@ -5948,7 +5946,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         return;
       }
       const fetchError = thrownError ?? result?.error ?? null;
-      this.applyRepoFetchResult(target, result, eventsBeforeFetchSnapshot);
+      this.applyRepoFetchResult(
+        target,
+        result,
+        eventsBeforeFetchSnapshot,
+        sawPackedRefEventDuringFetch,
+      );
       this.completeInFlightRepoFetch(target, fetchError);
     } finally {
       this.finalizeInFlightRepoFetch(target);
@@ -6013,26 +6016,36 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     return remoteRefShapeChanged;
   }
 
-  private mergePreSnapshotPackedRemoteChanges(
+  private mergePreSnapshotPackedRefChanges(
     preSnapshotKnownRefs: Map<string, string> | null,
     hasPreSnapshotPackedRefEvent: boolean,
+    sawPackedRefEventDuringFetch: boolean,
     result: WorkspaceGitFetchResult & { changes: WorkspaceGitRemoteRefChange[] },
-  ): WorkspaceGitRemoteRefChange[] {
+  ): { changes: WorkspaceGitRemoteRefChange[]; preSnapshotNonRemoteChanged: boolean } {
     if (
       preSnapshotKnownRefs === null ||
       result.allRefs === undefined ||
-      !hasPreSnapshotPackedRefEvent
+      !sawPackedRefEventDuringFetch
     ) {
-      return result.changes;
+      return { changes: result.changes, preSnapshotNonRemoteChanged: false };
     }
+    const diff = diffWorkspaceGitRefs(preSnapshotKnownRefs, result.allRefs);
     const covered = new Set(result.changes.map((change) => change.ref));
     const reconciled = [...result.changes];
-    for (const change of diffWorkspaceGitRefs(preSnapshotKnownRefs, result.allRefs).remoteChanges) {
+    for (const change of diff.remoteChanges) {
       if (!covered.has(change.ref)) {
         reconciled.push(change);
       }
     }
-    return reconciled;
+    return {
+      changes: reconciled,
+      // Only treat baseline non-remote diffs as requiring a full refresh when a packed-ref or
+      // reftable store event arrived before the fetch `before` snapshot (e.g. a concurrent local
+      // branch commit in a reftable repo). Events between `before` and `after` come from fetch
+      // itself (such as pruning a packed ref) and must not let older loose local commits derail
+      // narrow remote routing.
+      preSnapshotNonRemoteChanged: hasPreSnapshotPackedRefEvent && diff.nonRemoteRefsChanged,
+    };
   }
 
   private flushPreSnapshotFetchMetadataEvents(
@@ -6054,10 +6067,34 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.flushFetchMetadataEvents(target, remainingPreSnapshotEvents);
   }
 
+  private routeFetchRemoteChanges(
+    target: RepoGitTarget,
+    changes: readonly WorkspaceGitRemoteRefChange[],
+  ): void {
+    if (changes.length === 0) {
+      return;
+    }
+    const refreshes = new Map<string, RepoMetadataWorkspaceRefresh>();
+    for (const change of changes) {
+      const routed = this.routeRemoteBranchRef(target, change.ref, refreshes, {
+        narrow: change.kind === "moved",
+        existenceChange: change.kind === "moved" ? undefined : change.kind,
+      });
+      if (!routed) {
+        this.scheduleRepoMetadataRefresh(target, "repo-fetch-ref-shape", false);
+        return;
+      }
+    }
+    if (refreshes.size > 0) {
+      this.scheduleRepoMetadataRefresh(target, "repo-fetch", false, refreshes);
+    }
+  }
+
   private applyRepoFetchResult(
     target: RepoGitTarget,
     result: WorkspaceGitFetchResult | null,
     eventsBeforeFetchSnapshot: FileChange[],
+    sawPackedRefEventDuringFetch = false,
   ): void {
     const preSnapshotKnownRefs = target.knownRefs;
     const hasPreSnapshotPackedRefEvent = eventsBeforeFetchSnapshot.some((event) =>
@@ -6095,37 +6132,32 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         "Background git fetch completed with errors after changing refs",
       );
     }
-    const mergedChanges = this.mergePreSnapshotPackedRemoteChanges(
+    const reconciled = this.mergePreSnapshotPackedRefChanges(
       preSnapshotKnownRefs,
       hasPreSnapshotPackedRefEvent,
+      sawPackedRefEventDuringFetch || hasPreSnapshotPackedRefEvent,
       { ...result, changes: result.changes },
     );
     const remoteRefShapeChanged = this.recordRepoFetchKnownState(target, {
       ...result,
-      changes: mergedChanges,
+      changes: reconciled.changes,
     });
     this.flushBufferedFetchMetadataEvents(target);
-    if (result.nonRemoteRefsChanged === true || remoteRefShapeChanged) {
-      this.scheduleRepoMetadataRefresh(target, "repo-fetch-ref-shape", false);
+    if (
+      reconciled.preSnapshotNonRemoteChanged ||
+      result.nonRemoteRefsChanged === true ||
+      remoteRefShapeChanged
+    ) {
+      // Refresh worktree shortstat too when pre-snapshot non-remote changes coincided with fetch
+      // so any concurrent remote merge-base updates never leave diffStat stale.
+      this.scheduleRepoMetadataRefresh(
+        target,
+        "repo-fetch-ref-shape",
+        reconciled.preSnapshotNonRemoteChanged,
+      );
       return;
     }
-    if (mergedChanges.length === 0) {
-      return;
-    }
-    const refreshes = new Map<string, RepoMetadataWorkspaceRefresh>();
-    for (const change of mergedChanges) {
-      const routed = this.routeRemoteBranchRef(target, change.ref, refreshes, {
-        narrow: change.kind === "moved",
-        existenceChange: change.kind === "moved" ? undefined : change.kind,
-      });
-      if (!routed) {
-        this.scheduleRepoMetadataRefresh(target, "repo-fetch-ref-shape", false);
-        return;
-      }
-    }
-    if (refreshes.size > 0) {
-      this.scheduleRepoMetadataRefresh(target, "repo-fetch", false, refreshes);
-    }
+    this.routeFetchRemoteChanges(target, reconciled.changes);
   }
 
   private flushBufferedFetchMetadataEvents(target: RepoGitTarget): void {

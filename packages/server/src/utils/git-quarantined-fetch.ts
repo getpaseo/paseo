@@ -229,19 +229,14 @@ async function fetchWithPorcelainPlan(staged: StagedFetch): Promise<QuarantinedG
   if (result.exitCode === 1 && plan.rejected.length === 0) {
     throw fetchFailure(result);
   }
-  if (plan.updates.length === 0 && plan.deletes.length === 0) {
-    if (result.exitCode === 1) {
-      throw new Error(
-        `Git fetch rejected ref updates: ${plan.rejected.join(", ")}${stderrSuffix(result.stderr)}`,
-      );
+  const hasRefChanges = plan.updates.length > 0 || plan.deletes.length > 0;
+  if (hasRefChanges) {
+    await options.beforePublishRefs?.();
+    if (plan.updates.length > 0) {
+      await promoteStagedObjects({ stageDir, objectsDir });
     }
-    return { objectsDir };
+    await publishRefs({ options, run, plan });
   }
-  await options.beforePublishRefs?.();
-  if (plan.updates.length > 0) {
-    await promoteStagedObjects({ stageDir, objectsDir });
-  }
-  await publishRefs({ options, run, plan });
   if (result.exitCode === 1) {
     throw new Error(
       `Git fetch rejected ref updates: ${plan.rejected.join(", ")}${stderrSuffix(result.stderr)}`,

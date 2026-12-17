@@ -49,7 +49,6 @@ export interface ReadMergeBaseInput {
   readonly headOid: string;
   readonly baseOid: string;
   readonly runGit: RunGitCommand;
-  readonly force?: boolean;
 }
 
 export interface MergeBaseCache {
@@ -184,7 +183,7 @@ export function createMergeBaseCache(options: MergeBaseCacheOptions): MergeBaseC
 
   return {
     async readMergeBase(input: ReadMergeBaseInput): Promise<string | null> {
-      const { cwd, dirs, headOid, baseOid, runGit, force } = input;
+      const { cwd, dirs, headOid, baseOid, runGit } = input;
       const normalizedHead = parseObjectId(headOid);
       const normalizedBase = parseObjectId(baseOid);
       if (!normalizedHead || !normalizedBase) {
@@ -208,7 +207,7 @@ export function createMergeBaseCache(options: MergeBaseCacheOptions): MergeBaseC
       const repoKey = beforeProof?.repoKey ?? makeRepoKey(dirs.commonDir);
       const cacheKey = `${repoKey}\0${normalizedHead}\0${normalizedBase}`;
 
-      if (beforeProof !== null && !force) {
+      if (beforeProof !== null) {
         const cached = entries.get(cacheKey);
         if (cached !== undefined) {
           entries.touch(cacheKey, cached);
@@ -254,7 +253,7 @@ export function createMergeBaseCache(options: MergeBaseCacheOptions): MergeBaseC
         return mergeBaseOid;
       };
 
-      if (beforeProof === null || force) {
+      if (beforeProof === null) {
         return execute();
       }
 
