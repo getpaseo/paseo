@@ -3562,7 +3562,11 @@ test("setAgentMode persists the selected mode across session reload", async () =
     async respondToPermission(): Promise<void> {}
 
     describePersistence() {
-      return { provider: this.provider, sessionId: this.id };
+      return {
+        provider: this.provider,
+        sessionId: this.id,
+        metadata: { modeId: this.currentMode ?? undefined },
+      };
     }
 
     async interrupt(): Promise<void> {}
@@ -3625,6 +3629,12 @@ test("setAgentMode persists the selected mode across session reload", async () =
   const beforeReload = manager.getAgent(snapshot.id);
   expect(beforeReload?.config.modeId).toBe("full-access");
   expect(beforeReload?.currentModeId).toBe("full-access");
+  expect(beforeReload?.runtimeInfo?.modeId).toBe("full-access");
+  expect(beforeReload?.persistence?.metadata?.modeId).toBe("full-access");
+
+  await manager.flush();
+  const stored = await storage.get(snapshot.id);
+  expect(stored?.persistence?.metadata?.modeId).toBe("full-access");
 
   const reloaded = await manager.reloadAgentSession(snapshot.id);
   expect(reloaded.config.modeId).toBe("full-access");
