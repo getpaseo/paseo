@@ -2,14 +2,18 @@ import YAML from "yaml";
 import { z } from "zod";
 import type { HubTrigger } from "../../hub-client/index.js";
 
+const inputValueSchema = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+type RawInputValue = z.infer<typeof inputValueSchema>;
+type NonNullInputValue = Exclude<RawInputValue, null>;
+
 const inputsSchema = z
   .record(
     z.string(),
     z.object({
       type: z.enum(["string", "number", "boolean"]),
       required: z.boolean().optional(),
-      default: z.union([z.string(), z.number(), z.boolean()]).optional(),
-      choices: z.array(z.union([z.string(), z.number(), z.boolean()])).optional(),
+      default: inputValueSchema.optional(),
+      choices: z.array(inputValueSchema).optional(),
     }),
   )
   .optional();
@@ -27,7 +31,13 @@ const legacyMultistepSchema = z.object({
   }),
 });
 
-export type DeclaredInput = NonNullable<z.infer<typeof inputsSchema>>[string] & { name: string };
+export interface DeclaredInput {
+  name: string;
+  type: "string" | "number" | "boolean";
+  required?: boolean;
+  default?: NonNullInputValue;
+  choices?: NonNullInputValue[];
+}
 
 export interface ManualTrigger {
   name: string;
@@ -47,11 +57,25 @@ export function readManualTrigger(trigger: HubTrigger): ManualTrigger | null {
       name: trigger.name,
       enabled: trigger.enabled,
       manual,
-      inputs: Object.entries(inputs ?? {}).map(([name, input]) => Object.assign(input, { name })),
+      inputs: Object.entries(inputs ?? {}).map(([name, input]) => normalizeInput(name, input)),
     };
   } catch {
     return null;
   }
+}
+
+function normalizeInput(
+  name: string,
+  input: NonNullable<z.infer<typeof inputsSchema>>[string],
+): DeclaredInput {
+  const choices = input.choices?.filter((choice): choice is NonNullInputValue => choice !== null);
+  return {
+    name,
+    type: input.type,
+    ...(input.required === undefined ? {} : { required: input.required }),
+    ...(input.default === undefined || input.default === null ? {} : { default: input.default }),
+    ...(choices === undefined || choices.length === 0 ? {} : { choices }),
+  };
 }
 
 export function isRunnable(trigger: ManualTrigger): boolean {

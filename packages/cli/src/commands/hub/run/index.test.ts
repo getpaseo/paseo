@@ -718,6 +718,66 @@ legacy_multistep:
 
     assert.equal(result.data.workflowStatus, workflowStatus);
   });
+
+  it("reads workflow_v2 inputs that use null defaults or null choices", async () => {
+    const hub = await startHub({
+      triggers: [
+        trigger(
+          "nullable-v2",
+          `version: 2
+name: nullable-v2
+on:
+  manual.run: {}
+inputs:
+  notes:
+    type: string
+    default: null
+  env:
+    type: string
+    required: true
+    choices: [staging, null]
+initial: run
+states:
+  run:
+    kind: agent
+    target:
+      daemon: devbox
+      cwd: /workspace/app
+    agent:
+      provider: codex
+    prompt: "Run"
+`,
+          "workflow_v2",
+        ),
+      ],
+    });
+    const cli = harness({
+      login: { origin: hub.origin, credential: "stored-secret" },
+      interactive: true,
+      answers: ["nullable-v2", "staging"],
+    });
+
+    await cli.run(undefined, undefined);
+
+    assert.deepEqual(cli.asked, [
+      { message: "Which trigger?", options: ["nullable-v2"] },
+      { message: "env", options: ["staging"] },
+    ]);
+    assert.deepEqual(
+      hub.dispatches().map(({ trigger: name, input }) => ({ name, input })),
+      [{ name: "nullable-v2", input: "env=staging" }],
+    );
+
+    const error = await rejectsWith(
+      cli.run("nullable-v2", undefined, { input: ["unknown=x"] }),
+      "HUB_RUN_INPUT",
+      /Trigger "nullable-v2" has no input "unknown"/u,
+    );
+    assert.equal(
+      error.details,
+      ['Inputs of "nullable-v2":', "  -i notes=<text>", "  -i env=<staging>  required"].join("\n"),
+    );
+  });
 });
 
 const runId = "f83dc934-02a0-4849-8de7-699110be24ed";
