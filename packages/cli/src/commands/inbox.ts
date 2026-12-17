@@ -122,7 +122,7 @@ function optionalText(value: unknown): string | null {
 export function safeInboxText(value: unknown, fallback: string): string {
   const text = optionalText(value) ?? fallback;
   const redacted = text
-    .replace(/(authorization\s*[:=]\s*)Bearer\s+[^\s,;]+/gi, "$1Bearer [redacted]")
+    .replace(/(authorization\s*[:=]\s*(?:Bearer|Basic)\s+)[^\s,;"']+/gi, "$1[redacted]")
     .replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]")
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,})\b/g, "[redacted]")
     .replace(
@@ -216,7 +216,7 @@ export function inboxItemsForAgent(target: HostTarget, entry: AgentDirectoryEntr
       },
     ];
   }
-  if (agent.attentionReason === "error" || agent.status === "error") {
+  if (agent.requiresAttention && agent.attentionReason === "error") {
     return [
       {
         ...baseItem(target, entry, "failed"),

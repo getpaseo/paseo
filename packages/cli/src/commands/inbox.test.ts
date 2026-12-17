@@ -121,6 +121,54 @@ describe("paseo inbox", () => {
     },
   );
 
+  it("redacts Basic authorization credentials in approval summaries", () => {
+    const [item] = inboxItemsForAgent(
+      {
+        serverId: "srv-self",
+        label: "Self",
+        registrationId: null,
+        status: "self",
+      },
+      entry(
+        agent("approval", {
+          pendingPermissions: [
+            {
+              id: "request-approval",
+              provider: "omp",
+              name: "Bash",
+              kind: "approval",
+              description:
+                "curl -H 'Authorization: Basic fake-basic-credential' https://example.test",
+            },
+          ],
+        }),
+      ),
+    );
+
+    expect(item?.summary).toBe("curl -H 'Authorization: Basic [redacted]' https://example.test");
+    expect(item?.summary).not.toContain("fake-basic-credential");
+  });
+
+  it("omits failed items after error attention is cleared", () => {
+    const items = inboxItemsForAgent(
+      {
+        serverId: "srv-self",
+        label: "Self",
+        registrationId: null,
+        status: "self",
+      },
+      entry(
+        agent("acknowledged-failure", {
+          status: "error",
+          requiresAttention: false,
+          attentionReason: null,
+        }),
+      ),
+    );
+
+    expect(items).toEqual([]);
+  });
+
   it("advertises projectless-workspace support to routed inbox hosts", async () => {
     const routedClient = {
       connect: vi.fn(async () => undefined),
@@ -180,6 +228,7 @@ describe("paseo inbox", () => {
             agent("failure", {
               workspaceId: "wks-loop",
               status: "error",
+              requiresAttention: true,
               attentionReason: "error",
               lastError: "Bearer secret-value",
             }),
