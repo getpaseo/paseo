@@ -75,9 +75,16 @@ export function homebrewCaskOf(executablePath: string): string | null {
   return executablePath.match(/\/Caskroom\/([^/]+)\//)?.[1] ?? null;
 }
 
-async function fetchRelease(url: string, signal: AbortSignal): Promise<Response> {
-  const response = await fetch(url, { signal, headers: { "User-Agent": "paseo" } });
-  if (!response.ok) throw new Error(`${url} returned ${response.status}`);
+async function fetchRelease(
+  url: string,
+  signal: AbortSignal,
+  headers: Record<string, string> = {},
+): Promise<Response> {
+  const response = await fetch(url, { signal, headers: { "User-Agent": "paseo", ...headers } });
+  if (!response.ok) {
+    const detail = (await response.text().catch(() => "")).trim().slice(0, 300);
+    throw new Error(`${url} returned ${response.status}${detail ? `: ${detail}` : ""}`);
+  }
   return response;
 }
 
@@ -90,8 +97,9 @@ export async function fetchReleaseField(input: {
   url: string;
   field: string;
   signal: AbortSignal;
+  headers?: Record<string, string>;
 }): Promise<string> {
-  const body: unknown = await (await fetchRelease(input.url, input.signal)).json();
+  const body: unknown = await (await fetchRelease(input.url, input.signal, input.headers)).json();
   const value =
     body && typeof body === "object" ? (body as Record<string, unknown>)[input.field] : undefined;
   if (typeof value !== "string") throw new Error(`${input.url} has no ${input.field}`);
@@ -105,4 +113,38 @@ export function fetchHomebrewCaskVersion(cask: string, signal: AbortSignal): Pro
     field: "version",
     signal,
   });
+}
+
+function githubAuthHeaders(env: NodeJS.ProcessEnv): Record<string, string> {
+  const token = env.GITHUB_TOKEN?.trim() || env.GH_TOKEN?.trim();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+/**
+ * The latest release tag of a GitHub repo. The REST API allows 60 anonymous requests an hour
+ * per IP, so a token is sent when set and the web redirect is the fallback.
+ */
+export async function fetchGitHubLatestReleaseTag(input: {
+  repo: string;
+  signal: AbortSignal;
+  env?: NodeJS.ProcessEnv;
+  apiOrigin?: string;
+  webOrigin?: string;
+}): Promise<string> {
+  const apiOrigin = input.apiOrigin ?? "https://api.github.com";
+  const webOrigin = input.webOrigin ?? "https://github.com";
+  try {
+    return await fetchReleaseField({
+      url: `${apiOrigin}/repos/${input.repo}/releases/latest`,
+      field: "tag_name",
+      signal: input.signal,
+      headers: githubAuthHeaders(input.env ?? process.env),
+    });
+  } catch (apiError) {
+    const response = await fetchRelease(`${webOrigin}/${input.repo}/releases/latest`, input.signal);
+    await response.body?.cancel();
+    const tag = response.url.match(/\/releases\/tag\/([^/?#]+)/)?.[1];
+    if (!tag) throw apiError;
+    return decodeURIComponent(tag);
+  }
 }

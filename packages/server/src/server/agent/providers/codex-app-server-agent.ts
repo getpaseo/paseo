@@ -147,7 +147,7 @@ import {
 import {
   compareWithLatestRelease,
   fetchHomebrewCaskVersion,
-  fetchReleaseField,
+  fetchGitHubLatestReleaseTag,
   homebrewCaskOf,
   resolveExecutablePath,
   type LatestReleaseLookup,
@@ -8745,11 +8745,7 @@ type InstalledCodex =
 const lookupLatestCodexRelease: LatestReleaseLookup = async ({ executablePath, signal }) => {
   const cask = homebrewCaskOf(executablePath);
   if (cask) return fetchHomebrewCaskVersion(cask, signal);
-  const tag = await fetchReleaseField({
-    url: "https://api.github.com/repos/openai/codex/releases/latest",
-    field: "tag_name",
-    signal,
-  });
+  const tag = await fetchGitHubLatestReleaseTag({ repo: "openai/codex", signal });
   return tag.replace(/^rust-v/, "");
 };
 
