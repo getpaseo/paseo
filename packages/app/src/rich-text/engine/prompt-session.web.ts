@@ -459,8 +459,9 @@ export class PromptSession {
 
   private handleCopy(event: ClipboardEvent, { cut }: { cut: boolean }): boolean {
     const view = this.view;
-    const { selection, doc } = view?.state ?? {};
-    if (!view || !selection || !doc || selection.empty || !event.clipboardData) return false;
+    if (!view) return false;
+    const { selection, doc } = view.state;
+    if (selection.empty || !event.clipboardData) return false;
     event.clipboardData.setData("text/plain", textBetween(doc, selection.from, selection.to));
     event.preventDefault();
     if (cut && view.editable) {

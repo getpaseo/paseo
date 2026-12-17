@@ -136,15 +136,26 @@ export function mountEditor(
   return mounted;
 }
 
+/** Resolves after the browser has painted `count` more frames. */
+export async function waitForFrames(count: number): Promise<void> {
+  for (let frame = 0; frame < count; frame += 1) {
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+}
+
 export async function focusEditor(mounted: MountedEditor) {
   await userEvent.click(mounted.editor());
   await expect.poll(() => mounted.handle().isFocused()).toBe(true);
 }
 
-export function pasteInto(
-  element: HTMLElement,
-  data: { text: string; html?: string; files?: File[] },
-) {
+/** What a paste carries: plain text, and optionally HTML and files. */
+export interface PasteInput {
+  text: string;
+  html?: string;
+  files?: File[];
+}
+
+export function pasteInto(element: HTMLElement, data: PasteInput) {
   const clipboard = new DataTransfer();
   clipboard.setData("text/plain", data.text);
   if (data.html) clipboard.setData("text/html", data.html);

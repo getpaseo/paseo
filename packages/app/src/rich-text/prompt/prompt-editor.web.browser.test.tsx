@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   cleanUpMountedEditors,
   focusEditor,
+  waitForFrames,
   LINE_HEIGHT,
   type MountedEditor,
   mountEditor,
@@ -290,7 +291,7 @@ describe("PromptEditor text edges on the web", () => {
 
     mounted.setHidden(true);
     act(() => mounted.handle().replaceText("one\ntwo\nthree\nfour"));
-    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await waitForFrames(2);
     expect(mounted.recorded.lines.at(-1)).toBe(3);
 
     mounted.setHidden(false);
