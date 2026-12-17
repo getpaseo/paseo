@@ -4,6 +4,7 @@ import { delimiter, dirname, isAbsolute, join, normalize, resolve } from "node:p
 import { stampFile } from "./file-stamp.js";
 import { hasRelocatingGitRefEnv } from "./head-reader.js";
 import { ownRetainedString } from "./own-retained-string.js";
+import { trimGitSpace } from "./ref-name.js";
 import { isMissingEntryError, MAX_GITFILE_BYTES, readSafeUtf8File } from "./safe-file-read.js";
 
 const MAX_INCLUDE_CACHE_ENTRIES = 64;
@@ -209,6 +210,19 @@ function parseConfigSection(line: string): { readonly name: string; readonly res
   return null;
 }
 
+function decodeGitConfigEscape(escaped: string): string {
+  if (escaped === "n") {
+    return "\n";
+  }
+  if (escaped === "t") {
+    return "\t";
+  }
+  if (escaped === "b") {
+    return "\b";
+  }
+  return escaped;
+}
+
 function parseQuotedConfigValue(rawValue: string): string | null {
   if (rawValue[0] !== '"') {
     return null;
@@ -218,20 +232,11 @@ function parseQuotedConfigValue(rawValue: string): string | null {
     const char = rawValue[index];
     if (char === "\\" && index + 1 < rawValue.length) {
       index += 1;
-      const escaped = rawValue[index];
-      if (escaped === "n") {
-        out += "\n";
-      } else if (escaped === "t") {
-        out += "\t";
-      } else if (escaped === "b") {
-        out += "\b";
-      } else {
-        out += escaped;
-      }
+      out += decodeGitConfigEscape(rawValue[index]);
       continue;
     }
     if (char === '"') {
-      const trailing = rawValue.slice(index + 1).trim();
+      const trailing = trimGitSpace(rawValue.slice(index + 1));
       if (trailing && !trailing.startsWith("#") && !trailing.startsWith(";")) {
         return null;
       }
@@ -249,7 +254,7 @@ function stripInlineConfigComment(value: string): string {
     const char = value[index];
     if (char === "\\" && index + 1 < value.length) {
       index += 1;
-      out += value[index];
+      out += decodeGitConfigEscape(value[index]);
       continue;
     }
     if (char === '"') {
@@ -261,15 +266,15 @@ function stripInlineConfigComment(value: string): string {
     }
     out += char;
   }
-  return out.trim();
+  return trimGitSpace(out);
 }
 
 function parseIncludedPathFromLine(line: string): string | null {
-  const match = line.match(/^path\s*=\s*(.+)$/i);
+  const match = line.match(/^path[ \t]*=[ \t]*(.+)$/i);
   if (!match) {
     return null;
   }
-  const rawValue = match[1].trim();
+  const rawValue = trimGitSpace(match[1]);
   if (!rawValue) {
     return null;
   }

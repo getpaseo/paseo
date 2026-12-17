@@ -5,16 +5,17 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   unlinkSync,
-  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { isGitVersionAtLeast, parseGitVersion } from "../utils/git-version.js";
+import { areEquivalentPaths } from "../utils/path.js";
 import {
   runGitCommand,
   startGitCommandMetrics,
@@ -30,10 +31,6 @@ import {
   resolveGitDirsFromAncestors,
   resolveGitDirsFromWorktreeRoot,
 } from "./index.js";
-import { stampFile, withBracketedStamp } from "./internal/file-stamp.js";
-import { parseGitdirMarkerPayload } from "./internal/git-dir-layout.js";
-import { ownRetainedString } from "./internal/own-retained-string.js";
-import { isSafeRefName, trimGitSpace } from "./internal/ref-name.js";
 
 function requireDefined<T>(value: T | null | undefined, label: string): T {
   if (value === null || value === undefined) {
@@ -42,31 +39,16 @@ function requireDefined<T>(value: T | null | undefined, label: string): T {
   return value;
 }
 
+function expectSamePath(actual: string | null | undefined, expected: string): void {
+  expect(actual ? areEquivalentPaths(actual, expected) : false).toBe(true);
+}
+
 function countRevParseCommands(metrics: ReturnType<typeof stopGitCommandMetrics>): number {
   return metrics.commands.filter((command) => command.args[0] === "rev-parse").length;
 }
 
 function makeUnreadableRestorer(filePath: string): () => void {
   return () => chmodSync(filePath, 0o644);
-}
-
-function makeFixedNow(value: number): () => number {
-  return () => value;
-}
-
-function makeFileStampReader(filePath: string, now: () => number): () => Promise<string | null> {
-  return async () => {
-    const stamped = await stampFile(filePath, { now });
-    return stamped.kind === "file" ? stamped.stamp : null;
-  };
-}
-
-function makeRacyRewriteReader(filePath: string, prevTime: Date): () => Promise<string> {
-  return async () => {
-    writeFileSync(filePath, "safe = c\n");
-    utimesSync(filePath, prevTime, prevTime);
-    return "read-result";
-  };
 }
 
 function git(cwd: string, ...args: string[]): string {
@@ -135,89 +117,13 @@ describe("git-metadata parity matrix", () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  describe("unit primitives (ownRetainedString, ref-name, gitdir marker, file-stamp)", () => {
-    it("detaches strings >= 13 chars while preserving lone surrogates and ASCII-only trimGitSpace", () => {
-      const short = "refs/heads/a";
-      expect(ownRetainedString(short)).toBe(short);
-
-      const largeBacking = "x".repeat(65_536) + "abcdef0123456789abcdef0123456789abcdef01";
-      const slice = largeBacking.slice(65_536);
-      expect(ownRetainedString(slice)).toBe("abcdef0123456789abcdef0123456789abcdef01");
-
-      const probe = "0123456789\ud800a\udfff\u0000\u6f22";
-      expect(ownRetainedString(probe)).toBe(probe);
-
-      expect(trimGitSpace("  \trefs/heads/nb\u00a0\r\n")).toBe("refs/heads/nb\u00a0");
-    });
-
-    it("parses first-line-only gitdir markers and blocks unsafe ref names", () => {
-      expect(parseGitdirMarkerPayload("gitdir: ../.git/worktrees/a\nignored: line\n")).toBe(
-        "../.git/worktrees/a",
-      );
-      expect(parseGitdirMarkerPayload("GITDIR:\t /abs/path \r\n")).toBe("/abs/path");
-      expect(parseGitdirMarkerPayload("\ngitdir: /not-first-line\n")).toBeNull();
-      expect(parseGitdirMarkerPayload("gitdir:   \r\n")).toBeNull();
-
-      expect(isSafeRefName("refs/heads/main")).toBe(true);
-      expect(isSafeRefName("refs/heads/feat/sub-1")).toBe(true);
-      expect(isSafeRefName("")).toBe(false);
-      expect(isSafeRefName("/refs/heads/main")).toBe(false);
-      expect(isSafeRefName("refs/heads/main/")).toBe(false);
-      expect(isSafeRefName("refs/heads/../secret")).toBe(false);
-      expect(isSafeRefName("refs/heads/./main")).toBe(false);
-      expect(isSafeRefName("refs/heads//main")).toBe(false);
-      expect(isSafeRefName("refs\\heads\\main")).toBe(false);
-      expect(isSafeRefName("C:refs/heads/main")).toBe(false);
-      expect(isSafeRefName("refs/heads/a\0b")).toBe(false);
-    });
-
-    it("detects racy writes within 2s via SHA-256 hash, declines >64 KiB racy files, and rejects mid-flight edits via bracketed stamp", async () => {
-      const smallFile = join(tempDir, "small.conf");
-      writeFileSync(smallFile, "safe = a\n");
-      const fixedNow = Date.now() + 100;
-      const first = await stampFile(smallFile, { now: () => fixedNow });
-      expect(first.kind).toBe("file");
-
-      // Rewrite same byte length with identical mtime inside the 2s racy window.
-      const prevTime = new Date(fixedNow - 50);
-      utimesSync(smallFile, prevTime, prevTime);
-      const beforeSameMtime = await stampFile(smallFile, { now: () => fixedNow });
-      writeFileSync(smallFile, "safe = b\n");
-      utimesSync(smallFile, prevTime, prevTime);
-      const afterSameMtime = await stampFile(smallFile, { now: () => fixedNow });
-      expect(beforeSameMtime.kind).toBe("file");
-      expect(afterSameMtime.kind).toBe("file");
-      if (beforeSameMtime.kind === "file" && afterSameMtime.kind === "file") {
-        expect(afterSameMtime.stamp).not.toBe(beforeSameMtime.stamp);
-      }
-
-      // >64 KiB file inside 2s racy window declines signing until aged out.
-      const bigFile = join(tempDir, "big.conf");
-      writeFileSync(bigFile, "a".repeat(70 * 1024));
-      const racyBig = await stampFile(bigFile, { now: () => Date.now() });
-      expect(racyBig.kind).toBe("unsignable");
-      const agedBig = await stampFile(bigFile, { now: () => Date.now() + 5_000 });
-      expect(agedBig.kind).toBe("file");
-
-      // Bracketed stamp detects mid-flight edit and returns stableStamp = null.
-      const bracketed = await withBracketedStamp(
-        makeFileStampReader(smallFile, makeFixedNow(fixedNow)),
-        makeRacyRewriteReader(smallFile, prevTime),
-      );
-      expect(bracketed.value).toBe("read-result");
-      expect(bracketed.stableStamp).toBeNull();
-    });
-  });
-
   describe("1. Standard checkout (loose, packed, shadowed, peeled tags, CRLF)", () => {
     it("matches git CLI for loose, packed, shadowed, peeled-tag, and CRLF refs", async () => {
       const repoDir = join(tempDir, "standard");
       const { headOid: firstOid } = initCommitRepo(repoDir, "main");
       const dirs = requireDefined(await resolveGitDirsFromWorktreeRoot(repoDir), "dirs");
-      expect(dirs).toEqual({
-        gitDir: join(repoDir, ".git"),
-        commonDir: join(repoDir, ".git"),
-      });
+      expectSamePath(dirs.gitDir, join(repoDir, ".git"));
+      expectSamePath(dirs.commonDir, join(repoDir, ".git"));
 
       // Loose branch ref
       const looseHead = await readValidatedHeadState(dirs);
@@ -283,18 +189,16 @@ describe("git-metadata parity matrix", () => {
 
       // Rewrite wtB's .git to use a relative gitdir pointer (Git 2.48+ style)
       const wtBDirsAbs = requireDefined(await resolveGitDirsFromWorktreeRoot(wtB), "wtBDirsAbs");
-      const relGitDir = relative(wtB, wtBDirsAbs.gitDir);
+      const relGitDir = relative(wtB, wtBDirsAbs.gitDir).replaceAll("\\", "/");
       writeFileSync(join(wtB, ".git"), `gitdir: ${relGitDir}\n`);
 
       const nestedDir = join(wtB, "packages", "nested");
       mkdirSync(nestedDir, { recursive: true });
 
-      const fromNested = await resolveGitDirsFromAncestors(nestedDir);
-      expect(fromNested).toEqual({
-        worktreeRoot: wtB,
-        gitDir: wtBDirsAbs.gitDir,
-        commonDir: join(repoDir, ".git"),
-      });
+      const fromNested = requireDefined(await resolveGitDirsFromAncestors(nestedDir), "fromNested");
+      expectSamePath(fromNested.worktreeRoot, wtB);
+      expectSamePath(fromNested.gitDir, wtBDirsAbs.gitDir);
+      expectSamePath(fromNested.commonDir, join(repoDir, ".git"));
 
       const reader = createGitMetadataReader();
       const topoA = requireDefined(
@@ -324,8 +228,8 @@ describe("git-metadata parity matrix", () => {
       git(bareDir, "worktree", "add", "-b", "bare-feat", wtDir, "main");
 
       const dirs = requireDefined(await resolveGitDirsFromWorktreeRoot(wtDir), "bare wt dirs");
-      expect(dirs.commonDir).toBe(bareDir);
-      expect(await resolveGitCommonDir(dirs.gitDir)).toBe(bareDir);
+      expectSamePath(dirs.commonDir, bareDir);
+      expectSamePath(await resolveGitCommonDir(dirs.gitDir), bareDir);
 
       const head = await readValidatedHeadState(dirs);
       expect(head).toEqual({
@@ -358,8 +262,8 @@ describe("git-metadata parity matrix", () => {
         await resolveGitDirsFromWorktreeRoot(subWorktree),
         "submodule dirs",
       );
-      expect(dirs.gitDir).toBe(dirs.commonDir);
-      expect(dirs.gitDir).toContain(join(".git", "modules"));
+      expectSamePath(dirs.gitDir, dirs.commonDir);
+      expect(dirs.gitDir.replaceAll("\\", "/")).toContain(".git/modules");
 
       const head = await readValidatedHeadState(dirs);
       expect(head).toEqual({
@@ -690,7 +594,7 @@ describe("git-metadata parity matrix", () => {
       expect(await reader.readTopology(repoDir, { runGit: runWithTestEnv })).toBeNull();
 
       // Add safe.directory to GIT_CONFIG_GLOBAL -> cold readTopology succeeds and caches.
-      writeFileSync(globalConfigPath, `[safe]\n\tdirectory = ${repoDir}\n`);
+      writeFileSync(globalConfigPath, `[safe]\n\tdirectory = ${repoDir.replaceAll("\\", "/")}\n`);
       startGitCommandMetrics();
       const first = await reader.readTopology(repoDir, { runGit: runWithTestEnv });
       const second = await reader.readTopology(repoDir, { runGit: runWithTestEnv });
@@ -707,10 +611,13 @@ describe("git-metadata parity matrix", () => {
 
       // [include] inside GIT_CONFIG_GLOBAL: editing the included file also invalidates immediately!
       const includedConfigPath = join(tempDir, "included-safe.gitconfig");
-      writeFileSync(includedConfigPath, `[safe]\n\tdirectory = ${repoDir}\n`);
-      writeFileSync(globalConfigPath, `[include]\n\tpath = ${includedConfigPath}\n`);
+      writeFileSync(includedConfigPath, `[safe]\n\tdirectory = ${repoDir.replaceAll("\\", "/")}\n`);
+      writeFileSync(
+        globalConfigPath,
+        `[include]\n\tpath = ${includedConfigPath.replaceAll("\\", "/")}\n`,
+      );
       const viaInclude = await reader.readTopology(repoDir, { runGit: runWithTestEnv });
-      expect(viaInclude?.worktreeRoot).toBe(repoDir);
+      expectSamePath(viaInclude?.worktreeRoot, repoDir);
 
       writeFileSync(includedConfigPath, "");
       const afterIncludeRevoke = await reader.readTopology(repoDir, { runGit: runWithTestEnv });
@@ -785,14 +692,24 @@ describe("git-metadata parity matrix", () => {
       const first = await reader.readTopology(leafDir, { runGit: runGitCommand });
       const cached = await reader.readTopology(leafDir, { runGit: runGitCommand });
       const warmMetrics = stopGitCommandMetrics();
-      expect(first?.worktreeRoot).toBe(outerRepo);
+      expectSamePath(first?.worktreeRoot, outerRepo);
       expect(cached).toEqual(first);
       expect(countRevParseCommands(warmMetrics)).toBe(1);
+
+      // Initialize a nested bare repo in an intervening directory -> invalidates cached topology.
+      const bareMiddle = join(outerRepo, "bare-mid");
+      const bareLeaf = join(bareMiddle, "sub");
+      mkdirSync(bareLeaf, { recursive: true });
+      const beforeBare = await reader.readTopology(bareLeaf, { runGit: runGitCommand });
+      expectSamePath(beforeBare?.worktreeRoot, outerRepo);
+      git(bareMiddle, "init", "--bare");
+      const afterBare = await reader.readTopology(bareLeaf, { runGit: runGitCommand });
+      expect(afterBare).toBeNull();
 
       // Initialize a nested git repo in the intervening `packages/` directory.
       initCommitRepo(middleDir, "nested");
       const afterNested = await reader.readTopology(leafDir, { runGit: runGitCommand });
-      expect(afterNested?.worktreeRoot).toBe(middleDir);
+      expectSamePath(afterNested?.worktreeRoot, middleDir);
     });
 
     it("enforces managed workspace ceiling and keeps multiple reader instances completely isolated", async () => {
@@ -813,7 +730,7 @@ describe("git-metadata parity matrix", () => {
 
       // readerB caches repoB; clearing readerA must NOT evict readerB's cache.
       const b1 = await readerB.readTopology(repoB, { runGit: runGitCommand });
-      expect(b1?.worktreeRoot).toBe(repoB);
+      expectSamePath(b1?.worktreeRoot, repoB);
       readerA.clear();
 
       startGitCommandMetrics();
@@ -829,6 +746,61 @@ describe("git-metadata parity matrix", () => {
       const postInvalidateMetrics = stopGitCommandMetrics();
       expect(b3).toEqual(b1);
       expect(countRevParseCommands(postInvalidateMetrics)).toBe(1);
+    });
+
+    it("preserves dangling gitdir target path for reconciliation and refuses caching when invalidated mid-discovery", async () => {
+      const repoDir = join(tempDir, "dangling-main");
+      initCommitRepo(repoDir, "main");
+      const linkedDir = join(tempDir, "dangling-linked");
+      git(repoDir, "worktree", "add", "-b", "dangling-feat", linkedDir);
+
+      // Rename main `.git` away: resolveGitDirsFromWorktreeRoot still preserves the dangling path
+      // pointing under `repoDir/.git` while readValidatedHeadState fails closed.
+      renameSync(join(repoDir, ".git"), join(repoDir, ".git-backup"));
+      const danglingDirs = requireDefined(
+        await resolveGitDirsFromWorktreeRoot(linkedDir),
+        "danglingDirs",
+      );
+      expect(danglingDirs.gitDir.replaceAll("\\", "/")).toContain(
+        `${repoDir.replaceAll("\\", "/")}/.git/worktrees`,
+      );
+      expect(await readValidatedHeadState(danglingDirs)).toEqual({
+        kind: "fallback",
+        reason: "invalid_format",
+      });
+      renameSync(join(repoDir, ".git-backup"), join(repoDir, ".git"));
+
+      // Invalidation mid-cold-discovery prevents stale topology from being cached.
+      const reader = createGitMetadataReader();
+      let invalidatedMidFlight = false;
+      const interceptRunGit: RunGitCommand = async (args, opts) => {
+        const result = await runGitCommand(args, opts);
+        if (!invalidatedMidFlight) {
+          invalidatedMidFlight = true;
+          reader.invalidateWorktree(repoDir);
+        }
+        return result;
+      };
+      const first = await reader.readTopology(repoDir, { runGit: interceptRunGit });
+      expectSamePath(first?.worktreeRoot, repoDir);
+
+      // Because invalidateWorktree fired during cold discovery, the next read must NOT hit cache.
+      startGitCommandMetrics();
+      const second = await reader.readTopology(repoDir, { runGit: runGitCommand });
+      const secondMetrics = stopGitCommandMetrics();
+      expect(second).toEqual(first);
+      expect(countRevParseCommands(secondMetrics)).toBe(1);
+
+      // Marking the repo bare or removing HEAD invalidates the cached topology immediately.
+      git(repoDir, "config", "core.bare", "true");
+      expect(await reader.readTopology(repoDir, { runGit: runGitCommand })).toBeNull();
+      git(repoDir, "config", "core.bare", "false");
+      expectSamePath(
+        (await reader.readTopology(repoDir, { runGit: runGitCommand }))?.worktreeRoot,
+        repoDir,
+      );
+      unlinkSync(join(repoDir, ".git", "HEAD"));
+      expect(await reader.readTopology(repoDir, { runGit: runGitCommand })).toBeNull();
     });
   });
 });

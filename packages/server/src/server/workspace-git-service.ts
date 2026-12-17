@@ -9,7 +9,6 @@ import type { ForgeWeb, ProjectCheckoutLitePayload } from "@getpaseo/protocol/me
 import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import {
   createGitMetadataReader,
-  detectReftableStorage,
   resolveGitCommonDir,
   type GitMetadataReader,
 } from "../git-metadata/index.js";
@@ -3745,15 +3744,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           target.fallbackPollTimer = null;
         }
       }
-      const reftableCheck = await detectReftableStorage({
-        gitDir: target.repoGitRoot,
-        commonDir: target.repoGitRoot,
-      });
-      if (!target.closed && target.subscription === subscription) {
-        this.metadataReader.setRepoWatchActive(target.repoGitRoot, true, {
-          isReftable: reftableCheck !== "files",
-        });
-      }
+      this.metadataReader.setRepoWatchActive(target.repoGitRoot, true);
       return true;
     } catch (error) {
       abandoned = true;

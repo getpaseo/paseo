@@ -3,12 +3,7 @@ import { lstat, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { ownRetainedString } from "./own-retained-string.js";
 import { trimGitSpace } from "./ref-name.js";
-import {
-  getErrnoCode,
-  isMissingEntryError,
-  MAX_GITFILE_BYTES,
-  readSafeUtf8File,
-} from "./safe-file-read.js";
+import { isMissingEntryError, MAX_GITFILE_BYTES, readSafeUtf8File } from "./safe-file-read.js";
 
 const ASCII_PADDING = " \t\v\f\r";
 const MAX_ANCESTOR_DEPTH = 64;
@@ -56,26 +51,41 @@ async function isDirectory(targetPath: string): Promise<boolean> {
 }
 
 /**
- * Resolves a relative git pointer (`.git` `gitdir:` or `commondir`) trying the logical base
- * first (preserving Windows `subst` drives), then falling back to `realpath(baseDir)` so `..`
- * through a symlinked worktree matches OS/Git resolution.
+ * Resolves a relative git pointer (`.git` `gitdir:` or `commondir`). When the pointer traverses
+ * parent segments (`..`), resolves against `realpath(baseDir)` first so `..` through a symlinked
+ * directory matches OS/Git resolution; otherwise tries the logical base first (preserving Windows
+ * `subst` drives). Preserves the resolved path even when the target directory was deleted or moved
+ * (dangling worktree gitfiles) so workspace reconciliation can match it back to its repository.
  */
-async function resolveRelativeGitDir(baseDir: string, pointer: string): Promise<string | null> {
+async function resolveRelativeGitDir(baseDir: string, pointer: string): Promise<string> {
   if (isAbsolute(pointer)) {
-    return (await isDirectory(pointer)) ? ownRetainedString(pointer) : null;
+    return ownRetainedString(pointer);
   }
+  const hasParentTraversal = /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(pointer);
   const logical = resolve(baseDir, pointer);
+  const physicalBase = await realpath(baseDir).catch(() => null);
+  const physical = physicalBase && physicalBase !== baseDir ? resolve(physicalBase, pointer) : null;
+
+  if (hasParentTraversal && physical && physical !== logical) {
+    if (await isDirectory(physical)) {
+      return ownRetainedString(physical);
+    }
+    if (await isDirectory(logical)) {
+      return ownRetainedString(logical);
+    }
+    return ownRetainedString(physical);
+  }
+
   if (await isDirectory(logical)) {
     return ownRetainedString(logical);
   }
-  const physicalBase = await realpath(baseDir).catch(() => null);
-  if (physicalBase && physicalBase !== baseDir) {
-    const physical = resolve(physicalBase, pointer);
-    if (physical !== logical && (await isDirectory(physical))) {
+  if (physical && physical !== logical) {
+    if (await isDirectory(physical)) {
       return ownRetainedString(physical);
     }
+    return ownRetainedString(physical);
   }
-  return null;
+  return ownRetainedString(logical);
 }
 
 /**
@@ -147,11 +157,7 @@ export async function resolveGitDirsFromWorktreeRoot(
   let dotGitStat: Stats;
   try {
     dotGitStat = await stat(dotGitPath);
-  } catch (error) {
-    const code = getErrnoCode(error);
-    if (isMissingEntryError(error) || code === "EISDIR") {
-      return null;
-    }
+  } catch {
     return null;
   }
 

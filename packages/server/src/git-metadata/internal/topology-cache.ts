@@ -1,7 +1,6 @@
 import { lstat, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { Logger } from "pino";
-import { READ_ONLY_GIT_ENV } from "../../server/checkout-git-utils.js";
 import { readRepositoryRootGitDir } from "../../utils/git-repository-discovery.js";
 import {
   parseGitRevParsePath,
@@ -14,12 +13,16 @@ import {
 } from "../../utils/managed-workspace.js";
 import { areEquivalentPaths, isRealpathInsideRootAsync } from "../../utils/path.js";
 import type { RunGitCommand } from "../../utils/run-git-command.js";
-import { stampFile } from "./file-stamp.js";
-import type { ValidatedGitDirs } from "./git-dir-layout.js";
+import { stampFile, withBracketedStamp } from "./file-stamp.js";
+import { resolveGitDirsFromAncestors, type ValidatedGitDirs } from "./git-dir-layout.js";
 import type { GlobalConfigSigner } from "./global-config-signature.js";
 import { hasRelocatingGitRefEnv } from "./head-reader.js";
 import { ownRetainedString } from "./own-retained-string.js";
 import { isMissingEntryError } from "./safe-file-read.js";
+
+const READ_ONLY_GIT_ENV = {
+  GIT_OPTIONAL_LOCKS: "0",
+} as const;
 
 const DEFAULT_MAX_TOPOLOGY_ENTRIES = 1024;
 const MAX_INTERVENING_DEPTH = 64;
@@ -32,7 +35,7 @@ interface CachedTopologyEntry {
 
 export interface TopologyCacheOptions {
   readonly paseoHome?: string;
-  readonly logger?: Pick<Logger, "trace" | "debug" | "warn">;
+  readonly logger?: Pick<Logger, "trace" | "warn"> & Partial<Pick<Logger, "debug">>;
   readonly now: () => number;
   readonly getEnv: () => NodeJS.ProcessEnv;
   readonly globalConfigSigner: GlobalConfigSigner;
@@ -51,23 +54,31 @@ export interface TopologyCache {
   clear(): void;
 }
 
+function formatOwnerStamp(stats: { uid?: number; gid?: number }): string {
+  const uid = typeof stats.uid === "number" && Number.isFinite(stats.uid) ? String(stats.uid) : "-";
+  const gid = typeof stats.gid === "number" && Number.isFinite(stats.gid) ? String(stats.gid) : "-";
+  return `${uid}:${gid}`;
+}
+
 async function readDotGitTopologyStamp(
+  worktreeRoot: string,
   dotGitPath: string,
   now: () => number,
 ): Promise<string | null> {
-  const linkSig = await readDotGitLinkSignature(dotGitPath);
-  if (linkSig === null) {
+  const [linkSig, targetStat, rootStat] = await Promise.all([
+    readDotGitLinkSignature(dotGitPath),
+    stat(dotGitPath).catch(() => null),
+    stat(worktreeRoot).catch(() => null),
+  ]);
+  if (linkSig === null || !targetStat || !rootStat) {
     return null;
   }
-  const targetStat = await stat(dotGitPath).catch(() => null);
-  if (!targetStat) {
-    return null;
-  }
+  const ownerStamp = `${formatOwnerStamp(rootStat)}:${formatOwnerStamp(targetStat)}`;
   if (targetStat.isDirectory()) {
     // A `.git/` directory's mtime/ctime mutates on every `HEAD.lock`, `index.lock`, or
     // `FETCH_HEAD` write without changing repository topology. Track directory identity
-    // (kind + link target + dev/ino, plus birthtimeMs when inode is unavailable) instead;
-    // `<gitDir>/commondir` is stamped separately.
+    // (kind + link target + owner + dev/ino, plus birthtimeMs when inode is unavailable) instead;
+    // `<gitDir>/commondir`, `<gitDir>/HEAD`, and config files are stamped separately.
     const dev = Number.isFinite(targetStat.dev) ? String(targetStat.dev) : "-";
     const ino =
       typeof targetStat.ino === "number" && Number.isFinite(targetStat.ino) && targetStat.ino !== 0
@@ -77,13 +88,46 @@ async function readDotGitTopologyStamp(
       ino === "-" && Number.isFinite(targetStat.birthtimeMs)
         ? `dir:${dev}:${ino}:${targetStat.birthtimeMs}`
         : `dir:${dev}:${ino}`;
-    return `${linkSig}\0${identity}`;
+    return `${linkSig}\0${ownerStamp}\0${identity}`;
   }
   const fileStamp = await stampFile(dotGitPath, { now });
   if (fileStamp.kind !== "file") {
     return null;
   }
-  return `${linkSig}\0${fileStamp.stamp}`;
+  return `${linkSig}\0${ownerStamp}\0${fileStamp.stamp}`;
+}
+
+/** Validates that the resolved gitDir still exists with a HEAD entry and captures its owner. */
+async function readGitDirPresenceStamp(gitDir: string): Promise<string | null> {
+  const [dirStat, headEntry] = await Promise.all([
+    stat(gitDir).catch(() => null),
+    lstat(join(gitDir, "HEAD")).catch(() => null),
+  ]);
+  if (!dirStat?.isDirectory() || !headEntry) {
+    return null;
+  }
+  if (!headEntry.isFile() && !headEntry.isSymbolicLink()) {
+    return null;
+  }
+  const dev = Number.isFinite(dirStat.dev) ? String(dirStat.dev) : "-";
+  const ino =
+    typeof dirStat.ino === "number" && Number.isFinite(dirStat.ino) && dirStat.ino !== 0
+      ? String(dirStat.ino)
+      : "-";
+  return `${formatOwnerStamp(dirStat)}:${dev}:${ino}`;
+}
+
+async function looksLikeBareRepository(dir: string): Promise<boolean> {
+  const head = await lstat(join(dir, "HEAD")).catch(() => null);
+  if (!head || (!head.isFile() && !head.isSymbolicLink())) {
+    return false;
+  }
+  const [objects, refs, reftable] = await Promise.all([
+    stat(join(dir, "objects")).catch(() => null),
+    stat(join(dir, "refs")).catch(() => null),
+    stat(join(dir, "reftable")).catch(() => null),
+  ]);
+  return Boolean(objects?.isDirectory() && (refs?.isDirectory() || reftable?.isDirectory()));
 }
 function isNotGitRepositoryError(error: unknown): boolean {
   return error instanceof Error && /not a git repository/i.test(error.message);
@@ -172,6 +216,10 @@ async function readInterveningDirsStamp(
         return null;
       }
     }
+    if (await looksLikeBareRepository(current)) {
+      // A bare repository now exists between `cwd` and `worktreeRoot`!
+      return null;
+    }
     checked += 1;
     const parent = dirname(current);
     if (parent === current) {
@@ -187,7 +235,7 @@ async function readInterveningDirsStamp(
 async function runColdRevParseTopology(
   cwd: string,
   runGit: RunGitCommand,
-  logger: Pick<Logger, "trace" | "debug" | "warn"> | undefined,
+  logger: (Pick<Logger, "trace" | "warn"> & Partial<Pick<Logger, "debug">>) | undefined,
 ): Promise<ValidatedGitDirs | null> {
   try {
     const { stdout } = await runGit(
@@ -244,8 +292,12 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
   const maxEntries = options.maxEntries ?? DEFAULT_MAX_TOPOLOGY_ENTRIES;
   const entries = new Map<string, CachedTopologyEntry>();
   const inFlight = new Map<string, Promise<ValidatedGitDirs | null>>();
+  let invalidationGeneration = 0;
 
   const touchEntry = (key: string, entry: CachedTopologyEntry): void => {
+    if (maxEntries <= 0) {
+      return;
+    }
     if (entries.has(key)) {
       entries.delete(key);
     } else if (entries.size >= maxEntries) {
@@ -263,20 +315,45 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
     globalConfigSig: string,
   ): Promise<string | null> => {
     const dotGitPath = join(dirs.worktreeRoot, ".git");
-    const [dotGitStamp, commonDirStamp, interveningStamp] = await Promise.all([
-      readDotGitTopologyStamp(dotGitPath, options.now),
+    const [
+      dotGitStamp,
+      gitDirStamp,
+      commonDirStamp,
+      repoConfigStamp,
+      worktreeConfigStamp,
+      interveningStamp,
+    ] = await Promise.all([
+      readDotGitTopologyStamp(dirs.worktreeRoot, dotGitPath, options.now),
+      readGitDirPresenceStamp(dirs.gitDir),
       stampFile(join(dirs.gitDir, "commondir"), { now: options.now }),
+      stampFile(join(dirs.commonDir, "config"), { now: options.now }),
+      dirs.gitDir !== dirs.commonDir
+        ? stampFile(join(dirs.gitDir, "config.worktree"), { now: options.now })
+        : Promise.resolve({ kind: "missing" as const, stamp: "missing" as const }),
       readInterveningDirsStamp(normalizedCwd, dirs.worktreeRoot),
     ]);
     if (
       dotGitStamp === null ||
+      gitDirStamp === null ||
       commonDirStamp.kind === "unsignable" ||
       commonDirStamp.kind === "directory" ||
+      repoConfigStamp.kind === "unsignable" ||
+      repoConfigStamp.kind === "directory" ||
+      worktreeConfigStamp.kind === "unsignable" ||
+      worktreeConfigStamp.kind === "directory" ||
       interveningStamp === null
     ) {
       return null;
     }
-    return [dotGitStamp, commonDirStamp.stamp, interveningStamp, globalConfigSig].join("\0");
+    return [
+      dotGitStamp,
+      gitDirStamp,
+      commonDirStamp.stamp,
+      repoConfigStamp.stamp,
+      worktreeConfigStamp.stamp,
+      interveningStamp,
+      globalConfigSig,
+    ].join("\0");
   };
 
   const discoverCold = async (
@@ -284,15 +361,28 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
     readOptions: TopologyReadOptions,
     canCache: boolean,
   ): Promise<ValidatedGitDirs | null> => {
-    const globalSigBefore = canCache
-      ? await options.globalConfigSigner.readGlobalAndSystemSignature()
-      : null;
+    const effectiveCanCache = canCache && maxEntries > 0;
+    const generationBefore = invalidationGeneration;
+    const preDirs = effectiveCanCache ? await resolveGitDirsFromAncestors(normalizedCwd) : null;
 
     const effectiveRunGit = options.paseoHome
       ? withManagedGitDiscoveryCeiling(readOptions.runGit, options.paseoHome)
       : readOptions.runGit;
 
-    const dirs = await runColdRevParseTopology(normalizedCwd, effectiveRunGit, options.logger);
+    const readBracketStamp = async (): Promise<string | null> => {
+      if (!effectiveCanCache || !preDirs) {
+        return null;
+      }
+      const globalSig = await options.globalConfigSigner.readGlobalAndSystemSignature();
+      if (globalSig === null) {
+        return null;
+      }
+      return computeTopologyStamp(normalizedCwd, preDirs, globalSig);
+    };
+
+    const { value: dirs, stableStamp } = await withBracketedStamp(readBracketStamp, () =>
+      runColdRevParseTopology(normalizedCwd, effectiveRunGit, options.logger),
+    );
     if (!dirs) {
       entries.delete(normalizedCwd);
       return null;
@@ -312,13 +402,20 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
       }
     }
 
-    if (canCache && globalSigBefore !== null) {
-      const globalSigAfter = await options.globalConfigSigner.readGlobalAndSystemSignature();
-      if (globalSigAfter !== null && globalSigAfter === globalSigBefore) {
-        const fullStamp = await computeTopologyStamp(normalizedCwd, dirs, globalSigAfter);
-        if (fullStamp !== null) {
-          touchEntry(normalizedCwd, { cwd: normalizedCwd, dirs, stamp: fullStamp });
+    if (effectiveCanCache && stableStamp !== null && invalidationGeneration === generationBefore) {
+      const sameDirs =
+        preDirs !== null &&
+        areEquivalentPaths(preDirs.worktreeRoot, dirs.worktreeRoot) &&
+        areEquivalentPaths(preDirs.gitDir, dirs.gitDir);
+      let finalStamp: string | null = sameDirs ? stableStamp : null;
+      if (!sameDirs) {
+        const globalSig = await options.globalConfigSigner.readGlobalAndSystemSignature();
+        if (globalSig !== null && invalidationGeneration === generationBefore) {
+          finalStamp = await computeTopologyStamp(normalizedCwd, dirs, globalSig);
         }
+      }
+      if (finalStamp !== null && invalidationGeneration === generationBefore) {
+        touchEntry(normalizedCwd, { cwd: normalizedCwd, dirs, stamp: finalStamp });
       }
     }
 
@@ -333,7 +430,9 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
       const normalizedCwd = resolve(cwd);
       const env = options.getEnv();
       const bypassCache =
-        hasExternalRelocatingTopologyEnv(env) || readRepositoryRootGitDir(normalizedCwd) !== null;
+        maxEntries <= 0 ||
+        hasExternalRelocatingTopologyEnv(env) ||
+        readRepositoryRootGitDir(normalizedCwd) !== null;
 
       if (bypassCache) {
         return discoverCold(normalizedCwd, readOptions, false);
@@ -373,6 +472,7 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
     },
 
     invalidateWorktree(cwdOrGitDir: string): void {
+      invalidationGeneration += 1;
       const normalized = resolve(cwdOrGitDir);
       for (const [key, entry] of entries) {
         if (
@@ -383,18 +483,26 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
           entries.delete(key);
         }
       }
+      for (const key of inFlight.keys()) {
+        if (areEquivalentPaths(key, normalized)) {
+          inFlight.delete(key);
+        }
+      }
     },
 
     invalidateRepo(commonDir: string): void {
+      invalidationGeneration += 1;
       const normalized = resolve(commonDir);
       for (const [key, entry] of entries) {
         if (areEquivalentPaths(entry.dirs.commonDir, normalized)) {
           entries.delete(key);
         }
       }
+      inFlight.clear();
     },
 
     clear(): void {
+      invalidationGeneration += 1;
       entries.clear();
       inFlight.clear();
     },

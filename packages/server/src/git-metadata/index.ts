@@ -1,11 +1,9 @@
 import { resolve } from "node:path";
 import type { Logger } from "pino";
-import { READ_ONLY_GIT_ENV } from "../server/checkout-git-utils.js";
 import { withManagedGitDiscoveryCeiling } from "../utils/managed-workspace.js";
 import { looksLikeDefiniteWindowsPath, normalizePathForComparison } from "../utils/path.js";
 import type { RunGitCommand } from "../utils/run-git-command.js";
 import {
-  detectReftableStorage,
   resolveGitCommonDir,
   resolveGitDirsFromAncestors,
   resolveGitDirsFromWorktreeRoot,
@@ -18,7 +16,6 @@ import {
   readValidatedHeadState,
   readValidatedRefOid,
   type HeadFallbackReason,
-  type HeadReadEnvOptions,
   type HeadState,
   type RefOidResult,
   type ResolvedHeadState,
@@ -29,7 +26,6 @@ import { createTopologyCache } from "./internal/topology-cache.js";
 
 export type {
   HeadFallbackReason,
-  HeadReadEnvOptions,
   HeadState,
   RefOidResult,
   ResolvedGitDirs,
@@ -38,7 +34,6 @@ export type {
 };
 
 export {
-  detectReftableStorage,
   readRebaseHeadBranch,
   readValidatedHeadState,
   readValidatedRefOid,
@@ -47,9 +42,11 @@ export {
   resolveGitDirsFromWorktreeRoot,
 };
 
+export type GitMetadataLogger = Pick<Logger, "trace" | "warn"> & Partial<Pick<Logger, "debug">>;
+
 export interface GitMetadataReaderOptions {
   readonly paseoHome?: string;
-  readonly logger?: Pick<Logger, "trace" | "debug" | "warn">;
+  readonly logger?: GitMetadataLogger;
   readonly now?: () => number;
   readonly env?: NodeJS.ProcessEnv;
   readonly maxTopologyEntries?: number;
@@ -79,6 +76,10 @@ export interface GitMetadataReader {
   clear(): void;
 }
 
+const READ_ONLY_GIT_ENV = {
+  GIT_OPTIONAL_LOCKS: "0",
+} as const;
+
 interface RepoWatchState {
   readonly active: boolean;
   readonly isReftable: boolean;
@@ -93,7 +94,7 @@ function normalizeRepoKey(commonDir: string): string {
 async function readRebaseBranchViaGitDir(
   cwd: string,
   runGit: RunGitCommand,
-  logger: Pick<Logger, "trace" | "debug" | "warn"> | undefined,
+  logger: GitMetadataLogger | undefined,
 ): Promise<string | null> {
   try {
     const { stdout } = await runGit(["rev-parse", "--absolute-git-dir"], {
@@ -113,7 +114,7 @@ async function readHeadViaGitCli(
   dirs: ValidatedGitDirs,
   reason: HeadFallbackReason,
   runGit: RunGitCommand,
-  logger: Pick<Logger, "trace" | "debug" | "warn"> | undefined,
+  logger: GitMetadataLogger | undefined,
 ): Promise<ResolvedHeadState | null> {
   const symrefResult = await runGit(["symbolic-ref", "--quiet", "HEAD"], {
     cwd,
@@ -170,9 +171,13 @@ async function readHeadViaGitCli(
     return null;
   }
 
-  let rebaseBranch = await readRebaseHeadBranch(dirs.gitDir);
-  if (rebaseBranch === null && reason === "relocating_env") {
-    rebaseBranch = await readRebaseBranchViaGitDir(cwd, runGit, logger);
+  const isNonBranchSymref = symrefResult.exitCode === 0;
+  let rebaseBranch: string | null = null;
+  if (!isNonBranchSymref) {
+    rebaseBranch = await readRebaseHeadBranch(dirs.gitDir);
+    if (rebaseBranch === null && reason === "relocating_env") {
+      rebaseBranch = await readRebaseBranchViaGitDir(cwd, runGit, logger);
+    }
   }
   return {
     kind: "detached",
@@ -182,7 +187,7 @@ async function readHeadViaGitCli(
 }
 
 /**
- * Creates a self-contained Git metadata reader instance with zero module-level mutable state.
+ * Creates an instance-scoped Git metadata reader with no shared cache or session globals.
  * Combines direct fail-closed `.git` filesystem reads with a validated per-`cwd` topology cache.
  */
 export function createGitMetadataReader(options: GitMetadataReaderOptions = {}): GitMetadataReader {
