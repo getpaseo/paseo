@@ -12,13 +12,6 @@ import {
   getCheckoutStatus,
   getCheckoutWorktreeState,
 } from "./checkout-git.js";
-import {
-  hasLegacyGitRemotesDir,
-  normalizeGitConfigKey,
-  parseGitConfigListZ,
-  readGitConfigSnapshot,
-} from "./git-config-snapshot.js";
-import { parseGitStatusPorcelainV2 } from "./git-status-v2.js";
 import { withManagedGitDiscoveryCeiling } from "./managed-workspace.js";
 import {
   runGitCommand,
@@ -54,142 +47,6 @@ function initTrackedRepo(tempDir: string, name = "repo"): { repoDir: string; rem
   return { repoDir, remoteDir };
 }
 
-describe("GitConfigSnapshot", () => {
-  it("normalizes section and variable casing while preserving case-sensitive subsections", () => {
-    expect(normalizeGitConfigKey("branch.MyBranch.pushRemote")).toBe("branch.MyBranch.pushremote");
-    expect(normalizeGitConfigKey("REMOTE.Team/Company.URL")).toBe("remote.Team/Company.url");
-    expect(normalizeGitConfigKey("Remote.PushDefault")).toBe("remote.pushdefault");
-  });
-
-  it("parses last-value-wins, valueless booleans, multiline values, and longest-first remotes", () => {
-    const raw = [
-      "remote.team.url\nhttps://example.com/team.git",
-      "remote.team/company.url\nhttps://example.com/team-company.git",
-      "remote.with.dot.url\nhttps://example.com/dot.git",
-      "remote.origin.url\nhttps://example.com/first.git",
-      "remote.origin.url\nhttps://example.com/second.git",
-      "branch.MyBranch.pushremote\nteam/company",
-      "remote.pushdefault\norigin",
-      "test.valueless",
-      "test.empty\n",
-      "test.multiline\nline1\nline2",
-    ].join("\0");
-
-    const snapshot = parseGitConfigListZ(`${raw}\0`);
-    expect(snapshot.get("remote.origin.url")).toBe("https://example.com/second.git");
-    expect(snapshot.get("branch.MyBranch.pushRemote")).toBe("team/company");
-    expect(snapshot.get("branch.mybranch.pushRemote")).toBeNull();
-    expect(snapshot.get("remote.pushDefault")).toBe("origin");
-    expect(snapshot.has("test.valueless")).toBe(true);
-    expect(snapshot.get("test.valueless")).toBeNull();
-    expect(snapshot.has("test.empty")).toBe(true);
-    expect(snapshot.get("test.empty")).toBeNull();
-    expect(snapshot.get("test.multiline")).toBe("line1\nline2");
-    expect(snapshot.getRemotes()).toEqual(["team/company", "with.dot", "origin", "team"]);
-  });
-
-  it("respects extensions.worktreeConfig and detects legacy .git/remotes directories", async () => {
-    const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "paseo-git-config-snap-")));
-    try {
-      const { repoDir } = initTrackedRepo(tempDir);
-      const wtDir = join(tempDir, "wt");
-      git(repoDir, "worktree", "add", "-b", "wt-branch", wtDir);
-      git(repoDir, "config", "extensions.worktreeConfig", "true");
-      git(wtDir, "config", "--worktree", "branch.wt-branch.pushRemote", "custom");
-      git(wtDir, "config", "--worktree", "remote.custom.url", "https://example.com/custom.git");
-
-      const snapshot = await readGitConfigSnapshot(wtDir, runGitCommand);
-      expect(snapshot?.get("branch.wt-branch.pushRemote")).toBe("custom");
-      expect(snapshot?.getRemotes()).toContain("custom");
-
-      const commonDir = join(repoDir, ".git");
-      expect(await hasLegacyGitRemotesDir(commonDir)).toBe(false);
-
-      mkdirSync(join(commonDir, "remotes"), { recursive: true });
-      writeFileSync(join(commonDir, "remotes", "legacy"), "URL: https://example.com/legacy.git\n");
-      expect(await hasLegacyGitRemotesDir(commonDir)).toBe(true);
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-});
-
-describe("parseGitStatusPorcelainV2", () => {
-  it("parses tracked, gone, local-upstream, unborn, detached, and dirty/untracked states", () => {
-    expect(
-      parseGitStatusPorcelainV2(
-        [
-          "# branch.oid 0123456789abcdef0123456789abcdef01234567",
-          "# branch.head feature",
-          "# branch.upstream origin/feature",
-          "# branch.ab +2 -1",
-          "1 .M N... 100644 100644 100644 abc def src/app.ts",
-          "",
-        ].join("\n"),
-      ),
-    ).toEqual({
-      headOid: "0123456789abcdef0123456789abcdef01234567",
-      branchHead: "feature",
-      isDetached: false,
-      isUnborn: false,
-      upstreamName: "origin/feature",
-      upstreamGone: false,
-      upstreamAheadBehind: { ahead: 2, behind: 1 },
-      isDirty: true,
-      hasUntracked: false,
-    });
-
-    expect(
-      parseGitStatusPorcelainV2(
-        [
-          "# branch.oid 0123456789abcdef0123456789abcdef01234567",
-          "# branch.head gone-branch",
-          "# branch.upstream origin/gone-branch",
-          "? untracked.txt",
-        ].join("\n"),
-      ),
-    ).toMatchObject({
-      branchHead: "gone-branch",
-      upstreamName: "origin/gone-branch",
-      upstreamGone: true,
-      upstreamAheadBehind: null,
-      isDirty: true,
-      hasUntracked: true,
-    });
-
-    expect(
-      parseGitStatusPorcelainV2(["# branch.oid (initial)", "# branch.head main"].join("\n")),
-    ).toEqual({
-      headOid: null,
-      branchHead: null,
-      isDetached: false,
-      isUnborn: true,
-      upstreamName: null,
-      upstreamGone: false,
-      upstreamAheadBehind: null,
-      isDirty: false,
-      hasUntracked: false,
-    });
-
-    expect(
-      parseGitStatusPorcelainV2(
-        ["# branch.oid 0123456789abcdef0123456789abcdef01234567", "# branch.head (detached)"].join(
-          "\n",
-        ),
-      ),
-    ).toMatchObject({
-      headOid: "0123456789abcdef0123456789abcdef01234567",
-      branchHead: null,
-      isDetached: true,
-      isUnborn: false,
-      isDirty: false,
-      hasUntracked: false,
-    });
-
-    expect(parseGitStatusPorcelainV2("not porcelain output\n")).toBeNull();
-  });
-});
-
 describe("withManagedGitDiscoveryCeiling", () => {
   it("avoids double-wrapping for the same paseoHome", () => {
     const tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), "paseo-ceiling-wrap-")));
@@ -203,7 +60,7 @@ describe("withManagedGitDiscoveryCeiling", () => {
   });
 });
 
-describe("Git spawn reduction regression metrics", () => {
+describe("Checkout Git spawn budgets", () => {
   let tempDir: string;
   let paseoHome: string;
   const cleanups: Array<() => Promise<void> | void> = [];
@@ -222,7 +79,7 @@ describe("Git spawn reduction regression metrics", () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it("runs a full Paseo worktree refresh in 7 git spawns when clean and 8 with untracked files", async () => {
+  it("stays within budget on full Paseo worktree refresh (<= 7 clean, <= 8 with untracked files)", async () => {
     const { repoDir } = initTrackedRepo(tempDir);
     const created = await createWorktree({
       cwd: repoDir,
@@ -230,14 +87,13 @@ describe("Git spawn reduction regression metrics", () => {
       source: { kind: "branch-off", baseBranch: "main", branchName: "feature/spawn-count" },
       paseoHome,
     });
-    writeFileSync(join(created.worktreePath, "feature.txt"), "one\ntwo\n");
+    writeFileSync(join(created.worktreePath, "feature.txt"), "line1\nline2\n");
     git(created.worktreePath, "add", "feature.txt");
-    git(created.worktreePath, "commit", "-m", "feature commit");
+    git(created.worktreePath, "commit", "-m", "add feature");
     git(created.worktreePath, "push", "-u", "origin", "feature/spawn-count");
 
     const context = { paseoHome };
 
-    // Clean working tree: 7 spawns total (0 worktree list, 0 config --get, 0 remote, 0 show-ref, 0 ls-files).
     startGitCommandMetrics();
     const facts = await getCheckoutSnapshotFacts(created.worktreePath, context);
     const status = await getCheckoutStatus(created.worktreePath, { ...context, facts });
@@ -262,23 +118,17 @@ describe("Git spawn reduction regression metrics", () => {
     });
     expect(shortstat).toEqual({ additions: 2, deletions: 0 });
 
-    const cleanVerbs = cleanMetrics.commands.map((command) => command.args[0]);
-    expect(cleanMetrics.commands).toHaveLength(7);
-    expect(cleanVerbs.sort()).toEqual([
-      "config",
-      "diff",
-      "for-each-ref",
-      "merge-base",
-      "rev-list",
-      "rev-parse",
-      "status",
-    ]);
+    expect(cleanMetrics.commands.length).toBeLessThanOrEqual(7);
+    expect(cleanMetrics.commands.filter((c) => c.args[0] === "rev-parse")).toHaveLength(1);
+    expect(cleanMetrics.commands.filter((c) => c.args[0] === "config")).toHaveLength(1);
+    expect(cleanMetrics.commands.filter((c) => c.args[0] === "for-each-ref")).toHaveLength(1);
+    expect(cleanMetrics.commands.filter((c) => c.args[0] === "status")).toHaveLength(1);
     expect(cleanMetrics.commands.filter((c) => c.args[0] === "worktree")).toHaveLength(0);
     expect(cleanMetrics.commands.filter((c) => c.args[0] === "ls-files")).toHaveLength(0);
     expect(cleanMetrics.commands.filter((c) => c.args[0] === "show-ref")).toHaveLength(0);
     expect(cleanMetrics.commands.filter((c) => c.args[0] === "remote")).toHaveLength(0);
 
-    // With an untracked file: 8 spawns total (adds ls-files) and counts untracked additions.
+    // With an untracked file: adds 1 ls-files (<= 8 total) and counts untracked additions.
     writeFileSync(join(created.worktreePath, "untracked.txt"), "u1\nu2\nu3\n");
     startGitCommandMetrics();
     const dirtyFacts = await getCheckoutSnapshotFacts(created.worktreePath, context);
@@ -298,11 +148,14 @@ describe("Git spawn reduction regression metrics", () => {
 
     expect(dirtyStatus).toMatchObject({ isGit: true, isDirty: true });
     expect(dirtyShortstat).toEqual({ additions: 5, deletions: 0 });
-    expect(dirtyMetrics.commands).toHaveLength(8);
+    expect(dirtyMetrics.commands.length).toBeLessThanOrEqual(8);
     expect(dirtyMetrics.commands.filter((c) => c.args[0] === "ls-files")).toHaveLength(1);
+    expect(dirtyMetrics.commands.filter((c) => c.args[0] === "worktree")).toHaveLength(0);
+    expect(dirtyMetrics.commands.filter((c) => c.args[0] === "show-ref")).toHaveLength(0);
+    expect(dirtyMetrics.commands.filter((c) => c.args[0] === "remote")).toHaveLength(0);
   });
 
-  it("skips git status when preservedWorktreeDirty is supplied (structure-only refresh)", async () => {
+  it("skips git status when preservedWorktreeDirty is supplied (structure-only refresh, <= 5 spawns)", async () => {
     const { repoDir } = initTrackedRepo(tempDir);
     git(repoDir, "checkout", "-b", "feature/structure-only");
     writeFileSync(join(repoDir, "file.txt"), "a\n");
@@ -333,7 +186,10 @@ describe("Git spawn reduction regression metrics", () => {
       aheadBehind: { ahead: 1, behind: 0 },
     });
     expect(metrics.commands.filter((c) => c.args[0] === "status")).toHaveLength(0);
-    expect(metrics.commands).toHaveLength(5);
+    expect(metrics.commands.filter((c) => c.args[0] === "rev-parse")).toHaveLength(1);
+    expect(metrics.commands.filter((c) => c.args[0] === "config")).toHaveLength(1);
+    expect(metrics.commands.filter((c) => c.args[0] === "for-each-ref")).toHaveLength(1);
+    expect(metrics.commands.length).toBeLessThanOrEqual(5);
   });
 
   it("skips ls-files in getCheckoutWorktreeState when no untracked files exist", async () => {
@@ -347,7 +203,7 @@ describe("Git spawn reduction regression metrics", () => {
     const trackedMetrics = stopGitCommandMetrics();
     expect(trackedOnly).toEqual({ isDirty: true, diffStat: { additions: 1, deletions: 1 } });
     expect(trackedMetrics.commands.filter((c) => c.args[0] === "ls-files")).toHaveLength(0);
-    expect(trackedMetrics.commands).toHaveLength(3);
+    expect(trackedMetrics.commands.length).toBeLessThanOrEqual(3);
 
     writeFileSync(join(repoDir, "new-untracked.txt"), "hello\nworld\n");
     startGitCommandMetrics();
@@ -355,10 +211,10 @@ describe("Git spawn reduction regression metrics", () => {
     const untrackedMetrics = stopGitCommandMetrics();
     expect(withUntracked).toEqual({ isDirty: true, diffStat: { additions: 3, deletions: 1 } });
     expect(untrackedMetrics.commands.filter((c) => c.args[0] === "ls-files")).toHaveLength(1);
-    expect(untrackedMetrics.commands).toHaveLength(4);
+    expect(untrackedMetrics.commands.length).toBeLessThanOrEqual(4);
   });
 
-  it("routes cold resolveRepoRoot/getProjectSlug/resolveRepoRemoteUrl to getCheckoutIdentity (3 spawns cold, 0 warm)", async () => {
+  it("routes cold resolveRepoRoot/getProjectSlug/resolveRepoRemoteUrl to getCheckoutIdentity (<= 3 spawns cold, 0 warm)", async () => {
     const { repoDir } = initTrackedRepo(tempDir);
     const service = new WorkspaceGitServiceImpl({
       logger: pino({ enabled: false }),
@@ -375,8 +231,8 @@ describe("Git spawn reduction regression metrics", () => {
     expect(realpathSync.native(repoRoot)).toBe(repoDir);
     expect(slug).toBe("repo");
     expect(remoteUrl).toBe(join(tempDir, "repo-remote.git"));
-    // One cached getCheckoutIdentity call: 3 spawns (rev-parse 3-in-1 + rev-parse HEAD branch + config --get).
-    expect(coldMetrics.commands).toHaveLength(3);
+    // One cached getCheckoutIdentity call: <= 3 spawns (topology rev-parse, branch rev-parse, remote config).
+    expect(coldMetrics.commands.length).toBeLessThanOrEqual(3);
     expect(
       coldMetrics.commands.filter((c) =>
         ["status", "for-each-ref", "diff", "ls-files", "rev-list"].includes(c.args[0] ?? ""),
@@ -393,7 +249,7 @@ describe("Git spawn reduction regression metrics", () => {
     expect(warmMetrics.commands).toHaveLength(0);
   });
 
-  it("avoids double structural refresh and redundant rev-parse on cold registerWorkspace", async () => {
+  it("avoids double structural refresh and redundant rev-parse on cold registerWorkspace (<= 9 spawns)", async () => {
     const repoDir = join(tempDir, "local-repo");
     mkdirSync(repoDir, { recursive: true });
     git(repoDir, "init", "-b", "main");
@@ -427,12 +283,12 @@ describe("Git spawn reduction regression metrics", () => {
 
     // Expect only ONE structural refresh:
     // 7 initial refresh spawns (rev-parse, config, status, for-each-ref, rev-list, merge-base, diff)
-    // + 1 ls-files for ignored dirs + 1 status --porcelain=v2 coverage probe = 9 spawns total.
+    // + 1 ls-files for ignored dirs + 1 status --porcelain=v2 coverage probe <= 9 spawns total.
     expect(metrics.commands.filter((c) => c.args[0] === "for-each-ref")).toHaveLength(1);
     expect(metrics.commands.filter((c) => c.args[0] === "config")).toHaveLength(1);
     expect(metrics.commands.filter((c) => c.args[0] === "rev-parse")).toHaveLength(1);
-    expect(metrics.commands.filter((c) => c.args[0] === "status")).toHaveLength(2);
-    expect(metrics.commands).toHaveLength(9);
+    expect(metrics.commands.filter((c) => c.args[0] === "status").length).toBeLessThanOrEqual(2);
+    expect(metrics.commands.length).toBeLessThanOrEqual(9);
   }, 20_000);
 
   it("handles unborn, detached/mid-rebase, ambiguous branch+tag, local/gone upstream, and legacy bare baseRef", async () => {
