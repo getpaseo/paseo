@@ -370,6 +370,9 @@ function createFallbackWorkspaceGitService(): WorkspaceGitService {
     registerWorkspace: () => ({
       unsubscribe: () => {},
     }),
+    observeForge: () => ({
+      unsubscribe: () => {},
+    }),
     onSnapshotUpdated: () => ({
       unsubscribe: () => {},
     }),
@@ -412,6 +415,7 @@ function createFallbackWorkspaceGitService(): WorkspaceGitService {
     getMetrics: () => ({
       workspaceTargetCount: 0,
       workspaceListenerCount: 0,
+      forgeListenerCount: 0,
       repositoryTargetCount: 0,
       repositoryWorkspaceLinkCount: 0,
       workingTreeWatchTargetCount: 0,

@@ -10,7 +10,7 @@ import {
   type WorkspaceObservationPriorityInput,
 } from "../../workspace-directory.js";
 import {
-  snapshotHasForgeLookup,
+  snapshotHasLoadedForge,
   type WorkspaceGitRuntimeSnapshot,
 } from "../../workspace-git-service.js";
 
@@ -30,15 +30,19 @@ export interface ActiveWorkspaceCandidate extends WorkspaceObservationPriorityIn
    * even if a higher-priority display bucket (`needs_input`, `failed`) masks `status`.
    */
   hasRunningActivity?: boolean;
-  /** True when the workspace's latest known runtime snapshot reports pending CI checks. */
-  hasPendingChecks?: boolean;
+  /** True when the workspace's latest known runtime snapshot has an open pull request. */
+  hasOpenPullRequest?: boolean;
   /**
-   * True when the workspace already has an authoritative hydrated snapshot, or has already
-   * attempted ambient hydration in this session. Failed ambient attempts are intentionally not
-   * retried on a background timer to avoid retry loops on broken/missing directories; focusing,
-   * demanding, or running an agent in the workspace retries immediately.
+   * True when the workspace already has an authoritative hydrated snapshot, or is currently
+   * suppressed from ambient hydration in this session (e.g. awaiting transient retry backoff or
+   * after a fatal non-retryable refresh failure).
    */
   hasHydratedSnapshot?: boolean;
+  /**
+   * True when the workspace recently exited Mode 1 live watch and needs one forced
+   * forge-inclusive background read to pick up PRs opened or commits pushed right before exit.
+   */
+  needsForcedRefresh?: boolean;
 }
 
 export interface WorkspaceObservationPlanInput {
@@ -51,14 +55,19 @@ export interface WorkspaceObservationPlanInput {
 
 export interface WorkspaceObservationPlan {
   /**
-   * Mode 1 (uncapped): workspaces that hold live Git + paseo.json watches.
-   * Covers directly demanded workspaces, foreground running workspaces, and foreground
-   * workspaces with pending CI checks.
+   * Mode 1 (Full Live Watch, uncapped): workspaces that hold working-tree + `.git` + `paseo.json`
+   * + Forge PR watches. Covers directly demanded workspaces and foreground running workspaces.
    */
   liveWatch: ActiveWorkspaceCandidate[];
   /**
-   * Mode 2 (prioritized, zero persistent file watchers): unwatched foreground Git workspaces
-   * that still need one-shot Git + Forge hydration, deduplicated by resolved directory.
+   * Mode 2 (Forge-Only PR Poll, zero file watchers): non-demanded, non-running foreground Git
+   * workspaces with an open PR (pending or settled checks), deduplicated by resolved directory.
+   */
+  forgePoll: ActiveWorkspaceCandidate[];
+  /**
+   * Mode 3 (Prioritized One-Shot Refresh, zero persistent watchers): unwatched foreground Git
+   * workspaces that need one-shot Git + Forge hydration (or a forced post-live-watch flush),
+   * deduplicated by resolved directory.
    */
   oneShotRefresh: ActiveWorkspaceCandidate[];
 }
@@ -70,38 +79,34 @@ const ATTENTION_REFRESH_BUCKETS: ReadonlySet<WorkspaceStateBucket> = new Set([
   "attention",
 ]);
 
-export type PullRequestChecksObservation = Pick<
+export type PullRequestOpenObservation = Pick<
   NonNullable<WorkspaceGitRuntimeSnapshot["forge"]["pullRequest"]>,
-  "state" | "isMerged" | "checksStatus" | "checks"
+  "state" | "isMerged"
 >;
 
 /**
- * Returns true when an open pull request reports pending CI checks.
- * Closed and merged PRs never hold live observation even if an abandoned check stayed pending.
+ * Returns true when a pull request is currently open (neither merged nor closed).
+ * Open PRs retain lightweight Forge-only PR polling (zero filesystem watchers) so check
+ * completions and merges reach the sidebar and auto-archive-on-merge.
  */
-export function hasPendingChecksInPullRequest(
-  pullRequest: PullRequestChecksObservation | null | undefined,
+export function isOpenPullRequest(
+  pullRequest: PullRequestOpenObservation | null | undefined,
 ): boolean {
-  if (!pullRequest || pullRequest.isMerged || pullRequest.state.toLowerCase() !== "open") {
-    return false;
-  }
-  if (pullRequest.checksStatus === "pending") {
-    return true;
-  }
-  return pullRequest.checks?.some((check) => check.status === "pending") === true;
+  return Boolean(
+    pullRequest && !pullRequest.isMerged && pullRequest.state.toLowerCase() === "open",
+  );
 }
 
-export function hasPendingPullRequestChecks(
+export function hasOpenPullRequest(
   snapshot: WorkspaceGitRuntimeSnapshot | null | undefined,
 ): boolean {
-  return hasPendingChecksInPullRequest(snapshot?.forge.pullRequest);
+  return isOpenPullRequest(snapshot?.forge.pullRequest);
 }
 
 /**
  * Returns true when `snapshot` already satisfies one-shot Git + Forge sidebar hydration.
- * Snapshots with a Forge PR lookup require Forge hydration (`authState !== "no_remote"`,
- * since Git-only refreshes can seed `forge` from sync remote resolution while leaving
- * `authState: "no_remote"` until Forge actually loads).
+ * Delegates to `snapshotHasLoadedForge` so Git-only snapshots on hosted remotes and transient
+ * Forge lookup errors (`forge.error !== null` / `authState === "error"`) never count as hydrated.
  */
 export function isSnapshotHydrated(
   snapshot: WorkspaceGitRuntimeSnapshot | null | undefined,
@@ -109,10 +114,7 @@ export function isSnapshotHydrated(
   if (!snapshot) {
     return false;
   }
-  if (!snapshotHasForgeLookup(snapshot)) {
-    return true;
-  }
-  return snapshot.forge.authState !== "no_remote";
+  return snapshotHasLoadedForge(snapshot);
 }
 
 function isCandidateDemanded(
@@ -163,15 +165,21 @@ function compareLiveWatchOrder(
 }
 
 /**
- * Orders Mode 2 one-shot refresh candidates so the highest-value sidebar rows hydrate first:
- * 1. Attention / paused workspaces (`needs_input`, `failed`, `waiting`, `attention`)
- * 2. Pinned workspaces (`pinnedAt != null`)
- * 3. Recently active and remaining foreground workspaces (descending by `latestWorkspaceActivityMs`)
+ * Orders Mode 3 one-shot refresh candidates so the highest-value sidebar rows hydrate first:
+ * 1. Workspaces needing a forced post-live-watch flush (just exited running/demanded)
+ * 2. Attention / paused workspaces (`needs_input`, `failed`, `waiting`, `attention`)
+ * 3. Pinned workspaces (`pinnedAt != null`)
+ * 4. Recently active and remaining foreground workspaces (descending by `latestWorkspaceActivityMs`)
  */
 export function compareOneShotRefreshPriority(
   left: ActiveWorkspaceCandidate,
   right: ActiveWorkspaceCandidate,
 ): number {
+  const forcedOrder = Number(!left.needsForcedRefresh) - Number(!right.needsForcedRefresh);
+  if (forcedOrder !== 0) {
+    return forcedOrder;
+  }
+
   const leftAttention = isAttentionRefreshCandidate(left);
   const rightAttention = isAttentionRefreshCandidate(right);
   if (leftAttention !== rightAttention) {
@@ -195,11 +203,12 @@ export function compareOneShotRefreshPriority(
 }
 
 /**
- * Splits workspace candidates into:
- * - Mode 1 (`liveWatch`, uncapped): directly demanded workspaces, foreground running workspaces,
- *   and foreground workspaces with pending CI checks.
- * - Mode 2 (`oneShotRefresh`, prioritized): all other unhydrated foreground Git workspaces that
- *   need a one-shot Git + Forge read without installing persistent file watchers.
+ * Splits workspace candidates into three modes:
+ * - Mode 1 (`liveWatch`, uncapped): directly demanded workspaces and foreground running workspaces.
+ * - Mode 2 (`forgePoll`, zero file watchers): non-demanded, non-running foreground Git workspaces
+ *   with an open pull request (pending or settled checks), deduplicated by resolved directory.
+ * - Mode 3 (`oneShotRefresh`, prioritized, zero persistent watchers): unwatched foreground Git
+ *   workspaces that need initial hydration or a forced post-live-watch flush.
  */
 export function planWorkspaceObservation(
   input: WorkspaceObservationPlanInput,
@@ -208,7 +217,7 @@ export function planWorkspaceObservation(
 
   const demanded: ActiveWorkspaceCandidate[] = [];
   const running: ActiveWorkspaceCandidate[] = [];
-  const pendingChecks: ActiveWorkspaceCandidate[] = [];
+  const openPrCandidates: ActiveWorkspaceCandidate[] = [];
   const refreshCandidates: ActiveWorkspaceCandidate[] = [];
   const liveGitCwds = new Set<string>();
   const seenIds = new Set<string>();
@@ -240,24 +249,34 @@ export function planWorkspaceObservation(
       continue;
     }
 
-    // Open-PR pending CI stays live-watched until it settles so CI updates are never dropped mid-build.
-    if (candidate.hasPendingChecks) {
-      pendingChecks.push(candidate);
-      if (candidate.workspaceKind !== "directory") {
-        liveGitCwds.add(resolvedCwd);
-      }
+    if (candidate.workspaceKind === "directory") {
       continue;
     }
 
-    if (candidate.workspaceKind !== "directory" && !candidate.hasHydratedSnapshot) {
+    if (candidate.hasOpenPullRequest) {
+      openPrCandidates.push(candidate);
+    }
+
+    if (!candidate.hasHydratedSnapshot || candidate.needsForcedRefresh) {
       refreshCandidates.push(candidate);
     }
   }
 
   demanded.sort(compareLiveWatchOrder);
   running.sort(compareLiveWatchOrder);
-  pendingChecks.sort(compareLiveWatchOrder);
+  openPrCandidates.sort(compareLiveWatchOrder);
   refreshCandidates.sort(compareOneShotRefreshPriority);
+
+  const forgePoll: ActiveWorkspaceCandidate[] = [];
+  const polledCwds = new Set<string>();
+  for (const candidate of openPrCandidates) {
+    const resolvedCwd = resolve(candidate.workspaceDirectory);
+    if (liveGitCwds.has(resolvedCwd) || polledCwds.has(resolvedCwd)) {
+      continue;
+    }
+    polledCwds.add(resolvedCwd);
+    forgePoll.push(candidate);
+  }
 
   const oneShotRefresh: ActiveWorkspaceCandidate[] = [];
   const queuedCwds = new Set<string>();
@@ -271,7 +290,8 @@ export function planWorkspaceObservation(
   }
 
   return {
-    liveWatch: [...demanded, ...running, ...pendingChecks],
+    liveWatch: [...demanded, ...running],
+    forgePoll,
     oneShotRefresh,
   };
 }

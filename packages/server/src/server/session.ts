@@ -1386,11 +1386,12 @@ export class Session {
         return { workspaceId: stored.workspaceId, cwd: stored.cwd };
       },
       getRuntimeSnapshot: (cwd) => this.workspaceRuntimeStore.get(cwd),
-      refreshWorkspaceSnapshot: (cwd) =>
+      refreshWorkspaceSnapshot: (cwd, refreshOptions) =>
         this.workspaceGitService.getSnapshot(cwd, {
           includeForge: true,
+          ...(refreshOptions?.force ? { force: true } : {}),
           priority: "background",
-          reason: "ambient-hydration",
+          reason: refreshOptions?.force ? "live-watch-exit-hydration" : "ambient-hydration",
         }),
       onOneShotSnapshot: async (cwd) => {
         await this.emitWorkspaceUpdateForCwd(cwd);
@@ -1520,6 +1521,7 @@ export class Session {
           this.hubExecutionController?.isObserving,
         ].filter(Boolean).length,
         "Git observations": this.workspaceObservation.getMetrics().subscriptionCount,
+        "Forge observations": this.workspaceObservation.getMetrics().forgeObservationCount,
         "Terminal directories": this.terminalController.getMetrics().directorySubscriptionCount,
         "Terminal output": this.terminalController.getMetrics().streamSubscriptionCount,
       }),

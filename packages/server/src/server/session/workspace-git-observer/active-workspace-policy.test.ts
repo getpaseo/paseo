@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 import type { WorkspaceGitRuntimeSnapshot } from "../../workspace-git-service.js";
 import {
-  hasPendingPullRequestChecks,
+  hasOpenPullRequest,
   isSnapshotHydrated,
   planWorkspaceObservation,
   type ActiveWorkspaceCandidate,
@@ -29,8 +29,9 @@ function makeCandidate(
     pinnedAt: null,
     status: "done",
     hasRunningActivity: false,
-    hasPendingChecks: false,
+    hasOpenPullRequest: false,
     hasHydratedSnapshot: false,
+    needsForcedRefresh: false,
     createdAt: isoAt(NOW_MS - 30 * DAY_MS),
     updatedAt: isoAt(NOW_MS - 30 * DAY_MS),
     activityAt: null,
@@ -220,27 +221,58 @@ describe("planWorkspaceObservation", () => {
     expect(plan.oneShotRefresh.every((candidate) => candidate.status === "done")).toBe(true);
   });
 
-  test("keeps foreground workspaces with pending CI checks in live watch and excludes settled hydrated workspaces from both modes", () => {
+  test("routes foreground workspaces with open PRs into Mode 2 forgePoll (zero file watchers) and excludes closed/merged/background workspaces", () => {
+    const sharedLiveCwd = resolve("/repo/worktrees/shared-live");
+    const sharedOpenPrCwd = resolve("/repo/worktrees/shared-open-pr");
     const candidates = [
-      makeCandidate("pending-ci", {
+      makeCandidate("open-pr-pending", {
         status: "done",
-        hasPendingChecks: true,
+        hasOpenPullRequest: true,
         hasHydratedSnapshot: true,
       }),
-      makeCandidate("settled-ci", {
+      makeCandidate("open-pr-green", {
         status: "done",
-        hasPendingChecks: false,
+        hasOpenPullRequest: true,
         hasHydratedSnapshot: true,
       }),
-      makeCandidate("bg-pending-ci", {
+      makeCandidate("merged-pr", {
+        status: "done",
+        hasOpenPullRequest: false,
+        hasHydratedSnapshot: true,
+      }),
+      makeCandidate("bg-open-pr", {
         background: true,
         status: "done",
-        hasPendingChecks: true,
+        hasOpenPullRequest: true,
+        hasHydratedSnapshot: true,
+      }),
+      makeCandidate("live-owner", {
+        workspaceDirectory: sharedLiveCwd,
+        status: "running",
+        hasOpenPullRequest: true,
+        hasHydratedSnapshot: true,
+      }),
+      makeCandidate("live-sibling-open-pr", {
+        workspaceDirectory: sharedLiveCwd,
+        status: "done",
+        hasOpenPullRequest: true,
+        hasHydratedSnapshot: true,
+      }),
+      makeCandidate("shared-pr-1", {
+        workspaceDirectory: sharedOpenPrCwd,
+        status: "done",
+        hasOpenPullRequest: true,
+        hasHydratedSnapshot: true,
+      }),
+      makeCandidate("shared-pr-2", {
+        workspaceDirectory: sharedOpenPrCwd,
+        status: "attention",
+        hasOpenPullRequest: true,
         hasHydratedSnapshot: true,
       }),
       makeCandidate("cold-idle", {
         status: "done",
-        hasPendingChecks: false,
+        hasOpenPullRequest: false,
         hasHydratedSnapshot: false,
       }),
     ];
@@ -250,8 +282,48 @@ describe("planWorkspaceObservation", () => {
       demandedWorkspaceIds: new Set(),
     });
 
-    expect(plan.liveWatch.map((candidate) => candidate.id)).toEqual(["pending-ci"]);
+    // Only running workspace holds Mode 1 live file watchers — open PRs do NOT hold file watchers.
+    expect(plan.liveWatch.map((candidate) => candidate.id)).toEqual(["live-owner"]);
+    // Open PRs (both pending and green) enter Mode 2 forgePoll, deduplicated by cwd and excluding live-watched cwds.
+    expect(plan.forgePoll.map((candidate) => candidate.id)).toEqual([
+      "shared-pr-2",
+      "open-pr-green",
+      "open-pr-pending",
+    ]);
     expect(plan.oneShotRefresh.map((candidate) => candidate.id)).toEqual(["cold-idle"]);
+  });
+
+  test("prioritizes needsForcedRefresh (post-live-watch flush) ahead of attention/pinned/recent even when hydrated or in forgePoll", () => {
+    const candidates = [
+      makeCandidate("just-exited-open-pr", {
+        status: "done",
+        hasOpenPullRequest: true,
+        hasHydratedSnapshot: true,
+        needsForcedRefresh: true,
+      }),
+      makeCandidate("cold-attention", {
+        status: "needs_input",
+        hasHydratedSnapshot: false,
+      }),
+      makeCandidate("cold-pinned", {
+        status: "done",
+        pinnedAt: isoAt(NOW_MS - HOUR_MS),
+        hasHydratedSnapshot: false,
+      }),
+    ];
+
+    const plan = planWorkspaceObservation({
+      candidates,
+      demandedWorkspaceIds: new Set(),
+    });
+
+    expect(plan.liveWatch).toEqual([]);
+    expect(plan.forgePoll.map((candidate) => candidate.id)).toEqual(["just-exited-open-pr"]);
+    expect(plan.oneShotRefresh.map((candidate) => candidate.id)).toEqual([
+      "just-exited-open-pr",
+      "cold-attention",
+      "cold-pinned",
+    ]);
   });
 
   test("keeps a workspace with masked running activity (needs_input + running agent/terminal) in live watch", () => {
@@ -343,17 +415,17 @@ describe("planWorkspaceObservation", () => {
 });
 
 describe("snapshot policy predicates", () => {
-  test("hasPendingPullRequestChecks detects pending checksStatus or individual pending checks", () => {
-    expect(hasPendingPullRequestChecks(null)).toBe(false);
-    expect(hasPendingPullRequestChecks(makeSnapshot())).toBe(false);
+  test("hasOpenPullRequest matches open PRs (pending or settled) and excludes merged or closed PRs", () => {
+    expect(hasOpenPullRequest(null)).toBe(false);
+    expect(hasOpenPullRequest(makeSnapshot())).toBe(false);
     expect(
-      hasPendingPullRequestChecks(
+      hasOpenPullRequest(
         makeSnapshot({
           forge: {
             pullRequest: {
               url: "https://github.com/acme/repo/pull/1",
               title: "PR",
-              state: "open",
+              state: "OPEN",
               baseRefName: "main",
               headRefName: "feature",
               isMerged: false,
@@ -365,25 +437,7 @@ describe("snapshot policy predicates", () => {
       ),
     ).toBe(true);
     expect(
-      hasPendingPullRequestChecks(
-        makeSnapshot({
-          forge: {
-            pullRequest: {
-              url: "https://github.com/acme/repo/pull/1",
-              title: "PR",
-              state: "open",
-              baseRefName: "main",
-              headRefName: "feature",
-              isMerged: false,
-              checksStatus: "none",
-              checks: [{ name: "ci", status: "pending" }],
-            },
-          },
-        }),
-      ),
-    ).toBe(true);
-    expect(
-      hasPendingPullRequestChecks(
+      hasOpenPullRequest(
         makeSnapshot({
           forge: {
             pullRequest: {
@@ -399,16 +453,15 @@ describe("snapshot policy predicates", () => {
           },
         }),
       ),
-    ).toBe(false);
-    // Closed and merged PRs never hold live observation even if an abandoned check stayed pending.
+    ).toBe(true);
     expect(
-      hasPendingPullRequestChecks(
+      hasOpenPullRequest(
         makeSnapshot({
           forge: {
             pullRequest: {
               url: "https://github.com/acme/repo/pull/2",
               title: "Merged PR",
-              state: "merged",
+              state: "MERGED",
               baseRefName: "main",
               headRefName: "feature",
               isMerged: true,
@@ -420,7 +473,7 @@ describe("snapshot policy predicates", () => {
       ),
     ).toBe(false);
     expect(
-      hasPendingPullRequestChecks(
+      hasOpenPullRequest(
         makeSnapshot({
           forge: {
             pullRequest: {
@@ -502,5 +555,32 @@ describe("snapshot policy predicates", () => {
         }),
       ),
     ).toBe(true);
+    // Transient Forge lookup failures (forge.error or authState: "error") are NOT hydrated.
+    expect(
+      isSnapshotHydrated(
+        makeSnapshot({
+          remoteUrl: "https://github.com/acme/repo.git",
+          forge: {
+            forge: "github",
+            featuresEnabled: true,
+            authState: "authenticated",
+            error: { message: "gh api rate limit exceeded" },
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isSnapshotHydrated(
+        makeSnapshot({
+          remoteUrl: "https://github.com/acme/repo.git",
+          forge: {
+            forge: "github",
+            featuresEnabled: false,
+            authState: "error",
+            error: { message: "gh timed out" },
+          },
+        }),
+      ),
+    ).toBe(false);
   });
 });

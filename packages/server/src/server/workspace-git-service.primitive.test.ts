@@ -27,6 +27,7 @@ import {
 } from "../utils/run-git-command.js";
 import {
   getWorkspaceGitSelfHealPhaseMs,
+  snapshotHasLoadedForge,
   WorkspaceGitServiceImpl,
   type WorkspaceGitRuntimeSnapshot,
 } from "./workspace-git-service.js";
@@ -2768,6 +2769,223 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     );
     await flushPromises();
     await localService.dispose();
+    await service.dispose();
+  });
+
+  test("observeForge polls Forge PR status with zero filesystem watchers and delivers open -> merged to listeners and onSnapshotUpdated", async () => {
+    const pollUnsubscribe = vi.fn();
+    let onPollStatus: ((status: CurrentPullRequestStatus | null) => void) | null = null;
+    const retainCurrentPullRequestStatusPoll = vi.fn((input) => {
+      onPollStatus = input.onStatus ?? null;
+      return { unsubscribe: pollUnsubscribe };
+    });
+    const githubService: ForgeService = {
+      ...createGitHubServiceStub(),
+      retainCurrentPullRequestStatusPoll,
+    };
+    const openPr = createPullRequestStatusResult().status!;
+    const service = createService({
+      github: githubService,
+      getPullRequestStatus: vi.fn(async () => createPullRequestStatusResult({ status: openPr })),
+    });
+    const runtimeStore = createWorkspaceRuntimeStore();
+    const publishedSnapshots: WorkspaceGitRuntimeSnapshot[] = [];
+    service.onSnapshotUpdated((snapshot) => {
+      runtimeStore.set(snapshot);
+      publishedSnapshots.push(snapshot);
+    });
+
+    // Hydrate via one-shot getSnapshot and let orphan target release into retainedSnapshots.
+    await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      priority: "background",
+      reason: "ambient-hydration",
+    });
+    await vi.advanceTimersByTimeAsync(90_000);
+    await flushPromises();
+    expect(service.getMetrics().workspaceTargetCount).toBe(0);
+
+    // Attach Forge-only PR polling from the retained snapshot: zero working-tree or .git watchers!
+    const forgeUpdates: WorkspaceGitRuntimeSnapshot[] = [];
+    const sub = service.observeForge({ cwd: REPO_CWD }, (snapshot) => {
+      forgeUpdates.push(snapshot);
+    });
+    await flushPromises();
+
+    expect(retainCurrentPullRequestStatusPoll).toHaveBeenCalledTimes(1);
+    expect(service.getMetrics()).toMatchObject({
+      workspaceTargetCount: 1,
+      workspaceListenerCount: 0,
+      forgeListenerCount: 1,
+      workingTreeWatchTargetCount: 0,
+      repositoryTargetCount: 0,
+    });
+
+    // Simulate Forge PR poll reporting open -> merged transition.
+    expect(onPollStatus).not.toBeNull();
+    onPollStatus!({
+      ...openPr,
+      state: "MERGED",
+      isMerged: true,
+      checksStatus: "success",
+    });
+
+    expect(forgeUpdates).toHaveLength(1);
+    expect(forgeUpdates[0]?.forge.pullRequest?.isMerged).toBe(true);
+    expect(runtimeStore.get(REPO_CWD)?.forge.pullRequest?.isMerged).toBe(true);
+    expect(publishedSnapshots.at(-1)?.forge.pullRequest?.isMerged).toBe(true);
+
+    // Releasing Forge-only observation stops the poll and cleans up the target immediately.
+    sub.unsubscribe();
+    expect(pollUnsubscribe).toHaveBeenCalledTimes(1);
+    expect(service.getMetrics()).toMatchObject({
+      workspaceTargetCount: 0,
+      workspaceListenerCount: 0,
+      forgeListenerCount: 0,
+      workingTreeWatchTargetCount: 0,
+      repositoryTargetCount: 0,
+    });
+
+    await service.dispose();
+  });
+
+  test("upgrading and downgrading between registerWorkspace and observeForge preserves the PR poll without teardown or duplication", async () => {
+    vi.useRealTimers();
+    const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "paseo-forge-observe-")));
+    const gitDir = join(tempDir, ".git");
+    mkdirSync(gitDir);
+    const pollUnsubscribe = vi.fn();
+    const retainCurrentPullRequestStatusPoll = vi.fn(() => ({
+      unsubscribe: pollUnsubscribe,
+    }));
+    const githubService: ForgeService = {
+      ...createGitHubServiceStub(),
+      retainCurrentPullRequestStatusPoll,
+    };
+    const service = createService({
+      github: githubService,
+      resolveAbsoluteGitDir: vi.fn(async () => gitDir),
+      getPullRequestStatus: vi.fn(async () => createPullRequestStatusResult()),
+    });
+
+    try {
+      // Start with full live watch (Mode 1).
+      const fullSub = service.registerWorkspace({ cwd: tempDir }, () => {});
+      await vi.waitFor(() => {
+        expect(service.getMetrics()).toMatchObject({
+          workspaceListenerCount: 1,
+          forgeListenerCount: 0,
+          workingTreeWatchTargetCount: 1,
+          repositoryTargetCount: 1,
+        });
+      });
+      expect(retainCurrentPullRequestStatusPoll).toHaveBeenCalledTimes(1);
+      expect(pollUnsubscribe).toHaveBeenCalledTimes(0);
+
+      // Downgrade cleanly: attach Forge-only before releasing full watch.
+      const forgeSub = service.observeForge({ cwd: tempDir }, () => {});
+      fullSub.unsubscribe();
+
+      // Filesystem watchers drop immediately to 0, while the existing PR poll stays uninterrupted!
+      expect(retainCurrentPullRequestStatusPoll).toHaveBeenCalledTimes(1);
+      expect(pollUnsubscribe).toHaveBeenCalledTimes(0);
+      expect(service.getMetrics()).toMatchObject({
+        workspaceTargetCount: 1,
+        workspaceListenerCount: 0,
+        forgeListenerCount: 1,
+        workingTreeWatchTargetCount: 0,
+        repositoryTargetCount: 0,
+      });
+
+      // Upgrade cleanly back to full live watch: attach full watch before releasing Forge-only.
+      const fullSub2 = service.registerWorkspace({ cwd: tempDir }, () => {});
+      forgeSub.unsubscribe();
+      await vi.waitFor(() => {
+        expect(service.getMetrics()).toMatchObject({
+          workspaceTargetCount: 1,
+          workspaceListenerCount: 1,
+          forgeListenerCount: 0,
+          workingTreeWatchTargetCount: 1,
+          repositoryTargetCount: 1,
+        });
+      });
+
+      // Filesystem watchers re-attach, still using the exact same single PR poll subscription!
+      expect(retainCurrentPullRequestStatusPoll).toHaveBeenCalledTimes(1);
+      expect(pollUnsubscribe).toHaveBeenCalledTimes(0);
+
+      fullSub2.unsubscribe();
+    } finally {
+      await service.dispose();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("transient forge errors do not mark snapshots as loaded and recover on subsequent includeForge reads", async () => {
+    const openPr = createPullRequestStatusResult().status!;
+    const getPullRequestStatus = vi
+      .fn<() => Promise<PullRequestStatusResult>>()
+      .mockRejectedValueOnce(new Error("gh rate limit exceeded"))
+      .mockResolvedValueOnce(createPullRequestStatusResult({ status: openPr }));
+
+    const service = createService({
+      getPullRequestStatus,
+    });
+
+    // First read fails transiently: snapshot carries forge.error and must NOT count as loaded.
+    const errored = await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      priority: "background",
+      reason: "ambient-hydration",
+    });
+    expect(errored.forge.error?.message).toContain("gh rate limit exceeded");
+    expect(snapshotHasLoadedForge(errored)).toBe(false);
+
+    // Subsequent non-forced includeForge read must retry instead of returning the cached error.
+    const recovered = await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      priority: "background",
+      reason: "ambient-hydration",
+    });
+    expect(getPullRequestStatus).toHaveBeenCalledTimes(2);
+    expect(recovered.forge.error).toBeNull();
+    expect(recovered.forge.pullRequest?.url).toBe(openPr.url);
+    expect(snapshotHasLoadedForge(recovered)).toBe(true);
+
+    // Non-auth throw from isAuthenticated (e.g. CLI timeout) surfaces authState: "error" + forge.error
+    // instead of poisoning the snapshot as "unauthenticated".
+    const timeoutCwd = join(REPO_CWD, "auth-timeout");
+    const isAuthenticated = vi
+      .fn<() => Promise<boolean>>()
+      .mockRejectedValueOnce(new Error("gh auth status timed out"))
+      .mockResolvedValueOnce(true);
+    const timeoutService = createService({
+      github: {
+        ...createGitHubServiceStub(),
+        isAuthenticated,
+        authProbeCanThrow: true,
+      },
+      getPullRequestStatus: vi.fn(async () => createPullRequestStatusResult({ status: openPr })),
+    });
+    const timedOut = await timeoutService.getSnapshot(timeoutCwd, {
+      includeForge: true,
+      priority: "background",
+      reason: "ambient-hydration",
+    });
+    expect(timedOut.forge.authState).toBe("error");
+    expect(timedOut.forge.error?.message).toContain("gh auth status timed out");
+    expect(snapshotHasLoadedForge(timedOut)).toBe(false);
+
+    const recoveredAfterTimeout = await timeoutService.getSnapshot(timeoutCwd, {
+      includeForge: true,
+      priority: "background",
+      reason: "ambient-hydration",
+    });
+    expect(recoveredAfterTimeout.forge.authState).toBe("authenticated");
+    expect(recoveredAfterTimeout.forge.pullRequest?.url).toBe(openPr.url);
+    expect(snapshotHasLoadedForge(recoveredAfterTimeout)).toBe(true);
+
+    await timeoutService.dispose();
     await service.dispose();
   });
 });

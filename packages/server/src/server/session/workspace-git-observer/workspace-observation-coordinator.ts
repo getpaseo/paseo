@@ -18,8 +18,8 @@ import {
 import { expandTilde } from "../../../utils/path.js";
 import {
   ACTIVE_WORKSPACE_POLICY_DEFAULTS,
-  hasPendingChecksInPullRequest,
-  hasPendingPullRequestChecks,
+  hasOpenPullRequest,
+  isOpenPullRequest,
   isSnapshotHydrated,
   planWorkspaceObservation,
   type ActiveWorkspaceCandidate,
@@ -35,6 +35,7 @@ import {
 } from "./workspace-refresh-queue.js";
 
 const DEFAULT_RECONCILE_DEBOUNCE_MS = 150;
+const DEFAULT_TRANSIENT_FORGE_RETRY_DELAYS_MS: readonly number[] = [30_000, 120_000];
 
 export interface WorkspaceTargetRef {
   workspaceId?: string;
@@ -75,12 +76,16 @@ export interface WorkspaceObservationCoordinatorDeps {
   resolveLiveAgentTarget: (agentId: string) => WorkspaceTargetRef | null;
   resolveStoredAgentTarget: (agentId: string) => Promise<WorkspaceTargetRef | null>;
   getRuntimeSnapshot: (cwd: string) => WorkspaceGitRuntimeSnapshot | null;
-  refreshWorkspaceSnapshot: (cwd: string) => Promise<WorkspaceGitRuntimeSnapshot>;
+  refreshWorkspaceSnapshot: (
+    cwd: string,
+    options?: { force?: boolean },
+  ) => Promise<WorkspaceGitRuntimeSnapshot>;
   onOneShotSnapshot: (cwd: string) => Promise<void> | void;
   now?: () => number;
   debounceMs?: number;
   demandLeaseMs?: number;
   oneShotRefreshConcurrency?: number;
+  transientRetryDelaysMs?: readonly number[];
 }
 
 export interface WorkspaceObservationCoordinatorMetrics extends WorkspaceGitObserverMetrics {
@@ -89,12 +94,15 @@ export interface WorkspaceObservationCoordinatorMetrics extends WorkspaceGitObse
 
 /**
  * Owns the complete per-session workspace observation lifecycle:
- * - Mode 1 (Live Watch, uncapped): demand leases/subscriptions, foreground running workspaces,
- *   and foreground workspaces with pending CI checks.
- * - Mode 2 (Prioritized One-Shot Refresh, bounded concurrency, zero persistent file watchers):
+ * - Mode 1 (Full Live Watch, uncapped): demand leases/subscriptions and foreground running
+ *   workspaces (working-tree + `.git` + `paseo.json` + Forge PR polling).
+ * - Mode 2 (Forge-Only PR Poll, zero file watchers): non-demanded, non-running foreground Git
+ *   workspaces with an open PR (pending or settled checks), automatically released on merge/close.
+ * - Mode 3 (Prioritized One-Shot Refresh, bounded concurrency, zero persistent watchers):
  *   hydrates Git + Forge PR/check metadata for unwatched foreground workspaces in priority order
- *   (`attention` -> `pinned` -> recent -> rest), promotes to Mode 1 if pending CI checks arrive,
- *   and preempts immediately on focus/demand.
+ *   (post-live-watch forced flush -> `attention` -> `pinned` -> recent -> rest), attaches Mode 2
+ *   when an open PR is discovered, retries transient `forge.error` with bounded backoff, and
+ *   preempts immediately on focus/demand.
  *
  * Session supplies lightweight read-only signal sources and forwards lifecycle events;
  * every watch decision, queue, and timer lives behind this single boundary.
@@ -116,10 +124,16 @@ export interface WorkspaceObservationCoordinator {
   reconcileNow(): Promise<void>;
   isObservingCwd(cwd: string): boolean;
   isObservingGitCwd(cwd: string): boolean;
+  isObservingForgeCwd(cwd: string): boolean;
   handleBranchSnapshot(cwd: string, branchName: string | null): void;
   recordDescriptorState(workspaceId: string, workspace: WorkspaceDescriptorPayload | null): void;
   getMetrics(): WorkspaceObservationCoordinatorMetrics;
   dispose(): void;
+}
+
+interface TransientForgeRetryState {
+  attempts: number;
+  retryAtMs: number | null;
 }
 
 export function createWorkspaceObservationCoordinator(
@@ -129,6 +143,8 @@ export function createWorkspaceObservationCoordinator(
   const debounceMs = deps.debounceMs ?? DEFAULT_RECONCILE_DEBOUNCE_MS;
   const oneShotRefreshConcurrency =
     deps.oneShotRefreshConcurrency ?? ACTIVE_WORKSPACE_POLICY_DEFAULTS.oneShotRefreshConcurrency;
+  const transientRetryDelaysMs =
+    deps.transientRetryDelaysMs ?? DEFAULT_TRANSIENT_FORGE_RETRY_DELAYS_MS;
 
   const demandTracker = createWorkspaceDemandTracker({
     demandLeaseMs: deps.demandLeaseMs,
@@ -139,25 +155,97 @@ export function createWorkspaceObservationCoordinator(
   });
 
   const lastAgentObservationKeyById = new Map<string, string>();
-  const lastPendingChecksByCwd = new Map<string, boolean>();
-  // Tracks cwds that completed or failed an ambient one-shot attempt in this session.
-  // Failed attempts stay single-attempt until the workspace is demanded, runs, or is removed.
-  const completedOneShotCwds = new Set<string>();
+  const lastOpenPrByCwd = new Map<string, boolean>();
+  const previousLiveGitCwds = new Set<string>();
+  const pendingForcedRefreshCwds = new Set<string>();
+  // Tracks cwds whose ambient refresh threw (e.g. missing/unreadable directory) so this session
+  // does not loop on broken directories; focusing, demanding, running, or removing clears it.
+  const failedNonRetryableOneShotCwds = new Set<string>();
+  // Tracks cwds whose Forge lookup returned a transient error (`forge.error` / `authState: "error"`)
+  // with bounded per-session backoff, without poisoning daemon-wide `workspaceRuntimeStore`.
+  const transientForgeFailureByCwd = new Map<string, TransientForgeRetryState>();
   const emittedSharedSnapshotByCwd = new Map<string, WorkspaceGitRuntimeSnapshot>();
   let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
+  let transientRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let reconcileInFlight: Promise<void> | null = null;
   let reconcilePending = false;
   let disposed = false;
 
+  function scheduleNextTransientRetryTimer(): void {
+    if (transientRetryTimer !== null) {
+      clearTimeout(transientRetryTimer);
+      transientRetryTimer = null;
+    }
+    if (disposed || !hasObservationInterest() || transientForgeFailureByCwd.size === 0) {
+      return;
+    }
+    let earliestRetryAtMs: number | null = null;
+    for (const entry of transientForgeFailureByCwd.values()) {
+      if (entry.retryAtMs === null) {
+        continue;
+      }
+      if (earliestRetryAtMs === null || entry.retryAtMs < earliestRetryAtMs) {
+        earliestRetryAtMs = entry.retryAtMs;
+      }
+    }
+    if (earliestRetryAtMs === null) {
+      return;
+    }
+    const delayMs = Math.max(0, earliestRetryAtMs - now());
+    transientRetryTimer = setTimeout(() => {
+      transientRetryTimer = null;
+      scheduleReconcile({ immediate: true });
+    }, delayMs);
+    transientRetryTimer.unref?.();
+  }
+
+  function recordTransientForgeFailure(cwd: string): void {
+    const previous = transientForgeFailureByCwd.get(cwd);
+    const attempts = (previous?.attempts ?? 0) + 1;
+    const delayMs = transientRetryDelaysMs[attempts - 1] ?? null;
+    transientForgeFailureByCwd.set(cwd, {
+      attempts,
+      retryAtMs: delayMs !== null ? now() + delayMs : null,
+    });
+    scheduleNextTransientRetryTimer();
+  }
+
+  function clearCwdRetryTracking(cwd: string): void {
+    failedNonRetryableOneShotCwds.delete(cwd);
+    if (transientForgeFailureByCwd.delete(cwd)) {
+      scheduleNextTransientRetryTimer();
+    }
+  }
+
+  function isSuppressedFromAmbientHydration(cwd: string, nowMs: number): boolean {
+    if (failedNonRetryableOneShotCwds.has(cwd)) {
+      return true;
+    }
+    const transient = transientForgeFailureByCwd.get(cwd);
+    if (!transient) {
+      return false;
+    }
+    return transient.retryAtMs === null || nowMs < transient.retryAtMs;
+  }
+
   const refreshQueue = createWorkspaceRefreshQueue<WorkspaceGitRuntimeSnapshot>({
     concurrency: oneShotRefreshConcurrency,
-    refresh: (cwd) => deps.refreshWorkspaceSnapshot(cwd),
+    refresh: (cwd) => {
+      const force = pendingForcedRefreshCwds.has(cwd);
+      return deps.refreshWorkspaceSnapshot(cwd, force ? { force: true } : undefined);
+    },
     onSuccess: async (cwd, snapshot) => {
       if (disposed || !hasObservationInterest()) {
         return;
       }
-      completedOneShotCwds.add(cwd);
-      emittedSharedSnapshotByCwd.set(cwd, snapshot);
+      pendingForcedRefreshCwds.delete(cwd);
+      const hydrated = isSnapshotHydrated(snapshot);
+      if (hydrated) {
+        clearCwdRetryTracking(cwd);
+        emittedSharedSnapshotByCwd.set(cwd, snapshot);
+      } else {
+        recordTransientForgeFailure(cwd);
+      }
       try {
         await deps.onOneShotSnapshot(cwd);
       } catch (error) {
@@ -169,8 +257,10 @@ export function createWorkspaceObservationCoordinator(
       if (disposed || !hasObservationInterest()) {
         return;
       }
-      if (hasPendingPullRequestChecks(snapshot)) {
-        lastPendingChecksByCwd.set(cwd, true);
+      const nextOpenPr = hasOpenPullRequest(snapshot);
+      const wasObservingForge = deps.observer.isObservingForgeCwd(cwd);
+      if (nextOpenPr !== wasObservingForge) {
+        lastOpenPrByCwd.set(cwd, nextOpenPr);
         scheduleReconcile({ immediate: true });
       }
     },
@@ -178,7 +268,8 @@ export function createWorkspaceObservationCoordinator(
       if (disposed) {
         return;
       }
-      completedOneShotCwds.add(cwd);
+      pendingForcedRefreshCwds.delete(cwd);
+      failedNonRetryableOneShotCwds.add(cwd);
       deps.logger.warn({ err: error, cwd }, "Failed to run one-shot workspace git refresh");
     },
   });
@@ -191,6 +282,10 @@ export function createWorkspaceObservationCoordinator(
     if (reconcileTimer !== null) {
       clearTimeout(reconcileTimer);
       reconcileTimer = null;
+    }
+    if (transientRetryTimer !== null) {
+      clearTimeout(transientRetryTimer);
+      transientRetryTimer = null;
     }
   }
 
@@ -244,7 +339,7 @@ export function createWorkspaceObservationCoordinator(
     return { demandedWorkspaceIds, demandedCwds };
   }
 
-  async function buildCandidates(): Promise<ReconcileCandidate[]> {
+  async function buildCandidates(nowMs: number): Promise<ReconcileCandidate[]> {
     const candidatesById = new Map<string, ReconcileCandidate>();
     for (const workspace of deps.listSubscriptionDescriptors()) {
       if (!workspace.workspaceDirectory) {
@@ -293,9 +388,14 @@ export function createWorkspaceObservationCoordinator(
     for (const candidate of candidatesById.values()) {
       const resolvedCwd = resolve(candidate.workspaceDirectory);
       const runtimeSnapshot = deps.getRuntimeSnapshot(resolvedCwd);
-      candidate.hasPendingChecks = hasPendingPullRequestChecks(runtimeSnapshot);
+      const hydrated = isSnapshotHydrated(runtimeSnapshot);
+      if (hydrated) {
+        clearCwdRetryTracking(resolvedCwd);
+      }
+      candidate.hasOpenPullRequest = hasOpenPullRequest(runtimeSnapshot);
       candidate.hasHydratedSnapshot =
-        isSnapshotHydrated(runtimeSnapshot) || completedOneShotCwds.has(resolvedCwd);
+        hydrated || isSuppressedFromAmbientHydration(resolvedCwd, nowMs);
+      candidate.needsForcedRefresh = pendingForcedRefreshCwds.has(resolvedCwd);
     }
 
     return Array.from(candidatesById.values());
@@ -307,9 +407,24 @@ export function createWorkspaceObservationCoordinator(
     const activeCwds = new Set(
       candidates.map((candidate) => resolve(candidate.workspaceDirectory)),
     );
-    for (const cwd of Array.from(completedOneShotCwds)) {
+    for (const cwd of Array.from(failedNonRetryableOneShotCwds)) {
       if (!activeCwds.has(cwd)) {
-        completedOneShotCwds.delete(cwd);
+        failedNonRetryableOneShotCwds.delete(cwd);
+      }
+    }
+    let prunedTransient = false;
+    for (const cwd of Array.from(transientForgeFailureByCwd.keys())) {
+      if (!activeCwds.has(cwd)) {
+        transientForgeFailureByCwd.delete(cwd);
+        prunedTransient = true;
+      }
+    }
+    if (prunedTransient) {
+      scheduleNextTransientRetryTimer();
+    }
+    for (const cwd of Array.from(pendingForcedRefreshCwds)) {
+      if (!activeCwds.has(cwd)) {
+        pendingForcedRefreshCwds.delete(cwd);
       }
     }
     for (const cwd of Array.from(emittedSharedSnapshotByCwd.keys())) {
@@ -368,15 +483,88 @@ export function createWorkspaceObservationCoordinator(
     }
   }
 
+  function markExitedLiveWatchCwds(
+    candidates: readonly ReconcileCandidate[],
+    nextLiveGitCwds: ReadonlySet<string>,
+  ): boolean {
+    if (!deps.hasWorkspaceSubscriptions() || previousLiveGitCwds.size === 0) {
+      return false;
+    }
+    const activeForegroundGitCwds = new Set<string>();
+    for (const candidate of candidates) {
+      if (!candidate.background && candidate.workspaceKind !== "directory") {
+        activeForegroundGitCwds.add(resolve(candidate.workspaceDirectory));
+      }
+    }
+    let added = false;
+    for (const previousCwd of previousLiveGitCwds) {
+      if (!nextLiveGitCwds.has(previousCwd) && activeForegroundGitCwds.has(previousCwd)) {
+        if (!pendingForcedRefreshCwds.has(previousCwd)) {
+          pendingForcedRefreshCwds.add(previousCwd);
+          clearCwdRetryTracking(previousCwd);
+          added = true;
+        }
+      }
+    }
+    if (added) {
+      for (const candidate of candidates) {
+        if (pendingForcedRefreshCwds.has(resolve(candidate.workspaceDirectory))) {
+          candidate.needsForcedRefresh = true;
+        }
+      }
+    }
+    return added;
+  }
+
+  function syncObservedCwdTracking(
+    liveWatch: readonly ActiveWorkspaceCandidate[],
+    forgePoll: readonly ActiveWorkspaceCandidate[],
+  ): Set<string> {
+    const nextLiveGitCwds = new Set<string>();
+    const nextTrackedForgeCwds = new Set<string>();
+    for (const candidate of liveWatch) {
+      const resolvedCwd = resolve(candidate.workspaceDirectory);
+      refreshQueue.cancel(resolvedCwd);
+      pendingForcedRefreshCwds.delete(resolvedCwd);
+      if (candidate.workspaceKind !== "directory") {
+        nextLiveGitCwds.add(resolvedCwd);
+        nextTrackedForgeCwds.add(resolvedCwd);
+        clearCwdRetryTracking(resolvedCwd);
+        emittedSharedSnapshotByCwd.delete(resolvedCwd);
+        lastOpenPrByCwd.set(resolvedCwd, candidate.hasOpenPullRequest === true);
+      }
+    }
+    for (const candidate of forgePoll) {
+      const resolvedCwd = resolve(candidate.workspaceDirectory);
+      nextTrackedForgeCwds.add(resolvedCwd);
+      lastOpenPrByCwd.set(resolvedCwd, true);
+    }
+    for (const cwd of Array.from(lastOpenPrByCwd.keys())) {
+      if (!nextTrackedForgeCwds.has(cwd)) {
+        lastOpenPrByCwd.delete(cwd);
+      }
+    }
+    previousLiveGitCwds.clear();
+    for (const cwd of nextLiveGitCwds) {
+      previousLiveGitCwds.add(cwd);
+    }
+    return nextLiveGitCwds;
+  }
+
   async function runReconcilePass(): Promise<void> {
     if (disposed) {
       return;
     }
     if (!hasObservationInterest()) {
+      clearTimers();
       refreshQueue.clear();
-      lastPendingChecksByCwd.clear();
+      lastOpenPrByCwd.clear();
+      previousLiveGitCwds.clear();
+      pendingForcedRefreshCwds.clear();
+      failedNonRetryableOneShotCwds.clear();
+      transientForgeFailureByCwd.clear();
       emittedSharedSnapshotByCwd.clear();
-      deps.observer.reconcileObservers([]);
+      deps.observer.reconcileObservers([], { forgePoll: [] });
       return;
     }
 
@@ -385,37 +573,36 @@ export function createWorkspaceObservationCoordinator(
     if (disposed) {
       return;
     }
-    const candidates = await buildCandidates();
+    const candidates = await buildCandidates(nowMs);
     if (disposed) {
       return;
     }
 
     pruneInactiveCwdTracking(candidates);
 
-    const plan = planWorkspaceObservation({
+    let plan = planWorkspaceObservation({
       candidates,
       demandedWorkspaceIds,
       demandedCwds,
     });
-
-    const nextLiveGitCwds = new Set<string>();
-    for (const candidate of plan.liveWatch) {
-      const resolvedCwd = resolve(candidate.workspaceDirectory);
-      refreshQueue.cancel(resolvedCwd);
-      if (candidate.workspaceKind !== "directory") {
-        nextLiveGitCwds.add(resolvedCwd);
-        completedOneShotCwds.delete(resolvedCwd);
-        emittedSharedSnapshotByCwd.delete(resolvedCwd);
-        lastPendingChecksByCwd.set(resolvedCwd, candidate.hasPendingChecks === true);
-      }
-    }
-    for (const cwd of Array.from(lastPendingChecksByCwd.keys())) {
-      if (!nextLiveGitCwds.has(cwd)) {
-        lastPendingChecksByCwd.delete(cwd);
-      }
+    const plannedLiveGitCwds = new Set(
+      plan.liveWatch
+        .filter((candidate) => candidate.workspaceKind !== "directory")
+        .map((candidate) => resolve(candidate.workspaceDirectory)),
+    );
+    if (markExitedLiveWatchCwds(candidates, plannedLiveGitCwds)) {
+      plan = planWorkspaceObservation({
+        candidates,
+        demandedWorkspaceIds,
+        demandedCwds,
+      });
     }
 
-    deps.observer.reconcileObservers(plan.liveWatch);
+    const nextLiveGitCwds = syncObservedCwdTracking(plan.liveWatch, plan.forgePoll);
+
+    deps.observer.reconcileObservers(plan.liveWatch, {
+      forgePoll: plan.forgePoll,
+    });
     if (deps.hasWorkspaceSubscriptions()) {
       const oneShotCwds = plan.oneShotRefresh.map((candidate) =>
         resolve(candidate.workspaceDirectory),
@@ -492,6 +679,7 @@ export function createWorkspaceObservationCoordinator(
     noteCwdDemand(cwd, options) {
       const resolvedCwd = expandTilde(cwd);
       demandTracker.touchCwd(resolvedCwd);
+      pendingForcedRefreshCwds.delete(resolve(resolvedCwd));
       refreshQueue.cancel(resolvedCwd);
       if (!hasObservationInterest()) {
         return;
@@ -512,6 +700,7 @@ export function createWorkspaceObservationCoordinator(
     retainCwdDemand(key, cwd) {
       const resolvedCwd = expandTilde(cwd);
       const release = demandTracker.retainCwdSubscription(key, resolvedCwd);
+      pendingForcedRefreshCwds.delete(resolve(resolvedCwd));
       refreshQueue.cancel(resolvedCwd);
       scheduleReconcile({ immediate: true });
       let released = false;
@@ -560,12 +749,15 @@ export function createWorkspaceObservationCoordinator(
         return;
       }
       const normalizedCwd = resolve(cwd);
-      const nextPending = hasPendingPullRequestChecks(snapshot);
-      const previousPending = lastPendingChecksByCwd.get(normalizedCwd);
-      if (previousPending === nextPending) {
+      if (isSnapshotHydrated(snapshot)) {
+        clearCwdRetryTracking(normalizedCwd);
+      }
+      const nextOpenPr = hasOpenPullRequest(snapshot);
+      const previousOpenPr = lastOpenPrByCwd.get(normalizedCwd);
+      if (previousOpenPr === nextOpenPr) {
         return;
       }
-      lastPendingChecksByCwd.set(normalizedCwd, nextPending);
+      lastOpenPrByCwd.set(normalizedCwd, nextOpenPr);
       scheduleReconcile();
     },
 
@@ -590,6 +782,10 @@ export function createWorkspaceObservationCoordinator(
       return deps.observer.isObservingGitCwd(cwd);
     },
 
+    isObservingForgeCwd(cwd) {
+      return deps.observer.isObservingForgeCwd(cwd);
+    },
+
     handleBranchSnapshot(cwd, branchName) {
       deps.observer.handleBranchSnapshot(cwd, branchName);
     },
@@ -610,8 +806,11 @@ export function createWorkspaceObservationCoordinator(
       clearTimers();
       refreshQueue.dispose();
       lastAgentObservationKeyById.clear();
-      lastPendingChecksByCwd.clear();
-      completedOneShotCwds.clear();
+      lastOpenPrByCwd.clear();
+      previousLiveGitCwds.clear();
+      pendingForcedRefreshCwds.clear();
+      failedNonRetryableOneShotCwds.clear();
+      transientForgeFailureByCwd.clear();
       emittedSharedSnapshotByCwd.clear();
       demandTracker.dispose();
       deps.observer.dispose();
@@ -651,8 +850,8 @@ function workspaceObservationInputsChanged(
     previous.activityAt !== next.activityAt ||
     previous.statusEnteredAt !== next.statusEnteredAt ||
     previous.updatedAt !== next.updatedAt ||
-    hasPendingChecksInPullRequest(previous.githubRuntime?.pullRequest) !==
-      hasPendingChecksInPullRequest(next.githubRuntime?.pullRequest)
+    isOpenPullRequest(previous.githubRuntime?.pullRequest) !==
+      isOpenPullRequest(next.githubRuntime?.pullRequest)
   );
 }
 

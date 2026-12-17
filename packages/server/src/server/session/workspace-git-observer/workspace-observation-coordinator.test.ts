@@ -50,13 +50,12 @@ function makeDescriptor(
   } as WorkspaceDescriptorPayload;
 }
 
-function makeSnapshot(
-  cwd: string,
-  overrides?: {
-    git?: Partial<WorkspaceGitRuntimeSnapshot["git"]>;
-    forge?: Partial<WorkspaceGitRuntimeSnapshot["forge"]>;
-  },
-): WorkspaceGitRuntimeSnapshot {
+interface TestSnapshotOverrides {
+  git?: Partial<WorkspaceGitRuntimeSnapshot["git"]>;
+  forge?: Partial<WorkspaceGitRuntimeSnapshot["forge"]>;
+}
+
+function makeSnapshot(cwd: string, overrides?: TestSnapshotOverrides): WorkspaceGitRuntimeSnapshot {
   return {
     cwd,
     git: {
@@ -114,15 +113,24 @@ function createHarness(options?: {
   hasWorkspaceSubscriptions?: boolean;
   wantsCheckoutStatusUpdates?: boolean;
   oneShotRefreshConcurrency?: number;
-  refreshWorkspaceSnapshot?: (cwd: string) => Promise<WorkspaceGitRuntimeSnapshot>;
+  transientRetryDelaysMs?: readonly number[];
+  runtimeStore?: ReturnType<typeof createWorkspaceRuntimeStore>;
+  refreshWorkspaceSnapshot?: (
+    cwd: string,
+    options?: { force?: boolean },
+  ) => Promise<WorkspaceGitRuntimeSnapshot>;
 }) {
   const registered: string[] = [];
   const unsubscribed: string[] = [];
+  const forgeRegistered: string[] = [];
+  const forgeUnsubscribed: string[] = [];
   const liveListeners = new Map<string, (snapshot: WorkspaceGitRuntimeSnapshot) => void>();
+  const forgeListeners = new Map<string, (snapshot: WorkspaceGitRuntimeSnapshot) => void>();
   const refreshedCwds: string[] = [];
+  const refreshCalls: Array<{ cwd: string; force: boolean }> = [];
   const emittedOneShotCwds: string[] = [];
   const warnings: unknown[][] = [];
-  const runtimeStore = createWorkspaceRuntimeStore();
+  const runtimeStore = options?.runtimeStore ?? createWorkspaceRuntimeStore();
   let statusCalls = 0;
 
   let coordinator!: ReturnType<typeof createWorkspaceObservationCoordinator>;
@@ -137,6 +145,18 @@ function createHarness(options?: {
             unsubscribed.push(cwd);
             if (liveListeners.get(cwd) === listener) {
               liveListeners.delete(cwd);
+            }
+          },
+        };
+      },
+      observeForge: ({ cwd }, listener) => {
+        forgeRegistered.push(cwd);
+        forgeListeners.set(cwd, listener);
+        return {
+          unsubscribe: () => {
+            forgeUnsubscribed.push(cwd);
+            if (forgeListeners.get(cwd) === listener) {
+              forgeListeners.delete(cwd);
             }
           },
         };
@@ -174,10 +194,11 @@ function createHarness(options?: {
     resolveLiveAgentTarget: options?.resolveLiveAgentTarget ?? (() => null),
     resolveStoredAgentTarget: options?.resolveStoredAgentTarget ?? (async () => null),
     getRuntimeSnapshot: (cwd) => runtimeStore.get(cwd),
-    refreshWorkspaceSnapshot: async (cwd) => {
+    refreshWorkspaceSnapshot: async (cwd, refreshOptions) => {
       refreshedCwds.push(cwd);
+      refreshCalls.push({ cwd, force: refreshOptions?.force === true });
       const snapshot = options?.refreshWorkspaceSnapshot
-        ? await options.refreshWorkspaceSnapshot(cwd)
+        ? await options.refreshWorkspaceSnapshot(cwd, refreshOptions)
         : makeSnapshot(cwd);
       runtimeStore.set(snapshot);
       return snapshot;
@@ -186,6 +207,7 @@ function createHarness(options?: {
       emittedOneShotCwds.push(cwd);
     },
     oneShotRefreshConcurrency: options?.oneShotRefreshConcurrency,
+    transientRetryDelaysMs: options?.transientRetryDelaysMs,
   });
 
   return {
@@ -193,8 +215,12 @@ function createHarness(options?: {
     runtimeStore,
     registered,
     unsubscribed,
+    forgeRegistered,
+    forgeUnsubscribed,
     liveListeners,
+    forgeListeners,
     refreshedCwds,
+    refreshCalls,
     emittedOneShotCwds,
     warnings,
     statusByWorkspaceId,
@@ -208,6 +234,10 @@ function createHarness(options?: {
     emitLiveSnapshot: (cwd: string, snapshot: WorkspaceGitRuntimeSnapshot) => {
       runtimeStore.set(snapshot);
       liveListeners.get(resolve(cwd))?.(snapshot);
+    },
+    emitForgeSnapshot: (cwd: string, snapshot: WorkspaceGitRuntimeSnapshot) => {
+      runtimeStore.set(snapshot);
+      forgeListeners.get(resolve(cwd))?.(snapshot);
     },
   };
 }
@@ -395,18 +425,23 @@ describe("createWorkspaceObservationCoordinator", () => {
 
     try {
       await h.coordinator.reconcileNow();
-      // Neither idle workspace starts with a live file watcher before hydration.
+      // Neither idle workspace starts with a live file watcher or Forge poll before hydration.
       expect(h.registered).toEqual([]);
+      expect(h.forgeRegistered).toEqual([]);
 
-      // Let one-shot refreshes complete and trigger immediate promotion for pendingCwd.
+      // Let one-shot refreshes complete: both open PRs (pending AND green) attach Mode 2 Forge-only
+      // PR polling with ZERO live filesystem watchers!
       await vi.advanceTimersByTimeAsync(10);
       expect(h.emittedOneShotCwds).toEqual([pendingCwd, settledCwd]);
-      expect(h.registered).toEqual([pendingCwd]);
-      expect(h.coordinator.isObservingGitCwd(pendingCwd)).toBe(true);
+      expect(h.registered).toEqual([]);
+      expect(h.forgeRegistered.toSorted()).toEqual([pendingCwd, settledCwd].toSorted());
+      expect(h.coordinator.isObservingGitCwd(pendingCwd)).toBe(false);
       expect(h.coordinator.isObservingGitCwd(settledCwd)).toBe(false);
+      expect(h.coordinator.isObservingForgeCwd(pendingCwd)).toBe(true);
+      expect(h.coordinator.isObservingForgeCwd(settledCwd)).toBe(true);
 
-      // Checks finish on pendingCwd -> live snapshot settles -> watcher automatically unsubscribes.
-      h.emitLiveSnapshot(
+      // Checks finish on pendingCwd (still open) -> stays in Mode 2 Forge-only poll so merge is caught.
+      h.emitForgeSnapshot(
         pendingCwd,
         makeSnapshot(pendingCwd, {
           forge: {
@@ -425,8 +460,32 @@ describe("createWorkspaceObservationCoordinator", () => {
         }),
       );
       await vi.advanceTimersByTimeAsync(200);
-      expect(h.unsubscribed).toEqual([pendingCwd]);
-      expect(h.coordinator.isObservingGitCwd(pendingCwd)).toBe(false);
+      expect(h.forgeUnsubscribed).toEqual([]);
+      expect(h.coordinator.isObservingForgeCwd(pendingCwd)).toBe(true);
+
+      // PR merges on pendingCwd -> Forge-only poll automatically tears down cleanly!
+      h.emitForgeSnapshot(
+        pendingCwd,
+        makeSnapshot(pendingCwd, {
+          forge: {
+            pullRequest: {
+              number: 42,
+              url: "https://github.com/acme/repo/pull/42",
+              title: "Pending PR",
+              state: "merged",
+              baseRefName: "main",
+              headRefName: "feature-pending",
+              isMerged: true,
+              checksStatus: "success",
+              checks: [{ name: "ci", status: "success" }],
+            },
+          },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(200);
+      expect(h.forgeUnsubscribed).toEqual([pendingCwd]);
+      expect(h.coordinator.isObservingForgeCwd(pendingCwd)).toBe(false);
+      expect(h.coordinator.isObservingForgeCwd(settledCwd)).toBe(true);
 
       // Re-reconciling is idempotent: neither hydrated workspace is re-queued.
       await h.coordinator.reconcileNow();
@@ -496,18 +555,49 @@ describe("createWorkspaceObservationCoordinator", () => {
     }
   });
 
-  test("retains live watch on running -> attention transition only when CI checks are pending, otherwise releases watcher and preserves snapshot", async () => {
-    const settledCwd = resolve("/repo/run-to-settled");
-    const pendingCwd = resolve("/repo/run-to-pending");
+  test("running -> attention releases live watchers, runs one forced forge-inclusive flush to discover newly opened PRs, and attaches Mode 2 Forge-only polling", async () => {
+    const newPrCwd = resolve("/repo/run-to-new-pr");
+    const existingPrCwd = resolve("/repo/run-to-existing-pr");
+
+    const newlyOpenedPrSnapshot = makeSnapshot(newPrCwd, {
+      forge: {
+        pullRequest: {
+          number: 101,
+          url: "https://github.com/acme/repo/pull/101",
+          title: "Opened right before turn end",
+          state: "open",
+          baseRefName: "main",
+          headRefName: "agent-new-pr",
+          isMerged: false,
+          checksStatus: "pending",
+          checks: [{ name: "ci", status: "pending" }],
+        },
+      },
+    });
+    const existingOpenPrSnapshot = makeSnapshot(existingPrCwd, {
+      forge: {
+        pullRequest: {
+          number: 99,
+          url: "https://github.com/acme/repo/pull/99",
+          title: "Existing PR",
+          state: "open",
+          baseRefName: "main",
+          headRefName: "agent-existing-pr",
+          isMerged: false,
+          checksStatus: "pending",
+          checks: [{ name: "build", status: "pending" }],
+        },
+      },
+    });
 
     const h = createHarness({
       descriptors: [
-        makeDescriptor("ws-settled", settledCwd),
-        makeDescriptor("ws-pending", pendingCwd),
+        makeDescriptor("ws-new-pr", newPrCwd),
+        makeDescriptor("ws-existing-pr", existingPrCwd),
       ],
       statusByWorkspaceId: new Map<string, WorkspaceObservationStatusSnapshot>([
         [
-          "ws-settled",
+          "ws-new-pr",
           {
             status: "running",
             hasRunningActivity: true,
@@ -517,7 +607,7 @@ describe("createWorkspaceObservationCoordinator", () => {
           },
         ],
         [
-          "ws-pending",
+          "ws-existing-pr",
           {
             status: "running",
             hasRunningActivity: true,
@@ -527,42 +617,28 @@ describe("createWorkspaceObservationCoordinator", () => {
           },
         ],
       ]),
+      refreshWorkspaceSnapshot: async (cwd) =>
+        cwd === newPrCwd ? newlyOpenedPrSnapshot : existingOpenPrSnapshot,
     });
 
     try {
       await h.coordinator.reconcileNow();
-      expect(h.registered).toEqual([pendingCwd, settledCwd]);
+      expect(h.registered.toSorted()).toEqual([existingPrCwd, newPrCwd].toSorted());
 
-      // Live snapshots arrive while running.
-      h.emitLiveSnapshot(settledCwd, makeSnapshot(settledCwd));
-      h.emitLiveSnapshot(
-        pendingCwd,
-        makeSnapshot(pendingCwd, {
-          forge: {
-            pullRequest: {
-              number: 99,
-              url: "https://github.com/acme/repo/pull/99",
-              title: "Opened by agent",
-              state: "open",
-              baseRefName: "main",
-              headRefName: "agent-pr",
-              isMerged: false,
-              checksStatus: "pending",
-              checks: [{ name: "build", status: "pending" }],
-            },
-          },
-        }),
-      );
+      // Before turn end, ws-new-pr had a hydrated snapshot with NO PR yet (agent runs `gh pr create`
+      // right before stopping, before the 120s slow poll fires).
+      h.emitLiveSnapshot(newPrCwd, makeSnapshot(newPrCwd));
+      h.emitLiveSnapshot(existingPrCwd, existingOpenPrSnapshot);
 
       // Both agents finish their turns (running -> attention).
-      h.statusByWorkspaceId.set("ws-settled", {
+      h.statusByWorkspaceId.set("ws-new-pr", {
         status: "attention",
         hasRunningActivity: false,
         activityAt: isoAt(NOW_MS),
         updatedAt: isoAt(NOW_MS),
         lastUserMessageAt: isoAt(NOW_MS),
       });
-      h.statusByWorkspaceId.set("ws-pending", {
+      h.statusByWorkspaceId.set("ws-existing-pr", {
         status: "attention",
         hasRunningActivity: false,
         activityAt: isoAt(NOW_MS),
@@ -572,13 +648,27 @@ describe("createWorkspaceObservationCoordinator", () => {
 
       await h.coordinator.reconcileNow();
 
-      // ws-settled cleanly releases its file watcher, keeps its cached snapshot, and is not re-queued.
-      expect(h.unsubscribed).toEqual([settledCwd]);
-      expect(h.runtimeStore.get(settledCwd)).not.toBeNull();
-      expect(h.refreshedCwds).toEqual([]);
+      // Both release Mode 1 full file watchers immediately.
+      expect(h.unsubscribed.toSorted()).toEqual([existingPrCwd, newPrCwd].toSorted());
+      expect(h.coordinator.isObservingGitCwd(newPrCwd)).toBe(false);
+      expect(h.coordinator.isObservingGitCwd(existingPrCwd)).toBe(false);
 
-      // ws-pending retains live observation until CI checks settle.
-      expect(h.coordinator.isObservingGitCwd(pendingCwd)).toBe(true);
+      // Both receive one forced forge-inclusive background read, discovering ws-new-pr's PR and
+      // attaching Mode 2 Forge-only PR polling with 0 file watchers!
+      await vi.waitFor(() => {
+        expect(h.refreshCalls).toHaveLength(2);
+        expect(h.coordinator.isObservingForgeCwd(newPrCwd)).toBe(true);
+        expect(h.coordinator.isObservingForgeCwd(existingPrCwd)).toBe(true);
+      });
+      expect(h.refreshCalls.every((call) => call.force)).toBe(true);
+      expect(h.emittedOneShotCwds.toSorted()).toEqual([existingPrCwd, newPrCwd].toSorted());
+      expect(h.runtimeStore.get(newPrCwd)?.forge.pullRequest?.number).toBe(101);
+      expect(h.coordinator.isObservingGitCwd(newPrCwd)).toBe(false);
+      expect(h.coordinator.isObservingGitCwd(existingPrCwd)).toBe(false);
+
+      // Idempotent on subsequent reconciles: no extra forced refreshes fire.
+      await h.coordinator.reconcileNow();
+      expect(h.refreshCalls).toHaveLength(2);
     } finally {
       h.coordinator.dispose();
     }
@@ -764,6 +854,108 @@ describe("createWorkspaceObservationCoordinator", () => {
       expect(h.emittedOneShotCwds).toEqual([sharedCwd]);
     } finally {
       h.coordinator.dispose();
+    }
+  });
+
+  test("transient forge.error does not poison daemon runtimeStore for other sessions and retries with bounded backoff within the same session", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW_MS);
+
+    const flakyCwd = resolve("/repo/flaky-forge");
+    const sharedStore = createWorkspaceRuntimeStore();
+    const openPrSnapshot = makeSnapshot(flakyCwd, {
+      forge: {
+        pullRequest: {
+          number: 77,
+          url: "https://github.com/acme/repo/pull/77",
+          title: "Recovered PR",
+          state: "open",
+          baseRefName: "main",
+          headRefName: "feature-flaky",
+          isMerged: false,
+          checksStatus: "success",
+          checks: [{ name: "ci", status: "success" }],
+        },
+      },
+    });
+    const erroredSnapshot = makeSnapshot(flakyCwd, {
+      forge: {
+        authState: "authenticated",
+        pullRequest: null,
+        error: { message: "gh api timeout" },
+      },
+    });
+
+    let attempt = 0;
+    const session1 = createHarness({
+      runtimeStore: sharedStore,
+      transientRetryDelaysMs: [30_000, 120_000],
+      descriptors: [makeDescriptor("ws-flaky", flakyCwd)],
+      refreshWorkspaceSnapshot: async () => {
+        attempt += 1;
+        return attempt === 1 ? erroredSnapshot : openPrSnapshot;
+      },
+    });
+
+    try {
+      await session1.coordinator.reconcileNow();
+      await vi.advanceTimersByTimeAsync(10);
+
+      // First attempt failed transiently: Git branch still emitted, but Forge is NOT poisoned as hydrated.
+      expect(session1.refreshedCwds).toEqual([flakyCwd]);
+      expect(session1.emittedOneShotCwds).toEqual([flakyCwd]);
+      expect(sharedStore.get(flakyCwd)?.forge.error?.message).toBe("gh api timeout");
+
+      // Repeated reconcileNow() inside the backoff window does NOT tight-loop.
+      await session1.coordinator.reconcileNow();
+      await session1.coordinator.reconcileNow();
+      expect(session1.refreshedCwds).toEqual([flakyCwd]);
+
+      // A second session sharing the same daemon runtimeStore sees forge.error is NOT hydrated and recovers immediately!
+      const session2 = createHarness({
+        runtimeStore: sharedStore,
+        descriptors: [makeDescriptor("ws-flaky", flakyCwd)],
+        refreshWorkspaceSnapshot: async () => openPrSnapshot,
+      });
+      try {
+        await session2.coordinator.reconcileNow();
+        await vi.advanceTimersByTimeAsync(10);
+        expect(session2.refreshedCwds).toEqual([flakyCwd]);
+        expect(sharedStore.get(flakyCwd)?.forge.pullRequest?.number).toBe(77);
+        expect(session2.coordinator.isObservingForgeCwd(flakyCwd)).toBe(true);
+      } finally {
+        session2.coordinator.dispose();
+      }
+    } finally {
+      session1.coordinator.dispose();
+    }
+
+    // Also verify single-session bounded backoff recovers automatically when the retry timer fires.
+    let soloAttempt = 0;
+    const soloStore = createWorkspaceRuntimeStore();
+    const solo = createHarness({
+      runtimeStore: soloStore,
+      transientRetryDelaysMs: [30_000, 120_000],
+      descriptors: [makeDescriptor("ws-flaky", flakyCwd)],
+      refreshWorkspaceSnapshot: async () => {
+        soloAttempt += 1;
+        return soloAttempt === 1 ? erroredSnapshot : openPrSnapshot;
+      },
+    });
+    try {
+      await solo.coordinator.reconcileNow();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(solo.refreshedCwds).toEqual([flakyCwd]);
+      expect(solo.coordinator.isObservingForgeCwd(flakyCwd)).toBe(false);
+
+      // Advance past the 30s backoff window -> retries once, recovers PR, and attaches Mode 2 Forge polling.
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(solo.refreshedCwds).toEqual([flakyCwd, flakyCwd]);
+      expect(soloStore.get(flakyCwd)?.forge.pullRequest?.number).toBe(77);
+      expect(solo.coordinator.isObservingForgeCwd(flakyCwd)).toBe(true);
+    } finally {
+      solo.coordinator.dispose();
     }
   });
 });
