@@ -458,6 +458,121 @@ function shouldPreserveReplacementContinuity(input: {
   return input.currentEpoch === input.responseEpoch || !input.reset;
 }
 
+function itemTimelineSeq(item: StreamItem): number {
+  return item.timelineCursor?.seq ?? Number.POSITIVE_INFINITY;
+}
+
+function isMonotonicBySeq(items: readonly StreamItem[]): boolean {
+  if (items.length === 0) return true;
+  let prev = itemTimelineSeq(items[0]!);
+  if (Number.isNaN(prev)) return false;
+  for (let i = 1; i < items.length; i += 1) {
+    const curr = itemTimelineSeq(items[i]!);
+    if (!(prev <= curr)) {
+      return false;
+    }
+    prev = curr;
+  }
+  return true;
+}
+
+export function collectStreamItemIds(
+  primary: readonly StreamItem[],
+  secondary?: readonly StreamItem[],
+): Set<string> {
+  const ids = new Set<string>();
+  for (const item of primary) {
+    ids.add(item.id);
+  }
+  if (secondary) {
+    for (const item of secondary) {
+      ids.add(item.id);
+    }
+  }
+  return ids;
+}
+
+function concatStreamItems(
+  first: readonly StreamItem[],
+  second: readonly StreamItem[],
+): StreamItem[] {
+  const out: StreamItem[] = [];
+  for (let i = 0; i < first.length; i += 1) {
+    out.push(first[i]!);
+  }
+  for (let i = 0; i < second.length; i += 1) {
+    out.push(second[i]!);
+  }
+  return out;
+}
+
+export function mergeTimelineItemsBySeq(
+  tail: readonly StreamItem[],
+  page: readonly StreamItem[],
+): StreamItem[] {
+  const tailLen = tail.length;
+  const pageLen = page.length;
+  if (tailLen === 0 && pageLen === 0) return [];
+
+  if (isMonotonicBySeq(tail) && isMonotonicBySeq(page)) {
+    if (pageLen === 0) return tail.slice();
+    if (tailLen === 0) return page.slice();
+
+    const tailFirst = itemTimelineSeq(tail[0]!);
+    const tailLast = itemTimelineSeq(tail[tailLen - 1]!);
+    const pageFirst = itemTimelineSeq(page[0]!);
+    const pageLast = itemTimelineSeq(page[pageLen - 1]!);
+
+    // Non-overlapping prepend: every page item strictly precedes every tail item.
+    if (pageLast < tailFirst) {
+      return concatStreamItems(page, tail);
+    }
+    // Non-overlapping append: every tail item precedes (or ties with lower order) every page item.
+    if (tailLast <= pageFirst) {
+      return concatStreamItems(tail, page);
+    }
+
+    // Both sides are monotonic and overlap: O(N) stable two-pointer merge.
+    const merged: StreamItem[] = [];
+    let tailIndex = 0;
+    let pageIndex = 0;
+    let tailSeq = tailFirst;
+    let pageSeq = pageFirst;
+
+    while (tailIndex < tailLen && pageIndex < pageLen) {
+      if (tailSeq <= pageSeq) {
+        merged.push(tail[tailIndex++]!);
+        if (tailIndex < tailLen) {
+          tailSeq = itemTimelineSeq(tail[tailIndex]!);
+        }
+      } else {
+        merged.push(page[pageIndex++]!);
+        if (pageIndex < pageLen) {
+          pageSeq = itemTimelineSeq(page[pageIndex]!);
+        }
+      }
+    }
+    while (tailIndex < tailLen) {
+      merged.push(tail[tailIndex++]!);
+    }
+    while (pageIndex < pageLen) {
+      merged.push(page[pageIndex++]!);
+    }
+    return merged;
+  }
+
+  // Non-monotonic fallback: preserve exact stable sort and tie-breaking semantics.
+  return tail
+    .concat(page)
+    .map((item, order) => ({ item, order }))
+    .sort((left, right) => {
+      const leftSeq = itemTimelineSeq(left.item);
+      const rightSeq = itemTimelineSeq(right.item);
+      return leftSeq - rightSeq || left.order - right.order;
+    })
+    .map(({ item }) => item);
+}
+
 function mergeTimelineWindow(args: {
   timelineUnits: TimelineUnit[];
   payload: ProcessTimelineResponseInput["payload"];
@@ -498,7 +613,7 @@ function mergeTimelineWindow(args: {
     return cursor?.epoch !== payload.epoch || cursor.seq < startSeq || cursor.seq > endSeq;
   });
   const retainedHead = projected.head;
-  const reservedItemIds = new Set([...retainedTail, ...retainedHead].map((item) => item.id));
+  const reservedItemIds = collectStreamItemIds(retainedTail, retainedHead);
   const hydrated = hydrateStreamState(
     toHydratedEvents(timelineUnits.filter((unit) => !projected.reconciledUnits.has(unit))),
     {
@@ -511,14 +626,7 @@ function mergeTimelineWindow(args: {
     tail: retainedTail,
     head: retainedHead,
   });
-  const tail = [...reconciled.tail, ...reconciled.page]
-    .map((item, order) => ({ item, order }))
-    .sort((left, right) => {
-      const leftSeq = left.item.timelineCursor?.seq ?? Number.POSITIVE_INFINITY;
-      const rightSeq = right.item.timelineCursor?.seq ?? Number.POSITIVE_INFINITY;
-      return leftSeq - rightSeq || left.order - right.order;
-    })
-    .map(({ item }) => item);
+  const tail = mergeTimelineItemsBySeq(reconciled.tail, reconciled.page);
   const cursor = mergeTimelineCoverage(currentCursor, {
     startSeq,
     endSeq,
@@ -1253,7 +1361,7 @@ function applyAcceptedTimelinePage(input: {
     })),
     {
       source: "canonical",
-      reservedItemIds: new Set(currentTail.map((item) => item.id)),
+      reservedItemIds: collectStreamItemIds(currentTail),
     },
   );
   return {
