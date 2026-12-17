@@ -64,7 +64,9 @@ export interface PromptEditorAppearance {
   lineHeight: number;
   textColor: string;
   placeholderColor: string;
+  /** Applied by a rich text editor. The plain platform inputs keep the caret in `textColor`. */
   caretColor: string;
+  /** Applied by a rich text editor. The plain platform inputs keep the platform's selection color. */
   selectionColor: string;
 }
 
