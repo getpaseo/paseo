@@ -182,6 +182,21 @@ describe("translation resources", () => {
     expect(canonicalKeys(zhCN)).toEqual(englishKeys);
   });
 
+  it("keeps the delegation template complete across supported languages", () => {
+    const resources = { ar, en, es, fr, ja, ko, "pt-BR": ptBR, ru, "zh-CN": zhCN };
+    for (const [locale, resource] of Object.entries(resources)) {
+      const { insertDelegationTemplate, delegationTemplateBody } =
+        resource.settings.host.agentProfiles;
+      expect(insertDelegationTemplate.trim(), locale).not.toBe("");
+      expect(delegationTemplateBody, locale).toContain("# ");
+      expect(delegationTemplateBody, locale).toContain("## ");
+      expect(delegationTemplateBody, locale).toContain("create_agent");
+      expect(delegationTemplateBody, locale).toContain("send_agent_prompt");
+      expect(delegationTemplateBody, locale).toContain("subscribe_agent");
+      expect(delegationTemplateBody, locale).toMatch(/(?:~|\b)4\b/);
+    }
+  });
+
   it("includes every Arabic form for provider-usage durations", () => {
     const arabicStrings = flattenStrings(ar);
     for (const key of arabicProviderUsagePluralKeys) {

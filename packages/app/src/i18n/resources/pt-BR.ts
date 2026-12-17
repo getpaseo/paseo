@@ -3688,8 +3688,33 @@ export const ptBR: TranslationResources = {
         skillInstructionsHint: "Instruções incluídas neste Bot. Elas não leem ~/.claude/skills.",
         skillInstructionsPlaceholder:
           "Descreva o fluxo, os critérios e a saída que este Bot deve seguir.",
+        insertDelegationTemplate: "Inserir SOP de delegação para subagentes",
+        delegationTemplateBody: `# SOP de delegação para subagentes
+
+## Escolher como executar
+- Faça diretamente leituras rápidas e pequenas alterações isoladas.
+- Atue como coordenador em trabalhos pesados, paralelos, com vários arquivos ou entre provedores.
+- Atribua um único resultado delimitado a cada worker e mantenha a integração com o coordenador.
+
+## Delegar
+1. Defina o resultado, os arquivos ou diretórios, as exclusões e as verificações.
+2. Dê a cada worker um escopo exclusivo que não se sobreponha ao de outro.
+3. Use create_agent para iniciar um worker, send_agent_prompt para atribuir a tarefa e subscribe_agent para receber os avisos de conclusão.
+4. Execute até 4 workers em paralelo. Use menos quando os escopos estiverem acoplados.
+5. Aguarde os avisos da assinatura ou as mensagens dos workers; não consulte o status repetidamente. Trate novos resultados enquanto os workers executam.
+
+## Disciplina dos workers
+- Execute somente a parte atribuída a você.
+- Não inicie subagentes aninhados sem instrução explícita do coordenador.
+- Informe ao coordenador os arquivos alterados, os resultados das verificações e os bloqueios.
+- Apresente evidências de verificação e não afirme que realizou verificações que não foram executadas.
+
+## Conclusão do coordenador
+- Revise todos os resultados dos workers, resolva alterações sobrepostas e execute as verificações finais.
+- Informe o resultado integrado e quaisquer riscos restantes ou trabalho inacabado.`,
         toolGroupsLabel: "Grupos de ferramentas permitidos",
-        toolGroupsHint: "Escolha as ferramentas do Paseo que este Bot pode usar.",
+        toolGroupsHint:
+          "Escolha as ferramentas do Paseo que este Bot pode usar. Ativar Orquestração adiciona regras de delegação entre coordenador e workers.",
         placeholderLabel: "Texto de exemplo do chat",
         placeholderHint: "Exibido quando este Bot está ativo em um novo chat.",
         placeholderPlaceholder: "Descreva o que você quer que este Bot crie",

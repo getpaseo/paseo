@@ -21,6 +21,7 @@ import {
   SettingsSelect,
   SettingsSwitch,
 } from "@/components/settings";
+import { Button } from "@/components/ui/button";
 import type { ControlSize } from "@/components/ui/control-geometry";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
@@ -274,6 +275,33 @@ function AgentProfileAdvancedFields({
   const { t } = useTranslation();
   const isSubmittingLocked = state.isSubmitting || state.locked;
   const modeOptions = useMemo(() => toSelectOptions(state.modeOptions), [state.modeOptions]);
+  const hasSkillInstructionsTemplate = useRef(false);
+  const skillInstructionsResetKey = useRef(0);
+  const handleInsertDelegationTemplate = useCallback(() => {
+    const current = model.getState();
+    const body = t("settings.host.agentProfiles.delegationTemplateBody");
+    const existing = current.skillInstructions.trimEnd();
+    model.setSkillInstructions(existing ? `${existing}\n\n${body}` : body);
+    if (!current.toolGroups.includes("orchestration")) {
+      model.toggleToolGroup("orchestration");
+    }
+    hasSkillInstructionsTemplate.current = true;
+    skillInstructionsResetKey.current += 1;
+  }, [model, t]);
+  const insertDelegationTemplateButton = useMemo(
+    () => (
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={isSubmittingLocked}
+        onPress={handleInsertDelegationTemplate}
+        testID="agent-profile-insert-delegation-template"
+      >
+        {t("settings.host.agentProfiles.insertDelegationTemplate")}
+      </Button>
+    ),
+    [handleInsertDelegationTemplate, isSubmittingLocked, t],
+  );
   const providerOptionsTitle = state.providerDisplay?.label
     ? t("settings.host.agentProfiles.providerOptionsLabel", {
         provider: state.providerDisplay.label,
@@ -350,9 +378,11 @@ function AgentProfileAdvancedFields({
         <Field
           label={t("settings.host.agentProfiles.skillInstructionsLabel")}
           hint={t("settings.host.agentProfiles.skillInstructionsHint")}
+          trailing={insertDelegationTemplateButton}
           testID="agent-profile-skill-instructions-field"
         >
           <FormTextInput
+            key={hasSkillInstructionsTemplate.current ? skillInstructionsResetKey.current : 0}
             initialValue={state.skillInstructions}
             onChangeText={model.setSkillInstructions}
             placeholder={t("settings.host.agentProfiles.skillInstructionsPlaceholder")}

@@ -3713,8 +3713,33 @@ export const fr: TranslationResources = {
           "Instructions intégrées au Bot. Elles ne lisent pas ~/.claude/skills.",
         skillInstructionsPlaceholder:
           "Décrivez le processus, les critères et le résultat attendus de ce Bot.",
+        insertDelegationTemplate: "Insérer la procédure de délégation",
+        delegationTemplateBody: `# Procédure de délégation aux sous-agents
+
+## Choisir le mode d’exécution
+- Effectuez directement les lectures rapides et les petites modifications isolées.
+- Jouez le rôle de coordinateur pour les tâches lourdes, parallèles, multi-fichiers ou inter-fournisseurs.
+- Confiez un seul résultat délimité à chaque worker et gardez l’intégration sous la responsabilité du coordinateur.
+
+## Déléguer
+1. Précisez le résultat attendu, les fichiers ou dossiers, les exclusions et les contrôles de vérification.
+2. Donnez à chaque worker un périmètre exclusif qui ne chevauche aucun autre.
+3. Utilisez create_agent pour lancer un worker, send_agent_prompt pour lui confier sa tâche et subscribe_agent pour recevoir ses notifications de fin.
+4. Exécutez jusqu’à 4 workers en parallèle. Réduisez ce nombre lorsque les périmètres dépendent les uns des autres.
+5. Attendez les notifications d’abonnement ou les messages des workers sans interroger leur état. Traitez les nouveaux résultats pendant l’exécution.
+
+## Discipline des workers
+- Exécutez uniquement la partie qui vous est attribuée.
+- Ne lancez pas de sous-agents imbriqués sans instruction explicite du coordinateur.
+- Signalez au coordinateur les fichiers modifiés, les résultats des contrôles et les blocages.
+- Fournissez des preuves de vérification et ne déclarez pas comme exécutés des contrôles qui n’ont pas été lancés.
+
+## Finalisation du coordinateur
+- Examinez chaque résultat, réglez les modifications qui se chevauchent et lancez les contrôles finaux.
+- Présentez le résultat intégré ainsi que les risques restants ou le travail inachevé.`,
         toolGroupsLabel: "Groupes d’outils autorisés",
-        toolGroupsHint: "Choisissez les outils Paseo que ce Bot peut utiliser.",
+        toolGroupsHint:
+          "Choisissez les outils Paseo que ce Bot peut utiliser. Activer Orchestration ajoute les règles de délégation entre coordinateur et workers.",
         placeholderLabel: "Texte indicatif du chat",
         placeholderHint: "Affiché lorsque ce Bot est actif dans un nouveau chat.",
         placeholderPlaceholder: "Décrivez ce que ce Bot doit créer",

@@ -3591,8 +3591,33 @@ export const zhCN: TranslationResources = {
         skillInstructionsLabel: "自定义技能说明",
         skillInstructionsHint: "随 Bot 保存的内联说明，不会读取 ~/.claude/skills。",
         skillInstructionsPlaceholder: "说明此 Bot 应遵循的工作流、规范与输出要求。",
+        insertDelegationTemplate: "插入子 Agent 协作规范",
+        delegationTemplateBody: `# 子 Agent 协作规范
+
+## 选择执行方式
+- 快速读取和较小的独立修改直接完成。
+- 繁重、并行、多文件或跨 Provider 的任务由你作为协调者处理。
+- 为每个协作者指定一个边界明确的结果，整合工作由协调者负责。
+
+## 委派任务
+1. 明确目标、文件或目录、排除范围和验收检查。
+2. 给每个协作者划分互不重叠的独占范围。
+3. 使用 create_agent 启动协作者，使用 send_agent_prompt 分配任务，使用 subscribe_agent 获取完成通知。
+4. 最多并行运行 4 个协作者；范围相互依赖时减少并行数量。
+5. 等待订阅通知或协作者消息，不要轮询状态。协作者执行期间可继续处理其他结果。
+
+## 协作者纪律
+- 只执行分配给你的任务范围。
+- 除非协调者明确要求，否则不要启动嵌套子 Agent。
+- 向协调者报告修改的文件、检查结果和阻塞问题。
+- 提供验证证据；不要声称执行了未运行的检查。
+
+## 协调者收尾
+- 检查每个协作者的结果，解决冲突修改，并运行最终检查。
+- 报告整合结果，以及仍未完成的工作或剩余风险。`,
         toolGroupsLabel: "允许的工具组",
-        toolGroupsHint: "选择此 Bot 可使用的 Paseo 工具。",
+        toolGroupsHint:
+          "选择此 Bot 可使用的 Paseo 工具。启用编排后，会自动为此 Bot 添加协调者和协作者子 Agent 的委派规则。",
         placeholderLabel: "聊天输入占位文本",
         placeholderHint: "此 Bot 在新聊天中启用时显示。",
         placeholderPlaceholder: "描述你希望此 Bot 制作的内容",

@@ -3705,8 +3705,33 @@ export const es: TranslationResources = {
         skillInstructionsHint: "Instrucciones incluidas en el Bot. No leen ~/.claude/skills.",
         skillInstructionsPlaceholder:
           "Describe el flujo, los criterios y el resultado que debe seguir este Bot.",
+        insertDelegationTemplate: "Insertar SOP de delegación a subagentes",
+        delegationTemplateBody: `# SOP de delegación a subagentes
+
+## Elegir cómo ejecutar
+- Haz directamente las lecturas rápidas y los cambios pequeños aislados.
+- Actúa como coordinador en trabajo pesado, paralelo, de varios archivos o entre proveedores.
+- Asigna un único resultado delimitado a cada worker y conserva la integración en el coordinador.
+
+## Delegar
+1. Define el resultado, los archivos o directorios, las exclusiones y las comprobaciones de verificación.
+2. Da a cada worker un ámbito exclusivo que no se solape con otro.
+3. Usa create_agent para iniciar un worker, send_agent_prompt para asignarle la tarea y subscribe_agent para recibir sus avisos de finalización.
+4. Ejecuta hasta 4 workers en paralelo. Usa menos cuando los ámbitos estén acoplados.
+5. Espera los avisos de suscripción o los mensajes de los workers; no consultes su estado repetidamente. Atiende los resultados nuevos mientras siguen trabajando.
+
+## Disciplina de los workers
+- Ejecuta solo la parte que se te asignó.
+- No inicies subagentes anidados salvo que el coordinador lo indique explícitamente.
+- Informa al coordinador de los archivos modificados, los resultados de las comprobaciones y los bloqueos.
+- Aporta pruebas de verificación y no afirmes haber ejecutado comprobaciones que no se realizaron.
+
+## Cierre del coordinador
+- Revisa todos los resultados de los workers, resuelve los cambios solapados y ejecuta las comprobaciones finales.
+- Informa del resultado integrado y de cualquier riesgo pendiente o trabajo sin terminar.`,
         toolGroupsLabel: "Grupos de herramientas permitidos",
-        toolGroupsHint: "Elige las herramientas de Paseo que puede usar este Bot.",
+        toolGroupsHint:
+          "Elige las herramientas de Paseo que puede usar este Bot. Activar Orquestación añade las reglas de delegación entre coordinador y workers.",
         placeholderLabel: "Texto de ayuda del chat",
         placeholderHint: "Se muestra cuando este Bot está activo en un chat nuevo.",
         placeholderPlaceholder: "Describe lo que quieres que cree este Bot",

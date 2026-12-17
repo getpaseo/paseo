@@ -3797,8 +3797,33 @@ export const en = {
           "Inline instructions for this Bot. They stay with the Bot and do not read ~/.claude/skills.",
         skillInstructionsPlaceholder:
           "Describe the workflow, standards, and output this Bot should follow.",
+        insertDelegationTemplate: "Insert subagent delegation SOP",
+        delegationTemplateBody: `# Subagent delegation SOP
+
+## Choose the path
+- Do quick reads and small isolated edits directly.
+- Act as coordinator for heavy, parallel, multi-file, or cross-provider work.
+- Give one bounded result to each worker and keep integration with the coordinator.
+
+## Delegate
+1. Name the outcome, files or directories, exclusions, and verification checks.
+2. Give each worker an exclusive scope that does not overlap another worker.
+3. Use create_agent to start a worker, send_agent_prompt to assign its task, and subscribe_agent for completion updates.
+4. Run up to 4 workers in parallel. Use fewer when scopes are coupled.
+5. Wait for subscription notices or worker messages; do not poll status. Act on new results while workers run.
+
+## Worker discipline
+- Execute only your assigned slice.
+- Do not start nested subagents unless the coordinator explicitly instructs it.
+- Report files changed, check results, and blockers to the coordinator.
+- Return verification evidence; do not claim checks that did not run.
+
+## Coordinator finish
+- Inspect every worker result, resolve overlapping changes, and run the final checks.
+- Report the integrated result and any remaining risks or unfinished work.`,
         toolGroupsLabel: "Allowed tool groups",
-        toolGroupsHint: "Choose the Paseo tools this Bot may use.",
+        toolGroupsHint:
+          "Choose the Paseo tools this Bot may use. Enabling Orchestration adds coordinator and worker subagent delegation rules.",
         placeholderLabel: "Chat input placeholder",
         placeholderHint: "Shown when this Bot is active in a new chat.",
         placeholderPlaceholder: "Describe what you want this Bot to make",
