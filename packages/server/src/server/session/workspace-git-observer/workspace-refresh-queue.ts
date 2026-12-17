@@ -56,11 +56,19 @@ export function createWorkspaceRefreshQueue<T>(
   async function executeRun(cwd: string, run: ActiveRefreshRun): Promise<void> {
     try {
       const result = await options.refresh(cwd);
+      // Release the active slot before completion callbacks so an immediate follow-up `sync()`
+      // triggered by mid-flight invalidation is not deduplicated against the finished run.
+      if (activeRuns.get(cwd) === run) {
+        activeRuns.delete(cwd);
+      }
       if (disposed || run.cancelled) {
         return;
       }
       await options.onSuccess?.(cwd, result);
     } catch (error) {
+      if (activeRuns.get(cwd) === run) {
+        activeRuns.delete(cwd);
+      }
       if (!disposed && !run.cancelled) {
         options.onError?.(cwd, error);
       }

@@ -115,6 +115,7 @@ interface CoordinatorHarnessOptions {
   oneShotRefreshConcurrency?: number;
   transientRetryDelaysMs?: readonly number[];
   runtimeStore?: ReturnType<typeof createWorkspaceRuntimeStore>;
+  autoStoreRefreshSnapshot?: boolean;
   refreshWorkspaceSnapshot?: (
     cwd: string,
     options?: { force?: boolean },
@@ -208,7 +209,9 @@ function createHarness(options?: CoordinatorHarnessOptions) {
       const snapshot = options?.refreshWorkspaceSnapshot
         ? await options.refreshWorkspaceSnapshot(cwd, refreshOptions)
         : makeSnapshot(cwd);
-      runtimeStore.set(snapshot);
+      if (options?.autoStoreRefreshSnapshot !== false) {
+        runtimeStore.set(snapshot);
+      }
       return snapshot;
     },
     onOneShotSnapshot: async (cwd) => {
@@ -1291,6 +1294,211 @@ describe("createWorkspaceObservationCoordinator", () => {
       expect(unauthAttempts).toBe(1);
       expect(h.runtimeStore.get(outageCwd)?.forge.pullRequest?.number).toBe(901);
       expect(h.coordinator.isObservingForgeCwd(outageCwd)).toBe(true);
+    } finally {
+      h.coordinator.dispose();
+    }
+  });
+
+  test("failed forced exit refresh keeps growing backoff across unrelated reconciles, sibling exits, and Mode 2 PR polls", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW_MS);
+
+    const cwdA = resolve("/repo/exit-backoff-a");
+    const cwdB = resolve("/repo/exit-backoff-b");
+    const openPrPending = makeSnapshot(cwdA, {
+      forge: {
+        pullRequest: {
+          number: 601,
+          url: "https://github.com/acme/repo/pull/601",
+          title: "PR A",
+          state: "open",
+          baseRefName: "main",
+          headRefName: "feat-a",
+          isMerged: false,
+          checksStatus: "pending",
+          checks: [{ name: "ci", status: "pending" }],
+        },
+      },
+    });
+    const openPrPassed = makeSnapshot(cwdA, {
+      forge: {
+        pullRequest: {
+          ...openPrPending.forge.pullRequest!,
+          checksStatus: "success",
+          checks: [{ name: "ci", status: "success" }],
+        },
+      },
+    });
+    const hydratedB = makeSnapshot(cwdB);
+
+    let attemptsA = 0;
+    const handlersByCwd = new Map<string, () => Promise<WorkspaceGitRuntimeSnapshot>>([
+      [
+        cwdA,
+        async () => {
+          attemptsA += 1;
+          if (attemptsA <= 2) {
+            throw new Error("git status timeout");
+          }
+          return openPrPassed;
+        },
+      ],
+      [cwdB, async () => hydratedB],
+    ]);
+
+    const h = createHarness({
+      transientRetryDelaysMs: [30_000, 120_000],
+      descriptors: [makeDescriptor("ws-a", cwdA), makeDescriptor("ws-b", cwdB)],
+      statusByWorkspaceId: new Map<string, WorkspaceObservationStatusSnapshot>([
+        [
+          "ws-a",
+          {
+            status: "running",
+            hasRunningActivity: true,
+            activityAt: isoAt(NOW_MS),
+            updatedAt: isoAt(NOW_MS),
+            lastUserMessageAt: isoAt(NOW_MS),
+          },
+        ],
+        [
+          "ws-b",
+          {
+            status: "running",
+            hasRunningActivity: true,
+            activityAt: isoAt(NOW_MS),
+            updatedAt: isoAt(NOW_MS),
+            lastUserMessageAt: isoAt(NOW_MS),
+          },
+        ],
+      ]),
+      refreshWorkspaceSnapshot: (cwd) =>
+        handlersByCwd.get(cwd)?.() ?? Promise.resolve(makeSnapshot(cwd)),
+    });
+
+    try {
+      await h.coordinator.reconcileNow();
+      h.emitLiveSnapshot(cwdA, openPrPending);
+      h.emitLiveSnapshot(cwdB, hydratedB);
+
+      // Workspace A leaves live watch -> forced exit refresh throws before publishing.
+      h.statusByWorkspaceId.set("ws-a", {
+        status: "attention",
+        hasRunningActivity: false,
+        activityAt: isoAt(NOW_MS),
+        updatedAt: isoAt(NOW_MS),
+        lastUserMessageAt: isoAt(NOW_MS),
+      });
+      await h.coordinator.reconcileNow();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(attemptsA).toBe(1);
+
+      // Unrelated reconcile before 30s must NOT clear backoff or retry workspace A early.
+      await h.coordinator.reconcileNow();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(attemptsA).toBe(1);
+
+      // Workspace B leaving live watch before A's 30s deadline must NOT trigger A early.
+      h.statusByWorkspaceId.set("ws-b", {
+        status: "attention",
+        hasRunningActivity: false,
+        activityAt: isoAt(NOW_MS),
+        updatedAt: isoAt(NOW_MS),
+        lastUserMessageAt: isoAt(NOW_MS),
+      });
+      await h.coordinator.reconcileNow();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(attemptsA).toBe(1);
+
+      // Mode 2 Forge-only poll updating CI checks on A must NOT cancel A's pending Git retry.
+      h.emitLiveSnapshot(cwdA, openPrPassed);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(attemptsA).toBe(1);
+
+      // At +30s, attempt 2 runs (still forced) and throws -> backoff MUST escalate to +120s.
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(attemptsA).toBe(2);
+
+      // At +30s later (total +60s), attempt 3 must NOT have run yet because backoff escalated to 120s.
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(attemptsA).toBe(2);
+
+      // After the remaining 90s (full 120s), attempt 3 runs with `{ force: true }` and succeeds.
+      await vi.advanceTimersByTimeAsync(90_000);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(attemptsA).toBe(3);
+      expect(h.refreshCalls.filter((call) => call.cwd === cwdA)).toEqual([
+        { cwd: cwdA, force: true },
+        { cwd: cwdA, force: true },
+        { cwd: cwdA, force: true },
+      ]);
+    } finally {
+      h.coordinator.dispose();
+    }
+  });
+
+  test("mid-flight invalidation during an initial one-shot read immediately queues a fresh forced read after completion", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW_MS);
+
+    const cwd = resolve("/repo/mid-flight-stale");
+    const firstSnapshot = makeSnapshot(cwd, { git: { currentBranch: "main" } });
+    const finalSnapshot = makeSnapshot(cwd, {
+      git: { currentBranch: "feature-final" },
+      forge: {
+        pullRequest: {
+          number: 702,
+          url: "https://github.com/acme/repo/pull/702",
+          title: "Final PR",
+          state: "open",
+          baseRefName: "main",
+          headRefName: "feature-final",
+          isMerged: false,
+          checksStatus: "success",
+          checks: [{ name: "ci", status: "success" }],
+        },
+      },
+    });
+
+    let resolveFirst!: (snapshot: WorkspaceGitRuntimeSnapshot) => void;
+    let calls = 0;
+    const runtimeStore = createWorkspaceRuntimeStore();
+    const h = createHarness({
+      runtimeStore,
+      autoStoreRefreshSnapshot: false,
+      descriptors: [makeDescriptor("ws-mid", cwd)],
+      refreshWorkspaceSnapshot: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return new Promise<WorkspaceGitRuntimeSnapshot>((res) => {
+            resolveFirst = res;
+          });
+        }
+        runtimeStore.set(finalSnapshot, { clearStale: true });
+        return finalSnapshot;
+      },
+    });
+
+    try {
+      await h.coordinator.reconcileNow();
+      expect(calls).toBe(1);
+
+      // While the first one-shot read is in flight, an external invalidation marks the cwd stale.
+      runtimeStore.markStale(cwd);
+      // Pre-invalidation read finishes without clearing staleness (`clearStale: false`).
+      runtimeStore.set(firstSnapshot, { clearStale: false });
+      resolveFirst(firstSnapshot);
+      await vi.advanceTimersByTimeAsync(10);
+
+      // Coordinator immediately re-runs a forced refresh and picks up the final Git + PR state.
+      expect(calls).toBe(2);
+      expect(h.refreshCalls).toEqual([
+        { cwd, force: false },
+        { cwd, force: true },
+      ]);
+      expect(runtimeStore.get(cwd)?.git.currentBranch).toBe("feature-final");
+      expect(h.coordinator.isObservingForgeCwd(cwd)).toBe(true);
     } finally {
       h.coordinator.dispose();
     }

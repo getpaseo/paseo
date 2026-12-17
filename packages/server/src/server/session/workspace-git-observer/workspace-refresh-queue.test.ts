@@ -2,6 +2,11 @@ import { resolve } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { createWorkspaceRefreshQueue } from "./workspace-refresh-queue.js";
 
+interface RefreshQueueErrorRecord {
+  cwd: string;
+  message: string;
+}
+
 function createDeferred<T>() {
   let resolvePromise!: (value: T) => void;
   let rejectPromise!: (error: unknown) => void;
@@ -105,7 +110,7 @@ describe("createWorkspaceRefreshQueue", () => {
   });
 
   test("continues draining after refresh errors and stops cleanly on clear and dispose", async () => {
-    const errors: Array<{ cwd: string; message: string }> = [];
+    const errors: RefreshQueueErrorRecord[] = [];
     const succeeded: string[] = [];
     const deferredByCwd = new Map<string, ReturnType<typeof createDeferred<string>>>();
 

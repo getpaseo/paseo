@@ -1,4 +1,7 @@
-import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
+import {
+  connectWorkspaceGitToRuntimeStore,
+  createWorkspaceRuntimeStore,
+} from "./workspace-runtime-store/index.js";
 import { isSnapshotHydrated } from "./session/workspace-git-observer/active-workspace-policy.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -3062,10 +3065,7 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
       getPullRequestStatus,
     });
     const runtimeStore = createWorkspaceRuntimeStore();
-    service.onSnapshotUpdated((snapshot, meta) =>
-      runtimeStore.set(snapshot, { clearStale: meta?.refreshed !== false }),
-    );
-    service.onSnapshotInvalidated((cwd) => runtimeStore.markStale(cwd));
+    connectWorkspaceGitToRuntimeStore(service, runtimeStore);
 
     // Hydrate while connected (no PR yet), then disconnect and let orphan target release.
     await service.getSnapshot(REPO_CWD, {
@@ -3142,10 +3142,7 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
       getPullRequestStatus,
     });
     const runtimeStore = createWorkspaceRuntimeStore();
-    service.onSnapshotUpdated((snapshot, meta) =>
-      runtimeStore.set(snapshot, { clearStale: meta?.refreshed !== false }),
-    );
-    service.onSnapshotInvalidated((cwd) => runtimeStore.markStale(cwd));
+    connectWorkspaceGitToRuntimeStore(service, runtimeStore);
 
     // Initial hydration and switch to Mode 2 (Forge-only).
     await service.getSnapshot(REPO_CWD, { includeForge: true, priority: "background" });

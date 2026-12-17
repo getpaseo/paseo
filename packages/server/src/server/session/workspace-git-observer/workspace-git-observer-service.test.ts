@@ -49,6 +49,11 @@ function flushMicrotasks(): Promise<void> {
   return new Promise((done) => setImmediate(done));
 }
 
+interface ObservedSnapshotCallback {
+  cwd: string;
+  branch: string | null;
+}
+
 function buildHarness(opts: { emitCwdRejects?: boolean } = {}) {
   const listeners = new Map<string, WorkspaceGitListener>();
   const forgeListeners = new Map<string, WorkspaceGitListener>();
@@ -57,9 +62,9 @@ function buildHarness(opts: { emitCwdRejects?: boolean } = {}) {
   const forgeRegisterCalls: string[] = [];
   const forgeUnsubscribeCalls: string[] = [];
   const lifecycleEvents: string[] = [];
-  const snapshotCallbacks: Array<{ cwd: string; branch: string | null }> = [];
+  const snapshotCallbacks: ObservedSnapshotCallback[] = [];
   const emitCwdCalls: string[] = [];
-  const statusCalls: Array<{ cwd: string; branch: string | null }> = [];
+  const statusCalls: ObservedSnapshotCallback[] = [];
   const branchChanges: Array<[string, string | null, string | null]> = [];
   const warnCalls: unknown[][] = [];
   const configWatchCalls: string[] = [];

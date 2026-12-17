@@ -16182,6 +16182,18 @@ test("commandMayHaveChangedExternalState matches remote-state commands", () => {
   expect(commandMayHaveChangedExternalState("gh pr edit 123")).toBe(true);
   expect(commandMayHaveChangedExternalState('gh pr comment 123 -b "lgtm"')).toBe(true);
   expect(commandMayHaveChangedExternalState("gh pr review 123 -a")).toBe(true);
+  // GitLab MR operations
+  expect(commandMayHaveChangedExternalState("glab mr create --fill")).toBe(true);
+  expect(commandMayHaveChangedExternalState("glab mr update 42 --title foo")).toBe(true);
+  expect(commandMayHaveChangedExternalState("glab mr note 42 -m lgtm")).toBe(true);
+  expect(commandMayHaveChangedExternalState("glab mr approve 42")).toBe(true);
+  expect(commandMayHaveChangedExternalState("glab mr merge 42")).toBe(true);
+  expect(commandMayHaveChangedExternalState("glab mr close 42")).toBe(true);
+  // Gitea / Forgejo PR operations
+  expect(commandMayHaveChangedExternalState("tea pr create")).toBe(true);
+  expect(commandMayHaveChangedExternalState("tea pr merge 7")).toBe(true);
+  expect(commandMayHaveChangedExternalState("fj pr create")).toBe(true);
+  expect(commandMayHaveChangedExternalState("fj pr close 7")).toBe(true);
   // Git remote operations (local refs unchanged)
   expect(commandMayHaveChangedExternalState("git push origin main")).toBe(true);
   expect(commandMayHaveChangedExternalState("git fetch origin")).toBe(true);
@@ -16196,9 +16208,13 @@ test("commandMayHaveChangedExternalState ignores local or read-only commands", (
   expect(commandMayHaveChangedExternalState("git reset --hard HEAD~1")).toBe(false);
   // git pull includes a merge/rebase that changes local refs → watchers catch it
   expect(commandMayHaveChangedExternalState("git pull origin main")).toBe(false);
-  // Read-only gh commands
+  // Read-only forge commands
   expect(commandMayHaveChangedExternalState("gh pr view 123")).toBe(false);
   expect(commandMayHaveChangedExternalState("gh pr list")).toBe(false);
+  expect(commandMayHaveChangedExternalState("glab mr view 42")).toBe(false);
+  expect(commandMayHaveChangedExternalState("glab mr list")).toBe(false);
+  expect(commandMayHaveChangedExternalState("tea pr list")).toBe(false);
+  expect(commandMayHaveChangedExternalState("fj pr view 7")).toBe(false);
   expect(commandMayHaveChangedExternalState("gh auth status")).toBe(false);
   expect(commandMayHaveChangedExternalState("gh repo view")).toBe(false);
   // Miscellaneous local commands

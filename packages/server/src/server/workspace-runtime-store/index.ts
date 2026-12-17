@@ -1,9 +1,17 @@
 import { resolve } from "node:path";
-import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
+import type {
+  WorkspaceGitRuntimeSnapshot,
+  WorkspaceGitService,
+  WorkspaceGitSubscription,
+} from "../workspace-git-service.js";
+
+export interface WorkspaceRuntimeStoreSetOptions {
+  clearStale: boolean;
+}
 
 export interface WorkspaceRuntimeStore {
   get(cwd: string): WorkspaceGitRuntimeSnapshot | null;
-  set(snapshot: WorkspaceGitRuntimeSnapshot, options?: { clearStale?: boolean }): void;
+  set(snapshot: WorkspaceGitRuntimeSnapshot, options?: WorkspaceRuntimeStoreSetOptions): void;
   /**
    * Marks the cached snapshot for `cwd` as stale so the next observing session re-hydrates it
    * without erasing the last-known branch/PR shown in the sidebar while re-fetching.
@@ -11,6 +19,29 @@ export interface WorkspaceRuntimeStore {
   markStale(cwd: string): void;
   isStale(cwd: string): boolean;
   remove(cwd: string): void;
+}
+
+/**
+ * Single wiring between `WorkspaceGitService` snapshot/invalidation events and
+ * `WorkspaceRuntimeStore` so Forge-only polls and invalidated in-flight reads never
+ * prematurely clear staleness.
+ */
+export function connectWorkspaceGitToRuntimeStore(
+  workspaceGitService: Pick<WorkspaceGitService, "onSnapshotUpdated" | "onSnapshotInvalidated">,
+  store: WorkspaceRuntimeStore,
+): WorkspaceGitSubscription {
+  const updatedSub = workspaceGitService.onSnapshotUpdated((snapshot, meta) => {
+    store.set(snapshot, { clearStale: meta.refreshed });
+  });
+  const invalidatedSub = workspaceGitService.onSnapshotInvalidated((cwd) => {
+    store.markStale(cwd);
+  });
+  return {
+    unsubscribe() {
+      updatedSub.unsubscribe();
+      invalidatedSub.unsubscribe();
+    },
+  };
 }
 
 export function createWorkspaceRuntimeStore(): WorkspaceRuntimeStore {

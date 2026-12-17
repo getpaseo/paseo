@@ -404,13 +404,15 @@ export interface WorkspaceGitServiceMetrics {
   fileObserver: FileObserverDiagnostics;
 }
 
+export interface WorkspaceGitSnapshotUpdateMeta {
+  /** False when only Forge metadata updated, Git/Forge weren't both loaded, or the refresh was invalidated mid-flight. */
+  refreshed: boolean;
+}
+
 export type WorkspaceGitListener = (snapshot: WorkspaceGitRuntimeSnapshot) => void;
 export type WorkspaceGitSnapshotUpdatedListener = (
   snapshot: WorkspaceGitRuntimeSnapshot,
-  meta?: {
-    /** False when only Forge metadata updated, Git/Forge wasn't both loaded, or the refresh was invalidated mid-flight. */
-    refreshed?: boolean;
-  },
+  meta: WorkspaceGitSnapshotUpdateMeta,
 ) => void;
 
 export interface WorkspaceGitSubscription {
@@ -734,6 +736,11 @@ class WorkspaceGitWatcherSubscriptionTimeoutError extends Error {
     );
     this.name = "WorkspaceGitWatcherSubscriptionTimeoutError";
   }
+}
+
+interface RememberSnapshotOptions {
+  forceEmit?: boolean;
+  partial?: boolean;
 }
 
 interface WorkspaceGitTarget {
@@ -1313,19 +1320,19 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (request.force || target.folderMissing) {
       return null;
     }
-    const canServeUnwatchedSnapshot =
-      target.latestSnapshot !== null && !this.hasLiveGitSnapshot(target);
+    const latestSnapshot = target.latestSnapshot;
     if (
-      canServeUnwatchedSnapshot &&
+      latestSnapshot !== null &&
+      !this.hasLiveGitSnapshot(target) &&
       this.snapshotSatisfiesForgeRequirement(
-        target.latestSnapshot!,
+        latestSnapshot,
         target.latestForgeLoadedAtMs !== null,
         request,
       )
     ) {
-      return target.latestSnapshot;
+      return latestSnapshot;
     }
-    if (!target.latestSnapshot) {
+    if (latestSnapshot === null) {
       const retained = this.retainedSnapshots.get(cwd);
       if (
         retained &&
@@ -1992,10 +1999,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target.latestSnapshot = retained.snapshot;
     target.latestFingerprint = JSON.stringify(retained.snapshot);
     target.retainedPullRequestLookupTarget = retained.pullRequestLookupTarget;
-    target.latestForgeLoadedAtMs =
-      retained.forgeLoaded && snapshotHasLoadedForge(retained.snapshot)
-        ? this.deps.now().getTime()
-        : null;
+    if (retained.forgeLoaded && snapshotHasLoadedForge(retained.snapshot)) {
+      target.latestForgeLoadedAtMs = this.deps.now().getTime();
+    } else {
+      target.latestForgeLoadedAtMs = null;
+    }
     target.latestGitLoadedAtMs = null;
     target.retainedSnapshot = null;
     this.retainedSnapshots.delete(target.cwd);
@@ -4661,7 +4669,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       ) {
         this.rememberSnapshot(target, target.latestSnapshot, {
           forceEmit: true,
-          refreshed: false,
+          partial: true,
         });
       }
       try {
@@ -5039,7 +5047,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (forgeWebChanged || needsForgeId) {
       this.rememberSnapshot(target, this.combineSnapshot(target), {
         forceEmit: false,
-        refreshed: false,
+        partial: true,
       });
     }
     this.queueForgeWebReferenceLookupIfDue(target);
@@ -5123,25 +5131,28 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     // self-managed GitLab hosts correctly instead of falling back to "github".
     // Preserve the last known PR across transient lookup errors on the same remote
     // so a temporary CLI timeout does not erase a known open PR or stop Forge polling.
-    const shouldPreservePreviousPullRequest =
+    const previousForge = target.latestForge;
+    const preservePreviousPullRequest =
       forgeSnapshot.error !== null &&
       forgeSnapshot.pullRequest === null &&
       !remoteChangedSinceLastForge &&
-      target.latestForge?.forge === resolution.forge;
-    const pullRequest = shouldPreservePreviousPullRequest
-      ? target.latestForge!.pullRequest
+      previousForge !== null &&
+      previousForge.forge === resolution.forge;
+    const pullRequest = preservePreviousPullRequest
+      ? previousForge.pullRequest
       : forgeSnapshot.pullRequest;
     target.latestForge = { ...forgeSnapshot, pullRequest, forge: resolution.forge };
     // Publish the host with the snapshot; the parent lookup finishes in the background. Read the
     // previous entry after the wait: a lookup for the old entry may have completed meanwhile.
+    const loadedAtMs = this.deps.now().getTime();
     target.latestForgeWeb = forgeWebForResolution({
       remoteUrl,
       resolution,
       previous: target.latestForgeWeb,
-      nowMs: this.deps.now().getTime(),
+      nowMs: loadedAtMs,
     });
     const forgeSucceeded = forgeSnapshot.error === null && forgeSnapshot.authState !== "error";
-    target.latestForgeLoadedAtMs = forgeSucceeded ? this.deps.now().getTime() : null;
+    target.latestForgeLoadedAtMs = forgeSucceeded ? loadedAtMs : null;
     this.queueForgeWebReferenceLookup(target);
   }
 
@@ -5280,7 +5291,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.latestForgeWeb = next;
       this.rememberSnapshot(target, this.combineSnapshot(target), {
         forceEmit: false,
-        refreshed: false,
+        partial: true,
       });
     } finally {
       if (target.forgeWebLookupEntry === entry) {
@@ -5323,7 +5334,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private rememberSnapshot(
     target: WorkspaceGitTarget,
     snapshot: WorkspaceGitRuntimeSnapshot,
-    options?: { forceEmit?: boolean; refreshed?: boolean },
+    options?: RememberSnapshotOptions,
   ): void {
     if (target.folderMissing) {
       return;
@@ -5332,17 +5343,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       this.retainSnapshot(target, snapshot);
       return;
     }
+    const explicitlyPartial = options?.partial === true;
     const invalidatedInFlight =
       target.refreshState.status === "in-flight" && target.refreshState.invalidated === true;
     if (invalidatedInFlight) {
       target.latestGitLoadedAtMs = null;
       target.latestForgeLoadedAtMs = null;
     }
-    const refreshed =
-      options?.refreshed !== false &&
-      !invalidatedInFlight &&
-      target.latestGitLoadedAtMs !== null &&
-      target.latestForgeLoadedAtMs !== null;
+    const gitAndForgeLoaded =
+      target.latestGitLoadedAtMs !== null && target.latestForgeLoadedAtMs !== null;
+    const refreshed = !explicitlyPartial && !invalidatedInFlight && gitAndForgeLoaded;
     target.latestSnapshot = snapshot;
     target.retainedSnapshot = null;
     this.retainedSnapshots.delete(target.cwd);
@@ -5989,11 +5999,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
 
-    if (this.releaseGraceMs <= 0 || !this.isWorkspaceObservationEstablished(target)) {
-      this.removeWorkspaceTarget(target);
-      return;
-    }
-    this.armWorkspaceReleaseTimer(target);
+    this.releaseTargetIfUnobserved(target);
   }
 
   private removeForgeListener(cwd: string, listener: WorkspaceGitListener): void {
@@ -6007,6 +6013,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
 
+    this.releaseTargetIfUnobserved(target);
+  }
+
+  private releaseTargetIfUnobserved(target: WorkspaceGitTarget): void {
     if (this.releaseGraceMs <= 0 || !this.isWorkspaceObservationEstablished(target)) {
       this.removeWorkspaceTarget(target);
       return;
