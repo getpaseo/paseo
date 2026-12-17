@@ -1,8 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
-import { getDesktopLaunchArgs } from "./desktop-launch-args.js";
-
-const OPEN_PROJECT_FLAG = "--open-project";
+import { getRawLaunchArgs } from "./desktop-launch-args.js";
 
 function isExistingDirectoryAbsolutePath(candidate: string): boolean {
   if (!path.isAbsolute(candidate) || !existsSync(candidate)) {
@@ -16,11 +14,19 @@ function isExistingDirectoryAbsolutePath(candidate: string): boolean {
   }
 }
 
+/**
+ * A project launch is switches followed by one trailing existing absolute directory
+ * (`--open-project <dir>` included). Anything else belongs to the CLI.
+ */
 export function parseOpenProjectPathFromArgv(input: {
   argv: string[];
   isDefaultApp: boolean;
 }): string | null {
-  const [firstArg, secondArg] = getDesktopLaunchArgs(input);
-  const projectPath = firstArg === OPEN_PROJECT_FLAG ? secondArg : firstArg;
-  return projectPath && isExistingDirectoryAbsolutePath(projectPath) ? projectPath : null;
+  const args = getRawLaunchArgs(input);
+  const projectPath = args.at(-1);
+  const switches = args.slice(0, -1);
+  if (!projectPath || !switches.every((arg) => arg.startsWith("-"))) {
+    return null;
+  }
+  return isExistingDirectoryAbsolutePath(projectPath) ? projectPath : null;
 }

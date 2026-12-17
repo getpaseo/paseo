@@ -24,9 +24,18 @@ function skipElectronSwitches(args: string[], start: number): number {
   return index;
 }
 
+// Everything after the executable (and, for the development app, its entrypoint).
+export function getRawLaunchArgs(input: { argv: string[]; isDefaultApp: boolean }): string[] {
+  if (!input.isDefaultApp) {
+    return input.argv.slice(1);
+  }
+  // Electron retains switches before the development entrypoint; the entrypoint is the first non-switch argument.
+  const entrypoint = input.argv.findIndex((arg, index) => index > 0 && !arg.startsWith("-"));
+  return entrypoint === -1 ? [] : input.argv.slice(entrypoint + 1);
+}
+
 export function getDesktopLaunchArgs(input: { argv: string[]; isDefaultApp: boolean }): string[] {
-  const firstArg = skipElectronSwitches(input.argv, 1);
-  // Electron retains switches before the development entrypoint. Wrappers can also add them after it.
-  const start = input.isDefaultApp ? skipElectronSwitches(input.argv, firstArg + 1) : firstArg;
-  return input.argv.slice(start);
+  const args = getRawLaunchArgs(input);
+  // Wrappers can add Electron switches after the entrypoint.
+  return args.slice(skipElectronSwitches(args, 0));
 }
