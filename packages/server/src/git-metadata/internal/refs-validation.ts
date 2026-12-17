@@ -1,6 +1,7 @@
 import type { BoundedLruCache } from "./scoped-cache.js";
 import type { ConfigSignatureScope, ConfigSigner } from "./config-signature.js";
 import type { GitConfigSnapshot } from "./config-snapshot.js";
+import { getRacyAnchorMs, matchOrUpgradeAnchoredStamp } from "./file-stamp.js";
 import type { ValidatedGitDirs } from "./git-dir-layout.js";
 import type { RefsSignatureResult, RefsSigner } from "./refs-signature.js";
 import type { RepoRefsSnapshot } from "./refs-snapshot.js";
@@ -110,24 +111,15 @@ export async function matchStampedRefsEntry(input: {
     return null;
   }
 
-  let matched = entry.validation.stamp === sig.stamp;
-  let updatedValidation = entry.validation;
-  if (!matched && entry.validation.hasRacyHash) {
-    const anchoredSig = await refsSigner.computeSignature(dirs, {
-      racyAnchorMs: entry.validation.stampedAtMs,
-    });
-    if (anchoredSig.kind === "signed" && anchoredSig.stamp === entry.validation.stamp) {
-      matched = true;
-      updatedValidation = {
-        kind: "stamp",
-        stamp: sig.stamp,
-        stampedAtMs: sig.stampedAtMs,
-        hasRacyHash: sig.hasRacyHash,
-      };
-    }
-  }
-
-  if (!matched) {
+  const match = await matchOrUpgradeAnchoredStamp({
+    cached: entry.validation,
+    current: sig,
+    restampAtAnchor: async (racyAnchorMs) => {
+      const anchored = await refsSigner.computeSignature(dirs, { racyAnchorMs });
+      return anchored.kind === "signed" ? anchored : null;
+    },
+  });
+  if (!match.matched) {
     entries.delete(cacheKey);
     return null;
   }
@@ -141,8 +133,9 @@ export async function matchStampedRefsEntry(input: {
     return null;
   }
 
+  const nextValidation: RefsValidation = { kind: "stamp", ...match.stamp };
   const nextEntry =
-    updatedValidation === entry.validation ? entry : { ...entry, validation: updatedValidation };
+    match.stamp === entry.validation ? entry : { ...entry, validation: nextValidation };
   entries.touch(cacheKey, nextEntry);
   return nextEntry.snapshot;
 }
@@ -210,9 +203,10 @@ export async function storeValidatedRefsEntry(input: {
   }
 
   if (beforeSig !== null && beforeSig.kind === "signed") {
+    const racyAnchorMs = getRacyAnchorMs(beforeSig);
     const afterSig = await refsSigner.computeSignature(
       dirs,
-      beforeSig.hasRacyHash ? { racyAnchorMs: beforeSig.stampedAtMs } : undefined,
+      racyAnchorMs !== undefined ? { racyAnchorMs } : undefined,
     );
     if (
       afterSig.kind === "signed" &&

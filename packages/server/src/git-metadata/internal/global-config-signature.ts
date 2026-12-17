@@ -11,9 +11,6 @@ const MAX_INCLUDE_CACHE_ENTRIES = 64;
 const MAX_INCLUDE_DEPTH = 16;
 const MAX_CONFIG_FILE_BYTES = 4 * 1024 * 1024; // 4 MiB cap for static include discovery
 
-export type { ParsedConfigIncludes };
-export { parseIncludedConfigMetadata };
-
 interface CachedParsedIncludes extends ParsedConfigIncludes {
   readonly fileStamp: string;
 }

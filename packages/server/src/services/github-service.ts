@@ -1292,15 +1292,19 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     return request;
   }
 
-  async function readOriginRemoteUrl(cwd: string, force = false): Promise<string | null> {
-    const dirs = await metadataReader.readTopology(cwd, {
+  async function readOriginRemoteUrl(input: {
+    readonly cwd: string;
+    readonly force?: boolean;
+  }): Promise<string | null> {
+    const force = input.force === true;
+    const dirs = await metadataReader.readTopology(input.cwd, {
       runGit: runGitHubOriginUrlWithTimeout,
       force,
     });
     if (!dirs) {
       return null;
     }
-    const config = await metadataReader.readConfig(cwd, dirs, {
+    const config = await metadataReader.readConfig(input.cwd, dirs, {
       runGit: runGitHubOriginUrlWithTimeout,
       force,
     });
@@ -1313,7 +1317,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       return cachedUrl.promise;
     }
     const entry: CachedCwdResolution = {
-      promise: readOriginRemoteUrl(cwd).then((remoteUrl) => {
+      promise: readOriginRemoteUrl({ cwd }).then((remoteUrl) => {
         if (originRemoteUrlByCwd.get(cwd) === entry) {
           entry.resolved = { value: remoteUrl };
           if (remoteUrl === null) {
@@ -1444,7 +1448,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     if (options.resolveOriginRepository) {
       return options.resolveOriginRepository(cwd);
     }
-    const remoteUrl = await readOriginRemoteUrl(cwd, true);
+    const remoteUrl = await readOriginRemoteUrl({ cwd, force: true });
     return remoteUrl ? parseOriginRepositoryFromRemoteUrl(remoteUrl) : null;
   }
 

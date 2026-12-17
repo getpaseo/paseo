@@ -9,7 +9,13 @@ import {
 } from "../../utils/managed-workspace.js";
 import { areEquivalentPaths, isRealpathInsideRootAsync } from "../../utils/path.js";
 import type { RunGitCommand } from "../../utils/run-git-command.js";
-import { stampFile, withBracketedStamp, type FileStampResult } from "./file-stamp.js";
+import {
+  getRacyAnchorMs,
+  matchOrUpgradeAnchoredStamp,
+  stampFile,
+  withBracketedStamp,
+  type FileStampResult,
+} from "./file-stamp.js";
 import { resolveGitDirsFromAncestors, type ValidatedGitDirs } from "./git-dir-layout.js";
 import type { GlobalConfigSigner } from "./global-config-signature.js";
 import { hasRelocatingGitRefEnv } from "./head-reader.js";
@@ -421,7 +427,7 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
       const result = await computeTopologyStamp(
         normalizedCwd,
         preDirs,
-        beforeStampResult?.hasRacyHash ? beforeStampResult.stampedAtMs : undefined,
+        getRacyAnchorMs(beforeStampResult),
       );
       if (beforeStampResult === null) {
         beforeStampResult = result;
@@ -479,19 +485,15 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
     cached: CachedTopologyEntry,
   ): Promise<ValidatedGitDirs | null> => {
     const current = await computeTopologyStamp(normalizedCwd, cached.dirs);
-    if (current !== null && current.stamp === cached.stamp) {
-      touchEntry(normalizedCwd, cached);
-      return cached.dirs;
-    }
-    if (current !== null && cached.hasRacyHash) {
-      const anchored = await computeTopologyStamp(normalizedCwd, cached.dirs, cached.stampedAtMs);
-      if (anchored !== null && anchored.stamp === cached.stamp) {
-        touchEntry(normalizedCwd, {
-          ...cached,
-          stamp: current.stamp,
-          stampedAtMs: current.stampedAtMs,
-          hasRacyHash: current.hasRacyHash,
-        });
+    if (current !== null) {
+      const match = await matchOrUpgradeAnchoredStamp({
+        cached,
+        current,
+        restampAtAnchor: (racyAnchorMs) =>
+          computeTopologyStamp(normalizedCwd, cached.dirs, racyAnchorMs),
+      });
+      if (match.matched) {
+        touchEntry(normalizedCwd, { ...cached, ...match.stamp });
         return cached.dirs;
       }
     }

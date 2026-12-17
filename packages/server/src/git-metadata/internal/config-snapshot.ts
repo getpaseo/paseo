@@ -121,11 +121,16 @@ export interface ParsedGitConfigWithOrigin {
   readonly hasUnsupportedInclude: boolean;
 }
 
+interface RecordedConfigEntry {
+  readonly canonicalKey: string;
+  readonly value: string | null;
+}
+
 function recordConfigEntry(
   entry: string,
   values: Map<string, string | null>,
   remotes: Set<string>,
-): { readonly canonicalKey: string; readonly value: string | null } {
+): RecordedConfigEntry {
   const newlineIndex = entry.indexOf("\n");
   const rawKey = newlineIndex === -1 ? entry : entry.slice(0, newlineIndex);
   const rawValue = newlineIndex === -1 ? null : entry.slice(newlineIndex + 1);

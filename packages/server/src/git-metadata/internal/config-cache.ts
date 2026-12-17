@@ -12,6 +12,7 @@ import {
   type GitConfigSnapshot,
   readGitConfigListWithOrigin,
 } from "./config-snapshot.js";
+import { getRacyAnchorMs, matchOrUpgradeAnchoredStamp } from "./file-stamp.js";
 import type { ValidatedGitDirs } from "./git-dir-layout.js";
 import { hasUnsignableGitConfigEnv, resolveGitHomeDirectories } from "./global-config-signature.js";
 import {
@@ -106,31 +107,18 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
     };
   }): Promise<GitConfigSnapshot | null> => {
     const { key, entry, dirs, currentSig, computeOptions } = input;
-    if (entry.stamp === currentSig.stamp) {
-      entries.touch(key, entry);
-      return entry.snapshot;
-    }
-    if (!entry.hasRacyHash) {
+    const match = await matchOrUpgradeAnchoredStamp({
+      cached: entry,
+      current: currentSig,
+      restampAtAnchor: (racyAnchorMs) =>
+        options.configSigner.computeSignature(dirs, { ...computeOptions, racyAnchorMs }),
+    });
+    if (!match.matched) {
       entries.delete(key);
       return null;
     }
-    const anchoredSig = await options.configSigner.computeSignature(dirs, {
-      ...computeOptions,
-      racyAnchorMs: entry.stampedAtMs,
-    });
-    if (anchoredSig !== null && anchoredSig.stamp === entry.stamp) {
-      // Content hash matched at the earlier racy anchor; upgrade to the aged stamp so
-      // future reads no longer need racy hashing.
-      entries.touch(key, {
-        ...entry,
-        stamp: currentSig.stamp,
-        stampedAtMs: currentSig.stampedAtMs,
-        hasRacyHash: currentSig.hasRacyHash,
-      });
-      return entry.snapshot;
-    }
-    entries.delete(key);
-    return null;
+    entries.touch(key, { ...entry, ...match.stamp });
+    return entry.snapshot;
   };
 
   const tryMatchCachedEntry = async (input: {
@@ -247,7 +235,7 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
     const afterSig = await options.configSigner.computeSignature(dirs, {
       requireWorktreeScope: !canShareAcrossWorktrees,
       forceOnBranchHead: parsed.hasOnBranchInclude,
-      ...(beforeSig.hasRacyHash ? { racyAnchorMs: beforeSig.stampedAtMs } : {}),
+      racyAnchorMs: getRacyAnchorMs(beforeSig),
     });
     if (
       afterSig === null ||

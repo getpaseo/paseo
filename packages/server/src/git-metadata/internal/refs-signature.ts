@@ -164,12 +164,15 @@ interface OptionalMetadataFileStamp {
   readonly racyHashed: boolean;
 }
 
-async function stampOptionalMetadataFile(
-  filePath: string,
-  now: () => number,
-  racyAnchorMs: number | undefined,
-): Promise<OptionalMetadataFileStamp | null> {
-  const stamped = await stampFile(filePath, { now, racyAnchorMs });
+async function stampOptionalMetadataFile(input: {
+  readonly filePath: string;
+  readonly now: () => number;
+  readonly racyAnchorMs: number | undefined;
+}): Promise<OptionalMetadataFileStamp | null> {
+  const stamped = await stampFile(input.filePath, {
+    now: input.now,
+    racyAnchorMs: input.racyAnchorMs,
+  });
   if (stamped.kind === "file") {
     return { stamp: stamped.stamp, racyHashed: stamped.racyHashed };
   }
@@ -188,28 +191,45 @@ interface RepoMetadataFileStamps {
   readonly hasRacyHash: boolean;
 }
 
-async function stampRepoRefsMetadataFiles(
-  dirs: ValidatedGitDirs,
-  now: () => number,
-  racyAnchorMs: number | undefined,
-): Promise<
+async function stampRepoRefsMetadataFiles(input: {
+  readonly dirs: ValidatedGitDirs;
+  readonly now: () => number;
+  readonly racyAnchorMs: number | undefined;
+}): Promise<
   | { readonly kind: "ok"; readonly stamps: RepoMetadataFileStamps }
   | { readonly kind: "unsignable"; readonly hasWorktreeReftable: boolean }
 > {
+  const { dirs, now, racyAnchorMs } = input;
   const [hasLegacyRemotes, packedRefs, commonReftable, worktreeReftable, shallow, grafts] =
     await Promise.all([
       hasLegacyGitRemotesDir(dirs.commonDir),
-      stampOptionalMetadataFile(join(dirs.commonDir, "packed-refs"), now, racyAnchorMs),
-      stampOptionalMetadataFile(join(dirs.commonDir, "reftable", "tables.list"), now, racyAnchorMs),
+      stampOptionalMetadataFile({
+        filePath: join(dirs.commonDir, "packed-refs"),
+        now,
+        racyAnchorMs,
+      }),
+      stampOptionalMetadataFile({
+        filePath: join(dirs.commonDir, "reftable", "tables.list"),
+        now,
+        racyAnchorMs,
+      }),
       areEquivalentPaths(dirs.gitDir, dirs.commonDir)
         ? Promise.resolve<OptionalMetadataFileStamp>({ stamp: "missing", racyHashed: false })
-        : stampOptionalMetadataFile(
-            join(dirs.gitDir, "reftable", "tables.list"),
+        : stampOptionalMetadataFile({
+            filePath: join(dirs.gitDir, "reftable", "tables.list"),
             now,
             racyAnchorMs,
-          ),
-      stampOptionalMetadataFile(join(dirs.commonDir, "shallow"), now, racyAnchorMs),
-      stampOptionalMetadataFile(join(dirs.commonDir, "info", "grafts"), now, racyAnchorMs),
+          }),
+      stampOptionalMetadataFile({
+        filePath: join(dirs.commonDir, "shallow"),
+        now,
+        racyAnchorMs,
+      }),
+      stampOptionalMetadataFile({
+        filePath: join(dirs.commonDir, "info", "grafts"),
+        now,
+        racyAnchorMs,
+      }),
     ]);
 
   const hasWorktreeReftable = worktreeReftable !== null && worktreeReftable.stamp !== "missing";
@@ -265,7 +285,7 @@ export function createRefsSigner(options: RefsSignerOptions): RefsSigner {
         return { kind: "unsigned", reason: "other", scope: "worktree" };
       }
 
-      const metadataResult = await stampRepoRefsMetadataFiles(dirs, now, racyAnchorMs);
+      const metadataResult = await stampRepoRefsMetadataFiles({ dirs, now, racyAnchorMs });
       if (metadataResult.kind === "unsignable") {
         const scope: ConfigSignatureScope =
           configSig.scope === "worktree" || metadataResult.hasWorktreeReftable

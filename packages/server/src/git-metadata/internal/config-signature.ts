@@ -194,20 +194,19 @@ export async function hasWorktreeScopedConfigInput(
   return false;
 }
 
+interface ConfigTreeFlags {
+  readonly hasConditionalInclude: boolean;
+  readonly hasOnBranch: boolean;
+  readonly hasRacyHash: boolean;
+}
+
 interface MutableConfigFlags {
   hasConditionalInclude: boolean;
   hasOnBranchInclude: boolean;
   hasRacyHash: boolean;
 }
 
-function mergeConfigTreeFlags(
-  target: MutableConfigFlags,
-  addition: {
-    readonly hasConditionalInclude: boolean;
-    readonly hasOnBranch: boolean;
-    readonly hasRacyHash: boolean;
-  },
-): void {
+function mergeConfigTreeFlags(target: MutableConfigFlags, addition: ConfigTreeFlags): void {
   target.hasConditionalInclude ||= addition.hasConditionalInclude;
   target.hasOnBranchInclude ||= addition.hasOnBranch;
   target.hasRacyHash ||= addition.hasRacyHash;
@@ -236,11 +235,7 @@ export function createConfigSigner(options: ConfigSignerOptions): ConfigSigner {
     readonly visited: Set<string>;
     readonly entries: string[];
     readonly racyAnchorMs?: number;
-  }): Promise<{
-    readonly hasConditionalInclude: boolean;
-    readonly hasOnBranch: boolean;
-    readonly hasRacyHash: boolean;
-  } | null> => {
+  }): Promise<ConfigTreeFlags | null> => {
     if (!input.worktreeConfigPresent) {
       const wtKey = normalizeConfigPathKey(input.worktreeConfigPath);
       input.visited.add(wtKey);
@@ -270,11 +265,7 @@ export function createConfigSigner(options: ConfigSignerOptions): ConfigSigner {
     readonly visited: Set<string>;
     readonly entries: string[];
     readonly racyAnchorMs?: number;
-  }): Promise<{
-    readonly hasConditionalInclude: boolean;
-    readonly hasOnBranch: boolean;
-    readonly hasRacyHash: boolean;
-  } | null> => {
+  }): Promise<ConfigTreeFlags | null> => {
     if (!input.paths || input.paths.length === 0) {
       return { hasConditionalInclude: false, hasOnBranch: false, hasRacyHash: false };
     }
