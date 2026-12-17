@@ -171,6 +171,18 @@ describe("soft-steer policy helpers", () => {
     expect(resolveMaxQueueWaitMs({ deliveryClass: 2, maxQueueWaitMs: 300_000 })).toBe(300_000);
     expect(resolveMaxQueueWaitMs({ maxQueueWaitMs: null })).toBeNull();
     expect(resolveMaxQueueWaitMs({})).toBeUndefined();
+    // Class 0 immediate steer stays local-only: paired cross-host peers floor at Class 1 (120s).
+    expect(resolveMaxQueueWaitMs({ deliveryClass: 0, hasRemoteServerId: true })).toBe(120_000);
+    expect(resolveMaxQueueWaitMs({ maxQueueWaitMs: 0, hasRemoteServerId: true })).toBe(120_000);
+    expect(
+      resolveMaxQueueWaitMs({ deliveryClass: 3, maxQueueWaitMs: 45_000, hasRemoteServerId: true }),
+    ).toBe(120_000);
+    expect(
+      resolveMaxQueueWaitMs({ deliveryClass: 3, maxQueueWaitMs: 300_000, hasRemoteServerId: true }),
+    ).toBe(300_000);
+    expect(
+      resolveMaxQueueWaitMs({ deliveryClass: 0, maxQueueWaitMs: null, hasRemoteServerId: true }),
+    ).toBeNull();
   });
 
   test("computes steerEligibleAt for eligible local and paired-host classes (defaulting omitted class to 600s)", () => {
@@ -469,7 +481,7 @@ describe("4-class cooperative tool-boundary soft-steer scheduler", () => {
     await h.delivery.close();
   });
 
-  test("paired-daemon cross-host peer messages soft-steer by class while cloud/nats/holepunch/github remain queue-only", async () => {
+  test("paired-daemon cross-host peer messages cap at Class 1 (120s floor, Class 0 stays local-only) while cloud/nats/holepunch/github remain queue-only", async () => {
     const h = createHarness({
       running: true,
       canSteer: true,
@@ -479,14 +491,19 @@ describe("4-class cooperative tool-boundary soft-steer scheduler", () => {
       recipientId: "lead",
       messageId: "remote-c0",
       source: { kind: "agent-message", agentId: "shared-id", serverId: "srv_peer_host" },
-      text: "Cross-host urgent",
+      text: "Cross-host Class 0 capped at 120s",
       activeTurnBehavior: "queue",
       deliveryClass: 0,
     });
-    await h.flushMicrotasks();
-    expect(h.dispatches).toHaveLength(1);
-    expect(h.dispatches[0]).toMatchObject({ messageIds: ["remote-c0"], steerOnly: true });
-
+    await h.delivery.enqueue({
+      recipientId: "lead",
+      messageId: "remote-c3-floor",
+      source: { kind: "agent-message", agentId: "w-remote", serverId: "srv_peer_host" },
+      text: "Cross-host <120s override floored at 120s",
+      activeTurnBehavior: "queue",
+      deliveryClass: 3,
+      maxQueueWaitMs: 45_000,
+    });
     await h.delivery.enqueue({
       recipientId: "lead",
       messageId: "remote-c3",
@@ -506,7 +523,17 @@ describe("4-class cooperative tool-boundary soft-steer scheduler", () => {
         originTransport: transport,
       });
     }
-    await h.advance(599_000);
+    await h.flushMicrotasks();
+    expect(h.dispatches).toEqual([]);
+    await h.advance(119_000);
+    expect(h.dispatches).toEqual([]);
+    await h.advance(1000);
+    expect(h.dispatches).toHaveLength(1);
+    expect(h.dispatches[0]).toMatchObject({
+      messageIds: ["remote-c0", "remote-c3-floor"],
+      steerOnly: true,
+    });
+    await h.advance(479_000);
     expect(h.dispatches).toHaveLength(1);
     await h.advance(1000);
     expect(h.dispatches).toHaveLength(2);

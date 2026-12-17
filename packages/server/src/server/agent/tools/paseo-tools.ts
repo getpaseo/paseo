@@ -1570,7 +1570,7 @@ function createToolCatalog(
     prompt: z.string(),
     sessionMode: z.string().optional().describe("Optional mode to set before running the prompt."),
     deliveryClass: AgentMessageDeliveryClassSchema.optional().describe(
-      "Optional 4-class cooperative tool-boundary soft-steer policy class (0: 0s control/safety, 1: 120s blocking peer, 2: 240-300s async completion, 3: 600s default/low-priority).",
+      "Optional 4-class cooperative tool-boundary soft-steer policy class (0: 0s local-only control/safety, 1: 120s blocking peer / paired cross-host minimum, 2: 240-300s async completion, 3: 600s default/low-priority).",
     ),
     maxQueueWaitMs: z
       .number()
@@ -1579,7 +1579,7 @@ function createToolCatalog(
       .nullable()
       .optional()
       .describe(
-        "Optional soft-steer age threshold in ms (null disables soft-steer promotion; overrides class default for classes 0-3).",
+        "Optional soft-steer age threshold in ms (null disables soft-steer promotion; overrides class default for classes 0-3, floored at 120000ms for paired cross-host peers).",
       ),
     originTransport: AgentMessageOriginTransportSchema.optional().describe(
       "Origin transport for soft-steer eligibility; non-local transports (cloud, nats, holepunch, github) never soft-steer.",

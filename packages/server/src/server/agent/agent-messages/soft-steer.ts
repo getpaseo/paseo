@@ -28,26 +28,39 @@ export interface SoftSteerPolicyConfig {
 /**
  * Resolve effective soft-steer wait threshold in ms (`null` means strictly queue-only).
  * Explicit `maxQueueWaitMs` overrides any class default (including Class 3, or `null` to disable
- * soft steer). When both `deliveryClass` and `maxQueueWaitMs` are omitted, returns `undefined` so
- * callers can distinguish explicit policy from the default Class 3 threshold (`600_000` ms).
+ * soft steer). Class 0 (immediate steer) is local-only: paired cross-host peer messages
+ * (`hasRemoteServerId: true`) are floored at `DEFAULT_MAX_QUEUE_WAIT_MS[1]` (`120_000` ms).
+ * When both `deliveryClass` and `maxQueueWaitMs` are omitted, returns `undefined` so callers can
+ * distinguish explicit policy from the default Class 3 threshold (`600_000` ms).
  */
 export function resolveMaxQueueWaitMs(config: {
   deliveryClass?: AgentMessageDeliveryClass;
   maxQueueWaitMs?: number | null;
+  hasRemoteServerId?: boolean;
 }): number | null | undefined {
+  let waitMs: number | null | undefined;
   if (config.maxQueueWaitMs !== undefined) {
-    return config.maxQueueWaitMs;
+    waitMs = config.maxQueueWaitMs;
+  } else if (config.deliveryClass !== undefined) {
+    waitMs = DEFAULT_MAX_QUEUE_WAIT_MS[config.deliveryClass];
+  } else {
+    return undefined;
   }
-  if (config.deliveryClass !== undefined) {
-    return DEFAULT_MAX_QUEUE_WAIT_MS[config.deliveryClass];
+  if (waitMs === null || !Number.isFinite(waitMs) || waitMs < 0) {
+    return waitMs;
   }
-  return undefined;
+  if (config.hasRemoteServerId) {
+    return Math.max(waitMs, DEFAULT_MAX_QUEUE_WAIT_MS[1]);
+  }
+  return waitMs;
 }
 
 /**
  * Compute when (in epoch ms) a queued message becomes eligible for cooperative tool-boundary soft
  * steer. Local and paired-daemon cross-host peer messages use their class default (defaulting to
  * Class 3 / 600s when omitted) unless overridden by `maxQueueWaitMs` (`null` disables soft steer).
+ * Class 0 (immediate steer) stays local-only: cross-host paired messages (`hasRemoteServerId: true`)
+ * are capped at Class 1 timing (`120_000` ms minimum).
  * Returns `null` for human prompts, change-request updates, held/switch/mode items, non-local
  * origin transports (`cloud`, `nats`, `holepunch`, `github`), explicit `maxQueueWaitMs: null`,
  * or unparseable timestamps.
@@ -58,6 +71,7 @@ export function computeSteerEligibleAtMs(input: {
   maxQueueWaitMs?: number | null;
   originTransport?: AgentMessageOriginTransport;
   hasSource: boolean;
+  hasRemoteServerId?: boolean;
   isChangeRequestUpdate?: boolean;
   isHeld?: boolean;
   hasProviderSwitch?: boolean;
@@ -69,9 +83,13 @@ export function computeSteerEligibleAtMs(input: {
   const resolvedWaitMs = resolveMaxQueueWaitMs({
     deliveryClass: input.deliveryClass,
     maxQueueWaitMs: input.maxQueueWaitMs,
+    hasRemoteServerId: input.hasRemoteServerId,
   });
-  const waitMs = resolvedWaitMs === undefined ? DEFAULT_MAX_QUEUE_WAIT_MS[3] : resolvedWaitMs;
+  let waitMs = resolvedWaitMs === undefined ? DEFAULT_MAX_QUEUE_WAIT_MS[3] : resolvedWaitMs;
   if (waitMs === null || !Number.isFinite(waitMs) || waitMs < 0) return null;
+  if (input.hasRemoteServerId) {
+    waitMs = Math.max(waitMs, DEFAULT_MAX_QUEUE_WAIT_MS[1]);
+  }
   const enqueuedMs =
     typeof input.enqueuedAt === "number" ? input.enqueuedAt : Date.parse(input.enqueuedAt);
   if (!Number.isFinite(enqueuedMs)) return null;
@@ -85,6 +103,7 @@ export function computeSteerEligibleAt(input: {
   maxQueueWaitMs?: number | null;
   originTransport?: AgentMessageOriginTransport;
   hasSource: boolean;
+  hasRemoteServerId?: boolean;
   isChangeRequestUpdate?: boolean;
   isHeld?: boolean;
   hasProviderSwitch?: boolean;
