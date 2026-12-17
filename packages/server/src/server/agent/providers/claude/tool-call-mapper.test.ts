@@ -464,8 +464,11 @@ describe("claude tool-call mapper", () => {
     });
   });
 
-  it("keeps the raw WebSearch result when its text has no Links line", () => {
-    const output = { output: 'Web search results for query: "nothing"\n\nNo links found.' };
+  it("never parses WebSearch result text, even when it has a Links line", () => {
+    const output = {
+      output:
+        'Web search results for query: "nothing"\n\nLinks: [{"title":"A page","url":"https://example.com/a"}]',
+    };
     const item = expectMapped(
       mapClaudeCompletedToolCall({
         callId: "claude-web-search-empty",
