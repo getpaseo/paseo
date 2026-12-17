@@ -4766,7 +4766,6 @@ test("surfaces inline session.runtime_failed before session.prompt_result withou
   }
 });
 
-<<<<<<< HEAD
 test("propagates ACP createSessionObserver subsessions, nested timelines, replay, and close through AgentManager", async () => {
   const dir = await mkdtemp(join(tmpdir(), "paseo-acp-subsession-e2e-"));
   const logger = createTestLogger();
