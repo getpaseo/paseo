@@ -189,7 +189,10 @@ export class PromptSession {
         if (!this.view) return this.reported.text;
         return this.textOf(this.view.state.doc);
       },
-      getSnapshot: () => (this.view ? this.snapshot(this.view.state) : this.reported),
+      getSnapshot: () => {
+        if (!this.view) return this.reported;
+        return this.snapshot(this.view.state);
+      },
       replaceText: (text, selection) =>
         this.whenNotComposing(REPLACES_TEXT, (view) =>
           this.replace(view, text, selection ?? endOf(text)),
@@ -366,8 +369,10 @@ export class PromptSession {
   }
 
   private recordKeyDown(event: KeyboardEvent): void {
+    this.pendingEnter = null;
     const isEnter = event.key === "Enter" && !isImeComposingKeyboardEvent(event);
-    this.pendingEnter = isEnter ? { press: keyPressOf(event), applied: false } : null;
+    if (!isEnter) return;
+    this.pendingEnter = { press: keyPressOf(event), applied: false };
   }
 
   private handleKeyDown(event: EngineKeyEvent): boolean {
