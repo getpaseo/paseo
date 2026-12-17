@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { Fragment, useState, useEffect } from 'react';
 import { extractNodeText } from '../utils';
 import type { RendererProps, RendererMap, ASTNode, NodeType } from '../types';
 import { listItemStyle, checkedTaskTextStyle } from '../styles';
@@ -81,19 +81,16 @@ function ListItemRenderer({
     });
   };
 
-  const hasNestedList = node.children?.some(isNestedList);
   const checkedStyle =
     isTask && isChecked ? checkedTaskTextStyle(style) : undefined;
 
-  const inlineNode: ASTNode = hasNestedList
-    ? {
-        ...node,
-        children: node.children?.filter((child) => !isNestedList(child)),
-      }
-    : node;
-  const nestedNode: ASTNode | null = hasNestedList
-    ? { ...node, children: node.children?.filter(isNestedList) }
-    : null;
+  // The first child shares the marker's line when it is text; everything after it follows in the order
+  // it was written, so a paragraph written after a nested list stays below that list. Each later
+  // paragraph renders alone, with no paragraph before it in its node, so it draws as a block.
+  const children = node.children ?? [];
+  const leadsWithText = children[0] !== undefined && !isNestedList(children[0]);
+  const lead = leadsWithText ? children[0] : undefined;
+  const rest = leadsWithText ? children.slice(1) : children;
 
   return (
     <li style={listItemStyle(style, isTask, (index ?? 0) === 0)}>
@@ -115,9 +112,15 @@ function ListItemRenderer({
             aria-label={`Task: ${taskText}`}
           />
         )}
-        {renderChildren(inlineNode)}
+        {lead && renderChildren({ ...node, children: [lead] })}
       </span>
-      {nestedNode && renderChildren(nestedNode)}
+      {rest.map((child, position) => (
+        <Fragment key={position}>
+          {isNestedList(child) || child.type !== 'Paragraph'
+            ? renderChildren({ ...node, children: [child] })
+            : <p style={styles.paragraphInListItem}>{renderChildren(child)}</p>}
+        </Fragment>
+      ))}
     </li>
   );
 }

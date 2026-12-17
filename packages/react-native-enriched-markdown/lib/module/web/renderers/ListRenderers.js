@@ -1,6 +1,6 @@
 "use strict";
 
-import { useState, useEffect } from 'react';
+import { Fragment, useState, useEffect } from 'react';
 import { extractNodeText } from "../utils.js";
 import { listItemStyle, checkedTaskTextStyle } from "../styles.js";
 import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
@@ -64,16 +64,15 @@ function ListItemRenderer({
       text: taskText
     });
   };
-  const hasNestedList = node.children?.some(isNestedList);
   const checkedStyle = isTask && isChecked ? checkedTaskTextStyle(style) : undefined;
-  const inlineNode = hasNestedList ? {
-    ...node,
-    children: node.children?.filter(child => !isNestedList(child))
-  } : node;
-  const nestedNode = hasNestedList ? {
-    ...node,
-    children: node.children?.filter(isNestedList)
-  } : null;
+
+  // The first child shares the marker's line when it is text; everything after it follows in the order
+  // it was written, so a paragraph written after a nested list stays below that list. Each later
+  // paragraph renders alone, with no paragraph before it in its node, so it draws as a block.
+  const children = node.children ?? [];
+  const leadsWithText = children[0] !== undefined && !isNestedList(children[0]);
+  const lead = leadsWithText ? children[0] : undefined;
+  const rest = leadsWithText ? children.slice(1) : children;
   return /*#__PURE__*/_jsxs("li", {
     style: listItemStyle(style, isTask, (index ?? 0) === 0),
     children: [/*#__PURE__*/_jsxs("span", {
@@ -86,8 +85,19 @@ function ListItemRenderer({
         "aria-disabled": capabilities.enableTaskListItemToggle ? undefined : true,
         style: capabilities.enableTaskListItemToggle ? styles.taskCheckbox : styles.taskCheckboxDisabled,
         "aria-label": `Task: ${taskText}`
-      }), renderChildren(inlineNode)]
-    }), nestedNode && renderChildren(nestedNode)]
+      }), lead && renderChildren({
+        ...node,
+        children: [lead]
+      })]
+    }), rest.map((child, position) => /*#__PURE__*/_jsx(Fragment, {
+      children: isNestedList(child) || child.type !== 'Paragraph' ? renderChildren({
+        ...node,
+        children: [child]
+      }) : /*#__PURE__*/_jsx("p", {
+        style: styles.paragraphInListItem,
+        children: renderChildren(child)
+      })
+    }, position))]
   });
 }
 export const listRenderers = {
