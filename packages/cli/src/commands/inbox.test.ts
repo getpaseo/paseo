@@ -268,6 +268,19 @@ describe("paseo inbox", () => {
       self: { serverId: "srv-self", label: "Self" },
       hosts: [
         {
+          registrationId: "hst-never-connected",
+          serverId: null,
+          label: "Unknown identity",
+          source: { id: "owner", key: "manual" },
+          metadata: {},
+          enabled: true,
+          status: "connecting",
+          targetDescription: "saved host",
+          lastOnlineAt: null,
+          nextRetryAt: null,
+          error: null,
+        },
+        {
           registrationId: "hst-offline",
           serverId: "srv-offline",
           label: "Offline host",
@@ -292,11 +305,22 @@ describe("paseo inbox", () => {
     );
     expect(all.data.unavailableHosts).toEqual([
       { serverId: "srv-offline", host: "Offline host", status: "offline" },
+      { serverId: null, host: "Unknown identity", status: "connecting" },
     ]);
 
     await expect(
       listInbox(
         { daemonTarget, server: "Offline host" },
+        async () => origin as never,
+        async () => {
+          throw new Error("unexpected route");
+        },
+      ),
+    ).rejects.toMatchObject({ code: "INBOX_HOST_UNAVAILABLE" });
+
+    await expect(
+      listInbox(
+        { daemonTarget, server: "hst-never-connected" },
         async () => origin as never,
         async () => {
           throw new Error("unexpected route");

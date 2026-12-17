@@ -328,6 +328,19 @@ function selectTargets(
         status: host.status,
       })),
   ];
+  const unidentified = directory.hosts
+    .filter(
+      (host) =>
+        !host.serverId &&
+        (!server ||
+          matchesReference(optionalText(host.label) ?? host.registrationId, server) ||
+          matchesReference(host.registrationId, server)),
+    )
+    .map((host) => ({
+      serverId: null,
+      host: optionalText(host.label) ?? host.registrationId,
+      status: host.status,
+    }));
   const matched = server
     ? targets.filter(
         (target) =>
@@ -336,7 +349,7 @@ function selectTargets(
           (target.registrationId !== null && matchesReference(target.registrationId, server)),
       )
     : targets;
-  if (matched.length === 0) {
+  if (matched.length === 0 && unidentified.length === 0) {
     throw {
       code: "INBOX_HOST_NOT_FOUND",
       message: `No host matches ${JSON.stringify(server)}.`,
@@ -345,13 +358,16 @@ function selectTargets(
   const selected = matched.filter(
     (target) => target.status === "self" || target.status === "online",
   );
-  const unavailable = matched
-    .filter((target) => target.status !== "self" && target.status !== "online")
-    .map((target) => ({
-      serverId: target.serverId,
-      host: target.label,
-      status: target.status,
-    }));
+  const unavailable: InboxUnavailableHost[] = [
+    ...matched
+      .filter((target) => target.status !== "self" && target.status !== "online")
+      .map((target) => ({
+        serverId: target.serverId,
+        host: target.label,
+        status: target.status,
+      })),
+    ...unidentified,
+  ];
   if (server && selected.length === 0) {
     throw {
       code: "INBOX_HOST_UNAVAILABLE",
