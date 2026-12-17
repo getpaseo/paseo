@@ -10248,10 +10248,10 @@ lines.on("line", (line) => {
     });
     expect(omittedConn.capabilities).not.toContain("session.subsession");
     try {
-      await omittedConn.send(openInput());
       const events: ProviderEvent[] = [];
       omittedConn.onEvent((event) => events.push(event));
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await omittedConn.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
       expect(createdCount).toBe(0);
     } finally {
       await omittedConn.close();
@@ -10517,6 +10517,121 @@ lines.on("line", (line) => {
       await connection.close();
     }
     expect(closed.sort()).toEqual(["recording", "throwing"]);
+  });
+
+  it("isolates errors thrown by createSessionObserver, onReady, onToolCall, and onTurnEnd from the parent session and sibling observers", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-isolated" } });
+  } else if (message.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "native-isolated",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-iso-1",
+          name: "spawn_child",
+          title: "Spawn child",
+          status: "completed",
+          rawInput: { task: "scan" },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    const siblingCalls: string[] = [];
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const brokenCreate: AcpTransformer = {
+      createSessionObserver() {
+        throw new Error("create failed");
+      },
+    };
+    const brokenHooks: AcpTransformer = {
+      createSessionObserver() {
+        return {
+          async onReady() {
+            throw new Error("ready failed");
+          },
+          onToolCall() {
+            throw new Error("toolCall failed");
+          },
+          onTurnEnd() {
+            throw new Error("turnEnd failed");
+          },
+        };
+      },
+    };
+    const healthySibling: AcpTransformer = {
+      createSessionObserver() {
+        return {
+          onReady() {
+            siblingCalls.push("ready");
+          },
+          onToolCall(snapshot) {
+            siblingCalls.push(`tool:${snapshot.id}`);
+          },
+          onTurnEnd(outcome) {
+            siblingCalls.push(`turn:${outcome.state}`);
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-isolated",
+      label: "Observer Isolated",
+      command: [process.execPath, executable],
+      transformers: [brokenCreate, brokenHooks, healthySibling],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-iso",
+        sessionId: "session-iso",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-iso",
+        prompt: {
+          clientMessageId: "msg-iso",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.sessionId === "session-iso" &&
+          event.state === "completed",
+      );
+      expect(siblingCalls).toEqual(["ready", "tool:call-iso-1", "turn:completed"]);
+      expect(errorSpy).toHaveBeenCalledTimes(4);
+    } finally {
+      errorSpy.mockRestore();
+      await connection.close();
+    }
   });
 
   it("awaits onReady before emitting session.ready and feeds pre-opened replayed tool calls", async () => {

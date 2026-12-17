@@ -301,12 +301,12 @@ function stripToolSummary(input: JsonValue): JsonValue {
   return input;
 }
 
-type TranscriptDetailMapper = (
+type SubagentDetailMapper = (
   input: JsonValue,
   outputText?: string,
 ) => ProviderToolCallDetail | undefined;
 
-const transcriptSubagentDetails: Record<string, TranscriptDetailMapper> = {
+const subagentToolDetails: Record<string, SubagentDetailMapper> = {
   invoke_subagent: invokeSubagentPlainTextDetail,
   send_message: sendMessagePlainTextDetail,
   manage_subagents: manageSubagentsPlainTextDetail,
@@ -332,8 +332,8 @@ function mapTranscriptDetail(
   input: JsonValue,
   outputText?: string,
 ): ProviderToolCallDetail | undefined {
-  if (Object.hasOwn(transcriptSubagentDetails, name)) {
-    return transcriptSubagentDetails[name](input, outputText);
+  if (Object.hasOwn(subagentToolDetails, name)) {
+    return subagentToolDetails[name](input, outputText);
   }
   switch (name) {
     case "run_command":
@@ -423,20 +423,10 @@ export const mapToolCall: NonNullable<AcpTransformer["toolCall"]> = (call, conte
   return detail ? { ...call, detail } : call;
 };
 
-const subagentNativeDetails: Record<
-  string,
-  (input: JsonValue, outputText?: string) => ProviderToolCallDetail | undefined
-> = {
-  invoke_subagent: invokeSubagentPlainTextDetail,
-  send_message: sendMessagePlainTextDetail,
-  manage_subagents: manageSubagentsPlainTextDetail,
-  define_subagent: defineSubagentPlainTextDetail,
-};
-
 function mapNativeDetail(call: AcpToolCallSnapshot): ProviderToolCallDetail | undefined {
   const name = call.name;
-  if (name !== undefined && Object.hasOwn(subagentNativeDetails, name)) {
-    return subagentNativeDetails[name](call.input, toolOutputText(call.output));
+  if (name !== undefined && Object.hasOwn(subagentToolDetails, name)) {
+    return subagentToolDetails[name](call.input, toolOutputText(call.output));
   }
   const detail = mapNamedNativeDetail(call);
   if (detail) return detail;

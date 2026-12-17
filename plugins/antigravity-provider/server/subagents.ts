@@ -1,75 +1,58 @@
-import { open, stat } from "node:fs/promises";
-import { homedir } from "node:os";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import type {
   AcpSessionObserver,
   AcpSessionObserverContext,
   AcpSessionObserverEvent,
   AcpToolCallSnapshot,
 } from "@getpaseo/plugin/server/acp";
-import type { ProviderLaunch, ProviderTimelineItem } from "@getpaseo/plugin/server/provider";
-import { z } from "zod";
+import type { ProviderTimelineItem } from "@getpaseo/plugin/server/provider";
 import {
+  buildToolCallItem,
+  type CreatedSubagentRecord,
+  decodeTranscriptArgs,
+  defaultTranscriptPath,
+  extractSystemMessageBody,
+  extractUserInputText,
+  fileUriToLocalPath,
+  genericToolStatus,
+  IDLE_NOTICE_RE,
+  isIdleFollowUpStep,
+  isNonBlankString,
+  isSafeSessionId,
+  JsonlFileReader,
+  messageTimestamp,
+  omitToolCallPayload,
+  parseCreatedSubagent,
+  parseIsoTimestamp,
+  parseManagedSubagentsList,
+  parseRawStep,
+  type RawTranscriptStep,
+  type RawTranscriptToolCall,
+  resolveAntigravityAppDataDir,
+  resolveChildTranscriptPath,
+  SENDER_RE,
+  stepCompletedTimestamp,
+  stripTimestampHeaders,
+  SUBAGENT_CREATED_MARKER,
+  trimmedString,
+} from "./subagent-transcript.js";
+import {
+  type AntigravityInvokeSubagentInput,
   buildSubAgentDetail,
+  type JsonValue,
   mapTranscriptToolDetail,
   mapUpdateStepsTodo,
-  type AntigravityInvokeSubagentInput,
-  type JsonValue,
   parseInvokeSubagentInput,
   parseManageSubagentsInput,
   parseSendMessageInput,
 } from "./tool-calls.js";
 
+export { resolveAntigravityAppDataDir } from "./subagent-transcript.js";
+
 const POLL_INTERVAL_MS = 250;
 const UNMATCHED_INVOKE_GRACE_MS = 10_000;
 const MAX_CHILD_EMITTED_BYTES = 2 * 1024 * 1024;
 const MAX_CHILD_ITEMS = 200;
-const READ_CHUNK_BYTES = 256 * 1024;
-const MAX_LINE_BYTES = 8 * 1024 * 1024;
 const MAX_SUBAGENT_DEPTH = 8;
-
-const SUBAGENT_CREATED_MARKER = "Created the following subagent:";
-const MANAGE_LIST_MARKER_RE = /^You have \d+ active subagent\(s\):\r?\n/;
-const TIMESTAMP_HEADER_RE = /^(?:(?:Created At|Completed At): [^\r\n]*\r?\n)+/;
-const COMPLETED_AT_HEADER_RE = /^Completed At:\s*([^\r\n]+)/m;
-const CREATED_AT_HEADER_RE = /^Created At:\s*([^\r\n]+)/m;
-const IDLE_NOTICE_RE = /^Subagent\s+([^\s]+)\s+has gone idle\.?$/;
-const SENDER_RE = /\bsender=([^\s\]]+)/;
-const MESSAGE_TIMESTAMP_RE = /\btimestamp=([^\s\]]+)/;
-const SYSTEM_MESSAGE_CONTENT_RE =
-  /content=([\s\S]*?)(?:\r?\n<\/SYSTEM_MESSAGE>|<\/SYSTEM_MESSAGE>|$)/;
-const USER_REQUEST_RE = /<USER_REQUEST>\r?\n?([\s\S]*?)\r?\n?<\/USER_REQUEST>/;
-
-const createdSubagentSchema = z.object({
-  conversationId: z.string().min(1),
-  logAbsoluteUri: z.string().optional(),
-  workspaceUris: z.array(z.string()).optional(),
-});
-
-const activeSubagentListSchema = z.array(
-  z.object({
-    conversationId: z.string().min(1),
-    state: z.string().optional(),
-  }),
-);
-
-interface RawTranscriptToolCall {
-  name?: unknown;
-  args?: unknown;
-}
-
-interface RawTranscriptStep {
-  step_index?: unknown;
-  source?: unknown;
-  type?: unknown;
-  status?: unknown;
-  created_at?: unknown;
-  content?: unknown;
-  thinking?: unknown;
-  error?: unknown;
-  tool_calls?: unknown;
-}
 
 interface PendingTranscriptToolCall {
   callId: string;
@@ -102,6 +85,22 @@ interface TranscriptOwnerState {
   depth: number;
 }
 
+interface RunningTurnState {
+  phase: "running";
+  wakeTimestamp: number | null;
+  sawPlannerResponse: boolean;
+  lastPlannerHadToolCalls: boolean;
+  parentReceivedMessage: boolean;
+  lastPlannerStatus?: string;
+  lastError?: string;
+}
+
+type ChildLifecycle =
+  | { phase: "hidden" }
+  | { phase: "idle" }
+  | RunningTurnState
+  | { phase: "closed" };
+
 interface ChildState extends TranscriptOwnerState {
   parentId: string;
   toolCallId: string | null;
@@ -109,17 +108,9 @@ interface ChildState extends TranscriptOwnerState {
   typeName?: string;
   prompt?: string;
   cwd: string;
-  opened: boolean;
-  running: boolean;
-  closed: boolean;
+  lifecycle: ChildLifecycle;
   turnNumber: number;
   lifecycleRevision: number;
-  lastTurnWakeTimestamp: number | null;
-  sawPlannerResponseInTurn: boolean;
-  lastPlannerHadToolCalls: boolean;
-  parentReceivedMessageInTurn: boolean;
-  lastPlannerStatus?: string;
-  lastError?: string;
   emittedItemIds: Set<string>;
   emittedBytes: number;
 }
@@ -134,338 +125,10 @@ interface StepContext {
   emit: boolean;
 }
 
-function omitToolCallPayload(
-  item: Extract<ProviderTimelineItem, { type: "tool_call" }>,
-): ProviderTimelineItem {
-  const base = {
-    type: "tool_call" as const,
-    id: item.id,
-    callId: item.callId,
-    name: item.name,
-    detail: { type: "plain_text" as const, label: item.name, text: "Output omitted" },
-  };
-  return item.status === "failed"
-    ? { ...base, status: "failed" as const, error: { message: "Tool output omitted" } }
-    : { ...base, status: item.status, error: null };
-}
-
-function isSafeSessionId(id: string): boolean {
-  return id.length > 0 && id !== "." && id !== ".." && !/[\\/]/.test(id) && !id.includes("\0");
-}
-
-function resolveGeminiDir(home: string, geminiDirFlag: string | undefined): string {
-  if (!geminiDirFlag) return path.join(home, ".gemini");
-  return path.isAbsolute(geminiDirFlag)
-    ? path.resolve(geminiDirFlag)
-    : path.resolve(home, geminiDirFlag);
-}
-
-function readFlagValue(args: readonly string[], names: readonly string[]): string | undefined {
-  let result: string | undefined;
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index]!;
-    if (names.includes(arg)) {
-      if (index + 1 < args.length) {
-        result = args[index + 1]!;
-        index += 1;
-      }
-      continue;
-    }
-    for (const name of names) {
-      const prefix = `${name}=`;
-      if (arg.startsWith(prefix)) {
-        result = arg.slice(prefix.length);
-      }
-    }
-  }
-  return result;
-}
-
-function hasRemoteAgentFlag(args: readonly string[]): boolean {
-  for (const arg of args) {
-    if (arg === "--remote-agent" || arg === "--remote_agent") return true;
-    if (arg.startsWith("--remote-agent=") || arg.startsWith("--remote_agent=")) {
-      const value = arg
-        .slice(arg.indexOf("=") + 1)
-        .trim()
-        .toLowerCase();
-      if (value !== "false" && value !== "0") return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Resolves Antigravity's local app data directory from launch flags and environment, matching
- * `agy acp` defaults (`~/.gemini/antigravity-cli`). Returns `null` for `--remote-agent` launches.
- */
-export function resolveAntigravityAppDataDir(launch: ProviderLaunch): string | null {
-  if (hasRemoteAgentFlag(launch.args)) return null;
-  const geminiDirFlag = readFlagValue(launch.args, ["--gemini-dir", "--gemini_dir"])?.trim();
-  const appDataDirFlag = readFlagValue(launch.args, ["--app-data-dir", "--app_data_dir"])?.trim();
-  const home = launch.env.HOME || launch.env.USERPROFILE || homedir();
-
-  if (appDataDirFlag && path.isAbsolute(appDataDirFlag)) {
-    return path.resolve(appDataDirFlag);
-  }
-  const geminiDir = resolveGeminiDir(home, geminiDirFlag);
-
-  if (appDataDirFlag) {
-    return path.join(geminiDir, appDataDirFlag);
-  }
-  if (!geminiDirFlag && launch.env.ANTIGRAVITY_HOME?.trim()) {
-    return path.resolve(launch.env.ANTIGRAVITY_HOME.trim());
-  }
-  return path.join(geminiDir, "antigravity-cli");
-}
-
-function defaultTranscriptPath(appDataDir: string, sessionId: string): string {
-  return path.join(appDataDir, "brain", sessionId, ".system_generated", "logs", "transcript.jsonl");
-}
-
-function fileUriToLocalPath(uri: string | undefined): string | null {
-  if (!uri) return null;
-  try {
-    const parsed = new URL(uri);
-    if (parsed.protocol !== "file:") return null;
-    return fileURLToPath(parsed);
-  } catch {
-    return null;
-  }
-}
-
-function resolveChildTranscriptPath(
-  appDataDir: string,
-  childId: string,
-  logAbsoluteUri?: string,
-): string {
-  const fromUri = fileUriToLocalPath(logAbsoluteUri);
-  if (fromUri && path.basename(fromUri) === "transcript.jsonl") {
-    return fromUri;
-  }
-  return defaultTranscriptPath(appDataDir, childId);
-}
-
-class JsonlFileReader {
-  private offset = 0;
-  private pending: Buffer<ArrayBufferLike> = Buffer.alloc(0);
-
-  constructor(private readonly filePath: string) {}
-
-  async seekToEnd(): Promise<void> {
-    try {
-      const info = await stat(this.filePath);
-      this.offset = info.size;
-      this.pending = Buffer.alloc(0);
-    } catch {
-      // Missing transcript leaves offset at 0.
-    }
-  }
-
-  async readNewLines(): Promise<string[]> {
-    let handle;
-    try {
-      handle = await open(this.filePath, "r");
-    } catch {
-      return [];
-    }
-    try {
-      const info = await handle.stat();
-      if (info.size < this.offset) {
-        this.offset = 0;
-        this.pending = Buffer.alloc(0);
-      }
-      const limit = info.size;
-      if (limit <= this.offset) return [];
-
-      const lines: string[] = [];
-      while (this.offset < limit) {
-        const chunkSize = Math.min(READ_CHUNK_BYTES, limit - this.offset);
-        const buffer = Buffer.allocUnsafe(chunkSize);
-        const { bytesRead } = await handle.read(buffer, 0, chunkSize, this.offset);
-        if (bytesRead <= 0) break;
-        this.offset += bytesRead;
-
-        const combined =
-          this.pending.length > 0
-            ? Buffer.concat([this.pending, buffer.subarray(0, bytesRead)])
-            : buffer.subarray(0, bytesRead);
-        const lastNewline = combined.lastIndexOf(0x0a);
-        if (lastNewline < 0) {
-          this.pending = combined.length > MAX_LINE_BYTES ? Buffer.alloc(0) : Buffer.from(combined);
-          continue;
-        }
-        this.pending = Buffer.from(combined.subarray(lastNewline + 1));
-        if (this.pending.length > MAX_LINE_BYTES) {
-          this.pending = Buffer.alloc(0);
-        }
-        for (const line of combined.subarray(0, lastNewline).toString("utf8").split("\n")) {
-          const trimmed = line.endsWith("\r") ? line.slice(0, -1) : line;
-          if (trimmed.length > 0) lines.push(trimmed);
-        }
-      }
-      return lines;
-    } catch {
-      return [];
-    } finally {
-      await handle.close();
-    }
-  }
-}
-
-function toJsonValue(value: unknown): JsonValue {
-  if (
-    value === null ||
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean"
-  ) {
-    return typeof value === "number" && !Number.isFinite(value) ? null : value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((entry) => toJsonValue(entry));
-  }
-  if (typeof value === "object") {
-    const out: Record<string, JsonValue> = {};
-    for (const [key, entry] of Object.entries(value)) {
-      if (entry !== undefined) out[key] = toJsonValue(entry);
-    }
-    return out;
-  }
-  return String(value);
-}
-
-const JSON_SIMPLE_ESCAPES: Record<string, string> = {
-  '"': '"',
-  "\\": "\\",
-  "/": "/",
-  b: "\b",
-  f: "\f",
-  n: "\n",
-  r: "\r",
-  t: "\t",
-};
-
-const JSON_UNICODE_ESCAPE_RE = /^[0-9a-fA-F]{4}$/;
-
-/** Decodes the valid prefix of a JSON string that agy truncated mid-value. */
-function decodeTruncatedJsonString(value: string): string {
-  let out = "";
-  for (let i = 1; i < value.length; i += 1) {
-    const char = value[i]!;
-    if (char !== "\\") {
-      out += char;
-      continue;
-    }
-    const next = value[i + 1];
-    if (next === undefined) break;
-    if (next === "u") {
-      const hex = value.slice(i + 2, i + 6);
-      if (!JSON_UNICODE_ESCAPE_RE.test(hex)) break;
-      out += String.fromCharCode(parseInt(hex, 16));
-      i += 5;
-      continue;
-    }
-    out += JSON_SIMPLE_ESCAPES[next] ?? next;
-    i += 1;
-  }
-  return out;
-}
-
-function decodeTranscriptArgs(rawArgs: unknown): JsonValue {
-  if (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs)) {
-    return {};
-  }
-  const decoded: Record<string, JsonValue> = {};
-  for (const [key, value] of Object.entries(rawArgs)) {
-    if (typeof value === "string") {
-      try {
-        decoded[key] = toJsonValue(JSON.parse(value));
-        continue;
-      } catch {
-        // agy truncates long tool call arguments mid-JSON string and records `truncated_fields`.
-        decoded[key] = value.startsWith('"') ? decodeTruncatedJsonString(value) : value;
-        continue;
-      }
-    }
-    if (value !== undefined) decoded[key] = toJsonValue(value);
-  }
-  return decoded;
-}
-
-function stripTimestampHeaders(content: string): string {
-  return content.replace(TIMESTAMP_HEADER_RE, "");
-}
-
-function extractBraceJsonObject(text: string, fromIndex: number): string | null {
-  const start = text.indexOf("{", fromIndex);
-  if (start < 0) return null;
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let index = start; index < text.length; index += 1) {
-    const ch = text[index]!;
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-    } else if (ch === "{") {
-      depth += 1;
-    } else if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) return text.slice(start, index + 1);
-    }
-  }
-  return null;
-}
-
-function parseCreatedSubagent(content: string): z.infer<typeof createdSubagentSchema> | null {
-  const markerIndex = content.indexOf(SUBAGENT_CREATED_MARKER);
-  if (markerIndex < 0) return null;
-  const jsonText = extractBraceJsonObject(content, markerIndex + SUBAGENT_CREATED_MARKER.length);
-  if (!jsonText) return null;
-  try {
-    const parsed = createdSubagentSchema.safeParse(JSON.parse(jsonText));
-    if (!parsed.success || !isSafeSessionId(parsed.data.conversationId)) return null;
-    return parsed.data;
-  } catch {
-    return null;
-  }
-}
-
-function parseManagedSubagentsList(
-  content: string,
-): z.infer<typeof activeSubagentListSchema> | null {
-  const match = MANAGE_LIST_MARKER_RE.exec(content);
-  if (!match) return null;
-  const rest = content.slice(match[0].length);
-  const newline = rest.indexOf("\n");
-  const jsonLine = (newline >= 0 ? rest.slice(0, newline) : rest).trim();
-  if (!jsonLine.startsWith("[")) return null;
-  try {
-    const parsed = activeSubagentListSchema.safeParse(JSON.parse(jsonLine));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
-}
-
-function extractUserInputText(content: string): string {
-  const match = USER_REQUEST_RE.exec(content);
-  return (match ? match[1]! : content).trim();
-}
-
-function extractSystemMessageBody(content: string): string {
-  const match = SYSTEM_MESSAGE_CONTENT_RE.exec(content);
-  return (match ? match[1]! : content).trim();
+interface InvocationDescriptor {
+  role?: string;
+  typeName?: string;
+  prompt?: string;
 }
 
 function toolSnapshotStatus(
@@ -474,12 +137,6 @@ function toolSnapshotStatus(
   if (status === "completed") return "completed";
   if (status === "failed") return "failed";
   return "running";
-}
-
-interface InvocationDescriptor {
-  role?: string;
-  typeName?: string;
-  prompt?: string;
 }
 
 function invokeMatchScore(candidate: InvocationDescriptor, args: InvocationDescriptor): number {
@@ -503,72 +160,21 @@ function invokeMatchScore(candidate: InvocationDescriptor, args: InvocationDescr
   return score;
 }
 
-function isIncomingMessageStep(step: RawTranscriptStep): boolean {
-  if (step.type !== "SYSTEM_MESSAGE" || typeof step.content !== "string") return false;
-  const sender = SENDER_RE.exec(step.content)?.[1];
-  return sender !== undefined && sender !== "system";
-}
-
-function parseIsoTimestamp(raw: unknown): number | null {
-  if (typeof raw !== "string") return null;
-  const parsed = Date.parse(raw.trim());
-  return Number.isNaN(parsed) ? null : parsed;
-}
-
-function messageTimestamp(content: unknown): number | null {
-  if (typeof content !== "string") return null;
-  const raw = MESSAGE_TIMESTAMP_RE.exec(content)?.[1];
-  return parseIsoTimestamp(raw);
-}
-
-function stepCompletedTimestamp(rawStepContent: unknown, stepCreatedAt: unknown): number | null {
-  if (typeof rawStepContent === "string") {
-    const headerBlock = TIMESTAMP_HEADER_RE.exec(rawStepContent)?.[0];
-    if (headerBlock) {
-      const completedAt = parseIsoTimestamp(COMPLETED_AT_HEADER_RE.exec(headerBlock)?.[1]);
-      if (completedAt !== null) return completedAt;
-      const createdAt = parseIsoTimestamp(CREATED_AT_HEADER_RE.exec(headerBlock)?.[1]);
-      if (createdAt !== null) return createdAt;
-    }
-  }
-  return parseIsoTimestamp(stepCreatedAt);
-}
-
-function isIdleFollowUpStep(
-  step: RawTranscriptStep,
-  idleTimestamp: number | null,
-  crossed: boolean,
-): boolean {
-  if (idleTimestamp === null || crossed || !isIncomingMessageStep(step)) return false;
-  const incomingTimestamp = messageTimestamp(step.content) ?? parseIsoTimestamp(step.created_at);
-  return incomingTimestamp !== null && idleTimestamp < incomingTimestamp;
-}
-
-function isNonBlankString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function trimmedString(value: unknown): string | undefined {
-  return isNonBlankString(value) ? value.trim() : undefined;
-}
-
-function plannerTerminalState(child: ChildState): "completed" | "canceled" | "failed" {
-  if (child.lastPlannerStatus === "CANCELED") return "canceled";
-  if (child.lastPlannerStatus === "ERROR") return "failed";
+function plannerTerminalState(lastPlannerStatus?: string): "completed" | "canceled" | "failed" {
+  if (lastPlannerStatus === "CANCELED") return "canceled";
+  if (lastPlannerStatus === "ERROR") return "failed";
   return "completed";
 }
 
-function genericToolStatus(stepStatus: string | undefined): "completed" | "canceled" | "failed" {
-  if (stepStatus === "ERROR") return "failed";
-  if (stepStatus === "CANCELED") return "canceled";
-  return "completed";
+function isOpenChild(child: ChildState): boolean {
+  return child.lifecycle.phase === "idle" || child.lifecycle.phase === "running";
 }
 
 function isTurnSettled(child: ChildState): boolean {
   return (
-    child.running &&
-    child.sawPlannerResponseInTurn &&
-    !child.lastPlannerHadToolCalls &&
+    child.lifecycle.phase === "running" &&
+    child.lifecycle.sawPlannerResponse &&
+    !child.lifecycle.lastPlannerHadToolCalls &&
     child.pendingToolCalls.length === 0
   );
 }
@@ -592,10 +198,11 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     private readonly appDataDir: string,
   ) {
     this.inReplay = context.history === "replay";
+    const rootTranscriptPath = defaultTranscriptPath(appDataDir, context.nativeSessionId);
     this.rootOwner = {
       id: context.sessionId,
-      transcriptPath: defaultTranscriptPath(appDataDir, context.nativeSessionId),
-      reader: new JsonlFileReader(defaultTranscriptPath(appDataDir, context.nativeSessionId)),
+      transcriptPath: rootTranscriptPath,
+      reader: new JsonlFileReader(rootTranscriptPath),
       pendingToolCalls: [],
       fallbackStepIndex: 0,
       depth: 0,
@@ -625,6 +232,45 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       if (this.handleManageSubagents(toolCall.input)) this.handledTerminalCalls.add(toolCall.id);
     }
   }
+
+  onTurnEnd(outcome: { turnId: string; state: "completed" | "failed" | "canceled" }): void {
+    if (this.closed) return;
+    for (const invocation of this.acpInvocations.values()) {
+      if (invocation.status !== "running") continue;
+      invocation.status = outcome.state;
+      invocation.error = outcome.state === "failed" ? { message: "Turn failed" } : null;
+      invocation.finishedAt ??= Date.now();
+      this.emitMatchedInvocation(invocation);
+    }
+    this.requestPollAfterActivity();
+  }
+
+  async onReady(): Promise<void> {
+    if (this.closed) return;
+    if (this.inReplay) {
+      this.inReplay = false;
+      await this.enqueue(async () => {
+        this.suppressTranscriptWakes = true;
+        try {
+          await this.pollAll(true);
+        } finally {
+          this.suppressTranscriptWakes = false;
+        }
+      });
+      return;
+    }
+    if (this.baseline) await this.baseline;
+  }
+
+  async onClose(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    this.stopPollingTimer();
+    await this.lane;
+    this.closeChildren(this.rootOwner.id, { allowClosed: true });
+  }
+
+  // --- ACP invocation correlation ---
 
   private recordInvokeSubagent(toolCall: AcpToolCallSnapshot, rawName: string): void {
     const parsed = parseInvokeSubagentInput(toolCall.input);
@@ -673,8 +319,12 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     let best: ChildState | null = null;
     let bestScore = 0;
     for (const child of this.children.values()) {
-      // Baseline children are hidden history, not discoveries from this session's live work.
-      if (!child.opened || child.toolCallId !== null || child.parentId !== this.rootOwner.id) {
+      // Hidden baseline children are historical, not discoveries from this session's live work.
+      if (
+        child.lifecycle.phase === "hidden" ||
+        child.toolCallId !== null ||
+        child.parentId !== this.rootOwner.id
+      ) {
         continue;
       }
       const score = invokeMatchScore(invocation, {
@@ -690,17 +340,37 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     return best;
   }
 
+  private claimAcpInvocation(
+    childId: string,
+    invokeInput: AntigravityInvokeSubagentInput | undefined,
+  ): AcpInvokeInvocation | null {
+    let best: AcpInvokeInvocation | null = null;
+    let bestScore = 0;
+    const args = {
+      role: invokeInput?.role,
+      typeName: invokeInput?.typeName,
+      prompt: invokeInput?.prompt,
+    };
+    for (const candidate of this.acpInvocations.values()) {
+      if (candidate.matchedChildId !== null) continue;
+      if (candidate.status === "failed" || candidate.status === "canceled") continue;
+      const score = invokeMatchScore(candidate, args);
+      if (score > bestScore) {
+        best = candidate;
+        bestScore = score;
+      }
+    }
+    if (best) best.matchedChildId = childId;
+    return best;
+  }
+
   private emitMatchedInvocation(invocation: AcpInvokeInvocation): void {
     if (!invocation.matchedChildId) return;
     const child = this.children.get(invocation.matchedChildId);
     if (child) this.emitParentSubagentToolCall(invocation, child);
   }
 
-  private requestPollAfterActivity(): void {
-    if (this.inReplay) return;
-    this.schedulePoll();
-    this.syncPollingTimer();
-  }
+  // --- ACP tool-call lifecycle triggers ---
 
   private handleSendMessage(input: JsonValue): boolean {
     const recipient = parseSendMessageInput(input)?.recipient;
@@ -722,24 +392,24 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     // its idle notice, or that notice arrives with no running turn to settle.
     const target = this.children.get(childId);
     let wasHidden = false;
-    if (target && !target.opened) {
+    if (target && target.lifecycle.phase === "hidden") {
       wasHidden = true;
       this.openChildAncestors(target);
-      this.ensureChildOpened(target);
+      this.openChild(target);
       this.startChildTurn(target);
     }
     const turnBefore = this.children.get(childId)?.turnNumber ?? 0;
     await this.pollAll(false);
     const child = this.children.get(childId);
-    if (!child || child.closed) return;
-    this.ensureChildOpened(child);
+    if (!child || child.lifecycle.phase === "closed") return;
+    if (child.lifecycle.phase === "hidden") this.openChild(child);
     // The poll can consume the follow-up reply and finish its turn; starting another would leave
     // the child stuck running with no further transcript records to settle it.
     const unchanged =
       scheduledRevision === undefined
         ? child.turnNumber === turnBefore
         : child.lifecycleRevision === scheduledRevision;
-    if (!wasHidden && !child.running && unchanged) {
+    if (!wasHidden && child.lifecycle.phase === "idle" && unchanged) {
       this.startChildTurn(child);
     }
     await this.pollAll(false);
@@ -751,7 +421,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     if (parsed.action === "kill" && parsed.conversationIds) {
       const ids = parsed.conversationIds;
       this.enqueueAfterPoll(() => {
-        for (const id of ids) this.killChildTree(id);
+        for (const id of ids) this.closeChildTree(id);
       });
     } else if (parsed.action === "kill_all") {
       // The tool call's own position in the transcript decides what it kills. Snapshot the
@@ -761,12 +431,26 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
         (child) => child.id,
       );
       this.enqueueAfterPoll(() => {
-        for (const id of targets) this.killChildTree(id);
+        for (const id of targets) this.closeChildTree(id);
       });
     } else if (parsed.action === "list") {
       this.schedulePoll();
     }
     return true;
+  }
+
+  // --- Polling and serialization lane ---
+
+  private requestPollAfterActivity(): void {
+    if (this.inReplay) return;
+    this.schedulePoll();
+    this.syncPollingTimer();
+  }
+
+  private enqueue(operation: () => Promise<void>): Promise<void> {
+    const next = this.lane.then(() => (this.closed ? undefined : operation()));
+    this.lane = next.catch(() => undefined);
+    return next;
   }
 
   private enqueueAfterPoll(action: () => void): void {
@@ -775,49 +459,6 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       action();
       this.syncPollingTimer();
     });
-  }
-
-  onTurnEnd(outcome: { turnId: string; state: "completed" | "failed" | "canceled" }): void {
-    if (this.closed) return;
-    for (const invocation of this.acpInvocations.values()) {
-      if (invocation.status !== "running") continue;
-      invocation.status = outcome.state;
-      invocation.error = outcome.state === "failed" ? { message: "Turn failed" } : null;
-      invocation.finishedAt ??= Date.now();
-      this.emitMatchedInvocation(invocation);
-    }
-    this.requestPollAfterActivity();
-  }
-
-  async onReady(): Promise<void> {
-    if (this.closed) return;
-    if (this.inReplay) {
-      this.inReplay = false;
-      await this.enqueue(async () => {
-        this.suppressTranscriptWakes = true;
-        try {
-          await this.pollAll(true);
-        } finally {
-          this.suppressTranscriptWakes = false;
-        }
-      });
-      return;
-    }
-    if (this.baseline) await this.baseline;
-  }
-
-  async onClose(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    this.stopPollingTimer();
-    await this.lane;
-    this.closeChildrenOnShutdown(this.rootOwner.id);
-  }
-
-  private enqueue(operation: () => Promise<void>): Promise<void> {
-    const next = this.lane.then(() => (this.closed ? undefined : operation()));
-    this.lane = next.catch(() => undefined);
-    return next;
   }
 
   private schedulePoll(): void {
@@ -836,7 +477,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     }
     const now = Date.now();
     const hasRunningChild = [...this.children.values()].some(
-      (child) => child.opened && child.running && !child.closed,
+      (child) => child.lifecycle.phase === "running",
     );
     const hasPendingInvoke = [...this.acpInvocations.values()].some(
       (inv) =>
@@ -862,65 +503,6 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     }
   }
 
-  private emitEvent(event: AcpSessionObserverEvent): void {
-    if (this.closed) return;
-    this.context.emit(event);
-  }
-
-  private emitParentSubagentToolCall(invocation: AcpInvokeInvocation, child: ChildState): void {
-    if (this.closed) return;
-    const base = {
-      type: "tool_call" as const,
-      id: invocation.toolCallId,
-      callId: invocation.toolCallId,
-      name: invocation.rawName,
-      detail: buildSubAgentDetail({
-        role: child.role ?? invocation.role,
-        typeName: child.typeName ?? invocation.typeName,
-        prompt: child.prompt ?? invocation.prompt,
-        childSessionId: child.id,
-      }),
-    };
-    this.emitEvent({
-      type: "timeline.item",
-      sessionId: this.context.sessionId,
-      item:
-        invocation.status === "failed"
-          ? { ...base, status: "failed", error: invocation.error ?? { message: "Tool failed" } }
-          : { ...base, status: invocation.status, error: null },
-    });
-  }
-
-  private emitChildItem(
-    child: ChildState,
-    item: ProviderTimelineItem,
-    timestamp?: string,
-    options?: { allowClosed?: boolean },
-  ): boolean {
-    if ((this.closed && !options?.allowClosed) || !child.opened) return false;
-    // Cap what reaches the timeline, not what is read: lifecycle records past the limit still have
-    // to settle turns and nested children.
-    const seen = child.emittedItemIds.has(item.id);
-    if (!seen && child.emittedItemIds.size >= MAX_CHILD_ITEMS) return false;
-    let outgoing = item;
-    if (child.emittedBytes + JSON.stringify(item).length > MAX_CHILD_EMITTED_BYTES) {
-      // A call already on screen still needs its terminal status when its payload is over budget.
-      if (item.type !== "tool_call" || !seen || item.status === "running") return false;
-      outgoing = omitToolCallPayload(item);
-    }
-    child.emittedItemIds.add(item.id);
-    child.emittedBytes += JSON.stringify(outgoing).length;
-    const event: AcpSessionObserverEvent = {
-      type: "timeline.item",
-      sessionId: child.id,
-      item: outgoing,
-      ...(timestamp ? { timestamp } : {}),
-    };
-    if (options?.allowClosed) this.context.emit(event);
-    else this.emitEvent(event);
-    return true;
-  }
-
   private async seedBaseline(): Promise<void> {
     // Walk every historical transcript so nested descendants stay addressable; nothing is emitted.
     const queue: TranscriptOwnerState[] = [this.rootOwner];
@@ -929,7 +511,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       const owner = queue[index]!;
       const lines = await owner.reader.readNewLines();
       for (const line of lines) {
-        const step = this.parseRawStep(line);
+        const step = parseRawStep(line);
         if (!step) continue;
         await this.processStep(owner, step, { emit: false });
       }
@@ -959,7 +541,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     let progressed = false;
     const owners: TranscriptOwnerState[] = [
       this.rootOwner,
-      ...[...this.children.values()].filter((child) => child.opened && !child.closed),
+      ...[...this.children.values()].filter(isOpenChild),
     ];
     for (const owner of owners) {
       if (this.closed) return progressed;
@@ -974,7 +556,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   private async processLines(owner: TranscriptOwnerState, lines: string[]): Promise<void> {
     for (const line of lines) {
       if (this.closed) return;
-      const step = this.parseRawStep(line);
+      const step = parseRawStep(line);
       if (step) await this.processStep(owner, step, { emit: true });
     }
   }
@@ -983,9 +565,8 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     for (const child of this.children.values()) {
       if (this.closed) return;
       if (
-        child.opened &&
-        !child.closed &&
-        child.parentReceivedMessageInTurn &&
+        child.lifecycle.phase === "running" &&
+        child.lifecycle.parentReceivedMessage &&
         isTurnSettled(child)
       ) {
         this.finishChildTurn(child, "completed");
@@ -995,7 +576,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
 
   private finishReplayTurns(): void {
     for (const child of this.children.values()) {
-      if (!child.opened || child.closed) continue;
+      if (!isOpenChild(child)) continue;
       if (child.pendingToolCalls.length > 0) {
         // A transcript can end between a planner tool call and its GENERIC result (for example
         // an interrupted CLI run). Replay does not poll again once the child stops running, so
@@ -1003,21 +584,17 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
         this.cancelPendingToolCalls(child);
         child.pendingToolCalls.length = 0;
       }
-      if (child.running) {
-        this.finishChildTurn(child, plannerTerminalState(child), child.lastError);
+      if (child.lifecycle.phase === "running") {
+        this.finishChildTurn(
+          child,
+          plannerTerminalState(child.lifecycle.lastPlannerStatus),
+          child.lifecycle.lastError,
+        );
       }
     }
   }
 
-  private parseRawStep(line: string): RawTranscriptStep | null {
-    try {
-      const parsed: unknown = JSON.parse(line);
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
-      return parsed as RawTranscriptStep;
-    } catch {
-      return null;
-    }
-  }
+  // --- Transcript step dispatch ---
 
   private nextStepIndex(owner: TranscriptOwnerState, step: RawTranscriptStep): number {
     if (typeof step.step_index === "number" && Number.isFinite(step.step_index)) {
@@ -1099,18 +676,22 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     idleTimestamp: number | null,
   ): Promise<void> {
     const target = this.children.get(childId);
-    if (!target || target.closed || !target.opened || !emit) return;
+    if (!target || !emit || !isOpenChild(target)) return;
     const crossed = await this.drainChildLines(target, idleTimestamp);
-    if (crossed || !target.running) return;
+    if (crossed || target.lifecycle.phase !== "running") return;
     if (
       idleTimestamp !== null &&
-      target.lastTurnWakeTimestamp !== null &&
-      idleTimestamp < target.lastTurnWakeTimestamp
+      target.lifecycle.wakeTimestamp !== null &&
+      idleTimestamp < target.lifecycle.wakeTimestamp
     ) {
       return;
     }
     if (target.pendingToolCalls.length > 0) return;
-    this.finishChildTurn(target, plannerTerminalState(target), target.lastError);
+    this.finishChildTurn(
+      target,
+      plannerTerminalState(target.lifecycle.lastPlannerStatus),
+      target.lifecycle.lastError,
+    );
   }
 
   /** Returns true when the sender is a child of `owner`, whether or not its turn finished. */
@@ -1121,16 +702,19 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   ): Promise<boolean> {
     const { owner, step, emit } = ctx;
     const sentChild = this.children.get(senderId);
-    if (!sentChild || sentChild.parentId !== owner.id || sentChild.closed || !emit) return false;
-    sentChild.parentReceivedMessageInTurn = true;
+    if (!sentChild || sentChild.parentId !== owner.id || !isOpenChild(sentChild) || !emit) {
+      return false;
+    }
+    if (sentChild.lifecycle.phase === "running") {
+      sentChild.lifecycle.parentReceivedMessage = true;
+    }
     await this.drainChildTranscript(sentChild);
     if (isTurnSettled(sentChild)) this.finishChildTurn(sentChild, "completed");
     // The message woke this owner, so its next planner steps belong to a new turn.
     const waking = this.children.get(owner.id);
-    if (waking && !waking.running) {
-      this.startChildTurn(waking);
+    if (waking && waking.lifecycle.phase === "idle") {
       const wakeTimestamp = messageTimestamp(content) ?? parseIsoTimestamp(step.created_at);
-      if (wakeTimestamp !== null) waking.lastTurnWakeTimestamp = wakeTimestamp;
+      this.startChildTurn(waking, wakeTimestamp);
     }
     return true;
   }
@@ -1149,9 +733,12 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   private handleParentMessage(ctx: StepContext, sender: string, content: string): void {
     const { childOwner, step, stepIndex, timestamp, emit } = ctx;
     if (!childOwner || !emit || !this.isAncestorSender(childOwner, sender)) return;
-    if (!childOwner.running) this.startChildTurn(childOwner);
     const wakeTimestamp = messageTimestamp(content) ?? parseIsoTimestamp(step.created_at);
-    if (wakeTimestamp !== null) childOwner.lastTurnWakeTimestamp = wakeTimestamp;
+    if (childOwner.lifecycle.phase === "idle") {
+      this.startChildTurn(childOwner, wakeTimestamp);
+    } else if (childOwner.lifecycle.phase === "running" && wakeTimestamp !== null) {
+      childOwner.lifecycle.wakeTimestamp = wakeTimestamp;
+    }
     const body = extractSystemMessageBody(content);
     if (!body) return;
     this.emitChildItem(
@@ -1164,7 +751,9 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   private processErrorMessage({ childOwner, stepIndex, step, timestamp, emit }: StepContext): void {
     if (!childOwner || !emit) return;
     const message = trimmedString(step.error) ?? trimmedString(step.content) ?? "Subagent error";
-    childOwner.lastError = message;
+    if (childOwner.lifecycle.phase === "running") {
+      childOwner.lifecycle.lastError = message;
+    }
     this.emitChildItem(
       childOwner,
       { type: "error", id: `${childOwner.id}:err:${stepIndex}`, message },
@@ -1203,15 +792,12 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
         if (!pending.emittedRunning) continue;
         this.emitChildItem(
           childOwner,
-          {
-            type: "tool_call",
+          buildToolCallItem({
             id: pending.callId,
-            callId: pending.callId,
             name: pending.name,
             status: "completed",
-            error: null,
             detail: mapTranscriptToolDetail(pending.name, pending.args),
-          },
+          }),
           timestamp,
         );
       }
@@ -1222,10 +808,12 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   private recordPlannerState(ctx: StepContext, hadToolCalls: boolean): void {
     const { childOwner, step, stepStatus, stepIndex, timestamp, emit } = ctx;
     if (!childOwner) return;
-    childOwner.sawPlannerResponseInTurn = true;
-    childOwner.lastPlannerHadToolCalls = hadToolCalls;
-    childOwner.lastPlannerStatus = stepStatus;
-    if (isNonBlankString(step.error)) childOwner.lastError = step.error.trim();
+    if (childOwner.lifecycle.phase === "running") {
+      childOwner.lifecycle.sawPlannerResponse = true;
+      childOwner.lifecycle.lastPlannerHadToolCalls = hadToolCalls;
+      childOwner.lifecycle.lastPlannerStatus = stepStatus;
+      if (isNonBlankString(step.error)) childOwner.lifecycle.lastError = step.error.trim();
+    }
     if (emit && isNonBlankString(step.thinking)) {
       this.emitChildItem(
         childOwner,
@@ -1253,15 +841,12 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     if (childOwner && emit && !(name === "update_steps" && todoItem)) {
       emittedRunning = this.emitChildItem(
         childOwner,
-        {
-          type: "tool_call",
+        buildToolCallItem({
           id: callId,
-          callId,
           name,
           status: "running",
-          error: null,
           detail: mapTranscriptToolDetail(name, args),
-        },
+        }),
         timestamp,
       );
     }
@@ -1277,11 +862,13 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
 
   private finishFailedPlannerTurn(ctx: StepContext, toolCallCount: number): void {
     const { childOwner, stepStatus, emit } = ctx;
-    if (!childOwner || !emit || !childOwner.running || toolCallCount > 0) return;
+    if (!childOwner || !emit || childOwner.lifecycle.phase !== "running" || toolCallCount > 0) {
+      return;
+    }
     if (stepStatus === "CANCELED") {
-      this.finishChildTurn(childOwner, "canceled", childOwner.lastError);
+      this.finishChildTurn(childOwner, "canceled", childOwner.lifecycle.lastError);
     } else if (stepStatus === "ERROR") {
-      this.finishChildTurn(childOwner, "failed", childOwner.lastError);
+      this.finishChildTurn(childOwner, "failed", childOwner.lifecycle.lastError);
     }
   }
 
@@ -1300,10 +887,18 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
           childOwner &&
           emit
         ) {
-          this.emitSuppressedInvocationResult(
+          this.emitChildItem(
             childOwner,
-            pending,
-            created.conversationId,
+            buildToolCallItem({
+              id: pending.callId,
+              name: pending.name,
+              status: "completed",
+              detail: {
+                type: "plain_text",
+                label: pending.name,
+                text: `Subagent ${created.conversationId} was not expanded`,
+              },
+            }),
             timestamp,
           );
         }
@@ -1329,73 +924,29 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   ): Promise<void> {
     const managed = parseManageSubagentsInput(args);
     if (managed?.action === "kill" && managed.conversationIds) {
-      await this.applyKillChildren(managed.conversationIds, emit);
+      for (const targetId of managed.conversationIds) {
+        if (emit) {
+          const target = this.children.get(targetId);
+          if (target) await this.drainChildTree(target);
+        }
+        this.closeChildTree(targetId);
+      }
     } else if (managed?.action === "kill_all") {
-      await this.applyKillAllChildren(owner.id, emit);
+      if (emit) {
+        for (const target of this.childrenByParent.get(owner.id) ?? []) {
+          await this.drainChildTree(target);
+        }
+      }
+      this.closeChildren(owner.id);
     } else if (managed?.action === "list" && emit) {
-      await this.applyListedChildren(rawContent, listTimestamp);
-    }
-  }
-
-  private async applyKillChildren(conversationIds: string[], emit: boolean): Promise<void> {
-    for (const targetId of conversationIds) {
-      if (!emit) {
-        this.markBaselineChildClosed(targetId);
-        continue;
-      }
-      const target = this.children.get(targetId);
-      if (target) await this.drainChildTree(target);
-      this.killChildTree(targetId);
-    }
-  }
-
-  private async applyKillAllChildren(parentId: string, emit: boolean): Promise<void> {
-    if (!emit) {
-      this.markBaselineChildrenClosed(parentId);
-      return;
-    }
-    for (const target of this.childrenByParent.get(parentId) ?? []) {
-      await this.drainChildTree(target);
-    }
-    this.killChildrenOf(parentId);
-  }
-
-  private async applyListedChildren(
-    rawContent: string,
-    listTimestamp: number | null,
-  ): Promise<void> {
-    const list = parseManagedSubagentsList(rawContent);
-    if (!list) return;
-    for (const entry of list) {
-      if (entry.state === "idle") {
-        await this.settleIdleChild(entry.conversationId, true, listTimestamp);
+      const list = parseManagedSubagentsList(rawContent);
+      if (!list) return;
+      for (const entry of list) {
+        if (entry.state === "idle") {
+          await this.settleIdleChild(entry.conversationId, true, listTimestamp);
+        }
       }
     }
-  }
-
-  private emitSuppressedInvocationResult(
-    childOwner: ChildState,
-    pending: PendingTranscriptToolCall,
-    childId: string,
-    timestamp?: string,
-  ): void {
-    this.emitChildItem(
-      childOwner,
-      {
-        type: "tool_call",
-        id: pending.callId,
-        callId: pending.callId,
-        name: pending.name,
-        status: "completed",
-        error: null,
-        detail: {
-          type: "plain_text",
-          label: pending.name,
-          text: `Subagent ${childId} was not expanded`,
-        },
-      },
-      timestamp,
-    );
   }
 
   private scheduleTranscriptSendWake(
@@ -1423,68 +974,49 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     { step, stepStatus, timestamp }: StepContext,
     outputText: string | undefined,
   ): void {
-    if (
-      pending.name === "update_steps" &&
-      pending.todoItem &&
-      genericToolStatus(stepStatus) === "completed"
-    ) {
-      this.emitChildItem(childOwner, pending.todoItem, timestamp);
-      return;
-    }
     const status = genericToolStatus(stepStatus);
-    const detail = mapTranscriptToolDetail(pending.name, pending.args, outputText);
-    if (status === "failed") {
-      this.emitChildItem(
-        childOwner,
-        {
-          type: "tool_call",
-          id: pending.callId,
-          callId: pending.callId,
-          name: pending.name,
-          status: "failed",
-          error: trimmedString(step.error) ?? outputText ?? "Tool failed",
-          detail,
-        },
-        timestamp,
-      );
+    if (pending.name === "update_steps" && pending.todoItem && status === "completed") {
+      this.emitChildItem(childOwner, pending.todoItem, timestamp);
       return;
     }
     this.emitChildItem(
       childOwner,
-      {
-        type: "tool_call",
+      buildToolCallItem({
         id: pending.callId,
-        callId: pending.callId,
         name: pending.name,
         status,
-        error: null,
-        detail,
-      },
+        detail: mapTranscriptToolDetail(pending.name, pending.args, outputText),
+        error:
+          status === "failed" ? (trimmedString(step.error) ?? outputText ?? "Tool failed") : null,
+      }),
       timestamp,
     );
   }
+
+  // --- Child transcript draining ---
 
   private async drainChildTranscript(child: ChildState): Promise<void> {
     await this.drainChildLines(child, null);
   }
 
-  private async drainChildLines(
-    child: ChildState,
-    noticeTimestamp: number | null,
-  ): Promise<boolean> {
-    if (!child.opened || child.closed || this.closed) return false;
+  private async drainChildLines(child: ChildState, idleTimestamp: number | null): Promise<boolean> {
+    if (!isOpenChild(child) || this.closed) return false;
     let crossed = false;
     let lines = await child.reader.readNewLines();
-    while (lines.length > 0 && !this.closed && !child.closed) {
+    while (lines.length > 0 && !this.closed && isOpenChild(child)) {
       for (const line of lines) {
-        if (this.closed || child.closed) break;
-        const step = this.parseRawStep(line);
+        if (this.closed || !isOpenChild(child)) break;
+        const step = parseRawStep(line);
         if (!step) continue;
-        if (isIdleFollowUpStep(step, noticeTimestamp, crossed)) {
-          // The notice describes the turn before this later follow-up, so close that turn first
-          // and let the follow-up start its own turn instead of completing with the notice.
-          if (child.running) {
-            this.finishChildTurn(child, plannerTerminalState(child), child.lastError);
+        if (isIdleFollowUpStep(step, idleTimestamp, crossed)) {
+          // The idle signal describes the turn before this later follow-up, so close that turn
+          // first and let the follow-up start its own turn instead of completing with the signal.
+          if (child.lifecycle.phase === "running") {
+            this.finishChildTurn(
+              child,
+              plannerTerminalState(child.lifecycle.lastPlannerStatus),
+              child.lifecycle.lastError,
+            );
           }
           crossed = true;
         }
@@ -1502,10 +1034,12 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     }
   }
 
+  // --- Child discovery & explicit lifecycle transitions ---
+
   private handleDiscoveredChild(
     owner: TranscriptOwnerState,
     pending: PendingTranscriptToolCall,
-    created: z.infer<typeof createdSubagentSchema>,
+    created: CreatedSubagentRecord,
     options: { emit: boolean; timestamp?: string },
   ): boolean {
     const childId = created.conversationId;
@@ -1530,33 +1064,20 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     this.childrenByParent.set(owner.id, siblings);
 
     if (!options.emit) return true;
-    this.ensureChildOpened(child);
+    this.openChild(child);
     this.startChildTurn(child);
     if (matchedInvocation) {
       this.emitParentSubagentToolCall(matchedInvocation, child);
       return true;
     }
-    this.announceUnmatchedChild(owner, pending, child, options.timestamp);
+    this.announceNestedChild(owner, pending, child, options.timestamp);
     return true;
-  }
-
-  private claimAcpInvocation(
-    childId: string,
-    invokeInput: AntigravityInvokeSubagentInput | undefined,
-  ): AcpInvokeInvocation | null {
-    const matched = this.correlateAcpInvocation({
-      role: invokeInput?.role,
-      typeName: invokeInput?.typeName,
-      prompt: invokeInput?.prompt,
-    });
-    if (matched) matched.matchedChildId = childId;
-    return matched;
   }
 
   private createChildState(params: {
     childId: string;
     owner: TranscriptOwnerState;
-    created: z.infer<typeof createdSubagentSchema>;
+    created: CreatedSubagentRecord;
     invokeInput: AntigravityInvokeSubagentInput | undefined;
     matchedInvocation: AcpInvokeInvocation | null;
     toolCallId: string | null;
@@ -1584,21 +1105,15 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       pendingToolCalls: [],
       fallbackStepIndex: 0,
       depth: owner.depth + 1,
-      opened: false,
-      running: false,
-      closed: false,
+      lifecycle: { phase: "hidden" },
       turnNumber: 0,
       lifecycleRevision: 0,
-      lastTurnWakeTimestamp: null,
-      sawPlannerResponseInTurn: false,
-      lastPlannerHadToolCalls: false,
-      parentReceivedMessageInTurn: false,
       emittedItemIds: new Set(),
       emittedBytes: 0,
     };
   }
 
-  private announceUnmatchedChild(
+  private announceNestedChild(
     owner: TranscriptOwnerState,
     pending: PendingTranscriptToolCall,
     child: ChildState,
@@ -1606,44 +1121,22 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   ): void {
     if (owner.id === this.rootOwner.id) return;
     const parentChild = this.children.get(owner.id);
-    if (!parentChild?.opened) return;
+    if (!parentChild || !isOpenChild(parentChild)) return;
     this.emitChildItem(
       parentChild,
-      {
-        type: "tool_call",
+      buildToolCallItem({
         id: pending.callId,
-        callId: pending.callId,
         name: pending.name,
         status: "completed",
-        error: null,
         detail: buildSubAgentDetail({
           role: child.role,
           typeName: child.typeName,
           prompt: child.prompt,
           childSessionId: child.id,
         }),
-      },
+      }),
       timestamp,
     );
-  }
-
-  private correlateAcpInvocation(args: {
-    role?: string;
-    typeName?: string;
-    prompt?: string;
-  }): AcpInvokeInvocation | null {
-    let best: AcpInvokeInvocation | null = null;
-    let bestScore = 0;
-    for (const candidate of this.acpInvocations.values()) {
-      if (candidate.matchedChildId !== null) continue;
-      if (candidate.status === "failed" || candidate.status === "canceled") continue;
-      const score = invokeMatchScore(candidate, args);
-      if (score > bestScore) {
-        best = candidate;
-        bestScore = score;
-      }
-    }
-    return best;
   }
 
   private openChildAncestors(child: ChildState): void {
@@ -1656,24 +1149,22 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       parentId = parent.parentId;
     }
     for (const ancestor of ancestors.toReversed()) {
-      if (ancestor.opened || ancestor.closed || this.closed) continue;
-      this.ensureChildOpened(ancestor);
-      if (!ancestor.running) {
-        // Opening a child makes the host mark it running; ancestors only restore topology, so
-        // publish a terminal turn or they stay running until the session closes.
-        this.emitEvent({
-          type: "session.turn",
-          sessionId: ancestor.id,
-          turnId: `${ancestor.id}:turn:${ancestor.turnNumber}`,
-          state: "completed",
-        });
-      }
+      if (ancestor.lifecycle.phase !== "hidden" || this.closed) continue;
+      this.openChild(ancestor);
+      // Opening a child makes the host mark it running; ancestors only restore topology, so
+      // publish a terminal turn or they stay running until the session closes.
+      this.emitEvent({
+        type: "session.turn",
+        sessionId: ancestor.id,
+        turnId: `${ancestor.id}:turn:${ancestor.turnNumber}`,
+        state: "completed",
+      });
     }
   }
 
-  private ensureChildOpened(child: ChildState): void {
-    if (child.opened || child.closed || this.closed) return;
-    child.opened = true;
+  private openChild(child: ChildState): void {
+    if (child.lifecycle.phase !== "hidden" || this.closed) return;
+    child.lifecycle = { phase: "idle" };
     const title = child.role ?? child.typeName;
     this.emitEvent({
       type: "session.opened",
@@ -1688,17 +1179,17 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     });
   }
 
-  private startChildTurn(child: ChildState): void {
-    if (!child.opened || child.closed || child.running || this.closed) return;
+  private startChildTurn(child: ChildState, wakeTimestamp: number | null = null): void {
+    if (child.lifecycle.phase !== "idle" || this.closed) return;
     child.turnNumber += 1;
     child.lifecycleRevision += 1;
-    child.running = true;
-    child.lastTurnWakeTimestamp = null;
-    child.sawPlannerResponseInTurn = false;
-    child.lastPlannerHadToolCalls = false;
-    child.parentReceivedMessageInTurn = false;
-    child.lastPlannerStatus = undefined;
-    child.lastError = undefined;
+    child.lifecycle = {
+      phase: "running",
+      wakeTimestamp,
+      sawPlannerResponse: false,
+      lastPlannerHadToolCalls: false,
+      parentReceivedMessage: false,
+    };
     this.emitEvent({
       type: "session.turn",
       sessionId: child.id,
@@ -1711,41 +1202,44 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     child: ChildState,
     state: "completed" | "canceled" | "failed",
     errorMessage?: string,
+    options?: { allowClosed?: boolean },
   ): void {
-    if (!child.opened || !child.running || this.closed) return;
-    child.running = false;
+    if (child.lifecycle.phase !== "running" || (this.closed && !options?.allowClosed)) return;
+    child.lifecycle = { phase: "idle" };
     child.lifecycleRevision += 1;
     const turnId = `${child.id}:turn:${child.turnNumber}`;
-    if (state === "failed") {
-      this.emitEvent({
-        type: "session.turn",
-        sessionId: child.id,
-        turnId,
-        state: "failed",
-        error: { message: errorMessage ?? "Subagent turn failed" },
-      });
-      return;
-    }
-    this.emitEvent({
-      type: "session.turn",
-      sessionId: child.id,
-      turnId,
-      state,
-    });
+    const event: AcpSessionObserverEvent =
+      state === "failed"
+        ? {
+            type: "session.turn",
+            sessionId: child.id,
+            turnId,
+            state: "failed",
+            error: { message: errorMessage ?? "Subagent turn failed" },
+          }
+        : { type: "session.turn", sessionId: child.id, turnId, state };
+    this.emitEvent(event, options);
   }
 
-  private killChildTree(childId: string): void {
+  private closeChildTree(childId: string, options?: { allowClosed?: boolean }): void {
     const child = this.children.get(childId);
-    if (!child || child.closed) return;
-    this.killChildrenOf(childId);
-    if (child.opened) {
-      if (child.running) this.finishChildTurn(child, "canceled");
+    if (!child || child.lifecycle.phase === "closed") return;
+    this.closeChildren(childId, options);
+    if (isOpenChild(child)) {
+      if (child.lifecycle.phase === "running") {
+        this.finishChildTurn(child, "canceled", undefined, options);
+      }
       this.cancelPendingToolCalls(child);
-      this.emitEvent({ type: "session.closed", sessionId: child.id });
+      this.emitEvent({ type: "session.closed", sessionId: child.id }, options);
     }
     child.pendingToolCalls.length = 0;
-    child.running = false;
-    child.closed = true;
+    child.lifecycle = { phase: "closed" };
+  }
+
+  private closeChildren(parentId: string, options?: { allowClosed?: boolean }): void {
+    for (const child of this.childrenByParent.get(parentId) ?? []) {
+      this.closeChildTree(child.id, options);
+    }
   }
 
   /** Closed children are never polled again, so their running rows need a terminal state here. */
@@ -1756,58 +1250,73 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       // enforces the emitted-item and payload budgets.
       this.emitChildItem(
         child,
-        {
-          type: "tool_call",
+        buildToolCallItem({
           id: pending.callId,
-          callId: pending.callId,
           name: pending.name,
           status: "canceled",
-          error: null,
           detail: mapTranscriptToolDetail(pending.name, pending.args),
-        },
+        }),
         undefined,
         { allowClosed: true },
       );
     }
   }
 
-  private killChildrenOf(parentId: string): void {
-    for (const child of this.childrenByParent.get(parentId) ?? []) {
-      this.killChildTree(child.id);
-    }
+  // --- Event emission & child history budgets ---
+
+  private emitEvent(event: AcpSessionObserverEvent, options?: { allowClosed?: boolean }): void {
+    if (this.closed && !options?.allowClosed) return;
+    this.context.emit(event);
   }
 
-  private markBaselineChildClosed(childId: string): void {
-    const child = this.children.get(childId);
-    if (!child || child.closed) return;
-    this.markBaselineChildrenClosed(childId);
-    child.closed = true;
+  private emitParentSubagentToolCall(invocation: AcpInvokeInvocation, child: ChildState): void {
+    this.emitEvent({
+      type: "timeline.item",
+      sessionId: this.context.sessionId,
+      item: buildToolCallItem({
+        id: invocation.toolCallId,
+        name: invocation.rawName,
+        status: invocation.status,
+        detail: buildSubAgentDetail({
+          role: child.role ?? invocation.role,
+          typeName: child.typeName ?? invocation.typeName,
+          prompt: child.prompt ?? invocation.prompt,
+          childSessionId: child.id,
+        }),
+        error: invocation.error,
+      }),
+    });
   }
 
-  private markBaselineChildrenClosed(parentId: string): void {
-    for (const child of this.childrenByParent.get(parentId) ?? []) {
-      this.markBaselineChildClosed(child.id);
+  private emitChildItem(
+    child: ChildState,
+    item: ProviderTimelineItem,
+    timestamp?: string,
+    options?: { allowClosed?: boolean },
+  ): boolean {
+    if ((this.closed && !options?.allowClosed) || !isOpenChild(child)) return false;
+    // Cap what reaches the timeline, not what is read: lifecycle records past the limit still have
+    // to settle turns and nested children.
+    const seen = child.emittedItemIds.has(item.id);
+    if (!seen && child.emittedItemIds.size >= MAX_CHILD_ITEMS) return false;
+    let outgoing = item;
+    if (child.emittedBytes + JSON.stringify(item).length > MAX_CHILD_EMITTED_BYTES) {
+      // A call already on screen still needs its terminal status when its payload is over budget.
+      if (item.type !== "tool_call" || !seen || item.status === "running") return false;
+      outgoing = omitToolCallPayload(item);
     }
-  }
-
-  private closeChildrenOnShutdown(parentId: string): void {
-    for (const child of this.childrenByParent.get(parentId) ?? []) {
-      this.closeChildrenOnShutdown(child.id);
-      if (!child.opened || child.closed) continue;
-      if (child.running) {
-        child.running = false;
-        this.context.emit({
-          type: "session.turn",
-          sessionId: child.id,
-          turnId: `${child.id}:turn:${child.turnNumber}`,
-          state: "canceled",
-        });
-      }
-      this.cancelPendingToolCalls(child);
-      child.pendingToolCalls.length = 0;
-      child.closed = true;
-      this.context.emit({ type: "session.closed", sessionId: child.id });
-    }
+    child.emittedItemIds.add(item.id);
+    child.emittedBytes += JSON.stringify(outgoing).length;
+    this.emitEvent(
+      {
+        type: "timeline.item",
+        sessionId: child.id,
+        item: outgoing,
+        ...(timestamp ? { timestamp } : {}),
+      },
+      options,
+    );
+    return true;
   }
 }
 

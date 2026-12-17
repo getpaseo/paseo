@@ -2495,6 +2495,8 @@ describe("subagents", () => {
         } else if (message.method === "session/load") {
           send({ id: message.id, result: { modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
           update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          send({ id: message.id, result: { stopReason: "end_turn" } });
         } else if (message.method === "session/close") {
           send({ id: message.id, result: {} });
         }
@@ -2637,7 +2639,6 @@ describe("subagents", () => {
       await expect
         .poll(() => events.find(isSettledEvent), { timeout: 4_000 })
         .toMatchObject({ type: "session.ready" });
-      await new Promise((resolve) => setTimeout(resolve, 100));
       expect(events.some((event) => event.sessionId === "old-child")).toBe(false);
 
       await writeFile(
@@ -3440,7 +3441,19 @@ describe("subagents", () => {
       await expect
         .poll(() => events.some(turnEvent("anc-b", "completed", "anc-b:turn:2")))
         .toBe(true);
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await appendFile(
+        childPath,
+        `${JSON.stringify({
+          step_index: 3,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          content: "Drain marker",
+        })}\n`,
+      );
+      await prompt("ancestor-wake-drain");
+      await expect
+        .poll(() => events.some(timelineAssistantText("anc-b", "Drain marker")))
+        .toBe(true);
       expect(events.some(turnEvent("anc-b", "started", "anc-b:turn:3"))).toBe(false);
     } finally {
       await connection.close();
@@ -4330,7 +4343,19 @@ describe("subagents", () => {
       await expect
         .poll(() => events.some(turnEvent("live-b", "completed", "live-b:turn:2")))
         .toBe(true);
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await appendFile(
+        receiverPath,
+        `${JSON.stringify({
+          step_index: 3,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          content: "Drain marker",
+        })}\n`,
+      );
+      await prompt("wake-live-drain");
+      await expect
+        .poll(() => events.some(timelineAssistantText("live-b", "Drain marker")))
+        .toBe(true);
       expect(events.some(turnEvent("live-b", "started", "live-b:turn:3"))).toBe(false);
     } finally {
       await connection.close();
@@ -4754,6 +4779,8 @@ describe("subagents", () => {
         } else if (message.method === "session/load") {
           send({ id: message.id, result: { modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
           update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          send({ id: message.id, result: { stopReason: "end_turn" } });
         } else if (message.method === "session/close") {
           send({ id: message.id, result: {} });
         }
@@ -4776,7 +4803,7 @@ describe("subagents", () => {
       },
       { step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", content: "Root done" },
     ]);
-    await writeTranscriptLines(appDataDir, "rep-a", [
+    const repAPath = await writeTranscriptLines(appDataDir, "rep-a", [
       {
         step_index: 0,
         type: "PLANNER_RESPONSE",
@@ -4831,7 +4858,27 @@ describe("subagents", () => {
       await expect
         .poll(() => events.some(turnEvent("rep-a", "completed", "rep-a:turn:1")))
         .toBe(true);
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await appendFile(
+        repAPath,
+        `${JSON.stringify({
+          step_index: 4,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          content: "Drain marker",
+        })}\n`,
+      );
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "replay-nested-parent",
+        prompt: {
+          clientMessageId: "replay-nested-drain",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Drain" }] },
+        },
+      });
+      await expect
+        .poll(() => events.some(timelineAssistantText("rep-a", "Drain marker")))
+        .toBe(true);
       expect(events.some(turnEvent("rep-a", "started", "rep-a:turn:2"))).toBe(false);
     } finally {
       await connection.close();

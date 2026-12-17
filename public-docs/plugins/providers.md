@@ -841,7 +841,8 @@ or companion timeline updates alongside an ACP session. Paseo advertises `sessio
 transformer implements this hook, passes the Paseo session ID, native ACP session ID, launch and
 wrap configuration, history mode (`replay` only when an existing native session was loaded), and
 `emit`, and calls `onToolCall`, `onTurnEnd`, `onReady` (awaited after any history replay settles
-and before `session.ready`), and `onClose`.
+and before `session.ready`), and `onClose`. Observer hook errors are isolated and logged so they
+never affect the parent session.
 
 ## Test and publish
 

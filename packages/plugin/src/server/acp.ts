@@ -192,6 +192,11 @@ export interface AcpSessionObserverContext extends AcpContext {
   emit(event: AcpSessionObserverEvent): void;
 }
 
+/**
+ * Session-scoped observer created by `AcpTransformer.createSessionObserver`.
+ * Errors thrown or rejected by any observer hook are logged and isolated so an observer cannot
+ * disrupt the parent ACP session or sibling observers.
+ */
 export interface AcpSessionObserver {
   onToolCall?(toolCall: AcpToolCallSnapshot): void;
   onTurnEnd?(outcome: {

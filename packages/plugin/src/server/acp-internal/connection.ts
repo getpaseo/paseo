@@ -981,13 +981,15 @@ class AcpRuntime {
   private async settleObservers(isConnectionClosed: () => boolean): Promise<void> {
     if (this.observers.length === 0) return;
     if (this.closing || this.processFailed || isConnectionClosed()) return;
-    await Promise.all(this.observers.map((observer) => observer.onReady?.()));
+    await this.runObserverAsync("onReady", [...this.observers], (observer) => observer.onReady?.());
   }
 
   private replayToolCallsToObservers(): void {
     for (const tool of this.toolCalls.values()) {
       if (!tool.included) continue;
-      for (const observer of this.observers) observer.onToolCall?.(tool.presentation);
+      for (const observer of this.observers) {
+        this.runObserverSync("onToolCall", () => observer.onToolCall?.(tool.presentation));
+      }
     }
   }
 
@@ -2276,7 +2278,9 @@ class AcpRuntime {
       sessionId: this.options.boundarySessionId,
       item: toolTimelineItem(snapshot),
     });
-    for (const observer of this.observers) observer.onToolCall?.(snapshot);
+    for (const observer of this.observers) {
+      this.runObserverSync("onToolCall", () => observer.onToolCall?.(snapshot));
+    }
     const isOpenQualifying =
       this.liveOpenToolIds.has(snapshot.id) && this.toolKeepsTurnOpen(snapshot);
     this.noteDeferredToolTransition(wasOpenQualifying, isOpenQualifying, isOpen, snapshot, wireSeq);
@@ -2296,8 +2300,10 @@ class AcpRuntime {
       emit: (event) => this.emitObserverEvent(event),
     };
     for (const transformer of this.transformers) {
-      const observer = transformer.createSessionObserver?.(context);
-      if (observer) this.observers.push(observer);
+      this.runObserverSync("createSessionObserver", () => {
+        const observer = transformer.createSessionObserver?.(context);
+        if (observer) this.observers.push(observer);
+      });
     }
   }
 
@@ -2329,16 +2335,41 @@ class AcpRuntime {
     }
     const active = this.observers.splice(0);
     this.closeObserversPromise = (async () => {
-      // Async wrappers turn a synchronous throw from onClose into a rejection, so one observer
-      // cannot abort the others or leave this promise rejected with observers unclosed.
-      await Promise.allSettled(
-        active.map(async (observer) => {
-          await observer.onClose?.();
-        }),
-      );
+      await this.runObserverAsync("onClose", active, (observer) => observer.onClose?.());
       this.observersClosed = true;
     })();
     return this.closeObserversPromise;
+  }
+
+  private runObserverSync(hook: string, action: () => void): void {
+    try {
+      action();
+    } catch (error) {
+      this.reportObserverError(hook, error);
+    }
+  }
+
+  private async runObserverAsync(
+    hook: string,
+    observers: readonly AcpSessionObserver[],
+    action: (observer: AcpSessionObserver) => Promise<void> | void,
+  ): Promise<void> {
+    const results = await Promise.allSettled(
+      observers.map(async (observer) => {
+        await action(observer);
+      }),
+    );
+    for (const result of results) {
+      if (result.status === "rejected") {
+        this.reportObserverError(hook, result.reason);
+      }
+    }
+  }
+
+  private reportObserverError(hook: string, error: unknown): void {
+    console.error(
+      `[acp:${this.options.options.id}] session observer ${hook} failed: ${describeError(error)}`,
+    );
   }
 
   private includesToolCall(snapshot: AcpToolCallSnapshot): boolean {
@@ -2489,7 +2520,9 @@ class AcpRuntime {
       state === "failed"
         ? { turnId, state, error: error ?? { message: "ACP turn failed" } }
         : { turnId, state };
-    for (const observer of this.observers) observer.onTurnEnd?.(outcome);
+    for (const observer of this.observers) {
+      this.runObserverSync("onTurnEnd", () => observer.onTurnEnd?.(outcome));
+    }
     if (state === "failed") {
       this.emit({
         type: "session.turn",
