@@ -36,6 +36,7 @@ export {
   NOSTEER_UNTIL_LABEL,
   DEFAULT_MAX_QUEUE_WAIT_MS,
   computeSteerEligibleAt,
+  computeSteerEligibleAtMs,
   evaluateAgentQueueReadiness,
   isExternalReviewLabels,
   parseNosteerUntil,

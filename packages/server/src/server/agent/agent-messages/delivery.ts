@@ -24,7 +24,7 @@ import { envelopeMessage, prepareAgentMessage, type AgentPromptSource } from "./
 import { describeAgentMessage, type AgentMessageBehavior } from "./guidance.js";
 import { findSubmitted } from "./internal/submitted.js";
 import {
-  computeSteerEligibleAt,
+  computeSteerEligibleAtMs,
   evaluateAgentQueueReadiness,
   isExternalReviewLabels,
   resolveMaxQueueWaitMs,
@@ -94,6 +94,8 @@ interface Admitted extends QueuedContent {
   /** True when explicitly released by Send now (`promote`) and allowed to replace a non-steering turn. */
   promoted: boolean;
   outOfBandDeclined: boolean;
+  /** Cached numeric timestamp parsed once from `enqueuedAt`. */
+  enqueuedAtMs: number;
   /** Earliest timestamp (ms) to retry cooperative soft steer after a busy rejection. */
   softSteerRetryAfterMs: number | null;
   /** Settles once the store holds it. Nothing dispatches it before that. */
@@ -416,14 +418,6 @@ function beforeSwitch(messages: Admitted[]): Admitted[] {
   return index < 0 ? messages : messages.slice(0, index);
 }
 
-/** What precedes the first provider switch or explicit sessionMode boundary. */
-function beforeSoftSteerBoundary(messages: Admitted[]): Admitted[] {
-  const index = messages.findIndex(
-    (message) => Boolean(message.providerSwitch) || message.sessionMode !== undefined,
-  );
-  return index < 0 ? messages : messages.slice(0, index);
-}
-
 interface DispatchBoundary {
   readonly prompt: AgentPromptInput;
   readonly source: AgentPromptSource | null | undefined;
@@ -597,24 +591,23 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   function softSteerDueAtMs(message: Admitted): number | null {
     if (!isQueued(message) || message.held || message.urgency !== null) return null;
     if (!message.source || message.providerSwitch || message.sessionMode !== undefined) return null;
+    if (message.source.kind === "change-request-update") return null;
     if (
       message.source.kind === "agent-message" &&
+      !message.source.serverId &&
       isExternalReviewLabels(dependencies.getAgentLabels?.(message.source.agentId))
     ) {
       return null;
     }
-    const eligibleAt = computeSteerEligibleAt({
-      enqueuedAt: message.enqueuedAt,
+    const baseDueMs = computeSteerEligibleAtMs({
+      enqueuedAt: message.enqueuedAtMs,
       deliveryClass: message.deliveryClass,
       maxQueueWaitMs: message.maxQueueWaitMs,
       originTransport: message.originTransport,
       hasSource: true,
-      hasRemoteServerId:
-        message.source.kind === "agent-message" && Boolean(message.source.serverId),
+      isChangeRequestUpdate: false,
     });
-    if (!eligibleAt) return null;
-    const baseDueMs = Date.parse(eligibleAt);
-    if (Number.isNaN(baseDueMs)) return null;
+    if (baseDueMs === null) return null;
     return Math.max(baseDueMs, message.softSteerRetryAfterMs ?? 0);
   }
 
@@ -623,18 +616,22 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     messages: Admitted[],
     nowMs: number,
   ): Admitted[] {
-    if (recipientReadiness(recipientId, nowMs).readiness.steerBlockedReason !== null) {
-      return [];
-    }
-    const segment = beforeSoftSteerBoundary(messages.filter(isQueued));
-    const aged: Admitted[] = [];
-    for (const message of segment) {
+    let aged: Admitted[] | null = null;
+    for (const message of messages) {
+      if (!isQueued(message)) continue;
+      if (message.providerSwitch || message.sessionMode !== undefined) break;
       const dueAtMs = softSteerDueAtMs(message);
       if (dueAtMs !== null && dueAtMs <= nowMs) {
+        if (aged === null) {
+          if (recipientReadiness(recipientId, nowMs).readiness.steerBlockedReason !== null) {
+            return [];
+          }
+          aged = [];
+        }
         aged.push(message);
       }
     }
-    return aged;
+    return aged ?? [];
   }
 
   function noteUnclearedIds(recipientId: string, ids: Iterable<string>): void {
@@ -767,8 +764,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   function scheduleSoftSteer(recipientId: string, inbox: Inbox): void {
     clearSoftSteerTimer(inbox);
     if (closed || inbox.phase === "held" || inbox.restoring) return;
+    if (!isRunning(recipientId)) return;
     let earliestDueAtMs: number | null = null;
-    for (const message of beforeSoftSteerBoundary(inbox.messages.filter(isQueued))) {
+    for (const message of inbox.messages) {
+      if (!isQueued(message)) continue;
+      if (message.providerSwitch || message.sessionMode !== undefined) break;
       const dueAtMs = softSteerDueAtMs(message);
       if (dueAtMs === null) continue;
       if (earliestDueAtMs === null || dueAtMs < earliestDueAtMs) {
@@ -778,7 +778,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (earliestDueAtMs === null) return;
     const nowMs = currentTimeMs();
     const evaluated = recipientReadiness(recipientId, nowMs);
-    if (!evaluated.readiness.isRunning) return;
     let wakeAtMs = earliestDueAtMs;
     if (evaluated.readiness.steerBlockedReason !== null) {
       if (
@@ -1364,6 +1363,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     content: QueuedContent,
     state: Pick<Admitted, "urgency" | "held">,
     receipt: Pick<AgentMessageReceipt, "activeTurnBehavior" | "guidance">,
+    enqueuedAtMs = Date.parse(content.enqueuedAt),
   ): Admitted {
     let resolve!: Admitted["resolve"];
     let reject!: Admitted["reject"];
@@ -1375,6 +1375,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     return {
       ...content,
       ...state,
+      enqueuedAtMs,
       receipt: { status: "queued", messageId: content.id, ...receipt, dispatched },
       resolve,
       reject,
@@ -1628,6 +1629,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   ): Pick<QueuedContent, "deliveryClass" | "maxQueueWaitMs" | "originTransport"> {
     const senderIsExternalReview =
       source?.kind === "agent-message" &&
+      !source.serverId &&
       isExternalReviewLabels(dependencies.getAgentLabels?.(source.agentId));
     const resolvedMaxQueueWaitMs = senderIsExternalReview
       ? null
@@ -1666,11 +1668,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const source = message.source ?? null;
     const activeTurnBehavior = resolveEnqueueBehavior(message);
     const softSteerMetadata = buildSoftSteerMetadata(message, source);
+    const enqueuedAtMs = currentTimeMs();
     const item = createAdmitted(
       {
         recipientId,
         id,
-        enqueuedAt: new Date(currentTimeMs()).toISOString(),
+        enqueuedAt: new Date(enqueuedAtMs).toISOString(),
         text: message.text,
         attachments,
         source,
@@ -1683,6 +1686,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       },
       { urgency: activeTurnBehavior === "queue" ? null : activeTurnBehavior, held: false },
       receiptFor(recipientId, activeTurnBehavior, source),
+      enqueuedAtMs,
     );
     item.beforeDispatch = message.beforeDispatch;
     item.onDispatch = message.onDispatch;

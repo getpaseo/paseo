@@ -2,7 +2,7 @@ import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
 import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
-import type { AgentMessageDelivery } from "../agent-messages/index.js";
+import { isExternalReviewLabels, type AgentMessageDelivery } from "../agent-messages/index.js";
 import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
 import {
   describeSubscribedUpdates,
@@ -1004,9 +1004,28 @@ function createToolCatalog(
                 },
               }
             : context;
+        const applyRemoteSoftSteerPolicy = async (
+          rawInput: Record<string, unknown>,
+        ): Promise<Record<string, unknown>> => {
+          if (name !== "send_agent_prompt" || destination === options.serverId || !callerAgentId) {
+            return rawInput;
+          }
+          const liveLabels = agentManager.getAgentLabels?.(callerAgentId);
+          if (liveLabels !== undefined) {
+            return isExternalReviewLabels(liveLabels)
+              ? { ...rawInput, maxQueueWaitMs: null }
+              : rawInput;
+          }
+          const stored = await agentStorage.get(callerAgentId);
+          if (!stored || isExternalReviewLabels(stored.labels)) {
+            return { ...rawInput, maxQueueWaitMs: null };
+          }
+          return rawInput;
+        };
         try {
+          const forwardedInput = await applyRemoteSoftSteerPolicy(input);
           const response = await hostResolver.use(serverId, (host) =>
-            host[operation](input, operationContext),
+            host[operation](forwardedInput, operationContext),
           );
           const remoteCreateMeta = await registerRemoteCreation(name, destination, input, response);
           return {
@@ -1551,7 +1570,7 @@ function createToolCatalog(
     prompt: z.string(),
     sessionMode: z.string().optional().describe("Optional mode to set before running the prompt."),
     deliveryClass: AgentMessageDeliveryClassSchema.optional().describe(
-      "Optional 4-class cooperative tool-boundary soft-steer policy class (0: 0s control/safety, 1: 120s blocking peer, 2: 240-300s async completion, 3: queue-only).",
+      "Optional 4-class cooperative tool-boundary soft-steer policy class (0: 0s control/safety, 1: 120s blocking peer, 2: 240-300s async completion, 3: 600s default/low-priority).",
     ),
     maxQueueWaitMs: z
       .number()
@@ -1560,7 +1579,7 @@ function createToolCatalog(
       .nullable()
       .optional()
       .describe(
-        "Optional soft-steer age threshold in ms (null disables soft-steer promotion; overrides class default for classes 0-2).",
+        "Optional soft-steer age threshold in ms (null disables soft-steer promotion; overrides class default for classes 0-3).",
       ),
     originTransport: AgentMessageOriginTransportSchema.optional().describe(
       "Origin transport for soft-steer eligibility; non-local transports (cloud, nats, holepunch, github) never soft-steer.",

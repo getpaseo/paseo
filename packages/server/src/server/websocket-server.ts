@@ -2430,8 +2430,7 @@ export class VoiceAssistantWebSocketServer {
       identity: pending.identity,
     });
     connection.permissionCeiling = message.sessionPermissions;
-    connection.session.setRouted(message.routed === true);
-    this.assignHostSource(connection, message, admitted.principalId, pluginId);
+    this.assignHostSource(ws, connection, message, admitted.principalId, pluginId);
     this.sessions.set(ws, connection);
     if (connection.lifecycle === "reconnectable") {
       this.externalSessionsByKey.set(sessionKey, connection);
@@ -2586,8 +2585,7 @@ export class VoiceAssistantWebSocketServer {
     existing.viaSessionId = this.socketViaSessionIds.get(ws) ?? null;
     existing.lastIdentity = this.toConnectedClientIdentity(ws, pending.identity);
     existing.session.setPermissions(pending.admission!.permissions);
-    existing.session.setRouted(message.routed === true);
-    this.assignHostSource(existing, message, pending.admission!.principalId);
+    this.assignHostSource(ws, existing, message, pending.admission!.principalId);
     const newAppVersion = message.appVersion ?? null;
     if (newAppVersion && newAppVersion !== existing.appVersion) {
       existing.appVersion = newAppVersion;
@@ -2620,15 +2618,18 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private assignHostSource(
+    ws: WebSocketLike,
     connection: SessionConnection,
     hello: WSHelloMessage,
     principalId: string,
     pluginId?: string,
   ): void {
+    const routed = ws instanceof VirtualHostSocket && hello.routed === true;
+    connection.session.setRouted(routed, routed ? (hello.producer?.serverId ?? null) : null);
     if (pluginId) return;
     const producer = hello.producer;
     const sourceId =
-      hello.routed && producer
+      routed && producer
         ? `route:${[principalId, producer.serverId, producer.sourceId].map(encodeURIComponent).join(":")}`
         : principalId;
     connection.session.setHostSource(sourceId);
