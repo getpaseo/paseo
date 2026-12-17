@@ -228,6 +228,7 @@ export interface MessageInputRef {
   isFocused: () => boolean;
   getText: () => string;
   getInputSnapshot: () => ComposerInputSnapshot;
+  /** On the web the editor records this as one Undo step. */
   replaceText: (text: string, selection?: { start: number; end: number }) => void;
   /** Clamped to the text the input holds. */
   setSelection: (selection: { start: number; end: number }) => void;

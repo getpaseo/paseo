@@ -498,6 +498,21 @@ it("recognizes forge references in prose but not in code, links or paths", async
 });
 
 it.each([
+  ["변경한 src/코드.ts:24에서 확인하세요.", ["src/코드.ts:24"]],
+  ["docs/요약.md를 확인하세요.", ["docs/요약.md"]],
+  ["/tmp/한글/요약.md에 있습니다.", ["/tmp/한글/요약.md"]],
+  ["README.md와 src/main.ts:12-15를 참고하세요.", ["README.md", "src/main.ts:12-15"]],
+  ["src/코드.ts:12:3부터 확인", ["src/코드.ts:12:3"]],
+  ["docs/요약.md에디터.txt", ["docs/요약.md에디터.txt"]],
+  ["docs/구현.md에서/결과.md", ["docs/구현.md에서/결과.md"]],
+  ["docs/요약.md에는 내용이 있다", ["docs/요약.md"]],
+  ["src/a.ts에서는 확인", ["src/a.ts"]],
+  ["src/a.ts에서도", ["src/a.ts"]],
+  ["src/a.ts와의 차이", ["src/a.ts"]],
+  ["src/a.ts:12에는", ["src/a.ts:12"]],
+  ["src/a.ts입니다", ["src/a.ts"]],
+  ["src/a.ts이다", ["src/a.ts"]],
+  ["설명서.md를수정", []],
   ["见 src/app/main.ts，还有", ["src/app/main.ts"]],
   ["改了 src/a/b/c，然后", ["src/a/b/c"]],
   ["src/foo.ts、src/bar.ts", ["src/foo.ts", "src/bar.ts"]],

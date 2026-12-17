@@ -1,11 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFileObserver } from "../server/file-observer/index.js";
+import { createTestRegistries } from "../server/test-fixtures/reconciliation-registries.js";
 import { WorkspaceGitServiceImpl } from "../server/workspace-git-service.js";
+import { WorkspaceReconciliationService } from "../server/workspace-reconciliation-service.js";
+import {
+  createPersistedProjectRecord,
+  createPersistedWorkspaceRecord,
+} from "../server/workspace-registry.js";
 import { createGitMetadataReader } from "../git-metadata/index.js";
 import { createGitHubService } from "../services/github-service.js";
 import {
@@ -611,7 +617,9 @@ describe("Checkout Git spawn budgets", () => {
     expect(fakeGh.calls.some((args) => args[0] === "repo" && args[1] === "view")).toBe(true);
     expect(
       metrics.submissions.filter(
-        (cmd) => cmd.args[0] === "config" && cmd.args.includes("remote.origin.url"),
+        (cmd) =>
+          cmd.provenance === "forge:github-origin-url" ||
+          (cmd.args[0] === "config" && cmd.args.includes("remote.origin.url")),
       ),
     ).toEqual([]);
     expect(metrics.submissions.filter((cmd) => cmd.provenance === "unattributed")).toEqual([]);
@@ -661,16 +669,23 @@ describe("Checkout Git spawn budgets", () => {
     const steadyMetrics = stopGitCommandMetrics();
     const steadyRuntimeMetrics = snapshotGitCommandRuntimeMetrics();
     const originConfigSpawns = steadyMetrics.submissions.filter(
-      (cmd) => cmd.args[0] === "config" && cmd.args.includes("remote.origin.url"),
+      (cmd) => cmd.args[0] === "config" && cmd.provenance === "forge:github-origin-url",
     );
     expect(originConfigSpawns).toHaveLength(1);
-    expect(originConfigSpawns[0]?.provenance).toBe("forge:github-origin-url");
     expect(steadyMetrics.submissions.filter((cmd) => cmd.provenance === "unattributed")).toEqual(
       [],
     );
     expect(
       steadyRuntimeMetrics.provenanceTop.find(([label]) => label === "unattributed"),
     ).toBeUndefined();
+
+    // A linked sibling worktree reuses the shared commonDir GitConfigSnapshot with 0 git config spawns.
+    const siblingWt = join(tempDir, "github-standalone-sibling");
+    git(repoDir, "worktree", "add", "-b", "feature/sibling", siblingWt, "main");
+    startGitCommandMetrics();
+    await expect(githubService.isAuthenticated({ cwd: siblingWt })).resolves.toBe(true);
+    const siblingMetrics = stopGitCommandMetrics();
+    expect(siblingMetrics.submissions.filter((cmd) => cmd.args[0] === "config")).toEqual([]);
 
     // A forced standalone read without remoteUrl re-reads Git so `git remote set-url` is noticed.
     git(repoDir, "remote", "set-url", "origin", "https://github.com/acme/renamed.git");
@@ -685,7 +700,7 @@ describe("Checkout Git spawn budgets", () => {
     const forcedMetrics = stopGitCommandMetrics();
     expect(
       forcedMetrics.submissions.filter(
-        (cmd) => cmd.args[0] === "config" && cmd.args.includes("remote.origin.url"),
+        (cmd) => cmd.args[0] === "config" && cmd.provenance === "forge:github-origin-url",
       ),
     ).toHaveLength(1);
     expect(fakeGh.calls).toContainEqual([
@@ -699,6 +714,7 @@ describe("Checkout Git spawn budgets", () => {
 
   it("attributes every Git spawn during registerWorkspace, getCheckout, and loadIgnoredDirs with 0 unattributed commands", async () => {
     const { repoDir } = initTrackedRepo(tempDir, "attribution-repo");
+    const { repoDir: identityRepoDir } = initTrackedRepo(tempDir, "attribution-identity-repo");
     writeFileSync(join(repoDir, ".gitignore"), "ignored-dir/\n");
     mkdirSync(join(repoDir, "ignored-dir"), { recursive: true });
     writeFileSync(join(repoDir, "ignored-dir", "junk.txt"), "x\n");
@@ -716,8 +732,8 @@ describe("Checkout Git spawn budgets", () => {
 
     const checkout = await service.getCheckout(repoDir);
     expect(checkout.isGit).toBe(true);
-    const repoRoot = await service.resolveRepoRoot(repoDir);
-    expect(realpathSync.native(repoRoot)).toBe(repoDir);
+    const repoRoot = await service.resolveRepoRoot(identityRepoDir);
+    expect(realpathSync.native(repoRoot)).toBe(identityRepoDir);
 
     await registerAndAwaitGitSnapshot(service, repoDir, cleanups);
     await waitForObservationReady(service, 1);
@@ -845,4 +861,144 @@ describe("Checkout Git spawn budgets", () => {
     expect(snapshotMetrics.commands.filter((c) => c.args[0] === "rev-parse")).toHaveLength(0);
     expect(snapshotMetrics.submissions.filter((c) => c.provenance === "unattributed")).toEqual([]);
   });
+
+  it("shares config and refs across 5 linked worktrees on cold start (config <= 1, for-each-ref <= 1, remote === 0, unattributed === 0)", async () => {
+    const { repoDir } = initTrackedRepo(tempDir, "phase3-5wt-cold");
+    const worktreePaths: string[] = [];
+    for (let index = 1; index <= 5; index += 1) {
+      const created = await createWorktree({
+        cwd: repoDir,
+        worktreeSlug: `wt-${index}`,
+        source: { kind: "branch-off", baseBranch: "main", branchName: `feature/p3-${index}` },
+        paseoHome,
+      });
+      writeFileSync(join(created.worktreePath, `wt-${index}.txt`), `change ${index}\n`);
+      git(created.worktreePath, "add", `wt-${index}.txt`);
+      git(created.worktreePath, "commit", "-m", `commit ${index}`);
+      worktreePaths.push(created.worktreePath);
+    }
+    // Remove paseo/worktree.json from worktree 1 to exercise the legacy-worktree default-branch path
+    // in getCheckoutIdentity and verify 0 `git remote` spawns.
+    const legacyGitDir = git(worktreePaths[0]!, "rev-parse", "--absolute-git-dir").trim();
+    unlinkSync(join(legacyGitDir, "paseo", "worktree.json"));
+
+    const service = new WorkspaceGitServiceImpl({
+      paseoHome,
+      logger: pino({ level: "silent" }),
+    });
+    cleanups.push(() => service.dispose());
+
+    snapshotGitCommandRuntimeMetrics();
+    startGitCommandMetrics();
+    // Simulate cold reconciliation identities followed by concurrent snapshot hydration across all 5 worktrees.
+    const checkouts = await Promise.all(worktreePaths.map((wt) => service.getCheckout(wt)));
+    const snapshots = await Promise.all(
+      worktreePaths.map((wt) =>
+        service.getSnapshot(wt, {
+          force: true,
+          reason: "test-5wt-cold-start",
+          includeForge: false,
+        }),
+      ),
+    );
+    const coldMetrics = stopGitCommandMetrics();
+    const runtimeMetrics = snapshotGitCommandRuntimeMetrics();
+
+    for (let index = 0; index < worktreePaths.length; index += 1) {
+      expect(checkouts[index]).toMatchObject({
+        isGit: true,
+        isPaseoOwnedWorktree: true,
+        currentBranch: `feature/p3-${index + 1}`,
+      });
+      expect(snapshots[index]?.git).toMatchObject({
+        isGit: true,
+        isPaseoOwnedWorktree: true,
+        currentBranch: `feature/p3-${index + 1}`,
+        aheadBehind: { ahead: 1, behind: 0 },
+      });
+    }
+
+    expect(coldMetrics.commands.filter((c) => c.args[0] === "config").length).toBeLessThanOrEqual(
+      1,
+    );
+    expect(
+      coldMetrics.commands.filter((c) => c.args[0] === "for-each-ref").length,
+    ).toBeLessThanOrEqual(1);
+    expect(coldMetrics.commands.filter((c) => c.args[0] === "remote")).toHaveLength(0);
+    expect(coldMetrics.submissions.filter((c) => c.provenance === "unattributed")).toEqual([]);
+    expect(
+      runtimeMetrics.provenanceTop.find(([label]) => label === "unattributed"),
+    ).toBeUndefined();
+  }, 20_000);
+
+  it("runs warm 5-worktree WorkspaceReconciliationService pass with 0 git spawns", async () => {
+    const { repoDir } = initTrackedRepo(tempDir, "phase3-reconcile");
+    const worktreePaths: string[] = [];
+    for (let index = 1; index <= 5; index += 1) {
+      const created = await createWorktree({
+        cwd: repoDir,
+        worktreeSlug: `rec-${index}`,
+        source: { kind: "branch-off", baseBranch: "main", branchName: `feature/rec-${index}` },
+        paseoHome,
+      });
+      worktreePaths.push(created.worktreePath);
+    }
+    // Include one legacy worktree without paseo/worktree.json so reconciliation exercises refs lookup too.
+    const legacyRecGitDir = git(worktreePaths[0]!, "rev-parse", "--absolute-git-dir").trim();
+    unlinkSync(join(legacyRecGitDir, "paseo", "worktree.json"));
+
+    const service = new WorkspaceGitServiceImpl({
+      paseoHome,
+      logger: pino({ level: "silent" }),
+    });
+    cleanups.push(() => service.dispose());
+
+    const { projectRegistry, workspaceRegistry } = createTestRegistries();
+    const nowIso = "2026-01-01T00:00:00.000Z";
+    const project = createPersistedProjectRecord({
+      projectId: "prj_reconcile",
+      rootPath: repoDir,
+      kind: "git",
+      displayName: "phase3-reconcile",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    await projectRegistry.upsert(project);
+    for (let index = 0; index < worktreePaths.length; index += 1) {
+      await workspaceRegistry.upsert(
+        createPersistedWorkspaceRecord({
+          workspaceId: `wks_rec_${index + 1}`,
+          projectId: project.projectId,
+          cwd: worktreePaths[index]!,
+          kind: "worktree",
+          displayName: `rec-${index + 1}`,
+          branch: `feature/rec-${index + 1}`,
+          worktreeRoot: worktreePaths[index]!,
+          mainRepoRoot: repoDir,
+          isPaseoOwnedWorktree: true,
+          baseBranch: "main",
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        }),
+      );
+    }
+
+    const reconciliation = new WorkspaceReconciliationService({
+      paseoHome,
+      projectRegistry,
+      workspaceRegistry,
+      workspaceGitService: service,
+      logger: pino({ level: "silent" }),
+    });
+    cleanups.push(() => reconciliation.dispose());
+
+    // First (cold) pass populates topology, config, and refs caches.
+    await reconciliation.reconcileNow();
+
+    // Second (warm) pass across all 5 worktrees + project root must spawn 0 git subprocesses.
+    startGitCommandMetrics();
+    await reconciliation.reconcileNow();
+    const warmMetrics = stopGitCommandMetrics();
+    expect(warmMetrics.commands).toEqual([]);
+  }, 20_000);
 });

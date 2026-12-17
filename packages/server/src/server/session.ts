@@ -290,6 +290,7 @@ import {
 } from "./workspace-archive/index.js";
 import { createArchiveHeads, listArchivedWorkspaces, type ArchiveHeads } from "./archive/index.js";
 import { renameCurrentBranch as renameCurrentBranchDefault } from "../utils/checkout-git.js";
+import { isValidCheckoutDirectoryName } from "../utils/checkout-directory-name.js";
 import {
   createGitMutationService,
   type GitMutationService,
@@ -2160,6 +2161,52 @@ export class Session {
       model: agent.runtimeInfo?.model ?? agent.config.model ?? null,
       thinkingOptionId:
         agent.runtimeInfo?.thinkingOptionId ?? agent.config.thinkingOptionId ?? null,
+    };
+  }
+
+  private getFocusedOrFallbackAgentSelectionForCwd(
+    cwd: string,
+    fallback?: {
+      provider?: string | null;
+      model?: string | null;
+      thinkingOptionId?: string | null;
+    },
+  ):
+    | {
+        provider?: string | null;
+        model?: string | null;
+        thinkingOptionId?: string | null;
+      }
+    | undefined {
+    const focused = this.getFocusedAgentSelectionForCwd(cwd);
+    if (focused) {
+      return focused;
+    }
+    if (!fallback?.provider) {
+      return undefined;
+    }
+    return {
+      provider: fallback.provider,
+      model: fallback.model ?? null,
+      thinkingOptionId: fallback.thinkingOptionId ?? null,
+    };
+  }
+
+  private getAgentSelectionFromSnapshot(
+    config: {
+      provider: string;
+      model?: string | null;
+      thinkingOptionId?: string | null;
+    },
+    runtimeInfo?: {
+      model?: string | null;
+      thinkingOptionId?: string | null;
+    },
+  ) {
+    return {
+      provider: config.provider,
+      model: runtimeInfo?.model ?? config.model ?? null,
+      thinkingOptionId: runtimeInfo?.thinkingOptionId ?? config.thinkingOptionId ?? null,
     };
   }
 
@@ -5828,6 +5875,7 @@ export class Session {
         cwd: config.cwd,
         target: worktree,
         firstAgentContext,
+        firstAgentSelection: config,
         ...(await this.workspaceBackgroundIntent(msg.background, msg.callerAgentId)),
       });
       createdWorktreeForCleanup = createdWorktree;
@@ -5888,7 +5936,12 @@ export class Session {
             cwd: resolvedIntent.config.cwd,
             firstAgentContext,
           },
-          { currentSelection: this.getFocusedAgentSelectionForCwd(resolvedIntent.config.cwd) },
+          {
+            currentSelection: this.getFocusedOrFallbackAgentSelectionForCwd(
+              resolvedIntent.config.cwd,
+              this.getAgentSelectionFromSnapshot(liveSnapshot.config, liveSnapshot.runtimeInfo),
+            ),
+          },
         );
       }
       this.createAgentLifecycleDispatch.registerAutoArchiveIfRequested({
@@ -8902,7 +8955,8 @@ export class Session {
     if (this.pluginRuntime) {
       const { type, requestId, ...input } = request;
       const transformed = await this.pluginRuntime.before("workspace.create.before", input);
-      creationRequest = { ...transformed, type, requestId };
+      // Launch uses the caller's agent input, so naming must read the same selection.
+      creationRequest = { ...transformed, type, requestId, agent: request.agent };
     }
     if (creationRequest.firstAgentContext && request.agent?.images?.length) {
       // Attach derived naming data after the public workspace hook has validated its result.
@@ -8968,7 +9022,12 @@ export class Session {
           cwd: workspace.cwd,
           firstAgentContext,
         },
-        { currentSelection: this.getFocusedAgentSelectionForCwd(workspace.cwd) },
+        {
+          currentSelection: this.getFocusedOrFallbackAgentSelectionForCwd(
+            workspace.cwd,
+            request.agent?.config,
+          ),
+        },
       );
     }
     return descriptor;
@@ -9032,7 +9091,12 @@ export class Session {
           cwd: workspace.cwd,
           firstAgentContext,
         },
-        { currentSelection: this.getFocusedAgentSelectionForCwd(workspace.cwd) },
+        {
+          currentSelection: this.getFocusedOrFallbackAgentSelectionForCwd(
+            workspace.cwd,
+            request.agent?.config,
+          ),
+        },
       );
     }
     return descriptor;
@@ -9069,6 +9133,7 @@ export class Session {
       checkoutSource: source.checkoutSource,
       githubPrNumber: source.githubPrNumber,
       firstAgentContext: request.firstAgentContext,
+      firstAgentSelection: request.agent?.config,
       title: request.title,
       metadata: request.metadata,
       ...(await this.workspaceBackgroundIntent(request.background, request.callerAgentId)),
@@ -9673,7 +9738,10 @@ export class Session {
         warmWorkspaceGitData: (workspace) => this.warmWorkspaceGitDataForWorkspace(workspace),
         autoNameWorkspaceBranchForFirstAgent: (autoNameInput) =>
           this.workspaceAutoName.scheduleForWorktree(autoNameInput, {
-            currentSelection: this.getFocusedAgentSelectionForCwd(autoNameInput.workspace.cwd),
+            currentSelection: this.getFocusedOrFallbackAgentSelectionForCwd(
+              autoNameInput.workspace.cwd,
+              autoNameInput.firstAgentSelection,
+            ),
           }),
         startWorkspaceSetup: (workspaceId, operation) =>
           this.workspaceSetupRuntime.start(workspaceId, operation),
@@ -11808,7 +11876,9 @@ function normalizeCloneRepository(input: {
   if (remote) {
     const segments = remote.path.split("/").filter(Boolean);
     const name = segments.at(-1);
-    if (!name || !isValidGitHubRepoSegment(name)) {
+    // The remote can be any forge, so judge the last path segment as a checkout directory name:
+    // GitLab and Gitea mint names GitHub's character class would reject.
+    if (!name || !isValidCheckoutDirectoryName(name)) {
       throw new Error("Repository name contains invalid characters");
     }
     return { name, displayName: remote.path, cloneUrl: trimmed };

@@ -68,3 +68,22 @@ test("Settings language selector translates the sidebar Workspaces header to Fre
     await workspace.cleanup();
   }
 });
+
+test.describe("Korean schedule creation", () => {
+  test.use({ locale: "ko-KR", timezoneId: "Asia/Seoul" });
+
+  test("shows the selected cadence in Korean and preserves the cron expression", async ({
+    page,
+  }) => {
+    await gotoAppShell(page);
+    await page.getByTestId("sidebar-schedules").click();
+    const create = page.getByTestId("schedules-empty-new");
+    await expect(create).toHaveText("새 예약");
+    await create.click();
+    await page.getByTestId("schedule-cadence-preset-trigger").click();
+    await page.getByText("평일 오전 9시", { exact: true }).click();
+    await expect(page.getByTestId("cadence-cron-expression")).toHaveValue("0 9 * * 1-5");
+    await expect(page.getByText("평일 09:00 (Asia/Seoul)", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("schedule-form-submit")).toHaveText("예약 만들기");
+  });
+});
