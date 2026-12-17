@@ -2835,6 +2835,7 @@ class ClaudeAgentSession implements AgentSession {
    * limit", "API Error: 529 ..."), held back until the result says whether the turn failed: a
    * failed turn shows the same text as its error, so showing both would repeat it.
    */
+  private pendingErrorCode?: { turnId: string; code: string };
   private withheldErrorReply: AgentTimelineItem[] = [];
   private readonly contextUsage: ClaudeContextUsageState;
   private userMessageIds: string[] = [];
@@ -5484,6 +5485,31 @@ class ClaudeAgentSession implements AgentSession {
     this.dispatchEvents(events);
   }
 
+  // Claude reports the reason before the result. A retry can still recover.
+  private trackTurnError(
+    message: SDKMessage,
+    turnId: string | null,
+    events: AgentStreamEvent[],
+  ): void {
+    if (message.type === "result") {
+      const pending = this.pendingErrorCode;
+      this.pendingErrorCode = undefined;
+      const failure = events.find((event) => event.type === "turn_failed");
+      if (failure && pending && pending.turnId === turnId) failure.code ??= pending.code;
+    } else if (
+      turnId &&
+      message.type === "rate_limit_event" &&
+      message.rate_limit_info.status === "rejected"
+    ) {
+      this.pendingErrorCode = { turnId, code: "rate_limit" };
+    } else if (message.type === "assistant" || message.type === "user") {
+      this.pendingErrorCode =
+        turnId && message.type === "assistant" && message.error
+          ? { turnId, code: message.error }
+          : undefined;
+    }
+  }
+
   private async buildPumpedMessageEvents(
     message: SDKMessage,
     messageIdHint: string | null,
@@ -5518,6 +5544,7 @@ class ClaudeAgentSession implements AgentSession {
           );
 
     if (!readClaudeParentToolUseId(message)) {
+      this.trackTurnError(message, turnId, messageEvents);
       if (message.type === "assistant" && message.error) {
         this.withheldErrorReply.push(...assistantTimelineEvents.map((event) => event.item));
         return messageEvents;
