@@ -281,6 +281,38 @@ describe("resolveDirectoryLabel", () => {
     { rootPath: "/home/me/paseo/packages/app", name: "paseo app" },
   ];
 
+  it("matches Windows roots across case and separator differences", () => {
+    expect(
+      resolveDirectoryLabel("c:/work/repo", [{ rootPath: "C:\\Work\\Repo\\", name: "Demo" }]),
+    ).toEqual({ name: "Demo" });
+  });
+
+  it("keeps the original subdirectory casing under the deepest Windows project", () => {
+    expect(
+      resolveDirectoryLabel("C:\\Work\\Repo\\App\\Src\\UI", [
+        { rootPath: "C:/work/repo/app", name: "App" },
+        { rootPath: "C:/Work/Repo", name: "Demo" },
+      ]),
+    ).toEqual({ name: "App", detail: "Src/UI" });
+  });
+
+  it("matches UNC paths and drive roots", () => {
+    expect(
+      resolveDirectoryLabel("\\\\Host\\Share\\Docs", [{ rootPath: "//host/share", name: "Team" }]),
+    ).toEqual({ name: "Team", detail: "Docs" });
+    expect(resolveDirectoryLabel("D:\\Data", [{ rootPath: "d:/", name: "Drive" }])).toEqual({
+      name: "Drive",
+      detail: "Data",
+    });
+  });
+
+  it("preserves unmatched Windows paths and case-sensitive POSIX labels", () => {
+    expect(
+      resolveDirectoryLabel("C:\\Work\\Repo2", [{ rootPath: "C:/work/repo", name: "Demo" }]),
+    ).toEqual({ name: "C:\\Work\\Repo2" });
+    expect(resolveDirectoryLabel("/home/me/Paseo", projects)).toEqual({ name: "/home/me/Paseo" });
+  });
+
   it("names the project root after the project alone", () => {
     expect(resolveDirectoryLabel("/home/me/paseo", projects)).toEqual({ name: "paseo" });
   });

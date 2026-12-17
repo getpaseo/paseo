@@ -1,5 +1,6 @@
 import type { FetchRecentProviderSessionEntry } from "@getpaseo/client/internal/daemon-client";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
+import { isWindowsPath, normalizeWorkspacePath } from "@/utils/workspace-identity";
 import { i18n } from "@/i18n/i18next";
 
 export const PER_PROVIDER_LIMIT = 15;
@@ -186,19 +187,25 @@ export function resolveDirectoryLabel(
   directory: string,
   projects: ReadonlyArray<DirectoryProject>,
 ): DirectoryLabel {
-  const normalized = withoutTrailingSlash(directory);
+  const windows = isWindowsPath(directory);
+  const labelPath = (path: string) =>
+    withoutTrailingSlash(windows ? (normalizeWorkspacePath(path) ?? path) : path);
+  const normalized = labelPath(directory);
+  const candidate = windows ? normalized.toLowerCase() : normalized;
   let bestRoot: string | null = null;
   let bestName: string | null = null;
   for (const project of projects) {
-    const root = withoutTrailingSlash(project.rootPath);
+    if (windows && !isWindowsPath(project.rootPath)) continue;
+    const root = labelPath(project.rootPath);
     if (!root) continue;
     if (bestRoot !== null && root.length <= bestRoot.length) continue;
-    if (normalized !== root && !normalized.startsWith(`${root}/`)) continue;
+    const prefix = windows ? root.toLowerCase() : root;
+    if (candidate !== prefix && !candidate.startsWith(`${prefix}/`)) continue;
     bestRoot = root;
     bestName = project.name;
   }
   if (bestRoot === null || bestName === null) {
-    return { name: normalized };
+    return { name: withoutTrailingSlash(directory) };
   }
   const relative = normalized.slice(bestRoot.length + 1);
   return relative ? { name: bestName, detail: relative } : { name: bestName };
