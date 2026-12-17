@@ -182,9 +182,8 @@ describe("workspace checkout status query", () => {
       makeInput(fake.client, { workspaceDirectory: "/repo/prefetched", isRouteFocused: true }),
     );
     observer.setOptions(focusedSpec);
-    if (tracker.shouldRefetchOnFocusTransition(focusedSpec.activeQueryIdentity)) {
-      await observer.refetch({ cancelRefetch: false });
-    }
+    expect(tracker.shouldRefetchOnFocusTransition(focusedSpec.activeQueryIdentity)).toBe(true);
+    await observer.refetch({ cancelRefetch: false });
     await waitForQueryBranch(observer, "initial-branch");
     expect(fake.requestedCwds).toEqual(["/repo/prefetched"]);
 
