@@ -460,6 +460,8 @@ export type AgentTimelineItem =
       messageId?: string;
       clientMessageId?: string;
       images?: UploadedImage[];
+      /** Present when the message carries image or file attachments on the client. */
+      hasAttachments?: boolean;
     }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }
