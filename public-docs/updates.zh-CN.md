@@ -40,13 +40,16 @@ Nightly 排在它所跟随的稳定版（`0.21.3`）之后、下一个稳定版�
 
 当 `main` 有新更改时，每晚发布一个新的 Nightly。它可能会出问题。如果你日常工作依赖 Paseo，请选择稳定版。
 
-| 平台           | 获取 Nightly 的方式                                                                                 |
-| -------------- | --------------------------------------------------------------------------------------------------- |
-| 桌面端         | 打开 **设置 → 关于**，在 **发布通道** 下选择 **Nightly** 并确认。                                   |
-| CLI            | 运行 `npm install -g @getpaseo/cli@nightly`。直接运行 `npm install -g @getpaseo/cli` 仍使用稳定版。 |
-| iOS 和 Android | 暂不提供。移动应用仍使用稳定版。                                                                    |
+| 平台    | 获取 Nightly 的方式                                                                                                                                                 |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 桌面端  | 打开 **设置 → 关于**，在 **发布通道** 下选择 **Nightly** 并确认。                                                                                                   |
+| CLI     | 运行 `npm install -g @getpaseo/cli@nightly`。直接运行 `npm install -g @getpaseo/cli` 仍使用稳定版。                                                                 |
+| Android | 从[下载页面](https://paseo.sh/download?channel=nightly)下载 Nightly APK。它会作为 **Paseo Nightly**（`sh.paseo.nightly`）与稳定版 **Paseo**（`sh.paseo`）并行安装。 |
+| iOS     | 加入 [Paseo Beta TestFlight 群组](https://testflight.apple.com/join/Y5HpSQjJ)。TestFlight 构建会直接覆盖 App Store 版 Paseo。                                       |
 
 你也可以在[下载页面](https://paseo.sh/download?channel=nightly)下载各平台最新的 Nightly。
+
+在 TestFlight 中，iOS Nightly 的版本号显示为 `0.999.0`，并带有每日构建号（例如 `2026121501`）。你可以在应用的 **设置 → 关于** 或 TestFlight 的 **测试内容**（What to Test）中查看确切的 Nightly 版本号。
 
 选择 Nightly 只改变更新的来源，不改变安装方式。你的 **自动更新** 设置仍然生效：
 
@@ -66,18 +69,23 @@ Nightly 不经过稳定版的分批推送和 24 小时等待。选择 **自动**
 
 对于 CLI，运行 `npm install -g @getpaseo/cli@latest`。即使稳定版比你的 Nightly 旧，npm 也会安装稳定版。
 
+在 Android 上，**Paseo Nightly** 与稳定版 **Paseo** 分开安装，你可以随时继续使用稳定版或卸载 Paseo Nightly。
+
+在 iOS 上，从 App Store 重新安装 **Paseo** 即可立即替换 TestFlight 构建并切回稳定版。
+
 ### 从测试版迁移 {#coming-from-beta}
 
-在桌面端和 CLI 上，Nightly 取代了 Beta 通道。
+在桌面端、CLI 和 iOS 上，Nightly 取代了 Beta 通道。
 
-- **桌面端：** 原来的 Beta 设置现在按稳定版处理。选择 **Nightly** 可以继续提前获取构建。
-- **CLI：** npm 上的 `beta` 标签不再更新。请用 `@latest` 或 `@nightly` 重新安装。
+- **桌面端**：原来的 Beta 设置现在按稳定版处理。选择 **Nightly** 可以继续提前获取构建。
+- **CLI**：npm 上的 `beta` 标签不再更新。请用 `@latest` 或 `@nightly` 重新安装。
+- **iOS**：现有的 **Paseo Beta** TestFlight 群组现在会自动接收 Nightly 构建和稳定版，无需新的邀请链接。
 
 ## 应用商店 {#app-stores}
 
 桌面端版本和 CLI 通常最先提供。App Store 和 Play Store 的版本需要经过审核，可能会滞后。
 
-App Store 和 Play Store 的商店页面只提供稳定版构建。[Paseo TestFlight 测试版](https://testflight.apple.com/join/Y5HpSQjJ)也会收到每个稳定版。
+App Store 和 Play Store 的商店页面只提供稳定版构建。[Paseo Beta TestFlight 群组](https://testflight.apple.com/join/Y5HpSQjJ)会同时接收 Nightly 构建和稳定版。
 
 ## 出现问题怎么办 {#what-to-do-if-something-breaks}
 

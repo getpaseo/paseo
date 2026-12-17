@@ -57,7 +57,11 @@ interface DaemonExecutionsOptions {
   agentStorage: AgentStorage;
   createAgent: BoundCreateAgentCommand;
   interruptAgent: (agentId: string) => Promise<unknown>;
-  archiveWorkspace: (workspaceId: string, requestId: string) => Promise<unknown>;
+  archiveWorkspace: (
+    workspaceId: string,
+    requestId: string,
+    options?: { actorAgentId?: string },
+  ) => Promise<unknown>;
   cleanupFailedCreate?: (input: {
     createdWorktree: CreatePaseoWorktreeWorkflowResult | null;
     createdAgentId: string | null;
@@ -263,7 +267,9 @@ export class DaemonExecutions implements HubExecutionAgents {
 
     const workspaceId = requireExecutionWorkspaceId(record);
     this.requireAuthority(authorityGeneration, "execution control");
-    await this.options.archiveWorkspace(workspaceId, input.requestId);
+    await this.options.archiveWorkspace(workspaceId, input.requestId, {
+      actorAgentId: record.id,
+    });
   }
 
   private resolveRecord(record: StoredAgentRecord): OwnedAgentSnapshot {

@@ -219,6 +219,49 @@ function createFakeCodexAppServerProcess(spawn: () => ChildProcessWithoutNullStr
   };
 }
 
+test.each(["create", "resume"] as const)(
+  "keeps Paseo caller identity in the Codex shell policy on %s",
+  async (operation) => {
+    const appServer = createFakeCodexAppServer();
+    const processPort = createFakeCodexAppServerProcess(() => appServer.child);
+    let spawnArgs: string[] | undefined;
+    const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
+      appServerProcess: {
+        ...processPort,
+        spawn: ({ args }) => {
+          spawnArgs = args;
+          return appServer.child;
+        },
+      },
+    });
+    const internals = castInternals<{
+      goalsEnabledPromise: Promise<boolean> | null;
+      autoReviewEnabledPromise: Promise<boolean> | null;
+    }>(provider);
+    internals.goalsEnabledPromise = Promise.resolve(false);
+    internals.autoReviewEnabledPromise = Promise.resolve(false);
+    const agentId = "00000000-0000-4000-8000-000000000301";
+    const launchContext = { agentId, env: { PASEO_AGENT_ID: agentId } };
+    const session =
+      operation === "create"
+        ? await provider.createSession(createConfig(), launchContext)
+        : await provider.resumeSession(
+            { sessionId: "saved-thread" },
+            createConfig(),
+            launchContext,
+          );
+    try {
+      expect(spawnArgs).toEqual([
+        "app-server",
+        "-c",
+        `shell_environment_policy.set.PASEO_AGENT_ID="${agentId}"`,
+      ]);
+    } finally {
+      await session.close();
+    }
+  },
+);
+
 async function startPublicSteeringSession(
   appServer: FakeCodexAppServer,
   resolveSlashCommandInvocation?: (prompt: AgentPromptInput) => Promise<{
@@ -957,6 +1000,230 @@ describe("Codex active-turn steering admission", () => {
       1,
     );
     await session.close();
+  });
+
+  test("correlates untagged steered user_message echoes back to their clientMessageId", async () => {
+    const appServer = createFakeCodexAppServer({
+      "turn/steer": () => ({ turn: { id: "native-A" } }),
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    try {
+      const { turnId } = await session.startTurn("first", { clientMessageId: "client-initial" });
+      await appServer.waitForTurnStart();
+      appServer.startsTurn({ threadId: "thread-1", turnId: "native-A" });
+
+      const initialEcho = waitForNextTimelineItem(session, "user_message");
+      emitCodexUserMessage(appServer, { id: "codex-msg-1", text: "first", turnId: "native-A" });
+      await expect(initialEcho).resolves.toMatchObject({
+        item: {
+          type: "user_message",
+          messageId: "codex-msg-1",
+          clientMessageId: "client-initial",
+          text: "first",
+        },
+      });
+
+      await expect(
+        session.steerActiveTurn("follow up", {
+          expectedTurnId: turnId,
+          clientMessageId: "client-steer-1",
+        }),
+      ).resolves.toEqual({ status: "accepted" });
+      await expect(
+        session.steerActiveTurn("follow up", {
+          expectedTurnId: turnId,
+          clientMessageId: "client-steer-2",
+        }),
+      ).resolves.toEqual({ status: "accepted" });
+
+      const firstSteerEcho = waitForNextTimelineItem(session, "user_message");
+      emitCodexUserMessage(appServer, {
+        id: "codex-msg-2",
+        text: "follow up",
+        turnId: "native-A",
+      });
+      await expect(firstSteerEcho).resolves.toMatchObject({
+        item: {
+          type: "user_message",
+          messageId: "codex-msg-2",
+          clientMessageId: "client-steer-1",
+          text: "follow up",
+        },
+      });
+
+      const secondSteerEcho = waitForNextTimelineItem(session, "user_message");
+      emitCodexUserMessage(appServer, {
+        id: "codex-msg-3",
+        text: "follow up",
+        turnId: "native-A",
+      });
+      await expect(secondSteerEcho).resolves.toMatchObject({
+        item: {
+          type: "user_message",
+          messageId: "codex-msg-3",
+          clientMessageId: "client-steer-2",
+          text: "follow up",
+        },
+      });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("keeps a steer's clientMessageId off the first prompt's echo while that echo is pending", async () => {
+    const appServer = createFakeCodexAppServer({
+      "turn/steer": () => ({ turn: { id: "native-A" } }),
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    try {
+      const { turnId } = await session.startTurn("first", { clientMessageId: "client-initial" });
+      await appServer.waitForTurnStart();
+      appServer.startsTurn({ threadId: "thread-1", turnId: "native-A" });
+      await expect(
+        session.steerActiveTurn("follow up", {
+          expectedTurnId: turnId,
+          clientMessageId: "client-steer",
+        }),
+      ).resolves.toEqual({ status: "accepted" });
+
+      const firstEcho = waitForNextTimelineItem(session, "user_message");
+      emitCodexUserMessage(appServer, { id: "codex-msg-1", text: "first", turnId: "native-A" });
+      await expect(firstEcho).resolves.toMatchObject({
+        item: { messageId: "codex-msg-1", clientMessageId: "client-initial" },
+      });
+
+      const steerEcho = waitForNextTimelineItem(session, "user_message");
+      emitCodexUserMessage(appServer, { id: "codex-msg-2", text: "follow up", turnId: "native-A" });
+      await expect(steerEcho).resolves.toMatchObject({
+        item: { messageId: "codex-msg-2", clientMessageId: "client-steer" },
+      });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("correlates an untagged steer echo that arrives before turn/steer resolves", async () => {
+    const steerAck = deferred<{ turn: { id: string } }>();
+    const appServer = createFakeCodexAppServer({
+      "turn/steer": () => steerAck.promise,
+    });
+    const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
+    try {
+      const steer = session.steerActiveTurn!("early echo", {
+        expectedTurnId: paseoTurnId,
+        clientMessageId: "client-steer-early",
+      });
+      await appServer.waitForRequest("turn/steer");
+
+      const earlyEcho = waitForNextTimelineItem(session, "user_message");
+      emitCodexUserMessage(appServer, {
+        id: "codex-msg-early",
+        text: "early echo",
+        turnId: "native-A",
+      });
+      await expect(earlyEcho).resolves.toMatchObject({
+        item: {
+          type: "user_message",
+          messageId: "codex-msg-early",
+          clientMessageId: "client-steer-early",
+          text: "early echo",
+        },
+      });
+
+      steerAck.resolve({ turn: { id: "native-A" } });
+      await expect(steer).resolves.toEqual({ status: "accepted" });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("drops pending steer correlation on rejection and turn completion", async () => {
+    let steerAttempts = 0;
+    const appServer = createFakeCodexAppServer({
+      "turn/steer": () => {
+        steerAttempts += 1;
+        if (steerAttempts === 1) {
+          return {
+            __jsonRpcError: { code: -32600, message: "no active turn to steer" },
+          };
+        }
+        return { turn: { id: "native-A" } };
+      },
+    });
+    const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
+    try {
+      await expect(
+        session.steerActiveTurn!("same text", {
+          expectedTurnId: paseoTurnId,
+          clientMessageId: "client-rejected",
+        }),
+      ).resolves.toEqual({ status: "unavailable" });
+
+      await expect(
+        session.steerActiveTurn!("same text", {
+          expectedTurnId: paseoTurnId,
+          clientMessageId: "client-accepted",
+        }),
+      ).resolves.toEqual({ status: "accepted" });
+
+      // The rejected steer must not claim this echo before completion clears pending entries.
+      const acceptedEcho = waitForNextTimelineItem(session, "user_message");
+      emitCodexUserMessage(appServer, {
+        id: "codex-msg-accepted",
+        text: "same text",
+        turnId: "native-A",
+      });
+      await expect(acceptedEcho).resolves.toMatchObject({
+        item: { type: "user_message", clientMessageId: "client-accepted" },
+      });
+
+      // Accepted steer that never echoes before the turn completes must not leak into the next turn.
+      await expect(
+        session.steerActiveTurn!("same text", {
+          expectedTurnId: paseoTurnId,
+          clientMessageId: "client-unconsumed",
+        }),
+      ).resolves.toEqual({ status: "accepted" });
+
+      appServer.completeTurn();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      await session.startTurn("same text");
+      await appServer.waitForTurnStart();
+      appServer.startsTurn({ threadId: "thread-1", turnId: "native-B" });
+
+      const nextTurnEcho = waitForNextTimelineItem(session, "user_message");
+      emitCodexUserMessage(appServer, {
+        id: "codex-msg-next",
+        text: "same text",
+        turnId: "native-B",
+      });
+      const event = await nextTurnEcho;
+      expect(event.item).toMatchObject({
+        type: "user_message",
+        messageId: "codex-msg-next",
+        text: "same text",
+      });
+      expect(
+        event.item.type === "user_message" ? event.item.clientMessageId : undefined,
+      ).toBeUndefined();
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
   });
 });
 
@@ -2140,6 +2407,34 @@ describe("Codex app-server provider", () => {
       }
     },
   );
+
+  test.each([
+    { name: "Compare two projects", expectedTitle: "Compare two projects" },
+    { name: "  升级多智能体协作配置  ", expectedTitle: "升级多智能体协作配置" },
+    { name: null, expectedTitle: undefined },
+    { name: "   ", expectedTitle: undefined },
+  ])("imports the native Codex thread name: $name", async ({ name, expectedTitle }) => {
+    const appServer = createFakeCodexAppServer({
+      "thread/resume": () => ({
+        thread: { id: "native-thread", name },
+        model: "gpt-5.4",
+        reasoningEffort: "medium",
+      }),
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const config = createConfig({ model: undefined, thinkingOptionId: undefined });
+    const imported = await provider.importSession(
+      { providerHandleId: "native-thread", cwd: config.cwd! },
+      { config, storedConfig: config },
+    );
+
+    try {
+      expect(imported.config.title).toBe(expectedTitle);
+      appServer.assertNoErrors();
+    } finally {
+      await imported.session.close();
+    }
+  });
 
   test("provider persistence leaves options owned by the stored agent config", async () => {
     const appServer = createFakeCodexAppServer();
@@ -5864,7 +6159,10 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("returns only the latest assistant item without its visual boundary", async () => {
+  test.each([
+    { boundary: "the first content delta", chunks: ["  ", "  ", "npm test"] },
+    { boundary: "item completion", chunks: ["  ", "  "] },
+  ])("preserves split indentation through $boundary", async ({ chunks }) => {
     const appServer = createFakeCodexAppServer();
     const session = new CodexAppServerAgentSession(
       createConfig({ cwd: "/workspace/project" }),
@@ -5886,16 +6184,19 @@ describe("Codex app-server provider", () => {
       appServer.says({
         threadId: "thread-1",
         itemId: "second-parent-message",
-        text: "Second report.",
-        chunks: ["", "Second report."],
+        text: "    npm test",
+        chunks,
       });
       await new Promise<void>((resolve) => setImmediate(resolve));
       appServer.completeTurn();
       await new Promise<void>((resolve) => setImmediate(resolve));
 
       const result = await resultPromise;
-      expect(result.finalText).toBe("Second report.");
-      expect(result.finalText).not.toContain("---");
+      expect(result.finalText).toBe("    npm test");
+      expect(result.timeline.filter((item) => item.type === "assistant_message")).toEqual([
+        { type: "assistant_message", messageId: "first-parent-message", text: "First report." },
+        { type: "assistant_message", messageId: "second-parent-message", text: "    npm test" },
+      ]);
       appServer.assertNoErrors();
     } finally {
       await session.close();
@@ -8045,6 +8346,33 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test.each([
+    { info: { httpConnectionFailed: { httpStatusCode: 503 } }, code: "httpConnectionFailed" },
+    { info: "serverOverloaded", code: "serverOverloaded" },
+    { info: null, code: undefined },
+    { info: {}, code: undefined },
+    { info: { one: 1, two: 2 }, code: undefined },
+  ])(
+    "forwards only the failure variant of $info as the turn_failed code",
+    async ({ info, code }) => {
+      const { appServer, session, terminalEvent } = await startCompactionTurnTest();
+
+      try {
+        appServer.completeTurn({
+          status: "failed",
+          error: { message: "Request failed.", codexErrorInfo: info },
+        });
+        const event = await terminalEvent;
+
+        expect(event).toMatchObject({ type: "turn_failed", error: "Request failed." });
+        expect((event as Extract<AgentStreamEvent, { type: "turn_failed" }>).code).toBe(code);
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
   test("emits and dedupes Codex thread/compacted notifications", async () => {
     const session = createSession();
     session.activeForegroundTurnId = null;
@@ -9412,7 +9740,7 @@ describe("Codex app-server provider", () => {
     ]);
   });
 
-  test("emits a markdown divider when a new Codex assistant item starts after the previous one completed", async () => {
+  test("does not prepend a markdown divider when a new Codex assistant item starts", async () => {
     const session = createSession();
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
@@ -9453,7 +9781,7 @@ describe("Codex app-server provider", () => {
         item: {
           type: "assistant_message",
           messageId: "assistant-item-4",
-          text: "\n\n---\n\nCI is still cooking. I’m staying on the current run rather than jumping around, because the first red job will tell us exactly whether anything else needs work.",
+          text: "CI is still cooking. I’m staying on the current run rather than jumping around, because the first red job will tell us exactly whether anything else needs work.",
         },
       },
     ]);

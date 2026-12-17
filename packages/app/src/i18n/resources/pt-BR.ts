@@ -233,10 +233,15 @@ export const ptBR: TranslationResources = {
       removeBrowserElement: "Remover anexo de elemento do navegador",
       openReview: "Abrir anexo de revisão",
       removeReview: "Remover anexo de revisão",
+      kindImage_one: "{{count}} imagem",
+      kindImage_other: "{{count}} imagens",
+      untitledImage: "Imagem",
     },
     errors: {
       removePluginCommandAttachments: "Remova os anexos para executar /{{command}}.",
       failedToSend: "Falha ao enviar mensagem",
+      sendConnectionLost:
+        "A conexão foi perdida. O Paseo não conseguiu confirmar o envio da sua mensagem.",
       failedToCreateAgent: "Falha ao criar agente",
       noHostSelected: "Nenhum host selecionado",
       initialPromptRequired: "O prompt inicial é obrigatório",
@@ -927,14 +932,10 @@ export const ptBR: TranslationResources = {
         openUrl: "Abrir URL do túnel",
         copyUrl: "Copiar URL do túnel",
         stop: "Parar túnel",
-        loadingProviders: "Verificando provedores de túnel...",
-        noProviders: "Nenhum provedor de túnel disponível.",
         providersLoadFailed: "Falha ao carregar provedores de túnel.",
-        retry: "Tentar novamente",
         openFailed: "Falha ao abrir túnel para {{scriptName}}",
         stopFailed: "Falha ao parar túnel para {{scriptName}}",
         errorFallback: "Falha no túnel.",
-        unavailable: "Indisponível",
       },
       states: {
         exitCode: "saída {{code}}",
@@ -1107,6 +1108,13 @@ export const ptBR: TranslationResources = {
             "{{count}} agente em execução será interrompido (Desfazer não retoma um turno interrompido)",
           runningAgents:
             "{{count}} agentes em execução serão interrompidos (Desfazer não retoma um turno interrompido)",
+          uncommittedFileDeleted: "{{count}} arquivo sem commit será excluído permanentemente",
+          uncommittedFilesDeleted: "{{count}} arquivos sem commit serão excluídos permanentemente",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "{{count}} item da pasta será excluído permanentemente",
+          folderItemsDeleted: "{{count}} itens da pasta serão excluídos permanentemente",
+          checkFailed: "Não foi possível verificar este workspace: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
@@ -1438,6 +1446,9 @@ export const ptBR: TranslationResources = {
     plugins: {
       title: "Plugins",
     },
+    workspaces: {
+      title: "Espaços de trabalho",
+    },
     host: {
       noHost: "Nenhum host",
       switchTitle: "Trocar host",
@@ -1497,6 +1508,11 @@ export const ptBR: TranslationResources = {
           'Remover "{{projectName}}"?\n\nIsso arquivará {{workspaces}} e {{agents}}, e fechará os terminais. Os arquivos no disco não serão alterados.',
         removeMessageWithRunningAgents:
           'Remover "{{projectName}}"?\n\nIsso arquivará {{workspaces}} e interromperá {{runningAgents}} (arquivando {{agents}} e fechando os terminais). Os arquivos no disco não serão alterados.',
+        removeMessageDisposingWorktrees:
+          'Remover "{{projectName}}"?\n\nIsso arquivará {{workspaces}}, fechará os terminais e removerá os worktrees do Paseo. A pasta do seu projeto não será alterada.',
+        removeMessageDisposingWorktreesWithAgents:
+          'Remover "{{projectName}}"?\n\nIsso arquivará {{workspaces}} e {{agents}}, fechará os terminais e removerá os worktrees do Paseo. A pasta do seu projeto não será alterada.',
+        removeMessageWithWarnings: 'Remover "{{projectName}}"?\n\n{{warnings}}',
         workspaceCount_one: "{{count}} workspace",
         workspaceCount_other: "{{count}} workspaces",
         agentCount_one: "{{count}} agente",
@@ -1580,6 +1596,8 @@ export const ptBR: TranslationResources = {
         archivedCount: "{{count}} workspaces arquivados",
         undoArchive: "Desfazer",
         undoArchiveFailed: "Não foi possível desfazer o arquivamento",
+        archivedDirectoryLeftBehind:
+          "Workspace arquivado. A pasta dele continua no disco: {{path}}",
       },
     },
   },
@@ -3428,9 +3446,13 @@ export const ptBR: TranslationResources = {
         relay: "Relay",
         local: "Local",
         remoteSsh: "SSH remoto",
+        routedVia: "Via {{origin}}",
       },
       connectionKinds: {
         local: "Local",
+        localSocket: "Socket local",
+        localPipe: "Pipe local",
+        localhost: "Localhost",
         relay: "Relay",
         tailscale: "Tailscale",
         ssh: "SSH",
@@ -3941,6 +3963,12 @@ export const ptBR: TranslationResources = {
       switch: "abrir",
       cancel: "cancelar",
     },
+  },
+  tunnels: {
+    unavailable: "Indisponível",
+    loadingProviders: "Verificando provedores de túnel...",
+    noProviders: "Nenhum provedor de túnel disponível.",
+    retry: "Tentar novamente",
   },
   mcpServer: mcpServer["pt-BR"],
 };

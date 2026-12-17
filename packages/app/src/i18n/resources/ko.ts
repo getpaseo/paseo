@@ -232,10 +232,14 @@ export const ko: TranslationResources = {
       removeBrowserElement: "브라우저 요소 첨부 제거",
       openReview: "리뷰 첨부 열기",
       removeReview: "리뷰 첨부 제거",
+      kindImage_one: "이미지 {{count}}개",
+      kindImage_other: "이미지 {{count}}개",
+      untitledImage: "이미지",
     },
     errors: {
       removePluginCommandAttachments: "/{{command}} 명령을 실행하려면 첨부 파일을 제거하세요.",
       failedToSend: "메시지를 보내지 못했습니다",
+      sendConnectionLost: "연결이 끊겼습니다. Paseo에서 메시지가 전송되었는지 확인하지 못했습니다.",
       failedToCreateAgent: "에이전트를 생성하지 못했습니다",
       noHostSelected: "선택된 호스트가 없습니다",
       initialPromptRequired: "초기 프롬프트가 필요합니다",
@@ -924,14 +928,10 @@ export const ko: TranslationResources = {
         openUrl: "터널 URL 열기",
         copyUrl: "터널 URL 복사",
         stop: "터널 중지",
-        loadingProviders: "터널 공급자 확인 중...",
-        noProviders: "사용 가능한 터널 공급자가 없습니다.",
         providersLoadFailed: "터널 공급자를 불러오지 못했습니다.",
-        retry: "다시 시도",
         openFailed: "{{scriptName}}의 터널을 열지 못했습니다",
         stopFailed: "{{scriptName}}의 터널을 중지하지 못했습니다",
         errorFallback: "터널에 실패했습니다.",
-        unavailable: "사용할 수 없음",
       },
       states: {
         exitCode: "종료 {{code}}",
@@ -1091,6 +1091,13 @@ export const ko: TranslationResources = {
             "실행 중인 에이전트 {{count}}개가 중단됩니다(실행 취소로 중단된 턴을 재개할 수 없습니다)",
           runningAgents:
             "실행 중인 에이전트 {{count}}개가 중단됩니다(실행 취소로 중단된 턴을 재개할 수 없습니다)",
+          uncommittedFileDeleted: "커밋되지 않은 파일 {{count}}개가 영구적으로 삭제됩니다",
+          uncommittedFilesDeleted: "커밋되지 않은 파일 {{count}}개가 영구적으로 삭제됩니다",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "폴더의 항목 {{count}}개가 영구적으로 삭제됩니다",
+          folderItemsDeleted: "폴더의 항목 {{count}}개가 영구적으로 삭제됩니다",
+          checkFailed: "이 워크스페이스를 확인하지 못했습니다: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
@@ -1419,6 +1426,9 @@ export const ko: TranslationResources = {
     plugins: {
       title: "플러그인",
     },
+    workspaces: {
+      title: "워크스페이스",
+    },
     host: {
       noHost: "호스트 없음",
       switchTitle: "호스트 전환",
@@ -1478,6 +1488,11 @@ export const ko: TranslationResources = {
           '"{{projectName}}"을(를) 제거할까요?\n\n{{workspaces}}와 {{agents}}를 보관하고 터미널을 닫습니다. 디스크의 파일은 변경되지 않습니다.',
         removeMessageWithRunningAgents:
           '"{{projectName}}"을(를) 제거할까요?\n\n{{workspaces}}를 보관하고 {{runningAgents}}를 중단합니다({{agents}} 보관 및 터미널 종료). 디스크의 파일은 변경되지 않습니다.',
+        removeMessageDisposingWorktrees:
+          '"{{projectName}}"을(를) 제거할까요?\n\n{{workspaces}}를 보관하고 터미널을 닫으며 Paseo 워크트리를 삭제합니다. 프로젝트 폴더는 변경되지 않습니다.',
+        removeMessageDisposingWorktreesWithAgents:
+          '"{{projectName}}"을(를) 제거할까요?\n\n{{workspaces}}와 {{agents}}를 보관하고 터미널을 닫으며 Paseo 워크트리를 삭제합니다. 프로젝트 폴더는 변경되지 않습니다.',
+        removeMessageWithWarnings: '"{{projectName}}"을(를) 제거할까요?\n\n{{warnings}}',
         workspaceCount_one: "워크스페이스 {{count}}개",
         workspaceCount_other: "워크스페이스 {{count}}개",
         agentCount_one: "에이전트 {{count}}개",
@@ -1561,6 +1576,8 @@ export const ko: TranslationResources = {
         archivedCount: "워크스페이스 {{count}}개를 보관했습니다",
         undoArchive: "실행 취소",
         undoArchiveFailed: "보관을 취소하지 못했습니다",
+        archivedDirectoryLeftBehind:
+          "워크스페이스를 보관했습니다. 폴더가 아직 디스크에 있습니다: {{path}}",
       },
     },
   },
@@ -3456,9 +3473,13 @@ export const ko: TranslationResources = {
         relay: "릴레이",
         local: "로컬",
         remoteSsh: "원격 SSH",
+        routedVia: "{{origin}} 경유",
       },
       connectionKinds: {
         local: "로컬",
+        localSocket: "로컬 소켓",
+        localPipe: "로컬 파이프",
+        localhost: "로컬호스트",
         relay: "릴레이",
         tailscale: "Tailscale",
         ssh: "SSH",
@@ -3970,6 +3991,12 @@ export const ko: TranslationResources = {
       switch: "전환",
       cancel: "취소",
     },
+  },
+  tunnels: {
+    unavailable: "사용할 수 없음",
+    loadingProviders: "터널 공급자 확인 중...",
+    noProviders: "사용 가능한 터널 공급자가 없습니다.",
+    retry: "다시 시도",
   },
   mcpServer: mcpServer.ko,
 };

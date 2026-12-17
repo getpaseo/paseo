@@ -11,7 +11,7 @@ import {
   createStringCommandShellEnv,
   type StringCommandShellInvocation,
 } from "./string-command-shell.js";
-import { readPaseoConfig } from "./paseo-config-file.js";
+import type { ProjectConfigStore } from "./paseo-config-file.js";
 export {
   PaseoConfigRawSchema,
   PaseoLifecycleCommandRawSchema,
@@ -363,7 +363,9 @@ export class InvalidGitBranchNameError extends Error {
   }
 }
 
-export { readPaseoConfig, type ReadPaseoConfigResult } from "./paseo-config-file.js";
+export { type ReadPaseoConfigResult } from "./paseo-config-file.js";
+
+export type WorktreeProjectConfigReader = Pick<ProjectConfigStore, "read">;
 
 export function paseoConfigParseError(failure: { configPath: string; error: unknown }): Error {
   const detail = failure.error instanceof Error ? failure.error.message : String(failure.error);
@@ -372,33 +374,46 @@ export function paseoConfigParseError(failure: { configPath: string; error: unkn
   });
 }
 
-async function readPaseoConfigOrThrow(repoRoot: string): Promise<PaseoConfig | null> {
-  const result = await readPaseoConfig(repoRoot);
+interface WorktreeProjectConfigOptions {
+  repoRoot: string;
+  projectConfigStore: WorktreeProjectConfigReader;
+}
+
+async function readPaseoConfigOrThrow(
+  options: WorktreeProjectConfigOptions,
+): Promise<PaseoConfig | null> {
+  const result = await options.projectConfigStore.read(options.repoRoot);
   if (!result.ok) {
     throw paseoConfigParseError(result);
   }
   return result.config;
 }
 
-export async function getWorktreeSetupCommands(repoRoot: string): Promise<string[]> {
-  return (await readPaseoConfigOrThrow(repoRoot))?.worktree?.setup ?? [];
+export async function getWorktreeSetupCommands(
+  options: WorktreeProjectConfigOptions,
+): Promise<string[]> {
+  return (await readPaseoConfigOrThrow(options))?.worktree?.setup ?? [];
 }
 
-export async function getWorktreeTeardownCommands(repoRoot: string): Promise<string[]> {
-  return (await readPaseoConfigOrThrow(repoRoot))?.worktree?.teardown ?? [];
+export async function getWorktreeTeardownCommands(
+  options: WorktreeProjectConfigOptions,
+): Promise<string[]> {
+  return (await readPaseoConfigOrThrow(options))?.worktree?.teardown ?? [];
 }
 
-export async function getWorktreeTeardownTimeoutMs(repoRoot: string): Promise<number> {
+export async function getWorktreeTeardownTimeoutMs(
+  options: WorktreeProjectConfigOptions,
+): Promise<number> {
   return (
-    (await readPaseoConfigOrThrow(repoRoot))?.worktree?.teardownTimeoutMs ??
+    (await readPaseoConfigOrThrow(options))?.worktree?.teardownTimeoutMs ??
     DEFAULT_WORKTREE_TEARDOWN_TIMEOUT_MS
   );
 }
 
 export async function getWorktreeTerminalSpecs(
-  repoRoot: string,
+  options: WorktreeProjectConfigOptions,
 ): Promise<WorktreeTerminalConfig[]> {
-  const terminals = (await readPaseoConfigOrThrow(repoRoot))?.worktree?.terminals;
+  const terminals = (await readPaseoConfigOrThrow(options))?.worktree?.terminals;
   if (!Array.isArray(terminals) || terminals.length === 0) {
     return [];
   }
@@ -728,6 +743,7 @@ async function inferRepoRootPathFromWorktreePath(worktreePath: string): Promise<
 export async function runWorktreeSetupCommands(options: {
   worktreePath: string;
   branchName: string;
+  projectConfigStore: WorktreeProjectConfigReader;
   repoRootPath?: string;
   runtimeEnv?: WorktreeRuntimeEnv;
   signal?: AbortSignal;
@@ -735,7 +751,10 @@ export async function runWorktreeSetupCommands(options: {
   prepareCommand?: PrepareWorktreeLifecycleCommand;
 }): Promise<WorktreeSetupCommandResult[]> {
   // Read paseo.json from the worktree (it will have the same content as the source repo)
-  const setupCommands = await getWorktreeSetupCommands(options.worktreePath);
+  const setupCommands = await getWorktreeSetupCommands({
+    repoRoot: options.worktreePath,
+    projectConfigStore: options.projectConfigStore,
+  });
   if (setupCommands.length === 0) {
     return [];
   }
@@ -839,6 +858,7 @@ export async function resolveWorktreeRuntimeEnv(options: {
 
 export async function runWorktreeTeardownCommands(options: {
   worktreePath: string;
+  projectConfigStore: WorktreeProjectConfigReader;
   teardownCwd?: string;
   branchName?: string;
   repoRootPath?: string;
@@ -848,7 +868,10 @@ export async function runWorktreeTeardownCommands(options: {
   if ((await getOwnershipRelativePath(options.worktreePath, teardownCwd)) === null) {
     throw new Error(`Worktree teardown cwd is outside the worktree: ${teardownCwd}`);
   }
-  const teardownCommands = await getWorktreeTeardownCommands(teardownCwd);
+  const teardownCommands = await getWorktreeTeardownCommands({
+    repoRoot: teardownCwd,
+    projectConfigStore: options.projectConfigStore,
+  });
   if (teardownCommands.length === 0) {
     return [];
   }
@@ -872,7 +895,10 @@ export async function runWorktreeTeardownCommands(options: {
   };
 
   // One deadline covers every command. Reaching it counts as failure and keeps the worktree.
-  const timeoutMs = await getWorktreeTeardownTimeoutMs(teardownCwd);
+  const timeoutMs = await getWorktreeTeardownTimeoutMs({
+    repoRoot: teardownCwd,
+    projectConfigStore: options.projectConfigStore,
+  });
   const deadline = AbortSignal.timeout(timeoutMs);
   const results: WorktreeTeardownCommandResult[] = [];
   for (const [index, cmd] of teardownCommands.entries()) {
@@ -928,8 +954,11 @@ export async function seedPaseoConfigFile(options: {
  * Get the git common directory (shared across worktrees) for a given cwd.
  * This is where refs, objects, etc. are stored.
  */
-export async function getGitCommonDir(cwd: string): Promise<string> {
-  const { stdout } = await runGitCommand(["rev-parse", "--git-common-dir"], {
+export async function getGitCommonDir(
+  cwd: string,
+  run: RunGitCommand = runGitCommand,
+): Promise<string> {
+  const { stdout } = await run(["rev-parse", "--git-common-dir"], {
     cwd,
     envOverlay: READ_ONLY_GIT_ENV,
   });
@@ -1089,6 +1118,56 @@ async function resolveRepoRootFromGitCommonDir(commonDir: string): Promise<strin
     : normalizedCommonDir;
 }
 
+async function resolveBestEffortRepoRoot(
+  cwd: string,
+  options?: PaseoWorktreeOwnershipOptions,
+): Promise<string | undefined> {
+  if (options?.knownGitCommonDir) {
+    return resolveRepoRootFromGitCommonDir(options.knownGitCommonDir);
+  }
+  if (options?.knownGitCommonDir !== undefined) {
+    return undefined;
+  }
+  try {
+    const gitCommonDir = await getGitCommonDir(cwd, options?.runGitCommand);
+    return await resolveRepoRootFromGitCommonDir(gitCommonDir);
+  } catch {
+    return undefined;
+  }
+}
+
+async function resolvePathShapeOwnedWorktree(
+  cwd: string,
+  resolvedCwd: string,
+  repoRoot: string | undefined,
+  worktreesBaseRoot: string,
+  options?: PaseoWorktreeOwnershipOptions,
+): Promise<{ worktreeRoot: string; worktreePath: string } | null> {
+  const relativePath = await getOwnershipRelativePath(worktreesBaseRoot, resolvedCwd);
+  if (relativePath === null) {
+    return null;
+  }
+  const parts = relativePath.split(sep).filter((part) => part.length > 0);
+  if (parts.length < 2) {
+    return null;
+  }
+  const worktreesRoot = join(worktreesBaseRoot, parts[0]);
+  const pathShapeWorktreePath = join(worktreesRoot, parts[1]);
+  if (parts.length > 2 && options?.knownGitCommonDir !== null) {
+    const nestedMetadataProof = await resolveMetadataOwnedWorktree(
+      cwd,
+      repoRoot,
+      worktreesBaseRoot,
+      options,
+      { requireStrictlyInside: pathShapeWorktreePath },
+    );
+    if (nestedMetadataProof) {
+      return nestedMetadataProof;
+    }
+  }
+  return { worktreeRoot: worktreesRoot, worktreePath: pathShapeWorktreePath };
+}
+
 export async function isPaseoOwnedWorktreeCwd(
   cwd: string,
   options?: PaseoWorktreeOwnershipOptions,
@@ -1096,7 +1175,7 @@ export async function isPaseoOwnedWorktreeCwd(
   const resolvedCwd = await normalizePathForOwnership(cwd);
   if (
     (await resolveManagedWorkspaceScopeAsync(resolvedCwd, options?.paseoHome)) ||
-    (await resolveManagedWorkspaceScopeAsync(cwd, options?.paseoHome))
+    (resolvedCwd !== cwd && (await resolveManagedWorkspaceScopeAsync(cwd, options?.paseoHome)))
   ) {
     return { allowed: false };
   }
@@ -1104,21 +1183,29 @@ export async function isPaseoOwnedWorktreeCwd(
   // repoRoot is best-effort: git may be unreachable from the worktree (e.g. a
   // previous archive attempt removed the admin dir before the working tree
   // could be fully cleaned up). We still want to allow archiving in that case.
-  let repoRoot: string | undefined;
-  if (options?.knownGitCommonDir) {
-    repoRoot = await resolveRepoRootFromGitCommonDir(options.knownGitCommonDir);
-  } else if (options?.knownGitCommonDir === undefined) {
-    try {
-      const gitCommonDir = await getGitCommonDir(cwd);
-      repoRoot = await resolveRepoRootFromGitCommonDir(gitCommonDir);
-    } catch {
-      // ignore
-    }
-  }
-
+  const repoRoot = await resolveBestEffortRepoRoot(cwd, options);
   const worktreesBaseRoot = resolvePaseoWorktreesBaseRoot(options);
 
-  // Worktrees placed at plugin-chosen paths are
+  // Fast path: ownership for default-layout worktrees is defined by living under
+  // `<worktrees-root>/<hash>/<slug>[/...]`. Checking this ahead of `git worktree list`
+  // eliminates a subprocess spawn on every Paseo worktree refresh.
+  const pathShapeProof = await resolvePathShapeOwnedWorktree(
+    cwd,
+    resolvedCwd,
+    repoRoot,
+    worktreesBaseRoot,
+    options,
+  );
+  if (pathShapeProof) {
+    return {
+      allowed: true,
+      ...(repoRoot !== undefined ? { repoRoot } : {}),
+      worktreeRoot: pathShapeProof.worktreeRoot,
+      worktreePath: pathShapeProof.worktreePath,
+    };
+  }
+
+  // Worktrees placed at plugin-chosen paths outside `<worktrees-root>/<hash>/<slug>` are
   // proven by the marker createWorktree writes unconditionally: a
   // paseo/worktree.json in the worktree's git admin dir, with the path
   // still registered in the repo's `git worktree list`. The marker alone
@@ -1141,25 +1228,6 @@ export async function isPaseoOwnedWorktreeCwd(
     }
   }
 
-  const relativePath = await getOwnershipRelativePath(worktreesBaseRoot, resolvedCwd);
-
-  // Ownership is defined by the path living under <worktrees-root>/<hash>/<slug>[/...].
-  // The <hash>/<slug> prefix is Paseo-private — nothing else writes there — so the
-  // path shape alone is sufficient proof of ownership, even when git has already
-  // forgotten about the worktree.
-  if (relativePath !== null) {
-    const parts = relativePath.split(sep).filter((part) => part.length > 0);
-    if (parts.length >= 2) {
-      const worktreesRoot = join(worktreesBaseRoot, parts[0]);
-      return {
-        allowed: true,
-        ...(repoRoot !== undefined ? { repoRoot } : {}),
-        worktreeRoot: worktreesRoot,
-        worktreePath: join(worktreesRoot, parts[1]),
-      };
-    }
-  }
-
   return {
     allowed: false,
     ...(repoRoot !== undefined ? { repoRoot } : {}),
@@ -1172,11 +1240,24 @@ async function resolveMetadataOwnedWorktree(
   repoRoot: string | undefined,
   worktreesBaseRoot: string,
   options?: PaseoWorktreeOwnershipOptions,
+  constraints?: { requireStrictlyInside?: string },
 ): Promise<{ worktreePath: string; worktreeRoot: string } | null> {
   try {
     const root = await findPaseoWorktreeRootForCwd(cwd);
     if (!root) return null;
     const candidate = await normalizePathForOwnership(root);
+    if (constraints?.requireStrictlyInside) {
+      if (await areEquivalentOwnershipPaths(candidate, constraints.requireStrictlyInside)) {
+        return null;
+      }
+      const relativeToBoundary = await getOwnershipRelativePath(
+        constraints.requireStrictlyInside,
+        candidate,
+      );
+      if (relativeToBoundary === null || relativeToBoundary.length === 0) {
+        return null;
+      }
+    }
     if (repoRoot !== undefined && (await areEquivalentOwnershipPaths(candidate, repoRoot)))
       return null;
     // The marker search walks up from a deleted worktree to any Paseo worktree
@@ -1209,7 +1290,7 @@ async function isRegisteredGitWorktree(
     );
     return registration.contains(candidate);
   }
-  const { entries } = await readGitWorktreeEntries(candidate);
+  const { entries } = await readGitWorktreeEntries(candidate, options?.runGitCommand);
   const matcher = createPathContainmentMatcher({
     roots: await ownershipPathVariants(candidate),
     compareAsWindows: process.platform === "win32",
@@ -1449,10 +1530,19 @@ async function listExactGitWorktreePaths(cwd: string): Promise<Set<string> | nul
   return paths;
 }
 
-export interface DeletePaseoWorktreeOptions {
+type DeletePaseoWorktreeTeardownOptions =
+  | {
+      teardownCwds: readonly [];
+      projectConfigStore?: WorktreeProjectConfigReader;
+    }
+  | {
+      teardownCwds?: string[];
+      projectConfigStore: WorktreeProjectConfigReader;
+    };
+
+export type DeletePaseoWorktreeOptions = {
   cwd: string | null;
   worktreePath?: string;
-  teardownCwds?: string[];
   worktreeSlug?: string;
   worktreesRoot?: string;
   paseoHome?: string;
@@ -1469,7 +1559,7 @@ export interface DeletePaseoWorktreeOptions {
   force?: boolean;
   untrusted?: boolean;
   signal?: AbortSignal;
-}
+} & DeletePaseoWorktreeTeardownOptions;
 
 // Project scoping for delete: a proof for some other repo's worktree must
 // not make this repo's delete remove it. Only refuses on a positive
@@ -1515,6 +1605,18 @@ export async function readWorktreeHeadReference(worktreePath: string): Promise<s
   }
 }
 
+function resolveWorktreeTeardownPlan(options: {
+  resolvedWorktree: string;
+  teardownCwds?: readonly string[];
+  projectConfigStore?: WorktreeProjectConfigReader;
+}): { targets: readonly string[]; projectConfigStore: WorktreeProjectConfigReader } | null {
+  const targets = options.teardownCwds ?? [options.resolvedWorktree];
+  if (targets.length === 0 || !options.projectConfigStore) {
+    return null;
+  }
+  return { targets, projectConfigStore: options.projectConfigStore };
+}
+
 export function deletePaseoWorktree(options: DeletePaseoWorktreeOptions): Promise<void> {
   const operation = () => deletePaseoWorktreeAtRepositoryRoot(options);
   return options.cwd ? runWithRepositoryRoot(options.cwd, operation) : operation();
@@ -1535,6 +1637,7 @@ async function deletePaseoWorktreeAtRepositoryRoot({
   force = true,
   untrusted = false,
   signal,
+  projectConfigStore,
 }: DeletePaseoWorktreeOptions): Promise<void> {
   if (!worktreePath && !worktreeSlug) {
     throw new Error("worktreePath or worktreeSlug is required");
@@ -1578,7 +1681,11 @@ async function deletePaseoWorktreeAtRepositoryRoot({
     const removedByPlugin = await prepareAndTryPluginWorktreeRemove({
       cwd,
       resolvedWorktree,
-      teardownCwds,
+      teardown: resolveWorktreeTeardownPlan({
+        resolvedWorktree,
+        teardownCwds,
+        projectConfigStore,
+      }),
       worktreeManagers,
       worktreeManagerPluginId,
       removeReason,
@@ -1709,7 +1816,7 @@ async function pruneWorktreesBestEffort(cwd: string | null): Promise<void> {
 async function prepareAndTryPluginWorktreeRemove(options: {
   cwd: string | null;
   resolvedWorktree: string;
-  teardownCwds?: string[];
+  teardown: { targets: readonly string[]; projectConfigStore: WorktreeProjectConfigReader } | null;
   worktreeManagers?: Pick<PluginWorktreeManagerRuntime, "removeWorktree">;
   worktreeManagerPluginId?: string | null;
   removeReason: "archive" | "rollback";
@@ -1720,7 +1827,7 @@ async function prepareAndTryPluginWorktreeRemove(options: {
   const {
     cwd,
     resolvedWorktree,
-    teardownCwds,
+    teardown,
     worktreeManagers,
     worktreeManagerPluginId,
     removeReason,
@@ -1728,11 +1835,14 @@ async function prepareAndTryPluginWorktreeRemove(options: {
     untrusted,
     signal,
   } = options;
-  for (const teardownCwd of teardownCwds ?? [resolvedWorktree]) {
-    await runWorktreeTeardownCommands({
-      worktreePath: resolvedWorktree,
-      teardownCwd,
-    });
+  if (teardown) {
+    for (const teardownCwd of teardown.targets) {
+      await runWorktreeTeardownCommands({
+        worktreePath: resolvedWorktree,
+        teardownCwd,
+        projectConfigStore: teardown.projectConfigStore,
+      });
+    }
   }
   if (!force) await assertCleanWorktree(resolvedWorktree);
 

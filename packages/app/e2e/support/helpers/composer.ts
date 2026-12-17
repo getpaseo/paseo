@@ -231,7 +231,7 @@ export async function dropFileOnComposer(page: Page, file: TransferFile): Promis
   await dataTransfer.dispose();
 }
 
-/** Hover to reveal the X button (hidden until hover on desktop web), then click by accessible label. */
+/** Remove an attachment through its X button, found by accessible label. */
 export async function removeAttachmentPill(
   page: Page,
   pillTestId: string,
