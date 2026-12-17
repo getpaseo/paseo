@@ -40,14 +40,14 @@ function makeCandidate(
   };
 }
 
-function makeSnapshot(
-  overrides?: Partial<{
-    isGit: boolean;
-    currentBranch: string | null;
-    remoteUrl: string | null;
-    forge: Partial<WorkspaceGitRuntimeSnapshot["forge"]>;
-  }>,
-): WorkspaceGitRuntimeSnapshot {
+interface TestSnapshotOverrides {
+  isGit?: boolean;
+  currentBranch?: string | null;
+  remoteUrl?: string | null;
+  forge?: Partial<WorkspaceGitRuntimeSnapshot["forge"]>;
+}
+
+function makeSnapshot(overrides?: TestSnapshotOverrides): WorkspaceGitRuntimeSnapshot {
   return {
     cwd: resolve("/repo/worktrees/ws"),
     git: {

@@ -11,7 +11,10 @@ import {
   type WorkspaceObservationStatusSnapshot,
   type WorkspaceObservationTarget,
 } from "../../workspace-directory.js";
-import type { WorkspaceGitRuntimeSnapshot } from "../../workspace-git-service.js";
+import {
+  snapshotHasForgeLookup,
+  type WorkspaceGitRuntimeSnapshot,
+} from "../../workspace-git-service.js";
 import { expandTilde } from "../../../utils/path.js";
 import {
   ACTIVE_WORKSPACE_POLICY_DEFAULTS,
@@ -19,7 +22,6 @@ import {
   hasPendingPullRequestChecks,
   isSnapshotHydrated,
   planWorkspaceObservation,
-  snapshotHasForgeLookup,
   type ActiveWorkspaceCandidate,
 } from "./active-workspace-policy.js";
 import { createWorkspaceDemandTracker } from "./workspace-demand-tracker.js";
@@ -347,12 +349,12 @@ export function createWorkspaceObservationCoordinator(
         continue;
       }
       const runtimeSnapshot = deps.getRuntimeSnapshot(resolvedCwd);
-      if (
-        !runtimeSnapshot ||
-        !isSnapshotHydrated(runtimeSnapshot) ||
-        emittedSharedSnapshotByCwd.get(resolvedCwd) === runtimeSnapshot ||
-        !shouldEmitSharedSnapshot(candidate, runtimeSnapshot)
-      ) {
+      if (!runtimeSnapshot || !isSnapshotHydrated(runtimeSnapshot)) {
+        continue;
+      }
+      const alreadyEmitted = emittedSharedSnapshotByCwd.get(resolvedCwd) === runtimeSnapshot;
+      const needsSharedEmission = shouldEmitSharedSnapshot(candidate, runtimeSnapshot);
+      if (alreadyEmitted || !needsSharedEmission) {
         continue;
       }
       emittedThisPass.add(resolvedCwd);

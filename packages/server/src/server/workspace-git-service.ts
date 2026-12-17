@@ -283,6 +283,13 @@ export type WorkspaceGitLocalSnapshot = Pick<
   "cwd" | "git" | "forgeWeb"
 >;
 
+export function snapshotHasForgeLookup(snapshot: WorkspaceGitRuntimeSnapshot): boolean {
+  if (!snapshot.git.isGit || !snapshot.git.currentBranch || !snapshot.git.remoteUrl) {
+    return false;
+  }
+  return Boolean(parseGitRemoteLocation(snapshot.git.remoteUrl)?.host);
+}
+
 export interface WorkspaceGitService {
   registerWorkspace(
     params: { cwd: string },
@@ -1197,11 +1204,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     retained: RetainedWorkspaceSnapshot,
     request: WorkspaceGitRefreshRequest,
   ): boolean {
-    if (!request.includeForge || !retained.snapshot.git.isGit || retained.forgeLoaded) {
+    if (!request.includeForge || retained.forgeLoaded) {
       return true;
     }
-    const remoteUrl = retained.snapshot.git.remoteUrl;
-    return !remoteUrl || !parseGitRemoteLocation(remoteUrl)?.host;
+    return !snapshotHasForgeLookup(retained.snapshot);
   }
 
   private snapshotSatisfiesRequest(

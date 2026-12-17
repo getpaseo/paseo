@@ -137,7 +137,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
       id: string;
       cwd: string;
       workspaceId?: string;
-      lifecycle: string;
+      lifecycle: AgentSnapshotPayload["status"];
       pendingPermissions?: Map<string, unknown>;
       attention?: { requiresAttention: boolean; reason: string | null };
       updatedAt?: Date;
@@ -343,7 +343,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
         createdAt: timestamp,
         updatedAt: timestamp,
         lastUserMessageAt: agent.lastUserMessageAt?.toISOString() ?? null,
-        status: agent.lifecycle as AgentSnapshotPayload["status"],
+        status: agent.lifecycle,
         capabilities: {
           supportsStreaming: true,
           supportsSessionPersistence: true,

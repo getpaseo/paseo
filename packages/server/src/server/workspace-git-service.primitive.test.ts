@@ -2732,21 +2732,29 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     expect(hydrated.forge.pullRequest?.url).toBe("https://github.com/acme/repo/pull/123");
     expect(isSnapshotHydrated(hydrated)).toBe(true);
 
-    // Local filesystem remotes (no forge host) satisfy retained includeForge reads immediately.
+    // Local filesystem remotes (no forge host) satisfy retained includeForge reads immediately
+    // without blocking on the background revalidation read.
     const localRemoteCwd = join(REPO_CWD, "local-remote");
+    const revalidationFacts = createDeferred<CheckoutSnapshotFacts>();
+    const localFacts = vi
+      .fn<(cwd: string) => Promise<CheckoutSnapshotFacts>>()
+      .mockResolvedValueOnce(
+        createCheckoutFacts(localRemoteCwd, { remoteUrl: "/tmp/upstream.git" }),
+      )
+      .mockImplementationOnce(() => revalidationFacts.promise);
     const localService = createService({
       getPullRequestStatus,
       getCheckoutStatus: vi.fn(async (cwd: string) =>
         createCheckoutStatus(cwd, { remoteUrl: "/tmp/upstream.git" }),
       ),
-      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) =>
-        createCheckoutFacts(cwd, { remoteUrl: "/tmp/upstream.git" }),
-      ),
+      getCheckoutSnapshotFacts: localFacts,
     });
     await localService.getGitSnapshot(localRemoteCwd);
     await vi.advanceTimersByTimeAsync(90_000);
     await flushPromises();
     expect(localService.getMetrics().workspaceTargetCount).toBe(0);
+
+    // Must resolve from the retained snapshot immediately while revalidationFacts is still pending.
     const localRetained = await localService.getSnapshot(localRemoteCwd, {
       includeForge: true,
       priority: "background",
@@ -2755,6 +2763,10 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     expect(localRetained.git.remoteUrl).toBe("/tmp/upstream.git");
     expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
 
+    revalidationFacts.resolve(
+      createCheckoutFacts(localRemoteCwd, { remoteUrl: "/tmp/upstream.git" }),
+    );
+    await flushPromises();
     await localService.dispose();
     await service.dispose();
   });

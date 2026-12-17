@@ -3,14 +3,16 @@ import {
   getWorkspaceStateBucketPriority,
   type WorkspaceStateBucket,
 } from "@getpaseo/protocol/agent-state-bucket";
-import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import type { WorkspaceDescriptorPayload } from "../../messages.js";
 import {
   compareWorkspaceObservationPriority,
   latestWorkspaceActivityMs,
   type WorkspaceObservationPriorityInput,
 } from "../../workspace-directory.js";
-import type { WorkspaceGitRuntimeSnapshot } from "../../workspace-git-service.js";
+import {
+  snapshotHasForgeLookup,
+  type WorkspaceGitRuntimeSnapshot,
+} from "../../workspace-git-service.js";
 
 export const ACTIVE_WORKSPACE_POLICY_DEFAULTS = {
   /** Explicit checkout/mutation demand keeps a workspace live-watched this long without focus. */
@@ -96,18 +98,6 @@ export function hasPendingPullRequestChecks(
 }
 
 /**
- * Returns true when `snapshot` represents a Git branch on a hosted remote that has a
- * Forge PR lookup to hydrate. Non-Git directories, detached HEADs, local-only repos,
- * and filesystem remotes have no Forge PR lookup to run.
- */
-export function snapshotHasForgeLookup(snapshot: WorkspaceGitRuntimeSnapshot): boolean {
-  if (!snapshot.git.isGit || !snapshot.git.currentBranch || !snapshot.git.remoteUrl) {
-    return false;
-  }
-  return Boolean(parseGitRemoteLocation(snapshot.git.remoteUrl)?.host);
-}
-
-/**
  * Returns true when `snapshot` already satisfies one-shot Git + Forge sidebar hydration.
  * Snapshots with a Forge PR lookup require Forge hydration (`authState !== "no_remote"`,
  * since Git-only refreshes can seed `forge` from sync remote resolution while leaving
@@ -143,7 +133,9 @@ function isCandidateActivelyRunning(candidate: ActiveWorkspaceCandidate): boolea
   return candidate.status === "running" || candidate.hasRunningActivity === true;
 }
 
-function isAttentionRefreshCandidate(candidate: ActiveWorkspaceCandidate): boolean {
+function isAttentionRefreshCandidate(
+  candidate: ActiveWorkspaceCandidate,
+): candidate is ActiveWorkspaceCandidate & { status: WorkspaceStateBucket } {
   return candidate.status !== undefined && ATTENTION_REFRESH_BUCKETS.has(candidate.status);
 }
 
@@ -187,8 +179,8 @@ export function compareOneShotRefreshPriority(
   }
 
   if (leftAttention && rightAttention) {
-    const leftBucket = getWorkspaceStateBucketPriority(left.status!);
-    const rightBucket = getWorkspaceStateBucketPriority(right.status!);
+    const leftBucket = getWorkspaceStateBucketPriority(left.status);
+    const rightBucket = getWorkspaceStateBucketPriority(right.status);
     if (leftBucket !== rightBucket) {
       return leftBucket - rightBucket;
     }

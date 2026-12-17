@@ -347,43 +347,50 @@ describe("createWorkspaceObservationCoordinator", () => {
 
     const pendingCwd = resolve("/repo/pending-ci");
     const settledCwd = resolve("/repo/settled-ci");
+    const snapshotByCwd = new Map<string, WorkspaceGitRuntimeSnapshot>([
+      [
+        pendingCwd,
+        makeSnapshot(pendingCwd, {
+          forge: {
+            pullRequest: {
+              number: 42,
+              url: "https://github.com/acme/repo/pull/42",
+              title: "Pending PR",
+              state: "open",
+              baseRefName: "main",
+              headRefName: "feature-pending",
+              isMerged: false,
+              checksStatus: "pending",
+              checks: [{ name: "ci", status: "pending" }],
+            },
+          },
+        }),
+      ],
+      [
+        settledCwd,
+        makeSnapshot(settledCwd, {
+          forge: {
+            pullRequest: {
+              number: 43,
+              url: "https://github.com/acme/repo/pull/43",
+              title: "Settled PR",
+              state: "open",
+              baseRefName: "main",
+              headRefName: "feature-settled",
+              isMerged: false,
+              checksStatus: "success",
+              checks: [{ name: "ci", status: "success" }],
+            },
+          },
+        }),
+      ],
+    ]);
     const h = createHarness({
       descriptors: [
         makeDescriptor("ws-pending", pendingCwd),
         makeDescriptor("ws-settled", settledCwd),
       ],
-      refreshWorkspaceSnapshot: async (cwd) =>
-        cwd === pendingCwd
-          ? makeSnapshot(cwd, {
-              forge: {
-                pullRequest: {
-                  number: 42,
-                  url: "https://github.com/acme/repo/pull/42",
-                  title: "Pending PR",
-                  state: "open",
-                  baseRefName: "main",
-                  headRefName: "feature-pending",
-                  isMerged: false,
-                  checksStatus: "pending",
-                  checks: [{ name: "ci", status: "pending" }],
-                },
-              },
-            })
-          : makeSnapshot(cwd, {
-              forge: {
-                pullRequest: {
-                  number: 43,
-                  url: "https://github.com/acme/repo/pull/43",
-                  title: "Settled PR",
-                  state: "open",
-                  baseRefName: "main",
-                  headRefName: "feature-settled",
-                  isMerged: false,
-                  checksStatus: "success",
-                  checks: [{ name: "ci", status: "success" }],
-                },
-              },
-            }),
+      refreshWorkspaceSnapshot: async (cwd) => snapshotByCwd.get(cwd) ?? makeSnapshot(cwd),
     });
 
     try {
@@ -582,6 +589,16 @@ describe("createWorkspaceObservationCoordinator", () => {
     const failCwd = resolve("/repo/idempotent-fail");
     const slowCwd = resolve("/repo/dispose-slow");
     const pendingSlow = createDeferred<WorkspaceGitRuntimeSnapshot>();
+    const refreshHandlerByCwd = new Map<string, () => Promise<WorkspaceGitRuntimeSnapshot>>([
+      [okCwd, async () => makeSnapshot(okCwd)],
+      [
+        failCwd,
+        async () => {
+          throw new Error("corrupt repo");
+        },
+      ],
+      [slowCwd, () => pendingSlow.promise],
+    ]);
 
     const h = createHarness({
       oneShotRefreshConcurrency: 1,
@@ -589,15 +606,8 @@ describe("createWorkspaceObservationCoordinator", () => {
         makeDescriptor("ws-ok", okCwd, { updatedAt: isoAt(NOW_MS - HOUR_MS) }),
         makeDescriptor("ws-fail", failCwd, { updatedAt: isoAt(NOW_MS - 2 * HOUR_MS) }),
       ],
-      refreshWorkspaceSnapshot: async (cwd) => {
-        if (cwd === failCwd) {
-          throw new Error("corrupt repo");
-        }
-        if (cwd === slowCwd) {
-          return pendingSlow.promise;
-        }
-        return makeSnapshot(cwd);
-      },
+      refreshWorkspaceSnapshot: (cwd) =>
+        refreshHandlerByCwd.get(cwd)?.() ?? Promise.resolve(makeSnapshot(cwd)),
     });
 
     await h.coordinator.reconcileNow();
