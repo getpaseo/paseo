@@ -37,3 +37,47 @@ test("switches between hero scenes via the scene pills", async ({ page }) => {
     await selectHeroScene(page, scene.pill, scene.shows);
   }
 });
+
+const composerPlaceholder = "Message the agent, tag @files, or use /commands and /skills";
+
+for (const { pill: scene, shows } of HERO_SCENES) {
+  if (scene !== "Orchestration" && scene !== "Plugins" && scene !== "Code review") continue;
+  const placeholder = scene === "Code review" ? "Leave a comment" : composerPlaceholder;
+
+  test(`keeps the ${scene} demo playing after browser translation`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await page.goto("/");
+    await waitForHydration(page);
+    const mockup = page.getByRole("img", { name: desktopName, exact: true });
+
+    if (scene !== "Orchestration") {
+      await page.getByRole("button", { name: scene, exact: true }).click();
+    }
+
+    // A translator replaces text nodes, including short-lived placeholders added during playback.
+    const translated = await mockup.evaluateHandle((root, label) => {
+      const result = { count: 0 };
+      function translate() {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const text = walker.currentNode as Text;
+          if (text.data !== label) continue;
+          const font = document.createElement("font");
+          font.textContent = "输入消息";
+          text.replaceWith(font);
+          result.count++;
+          break;
+        }
+      }
+      new MutationObserver(translate).observe(root, { childList: true, subtree: true });
+      translate();
+      return result;
+    }, placeholder);
+
+    if (scene === "Orchestration") await mockup.scrollIntoViewIfNeeded();
+    await expect(mockup.getByText(shows, { exact: true }).first()).toBeVisible({
+      timeout: 20_000,
+    });
+    expect((await translated.jsonValue()).count).toBeGreaterThan(0);
+  });
+}
