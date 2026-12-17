@@ -40,6 +40,7 @@ function resolve(
     agentsByKey: new Map(options?.agents ?? []),
     projectNameByCwd: new Map(options?.projects ?? []),
     agentDataLoaded: options?.agentDataLoaded ?? true,
+    t: i18n.t,
   });
 }
 

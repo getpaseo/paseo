@@ -136,9 +136,10 @@ function SchedulesScreenContent(): ReactElement {
         agentsByKey,
         projectNameByCwd,
         agentDataLoaded: agentDirReadyHosts.has(schedule.serverId),
+        t,
       }),
     }));
-  }, [schedules, agentsByKey, projectNameByCwd, agentDirReadyHosts]);
+  }, [schedules, agentsByKey, projectNameByCwd, agentDirReadyHosts, t]);
 
   const visibleRows = useMemo<ScheduleRowView[]>(() => {
     const singleHost = hosts.length <= 1;

@@ -1,5 +1,5 @@
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
-import { i18n } from "@/i18n/i18next";
+import type { TFunction } from "i18next";
 import { describeScheduleCwd } from "@/schedules/schedule-project-targets";
 
 // Derived from existing fields only — no new protocol state. "active"/"paused"
@@ -40,6 +40,8 @@ export interface ResolveScheduleInput {
    * not claim an agent target is gone — absence would just be a cold cache.
    */
   agentDataLoaded: boolean;
+  /** Translator for the active language; callers re-resolve when it changes. */
+  t: TFunction;
 }
 
 function agentKey(serverId: string, agentId: string): string {
@@ -68,11 +70,11 @@ function resolveTarget(input: ResolveScheduleInput): ScheduleTargetResolution {
     const agent = agentsByKey.get(agentKey(serverId, schedule.target.agentId));
     if (agent) {
       return {
-        label: agent.title?.trim() || i18n.t("schedules.untitledAgent"),
+        label: agent.title?.trim() || input.t("schedules.untitledAgent"),
         provider: agent.provider,
       };
     }
-    return { label: i18n.t("schedules.agentUnavailable"), provider: null };
+    return { label: input.t("schedules.agentUnavailable"), provider: null };
   }
   return {
     label: describeScheduleCwd({ serverId, cwd: schedule.target.config.cwd, projectNameByCwd }),
