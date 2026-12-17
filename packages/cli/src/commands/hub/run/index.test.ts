@@ -814,7 +814,10 @@ states:
     );
     assert.equal(
       nullOnlyError.details,
-      ['Inputs of "null-only-choice-v2":', "  -i only_null=<null>  required"].join("\n"),
+      [
+        'Inputs of "null-only-choice-v2":',
+        "  only_null  only allows null (cannot be passed with --input)",
+      ].join("\n"),
     );
 
     await rejectsWith(

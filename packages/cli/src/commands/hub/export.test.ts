@@ -1,28 +1,15 @@
 import { strict as assert } from "node:assert";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "vitest";
 import type { HubCredentialStore, StoredHubCredential } from "./credentials.js";
 import { HubCommandError } from "./error.js";
 import { runHubExport } from "./export.js";
-import { HubHttpClient } from "./hub-client/index.js";
 
 const directories: string[] = [];
-const servers: Array<ReturnType<typeof createServer>> = [];
 
 afterEach(async () => {
-  await Promise.all(
-    servers.splice(0).map(
-      (server) =>
-        new Promise<void>((resolve) => {
-          server.closeAllConnections();
-          server.close(() => resolve());
-        }),
-    ),
-  );
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true })));
 });
 
@@ -107,17 +94,23 @@ describe("Hub trigger export", () => {
     assert.equal(await readFile(destination, "utf8"), "name: trigger\n");
   });
 
-  it("exports single_run, workflow_v2, and unknown future trigger formats over HTTP", async () => {
+  it("exports single_run, workflow_v2, and unknown future trigger formats", async () => {
     const cwd = await temporaryDirectory();
     const v1Yaml = "name: slack-help\nenabled: true\n";
     const v2Yaml =
       "version: 2\nname: triage-v2\non:\n  manual.run: {}\ninitial: start\nstates:\n  start:\n    kind: agent\n";
     const futureYaml = "version: 3\nname: future-v3\n";
-    const server = createServer((_request, response) => {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(
-        JSON.stringify({
-          triggers: [
+
+    const result = await runHubExport(
+      undefined,
+      {},
+      {
+        cwd: () => cwd,
+        env: {},
+        credentials: new MemoryCredentials({ origin: "https://hub.test", credential: "secret" }),
+        reporter: { progress() {} },
+        hub: {
+          listTriggers: async () => [
             {
               id: "a50e05af-4f20-4c8f-8dcc-58e5ea360663",
               name: "slack-help",
@@ -140,22 +133,7 @@ describe("Hub trigger export", () => {
               yaml: futureYaml,
             },
           ],
-        }),
-      );
-    });
-    servers.push(server);
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-
-    const result = await runHubExport(
-      undefined,
-      {},
-      {
-        cwd: () => cwd,
-        env: {},
-        credentials: new MemoryCredentials({ origin, credential: "stored-secret" }),
-        reporter: { progress() {} },
-        hub: new HubHttpClient(),
+        },
       },
     );
 
