@@ -185,8 +185,9 @@ async function isLocalExecutable(candidate: string): Promise<boolean> {
       await access(candidate, fsConstants.X_OK);
     }
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    // Windows denies stat() on a Microsoft Store app execution alias, which still launches.
+    return process.platform === "win32" && (error as NodeJS.ErrnoException).code === "EACCES";
   }
 }
 

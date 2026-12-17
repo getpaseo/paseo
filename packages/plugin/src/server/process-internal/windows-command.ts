@@ -25,10 +25,19 @@ export function findWindowsCommand(name: string, env: NodeJS.ProcessEnv): string
   for (const directory of (readEnv(env, "PATH") ?? "").split(";").filter(Boolean)) {
     for (const extension of extensions) {
       const candidate = join(directory, name + extension);
-      if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+      if (isLaunchableFile(candidate)) return candidate;
     }
   }
   return undefined;
+}
+
+// stat() on a Microsoft Store app execution alias fails with EACCES, yet the alias launches.
+function isLaunchableFile(candidate: string): boolean {
+  try {
+    return statSync(candidate, { throwIfNoEntry: false })?.isFile() === true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EACCES";
+  }
 }
 
 /** The cmd.exe that runs a command line: the child's `ComSpec`, else the daemon's. */
