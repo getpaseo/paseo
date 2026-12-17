@@ -4,7 +4,7 @@ import {
   findExecutable,
   invalidateExecutableCache,
 } from "../executable-resolution/executable-resolution.js";
-import { runGitCommand } from "../utils/run-git-command.js";
+import { createRunGitCommand } from "../utils/run-git-command.js";
 import { execCommand } from "../utils/spawn.js";
 
 /**
@@ -461,9 +461,13 @@ export function parseCliJsonOutput<T>(options: ParseCliJsonOutputOptions<T>): T 
   return parsed.data;
 }
 
+const runForgeRemoteUrlGit = createRunGitCommand("forge:remote-url");
+
 export async function defaultResolveRemoteUrl(cwd: string): Promise<string | null> {
   try {
-    const { stdout } = await runGitCommand(["config", "--get", "remote.origin.url"], { cwd });
+    const { stdout } = await runForgeRemoteUrlGit(["config", "--get", "remote.origin.url"], {
+      cwd,
+    });
     const url = stdout.trim();
     return url.length > 0 ? url : null;
   } catch {

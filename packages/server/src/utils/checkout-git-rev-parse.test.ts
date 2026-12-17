@@ -58,7 +58,10 @@ async function loadCheckoutGitWithRevParseTopLevelOutput(stdout: string) {
     throw new Error(`Unexpected git command: git ${args.join(" ")}`);
   });
 
-  vi.doMock("./run-git-command.js", () => ({ runGitCommand }));
+  vi.doMock("./run-git-command.js", () => ({
+    runGitCommand,
+    createRunGitCommand: () => runGitCommand,
+  }));
 
   const checkoutGit = await import("./checkout-git.js");
   return { getCheckoutStatus: checkoutGit.getCheckoutStatus, runGitCommand };

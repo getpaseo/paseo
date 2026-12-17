@@ -6137,4 +6137,44 @@ describe("cold-start host auth, repo-view dedup, and active-wave batch coalescin
     expect(repoViewCalls).toBe(CWD_CAP + 5);
     expect(slugCalls).toBe(0);
   });
+
+  it("drops cached responses when remoteUrl changes on the same cwd", async () => {
+    const parentsByRepo: Record<string, { owner: { login: string }; name: string } | null> = {
+      "fork-a/widgets": { owner: { login: "upstream-a" }, name: "widgets" },
+      "fork-b/widgets": { owner: { login: "upstream-b" }, name: "widgets" },
+    };
+    const service = createGitHubService({
+      resolveGhPath: async () => "/usr/bin/gh",
+      runner: async (args) => {
+        if (args[0] === "repo" && args[1] === "view") {
+          const repo = args[2] ?? "";
+          const [owner = "", name = ""] = repo.split("/");
+          return {
+            stdout: JSON.stringify({
+              owner: { login: owner },
+              name,
+              parent: parentsByRepo[repo] ?? null,
+              defaultBranchRef: { name: "main" },
+            }),
+            stderr: "",
+          };
+        }
+        throw new Error(`unexpected gh call: ${args.join(" ")}`);
+      },
+    });
+
+    await expect(
+      service.getReferenceRepository?.({
+        cwd: "/repo",
+        remoteUrl: "https://github.com/fork-a/widgets.git",
+      }),
+    ).resolves.toBe("upstream-a/widgets");
+
+    await expect(
+      service.getReferenceRepository?.({
+        cwd: "/repo",
+        remoteUrl: "https://github.com/fork-b/widgets.git",
+      }),
+    ).resolves.toBe("upstream-b/widgets");
+  });
 });
