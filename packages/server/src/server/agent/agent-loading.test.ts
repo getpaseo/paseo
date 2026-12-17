@@ -431,6 +431,76 @@ test("timeline requests read unarchived stored history with a deleted cwd", asyn
   }
 }, 30000);
 
+test.each([
+  {
+    name: "with a provider session",
+    persistence: { provider: "codex", sessionId: "legacy-session" },
+  },
+  { name: "without a provider session", persistence: null },
+] satisfies Array<{ name: string; persistence: AgentPersistenceHandle | null }>)(
+  "reading a closed agent $name before timeline migration does not broadcast a busy status",
+  async ({ persistence }) => {
+    const root = await mkdtemp(path.join(tmpdir(), "timeline-legacy-status-"));
+    const agentId = "00000000-0000-4000-8000-000000000602";
+    const now = new Date().toISOString();
+    try {
+      const storage = new AgentStorage(path.join(root, ".paseo", "agents"), createTestLogger());
+      await storage.upsert({
+        id: agentId,
+        provider: "codex",
+        cwd: root,
+        createdAt: now,
+        updatedAt: now,
+        labels: {},
+        lastStatus: "closed",
+        archivedAt: null,
+        persistence,
+      });
+      await storage.flush();
+      const ctx = await createDaemonTestContext({
+        paseoHomeRoot: root,
+        agentClients: createTestAgentClients({
+          historyEvents: [
+            {
+              type: "timeline",
+              provider: "codex",
+              item: { type: "user_message", text: "saved question" },
+            },
+          ],
+        }),
+      });
+      try {
+        const statuses = new Set<string>();
+        const stop = ctx.client.on("agent_update", (message) => {
+          if (message.payload.kind === "upsert" && message.payload.agent.id === agentId) {
+            statuses.add(message.payload.agent.status);
+          }
+        });
+        try {
+          const page = await ctx.client.fetchAgentTimeline(agentId, {
+            direction: "tail",
+            limit: 50,
+          });
+          await ctx.client.fetchAgents();
+          expect(page.entries.map(({ item }) => item)).toEqual(
+            persistence
+              ? [expect.objectContaining({ type: "user_message", text: "saved question" })]
+              : [],
+          );
+          expect([...statuses]).toEqual(["idle"]);
+        } finally {
+          stop();
+        }
+      } finally {
+        await ctx.cleanup();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  30000,
+);
+
 test("timeline reads of stored history leave the provider closed until a prompt resumes it interactively", async () => {
   const clients = createTestAgentClients();
   const base = clients.codex!;
