@@ -4658,8 +4658,47 @@ test("coalesces cold listings during a concurrent launch-wrap connection", async
   }
 });
 
+test("listing started after launch-wrap connects still waits for the pending status check", async () => {
+  const statusStarted = Promise.withResolvers<void>();
+  const finishStatus = Promise.withResolvers<ProviderStatus>();
+  const unavailable: ProviderStatus = { available: false, diagnostic: "Sign in first" };
+  const harness = createProviderHarness({
+    capabilities: ["prompt.message", "session.list", "session.launch_wrap"],
+    async handleInput(input) {
+      throw new Error(`Unexpected provider input: ${input.type}`);
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([
+    {
+      ...harness.registration,
+      command: [process.execPath],
+      launchWrap: true,
+      status() {
+        statusStarted.resolve();
+        return finishStatus.promise;
+      },
+    },
+  ]);
+  const client = registry.clients()[harness.registration.id]!;
+  try {
+    const first = client.listImportableSessions!();
+    await statusStarted.promise;
+    await client.requireLaunchWrap!();
+    const second = client.listImportableSessions!();
+
+    finishStatus.resolve(unavailable);
+    await expect(Promise.all([first, second])).resolves.toEqual([[], []]);
+    expect(harness.inputs).toEqual([]);
+  } finally {
+    finishStatus.resolve(unavailable);
+    await registry.shutdown();
+  }
+});
+
 test("cold listing surfaces status() failures and does not block shutdown", async () => {
   const logger = createTestLogger();
+  const statusStarted = Promise.withResolvers<void>();
   let resolveHangingStatus: ((value: { available: true }) => void) | undefined;
   let hangingConnects = 0;
 
@@ -4681,6 +4720,7 @@ test("cold listing surfaces status() failures and does not block shutdown", asyn
     status() {
       return new Promise((resolve) => {
         resolveHangingStatus = resolve;
+        statusStarted.resolve();
       });
     },
     async connect() {
@@ -4718,7 +4758,7 @@ test("cold listing surfaces status() failures and does not block shutdown", asyn
   ]);
 
   const hangingListing = clients["lazy-status-hang"].listImportableSessions?.();
-  await expect.poll(() => resolveHangingStatus, { timeout: 2_000 }).toBeDefined();
+  await statusStarted.promise;
 
   // Shutdown must complete without waiting on an in-flight cold status() probe.
   await plugins.shutdown();
