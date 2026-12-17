@@ -77,6 +77,7 @@ interface PluginRuntimePort {
   inspectProviderInstallation?: PluginRuntime["inspectProviderInstallation"];
   checkProviderUpdates?: PluginRuntime["checkProviderUpdates"];
   updateProvider?: PluginRuntime["updateProvider"];
+  resolveProviderCommand?: PluginRuntime["resolveProviderCommand"];
   validatePlugin?(path: string): Promise<void>;
   startPlugin(pluginId: string, path: string, canPublish: () => boolean): Promise<void>;
   startBuiltinPlugin?(plugin: BuiltinPlugin): Promise<void>;
@@ -1104,6 +1105,13 @@ export class PluginService {
             : undefined,
           installation: provider.installation
             ? this.providerInstallation(pluginId, provider.id, provider.installation)
+            : undefined,
+          resolveCommand: provider.hasResolveCommand
+            ? () => {
+                if (!this.runtime.resolveProviderCommand)
+                  throw new Error("Plugin runtime cannot resolve provider commands");
+                return this.runtime.resolveProviderCommand(pluginId, provider.id);
+              }
             : undefined,
           icon: provider.iconPath
             ? await readPluginProviderIcon(pluginDirectory, provider.iconPath)

@@ -23,6 +23,7 @@ export const builtinPlugins = [
   "tailscale-funnel",
   "worktree-include",
   "zai-usage-source",
+  "zcode-provider",
 ] as const;
 
 export function resolveBuiltinPluginsRoot(moduleUrl: string | URL = import.meta.url): string {

@@ -3,6 +3,7 @@ import { PluginHookHandlers } from "./lifecycle/index.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
 import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
 import {
+  isResolvedCommand,
   PluginProcessRequestSchema,
   TunnelEventSchema,
   TunnelProviderStatusSchema,
@@ -243,6 +244,8 @@ export function createPluginWorker(options: {
     }
     if (provider.status !== undefined && typeof provider.status !== "function")
       throw new Error(`Invalid status callback for plugin provider ${id}`);
+    if (provider.resolveCommand !== undefined && typeof provider.resolveCommand !== "function")
+      throw new Error(`Invalid command resolution callback for plugin provider ${id}`);
     if (
       provider.docsUrl !== undefined &&
       (typeof provider.docsUrl !== "string" || !isHttpUrl(provider.docsUrl))
@@ -426,6 +429,7 @@ export function createPluginWorker(options: {
             hasUpdate: provider.installation.update !== undefined,
           }
         : undefined,
+      hasResolveCommand: provider.resolveCommand !== undefined,
       command: provider.command,
       launchWrap: provider.launchWrap,
     };
@@ -728,6 +732,7 @@ export function createPluginWorker(options: {
       message.type === "provider.installation.check_updates" ||
       message.type === "provider.installation.update" ||
       message.type === "provider.catalog_key" ||
+      message.type === "provider.resolve_command" ||
       message.type === "usage.fetch" ||
       message.type === "usage.discover" ||
       message.type === "worktree.create" ||
@@ -816,13 +821,14 @@ export function createPluginWorker(options: {
     else send({ type: "error", requestId: message.requestId, error: "Plugin API unavailable" });
   }
 
-  /** Handles a provider's status, catalogue key and installation requests; false for others. */
+  /** Handles a provider's status, catalogue key, command resolution and installation requests; false for others. */
   function handleProviderQueryMessage(message: PluginProcessRequest): message is Extract<
     PluginProcessRequest,
     {
       type:
         | "provider.status"
         | "provider.catalog_key"
+        | "provider.resolve_command"
         | "provider.installation.inspect"
         | "provider.installation.check_updates"
         | "provider.installation.update"
@@ -848,6 +854,21 @@ export function createPluginWorker(options: {
         const output = await provider.getCatalogCacheKey?.(message.options);
         if (output !== undefined && typeof output !== "string")
           throw new Error("Invalid catalogue key");
+        send({ type: "result", requestId: message.requestId, output });
+      })().catch((error) =>
+        send({ type: "error", requestId: message.requestId, error: describeError(error) }),
+      );
+      return true;
+    }
+    if (message.type === "provider.resolve_command") {
+      void (async () => {
+        const provider = providers.get(message.providerId);
+        if (!provider) throw new Error(`Unknown provider: ${message.providerId}`);
+        if (!provider.resolveCommand)
+          throw new Error(`Provider cannot resolve a command: ${message.providerId}`);
+        const output = await provider.resolveCommand();
+        if (output !== undefined && !isResolvedCommand(output))
+          throw new Error("Invalid resolved command");
         send({ type: "result", requestId: message.requestId, output });
       })().catch((error) =>
         send({ type: "error", requestId: message.requestId, error: describeError(error) }),
