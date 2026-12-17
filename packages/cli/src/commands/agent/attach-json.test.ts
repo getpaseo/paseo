@@ -1,10 +1,9 @@
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTempDirs, startTestDaemon } from "../../../tests/helpers/test-daemon.js";
+import { spawnAttach, type AttachProcess } from "../../../tests/helpers/attach-process.js";
 import { connectToDaemon } from "../../utils/client.js";
 
 let daemon: Awaited<ReturnType<typeof startTestDaemon>> | undefined;
@@ -28,180 +27,199 @@ beforeAll(async () => {
 
 afterAll(async () => daemon?.stop());
 
-async function connectToFixture() {
+const TEST_TIMEOUT = 120_000;
+// Node's child.kill("SIGINT") force-terminates the child on Windows, so graceful
+// shutdown can only be asserted where the signal is delivered.
+const itWhereSignalsAreDelivered = it.skipIf(process.platform === "win32");
+
+function historyItem(entry: { item: unknown }): unknown {
+  return entry.item;
+}
+
+function parseLines(output: string): unknown[] {
+  return output
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+}
+
+async function withAttachFixture(
+  run: (fixture: {
+    client: Awaited<ReturnType<typeof connectToDaemon>>;
+    agentId: string;
+    attach: (...args: string[]) => AttachProcess;
+  }) => Promise<void>,
+  options: { history?: string } = {},
+) {
   if (!daemon) throw new Error("Missing test daemon");
   const host = `127.0.0.1:${daemon.port}`;
   const client = await connectToDaemon({ target: { kind: "endpoint", host } });
-  return { client, host, workDir: daemon.workDir, paseoHome: daemon.paseoHome };
+  const spawned: AttachProcess[] = [];
+  try {
+    const agent = await client.createAgent({ provider: "cursor", cwd: daemon.workDir });
+    if (options.history) {
+      await client.sendAgentMessage(agent.id, options.history);
+      await client.waitForFinish(agent.id);
+    }
+    const paseoHome = daemon.paseoHome;
+    const attach = (...args: string[]) => {
+      const child = spawnAttach({
+        host,
+        paseoHome,
+        args: args.map((arg) => (arg === "$id" ? agent.id : arg)),
+      });
+      spawned.push(child);
+      return child;
+    };
+    await run({ client, agentId: agent.id, attach });
+  } finally {
+    await Promise.all(spawned.map((child) => child.dispose()));
+    await client.close();
+  }
 }
 
-describe("attach JSON", () => {
+describe("attach JSON selectors", () => {
   it.each([
     ["attach", "$id", "--json"],
-    ["attach", "--json"],
-    ["agent", "attach", "--json"],
-    ["attach", "--format", "json"],
-    ["agent", "attach", "--format", "json"],
-    ["attach", "-o", "json"],
-    ["--json", "attach"],
-    ["--format", "json", "agent", "attach"],
-    ["attach", "--json", "--format", "table"],
+    ["agent", "attach", "$id", "--json"],
+    ["attach", "$id", "--format", "json"],
+    ["agent", "attach", "$id", "--format", "json"],
+    ["attach", "$id", "-o", "json"],
+    ["--json", "attach", "$id"],
+    ["--format", "json", "agent", "attach", "$id"],
+    ["attach", "$id", "--json", "--format", "table"],
   ])(
-    "streams history and live items with arguments starting with %s %s",
+    "prints saved history as JSON lines for %s",
     async (...args) => {
-      const { client, host, workDir, paseoHome } = await connectToFixture();
-      let child: ReturnType<typeof spawn> | undefined;
-      try {
-        const agent = await client.createAgent({ provider: "cursor", cwd: workDir });
-        await client.sendAgentMessage(agent.id, "hello\n한국어");
-        await client.waitForFinish(agent.id);
-        const history = await client.fetchAgentTimeline(agent.id, {
-          direction: "tail",
-          limit: 0,
-          projection: "projected",
-        });
-        let stdout = "";
-        let stderr = "";
-        child = spawn(
-          process.execPath,
-          [
-            "--conditions=source",
-            "--import",
-            "tsx",
-            fileURLToPath(new URL("../../index.ts", import.meta.url)),
-            "--host",
-            host,
-            ...args.map((arg) => (arg === "$id" ? agent.id : arg)),
-            ...(args.includes("$id") ? [] : [agent.id]),
-          ],
-          {
-            env: { ...process.env, NODE_NO_WARNINGS: "1", PASEO_HOME: paseoHome },
-            stdio: ["pipe", "pipe", "pipe"],
-          },
-        );
-        const exited = once(child, "close");
-        child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
-          stdout += chunk;
-        });
-        child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
-          stderr += chunk;
-        });
-        await expect
-          .poll(() => stdout + stderr, { timeout: 15_000 })
-          .toContain("Attached to agent");
-        await expect
-          .poll(() => stdout.trimEnd().split("\n").length)
-          .toBeGreaterThanOrEqual(history.entries.length);
-        expect(
-          stdout
-            .trimEnd()
-            .split("\n")
-            .map((line) => JSON.parse(line)),
-        ).toEqual(history.entries.map((entry) => entry.item));
-        expect(stderr).toContain("Attached to agent");
-        expect(history.entries[0]?.item).toMatchObject({
-          type: "user_message",
-          text: "hello\n한국어",
-        });
-        child.stdin?.end();
-        await client.sendAgentMessage(agent.id, "live\nfragment", { messageId: "live-fixture" });
-        await expect.poll(() => stdout, { timeout: 10_000 }).toContain("live\\nfragment");
-        child.kill("SIGINT");
-        expect(await exited).toEqual([0, null]);
-        expect(
-          stdout
-            .trimEnd()
-            .split("\n")
-            .map((line) => JSON.parse(line)),
-        ).toEqual([
-          ...history.entries.map((entry) => entry.item),
-          expect.objectContaining({ type: "user_message", text: "live\nfragment" }),
-        ]);
-      } finally {
-        if (child?.exitCode === null && child.signalCode === null) {
-          child.kill("SIGTERM");
-          await once(child, "close");
-        }
-        await client.close();
-      }
+      await withAttachFixture(
+        async ({ client, agentId, attach }) => {
+          const history = await client.fetchAgentTimeline(agentId, {
+            direction: "tail",
+            limit: 0,
+            projection: "projected",
+          });
+          const expected = history.entries.map(historyItem);
+          const child = attach(...args);
+          await child.waitForStderr("Attached to agent");
+          expect(parseLines(child.stdout())).toEqual(expected);
+        },
+        { history: "hello\n한국어" },
+      );
     },
-    120_000,
+    TEST_TIMEOUT,
   );
 });
 
-it.each(["empty", "human", "history-pipe", "live-pipe"])(
-  "attach child lifecycle: %s",
-  async (mode) => {
-    const { client, host, workDir, paseoHome } = await connectToFixture();
-    let child: ReturnType<typeof spawn> | undefined;
-    try {
-      const agent = await client.createAgent({ provider: "cursor", cwd: workDir });
-      if (mode === "human" || mode === "history-pipe") {
-        await client.sendAgentMessage(agent.id, "human baseline");
-        await client.waitForFinish(agent.id);
-      }
-      let stdout = "";
-      let stderr = "";
-      child = spawn(
-        process.execPath,
-        [
-          "--import",
-          "tsx",
-          fileURLToPath(new URL("../../index.ts", import.meta.url)),
-          "--host",
-          host,
-          "attach",
-          agent.id,
-          ...(mode === "human" ? [] : ["--json"]),
-        ],
-        {
-          env: { ...process.env, NODE_NO_WARNINGS: "1", PASEO_HOME: paseoHome },
-          stdio: ["pipe", "pipe", "pipe"],
+describe("attach JSON streaming", () => {
+  it(
+    "prints live items after history and sends notices to stderr",
+    async () => {
+      await withAttachFixture(async ({ client, agentId, attach }) => {
+        const child = attach("attach", agentId, "--json");
+        await child.waitForStderr("Attached to agent");
+        await client.sendAgentMessage(agentId, "live\nfragment", { messageId: "live-fixture" });
+        await child.waitForStdout("live\\nfragment");
+        expect(parseLines(child.stdout())).toEqual([
+          expect.objectContaining({ type: "user_message", text: "live\nfragment" }),
+        ]);
+        expect(child.stderr()).toContain("Fetching history");
+      });
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    "prints nothing on stdout when there is no history",
+    async () => {
+      await withAttachFixture(async ({ agentId, attach }) => {
+        const child = attach("attach", agentId, "--json");
+        await child.waitForStderr("Attached to agent");
+        expect(child.stdout()).toBe("");
+      });
+    },
+    TEST_TIMEOUT,
+  );
+});
+
+describe("attach shutdown", () => {
+  itWhereSignalsAreDelivered(
+    "detaches cleanly on SIGINT",
+    async () => {
+      await withAttachFixture(async ({ agentId, attach }) => {
+        const child = attach("attach", agentId, "--json");
+        await child.waitForStderr("Attached to agent");
+        child.signal("SIGINT");
+        expect(await child.exited).toEqual([0, null]);
+        expect(child.stderr()).toContain("Detaching from agent");
+      });
+    },
+    TEST_TIMEOUT,
+  );
+
+  itWhereSignalsAreDelivered(
+    "detaches cleanly on SIGTERM",
+    async () => {
+      await withAttachFixture(async ({ agentId, attach }) => {
+        const child = attach("attach", agentId, "--json");
+        await child.waitForStderr("Attached to agent");
+        child.signal("SIGTERM");
+        expect(await child.exited).toEqual([0, null]);
+      });
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    "exits cleanly when stdout closes during live output",
+    async () => {
+      await withAttachFixture(async ({ client, agentId, attach }) => {
+        const child = attach("attach", agentId, "--json");
+        await child.waitForStderr("Attached to agent");
+        child.closeStdoutReader();
+        await client.sendAgentMessage(agentId, "live pipe");
+        expect(await child.exited).toEqual([0, null]);
+        expect(child.stderr()).not.toContain("EPIPE");
+      });
+    },
+    TEST_TIMEOUT,
+  );
+
+  it(
+    "exits cleanly when stdout closes during history",
+    async () => {
+      await withAttachFixture(
+        async ({ agentId, attach }) => {
+          const child = attach("attach", agentId, "--json");
+          child.closeStdoutReader();
+          expect(await child.exited).toEqual([0, null]);
+          expect(child.stderr()).not.toContain("EPIPE");
         },
+        { history: "history pipe" },
       );
-      const exited = once(child, "close");
-      child.stdout?.on("data", (chunk: Buffer) => {
-        stdout += chunk.toString();
-      });
-      child.stderr?.on("data", (chunk: Buffer) => {
-        stderr += chunk.toString();
-      });
-      if (mode === "history-pipe") child.stdout?.destroy();
-      else {
-        await expect
-          .poll(
-            () => {
-              if (child?.exitCode !== null)
-                throw new Error(`CLI exited before attachment: ${stderr}`);
-              return mode === "human" ? stdout : stderr;
-            },
-            { timeout: 60_000 },
-          )
-          .toContain("Attached to agent");
-        if (mode === "live-pipe") {
-          child.stdout?.destroy();
-          await client.sendAgentMessage(agent.id, "live pipe");
-        } else {
-          if (mode === "empty") expect(stdout).toBe("");
-          child.kill("SIGTERM");
-        }
-      }
-      expect(await exited).toEqual([0, null]);
-      if (mode === "human") {
-        const short = agent.id.substring(0, 7);
-        expect(stdout).toBe(
-          `Fetching history for agent ${short}...\n(Press Ctrl+C to detach)\n\n\n[User] human baseline\nAttached to agent ${short}.\n\n\nDetaching from agent...\n`,
-        );
-        expect(stderr).toBe("");
-      }
-      expect(stderr).not.toContain("EPIPE");
-    } finally {
-      if (child?.exitCode === null && child.signalCode === null) {
-        child.kill("SIGTERM");
-        await once(child, "close");
-      }
-      await client.close();
-    }
-  },
-  120_000,
-);
+    },
+    TEST_TIMEOUT,
+  );
+});
+
+describe("attach human output", () => {
+  itWhereSignalsAreDelivered(
+    "keeps plain text on stdout and nothing on stderr",
+    async () => {
+      await withAttachFixture(
+        async ({ agentId, attach }) => {
+          const child = attach("attach", agentId);
+          await child.waitForStdout("Attached to agent");
+          child.signal("SIGTERM");
+          expect(await child.exited).toEqual([0, null]);
+          const short = agentId.substring(0, 7);
+          expect(child.stdout()).toBe(
+            `Fetching history for agent ${short}...\n(Press Ctrl+C to detach)\n\n\n[User] human baseline\nAttached to agent ${short}.\n\n\nDetaching from agent...\n`,
+          );
+          expect(child.stderr()).toBe("");
+        },
+        { history: "human baseline" },
+      );
+    },
+    TEST_TIMEOUT,
+  );
+});

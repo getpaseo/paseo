@@ -6,7 +6,7 @@ export function addAttachOptions(cmd: Command): Command {
     .argument("<id>", "Agent ID (or prefix)");
 }
 import type { CommandOptions } from "../../output/index.js";
-import { createFollowJsonWriter } from "./logs.js";
+import { createJsonLineWriter, usesJsonOutput } from "../../output/json-lines.js";
 import { connectToDaemon } from "../../utils/client.js";
 import {
   awaitSubscriptionReadyOrStop,
@@ -115,7 +115,7 @@ export async function runAttachSession({
   const stopWatcher = createStopWatcher({ signal, client });
   const { stopped } = stopWatcher;
   const notice = json ? console.error : console.log;
-  const printItem = json ? createFollowJsonWriter().push : printTimelineItem;
+  const printItem = json ? createJsonLineWriter().push : printTimelineItem;
   let unsubscribe: (() => void) | undefined;
 
   try {
@@ -200,7 +200,7 @@ export async function runAttachCommand(
     await runAttachSession({
       client,
       agentId: fetchResult.agent.id,
-      json: options.json === true || options.format?.trim().toLowerCase() === "json",
+      json: usesJsonOutput(options),
     });
   } catch (err) {
     await client.close().catch(() => {});
