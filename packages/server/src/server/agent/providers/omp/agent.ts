@@ -102,6 +102,7 @@ import {
 } from "./integration-extension.js";
 import type { OmpRuntime, OmpRuntimeSession, OmpStartSessionInput } from "./runtime.js";
 import { OmpMcpBridge } from "./mcp-bridge.js";
+import { OmpThinkingLevelSchema } from "./rpc-types.js";
 import type {
   OmpAgentSessionEvent,
   OmpAgentMessage,
@@ -325,24 +326,8 @@ interface OmpSlashCommandInvocation {
 
 type AutoCompactMode = boolean | "toggle" | "unknown";
 
-function isOmpThinkingLevel(value: string | null | undefined): value is OmpThinkingLevel {
-  return (
-    value === "off" ||
-    value === "minimal" ||
-    value === "low" ||
-    value === "medium" ||
-    value === "high" ||
-    value === "xhigh" ||
-    value === "max" ||
-    value === "auto"
-  );
-}
-
 function normalizeOmpThinkingOption(value: string | null | undefined): OmpThinkingLevel | null {
-  if (!value) {
-    return null;
-  }
-  return isOmpThinkingLevel(value) ? value : null;
+  return OmpThinkingLevelSchema.safeParse(value).data ?? null;
 }
 
 function parseAutoCompactMode(value: string | undefined): AutoCompactMode {
