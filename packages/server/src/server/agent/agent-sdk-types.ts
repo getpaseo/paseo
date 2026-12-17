@@ -13,6 +13,7 @@ import {
   type ProviderSwitchContextSummary,
   type ProviderSwitchTimelineItem,
   type ToolPolicy,
+  type UploadedImage,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type { AgentAttachment, ProviderInstallationInspection } from "@getpaseo/protocol/messages";
@@ -438,7 +439,13 @@ export interface PluginTimelineItem {
 }
 
 export type AgentTimelineItem =
-  | { type: "user_message"; text: string; messageId?: string; clientMessageId?: string }
+  | {
+      type: "user_message";
+      text: string;
+      messageId?: string;
+      clientMessageId?: string;
+      images?: UploadedImage[];
+    }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem

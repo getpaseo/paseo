@@ -58,7 +58,7 @@ export async function renderOmpToolResultImages(options: {
 }
 
 // OMP 18 replaces inline image bytes in the transcript with a content hash.
-async function readOmpImageBlob(reference: string, directory?: string): Promise<string> {
+export async function readOmpImageBlob(reference: string, directory?: string): Promise<string> {
   const hash = /^blob:sha256:([a-f0-9]{64})$/.exec(reference)?.[1];
   if (!hash || !directory) throw new Error("Unresolved OMP image reference");
   const file = await open(

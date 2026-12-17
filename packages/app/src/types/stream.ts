@@ -151,6 +151,20 @@ export function toDaemonUploadedImageAttachments(
   }));
 }
 
+export function toUploadedImages(
+  images: readonly UserMessageImageAttachment[] | undefined,
+): UploadedImage[] | undefined {
+  const uploaded = images?.filter((image) => image.storageType === "daemon-upload");
+  if (!uploaded?.length) return undefined;
+  return uploaded.map(({ id, fileName, mimeType, size, path }) => ({
+    id,
+    fileName,
+    mimeType,
+    size,
+    path,
+  }));
+}
+
 export interface UserMessageItem {
   /** Attribution added by presentation for received agent messages. */
   sender?: AgentMessage["sender"];
