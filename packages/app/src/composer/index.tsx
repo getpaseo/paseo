@@ -1128,6 +1128,18 @@ function ComposerContentImpl({
     [onChangeText],
   );
 
+  // A picked suggestion joins the editor's Undo history. Other replacements start a fresh one.
+  const applyUserInputEdit = useCallback(
+    (text: string) => {
+      if (messageInputRef.current) {
+        messageInputRef.current.replaceText(text, undefined, { undoable: true });
+        return;
+      }
+      onChangeText(text);
+    },
+    [onChangeText],
+  );
+
   const insertUserInput = useCallback(
     (text: string) => {
       const input = messageInputRef.current;
@@ -2169,7 +2181,7 @@ function ComposerContentImpl({
 
   const autocompleteConfiguration = useMemo(
     () => ({
-      setUserInput: replaceUserInput,
+      setUserInput: applyUserInputEdit,
       serverId,
       agentId,
       draft: commandDraft,
@@ -2178,7 +2190,7 @@ function ComposerContentImpl({
       pluginClientSlashCommands,
     }),
     [
-      replaceUserInput,
+      applyUserInputEdit,
       serverId,
       agentId,
       commandDraft,

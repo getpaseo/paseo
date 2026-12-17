@@ -240,7 +240,11 @@ export interface MessageInputRef {
   isFocused: () => boolean;
   getText: () => string;
   getInputSnapshot: () => ComposerInputSnapshot;
-  replaceText: (text: string, selection?: { start: number; end: number }) => void;
+  replaceText: (
+    text: string,
+    selection?: { start: number; end: number },
+    options?: { undoable?: boolean },
+  ) => void;
   /** Clamped to the text the input holds. */
   setSelection: (selection: { start: number; end: number }) => void;
   runKeyboardAction: (action: MessageInputKeyboardActionKind) => boolean;
@@ -1516,7 +1520,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     );
 
     const replaceText = useCallback(
-      (nextText: string, selection?: { start: number; end: number }) => {
+      (
+        nextText: string,
+        selection?: { start: number; end: number },
+        options?: { undoable?: boolean },
+      ) => {
         updateComposerHeightForText?.(valueRef.current, nextText);
         valueRef.current = nextText;
         updateLiveTextPresence(nextText);
@@ -1524,7 +1532,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         if (nextText === "") {
           textInputRef.current?.reset();
         } else {
-          textInputRef.current?.replaceText(nextText, selectionRef.current, { undoable: true });
+          textInputRef.current?.replaceText(nextText, selectionRef.current, options);
         }
         onChangeText(nextText);
         // iOS does not emit a selection event for a programmatic text replacement.

@@ -4,7 +4,18 @@ import type { EditingTextInputHandle, EditingTextInputProps } from "./types";
 
 type WebTextInputElement = HTMLInputElement | HTMLTextAreaElement;
 
-function replaceWithUndo(input: WebTextInputElement, previous: string, next: string): boolean {
+interface UndoableEdit {
+  /** The value Undo restores. */
+  previousValue: string;
+  /** Where the caret belongs once Undo restores it: the end of the replaced text. */
+  caret: number;
+}
+
+function replaceWithUndo(
+  input: WebTextInputElement,
+  previous: string,
+  next: string,
+): UndoableEdit | null {
   let start = 0;
   let previousEnd = previous.length;
   let nextEnd = next.length;
@@ -27,7 +38,7 @@ function replaceWithUndo(input: WebTextInputElement, previous: string, next: str
     false,
     next.slice(start, nextEnd),
   );
-  return input.value === next;
+  return input.value === next ? { previousValue: previous, caret: previousEnd } : null;
 }
 
 export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextInputProps>(
@@ -46,11 +57,18 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
     const initialTextRef = useRef(initialValue);
     const textRef = useRef(initialTextRef.current);
     const isComposingRef = useRef(false);
+    const lastUndoableEditRef = useRef<UndoableEdit | null>(null);
     const onChangeTextRef = useRef(onChangeText);
     onChangeTextRef.current = onChangeText;
 
+    // The element behind the React Native ref; react-native-web hands back the DOM node.
+    const domInput = useCallback(
+      () => inputRef.current as unknown as WebTextInputElement | null,
+      [],
+    );
+
     useEffect(() => {
-      const input = inputRef.current as unknown as WebTextInputElement | null;
+      const input = domInput();
       if (!input) return;
 
       const startComposition = () => {
@@ -64,13 +82,23 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         onChangeTextRef.current?.(nextText);
       };
 
+      // Undo selects the text the edit replaced. Put the caret at its end so typing continues it.
+      const restoreCaretAfterUndo = (event: Event) => {
+        const edit = lastUndoableEditRef.current;
+        if ((event as InputEvent).inputType !== "historyUndo" || !edit) return;
+        if (input.value !== edit.previousValue) return;
+        input.setSelectionRange(edit.caret, edit.caret);
+      };
+
       input.addEventListener("compositionstart", startComposition);
       input.addEventListener("compositionend", endComposition);
+      input.addEventListener("input", restoreCaretAfterUndo);
       return () => {
         input.removeEventListener("compositionstart", startComposition);
         input.removeEventListener("compositionend", endComposition);
+        input.removeEventListener("input", restoreCaretAfterUndo);
       };
-    }, []);
+    }, [domInput]);
 
     const handleChangeText = useCallback((nextText: string) => {
       if (isComposingRef.current || nextText === textRef.current) return;
@@ -85,41 +113,40 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         blur: () => inputRef.current?.blur(),
         isFocused: () => document.activeElement === inputRef.current,
         getText: () => {
-          const input = inputRef.current as unknown as WebTextInputElement | null;
-          const nextText = input?.value ?? textRef.current;
+          const nextText = domInput()?.value ?? textRef.current;
           textRef.current = nextText;
           return nextText;
         },
         replaceText: (nextText, selection, options) => {
           // The caller publishes this edit. Suppress the synchronous input event from the command.
           textRef.current = nextText;
-          const input = inputRef.current as unknown as WebTextInputElement | null;
-          if (input && typeof input.value === "string" && input.value !== nextText) {
-            if (
-              !options?.undoable ||
-              isComposingRef.current ||
-              document.activeElement !== input ||
-              !replaceWithUndo(input, input.value, nextText)
-            ) {
+          const input = domInput();
+          if (input && input.value !== nextText) {
+            const canEditNatively =
+              options?.undoable === true &&
+              !isComposingRef.current &&
+              document.activeElement === input;
+            const edit = canEditNatively ? replaceWithUndo(input, input.value, nextText) : null;
+            if (edit) {
+              lastUndoableEditRef.current = edit;
+            } else {
+              // A DOM value assignment clears the undo history.
               input.value = nextText;
             }
           }
-          if (selection && typeof input?.setSelectionRange === "function") {
-            input.setSelectionRange(selection.start, selection.end);
-          }
+          if (selection) input?.setSelectionRange(selection.start, selection.end);
         },
         setSelection: (selection) => {
-          const input = inputRef.current as unknown as WebTextInputElement | null;
-          input?.setSelectionRange?.(selection.start, selection.end);
+          domInput()?.setSelectionRange(selection.start, selection.end);
         },
         reset: () => {
           textRef.current = "";
-          const input = inputRef.current as unknown as WebTextInputElement | null;
-          if (input && "value" in input) input.value = "";
+          const input = domInput();
+          if (input) input.value = "";
         },
         getNativeRef: () => inputRef.current,
       }),
-      [],
+      [domInput],
     );
 
     return (

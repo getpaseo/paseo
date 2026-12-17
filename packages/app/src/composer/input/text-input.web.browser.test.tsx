@@ -104,6 +104,8 @@ it("undoes and redoes a programmatic edit in the focused composer", () => {
     document.execCommand("undo");
   });
   expect(textarea.value).toBe(query);
+  expect(textarea.selectionStart).toBe(query.length);
+  expect(textarea.selectionEnd).toBe(query.length);
   expect(recorder.changes).toEqual([query, query]);
 
   act(() => {
@@ -117,6 +119,24 @@ it("undoes and redoes a programmatic edit in the focused composer", () => {
     document.execCommand("undo");
   });
   expect(textarea.value).toBe("");
+});
+
+it("keeps an edit that is not undoable out of the native undo history", () => {
+  const recorder = createTextRecorder();
+  const { inputRef, textarea } = mountInput(recorder.onChangeText);
+  const input = inputRef.current!;
+  act(() => {
+    input.focus();
+    document.execCommand("insertText", false, "typed");
+  });
+
+  act(() => input.replaceText("recalled message"));
+  expect(textarea.value).toBe("recalled message");
+
+  act(() => {
+    document.execCommand("undo");
+  });
+  expect(textarea.value).toBe("recalled message");
 });
 
 describe("ComposerTextInput web IME composition", () => {

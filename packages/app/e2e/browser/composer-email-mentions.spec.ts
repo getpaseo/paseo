@@ -47,17 +47,6 @@ test("Enter sends email formats intact and still completes file mentions", async
   try {
     await openAgentRoute(page, agent);
     await expectComposerVisible(page);
-    await test.step("undo and redo a file mention picked with the mouse", async () => {
-      await fillComposerDraft(page, "Review @README");
-      await clickReadmeMention(page);
-      await expectComposerDraft(page, 'Review "README.md"');
-
-      await undoComposerEdit(page);
-      await expectComposerDraft(page, "Review @README");
-
-      await redoComposerEdit(page);
-      await expectComposerDraft(page, 'Review "README.md"');
-    });
     for (const email of [
       "user <12345+user@noreply.example.com>",
       "alice@example.com",
@@ -72,6 +61,32 @@ test("Enter sends email formats intact and still completes file mentions", async
         await expectVisibleAgentSurfacesIdle(page);
       });
     }
+  } finally {
+    await agent.cleanup();
+  }
+});
+
+test("Undo and Redo restore a file mention picked with the mouse", async ({ page }) => {
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "composer-mention-undo-",
+    title: "Mention undo regression",
+  });
+  try {
+    await openAgentRoute(page, agent);
+    await expectComposerVisible(page);
+    await fillComposerDraft(page, "Review @README");
+    await clickReadmeMention(page);
+    await expectComposerDraft(page, 'Review "README.md"');
+
+    await undoComposerEdit(page);
+    await expectComposerDraft(page, "Review @README");
+    await redoComposerEdit(page);
+    await expectComposerDraft(page, 'Review "README.md"');
+
+    await undoComposerEdit(page);
+    // The caret is back after the query, so typing continues the mention.
+    await composerLocator(page).pressSequentially(".m");
+    await expectComposerDraft(page, "Review @README.m");
   } finally {
     await agent.cleanup();
   }
