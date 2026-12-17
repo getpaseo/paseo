@@ -1441,6 +1441,9 @@ export const ru: TranslationResources = {
     plugins: {
       title: "Плагины",
     },
+    workspaces: {
+      title: "Рабочие пространства",
+    },
     host: {
       noHost: "Нет хоста",
       switchTitle: "Сменить хост",

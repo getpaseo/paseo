@@ -1425,6 +1425,9 @@ export const ko: TranslationResources = {
     plugins: {
       title: "플러그인",
     },
+    workspaces: {
+      title: "워크스페이스",
+    },
     host: {
       noHost: "호스트 없음",
       switchTitle: "호스트 전환",

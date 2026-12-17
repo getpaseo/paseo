@@ -1408,6 +1408,9 @@ export const zhCN: TranslationResources = {
     plugins: {
       title: "插件",
     },
+    workspaces: {
+      title: "工作区",
+    },
     host: {
       noHost: "没有 Host",
       switchTitle: "切换 Host",

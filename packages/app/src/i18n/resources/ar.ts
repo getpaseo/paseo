@@ -1430,6 +1430,9 @@ export const ar: TranslationResources = {
     plugins: {
       title: "الإضافات",
     },
+    workspaces: {
+      title: "مساحات العمل",
+    },
     host: {
       noHost: "لا مضيف",
       switchTitle: "تبديل المضيف",
