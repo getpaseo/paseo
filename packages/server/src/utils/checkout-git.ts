@@ -1204,12 +1204,18 @@ async function readCheckoutTopology(
     if (parsed) {
       return parsed;
     }
-    // If a linked worktree's common git dir path contains an embedded newline (e.g.
-    // a main repo directory named `base\ncheckout`), the 3-in-1 output spans >3 lines
-    // even though `--show-toplevel` itself is valid. Fall back to individual queries so
-    // `worktreeRoot` is preserved while rejecting newline-containing paths individually.
-    const [worktreeRoot, absoluteGitDir, gitCommonDir] = await Promise.all([
-      getWorktreeRoot(cwd, context),
+    const rawLines = stdout.replace(/\r?\n$/, "").split(/\r?\n/);
+    // An embedded newline in one of the three paths (e.g. a linked worktree whose base
+    // repo path contains `base\ncheckout`) produces >3 lines with no echoed `--` flag.
+    // Reject truncated output or echoed `--` flags immediately without extra spawns.
+    if (rawLines.length <= 3 || rawLines.some((line) => line.startsWith("--"))) {
+      return null;
+    }
+    const worktreeRoot = await getWorktreeRoot(cwd, context);
+    if (!worktreeRoot) {
+      return null;
+    }
+    const [absoluteGitDir, gitCommonDir] = await Promise.all([
       resolveAbsoluteGitDir(cwd, context),
       getRunGitCommand(context)(["rev-parse", "--git-common-dir"], {
         cwd,
@@ -1220,9 +1226,6 @@ async function readCheckoutTopology(
         () => null,
       ),
     ]);
-    if (!worktreeRoot) {
-      return null;
-    }
     return { worktreeRoot, absoluteGitDir, gitCommonDir };
   } catch (error) {
     if (!isNotGitRepositoryError(error)) {
