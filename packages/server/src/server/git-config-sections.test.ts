@@ -22,8 +22,9 @@ const BASE = `[core]
 function change(before: string, after: string): Set<string> | null {
   const previous = parseGitConfigSections(before);
   const next = parseGitConfigSections(after);
-  if (!previous || !next) return null;
-  return changedBranchSections(previous, next);
+  expect(previous).not.toBeNull();
+  expect(next).not.toBeNull();
+  return changedBranchSections(previous!, next!);
 }
 
 describe("changedBranchSections", () => {
@@ -87,14 +88,14 @@ describe("changedBranchSections", () => {
     expect(change(before, after)).toEqual(new Set(["feat/x"]));
   });
 
-  test("multiline continuation or malformed syntax falls back conservatively to full refresh", () => {
+  test("multiline continuation preserves non-branch scope, and malformed syntax returns null from parse", () => {
     const before = `[core]\n\tnote = "hello \\\n[branch \\"spoof\\"]"\n`;
     const after = `[core]\n\tnote = "changed \\\n[branch \\"spoof\\"]"\n`;
     expect(change(before, after)).toBeNull();
 
-    expect(change(BASE, `${BASE}[branch "unterminated\n\tremote = origin\n`)).toBeNull();
-    expect(change(BASE, `${BASE}[branch "feat"]\n\tremote = "unclosed\n`)).toBeNull();
-    expect(change(BASE, `orphan = true\n${BASE}`)).toBeNull();
+    expect(parseGitConfigSections(`${BASE}[branch "unterminated\n\tremote = origin\n`)).toBeNull();
+    expect(parseGitConfigSections(`${BASE}[branch "feat"]\n\tremote = "unclosed\n`)).toBeNull();
+    expect(parseGitConfigSections(`orphan = true\n${BASE}`)).toBeNull();
   });
 });
 

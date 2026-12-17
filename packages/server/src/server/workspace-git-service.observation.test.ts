@@ -576,7 +576,7 @@ describe("WorkspaceGitService metadata watch scoping", () => {
   });
 
   test("packed-refs rewrite accompanied by pruned loose ref deletes refreshes zero unchanged worktrees", async () => {
-    const forEachRefStdout = [
+    let forEachRefStdout = [
       "refs/heads/feat-a\u0000111",
       "refs/heads/feat-b\u0000222",
       "refs/remotes/origin/main\u0000333",
@@ -599,10 +599,12 @@ describe("WorkspaceGitService metadata watch scoping", () => {
     getCheckoutRefDerivedState.mockClear();
 
     // `git pack-refs --all` rewrites `packed-refs` and deletes the newly packed loose refs
-    // and empty `refs/remotes/origin` directory in the same batch.
+    // and empty `refs/remotes/origin` directory (sometimes split across callbacks on macOS).
     const repoWatcher = getWatcherRecordsForDirectory(watcher, GIT_DIR)[0];
-    repoWatcher?.callback(null, [
-      { path: path.join(GIT_DIR, "packed-refs"), type: "update" },
+    expect(repoWatcher).toBeDefined();
+    repoWatcher!.callback(null, [{ path: path.join(GIT_DIR, "packed-refs"), type: "update" }]);
+    await flushPromises();
+    repoWatcher!.callback(null, [
       { path: path.join(GIT_DIR, "refs", "remotes", "origin", "main"), type: "delete" },
       { path: path.join(GIT_DIR, "refs", "remotes", "origin"), type: "delete" },
     ]);
@@ -612,6 +614,19 @@ describe("WorkspaceGitService metadata watch scoping", () => {
 
     expect(getCheckoutSnapshotFacts).not.toHaveBeenCalled();
     expect(getCheckoutRefDerivedState).not.toHaveBeenCalled();
+
+    // Positive control: a real packed ref change after the prune still refreshes WORKTREE_A.
+    forEachRefStdout = [
+      "refs/heads/feat-a\u0000112",
+      "refs/heads/feat-b\u0000222",
+      "refs/remotes/origin/main\u0000333",
+    ].join("\n");
+    repoWatcher!.callback(null, [{ path: path.join(GIT_DIR, "packed-refs"), type: "update" }]);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+
+    expect(getCalledCwds(getCheckoutSnapshotFacts)).toEqual([WORKTREE_A]);
   });
 
   test("non-seed packed-refs batch arriving while seed-only packed-refs resolution is in flight is not dropped", async () => {
