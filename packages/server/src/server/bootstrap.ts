@@ -17,7 +17,10 @@ import {
   type AgentMessageQueueStore,
 } from "./agent/agent-messages/index.js";
 import type { AgentQueueBackend } from "./session/agent-queue-source.js";
-import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
+import {
+  connectWorkspaceGitToRuntimeStore,
+  createWorkspaceRuntimeStore,
+} from "./workspace-runtime-store/index.js";
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
 import { describeHookWorkspace } from "./plugins/lifecycle/index.js";
 import express from "express";
@@ -1097,7 +1100,7 @@ async function assemblePaseoDaemon({
     },
   });
   const workspaceRuntimeStore = createWorkspaceRuntimeStore();
-  workspaceGitService.onSnapshotUpdated((snapshot) => workspaceRuntimeStore.set(snapshot));
+  connectWorkspaceGitToRuntimeStore(workspaceGitService, workspaceRuntimeStore);
   workspaceRegistry.subscribeToMutations(async (mutation) => {
     if (mutation.kind === "remove" && mutation.workspace) {
       const cwd = path.resolve(mutation.workspace.cwd);
@@ -1184,6 +1187,29 @@ async function assemblePaseoDaemon({
       );
     },
     logger,
+  });
+  const runningAgentCwdById = new Map<string, string>();
+  const unsubscribeRunningAgentInvalidation = agentManager.subscribe((event) => {
+    if (event.type === "agent_removed") {
+      const previousCwd = runningAgentCwdById.get(event.agentId);
+      runningAgentCwdById.delete(event.agentId);
+      if (previousCwd) {
+        workspaceGitService.markUnwatchedStateStale(previousCwd);
+      }
+      return;
+    }
+    if (event.type !== "agent_state" || event.agent.internal) {
+      return;
+    }
+    const previousCwd = runningAgentCwdById.get(event.agent.id);
+    if (event.agent.lifecycle === "running") {
+      runningAgentCwdById.set(event.agent.id, event.agent.cwd);
+      return;
+    }
+    if (previousCwd) {
+      runningAgentCwdById.delete(event.agent.id);
+      workspaceGitService.markUnwatchedStateStale(previousCwd);
+    }
   });
   const syncPluginProviders = () => {
     agentManager.updateProviderRegistry(
@@ -2401,6 +2427,8 @@ async function assemblePaseoDaemon({
       await mcpServer.stop().catch(() => undefined);
       await tunnelManager.closeAll().catch(() => undefined);
       unsubscribeObservedUsage();
+      unsubscribeRunningAgentInvalidation();
+      runningAgentCwdById.clear();
       await pluginRuntime.stopAllPlugins().catch(() => undefined);
       await agentProviderRuntime.shutdown().catch(() => undefined);
       await listeners.stop();
@@ -2433,6 +2461,8 @@ async function assemblePaseoDaemon({
       // they serve has been closed, further down.
       unsubscribePluginProviders();
       unsubscribeObservedUsage();
+      unsubscribeRunningAgentInvalidation();
+      runningAgentCwdById.clear();
       unsubscribeServiceTunnelStatus();
       // Stop outside apps before agents close, so no tool call starts work mid-shutdown.
       await mcpServer

@@ -1,4 +1,8 @@
-import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
+import {
+  connectWorkspaceGitToRuntimeStore,
+  createWorkspaceRuntimeStore,
+} from "./workspace-runtime-store/index.js";
+import { isSnapshotHydrated } from "./session/workspace-git-observer/active-workspace-policy.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,6 +30,7 @@ import {
 } from "../utils/run-git-command.js";
 import {
   getWorkspaceGitSelfHealPhaseMs,
+  snapshotHasLoadedForge,
   WorkspaceGitServiceImpl,
   type WorkspaceGitRuntimeSnapshot,
 } from "./workspace-git-service.js";
@@ -2597,6 +2602,584 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     expect(getReferenceRepository).toHaveBeenCalledTimes(1);
     expect(fullSnapshot.forge.pullRequest?.url).toBe("https://github.com/acme/repo/pull/123");
 
+    await service.dispose();
+  });
+
+  test("background getSnapshot with includeForge hydrates runtime store without installing file watchers, releases orphan target after grace, and yields to promoted work", async () => {
+    const subscribe = vi.fn(async () => ({ unsubscribe: vi.fn() }));
+    const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+    const service = createService({
+      subscribe,
+      getPullRequestStatus,
+    });
+    const runtimeStore = createWorkspaceRuntimeStore();
+    service.onSnapshotUpdated((snapshot) => runtimeStore.set(snapshot));
+
+    const snapshot = await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      priority: "background",
+      reason: "ambient-hydration",
+    });
+
+    expect(snapshot.forge.pullRequest?.url).toBe("https://github.com/acme/repo/pull/123");
+    expect(runtimeStore.get(REPO_CWD)?.forge.pullRequest?.url).toBe(
+      "https://github.com/acme/repo/pull/123",
+    );
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(service.getMetrics()).toMatchObject({
+      workspaceListenerCount: 0,
+      workingTreeWatchTargetCount: 0,
+      repositoryTargetCount: 0,
+    });
+
+    // After release grace expires, the orphan target is released cleanly while runtimeStore retains the snapshot.
+    await vi.advanceTimersByTimeAsync(90_000);
+    await flushPromises();
+    expect(service.getMetrics().workspaceTargetCount).toBe(0);
+    expect(runtimeStore.get(REPO_CWD)?.forge.pullRequest?.url).toBe(
+      "https://github.com/acme/repo/pull/123",
+    );
+
+    await service.dispose();
+  });
+
+  test("registerWorkspace immediately promotes an already-queued background getSnapshot ahead of remaining background refreshes", async () => {
+    const started: string[] = [];
+    const deferredByCwd = new Map<
+      string,
+      ReturnType<typeof createDeferred<CheckoutSnapshotFacts>>
+    >();
+    const service = createService({
+      getCheckoutSnapshotFacts: vi.fn((cwd: string) => {
+        started.push(cwd);
+        const deferred = createDeferred<CheckoutSnapshotFacts>();
+        deferredByCwd.set(cwd, deferred);
+        return deferred.promise;
+      }),
+    });
+
+    // Saturate all 4 admission slots with background refreshes, then queue 2 more background cwds.
+    const slotCwds = Array.from({ length: 4 }, (_, i) => join(REPO_CWD, `slot-${i}`));
+    const queuedLow = join(REPO_CWD, "queued-low");
+    const queuedPromoted = join(REPO_CWD, "queued-promoted");
+
+    const inflight = [
+      ...slotCwds.map((cwd) =>
+        service.getSnapshot(cwd, {
+          includeForge: true,
+          priority: "background",
+          reason: "ambient-hydration",
+        }),
+      ),
+      service.getSnapshot(queuedLow, {
+        includeForge: true,
+        priority: "background",
+        reason: "ambient-hydration",
+      }),
+      service.getSnapshot(queuedPromoted, {
+        includeForge: true,
+        priority: "background",
+        reason: "ambient-hydration",
+      }),
+    ];
+    await flushPromises();
+    expect(started).toEqual(slotCwds);
+
+    // Focusing/registering queuedPromoted jumps it ahead of queuedLow in workspaceRefreshLimit.
+    const sub = service.registerWorkspace({ cwd: queuedPromoted }, vi.fn());
+
+    // Release one admission slot -> queuedPromoted must start before queuedLow.
+    deferredByCwd.get(slotCwds[0]!)!.resolve(createCheckoutFacts(slotCwds[0]!));
+    await vi.advanceTimersByTimeAsync(0);
+    await flushPromises();
+    expect(started[4]).toBe(queuedPromoted);
+
+    for (const cwd of [...slotCwds.slice(1), queuedPromoted]) {
+      deferredByCwd.get(cwd)!.resolve(createCheckoutFacts(cwd));
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    await flushPromises();
+    expect(started[5]).toBe(queuedLow);
+    deferredByCwd.get(queuedLow)!.resolve(createCheckoutFacts(queuedLow));
+    await Promise.all(inflight);
+
+    sub.unsubscribe();
+    await service.dispose();
+  });
+
+  test("retained Git-only snapshots stay marked unhydrated for hosted repos and do not short-circuit background includeForge reads", async () => {
+    const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+    const service = createService({
+      getPullRequestStatus,
+    });
+    const runtimeStore = createWorkspaceRuntimeStore();
+    service.onSnapshotUpdated((snapshot) => runtimeStore.set(snapshot));
+
+    // Initial Git-only read on a hosted GitHub repo seeds forge identity ("github") while leaving forge unhydrated.
+    await service.getGitSnapshot(REPO_CWD);
+    expect(runtimeStore.get(REPO_CWD)?.forge.forge).toBe("github");
+    expect(isSnapshotHydrated(runtimeStore.get(REPO_CWD))).toBe(false);
+    expect(getPullRequestStatus).not.toHaveBeenCalled();
+
+    // Let the orphan target release into retainedSnapshots after the default 90s release grace.
+    await vi.advanceTimersByTimeAsync(90_000);
+    await flushPromises();
+    expect(service.getMetrics().workspaceTargetCount).toBe(0);
+
+    // Subsequent background includeForge hydration must wait for real Forge loading instead of returning the retained Git-only snapshot.
+    const hydrated = await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      priority: "background",
+      reason: "ambient-hydration",
+    });
+    expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
+    expect(hydrated.forge.pullRequest?.url).toBe("https://github.com/acme/repo/pull/123");
+    expect(isSnapshotHydrated(hydrated)).toBe(true);
+
+    // Local filesystem remotes (no forge host) satisfy retained includeForge reads immediately
+    // without blocking on the background revalidation read.
+    const localRemoteCwd = join(REPO_CWD, "local-remote");
+    const revalidationFacts = createDeferred<CheckoutSnapshotFacts>();
+    const localFacts = vi
+      .fn<(cwd: string) => Promise<CheckoutSnapshotFacts>>()
+      .mockResolvedValueOnce(
+        createCheckoutFacts(localRemoteCwd, { remoteUrl: "/tmp/upstream.git" }),
+      )
+      .mockImplementationOnce(() => revalidationFacts.promise);
+    const localService = createService({
+      getPullRequestStatus,
+      getCheckoutStatus: vi.fn(async (cwd: string) =>
+        createCheckoutStatus(cwd, { remoteUrl: "/tmp/upstream.git" }),
+      ),
+      getCheckoutSnapshotFacts: localFacts,
+    });
+    await localService.getGitSnapshot(localRemoteCwd);
+    await vi.advanceTimersByTimeAsync(90_000);
+    await flushPromises();
+    expect(localService.getMetrics().workspaceTargetCount).toBe(0);
+
+    // Must resolve from the retained snapshot immediately while revalidationFacts is still pending.
+    const localRetained = await localService.getSnapshot(localRemoteCwd, {
+      includeForge: true,
+      priority: "background",
+      reason: "ambient-hydration",
+    });
+    expect(localRetained.git.remoteUrl).toBe("/tmp/upstream.git");
+    expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
+
+    revalidationFacts.resolve(
+      createCheckoutFacts(localRemoteCwd, { remoteUrl: "/tmp/upstream.git" }),
+    );
+    await flushPromises();
+    await localService.dispose();
+    await service.dispose();
+  });
+
+  test("observeForge polls Forge PR status with zero filesystem watchers and delivers open -> merged to listeners and onSnapshotUpdated", async () => {
+    const pollUnsubscribe = vi.fn();
+    let onPollStatus: ((status: CurrentPullRequestStatus | null) => void) | null = null;
+    const retainCurrentPullRequestStatusPoll = vi.fn((input) => {
+      onPollStatus = input.onStatus ?? null;
+      return { unsubscribe: pollUnsubscribe };
+    });
+    const githubService: ForgeService = {
+      ...createGitHubServiceStub(),
+      retainCurrentPullRequestStatusPoll,
+    };
+    const openPr = createPullRequestStatusResult().status!;
+    const service = createService({
+      github: githubService,
+      getPullRequestStatus: vi.fn(async () => createPullRequestStatusResult({ status: openPr })),
+    });
+    const runtimeStore = createWorkspaceRuntimeStore();
+    const publishedSnapshots: WorkspaceGitRuntimeSnapshot[] = [];
+    service.onSnapshotUpdated((snapshot) => {
+      runtimeStore.set(snapshot);
+      publishedSnapshots.push(snapshot);
+    });
+
+    // Hydrate via one-shot getSnapshot and let orphan target release into retainedSnapshots.
+    await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      priority: "background",
+      reason: "ambient-hydration",
+    });
+    await vi.advanceTimersByTimeAsync(90_000);
+    await flushPromises();
+    expect(service.getMetrics().workspaceTargetCount).toBe(0);
+
+    // Attach Forge-only PR polling from the retained snapshot: zero working-tree or .git watchers!
+    const forgeUpdates: WorkspaceGitRuntimeSnapshot[] = [];
+    const sub = service.observeForge({ cwd: REPO_CWD }, (snapshot) => {
+      forgeUpdates.push(snapshot);
+    });
+    await flushPromises();
+
+    expect(retainCurrentPullRequestStatusPoll).toHaveBeenCalledTimes(1);
+    expect(service.getMetrics()).toMatchObject({
+      workspaceTargetCount: 1,
+      workspaceListenerCount: 0,
+      forgeListenerCount: 1,
+      workingTreeWatchTargetCount: 0,
+      repositoryTargetCount: 0,
+    });
+
+    // Simulate Forge PR poll reporting open -> merged transition.
+    expect(onPollStatus).not.toBeNull();
+    onPollStatus!({
+      ...openPr,
+      state: "MERGED",
+      isMerged: true,
+      checksStatus: "success",
+    });
+
+    expect(forgeUpdates).toHaveLength(1);
+    expect(forgeUpdates[0]?.forge.pullRequest?.isMerged).toBe(true);
+    expect(runtimeStore.get(REPO_CWD)?.forge.pullRequest?.isMerged).toBe(true);
+    expect(publishedSnapshots.at(-1)?.forge.pullRequest?.isMerged).toBe(true);
+
+    // Releasing Forge-only observation stops the poll and cleans up the target immediately.
+    sub.unsubscribe();
+    expect(pollUnsubscribe).toHaveBeenCalledTimes(1);
+    expect(service.getMetrics()).toMatchObject({
+      workspaceTargetCount: 0,
+      workspaceListenerCount: 0,
+      forgeListenerCount: 0,
+      workingTreeWatchTargetCount: 0,
+      repositoryTargetCount: 0,
+    });
+
+    await service.dispose();
+  });
+
+  test("upgrading and downgrading between registerWorkspace and observeForge preserves the PR poll without teardown or duplication", async () => {
+    vi.useRealTimers();
+    const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "paseo-forge-observe-")));
+    const gitDir = join(tempDir, ".git");
+    mkdirSync(gitDir);
+    const pollUnsubscribe = vi.fn();
+    const retainCurrentPullRequestStatusPoll = vi.fn(() => ({
+      unsubscribe: pollUnsubscribe,
+    }));
+    const githubService: ForgeService = {
+      ...createGitHubServiceStub(),
+      retainCurrentPullRequestStatusPoll,
+    };
+    const service = createService({
+      github: githubService,
+      resolveAbsoluteGitDir: vi.fn(async () => gitDir),
+      getPullRequestStatus: vi.fn(async () => createPullRequestStatusResult()),
+    });
+
+    try {
+      // Start with full live watch (Mode 1).
+      const fullSub = service.registerWorkspace({ cwd: tempDir }, () => {});
+      await vi.waitFor(() => {
+        expect(service.getMetrics()).toMatchObject({
+          workspaceListenerCount: 1,
+          forgeListenerCount: 0,
+          workingTreeWatchTargetCount: 1,
+          repositoryTargetCount: 1,
+        });
+      });
+      expect(retainCurrentPullRequestStatusPoll).toHaveBeenCalledTimes(1);
+      expect(pollUnsubscribe).toHaveBeenCalledTimes(0);
+
+      // Downgrade cleanly: attach Forge-only before releasing full watch.
+      const forgeSub = service.observeForge({ cwd: tempDir }, () => {});
+      fullSub.unsubscribe();
+
+      // Filesystem watchers drop immediately to 0, while the existing PR poll stays uninterrupted!
+      expect(retainCurrentPullRequestStatusPoll).toHaveBeenCalledTimes(1);
+      expect(pollUnsubscribe).toHaveBeenCalledTimes(0);
+      expect(service.getMetrics()).toMatchObject({
+        workspaceTargetCount: 1,
+        workspaceListenerCount: 0,
+        forgeListenerCount: 1,
+        workingTreeWatchTargetCount: 0,
+        repositoryTargetCount: 0,
+      });
+
+      // Upgrade cleanly back to full live watch: attach full watch before releasing Forge-only.
+      const fullSub2 = service.registerWorkspace({ cwd: tempDir }, () => {});
+      forgeSub.unsubscribe();
+      await vi.waitFor(() => {
+        expect(service.getMetrics()).toMatchObject({
+          workspaceTargetCount: 1,
+          workspaceListenerCount: 1,
+          forgeListenerCount: 0,
+          workingTreeWatchTargetCount: 1,
+          repositoryTargetCount: 1,
+        });
+      });
+
+      // Filesystem watchers re-attach, still using the exact same single PR poll subscription!
+      expect(retainCurrentPullRequestStatusPoll).toHaveBeenCalledTimes(1);
+      expect(pollUnsubscribe).toHaveBeenCalledTimes(0);
+
+      fullSub2.unsubscribe();
+    } finally {
+      await service.dispose();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("transient forge errors do not mark snapshots as loaded and recover on subsequent includeForge reads", async () => {
+    const openPr = createPullRequestStatusResult().status!;
+    const getPullRequestStatus = vi
+      .fn<() => Promise<PullRequestStatusResult>>()
+      .mockRejectedValueOnce(new Error("gh rate limit exceeded"))
+      .mockResolvedValueOnce(createPullRequestStatusResult({ status: openPr }));
+
+    const service = createService({
+      getPullRequestStatus,
+    });
+
+    // First read fails transiently: snapshot carries forge.error and must NOT count as loaded.
+    const errored = await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      priority: "background",
+      reason: "ambient-hydration",
+    });
+    expect(errored.forge.error?.message).toContain("gh rate limit exceeded");
+    expect(snapshotHasLoadedForge(errored)).toBe(false);
+
+    // Subsequent non-forced includeForge read must retry instead of returning the cached error.
+    const recovered = await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      priority: "background",
+      reason: "ambient-hydration",
+    });
+    expect(getPullRequestStatus).toHaveBeenCalledTimes(2);
+    expect(recovered.forge.error).toBeNull();
+    expect(recovered.forge.pullRequest?.url).toBe(openPr.url);
+    expect(snapshotHasLoadedForge(recovered)).toBe(true);
+
+    // Non-auth throw from isAuthenticated (e.g. CLI timeout) surfaces authState: "error" + forge.error
+    // instead of poisoning the snapshot as "unauthenticated".
+    const timeoutCwd = join(REPO_CWD, "auth-timeout");
+    const isAuthenticated = vi
+      .fn<() => Promise<boolean>>()
+      .mockRejectedValueOnce(new Error("gh auth status timed out"))
+      .mockResolvedValueOnce(true);
+    const timeoutService = createService({
+      github: {
+        ...createGitHubServiceStub(),
+        isAuthenticated,
+        authProbeCanThrow: true,
+      },
+      getPullRequestStatus: vi.fn(async () => createPullRequestStatusResult({ status: openPr })),
+    });
+    const timedOut = await timeoutService.getSnapshot(timeoutCwd, {
+      includeForge: true,
+      priority: "background",
+      reason: "ambient-hydration",
+    });
+    expect(timedOut.forge.authState).toBe("error");
+    expect(timedOut.forge.error?.message).toContain("gh auth status timed out");
+    expect(snapshotHasLoadedForge(timedOut)).toBe(false);
+
+    const recoveredAfterTimeout = await timeoutService.getSnapshot(timeoutCwd, {
+      includeForge: true,
+      priority: "background",
+      reason: "ambient-hydration",
+    });
+    expect(recoveredAfterTimeout.forge.authState).toBe("authenticated");
+    expect(recoveredAfterTimeout.forge.pullRequest?.url).toBe(openPr.url);
+    expect(snapshotHasLoadedForge(recoveredAfterTimeout)).toBe(true);
+
+    await timeoutService.dispose();
+    await service.dispose();
+  });
+
+  test("Forge-only target revalidates local Git on non-forced getSnapshot after an external branch change", async () => {
+    let activeBranch = "feature-a";
+    let nowMs = Date.parse("2026-04-12T00:00:00.000Z");
+    const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) =>
+      createCheckoutFacts(cwd, { currentBranch: activeBranch }),
+    );
+    const getCheckoutStatus = vi.fn(async (cwd: string) =>
+      createCheckoutStatus(cwd, { currentBranch: activeBranch }),
+    );
+    const getPullRequestStatus = vi.fn(async () =>
+      createPullRequestStatusResult({
+        status: {
+          ...createPullRequestStatusResult().status!,
+          headRefName: activeBranch,
+        },
+      }),
+    );
+    const service = createService({
+      getCheckoutSnapshotFacts,
+      getCheckoutStatus,
+      getPullRequestStatus,
+      now: () => new Date(nowMs),
+    });
+
+    const forgeSub = service.observeForge({ cwd: REPO_CWD }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    await flushPromises();
+    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
+
+    // Simulate an external branch switch while the target is Forge-only (no filesystem watchers).
+    activeBranch = "feature-b";
+    nowMs += 10_000;
+    const staleWhileRevalidate = await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      reason: "checkout-pr-status",
+    });
+    expect(staleWhileRevalidate.git.currentBranch).toBe("feature-a");
+
+    // Background revalidation picks up the new branch from disk.
+    await vi.advanceTimersByTimeAsync(0);
+    await flushPromises();
+    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+    const updated = await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      reason: "checkout-pr-status",
+    });
+    expect(updated.git.currentBranch).toBe("feature-b");
+
+    forgeSub.unsubscribe();
+    await service.dispose();
+  });
+
+  test("onWorkspaceStateMayHaveChanged and markUnwatchedStateStale invalidate unwatched snapshots and notify runtimeStore without erasing displayed data", async () => {
+    const github = createGitHubServiceStub();
+    const openPr = createPullRequestStatusResult().status!;
+    const getPullRequestStatus = vi
+      .fn<() => Promise<PullRequestStatusResult>>()
+      .mockResolvedValueOnce({
+        featuresEnabled: true,
+        authState: "authenticated",
+        status: null,
+      })
+      .mockResolvedValueOnce({
+        featuresEnabled: true,
+        authState: "authenticated",
+        status: openPr,
+      });
+
+    const service = createService({
+      github,
+      getPullRequestStatus,
+    });
+    const runtimeStore = createWorkspaceRuntimeStore();
+    connectWorkspaceGitToRuntimeStore(service, runtimeStore);
+
+    // Hydrate while connected (no PR yet), then disconnect and let orphan target release.
+    await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      priority: "background",
+      reason: "ambient-hydration",
+    });
+    await vi.advanceTimersByTimeAsync(90_000);
+    await flushPromises();
+    expect(service.getMetrics().workspaceTargetCount).toBe(0);
+    expect(runtimeStore.get(REPO_CWD)?.forge.pullRequest).toBeNull();
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(false);
+
+    // While disconnected, agent runs `gh pr create` -> onWorkspaceStateMayHaveChanged fires.
+    service.onWorkspaceStateMayHaveChanged(REPO_CWD);
+    expect(github.invalidate).toHaveBeenCalledWith({ cwd: REPO_CWD });
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(true);
+    // Cached snapshot stays readable so sidebar does not flicker blank while re-fetching on reconnect.
+    expect(runtimeStore.get(REPO_CWD)?.git.currentBranch).toBe("main");
+
+    // Reconnecting session re-hydrates and clears staleness, surfacing the newly created PR.
+    const refreshed = await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      force: true,
+      priority: "background",
+      reason: "live-watch-exit-hydration",
+    });
+    expect(refreshed.forge.pullRequest?.url).toBe(openPr.url);
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(false);
+    expect(runtimeStore.get(REPO_CWD)?.forge.pullRequest?.url).toBe(openPr.url);
+
+    // markUnwatchedStateStale skips live-watched cwds but marks unwatched cwds stale.
+    const liveSub = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+    service.markUnwatchedStateStale(REPO_CWD);
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(false);
+
+    liveSub.unsubscribe();
+    await vi.advanceTimersByTimeAsync(90_000);
+    await flushPromises();
+    service.markUnwatchedStateStale(REPO_CWD);
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(true);
+
+    await service.dispose();
+  });
+
+  test("Forge-only polls and invalidated in-flight refreshes do not clear runtimeStore staleness", async () => {
+    const firstGitDeferred = createDeferred<CheckoutSnapshotFacts>();
+    const secondGitDeferred = createDeferred<CheckoutSnapshotFacts>();
+    const openPr = createPullRequestStatusResult().status!;
+    const mergedPr = { ...openPr, state: "merged" as const, isMerged: true };
+    const getCheckoutSnapshotFacts = vi
+      .fn<(cwd: string) => Promise<CheckoutSnapshotFacts>>()
+      .mockResolvedValueOnce(createCheckoutFacts(REPO_CWD, { currentBranch: "feature" }))
+      .mockImplementationOnce(() => firstGitDeferred.promise)
+      .mockImplementationOnce(() => secondGitDeferred.promise);
+    const getPullRequestStatus = vi.fn<() => Promise<PullRequestStatusResult>>().mockResolvedValue({
+      featuresEnabled: true,
+      authState: "authenticated",
+      status: openPr,
+    });
+
+    let onPollStatus: ((status: PullRequestStatusResult["status"]) => void) | null = null;
+    const github = {
+      ...createGitHubServiceStub(),
+      retainCurrentPullRequestStatusPoll: vi.fn((input) => {
+        onPollStatus = input.onStatus ?? null;
+        return { unsubscribe: vi.fn() };
+      }),
+    };
+
+    const service = createService({
+      github,
+      getCheckoutSnapshotFacts,
+      getPullRequestStatus,
+    });
+    const runtimeStore = createWorkspaceRuntimeStore();
+    connectWorkspaceGitToRuntimeStore(service, runtimeStore);
+
+    // Initial hydration and switch to Mode 2 (Forge-only).
+    await service.getSnapshot(REPO_CWD, { includeForge: true, priority: "background" });
+    const forgeSub = service.observeForge({ cwd: REPO_CWD }, () => {});
+    await flushPromises();
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(false);
+
+    // Unwatched invalidation happens while Forge-only polling is active.
+    service.markUnwatchedStateStale(REPO_CWD);
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(true);
+
+    // A Forge-only poll emission updates the displayed PR without clearing staleness.
+    expect(onPollStatus).not.toBeNull();
+    onPollStatus!(mergedPr);
+    expect(runtimeStore.get(REPO_CWD)?.forge.pullRequest?.isMerged).toBe(true);
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(true);
+
+    // Start a refresh, then invalidate again before it finishes -> stale in-flight read must not clear staleness.
+    const staleInFlight = service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      force: true,
+      reason: "test-force",
+    });
+    await flushPromises();
+    service.markUnwatchedStateStale(REPO_CWD);
+    firstGitDeferred.resolve(createCheckoutFacts(REPO_CWD, { currentBranch: "feature" }));
+    await staleInFlight;
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(true);
+
+    // A fresh post-invalidation refresh clears staleness even when snapshot fields match.
+    const freshRefresh = service.getSnapshot(REPO_CWD, { includeForge: true });
+    await flushPromises();
+    secondGitDeferred.resolve(createCheckoutFacts(REPO_CWD, { currentBranch: "feature" }));
+    await freshRefresh;
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(false);
+
+    forgeSub.unsubscribe();
     await service.dispose();
   });
 });

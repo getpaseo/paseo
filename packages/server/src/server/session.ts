@@ -145,7 +145,11 @@ import {
 } from "../utils/managed-workspace.js";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import { applyRecordPatch } from "./record-patch.js";
-import type { WorkspaceGitRuntimeSnapshot, WorkspaceGitService } from "./workspace-git-service.js";
+import type {
+  WorkspaceGitRuntimeSnapshot,
+  WorkspaceGitService,
+  WorkspaceGitSnapshotOptions,
+} from "./workspace-git-service.js";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
 import {
   CLIENT_SHUTDOWN_RPC_REASON,
@@ -1008,6 +1012,7 @@ export class Session {
     }
   >();
   private unsubscribeTerminalWorkspaceContributionEvents: (() => void) | null = null;
+  private unsubscribeProjectConfigChanges: (() => void) | null = null;
   private readonly agentUpdates: AgentUpdatesService;
   private readonly workspaceUpdatesSubscriptions = new Map<
     string,
@@ -1328,6 +1333,7 @@ export class Session {
       projectConfigStore: this.projectConfigStore,
       emitWorkspaceUpdateForCwd: (cwd) => this.emitWorkspaceUpdateForCwd(cwd),
       emitStatusUpdate: (cwd, snapshot) => this.checkoutSession.emitStatusUpdate(cwd, snapshot),
+      onSnapshot: (cwd, snapshot) => this.workspaceObservation.onLiveSnapshot(cwd, snapshot),
       onBranchChanged,
       logger: this.sessionLogger,
     });
@@ -1382,6 +1388,27 @@ export class Session {
           return null;
         }
         return { workspaceId: stored.workspaceId, cwd: stored.cwd };
+      },
+      getRuntimeSnapshot: (cwd) => this.workspaceRuntimeStore.get(cwd),
+      isRuntimeSnapshotStale: (cwd) => this.workspaceRuntimeStore.isStale(cwd),
+      refreshWorkspaceSnapshot: (cwd, refreshOptions) => {
+        const snapshotOptions: WorkspaceGitSnapshotOptions = refreshOptions?.force
+          ? {
+              includeForge: true,
+              force: true,
+              afterInFlight: true,
+              priority: "background",
+              reason: "live-watch-exit-hydration",
+            }
+          : {
+              includeForge: true,
+              priority: "background",
+              reason: "ambient-hydration",
+            };
+        return this.workspaceGitService.getSnapshot(cwd, snapshotOptions);
+      },
+      onOneShotSnapshot: async (cwd) => {
+        await this.emitWorkspaceUpdateForCwd(cwd);
       },
     });
     this.scheduleSession = new ScheduleSession({
@@ -1503,10 +1530,12 @@ export class Session {
           this.unsubscribePluginChanges,
           this.unsubscribeUsageReports,
           this.unsubscribeTerminalWorkspaceContributionEvents,
+          this.unsubscribeProjectConfigChanges,
           this.providerCatalogSession.isObserving,
           this.hubExecutionController?.isObserving,
         ].filter(Boolean).length,
         "Git observations": this.workspaceObservation.getMetrics().subscriptionCount,
+        "Forge observations": this.workspaceObservation.getMetrics().forgeObservationCount,
         "Terminal directories": this.terminalController.getMetrics().directorySubscriptionCount,
         "Terminal output": this.terminalController.getMetrics().streamSubscriptionCount,
       }),
@@ -2255,38 +2284,59 @@ export class Session {
 
   private refreshWorkspaceProducers(observing: boolean): void {
     if (observing) {
-      this.unsubscribeProjectMutations ??=
-        this.projectRegistry.subscribeToMutations?.((mutation) =>
-          this.enqueueRegistryMutation(() => this.handleProjectMutation(mutation)),
-        ) ?? null;
-      this.unsubscribeWorkspaceMutations ??=
-        this.workspaceRegistry.subscribeToMutations?.((mutation) =>
-          this.enqueueRegistryMutation(() => this.handleWorkspaceMutation(mutation)),
-        ) ?? null;
-      this.unsubscribeBeforeWorkspacePublish ??=
-        this.workspaceRegistry.subscribeBeforePublish?.(() =>
-          this.agentUpdates.flushPendingUpdates(),
-        ) ?? null;
-      this.unsubscribeTerminalWorkspaceContributionEvents ??=
-        this.terminalManager?.subscribeTerminalWorkspaceContributionChanged((event) => {
-          this.workspaceObservation.scheduleReconcile();
-          void this.emitWorkspaceUpdateForTerminalContribution(event).catch((error) =>
-            this.sessionLogger.warn(
-              { err: error, terminalId: event.terminalId },
-              "Failed to emit workspace terminal contribution",
-            ),
-          );
-        }) ?? null;
+      this.subscribeWorkspaceProducers();
     } else {
-      this.unsubscribeProjectMutations?.();
-      this.unsubscribeProjectMutations = null;
-      this.unsubscribeWorkspaceMutations?.();
-      this.unsubscribeWorkspaceMutations = null;
-      this.unsubscribeBeforeWorkspacePublish?.();
-      this.unsubscribeBeforeWorkspacePublish = null;
-      this.unsubscribeTerminalWorkspaceContributionEvents?.();
-      this.unsubscribeTerminalWorkspaceContributionEvents = null;
+      this.unsubscribeWorkspaceProducers();
     }
+  }
+
+  private subscribeWorkspaceProducers(): void {
+    this.unsubscribeProjectMutations ??=
+      this.projectRegistry.subscribeToMutations?.((mutation) =>
+        this.enqueueRegistryMutation(() => this.handleProjectMutation(mutation)),
+      ) ?? null;
+    this.unsubscribeWorkspaceMutations ??=
+      this.workspaceRegistry.subscribeToMutations?.((mutation) =>
+        this.enqueueRegistryMutation(() => this.handleWorkspaceMutation(mutation)),
+      ) ?? null;
+    this.unsubscribeBeforeWorkspacePublish ??=
+      this.workspaceRegistry.subscribeBeforePublish?.(() =>
+        this.agentUpdates.flushPendingUpdates(),
+      ) ?? null;
+    this.unsubscribeTerminalWorkspaceContributionEvents ??=
+      this.terminalManager?.subscribeTerminalWorkspaceContributionChanged((event) => {
+        this.workspaceObservation.scheduleReconcile();
+        void this.emitWorkspaceUpdateForTerminalContribution(event).catch((error) =>
+          this.sessionLogger.warn(
+            { err: error, terminalId: event.terminalId },
+            "Failed to emit workspace terminal contribution",
+          ),
+        );
+      }) ?? null;
+    this.unsubscribeProjectConfigChanges ??= this.projectConfigStore.onChanged((repoRoot) => {
+      if (this.workspaceObservation.isObservingCwd(repoRoot)) {
+        return;
+      }
+      void this.emitWorkspaceUpdateForCwd(repoRoot).catch((error) =>
+        this.sessionLogger.warn(
+          { err: error, cwd: repoRoot },
+          "Failed to emit workspace update after shared paseo.json change",
+        ),
+      );
+    });
+  }
+
+  private unsubscribeWorkspaceProducers(): void {
+    this.unsubscribeProjectMutations?.();
+    this.unsubscribeProjectMutations = null;
+    this.unsubscribeWorkspaceMutations?.();
+    this.unsubscribeWorkspaceMutations = null;
+    this.unsubscribeBeforeWorkspacePublish?.();
+    this.unsubscribeBeforeWorkspacePublish = null;
+    this.unsubscribeTerminalWorkspaceContributionEvents?.();
+    this.unsubscribeTerminalWorkspaceContributionEvents = null;
+    this.unsubscribeProjectConfigChanges?.();
+    this.unsubscribeProjectConfigChanges = null;
   }
 
   private refreshCatalogProducers(legacy: boolean): void {
@@ -11720,6 +11770,10 @@ export class Session {
     if (this.unsubscribeTerminalWorkspaceContributionEvents) {
       this.unsubscribeTerminalWorkspaceContributionEvents();
       this.unsubscribeTerminalWorkspaceContributionEvents = null;
+    }
+    if (this.unsubscribeProjectConfigChanges) {
+      this.unsubscribeProjectConfigChanges();
+      this.unsubscribeProjectConfigChanges = null;
     }
     this.providerCatalogSession.dispose();
 
