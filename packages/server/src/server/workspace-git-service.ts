@@ -1291,11 +1291,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   private hasLiveGitSnapshot(target: WorkspaceGitTarget): boolean {
-    return (
-      target.latestSnapshot !== null &&
-      target.latestGitLoadedAtMs !== null &&
-      !this.isForgeOnlyObservation(target)
-    );
+    const hasSnapshot = target.latestSnapshot !== null;
+    const hasFreshGit = target.latestGitLoadedAtMs !== null;
+    const isForgeOnly = this.isForgeOnlyObservation(target);
+    return hasSnapshot && hasFreshGit && !isForgeOnly;
   }
 
   private snapshotSatisfiesForgeRequirement(

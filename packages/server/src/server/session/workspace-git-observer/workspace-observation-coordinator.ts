@@ -230,12 +230,11 @@ export function createWorkspaceObservationCoordinator(
     state.retryAttempts += 1;
     // Bounded backoff capped at the last configured interval (default 30s -> 120s -> 300s repeating)
     // so a multi-minute Forge outage recovers automatically without tight-looping.
-    const delayMs =
-      transientRetryDelaysMs.length > 0
-        ? transientRetryDelaysMs[
-            Math.min(state.retryAttempts - 1, transientRetryDelaysMs.length - 1)
-          ]!
-        : null;
+    let delayMs: number | null = null;
+    if (transientRetryDelaysMs.length > 0) {
+      const delayIndex = Math.min(state.retryAttempts - 1, transientRetryDelaysMs.length - 1);
+      delayMs = transientRetryDelaysMs[delayIndex] ?? null;
+    }
     if (delayMs !== null) {
       state.retryAtMs = now() + delayMs;
     } else {
@@ -267,22 +266,29 @@ export function createWorkspaceObservationCoordinator(
     refresh: (cwd) => {
       const force =
         Boolean(cwdStateByCwd.get(cwd)?.needsForcedRefresh) || deps.isRuntimeSnapshotStale(cwd);
-      return deps.refreshWorkspaceSnapshot(cwd, force ? { force: true } : undefined);
+      let refreshOptions: { force?: boolean } | undefined;
+      if (force) {
+        refreshOptions = { force: true };
+      }
+      return deps.refreshWorkspaceSnapshot(cwd, refreshOptions);
     },
     onSuccess: async (cwd, snapshot) => {
       if (disposed || !hasObservationInterest()) {
         return;
       }
       const state = getOrCreateCwdState(cwd);
+      const snapshotHydrated = isSnapshotHydrated(snapshot);
       const stillStale = deps.isRuntimeSnapshotStale(cwd);
-      const hydrated = !stillStale && isSnapshotHydrated(snapshot);
+      const hydrated = snapshotHydrated && !stillStale;
       if (hydrated) {
         // Only clear `needsForcedRefresh` once an authoritative hydrated read succeeds so a
         // retry after a failed live-watch exit flush still passes `{ force: true }`.
         state.needsForcedRefresh = false;
         clearCwdRetryTracking(cwd);
         state.emittedSharedSnapshot = snapshot;
-      } else if (!stillStale) {
+      } else if (!snapshotHydrated) {
+        // A Forge error leaves a previously stale workspace stale too; always apply retry
+        // backoff instead of tight-looping immediately.
         recordAmbientRefreshFailure(cwd);
       }
       try {
@@ -296,8 +302,8 @@ export function createWorkspaceObservationCoordinator(
       if (disposed || !hasObservationInterest()) {
         return;
       }
-      if (stillStale) {
-        // Invalidated mid-flight (for example, an agent turn ended while this read ran):
+      if (snapshotHydrated && stillStale) {
+        // The read succeeded with Forge data, but a newer invalidation arrived mid-flight:
         // immediately re-reconcile now that the active queue slot is released.
         scheduleReconcile({ immediate: true });
         return;
@@ -547,16 +553,12 @@ export function createWorkspaceObservationCoordinator(
     }
     const newlyExitedCwds = new Set<string>();
     for (const [previousCwd, state] of cwdStateByCwd.entries()) {
-      if (
-        state.inPreviousLiveWatch &&
-        !nextLiveGitCwds.has(previousCwd) &&
-        activeForegroundGitCwds.has(previousCwd)
-      ) {
-        if (!state.needsForcedRefresh) {
-          state.needsForcedRefresh = true;
-          clearCwdRetryTracking(previousCwd);
-          newlyExitedCwds.add(previousCwd);
-        }
+      const leftLiveWatch = state.inPreviousLiveWatch && !nextLiveGitCwds.has(previousCwd);
+      const isForegroundGit = activeForegroundGitCwds.has(previousCwd);
+      if (leftLiveWatch && isForegroundGit && !state.needsForcedRefresh) {
+        state.needsForcedRefresh = true;
+        clearCwdRetryTracking(previousCwd);
+        newlyExitedCwds.add(previousCwd);
       }
     }
     if (newlyExitedCwds.size > 0) {
@@ -804,11 +806,10 @@ export function createWorkspaceObservationCoordinator(
       }
       const normalizedCwd = resolve(cwd);
       const state = getOrCreateCwdState(normalizedCwd);
-      const canClearRetry =
-        isSnapshotHydrated(snapshot) &&
-        !deps.isRuntimeSnapshotStale(normalizedCwd) &&
-        !state.needsForcedRefresh;
-      if (canClearRetry) {
+      const hasFreshHydratedSnapshot =
+        isSnapshotHydrated(snapshot) && !deps.isRuntimeSnapshotStale(normalizedCwd);
+      const hasPendingForcedRefresh = state.needsForcedRefresh;
+      if (hasFreshHydratedSnapshot && !hasPendingForcedRefresh) {
         clearCwdRetryTracking(normalizedCwd);
       }
       const nextOpenPr = hasOpenPullRequest(snapshot);

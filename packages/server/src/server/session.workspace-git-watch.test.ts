@@ -44,8 +44,13 @@ type WorkspaceUpdatePayload = Extract<
   { type: "workspace_update" }
 >["payload"];
 
+interface EmittedSessionMessage {
+  type: string;
+  payload: unknown;
+}
+
 function getWorkspaceUpdates(
-  emitted: Array<{ type: string; payload: unknown }>,
+  emitted: EmittedSessionMessage[],
 ): Array<{ type: "workspace_update"; payload: WorkspaceUpdatePayload }> {
   return emitted.filter((message) => message.type === "workspace_update") as Array<{
     type: "workspace_update";
@@ -54,7 +59,7 @@ function getWorkspaceUpdates(
 }
 
 function findLatestWorkspaceUpsert(
-  emitted: Array<{ type: string; payload: unknown }>,
+  emitted: EmittedSessionMessage[],
   workspaceId: string,
 ): Extract<WorkspaceUpdatePayload, { kind: "upsert" }>["workspace"] | undefined {
   const updates = getWorkspaceUpdates(emitted);
@@ -163,7 +168,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
   >;
 }): {
   session: Session;
-  emitted: Array<{ type: string; payload: unknown }>;
+  emitted: EmittedSessionMessage[];
   projects: Map<string, ReturnType<typeof createPersistedProjectRecord>>;
   workspaces: Map<string, ReturnType<typeof createPersistedWorkspaceRecord>>;
   workspaceGitService: WorkspaceGitService & {
@@ -179,7 +184,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
   subscriptions: WorkspaceSubscription[];
   forgeSubscriptions: WorkspaceSubscription[];
 } {
-  const emitted: Array<{ type: string; payload: unknown }> = [];
+  const emitted: EmittedSessionMessage[] = [];
   const projects = new Map<string, ReturnType<typeof createPersistedProjectRecord>>();
   const workspaces = new Map<string, ReturnType<typeof createPersistedWorkspaceRecord>>();
   const subscriptions: WorkspaceSubscription[] = [];

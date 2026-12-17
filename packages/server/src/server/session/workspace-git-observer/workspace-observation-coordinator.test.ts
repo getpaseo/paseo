@@ -127,6 +127,15 @@ interface RefreshCallRecord {
   force: boolean;
 }
 
+function createOrderedSteps<T>(steps: Array<() => Promise<T>>): () => Promise<T> {
+  let index = 0;
+  return () => {
+    const step = steps[Math.min(index, steps.length - 1)]!;
+    index += 1;
+    return step();
+  };
+}
+
 function createHarness(options?: CoordinatorHarnessOptions) {
   const registered: string[] = [];
   const unsubscribed: string[] = [];
@@ -629,7 +638,10 @@ describe("createWorkspaceObservationCoordinator", () => {
         ],
       ]),
       refreshWorkspaceSnapshot: async (cwd) =>
-        cwd === newPrCwd ? newlyOpenedPrSnapshot : existingOpenPrSnapshot,
+        new Map<string, WorkspaceGitRuntimeSnapshot>([
+          [newPrCwd, newlyOpenedPrSnapshot],
+          [existingPrCwd, existingOpenPrSnapshot],
+        ]).get(cwd) ?? makeSnapshot(cwd),
     });
 
     try {
@@ -1068,20 +1080,29 @@ describe("createWorkspaceObservationCoordinator", () => {
 
     let callsA = 0;
     let callsB = 0;
+    const nextA = createOrderedSteps<WorkspaceGitRuntimeSnapshot>([
+      async () => erroredA,
+      async () => {
+        throw new Error("git directory removed");
+      },
+    ]);
+    const nextB = createOrderedSteps<WorkspaceGitRuntimeSnapshot>([
+      () => deferredB.promise,
+      async () => okB,
+    ]);
     const handlersByCwd = new Map<string, () => Promise<WorkspaceGitRuntimeSnapshot>>([
       [
         cwdA,
-        async () => {
+        () => {
           callsA += 1;
-          if (callsA === 1) return erroredA;
-          throw new Error("git directory removed");
+          return nextA();
         },
       ],
       [
         cwdB,
-        async () => {
+        () => {
           callsB += 1;
-          return callsB === 1 ? deferredB.promise : okB;
+          return nextB();
         },
       ],
     ]);
@@ -1218,23 +1239,38 @@ describe("createWorkspaceObservationCoordinator", () => {
     let outageAttempts = 0;
     let thrownAttempts = 0;
     let unauthAttempts = 0;
+    const nextOutage = createOrderedSteps<WorkspaceGitRuntimeSnapshot>([
+      async () => erroredSnapshot,
+      async () => erroredSnapshot,
+      async () => erroredSnapshot,
+      async () => erroredSnapshot,
+      async () => recoveredSnapshot,
+    ]);
+    const nextThrown = createOrderedSteps<WorkspaceGitRuntimeSnapshot>([
+      async () => {
+        throw new Error("transient spawn failure");
+      },
+      async () => {
+        throw new Error("transient spawn failure");
+      },
+      async () => {
+        throw new Error("transient spawn failure");
+      },
+      async () => makeSnapshot(thrownCwd),
+    ]);
     const handlersByCwd = new Map<string, () => Promise<WorkspaceGitRuntimeSnapshot>>([
       [
         outageCwd,
-        async () => {
+        () => {
           outageAttempts += 1;
-          // Fail attempts 1, 2, 3, and 4 -> recover on attempt 5 (after capped 300s steady interval!).
-          return outageAttempts < 5 ? erroredSnapshot : recoveredSnapshot;
+          return nextOutage();
         },
       ],
       [
         thrownCwd,
-        async () => {
+        () => {
           thrownAttempts += 1;
-          if (thrownAttempts < 4) {
-            throw new Error("transient spawn failure");
-          }
-          return makeSnapshot(thrownCwd);
+          return nextThrown();
         },
       ],
       [
@@ -1332,15 +1368,21 @@ describe("createWorkspaceObservationCoordinator", () => {
     const hydratedB = makeSnapshot(cwdB);
 
     let attemptsA = 0;
+    const nextA = createOrderedSteps<WorkspaceGitRuntimeSnapshot>([
+      async () => {
+        throw new Error("git status timeout");
+      },
+      async () => {
+        throw new Error("git status timeout");
+      },
+      async () => openPrPassed,
+    ]);
     const handlersByCwd = new Map<string, () => Promise<WorkspaceGitRuntimeSnapshot>>([
       [
         cwdA,
-        async () => {
+        () => {
           attemptsA += 1;
-          if (attemptsA <= 2) {
-            throw new Error("git status timeout");
-          }
-          return openPrPassed;
+          return nextA();
         },
       ],
       [cwdB, async () => hydratedB],
@@ -1410,7 +1452,8 @@ describe("createWorkspaceObservationCoordinator", () => {
       expect(attemptsA).toBe(1);
 
       // Mode 2 Forge-only poll updating CI checks on A must NOT cancel A's pending Git retry.
-      h.emitLiveSnapshot(cwdA, openPrPassed);
+      expect(h.coordinator.isObservingForgeCwd(cwdA)).toBe(true);
+      h.emitForgeSnapshot(cwdA, openPrPassed);
       await vi.advanceTimersByTimeAsync(10);
       expect(attemptsA).toBe(1);
 
@@ -1464,19 +1507,23 @@ describe("createWorkspaceObservationCoordinator", () => {
     let resolveFirst!: (snapshot: WorkspaceGitRuntimeSnapshot) => void;
     let calls = 0;
     const runtimeStore = createWorkspaceRuntimeStore();
+    const nextStep = createOrderedSteps<WorkspaceGitRuntimeSnapshot>([
+      () =>
+        new Promise<WorkspaceGitRuntimeSnapshot>((res) => {
+          resolveFirst = res;
+        }),
+      async () => {
+        runtimeStore.set(finalSnapshot, { clearStale: true });
+        return finalSnapshot;
+      },
+    ]);
     const h = createHarness({
       runtimeStore,
       autoStoreRefreshSnapshot: false,
       descriptors: [makeDescriptor("ws-mid", cwd)],
-      refreshWorkspaceSnapshot: async () => {
+      refreshWorkspaceSnapshot: () => {
         calls += 1;
-        if (calls === 1) {
-          return new Promise<WorkspaceGitRuntimeSnapshot>((res) => {
-            resolveFirst = res;
-          });
-        }
-        runtimeStore.set(finalSnapshot, { clearStale: true });
-        return finalSnapshot;
+        return nextStep();
       },
     });
 
@@ -1498,6 +1545,82 @@ describe("createWorkspaceObservationCoordinator", () => {
         { cwd, force: true },
       ]);
       expect(runtimeStore.get(cwd)?.git.currentBranch).toBe("feature-final");
+      expect(h.coordinator.isObservingForgeCwd(cwd)).toBe(true);
+    } finally {
+      h.coordinator.dispose();
+    }
+  });
+
+  test("stale workspace whose forced refresh returns forge.error backs off instead of tight-looping", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW_MS);
+
+    const cwd = resolve("/repo/stale-forge-error");
+    const cachedSnapshot = makeSnapshot(cwd);
+    const erroredSnapshot = makeSnapshot(cwd, {
+      forge: {
+        authState: "authenticated",
+        pullRequest: null,
+        error: { message: "GitHub 503" },
+      },
+    });
+    const recoveredSnapshot = makeSnapshot(cwd, {
+      forge: {
+        pullRequest: {
+          number: 803,
+          url: "https://github.com/acme/repo/pull/803",
+          title: "Recovered PR",
+          state: "open",
+          baseRefName: "main",
+          headRefName: "feat-recovered",
+          isMerged: false,
+          checksStatus: "success",
+          checks: [{ name: "ci", status: "success" }],
+        },
+      },
+    });
+
+    const runtimeStore = createWorkspaceRuntimeStore();
+    runtimeStore.set(cachedSnapshot);
+    runtimeStore.markStale(cwd);
+
+    let calls = 0;
+    const nextStep = createOrderedSteps<WorkspaceGitRuntimeSnapshot>([
+      async () => {
+        runtimeStore.set(erroredSnapshot, { clearStale: false });
+        return erroredSnapshot;
+      },
+      async () => {
+        runtimeStore.set(recoveredSnapshot, { clearStale: true });
+        return recoveredSnapshot;
+      },
+    ]);
+    const h = createHarness({
+      runtimeStore,
+      autoStoreRefreshSnapshot: false,
+      transientRetryDelaysMs: [30_000, 120_000],
+      descriptors: [makeDescriptor("ws-stale-err", cwd)],
+      refreshWorkspaceSnapshot: () => {
+        calls += 1;
+        return nextStep();
+      },
+    });
+
+    try {
+      await h.coordinator.reconcileNow();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(calls).toBe(1);
+      expect(runtimeStore.isStale(cwd)).toBe(true);
+
+      // Must NOT tight-loop before the 30s retry backoff expires.
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(calls).toBe(1);
+
+      // After 30s backoff, retries with `{ force: true }`, clears staleness, and attaches Mode 2.
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(calls).toBe(2);
+      expect(runtimeStore.isStale(cwd)).toBe(false);
       expect(h.coordinator.isObservingForgeCwd(cwd)).toBe(true);
     } finally {
       h.coordinator.dispose();
