@@ -165,6 +165,12 @@ it("is a labelled multi-line text box", () => {
   expect(mounted.handle().getSnapshot()).toEqual({ text: "", selection: { start: 0, end: 0 } });
 });
 
+it("shows no browser focus ring", async () => {
+  const mounted = mountEditor();
+  await focusEditor(mounted);
+  expect(getComputedStyle(mounted.editor()).outlineStyle).toBe("none");
+});
+
 it("round-trips typed text and selection through the callbacks and the handle", async () => {
   const mounted = mountEditor({ initialText: "Draft" });
   expect(mounted.handle().getText()).toBe("Draft");

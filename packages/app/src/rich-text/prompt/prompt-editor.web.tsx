@@ -32,6 +32,10 @@ import type {
 // textarea starts scrolling.
 const PROMPT_EDITOR_DATASET = { promptEditor: "" } as const;
 
+// The prompt shows no browser focus ring. React Native's style types have no "none" outline style,
+// but react-native-web passes it to CSS, so this one property is cast.
+const NO_FOCUS_RING = { outlineStyle: "none" } as unknown as TextStyle;
+
 function textareaOf(handle: EditingTextInputHandle | null): HTMLTextAreaElement | null {
   const element = handle?.getNativeRef();
   return element instanceof HTMLTextAreaElement ? element : null;
@@ -188,6 +192,7 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
         outlineWidth: 0,
         outlineColor: "transparent",
       },
+      NO_FOCUS_RING,
       fullscreen ? { flex: 1, height: "100%" } : height.style,
       trailingInset > 0 ? { paddingRight: trailingInset } : null,
     ],
