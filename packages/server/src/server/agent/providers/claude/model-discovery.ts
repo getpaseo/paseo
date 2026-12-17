@@ -1,5 +1,7 @@
 import type { ChildProcess } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
+import path from "node:path";
 import type { ModelInfo, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { raceProviderRefreshAbort } from "../../provider-refresh-deadline.js";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
@@ -9,6 +11,7 @@ import { claudeQuery, type ClaudeQueryInput, type ClaudeQueryContext } from "./q
 const DISCOVERY_WAIT_MS = 5_000;
 // Long enough for the CLI to finish an OAuth token refresh it started before the wait ended.
 const DISCOVERY_EXIT_GRACE_MS = 60_000;
+const DISCOVERY_CWD_PREFIX = "paseo-claude-model-discovery-";
 
 interface ClaudeModelDiscoveryOptions {
   resolveBinary: () => Promise<string>;
@@ -57,15 +60,21 @@ export async function discoverClaudeModels(
   };
   let query: DiscoveryQuery | undefined;
   let child: ChildProcess | undefined;
+  let discoveryCwd: string | undefined;
   try {
     signal.throwIfAborted();
     const binary = await raceProviderRefreshAbort(signal, options.resolveBinary());
+    signal.throwIfAborted();
+    // Run discovery in a private temporary directory so Claude Code's startup
+    // environment scrubbing does not create files such as a 0-byte package.json in homedir.
+    discoveryCwd = await mkdtemp(path.join(os.tmpdir(), DISCOVERY_CWD_PREFIX));
+    signal.throwIfAborted();
     query = openQuery(
       {
         prompt: input,
         options: {
           pathToClaudeCodeExecutable: binary,
-          cwd: os.homedir(),
+          cwd: discoveryCwd,
           env: options.env,
           persistSession: false,
           tools: [],
@@ -88,14 +97,14 @@ export async function discoverClaudeModels(
   } finally {
     clearTimeout(timer);
     endInput();
-    if (query && child && !hasExited(child)) {
+    if (query && child && discoveryCwd && !hasExited(child)) {
       // The CLI may be refreshing an expired OAuth token, even after it has answered.
       // Claude Code rotates the refresh token before saving the new pair, so killing it now
       // leaves a revoked token on disk and logs the user out (#9314). With its input ended
       // it exits once that work is done; the grace period and daemon shutdown bound the wait.
-      letDiscoveryExit(query, child);
+      letDiscoveryExit(query, child, discoveryCwd);
     } else {
-      await retireDiscovery(query, child);
+      await retireDiscovery(query, child, discoveryCwd);
     }
   }
 }
@@ -105,21 +114,40 @@ export async function killExitingClaudeModelDiscoveries(): Promise<void> {
   await Promise.all(Array.from(exitingDiscoveries.values(), (kill) => kill()));
 }
 
-function letDiscoveryExit(query: DiscoveryQuery, child: ChildProcess): void {
-  function forget(): void {
+function letDiscoveryExit(query: DiscoveryQuery, child: ChildProcess, discoveryCwd: string): void {
+  let retiring: Promise<void> | undefined;
+
+  function disarm(): void {
     clearTimeout(graceTimer);
     child.off("exit", onExit);
-    exitingDiscoveries.delete(child);
   }
+
+  function trackRetirement(work: Promise<void>): Promise<void> {
+    retiring = work.finally(() => {
+      exitingDiscoveries.delete(child);
+    });
+    return retiring;
+  }
+
   function onExit(): void {
-    forget();
-    query.close();
+    if (retiring) return;
+    disarm();
+    try {
+      query.close();
+    } finally {
+      void trackRetirement(removeDiscoveryCwd(discoveryCwd));
+    }
   }
-  async function kill(): Promise<void> {
-    forget();
-    await retireDiscovery(query, child);
+
+  function kill(): Promise<void> {
+    if (retiring) return retiring;
+    disarm();
+    return trackRetirement(retireDiscovery(query, child, discoveryCwd));
   }
-  const graceTimer = setTimeout(() => void kill(), DISCOVERY_EXIT_GRACE_MS);
+
+  const graceTimer = setTimeout(() => {
+    void kill().catch(() => {});
+  }, DISCOVERY_EXIT_GRACE_MS);
   graceTimer.unref();
   child.once("exit", onExit);
   exitingDiscoveries.set(child, kill);
@@ -128,13 +156,27 @@ function letDiscoveryExit(query: DiscoveryQuery, child: ChildProcess): void {
 async function retireDiscovery(
   query: DiscoveryQuery | undefined,
   child: ChildProcess | undefined,
+  discoveryCwd: string | undefined,
 ): Promise<void> {
   try {
     query?.close();
   } finally {
-    if (child) {
-      await terminateWithTreeKill(child, { gracefulTimeoutMs: 200, forceTimeoutMs: 200 });
+    try {
+      if (child) {
+        await terminateWithTreeKill(child, { gracefulTimeoutMs: 200, forceTimeoutMs: 200 });
+      }
+    } finally {
+      await removeDiscoveryCwd(discoveryCwd);
     }
+  }
+}
+
+async function removeDiscoveryCwd(discoveryCwd: string | undefined): Promise<void> {
+  if (!discoveryCwd) return;
+  try {
+    await rm(discoveryCwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  } catch {
+    // Best-effort cleanup after child exit; do not mask discovery results or block shutdown.
   }
 }
 
