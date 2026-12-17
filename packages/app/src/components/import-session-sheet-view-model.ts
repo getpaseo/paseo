@@ -1,7 +1,7 @@
 import type { FetchRecentProviderSessionEntry } from "@getpaseo/client/internal/daemon-client";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import { i18n } from "@/i18n/i18next";
-import { normalizeWorkspacePath } from "@/utils/workspace-identity";
+import { relativeDirectoryWithin } from "@/utils/workspace-identity";
 
 export const PER_PROVIDER_LIMIT = 15;
 export const ALL_FILTER_VALUE = "__all__";
@@ -178,47 +178,6 @@ export interface DirectoryLabel {
   detail?: string;
 }
 
-// The daemon can run on a different OS. Only a drive, device prefix or UNC
-// backslashes establish Windows semantics. A leading // alone can be POSIX.
-function isWindowsDirectory(path: string): boolean {
-  return /^(?:[a-z]:[\\/]|[\\/]{2}\?[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/i.test(path);
-}
-
-function directoryParts(path: string, windows: boolean): string[] | null {
-  const normalized = windows ? normalizeWorkspacePath(path) : path;
-  if (!normalized) return null;
-
-  // Keep the drive or UNC share outside the stack so ".." cannot escape it.
-  const root = windows
-    ? normalized.match(/^(?:[A-Z]:\/|\/\/[^/]+\/[^/]+)/)?.[0]
-    : normalized.match(/^\//)?.[0];
-  if (!root) return null;
-  const parts: string[] = [root];
-  for (const part of normalized.slice(root.length).split("/")) {
-    if (!part || part === ".") continue;
-    if (part === "..") {
-      if (parts.length > 1) parts.pop();
-    } else {
-      parts.push(part);
-    }
-  }
-  return parts;
-}
-
-// An empty suffix means the same directory. A child can share a label, but
-// must not inherit the parent workspace ID when importing.
-function relativeImportDirectory(directory: string, rootPath: string): string[] | null {
-  const windows = isWindowsDirectory(directory) || isWindowsDirectory(rootPath);
-  const root = directoryParts(rootPath, windows);
-  const entry = directoryParts(directory, windows);
-  if (!root || !entry || root.length > entry.length) return null;
-  for (const [index, part] of root.entries()) {
-    const other = entry[index]!;
-    if (part !== other && !(windows && part.toLowerCase() === other.toLowerCase())) return null;
-  }
-  return entry.slice(root.length);
-}
-
 /** The project's name when the app knows the directory, else the directory itself. */
 export function resolveDirectoryLabel(
   directory: string,
@@ -227,13 +186,17 @@ export function resolveDirectoryLabel(
   let best: DirectoryLabel | null = null;
   let shortest = Infinity;
   for (const project of projects) {
-    const relative = relativeImportDirectory(directory, project.rootPath);
+    const relative = relativeDirectoryWithin(directory, project.rootPath);
     if (!relative || relative.length >= shortest) continue;
     if (!relative.length) return { name: project.name };
     shortest = relative.length;
     best = { name: project.name, detail: relative.join("/") };
   }
-  return best ?? { name: directory.length > 1 ? directory.replace(/\/+$/, "") : directory };
+  return (
+    best ?? {
+      name: directory.length > 1 ? directory.replace(/\/+$/, "") : directory,
+    }
+  );
 }
 
 /** The one-line form a row shows under its prompt preview. */
@@ -277,7 +240,7 @@ export function resolveImportTarget(input: {
   // "Show all" drops that guarantee, so each row is compared by path instead.
   const belongsToWorkspace =
     input.isScopedListing ||
-    relativeImportDirectory(input.entryCwd, input.workspaceCwd)?.length === 0;
+    relativeDirectoryWithin(input.entryCwd, input.workspaceCwd)?.length === 0;
   return belongsToWorkspace
     ? { workspaceId: input.workspaceId, crossWorkspace: false }
     : { crossWorkspace: true };
@@ -332,14 +295,19 @@ export function computeEmptyState(input: EmptyStateInputs): {
   // A query narrowing the list to nothing is a different answer from a host with
   // nothing to import, and the recovery is different too.
   if (input.hasQuery) {
-    return { showEmptyState, emptyStateTitle: i18n.t("importSession.empty.noMatches") };
+    return {
+      showEmptyState,
+      emptyStateTitle: i18n.t("importSession.empty.noMatches"),
+    };
   }
   const isFilteredEmpty = input.selectedProvider !== ALL_FILTER_VALUE && input.aggregatedCount > 0;
   if (isFilteredEmpty) {
     const label = input.providerLabelById.get(input.selectedProvider) ?? input.selectedProvider;
     return {
       showEmptyState,
-      emptyStateTitle: i18n.t("importSession.empty.noProviderSessions", { provider: label }),
+      emptyStateTitle: i18n.t("importSession.empty.noProviderSessions", {
+        provider: label,
+      }),
     };
   }
   if (input.totalAlreadyImportedCount > 0) {
@@ -348,5 +316,8 @@ export function computeEmptyState(input: EmptyStateInputs): {
       emptyStateTitle: i18n.t("importSession.empty.alreadyImported"),
     };
   }
-  return { showEmptyState, emptyStateTitle: i18n.t("importSession.empty.noRecent") };
+  return {
+    showEmptyState,
+    emptyStateTitle: i18n.t("importSession.empty.noRecent"),
+  };
 }

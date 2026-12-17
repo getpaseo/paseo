@@ -62,6 +62,51 @@ export function normalizeWorkspacePath(value: string | null | undefined): string
   return withoutTrailingSlash.length > 0 ? withoutTrailingSlash : "/";
 }
 
+// The daemon can run on a different OS. Only a drive, device prefix or UNC
+// backslashes establish Windows semantics. A leading // alone can be POSIX.
+// This is the daemon's looksLikeDefiniteWindowsPath rule.
+function isDefiniteWindowsPath(path: string): boolean {
+  return /^(?:[a-z]:[\\/]|[\\/]{2}\?[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/i.test(path);
+}
+
+function directoryParts(path: string, windows: boolean): string[] | null {
+  const normalized = windows ? normalizeWorkspacePath(path) : path;
+  if (!normalized) return null;
+
+  // Keep the drive or UNC share outside the stack so ".." cannot escape it.
+  const root = windows
+    ? normalized.match(/^(?:[A-Z]:\/|\/\/[^/]+\/[^/]+)/)?.[0]
+    : normalized.match(/^\//)?.[0];
+  if (!root) return null;
+  const parts: string[] = [root];
+  for (const part of normalized.slice(root.length).split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (parts.length > 1) parts.pop();
+    } else {
+      parts.push(part);
+    }
+  }
+  return parts;
+}
+
+/**
+ * The path segments of `directory` below `root`, or null when it is outside.
+ * An empty list means the same directory. Windows paths compare ignoring case,
+ * separators, trailing slashes and dot segments.
+ */
+export function relativeDirectoryWithin(directory: string, root: string): string[] | null {
+  const windows = isDefiniteWindowsPath(directory) || isDefiniteWindowsPath(root);
+  const rootParts = directoryParts(root, windows);
+  const entryParts = directoryParts(directory, windows);
+  if (!rootParts || !entryParts || rootParts.length > entryParts.length) return null;
+  for (const [index, part] of rootParts.entries()) {
+    const other = entryParts[index]!;
+    if (part !== other && !(windows && part.toLowerCase() === other.toLowerCase())) return null;
+  }
+  return entryParts.slice(rootParts.length);
+}
+
 export function resolveWorkspaceRouteId(input: {
   routeWorkspaceId: string | null | undefined;
 }): string | null {
