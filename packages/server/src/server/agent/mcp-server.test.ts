@@ -261,6 +261,7 @@ function buildAgentManagerSpies() {
       permission: null,
       lastMessage: null,
     }),
+    assertSettingsMutationAllowedDuringSwitch: vi.fn(),
     setAgentMode: vi.fn().mockResolvedValue(undefined),
     setAgentModel: vi.fn().mockResolvedValue(undefined),
     setAgentThinkingOption: vi.fn().mockResolvedValue(undefined),
@@ -6673,6 +6674,7 @@ describe("update_agent MCP tool", () => {
 
   it("updates runtime settings before metadata", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.getAgent.mockReturnValue(createManagedAgent({ id: "agent-1" }));
     const server = await createAgentMcpServer({
       agentManager,
       agentStorage,
@@ -6728,8 +6730,38 @@ describe("update_agent MCP tool", () => {
     expect(spies.agentManager.setAgentOptions).not.toHaveBeenCalled();
   });
 
+  it("rejects settings during a provider switch before resuming or applying them", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.assertSettingsMutationAllowedDuringSwitch.mockImplementation(() => {
+      throw new Error("Cannot update settings while agent agent-1 is switching providers");
+    });
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      logger,
+    });
+
+    await expect(
+      registeredTool(server, "update_agent").handler({
+        agentId: "agent-1",
+        settings: { modeId: "full-access" },
+      }),
+    ).rejects.toThrow("switching providers");
+    await expect(
+      registeredTool(server, "set_agent_mode").handler({
+        agentId: "agent-1",
+        modeId: "full-access",
+      }),
+    ).rejects.toThrow("switching providers");
+
+    expect(spies.agentManager.resumeAgentFromPersistence).not.toHaveBeenCalled();
+    expect(spies.agentManager.setAgentMode).not.toHaveBeenCalled();
+  });
+
   it("does not update metadata when runtime settings fail", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.getAgent.mockReturnValue(createManagedAgent({ id: "agent-1" }));
     spies.agentManager.setAgentOptions.mockRejectedValue(new Error("unsupported feature"));
     const server = await createAgentMcpServer({
       agentManager,
@@ -6748,7 +6780,6 @@ describe("update_agent MCP tool", () => {
       }),
     ).rejects.toThrow("unsupported feature");
 
-    expect(spies.agentStorage.get).not.toHaveBeenCalled();
     expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
   });
 });
