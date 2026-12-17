@@ -2547,6 +2547,7 @@ export const ptBR: TranslationResources = {
           markdown: "Markdown",
           html: "HTML",
           image: "Imagem",
+          video: "Vídeo",
           source: "Fonte",
         },
       },
@@ -2556,6 +2557,8 @@ export const ptBR: TranslationResources = {
       binaryPreviewUnavailable: "Prévia binária indisponível",
       tooLargeToDisplay: "Este arquivo é grande demais para exibir",
       documentUnsupported: "Arquivos {{type}} não podem ser exibidos neste dispositivo",
+      videoPlaybackUnsupported:
+        "Este formato de vídeo não pode ser reproduzido aqui. Use Baixar para abri-lo em um player externo.",
       failedToLoad: "Falha ao carregar arquivo",
       notFound: "Arquivo não encontrado",
       failedToLoadPreview: "Falha ao carregar prévia do arquivo",

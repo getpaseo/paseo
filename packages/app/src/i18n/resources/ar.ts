@@ -2521,6 +2521,7 @@ export const ar: TranslationResources = {
           markdown: "Markdown",
           html: "HTML",
           image: "صورة",
+          video: "فيديو",
           source: "المصدر",
         },
       },
@@ -2530,6 +2531,8 @@ export const ar: TranslationResources = {
       binaryPreviewUnavailable: "المعاينة الثنائية غير متاحة",
       tooLargeToDisplay: "هذا الملف كبير جدًا بحيث لا يمكن عرضه",
       documentUnsupported: "لا يمكن عرض ملفات {{type}} على هذا الجهاز",
+      videoPlaybackUnsupported:
+        "لا يمكن عرض هذا التنسيق من الفيديو هنا. استخدم التنزيل لفتحه في مشغل خارجي.",
       failedToLoad: "فشل تحميل الملف",
       notFound: "الملف غير موجود",
       failedToLoadPreview: "فشل تحميل معاينة الملف",

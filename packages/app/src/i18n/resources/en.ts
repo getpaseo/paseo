@@ -2537,6 +2537,7 @@ export const en = {
           markdown: "Markdown",
           html: "HTML",
           image: "Image",
+          video: "Video",
           source: "Source",
         },
       },
@@ -2546,6 +2547,8 @@ export const en = {
       binaryPreviewUnavailable: "Binary preview unavailable",
       tooLargeToDisplay: "This file is too large to display",
       documentUnsupported: "{{type}} files can't be shown on this device",
+      videoPlaybackUnsupported:
+        "This video format can't be played here. Use Download to open it externally.",
       failedToLoad: "Failed to load file",
       notFound: "File not found",
       failedToLoadPreview: "Failed to load file preview",

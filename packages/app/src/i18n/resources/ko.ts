@@ -2535,6 +2535,7 @@ export const ko: TranslationResources = {
           markdown: "Markdown",
           html: "HTML",
           image: "이미지",
+          video: "비디오",
           source: "소스",
         },
       },
@@ -2544,6 +2545,8 @@ export const ko: TranslationResources = {
       binaryPreviewUnavailable: "바이너리 미리보기를 사용할 수 없습니다",
       tooLargeToDisplay: "이 파일은 너무 커서 표시할 수 없습니다",
       documentUnsupported: "{{type}} 파일은 이 기기에서 표시할 수 없습니다",
+      videoPlaybackUnsupported:
+        "이 동영상 형식은 여기에서 재생할 수 없습니다. 다운로드하여 외부 플레이어에서 여세요.",
       failedToLoad: "파일을 불러오지 못했습니다",
       notFound: "파일을 찾을 수 없습니다",
       failedToLoadPreview: "파일 미리보기를 불러오지 못했습니다",

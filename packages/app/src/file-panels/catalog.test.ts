@@ -85,4 +85,19 @@ describe("built-in file panels", () => {
       ).toBeNull();
     },
   );
+
+  it.each(["mp4", "m4v", "webm", "mov", "mkv", "ogv"])(
+    "opens the video extension %s with the video panel, alone",
+    (extension) => {
+      const resolution = resolveFilePanel({
+        file: { path: `/clip.${extension.toUpperCase()}`, kind: "binary" },
+        candidates: builtins,
+        associations: { [`ext:${extension}`]: "builtin:source" },
+      });
+      expect(resolution.panel?.id).toBe("builtin:video");
+      expect(resolution.candidates.map((candidate) => candidate.id)).not.toContain(
+        "builtin:source",
+      );
+    },
+  );
 });

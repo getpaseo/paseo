@@ -2561,6 +2561,7 @@ export const fr: TranslationResources = {
           markdown: "Markdown",
           html: "HTML",
           image: "Image",
+          video: "Vidéo",
           source: "Source",
         },
       },
@@ -2570,6 +2571,8 @@ export const fr: TranslationResources = {
       binaryPreviewUnavailable: "Aperçu indisponible pour un fichier binaire",
       tooLargeToDisplay: "Ce fichier est trop volumineux pour être affiché",
       documentUnsupported: "Les fichiers {{type}} ne peuvent pas être affichés sur cet appareil",
+      videoPlaybackUnsupported:
+        "Ce format vidéo ne peut pas être lu ici. Utilisez Télécharger pour l'ouvrir dans un lecteur externe.",
       failedToLoad: "Impossible de charger le fichier",
       notFound: "Fichier introuvable",
       failedToLoadPreview: "Impossible de charger l’aperçu du fichier",

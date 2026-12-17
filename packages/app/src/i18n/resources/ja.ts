@@ -2531,6 +2531,7 @@ export const ja: TranslationResources = {
           markdown: "Markdown",
           html: "HTML",
           image: "画像",
+          video: "動画",
           source: "ソース",
         },
       },
@@ -2540,6 +2541,8 @@ export const ja: TranslationResources = {
       binaryPreviewUnavailable: "バイナリプレビューが利用できません",
       tooLargeToDisplay: "このファイルは大きすぎて表示できません",
       documentUnsupported: "{{type}} ファイルはこのデバイスでは表示できません",
+      videoPlaybackUnsupported:
+        "この動画形式はここでは再生できません。ダウンロードして外部のプレーヤーで開いてください。",
       failedToLoad: "ファイルの読み込みに失敗しました",
       notFound: "ファイルが見つかりません",
       failedToLoadPreview: "ファイルプレビューの読み込みに失敗しました",

@@ -709,6 +709,23 @@ describe("translation resources", () => {
     expect(en.panels.file.loading).toBe("Loading file...");
     expect(en.panels.file.noPreview).toBe("No preview available");
     expect(en.panels.file.binaryPreviewUnavailable).toBe("Binary preview unavailable");
+    expect(en.panels.file.filePanels.builtin.video).toBe("Video");
+    expect(en.panels.file.videoPlaybackUnsupported).toBe(
+      "This video format can't be played here. Use Download to open it externally.",
+    );
+    for (const [locale, resource] of Object.entries({
+      ar,
+      es,
+      fr,
+      ja,
+      ko,
+      "pt-BR": ptBR,
+      ru,
+      zhCN,
+    })) {
+      expect(resource.panels.file.filePanels.builtin.video, locale).not.toBe("");
+      expect(resource.panels.file.videoPlaybackUnsupported, locale).not.toBe("");
+    }
     expect(en.panels.file.failedToLoad).toBe("Failed to load file");
     expect(en.toolCallDetails.error).toBe("Error");
     expect(en.toolCallDetails.empty).toBe("No additional details available");

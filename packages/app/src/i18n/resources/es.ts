@@ -2565,6 +2565,7 @@ export const es: TranslationResources = {
           markdown: "Markdown",
           html: "HTML",
           image: "Imagen",
+          video: "Video",
           source: "Código fuente",
         },
       },
@@ -2574,6 +2575,8 @@ export const es: TranslationResources = {
       binaryPreviewUnavailable: "Vista previa binaria no disponible",
       tooLargeToDisplay: "Este archivo es demasiado grande para mostrarlo",
       documentUnsupported: "Los archivos {{type}} no se pueden mostrar en este dispositivo",
+      videoPlaybackUnsupported:
+        "Este formato de video no se puede reproducir aquí. Usa Descargar para abrirlo en un reproductor externo.",
       failedToLoad: "No se pudo cargar el archivo",
       notFound: "No se encontró el archivo",
       failedToLoadPreview: "No se pudo cargar la vista previa del archivo",
