@@ -1682,14 +1682,11 @@ test("disabled recovery closes stale active records without resuming sessions", 
   });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${handle.port}/ws` });
   try {
-    const expected = records.map((record) => ({
-      ...record,
-      resumeOnStartup: false,
-      lastStatus:
-        record.lastStatus === "running" || record.lastStatus === "initializing"
-          ? "closed"
-          : record.lastStatus,
-    }));
+    const expected = records.map((record) =>
+      record.lastStatus === "running" || record.lastStatus === "initializing"
+        ? { ...record, resumeOnStartup: false, lastStatus: "closed" as const }
+        : record,
+    );
     expect(
       (await handle.daemon.agentStorage.listAll()).sort((a, b) => a.id.localeCompare(b.id)),
     ).toEqual(expected.sort((a, b) => a.id.localeCompare(b.id)));

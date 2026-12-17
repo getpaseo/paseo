@@ -742,7 +742,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   });
   useLayoutEffect(() => {
     reportInitialHistoryVisibility(historyStartPaginationState.visible);
-  }, [historyStartPaginationState.visible, reportInitialHistoryVisibility]);
+  }, [props.agentId, historyStartPaginationState.visible, reportInitialHistoryVisibility]);
   const rearmHistoryStartFromUserIntent = useStableEvent(() => historyStartPagination.rearm());
   const scheduleHistoryStartPrependSettle = useStableEvent(() => {
     let scheduler = historyStartSettleSchedulerRef.current;

@@ -10,6 +10,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -23,7 +24,7 @@ import {
   useIsMobilePanelActive,
   useSettledMobilePanel,
 } from "./settled-panel";
-import { Keyboard } from "react-native";
+import { AppState, Keyboard } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import {
   cancelAnimation,
@@ -59,6 +60,7 @@ const ANIMATION_EASING = Easing.bezier(0.25, 0.1, 0.25, 1);
 interface MobilePanelsRuntime {
   abortPendingCommit: (expectedRevision: number) => void;
   beginGesture: (input: BeginGestureInput) => number;
+  cancelGesture: (startedRevision: number) => void;
   finishGesture: (input: FinishGestureInput) => MobilePanelCommit | null;
   leftCloseGestureRef: RefObject<GestureType | undefined>;
   leftOpenGestureRef: RefObject<GestureType | undefined>;
@@ -194,6 +196,34 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     [animateTransition, motionState],
   );
 
+  const cancelActiveGestureOnUI = useCallback(() => {
+    "worklet";
+    const currentState = motionState.value;
+    const transition = transitionMobilePanel(currentState, {
+      type: "gesture.cancel",
+      immediate: true,
+    });
+    if (transition.state === currentState) {
+      return;
+    }
+    motionState.value = transition.state;
+    animateTransition(transition);
+  }, [animateTransition, motionState]);
+
+  // If the app resigns active or enters background mid-drag (e.g. iOS app switcher or notification
+  // shade cancelling UIKit touches without firing RNGH onEnd/onFinalize), snap any active gesture
+  // straight back to its canonical anchor so the overlay never freezes partially open.
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState !== "active") {
+        scheduleOnUI(cancelActiveGestureOnUI);
+      }
+    });
+    return () => {
+      subscription?.remove();
+    };
+  }, [cancelActiveGestureOnUI]);
+
   // Whenever ViewportSnapshot changes (rotate, fold, resize) or leading stops presenting as an
   // overlay (e.g. docking on toggle), synchronously cancel any in-flight animation or mid-swipe
   // gesture and snap directly to the new settled ShellLayout anchor.
@@ -286,6 +316,23 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     [motionState, position],
   );
 
+  const cancelGesture = useCallback(
+    (startedRevision: number) => {
+      "worklet";
+      const currentState = motionState.value;
+      const transition = transitionMobilePanel(currentState, {
+        type: "gesture.cancel",
+        startedRevision,
+      });
+      if (transition.state === currentState) {
+        return;
+      }
+      motionState.value = transition.state;
+      animateTransition(transition);
+    },
+    [animateTransition, motionState],
+  );
+
   const finishGesture = useCallback(
     ({ startedRevision, target, success }: FinishGestureInput): MobilePanelCommit | null => {
       "worklet";
@@ -310,6 +357,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     () => ({
       abortPendingCommit,
       beginGesture,
+      cancelGesture,
       finishGesture,
       leftCloseGestureRef,
       leftOpenGestureRef,
@@ -323,6 +371,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     [
       abortPendingCommit,
       beginGesture,
+      cancelGesture,
       finishGesture,
       motionState,
       openGesturesBlocked,

@@ -169,13 +169,8 @@ export class HostInstructionsRuntime {
       const active = this.active.get(agentId);
       this.setStopHold(agentId, true, active?.admitted === false ? active : undefined);
     });
-    this.unsubscribeTurns = agentManager.subscribe(
-      (event) => {
-        if (event.type === "agent_stream" && event.event.type === "turn_started") {
-          this.setStopHold(event.agentId, false);
-        }
-      },
-      { replayState: false },
+    this.unsubscribeTurns = agentManager.onPromptAdmission((agentId) =>
+      this.setStopHold(agentId, false),
     );
     this.timer = setInterval(() => {
       void this.tick(agentMessages).catch(() =>

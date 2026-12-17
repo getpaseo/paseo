@@ -415,3 +415,14 @@ function projectAgentMessage(
 export function formatSystemNotificationPrompt(body: string): string {
   return formatAgentMessage({ id: randomUUID(), source: { kind: "schedule" }, text: body });
 }
+
+/**
+ * Providers read a command from the raw start of the prompt: a slash and a name with no
+ * second slash in it. A path such as `/tmp/build.log` is plain text.
+ */
+export function isCommandPrompt(prompt: AgentPromptInput): boolean {
+  const first = typeof prompt === "string" ? prompt : prompt[0];
+  if (typeof first !== "string" && first?.type !== "text") return false;
+  const text = typeof first === "string" ? first : first.text;
+  return /^\/[^\s/]+(\s|$)/.test(text.trim());
+}

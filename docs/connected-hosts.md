@@ -118,8 +118,10 @@ registrations remain inspectable; a changed destination requires explicit identi
 Both daemons advertise `connectedHosts`; the shared link additionally requires `hostMultiplexing`.
 A completes capability and pinned-identity checks on each physical recovery before admitting channels. There is no local fallback. An older daemon continues to serve existing local
 operations; requesting this feature gives update guidance. The registry retries an older destination
-with capped backoff, so it comes online once updated. Self, duplicate, changed-identity, and
-authentication failures stay in `error` until an update changes the connection, `enabled`, or
+with capped backoff, so it comes online once updated. SSH-level failures (a locked agent, a missed
+approval prompt, a host key added later) stay `offline` and retry with the same backoff. Self,
+duplicate, changed-identity, and authentication failures rejected by the destination daemon stay in
+`error` until an update changes the connection, `enabled`, or
 `replaceIdentity`, or A restarts.
 
 Disposing a routed API releases its observations and session. It does not remove the saved host or

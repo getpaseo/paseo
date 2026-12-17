@@ -1,6 +1,6 @@
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { createTestAgentClients, FakeAgentSession } from "../test-utils/fake-agent-client.js";
 import { createPaseoApi, type PaseoApi } from "@getpaseo/client";
 import { createHostClient } from "@getpaseo/client/node";
 import { hashSync } from "bcryptjs";
@@ -1390,6 +1390,42 @@ async function waitForCapturedLog(
         ).resolves.toMatchObject({ deliveryStatus: "queued" });
         await destinationClient.cancelAgent(agent.id);
 
+        const session = manager.getAgent(agent.id)?.session;
+        if (!(session instanceof FakeAgentSession))
+          throw new Error("Expected fake provider session");
+        const wake = Promise.withResolvers<void>();
+        const unsubscribeWake = manager.subscribe(
+          (event) => {
+            if (
+              event.type === "agent_stream" &&
+              event.agentId === agent.id &&
+              event.event.type === "turn_started" &&
+              event.event.turnId === "autonomous"
+            )
+              wake.resolve();
+          },
+          { replayState: false },
+        );
+        try {
+          await session.emitEvent({
+            type: "turn_started",
+            provider: "claude",
+            turnId: "autonomous",
+          });
+          await withTimeout(
+            wake.promise,
+            5000,
+            "Expected the manager to publish the autonomous wake",
+          );
+        } finally {
+          unsubscribeWake();
+        }
+        await session.emitEvent({
+          type: "turn_completed",
+          provider: "claude",
+          turnId: "autonomous",
+          usage: { inputTokens: 1, outputTokens: 1 },
+        });
         const scan = vi.spyOn(HostInstructionInbox.prototype, "list");
         try {
           // Let the idle scheduler scan twice while the recipient is stopped.
