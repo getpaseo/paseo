@@ -34,6 +34,14 @@ export function makeWorktreeKey(commonDir: string, gitDir: string): string {
   return `${normalizeConfigContainmentKey(commonDir)}\0${normalizeConfigContainmentKey(gitDir)}`;
 }
 
+export function sharedEntryKey(repoKey: string): string {
+  return `repo:${repoKey}`;
+}
+
+export function worktreeEntryKey(worktreeKey: string): string {
+  return `wt:${worktreeKey}`;
+}
+
 export function withOptionalManagedCeiling(
   runGit: RunGitCommand,
   paseoHome: string | undefined,
@@ -85,7 +93,7 @@ export function evictRepoCacheEntries<V extends ScopedCacheEntry, TInFlight>(inp
   const { commonDir, entries, repoInFlight, worktreeInFlight } = input;
   const normalized = resolve(commonDir);
   const repoKey = makeRepoKey(normalized);
-  entries.delete(`repo:${repoKey}`);
+  entries.delete(sharedEntryKey(repoKey));
   repoInFlight.delete(repoKey);
   for (const [key, entry] of entries.entries()) {
     if (areEquivalentPaths(entry.commonDir, normalized)) {

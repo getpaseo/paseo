@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { readRepositoryRootGitDir } from "../../utils/git-repository-discovery.js";
 import { areEquivalentPaths } from "../../utils/path.js";
 import type { RunGitCommand } from "../../utils/run-git-command.js";
+import type { ConfigReadOptions } from "./config-cache.js";
 import type { ConfigSignatureScope, ConfigSigner } from "./config-signature.js";
 import {
   type GitConfigLogger,
@@ -31,7 +32,9 @@ import {
   makeRepoKey,
   makeWorktreeKey,
   registerScopedInFlight,
+  sharedEntryKey,
   withOptionalManagedCeiling,
+  worktreeEntryKey,
 } from "./scoped-cache.js";
 
 const DEFAULT_MAX_REFS_ENTRIES = 256;
@@ -47,7 +50,7 @@ export interface RefsCacheOptions {
   readonly readConfig: (
     cwd: string,
     dirs: ValidatedGitDirs,
-    options: { readonly runGit: RunGitCommand; readonly force?: boolean },
+    options: ConfigReadOptions,
   ) => Promise<GitConfigSnapshot | null>;
   readonly isConfigSnapshotCurrentForStamp: (
     dirs: ValidatedGitDirs,
@@ -235,8 +238,8 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
       }
 
       if (readOptions.force) {
-        entries.delete(`repo:${repoKey}`);
-        entries.delete(`wt:${worktreeKey}`);
+        entries.delete(sharedEntryKey(repoKey));
+        entries.delete(worktreeEntryKey(worktreeKey));
         return readCold({
           cwd: normalizedCwd,
           dirs,

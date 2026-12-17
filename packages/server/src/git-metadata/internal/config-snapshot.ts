@@ -127,11 +127,12 @@ interface RecordedConfigEntry {
   readonly value: string | null;
 }
 
-function recordConfigEntry(
-  entry: string,
-  values: Map<string, string | null>,
-  remotes: Set<string>,
-): RecordedConfigEntry {
+function recordConfigEntry(input: {
+  readonly entry: string;
+  readonly values: Map<string, string | null>;
+  readonly remotes: Set<string>;
+}): RecordedConfigEntry {
+  const { entry, values, remotes } = input;
   const newlineIndex = entry.indexOf("\n");
   const rawKey = newlineIndex === -1 ? entry : entry.slice(0, newlineIndex);
   const rawValue = newlineIndex === -1 ? null : entry.slice(newlineIndex + 1);
@@ -159,16 +160,16 @@ const PASEO_INJECTED_COMMAND_LINE_CONFIG: ReadonlyMap<string, string> = new Map(
   INJECTED_GIT_CONFIG_ENTRIES.map(([key, value]) => [normalizeGitConfigKey(key), value]),
 );
 
-function isPaseoInjectedCommandLineEntry(
-  origin: string,
-  canonicalKey: string,
-  value: string | null,
-): boolean {
-  if (origin !== "command line:") {
+function isPaseoInjectedCommandLineEntry(input: {
+  readonly origin: string;
+  readonly canonicalKey: string;
+  readonly value: string | null;
+}): boolean {
+  if (input.origin !== "command line:") {
     return false;
   }
-  const expected = PASEO_INJECTED_COMMAND_LINE_CONFIG.get(canonicalKey);
-  return expected !== undefined && value === expected;
+  const expected = PASEO_INJECTED_COMMAND_LINE_CONFIG.get(input.canonicalKey);
+  return expected !== undefined && input.value === expected;
 }
 
 function isOnBranchIncludeKey(canonicalKey: string): boolean {
@@ -185,12 +186,13 @@ function addUniquePath(list: string[], seen: Set<string>, pathValue: string): vo
   }
 }
 
-function classifyOriginField(
-  origin: string,
-  canonicalKey: string,
-  value: string | null,
-  cwd: string,
-): { readonly originFile: string | null; readonly isNonFileOrigin: boolean } {
+function classifyOriginField(input: {
+  readonly origin: string;
+  readonly canonicalKey: string;
+  readonly value: string | null;
+  readonly cwd: string;
+}): { readonly originFile: string | null; readonly isNonFileOrigin: boolean } {
+  const { origin, canonicalKey, value, cwd } = input;
   if (origin.startsWith("file:")) {
     const rawOriginPath = origin.slice("file:".length);
     if (rawOriginPath.length > 0) {
@@ -200,7 +202,7 @@ function classifyOriginField(
   }
   return {
     originFile: null,
-    isNonFileOrigin: !isPaseoInjectedCommandLineEntry(origin, canonicalKey, value),
+    isNonFileOrigin: !isPaseoInjectedCommandLineEntry({ origin, canonicalKey, value }),
   };
 }
 
@@ -249,8 +251,13 @@ export function parseGitConfigListWithOriginZ(
       continue;
     }
 
-    const { canonicalKey, value } = recordConfigEntry(entry, values, remotes);
-    const { originFile, isNonFileOrigin } = classifyOriginField(origin, canonicalKey, value, cwd);
+    const { canonicalKey, value } = recordConfigEntry({ entry, values, remotes });
+    const { originFile, isNonFileOrigin } = classifyOriginField({
+      origin,
+      canonicalKey,
+      value,
+      cwd,
+    });
     if (originFile) {
       addUniquePath(originFiles, seenOriginFiles, originFile);
     }

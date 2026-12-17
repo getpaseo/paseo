@@ -2170,7 +2170,11 @@ test("onWorkspaceStateMayHaveChanged refreshes watched shared refs while watcher
         (error, events) => {
           if (holdWatcherEvents) {
             for (const event of events) {
-              if (event.path.replaceAll("\\", "/").endsWith("/refs/remotes/origin/HEAD")) {
+              const normalizedPath = event.path.replaceAll("\\", "/");
+              if (
+                normalizedPath.endsWith("/refs/remotes/origin") ||
+                normalizedPath.includes("/refs/remotes/origin/")
+              ) {
                 suppressedOriginHeadEvents += 1;
               }
             }

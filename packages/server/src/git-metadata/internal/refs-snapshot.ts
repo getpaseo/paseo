@@ -52,16 +52,15 @@ function collectRemoteHeads(
   return remoteHeads;
 }
 
-function recordForEachRefLine(
-  line: string,
-  state: {
-    readonly refs: Set<string>;
-    readonly refOids: Map<string, string>;
-    readonly upstreams: Map<string, string>;
-    readonly branchUpstreams: Map<string, { readonly ref: string; readonly track: string }>;
-    readonly symrefs: Map<string, string>;
-  },
-): void {
+interface ForEachRefParseState {
+  readonly refs: Set<string>;
+  readonly refOids: Map<string, string>;
+  readonly upstreams: Map<string, string>;
+  readonly branchUpstreams: Map<string, { readonly ref: string; readonly track: string }>;
+  readonly symrefs: Map<string, string>;
+}
+
+function recordForEachRefLine(line: string, state: ForEachRefParseState): void {
   const parts = line.split("\0");
   const rawRef = parts[0] ?? "";
   if (!rawRef) {
@@ -104,7 +103,7 @@ export function parseForEachRefOutput(
   const upstreams = new Map<string, string>();
   const branchUpstreams = new Map<string, { readonly ref: string; readonly track: string }>();
   const symrefs = new Map<string, string>();
-  const state = { refs, refOids, upstreams, branchUpstreams, symrefs };
+  const state: ForEachRefParseState = { refs, refOids, upstreams, branchUpstreams, symrefs };
 
   let cursor = 0;
   while (cursor < stdout.length) {

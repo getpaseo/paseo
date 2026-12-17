@@ -1,4 +1,4 @@
-import type { BoundedLruCache } from "./scoped-cache.js";
+import { type BoundedLruCache, sharedEntryKey, worktreeEntryKey } from "./scoped-cache.js";
 import type { ConfigSignatureScope, ConfigSigner } from "./config-signature.js";
 import type { GitConfigSnapshot } from "./config-snapshot.js";
 import { getRacyAnchorMs, matchOrUpgradeAnchoredStamp } from "./file-stamp.js";
@@ -58,14 +58,14 @@ export async function matchWatchedRefsEntry(input: {
   readonly callerConfig: GitConfigSnapshot | null | undefined;
 }): Promise<RepoRefsSnapshot | null> {
   const { entries, configSigner, dirs, repoKey, worktreeKey, watchState, callerConfig } = input;
-  const wtKey = `wt:${worktreeKey}`;
+  const wtKey = worktreeEntryKey(worktreeKey);
   const wtEntry = entries.get(wtKey);
   if (wtEntry && isWatchEntryCurrent(wtEntry, watchState, callerConfig)) {
     entries.touch(wtKey, wtEntry);
     return wtEntry.snapshot;
   }
 
-  const sharedKey = `repo:${repoKey}`;
+  const sharedKey = sharedEntryKey(repoKey);
   const sharedEntry = entries.get(sharedKey);
   if (sharedEntry && isWatchEntryCurrent(sharedEntry, watchState, callerConfig)) {
     if (!sharedEntry.hasWorktreeConfigExtension) {
@@ -105,7 +105,7 @@ export async function matchStampedRefsEntry(input: {
     sig,
     callerConfig,
   } = input;
-  const cacheKey = sig.scope === "shared" ? `repo:${repoKey}` : `wt:${worktreeKey}`;
+  const cacheKey = sig.scope === "shared" ? sharedEntryKey(repoKey) : worktreeEntryKey(worktreeKey);
   const entry = entries.get(cacheKey);
   if (!entry || entry.validation.kind !== "stamp") {
     return null;
@@ -183,7 +183,8 @@ export async function storeValidatedRefsEntry(input: {
       watchAfter.configRevision === configRevisionBefore &&
       getInvalidationGeneration() === generationBefore
     ) {
-      const cacheKey = watchColdConfigScope === "shared" ? `repo:${repoKey}` : `wt:${worktreeKey}`;
+      const cacheKey =
+        watchColdConfigScope === "shared" ? sharedEntryKey(repoKey) : worktreeEntryKey(worktreeKey);
       entries.touch(cacheKey, {
         scope: watchColdConfigScope,
         commonDir: dirs.commonDir,
@@ -213,7 +214,8 @@ export async function storeValidatedRefsEntry(input: {
       afterSig.stamp === beforeSig.stamp &&
       getInvalidationGeneration() === generationBefore
     ) {
-      const cacheKey = afterSig.scope === "shared" ? `repo:${repoKey}` : `wt:${worktreeKey}`;
+      const cacheKey =
+        afterSig.scope === "shared" ? sharedEntryKey(repoKey) : worktreeEntryKey(worktreeKey);
       entries.touch(cacheKey, {
         scope: afterSig.scope,
         commonDir: dirs.commonDir,

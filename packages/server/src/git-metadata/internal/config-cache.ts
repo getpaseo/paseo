@@ -10,6 +10,7 @@ import {
 import {
   type GitConfigLogger,
   type GitConfigSnapshot,
+  type ParsedGitConfigWithOrigin,
   readGitConfigListWithOrigin,
 } from "./config-snapshot.js";
 import { getRacyAnchorMs, matchOrUpgradeAnchoredStamp } from "./file-stamp.js";
@@ -23,7 +24,9 @@ import {
   makeRepoKey,
   makeWorktreeKey,
   registerScopedInFlight,
+  sharedEntryKey,
   withOptionalManagedCeiling,
+  worktreeEntryKey,
 } from "./scoped-cache.js";
 
 const DEFAULT_MAX_CONFIG_ENTRIES = 512;
@@ -72,7 +75,7 @@ export interface ConfigCache {
 
 function isRepoScopedConfig(input: {
   readonly beforeSig: ConfigSignatureResult;
-  readonly parsed: NonNullable<Awaited<ReturnType<typeof readGitConfigListWithOrigin>>>;
+  readonly parsed: ParsedGitConfigWithOrigin;
   readonly hasWorktreeInput: boolean;
 }): boolean {
   const { beforeSig, parsed, hasWorktreeInput } = input;
@@ -124,8 +127,8 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
     readonly currentSig: ConfigSignatureResult;
   }): Promise<GitConfigSnapshot | null> => {
     const { dirs, repoKey, worktreeKey, currentSig } = input;
-    const sharedKey = `repo:${repoKey}`;
-    const wtKey = `wt:${worktreeKey}`;
+    const sharedKey = sharedEntryKey(repoKey);
+    const wtKey = worktreeEntryKey(worktreeKey);
 
     if (currentSig.scope === "shared") {
       const sharedEntry = entries.get(sharedKey);
@@ -202,7 +205,7 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
     readonly repoKey: string;
     readonly worktreeKey: string;
     readonly beforeSig: ConfigSignatureResult;
-    readonly parsed: NonNullable<Awaited<ReturnType<typeof readGitConfigListWithOrigin>>>;
+    readonly parsed: ParsedGitConfigWithOrigin;
     readonly generationBefore: number;
   }): Promise<void> => {
     const { dirs, repoKey, worktreeKey, beforeSig, parsed, generationBefore } = input;
@@ -242,7 +245,7 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
     }
 
     if (canShareAcrossWorktrees && afterSig.scope === "shared") {
-      entries.touch(`repo:${repoKey}`, {
+      entries.touch(sharedEntryKey(repoKey), {
         scope: "shared",
         commonDir: dirs.commonDir,
         gitDir: dirs.gitDir,
@@ -256,7 +259,7 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
       return;
     }
     if (afterSig.scope === "worktree") {
-      entries.touch(`wt:${worktreeKey}`, {
+      entries.touch(worktreeEntryKey(worktreeKey), {
         scope: "worktree",
         commonDir: dirs.commonDir,
         gitDir: dirs.gitDir,
@@ -354,8 +357,8 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
       }
 
       if (readOptions.force) {
-        entries.delete(`repo:${repoKey}`);
-        entries.delete(`wt:${worktreeKey}`);
+        entries.delete(sharedEntryKey(repoKey));
+        entries.delete(worktreeEntryKey(worktreeKey));
         return readCold({
           cwd: normalizedCwd,
           dirs,
@@ -434,11 +437,11 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
       configStamp: string,
     ): boolean {
       const repoKey = makeRepoKey(dirs.commonDir);
-      const sharedEntry = entries.get(`repo:${repoKey}`);
+      const sharedEntry = entries.get(sharedEntryKey(repoKey));
       if (sharedEntry && sharedEntry.snapshot === snapshot && sharedEntry.stamp === configStamp) {
         return true;
       }
-      const wtEntry = entries.get(`wt:${makeWorktreeKey(dirs.commonDir, dirs.gitDir)}`);
+      const wtEntry = entries.get(worktreeEntryKey(makeWorktreeKey(dirs.commonDir, dirs.gitDir)));
       return Boolean(wtEntry && wtEntry.snapshot === snapshot && wtEntry.stamp === configStamp);
     },
 
