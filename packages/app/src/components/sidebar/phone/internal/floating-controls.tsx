@@ -45,7 +45,7 @@ const ThemedSearch = withUnistyles(builtinSidebarNavIcon("search"));
 const ThemedSettings = withUnistyles(Settings);
 
 /**
- * Search, Settings and More in a capsule on the left, New workspace as a plus button on the right, floating
+ * Search, Settings and More as plain icons on the left, New workspace as a plus button on the right, floating
  * over the list. Rows scroll behind all of it.
  */
 export const PhoneFloatingControls = memo(function PhoneFloatingControls({
@@ -79,7 +79,11 @@ export const PhoneFloatingControls = memo(function PhoneFloatingControls({
       >
         <FloatingBarRow>
           <Animated.View style={peerDimStyle}>
-            <FloatingCapsule>
+            <FloatingCapsule
+              floating={false}
+              style={styles.bareCapsule}
+              testID="sidebar-floating-capsule"
+            >
               <ToolbarButton
                 size="floating"
                 compact
@@ -148,4 +152,9 @@ const styles = StyleSheet.create({
     left: 0,
   },
   spacer: { flex: 1 },
+  // Plain icons like the rest of the list, not a card: the scrim behind the bar keeps them readable over rows.
+  bareCapsule: {
+    backgroundColor: "transparent",
+    borderColor: "transparent",
+  },
 });
