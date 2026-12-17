@@ -577,6 +577,42 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
     ]);
   });
 
+  test("markHeld({ humanOnly: true }) holds only source === null rows and clears urgency on all rows; clearHeld({ nonHumanOnly: true }) keeps human holds", async () => {
+    const { store } = await adapter.create();
+
+    await store.enqueue(makeInput({ id: "h1", source: null, urgency: "interrupt", held: false }));
+    await store.enqueue(
+      makeInput({
+        id: "p1",
+        source: { kind: "agent-message", agentId: "peer-1" },
+        urgency: "steer",
+        held: false,
+      }),
+    );
+    await store.enqueue(
+      makeInput({
+        id: "p2-err",
+        source: { kind: "agent-message", agentId: "peer-2" },
+        urgency: null,
+        held: true,
+      }),
+    );
+
+    const afterStop = await store.markHeld("agent-1", { humanOnly: true });
+    expect(afterStop.map(({ id, held, urgency }) => ({ id, held, urgency }))).toEqual([
+      { id: "h1", held: true, urgency: null },
+      { id: "p1", held: false, urgency: null },
+      { id: "p2-err", held: true, urgency: null },
+    ]);
+
+    await store.clearHeld("agent-1", { nonHumanOnly: true });
+    expect((await store.listByRecipient("agent-1")).map(({ id, held }) => ({ id, held }))).toEqual([
+      { id: "h1", held: true },
+      { id: "p1", held: false },
+      { id: "p2-err", held: false },
+    ]);
+  });
+
   test("promote promotes FIFO prefix 0..k, clears held, and reports not_found / already_dispatching", async () => {
     const { store } = await adapter.create();
 

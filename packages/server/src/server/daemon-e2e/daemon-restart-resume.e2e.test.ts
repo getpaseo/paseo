@@ -530,7 +530,7 @@ test.each([false, true])(
   60000,
 );
 
-test("Stop holds the queue and its finish notice across a restart until the next prompt", async () => {
+test("Stop holds queued human prompts across a restart until the next prompt", async () => {
   await withDaemons(async ({ root, start, connect }) => {
     const first = await start();
     const client = await connect(first.port);
@@ -549,9 +549,8 @@ test("Stop holds the queue and its finish notice across a restart until the next
         },
       ),
     );
-    await mcp.callTool({
-      name: "send_agent_prompt",
-      arguments: { agentId, prompt: "HELD_NOTE respond with exactly: HELD_DONE" },
+    await client.sendMessage(agentId, "HELD_NOTE respond with exactly: HELD_DONE", {
+      activeTurnBehavior: "queue",
     });
     await client.cancelAgent(agentId);
     await expect
@@ -570,8 +569,8 @@ test("Stop holds the queue and its finish notice across a restart until the next
     expect(await readSavedQueue(second.paseoHome, agentId)).toMatchObject([{ held: true }]);
     await restarted.sendMessage(agentId, "NEXT_PROMPT respond with exactly: FOLLOW_UP_DONE");
 
-    // The held message stays held across restart, drains after the next prompt reopens the queue,
-    // and the durable subscription notifies once settled.
+    // The held human prompt stays held across restart, drains after the next prompt reopens the
+    // queue, and the durable subscription notifies once settled.
     await expect.poll(() => readSavedQueue(second.paseoHome, agentId), SETTLE).toEqual([]);
     await expect
       .poll(async () => (await readPrompts(root)).join("\n"), SETTLE)

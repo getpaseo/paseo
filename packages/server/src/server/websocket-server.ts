@@ -1077,6 +1077,57 @@ export class VoiceAssistantWebSocketServer {
           { err, agentId: batch.recipientId, messageIds: batch.messageIds },
           "Agent message delivery failed",
         ),
+      onDeliveryFailed: async ({ recipientId, messages, error, attempts }) => {
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        const recipientTitle =
+          agentManager.getAgent(recipientId)?.config.title ??
+          (await agentStorage.get(recipientId))?.title ??
+          undefined;
+        this.logger.error(
+          {
+            err: error,
+            agentId: recipientId,
+            messageIds: messages.map((message) => message.id),
+            attempts,
+          },
+          "Agent message delivery exhausted retries and was dropped",
+        );
+        for (const message of messages) {
+          // Notify only local agent-message senders (never bounce notifications or self-sends).
+          if (
+            message.source?.kind !== "agent-message" ||
+            message.source.serverId ||
+            message.source.agentId === recipientId
+          ) {
+            continue;
+          }
+          const senderId = message.source.agentId;
+          const senderRecord = await agentStorage.get(senderId);
+          if (!senderRecord || senderRecord.archivedAt) continue;
+          const recipientLabel = recipientTitle
+            ? `${recipientId} (${recipientTitle})`
+            : recipientId;
+          try {
+            await this.agentMessages.enqueue({
+              recipientId: senderId,
+              source: {
+                kind: "agent-notification",
+                agentId: recipientId,
+                ...(recipientTitle ? { title: recipientTitle } : {}),
+                event: "errored",
+              },
+              text: `Delivery of queued message ${message.id} to agent ${recipientLabel} failed after ${attempts} attempts: ${errorMessage}`,
+              activeTurnBehavior: "queue",
+              unarchive: false,
+            });
+          } catch (notifyErr) {
+            this.logger.warn(
+              { err: notifyErr, senderId, recipientId, failedMessageId: message.id },
+              "Failed to notify sender about exhausted agent message delivery",
+            );
+          }
+        }
+      },
     });
     agentManager.setQueuedFollowUpHook({
       hasReadyFollowUp: (agentId) => this.agentMessages.hasReadyFollowUp(agentId),

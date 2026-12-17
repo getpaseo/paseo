@@ -373,15 +373,28 @@ export function createSqliteAgentMessageQueueStore(
       });
     },
 
-    async markHeld(recipientId: string): Promise<PersistedQueuedMessage[]> {
+    async markHeld(
+      recipientId: string,
+      options?: { humanOnly?: boolean },
+    ): Promise<PersistedQueuedMessage[]> {
       assertValidRecipientId(recipientId);
+      const humanOnly = options?.humanOnly === true;
       return database.write((sql) => {
-        sql.run(
-          "UPDATE agent_message_queue_items " +
-            "SET held = 1, urgency = NULL " +
-            "WHERE recipient_id = ? AND (held = 0 OR urgency IS NOT NULL)",
-          recipientId,
-        );
+        if (humanOnly) {
+          sql.run(
+            "UPDATE agent_message_queue_items " +
+              "SET held = CASE WHEN source_json IS NULL THEN 1 ELSE held END, urgency = NULL " +
+              "WHERE recipient_id = ? AND ((source_json IS NULL AND held = 0) OR urgency IS NOT NULL)",
+            recipientId,
+          );
+        } else {
+          sql.run(
+            "UPDATE agent_message_queue_items " +
+              "SET held = 1, urgency = NULL " +
+              "WHERE recipient_id = ? AND (held = 0 OR urgency IS NOT NULL)",
+            recipientId,
+          );
+        }
         return sql
           .all<QueueItemRow>(
             `SELECT ${ITEM_COLUMNS} FROM agent_message_queue_items WHERE recipient_id = ? ORDER BY seq ASC`,
@@ -391,13 +404,21 @@ export function createSqliteAgentMessageQueueStore(
       });
     },
 
-    async clearHeld(recipientId: string): Promise<void> {
+    async clearHeld(recipientId: string, options?: { nonHumanOnly?: boolean }): Promise<void> {
       assertValidRecipientId(recipientId);
+      const nonHumanOnly = options?.nonHumanOnly === true;
       database.write((sql) => {
-        sql.run(
-          "UPDATE agent_message_queue_items SET held = 0 WHERE recipient_id = ? AND held = 1",
-          recipientId,
-        );
+        if (nonHumanOnly) {
+          sql.run(
+            "UPDATE agent_message_queue_items SET held = 0 WHERE recipient_id = ? AND held = 1 AND source_json IS NOT NULL",
+            recipientId,
+          );
+        } else {
+          sql.run(
+            "UPDATE agent_message_queue_items SET held = 0 WHERE recipient_id = ? AND held = 1",
+            recipientId,
+          );
+        }
       });
     },
 

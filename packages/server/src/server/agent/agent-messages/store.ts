@@ -72,8 +72,11 @@ export interface AgentMessageQueueStore {
     attemptedAt: string,
   ): Promise<PersistedQueuedMessage[]>;
   revertDispatching(recipientId: string, ids: readonly string[]): Promise<void>;
-  markHeld(recipientId: string): Promise<PersistedQueuedMessage[]>;
-  clearHeld(recipientId: string): Promise<void>;
+  markHeld(
+    recipientId: string,
+    options?: { humanOnly?: boolean },
+  ): Promise<PersistedQueuedMessage[]>;
+  clearHeld(recipientId: string, options?: { nonHumanOnly?: boolean }): Promise<void>;
   clearUrgency(recipientId: string, ids: readonly string[]): Promise<void>;
   promote(
     recipientId: string,

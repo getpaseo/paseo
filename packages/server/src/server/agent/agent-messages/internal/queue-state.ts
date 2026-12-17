@@ -291,16 +291,19 @@ export function clearUrgencyInQueue(
 
 export function markHeldInQueue(
   current: RecipientQueueState,
+  options?: { humanOnly?: boolean },
 ): TransitionOutcome<PersistedQueuedMessage[]> {
   if (current.items.length === 0) {
     return { nextState: current, changed: false, result: [] };
   }
 
+  const humanOnly = options?.humanOnly === true;
   let changed = false;
   const nextItems = current.items.map((item) => {
     const copy = cloneQueuedMessage(item);
-    if (!copy.held || copy.urgency !== null) {
-      copy.held = true;
+    const shouldHold = !humanOnly || copy.source === null;
+    if ((shouldHold && !copy.held) || copy.urgency !== null) {
+      if (shouldHold) copy.held = true;
       copy.urgency = null;
       changed = true;
     }
@@ -322,15 +325,19 @@ export function markHeldInQueue(
   };
 }
 
-export function clearHeldInQueue(current: RecipientQueueState): TransitionOutcome<void> {
+export function clearHeldInQueue(
+  current: RecipientQueueState,
+  options?: { nonHumanOnly?: boolean },
+): TransitionOutcome<void> {
   if (current.items.length === 0) {
     return { nextState: current, changed: false, result: undefined };
   }
 
+  const nonHumanOnly = options?.nonHumanOnly === true;
   let changed = false;
   const nextItems = current.items.map((item) => {
     const copy = cloneQueuedMessage(item);
-    if (copy.held) {
+    if (copy.held && (!nonHumanOnly || copy.source !== null)) {
       copy.held = false;
       changed = true;
     }
