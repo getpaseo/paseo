@@ -30,6 +30,8 @@ import type { AgentMode, AgentProvider, AgentSessionConfig } from "../agent-sdk-
 import type { AgentManager, ManagedAgent } from "../agent-manager.js";
 import {
   AgentActiveTurnBehaviorSchema,
+  AgentMessageDeliveryClassSchema,
+  AgentMessageOriginTransportSchema,
   AgentProfileSchema,
   type DaemonPermission,
 } from "@getpaseo/protocol/messages";
@@ -1548,6 +1550,21 @@ function createToolCatalog(
     agentId: AGENT_ID_INPUT_SCHEMA,
     prompt: z.string(),
     sessionMode: z.string().optional().describe("Optional mode to set before running the prompt."),
+    deliveryClass: AgentMessageDeliveryClassSchema.optional().describe(
+      "Optional 4-class cooperative tool-boundary soft-steer policy class (0: 0s control/safety, 1: 120s blocking peer, 2: 240-300s async completion, 3: queue-only).",
+    ),
+    maxQueueWaitMs: z
+      .number()
+      .int()
+      .nonnegative()
+      .nullable()
+      .optional()
+      .describe(
+        "Optional soft-steer age threshold in ms (null disables soft-steer promotion; overrides class default for classes 0-2).",
+      ),
+    originTransport: AgentMessageOriginTransportSchema.optional().describe(
+      "Origin transport for soft-steer eligibility; non-local transports (cloud, nats, holepunch, github) never soft-steer.",
+    ),
   };
   const agentToAgentSendAgentPromptInputSchema = {
     ...commonSendAgentPromptInputSchema,
@@ -2480,6 +2497,21 @@ function createToolCatalog(
     }
   }
 
+  function shouldQueuePrompt(input: {
+    activeTurnBehavior: string | undefined;
+    deliveryClass: number | undefined;
+    maxQueueWaitMs: number | null | undefined;
+    originTransport: string | undefined;
+  }): boolean {
+    return (
+      Boolean(callerAgentId) ||
+      input.activeTurnBehavior === "queue" ||
+      input.deliveryClass !== undefined ||
+      input.maxQueueWaitMs !== undefined ||
+      input.originTransport !== undefined
+    );
+  }
+
   registerTool(
     "send_agent_prompt",
     {
@@ -2500,9 +2532,22 @@ function createToolCatalog(
         guidance: z.string().optional(),
       },
     },
-    async ({ agentId: requestedAgentId, prompt, sessionMode, activeTurnBehavior }) => {
+    async ({
+      agentId: requestedAgentId,
+      prompt,
+      sessionMode,
+      deliveryClass,
+      maxQueueWaitMs,
+      originTransport,
+      activeTurnBehavior,
+    }) => {
       const agentId = await resolveToolAgentId(requestedAgentId);
-      const useQueue = Boolean(callerAgentId) || activeTurnBehavior === "queue";
+      const useQueue = shouldQueuePrompt({
+        activeTurnBehavior,
+        deliveryClass,
+        maxQueueWaitMs,
+        originTransport,
+      });
       if (useQueue) await assertQueueRecipientExists(agentId);
       if (sessionMode !== undefined) {
         await callerPolicy.assertSelfWithinCeiling({ agentId, modeId: sessionMode });
@@ -2546,6 +2591,9 @@ function createToolCatalog(
               }
             : undefined,
           sessionMode,
+          deliveryClass,
+          maxQueueWaitMs,
+          originTransport,
           activeTurnBehavior: activeTurnBehavior ?? "steer",
         });
         return formatQueuedResponse(receipt);

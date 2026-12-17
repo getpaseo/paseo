@@ -4,6 +4,8 @@ import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import type {
   AgentActiveTurnBehavior,
+  AgentMessageDeliveryClass,
+  AgentMessageOriginTransport,
   AgentSnapshotPayload,
   DaemonPermission,
 } from "@getpaseo/protocol/messages";
@@ -483,6 +485,15 @@ export function createHostResolver(input: {
                 sourceAgentId: input.callerAgentId,
                 sourceAgentServerId: input.callerAgentId ? input.serverId : undefined,
                 activeTurnBehavior: args.activeTurnBehavior as AgentActiveTurnBehavior | undefined,
+                ...(args.deliveryClass !== undefined
+                  ? { deliveryClass: args.deliveryClass as AgentMessageDeliveryClass }
+                  : {}),
+                ...(args.maxQueueWaitMs !== undefined
+                  ? { maxQueueWaitMs: args.maxQueueWaitMs as number | null }
+                  : {}),
+                ...(args.originTransport !== undefined
+                  ? { originTransport: args.originTransport as AgentMessageOriginTransport }
+                  : {}),
               })
               .catch((error) => {
                 if (isAmbiguousPromptFailure(error)) throw error;

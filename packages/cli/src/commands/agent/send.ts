@@ -1,5 +1,9 @@
 import { type Command, Option } from "commander";
-import type { AgentActiveTurnBehavior } from "@getpaseo/protocol/messages";
+import type {
+  AgentActiveTurnBehavior,
+  AgentMessageDeliveryClass,
+  AgentMessageOriginTransport,
+} from "@getpaseo/protocol/messages";
 import { collectMultiple } from "../../utils/command-options.js";
 import { connectToDaemon } from "../../utils/client.js";
 import type { AgentMessageReceipt } from "@getpaseo/client/internal/daemon-client";
@@ -33,6 +37,9 @@ export const agentSendSchema: OutputSchema<AgentSendResult> = {
 
 export interface AgentSendOptions extends CommandOptions {
   behavior?: AgentActiveTurnBehavior;
+  deliveryClass?: string;
+  maxQueueWait?: string;
+  originTransport?: AgentMessageOriginTransport;
   wait?: boolean;
   image?: string[];
   prompt?: string;
@@ -53,7 +60,62 @@ export function addSendOptions(cmd: Command): Command {
         "From an agent (PASEO_AGENT_ID set): steer (default) joins the running turn or waits until it ends if the provider cannot steer, queue waits for the running turn to end, interrupt replaces it. From a person: interrupt (default), steer, or queue",
       ).choices(["queue", "steer", "interrupt"]),
     )
+    .addOption(
+      new Option(
+        "--delivery-class <class>",
+        "4-class cooperative tool-boundary soft-steer policy class (0: immediate, 1: 120s blocking, 2: 240-300s async, 3: queue-only)",
+      ).choices(["0", "1", "2", "3"]),
+    )
+    .option(
+      "--max-queue-wait <seconds>",
+      "Override soft-steer age threshold in seconds (non-negative number, or 'inf' to disable soft steer)",
+    )
+    .addOption(
+      new Option(
+        "--origin-transport <transport>",
+        "Origin transport for soft-steer eligibility (non-local origins never soft-steer)",
+      ).choices(["local", "cloud", "nats", "holepunch", "github"]),
+    )
     .option("--no-wait", "Return immediately without waiting for completion");
+}
+
+function parseDeliveryClassOption(raw: string | undefined): AgentMessageDeliveryClass | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === "0" || raw === "1" || raw === "2" || raw === "3") {
+    return Number(raw) as AgentMessageDeliveryClass;
+  }
+  const error: CommandError = {
+    code: "INVALID_DELIVERY_CLASS",
+    message: `Invalid --delivery-class value: ${raw}`,
+    details: "Expected one of: 0, 1, 2, 3",
+  };
+  throw error;
+}
+
+function parseMaxQueueWaitOption(raw: string | undefined): number | null | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === "inf" || trimmed === "infinity" || trimmed === "none") {
+    return null;
+  }
+  if (!trimmed) {
+    const error: CommandError = {
+      code: "INVALID_MAX_QUEUE_WAIT",
+      message: `Invalid --max-queue-wait value: ${raw}`,
+      details: "Expected a non-negative number of seconds or 'inf'",
+    };
+    throw error;
+  }
+  const seconds = Number(trimmed);
+  if (!Number.isFinite(seconds) || seconds < 0) {
+    const error: CommandError = {
+      code: "INVALID_MAX_QUEUE_WAIT",
+      message: `Invalid --max-queue-wait value: ${raw}`,
+      details: "Expected a non-negative number of seconds or 'inf'",
+    };
+    throw error;
+  }
+  return Math.round(seconds * 1000);
 }
 
 /**
@@ -218,12 +280,19 @@ export async function runSendCommand(
     const images =
       options.image && options.image.length > 0 ? await readImageFiles(options.image) : undefined;
 
+    const deliveryClass = parseDeliveryClassOption(options.deliveryClass);
+    const maxQueueWaitMs = parseMaxQueueWaitOption(options.maxQueueWait);
     const sourceAgentId = process.env.PASEO_AGENT_ID?.trim() || undefined;
     // Send the message
     const receipt = await client.sendAgentMessage(agentIdArg, promptInput, {
       images,
       sourceAgentId,
       activeTurnBehavior: options.behavior,
+      ...(deliveryClass !== undefined ? { deliveryClass } : {}),
+      ...(maxQueueWaitMs !== undefined ? { maxQueueWaitMs } : {}),
+      ...(options.originTransport !== undefined
+        ? { originTransport: options.originTransport }
+        : {}),
     });
 
     // If --no-wait, return immediately

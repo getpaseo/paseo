@@ -52,6 +52,15 @@ export function cloneQueuedMessage(record: PersistedQueuedMessage): PersistedQue
   if (record.providerSwitch !== undefined) {
     cloned.providerSwitch = structuredClone(record.providerSwitch);
   }
+  if (record.deliveryClass !== undefined) {
+    cloned.deliveryClass = record.deliveryClass;
+  }
+  if (record.maxQueueWaitMs !== undefined) {
+    cloned.maxQueueWaitMs = record.maxQueueWaitMs;
+  }
+  if (record.originTransport !== undefined) {
+    cloned.originTransport = record.originTransport;
+  }
   if (record.dispatchAttemptedAt !== undefined) {
     cloned.dispatchAttemptedAt = record.dispatchAttemptedAt;
   }
@@ -160,6 +169,9 @@ export function enqueueIntoQueue(
     ...(input.providerSwitch !== undefined
       ? { providerSwitch: structuredClone(input.providerSwitch) }
       : {}),
+    ...(input.deliveryClass !== undefined ? { deliveryClass: input.deliveryClass } : {}),
+    ...(input.maxQueueWaitMs !== undefined ? { maxQueueWaitMs: input.maxQueueWaitMs } : {}),
+    ...(input.originTransport !== undefined ? { originTransport: input.originTransport } : {}),
     ...(input.fingerprint !== undefined ? { fingerprint: input.fingerprint } : {}),
   };
 

@@ -8,6 +8,7 @@ import { addLogsOptions, runLogsCommand } from "./logs.js";
 import { addStopOptions, runStopCommand } from "./stop.js";
 import { addSendOptions, runSendCommand } from "./send.js";
 import { addInspectOptions, runInspectCommand } from "./inspect.js";
+import { addQueueOptions, runQueueCommand } from "./queue.js";
 import { addWaitOptions, runWaitCommand } from "./wait.js";
 import { addAttachOptions, runAttachCommand } from "./attach.js";
 import { addReloadOptions, runReloadCommand } from "./reload.js";
@@ -63,6 +64,10 @@ export function createAgentCommand(): Command {
 
   addJsonAndDaemonHostOptions(addInspectOptions(agent.command("inspect"))).action(
     withOutput(runInspectCommand),
+  );
+
+  addJsonAndDaemonHostOptions(addQueueOptions(agent.command("queue"))).action(
+    withOutput(runQueueCommand),
   );
 
   addJsonAndDaemonHostOptions(addWaitOptions(agent.command("wait"))).action(

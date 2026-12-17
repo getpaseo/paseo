@@ -25,6 +25,7 @@ type OptionalAgentSessionMethodName = {
 
 const OPTIONAL_AGENT_SESSION_METHOD_NAMES = [
   "steerActiveTurn",
+  "isCompacting",
   "listCommands",
   "setModel",
   "setThinkingOption",
@@ -89,6 +90,11 @@ class FakeSession implements AgentSession {
     this.recordedCalls.push("steerActiveTurn");
     this.steers.push({ prompt, options });
     return { status: "accepted" };
+  }
+
+  isCompacting(): boolean {
+    this.recordedCalls.push("isCompacting");
+    return false;
   }
 
   subscribe(_callback: (event: AgentStreamEvent) => void) {
@@ -193,6 +199,7 @@ describe("wrapSessionProvider", () => {
     const wrapped = wrapSessionProvider("custom-claude", session);
 
     await wrapped.steerActiveTurn?.("follow-up", { expectedTurnId: "turn-1" });
+    expect(wrapped.isCompacting?.()).toBe(false);
     await wrapped.listCommands?.();
     await wrapped.setModel?.("sonnet");
     await wrapped.setThinkingOption?.("high");
@@ -208,6 +215,7 @@ describe("wrapSessionProvider", () => {
     ]);
     expect(session.recordedCalls).toEqual([
       "steerActiveTurn",
+      "isCompacting",
       "listCommands",
       "setModel",
       "setThinkingOption",

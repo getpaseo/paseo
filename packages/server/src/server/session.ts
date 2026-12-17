@@ -1161,7 +1161,6 @@ export class Session {
     this.messageReceipts = options.messageReceipts;
     this.agentMessages = options.agentMessages;
     this.ownsAgentQueue = !options.agentQueue;
-    this.agentQueue = this.resolveAgentQueue(options);
     this.ownsArchiveHeads = !options.archiveHeads;
     this.archiveHeads =
       options.archiveHeads ??
@@ -1210,6 +1209,7 @@ export class Session {
     });
     this.agentManager = agentManager;
     this.agentStorage = agentStorage;
+    this.agentQueue = this.resolveAgentQueue(options);
     this.projectRegistry = projectRegistry;
     this.workspaceRegistry = workspaceRegistry;
     this.directorySync = resolveDirectorySync(directorySync);
@@ -11170,6 +11170,9 @@ export class Session {
         sourceAgentServerId: msg.sourceAgentServerId,
         sessionMode: msg.sessionMode,
         activeTurnBehavior: msg.activeTurnBehavior ?? (msg.sourceAgentId ? "steer" : "interrupt"),
+        ...(msg.deliveryClass !== undefined ? { deliveryClass: msg.deliveryClass } : {}),
+        ...(msg.maxQueueWaitMs !== undefined ? { maxQueueWaitMs: msg.maxQueueWaitMs } : {}),
+        ...(msg.originTransport !== undefined ? { originTransport: msg.originTransport } : {}),
       };
       const fingerprint = msg.messageId ? fingerprintRequest(request) : undefined;
       let queuedReceipt:
@@ -11196,6 +11199,9 @@ export class Session {
               }
             : {}),
           activeTurnBehavior: msg.sourceAgentId ? this.agentSenderBehavior(requested) : "queue",
+          ...(msg.deliveryClass !== undefined ? { deliveryClass: msg.deliveryClass } : {}),
+          ...(msg.maxQueueWaitMs !== undefined ? { maxQueueWaitMs: msg.maxQueueWaitMs } : {}),
+          ...(msg.originTransport !== undefined ? { originTransport: msg.originTransport } : {}),
           sessionMode: msg.sessionMode,
           clearPendingPermissions: false,
         });
@@ -11242,7 +11248,11 @@ export class Session {
           );
         }
       };
-      if (msg.sourceAgentId || requested === "queue") {
+      const hasSoftSteerPolicy =
+        msg.deliveryClass !== undefined ||
+        msg.maxQueueWaitMs !== undefined ||
+        msg.originTransport !== undefined;
+      if (msg.sourceAgentId || requested === "queue" || hasSoftSteerPolicy) {
         // The queue owns the message until it is delivered, so a retry is answered at once.
         if (msg.messageId)
           await this.messageReceipts.accept({

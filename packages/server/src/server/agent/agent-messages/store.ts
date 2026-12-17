@@ -1,4 +1,9 @@
-import type { AgentAttachment, QueuedProviderSwitch } from "@getpaseo/protocol/messages";
+import type {
+  AgentAttachment,
+  AgentMessageDeliveryClass,
+  AgentMessageOriginTransport,
+  QueuedProviderSwitch,
+} from "@getpaseo/protocol/messages";
 import type { AgentPromptSource } from "./envelope.js";
 
 /** Maximum number of persisted queued/dispatching messages allowed per recipient. */
@@ -18,6 +23,12 @@ export interface PersistedQueuedMessage {
   sessionMode?: string;
   /** The recipient moves to this provider before the message runs there, alone. */
   providerSwitch?: QueuedProviderSwitch;
+  /** Optional 4-class soft-steer policy class (0..3). */
+  deliveryClass?: AgentMessageDeliveryClass;
+  /** Optional soft-steer age threshold in ms (null disables soft-steer promotion). */
+  maxQueueWaitMs?: number | null;
+  /** Origin transport for soft-steer eligibility; non-local origins never soft-steer. */
+  originTransport?: AgentMessageOriginTransport;
   unarchive: boolean;
   clearPendingPermissions: boolean;
   urgency: QueuedMessageUrgency | null;

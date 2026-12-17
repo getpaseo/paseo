@@ -5300,6 +5300,10 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
+  isCompacting(): boolean {
+    return this.pendingRootCompactionItemIds.size > 0 || this.pendingAnonymousRootCompactions > 0;
+  }
+
   async steerActiveTurn(
     prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,

@@ -32,7 +32,16 @@ export function createTestAgentMessages(params: {
       ),
     isRunning: (agentId) => params.agentManager.hasInFlightRun(agentId),
     canSteer: (agentId) => params.agentManager.canSteer(agentId),
-    hasPendingPermission: (agentId) => params.agentManager.hasPendingPermissions(agentId),
+    isCompacting: (agentId) => Boolean(params.agentManager.isCompacting?.(agentId)),
+    hasPendingPermission: (agentId) =>
+      Boolean(params.agentManager.hasPendingPermissions?.(agentId)),
+    pendingPermissionsCount: (agentId) => {
+      if (params.agentManager.pendingPermissionsCount) {
+        return params.agentManager.pendingPermissionsCount(agentId);
+      }
+      return params.agentManager.hasPendingPermissions?.(agentId) ? 1 : 0;
+    },
+    getAgentLabels: (agentId) => params.agentManager.getAgentLabels?.(agentId),
     subscribe: (notify) =>
       params.agentManager.subscribe(
         (event) => {
@@ -56,7 +65,9 @@ export function createTestAgentMessages(params: {
         sessionMode: request.sessionMode,
         unarchive: request.unarchive,
         activeTurnBehavior: request.activeTurnBehavior,
+        replaceRunning: request.replaceRunning,
         idleOnly: request.idleOnly,
+        steerOnly: request.steerOnly,
         admit: request.admit,
         clearPendingPermissions: request.clearPendingPermissions,
         runOptions: { clientMessageId: request.messageIds[0] },

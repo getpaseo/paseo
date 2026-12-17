@@ -270,4 +270,74 @@ describe("agent message queue protocol", () => {
       }).features?.agentMessageQueue,
     ).toBeUndefined();
   });
+
+  test("accepts optional soft-steer delivery class, wait, origin transport, and queue readiness metadata", () => {
+    const readiness = {
+      isRunning: true,
+      isCompacting: false,
+      canSteer: true,
+      pendingPermissionsCount: 0,
+      nosteerUntil: null,
+      steerBlockedReason: null,
+    };
+    const softSteerItem = {
+      ...AGENT_ITEM,
+      deliveryClass: 1 as const,
+      maxQueueWaitMs: 120_000,
+      steerEligibleAt: "2026-11-30T08:02:01.000Z",
+      originTransport: "local" as const,
+    };
+
+    expect(QueuedAgentMessagePayloadSchema.parse(softSteerItem)).toEqual(softSteerItem);
+    expect(
+      SessionOutboundMessageSchema.parse({
+        type: "agent.queue.sync.response",
+        payload: {
+          requestId: "req-sync-readiness",
+          subscriptionId: "sub-1",
+          sync: { mode: "snapshot", epoch: "epoch-1", headSeq: 1, reason: "no_cursor" },
+          snapshot: {
+            items: [{ seq: 1, value: softSteerItem }],
+            meta: { held: false, readiness },
+          },
+          error: null,
+        },
+      }),
+    ).toMatchObject({
+      payload: {
+        snapshot: {
+          items: [{ value: softSteerItem }],
+          meta: { held: false, readiness },
+        },
+      },
+    });
+
+    expect(
+      SessionInboundMessageSchema.parse({
+        type: "send_agent_message_request",
+        requestId: "req-send-soft-steer",
+        agentId: "agent-1",
+        text: "BLOCKED: need input",
+        sourceAgentId: "agent-worker",
+        activeTurnBehavior: "queue",
+        deliveryClass: 1,
+        maxQueueWaitMs: 120_000,
+        originTransport: "local",
+      }),
+    ).toMatchObject({
+      deliveryClass: 1,
+      maxQueueWaitMs: 120_000,
+      originTransport: "local",
+    });
+
+    expect(
+      SessionInboundMessageSchema.safeParse({
+        type: "send_agent_message_request",
+        requestId: "req-send-invalid-class",
+        agentId: "agent-1",
+        text: "bad",
+        deliveryClass: 4,
+      }).success,
+    ).toBe(false);
+  });
 });
