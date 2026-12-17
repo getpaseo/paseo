@@ -60,7 +60,7 @@ describe("withPreviewCsp storage stand-in", () => {
     ["is null", "value: null"],
     ["has a throwing getter", 'get() { throw new Error("denied"); }'],
   ])("replaces localStorage that %s", async (_name, descriptor) => {
-    // The stand-in runs first inside withPreviewCsp, so the WebView's own storage is set up ahead of it here.
+    // Breaks storage before the stand-in to mimic a WebView whose own localStorage is null or throws.
     const page = `<script>Object.defineProperty(window, "localStorage", { ${descriptor}, configurable: true });</script>
       ${PREVIEW_STORAGE_SHIM}
       <script>localStorage.setItem("k", "v"); window.result = localStorage.getItem("k");</script>${REPLY}`;
