@@ -55,21 +55,26 @@ function resolveComposer(target: ComposerTarget): Locator {
   return "goto" in target ? composerInput(target) : target;
 }
 
-/**
- * The composer holds exactly this text. The only place specs read composer text, so it can follow
- * the editor's implementation.
- */
+/** The composer holds exactly this text. */
 export async function expectComposerText(
   target: ComposerTarget,
   text: string | RegExp,
   options?: { timeout?: number },
 ): Promise<void> {
-  await expect(resolveComposer(target)).toHaveValue(text, { timeout: options?.timeout ?? 5_000 });
+  const current = expect.poll(() => readComposerText(target), {
+    timeout: options?.timeout ?? 5_000,
+  });
+  if (typeof text === "string") await current.toBe(text);
+  else await current.toMatch(text);
 }
 
 /** The composer's current text, for specs that compute with it. Prefer `expectComposerText`. */
 export async function readComposerText(target: ComposerTarget): Promise<string> {
-  return resolveComposer(target).inputValue();
+  const composer = resolveComposer(target);
+  await exposeComposerToPage(composer.page());
+  const text = await composer.evaluate((element) => window.__readComposerText?.(element) ?? null);
+  if (text === null) throw new Error("The composer target is not a composer text box");
+  return text;
 }
 
 declare global {
@@ -80,10 +85,11 @@ declare global {
 }
 
 /**
- * Lets code running in the page read a composer with `window.__readComposerText(element)` and
- * `window.__readComposerSelection(element)`. Code that runs inside the browser, such as a frame
- * recorder or a read in the same task as an action, cannot call `readComposerText`. Install it
- * after the page has loaded and before that code runs.
+ * Installs the composer reads every helper uses: `window.__readComposerText(element)` and
+ * `window.__readComposerSelection(element)`. They are the one place that knows how the editor
+ * stores its text and selection. Code that runs inside the browser, such as a frame recorder or a
+ * read in the same task as an action, calls them directly. Install them after the page has loaded
+ * and before that code runs.
  */
 export async function exposeComposerToPage(page: Page): Promise<void> {
   await page.evaluate(() => {
@@ -600,10 +606,13 @@ export interface ComposerSelection {
 
 /** The composer's selection as text offsets. A caret has `start === end`. */
 export async function readComposerSelection(target: ComposerTarget): Promise<ComposerSelection> {
-  return resolveComposer(target).evaluate((element) => {
-    const input = element as HTMLTextAreaElement;
-    return { start: input.selectionStart, end: input.selectionEnd };
-  });
+  const composer = resolveComposer(target);
+  await exposeComposerToPage(composer.page());
+  const selection = await composer.evaluate(
+    (element) => window.__readComposerSelection?.(element) ?? null,
+  );
+  if (selection === null) throw new Error("The composer target is not a composer text box");
+  return selection;
 }
 
 export async function expectComposerDraftSelection(

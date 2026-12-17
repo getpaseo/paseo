@@ -7,29 +7,14 @@ import React, {
   useState,
   type ReactElement,
 } from "react";
-import type {
-  NativeSyntheticEvent,
-  TextInputKeyPressEventData,
-  TextInputSelectionChangeEventData,
-} from "react-native";
+import type { NativeSyntheticEvent, TextInputSelectionChangeEventData } from "react-native";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
-import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { useMeasuredHeight } from "./measured-height.web";
+import { useKeyPress, useResetKey } from "./plain-input";
 import type { PromptEditorHandle, PromptEditorProps, PromptPaste, PromptSnapshot } from "./types";
 
 // Plain implementation: a react-native-web textarea. It ignores `tokenize` and `renderToken`
 // and cannot measure character offsets.
-
-type WebKeyPressEvent = NativeSyntheticEvent<
-  TextInputKeyPressEventData & {
-    metaKey?: boolean;
-    ctrlKey?: boolean;
-    shiftKey?: boolean;
-    altKey?: boolean;
-    isComposing?: boolean;
-    keyCode?: number;
-  }
->;
 
 // Global CSS reserves the scrollbar gutter for this attribute so text does not reflow when the
 // textarea starts scrolling.
@@ -136,15 +121,7 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
     [getSnapshot, measure, replaceText],
   );
 
-  const initialTextRef = useRef(initialText);
-  initialTextRef.current = initialText;
-  const appliedResetKeyRef = useRef(resetKey);
-  useEffect(() => {
-    if (appliedResetKeyRef.current === resetKey) return;
-    appliedResetKeyRef.current = resetKey;
-    // A textarea drops its undo history whenever script assigns its value.
-    replaceText(initialTextRef.current);
-  }, [replaceText, resetKey]);
+  useResetKey(resetKey, initialText, replaceText);
 
   const handleChangeText = useCallback(
     (text: string) => {
@@ -164,29 +141,7 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
     [onSelectionChange],
   );
 
-  const handleKeyPress = useCallback(
-    (event: WebKeyPressEvent) => {
-      const { nativeEvent } = event;
-      if (isImeComposingKeyboardEvent(nativeEvent)) return;
-      let prevented = false;
-      onKeyPress?.({
-        key: nativeEvent.key,
-        shiftKey: nativeEvent.shiftKey ?? false,
-        altKey: nativeEvent.altKey ?? false,
-        ctrlKey: nativeEvent.ctrlKey ?? false,
-        metaKey: nativeEvent.metaKey ?? false,
-        snapshot: getSnapshot(),
-        preventDefault: () => {
-          prevented = true;
-          event.preventDefault();
-        },
-      });
-      if (!prevented && reserveEnter && nativeEvent.key === "Enter" && !nativeEvent.shiftKey) {
-        event.preventDefault();
-      }
-    },
-    [getSnapshot, onKeyPress, reserveEnter],
-  );
+  const handleKeyPress = useKeyPress(getSnapshot, onKeyPress, reserveEnter);
 
   const onPasteRef = useRef(onPaste);
   onPasteRef.current = onPaste;

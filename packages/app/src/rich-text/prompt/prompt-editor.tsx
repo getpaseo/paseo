@@ -1,6 +1,5 @@
 import React, {
   useCallback,
-  useEffect,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -11,33 +10,21 @@ import {
   Platform,
   Text,
   type NativeSyntheticEvent,
-  type TextInputKeyPressEventData,
   type TextInputSelectionChangeEventData,
   type TextLayoutEvent,
   type TextStyle,
 } from "react-native";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
-import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import type {
   PromptEditorHandle,
   PromptEditorProps,
   PromptLocalFile,
   PromptSelection,
 } from "./types";
+import { useKeyPress, useResetKey } from "./plain-input";
 
 // Plain implementation: the platform text input. It ignores `tokenize` and `renderToken` and
 // cannot measure character offsets. Caret and selection keep the platform's colors.
-
-type NativeKeyPressEvent = NativeSyntheticEvent<
-  TextInputKeyPressEventData & {
-    metaKey?: boolean;
-    ctrlKey?: boolean;
-    shiftKey?: boolean;
-    altKey?: boolean;
-    isComposing?: boolean;
-    keyCode?: number;
-  }
->;
 
 const LINE_MEASUREMENT_STYLE: TextStyle = {
   position: "absolute",
@@ -90,6 +77,11 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
     inputRef.current?.replaceText(text, selection);
   }, []);
 
+  const getSnapshot = useCallback(
+    () => ({ text: inputRef.current?.getText() ?? "", selection: selectionRef.current }),
+    [],
+  );
+
   useImperativeHandle(
     ref,
     (): PromptEditorHandle => ({
@@ -97,10 +89,7 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
       blur: () => inputRef.current?.blur(),
       isFocused: () => inputRef.current?.isFocused() ?? false,
       getText: () => inputRef.current?.getText() ?? "",
-      getSnapshot: () => ({
-        text: inputRef.current?.getText() ?? "",
-        selection: selectionRef.current,
-      }),
+      getSnapshot,
       replaceText,
       setSelection: (selection) => {
         selectionRef.current = selection;
@@ -113,17 +102,10 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
       },
       getOffsetRect: () => null,
     }),
-    [replaceText],
+    [getSnapshot, replaceText],
   );
 
-  const initialTextRef = useRef(initialText);
-  initialTextRef.current = initialText;
-  const appliedResetKeyRef = useRef(resetKey);
-  useEffect(() => {
-    if (appliedResetKeyRef.current === resetKey) return;
-    appliedResetKeyRef.current = resetKey;
-    replaceText(initialTextRef.current);
-  }, [replaceText, resetKey]);
+  useResetKey(resetKey, initialText, replaceText);
 
   const handleChangeText = useCallback(
     (text: string) => {
@@ -143,25 +125,8 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
     [onSelectionChange],
   );
 
-  const handleKeyPress = useCallback(
-    (event: NativeKeyPressEvent) => {
-      const { nativeEvent } = event;
-      if (!onKeyPress || isImeComposingKeyboardEvent(nativeEvent)) return;
-      onKeyPress({
-        key: nativeEvent.key,
-        shiftKey: nativeEvent.shiftKey ?? false,
-        altKey: nativeEvent.altKey ?? false,
-        ctrlKey: nativeEvent.ctrlKey ?? false,
-        metaKey: nativeEvent.metaKey ?? false,
-        snapshot: {
-          text: inputRef.current?.getText() ?? "",
-          selection: selectionRef.current,
-        },
-        preventDefault: () => event.preventDefault(),
-      });
-    },
-    [onKeyPress],
-  );
+  // Key presses cannot be cancelled here, so `submitBehavior` reserves Enter instead.
+  const handleKeyPress = useKeyPress(getSnapshot, onKeyPress, false);
 
   // The platform pastes text itself and reports only files.
   const handlePasteImages = useCallback(
