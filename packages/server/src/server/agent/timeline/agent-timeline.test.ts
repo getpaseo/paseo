@@ -388,6 +388,25 @@ describe.each(
     expect(await timeline.open(root("a"))).toEqual(after);
   });
 
+  it("forgets an agent's resident sizes and keeps its history", async () => {
+    const timeline = createTimeline();
+    const child = { agentId: "a", subagentId: "child" };
+    await timeline.create(root("a"));
+    await timeline.open(child);
+    await timeline.create(root("b"));
+    await append(timeline, "a", { type: "assistant_message", text: "parent" });
+    await timeline.append(child, [{ item: { type: "assistant_message", text: "child" } }]);
+    await append(timeline, "b", { type: "assistant_message", text: "other" });
+
+    timeline.forgetResidentSizes("a");
+
+    expect(timeline.residentSize(root("a"))).toBeNull();
+    expect(timeline.residentSize(child)).toBeNull();
+    expect(timeline.residentSize(root("b"))).toBe(1);
+    expect((await timeline.describe(root("a")))?.size).toBe(1);
+    expect((await timeline.describe(child))?.size).toBe(1);
+  });
+
   it("bounds ingested content", async () => {
     const timeline = createTimeline();
     await timeline.create(root("a"));

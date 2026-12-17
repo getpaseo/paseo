@@ -335,13 +335,12 @@ export class AgentTimeline {
   delete(scope: TimelineScope): Promise<void> {
     return this.run(scope, async () => {
       await this.backendFor(scope).delete(scope);
-      this.sizes.delete(sizeKey(scope));
-      if (scope.subagentId !== undefined) return;
-      this.memoryAgents.delete(scope.agentId);
-      const childPrefix = sizeKey({ agentId: scope.agentId, subagentId: "" });
-      for (const key of this.sizes.keys()) {
-        if (key.startsWith(childPrefix)) this.sizes.delete(key);
+      if (scope.subagentId !== undefined) {
+        this.sizes.delete(sizeKey(scope));
+        return;
       }
+      this.memoryAgents.delete(scope.agentId);
+      this.forgetResidentSizes(scope.agentId);
     });
   }
 
@@ -696,6 +695,15 @@ export class AgentTimeline {
   /** Projected row count as of the last committed write, for diagnostics. */
   residentSize(scope: TimelineScope): number | null {
     return this.sizes.get(sizeKey(scope)) ?? null;
+  }
+
+  /** Stops reporting sizes for an agent and its children, such as when the agent closes. */
+  forgetResidentSizes(agentId: string): void {
+    this.sizes.delete(sizeKey({ agentId }));
+    const childPrefix = sizeKey({ agentId, subagentId: "" });
+    for (const key of this.sizes.keys()) {
+      if (key.startsWith(childPrefix)) this.sizes.delete(key);
+    }
   }
 
   private async commit(

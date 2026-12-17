@@ -21,10 +21,15 @@ interface CheckoutDiffReadInput {
   load: (signal: AbortSignal) => Promise<CheckoutDiffResult>;
 }
 
+/** Completed payloads share this budget; a payload larger than all of it is served uncached. */
+const COMPLETED_DIFF_BUDGET = 32 * 1024 * 1024;
+
 /** Completed payloads are bounded; active work survives invalidation and eviction. */
 export class CheckoutDiffCache {
   private readonly values = new LRUCache<string, CachedDiff>({
     max: 64,
+    maxSize: COMPLETED_DIFF_BUDGET,
+    sizeCalculation: (cached) => serializedLength(cached.value),
   });
   private readonly active = new Map<string, ActiveRead>();
 
@@ -95,4 +100,9 @@ export class CheckoutDiffCache {
       }
     }
   }
+}
+
+/** Approximates the memory a payload pins by its serialized length. */
+function serializedLength(value: CheckoutDiffResult): number {
+  return JSON.stringify(value).length;
 }
