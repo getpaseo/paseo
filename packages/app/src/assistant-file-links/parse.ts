@@ -18,6 +18,8 @@ export interface InlinePathTarget {
 }
 
 const FILE_PROTOCOL = "file:";
+// Codex writes links to files it saw in its sandbox as `sandbox:/absolute/path`.
+const SANDBOX_ABSOLUTE_PATH_LINK = /^sandbox:(\/(?!\/).*)$/i;
 const INLINE_LINE_FRAGMENT = /^L([0-9]+)(?:C[0-9]+)?(?:-L?([0-9]+)(?:C[0-9]+)?)?$/i;
 const INLINE_COLON_LINE_SUFFIX = /^(.+?):([0-9]+)(?::[0-9]+)?(?:-([0-9]+)(?::[0-9]+)?)?$/;
 const INLINE_PAREN_LINE_SUFFIX = /^(.+?)\(([0-9]+)(?:,[0-9]+)?(?:-([0-9]+)(?:,[0-9]+)?)?\)$/;
@@ -225,6 +227,11 @@ export function classifyAssistantFileLink(
     return null;
   }
 
+  const sandboxTarget = parseSandboxAbsolutePathLink(trimmed, options);
+  if (sandboxTarget) {
+    return { kind: "directFile", target: sandboxTarget };
+  }
+
   if (isExternalHref(trimmed)) {
     return {
       kind: "external",
@@ -254,6 +261,22 @@ export function classifyAssistantFileLink(
     kind: "directFile",
     target,
   };
+}
+
+/** A `sandbox:/abs/path` link is the plain absolute path; `raw` drops the prefix
+ * so every later absolute-path check treats it like any other absolute path. */
+function parseSandboxAbsolutePathLink(
+  trimmed: string,
+  options: AssistantHrefParseOptions,
+): InlinePathTarget | null {
+  const absolutePath = trimmed.match(SANDBOX_ABSOLUTE_PATH_LINK)?.[1];
+  if (!absolutePath) {
+    return null;
+  }
+  return parseAssistantFileLink(absolutePath, {
+    ...options,
+    explicitLink: true,
+  });
 }
 
 export function parseAssistantFileLink(

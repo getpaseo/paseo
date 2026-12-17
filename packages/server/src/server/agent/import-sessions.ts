@@ -220,9 +220,24 @@ export async function importProviderSession(
         newWorkspace: input.request.newWorkspace,
       },
       (workspace) => importProviderSessionNow(input, cwd, workspace.workspaceId),
+      {
+        resolveTitle: (imported) =>
+          resolveImportedWorkspaceTitle(input.agentStorage, imported.snapshot),
+      },
     );
     return { ...placement.value, createdWorkspace: placement.createdWorkspace };
   });
+}
+
+async function resolveImportedWorkspaceTitle(
+  agentStorage: Pick<AgentStorage, "get">,
+  snapshot: ManagedAgent,
+): Promise<string | null> {
+  const stored = await agentStorage.get(snapshot.id);
+  const raw = stored?.title ?? snapshot.config.title ?? null;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 async function importProviderSessionNow(
