@@ -2089,26 +2089,14 @@ export function configuredUpstreamRef(status: UpstreamStatus): string | null {
   return status.state === "tracked" || status.state === "gone" ? status.ref : null;
 }
 
-function toBranchRevisionRef(branch: string): string {
-  if (branch.startsWith("refs/") || branch.startsWith("heads/")) {
-    return branch;
-  }
-  return `refs/heads/${branch}`;
-}
-
 async function getAheadBehindForComparisonRef(
   cwd: string,
   comparisonRef: string,
-  currentBranch: string,
+  storedBranchName: string,
   context?: CheckoutContext,
 ): Promise<AheadBehind | null> {
   const { stdout } = await getRunGitCommand(context)(
-    [
-      "rev-list",
-      "--left-right",
-      "--count",
-      `${comparisonRef}...${toBranchRevisionRef(currentBranch)}`,
-    ],
+    ["rev-list", "--left-right", "--count", `${comparisonRef}...refs/heads/${storedBranchName}`],
     { cwd, envOverlay: READ_ONLY_GIT_ENV, logger: context?.logger },
   );
   const [behindRaw, aheadRaw] = stdout.trim().split(/\s+/);
@@ -2655,8 +2643,11 @@ async function resolveCollectedBranchHead(input: {
       isUnbornFromSymbolicRef: !headOnlyState.isDetached && headOnlyState.branchName !== null,
     };
   }
+  const fallbackBranch = await getCurrentBranch(cwd, configContext, absoluteGitDir);
   return {
-    currentBranch: await getCurrentBranch(cwd, configContext, absoluteGitDir),
+    currentBranch: fallbackBranch
+      ? await readStoredBranchName(cwd, fallbackBranch, configContext)
+      : null,
     headSha: null,
     worktreeStatus: null,
     isUnbornFromSymbolicRef: false,

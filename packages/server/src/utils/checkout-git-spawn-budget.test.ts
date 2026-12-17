@@ -325,6 +325,20 @@ describe("Checkout Git spawn budgets", () => {
     });
     expect(ambiguousMetrics.commands.filter((c) => c.args[0] === "symbolic-ref")).toHaveLength(0);
 
+    // 2b. Branch literally named `refs/heads/main` must compare `refs/heads/refs/heads/main`, not `refs/heads/main`
+    git(repoDir, "checkout", "-b", "refs/heads/main", "main");
+    writeFileSync(join(repoDir, "literal-prefix.txt"), "lp1\n");
+    git(repoDir, "add", "literal-prefix.txt");
+    git(repoDir, "commit", "-m", "literal prefix branch commit");
+    const literalPrefixStatus = await getCheckoutStatus(repoDir, { paseoHome });
+    expect(literalPrefixStatus).toMatchObject({
+      isGit: true,
+      currentBranch: "refs/heads/main",
+      aheadBehind: { ahead: 1, behind: 0 },
+    });
+    git(repoDir, "checkout", "main");
+    git(repoDir, "branch", "-D", "refs/heads/main");
+
     // 3. Local upstream (`remote = .`), including when `status.aheadBehind=false` is configured
     git(repoDir, "checkout", "-b", "local-tracked", "--track", "refs/heads/main");
     git(repoDir, "config", "status.aheadBehind", "false");
