@@ -1,7 +1,11 @@
 import { useEffect, type RefObject } from "react";
 import type { View } from "react-native";
 import { isWeb } from "@/constants/platform";
-import { createHoverSafeZoneTracker, type RectLike } from "@/hooks/hover-safe-zone-tracker";
+import { useWindowExit } from "@/hooks/use-window-exit";
+import {
+  createHoverSafeZoneTracker,
+  type RectLike,
+} from "@/hooks/hover-safe-zone-tracker";
 
 interface UseHoverSafeZoneParams {
   enabled: boolean;
@@ -23,6 +27,8 @@ export function useHoverSafeZone({
   onEnterSafeZone,
   onLeaveSafeZone,
 }: UseHoverSafeZoneParams): void {
+  useWindowExit({ enabled: isWeb && enabled, onExit: onLeaveSafeZone });
+
   useEffect(() => {
     if (!isWeb || !enabled) return;
 
@@ -37,23 +43,9 @@ export function useHoverSafeZone({
       tracker.pointerMoved(event.clientX, event.clientY);
     }
 
-    function handlePointerOut(event: PointerEvent) {
-      if (event.relatedTarget === null) {
-        tracker.pointerLeftWindow();
-      }
-    }
-
-    function handleBlur() {
-      tracker.windowBlurred();
-    }
-
     document.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerout", handlePointerOut);
-    window.addEventListener("blur", handleBlur);
     return () => {
       document.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerout", handlePointerOut);
-      window.removeEventListener("blur", handleBlur);
     };
   }, [enabled, triggerRef, contentRef, onEnterSafeZone, onLeaveSafeZone]);
 }

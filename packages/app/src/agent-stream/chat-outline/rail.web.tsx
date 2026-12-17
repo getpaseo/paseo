@@ -19,6 +19,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
+import { useWindowExit } from "@/hooks/use-window-exit";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import {
   CHAT_OUTLINE_CAPPED_RAIL_HEIGHT,
@@ -71,9 +72,14 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
   const [hoveredTickIndex, setHoveredTickIndex] = useState<number | null>(null);
   const [focusedTickIndex, setFocusedTickIndex] = useState<number | null>(null);
   const [scrubRevision, setScrubRevision] = useState(0);
-  const [measuredListHeight, setMeasuredListHeight] = useState(CHAT_OUTLINE_LIST_HEIGHT);
+  const [measuredListHeight, setMeasuredListHeight] = useState(
+    CHAT_OUTLINE_LIST_HEIGHT
+  );
 
-  const activeSeq = useSyncExternalStore(activePrompt.subscribe, activePrompt.getActiveSeq);
+  const activeSeq = useSyncExternalStore(
+    activePrompt.subscribe,
+    activePrompt.getActiveSeq
+  );
   const prefersReducedMotion = useReducedMotion();
   const panelActive = useRetainedPanelActive();
   const isLong = isLongChatOutline(prompts.length);
@@ -129,7 +135,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
         schedule: (callback, delayMs) => window.setTimeout(callback, delayMs),
         cancel: (timerId) => window.clearTimeout(timerId),
       }),
-    [clearCloseTimer],
+    [clearCloseTimer]
   );
 
   const dismissShortOutline = useCallback(() => {
@@ -151,20 +157,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
 
   // A hidden pane and a blurred window fire no pointerleave, so the short rail would keep its
   // hovered tick and show the preview card again with nothing pointing at it.
-  useEffect(() => {
-    if (isLong) return;
-    const handlePointerOut = (event: PointerEvent) => {
-      if (event.relatedTarget === null) {
-        dismissShortOutline();
-      }
-    };
-    window.addEventListener("blur", dismissShortOutline);
-    window.addEventListener("pointerout", handlePointerOut);
-    return () => {
-      window.removeEventListener("blur", dismissShortOutline);
-      window.removeEventListener("pointerout", handlePointerOut);
-    };
-  }, [dismissShortOutline, isLong]);
+  useWindowExit({ enabled: !isLong, onExit: dismissShortOutline });
 
   useEffect(() => {
     if (isLong) {
@@ -178,7 +171,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
       clearCloseTimer();
       hoverIntent.dispose();
     },
-    [clearCloseTimer, hoverIntent],
+    [clearCloseTimer, hoverIntent]
   );
 
   useHoverSafeZone({
@@ -225,18 +218,24 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
         clearCloseTimer();
         if (isListOpenRef.current) return;
       }
-      hoverIntent.enter({ x: event.nativeEvent.clientX, y: event.nativeEvent.clientY });
+      hoverIntent.enter({
+        x: event.nativeEvent.clientX,
+        y: event.nativeEvent.clientY,
+      });
     },
-    [clearCloseTimer, hoverIntent, isLong],
+    [clearCloseTimer, hoverIntent, isLong]
   );
 
   const handlePointerMoveRail = useCallback(
     (event: RNPointerEvent) => {
       if (event.nativeEvent.pointerType === "touch") return;
       if (isLong && isListOpenRef.current) return;
-      hoverIntent.move({ x: event.nativeEvent.clientX, y: event.nativeEvent.clientY });
+      hoverIntent.move({
+        x: event.nativeEvent.clientX,
+        y: event.nativeEvent.clientY,
+      });
     },
-    [hoverIntent, isLong],
+    [hoverIntent, isLong]
   );
 
   const handlePointerLeaveRail = useCallback(() => {
@@ -264,7 +263,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
       }
       hoverIntent.pointAt(index);
     },
-    [clearCloseTimer, hoverIntent, isLong],
+    [clearCloseTimer, hoverIntent, isLong]
   );
 
   const handleFocusChange = useCallback((index: number, focused: boolean) => {
@@ -286,9 +285,11 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
         }
         return;
       }
-      setFocusedTickIndex((current) => (current === tickIndex ? null : current));
+      setFocusedTickIndex((current) =>
+        current === tickIndex ? null : current
+      );
     },
-    [clearCloseTimer],
+    [clearCloseTimer]
   );
 
   const handlePressShortTick = useCallback(
@@ -297,7 +298,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
       if (targetPrompt) onJumpToPrompt(targetPrompt.seq);
       handleFocusChange(slotIndex, false);
     },
-    [handleFocusChange, onJumpToPrompt, prompts],
+    [handleFocusChange, onJumpToPrompt, prompts]
   );
 
   const handlePressRangeTick = useCallback(
@@ -311,7 +312,10 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
         setScrubRevision((revision) => revision + 1);
         return;
       }
-      const representativeIndex = resolveTickRepresentativePromptIndex(tickIndex, prompts.length);
+      const representativeIndex = resolveTickRepresentativePromptIndex(
+        tickIndex,
+        prompts.length
+      );
       if (representativeIndex !== null) {
         const prompt = prompts[representativeIndex];
         if (prompt) onJumpToPrompt(prompt.seq);
@@ -319,7 +323,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
       hoverIntent.dispose();
       dismissLongOutline();
     },
-    [clearCloseTimer, dismissLongOutline, hoverIntent, onJumpToPrompt, prompts],
+    [clearCloseTimer, dismissLongOutline, hoverIntent, onJumpToPrompt, prompts]
   );
 
   const handlePointerEnterList = useCallback(() => {
@@ -343,7 +347,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
       hoverIntent.dispose();
       dismissLongOutline();
     },
-    [dismissLongOutline, hoverIntent, onJumpToPrompt],
+    [dismissLongOutline, hoverIntent, onJumpToPrompt]
   );
 
   const handleDismissList = useCallback(() => {
@@ -364,13 +368,14 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
     () =>
       isLong
         ? Array.from({ length: CHAT_OUTLINE_MAX_TICKS }, (_, tickIndex) =>
-            resolveChatOutlineTickRange(tickIndex, prompts.length),
+            resolveChatOutlineTickRange(tickIndex, prompts.length)
           )
         : [],
-    [isLong, prompts.length],
+    [isLong, prompts.length]
   );
 
-  const activePromptIndex = activeSeq === null ? -1 : (promptIndexBySeq.get(activeSeq) ?? -1);
+  const activePromptIndex =
+    activeSeq === null ? -1 : promptIndexBySeq.get(activeSeq) ?? -1;
   const activeTickIndex = isLong
     ? resolveActiveChatOutlineTick(activePromptIndex, prompts.length)
     : null;
@@ -378,7 +383,9 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
   const attentionIndex = hoveredIndex ?? focusedIndex;
   const attentionTickIndex = hoveredTickIndex ?? focusedTickIndex;
   const hoveredRange =
-    isLong && attentionTickIndex !== null ? (tickRanges[attentionTickIndex] ?? null) : null;
+    isLong && attentionTickIndex !== null
+      ? tickRanges[attentionTickIndex] ?? null
+      : null;
 
   const targetScrollTop = useMemo(() => {
     if (!isLong || !isListOpen || !isFollowing) return null;
@@ -412,7 +419,13 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
       promptCount: prompts.length,
       listHeight: measuredListHeight,
     });
-  }, [activePromptIndex, hoveredRange, isLong, measuredListHeight, prompts.length]);
+  }, [
+    activePromptIndex,
+    hoveredRange,
+    isLong,
+    measuredListHeight,
+    prompts.length,
+  ]);
 
   return (
     <>
@@ -431,8 +444,12 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
               const firstPreview = prompts[range.start]?.preview ?? "";
               const label =
                 range.end - range.start === 1
-                  ? `Prompt ${range.start + 1} of ${prompts.length}: ${firstPreview}`
-                  : `Prompts ${range.start + 1}–${range.end} of ${prompts.length}: ${firstPreview}`;
+                  ? `Prompt ${range.start + 1} of ${
+                      prompts.length
+                    }: ${firstPreview}`
+                  : `Prompts ${range.start + 1}–${range.end} of ${
+                      prompts.length
+                    }: ${firstPreview}`;
               return (
                 <ChatOutlineSlot
                   key={range.tickIndex}
@@ -445,7 +462,9 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
                   magnification={
                     prefersReducedMotion || attentionTickIndex === null
                       ? 0
-                      : promptTickMagnification(range.tickIndex - attentionTickIndex)
+                      : promptTickMagnification(
+                          range.tickIndex - attentionTickIndex
+                        )
                   }
                   onHover={handlePointerEnterTick}
                   onFocusChange={handleRangeTickFocusChange}
@@ -526,24 +545,35 @@ const ChatOutlineSlot = memo(function ChatOutlineSlot({
 }: ChatOutlineSlotProps) {
   const handlePress = useCallback(
     (event: GestureResponderEvent) => onPress(index, event),
-    [index, onPress],
+    [index, onPress]
   );
   const handlePointerEnter = useCallback(
     (event: RNPointerEvent) => onHover(index, event.nativeEvent.pointerType),
-    [index, onHover],
+    [index, onHover]
   );
-  const handleFocus = useCallback(() => onFocusChange(index, true), [index, onFocusChange]);
-  const handleBlur = useCallback(() => onFocusChange(index, false), [index, onFocusChange]);
+  const handleFocus = useCallback(
+    () => onFocusChange(index, true),
+    [index, onFocusChange]
+  );
+  const handleBlur = useCallback(
+    () => onFocusChange(index, false),
+    [index, onFocusChange]
+  );
 
   // The pill grows inside a slot that never moves, so magnification can never pull the hit
   // target out from under the pointer.
   const restingWidth = isActive ? ACTIVE_PILL_WIDTH : RESTING_PILL_WIDTH;
-  const pillWidth = restingWidth + magnification * (MAGNIFIED_PILL_WIDTH - restingWidth);
+  const pillWidth =
+    restingWidth + magnification * (MAGNIFIED_PILL_WIDTH - restingWidth);
   const pillHeight =
-    RESTING_PILL_HEIGHT + magnification * (MAGNIFIED_PILL_HEIGHT - RESTING_PILL_HEIGHT);
+    RESTING_PILL_HEIGHT +
+    magnification * (MAGNIFIED_PILL_HEIGHT - RESTING_PILL_HEIGHT);
 
   return (
-    <View style={fixedHeight ? styles.slotFixed : styles.slot} onPointerEnter={handlePointerEnter}>
+    <View
+      style={fixedHeight ? styles.slotFixed : styles.slot}
+      onPointerEnter={handlePointerEnter}
+    >
       <Pressable
         style={styles.target}
         onPress={handlePress}
