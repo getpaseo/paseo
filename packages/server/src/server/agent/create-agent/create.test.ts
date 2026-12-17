@@ -98,6 +98,55 @@ test("session create forwards clientMessageId to the initial prompt run options"
   );
 });
 
+test("session create logs the first prompt under the id it records when the client sent none", async () => {
+  const snapshot = {
+    id: "agent-1",
+    provider: "codex",
+    cwd: "/tmp/paseo-create-test",
+    runtimeInfo: null,
+  } as ManagedAgent;
+  const streamAgent = vi.fn(() => (async function* noop() {})());
+  const baseLogger = createTestLogger();
+  const childBindings: Array<Record<string, unknown>> = [];
+  const spyLogger = {
+    ...baseLogger,
+    child: (bindings: Record<string, unknown>) => {
+      childBindings.push(bindings);
+      return baseLogger.child(bindings);
+    },
+  } as typeof baseLogger;
+  const dependencies: Parameters<typeof createAgentCommand>[0] = {
+    agentManager: {
+      createAgent: vi.fn(async () => snapshot),
+      getAgent: vi.fn(() => snapshot),
+      tryRunOutOfBand: vi.fn(() => false),
+      hasInFlightRun: vi.fn(() => false),
+      reloadStalePluginSession: async () => {},
+      streamAgent,
+      waitForAgentRunStart: vi.fn(async () => undefined),
+    } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
+    agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
+    logger: spyLogger,
+    providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+  };
+
+  await createAgentCommand(dependencies, {
+    kind: "session",
+    config: { provider: "codex", cwd: "/tmp/paseo-create-test" },
+    workspaceId: "ws-create-test",
+    initialPrompt: "hello from create",
+    labels: {},
+    provisionalTitle: null,
+    firstAgentContext: { attachments: [] },
+  });
+
+  const recordedId = (
+    streamAgent.mock.calls[0] as unknown as [string, unknown, { clientMessageId: string }]
+  )[2].clientMessageId;
+  expect(recordedId).toEqual(expect.any(String));
+  expect(childBindings).toContainEqual({ clientMessageId: recordedId });
+});
+
 test("session create validates the requested mode against the provider's modes", async () => {
   const snapshot = {
     id: "agent-1",
@@ -472,4 +521,44 @@ test("session create with an internal config skips provider session persistence"
   );
   expect(createAgent.mock.calls[1]?.[0]).not.toHaveProperty("internal");
   expect(createAgent.mock.calls[1]?.[2]).not.toHaveProperty("persistSession");
+});
+
+test("session create records inline images on the first user message", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "create-agent-inline-image-test-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const agentManager = createRealAgentManager(storage);
+  const imageBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+  try {
+    const { snapshot } = await createAgentCommand(
+      {
+        agentManager,
+        agentStorage: storage,
+        logger,
+        paseoHome: workdir,
+        providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+      },
+      {
+        kind: "session",
+        config: { provider: "codex", cwd: workdir },
+        workspaceId: "ws-inline-image",
+        initialPrompt: "What is in this image?",
+        images: [{ data: imageBytes.toString("base64"), mimeType: "image/png" }],
+        labels: {},
+        provisionalTitle: null,
+        firstAgentContext: { attachments: [] },
+      },
+    );
+
+    await vi.waitFor(async () => {
+      const firstMessage = (await agentManager.getTimeline(snapshot.id)).find(
+        (item) => item.type === "user_message",
+      );
+      expect(firstMessage?.images).toMatchObject([
+        { fileName: "image.png", mimeType: "image/png" },
+      ]);
+    });
+  } finally {
+    await removeRealAgentManagerWorkdir({ agentManager, storage, workdir });
+  }
 });

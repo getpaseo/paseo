@@ -47,8 +47,9 @@ export function createGitMutationService(deps: {
   workspaceGitService: GitMutationGitSource;
   logger: pino.Logger;
   paseoHome?: string;
+  onGitMutation?: (cwd: string) => void;
 }): GitMutationService {
-  const { workspaceGitService, logger, paseoHome } = deps;
+  const { workspaceGitService, logger, paseoHome, onGitMutation } = deps;
   const runGit = paseoHome
     ? withManagedGitDiscoveryCeiling(runGitCommand, paseoHome)
     : runGitCommand;
@@ -89,6 +90,7 @@ export function createGitMutationService(deps: {
     reason: GitMutationRefreshReason,
     options?: { invalidateForge?: boolean },
   ): Promise<void> {
+    onGitMutation?.(cwd);
     if (options?.invalidateForge) {
       workspaceGitService.invalidateForge(cwd);
     }
