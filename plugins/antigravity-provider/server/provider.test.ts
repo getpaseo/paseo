@@ -5519,6 +5519,20 @@ describe("subagents", () => {
         config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
       });
       await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "retry-parent",
+        prompt: {
+          clientMessageId: "retry-turn-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+      const isRetryTurnCompleted = (event: ProviderEvent) =>
+        event.type === "session.turn" &&
+        event.sessionId === "retry-parent" &&
+        event.state === "completed";
+      await expect.poll(() => events.some(isRetryTurnCompleted)).toBe(true);
       await writeTranscriptLines(appDataDir, "agy-retry-1", [
         {
           step_index: 0,
@@ -5539,16 +5553,6 @@ describe("subagents", () => {
       await writeTranscriptLines(appDataDir, "retry-child", [
         { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Retry child reply" },
       ]);
-
-      await connection.send({
-        type: "session.prompt",
-        sessionId: "retry-parent",
-        prompt: {
-          clientMessageId: "retry-turn-1",
-          delivery: "auto",
-          input: { type: "message", content: [{ type: "text", text: "Go" }] },
-        },
-      });
       await expect
         .poll(() => events.find(sessionOpenedFor("retry-child")))
         .toMatchObject({ toolCallId: "call-ok" });
@@ -6631,6 +6635,225 @@ it("delivers post-load updates as live rows when initialize reports Antigravity 
           event.item.text.includes("saved history"),
       ),
     ).toBe(false);
+  } finally {
+    await connection.close();
+  }
+});
+
+it("rejects steer on active non-deferred turn, accepts steer while deferred, and completes cleanly after deferred expiry", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    let promptCount = 0;
+    let releaseFirst = null;
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      if (method === "initialize") {
+        send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+      } else if (method === "session/new") {
+        send({
+          id,
+          result: {
+            sessionId: "agy-steer-test",
+            configOptions: [
+              {
+                id: "mode",
+                name: "Mode",
+                category: "mode",
+                type: "select",
+                currentValue: "default",
+                options: [{ value: "default", name: "Default" }],
+              },
+            ],
+          },
+        });
+        send({
+          method: "session/update",
+          params: {
+            sessionId: "agy-steer-test",
+            update: { sessionUpdate: "available_commands_update", availableCommands: [] },
+          },
+        });
+      } else if (method === "session/set_config_option") {
+        send({ id, result: { configOptions: [] } });
+      } else if (method === "session/cancel") {
+        if (releaseFirst) {
+          const release = releaseFirst;
+          releaseFirst = null;
+          release();
+        }
+      } else if (method === "session/prompt") {
+        promptCount += 1;
+        if (promptCount === 1) {
+          releaseFirst = () => send({ id, result: { stopReason: "cancelled" } });
+        } else if (promptCount === 2) {
+          send({
+            method: "session/update",
+            params: {
+              sessionId: "agy-steer-test",
+              update: {
+                sessionUpdate: "tool_call",
+                toolCallId: "bg-agy-1",
+                name: "run_command",
+                title: "Background job",
+                status: "in_progress",
+                rawInput: { CommandLine: "sleep 1" },
+              },
+            },
+          });
+          send({ id, result: { stopReason: "end_turn" } });
+          // Emit a post-end_turn update on the same FIFO stream so the test observes
+          // deferred state deterministically without a fixed sleep.
+          send({
+            method: "session/update",
+            params: {
+              sessionId: "agy-steer-test",
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Waiting on deferred job" },
+              },
+            },
+          });
+        } else if (promptCount === 3) {
+          send({ id, result: { stopReason: "end_turn" } });
+          setTimeout(() => {
+            send({
+              method: "session/update",
+              params: {
+                sessionId: "agy-steer-test",
+                update: {
+                  sessionUpdate: "tool_call_update",
+                  toolCallId: "bg-agy-1",
+                  status: "completed",
+                },
+              },
+            });
+            send({
+              method: "session/update",
+              params: {
+                sessionId: "agy-steer-test",
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "Deferred steer done." },
+                },
+              },
+            });
+            send({
+              method: "session/update",
+              params: {
+                sessionId: "agy-steer-test",
+                update: { sessionUpdate: "usage_update", used: 50, size: 1000 },
+              },
+            });
+          }, 30);
+        } else {
+          send({ id, result: { stopReason: "end_turn" } });
+        }
+      } else if (method === "session/close") {
+        send({ id, result: {} });
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message", "prompt.steer"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "s-agy-steer",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect
+      .poll(() => events.find((e) => e.type === "session.ready"), { timeout: 3_000 })
+      .toBeDefined();
+
+    // 1. Active non-deferred turn: prompt.steer fails cleanly so AgentManager falls back to replace.
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "s-agy-steer",
+      prompt: {
+        clientMessageId: "m1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "first" }] },
+      },
+    });
+    await expect
+      .poll(() => events.find((e) => e.type === "session.turn" && e.state === "started"))
+      .toBeDefined();
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "s-agy-steer",
+      prompt: {
+        clientMessageId: "m-steer-fail",
+        delivery: "steer",
+        input: { type: "message", content: [{ type: "text", text: "steer active" }] },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find(
+          (e) => e.type === "session.prompt_result" && e.clientMessageId === "m-steer-fail",
+        ),
+      )
+      .toMatchObject({ result: { type: "failed" } });
+
+    // Cancel T1 and start T2 which enters deferred state on running bg-agy-1.
+    await connection.send({
+      type: "session.interrupt",
+      requestId: "interrupt-1",
+      sessionId: "s-agy-steer",
+    });
+    await expect
+      .poll(() => events.find((e) => e.type === "session.turn" && e.state === "canceled"))
+      .toBeDefined();
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "s-agy-steer",
+      prompt: {
+        clientMessageId: "m2",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "second" }] },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find(
+          (e) =>
+            e.type === "timeline.item" &&
+            e.item.type === "assistant_message" &&
+            e.item.text === "Waiting on deferred job",
+        ),
+      )
+      .toBeDefined();
+
+    // 2. While deferred on bg-agy-1, steer succeeds inside the same turn and completes bg-agy-1.
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "s-agy-steer",
+      prompt: {
+        clientMessageId: "m3",
+        delivery: "steer",
+        input: { type: "message", content: [{ type: "text", text: "steer deferred" }] },
+      },
+    });
+    await expect
+      .poll(() =>
+        events.find((e) => e.type === "session.prompt_result" && e.clientMessageId === "m3"),
+      )
+      .toMatchObject({ result: { type: "steer" } });
+
+    // 3. After deferred tool completes and settles, turn completes cleanly.
+    await expect
+      .poll(() => events.find((e) => e.type === "session.turn" && e.state === "completed"), {
+        timeout: 3_000,
+      })
+      .toBeDefined();
   } finally {
     await connection.close();
   }

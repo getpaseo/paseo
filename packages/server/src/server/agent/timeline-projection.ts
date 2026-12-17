@@ -272,9 +272,8 @@ function mergeReasoningChunks(entries: readonly WorkingEntry[]): WorkingEntry[] 
 /**
  * The index of the row in `rows` that `entry` continues, or null when `entry` starts a new
  * row. A chunk continues the assistant message right before it. A chunk that carries a
- * provider message id also continues its message across user rows recorded mid-stream, as
- * a steer is, and across notification/plugin rows that land between chunks. Any other row in
- * between, such as a tool call, keeps the provider's order.
+ * provider message id also continues its message across notification/plugin rows that land
+ * between chunks, but never crosses a user_message or tool_call boundary.
  */
 function assistantContinuationIndex(
   rows: readonly WorkingEntry[],
@@ -283,20 +282,19 @@ function assistantContinuationIndex(
   if (entry.item.type !== "assistant_message") return null;
   let index = rows.length - 1;
   let coveredThrough = rows[index]?.seqEnd ?? Number.NEGATIVE_INFINITY;
-  let skipsNonUserRow = false;
   while (index >= 0 && isAssistantStreamInterruption(rows[index].item)) {
-    if (rows[index].item.type !== "user_message") skipsNonUserRow = true;
     index -= 1;
     coveredThrough = Math.max(coveredThrough, rows[index]?.seqEnd ?? coveredThrough);
   }
   const previous = rows[index];
   if (!previous || !continuesAssistantMessage(previous, entry)) return null;
   const skipsRow = index < rows.length - 1;
-  if (skipsRow && entry.item.messageId === undefined) return null;
   // A notice can interrupt a stream, but only the same provider message can join across it.
   if (
-    skipsNonUserRow &&
-    (previous.item.type !== "assistant_message" || previous.item.messageId !== entry.item.messageId)
+    skipsRow &&
+    (entry.item.messageId === undefined ||
+      previous.item.type !== "assistant_message" ||
+      previous.item.messageId !== entry.item.messageId)
   ) {
     return null;
   }
@@ -304,7 +302,7 @@ function assistantContinuationIndex(
 }
 
 function isAssistantStreamInterruption(item: AgentTimelineItem): boolean {
-  return item.type === "user_message" || item.type === "notification" || item.type === "plugin";
+  return item.type === "notification" || item.type === "plugin";
 }
 
 export function mergeAssistantEntries(
