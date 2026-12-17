@@ -307,6 +307,13 @@ async function startTargetPage() {
             <h1>Upload fixture</h1>
             <label for="file-upload">File upload</label>
             <input id="file-upload" type="file" />
+            <button>Browse files</button>
+            <input type="file" hidden aria-label="Direct upload" />
+            <div hidden>
+              <input id="attachment" type="file" aria-label="Attachment" />
+              <input type="file" disabled aria-label="Disabled upload" />
+              <button>Hidden action</button>
+            </div>
           </body>
         </html>`);
       return;
@@ -627,6 +634,28 @@ async function verifyLocalUploadContainment({ client, targetUrl, workspaceDir, r
       timeoutMs: 15_000,
     });
     const snapshot = await callBrowserTool(client, "browser_snapshot", { browserId });
+    const attachment = snapshot.snapshot.match(/"Attachment"[^\n]*ref=(@e\d+)/);
+    assert(attachment, `Missing attachment ref:\n${snapshot.snapshot}`);
+    assert(
+      /"Direct upload" \[type=file hidden ref=@e\d+/.test(snapshot.snapshot),
+      "Missing hidden input ref",
+    );
+    assert(!/Disabled upload|Hidden action/.test(snapshot.snapshot), "Unexpected hidden controls");
+    assert(
+      snapshot.snapshot.match(/"File upload"[^\n]*ref=/g)?.length === 1,
+      "Duplicate visible input",
+    );
+    await callBrowserTool(client, "browser_upload", {
+      browserId,
+      ref: attachment[1],
+      filePaths: ["allowed-upload.txt"],
+    });
+    const attached = await callBrowserTool(client, "browser_evaluate", {
+      browserId,
+      function: "async () => document.getElementById('attachment').files[0]?.text()",
+    });
+    assert(JSON.parse(attached.resultJson) === "workspace-upload-ok", "Missing attachment bytes");
+
     const refMatch = snapshot.snapshot.match(/File upload"[^\n]*ref=(@e\d+)/);
     assert(
       refMatch,
