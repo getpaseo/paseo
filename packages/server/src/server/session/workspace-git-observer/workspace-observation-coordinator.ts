@@ -171,7 +171,10 @@ export function createWorkspaceObservationCoordinator(
   let reconcilePending = false;
   let disposed = false;
 
-  function scheduleNextTransientRetryTimer(): void {
+  function scheduleNextTransientRetryTimer(options?: {
+    nowMs?: number;
+    futureOnly?: boolean;
+  }): void {
     if (transientRetryTimer !== null) {
       clearTimeout(transientRetryTimer);
       transientRetryTimer = null;
@@ -179,9 +182,14 @@ export function createWorkspaceObservationCoordinator(
     if (disposed || !hasObservationInterest() || transientForgeFailureByCwd.size === 0) {
       return;
     }
+    const nowMs = options?.nowMs ?? now();
+    const futureOnly = options?.futureOnly === true;
     let earliestRetryAtMs: number | null = null;
     for (const entry of transientForgeFailureByCwd.values()) {
       if (entry.retryAtMs === null) {
+        continue;
+      }
+      if (futureOnly && entry.retryAtMs <= nowMs) {
         continue;
       }
       if (earliestRetryAtMs === null || entry.retryAtMs < earliestRetryAtMs) {
@@ -191,7 +199,7 @@ export function createWorkspaceObservationCoordinator(
     if (earliestRetryAtMs === null) {
       return;
     }
-    const delayMs = Math.max(0, earliestRetryAtMs - now());
+    const delayMs = Math.max(0, earliestRetryAtMs - nowMs);
     transientRetryTimer = setTimeout(() => {
       transientRetryTimer = null;
       scheduleReconcile({ immediate: true });
@@ -257,11 +265,15 @@ export function createWorkspaceObservationCoordinator(
       if (disposed || !hasObservationInterest()) {
         return;
       }
-      const nextOpenPr = hasOpenPullRequest(snapshot);
-      const wasObservingForge = deps.observer.isObservingForgeCwd(cwd);
-      if (nextOpenPr !== wasObservingForge) {
-        lastOpenPrByCwd.set(cwd, nextOpenPr);
-        scheduleReconcile({ immediate: true });
+      // Only update open-PR polling decisions from an authoritative Forge result; a transient
+      // `forge.error` must never tear down active Forge polling for a previously open PR.
+      if (hydrated) {
+        const nextOpenPr = hasOpenPullRequest(snapshot);
+        const wasObservingForge = deps.observer.isObservingForgeCwd(cwd);
+        if (nextOpenPr !== wasObservingForge) {
+          lastOpenPrByCwd.set(cwd, nextOpenPr);
+          scheduleReconcile({ immediate: true });
+        }
       }
     },
     onError: (cwd, error) => {
@@ -269,7 +281,9 @@ export function createWorkspaceObservationCoordinator(
         return;
       }
       pendingForcedRefreshCwds.delete(cwd);
+      transientForgeFailureByCwd.delete(cwd);
       failedNonRetryableOneShotCwds.add(cwd);
+      scheduleNextTransientRetryTimer();
       deps.logger.warn({ err: error, cwd }, "Failed to run one-shot workspace git refresh");
     },
   });
@@ -392,7 +406,9 @@ export function createWorkspaceObservationCoordinator(
       if (hydrated) {
         clearCwdRetryTracking(resolvedCwd);
       }
-      candidate.hasOpenPullRequest = hasOpenPullRequest(runtimeSnapshot);
+      candidate.hasOpenPullRequest =
+        hasOpenPullRequest(runtimeSnapshot) ||
+        (!hydrated && lastOpenPrByCwd.get(resolvedCwd) === true);
       candidate.hasHydratedSnapshot =
         hydrated || isSuppressedFromAmbientHydration(resolvedCwd, nowMs);
       candidate.needsForcedRefresh = pendingForcedRefreshCwds.has(resolvedCwd);
@@ -609,6 +625,7 @@ export function createWorkspaceObservationCoordinator(
       );
       refreshQueue.sync(oneShotCwds);
       emitSharedHydratedSnapshots(candidates, new Set([...nextLiveGitCwds, ...oneShotCwds]));
+      scheduleNextTransientRetryTimer({ nowMs, futureOnly: true });
     } else {
       refreshQueue.clear();
     }

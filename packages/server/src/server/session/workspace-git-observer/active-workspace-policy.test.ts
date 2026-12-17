@@ -49,6 +49,13 @@ interface TestSnapshotOverrides {
 }
 
 function makeSnapshot(overrides?: TestSnapshotOverrides): WorkspaceGitRuntimeSnapshot {
+  const currentBranch =
+    overrides && "currentBranch" in overrides ? (overrides.currentBranch ?? null) : "feature";
+  const remoteUrl =
+    overrides && "remoteUrl" in overrides
+      ? (overrides.remoteUrl ?? null)
+      : "https://github.com/acme/repo.git";
+
   return {
     cwd: resolve("/repo/worktrees/ws"),
     git: {
@@ -56,12 +63,8 @@ function makeSnapshot(overrides?: TestSnapshotOverrides): WorkspaceGitRuntimeSna
       repoRoot: resolve("/repo/worktrees/ws"),
       mainRepoRoot: null,
       worktreeRelativeCwd: null,
-      currentBranch:
-        overrides && "currentBranch" in overrides ? (overrides.currentBranch ?? null) : "feature",
-      remoteUrl:
-        overrides && "remoteUrl" in overrides
-          ? (overrides.remoteUrl ?? null)
-          : "https://github.com/acme/repo.git",
+      currentBranch,
+      remoteUrl,
       isPaseoOwnedWorktree: true,
       isDirty: false,
       baseRef: "main",

@@ -103,7 +103,7 @@ function createDeferred<T>() {
   return { promise, resolve: resolvePromise, reject: rejectPromise };
 }
 
-function createHarness(options?: {
+interface CoordinatorHarnessOptions {
   descriptors?: WorkspaceDescriptorPayload[];
   targets?: WorkspaceObservationTarget[];
   statusByWorkspaceId?: Map<string, WorkspaceObservationStatusSnapshot>;
@@ -119,7 +119,9 @@ function createHarness(options?: {
     cwd: string,
     options?: { force?: boolean },
   ) => Promise<WorkspaceGitRuntimeSnapshot>;
-}) {
+}
+
+function createHarness(options?: CoordinatorHarnessOptions) {
   const registered: string[] = [];
   const unsubscribed: string[] = [];
   const forgeRegistered: string[] = [];
@@ -956,6 +958,136 @@ describe("createWorkspaceObservationCoordinator", () => {
       expect(solo.coordinator.isObservingForgeCwd(flakyCwd)).toBe(true);
     } finally {
       solo.coordinator.dispose();
+    }
+  });
+
+  test("transient timeout during live-watch exit flush does not tear down active Mode 2 Forge polling for a known open PR", async () => {
+    const openPrCwd = resolve("/repo/exit-flush-timeout");
+    const openPrSnapshot = makeSnapshot(openPrCwd, {
+      forge: {
+        pullRequest: {
+          number: 501,
+          url: "https://github.com/acme/repo/pull/501",
+          title: "Still open PR",
+          state: "open",
+          baseRefName: "main",
+          headRefName: "feature-open",
+          isMerged: false,
+          checksStatus: "pending",
+          checks: [{ name: "ci", status: "pending" }],
+        },
+      },
+    });
+    const erroredSnapshot = makeSnapshot(openPrCwd, {
+      forge: {
+        authState: "authenticated",
+        pullRequest: null,
+        error: { message: "gh api timeout" },
+      },
+    });
+
+    const h = createHarness({
+      descriptors: [makeDescriptor("ws-open", openPrCwd)],
+      statusByWorkspaceId: new Map<string, WorkspaceObservationStatusSnapshot>([
+        [
+          "ws-open",
+          {
+            status: "running",
+            hasRunningActivity: true,
+            activityAt: isoAt(NOW_MS),
+            updatedAt: isoAt(NOW_MS),
+            lastUserMessageAt: isoAt(NOW_MS),
+          },
+        ],
+      ]),
+      refreshWorkspaceSnapshot: async () => erroredSnapshot,
+    });
+
+    try {
+      await h.coordinator.reconcileNow();
+      h.emitLiveSnapshot(openPrCwd, openPrSnapshot);
+
+      // Agent stops -> downgrades to Mode 2 Forge polling and runs forced exit flush, which times out.
+      h.statusByWorkspaceId.set("ws-open", {
+        status: "attention",
+        hasRunningActivity: false,
+        activityAt: isoAt(NOW_MS),
+        updatedAt: isoAt(NOW_MS),
+        lastUserMessageAt: isoAt(NOW_MS),
+      });
+      await h.coordinator.reconcileNow();
+      await vi.waitFor(() => expect(h.refreshCalls).toHaveLength(1));
+
+      // Mode 2 Forge polling MUST remain active despite the transient timeout.
+      expect(h.coordinator.isObservingGitCwd(openPrCwd)).toBe(false);
+      expect(h.coordinator.isObservingForgeCwd(openPrCwd)).toBe(true);
+      expect(h.forgeUnsubscribed).toEqual([]);
+
+      await h.coordinator.reconcileNow();
+      expect(h.coordinator.isObservingForgeCwd(openPrCwd)).toBe(true);
+    } finally {
+      h.coordinator.dispose();
+    }
+  });
+
+  test("staggered transient retries still fire the second workspace when the earlier retry throws in onError", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW_MS);
+
+    const cwdA = resolve("/repo/stagger-a");
+    const cwdB = resolve("/repo/stagger-b");
+    const erroredA = makeSnapshot(cwdA, {
+      forge: { authState: "authenticated", pullRequest: null, error: { message: "timeout a" } },
+    });
+    const erroredB = makeSnapshot(cwdB, {
+      forge: { authState: "authenticated", pullRequest: null, error: { message: "timeout b" } },
+    });
+    const okB = makeSnapshot(cwdB);
+    const deferredB = createDeferred<WorkspaceGitRuntimeSnapshot>();
+
+    let callsA = 0;
+    let callsB = 0;
+    const h = createHarness({
+      transientRetryDelaysMs: [30_000, 120_000],
+      descriptors: [
+        makeDescriptor("ws-a", cwdA, { updatedAt: isoAt(NOW_MS - HOUR_MS) }),
+        makeDescriptor("ws-b", cwdB, { updatedAt: isoAt(NOW_MS - 2 * HOUR_MS) }),
+      ],
+      refreshWorkspaceSnapshot: async (cwd) => {
+        if (cwd === cwdA) {
+          callsA += 1;
+          if (callsA === 1) return erroredA;
+          throw new Error("git directory removed");
+        }
+        callsB += 1;
+        if (callsB === 1) return deferredB.promise;
+        return okB;
+      },
+    });
+
+    try {
+      await h.coordinator.reconcileNow();
+      await vi.advanceTimersByTimeAsync(10);
+      // A fails at t=0 (retryAt = t+30s). Resolve B 10s later so B's retryAt = t+40s.
+      await vi.advanceTimersByTimeAsync(10_000);
+      deferredB.resolve(erroredB);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(callsA).toBe(1);
+      expect(callsB).toBe(1);
+
+      // Advance 20s to t+30s: A retries and throws in onError; B's t+40s timer must stay armed!
+      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(callsA).toBe(2);
+      expect(callsB).toBe(1);
+
+      // Advance 10s to t+40s: B retries and recovers cleanly.
+      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(callsB).toBe(2);
+      expect(h.runtimeStore.get(cwdB)?.forge.error).toBeNull();
+    } finally {
+      h.coordinator.dispose();
     }
   });
 });

@@ -1387,12 +1387,19 @@ export class Session {
       },
       getRuntimeSnapshot: (cwd) => this.workspaceRuntimeStore.get(cwd),
       refreshWorkspaceSnapshot: (cwd, refreshOptions) =>
-        this.workspaceGitService.getSnapshot(cwd, {
-          includeForge: true,
-          ...(refreshOptions?.force ? { force: true } : {}),
-          priority: "background",
-          reason: refreshOptions?.force ? "live-watch-exit-hydration" : "ambient-hydration",
-        }),
+        refreshOptions?.force
+          ? this.workspaceGitService.getSnapshot(cwd, {
+              includeForge: true,
+              force: true,
+              afterInFlight: true,
+              priority: "background",
+              reason: "live-watch-exit-hydration",
+            })
+          : this.workspaceGitService.getSnapshot(cwd, {
+              includeForge: true,
+              priority: "background",
+              reason: "ambient-hydration",
+            }),
       onOneShotSnapshot: async (cwd) => {
         await this.emitWorkspaceUpdateForCwd(cwd);
       },

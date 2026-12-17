@@ -2988,4 +2988,56 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     await timeoutService.dispose();
     await service.dispose();
   });
+
+  test("Forge-only target revalidates local Git on non-forced getSnapshot after an external branch change", async () => {
+    let activeBranch = "feature-a";
+    let nowMs = Date.parse("2026-04-12T00:00:00.000Z");
+    const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) =>
+      createCheckoutFacts(cwd, { currentBranch: activeBranch }),
+    );
+    const getCheckoutStatus = vi.fn(async (cwd: string) =>
+      createCheckoutStatus(cwd, { currentBranch: activeBranch }),
+    );
+    const getPullRequestStatus = vi.fn(async () =>
+      createPullRequestStatusResult({
+        status: {
+          ...createPullRequestStatusResult().status!,
+          headRefName: activeBranch,
+        },
+      }),
+    );
+    const service = createService({
+      getCheckoutSnapshotFacts,
+      getCheckoutStatus,
+      getPullRequestStatus,
+      now: () => new Date(nowMs),
+    });
+
+    const forgeSub = service.observeForge({ cwd: REPO_CWD }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    await flushPromises();
+    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
+
+    // Simulate an external branch switch while the target is Forge-only (no filesystem watchers).
+    activeBranch = "feature-b";
+    nowMs += 10_000;
+    const staleWhileRevalidate = await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      reason: "checkout-pr-status",
+    });
+    expect(staleWhileRevalidate.git.currentBranch).toBe("feature-a");
+
+    // Background revalidation picks up the new branch from disk.
+    await vi.advanceTimersByTimeAsync(0);
+    await flushPromises();
+    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+    const updated = await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      reason: "checkout-pr-status",
+    });
+    expect(updated.git.currentBranch).toBe("feature-b");
+
+    forgeSub.unsubscribe();
+    await service.dispose();
+  });
 });
