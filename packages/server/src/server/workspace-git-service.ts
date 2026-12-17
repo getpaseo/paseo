@@ -5949,8 +5949,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
     if (target.forgeListeners.size > 0) {
       // Downgrading from full live watch to Forge-only polling releases filesystem watchers
-      // immediately while keeping the batched Forge PR poll uninterrupted.
+      // immediately while keeping the batched Forge PR poll (or missing-folder probe) alive.
       this.stopFilesystemObservation(target);
+      if (target.folderMissing) {
+        this.scheduleMissingFolderProbe(target);
+      }
       return;
     }
 
@@ -6139,10 +6142,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.debounceTimer = null;
     }
     target.pendingDebounceRequest = null;
-    if (
-      target.observationReensureTimer &&
-      (target.closed || !target.folderMissing || !this.hasAnyWorkspaceListeners(target))
-    ) {
+    if (target.observationReensureTimer) {
       clearTimeout(target.observationReensureTimer);
       target.observationReensureTimer = null;
     }
