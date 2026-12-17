@@ -28,6 +28,7 @@ import {
   normalizeForgeSearchKinds,
   isOnDefaultBranch,
   parseOptionalTime,
+  resolveForgeRemoteUrl,
 } from "./forge-service.js";
 import type {
   CheckDetails,
@@ -1516,16 +1517,24 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
   async function loadCurrentPullRequestStatus(
     input: CurrentPullRequestLookup & ForgeReadOptions,
   ): Promise<CurrentPullRequestStatus | null> {
-    const remoteUrl = input.remoteUrl !== undefined ? input.remoteUrl : input.pollRemoteUrl;
-    const location = remoteUrl ? parseGitRemoteLocation(remoteUrl) : null;
+    const providedRemoteUrl = resolveForgeRemoteUrl(input);
+    const location = providedRemoteUrl ? parseGitRemoteLocation(providedRemoteUrl) : null;
     const statusRead = {
       cwd: input.cwd,
       statusHost: location?.host,
-      statusRepositoryKey: location
-        ? JSON.stringify([location.host, location.port, location.path])
-        : undefined,
+      // Forced refreshes must bypass the 15 s shared poll cache so merge
+      // validation and post-merge refreshes never observe stale PR state.
+      statusRepositoryKey:
+        location && !input.force
+          ? JSON.stringify([location.host, location.port, location.path])
+          : undefined,
     };
-    const match = await findCurrentPullRequestForHeadRef(input, location, statusRead);
+    const match = await findCurrentPullRequestForHeadRef(
+      input,
+      location,
+      statusRead,
+      providedRemoteUrl,
+    );
     if (!match) {
       return null;
     }
@@ -1533,12 +1542,12 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     return loadCurrentPullRequestChecks(match, status, statusRead);
   }
 
-  async function resolveCurrentRepoIdentity(
-    cwd: string,
-    providedRemoteUrl?: string | null,
-  ): Promise<{ owner: string; name: string } | null> {
+  async function resolveCurrentRepoIdentity(input: {
+    cwd: string;
+    remoteUrl?: string | null;
+  }): Promise<{ owner: string; name: string } | null> {
     const remoteUrl =
-      providedRemoteUrl !== undefined ? providedRemoteUrl : await resolveRemoteUrl(cwd);
+      input.remoteUrl !== undefined ? input.remoteUrl : await resolveRemoteUrl(input.cwd);
     if (!remoteUrl) {
       return null;
     }
@@ -1564,14 +1573,15 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     input: CurrentPullRequestLookup & ForgeReadOptions,
     location?: ReturnType<typeof parseGitRemoteLocation>,
     statusRead: TeaStatusReadOptions = { cwd: input.cwd },
+    providedRemoteUrl?: string | null,
   ): Promise<GiteaPrListItem | null> {
     let repoIdentity: { owner: string; name: string } | null;
     if (location) {
       repoIdentity = parseGitHubRemoteIdentity(location.path);
-    } else if (input.remoteUrl === null) {
+    } else if (providedRemoteUrl !== undefined) {
       repoIdentity = null;
     } else {
-      repoIdentity = await resolveCurrentRepoIdentity(input.cwd);
+      repoIdentity = await resolveCurrentRepoIdentity({ cwd: input.cwd });
     }
     const repoPath = repositoryApiPath(repoIdentity);
     const expectedHeadOwner = repoIdentity?.owner ?? null;
@@ -1990,7 +2000,10 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     },
 
     async getReferenceRepository(input): Promise<string | null> {
-      const repo = await resolveCurrentRepoIdentity(input.cwd, input.remoteUrl);
+      const repo = await resolveCurrentRepoIdentity({
+        cwd: input.cwd,
+        remoteUrl: input.remoteUrl,
+      });
       if (!repo) {
         return null;
       }

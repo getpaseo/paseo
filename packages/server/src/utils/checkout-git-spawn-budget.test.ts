@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pino from "pino";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFileObserver } from "../server/file-observer/index.js";
 import { WorkspaceGitServiceImpl } from "../server/workspace-git-service.js";
 import { createGitHubService } from "../services/github-service.js";
@@ -47,6 +47,127 @@ function initTrackedRepo(tempDir: string, name = "repo"): { repoDir: string; rem
   git(repoDir, "remote", "add", "origin", remoteDir);
   git(repoDir, "push", "-u", "origin", "main");
   return { repoDir, remoteDir };
+}
+
+function initGitHubRepo(input: {
+  tempDir: string;
+  name: string;
+  branch: string;
+  remoteUrl: string;
+}): { repoDir: string; headSha: string } {
+  const repoDir = join(input.tempDir, input.name);
+  mkdirSync(repoDir, { recursive: true });
+  git(repoDir, "init", "-b", "main");
+  git(repoDir, "config", "user.email", "test@test.com");
+  git(repoDir, "config", "user.name", "Test");
+  writeFileSync(join(repoDir, "README.md"), "initial\n");
+  git(repoDir, "add", ".");
+  git(repoDir, "commit", "-m", "initial");
+  git(repoDir, "checkout", "-b", input.branch);
+  writeFileSync(join(repoDir, "feature.txt"), "change\n");
+  git(repoDir, "add", ".");
+  git(repoDir, "commit", "-m", "feature commit");
+  git(repoDir, "remote", "add", "origin", input.remoteUrl);
+  return { repoDir, headSha: git(repoDir, "rev-parse", "HEAD").trim() };
+}
+
+function createFakeGitHubRunner(input: {
+  owner: string;
+  name: string;
+  prNumber: number;
+  branch: string;
+  headSha: string;
+}) {
+  const calls: string[][] = [];
+  let resolveReferenceLookup!: () => void;
+  const referenceLookupDone = new Promise<void>((resolve) => {
+    resolveReferenceLookup = resolve;
+  });
+
+  const runner = async (args: string[]) => {
+    calls.push(args);
+    const command = `${args[0] ?? ""} ${args[1] ?? ""}`.trim();
+    if (command === "auth status") {
+      return { stdout: "Logged in to github.com", stderr: "" };
+    }
+    if (command === "repo view") {
+      resolveReferenceLookup();
+      return {
+        stdout: JSON.stringify({
+          owner: { login: input.owner },
+          name: input.name,
+          parent: null,
+          defaultBranchRef: { name: "main" },
+        }),
+        stderr: "",
+      };
+    }
+    if (command === "pr view") {
+      return {
+        stdout: JSON.stringify({
+          number: input.prNumber,
+          url: `https://github.com/${input.owner}/${input.name}/pull/${input.prNumber}`,
+          title: `Merged PR #${input.prNumber}`,
+          state: "MERGED",
+          baseRefName: "main",
+          headRefName: input.branch,
+          headRefOid: input.headSha,
+          headRepositoryOwner: { login: input.owner },
+          mergedAt: "2026-01-01T00:00:00Z",
+          isDraft: false,
+          mergeable: "UNKNOWN",
+          reviewDecision: null,
+          statusCheckRollup: [],
+        }),
+        stderr: "",
+      };
+    }
+    if (command === "pr list") {
+      return { stdout: "[]", stderr: "" };
+    }
+    if (args[0] === "api") {
+      return {
+        stdout: JSON.stringify({ data: { repository: { pullRequest: null } } }),
+        stderr: "",
+      };
+    }
+    return { stdout: "{}", stderr: "" };
+  };
+
+  return { calls, runner, referenceLookupDone };
+}
+
+function registerAndAwaitGitSnapshot(
+  service: WorkspaceGitServiceImpl,
+  cwd: string,
+  cleanups: Array<() => Promise<void> | void>,
+): Promise<void> {
+  return new Promise<void>((resolveSnapshot) => {
+    const subscription = service.registerWorkspace({ cwd }, (snapshot) => {
+      if (snapshot.git.isGit) {
+        resolveSnapshot();
+      }
+    });
+    cleanups.push(() => subscription.unsubscribe());
+  });
+}
+
+async function waitForObservationReady(
+  service: WorkspaceGitServiceImpl,
+  expectedWatchTargetCount: number,
+): Promise<void> {
+  await vi.waitFor(
+    () => {
+      const metrics = service.getMetrics();
+      expect(metrics.workingTreeWatchTargetCount).toBeGreaterThanOrEqual(expectedWatchTargetCount);
+      expect(metrics.workspaceObservationSetupInFlightCount).toBe(0);
+      expect(metrics.workingTreeWatchSetupInFlightCount).toBe(0);
+      expect(metrics.workspaceRefreshInFlightCount).toBe(0);
+      expect(metrics.workspaceRefreshQueuedCount).toBe(0);
+      expect(metrics.fetchInFlightCount).toBe(0);
+    },
+    { timeout: 10_000, interval: 10 },
+  );
 }
 
 describe("withManagedGitDiscoveryCeiling", () => {
@@ -440,73 +561,23 @@ describe("Checkout Git spawn budgets", () => {
   });
 
   it("passes remoteUrl from WorkspaceGitService into GitHubService with 0 git config remote.origin.url spawns", async () => {
-    const repoDir = join(tempDir, "github-passthrough-repo");
-    mkdirSync(repoDir, { recursive: true });
-    git(repoDir, "init", "-b", "main");
-    git(repoDir, "config", "user.email", "test@test.com");
-    git(repoDir, "config", "user.name", "Test");
-    writeFileSync(join(repoDir, "README.md"), "initial\n");
-    git(repoDir, "add", ".");
-    git(repoDir, "commit", "-m", "initial");
-    git(repoDir, "checkout", "-b", "feature/merged-pr");
-    writeFileSync(join(repoDir, "feature.txt"), "change\n");
-    git(repoDir, "add", ".");
-    git(repoDir, "commit", "-m", "feature commit");
-    git(repoDir, "remote", "add", "origin", "https://github.com/acme/widgets.git");
-
-    const headSha = git(repoDir, "rev-parse", "HEAD").trim();
-    const ghCalls: string[][] = [];
+    const { repoDir, headSha } = initGitHubRepo({
+      tempDir,
+      name: "github-passthrough-repo",
+      branch: "feature/merged-pr",
+      remoteUrl: "https://github.com/acme/widgets.git",
+    });
+    const fakeGh = createFakeGitHubRunner({
+      owner: "acme",
+      name: "widgets",
+      prNumber: 42,
+      branch: "feature/merged-pr",
+      headSha,
+    });
     const githubService = createGitHubService({
       resolveGhPath: async () => "/usr/bin/gh",
-      runner: async (args) => {
-        ghCalls.push(args);
-        if (args[0] === "auth" && args[1] === "status") {
-          return { stdout: "Logged in to github.com", stderr: "" };
-        }
-        if (args[0] === "repo" && args[1] === "view") {
-          return {
-            stdout: JSON.stringify({
-              owner: { login: "acme" },
-              name: "widgets",
-              parent: null,
-              defaultBranchRef: { name: "main" },
-            }),
-            stderr: "",
-          };
-        }
-        if (args[0] === "pr" && args[1] === "view") {
-          return {
-            stdout: JSON.stringify({
-              number: 42,
-              url: "https://github.com/acme/widgets/pull/42",
-              title: "Merged PR",
-              state: "MERGED",
-              baseRefName: "main",
-              headRefName: "feature/merged-pr",
-              headRefOid: headSha,
-              headRepositoryOwner: { login: "acme" },
-              mergedAt: "2026-01-01T00:00:00Z",
-              isDraft: false,
-              mergeable: "UNKNOWN",
-              reviewDecision: null,
-              statusCheckRollup: [],
-            }),
-            stderr: "",
-          };
-        }
-        if (args[0] === "pr" && args[1] === "list") {
-          return { stdout: "[]", stderr: "" };
-        }
-        if (args[0] === "api") {
-          return {
-            stdout: JSON.stringify({ data: { repository: { pullRequest: null } } }),
-            stderr: "",
-          };
-        }
-        return { stdout: "{}", stderr: "" };
-      },
+      runner: fakeGh.runner,
     });
-
     const service = new WorkspaceGitServiceImpl({
       paseoHome,
       logger: pino({ level: "silent" }),
@@ -523,13 +594,14 @@ describe("Checkout Git spawn budgets", () => {
       reason: "test-forge-passthrough",
       includeForge: true,
     });
-    await waitForGitCommandMetricsIdle({ quietMs: 50, timeoutMs: 5_000 });
+    await fakeGh.referenceLookupDone;
+    await service.dispose();
     const metrics = stopGitCommandMetrics();
     const runtimeMetrics = snapshotGitCommandRuntimeMetrics();
 
     expect(snapshot.forge.authState).toBe("authenticated");
     expect(snapshot.forge.pullRequest?.number).toBe(42);
-    expect(ghCalls.some((args) => args[0] === "repo" && args[1] === "view")).toBe(true);
+    expect(fakeGh.calls.some((args) => args[0] === "repo" && args[1] === "view")).toBe(true);
     expect(
       metrics.submissions.filter(
         (cmd) => cmd.args[0] === "config" && cmd.args.includes("remote.origin.url"),
@@ -541,69 +613,25 @@ describe("Checkout Git spawn budgets", () => {
     ).toBeUndefined();
   });
 
-  it("shares origin URL resolution in standalone GitHubService and keeps github.com cached past 60s", async () => {
-    const repoDir = join(tempDir, "github-standalone-repo");
-    mkdirSync(repoDir, { recursive: true });
-    git(repoDir, "init", "-b", "main");
-    git(repoDir, "config", "user.email", "test@test.com");
-    git(repoDir, "config", "user.name", "Test");
-    writeFileSync(join(repoDir, "README.md"), "initial\n");
-    git(repoDir, "add", ".");
-    git(repoDir, "commit", "-m", "initial");
-    git(repoDir, "checkout", "-b", "feature/standalone");
-    git(repoDir, "remote", "add", "origin", "https://github.com/acme/standalone.git");
-
-    const headSha = git(repoDir, "rev-parse", "HEAD").trim();
+  it("shares origin URL resolution in standalone GitHubService, keeps github.com cached past 60s, and re-reads on forced standalone check", async () => {
+    const { repoDir, headSha } = initGitHubRepo({
+      tempDir,
+      name: "github-standalone-repo",
+      branch: "feature/standalone",
+      remoteUrl: "https://github.com/acme/standalone.git",
+    });
+    const fakeGh = createFakeGitHubRunner({
+      owner: "acme",
+      name: "standalone",
+      prNumber: 7,
+      branch: "feature/standalone",
+      headSha,
+    });
     let nowMs = 1_000;
     const githubService = createGitHubService({
       resolveGhPath: async () => "/usr/bin/gh",
       now: () => nowMs,
-      runner: async (args) => {
-        if (args[0] === "auth" && args[1] === "status") {
-          return { stdout: "Logged in to github.com", stderr: "" };
-        }
-        if (args[0] === "repo" && args[1] === "view") {
-          return {
-            stdout: JSON.stringify({
-              owner: { login: "acme" },
-              name: "standalone",
-              parent: null,
-              defaultBranchRef: { name: "main" },
-            }),
-            stderr: "",
-          };
-        }
-        if (args[0] === "pr" && args[1] === "view") {
-          return {
-            stdout: JSON.stringify({
-              number: 7,
-              url: "https://github.com/acme/standalone/pull/7",
-              title: "Merged standalone PR",
-              state: "MERGED",
-              baseRefName: "main",
-              headRefName: "feature/standalone",
-              headRefOid: headSha,
-              headRepositoryOwner: { login: "acme" },
-              mergedAt: "2026-01-01T00:00:00Z",
-              isDraft: false,
-              mergeable: "UNKNOWN",
-              reviewDecision: null,
-              statusCheckRollup: [],
-            }),
-            stderr: "",
-          };
-        }
-        if (args[0] === "pr" && args[1] === "list") {
-          return { stdout: "[]", stderr: "" };
-        }
-        if (args[0] === "api") {
-          return {
-            stdout: JSON.stringify({ data: { repository: { pullRequest: null } } }),
-            stderr: "",
-          };
-        }
-        return { stdout: "{}", stderr: "" };
-      },
+      runner: fakeGh.runner,
     });
     cleanups.push(() => githubService.dispose?.());
 
@@ -618,24 +646,48 @@ describe("Checkout Git spawn budgets", () => {
     });
     expect(prStatus?.number).toBe(7);
 
-    // Advance past REPO_HOST_NULL_TTL_MS (60s): authoritative github.com host must NOT expire.
+    // Advance past both auth TTL (30s) and REPO_HOST_NULL_TTL_MS (60s):
+    // authoritative github.com host must stay cached without re-spawning git config.
     nowMs += 65_000;
-    await expect(
-      githubService.isAuthenticated({ cwd: repoDir, force: true, reason: "recheck-after-60s" }),
-    ).resolves.toBe(true);
+    await expect(githubService.isAuthenticated({ cwd: repoDir })).resolves.toBe(true);
 
-    const metrics = stopGitCommandMetrics();
-    const runtimeMetrics = snapshotGitCommandRuntimeMetrics();
-
-    const originConfigSpawns = metrics.submissions.filter(
+    const steadyMetrics = stopGitCommandMetrics();
+    const steadyRuntimeMetrics = snapshotGitCommandRuntimeMetrics();
+    const originConfigSpawns = steadyMetrics.submissions.filter(
       (cmd) => cmd.args[0] === "config" && cmd.args.includes("remote.origin.url"),
     );
     expect(originConfigSpawns).toHaveLength(1);
     expect(originConfigSpawns[0]?.provenance).toBe("forge:github-origin-url");
-    expect(metrics.submissions.filter((cmd) => cmd.provenance === "unattributed")).toEqual([]);
+    expect(steadyMetrics.submissions.filter((cmd) => cmd.provenance === "unattributed")).toEqual(
+      [],
+    );
     expect(
-      runtimeMetrics.provenanceTop.find(([label]) => label === "unattributed"),
+      steadyRuntimeMetrics.provenanceTop.find(([label]) => label === "unattributed"),
     ).toBeUndefined();
+
+    // A forced standalone read without remoteUrl re-reads Git so `git remote set-url` is noticed.
+    git(repoDir, "remote", "set-url", "origin", "https://github.com/acme/renamed.git");
+    startGitCommandMetrics();
+    await expect(
+      githubService.getReferenceRepository?.({
+        cwd: repoDir,
+        force: true,
+        reason: "after-remote-change",
+      }),
+    ).resolves.toBeNull();
+    const forcedMetrics = stopGitCommandMetrics();
+    expect(
+      forcedMetrics.submissions.filter(
+        (cmd) => cmd.args[0] === "config" && cmd.args.includes("remote.origin.url"),
+      ),
+    ).toHaveLength(1);
+    expect(fakeGh.calls).toContainEqual([
+      "repo",
+      "view",
+      "acme/renamed",
+      "--json",
+      "owner,name,parent,defaultBranchRef",
+    ]);
   });
 
   it("attributes every Git spawn during registerWorkspace, getCheckout, and loadIgnoredDirs with 0 unattributed commands", async () => {
@@ -655,23 +707,14 @@ describe("Checkout Git spawn budgets", () => {
     snapshotGitCommandRuntimeMetrics();
     startGitCommandMetrics();
 
-    // 1. Cold getCheckout without explicit priority + readCheckoutIdentity (resolveRepoRoot)
     const checkout = await service.getCheckout(repoDir);
     expect(checkout.isGit).toBe(true);
     const repoRoot = await service.resolveRepoRoot(repoDir);
-    expect(repoRoot).toBe(repoDir);
+    expect(realpathSync.native(repoRoot)).toBe(repoDir);
 
-    // 2. registerWorkspace triggers initial refresh + observation setup + loadIgnoredDirs
-    const receivedSnapshot = new Promise<void>((resolveSnapshot) => {
-      const sub = service.registerWorkspace({ cwd: repoDir }, (snapshot) => {
-        if (snapshot.git.isGit) {
-          resolveSnapshot();
-        }
-      });
-      cleanups.push(() => sub.unsubscribe());
-    });
-    await receivedSnapshot;
-    await waitForGitCommandMetricsIdle({ quietMs: 150, timeoutMs: 5_000 });
+    await registerAndAwaitGitSnapshot(service, repoDir, cleanups);
+    await waitForObservationReady(service, 1);
+    await service.dispose();
 
     const metrics = stopGitCommandMetrics();
     const runtimeMetrics = snapshotGitCommandRuntimeMetrics();
@@ -681,8 +724,6 @@ describe("Checkout Git spawn budgets", () => {
     expect(
       runtimeMetrics.provenanceTop.find(([label]) => label === "unattributed"),
     ).toBeUndefined();
-    // Initial refresh wins `loadCheckoutFacts` before observation setup, so facts
-    // carry `workspace-refresh:initial` rather than an unattributed observation race.
     expect(metrics.submissions.some((cmd) => cmd.provenance === "workspace-refresh:initial")).toBe(
       true,
     );
@@ -692,4 +733,38 @@ describe("Checkout Git spawn budgets", () => {
     expect(metrics.submissions.some((cmd) => cmd.provenance === "checkout-read")).toBe(true);
     expect(metrics.submissions.some((cmd) => cmd.provenance === "checkout-identity")).toBe(true);
   });
+
+  it("keeps initial refresh as the sole facts owner across saturated concurrent registerWorkspace calls", async () => {
+    const repoDirs = Array.from(
+      { length: 6 },
+      (_, index) => initTrackedRepo(tempDir, `saturated-repo-${index}`).repoDir,
+    );
+    const service = new WorkspaceGitServiceImpl({
+      paseoHome,
+      logger: pino({ level: "silent" }),
+    });
+    cleanups.push(() => service.dispose());
+
+    snapshotGitCommandRuntimeMetrics();
+    startGitCommandMetrics();
+    await Promise.all(repoDirs.map((dir) => registerAndAwaitGitSnapshot(service, dir, cleanups)));
+    await waitForObservationReady(service, repoDirs.length);
+    await service.dispose();
+
+    const metrics = stopGitCommandMetrics();
+    const runtimeMetrics = snapshotGitCommandRuntimeMetrics();
+
+    expect(metrics.submissions.filter((cmd) => cmd.provenance === "unattributed")).toEqual([]);
+    expect(
+      metrics.submissions.filter((cmd) => cmd.provenance === "workspace-observation:facts"),
+    ).toEqual([]);
+    expect(
+      runtimeMetrics.provenanceTop.find(([label]) => label === "unattributed"),
+    ).toBeUndefined();
+    expect(
+      metrics.submissions.filter(
+        (cmd) => cmd.args[0] === "for-each-ref" && cmd.provenance === "workspace-refresh:initial",
+      ),
+    ).toHaveLength(repoDirs.length);
+  }, 20_000);
 });

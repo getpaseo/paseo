@@ -459,6 +459,20 @@ export function isOnDefaultBranch(
   return (lookup.currentBranch ?? lookup.headRef) === defaultBranch;
 }
 
+/**
+ * Resolves the caller-supplied origin remote URL across `ForgeReadOptions.remoteUrl`
+ * and `CurrentPullRequestLookup.pollRemoteUrl`, preferring `remoteUrl` whenever set.
+ */
+export function resolveForgeRemoteUrl(
+  options: Pick<ForgeReadOptions, "remoteUrl"> &
+    Partial<Pick<CurrentPullRequestLookup, "pollRemoteUrl">>,
+): string | null | undefined {
+  if (options.remoteUrl !== undefined) {
+    return options.remoteUrl;
+  }
+  return options.pollRemoteUrl;
+}
+
 export interface ForgeService {
   listPullRequests(options: ListPullRequestsOptions): Promise<PullRequestSummary[]>;
   listIssues(options: ListIssuesOptions): Promise<IssueSummary[]>;

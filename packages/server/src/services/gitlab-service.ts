@@ -18,6 +18,7 @@ import {
   normalizeForgeSearchKinds,
   isOnDefaultBranch,
   parseOptionalTime,
+  resolveForgeRemoteUrl,
 } from "./forge-service.js";
 import type {
   CheckDetails,
@@ -1238,16 +1239,16 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
     return issues.map(toIssueSummary);
   }
 
-  async function readOriginProject(cwd: string, providedRemoteUrl?: string | null) {
+  async function readOriginProject(input: { cwd: string; remoteUrl?: string | null }) {
     const remoteUrl =
-      providedRemoteUrl !== undefined ? providedRemoteUrl : await resolveRemoteUrl(cwd);
+      input.remoteUrl !== undefined ? input.remoteUrl : await resolveRemoteUrl(input.cwd);
     const projectPath = remoteUrl ? parseGitRemoteLocation(remoteUrl)?.path : null;
     if (!projectPath) {
       return null;
     }
     return runJson(
       ["api", `projects/${encodeURIComponent(projectPath)}`],
-      { cwd: cwd },
+      { cwd: input.cwd },
       GitLabProjectSchema,
     );
   }
@@ -1281,7 +1282,7 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
     },
 
     async getReferenceRepository(input): Promise<string | null> {
-      const project = await readOriginProject(input.cwd, input.remoteUrl);
+      const project = await readOriginProject({ cwd: input.cwd, remoteUrl: input.remoteUrl });
       return project?.forked_from_project?.path_with_namespace ?? null;
     },
 
@@ -1292,9 +1293,10 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
           return null;
         }
         if (mapMergeRequestState(mr.state) !== "open") {
-          const providedRemoteUrl =
-            input.remoteUrl !== undefined ? input.remoteUrl : input.pollRemoteUrl;
-          const project = await readOriginProject(input.cwd, providedRemoteUrl).catch(() => null);
+          const project = await readOriginProject({
+            cwd: input.cwd,
+            remoteUrl: resolveForgeRemoteUrl(input),
+          }).catch(() => null);
           if (isOnDefaultBranch(input, project?.default_branch)) {
             return null;
           }

@@ -504,6 +504,82 @@ describe("createGiteaService getReferenceRepository", () => {
       ["api", "repos/passed-user/passed-repo"],
     ]);
   });
+
+  it("does not fall back to resolveRemoteUrl when a provided remoteUrl cannot be parsed", async () => {
+    let remoteReads = 0;
+    const { service } = makeService(() => ok("[]"), {
+      resolveRemoteUrl: async () => {
+        remoteReads += 1;
+        return "https://gitea.example.com/wrong/repo.git";
+      },
+    });
+
+    await expect(
+      service.getCurrentPullRequestStatus({
+        cwd: "/repo",
+        headRef: "feat/unparseable",
+        remoteUrl: "not-a-valid-remote-url",
+      }),
+    ).resolves.toBeNull();
+    expect(remoteReads).toBe(0);
+  });
+
+  it("bypasses the shared poll response cache on forced current PR status reads with remoteUrl", async () => {
+    const repo = "repos/example-user/sample-repo";
+    const headSha = "1".repeat(40);
+    let prListCalls = 0;
+    const openPull = currentPullRequestApi({
+      number: 9,
+      state: "open",
+      headRef: "feat/forced",
+      headSha,
+    });
+    const mergedPull = currentPullRequestApi({
+      number: 9,
+      state: "closed",
+      merged: true,
+      headRef: "feat/forced",
+      headSha,
+    });
+    const { service } = makeService((args) => {
+      const endpoint = args.at(-1);
+      const json = (body: unknown) => ok(`HTTP/1.1 200 OK\r\n\r\n${JSON.stringify(body)}`);
+      if (endpoint === `${repo}/pulls?state=open&limit=50&page=1`) {
+        prListCalls += 1;
+        return json(prListCalls === 1 ? [openPull] : []);
+      }
+      if (endpoint === `${repo}/pulls?state=all&sort=recentupdate&page=1&limit=50`) {
+        return json([mergedPull]);
+      }
+      if (endpoint?.startsWith(`${repo}/commits/`)) {
+        return json({ statuses: [] });
+      }
+      if (endpoint === `${repo}/actions/tasks?limit=50`) {
+        return json({ workflow_runs: [] });
+      }
+      throw new Error(`unexpected tea call: ${args.join(" ")}`);
+    });
+    const remoteUrl = "https://gitea.com/example-user/sample-repo.git";
+
+    const first = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/forced",
+      headSha,
+      remoteUrl,
+    });
+    const forced = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/forced",
+      headSha,
+      remoteUrl,
+      force: true,
+      reason: "post-merge-refresh",
+    });
+
+    expect(first?.state).toBe("open");
+    expect(forced?.state).toBe("merged");
+    expect(prListCalls).toBe(2);
+  });
 });
 
 describe("createGiteaService", () => {

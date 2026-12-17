@@ -42,6 +42,7 @@ import {
   isOnDefaultBranch,
   normalizeForgeSearchKinds,
   parseOptionalTime,
+  resolveForgeRemoteUrl,
 } from "./forge-service.js";
 import type {
   CheckAnnotation,
@@ -1235,7 +1236,11 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     if (params.readOptions?.force && !params.readOptions.reason) {
       throw new Error("ForgeService forced read requires a reason");
     }
-    syncProvidedRemoteUrl(params.cwd, params.readOptions?.remoteUrl);
+    syncRemoteUrlForRead({
+      cwd: params.cwd,
+      remoteUrl: params.readOptions?.remoteUrl,
+      force: params.readOptions?.force === true,
+    });
 
     const key = buildCacheKey({
       cwd: params.cwd,
@@ -1408,6 +1413,14 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       return options.resolveOriginRepository(cwd);
     }
     const remoteUrl = await readOriginRemoteUrlCached(cwd);
+    return remoteUrl ? parseOriginRepositoryFromRemoteUrl(remoteUrl) : null;
+  }
+
+  async function resolveFreshOriginRepository(cwd: string): Promise<string | null> {
+    if (options.resolveOriginRepository) {
+      return options.resolveOriginRepository(cwd);
+    }
+    const remoteUrl = await readGitOriginRemoteUrl(cwd);
     return remoteUrl ? parseOriginRepositoryFromRemoteUrl(remoteUrl) : null;
   }
 
@@ -1617,27 +1630,79 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     }
   }
 
-  function seedResolvedCwdEntry(
-    targetCache: LRUCache<string, CachedCwdResolution>,
-    cwd: string,
-    value: string | null,
-    expiresAt: number | null,
-    seedOptions?: { caseInsensitive?: boolean },
-  ): void {
-    const existing = targetCache.get(cwd);
-    const matchesExisting =
+  function clearCwdResponseCaches(cwd: string): void {
+    const cacheKeysToDelete: string[] = [];
+    for (const [key, entry] of cache.entries()) {
+      if (entry.cwd === cwd) {
+        cacheKeysToDelete.push(key);
+      }
+    }
+    for (const key of cacheKeysToDelete) {
+      cache.delete(key);
+    }
+    for (const [key, entry] of inFlight.entries()) {
+      if (entry.cwd === cwd) {
+        inFlight.delete(key);
+      }
+    }
+    const defaultSuffix = `\ndefault\n${cwd}`;
+    const repoViewKeysToDelete: string[] = [];
+    for (const key of repoViewByKey.keys()) {
+      if (key.endsWith(defaultSuffix)) {
+        repoViewKeysToDelete.push(key);
+      }
+    }
+    for (const key of repoViewKeysToDelete) {
+      repoViewByKey.delete(key);
+    }
+    for (const key of inFlightRepoViewByKey.keys()) {
+      if (key.endsWith(defaultSuffix)) {
+        inFlightRepoViewByKey.delete(key);
+      }
+    }
+  }
+
+  function clearCwdRemoteIdentityCaches(cwd: string): void {
+    originRemoteUrlByCwd.delete(cwd);
+    repoHostByCwd.delete(cwd);
+    repoSlugByCwd.delete(cwd);
+    lastKnownRemoteUrlByCwd.delete(cwd);
+  }
+
+  function matchesCachedCwdValue(input: {
+    existing: string | null;
+    next: string | null;
+    caseInsensitive?: boolean;
+  }): boolean {
+    if (input.caseInsensitive) {
+      return input.existing?.toLowerCase() === input.next?.toLowerCase();
+    }
+    return input.existing === input.next;
+  }
+
+  function seedResolvedCwdEntry(input: {
+    targetCache: LRUCache<string, CachedCwdResolution>;
+    cwd: string;
+    value: string | null;
+    expiresAt: number | null;
+    caseInsensitive?: boolean;
+  }): void {
+    const existing = input.targetCache.get(input.cwd);
+    if (
       existing?.resolved !== undefined &&
-      existing.expiresAt === expiresAt &&
-      (seedOptions?.caseInsensitive
-        ? existing.resolved.value?.toLowerCase() === value?.toLowerCase()
-        : existing.resolved.value === value);
-    if (matchesExisting) {
+      existing.expiresAt === input.expiresAt &&
+      matchesCachedCwdValue({
+        existing: existing.resolved.value,
+        next: input.value,
+        caseInsensitive: input.caseInsensitive,
+      })
+    ) {
       return;
     }
-    targetCache.set(cwd, {
-      promise: Promise.resolve(value),
-      expiresAt,
-      resolved: { value },
+    input.targetCache.set(input.cwd, {
+      promise: Promise.resolve(input.value),
+      expiresAt: input.expiresAt,
+      resolved: { value: input.value },
     });
   }
 
@@ -1647,14 +1712,39 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       return;
     }
     if (!options.resolveRepoHost) {
-      seedResolvedCwdEntry(repoHostByCwd, cwd, null, null);
+      seedResolvedCwdEntry({
+        targetCache: repoHostByCwd,
+        cwd,
+        value: null,
+        expiresAt: null,
+      });
     }
     if (!options.resolveRepoSlug) {
       const slug = parseGitHubRemoteIdentity(location.path)?.repo ?? null;
       if (slug) {
-        seedResolvedCwdEntry(repoSlugByCwd, cwd, slug, null, { caseInsensitive: true });
+        seedResolvedCwdEntry({
+          targetCache: repoSlugByCwd,
+          cwd,
+          value: slug,
+          expiresAt: null,
+          caseInsensitive: true,
+        });
       }
     }
+  }
+
+  function syncRemoteUrlForRead(input: {
+    cwd: string;
+    remoteUrl: string | null | undefined;
+    force?: boolean;
+  }): void {
+    if (input.remoteUrl === undefined) {
+      if (input.force) {
+        clearCwdRemoteIdentityCaches(input.cwd);
+      }
+      return;
+    }
+    syncProvidedRemoteUrl(input.cwd, input.remoteUrl);
   }
 
   function syncProvidedRemoteUrl(cwd: string, remoteUrl: string | null | undefined): void {
@@ -1667,13 +1757,21 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         ? previousKnown.value
         : originRemoteUrlByCwd.get(cwd)?.resolved?.value;
     if (previousRemoteUrl !== undefined && previousRemoteUrl !== remoteUrl) {
-      repoHostByCwd.delete(cwd);
-      repoSlugByCwd.delete(cwd);
-      originRemoteUrlByCwd.delete(cwd);
+      clearCwdResponseCaches(cwd);
+      clearCwdRemoteIdentityCaches(cwd);
     }
     lastKnownRemoteUrlByCwd.set(cwd, { value: remoteUrl });
-    const desiredExpiresAt = remoteUrl === null ? deps.now() + REPO_HOST_NULL_TTL_MS : null;
-    seedResolvedCwdEntry(originRemoteUrlByCwd, cwd, remoteUrl, desiredExpiresAt);
+    let desiredExpiresAt: number | null = null;
+    if (remoteUrl === null) {
+      const nowMs = deps.now();
+      desiredExpiresAt = nowMs + REPO_HOST_NULL_TTL_MS;
+    }
+    seedResolvedCwdEntry({
+      targetCache: originRemoteUrlByCwd,
+      cwd,
+      value: remoteUrl,
+      expiresAt: desiredExpiresAt,
+    });
     if (remoteUrl) {
       seedGitHubCloudIdentity(cwd, remoteUrl);
     }
@@ -2666,10 +2764,11 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     },
 
     getCurrentPullRequestStatus(input) {
-      syncProvidedRemoteUrl(
-        input.cwd,
-        input.remoteUrl !== undefined ? input.remoteUrl : input.pollRemoteUrl,
-      );
+      syncRemoteUrlForRead({
+        cwd: input.cwd,
+        remoteUrl: resolveForgeRemoteUrl(input),
+        force: input.force === true,
+      });
       return cached({
         cwd: input.cwd,
         method: "getCurrentPullRequestStatus",
@@ -2906,7 +3005,11 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       if (input.force && !input.reason) {
         throw new Error("ForgeService forced read requires a reason");
       }
-      syncProvidedRemoteUrl(input.cwd, input.remoteUrl);
+      syncRemoteUrlForRead({
+        cwd: input.cwd,
+        remoteUrl: input.remoteUrl,
+        force: input.force === true,
+      });
 
       const kinds = normalizeForgeSearchKinds(input.kinds);
       const shouldFetchIssues = kinds.includes("issue");
@@ -3005,7 +3108,9 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     },
 
     async createPullRequest(input) {
-      const origin = await resolveOriginRepositoryCached(input.cwd);
+      // Mutation path: always read fresh origin config rather than a cached URL
+      // so a `git remote set-url` without invalidate() never posts to the old repo.
+      const origin = await resolveFreshOriginRepository(input.cwd);
       let slug = origin;
       if (origin) {
         // Only a configured default overrides origin. gh repo view also
@@ -3106,7 +3211,11 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       if (input.force && !input.reason) {
         throw new Error("ForgeService forced read requires a reason");
       }
-      syncProvidedRemoteUrl(input.cwd, input.remoteUrl);
+      syncRemoteUrlForRead({
+        cwd: input.cwd,
+        remoteUrl: input.remoteUrl,
+        force: input.force === true,
+      });
       const host = (await resolveRepoHostCached(input.cwd)) ?? "github.com";
       const cachedAuth = authByHost.get(host);
       if (!input.force && cachedAuth && cachedAuth.expiresAt > deps.now()) {
@@ -3210,47 +3319,13 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     invalidate(input) {
       // Local checkout mutations that can alter the current PR identity or PR status
       // must call this with the affected cwd before broadcasting fresh git state.
-      const cacheKeysToDelete: string[] = [];
-      for (const [key, entry] of cache.entries()) {
-        if (entry.cwd === input.cwd) {
-          cacheKeysToDelete.push(key);
-        }
-      }
-      for (const key of cacheKeysToDelete) {
-        cache.delete(key);
-      }
-      for (const [key, entry] of inFlight.entries()) {
-        if (entry.cwd === input.cwd) {
-          inFlight.delete(key);
-        }
-      }
+      clearCwdResponseCaches(input.cwd);
       const cachedHostEntry = repoHostByCwd.get(input.cwd);
       const hostToInvalidate = cachedHostEntry?.resolved
         ? (cachedHostEntry.resolved.value ?? "github.com")
         : "github.com";
       authByHost.delete(hostToInvalidate);
       inFlightAuthByHost.delete(hostToInvalidate);
-      if (cachedHostEntry?.resolved) {
-        const defaultRepoKey = `${hostToInvalidate}\ndefault\n${input.cwd}`;
-        repoViewByKey.delete(defaultRepoKey);
-        inFlightRepoViewByKey.delete(defaultRepoKey);
-      } else {
-        const defaultSuffix = `\ndefault\n${input.cwd}`;
-        const repoViewKeysToDelete: string[] = [];
-        for (const key of repoViewByKey.keys()) {
-          if (key.endsWith(defaultSuffix)) {
-            repoViewKeysToDelete.push(key);
-          }
-        }
-        for (const key of repoViewKeysToDelete) {
-          repoViewByKey.delete(key);
-        }
-        for (const key of inFlightRepoViewByKey.keys()) {
-          if (key.endsWith(defaultSuffix)) {
-            inFlightRepoViewByKey.delete(key);
-          }
-        }
-      }
       const cachedSlug = repoSlugByCwd.get(input.cwd)?.resolved?.value;
       if (cachedSlug) {
         const explicitRepoKey = `${hostToInvalidate}\nexplicit\n${cachedSlug.toLowerCase()}`;
@@ -3259,10 +3334,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       }
       // Drop the cached remote, host, and slug so a changed remote re-resolves
       // GH_HOST and the batch-poll repository identity instead of reusing stale ones.
-      originRemoteUrlByCwd.delete(input.cwd);
-      repoHostByCwd.delete(input.cwd);
-      repoSlugByCwd.delete(input.cwd);
-      lastKnownRemoteUrlByCwd.delete(input.cwd);
+      clearCwdRemoteIdentityCaches(input.cwd);
     },
 
     changeRequests: {
