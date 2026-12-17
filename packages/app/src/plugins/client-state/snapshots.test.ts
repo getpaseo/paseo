@@ -117,7 +117,7 @@ describe("sidebar entity snapshots", () => {
     ).toBe(after);
   });
 
-  it("carries the background work count the host publishes for the agent", () => {
+  it("carries the running background work count the host publishes for the agent", () => {
     // Round-trip through the wire payload, the way the app receives each agent update.
     const published = (backgroundWork: Agent["backgroundWork"]) =>
       createPluginAgentSnapshot(
@@ -127,6 +127,9 @@ describe("sidebar entity snapshots", () => {
     expect(published(undefined)).toEqual({ count: 0 });
     expect(published({ count: 2 })).toEqual({ count: 2 });
     expect(published({ count: 0 })).toEqual({ count: 0 });
+    // Heartbeats are non-running background work and must not inflate the plugin count.
+    expect(published({ count: 1, runningCount: 0, heartbeatCount: 1 })).toEqual({ count: 0 });
+    expect(published({ count: 2, runningCount: 1, heartbeatCount: 1 })).toEqual({ count: 1 });
     expect(Object.isFrozen(published({ count: 1 }))).toBe(true);
   });
 

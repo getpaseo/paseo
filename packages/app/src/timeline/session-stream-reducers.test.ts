@@ -4128,7 +4128,7 @@ describe("processAgentStreamEvent", () => {
 });
 
 describe("processAgentStreamEvents", () => {
-  it("keeps a live reply in one row across a steer", () => {
+  it("starts a new assistant row below a user_message instead of mutating the previous visual turn", () => {
     const live = receiveSteer();
     const result = processAgentStreamEvents({
       events: [makeStreamReducerEvent(makeAssistantTimelineEvent("ted changes.", "m1"), 4)],
@@ -4137,10 +4137,12 @@ describe("processAgentStreamEvents", () => {
       currentCursor: live.cursor ?? undefined,
     });
 
-    expect(result.tail).toEqual([]);
-    expect(result.head).toMatchObject([
-      { kind: "assistant_message", text: "with the uncommitted changes.", messageId: "m1" },
+    expect(result.tail).toMatchObject([
+      { kind: "assistant_message", text: "with the uncommit", messageId: "m1" },
       { kind: "user_message", text: "keep going" },
+    ]);
+    expect(result.head).toMatchObject([
+      { kind: "assistant_message", text: "ted changes.", messageId: "m1" },
     ]);
   });
 
@@ -5282,6 +5284,52 @@ describe("turn metrics", () => {
     expect(metricsByKind([...result.tail, ...result.head])).toEqual([
       { kind: "user_message", turnMetrics: undefined },
       { kind: "assistant_message", turnMetrics: metrics },
+    ]);
+  });
+
+  it("stamps steered turnMetrics on the same row in live view and SQLite reload when steer ends with a tool call", () => {
+    const live = liveTurn([
+      inTurn(makeTimelineEvent("First prompt", "user_message"), "turn-1"),
+      inTurn(makeAssistantTimelineEvent("First reply."), "turn-1"),
+      inTurn(makeTimelineEvent("Steered prompt", "user_message"), "turn-1"),
+      inTurn(makeToolCallTimelineEvent("tool-after-steer"), "turn-1"),
+      turnCompleted("turn-1"),
+    ]);
+
+    // Server SQLite projection uses runtime continuesTimelineTurn, so turnMetrics
+    // for turn-1 is stamped on the runtime turn's last assistant_message (seq 2).
+    const reloaded = processTimelineResponse({
+      ...baseTimelineInput,
+      payload: {
+        ...baseTimelineInput.payload,
+        reset: true,
+        startCursor: { seq: 1 },
+        endCursor: { seq: 4 },
+        entries: [
+          { ...makeTimelineEntry(1, "First prompt", "user_message"), turnId: "turn-1" },
+          {
+            ...makeTimelineEntry(2, "First reply.", "assistant_message"),
+            turnId: "turn-1",
+            turnMetrics: metrics,
+          },
+          { ...makeTimelineEntry(3, "Steered prompt", "user_message"), turnId: "turn-1" },
+          {
+            ...makeToolCallTimelineEntry(4, "tool-after-steer", "completed", {
+              type: "read",
+              filePath: "/tmp/a.ts",
+            }),
+            turnId: "turn-1",
+          },
+        ],
+      },
+    });
+
+    expect(metricsByKind([...live.tail, ...live.head])).toEqual(metricsByKind(reloaded.tail));
+    expect(metricsByKind(reloaded.tail)).toEqual([
+      { kind: "user_message", turnMetrics: undefined },
+      { kind: "assistant_message", turnMetrics: metrics },
+      { kind: "user_message", turnMetrics: undefined },
+      { kind: "tool_call", turnMetrics: undefined },
     ]);
   });
 });

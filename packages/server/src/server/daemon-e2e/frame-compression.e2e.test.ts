@@ -499,14 +499,15 @@ describe("FrameTransport deflate-raw E2E", () => {
     });
     try {
       await client.connect();
-      await expect.poll(() => closeCodes[0], { timeout: 10_000 }).toBe(4003);
+      // The client inflates ~100 MiB before it hits the limit; a loaded Windows runner took 10.8 s.
+      await expect.poll(() => closeCodes[0], { timeout: 25_000 }).toBe(4003);
       expect(advertised).toEqual([[FRAME_CODEC_DEFLATE_RAW]]);
       expect(hostnames).toContain(validHostname);
     } finally {
       await client.close();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
     }
-  }, 30_000);
+  }, 45_000);
 
   (shouldRunRelayE2e ? test : test.skip)(
     "measures real wire bytes and latency over local E2EE relay (ProtectedChannel Noise_NK) on Paseo-shaped workloads",
