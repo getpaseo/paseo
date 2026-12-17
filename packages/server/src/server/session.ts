@@ -1571,7 +1571,7 @@ export class Session {
       hasBinaryChannel: () => this.onBinaryMessage !== null,
       supportsChunkedReplay: (source) =>
         this.supportsForSource(CLIENT_CAPS.terminalChunkedReplay, source),
-      isPathWithinRoot: isPathInsideRoot,
+      isPathWithinRoot: (rootPath, candidatePath) => this.isPathWithinRoot(rootPath, candidatePath),
       sessionLogger: this.sessionLogger,
       listTerminalWorkspaceRefs: () => this.listActiveWorkspaceRefs(),
       isScriptTerminal: (terminal) =>
@@ -6410,6 +6410,18 @@ export class Session {
         source,
       );
     }
+  }
+
+  // Terminal ownership stays case-sensitive; unlike `isPathInsideRoot`, workspace
+  // roots that differ only by case must not match each other.
+  private isPathWithinRoot(rootPath: string, candidatePath: string): boolean {
+    const resolvedRoot = resolve(rootPath);
+    const resolvedCandidate = resolve(candidatePath);
+    if (resolvedCandidate === resolvedRoot) {
+      return true;
+    }
+    const prefix = resolvedRoot.endsWith(sep) ? resolvedRoot : resolvedRoot + sep;
+    return resolvedCandidate.startsWith(prefix);
   }
 
   /**
