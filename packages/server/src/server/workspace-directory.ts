@@ -498,7 +498,12 @@ export class WorkspaceDirectory {
         : this.deps.workspaceRegistry.listActive(),
       this.deps.projectRegistry.list(),
     ]);
-    const activeRecords = activeWorkspaceRecords(persistedWorkspaces, persistedProjects).filter(
+    const activeWorkspaces = activeWorkspaceRecords(persistedWorkspaces, persistedProjects);
+    this.forgetInactiveBucketHistory(
+      requestedIds ?? this.bucketHistoryByWorkspaceId.keys(),
+      activeWorkspaces,
+    );
+    const activeRecords = activeWorkspaces.filter(
       (workspace) => !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId),
     );
     return this.buildDescriptorsForRecords({
@@ -639,6 +644,19 @@ export class WorkspaceDirectory {
         input.activeWorkspaceIds,
       ),
     };
+  }
+
+  /** Bucket history covers active workspaces; an archived or removed one starts over. */
+  private forgetInactiveBucketHistory(
+    workspaceIds: Iterable<string>,
+    activeWorkspaces: readonly PersistedWorkspaceRecord[],
+  ): void {
+    const activeIds = new Set(activeWorkspaces.map((workspace) => workspace.workspaceId));
+    for (const workspaceId of workspaceIds) {
+      if (!activeIds.has(workspaceId)) {
+        this.bucketHistoryByWorkspaceId.delete(workspaceId);
+      }
+    }
   }
 
   private updateBucketHistoryFromAggregation(input: {
@@ -1056,6 +1074,10 @@ export class WorkspaceDirectory {
       this.deps.workspaceRegistry.listActive(),
       this.deps.projectRegistry.list(),
     ]);
+    this.forgetInactiveBucketHistory(
+      this.bucketHistoryByWorkspaceId.keys(),
+      activeWorkspaceRecords(persistedWorkspaces, persistedProjects),
+    );
     const page = await this.queryFromLoadedRecords({
       persistedWorkspaces,
       persistedProjects,
@@ -1212,6 +1234,10 @@ export class WorkspaceDirectory {
       this.deps.workspaceRegistry.listActive(),
       this.deps.projectRegistry.list(),
     ]);
+    this.forgetInactiveBucketHistory(
+      this.bucketHistoryByWorkspaceId.keys(),
+      activeWorkspaceRecords(persistedWorkspaces, persistedProjects),
+    );
     const limit = request.page?.limit ?? 200;
     const cursorToken = request.page?.cursor;
     const emptyProjects = this.resolveFetchEmptyProjects({
