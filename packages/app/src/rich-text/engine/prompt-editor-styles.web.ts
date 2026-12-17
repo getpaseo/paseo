@@ -63,26 +63,34 @@ export function promptEditorStyle(layout: PromptEditorLayout): string {
     `--paseo-prompt-placeholder: ${appearance.placeholderColor}`,
     "overflow-y: auto",
     `padding-right: ${layout.trailingInset}px`,
-    ...(layout.fullscreen
-      ? ["flex: 1 1 0%", "min-height: 0"]
-      : [
-          "flex-shrink: 1",
-          `min-height: ${layout.minHeight}px`,
-          `max-height: ${layout.maxHeight}px`,
-        ]),
+    ...heightDeclarations(layout),
   ];
   return declarations.join("; ");
 }
+
+/** Fullscreen fills the space it is given; otherwise the editor grows between its bounds. */
+function heightDeclarations(layout: PromptEditorLayout): string[] {
+  if (layout.fullscreen) return ["flex: 1 1 0%", "min-height: 0"];
+  return [
+    "flex-shrink: 1",
+    `min-height: ${layout.minHeight}px`,
+    `max-height: ${layout.maxHeight}px`,
+  ];
+}
+
+const HOST_STYLE: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  flexShrink: 1,
+  width: "100%",
+};
+
+const FULLSCREEN_HOST_STYLE: CSSProperties = { ...HOST_STYLE, flex: "1 1 0%", minHeight: 0 };
 
 /** Inline style of the element that hosts the editable element. */
 export function promptHostStyle({
   fullscreen,
 }: Pick<PromptEditorProps, "fullscreen">): CSSProperties {
-  return {
-    display: "flex",
-    flexDirection: "column",
-    flexShrink: 1,
-    width: "100%",
-    ...(fullscreen ? { flex: "1 1 0%", minHeight: 0 } : null),
-  };
+  if (fullscreen) return FULLSCREEN_HOST_STYLE;
+  return HOST_STYLE;
 }

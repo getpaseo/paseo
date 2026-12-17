@@ -13,14 +13,14 @@ const ANY_LINE_BREAK = /\r\n?|\n/;
 export function promptDocumentJSON(text: string): JSONContent {
   return {
     type: "doc",
-    content: text
-      .split(ANY_LINE_BREAK)
-      .map((line) =>
-        line
-          ? { type: "paragraph", content: [{ type: "text", text: line }] }
-          : { type: "paragraph" },
-      ),
+    content: text.split(ANY_LINE_BREAK).map(paragraphJSON),
   };
+}
+
+/** A paragraph holding `line`; an empty line is a paragraph with no content. */
+function paragraphJSON(line: string): JSONContent {
+  if (!line) return { type: "paragraph" };
+  return { type: "paragraph", content: [{ type: "text", text: line }] };
 }
 
 export function promptDocument(schema: Schema, text: string): Node {

@@ -156,11 +156,10 @@ export async function exposeComposerToPage(page: Page): Promise<void> {
 
     window.__readComposerText = (element) => {
       const editor = editorOf(element);
-      return editor
-        ? linesOf(editor)
-            .map((line) => line.textContent ?? "")
-            .join("\n")
-        : null;
+      if (!editor) return null;
+      return linesOf(editor)
+        .map((line) => line.textContent ?? "")
+        .join("\n");
     };
     window.__readComposerSelection = (element) => {
       const editor = editorOf(element);

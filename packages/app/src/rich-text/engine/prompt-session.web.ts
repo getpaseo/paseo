@@ -78,13 +78,11 @@ function sameSelection(a: PromptSelection, b: PromptSelection): boolean {
 }
 
 function editorAttributes(props: PromptEditorProps): Record<string, string> {
-  return {
+  const attributes: Record<string, string> = {
     class: PROMPT_EDITOR_CLASS,
     "aria-label": props.accessibilityLabel,
     "aria-multiline": "true",
     "aria-placeholder": props.placeholder,
-    ...(props.editable ? null : { "aria-readonly": "true" }),
-    ...(props.testID ? { "data-testid": props.testID } : null),
     // Global CSS reserves the scrollbar gutter for this attribute, so text does not reflow when
     // the editor starts scrolling.
     "data-prompt-editor": "",
@@ -94,6 +92,9 @@ function editorAttributes(props: PromptEditorProps): Record<string, string> {
     autocorrect: "on",
     style: promptEditorStyle(props),
   };
+  if (!props.editable) attributes["aria-readonly"] = "true";
+  if (props.testID) attributes["data-testid"] = props.testID;
+  return attributes;
 }
 
 interface HeldWork {
@@ -151,8 +152,7 @@ export class PromptSession {
       enableInputRules: false,
       enablePasteRules: false,
       editorProps: {
-        attributes: (state) =>
-          isEmptyPrompt(state.doc) ? { ...this.attributes, "data-empty": "" } : this.attributes,
+        attributes: (state) => this.attributesFor(state.doc),
         handleKeyDown: (_view, event) => this.handleKeyDown(event),
         clipboardTextSerializer: sliceText,
         handleDOMEvents: {
@@ -473,6 +473,12 @@ export class PromptSession {
       view.dispatch(view.state.tr.deleteSelection().scrollIntoView().setMeta("uiEvent", "cut"));
     }
     return true;
+  }
+
+  /** An empty prompt is marked so the placeholder shows. */
+  private attributesFor(doc: Node): Record<string, string> {
+    if (!isEmptyPrompt(doc)) return this.attributes;
+    return { ...this.attributes, "data-empty": "" };
   }
 
   private measureLines(): void {

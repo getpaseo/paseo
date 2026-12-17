@@ -223,10 +223,16 @@ describe("PromptEditor paste", () => {
     expect(paste.files[0]).toHaveProperty("file.name", "shot.png");
   });
 
+  /** Turns a paste with HTML into a Markdown link, as the composer does for a linked selection. */
+  function linkPastedHtml(paste: PromptPaste): string {
+    if (paste.html) return "[issue](https://example.com/1)";
+    return paste.text;
+  }
+
   it("inserts the text the caller returns as one edit", async () => {
     const mounted = mountEditor({
       initialText: "see ",
-      onPaste: (paste) => (paste.html ? "[issue](https://example.com/1)" : paste.text),
+      onPaste: linkPastedHtml,
     });
     await focusEditor(mounted);
     mounted.handle().setSelection({ start: 4, end: 4 });
