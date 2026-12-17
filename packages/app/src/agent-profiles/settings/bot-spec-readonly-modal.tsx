@@ -4,7 +4,11 @@ import { useTranslation } from "react-i18next";
 import Lock from "lucide-react-native/icons/lock";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
-import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
+import {
+  AdaptiveModalSheet,
+  SheetHeaderSubtitle,
+  type SheetHeader,
+} from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { AgentProfileGlyph } from "../internal/agent-profile-glyph";
@@ -106,7 +110,7 @@ function BotSpecSheet({
   const header = useMemo<SheetHeader>(
     () => ({
       title: profile.name,
-      subtitle: t("settings.host.agentProfiles.editProfileTitle"),
+      subtitle: <SheetHeaderSubtitle text={t("settings.host.agentProfiles.viewSpec")} />,
     }),
     [profile.name, t],
   );
