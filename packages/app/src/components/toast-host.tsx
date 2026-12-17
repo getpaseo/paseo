@@ -55,6 +55,8 @@ export type ToastVariant = "default" | "info" | "success" | "warning" | "error";
  */
 export type ToastLayout = "default" | "action";
 
+export type ToastDismissReason = "dismissed" | "replaced";
+
 export interface ToastShowOptions {
   icon?: ReactNode;
   variant?: ToastVariant;
@@ -62,12 +64,18 @@ export interface ToastShowOptions {
   durationMs?: number | null;
   nativeAndroid?: boolean;
   testID?: string;
+  /**
+   * When the currently shown toast carries the same key, updates it in place (keeping its ID and
+   * dismiss timer without firing the previous `onDismiss`).
+   */
+  updateKey?: object;
   /** Runs once when this toast leaves the screen: timed out, dismissed, or replaced. */
-  onDismiss?: () => void;
+  onDismiss?: (reason?: ToastDismissReason) => void;
 }
 
 export interface ToastState {
   id: number;
+  updateKey?: object;
   content: ReactNode;
   nativeMessage: string | null;
   icon?: ReactNode;
@@ -75,7 +83,7 @@ export interface ToastState {
   layout?: ToastLayout;
   durationMs: number | null;
   testID?: string;
-  onDismiss?: () => void;
+  onDismiss?: (reason?: ToastDismissReason) => void;
 }
 
 /** Dismisses the toast it was returned for; a no-op once another toast replaced it. */
@@ -91,6 +99,8 @@ export interface ToastApi {
   show: (content: ReactNode, options?: ToastShowOptions) => DismissToast;
   copied: (label?: string) => void;
   error: (message: string) => void;
+  /** Runs `callback` immediately when no toast is shown, or once the current toast clears. */
+  whenIdle?: (callback: () => void) => void;
 }
 
 type ToastViewportPlacement = "app-shell" | "panel" | "sidebar";
@@ -201,6 +211,14 @@ const successIcon = (theme: Theme) => ({ color: theme.colors.primary });
 const warningIcon = (theme: Theme) => ({ color: theme.colors.palette.amber[500] });
 const errorIcon = (theme: Theme) => ({ color: theme.colors.destructive });
 
+function isInPlaceToastUpdate(current: ToastState | null, updateKey: object | undefined): boolean {
+  return updateKey !== undefined && current !== null && current.updateKey === updateKey;
+}
+
+function resolveToastDuration(options?: ToastShowOptions): number | null {
+  return options?.durationMs === undefined ? DEFAULT_DURATION_MS : options.durationMs;
+}
+
 export function useToastHost(): {
   api: ToastApi;
   toast: ToastState | null;
@@ -209,14 +227,38 @@ export function useToastHost(): {
   const { t } = useTranslation();
   const [toast, setToastState] = useState<ToastState | null>(null);
   const toastRef = useRef<ToastState | null>(null);
+  const idleCallbacksRef = useRef<Array<() => void>>([]);
   const idRef = useRef(0);
 
-  const setToast = useCallback((next: ToastState | null) => {
-    const previous = toastRef.current;
-    if (previous === next) return;
-    toastRef.current = next;
-    setToastState(next);
-    previous?.onDismiss?.();
+  const flushIdleCallbacks = useCallback(() => {
+    if (toastRef.current !== null || idleCallbacksRef.current.length === 0) return;
+    for (const callback of idleCallbacksRef.current.splice(0)) {
+      callback();
+    }
+  }, []);
+
+  const setToast = useCallback(
+    (next: ToastState | null, options?: { notifyPreviousDismiss?: boolean }) => {
+      const previous = toastRef.current;
+      if (previous === next) return;
+      toastRef.current = next;
+      setToastState(next);
+      if (options?.notifyPreviousDismiss !== false) {
+        previous?.onDismiss?.(next === null ? "dismissed" : "replaced");
+      }
+      if (next === null) {
+        flushIdleCallbacks();
+      }
+    },
+    [flushIdleCallbacks],
+  );
+
+  const whenIdle = useCallback((callback: () => void) => {
+    if (toastRef.current === null) {
+      callback();
+      return;
+    }
+    idleCallbacksRef.current.push(callback);
   }, []);
 
   const dismiss = useCallback<DismissToastById>(
@@ -234,30 +276,32 @@ export function useToastHost(): {
       }
 
       const variant = options?.variant ?? "default";
-      const durationMs =
-        options?.durationMs === undefined ? DEFAULT_DURATION_MS : options.durationMs;
-      const nativeAndroid = options?.nativeAndroid ?? false;
+      const durationMs = resolveToastDuration(options);
 
-      if (Platform.OS === "android" && nativeAndroid && nativeMessage) {
+      if (Platform.OS === "android" && options?.nativeAndroid && nativeMessage) {
         const duration =
           durationMs !== null && durationMs <= 2500 ? ToastAndroid.SHORT : ToastAndroid.LONG;
         ToastAndroid.showWithGravity(nativeMessage, duration, ToastAndroid.TOP);
         return noopDismiss;
       }
 
-      idRef.current += 1;
-      const id = idRef.current;
-      setToast({
-        id,
-        content,
-        nativeMessage,
-        icon: options?.icon,
-        variant,
-        layout: options?.layout,
-        durationMs,
-        testID: options?.testID,
-        onDismiss: options?.onDismiss,
-      });
+      const inPlace = isInPlaceToastUpdate(toastRef.current, options?.updateKey);
+      const id = inPlace ? toastRef.current!.id : (idRef.current += 1);
+      setToast(
+        {
+          id,
+          updateKey: options?.updateKey,
+          content,
+          nativeMessage,
+          icon: options?.icon,
+          variant,
+          layout: options?.layout,
+          durationMs,
+          testID: options?.testID,
+          onDismiss: options?.onDismiss,
+        },
+        { notifyPreviousDismiss: !inPlace },
+      );
       return () => dismiss(id);
     },
     [dismiss, setToast],
@@ -272,8 +316,9 @@ export function useToastHost(): {
           icon: <ThemedCheckCircle size={18} uniProps={foregroundIcon} />,
         }),
       error: (message: string) => show(message, { variant: "error", durationMs: 3200 }),
+      whenIdle,
     }),
-    [show, t],
+    [show, t, whenIdle],
   );
 
   return { api, toast, dismiss };

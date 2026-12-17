@@ -18,9 +18,11 @@ export interface NightlyRelease {
   windows: string | null;
   linux: string | null;
   npm: string | null;
+  android: string | null;
+  ios: string | null;
 }
 
-const PLATFORMS = ["macos", "windows", "linux", "npm"] as const;
+const PLATFORMS = ["macos", "windows", "linux", "npm", "android", "ios"] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -49,6 +51,8 @@ export function parseNightlyRecord(record: unknown): NightlyRelease | null {
     windows: headOf("windows"),
     linux: headOf("linux"),
     npm: headOf("npm"),
+    android: headOf("android"),
+    ios: headOf("ios"),
   };
 }
 
@@ -83,5 +87,6 @@ export function nightlyDownloadUrls(release: NightlyRelease) {
     linuxAppImage: file(release.linux, () => "Paseo-nightly-x86_64.AppImage"),
     linuxDeb: file(release.linux, (v) => `Paseo-${v}-amd64.deb`),
     linuxRpm: file(release.linux, (v) => `Paseo-${v}-x86_64.rpm`),
+    androidApk: file(release.android, (v) => `Paseo-${v}-android.apk`),
   };
 }

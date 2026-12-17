@@ -15,7 +15,7 @@ import {
 } from "../agent/agent-subscriptions/index.js";
 import { openDaemonDatabase } from "../database/index.js";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
-import { readLocalCredential } from "../local-credential.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import type { PersistenceHandle } from "@getpaseo/protocol/messages";
 
 function tmpCwd(): string {
@@ -158,11 +158,9 @@ test.each([false, true])(
       mcp = new Client({ name: "durable-parent", version: "1" });
       await mcp.connect(
         new StreamableHTTPClientTransport(
-          new URL(`http://127.0.0.1:${first.port}/mcp/agents?callerAgentId=${parent.id}`),
+          new URL(`http://127.0.0.1:${first.port}/_internal/mcp/agents?callerAgentId=${parent.id}`),
           {
-            requestInit: {
-              headers: { Authorization: `Bearer ${readLocalCredential(first.paseoHome)!}` },
-            },
+            requestInit: ownerRequest(first.ownerEndpoint!),
           },
         ),
       );
@@ -493,11 +491,9 @@ test.each([false, true])(
       const mcp = new Client({ name: "queue-parent", version: "1" });
       await mcp.connect(
         new StreamableHTTPClientTransport(
-          new URL(`http://127.0.0.1:${first.port}/mcp/agents?callerAgentId=${parent.id}`),
+          new URL(`http://127.0.0.1:${first.port}/_internal/mcp/agents?callerAgentId=${parent.id}`),
           {
-            requestInit: {
-              headers: { Authorization: `Bearer ${readLocalCredential(first.paseoHome)!}` },
-            },
+            requestInit: ownerRequest(first.ownerEndpoint!),
           },
         ),
       );
@@ -547,11 +543,9 @@ test("Stop holds the queue and its finish notice across a restart until the next
     const mcp = new Client({ name: "held-parent", version: "1" });
     await mcp.connect(
       new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${first.port}/mcp/agents?callerAgentId=${parent.id}`),
+        new URL(`http://127.0.0.1:${first.port}/_internal/mcp/agents?callerAgentId=${parent.id}`),
         {
-          requestInit: {
-            headers: { Authorization: `Bearer ${readLocalCredential(first.paseoHome)!}` },
-          },
+          requestInit: ownerRequest(first.ownerEndpoint!),
         },
       ),
     );

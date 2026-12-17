@@ -65,6 +65,8 @@ async function runPublish({
   record,
   platforms,
   desktopRunId = "42",
+  androidRunId = "",
+  iosResultJson = "",
   npmResult = "success",
   failUpload,
   artifacts = artifactsFor(version),
@@ -150,6 +152,8 @@ async function runPublish({
         version,
         platforms,
         desktopRunId,
+        androidRunId,
+        iosResultJson,
         npmResult,
         workDir,
       },
@@ -355,4 +359,172 @@ test("an npm-only retry records npm without downloading desktop artifacts", asyn
 
   assert.equal(result.headOf("npm"), VERSION);
   assert.deepEqual(result.actions, ["nightly.json"]);
+});
+
+test("publishes Android APK and checksum and records available iOS TestFlight metadata", async () => {
+  const result = await runPublish({
+    record: [entry(VERSION, 15, []), entry(PREVIOUS, 14, ["macos", "windows", "linux", "npm"])],
+    platforms: "macos windows linux npm android ios",
+    androidRunId: "77",
+    iosResultJson: JSON.stringify({
+      status: "available",
+      appVersion: "0.999.0",
+      buildNumber: "2026121501",
+      approvedBuilds: ["2026121501"],
+    }),
+    artifacts: {
+      ...artifactsFor(VERSION),
+      "android-nightly-apk": [`Paseo-${VERSION}-android.apk`],
+    },
+  });
+
+  assert.equal(result.headOf("android"), VERSION);
+  assert.equal(result.headOf("ios"), VERSION);
+  assert.ok(result.actions.includes(`Paseo-${VERSION}-android.apk`));
+  assert.ok(result.actions.includes(`SHA256SUMS-${VERSION}-android.txt`));
+  const newest = result.publishedRecord.nightlies[0];
+  assert.deepEqual(newest.platforms.ios, {
+    availableAt: "2026-12-15T06:00:00.000Z",
+    appVersion: "0.999.0",
+    buildNumber: "2026121501",
+  });
+  assert.match(result.editedNotes, /\| Android \| 0\.21\.4-nightly\.20261215\.1 \|/);
+  assert.match(result.editedNotes, /\| iOS \| 0\.21\.4-nightly\.20261215\.1 \|/);
+});
+
+test("records pendingPlatforms.ios with zero exposure and backfills it on a later run", async () => {
+  const first = await runPublish({
+    record: [entry(VERSION, 15, []), entry(PREVIOUS, 14, ["macos", "windows", "linux", "npm"])],
+    platforms: "linux ios",
+    desktopRunId: "42",
+    npmResult: "skipped",
+    iosResultJson: JSON.stringify({
+      status: "pending_review",
+      appVersion: "0.999.0",
+      buildNumber: "2026121501",
+      approvedBuilds: [],
+    }),
+  });
+
+  assert.equal(first.headOf("linux"), VERSION);
+  assert.equal(first.headOf("ios"), null);
+  assert.equal(first.publishedRecord.nightlies[0].platforms.ios, undefined);
+  assert.deepEqual(first.publishedRecord.nightlies[0].pendingPlatforms.ios, {
+    appVersion: "0.999.0",
+    buildNumber: "2026121501",
+    submittedAt: "2026-12-15T06:00:00.000Z",
+  });
+  assert.doesNotMatch(first.editedNotes, /\| iOS \|/);
+
+  // Next day's run skips building iOS because another review is in flight, but backfills build 2026121501.
+  const NEXT = "0.21.4-nightly.20261216.1";
+  const second = await runPublish({
+    version: NEXT,
+    record: [entry(NEXT, 16, []), ...first.publishedRecord.nightlies],
+    platforms: "ios",
+    desktopRunId: "",
+    npmResult: "skipped",
+    iosResultJson: JSON.stringify({
+      status: "skipped_pending_review",
+      appVersion: "0.999.0",
+      approvedBuilds: ["2026121501"],
+    }),
+  });
+
+  assert.equal(second.headOf("ios"), VERSION);
+  const backfilledEntry = second.publishedRecord.nightlies.find((n) => n.version === VERSION);
+  assert.deepEqual(backfilledEntry.platforms.ios, {
+    availableAt: "2026-12-15T06:00:00.000Z",
+    appVersion: "0.999.0",
+    buildNumber: "2026121501",
+  });
+  assert.equal(backfilledEntry.pendingPlatforms, undefined);
+  assert.equal(second.publishedRecord.nightlies[0].platforms.ios, undefined);
+});
+
+test("isolates Android and iOS failures so desktop and npm still publish cleanly", async () => {
+  const result = await runPublish({
+    record: [
+      entry(VERSION, 15, []),
+      entry(PREVIOUS, 14, ["macos", "windows", "linux", "npm", "android"]),
+    ],
+    platforms: "macos windows linux npm android ios",
+    androidRunId: "88",
+    iosResultJson: "{not-json",
+    artifacts: artifactsFor(VERSION), // android-nightly-apk missing
+  });
+
+  assert.equal(result.headOf("macos"), VERSION);
+  assert.equal(result.headOf("windows"), VERSION);
+  assert.equal(result.headOf("linux"), VERSION);
+  assert.equal(result.headOf("npm"), VERSION);
+  assert.equal(result.headOf("android"), PREVIOUS);
+  assert.equal(result.headOf("ios"), null);
+  assert.ok(result.warnings.some((w) => w.includes("android-nightly-apk")));
+  assert.ok(result.warnings.some((w) => w.includes("Failed to parse iOS Nightly result JSON")));
+});
+
+test("backfill-only publish promotes pending iOS builds on quiet days and is a no-op when still pending", async () => {
+  const pendingEntry = {
+    ...entry(VERSION, 15, ["macos", "windows", "linux", "npm"]),
+    pendingPlatforms: {
+      ios: {
+        appVersion: "0.999.0",
+        buildNumber: "2026121501",
+        submittedAt: "2026-12-15T05:30:00.000Z",
+      },
+    },
+  };
+
+  // Still pending: no upload or release edit happens.
+  const unchanged = await runPublish({
+    version: "",
+    record: [pendingEntry],
+    platforms: "",
+    desktopRunId: "",
+    npmResult: "skipped",
+    iosResultJson: JSON.stringify({
+      status: "skipped_pending_review",
+      appVersion: "0.999.0",
+      approvedBuilds: [],
+    }),
+  });
+  assert.deepEqual(unchanged.actions, []);
+  assert.equal(unchanged.editedNotes, "");
+
+  // Approved: backfills platforms.ios, clears pendingPlatforms, uploads nightly.json, and updates notes.
+  const promoted = await runPublish({
+    version: "",
+    record: [pendingEntry],
+    platforms: "",
+    desktopRunId: "",
+    npmResult: "skipped",
+    iosResultJson: JSON.stringify({
+      status: "checked",
+      appVersion: "0.999.0",
+      approvedBuilds: ["2026121501"],
+    }),
+  });
+  assert.equal(promoted.headOf("ios"), VERSION);
+  assert.deepEqual(promoted.actions, ["nightly.json"]);
+  assert.equal(promoted.publishedRecord.nightlies[0].pendingPlatforms, undefined);
+  assert.match(promoted.editedNotes, /\| iOS \| 0\.21\.4-nightly\.20261215\.1 \|/);
+
+  // Rejected or expired pending build clears pendingPlatforms.ios without marking iOS available.
+  const cleared = await runPublish({
+    version: "",
+    record: [pendingEntry],
+    platforms: "",
+    desktopRunId: "",
+    npmResult: "skipped",
+    iosResultJson: JSON.stringify({
+      status: "checked",
+      appVersion: "0.999.0",
+      approvedBuilds: [],
+      terminalBuilds: ["2026121501"],
+    }),
+  });
+  assert.equal(cleared.headOf("ios"), null);
+  assert.deepEqual(cleared.actions, ["nightly.json"]);
+  assert.equal(cleared.publishedRecord.nightlies[0].pendingPlatforms, undefined);
 });

@@ -39,7 +39,10 @@ const noop = () => {};
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
-function setHostRuntimeClient(serverId: string, client: DaemonClient | null) {
+function setHostRuntimeSnapshot(
+  serverId: string,
+  patch: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
+) {
   const controllers = (
     getHostRuntimeStore() as unknown as {
       controllers: Map<string, HostRuntimeController>;
@@ -53,7 +56,11 @@ function setHostRuntimeClient(serverId: string, client: DaemonClient | null) {
         patch: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
       ) => void;
     }
-  ).updateSnapshot({ client });
+  ).updateSnapshot(patch);
+}
+
+function setHostRuntimeClient(serverId: string, client: DaemonClient | null) {
+  setHostRuntimeSnapshot(serverId, { client });
 }
 
 function createFakeClient() {
@@ -194,6 +201,23 @@ describe("PluginSurfaceScreen bottom safe-area inset (browser)", () => {
     expect(barRect.bottom).toBeLessThanOrEqual(frameRect.bottom - insets.bottom + 1);
     expect(barRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - insets.bottom - 1);
     expect(queryEl(host, "screen-descendant-insets").textContent).toBe(`${insets.top}|0`);
+  });
+
+  it("offers Allow on a declined plugin's screen through the shared blocked state", async () => {
+    installScreenPlugin();
+    await act(async () => {
+      pluginExecutionApprovals.setDecision(SERVER_ID, PLUGIN_ID, "declined");
+      pluginRegistry.pruneDisallowed(SERVER_ID);
+    });
+    setHostRuntimeSnapshot(SERVER_ID, { connectionStatus: "online" });
+    pluginRegistry.setCatalogStatus(SERVER_ID, "ready");
+    const host = mountScreen(INSETS_0);
+
+    expect(queryEl(host, "plugin-blocked-state")).toBeInstanceOf(HTMLElement);
+    await act(async () => {
+      queryEl(host, "plugin-blocked-allow").click();
+    });
+    expect(pluginExecutionApprovals.getEffectiveDecision(SERVER_ID, PLUGIN_ID)).toBe("approved");
   });
 
   it("does not double-pad when nested inside SheetBottomInset", () => {

@@ -9,7 +9,7 @@ import { afterEach, expect, test } from "vitest";
 import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
-import { readLocalCredential } from "../local-credential.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import {
   agentSubscriptionsSchema,
   createSqliteAgentSubscriptionStore,
@@ -44,11 +44,11 @@ function mcpTransport(
   host: Pick<TestPaseoDaemon, "port" | "paseoHome">,
   callerAgentId?: string,
 ): StreamableHTTPClientTransport {
-  const url = new URL(`http://127.0.0.1:${host.port}/mcp/agents`);
+  const url = new URL(`http://127.0.0.1:${host.port}/_internal/mcp/agents`);
   if (callerAgentId) url.searchParams.set("callerAgentId", callerAgentId);
-  const token = readLocalCredential(host.paseoHome);
+  const requestInit = ownerRequest(host.ownerEndpoint!);
   return new StreamableHTTPClientTransport(url, {
-    requestInit: { headers: { Authorization: `Bearer ${token!}` } },
+    requestInit,
   });
 }
 
@@ -117,7 +117,10 @@ async function api(instance: TestPaseoDaemon) {
   });
   return { paseo, client };
 }
-async function online(paseo: ReturnType<typeof createPaseoApi>): Promise<HostDirectory> {
+async function online(
+  paseo: ReturnType<typeof createPaseoApi>,
+  timeout = 15000,
+): Promise<HostDirectory> {
   let directory!: HostDirectory;
   await expect
     .poll(
@@ -125,7 +128,7 @@ async function online(paseo: ReturnType<typeof createPaseoApi>): Promise<HostDir
         directory = await paseo.hosts.list();
         return directory.hosts[0]?.status;
       },
-      { timeout: 15000 },
+      { timeout },
     )
     .toBe("online");
   return directory;
@@ -222,6 +225,41 @@ test("ordinary routed APIs isolate scopes and enforce one-hop, disable and origi
   expect(wire.active()).toBe(1);
   await observation.release();
   await paseo.dispose();
+});
+
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
+import { DaemonClient as LocalDaemonClient } from "../test-utils/daemon-client.js";
+
+test("routed APIs receive archive warnings, so a non-forced archive keeps a non-empty directory", async () => {
+  const b = await daemon();
+  const wire = await hostWire(b);
+  const local = new LocalDaemonClient({
+    url: `ws://127.0.0.1:${b.port}/ws`,
+    capabilities: {
+      [CLIENT_CAPS.workspaceArchiveWarnings]: true,
+      [CLIENT_CAPS.projectlessWorkspaces]: true,
+    },
+  });
+  cleanup.push(() => local.close());
+  await local.connect();
+  const created = await local.createWorkspace({ source: { kind: "managed_directory" } });
+  const workspaceId = created.workspace!.id;
+  await writeFile(join(created.workspace!.workspaceDirectory, "notes.md"), "keep\n");
+  const a = await daemon();
+  const { paseo } = await api(a);
+  await paseo.hosts.add({ connection: wire.connection, label: "B" });
+  const remote = await paseo.hosts.client((await online(paseo)).hosts[0]!.serverId!);
+
+  const blocked = await remote.workspaces.archive(workspaceId);
+  expect(blocked.archivedAt).toBeNull();
+  expect(blocked.warnings?.map((warning) => warning.code)).toEqual(["directory.not_empty"]);
+  expect(await readFile(join(created.workspace!.workspaceDirectory, "notes.md"), "utf8")).toBe(
+    "keep\n",
+  );
+
+  const forced = await remote.workspaces.archive(workspaceId, { force: true });
+  expect(forced.archivedAt).toBeTruthy();
+  await remote.dispose();
 });
 
 test("routed authority isolates simultaneous sessions and preserves ordinary permission RPC errors", async () => {
@@ -1437,12 +1475,21 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
       await run("ssh-keygen", ["-t", "ed25519", "-N", "", "-f", join(root, name)]);
     const authorized = await readFile(join(root, "client.pub"));
     await writeFile(join(root, "authorized_keys"), authorized);
-    const portServer = createServer();
+    // Hold the chosen port open (rejecting connections immediately) until right before sshd
+    // spawns so neither the test daemons nor parallel test files can steal it in the meantime.
+    const portServer = createServer((socket) => socket.destroy());
+    let portServerClosed = false;
+    const closePortServer = async () => {
+      if (portServerClosed) return;
+      portServerClosed = true;
+      portServer.closeAllConnections();
+      await new Promise<void>((resolve) => portServer.close(() => resolve()));
+    };
+    cleanup.push(closePortServer);
     portServer.listen(0, "127.0.0.1");
     await once(portServer, "listening");
     const address = portServer.address();
     if (!address || typeof address === "string") throw new Error("Missing SSH port");
-    await new Promise<void>((resolve) => portServer.close(() => resolve()));
     await writeFile(
       join(root, "sshd_config"),
       `Port ${address.port}\nListenAddress 127.0.0.1\nHostKey ${root}/host\nPidFile ${root}/pid\nAuthorizedKeysFile ${root}/authorized_keys\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nAllowTcpForwarding yes\n`,
@@ -1465,6 +1512,7 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
       connection: `ssh://${userInfo().username}@127.0.0.1:${address.port}?daemonPort=${b.port}&password=ssh-password`,
     });
     await expect.poll(async () => (await paseo.hosts.list()).hosts[0]?.status).toBe("offline");
+    await closePortServer();
     const sshd = spawn("/usr/sbin/sshd", [
       "-D",
       "-f",
@@ -1475,7 +1523,7 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
     cleanup.push(async () => {
       sshd.kill();
     });
-    await online(paseo);
+    await online(paseo, 30_000);
     const attempts = async () =>
       (await readFile(join(root, "attempts"), "utf8")).trim().split("\n").length;
     const before = await attempts();

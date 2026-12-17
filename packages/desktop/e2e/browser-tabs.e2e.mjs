@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { Agent as IpcAgent } from "undici";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { createServer } from "node:http";
@@ -306,6 +307,13 @@ async function startTargetPage() {
             <h1>Upload fixture</h1>
             <label for="file-upload">File upload</label>
             <input id="file-upload" type="file" />
+            <button>Browse files</button>
+            <input type="file" hidden aria-label="Direct upload" />
+            <div hidden>
+              <input id="attachment" type="file" aria-label="Attachment" />
+              <input type="file" disabled aria-label="Disabled upload" />
+              <button>Hidden action</button>
+            </div>
           </body>
         </html>`);
       return;
@@ -425,17 +433,17 @@ async function callBrowserTool(client, name, args = {}) {
   return mcpPayload(await client.callTool({ name, args }), name);
 }
 
-function readLocalCredentialHeaders(paseoHome) {
-  const token = fs.readFileSync(path.join(paseoHome, "local-credential"), "utf8").trim();
-  return { headers: { Authorization: `Bearer ${token}` } };
+function ownerRequest(paseoHome) {
+  const pidLock = JSON.parse(fs.readFileSync(path.join(paseoHome, "paseo.pid"), "utf8"));
+  return { dispatcher: new IpcAgent({ socketPath: pidLock.ownerEndpoint }) };
 }
 
 async function connectBrowserToolClient(daemonPort, paseoHome, callerAgentId) {
   const transport = new StreamableHTTPClientTransport(
     new URL(
-      `http://127.0.0.1:${daemonPort}/mcp/agents?callerAgentId=${encodeURIComponent(callerAgentId)}`,
+      `http://127.0.0.1:${daemonPort}/_internal/mcp/agents?callerAgentId=${encodeURIComponent(callerAgentId)}`,
     ),
-    { requestInit: readLocalCredentialHeaders(paseoHome) },
+    { requestInit: ownerRequest(paseoHome) },
   );
   return experimental_createMCPClient({ transport });
 }
@@ -626,6 +634,28 @@ async function verifyLocalUploadContainment({ client, targetUrl, workspaceDir, r
       timeoutMs: 15_000,
     });
     const snapshot = await callBrowserTool(client, "browser_snapshot", { browserId });
+    const attachment = snapshot.snapshot.match(/"Attachment"[^\n]*ref=(@e\d+)/);
+    assert(attachment, `Missing attachment ref:\n${snapshot.snapshot}`);
+    assert(
+      /"Direct upload" \[type=file hidden ref=@e\d+/.test(snapshot.snapshot),
+      "Missing hidden input ref",
+    );
+    assert(!/Disabled upload|Hidden action/.test(snapshot.snapshot), "Unexpected hidden controls");
+    assert(
+      snapshot.snapshot.match(/"File upload"[^\n]*ref=/g)?.length === 1,
+      "Duplicate visible input",
+    );
+    await callBrowserTool(client, "browser_upload", {
+      browserId,
+      ref: attachment[1],
+      filePaths: ["allowed-upload.txt"],
+    });
+    const attached = await callBrowserTool(client, "browser_evaluate", {
+      browserId,
+      function: "async () => document.getElementById('attachment').files[0]?.text()",
+    });
+    assert(JSON.parse(attached.resultJson) === "workspace-upload-ok", "Missing attachment bytes");
+
     const refMatch = snapshot.snapshot.match(/File upload"[^\n]*ref=(@e\d+)/);
     assert(
       refMatch,
@@ -684,8 +714,8 @@ async function verifyLocalUploadContainment({ client, targetUrl, workspaceDir, r
 
 async function createCallerAgent(daemonPort, paseoHome, workspaceId = workspaceIds[0]) {
   const transport = new StreamableHTTPClientTransport(
-    new URL(`http://127.0.0.1:${daemonPort}/mcp/agents`),
-    { requestInit: readLocalCredentialHeaders(paseoHome) },
+    new URL(`http://127.0.0.1:${daemonPort}/_internal/mcp/agents`),
+    { requestInit: ownerRequest(paseoHome) },
   );
   const client = await experimental_createMCPClient({ transport });
   try {

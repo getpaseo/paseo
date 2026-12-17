@@ -1,4 +1,5 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const es: TranslationResources = {
@@ -232,6 +233,9 @@ export const es: TranslationResources = {
       removeBrowserElement: "Eliminar el archivo adjunto del elemento del navegador",
       openReview: "Abrir archivo adjunto de reseña",
       removeReview: "Eliminar archivo adjunto de reseña",
+      kindImage_one: "{{count}} imagen",
+      kindImage_other: "{{count}} imágenes",
+      untitledImage: "Imagen",
     },
     errors: {
       removePluginCommandAttachments: "Quita los archivos adjuntos para ejecutar /{{command}}.",
@@ -937,14 +941,10 @@ export const es: TranslationResources = {
         openUrl: "Abrir URL del túnel",
         copyUrl: "Copiar URL del túnel",
         stop: "Detener túnel",
-        loadingProviders: "Comprobando proveedores de túnel...",
-        noProviders: "No hay proveedores de túnel disponibles.",
         providersLoadFailed: "No se pudieron cargar los proveedores de túnel.",
-        retry: "Reintentar",
         openFailed: "No se pudo abrir el túnel para {{scriptName}}",
         stopFailed: "No se pudo detener el túnel para {{scriptName}}",
         errorFallback: "Error en el túnel.",
-        unavailable: "No disponible",
       },
       states: {
         exitCode: "salir de{{code}}",
@@ -1123,6 +1123,13 @@ export const es: TranslationResources = {
             "Se detendrá {{count}} agente en ejecución (Deshacer no puede reanudar un turno detenido)",
           runningAgents:
             "Se detendrán {{count}} agentes en ejecución (Deshacer no puede reanudar un turno detenido)",
+          uncommittedFileDeleted: "Se eliminará permanentemente {{count}} archivo sin confirmar",
+          uncommittedFilesDeleted: "Se eliminarán permanentemente {{count}} archivos sin confirmar",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "Se eliminará permanentemente {{count}} elemento de la carpeta",
+          folderItemsDeleted: "Se eliminarán permanentemente {{count}} elementos de la carpeta",
+          checkFailed: "No se pudo comprobar este espacio de trabajo: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
@@ -1513,6 +1520,11 @@ export const es: TranslationResources = {
           '¿Quitar "{{projectName}}"?\n\nEsto archivará {{workspaces}} y {{agents}}, y cerrará las terminales. Los archivos en el disco no se cambiarán.',
         removeMessageWithRunningAgents:
           '¿Quitar "{{projectName}}"?\n\nEsto archivará {{workspaces}} y detendrá {{runningAgents}} (archivando {{agents}} y cerrando las terminales). Los archivos en el disco no se cambiarán.',
+        removeMessageDisposingWorktrees:
+          '¿Quitar "{{projectName}}"?\n\nEsto archivará {{workspaces}}, cerrará las terminales y eliminará los worktrees de Paseo. Tu carpeta del proyecto no se cambiará.',
+        removeMessageDisposingWorktreesWithAgents:
+          '¿Quitar "{{projectName}}"?\n\nEsto archivará {{workspaces}} y {{agents}}, cerrará las terminales y eliminará los worktrees de Paseo. Tu carpeta del proyecto no se cambiará.',
+        removeMessageWithWarnings: '¿Quitar "{{projectName}}"?\n\n{{warnings}}',
         workspaceCount_one: "{{count}} espacio de trabajo",
         workspaceCount_other: "{{count}} espacios de trabajo",
         agentCount_one: "{{count}} agente",
@@ -1596,6 +1608,8 @@ export const es: TranslationResources = {
         archivedCount: "{{count}} espacios de trabajo archivados",
         undoArchive: "Deshacer",
         undoArchiveFailed: "No se pudo deshacer el archivado",
+        archivedDirectoryLeftBehind:
+          "Espacio de trabajo archivado. Su carpeta sigue en el disco: {{path}}",
       },
     },
   },
@@ -3454,9 +3468,13 @@ export const es: TranslationResources = {
         relay: "Relé",
         local: "Local",
         remoteSsh: "SSH remoto",
+        routedVia: "Vía {{origin}}",
       },
       connectionKinds: {
         local: "Local",
+        localSocket: "Socket local",
+        localPipe: "Canalización local",
+        localhost: "Localhost",
         relay: "Relé",
         tailscale: "Tailscale",
         ssh: "SSH",
@@ -3969,4 +3987,11 @@ export const es: TranslationResources = {
       cancel: "cancelar",
     },
   },
+  tunnels: {
+    unavailable: "No disponible",
+    loadingProviders: "Comprobando proveedores de túnel...",
+    noProviders: "No hay proveedores de túnel disponibles.",
+    retry: "Reintentar",
+  },
+  mcpServer: mcpServer.es,
 };

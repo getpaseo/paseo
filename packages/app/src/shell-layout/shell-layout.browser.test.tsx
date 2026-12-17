@@ -11,7 +11,7 @@ import { page } from "vitest/browser";
 import { FloatingHeaderLayout } from "@/components/floating-header";
 import { LeftSidebar, SidebarFooter } from "@/components/left-sidebar";
 import { EditingTextInput } from "@/components/ui/text-input";
-import { SidebarModelProvider } from "@/components/sidebar/sidebar-model";
+import { SidebarModelProvider } from "@/components/sidebar/workspaces";
 import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
@@ -22,12 +22,14 @@ import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { renderThemedStackScreenLayout } from "@/navigation/themed-stack";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { AdaptiveWorkspaceChrome } from "@/screens/workspace/adaptive-workspace-chrome";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { WorkspaceCenterColumn } from "@/screens/workspace/workspace-center-column";
 import { WindowLayoutSurface } from "@/window-layout/surface";
 import {
   WorkspaceDesktopTabsRow,
   WorkspaceTabMeasurementScope,
 } from "@/screens/workspace/workspace-desktop-tabs-row";
+import { workspaceRef } from "@/workspace/ref";
 import { type MobilePanelView, usePanelStore } from "@/stores/panel-store";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
@@ -218,8 +220,7 @@ function SingleTabRail({ paneId, tabs }: { paneId: string; tabs: typeof TEST_TAB
         isFocused
         ownsKeyboardShortcuts={false}
         tabs={tabs}
-        normalizedServerId="srv"
-        normalizedWorkspaceId="ws"
+        workspace={workspaceRef("srv", "ws")}
         setHoveredCloseTabKey={NOOP}
         onNavigateTab={NOOP}
         onCloseTab={NOOP}
@@ -644,6 +645,12 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
   it("keeps real LeftSidebar mounted in RegionSlot without unmounting across 480 <-> 800 <-> 1280px", async () => {
     const initialPanelState = usePanelStore.getState();
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const hostRuntime = getHostRuntimeStore() as unknown as {
+      hostRegistryLoaded: boolean;
+      markHostRegistryLoaded: () => void;
+    };
+    const previousRegistryLoaded = hostRuntime.hostRegistryLoaded;
+    hostRuntime.markHostRegistryLoaded();
 
     try {
       await setBrowserViewport(1280, 800);
@@ -715,6 +722,7 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
         listScroll,
       );
     } finally {
+      hostRuntime.hostRegistryLoaded = previousRegistryLoaded;
       usePanelStore.setState(initialPanelState, true);
     }
   });

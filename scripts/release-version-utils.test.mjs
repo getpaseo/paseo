@@ -106,14 +106,23 @@ test("names the next nightly after the latest stable release", () => {
     }),
     "0.21.3-nightly.20261214.2",
   );
-  // A Stable shipped earlier that day starts a new patch line.
+  // A Stable shipped earlier that day starts a new patch line but still increments N
+  // so same-day mobile build numbers (YYYYMMDDNN) never collide across base versions.
   assert.equal(
     computeNightlyVersion({
       stableVersion: "0.21.3",
       date: monday,
       publishedVersions: ["0.21.3-nightly.20261214.1"],
     }),
-    "0.21.4-nightly.20261214.1",
+    "0.21.4-nightly.20261214.2",
+  );
+  assert.equal(
+    computeNightlyVersion({
+      stableVersion: "0.21.3",
+      date: new Date("2026-12-15T05:00:00.000Z"),
+      publishedVersions: ["0.21.3-nightly.20261214.1", "0.21.4-nightly.20261214.2"],
+    }),
+    "0.21.4-nightly.20261215.1",
   );
   assert.throws(
     () =>

@@ -1,4 +1,5 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ar: TranslationResources = {
@@ -206,6 +207,10 @@ export const ar: TranslationResources = {
       changeRequestUpdate_mr: "تحديث MR",
       switchesTo: "ينتقل إلى {{provider}}",
       attachmentCount_one: "المرفقات: {{count}}",
+      attachmentCount_zero: "المرفقات: {{count}}",
+      attachmentCount_two: "المرفقات: {{count}}",
+      attachmentCount_few: "المرفقات: {{count}}",
+      attachmentCount_many: "المرفقات: {{count}}",
       attachmentCount_other: "المرفقات: {{count}}",
       alreadySending: "الرسالة قيد الإرسال بالفعل",
       loadFailed: "تعذر تحميل قائمة الانتظار",
@@ -231,6 +236,13 @@ export const ar: TranslationResources = {
       removeBrowserElement: "إزالة مرفق عنصر المتصفح",
       openReview: "فتح مرفق المراجعة",
       removeReview: "إزالة مرفق المراجعة",
+      kindImage_one: "الصور: {{count}}",
+      kindImage_zero: "الصور: {{count}}",
+      kindImage_two: "الصور: {{count}}",
+      kindImage_few: "الصور: {{count}}",
+      kindImage_many: "الصور: {{count}}",
+      kindImage_other: "الصور: {{count}}",
+      untitledImage: "صورة",
     },
     errors: {
       removePluginCommandAttachments: "أزل المرفقات لتشغيل الأمر /{{command}}.",
@@ -930,14 +942,10 @@ export const ar: TranslationResources = {
         openUrl: "فتح رابط النفق",
         copyUrl: "نسخ رابط النفق",
         stop: "إيقاف النفق",
-        loadingProviders: "جارٍ التحقق من مزوّدي الأنفاق...",
-        noProviders: "لا يوجد مزوّدو أنفاق متاحون.",
         providersLoadFailed: "فشل تحميل مزوّدي الأنفاق.",
-        retry: "إعادة المحاولة",
         openFailed: "فشل فتح النفق لـ {{scriptName}}",
         stopFailed: "فشل إيقاف النفق لـ {{scriptName}}",
         errorFallback: "فشل النفق.",
-        unavailable: "غير متاح",
       },
       states: {
         exitCode: "الخروج من{{code}}",
@@ -1090,6 +1098,13 @@ export const ar: TranslationResources = {
             "سيتم إيقاف وكيل واحد قيد التشغيل ({{count}}) (لا يمكن للتراجع استئناف جولة متوقفة)",
           runningAgents:
             "سيتم إيقاف {{count}} وكلاء قيد التشغيل (لا يمكن للتراجع استئناف جولة متوقفة)",
+          uncommittedFileDeleted: "سيتم حذف {{count}} ملف غير مُودَع نهائيًا",
+          uncommittedFilesDeleted: "سيتم حذف {{count}} ملفات غير مُودَعة نهائيًا",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "سيتم حذف {{count}} عنصر في المجلد نهائيًا",
+          folderItemsDeleted: "سيتم حذف {{count}} عناصر في المجلد نهائيًا",
+          checkFailed: "تعذّر فحص مساحة العمل هذه: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
@@ -1481,6 +1496,11 @@ export const ar: TranslationResources = {
           'هل تريد إزالة "{{projectName}}"؟\n\nسيؤدي هذا إلى أرشفة {{workspaces}} و{{agents}}، وإغلاق الطرفيات. لن يتم تغيير الملفات الموجودة على القرص.',
         removeMessageWithRunningAgents:
           'هل تريد إزالة "{{projectName}}"؟\n\nسيؤدي هذا إلى أرشفة {{workspaces}} وإيقاف {{runningAgents}} (مع أرشفة {{agents}} وإغلاق الطرفيات). لن يتم تغيير الملفات الموجودة على القرص.',
+        removeMessageDisposingWorktrees:
+          'هل تريد إزالة "{{projectName}}"؟\n\nسيؤدي هذا إلى أرشفة {{workspaces}} وإغلاق الطرفيات وحذف worktrees الخاصة بـ Paseo. لن يتم تغيير مجلد مشروعك.',
+        removeMessageDisposingWorktreesWithAgents:
+          'هل تريد إزالة "{{projectName}}"؟\n\nسيؤدي هذا إلى أرشفة {{workspaces}} و{{agents}} وإغلاق الطرفيات وحذف worktrees الخاصة بـ Paseo. لن يتم تغيير مجلد مشروعك.',
+        removeMessageWithWarnings: 'هل تريد إزالة "{{projectName}}"؟\n\n{{warnings}}',
         workspaceCount_zero: "{{count}} مساحة عمل",
         workspaceCount_one: "{{count}} مساحة عمل",
         workspaceCount_two: "مساحتا عمل ({{count}})",
@@ -1576,6 +1596,7 @@ export const ar: TranslationResources = {
         archivedCount: "تمت أرشفة {{count}} مساحات عمل",
         undoArchive: "تراجع",
         undoArchiveFailed: "تعذّر التراجع عن الأرشفة",
+        archivedDirectoryLeftBehind: "تمت أرشفة مساحة العمل. لا يزال مجلدها على القرص: {{path}}",
       },
     },
   },
@@ -3437,9 +3458,13 @@ export const ar: TranslationResources = {
         relay: "تتابع",
         local: "محلي",
         remoteSsh: "SSH عن بُعد",
+        routedVia: "عبر {{origin}}",
       },
       connectionKinds: {
         local: "محلي",
+        localSocket: "مقبس محلي",
+        localPipe: "أنبوب محلي",
+        localhost: "المضيف المحلي",
         relay: "تتابع",
         tailscale: "Tailscale",
         ssh: "SSH",
@@ -3944,4 +3969,11 @@ export const ar: TranslationResources = {
       cancel: "إلغاء",
     },
   },
+  tunnels: {
+    unavailable: "غير متاح",
+    loadingProviders: "جارٍ التحقق من مزوّدي الأنفاق...",
+    noProviders: "لا يوجد مزوّدو أنفاق متاحون.",
+    retry: "إعادة المحاولة",
+  },
+  mcpServer: mcpServer.ar,
 };

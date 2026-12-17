@@ -22,6 +22,7 @@ import {
   type ManagedAgent,
 } from "./agent-manager.js";
 import { AgentStorage, parseStoredAgentRecord } from "./agent-storage.js";
+import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";
 import { AgentTimeline, createStoredAgentTimeline } from "./timeline/index.js";
 import { DeferredTimelineBackend, openTestTimelineDatabase } from "./timeline/testing.js";
 import { AgentTurnStartCanceledError } from "./agent-sdk-types.js";
@@ -802,6 +803,31 @@ test("commits timeline items through an injected asynchronous backend", async ()
     );
   } finally {
     if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a closed agent leaves no resident timeline size behind and keeps its history", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-timeline-size-"));
+  const timeline = new AgentTimeline();
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    timeline,
+    logger,
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.appendTimelineItem(agent.id, { type: "assistant_message", text: "stored" });
+    await manager.flush();
+    expect(timeline.residentSize({ agentId: agent.id })).toBe(1);
+
+    await manager.closeAgent(agent.id);
+
+    expect(timeline.residentSize({ agentId: agent.id })).toBeNull();
+    expect((await timeline.describe({ agentId: agent.id }))?.size).toBe(1);
+  } finally {
     rmSync(workdir, { recursive: true, force: true });
   }
 });
@@ -1798,7 +1824,7 @@ test("a steer the provider names without echoing it can be rewound to", async ()
   }
 });
 
-test("keeps one assistant message whole when a steer lands between its chunks", async () => {
+test("keeps assistant chunks separate across a steering user message in persisted history", async () => {
   const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-steer-split-"));
   const manager = new AgentManager({
@@ -1854,8 +1880,9 @@ test("keeps one assistant message whole when a steer lands between its chunks", 
     });
 
     await expect.poll(conversation).toMatchObject([
-      { type: "assistant_message", text: "with the uncommitted changes.", messageId: "msg-1" },
+      { type: "assistant_message", text: "with the uncommit", messageId: "msg-1" },
       { type: "user_message", text: "keep going" },
+      { type: "assistant_message", text: "ted changes.", messageId: "msg-1" },
     ]);
   } finally {
     if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
@@ -4698,7 +4725,7 @@ test("createAgent injects paseo MCP server only into provider launch config", as
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     idFactory: () => "00000000-0000-4000-8000-000000000103",
   });
 
@@ -4726,7 +4753,7 @@ test("createAgent injects paseo MCP server only into provider launch config", as
   expect(client.lastConfig?.mcpServers).toEqual({
     paseo: {
       type: "http",
-      url: "http://127.0.0.1:6767/mcp/agents",
+      url: "http://127.0.0.1:6767/_internal/mcp/agents",
       headers: { Authorization: `Bearer ${manager.getAgentMcpToken(snapshot.id)}` },
     },
     custom: {
@@ -4947,7 +4974,7 @@ test("createAgent passes native Paseo tools through launch context without inter
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     paseoToolCatalogFactory: () => paseoTools,
     idFactory: () => "00000000-0000-4000-8000-000000000106",
   });
@@ -4990,6 +5017,208 @@ test("createAgent passes native Paseo tools through launch context without inter
   });
 });
 
+test("createAgent and resumeAgent mint zero MCP tokens for native Paseo tools, custom paseo servers, and internal sessions", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+
+  const paseoTools: PaseoToolCatalog = {
+    tools: new Map(),
+    getTool: () => undefined,
+    executeTool: async () => {
+      throw new Error("No tools registered in test catalog");
+    },
+  };
+
+  class PersistableMcpSession extends McpCapableTestAgentSession {
+    override readonly provider: AgentProvider;
+
+    constructor(config: AgentSessionConfig) {
+      super(config);
+      this.provider = config.provider;
+    }
+
+    override describePersistence(): AgentPersistenceHandle {
+      return {
+        provider: this.provider,
+        sessionId: this.id,
+        metadata: { cwd: workdir },
+      };
+    }
+  }
+
+  class NativeToolsClient extends TestAgentClient {
+    override readonly capabilities = {
+      ...TEST_CAPABILITIES,
+      supportsMcpServers: true,
+      supportsNativePaseoTools: true,
+    };
+    readonly configs: AgentSessionConfig[] = [];
+    readonly launchContexts: Array<AgentLaunchContext | undefined> = [];
+
+    override async createSession(
+      config: AgentSessionConfig,
+      launchContext?: AgentLaunchContext,
+    ): Promise<AgentSession> {
+      this.configs.push(config);
+      this.launchContexts.push(launchContext);
+      return new PersistableMcpSession(config);
+    }
+
+    override async resumeSession(
+      handle: AgentPersistenceHandle,
+      overrides?: Partial<AgentSessionConfig>,
+      launchContext?: AgentLaunchContext,
+    ): Promise<AgentSession> {
+      const config = {
+        provider: handle.provider,
+        cwd: workdir,
+        ...overrides,
+      } as AgentSessionConfig;
+      this.configs.push(config);
+      this.launchContexts.push(launchContext);
+      return new PersistableMcpSession(config);
+    }
+  }
+
+  class HttpMcpClient extends TestAgentClient {
+    override readonly capabilities = {
+      ...TEST_CAPABILITIES,
+      supportsMcpServers: true,
+    };
+    readonly configs: AgentSessionConfig[] = [];
+
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      this.configs.push(config);
+      return new PersistableMcpSession(config);
+    }
+
+    override async resumeSession(
+      handle: AgentPersistenceHandle,
+      overrides?: Partial<AgentSessionConfig>,
+    ): Promise<AgentSession> {
+      const config = {
+        provider: handle.provider,
+        cwd: workdir,
+        ...overrides,
+      } as AgentSessionConfig;
+      this.configs.push(config);
+      return new PersistableMcpSession(config);
+    }
+  }
+
+  class TrackingTokenRegistry extends AgentMcpTokenRegistry {
+    issuedAgentIds: string[] = [];
+
+    override issue(agentId: string): string {
+      this.issuedAgentIds.push(agentId);
+      return super.issue(agentId);
+    }
+  }
+
+  const client = new NativeToolsClient("claude");
+  const codexClient = new HttpMcpClient("codex");
+  const mcpTokenRegistry = new TrackingTokenRegistry();
+  let nextId = 1;
+  const manager = new AgentManager({
+    clients: { claude: client, codex: codexClient },
+    registry: storage,
+    logger,
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
+    mcpTokenRegistry,
+    paseoToolCatalogFactory: () => paseoTools,
+    idFactory: () => `00000000-0000-4000-8000-00000000030${nextId++}`,
+  });
+
+  try {
+    const regular = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    expect(client.launchContexts[0]?.paseoTools).toBe(paseoTools);
+    expect(client.configs[0]?.mcpServers).toBeUndefined();
+    expect(manager.getAgentMcpToken(regular.id)).toBeNull();
+    expect(mcpTokenRegistry.issuedAgentIds).toEqual([]);
+
+    // User-configured mcpServers.paseo suppresses native Paseo tools and stays intact.
+    const customPaseoServer = { type: "http" as const, url: "http://127.0.0.1:9999/custom-paseo" };
+    const withCustomPaseo = await manager.createAgent(
+      {
+        provider: "claude",
+        cwd: workdir,
+        mcpServers: { paseo: customPaseoServer },
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    expect(client.launchContexts[1]?.paseoTools).toBeUndefined();
+    expect(client.configs[1]?.mcpServers).toEqual({ paseo: customPaseoServer });
+    expect(manager.getAgentMcpToken(withCustomPaseo.id)).toBeNull();
+    expect(mcpTokenRegistry.issuedAgentIds).toEqual([]);
+
+    const internal = await manager.createAgent(
+      { provider: "claude", cwd: workdir, internal: true },
+      undefined,
+      { workspaceId: undefined },
+    );
+    expect(client.launchContexts[2]?.paseoTools).toBeUndefined();
+    expect(client.configs[2]?.mcpServers).toBeUndefined();
+    expect(manager.getAgentMcpToken(internal.id)).toBeNull();
+    expect(mcpTokenRegistry.issuedAgentIds).toEqual([]);
+
+    // Resuming an internal agent whose stored record has internal: true (without repeating
+    // internal in overrides or options) skips both native and HTTP Paseo tools.
+    await storage.flush();
+    const templateRecord = await storage.get(regular.id);
+    if (!templateRecord) {
+      throw new Error("Expected stored record for regular agent");
+    }
+    const resumedNativeId = "00000000-0000-4000-8000-000000000391";
+    const resumedNativeHandle: AgentPersistenceHandle = {
+      provider: "claude",
+      sessionId: "internal-native-session",
+      metadata: { cwd: workdir },
+    };
+    await storage.upsert({
+      ...templateRecord,
+      id: resumedNativeId,
+      provider: "claude",
+      internal: true,
+      persistence: resumedNativeHandle,
+    });
+    await manager.resumeAgentFromPersistence(
+      resumedNativeHandle,
+      { cwd: workdir },
+      resumedNativeId,
+      { workspaceId: undefined },
+    );
+    expect(client.launchContexts[3]?.paseoTools).toBeUndefined();
+    expect(client.configs[3]?.mcpServers).toBeUndefined();
+    expect(manager.getAgentMcpToken(resumedNativeId)).toBeNull();
+
+    const resumedHttpId = "00000000-0000-4000-8000-000000000392";
+    const resumedHttpHandle: AgentPersistenceHandle = {
+      provider: "codex",
+      sessionId: "internal-http-session",
+      metadata: { cwd: workdir },
+    };
+    await storage.upsert({
+      ...templateRecord,
+      id: resumedHttpId,
+      provider: "codex",
+      internal: true,
+      persistence: resumedHttpHandle,
+    });
+    await manager.resumeAgentFromPersistence(resumedHttpHandle, { cwd: workdir }, resumedHttpId, {
+      workspaceId: undefined,
+    });
+    expect(codexClient.configs.at(-1)?.mcpServers).toBeUndefined();
+    expect(manager.getAgentMcpToken(resumedHttpId)).toBeNull();
+    expect(mcpTokenRegistry.issuedAgentIds).toEqual([]);
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("createAgent allows best-effort internal MCP when the provider session reports no support", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const storagePath = join(workdir, "agents");
@@ -5011,7 +5240,7 @@ test("createAgent allows best-effort internal MCP when the provider session repo
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     idFactory: () => "00000000-0000-4000-8000-000000000104",
   });
 
@@ -5028,11 +5257,79 @@ test("createAgent allows best-effort internal MCP when the provider session repo
   expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(client.lastConfig?.mcpServers?.paseo).toEqual({
     type: "http",
-    url: "http://127.0.0.1:6767/mcp/agents",
+    url: "http://127.0.0.1:6767/_internal/mcp/agents",
     headers: { Authorization: `Bearer ${token!}` },
   });
 
   rmSync(workdir, { recursive: true, force: true });
+});
+
+test("createAgent skips injecting internal Paseo MCP server and minting a token for internal sessions", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+
+  class CaptureClient extends TestAgentClient {
+    configs: AgentSessionConfig[] = [];
+
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      this.configs.push(config);
+      return new McpCapableTestAgentSession(config);
+    }
+  }
+
+  const client = new CaptureClient();
+  let nextId = 1;
+  const manager = new AgentManager({
+    clients: {
+      codex: client,
+    },
+    registry: storage,
+    logger,
+    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    idFactory: () => `00000000-0000-4000-8000-00000000020${nextId++}`,
+  });
+
+  try {
+    const internalBare = await manager.createAgent(
+      {
+        provider: "codex",
+        cwd: workdir,
+        internal: true,
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+
+    expect(manager.getAgentMcpToken(internalBare.id)).toBeNull();
+    expect(client.configs[0]?.mcpServers).toBeUndefined();
+
+    const internalWithCustomMcp = await manager.createAgent(
+      {
+        provider: "codex",
+        cwd: workdir,
+        internal: true,
+        mcpServers: {
+          custom: {
+            type: "stdio",
+            command: "custom-mcp",
+          },
+        },
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+
+    expect(manager.getAgentMcpToken(internalWithCustomMcp.id)).toBeNull();
+    expect(client.configs[1]?.mcpServers).toEqual({
+      custom: {
+        type: "stdio",
+        command: "custom-mcp",
+      },
+    });
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 
 test("uses each provider's current policy for new sessions and snapshots it by agent", async () => {
@@ -5076,7 +5373,7 @@ test("uses each provider's current policy for new sessions and snapshots it by a
     clients: { codex, claude },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     resolvePaseoToolPolicy: (provider) => policies.get(provider),
     paseoToolCatalogFactory: async (context) => {
       policyInputs.push(context);
@@ -5156,7 +5453,7 @@ test("keeps the global Paseo-tools gate outside provider policy and MCP injectio
     clients: { codex: enabledClient },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     resolvePaseoToolPolicy: () => ({ disabledTools: ["list_agents"] }),
   });
   const enabledAgent = await enabledManager.createAgent(
@@ -5167,7 +5464,7 @@ test("keeps the global Paseo-tools gate outside provider policy and MCP injectio
 
   expect(enabledClient.lastConfig?.mcpServers?.paseo).toEqual({
     type: "http",
-    url: "http://127.0.0.1:6767/mcp/agents",
+    url: "http://127.0.0.1:6767/_internal/mcp/agents",
     headers: { Authorization: `Bearer ${enabledManager.getAgentMcpToken(enabledAgent.id)}` },
   });
 
@@ -5177,7 +5474,7 @@ test("keeps the global Paseo-tools gate outside provider policy and MCP injectio
     clients: { codex: disabledClient },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     paseoToolsEnabled: false,
     resolvePaseoToolPolicy: () => ({ enabled: true }),
     paseoToolCatalogFactory: () => {
@@ -5288,7 +5585,7 @@ test("voice-only delivery injects internal paseo MCP and native voiceOnly catalo
     clients: { claude: mcpClient, opencode: nativeClient },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     paseoToolsEnabled: false,
     hasActiveVoiceTools: (agentId) => voiceActiveAgents.has(agentId),
     paseoToolCatalogFactory: (context) => {
@@ -5326,7 +5623,7 @@ test("voice-only delivery injects internal paseo MCP and native voiceOnly catalo
     expect(voiceToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(mcpClient.configs.at(-1)?.mcpServers?.paseo).toEqual({
       type: "http",
-      url: "http://127.0.0.1:6767/mcp/agents",
+      url: "http://127.0.0.1:6767/_internal/mcp/agents",
       headers: { Authorization: `Bearer ${voiceToken!}` },
     });
 
@@ -5432,7 +5729,7 @@ test("reloadAgentSession rejects voice mode when the session cannot mount speak 
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     paseoToolsEnabled: false,
     hasActiveVoiceTools: () => voiceActive,
   });
@@ -5504,7 +5801,7 @@ test("resumeAgentFromPersistence replaces stored internal paseo MCP with current
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6768/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6768/_internal/mcp/agents",
     idFactory: () => "00000000-0000-4000-8000-000000000105",
   });
   const handle: AgentPersistenceHandle = {
@@ -5532,7 +5829,7 @@ test("resumeAgentFromPersistence replaces stored internal paseo MCP with current
   expect(client.resumeOverrides[0]?.mcpServers).toEqual({
     paseo: {
       type: "http",
-      url: "http://127.0.0.1:6768/mcp/agents",
+      url: "http://127.0.0.1:6768/_internal/mcp/agents",
       headers: { Authorization: `Bearer ${manager.getAgentMcpToken(snapshot.id)}` },
     },
     custom: {
@@ -5603,7 +5900,7 @@ test("createAgent preserves a user-provided paseo MCP config", async () => {
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     idFactory: () => "00000000-0000-4000-8000-000000000104",
   });
 
@@ -6637,6 +6934,68 @@ test("importProviderSession imports the selected session without listing and pub
   expect((await storage.get(imported.id))?.title).toBe("Trace provider imports");
 });
 
+test.each([
+  { name: "Named Codex thread", prompt: "First prompt", expected: "Named Codex thread" },
+  { name: null, prompt: "First prompt", expected: "First prompt" },
+  { name: "Empty history", prompt: null, expected: "Empty history" },
+])(
+  "imports a Codex thread title and retains local renames on reload: $name",
+  async ({ name, prompt, expected }) => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-codex-import-title-"));
+    onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const id = "codex-thread";
+    const turns = prompt
+      ? [
+          {
+            id: "turn-1",
+            items: [
+              { type: "userMessage", id: "user-1", content: [{ type: "text", text: prompt }] },
+            ],
+          },
+        ]
+      : [];
+    const codex = new CodexAppServerAgentClient(
+      logger,
+      { command: { mode: "replace", argv: [process.execPath] } },
+      {
+        appServerProcess: {
+          resolvePrefix: async () => ({ command: "codex", args: [] }),
+          spawn: () => {
+            const server = createFakeCodexAppServer({
+              "thread/resume": () => ({
+                thread: { id, name },
+                model: "gpt-5.4",
+                reasoningEffort: "medium",
+              }),
+              "thread/read": () => ({ thread: { id, turns } }),
+            });
+            onTestFinished(() => server.assertNoErrors());
+            return server.child;
+          },
+        },
+      },
+    );
+    const manager = new AgentManager({ clients: { codex }, registry: storage, logger });
+    const imported = await manager.importProviderSession({
+      provider: "codex",
+      providerHandleId: id,
+      cwd: workdir,
+      workspaceId: "ws-codex-import",
+    });
+    try {
+      expect((await storage.get(imported.id))?.title).toBe(expected);
+      await manager.setTitle(imported.id, "Renamed in Paseo");
+      await manager.reloadAgentSession(imported.id);
+      expect((await storage.get(imported.id))?.title).toBe("Renamed in Paseo");
+    } finally {
+      await manager.closeAgent(imported.id);
+      await manager.flush();
+      await storage.flush();
+    }
+  },
+);
+
 test("reloadAgentSession passes daemon launch env through the provider launch context", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-reload-context-"));
   const storagePath = join(workdir, "agents");
@@ -7467,6 +7826,43 @@ test("session config drift events update state through the stream channel", asyn
   const persisted = await storage.get(snapshot.id);
   expect(persisted?.lastModeId).toBe("build");
   expect(persisted?.config?.modeId).toBe("build");
+});
+
+test("provider-side model switch survives reload and is stored on disk", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-provider-model-switch-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let capturedSession: TestAgentSession | null = null;
+  class ModelSwitchClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      capturedSession = new TestAgentSession(config);
+      return capturedSession;
+    }
+  }
+  const client = new ModelSwitchClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000134",
+  });
+
+  const snapshot = await manager.createAgent(
+    { provider: "codex", cwd: workdir, model: "gpt-5.2-codex" },
+    undefined,
+    { workspaceId: undefined },
+  );
+  capturedSession!.pushEvent({
+    type: "model_changed",
+    provider: "codex",
+    runtimeInfo: { provider: "codex", sessionId: capturedSession!.id, model: "gpt-5.4" },
+  });
+  await manager.flush();
+
+  await manager.reloadAgentSession(snapshot.id);
+  expect(client.resumeOverrides.at(-1)?.model).toBe("gpt-5.4");
+  const reopenedStorage = new AgentStorage(join(workdir, "agents"), logger);
+  expect((await reopenedStorage.get(snapshot.id))?.config?.model).toBe("gpt-5.4");
+  rmSync(workdir, { recursive: true, force: true });
 });
 
 test("setLabels merges and persists labels", async () => {
@@ -14808,7 +15204,6 @@ test("canonical submitted prompt keeps wire identity while rewind resolves provi
     expect(await run).toMatchObject({ canceled: false });
 
     expect(streamEvents()).toEqual([
-      { type: "turn_started" },
       {
         type: "user_message",
         seq: 1,
@@ -14816,6 +15211,7 @@ test("canonical submitted prompt keeps wire identity while rewind resolves provi
         clientMessageId: "msg-client-1",
         messageId: "msg-client-1",
       },
+      { type: "turn_started" },
       { type: "assistant_message", seq: 2 },
       { type: "turn_completed" },
     ]);
@@ -19672,6 +20068,87 @@ test("streamAgent throws AgentTurnBusyError and non-replacing steerOrReplaceActi
   }
 });
 
+test("a provider question raised during a conversation rewind reaches the agent and its answer finishes the rewind", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-rewind-question-"));
+  class QuestioningRewindSession extends SteeringTestSession {
+    override readonly capabilities = {
+      ...TEST_CAPABILITIES,
+      supportsRewindConversation: true,
+    };
+    private answered: (() => void) | null = null;
+    override async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
+      this.startPrompts.push(prompt);
+      const turnId = `active-turn-${++this.startCount}`;
+      setTimeout(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "timeline",
+          provider: this.provider,
+          turnId,
+          item: {
+            type: "user_message",
+            text: "first prompt",
+            messageId: "provider-msg-1",
+            clientMessageId: "user-1",
+          },
+        });
+        this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+      }, 0);
+      return { turnId };
+    }
+    async revertConversation(): Promise<{ kind: "at_target" }> {
+      const answered = new Promise<void>((resolve) => {
+        this.answered = resolve;
+      });
+      this.pushEvent({
+        type: "permission_requested",
+        provider: this.provider,
+        request: {
+          id: "ui-1",
+          provider: this.provider,
+          name: "Pi select",
+          kind: "question",
+          title: "Restore Options",
+          input: { questions: [] },
+        },
+      });
+      await answered;
+      return { kind: "at_target" };
+    }
+    override async respondToPermission(): Promise<void> {
+      this.answered?.();
+    }
+  }
+  const session = new QuestioningRewindSession({ provider: "codex", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    await startAgentRun(manager, agent.id, "first prompt", logger, {
+      runOptions: { clientMessageId: "user-1" },
+    });
+    await manager.waitForAgentRunStart(agent.id);
+    await vi.waitFor(() => expect(manager.hasInFlightRun(agent.id)).toBe(false));
+
+    const rewind = manager.rewind(agent.id, "user-1", "conversation");
+    await vi.waitFor(() =>
+      expect([...(manager.getAgent(agent.id)?.pendingPermissions.keys() ?? [])]).toEqual(["ui-1"]),
+    );
+    await manager.respondToPermission(agent.id, "ui-1", { behavior: "allow" });
+    await rewind;
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("bundled user messages keep distinct row messageIds while preserving outer providerMessageId for rewind", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-bundled-rewind-"));
   const rewindMessageIds: string[] = [];
@@ -19915,7 +20392,6 @@ test("streamAgent broadcasts canonical user_message before turn_started and isol
 
     const stream = manager.streamAgent(agent.id, batchedPrompt, {
       clientMessageId: "msg-1",
-      publishPromptBeforeTurnStart: true,
       uploadedImages: [img],
       uploadedImagesByMessageId: new Map([
         ["msg-1", [img]],
@@ -19961,7 +20437,6 @@ test("streamAgent broadcasts canonical user_message before turn_started and isol
     ].join("\n\n");
     const rejectedStream = manager.streamAgent(agent.id, rejectedPrompt, {
       clientMessageId: "rej-1",
-      publishPromptBeforeTurnStart: true,
       uploadedImages: [img],
       uploadedImagesByMessageId: new Map([
         ["rej-1", [img]],
@@ -20214,7 +20689,6 @@ test("wired AgentManager + AgentMessageDelivery keeps user_message before queue 
         agentStorage: storage,
         agentId: batch.recipientId,
         prompt: batch.prompt,
-        publishPromptBeforeTurnStart: true,
         activeTurnBehavior: batch.activeTurnBehavior,
         idleOnly: batch.idleOnly,
         admit: batch.admit,
@@ -20506,56 +20980,92 @@ test("provider availability caches positive and negative probes, deduplicates in
   }
 });
 
-test("exposes supportsActiveTurnSteering matching AgentManager.canSteer for steering and non-steering providers", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-steering-capability-"));
-  const steeringSession = new SteeringTestSession({ provider: "codex", cwd: workdir });
-  const nonSteeringSession = new TestAgentSession({ provider: "copilot", cwd: workdir });
-  const steeringClient = new (class extends TestAgentClient {
+test("direct streamAgent publishes canonical user_message before turn_started and before any turn output", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-direct-send-order-"));
+  const testLogger = createTestLogger();
+  const observed: Array<{ label: string; turnId?: string }> = [];
+  const session = new TestAgentSession({ provider: "codex", cwd: workdir });
+  let turnSeq = 0;
+  session.startTurn = async () => {
+    turnSeq += 1;
+    const turnId = `direct-turn-${turnSeq}`;
+    session.pushEvent({ type: "turn_started", provider: "codex", turnId });
+    session.pushEvent({
+      type: "timeline",
+      provider: "codex",
+      turnId,
+      item: { type: "assistant_message", text: `Immediate output ${turnSeq}` },
+    });
+    return { turnId };
+  };
+  const client = new (class extends TestAgentClient {
     override readonly provider = "codex" as const;
     override async createSession(): Promise<AgentSession> {
-      return steeringSession;
+      return session;
     }
   })();
-  const nonSteeringClient = new (class extends TestAgentClient {
-    override readonly provider = "copilot" as const;
-    override async createSession(): Promise<AgentSession> {
-      return nonSteeringSession;
-    }
-  })();
-  const storage = new AgentStorage(join(workdir, "agents"), logger);
   const manager = new AgentManager({
-    clients: { codex: steeringClient, copilot: nonSteeringClient },
-    registry: storage,
-    logger,
+    clients: { codex: client },
+    logger: testLogger,
   });
-
-  const steeringAgent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
     workspaceId: undefined,
   });
-  const nonSteeringAgent = await manager.createAgent(
-    { provider: "copilot", cwd: workdir },
-    undefined,
-    { workspaceId: undefined },
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type !== "agent_stream" || event.agentId !== agent.id) return;
+      if (event.event.type === "turn_started") {
+        observed.push({ label: "turn_started", turnId: event.event.turnId });
+      } else if (event.event.type === "timeline" && event.event.item.type === "user_message") {
+        observed.push({
+          label: `user_message:${event.event.item.clientMessageId}`,
+          turnId: event.event.turnId,
+        });
+      } else if (event.event.type === "timeline" && event.event.item.type === "assistant_message") {
+        observed.push({
+          label: `assistant_message:${event.event.item.text}`,
+          turnId: event.event.turnId,
+        });
+      }
+    },
+    { agentId: agent.id, replayState: false },
   );
-  try {
-    expect(manager.canSteer(steeringAgent.id)).toBe(true);
-    expect(manager.getAgent(steeringAgent.id)?.capabilities.supportsActiveTurnSteering).toBe(true);
-    expect(
-      toAgentPayload(manager.getAgent(steeringAgent.id)!).capabilities.supportsActiveTurnSteering,
-    ).toBe(true);
 
-    expect(manager.canSteer(nonSteeringAgent.id)).toBe(false);
-    expect(manager.getAgent(nonSteeringAgent.id)?.capabilities.supportsActiveTurnSteering).toBe(
-      false,
+  try {
+    const stream = manager.streamAgent(agent.id, "Direct follow-up", {
+      clientMessageId: "direct-msg-1",
+    });
+    const firstYielded = await stream.next();
+    expect(firstYielded.value?.type).toBe("turn_started");
+    const turnId =
+      firstYielded.value?.type === "turn_started" ? firstYielded.value.turnId : undefined;
+    expect(turnId).toBe("direct-turn-1");
+
+    await expect
+      .poll(() => observed.some((entry) => entry.label === "assistant_message:Immediate output 1"))
+      .toBe(true);
+    await expect
+      .poll(() => observed.some((entry) => entry.label === "user_message:direct-msg-1"))
+      .toBe(true);
+
+    const userIdx = observed.findIndex((entry) => entry.label === "user_message:direct-msg-1");
+    const startIdx = observed.findIndex((entry) => entry.label === "turn_started");
+    const outputIdx = observed.findIndex(
+      (entry) => entry.label === "assistant_message:Immediate output 1",
     );
-    expect(
-      toAgentPayload(manager.getAgent(nonSteeringAgent.id)!).capabilities
-        .supportsActiveTurnSteering,
-    ).toBe(false);
+    expect(userIdx).toBeGreaterThanOrEqual(0);
+    expect(startIdx).toBeGreaterThan(userIdx);
+    expect(outputIdx).toBeGreaterThan(startIdx);
+    expect(observed[userIdx]?.turnId).toBe(turnId);
+    expect(observed[startIdx]?.turnId).toBe(turnId);
+
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId });
+    for await (const _ of stream) {
+      // drain
+    }
   } finally {
-    await manager.closeAgent(steeringAgent.id);
-    await manager.closeAgent(nonSteeringAgent.id);
-    await storage.flush();
+    unsubscribe();
+    await manager.closeAgent(agent.id);
     rmSync(workdir, { recursive: true, force: true });
   }
 });

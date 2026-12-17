@@ -46,7 +46,9 @@ export async function seedLeadAwaitingWorkers(workerCount: number): Promise<Lead
     await lead.client.clearWorkspaceAttention(lead.workspaceId);
     await mcp.connect(
       new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${getE2EDaemonPort()}/mcp/agents?callerAgentId=${lead.agentId}`),
+        new URL(
+          `http://127.0.0.1:${getE2EDaemonPort()}/_internal/mcp/agents?callerAgentId=${lead.agentId}`,
+        ),
         { requestInit: getE2EMcpRequestInit() },
       ),
     );

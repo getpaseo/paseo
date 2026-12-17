@@ -93,6 +93,9 @@ export interface WorkspaceProvisioningService {
   runInImportWorkspace<T>(
     input: ImportWorkspaceInput,
     operation: (workspace: PersistedWorkspaceRecord) => Promise<T>,
+    options?: {
+      resolveTitle?: (value: T) => Promise<string | null> | string | null;
+    },
   ): Promise<ImportWorkspaceResult<T>>;
   findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord>;
   resolveOrCreateWorkspaceIdForCreateAgent(input: ResolveOrCreateWorkspaceIdInput): Promise<string>;
@@ -163,6 +166,9 @@ export function createWorkspaceProvisioningService(deps: {
   async function runInImportWorkspace<T>(
     input: ImportWorkspaceInput,
     operation: (workspace: PersistedWorkspaceRecord) => Promise<T>,
+    options?: {
+      resolveTitle?: (value: T) => Promise<string | null> | string | null;
+    },
   ): Promise<ImportWorkspaceResult<T>> {
     if (input.requestedWorkspaceId) {
       const workspace = await workspaceRegistry.get(input.requestedWorkspaceId);
@@ -199,9 +205,15 @@ export function createWorkspaceProvisioningService(deps: {
       projectsBeforeImport.find((project) => project.projectId === workspace.projectId) ?? null;
 
     try {
-      return {
-        value: await operation(workspace),
+      const value = await operation(workspace);
+      const finalCreatedWorkspace = await seedCreatedImportWorkspaceTitle(
         createdWorkspace,
+        value,
+        options?.resolveTitle,
+      );
+      return {
+        value,
+        createdWorkspace: finalCreatedWorkspace,
       };
     } catch (error) {
       if (createdWorkspace) {
@@ -209,6 +221,31 @@ export function createWorkspaceProvisioningService(deps: {
       }
       throw error;
     }
+  }
+
+  async function seedCreatedImportWorkspaceTitle<T>(
+    createdWorkspace: PersistedWorkspaceRecord | null,
+    value: T,
+    resolveTitle?: (value: T) => Promise<string | null> | string | null,
+  ): Promise<PersistedWorkspaceRecord | null> {
+    if (!createdWorkspace || createdWorkspace.title || !resolveTitle) {
+      return createdWorkspace;
+    }
+    const rawTitle = await resolveTitle(value);
+    const title = typeof rawTitle === "string" ? rawTitle.trim() : "";
+    if (!title) {
+      return createdWorkspace;
+    }
+    return (
+      (await workspaceRegistry.update(createdWorkspace.workspaceId, (current) => {
+        if (current.title) return current;
+        return {
+          ...current,
+          title,
+          updatedAt: new Date().toISOString(),
+        };
+      })) ?? createdWorkspace
+    );
   }
 
   async function rollbackFailedImportWorkspace(

@@ -193,6 +193,19 @@ export async function getGitCommonDirForWorktreeRoot(worktreeRoot: string): Prom
   }
 }
 
+/**
+ * A main checkout's `.git` (a directory, or a file for a separate Git directory) leads straight to
+ * the common directory. A linked worktree's leads to `<common dir>/worktrees/<name>`.
+ */
+export async function isMainCheckoutRoot(worktreeRoot: string): Promise<boolean> {
+  try {
+    const gitDir = await getGitDirForWorktreeRoot(worktreeRoot);
+    return gitDir === (await getGitCommonDirForWorktreeRoot(worktreeRoot));
+  } catch {
+    return false;
+  }
+}
+
 export async function getPaseoWorktreeMetadataPath(worktreeRoot: string): Promise<string> {
   const gitDir = await getGitDirForWorktreeRoot(worktreeRoot);
   return join(gitDir, "paseo", "worktree.json");
