@@ -1,4 +1,7 @@
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { expect, test } from "vitest";
 import { ownerRequest } from "../test-utils/owner-request.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
@@ -11,7 +14,8 @@ test("list_models uses the caller's workspace and keeps top-level discovery glob
   const fetchCatalog = provider.fetchCatalog.bind(provider);
   provider.fetchCatalog = async (options) => {
     const catalog = await fetchCatalog(options);
-    const id = options.scope === "workspace" ? "project-model" : "global-model";
+    const id =
+      options.scope === "workspace" ? `model-for-${path.basename(options.cwd)}` : "global-model";
     return { ...catalog, models: [{ provider: "opencode", id, label: id, isDefault: true }] };
   };
   const daemon = await createTestPaseoDaemon({ agentClients });
@@ -37,13 +41,25 @@ test("list_models uses the caller's workspace and keeps top-level discovery glob
   }
   try {
     await client.connect();
-    const agent = await client.createAgent({
+    const cwdA = mkdtempSync(path.join(tmpdir(), "list-models-a-"));
+    const cwdB = mkdtempSync(path.join(tmpdir(), "list-models-b-"));
+    const agentA = await client.createAgent({
       provider: "claude",
-      cwd: daemon.paseoHome,
+      cwd: cwdA,
       modeId: "bypassPermissions",
     });
+    const agentB = await client.createAgent({
+      provider: "claude",
+      cwd: cwdB,
+      modeId: "bypassPermissions",
+    });
+    expect(await listModels(agentA.id)).toMatchObject({
+      models: [{ id: `model-for-${path.basename(cwdA)}` }],
+    });
+    expect(await listModels(agentB.id)).toMatchObject({
+      models: [{ id: `model-for-${path.basename(cwdB)}` }],
+    });
     expect(await listModels()).toMatchObject({ models: [{ id: "global-model" }] });
-    expect(await listModels(agent.id)).toMatchObject({ models: [{ id: "project-model" }] });
   } finally {
     await client.close();
     await daemon.close();
