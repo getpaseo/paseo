@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises";
 import { readPluginManifest } from "./manifest.js";
 import { assertPluginCompatibility } from "@getpaseo/protocol/plugin-requirements";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { isBuiltin } from "node:module";
+import { createRequire, isBuiltin } from "node:module";
 import path from "node:path";
 import { createPluginImportReader, type PluginImportKind } from "./compiler-imports.js";
 import type { Metafile, OnResolveResult, Plugin } from "esbuild";
@@ -264,19 +264,20 @@ function wrapCommonJsBundle(code: string): string {
   return `(function(require) {\nconst module = { exports: {} };\nconst exports = module.exports;\n${code}\nreturn module.exports;\n})`;
 }
 
-function fixHermesInteropLoopBinding(code: string): string {
-  // Hermes evaluates esbuild's CommonJS interop getters from a string with
-  // the final loop binding, so every named import can resolve to the last export.
-  // Bind each key in its own closure while keeping host module getters lazy so
-  // enumerating a host namespace (such as react-native) never triggers unrelated getters.
-  return code.replaceAll("get: () => from[key]", "get: ((k) => () => from[k])(key)");
-}
-
-async function minifyClientBundle(code: string): Promise<string> {
+async function prepareClientBundle(code: string): Promise<string> {
   const { transform } = loadEsbuild();
-  // Minify after the loop-binding rewrite. Whitespace minify rewrites the getter
-  // this replace matches, and identifier minify can delete the helper entirely.
-  const result = await transform(code, {
+  // Hermes evaluates plugins outside Metro. Give captured loop bindings their
+  // own scope, including the keys in esbuild's lazy CommonJS export getters.
+  const { transformSync } = await import("@babel/core");
+  const lowered = transformSync(code, {
+    babelrc: false,
+    browserslistConfigFile: false,
+    configFile: false,
+    sourceType: "script",
+    plugins: [createRequire(import.meta.url).resolve("@babel/plugin-transform-block-scoping")],
+  });
+  if (!lowered?.code) throw new Error("Plugin client block scoping produced no output");
+  const result = await transform(lowered.code, {
     minifyWhitespace: true,
     minifySyntax: true,
     minifyIdentifiers: false,
@@ -400,10 +401,8 @@ async function compileTarget(entryPath: string, target: PluginBuildTarget): Prom
   checkSharedDependencies(result.metafile.inputs, pluginDirectory);
   const output = result.outputFiles[0]?.text;
   if (!output) throw new Error(`Plugin ${target} compilation produced no output`);
-  const hermesSafe = fixHermesInteropLoopBinding(output);
-  let prepared = hermesSafe;
-  if (target === "client") prepared = await minifyClientBundle(hermesSafe);
-  return wrapCommonJsBundle(prepared);
+  if (target === "server") return wrapCommonJsBundle(output);
+  return wrapCommonJsBundle(await prepareClientBundle(output));
 }
 
 export async function compilePlugin(entryPaths: {

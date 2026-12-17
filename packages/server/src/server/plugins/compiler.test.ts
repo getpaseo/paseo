@@ -145,6 +145,14 @@ async function createRootAlias(directory: string): Promise<string> {
   return rootAlias;
 }
 
+// Model Hermes runtime scoping for these fixtures, where let and const
+// occur only as declarations.
+function evaluateHermesFixture(bundle: string | null) {
+  if (!bundle) throw new Error("Missing client bundle");
+  const source = bundle.replace(/\b(?:let|const)\b/g, "var");
+  return new Function(`return ${source}`)();
+}
+
 describe("plugin runtime entries", () => {
   it("builds the same server bundle from unrelated launch directories", async () => {
     const { directory, server } = await createSplitPlugin();
@@ -624,6 +632,25 @@ export default function contribute(client) {
     expect(registered).toMatchObject([{ icon: { svg } }]);
   });
 
+  it("preserves each plugin callback's loop bindings on Hermes", async () => {
+    const entries = await createSplitPlugin();
+    await writeFile(
+      entries.client,
+      `export default function load() {
+  const keys = [];
+  for (const path of ["a", "b", "c"]) {
+    const key = "file-" + path;
+    keys.push(Promise.resolve().then(() => key));
+  }
+  for (let i = 0; i < 3; i++) keys.push(Promise.resolve().then(() => i));
+  return Promise.all(keys);
+}`,
+    );
+    const { clientBundle } = await compilePlugin({ client: entries.client, server: null });
+    const factory = evaluateHermesFixture(clientBundle);
+    await expect(factory().default()).resolves.toEqual(["file-a", "file-b", "file-c", 0, 1, 2]);
+  });
+
   it("lowers async callbacks before Hermes evaluates the client bundle", async () => {
     const entries = await createSplitPlugin();
     await writeFile(
@@ -719,8 +746,6 @@ export default function contribute() { return title(" plugin "); }`;
 export default function contribute() { return [host.first, host.second]; }`,
     );
     const { clientBundle } = await compilePlugin({ client: entries.client, server: null });
-    expect(clientBundle).toContain("(k=>()=>from[k])(key)");
-    expect(clientBundle).not.toContain("value:from[key]");
 
     let throwingReads = 0;
     const host = {
@@ -731,7 +756,7 @@ export default function contribute() { return [host.first, host.second]; }`,
         throw new Error("`new NativeEventEmitter()` requires a non-null argument.");
       },
     };
-    const factory = new Function(`return ${clientBundle}`)() as (
+    const factory = evaluateHermesFixture(clientBundle) as (
       require: (specifier: string) => typeof host,
     ) => { default: () => unknown };
     function requireHost(specifier: string): typeof host {
