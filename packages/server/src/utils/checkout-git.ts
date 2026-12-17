@@ -1044,6 +1044,8 @@ export interface CheckoutContext {
   knownMergeBase?: KnownMergeBase | null;
   /** Notifies callers of the merge-base resolved during shortstat or ref-derived calculation. */
   onMergeBaseResolved?: (resolved: KnownMergeBase | null) => void;
+  /** Notifies callers of the refreshed comparison-base OID when a ref-derived refresh re-reads it. */
+  onComparisonBaseOidResolved?: (comparisonBaseOid: string | null) => void;
   // `git config --get` results shared by the lookups of one snapshot, keyed by config key.
   // Several lookups read the same keys; this keeps each to one process.
   gitConfigReads?: Map<string, Promise<string | null>>;
@@ -3837,17 +3839,17 @@ async function resolveCheckoutMergeBase(input: {
     // warm lookups still execute 0 git spawns.
     if (context?.metadataReader && facts?.isGit && facts.absoluteGitDir && facts.gitCommonDir) {
       try {
-        const mergeBaseOid = await context.metadataReader.readMergeBase(
+        const mergeBaseOid = await context.metadataReader.readMergeBase({
           cwd,
-          {
+          dirs: {
             worktreeRoot: facts.worktreeRoot,
             gitDir: facts.absoluteGitDir,
             commonDir: facts.gitCommonDir,
           },
           headOid,
-          comparisonBaseOid,
-          { runGit: getRunGitCommand(context) },
-        );
+          baseOid: comparisonBaseOid,
+          runGit: getRunGitCommand(context),
+        });
         return mergeBaseOid ? { mergeBaseOid, headOid, comparisonRef, comparisonBaseOid } : null;
       } catch (error) {
         return handleShortstatGitError(error, throwOnGitError);
@@ -3861,14 +3863,15 @@ async function resolveCheckoutMergeBase(input: {
   }
 
   try {
-    const { stdout: mergeBaseOut } = await getRunGitCommand(context)(
-      ["merge-base", "HEAD", comparisonRef],
-      {
-        cwd,
-        envOverlay: READ_ONLY_GIT_ENV,
-      },
-    );
-    const mergeBaseOid = normalizeObjectId(mergeBaseOut.trim());
+    const result = await getRunGitCommand(context)(["merge-base", "HEAD", comparisonRef], {
+      cwd,
+      envOverlay: READ_ONLY_GIT_ENV,
+      acceptExitCodes: [0, 1],
+    });
+    if (result.exitCode !== 0) {
+      return null;
+    }
+    const mergeBaseOid = normalizeObjectId(result.stdout.trim());
     return mergeBaseOid ? { mergeBaseOid, headOid, comparisonRef, comparisonBaseOid } : null;
   } catch (error) {
     return handleShortstatGitError(error, throwOnGitError);
@@ -4176,13 +4179,15 @@ async function refreshDerivedDiffStat(input: {
   if (!nextMergeBase) {
     return { diffStat: null, mergeBase: null };
   }
-  const mergeBaseUnchanged =
+  const sameComparisonRef =
     previousKnownMergeBase !== null &&
     previousKnownMergeBase !== undefined &&
-    previousKnownMergeBase.comparisonRef === shortstatComparisonRef &&
-    isSameObjectId(previousKnownMergeBase.headOid, nextMergeBase.headOid) &&
-    isSameObjectId(nextMergeBase.mergeBaseOid, previousKnownMergeBase.mergeBaseOid);
-  if (mergeBaseUnchanged) {
+    previousKnownMergeBase.comparisonRef === shortstatComparisonRef;
+  const sameHeadOid =
+    sameComparisonRef && isSameObjectId(previousKnownMergeBase.headOid, nextMergeBase.headOid);
+  const sameMergeBaseOid =
+    sameHeadOid && isSameObjectId(nextMergeBase.mergeBaseOid, previousKnownMergeBase.mergeBaseOid);
+  if (sameMergeBaseOid) {
     // Merge-base did not change (e.g. origin/main fast-forward), and neither HEAD nor
     // the working tree moved — preserve existing diffStat without running diff/ls-files.
     return { diffStat: currentDiffStat, mergeBase: nextMergeBase };
@@ -4239,6 +4244,17 @@ async function resolveDerivedUpstreamStatus(input: {
   };
 }
 
+async function refreshFactsComparisonBaseOid(
+  facts: Extract<CheckoutSnapshotFacts, { isGit: true }>,
+  baseMoved: boolean,
+): Promise<Extract<CheckoutSnapshotFacts, { isGit: true }>> {
+  if (!baseMoved) {
+    return facts;
+  }
+  const comparisonBaseOid = await readFreshRefOidFromFacts(facts, facts.comparisonBaseRef);
+  return { ...facts, comparisonBaseOid };
+}
+
 export async function getCheckoutRefDerivedState(
   cwd: string,
   facts: Extract<CheckoutSnapshotFacts, { isGit: true }>,
@@ -4255,10 +4271,7 @@ export async function getCheckoutRefDerivedState(
     upstreamRef,
   } = getCheckoutRefMovement(facts, movedRemoteRefs);
 
-  const freshComparisonBaseOid = baseMoved
-    ? await readFreshRefOidFromFacts(facts, facts.comparisonBaseRef)
-    : (facts.comparisonBaseOid ?? null);
-  const freshFacts = baseMoved ? { ...facts, comparisonBaseOid: freshComparisonBaseOid } : facts;
+  const freshFacts = await refreshFactsComparisonBaseOid(facts, baseMoved);
   const freshContext: CheckoutContext = { ...context, facts: freshFacts };
 
   const aheadBehind =
@@ -4268,7 +4281,9 @@ export async function getCheckoutRefDerivedState(
 
   let diffStat = current.diffStat;
   let resolvedMergeBase: KnownMergeBase | null = context?.knownMergeBase ?? null;
-  if (baseMoved || (upstreamMoved && currentBranch === normalizedResolvedBase)) {
+  const shouldRefreshDiff =
+    baseMoved || (upstreamMoved && currentBranch === normalizedResolvedBase);
+  if (shouldRefreshDiff) {
     const refreshedDiff = await refreshDerivedDiffStat({
       cwd,
       currentBranch,
@@ -4295,6 +4310,9 @@ export async function getCheckoutRefDerivedState(
         })
       : freshFacts.upstreamStatus;
 
+  if (baseMoved) {
+    context?.onComparisonBaseOidResolved?.(freshFacts.comparisonBaseOid ?? null);
+  }
   context?.onMergeBaseResolved?.(resolvedMergeBase);
 
   return { aheadBehind, diffStat, upstreamStatus };

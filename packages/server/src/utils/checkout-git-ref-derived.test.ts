@@ -311,4 +311,32 @@ test("skips diff and ls-files when origin/main fast-forwards with unchanged merg
   });
   expect(caughtUpMetrics.submissions.map((c) => c.args[0])).not.toContain("rev-list");
   expect(caughtUpMetrics.submissions.map((c) => c.args[0])).not.toContain("merge-base");
+
+  // 3. Force-push origin/main to an unrelated orphan commit: merge-base resolves to null,
+  //    and onComparisonBaseOidResolved still reports the new orphan OID so callers never
+  //    retain the stale pre-force-push comparisonBaseOid.
+  const orphanOid = git(cwd, ["commit-tree", `${baseOid}^{tree}`, "-m", "unrelated history"]);
+  git(cwd, ["update-ref", "refs/remotes/origin/main", orphanOid]);
+  let resolvedComparisonBaseOid: string | null | undefined;
+  const orphanResult = await getCheckoutRefDerivedState(
+    cwd,
+    { ...initialFacts, comparisonBaseOid: featureOid },
+    {
+      aheadBehind: caughtUpResult.aheadBehind,
+      diffStat: caughtUpResult.diffStat,
+    },
+    new Set(["origin/main"]),
+    {
+      knownMergeBase: resolvedMergeBase,
+      onMergeBaseResolved: (resolved) => {
+        resolvedMergeBase = resolved;
+      },
+      onComparisonBaseOidResolved: (oid) => {
+        resolvedComparisonBaseOid = oid;
+      },
+    },
+  );
+  expect(orphanResult.diffStat).toBeNull();
+  expect(resolvedMergeBase).toBeNull();
+  expect(resolvedComparisonBaseOid).toBe(orphanOid);
 });

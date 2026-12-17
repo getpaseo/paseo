@@ -1748,7 +1748,11 @@ describe("git-metadata parity matrix", () => {
         return runGitCommand(args, opts);
       };
       expect(
-        await reader.readMergeBase(repoDir, dirs, featureOid.toUpperCase(), featureOid, {
+        await reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: featureOid.toUpperCase(),
+          baseOid: featureOid,
           runGit: trackingRunGit,
         }),
       ).toBe(featureOid);
@@ -1756,10 +1760,20 @@ describe("git-metadata parity matrix", () => {
 
       // Invalid / empty OIDs must never short-circuit or spawn git.
       expect(
-        await reader.readMergeBase(repoDir, dirs, "", "", { runGit: trackingRunGit }),
+        await reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: "",
+          baseOid: "",
+          runGit: trackingRunGit,
+        }),
       ).toBeNull();
       expect(
-        await reader.readMergeBase(repoDir, dirs, "not-an-oid", "not-an-oid", {
+        await reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: "not-an-oid",
+          baseOid: "not-an-oid",
           runGit: trackingRunGit,
         }),
       ).toBeNull();
@@ -1774,7 +1788,11 @@ describe("git-metadata parity matrix", () => {
         return runGitCommand(args, opts);
       };
       expect(
-        await reader.readMergeBase(repoDir, dirs, featureOid, advancedMainOid, {
+        await reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: featureOid,
+          baseOid: advancedMainOid,
           runGit: divergedRunGit,
         }),
       ).toBe(expectedDiverged);
@@ -1782,7 +1800,11 @@ describe("git-metadata parity matrix", () => {
 
       // Repeated warm read executes 0 spawns.
       expect(
-        await reader.readMergeBase(repoDir, dirs, featureOid, advancedMainOid, {
+        await reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: featureOid,
+          baseOid: advancedMainOid,
           runGit: divergedRunGit,
         }),
       ).toBe(expectedDiverged);
@@ -1790,19 +1812,31 @@ describe("git-metadata parity matrix", () => {
 
       // 3. Fast-forward ancestry matches real `git merge-base`.
       expect(
-        await reader.readMergeBase(repoDir, dirs, advancedMainOid, baseOid, {
+        await reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: advancedMainOid,
+          baseOid,
           runGit: runGitCommand,
         }),
       ).toBe(git(repoDir, "merge-base", advancedMainOid, baseOid).trim());
 
       // 4. Disjoint histories return null without poisoning cache; unknown commit OID (exit 128) throws.
       expect(
-        await reader.readMergeBase(repoDir, dirs, featureOid, orphanOid, {
+        await reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: featureOid,
+          baseOid: orphanOid,
           runGit: runGitCommand,
         }),
       ).toBeNull();
       await expect(
-        reader.readMergeBase(repoDir, dirs, featureOid, "f".repeat(40), {
+        reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: featureOid,
+          baseOid: "f".repeat(40),
           runGit: runGitCommand,
         }),
       ).rejects.toThrow();
@@ -1815,13 +1849,25 @@ describe("git-metadata parity matrix", () => {
         return runGitCommand(args, opts);
       };
       const [first, second, third] = await Promise.all([
-        reader.readMergeBase(repoDir, dirs, featureOid, advancedMainOid, {
+        reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: featureOid,
+          baseOid: advancedMainOid,
           runGit: coalescedRunGit,
         }),
-        reader.readMergeBase(repoDir, dirs, featureOid, advancedMainOid, {
+        reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: featureOid,
+          baseOid: advancedMainOid,
           runGit: coalescedRunGit,
         }),
-        reader.readMergeBase(repoDir, dirs, featureOid, advancedMainOid, {
+        reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: featureOid,
+          baseOid: advancedMainOid,
           runGit: coalescedRunGit,
         }),
       ]);
@@ -1851,27 +1897,51 @@ describe("git-metadata parity matrix", () => {
       };
 
       expect(
-        await reader.readMergeBase(wtDir, wtDirs!, wtOid, baseOid, { runGit: trackingRunGit }),
+        await reader.readMergeBase({
+          cwd: wtDir,
+          dirs: wtDirs!,
+          headOid: wtOid,
+          baseOid,
+          runGit: trackingRunGit,
+        }),
       ).toBe(baseOid);
       expect(spawns).toHaveLength(1);
 
       // Reading the same commit pair via the primary checkout hits the shared commonDir cache.
       expect(
-        await reader.readMergeBase(repoDir, mainDirs!, wtOid, baseOid, { runGit: trackingRunGit }),
+        await reader.readMergeBase({
+          cwd: repoDir,
+          dirs: mainDirs!,
+          headOid: wtOid,
+          baseOid,
+          runGit: trackingRunGit,
+        }),
       ).toBe(baseOid);
       expect(spawns).toHaveLength(1);
 
       // invalidateRepo("all") evicts the entry.
       reader.invalidateRepo(mainDirs!.commonDir, "all");
       expect(
-        await reader.readMergeBase(wtDir, wtDirs!, wtOid, baseOid, { runGit: trackingRunGit }),
+        await reader.readMergeBase({
+          cwd: wtDir,
+          dirs: wtDirs!,
+          headOid: wtOid,
+          baseOid,
+          runGit: trackingRunGit,
+        }),
       ).toBe(baseOid);
       expect(spawns).toHaveLength(2);
 
       // clear() evicts the entry.
       reader.clear();
       expect(
-        await reader.readMergeBase(wtDir, wtDirs!, wtOid, baseOid, { runGit: trackingRunGit }),
+        await reader.readMergeBase({
+          cwd: wtDir,
+          dirs: wtDirs!,
+          headOid: wtOid,
+          baseOid,
+          runGit: trackingRunGit,
+        }),
       ).toBe(baseOid);
       expect(spawns).toHaveLength(3);
     });
@@ -1902,32 +1972,62 @@ describe("git-metadata parity matrix", () => {
         spawns.push(args);
         return runGitCommand(args, opts);
       };
-      expect(await reader.readMergeBase(repoDir, dirs, c3, c2, { runGit: trackingRunGit })).toBe(
-        c1,
-      );
-      expect(await reader.readMergeBase(repoDir, dirs, c3, c2, { runGit: trackingRunGit })).toBe(
-        c1,
-      );
+      expect(
+        await reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: c3,
+          baseOid: c2,
+          runGit: trackingRunGit,
+        }),
+      ).toBe(c1);
+      expect(
+        await reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: c3,
+          baseOid: c2,
+          runGit: trackingRunGit,
+        }),
+      ).toBe(c1);
       expect(spawns).toHaveLength(1);
 
       // Add a loose replace ref re-parenting c3 onto c2 -> merge-base(c3, c2) becomes c2 immediately!
       git(repoDir, "replace", "--graft", c3, c2);
-      expect(await reader.readMergeBase(repoDir, dirs, c3, c2, { runGit: trackingRunGit })).toBe(
-        c2,
-      );
+      expect(
+        await reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: c3,
+          baseOid: c2,
+          runGit: trackingRunGit,
+        }),
+      ).toBe(c2);
       expect(spawns).toHaveLength(2);
 
       // Pack refs and remove loose refs/replace dir so replace ref lives ONLY in packed-refs.
       git(repoDir, "pack-refs", "--all");
       rmSync(join(dirs.commonDir, "refs", "replace"), { recursive: true, force: true });
-      expect(await reader.readMergeBase(repoDir, dirs, c3, c2, { runGit: trackingRunGit })).toBe(
-        c2,
-      );
+      expect(
+        await reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: c3,
+          baseOid: c2,
+          runGit: trackingRunGit,
+        }),
+      ).toBe(c2);
       expect(spawns).toHaveLength(3);
       // Still uncached while packed replace ref exists.
-      expect(await reader.readMergeBase(repoDir, dirs, c3, c2, { runGit: trackingRunGit })).toBe(
-        c2,
-      );
+      expect(
+        await reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: c3,
+          baseOid: c2,
+          runGit: trackingRunGit,
+        }),
+      ).toBe(c2);
       expect(spawns).toHaveLength(4);
     });
 
@@ -1951,9 +2051,15 @@ describe("git-metadata parity matrix", () => {
         spawns.push(args);
         return runGitCommand(args, opts);
       };
-      expect(await reader.readMergeBase(repoDir, dirs, c2, c1, { runGit: trackingRunGit })).toBe(
-        c1,
-      );
+      expect(
+        await reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: c2,
+          baseOid: c1,
+          runGit: trackingRunGit,
+        }),
+      ).toBe(c1);
       expect(spawns).toHaveLength(1);
 
       // 1. `<commonDir>/info/grafts` immediately disables caching (grafting c2 as root breaks ancestry to c1).
@@ -1961,7 +2067,13 @@ describe("git-metadata parity matrix", () => {
       mkdirSync(join(dirs.commonDir, "info"), { recursive: true });
       writeFileSync(graftsPath, `${c2}\n`);
       expect(
-        await reader.readMergeBase(repoDir, dirs, c2, c1, { runGit: trackingRunGit }),
+        await reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: c2,
+          baseOid: c1,
+          runGit: trackingRunGit,
+        }),
       ).toBeNull();
       expect(spawns).toHaveLength(2);
       rmSync(graftsPath, { force: true });
@@ -1970,7 +2082,13 @@ describe("git-metadata parity matrix", () => {
       const shallowPath = join(dirs.commonDir, "shallow");
       writeFileSync(shallowPath, `${c2}\n`);
       expect(
-        await reader.readMergeBase(repoDir, dirs, c2, c1, { runGit: trackingRunGit }),
+        await reader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: c2,
+          baseOid: c1,
+          runGit: trackingRunGit,
+        }),
       ).toBeNull();
       expect(spawns).toHaveLength(3);
       rmSync(shallowPath, { force: true });
@@ -1985,10 +2103,22 @@ describe("git-metadata parity matrix", () => {
         return runGitCommand(args, opts);
       };
       expect(
-        await envReader.readMergeBase(repoDir, dirs, c2, c1, { runGit: envTrackingRunGit }),
+        await envReader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: c2,
+          baseOid: c1,
+          runGit: envTrackingRunGit,
+        }),
       ).toBe(c1);
       expect(
-        await envReader.readMergeBase(repoDir, dirs, c2, c1, { runGit: envTrackingRunGit }),
+        await envReader.readMergeBase({
+          cwd: repoDir,
+          dirs,
+          headOid: c2,
+          baseOid: c1,
+          runGit: envTrackingRunGit,
+        }),
       ).toBe(c1);
       expect(envSpawns).toHaveLength(2);
     });
@@ -2021,12 +2151,20 @@ describe("git-metadata parity matrix", () => {
           return runGitCommand(args, opts);
         };
         expect(
-          await reader.readMergeBase(reftableDir, reftableDirs, r2, r1, {
+          await reader.readMergeBase({
+            cwd: reftableDir,
+            dirs: reftableDirs,
+            headOid: r2,
+            baseOid: r1,
             runGit: reftableRunGit,
           }),
         ).toBe(r1);
         expect(
-          await reader.readMergeBase(reftableDir, reftableDirs, r2, r1, {
+          await reader.readMergeBase({
+            cwd: reftableDir,
+            dirs: reftableDirs,
+            headOid: r2,
+            baseOid: r1,
             runGit: reftableRunGit,
           }),
         ).toBe(r1);

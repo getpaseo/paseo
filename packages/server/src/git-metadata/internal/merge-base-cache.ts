@@ -43,19 +43,17 @@ export interface MergeBaseCacheOptions {
   readonly maxEntries?: number;
 }
 
-export interface MergeBaseReadOptions {
+export interface ReadMergeBaseInput {
+  readonly cwd: string;
+  readonly dirs: ValidatedGitDirs;
+  readonly headOid: string;
+  readonly baseOid: string;
   readonly runGit: RunGitCommand;
   readonly force?: boolean;
 }
 
 export interface MergeBaseCache {
-  readMergeBase(
-    cwd: string,
-    dirs: ValidatedGitDirs,
-    headOid: string,
-    baseOid: string,
-    options: MergeBaseReadOptions,
-  ): Promise<string | null>;
+  readMergeBase(input: ReadMergeBaseInput): Promise<string | null>;
   invalidateRepo(commonDir: string): void;
   clear(): void;
 }
@@ -74,11 +72,13 @@ function hasGraphRelocatingEnv(env: NodeJS.ProcessEnv): boolean {
   return GRAPH_RELOCATING_ENV_KEYS.some((key) => Boolean(env[key]));
 }
 
-async function isDirectoryPath(targetPath: string): Promise<boolean> {
+async function isReadableDirectoryPath(targetPath: string): Promise<boolean> {
   try {
     const info = await stat(targetPath);
     return info.isDirectory();
   } catch {
+    // Fail closed: any missing or unreadable objects dir declines caching and falls through
+    // to `git merge-base`, which surfaces genuine repository errors.
     return false;
   }
 }
@@ -147,7 +147,7 @@ async function checkGraphImmutability(input: {
     worktreeShallowAbsent,
     packedRefsToken,
   ] = await Promise.all([
-    isDirectoryPath(join(dirs.commonDir, "objects")),
+    isReadableDirectoryPath(join(dirs.commonDir, "objects")),
     detectReftableStorage(dirs),
     isPathStrictlyAbsent(join(dirs.commonDir, "refs", "replace")),
     isPathStrictlyAbsent(join(dirs.commonDir, "info", "grafts")),
@@ -163,15 +163,11 @@ async function checkGraphImmutability(input: {
     }),
   ]);
 
-  if (
-    !hasObjectsDir ||
-    refStorage !== "files" ||
-    !replaceAbsent ||
-    !graftsAbsent ||
-    !commonShallowAbsent ||
-    !worktreeShallowAbsent ||
-    packedRefsToken === null
-  ) {
+  const usesFilesRefStore = hasObjectsDir && refStorage === "files";
+  const hasNoGraphOverrides =
+    replaceAbsent && graftsAbsent && commonShallowAbsent && worktreeShallowAbsent;
+  const hasCleanPackedRefs = packedRefsToken !== null;
+  if (!usesFilesRefStore || !hasNoGraphOverrides || !hasCleanPackedRefs) {
     return null;
   }
 
@@ -187,13 +183,8 @@ export function createMergeBaseCache(options: MergeBaseCacheOptions): MergeBaseC
   let invalidationGeneration = 0;
 
   return {
-    async readMergeBase(
-      cwd: string,
-      dirs: ValidatedGitDirs,
-      headOid: string,
-      baseOid: string,
-      readOptions: MergeBaseReadOptions,
-    ): Promise<string | null> {
+    async readMergeBase(input: ReadMergeBaseInput): Promise<string | null> {
+      const { cwd, dirs, headOid, baseOid, runGit, force } = input;
       const normalizedHead = parseObjectId(headOid);
       const normalizedBase = parseObjectId(baseOid);
       if (!normalizedHead || !normalizedBase) {
@@ -217,7 +208,7 @@ export function createMergeBaseCache(options: MergeBaseCacheOptions): MergeBaseC
       const repoKey = beforeProof?.repoKey ?? makeRepoKey(dirs.commonDir);
       const cacheKey = `${repoKey}\0${normalizedHead}\0${normalizedBase}`;
 
-      if (beforeProof !== null && !readOptions.force) {
+      if (beforeProof !== null && !force) {
         const cached = entries.get(cacheKey);
         if (cached !== undefined) {
           entries.touch(cacheKey, cached);
@@ -230,7 +221,7 @@ export function createMergeBaseCache(options: MergeBaseCacheOptions): MergeBaseC
       }
 
       const generationBefore = invalidationGeneration;
-      const effectiveRunGit = withOptionalManagedCeiling(readOptions.runGit, options.paseoHome);
+      const effectiveRunGit = withOptionalManagedCeiling(runGit, options.paseoHome);
       const execute = async (): Promise<string | null> => {
         const result = await effectiveRunGit(["merge-base", normalizedHead, normalizedBase], {
           cwd: normalizedCwd,
@@ -263,7 +254,7 @@ export function createMergeBaseCache(options: MergeBaseCacheOptions): MergeBaseC
         return mergeBaseOid;
       };
 
-      if (beforeProof === null || readOptions.force) {
+      if (beforeProof === null || force) {
         return execute();
       }
 

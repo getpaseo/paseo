@@ -42,12 +42,13 @@ import {
 import { createRefsCache } from "./internal/refs-cache.js";
 import { createRefsSigner } from "./internal/refs-signature.js";
 import { readRepoRefsSnapshot, type RepoRefsSnapshot } from "./internal/refs-snapshot.js";
-import { createMergeBaseCache } from "./internal/merge-base-cache.js";
+import { createMergeBaseCache, type ReadMergeBaseInput } from "./internal/merge-base-cache.js";
 import { createTopologyCache } from "./internal/topology-cache.js";
 
 export type {
   HeadFallbackReason,
   HeadState,
+  ReadMergeBaseInput,
   RefOidResult,
   RepoRefsSnapshot,
   ResolvedGitDirs,
@@ -116,13 +117,7 @@ export interface GitMetadataReader {
     dirs: ValidatedGitDirs,
     options: GitMetadataReadOptions & { readonly config?: GitConfigSnapshot | null },
   ): Promise<RepoRefsSnapshot | null>;
-  readMergeBase(
-    cwd: string,
-    dirs: ValidatedGitDirs,
-    headOid: string,
-    baseOid: string,
-    options: GitMetadataReadOptions,
-  ): Promise<string | null>;
+  readMergeBase(input: ReadMergeBaseInput): Promise<string | null>;
 
   // Watcher & lifecycle integration (called by WorkspaceGitService / RepoGitTarget)
   setRepoWatchActive(
@@ -338,14 +333,8 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
       return refsCache.readRefsSnapshot(cwd, dirs, readOptions);
     },
 
-    readMergeBase(
-      cwd: string,
-      dirs: ValidatedGitDirs,
-      headOid: string,
-      baseOid: string,
-      readOptions: GitMetadataReadOptions,
-    ) {
-      return mergeBaseCache.readMergeBase(cwd, dirs, headOid, baseOid, readOptions);
+    readMergeBase(input: ReadMergeBaseInput) {
+      return mergeBaseCache.readMergeBase(input);
     },
 
     setRepoWatchActive(

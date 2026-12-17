@@ -614,42 +614,27 @@ describe("fetchWorkspaceGitRemote against a real remote", () => {
     });
   });
 
-  test("warm no-op fetch with memoized objectsDir executes 1 git spawn and still detects subsequent remote updates accurately", async () => {
+  test("warm fetch with memoized objectsDir skips rev-parse and detects subsequent remote updates accurately", async () => {
     await withLocalRemote(async ({ clone, work, git, run }) => {
       // Cold fetch resolves objectsDir and warms knownRefs.
       const coldResult = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, run);
       expect(coldResult.error).toBeNull();
       expect(coldResult.objectsDir).toBeTruthy();
 
-      // Warm no-op fetch: 1 git spawn total (`fetch --dry-run --porcelain`), 0 for-each-ref, 0 rev-parse.
+      // Warm no-op fetch reports no changes and skips rev-parse.
       const noOpCommands: string[][] = [];
-      const noOpPhases: Array<"before" | "after"> = [];
       const countingRun: RunGitCommand = (args, opts) => {
         noOpCommands.push(args);
         return run(args, opts);
       };
-      const noOpResult = await fetchWorkspaceGitRemote(
-        clone,
-        {
-          onRefSnapshot(phase) {
-            noOpPhases.push(phase);
-          },
-        },
-        countingRun,
-        {
-          objectsDir: coldResult.objectsDir,
-          skipRefSnapshotsWhenNoOp: true,
-        },
-      );
+      const noOpResult = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, countingRun, {
+        objectsDir: coldResult.objectsDir,
+        skipRefSnapshotsWhenNoOp: true,
+      });
       expect(noOpResult.error).toBeNull();
       expect(noOpResult.changes).toEqual([]);
       expect(noOpResult.nonRemoteRefsChanged).toBe(false);
-      if (SUPPORTS_FETCH_PORCELAIN) {
-        expect(noOpPhases).toEqual([]);
-        expect(noOpCommands.map(gitSubcommand)).toEqual(["fetch"]);
-      } else {
-        expect(noOpCommands.map(gitSubcommand)).not.toContain("rev-parse");
-      }
+      expect(noOpCommands.map(gitSubcommand)).not.toContain("rev-parse");
 
       // Make a local commit on clone (must NOT be misclassified as nonRemoteRefsChanged on the next remote update).
       await writeFile(join(clone, "local-only.txt"), "local\n");
@@ -699,6 +684,42 @@ describe("fetchWorkspaceGitRemote against a real remote", () => {
       await expectObjectStoreClean(clone);
     });
   });
+
+  test.skipIf(!SUPPORTS_FETCH_PORCELAIN)(
+    "warm no-op fetch with memoized objectsDir executes 1 git spawn on Git 2.41+",
+    async () => {
+      await withLocalRemote(async ({ clone, run }) => {
+        const coldResult = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, run);
+        expect(coldResult.error).toBeNull();
+        expect(coldResult.objectsDir).toBeTruthy();
+
+        const noOpCommands: string[][] = [];
+        const noOpPhases: Array<"before" | "after"> = [];
+        const countingRun: RunGitCommand = (args, opts) => {
+          noOpCommands.push(args);
+          return run(args, opts);
+        };
+        const noOpResult = await fetchWorkspaceGitRemote(
+          clone,
+          {
+            onRefSnapshot(phase) {
+              noOpPhases.push(phase);
+            },
+          },
+          countingRun,
+          {
+            objectsDir: coldResult.objectsDir,
+            skipRefSnapshotsWhenNoOp: true,
+          },
+        );
+        expect(noOpResult.error).toBeNull();
+        expect(noOpResult.changes).toEqual([]);
+        expect(noOpResult.nonRemoteRefsChanged).toBe(false);
+        expect(noOpPhases).toEqual([]);
+        expect(noOpCommands.map(gitSubcommand)).toEqual(["fetch"]);
+      });
+    },
+  );
 });
 
 function countGitSubcommand(subcommands: readonly (string | undefined)[], target: string): number {

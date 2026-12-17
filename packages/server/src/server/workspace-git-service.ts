@@ -5073,9 +5073,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       throw new Error("Remote ref refresh requires a warmed Git snapshot");
     }
     target.lastShellOutAtMs = this.deps.now().getTime();
-    const mergeBaseUpdate: { resolved: boolean; value: KnownMergeBase | null } = {
-      resolved: false,
-      value: null,
+    type ResolvedUpdate<T> = { kind: "unresolved" } | { kind: "resolved"; value: T };
+    const mergeBaseUpdate: { state: ResolvedUpdate<KnownMergeBase | null> } = {
+      state: { kind: "unresolved" },
+    };
+    const comparisonBaseOidUpdate: { state: ResolvedUpdate<string | null> } = {
+      state: { kind: "unresolved" },
     };
     const derived = await this.deps.getCheckoutRefDerivedState(
       target.cwd,
@@ -5094,26 +5097,23 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         metadataReader: this.metadataReader,
         knownMergeBase: target.latestMergeBase,
         onMergeBaseResolved: (resolved) => {
-          mergeBaseUpdate.resolved = true;
-          mergeBaseUpdate.value = resolved;
+          mergeBaseUpdate.state = { kind: "resolved", value: resolved };
+        },
+        onComparisonBaseOidResolved: (comparisonBaseOid) => {
+          comparisonBaseOidUpdate.state = { kind: "resolved", value: comparisonBaseOid };
         },
       },
     );
-    const updatedComparisonBaseOid =
-      mergeBaseUpdate.resolved &&
-      mergeBaseUpdate.value !== null &&
-      mergeBaseUpdate.value.comparisonRef === facts.comparisonBaseRef
-        ? mergeBaseUpdate.value.comparisonBaseOid
-        : undefined;
-    target.latestFacts = {
+    const nextFacts: Extract<CheckoutSnapshotFacts, { isGit: true }> = {
       ...facts,
       upstreamStatus: derived.upstreamStatus,
-      ...(updatedComparisonBaseOid !== undefined
-        ? { comparisonBaseOid: updatedComparisonBaseOid }
-        : {}),
     };
-    if (mergeBaseUpdate.resolved) {
-      target.latestMergeBase = mergeBaseUpdate.value;
+    if (comparisonBaseOidUpdate.state.kind === "resolved") {
+      nextFacts.comparisonBaseOid = comparisonBaseOidUpdate.state.value;
+    }
+    target.latestFacts = nextFacts;
+    if (mergeBaseUpdate.state.kind === "resolved") {
+      target.latestMergeBase = mergeBaseUpdate.state.value;
     }
     target.latestGit = {
       ...latestGit,
@@ -5171,13 +5171,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }): Promise<{ additions: number; deletions: number } | null> {
     const { target, request, context, facts, previousFacts, refreshWorktree, isDirty } = input;
     if (!refreshWorktree) {
-      const factsChanged =
-        !facts.isGit ||
-        !previousFacts?.isGit ||
-        (facts.headSha ?? null) !== (previousFacts.headSha ?? null) ||
-        (facts.comparisonBaseOid ?? null) !== (previousFacts.comparisonBaseOid ?? null) ||
-        facts.resolvedBaseRef !== previousFacts.resolvedBaseRef;
-      if (factsChanged) {
+      const bothGit = facts.isGit && previousFacts?.isGit === true;
+      const headChanged = !bothGit || (facts.headSha ?? null) !== (previousFacts.headSha ?? null);
+      const baseOidChanged =
+        !bothGit || (facts.comparisonBaseOid ?? null) !== (previousFacts.comparisonBaseOid ?? null);
+      const baseRefChanged = !bothGit || facts.resolvedBaseRef !== previousFacts.resolvedBaseRef;
+      if (headChanged || baseOidChanged || baseRefChanged) {
         target.latestMergeBase = null;
       }
       return target.latestGit?.diffStat ?? null;
@@ -5916,7 +5915,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     let result: WorkspaceGitFetchResult | null = null;
     let thrownError: unknown = null;
     const eventsBeforeFetchSnapshot: FileChange[] = [];
-    let sawPackedRefEventBeforeAfterSnapshot = false;
     try {
       try {
         const memoizedObjectsDir = target.objectsDir ?? undefined;
@@ -5924,22 +5922,25 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         const fetchObserver: WorkspaceGitFetchObserver = {
           onRefSnapshot: (phase) => {
             const events = target.bufferedFetchMetadataEvents.splice(0);
-            if (events.some((event) => this.isPackedRefStoreEvent(target, event))) {
-              sawPackedRefEventBeforeAfterSnapshot = true;
-            }
             if (phase === "before") {
               eventsBeforeFetchSnapshot.push(...events);
             }
           },
         };
         const fetchRunGit = createRunGitCommand("background-fetch", { priority: "background" });
-        result =
-          memoizedObjectsDir !== undefined || skipRefSnapshotsWhenNoOp
-            ? await this.deps.runGitFetch(target.cwd, fetchObserver, fetchRunGit, {
-                ...(memoizedObjectsDir !== undefined ? { objectsDir: memoizedObjectsDir } : {}),
-                ...(skipRefSnapshotsWhenNoOp ? { skipRefSnapshotsWhenNoOp: true } : {}),
-              })
-            : await this.deps.runGitFetch(target.cwd, fetchObserver, fetchRunGit);
+        const fetchOptions: WorkspaceGitFetchOptions = {};
+        let hasFetchOptions = false;
+        if (memoizedObjectsDir !== undefined) {
+          fetchOptions.objectsDir = memoizedObjectsDir;
+          hasFetchOptions = true;
+        }
+        if (skipRefSnapshotsWhenNoOp) {
+          fetchOptions.skipRefSnapshotsWhenNoOp = true;
+          hasFetchOptions = true;
+        }
+        result = hasFetchOptions
+          ? await this.deps.runGitFetch(target.cwd, fetchObserver, fetchRunGit, fetchOptions)
+          : await this.deps.runGitFetch(target.cwd, fetchObserver, fetchRunGit);
       } catch (error) {
         thrownError = error;
       }
@@ -5947,12 +5948,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         return;
       }
       const fetchError = thrownError ?? result?.error ?? null;
-      this.applyRepoFetchResult(
-        target,
-        result,
-        eventsBeforeFetchSnapshot,
-        sawPackedRefEventBeforeAfterSnapshot,
-      );
+      this.applyRepoFetchResult(target, result, eventsBeforeFetchSnapshot);
       this.completeInFlightRepoFetch(target, fetchError);
     } finally {
       this.finalizeInFlightRepoFetch(target);
@@ -6017,31 +6013,26 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     return remoteRefShapeChanged;
   }
 
-  private mergePreSnapshotPackedRefChanges(
+  private mergePreSnapshotPackedRemoteChanges(
     preSnapshotKnownRefs: Map<string, string> | null,
-    sawPackedRefEventBeforeAfterSnapshot: boolean,
+    hasPreSnapshotPackedRefEvent: boolean,
     result: WorkspaceGitFetchResult & { changes: WorkspaceGitRemoteRefChange[] },
-  ): { changes: WorkspaceGitRemoteRefChange[]; nonRemoteRefsChanged: boolean } {
-    const baseNonRemoteChanged = result.nonRemoteRefsChanged === true;
+  ): WorkspaceGitRemoteRefChange[] {
     if (
       preSnapshotKnownRefs === null ||
       result.allRefs === undefined ||
-      !sawPackedRefEventBeforeAfterSnapshot
+      !hasPreSnapshotPackedRefEvent
     ) {
-      return { changes: result.changes, nonRemoteRefsChanged: baseNonRemoteChanged };
+      return result.changes;
     }
-    const diff = diffWorkspaceGitRefs(preSnapshotKnownRefs, result.allRefs);
     const covered = new Set(result.changes.map((change) => change.ref));
     const reconciled = [...result.changes];
-    for (const change of diff.remoteChanges) {
+    for (const change of diffWorkspaceGitRefs(preSnapshotKnownRefs, result.allRefs).remoteChanges) {
       if (!covered.has(change.ref)) {
         reconciled.push(change);
       }
     }
-    return {
-      changes: reconciled,
-      nonRemoteRefsChanged: baseNonRemoteChanged || diff.nonRemoteRefsChanged,
-    };
+    return reconciled;
   }
 
   private flushPreSnapshotFetchMetadataEvents(
@@ -6067,15 +6058,17 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target: RepoGitTarget,
     result: WorkspaceGitFetchResult | null,
     eventsBeforeFetchSnapshot: FileChange[],
-    sawPackedRefEventBeforeAfterSnapshot = false,
   ): void {
     const preSnapshotKnownRefs = target.knownRefs;
+    const hasPreSnapshotPackedRefEvent = eventsBeforeFetchSnapshot.some((event) =>
+      this.isPackedRefStoreEvent(target, event),
+    );
     const canReconcilePackedRefsFromFetch =
       result !== null &&
       result.changes !== null &&
       result.allRefs !== undefined &&
       preSnapshotKnownRefs !== null &&
-      sawPackedRefEventBeforeAfterSnapshot;
+      hasPreSnapshotPackedRefEvent;
     this.flushPreSnapshotFetchMetadataEvents(
       target,
       eventsBeforeFetchSnapshot,
@@ -6102,25 +6095,25 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         "Background git fetch completed with errors after changing refs",
       );
     }
-    const reconciled = this.mergePreSnapshotPackedRefChanges(
+    const mergedChanges = this.mergePreSnapshotPackedRemoteChanges(
       preSnapshotKnownRefs,
-      sawPackedRefEventBeforeAfterSnapshot,
+      hasPreSnapshotPackedRefEvent,
       { ...result, changes: result.changes },
     );
     const remoteRefShapeChanged = this.recordRepoFetchKnownState(target, {
       ...result,
-      changes: reconciled.changes,
+      changes: mergedChanges,
     });
     this.flushBufferedFetchMetadataEvents(target);
-    if (reconciled.nonRemoteRefsChanged || remoteRefShapeChanged) {
+    if (result.nonRemoteRefsChanged === true || remoteRefShapeChanged) {
       this.scheduleRepoMetadataRefresh(target, "repo-fetch-ref-shape", false);
       return;
     }
-    if (reconciled.changes.length === 0) {
+    if (mergedChanges.length === 0) {
       return;
     }
     const refreshes = new Map<string, RepoMetadataWorkspaceRefresh>();
-    for (const change of reconciled.changes) {
+    for (const change of mergedChanges) {
       const routed = this.routeRemoteBranchRef(target, change.ref, refreshes, {
         narrow: change.kind === "moved",
         existenceChange: change.kind === "moved" ? undefined : change.kind,

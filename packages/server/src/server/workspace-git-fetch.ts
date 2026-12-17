@@ -146,7 +146,7 @@ export async function fetchWorkspaceGitRemote(
   options?: WorkspaceGitFetchOptions,
 ): Promise<WorkspaceGitFetchResult> {
   const skipRefSnapshotsWhenNoOp = options?.skipRefSnapshotsWhenNoOp === true;
-  let before: Map<string, string> | null = null;
+  const beforeSnapshot: { value: Map<string, string> | null } = { value: null };
   let after: Map<string, string> | null = null;
   let resolvedObjectsDir: string | undefined;
   let error: unknown | null = null;
@@ -154,7 +154,7 @@ export async function fetchWorkspaceGitRemote(
 
   const captureBeforeSnapshot = async (): Promise<void> => {
     try {
-      before = await readWorkspaceGitRefs(cwd, run);
+      beforeSnapshot.value = await readWorkspaceGitRefs(cwd, run);
       observer.onRefSnapshot("before");
     } catch (caught) {
       error = caught;
@@ -190,12 +190,15 @@ export async function fetchWorkspaceGitRemote(
   }
 
   if (skipRefSnapshotsWhenNoOp && !didAttemptPublish) {
-    return {
+    const noOpResult: WorkspaceGitFetchResult = {
       changes: [],
       nonRemoteRefsChanged: false,
-      ...(resolvedObjectsDir ? { objectsDir: resolvedObjectsDir } : {}),
       error,
     };
+    if (resolvedObjectsDir) {
+      noOpResult.objectsDir = resolvedObjectsDir;
+    }
+    return noOpResult;
   }
 
   try {
@@ -203,22 +206,28 @@ export async function fetchWorkspaceGitRemote(
   } catch (caught) {
     error ??= caught;
   }
+  const before = beforeSnapshot.value;
   if (!before || !after) {
-    return {
+    const unclassifiedResult: WorkspaceGitFetchResult = {
       changes: null,
-      ...(resolvedObjectsDir ? { objectsDir: resolvedObjectsDir } : {}),
       error,
     };
+    if (resolvedObjectsDir) {
+      unclassifiedResult.objectsDir = resolvedObjectsDir;
+    }
+    return unclassifiedResult;
   }
   const diff = diffWorkspaceGitRefs(before, after);
-  const result = {
+  const result: WorkspaceGitFetchResult = {
     changes: diff.remoteChanges,
     nonRemoteRefsChanged: diff.nonRemoteRefsChanged,
     remoteRefs: collectWorkspaceGitRemoteRefs(after),
     allRefs: after,
-    ...(resolvedObjectsDir ? { objectsDir: resolvedObjectsDir } : {}),
     error,
-  } satisfies WorkspaceGitFetchResult;
+  };
+  if (resolvedObjectsDir) {
+    result.objectsDir = resolvedObjectsDir;
+  }
   observer.onRefSnapshot("after");
   return result;
 }
