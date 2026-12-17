@@ -106,6 +106,7 @@ export {
   type NotificationPreferencesInput,
 } from "./notification-preferences.js";
 import { z } from "zod";
+import { MAX_SYSTEM_ORIGIN_LENGTH } from "./system-origin.js";
 import { defineSyncCollectionSchemas } from "./sync/schemas.js";
 import { TerminalActivitySchema } from "./terminal-activity.js";
 import { CLIENT_CAPS } from "./client-capabilities.js";
@@ -1763,6 +1764,9 @@ export const SendAgentMessageRequestSchema = z.object({
   /** Opaque sender identity for agent-originated prompts. */
   sourceAgentId: z.string().min(1).optional(),
   sourceAgentServerId: z.string().min(1).optional(),
+  // COMPAT(systemMessageOrigin): added after v0.21.1, remove gate after 2027-06-17.
+  /** Non-human system/automation origin label (e.g. "load-watch", "cron"). */
+  sourceOrigin: z.string().min(1).max(MAX_SYSTEM_ORIGIN_LENGTH).optional(),
   sessionMode: z.string().optional(),
   messageId: z.string().optional(), // Client-provided ID for deduplication
   /** Non-agent senders default to interrupt; agent senders default to queue. */
@@ -2416,6 +2420,10 @@ export const QueuedMessageSenderSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("change_request_update"),
     url: z.string(),
+  }),
+  z.object({
+    kind: z.literal("system"),
+    label: z.string(),
   }),
 ]);
 
@@ -4775,6 +4783,9 @@ export const ServerInfoStatusPayloadSchema = z
         nonAgentMessageQueue: z.boolean().optional(),
         // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
         agentMessageQueue: z.boolean().optional(),
+        // COMPAT(systemMessageOrigin): added after v0.21.6, remove gate after 2027-06-17.
+        /** Accepts send_agent_message_request.sourceOrigin for non-human script/system sends. */
+        systemMessageOrigin: z.boolean().optional(),
         // COMPAT(agentTurnIdentity): accept peers that observed pre-release v0.2.6 through 2027-01-31.
         agentTurnIdentity: z.boolean().optional(),
         // COMPAT(projectlessWorkspaces): added in v0.22.0, remove gate after 2027-06-10.

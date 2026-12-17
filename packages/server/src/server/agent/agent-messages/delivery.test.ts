@@ -4282,7 +4282,6 @@ test("promote resolves dispatched: [] and holds the row queued when Stop or fail
   expect(errors.length).toBeGreaterThanOrEqual(1);
   await failDelivery.close();
 });
-
 test("clearRecipient still announces in-memory removals without stale replay when storage fails, and withdrawPending emits withdrawn", async () => {
   const baseStore = createMemoryAgentMessageQueueStore();
   let failClear = false;
@@ -4348,5 +4347,49 @@ test("clearRecipient still announces in-memory removals without stale replay whe
   delivery.notifyTurnEnded("agent-a");
   expect(delivery.hasPending("agent-a")).toBe(false);
   expect(dispatched).toEqual([]);
+  await delivery.close();
+});
+
+test("system-origin messages queue behind a running turn and drain with their system envelope on idle", async () => {
+  const clock = createClock();
+  let running = true;
+  const listeners = new Set<(id: string) => void>();
+  const sent: Array<{ ids: string[]; prompt: unknown }> = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    isRunning: () => running,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    dispatch: async (request) => {
+      if (!request.admit()) throw new Error("not admitted");
+      sent.push({ ids: [...request.messageIds], prompt: request.prompt });
+      return "turn_started";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  const sys = await delivery.enqueue({
+    recipientId: "lead",
+    messageId: "sys-1",
+    source: { kind: "system", label: "load-watch" },
+    text: "load spike alert",
+  });
+
+  expect(sys.activeTurnBehavior).toBe("queue");
+  expect(sent).toEqual([]);
+
+  running = false;
+  for (const listener of listeners) listener("lead");
+  clock.advance(2000);
+  await expect(sys.dispatched).resolves.toBe("turn_started");
+  expect(sent).toHaveLength(1);
+  expect(sent[0]?.ids).toEqual(["sys-1"]);
+  expect(String(sent[0]?.prompt)).toContain('kind="system"');
+  expect(String(sent[0]?.prompt)).toContain('source-label="load-watch"');
   await delivery.close();
 });

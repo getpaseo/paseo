@@ -79,6 +79,13 @@ function presentSender(
       preview: sender.url,
     };
   }
+  if (sender.kind === "system") {
+    return {
+      icon: "agent",
+      label: sender.label,
+      preview: item.text.replace(/\s+/g, " ").trim(),
+    };
+  }
   const title = agentTitle(sender.agentId, sender.serverId) || sender.title || sender.agentId;
   // Messages written for agents open with blank lines and markup. Run them together so the
   // two preview lines carry text.

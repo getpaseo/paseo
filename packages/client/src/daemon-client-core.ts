@@ -52,6 +52,7 @@ import {
 } from "./sync/index.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { z } from "zod";
+import { normalizeSystemOrigin } from "@getpaseo/protocol/system-origin";
 import type { SessionEventSubscription, WSOutboundMessage } from "@getpaseo/protocol/messages";
 import type { WirePath } from "@getpaseo/protocol/validation/unknown-variants";
 import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
@@ -718,6 +719,8 @@ export interface AgentMessageReceipt {
 export interface SendMessageOptions {
   sourceAgentId?: string;
   sourceAgentServerId?: string;
+  /** Non-human system/automation origin label (e.g. "load-watch", "cron"). */
+  sourceOrigin?: string;
   sessionMode?: string;
   messageId?: string;
   /**
@@ -4970,38 +4973,61 @@ export class DaemonClientCore {
   // Agent Interaction
   // ============================================================================
 
+  private resolveSendAgentMessageOptions(options: SendMessageOptions): {
+    effectiveOptions: SendMessageOptions;
+    normalizedSourceOrigin: string | undefined;
+  } {
+    let normalizedSourceOrigin: string | undefined;
+    if (options.sourceOrigin !== undefined) {
+      const normalized = normalizeSystemOrigin(options.sourceOrigin);
+      if (normalized === null) {
+        throw new Error(
+          "sourceOrigin must be a non-empty label of at most 128 characters without control characters.",
+        );
+      }
+      normalizedSourceOrigin = normalized;
+    }
+    const effectiveOptions =
+      normalizedSourceOrigin !== undefined
+        ? { ...options, sourceOrigin: normalizedSourceOrigin }
+        : options;
+    const features = this.lastServerInfoMessage?.features;
+    if (effectiveOptions.sourceAgentId && features?.agentMessageProvenance !== true) {
+      throw new Error("Update the Paseo host to send messages with agent provenance.");
+    }
+    if (effectiveOptions.sourceAgentServerId && features?.agentMessageBatching !== true) {
+      throw new Error("Update the Paseo host to send messages with a qualified agent address.");
+    }
+    // COMPAT(systemMessageOrigin): added after v0.21.6, remove gate after 2027-06-17.
+    if (normalizedSourceOrigin !== undefined && features?.systemMessageOrigin !== true) {
+      throw new Error("Update the Paseo host to send messages with a system origin (--origin).");
+    }
+    return { effectiveOptions, normalizedSourceOrigin };
+  }
+
   async sendAgentMessage(
     agentId: string,
     text: string,
     options: SendMessageOptions = {},
   ): Promise<AgentMessageReceipt> {
-    if (
-      options.sourceAgentId &&
-      this.lastServerInfoMessage?.features?.agentMessageProvenance !== true
-    ) {
-      throw new Error("Update the Paseo host to send messages with agent provenance.");
-    }
-    if (
-      options.sourceAgentServerId &&
-      this.lastServerInfoMessage?.features?.agentMessageBatching !== true
-    ) {
-      throw new Error("Update the Paseo host to send messages with a qualified agent address.");
-    }
-    const activeTurnBehavior = this.activeTurnBehaviorForHost(options);
+    const { effectiveOptions, normalizedSourceOrigin } =
+      this.resolveSendAgentMessageOptions(options);
+    const activeTurnBehavior = this.activeTurnBehaviorForHost(effectiveOptions);
     const requestId = this.createRequestId();
-    const messageId = options.messageId ?? crypto.randomUUID();
+    const messageId = effectiveOptions.messageId ?? crypto.randomUUID();
     const message = this.codec.parseInbound({
       type: "send_agent_message_request",
       requestId,
       agentId,
       text,
-      sourceAgentId: options.sourceAgentId,
-      sourceAgentServerId: options.sourceAgentServerId,
-      sessionMode: options.sessionMode,
+      sourceAgentId: effectiveOptions.sourceAgentId,
+      sourceAgentServerId: effectiveOptions.sourceAgentServerId,
+      ...(normalizedSourceOrigin !== undefined ? { sourceOrigin: normalizedSourceOrigin } : {}),
+      sessionMode: effectiveOptions.sessionMode,
       ...(messageId ? { messageId } : {}),
       activeTurnBehavior,
-      images: options.images,
-      attachments: options.attachments,
+      images: effectiveOptions.images,
+      attachments: effectiveOptions.attachments,
     });
     const payload = await this.sendRequest({
       requestId,
@@ -5090,7 +5116,7 @@ export class DaemonClientCore {
     options: SendMessageOptions,
   ): AgentActiveTurnBehavior | undefined {
     const requested = options.activeTurnBehavior;
-    if (!options.sourceAgentId) {
+    if (!options.sourceAgentId && options.sourceOrigin === undefined) {
       // COMPAT(nonAgentMessageQueue): added in v0.18.2, remove after 2027-06-01 once daemon
       // floor >= v0.18.2. Older hosts reject activeTurnBehavior "queue" without sourceAgentId.
       if (
@@ -5101,6 +5127,9 @@ export class DaemonClientCore {
           "Update the Paseo host to queue a message behind a running turn without an agent sender.",
         );
       }
+      return requested;
+    }
+    if (options.sourceOrigin !== undefined && !options.sourceAgentId) {
       return requested;
     }
     if (this.lastServerInfoMessage?.features?.agentActiveTurnBehaviors === true) return requested;

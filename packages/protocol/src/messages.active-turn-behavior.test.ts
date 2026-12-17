@@ -135,4 +135,16 @@ describe("legacy daemon send request schema compatibility", () => {
     });
     expect("activeTurnBehavior" in legacyRequest).toBe(false);
   });
+
+  it("accepts optional sourceOrigin on send_agent_message_request", () => {
+    expect(
+      SendAgentMessageRequestSchema.parse({
+        type: "send_agent_message_request",
+        requestId: "request-sys",
+        agentId: "agent-1",
+        text: "load alert",
+        sourceOrigin: "load-watch",
+      }).sourceOrigin,
+    ).toBe("load-watch");
+  });
 });

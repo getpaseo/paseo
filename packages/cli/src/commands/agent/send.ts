@@ -1,5 +1,6 @@
 import { type Command, Option } from "commander";
 import type { AgentActiveTurnBehavior } from "@getpaseo/protocol/messages";
+import { normalizeSystemOrigin } from "@getpaseo/protocol/system-origin";
 import { collectMultiple } from "../../utils/command-options.js";
 import { connectToDaemon } from "../../utils/client.js";
 import type { AgentMessageReceipt } from "@getpaseo/client/internal/daemon-client";
@@ -33,6 +34,7 @@ export const agentSendSchema: OutputSchema<AgentSendResult> = {
 
 export interface AgentSendOptions extends CommandOptions {
   behavior?: AgentActiveTurnBehavior;
+  origin?: string;
   wait?: boolean;
   image?: string[];
   prompt?: string;
@@ -50,10 +52,49 @@ export function addSendOptions(cmd: Command): Command {
     .addOption(
       new Option(
         "--behavior <behavior>",
-        "From an agent (PASEO_AGENT_ID set): steer (default) joins the running turn or waits until it ends if the provider cannot steer, queue waits for the running turn to end, interrupt replaces it. From a person: interrupt (default), steer, or queue",
+        "From an agent (PASEO_AGENT_ID set): steer (default) joins the running turn or waits until it ends if the provider cannot steer, queue waits for the running turn to end, interrupt replaces it. With --origin / PASEO_SEND_ORIGIN, the default is queue. From a person: interrupt (default), steer, or queue",
       ).choices(["queue", "steer", "interrupt"]),
     )
+    .option(
+      "--origin <label>",
+      "Mark this send as a non-human system/automation origin (falls back to PASEO_SEND_ORIGIN when PASEO_AGENT_ID is unset; defaults to queue)",
+    )
     .option("--no-wait", "Return immediately without waiting for completion");
+}
+
+function parseOriginOption(
+  flagValue: string | undefined,
+  envValue: string | undefined,
+  hasSourceAgentId: boolean,
+): { sourceOrigin?: string } {
+  if (flagValue !== undefined) {
+    const normalized = normalizeSystemOrigin(flagValue);
+    if (normalized === null) {
+      const error: CommandError = {
+        code: "INVALID_ORIGIN",
+        message: `Invalid --origin value: ${flagValue}`,
+        details: "Expected a non-empty label of at most 128 characters without control characters",
+      };
+      throw error;
+    }
+    return { sourceOrigin: normalized };
+  }
+  if (hasSourceAgentId) {
+    return {};
+  }
+  if (envValue !== undefined && envValue !== "") {
+    const normalized = normalizeSystemOrigin(envValue);
+    if (normalized === null) {
+      const error: CommandError = {
+        code: "INVALID_ORIGIN",
+        message: "Invalid PASEO_SEND_ORIGIN value",
+        details: "Expected a non-empty label of at most 128 characters without control characters",
+      };
+      throw error;
+    }
+    return { sourceOrigin: normalized };
+  }
+  return {};
 }
 
 /**
@@ -218,11 +259,19 @@ export async function runSendCommand(
     const images =
       options.image && options.image.length > 0 ? await readImageFiles(options.image) : undefined;
 
-    const sourceAgentId = process.env.PASEO_AGENT_ID?.trim() || undefined;
+    const envAgentId = process.env.PASEO_AGENT_ID?.trim() || undefined;
+    const resolvedOrigin = parseOriginOption(
+      options.origin,
+      process.env.PASEO_SEND_ORIGIN,
+      Boolean(envAgentId),
+    );
+    const sourceAgentId = resolvedOrigin.sourceOrigin ? undefined : envAgentId;
+    const sourceOrigin = resolvedOrigin.sourceOrigin;
     // Send the message
     const receipt = await client.sendAgentMessage(agentIdArg, promptInput, {
       images,
       sourceAgentId,
+      ...(sourceOrigin ? { sourceOrigin } : {}),
       activeTurnBehavior: options.behavior,
     });
 
