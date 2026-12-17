@@ -237,6 +237,28 @@ describe("ProviderSnapshotManager background refresh", () => {
     }
   });
 
+  test("at most two background refreshes run at once across providers", async () => {
+    const harness = createHarness({ enabled: ["codex", "claude", "opencode"] });
+    try {
+      const holds = ["codex", "claude", "opencode"].map((provider) => {
+        const held = deferred();
+        harness.provider(provider as AgentProvider).hold = held.promise;
+        return held;
+      });
+      await harness.timers.advanceMinutes(60);
+      await settle();
+      expect(harness.probes).toHaveLength(2);
+
+      for (const held of holds) held.resolve();
+      await settle();
+      expect(new Set(harness.probes.map(({ provider }) => provider))).toEqual(
+        new Set(["codex", "claude", "opencode"]),
+      );
+    } finally {
+      harness.manager.destroy();
+    }
+  });
+
   test("background probes do not ask providers for a forced refresh", async () => {
     const harness = createHarness({ enabled: ["codex"] });
     try {

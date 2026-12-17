@@ -35,6 +35,8 @@ export interface ObservationHost {
   /** O(1) exact ignored-root check for a child whose parent is already known non-ignored. */
   isIgnoredRoot(path: string): boolean;
   isPathInside(root: string, path: string): boolean;
+  /** The normalized ignored roots, for a backend that matches paths off the main thread. */
+  ignoredRoots?(): readonly string[];
   queueEvent(type: FileChangeType, path: string): void;
   fail(error: Error): void;
 }

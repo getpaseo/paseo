@@ -42,7 +42,7 @@ class Observation implements ManagedObservation, ObservationHost {
   readonly root: string;
   readonly precision: "exact" | "changes";
   readonly metrics: ObserverMetrics;
-  private ignoredRoots: string[];
+  private ignoredRootList: string[];
   private ignoreMatcher: PathContainmentMatcher;
   private status: "open" | "failed" | "closed" = "open";
   private readonly backend: ObservationBackend;
@@ -64,8 +64,11 @@ class Observation implements ManagedObservation, ObservationHost {
     this.root = input.root;
     this.precision = input.options.precision ?? "exact";
     this.metrics = input.metrics;
-    this.ignoredRoots = input.paths.normalizeIgnoredRoots(input.root, input.options.ignore ?? []);
-    this.ignoreMatcher = input.paths.createIgnoreMatcher(this.ignoredRoots);
+    this.ignoredRootList = input.paths.normalizeIgnoredRoots(
+      input.root,
+      input.options.ignore ?? [],
+    );
+    this.ignoreMatcher = input.paths.createIgnoreMatcher(this.ignoredRootList);
     this.backend = input.createBackend(this);
   }
 
@@ -94,8 +97,8 @@ class Observation implements ManagedObservation, ObservationHost {
   async updateIgnore(paths: string[]): Promise<void> {
     if (!this.isActive()) return;
     const next = this.input.paths.normalizeIgnoredRoots(this.root, paths);
-    if (samePaths(this.ignoredRoots, next)) return;
-    this.ignoredRoots = next;
+    if (samePaths(this.ignoredRootList, next)) return;
+    this.ignoredRootList = next;
     this.ignoreMatcher = this.input.paths.createIgnoreMatcher(next);
     for (const path of this.pendingEvents.keys()) {
       if (this.isIgnored(path)) this.pendingEvents.delete(path);
@@ -129,6 +132,10 @@ class Observation implements ManagedObservation, ObservationHost {
 
   isIgnored(path: string): boolean {
     return this.ignoreMatcher.matches(path);
+  }
+
+  ignoredRoots(): readonly string[] {
+    return this.ignoredRootList;
   }
 
   isIgnoredRoot(path: string): boolean {

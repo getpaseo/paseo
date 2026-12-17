@@ -2,6 +2,7 @@ import { type Dirent, type FSWatcher, watch } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import type { BackendDiagnostics, ObservationBackend, ObservationHost } from "./contracts.js";
+import { FileObservationDirectoryLimitError } from "./errors.js";
 import type { ObserverPaths } from "./paths.js";
 import { isMissingPathError, toError } from "./paths.js";
 import { createScanSliceBudget, type ScanSliceBudget } from "./scan-slice.js";
@@ -172,9 +173,7 @@ class LinuxBackend implements ObservationBackend {
     }
     if (this.watchers.size >= this.maxWatchedDirectories) {
       this.host.metrics.directoryLimitFailureCount += 1;
-      throw new Error(
-        `Recursive file observation exceeded ${this.maxWatchedDirectories} directories under ${this.host.root}`,
-      );
+      throw new FileObservationDirectoryLimitError(this.host.root, this.maxWatchedDirectories);
     }
     const watcher = this.observe(directory, (eventType, filename) => {
       if (!this.host.isActive()) return;
@@ -518,9 +517,7 @@ class LinuxBackend implements ObservationBackend {
       }
       if (directories.size + childDirectories.length + 1 > this.maxWatchedDirectories) {
         this.host.metrics.directoryLimitFailureCount += 1;
-        throw new Error(
-          `Recursive file observation exceeded ${this.maxWatchedDirectories} directories under ${this.host.root}`,
-        );
+        throw new FileObservationDirectoryLimitError(this.host.root, this.maxWatchedDirectories);
       }
       childDirectories.push(child);
     }
@@ -533,9 +530,7 @@ class LinuxBackend implements ObservationBackend {
       if (directories.has(child)) continue;
       if (directories.size >= this.maxWatchedDirectories) {
         this.host.metrics.directoryLimitFailureCount += 1;
-        throw new Error(
-          `Recursive file observation exceeded ${this.maxWatchedDirectories} directories under ${this.host.root}`,
-        );
+        throw new FileObservationDirectoryLimitError(this.host.root, this.maxWatchedDirectories);
       }
       directories.add(child);
       pending.push(child);

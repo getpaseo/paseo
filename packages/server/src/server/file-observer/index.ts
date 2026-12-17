@@ -1,11 +1,14 @@
 import type { CreateObservationBackend } from "./internal/contracts.js";
-import { createLinuxBackend } from "./internal/linux.js";
+import { LinuxWatchWorkerClient } from "./internal/linux-worker-client.js";
 import { createNativeChangesBackend } from "./internal/native-changes.js";
 import { createNativeRecursiveBackend } from "./internal/native-recursive.js";
 import { createObserverPaths } from "./internal/paths.js";
 import { FileObserverService } from "./internal/service.js";
 
-export { FileObservationLimitError } from "./internal/errors.js";
+export {
+  FileObservationDirectoryLimitError,
+  FileObservationLimitError,
+} from "./internal/errors.js";
 
 export type FileChangeType = "create" | "update" | "delete";
 
@@ -78,6 +81,6 @@ export function createFileObserver(): FileObserver {
           host.precision === "changes"
             ? createNativeChangesBackend(host)
             : createNativeRecursiveBackend(host, paths)
-      : (host) => createLinuxBackend(host, paths);
+      : new LinuxWatchWorkerClient().createBackend;
   return new FileObserverService(createBackend, paths);
 }

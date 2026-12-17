@@ -13,6 +13,7 @@
       "entry": [
         "src/server/index.ts",
         "src/server/exports.ts",
+        "src/server/file-observer/internal/linux-worker.ts",
         "src/utils/tool-call-parsers.ts",
         "src/shared/**/*.ts",
         "src/client/**/*.ts",

@@ -94,6 +94,12 @@ const PROBE_SHUTDOWN_GRACE_MS = 10_000;
  * keeps its target rather than holding up every other workspace's refresh.
  */
 const WORKSPACE_DIRECTORY_CHECK_TIMEOUT_MS = 1_000;
+/**
+ * Background refreshes in flight across every provider and workspace. Each one starts provider
+ * processes in a workspace; on a slow filesystem they would otherwise stack up per provider.
+ * Refreshes someone is waiting on are not held by this limit.
+ */
+const BACKGROUND_REFRESH_CONCURRENCY = 2;
 export const GLOBAL_PROVIDER_SNAPSHOT_KEY = "paseo:global";
 
 function validRefreshDeadline(value: unknown): number | undefined {
@@ -310,6 +316,7 @@ export class ProviderSnapshotManager {
   private readonly statWorkspaceDirectory: (cwd: string) => Promise<unknown>;
   /** One directory check per cwd at a time, so a stalled mount can't pile up blocked stats. */
   private readonly directoryChecks = new Map<string, Promise<boolean>>();
+  private readonly backgroundRefreshLimit = pLimit(BACKGROUND_REFRESH_CONCURRENCY);
   private readonly usageActivityCache = new Map<AgentProvider, { at: number; active: boolean }>();
   private readonly events = new EventEmitter();
   private destroyed = false;
@@ -1440,69 +1447,73 @@ export class ProviderSnapshotManager {
     const current = catalog;
     const isCurrent = (): boolean =>
       !this.destroyed && this.catalogs.get(key)?.get(provider) === current && current.load === load;
-    const load = this.generation.providerStates
-      .get(provider)!
-      .discoveryLimit(() => {
-        if (!isCurrent()) return;
-        return this.trackProbe(
-          this.refreshProvider({
-            cacheKey: key,
-            refresh: effectiveRefresh,
-            catalogOptions,
-            provider,
-            definition,
-            initial,
-            client,
-            publish: (entry, { incomplete }) => {
-              if (!isCurrent()) return false;
-              const result = identifyEntry(structuredClone(entry));
-              const boundTargets = [...this.targets].flatMap(([cwd, target]) =>
-                target.bindings.get(provider)?.key === key ? [cwd] : [],
-              );
-              const isGlobal =
-                catalogOptions.scope === "global" ||
-                boundTargets.includes(resolveProviderSnapshotTarget().snapshotCwd);
-              if (
-                background &&
-                current.result &&
-                keepsPublishedResult({ published: current.result, next: result, incomplete })
-              ) {
-                if (entry.status !== "ready" || incomplete) {
-                  this.logger.warn(
-                    {
-                      provider,
-                      target: catalogOptions,
-                      status: entry.status,
-                      incomplete,
-                      error: entry.error,
-                    },
-                    "Background provider refresh failed; keeping the last catalogue",
-                  );
-                }
-                if (
-                  isGlobal &&
-                  (entry.status === "ready" ||
-                    (entry.status === "unavailable" && current.result.entry.status !== "ready"))
-                ) {
-                  this.usageActivityCache.set(provider, {
-                    at: Date.now(),
-                    active: entry.status === "ready",
-                  });
-                }
-                return false;
+    const probe = (): Promise<void> | undefined => {
+      if (!isCurrent()) return;
+      return this.trackProbe(
+        this.refreshProvider({
+          cacheKey: key,
+          refresh: effectiveRefresh,
+          catalogOptions,
+          provider,
+          definition,
+          initial,
+          client,
+          publish: (entry, { incomplete }) => {
+            if (!isCurrent()) return false;
+            const result = identifyEntry(structuredClone(entry));
+            const boundTargets = [...this.targets].flatMap(([cwd, target]) =>
+              target.bindings.get(provider)?.key === key ? [cwd] : [],
+            );
+            const isGlobal =
+              catalogOptions.scope === "global" ||
+              boundTargets.includes(resolveProviderSnapshotTarget().snapshotCwd);
+            if (
+              background &&
+              current.result &&
+              keepsPublishedResult({ published: current.result, next: result, incomplete })
+            ) {
+              if (entry.status !== "ready" || incomplete) {
+                this.logger.warn(
+                  {
+                    provider,
+                    target: catalogOptions,
+                    status: entry.status,
+                    incomplete,
+                    error: entry.error,
+                  },
+                  "Background provider refresh failed; keeping the last catalogue",
+                );
               }
-              current.result = result;
-              if (isGlobal && (entry.status === "ready" || entry.status === "unavailable")) {
+              if (
+                isGlobal &&
+                (entry.status === "ready" ||
+                  (entry.status === "unavailable" && current.result.entry.status !== "ready"))
+              ) {
                 this.usageActivityCache.set(provider, {
                   at: Date.now(),
                   active: entry.status === "ready",
                 });
               }
-              this.publishTargets(boundTargets);
-              return true;
-            },
-          }),
-        );
+              return false;
+            }
+            current.result = result;
+            if (isGlobal && (entry.status === "ready" || entry.status === "unavailable")) {
+              this.usageActivityCache.set(provider, {
+                at: Date.now(),
+                active: entry.status === "ready",
+              });
+            }
+            this.publishTargets(boundTargets);
+            return true;
+          },
+        }),
+      );
+    };
+    const load = this.generation.providerStates
+      .get(provider)!
+      .discoveryLimit(() => {
+        if (!isCurrent()) return;
+        return background ? this.backgroundRefreshLimit(probe) : probe();
       })
       .finally(() => {
         if (current.load === load) current.load = undefined;

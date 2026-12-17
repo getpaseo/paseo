@@ -84,6 +84,7 @@ import {
   type FileObserverSubscription,
   type SubscribeToFileChanges,
   createFileObserver,
+  FileObservationDirectoryLimitError,
   FileObservationLimitError,
 } from "./file-observer/index.js";
 import {
@@ -853,7 +854,8 @@ type WorkingTreeWatchFallbackReason =
   | "not_a_git_checkout"
   | "watcher_error"
   | "watcher_setup_failed"
-  | "watcher_update_failed";
+  | "watcher_update_failed"
+  | "working_tree_too_large";
 
 interface WorkspaceGitAuxiliaryReadCacheEntry<T> {
   value: T | null;
@@ -943,6 +945,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private readonly workingTreeWatchAliases = new Map<string, string>();
   // A timed-out scan stays expensive even when the last observer disconnects.
   private readonly watchSetupTimeouts = new LRUCache<string, WatchSetupTimeout>({
+    max: WATCH_SETUP_TIMEOUT_CACHE_MAX,
+  });
+  // Working trees with more directories than the per-directory watch backend will watch. Retrying
+  // recursive setup for them attaches thousands of watches on the main thread each attempt, which
+  // stalls the daemon when the filesystem is slow, and fails again anyway. They stay on polling.
+  private readonly oversizedWatchSetupKeys = new LRUCache<string, true>({
     max: WATCH_SETUP_TIMEOUT_CACHE_MAX,
   });
   private readonly branchValidationCache = new LRUCache<
@@ -1929,7 +1937,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.workingTreeWatchTargets.set(cwd, target);
     this.workingTreeWatchAliases.set(cwd, cwd);
     const retryInMs = this.watchSetupRetryInMs(target.recovery);
-    if (retryInMs > 0) {
+    if (this.oversizedWatchSetupKeys.has(target.recovery.setupKey)) {
+      this.startWorkingTreeWatchFallback(target, "working_tree_too_large");
+    } else if (retryInMs > 0) {
       this.startWorkingTreeWatchFallback(target, "watcher_setup_failed");
       this.scheduleWorkingTreeWatchRecovery(target, retryInMs);
     } else {
@@ -2088,6 +2098,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             }
             watcherError = error;
             this.watcherErrorCallbackCount += 1;
+            this.noteOversizedWorkingTree(target, error);
             retryAfterLimit = this.adoptChangesPrecisionAfterLimit(target, error);
             if (retryAfterLimit) {
               if (activeSubscription) {
@@ -2169,6 +2180,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         return this.startWorkingTreeSubscription(target, options);
       }
       if (watcherError) return false;
+      this.noteOversizedWorkingTree(target, error);
       this.logger.warn(
         { err: error, cwd: target.cwd },
         "Failed to start working tree watcher; using degraded polling",
@@ -2206,6 +2218,17 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       "Working tree too large for exact observation; watching for changes only",
     );
     return true;
+  }
+
+  private noteOversizedWorkingTree(target: WorkingTreeWatchTarget, error: unknown): void {
+    if (!(error instanceof FileObservationDirectoryLimitError)) {
+      return;
+    }
+    this.oversizedWatchSetupKeys.set(target.recovery.setupKey, true);
+    this.logger.info(
+      { cwd: target.cwd, err: error },
+      "Working tree too large to watch; staying on polling without retrying the watcher",
+    );
   }
 
   private degradedPollDelayMs(quietTickCount: number): number {
@@ -2478,7 +2501,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target: WorkingTreeWatchTarget,
     retryInMs?: number,
   ): void {
-    if (target.closed || target.subscription || target.recovery.timer) {
+    if (
+      target.closed ||
+      target.subscription ||
+      target.recovery.timer ||
+      this.oversizedWatchSetupKeys.has(target.recovery.setupKey)
+    ) {
       return;
     }
     const delayMs = retryInMs ?? this.advanceWatchRecoveryLadder(target.recovery);

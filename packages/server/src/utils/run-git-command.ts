@@ -459,13 +459,17 @@ function executeGitCommand<Output>(
 
       let child: ReturnType<typeof spawnProcess>;
       try {
-        child = spawnProcess("git", [...launch.configArgs, ...args], {
-          cwd: options.cwd,
-          envOverlay,
-          shell: false,
-          detached: process.platform !== "win32",
-          stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-        });
+        child = spawnProcess(
+          "git",
+          [...gitDirectoryArgs(options.cwd), ...launch.configArgs, ...args],
+          {
+            cwd: gitSpawnCwd(options.cwd),
+            envOverlay,
+            shell: false,
+            detached: process.platform !== "win32",
+            stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+          },
+        );
         spawnGitCommandTrace(commandTrace, child.pid);
       } catch (error) {
         rejectSpawnFailure(error);
@@ -690,6 +694,18 @@ async function resolveGitLaunch(
     ],
     envOverlay: discovery.envOverlay,
   };
+}
+
+// libuv's spawn blocks the calling thread until the child has run chdir() and exec(). A chdir()
+// into a workspace on a saturated filesystem (a bind mount another process is walking) would
+// stall the daemon's event loop for as long as the lookup takes. On POSIX the child starts in
+// "/" and git changes into the workspace itself through -C, after the parent has returned.
+function gitDirectoryArgs(cwd: string): string[] {
+  return process.platform === "win32" ? [] : ["-C", cwd];
+}
+
+function gitSpawnCwd(cwd: string): string {
+  return process.platform === "win32" ? cwd : "/";
 }
 
 export const runGitCommand: RunGitCommand = (args, options) =>

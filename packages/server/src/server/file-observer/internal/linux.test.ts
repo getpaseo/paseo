@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { expect, test } from "vitest";
 import { createFileObserver } from "../index.js";
+import { FileObservationDirectoryLimitError } from "./errors.js";
 import { createLinuxBackend } from "./linux.js";
 import { createObserverPaths } from "./paths.js";
 
@@ -553,7 +554,12 @@ test("parallel directory scan enforces maxWatchedDirectories without leaking wat
     },
   );
   try {
-    await expect(backend.start()).rejects.toThrow(
+    const startError = await backend.start().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(startError).toBeInstanceOf(FileObservationDirectoryLimitError);
+    expect((startError as Error).message).toBe(
       `Recursive file observation exceeded 20 directories under ${root}`,
     );
     expect(inFlightOps).toBe(0);
