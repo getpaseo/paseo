@@ -772,6 +772,8 @@ export function mapACPUsage(usage: Usage | null | undefined): AgentUsage | undef
     inputTokens: usage.inputTokens ?? undefined,
     outputTokens: usage.outputTokens ?? undefined,
     cachedInputTokens: usage.cachedReadTokens ?? undefined,
+    cacheWriteTokens: usage.cachedWriteTokens ?? undefined,
+    reasoningTokens: usage.thoughtTokens ?? undefined,
   };
 }
 

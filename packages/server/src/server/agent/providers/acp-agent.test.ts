@@ -1012,6 +1012,40 @@ describe("mapACPUsage", () => {
       cachedInputTokens: 5,
     });
   });
+
+  test("keeps cache write and reasoning counts, including an explicit zero", () => {
+    expect(
+      mapACPUsage({
+        inputTokens: 10,
+        outputTokens: 5,
+        totalTokens: 18,
+        cachedReadTokens: null,
+        cachedWriteTokens: 3,
+        thoughtTokens: 2,
+      }),
+    ).toEqual({
+      inputTokens: 10,
+      outputTokens: 5,
+      cachedInputTokens: undefined,
+      cacheWriteTokens: 3,
+      reasoningTokens: 2,
+    });
+    expect(
+      mapACPUsage({
+        inputTokens: 10,
+        outputTokens: 5,
+        totalTokens: 15,
+        cachedWriteTokens: 0,
+        thoughtTokens: null,
+      }),
+    ).toEqual({
+      inputTokens: 10,
+      outputTokens: 5,
+      cachedInputTokens: undefined,
+      cacheWriteTokens: 0,
+      reasoningTokens: undefined,
+    });
+  });
 });
 
 describe("ACP context-window usage", () => {
