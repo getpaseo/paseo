@@ -4,7 +4,35 @@ import { basename, dirname, join, resolve } from "node:path";
 import type { ProcessEnvRecord } from "../server/paseo-env.js";
 import { isGitVersionAtLeast, parseGitVersion, readGitVersion } from "./git-version.js";
 
-const EXPLICIT_BARE_REPOSITORY = ["-c", "safe.bareRepository=explicit"];
+export const EXPLICIT_BARE_REPOSITORY_CONFIG: readonly [string, string] = [
+  "safe.bareRepository",
+  "explicit",
+];
+
+/**
+ * Constant `-c key=value` pairs prepended to every Git launch by `runGitCommand`.
+ * - `core.quotepath=false`: emit raw UTF-8 paths instead of octal escapes.
+ * - `core.fsmonitor=false`: prevent repository config from launching a helper command.
+ */
+export const DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES: readonly (readonly [string, string])[] = [
+  ["core.quotepath", "false"],
+  ["core.fsmonitor", "false"],
+];
+
+/**
+ * All constant `-c key=value` pairs injected by `runGitCommand` (launch defaults + discovery).
+ * Exported here so config readers can recognize Paseo-injected `command line:` origins
+ * without duplicating the flag list or pulling in process-management dependencies.
+ */
+export const INJECTED_GIT_CONFIG_ENTRIES: readonly (readonly [string, string])[] = [
+  ...DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES,
+  EXPLICIT_BARE_REPOSITORY_CONFIG,
+];
+
+const EXPLICIT_BARE_REPOSITORY = [
+  "-c",
+  `${EXPLICIT_BARE_REPOSITORY_CONFIG[0]}=${EXPLICIT_BARE_REPOSITORY_CONFIG[1]}`,
+];
 
 /** How a git command finds its repository. */
 export interface GitDiscovery {

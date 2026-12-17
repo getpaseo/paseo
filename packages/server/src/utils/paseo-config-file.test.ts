@@ -1225,4 +1225,56 @@ describe("ProjectConfigStore observation and projection", () => {
       }
     },
   );
+
+  it("notifies passive onChanged listeners without installing filesystem watches", async () => {
+    const root = makeRoot();
+    const configPath = join(root, "paseo.json");
+    writeFileSync(configPath, JSON.stringify({ scripts: { api: { command: "npm run api" } } }));
+    const observer = new ControlledFileObserver();
+    const store = makeStore(observer);
+
+    const changedRoots: string[] = [];
+    const unsubscribeChanged = store.onChanged((repoRoot) => {
+      changedRoots.push(repoRoot);
+    });
+    expect(observer.subscribeCalls).toHaveLength(0);
+
+    const unsubWatch = store.observe({ repoRoot: root, onChange: () => undefined });
+    try {
+      await waitUntilWatchedReady(store, root);
+      expect(observer.subscribeCalls).toHaveLength(1);
+      expect(changedRoots).toEqual([]);
+
+      writeFileSync(configPath, JSON.stringify({ scripts: { web: { command: "npm run web" } } }));
+      observer.emitChange(root);
+      await vi.waitFor(() => expect(changedRoots).toEqual([resolve(root)]));
+
+      unsubscribeChanged();
+      writeFileSync(
+        configPath,
+        JSON.stringify({ scripts: { build: { command: "npm run build" } } }),
+      );
+      observer.emitChange(root);
+      await vi.waitFor(async () => {
+        expect(await store.readForProjection(root)).toEqual({
+          ok: true,
+          config: { scripts: { build: { command: "npm run build" } } },
+        });
+      });
+      expect(changedRoots).toEqual([resolve(root)]);
+
+      const afterDispose: string[] = [];
+      store.onChanged((repoRoot) => {
+        afterDispose.push(repoRoot);
+      });
+      store.dispose();
+      const postDisposeUnsub = store.onChanged((repoRoot) => {
+        afterDispose.push(repoRoot);
+      });
+      postDisposeUnsub();
+      expect(afterDispose).toEqual([]);
+    } finally {
+      unsubWatch();
+    }
+  });
 });

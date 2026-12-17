@@ -1,6 +1,7 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
+import { RetainedPanelActivity } from "@/components/retained-panel";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -79,6 +80,38 @@ function mountRail(options: {
   mounted.push({ root, container });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
   return { prompts, activePrompt, onJumpToPrompt };
+}
+
+function mountRailInPanel(count: number) {
+  const prompts = makePrompts(count);
+  const activePrompt = createActivePromptPublisher();
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+
+  const render = (active: boolean) => {
+    act(() => {
+      root.render(
+        <CoreRegistriesProvider>
+          <View testID="chat-pane" style={paneStyle(640)}>
+            <RetainedPanelActivity active={active}>
+              <ChatOutlineRail
+                prompts={prompts}
+                activePrompt={activePrompt}
+                onJumpToPrompt={vi.fn()}
+              />
+            </RetainedPanelActivity>
+            <View testID="outside-transcript" style={OUTSIDE_TRANSCRIPT_STYLE} />
+          </View>
+        </CoreRegistriesProvider>,
+      );
+    });
+  };
+
+  render(true);
+  mounted.push({ root, container });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
+  return { prompts, setPanelActive: render };
 }
 
 afterEach(() => {
@@ -400,5 +433,39 @@ describe("ChatOutlineRail", () => {
     const focused = document.activeElement as HTMLElement | null;
     expect(focused?.getAttribute("role")).toBe("option");
     expect(getComputedStyle(focused!).borderTopColor).not.toBe("rgba(0, 0, 0, 0)");
+  });
+
+  it("drops the preview card when the pane becomes inactive", async () => {
+    const { prompts, setPanelActive } = mountRailInPanel(8);
+
+    await page.getByTestId(`chat-outline-tick-${prompts[2]!.seq}`).hover();
+    await expect.element(page.getByTestId("chat-outline-preview")).toBeVisible();
+
+    setPanelActive(false);
+    await expect.element(page.getByTestId("chat-outline-preview")).not.toBeInTheDocument();
+  });
+
+  it("drops the preview card when the window loses focus", async () => {
+    const { prompts } = mountRail({ count: 8 });
+
+    await page.getByTestId(`chat-outline-tick-${prompts[2]!.seq}`).hover();
+    await expect.element(page.getByTestId("chat-outline-preview")).toBeVisible();
+
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await expect.element(page.getByTestId("chat-outline-preview")).not.toBeInTheDocument();
+  });
+
+  it("drops the preview card when the pointer leaves the window", async () => {
+    const { prompts } = mountRail({ count: 8 });
+
+    await page.getByTestId(`chat-outline-tick-${prompts[2]!.seq}`).hover();
+    await expect.element(page.getByTestId("chat-outline-preview")).toBeVisible();
+
+    act(() => {
+      window.dispatchEvent(new PointerEvent("pointerout", { relatedTarget: null }));
+    });
+    await expect.element(page.getByTestId("chat-outline-preview")).not.toBeInTheDocument();
   });
 });

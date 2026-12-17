@@ -34,7 +34,7 @@ import {
   useCreationProtocol,
   type createCreationScenario,
 } from "../support/helpers/creation";
-import { expect } from "../support/fixtures";
+import { expect, type Page } from "../support/fixtures";
 import { test } from "../support/creation-fixtures";
 import {
   delayBrowserWorkspaceCreatedResponse,
@@ -53,10 +53,118 @@ import {
   submitTerminalLaunch,
   terminalLaunchSubmit,
   expectWorkspaceOpensWithTerminalTab,
+  expectTerminalOutputContains,
   seedTerminalProfiles,
   holdTerminalCreationResponse,
   pauseNextImageRead,
 } from "../support/helpers/new-workspace-launch";
+
+async function failLaunchCleanupCheckpoint(input: {
+  page: Page;
+  ownerKey: string;
+  destinationText?: string;
+  warning: string;
+}): Promise<void> {
+  const { page, ...options } = input;
+  await page.evaluate(({ ownerKey, destinationText, warning }) => {
+    const write = Storage.prototype.setItem;
+    const warn = console.warn;
+    console.warn = function (...args: unknown[]) {
+      if (args[0] === warning) {
+        write.call(localStorage, "test-launch-checkpoint-failed", "true");
+        Storage.prototype.setItem = write;
+        console.warn = warn;
+      }
+      warn.apply(this, args);
+    };
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "paseo-drafts") {
+        const state = JSON.parse(value).state;
+        const failedCheckpoint = destinationText
+          ? Object.entries<{ input?: { text?: string } }>(state.drafts ?? {}).some(
+              ([draftKey, record]) =>
+                draftKey.startsWith("draft:") && record.input?.text === destinationText,
+            )
+          : state.creationIdByDraftKey?.[ownerKey] === null;
+        if (failedCheckpoint) throw new Error("Test: launch draft checkpoint failed");
+      }
+      return write.call(this, key, value);
+    };
+  }, options);
+}
+
+test("a completed Chat opens its agent after the foreground draft handoff fails", async ({
+  creation,
+  page,
+}, testInfo) => {
+  await creation.openWorkspaceForm("local");
+  const prompt = "Open the completed agent after a handoff error";
+  await failLaunchCleanupCheckpoint({
+    page,
+    ownerKey: JSON.stringify([getServerId(), creation.workspaceDraftKey]),
+    destinationText: prompt,
+    warning: "[NewWorkspace] Could not hand off the completed creation",
+  });
+  await creation.submitPrompt(prompt, "Create");
+  await creation.expectOneCreatedWorkspace();
+  await creation.expectPromptVisible(prompt);
+  await expect(
+    page.locator('[data-testid^="workspace-tab-agent_"][aria-selected="true"]:visible'),
+  ).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("test-launch-checkpoint-failed"))).toBe(
+    "true",
+  );
+  await expect(page.getByText("Test: launch draft checkpoint failed", { exact: true })).toHaveCount(
+    0,
+  );
+  await creation.expectAgentCount(1);
+  await page.screenshot({ path: testInfo.outputPath("agent-after-handoff-failure.png") });
+});
+
+test("a completed terminal launches once when owner retirement fails", async ({
+  creation,
+  page,
+}, testInfo) => {
+  const profiles = await seedTerminalProfiles([
+    {
+      id: "retirement-test",
+      name: "Retirement test",
+      command: "/bin/sh",
+      args: ["-c", "echo launch-confirmed; exec cat"],
+    },
+  ]);
+  const client = await connectNewWorkspaceDaemonClient();
+  try {
+    await creation.openWorkspaceForm("local");
+    await selectLaunchOption(page, "retirement-test");
+    await failLaunchCleanupCheckpoint({
+      page,
+      ownerKey: JSON.stringify([getServerId(), creation.workspaceDraftKey]),
+      warning: "[NewWorkspace] Could not retire the completed terminal draft",
+    });
+    await submitTerminalLaunch(page);
+    await expectWorkspaceOpensWithTerminalTab(page);
+    await expectTerminalOutputContains(page, "launch-confirmed");
+    await expect
+      .poll(() => page.evaluate(() => localStorage.getItem("test-launch-checkpoint-failed")))
+      .toBe("true");
+    await expect(
+      page.getByText("Test: launch draft checkpoint failed", { exact: true }),
+    ).toHaveCount(0);
+    const [workspace] = await creation.expectCreatedWorkspaceCount(1);
+    expect(
+      (
+        await client.listTerminals(workspace!.workspaceDirectory, undefined, {
+          workspaceId: workspace!.id,
+        })
+      ).terminals,
+    ).toHaveLength(1);
+    await page.screenshot({ path: testInfo.outputPath("terminal-after-retirement-failure.png") });
+  } finally {
+    await profiles.restore();
+    await client.close();
+  }
+});
 
 test("an uncertain background agent cannot lose its identity through a terminal launch after reload", async ({
   creation,

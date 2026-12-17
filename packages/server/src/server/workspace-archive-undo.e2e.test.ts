@@ -350,6 +350,39 @@ test.skipIf(process.platform === "win32")(
   60000,
 );
 
+test("an undone archive starts without the setup history from before the archive", async () => {
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "workspace-archive-undo-setup-"));
+  tempRoots.push(tempRoot);
+  const repoDir = path.join(tempRoot, "repo");
+  execFileSync("git", ["init", "-b", "main", repoDir], { stdio: "pipe" });
+  git(repoDir, ["config", "user.email", "test@getpaseo.local"]);
+  git(repoDir, ["config", "user.name", "Paseo Test"]);
+  writeFileSync(
+    path.join(repoDir, "paseo.json"),
+    JSON.stringify({ worktree: { setup: ["echo ready"] } }),
+  );
+  git(repoDir, ["add", "paseo.json"]);
+  git(repoDir, ["-c", "commit.gpgsign=false", "commit", "-m", "setup"]);
+  const created = await ctx.client.createWorkspace({
+    source: { kind: "worktree", cwd: repoDir, worktreeSlug: "undo-setup", baseBranch: "main" },
+  });
+  const workspaceId = created.workspace?.id;
+  if (!workspaceId) throw new Error(created.error ?? "Failed to create worktree workspace");
+  await expect
+    .poll(async () => (await ctx.client.fetchWorkspaceSetupStatus(workspaceId)).snapshot?.status, {
+      timeout: 20000,
+    })
+    .toBe("completed");
+
+  expect((await ctx.client.archiveWorkspace(workspaceId)).error).toBeNull();
+  await ctx.client.undoWorkspaceArchive(workspaceId);
+
+  expect({
+    workspaceActive: await isWorkspaceActive(workspaceId),
+    setup: (await ctx.client.fetchWorkspaceSetupStatus(workspaceId)).snapshot,
+  }).toEqual({ workspaceActive: true, setup: null });
+}, 60000);
+
 test("an undo on a workspace that was never archived leaves it as it was", async () => {
   const repo = createRepoWithGatedTeardown();
   repo.releaseTeardown();

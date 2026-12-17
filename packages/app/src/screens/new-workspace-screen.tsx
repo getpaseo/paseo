@@ -584,9 +584,11 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     ...(imagePayload.images ? { images: imagePayload.images } : {}),
     attachments: mergedAttachments.length > 0 ? mergedAttachments : undefined,
   };
+  let handoffWorkspaceId: string | undefined;
   const handOffWorkspace = (workspace: WorkspaceDescriptor) => {
     if (navigated) return;
     navigated = true;
+    handoffWorkspaceId = workspace.id;
     if (!input.isStillOnCreateScreen()) return;
     getHostRuntimeStore().acceptWorkspaceSnapshots(serverId, [{ ...workspace, status: "running" }]);
     const initialSetup = buildWorkspaceDraftSetupForCreatedWorkspace({
@@ -645,20 +647,29 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
   };
   // A retry after a failed agent start belongs to the ready workspace's draft, not to this creation.
   const agentCreation = { result: Promise.resolve().then(() => execute()) };
+  let agent: AgentSnapshotPayload;
   try {
-    await agentCreation.result;
+    agent = await agentCreation.result;
   } catch (error) {
     // Once handed off to the workspace draft tab, that tab owns surfacing agent startup errors.
     if ((await handoff) === "navigated") return "navigated";
     throw error;
   }
+  let handoffFailed = false;
   const outcome = await handoff.catch((error) => {
+    handoffFailed = true;
     console.warn("[NewWorkspace] Could not hand off the completed creation", error);
-    return "background" as const;
+    if (!handoffWorkspaceId || !input.isStillOnCreateScreen()) return "background" as const;
+    navigateToWorkspace({
+      serverId,
+      workspaceId: handoffWorkspaceId,
+      target: { kind: "agent", agentId: agent.id },
+    });
+    return "navigated" as const;
   });
   const cleanUp = async () => {
     await clearConsumedDraft();
-    if (outcome === "background") {
+    if (outcome === "background" || handoffFailed) {
       clearCopiedDraftContext({
         draftId: input.draftId,
         sourceScopeKey: input.draftContextScopeKey,
@@ -1839,18 +1850,28 @@ function NewWorkspaceScreenReady({
         },
       });
       const owner = terminalIdentity;
-      if (owner)
-        await draftCreations.retireWorkspace({
-          ...owner,
-          serverId: selectedServerId,
-          retire: async () => {
-            await useDraftStore.getState().clearDraftCreationId({
-              serverId: selectedServerId,
-              draftKey,
-              expectedId: owner.draftId,
-            });
-          },
-        });
+      if (owner) {
+        const retire = () =>
+          draftCreations.retireWorkspace({
+            ...owner,
+            serverId: selectedServerId,
+            retire: async () => {
+              await useDraftStore.getState().clearDraftCreationId({
+                serverId: selectedServerId,
+                draftKey,
+                expectedId: owner.draftId,
+              });
+            },
+          });
+        try {
+          await retire();
+        } catch (error) {
+          console.warn("[NewWorkspace] Could not retire the completed terminal draft", error);
+          void retire().catch((retryError) =>
+            console.warn("[NewWorkspace] Terminal cleanup retry failed", retryError),
+          );
+        }
+      }
       await flushDraftPersistStorage();
       setCreationResult({ workspace: null });
       setCreationIdentity({ worktreeSlug: createNameId() });
