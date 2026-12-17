@@ -16,6 +16,8 @@ const initial: HistoryStartPaginationInput = {
   progressKey: "20",
 };
 
+const WEB_HISTORY_START_SETTLE_MAX_PASSES = 24;
+
 function harness(initiallyVisible = false) {
   let geometry = { ...initial };
   const requests: Array<(value: boolean) => void> = [];
@@ -53,7 +55,7 @@ describe("history start pagination", () => {
     expect(h.settles).toBe(1);
     expect(h.pagination.state.visible).toBe(false);
     h.set({ isUnderfilled: false });
-    h.pagination.settle();
+    expect(h.pagination.settle()).toBe("done");
     expect(h.pagination.state).toEqual({ status: "dormant", visible: true });
     h.pagination.dispose();
   });
@@ -73,7 +75,7 @@ describe("history start pagination", () => {
     h.set({ progressKey: "10" });
     h.requests[0](true);
     await Promise.resolve();
-    h.pagination.settle();
+    expect(h.pagination.settle()).toBe("done");
     expect(h.requests).toHaveLength(2);
     h.set({ hasOlderHistory: false });
     h.requests[1](true);
@@ -119,7 +121,7 @@ describe("history start pagination", () => {
     h.set({ progressKey: "10", distanceFromHistoryStart: 300 });
     h.requests[0](true);
     await Promise.resolve();
-    h.pagination.settle();
+    expect(h.pagination.settle()).toBe("done");
     expect(h.requests).toHaveLength(1);
     h.set({ distanceFromHistoryStart: 0 });
     expect(h.requests).toHaveLength(2);
@@ -184,11 +186,11 @@ it("keeps a settled page pending while its view is inactive", async () => {
   h.requests[0](true);
   await Promise.resolve();
   h.set({ isReady: false });
-  h.pagination.settle();
+  expect(h.pagination.settle()).toBe("retry");
   expect(h.pagination.state.status).toBe("settling");
   expect(h.requests).toHaveLength(1);
   h.set({ isReady: true, isUnderfilled: false });
-  h.pagination.settle();
+  expect(h.pagination.settle()).toBe("done");
   expect(h.pagination.state).toEqual({ status: "dormant", visible: true });
   h.pagination.dispose();
 });
@@ -200,7 +202,7 @@ it("keeps cached history visible after synchronization and subsequent pagination
   h.set({ progressKey: "10" });
   h.requests[0](true);
   await Promise.resolve();
-  h.pagination.settle();
+  expect(h.pagination.settle()).toBe("done");
   expect(h.pagination.state.visible).toBe(true);
   expect(h.requests).toHaveLength(2);
   h.pagination.dispose();
@@ -294,12 +296,12 @@ it.each([null, { ...initial, isReady: false }])(
       expect(pagination.state.status).toBe("settling");
       geometry = inactive;
       pagination.update();
-      pagination.settle();
+      expect(pagination.settle()).toBe(inactive === null ? "done" : "retry");
       vi.advanceTimersByTime(30_000);
       expect(pagination.state.status).toBe("settling");
       geometry = { ...initial, progressKey: "10" };
       pagination.update();
-      pagination.settle();
+      expect(pagination.settle()).toBe("done");
       expect(requests).toBe(2);
       expect(pagination.state.status).toBe("loading");
       vi.advanceTimersByTime(15_000);
@@ -318,7 +320,7 @@ it("holds even cached history through placement and pagination visibility", () =
 });
 
 describe("history start pagination settling recovery", () => {
-  function createWebPaginationHarness() {
+  function createSettlePaginationHarness(maxPasses?: number) {
     let geometry: HistoryStartPaginationInput | null = { ...initial };
     const frames = new Map<number, () => void>();
     let nextFrameId = 1;
@@ -326,6 +328,7 @@ describe("history start pagination settling recovery", () => {
     let pagination!: ReturnType<typeof createHistoryStartPagination>;
     const scheduler = createHistoryStartSettleScheduler({
       settleFrames: 2,
+      ...(maxPasses === undefined ? {} : { maxPasses }),
       requestFrame(callback) {
         const id = nextFrameId;
         nextFrameId += 1;
@@ -343,7 +346,6 @@ describe("history start pagination settling recovery", () => {
       load: () => new Promise<boolean>((resolve) => requests.push(resolve)),
       changed: () => {},
       scheduleSettle: () => scheduler.schedule(),
-      retrySettleWhenNotReady: true,
     });
     return {
       pagination,
@@ -363,6 +365,10 @@ describe("history start pagination settling recovery", () => {
         }
       },
     };
+  }
+
+  function createWebPaginationHarness() {
+    return createSettlePaginationHarness(WEB_HISTORY_START_SETTLE_MAX_PASSES);
   }
 
   it("recovers settling automatically when readiness returns without a resize", async () => {
@@ -429,6 +435,7 @@ describe("history start pagination settling recovery", () => {
   it("stops at the settle retry cap and recovers after an external update", async () => {
     vi.useFakeTimers();
     const h = createWebPaginationHarness();
+    const settleSpy = vi.spyOn(h.pagination, "settle");
     try {
       h.pagination.update();
       h.requests[0](true);
@@ -438,6 +445,7 @@ describe("history start pagination settling recovery", () => {
 
       h.setGeometry({ ...initial, progressKey: "10", isReady: false });
       h.runFrames(400);
+      expect(settleSpy).toHaveBeenCalledTimes(WEB_HISTORY_START_SETTLE_MAX_PASSES);
       expect(h.frames.size).toBe(0);
       expect(h.pagination.state.status).toBe("settling");
       vi.advanceTimersByTime(30_000);
@@ -455,9 +463,10 @@ describe("history start pagination settling recovery", () => {
     }
   });
 
-  it("re-arms the settle retry budget when scheduled externally after the cap", async () => {
+  it("re-arms the settle retry budget when an external update schedules it after the cap", async () => {
     vi.useFakeTimers();
     const h = createWebPaginationHarness();
+    const settleSpy = vi.spyOn(h.pagination, "settle");
     try {
       h.pagination.update();
       h.requests[0](true);
@@ -465,11 +474,12 @@ describe("history start pagination settling recovery", () => {
       h.setGeometry({ ...initial, progressKey: "10" });
       h.setGeometry({ ...initial, progressKey: "10", isReady: false });
       h.runFrames(400);
+      expect(settleSpy).toHaveBeenCalledTimes(WEB_HISTORY_START_SETTLE_MAX_PASSES);
       expect(h.frames.size).toBe(0);
 
-      h.pagination.resetSettleRetry();
-      h.scheduler.schedule();
+      h.pagination.update();
       h.runFrames(10);
+      expect(settleSpy.mock.calls.length).toBeGreaterThan(WEB_HISTORY_START_SETTLE_MAX_PASSES);
       expect(h.frames.size).toBeGreaterThan(0);
       expect(h.pagination.state.status).toBe("settling");
 
@@ -482,9 +492,32 @@ describe("history start pagination settling recovery", () => {
       vi.useRealTimers();
     }
   });
+
+  it("does not reschedule a non-ready settle with the default single-pass scheduler", async () => {
+    vi.useFakeTimers();
+    const h = createSettlePaginationHarness();
+    const settleSpy = vi.spyOn(h.pagination, "settle");
+    try {
+      h.pagination.update();
+      h.requests[0](true);
+      await Promise.resolve();
+      h.setGeometry({ ...initial, progressKey: "10", isReady: false });
+      expect(h.pagination.state.status).toBe("settling");
+
+      h.runFrames(10);
+
+      expect(settleSpy).toHaveBeenCalledTimes(1);
+      expect(h.frames.size).toBe(0);
+      expect(h.pagination.state.status).toBe("settling");
+    } finally {
+      h.scheduler.cancel();
+      h.pagination.dispose();
+      vi.useRealTimers();
+    }
+  });
 });
 
-it("does not retry a non-ready settle unless retry is enabled", async () => {
+it("reports retry when a settled view is measurable but not ready", async () => {
   const h = harness();
   h.pagination.update();
   h.requests[0](true);
@@ -494,9 +527,15 @@ it("does not retry a non-ready settle unless retry is enabled", async () => {
   h.set({ isReady: false });
   const settlesBefore = h.settles;
 
-  expect(h.pagination.settle()).toBe(true);
+  expect(h.pagination.settle()).toBe("retry");
   expect(h.settles).toBe(settlesBefore);
   expect(h.pagination.state.status).toBe("settling");
+  h.pagination.dispose();
+});
+
+it("reports done when settle runs outside the settling state", () => {
+  const h = harness();
+  expect(h.pagination.settle()).toBe("done");
   h.pagination.dispose();
 });
 

@@ -11,7 +11,6 @@ export function useHistoryStartPagination(input: {
   read: () => HistoryStartPaginationInput | null;
   load: () => Promise<boolean>;
   scheduleSettle: () => void;
-  retrySettleWhenNotReady?: boolean;
 }) {
   const read = useStableEvent(input.read);
   const load = useStableEvent(input.load);
@@ -28,7 +27,6 @@ export function useHistoryStartPagination(input: {
       load,
       scheduleSettle,
       changed: setState,
-      retrySettleWhenNotReady: input.retrySettleWhenNotReady,
     });
   }
   return { state, controller: controller.current };

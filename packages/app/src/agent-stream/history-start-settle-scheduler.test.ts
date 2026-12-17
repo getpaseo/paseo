@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { createHistoryStartSettleScheduler } from "./history-start-settle-scheduler";
+import {
+  createHistoryStartSettleScheduler,
+  type HistoryStartSettleOutcome,
+} from "./history-start-settle-scheduler";
 
 function frameHarness() {
   const frames = new Map<number, () => void>();
@@ -34,7 +37,7 @@ describe("history start settle scheduler", () => {
   it("does not restart its countdown when geometry keeps changing", () => {
     const harness = frameHarness();
     const onFrame = vi.fn();
-    const onSettle = vi.fn();
+    const onSettle = vi.fn((): HistoryStartSettleOutcome => "done");
     const scheduler = createHistoryStartSettleScheduler({
       settleFrames: 2,
       requestFrame: harness.requestFrame,
@@ -58,17 +61,57 @@ describe("history start settle scheduler", () => {
     expect(harness.frames.size).toBe(0);
   });
 
-  it("keeps scheduling while settle cannot apply yet, then stops once it applies", () => {
+  it("does not retry by default when settle requests another pass", () => {
+    const harness = frameHarness();
+    const onSettle = vi.fn((): HistoryStartSettleOutcome => "retry");
+    const scheduler = createHistoryStartSettleScheduler({
+      settleFrames: 2,
+      requestFrame: harness.requestFrame,
+      cancelFrame: harness.cancelFrame,
+      isSettling: () => true,
+      isLoading: () => false,
+      onSettle,
+    });
+
+    scheduler.schedule();
+    harness.runFrames(20);
+
+    expect(onSettle).toHaveBeenCalledTimes(1);
+    expect(harness.frames.size).toBe(0);
+  });
+
+  it("clamps maxPasses below one to a single pass", () => {
+    const harness = frameHarness();
+    const onSettle = vi.fn((): HistoryStartSettleOutcome => "retry");
+    const scheduler = createHistoryStartSettleScheduler({
+      settleFrames: 2,
+      maxPasses: 0,
+      requestFrame: harness.requestFrame,
+      cancelFrame: harness.cancelFrame,
+      isSettling: () => true,
+      isLoading: () => false,
+      onSettle,
+    });
+
+    scheduler.schedule();
+    harness.runFrames(20);
+
+    expect(onSettle).toHaveBeenCalledTimes(1);
+    expect(harness.frames.size).toBe(0);
+  });
+
+  it("keeps scheduling while settle requests retry, then stops once it applies", () => {
     const harness = frameHarness();
     let settling = true;
     let applied = false;
-    const onSettle = vi.fn(() => {
-      if (!applied) return false;
+    const onSettle = vi.fn((): HistoryStartSettleOutcome => {
+      if (!applied) return "retry";
       settling = false;
-      return true;
+      return "done";
     });
     const scheduler = createHistoryStartSettleScheduler({
       settleFrames: 2,
+      maxPasses: 3,
       requestFrame: harness.requestFrame,
       cancelFrame: harness.cancelFrame,
       isSettling: () => settling,
@@ -92,15 +135,87 @@ describe("history start settle scheduler", () => {
     expect(harness.frames.size).toBe(0);
   });
 
-  it("stops retrying when settling clears even if settle reports not applied", () => {
+  it("limits settle passes to maxPasses and stops", () => {
+    const harness = frameHarness();
+    const onSettle = vi.fn((): HistoryStartSettleOutcome => "retry");
+    const scheduler = createHistoryStartSettleScheduler({
+      settleFrames: 2,
+      maxPasses: 3,
+      requestFrame: harness.requestFrame,
+      cancelFrame: harness.cancelFrame,
+      isSettling: () => true,
+      isLoading: () => false,
+      onSettle,
+    });
+
+    scheduler.schedule();
+    harness.runFrames(100);
+
+    expect(onSettle).toHaveBeenCalledTimes(3);
+    expect(harness.frames.size).toBe(0);
+  });
+
+  it("resets the pass budget when scheduled externally after the cap", () => {
+    const harness = frameHarness();
+    const onSettle = vi.fn((): HistoryStartSettleOutcome => "retry");
+    const scheduler = createHistoryStartSettleScheduler({
+      settleFrames: 2,
+      maxPasses: 2,
+      requestFrame: harness.requestFrame,
+      cancelFrame: harness.cancelFrame,
+      isSettling: () => true,
+      isLoading: () => false,
+      onSettle,
+    });
+
+    scheduler.schedule();
+    harness.runFrames(100);
+    expect(onSettle).toHaveBeenCalledTimes(2);
+    expect(harness.frames.size).toBe(0);
+
+    scheduler.schedule();
+    harness.runFrames(100);
+
+    expect(onSettle).toHaveBeenCalledTimes(4);
+    expect(harness.frames.size).toBe(0);
+  });
+
+  it("resets the pass budget on schedule even when a frame is already pending", () => {
+    const harness = frameHarness();
+    const onSettle = vi.fn((): HistoryStartSettleOutcome => "retry");
+    const scheduler = createHistoryStartSettleScheduler({
+      settleFrames: 2,
+      maxPasses: 2,
+      requestFrame: harness.requestFrame,
+      cancelFrame: harness.cancelFrame,
+      isSettling: () => true,
+      isLoading: () => false,
+      onSettle,
+    });
+
+    scheduler.schedule();
+    harness.runFrames(3);
+    expect(onSettle).toHaveBeenCalledTimes(1);
+    expect(harness.frames.size).toBe(1);
+
+    scheduler.schedule();
+    expect(harness.frames.size).toBe(1);
+    harness.runFrames(100);
+
+    expect(onSettle).toHaveBeenCalledTimes(3);
+    expect(harness.frames.size).toBe(0);
+  });
+
+  it("stops retrying when settling clears even if settle requests a retry", () => {
     const harness = frameHarness();
     let settling = true;
-    const onSettle = vi.fn(() => {
+    const onSettle = vi.fn((): HistoryStartSettleOutcome => {
       settling = false;
-      return false;
+      return "retry";
     });
     const scheduler = createHistoryStartSettleScheduler({
       settleFrames: 2,
+      maxPasses: 3,
       requestFrame: harness.requestFrame,
       cancelFrame: harness.cancelFrame,
       isSettling: () => settling,
@@ -115,11 +230,12 @@ describe("history start settle scheduler", () => {
     expect(harness.frames.size).toBe(0);
   });
 
-  it("does not loop when settle reports that no retry is possible", () => {
+  it("does not loop when settle reports done", () => {
     const harness = frameHarness();
-    const onSettle = vi.fn(() => true);
+    const onSettle = vi.fn((): HistoryStartSettleOutcome => "done");
     const scheduler = createHistoryStartSettleScheduler({
       settleFrames: 2,
+      maxPasses: 3,
       requestFrame: harness.requestFrame,
       cancelFrame: harness.cancelFrame,
       isSettling: () => true,
@@ -128,7 +244,7 @@ describe("history start settle scheduler", () => {
     });
 
     scheduler.schedule();
-    harness.runFrames(3);
+    harness.runFrames(100);
 
     expect(onSettle).toHaveBeenCalledTimes(1);
     expect(harness.frames.size).toBe(0);
@@ -136,9 +252,10 @@ describe("history start settle scheduler", () => {
 
   it("cancels a pending retry", () => {
     const harness = frameHarness();
-    const onSettle = vi.fn(() => false);
+    const onSettle = vi.fn((): HistoryStartSettleOutcome => "retry");
     const scheduler = createHistoryStartSettleScheduler({
       settleFrames: 2,
+      maxPasses: 3,
       requestFrame: harness.requestFrame,
       cancelFrame: harness.cancelFrame,
       isSettling: () => true,
@@ -160,16 +277,17 @@ describe("history start settle scheduler", () => {
     const harness = frameHarness();
     let calls = 0;
     let scheduler!: ReturnType<typeof createHistoryStartSettleScheduler>;
-    const onSettle = vi.fn(() => {
+    const onSettle = vi.fn((): HistoryStartSettleOutcome => {
       calls += 1;
       if (calls === 1) {
         scheduler.schedule();
-        return false;
+        return "retry";
       }
-      return true;
+      return "done";
     });
     scheduler = createHistoryStartSettleScheduler({
       settleFrames: 2,
+      maxPasses: 3,
       requestFrame: harness.requestFrame,
       cancelFrame: harness.cancelFrame,
       isSettling: () => true,
@@ -190,12 +308,13 @@ describe("history start settle scheduler", () => {
   it("does not schedule a ghost retry when onSettle cancels", () => {
     const harness = frameHarness();
     let scheduler!: ReturnType<typeof createHistoryStartSettleScheduler>;
-    const onSettle = vi.fn(() => {
+    const onSettle = vi.fn((): HistoryStartSettleOutcome => {
       scheduler.cancel();
-      return false;
+      return "retry";
     });
     scheduler = createHistoryStartSettleScheduler({
       settleFrames: 2,
+      maxPasses: 3,
       requestFrame: harness.requestFrame,
       cancelFrame: harness.cancelFrame,
       isSettling: () => true,

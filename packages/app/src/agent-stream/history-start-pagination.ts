@@ -1,5 +1,6 @@
+import type { HistoryStartSettleOutcome } from "./history-start-settle-scheduler";
+
 export const HISTORY_START_THRESHOLD_PX = 96;
-export const HISTORY_START_SETTLE_RETRY_LIMIT = 24;
 
 export interface HistoryStartPaginationInput {
   distanceFromHistoryStart: number;
@@ -26,8 +27,6 @@ export function createHistoryStartPagination(input: {
   load: () => Promise<boolean>;
   changed: (state: HistoryStartPaginationState) => void;
   scheduleSettle: () => void;
-  /** Re-arm the settle pass when a measurable view is not ready yet (e.g. jumps). */
-  retrySettleWhenNotReady?: boolean;
 }) {
   let state: HistoryStartPaginationState = { status: "dormant", visible: input.initiallyVisible };
   let requestedKey: string | null = null;
@@ -35,7 +34,6 @@ export function createHistoryStartPagination(input: {
   let fill = false;
   let generation = 0;
   let timeout: ReturnType<typeof setTimeout> | undefined;
-  let settleRetries = 0;
 
   const publish = (status: HistoryStartPaginationState["status"], visible = state.visible) => {
     if (status === state.status && visible === state.visible) return;
@@ -46,7 +44,6 @@ export function createHistoryStartPagination(input: {
     generation++;
     clearTimeout(timeout);
     timeout = undefined;
-    settleRetries = 0;
   };
   const finish = (status: HistoryStartPaginationState["status"]) => {
     clear();
@@ -76,7 +73,6 @@ export function createHistoryStartPagination(input: {
     if (state.status === "loading") {
       if (!completed) return;
       if (geometry.progressKey !== null && geometry.progressKey !== requestedKey) {
-        settleRetries = 0;
         publish("settling");
         input.scheduleSettle();
       } else if (!geometry.hasOlderHistory) {
@@ -87,7 +83,6 @@ export function createHistoryStartPagination(input: {
     if (state.status === "settling") {
       // Readiness can come back without a resize (panel activation, scroll, prompt jump).
       // Re-arm the settle pass so a pending transition is not stranded.
-      settleRetries = 0;
       input.scheduleSettle();
       return;
     }
@@ -106,7 +101,6 @@ export function createHistoryStartPagination(input: {
     fill = geometry.isUnderfilled;
     requestedKey = geometry.progressKey;
     completed = false;
-    settleRetries = 0;
     publish("loading");
     const request = ++generation;
     watchProgress(geometry);
@@ -131,16 +125,17 @@ export function createHistoryStartPagination(input: {
       return state;
     },
     update,
-    settle(): boolean {
-      if (state.status !== "settling") return true;
+    settle(): HistoryStartSettleOutcome {
+      if (state.status !== "settling") return "done";
       const geometry = input.read();
-      if (!geometry?.isReady) {
+      if (!geometry) {
         // A completed request waits for its retained view to become measurable again.
         watchProgress(geometry);
-        if (geometry === null || !input.retrySettleWhenNotReady) return true;
-        if (settleRetries >= HISTORY_START_SETTLE_RETRY_LIMIT) return true;
-        settleRetries += 1;
-        return false;
+        return "done";
+      }
+      if (!geometry.isReady) {
+        watchProgress(geometry);
+        return "retry";
       }
       clear();
       if (fill && !geometry.isUnderfilled) {
@@ -153,15 +148,11 @@ export function createHistoryStartPagination(input: {
         publish("ready");
         update();
       }
-      return true;
+      return "done";
     },
     rearm() {
-      settleRetries = 0;
       if (state.status === "dormant" || state.status === "failed") publish("ready", true);
       update();
-    },
-    resetSettleRetry() {
-      settleRetries = 0;
     },
     reveal() {
       publish(state.status, true);
