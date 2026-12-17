@@ -567,9 +567,13 @@ test.each([
   20_000,
 );
 
-test.each(["directory", "worktree"] as const)(
-  "automatic workspace naming uses the draft model before any agent has focus (%s)",
-  async (kind) => {
+test.each([
+  ["workspace.create", "directory"],
+  ["workspace.create", "worktree"],
+  ["agent.create", "worktree"],
+] as const)(
+  "automatic workspace naming uses the draft model before any agent has focus (%s, %s)",
+  async (route, kind) => {
     const root = await mkdtemp(join(tmpdir(), "creation-auto-name-draft-"));
     const cwd = join(root, "project");
     await mkdir(cwd);
@@ -597,21 +601,32 @@ test.each(["directory", "worktree"] as const)(
       const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
       try {
         await client.connect();
-        const result = await client.createWorkspace({
-          source: kind === "worktree" ? { kind, cwd } : { kind, path: cwd },
-          agent: {
-            provider: "mock",
-            cwd,
-            model: "ten-second-stream",
-            initialPrompt: '"Plan a library visit"',
-          },
-        });
-        expect(result.workspace?.id).toBeTruthy();
+        const draft = {
+          provider: "mock",
+          cwd,
+          model: "ten-second-stream",
+          initialPrompt: '"Plan a library visit"',
+        };
+        const workspaceId =
+          route === "agent.create"
+            ? (
+                await client.createAgent({
+                  ...draft,
+                  worktree: { mode: "branch-off", newBranch: "auto-name-draft" },
+                })
+              ).workspaceId
+            : (
+                await client.createWorkspace({
+                  source: kind === "worktree" ? { kind, cwd } : { kind, path: cwd },
+                  agent: draft,
+                })
+              ).workspace?.id;
+        expect(workspaceId).toBeTruthy();
         await expect
           .poll(
             async () => {
               const { entries } = await client.fetchWorkspaces();
-              return entries.find((workspace) => workspace.id === result.workspace?.id)?.title;
+              return entries.find((workspace) => workspace.id === workspaceId)?.title;
             },
             { timeout: 5000 },
           )
