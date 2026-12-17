@@ -227,6 +227,12 @@ capture 接受可选的 `start`、`end`、`stripAnsi` 和 `requestId`。行范�
 | `listUsage(options?)`            | `PaseoProviderUsageResult`    | 返回规范化的订阅窗口、余额和 Provider 详情。不支持时以要求更新主机的错误 reject。选项：`requestId`。             |
 | `subscribe(handler)`             | 取消订阅函数                  | 请求之后的目录更新；取消订阅会释放这项需求。                                                                     |
 
+## `client.usage` {#clientusage}
+
+`usage.listReports(options?, onReport?)` 返回 `{ requestId, reports }`，每个用量账号一份 `PaseoUsageReport`，与 Paseo 用量视图显示的报告相同。每份报告带有稳定的 `id`、`sourceId` 和 `sourceLabel`、`account` 标签、`fetchedAt`，以及 `report`，其 `status` 为 `available`、`unavailable`、`error` 或 `not_fetched`。每个来源返回时，`onReport` 就会收到对应报告，慢的来源不会拖住其他来源；所有报告到齐后 promise resolve。
+
+报告来自主机的缓存。传入 `forceRefresh: true` 会重新向来源查询；只按需刷新的来源在此之前报告 `not_fetched`。`reportIds` 把列表限定为这些报告，`agentId` 限定为该 Agent 运行所用的账号；两者不能同时使用。早于用量来源的主机通过 `providers.listUsage()` 列表回答，不支持 `forceRefresh`，也不会调用 `onReport`；两者都不支持的主机以要求更新主机的错误 reject。插件通过 `usePaseo()` 和处理函数的 `paseo` context 获得这个方法。
+
 ## `client.config` {#clientconfig}
 
 `config.get(requestId?)` 返回 daemon 的可变配置。

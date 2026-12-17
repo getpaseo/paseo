@@ -273,6 +273,7 @@ test("createPaseoApi borrows daemon capabilities without exposing connection own
     "projects",
     "providers",
     "terminals",
+    "usage",
     "workspaces",
   ]);
   expect("connect" in paseo).toBe(false);
@@ -1689,6 +1690,56 @@ test("waitForReady reads an older host on the existing connection", async () => 
   );
   await expect(waiting).resolves.toMatchObject({ entries: [] });
   expect(FakeWebSocket.instances).toHaveLength(1);
+  await client.close();
+});
+
+test("a forced usage refresh hands each account's report over as it arrives", async () => {
+  const { client, ws } = await connectClient({ usageSources: true });
+  const seen: string[] = [];
+
+  const result = client.usage.listReports(
+    { requestId: "usage-refresh", forceRefresh: true },
+    (entry) => seen.push(entry.id),
+  );
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "usage.list_reports.request",
+    requestId: "usage-refresh",
+    forceRefresh: true,
+  });
+  const account = (id: string, label: string) => ({
+    id,
+    account: { label },
+    fetchedAt: "2026-12-17T00:00:00.000Z",
+    sourceId: "claude",
+    sourceLabel: "Claude",
+    report: { status: "available", windows: [] },
+  });
+  ws.message(
+    sessionMessage({
+      type: "usage.list_reports.update",
+      payload: { requestId: "usage-refresh", report: account("claude:work", "work") },
+    }),
+  );
+  expect(seen).toEqual(["claude:work"]);
+  ws.message(
+    sessionMessage({
+      type: "usage.list_reports.update",
+      payload: { requestId: "usage-refresh", report: account("claude:home", "home") },
+    }),
+  );
+  ws.message(
+    sessionMessage({
+      type: "usage.list_reports.response",
+      payload: { requestId: "usage-refresh", error: null },
+    }),
+  );
+
+  const { reports } = await result;
+  expect(reports.map((entry) => [entry.id, entry.account.label])).toEqual([
+    ["claude:work", "work"],
+    ["claude:home", "home"],
+  ]);
+  expect(seen).toEqual(["claude:work", "claude:home"]);
   await client.close();
 });
 

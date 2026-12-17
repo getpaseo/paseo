@@ -46,6 +46,7 @@ import type {
   WorkspaceProjectDescriptorPayload,
   RefreshProvidersSnapshotResponseMessage,
   SessionOutboundMessage,
+  UsageReportEntry,
   WorkspaceDescriptorPayload,
   WorkspaceArchiveWarning,
   WorkspaceCreateRequest,
@@ -624,6 +625,31 @@ export interface PaseoProviderUsageOptions {
   requestId?: string;
 }
 
+export type PaseoUsageReport = UsageReportEntry;
+export interface PaseoUsageListOptions {
+  /** Only the accounts this agent runs under. Cannot be combined with `reportIds`. */
+  agentId?: string;
+  requestId?: string;
+  /** Ask the sources again instead of answering from the host's cache. */
+  forceRefresh?: boolean;
+  reportIds?: string[];
+}
+export interface PaseoUsageListResult {
+  requestId: string;
+  reports: PaseoUsageReport[];
+}
+
+export interface PaseoUsageActions {
+  /**
+   * Lists one report per usage account, the way Paseo's own usage view reads them. `onReport`
+   * receives each report as its source answers; the promise resolves with all of them.
+   */
+  listReports(
+    options?: PaseoUsageListOptions,
+    onReport?: (report: PaseoUsageReport) => void,
+  ): Promise<PaseoUsageListResult>;
+}
+
 export interface PaseoProviderListOptions {
   cwd?: string;
   requestId?: string;
@@ -703,6 +729,7 @@ export interface PaseoApi {
   readonly projects: PaseoProjectActions;
   readonly agents: PaseoAgentActions;
   readonly providers: PaseoProviderActions;
+  readonly usage: PaseoUsageActions;
   readonly config: PaseoConfigActions;
 }
 
@@ -1009,6 +1036,12 @@ export function createPaseoApi(
         return subscribeEvent("providers_snapshot_update", (message) => {
           if (message.type === "providers_snapshot_update") handler(message.payload);
         });
+      },
+    },
+    usage: {
+      listReports: (options, onReport) => {
+        daemonClient.ensureConnected();
+        return daemonClient.listUsageReports(options, onReport);
       },
     },
     config: {
