@@ -1,5 +1,5 @@
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
-import { continuesResponse } from "@/agent-stream/turn-membership";
+import { continuesRuntimeTurn } from "@/agent-stream/turn-membership";
 import type { StreamItem, TimelinePosition } from "@/types/stream";
 
 type TurnFooterAnchor = Extract<StreamItem, { kind: "assistant_message" | "tool_call" }>;
@@ -51,7 +51,9 @@ function findTurnFooterAnchorIndex(items: StreamItem[], turnId: string | undefin
   const last = lastIndexOfTurn(items, turnId);
   if (last === null) return null;
   for (let index = last; index >= 0; index--) {
-    if (index < last && !continuesResponse(items[index], items[index + 1])) break;
+    // Mirror the daemon's runtime continuesTimelineTurn walk so live stamping and
+    // SQLite reload agree on which row owns turnMetrics on steered turns.
+    if (index < last && !continuesRuntimeTurn(items[index], items[index + 1])) break;
     if (items[index].kind === "assistant_message") return index;
   }
   return items[last].kind === "tool_call" ? last : null;

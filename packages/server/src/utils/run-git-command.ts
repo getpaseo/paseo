@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { redactHttpUrlUserinfo } from "./http-url-userinfo.js";
 import type { Logger } from "pino";
 import type { ProcessEnvRecord } from "../server/paseo-env.js";
 import {
@@ -13,11 +12,12 @@ import {
   submitGitCommandTrace,
 } from "./git-command-trace.js";
 import {
+  DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES,
   readRepositoryRootGitDir,
   readSafeBareRepositorySupport,
   resolveGitDiscovery,
 } from "./git-repository-discovery.js";
-import { spawnProcess } from "./spawn.js";
+import { spawnProcess, waitForSpawnedPid } from "./spawn.js";
 import { terminateWithTreeKill, type ProcessTerminator } from "./tree-kill.js";
 import {
   GitProcessScheduler,
@@ -122,6 +122,7 @@ export interface GitCommandSubmissionMetric {
   args: string[];
   cwd: string;
   priority: GitProcessPriority;
+  provenance: string;
 }
 
 interface GitCommandMetricsState {
@@ -238,12 +239,13 @@ function submitGitCommandMetric(
   args: string[],
   cwd: string,
   priority: GitProcessPriority,
+  provenance = "unattributed",
 ): GitCommandMetricsState | null {
   const state = gitCommandMetricsState;
   if (!state) {
     return null;
   }
-  state.submissions.push({ args: [...args], cwd, priority });
+  state.submissions.push({ args: [...args], cwd, priority, provenance });
   state.submitted += 1;
   state.lastSubmittedAtMs = Date.now();
   return state;
@@ -291,9 +293,13 @@ function decodeUtf8(output: Buffer): string {
   return output.toString("utf8");
 }
 
+function redactGitTransportUserinfo(value: string): string {
+  return value.replace(/\b((?:https?|socks4a?|socks5h?):\/\/)[^/\s?#]*@/gi, "$1");
+}
+
 function safeGitProcessError(error: unknown, hasSensitiveArgs: boolean): Error {
   const original = error instanceof Error ? error : new Error(String(error));
-  const message = redactHttpUrlUserinfo(original.message);
+  const message = redactGitTransportUserinfo(original.message);
   // Spawn errors can carry their original argv in additional properties.
   return hasSensitiveArgs || message !== original.message ? new Error(message) : original;
 }
@@ -319,11 +325,16 @@ function executeGitCommand<Output>(
   submission: GitCommandSubmission,
 ): Promise<GitCommandResult<Output>> {
   const priority = submission.priority ?? gitCommandPriority.getStore() ?? "normal";
-  const diagnosticArgs = args.map(redactHttpUrlUserinfo);
+  const diagnosticArgs = args.map(redactGitTransportUserinfo);
   const hasSensitiveArgs = diagnosticArgs.some((arg, index) => arg !== args[index]);
   // Read at submission: the scheduler may start the process from another async context.
   const repositoryRootGitDir = readRepositoryRootGitDir(options.cwd);
-  const metricsState = submitGitCommandMetric(diagnosticArgs, options.cwd, priority);
+  const metricsState = submitGitCommandMetric(
+    diagnosticArgs,
+    options.cwd,
+    priority,
+    submission.provenance,
+  );
   const commandTrace = submitGitCommandTrace(diagnosticArgs, options.cwd, {
     active: gitProcessScheduler.activeCount,
     pending: gitProcessScheduler.pendingCount,
@@ -480,6 +491,14 @@ function executeGitCommand<Output>(
           stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         });
         spawnGitCommandTrace(commandTrace, child.pid);
+        if (commandTrace && child.pid === undefined) {
+          void waitForSpawnedPid(child).then((pid) => {
+            if (pid !== null) {
+              spawnGitCommandTrace(commandTrace, pid);
+            }
+            return undefined;
+          });
+        }
       } catch (error) {
         rejectSpawnFailure(error);
         return;
@@ -640,7 +659,7 @@ function executeGitCommand<Output>(
         });
 
         if (!truncated && !acceptExitCodes.includes(exitCode ?? -1)) {
-          const stderrPreview = redactHttpUrlUserinfo(result.stderr.trim()) || "(no stderr)";
+          const stderrPreview = redactGitTransportUserinfo(result.stderr.trim()) || "(no stderr)";
           const truncationNote = result.truncated ? " (stdout truncated)" : "";
 
           settle(() =>
@@ -695,10 +714,7 @@ async function resolveGitLaunch(
   });
   return {
     configArgs: [
-      "-c",
-      "core.quotepath=false",
-      "-c",
-      "core.fsmonitor=false",
+      ...DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
       ...discovery.configArgs,
     ],
     envOverlay: discovery.envOverlay,

@@ -23,6 +23,7 @@ import {
   mapToolDetail,
   parseToolArgs,
   parseToolResult,
+  resolvePiToolMcpIdentity,
   splitPiToolResultImages,
   type PiToolResult,
   type PiTrackedToolCall,
@@ -44,6 +45,9 @@ export interface PiHistoryMapperHooks {
     result: PiToolResult,
     context: { toolCallId: string },
   ) => ToolCallDetail | null;
+  paseoToolNames?: ReadonlySet<string>;
+  /** Whether the agent may still be executing the transcript's last tool calls. */
+  isAgentRunning?: () => boolean;
 }
 
 function isTextContentBlock(block: unknown): block is PiTextContent {
@@ -90,6 +94,8 @@ export class PiHistoryMapper {
     for (const message of messages) {
       switch (message.role) {
         case "user":
+          // A later user message proves earlier calls without a result can no longer be running.
+          events.push(...(await this.settleInterruptedToolCalls()));
           events.push(...this.mapUserMessage(message));
           break;
         case "custom":
@@ -111,8 +117,29 @@ export class PiHistoryMapper {
     return events;
   }
 
+  /** Settles calls that never got a result once the history ends while the agent is idle. */
+  async settleOpenToolCallsAtEnd(): Promise<AgentStreamEvent[]> {
+    return this.hooks.isAgentRunning?.() ? [] : this.settleInterruptedToolCalls();
+  }
+
   async hydrate(): Promise<AgentStreamEvent[]> {
     return (await Promise.all(this.hydrations)).flat();
+  }
+
+  private async settleInterruptedToolCalls(): Promise<AgentStreamEvent[]> {
+    const events: AgentStreamEvent[] = [];
+    for (const [toolCallId, tracked] of this.pendingToolCalls) {
+      events.push(
+        ...(await this.mapToolResultMessage({
+          role: "toolResult",
+          toolCallId,
+          toolName: tracked.toolName,
+          content: [{ type: "text", text: "Interrupted" }],
+          isError: true,
+        })),
+      );
+    }
+    return events;
   }
 
   private mapUserMessage(message: Extract<PiAgentMessage, { role: "user" }>): AgentStreamEvent[] {
@@ -202,6 +229,12 @@ export class PiHistoryMapper {
         if (!detail) {
           continue;
         }
+        const mcp = resolvePiToolMcpIdentity({
+          toolName: tracked.toolName,
+          result: null,
+          extensionMcp: mapping?.mcp,
+          paseoToolNames: this.hooks.paseoToolNames,
+        });
         events.push({
           type: "timeline",
           provider: this.provider,
@@ -209,7 +242,7 @@ export class PiHistoryMapper {
             type: "tool_call",
             callId: this.resolveToolCallId(content.id, tracked),
             name: mapping?.name ?? tracked.toolName,
-            ...(mapping?.mcp ? { mcp: mapping.mcp } : {}),
+            ...(mcp ? { mcp } : {}),
             status: "running",
             detail,
             error: null,
@@ -259,7 +292,12 @@ export class PiHistoryMapper {
         item: toToolResultTimelineItem({
           callId: this.resolveToolCallId(message.toolCallId, tracked),
           name: mapping?.name ?? tracked.toolName,
-          mcp: mapping?.mcp,
+          mcp: resolvePiToolMcpIdentity({
+            toolName: tracked.toolName,
+            result: splitResult,
+            extensionMcp: mapping?.mcp,
+            paseoToolNames: this.hooks.paseoToolNames,
+          }),
           isError: Boolean(message.isError),
           detail,
           errorText: extractTextFromToolResult(splitResult) ?? "Tool call failed",
@@ -342,6 +380,7 @@ export async function* streamPiHistory(
       yield event;
     }
   }
+  yield* await mapper.settleOpenToolCallsAtEnd();
   yield* turnCompleted(turns.end());
   replay.lastReply = turns.lastReply;
   for (const event of await mapper.hydrate()) {

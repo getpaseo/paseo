@@ -480,13 +480,16 @@ it.each(["local", "symbolic"])(
   },
 );
 
-it.each(["tracked", "untracked", "detached", "other-branch", "renamed-remote"])(
+it.each(["tracked", "untracked", "detached", "other-branch", "renamed-remote", "rewritten-proxy"])(
   "pushes unpublished %s submodule branches on demand while pinning the parent",
   async (tracking) => {
     const root = mkdtempSync(join(tmpdir(), "paseo-pr-submodules-[literal] "));
     try {
       const { repo, remote } = initializeRepo(root, "parent");
-      const sub = initializeRepo(root, "dependency");
+      const sub = initializeRepo(
+        root,
+        tracking === "rewritten-proxy" ? "parent.git-core" : "dependency",
+      );
       git(sub.repo, "symbolic-ref", "HEAD", "refs/heads/main");
       git(root, "--git-dir", sub.remote, "symbolic-ref", "HEAD", "refs/heads/main");
       git(repo, "-c", "protocol.file.allow=always", "submodule", "add", sub.remote, "dependency");
@@ -527,6 +530,31 @@ it.each(["tracked", "untracked", "detached", "other-branch", "renamed-remote"])(
       }
       const childHead = git(checkout, "rev-parse", "--abbrev-ref", "HEAD");
       const childHeadSha = git(checkout, "rev-parse", "HEAD");
+      let childDestination = sub.remote;
+      const tracePath = join(root, "git-trace.jsonl");
+      if (tracking === "rewritten-proxy") {
+        childDestination = join(root, "mirror", "parent.git-core.git");
+        git(root, "init", "--bare", childDestination);
+        git(repo, "config", "remote.origin.pushurl", remote);
+        const globalConfig = join(root, "global.gitconfig");
+        git(
+          repo,
+          "config",
+          "--file",
+          globalConfig,
+          `url.${root}/mirror/.pushInsteadOf`,
+          `${root}/`,
+        );
+        vi.stubEnv("GIT_CONFIG_GLOBAL", globalConfig);
+        vi.stubEnv("PASEO_GIT_TRACE_FILE", tracePath);
+        git(
+          checkout,
+          "config",
+          "remote.origin.proxy",
+          "socks5h://proxy-user:proxy-sentinel@localhost:1080",
+        );
+        expect(git(checkout, "remote", "get-url", "--push", "origin")).toBe(childDestination);
+      }
       const selectedRemote = tracking === "renamed-remote" ? "publish" : "origin";
       if (selectedRemote !== "origin") git(checkout, "remote", "rename", "origin", selectedRemote);
       git(checkout, "config", "core.hooksPath", "child hooks");
@@ -563,7 +591,7 @@ it.each(["tracked", "untracked", "detached", "other-branch", "renamed-remote"])(
       expect(git(root, "--git-dir", remote, "rev-parse", "refs/heads/feature")).toBe(
         approved.headSha,
       );
-      expect(git(root, "--git-dir", sub.remote, "rev-parse", "refs/heads/feature")).toBe(
+      expect(git(root, "--git-dir", childDestination, "rev-parse", "refs/heads/feature")).toBe(
         dependencySha,
       );
       expect(git(repo, "rev-parse", "HEAD")).not.toBe(approved.headSha);
@@ -573,7 +601,7 @@ it.each(["tracked", "untracked", "detached", "other-branch", "renamed-remote"])(
       const [hookRemote, hookDestination, hookUpdate] = readFileSync(childHookOutput, "utf8").split(
         "\n",
       );
-      expect([hookRemote, hookDestination]).toEqual([selectedRemote, sub.remote]);
+      expect([hookRemote, hookDestination]).toEqual([selectedRemote, childDestination]);
       expect(hookUpdate?.split(" ").slice(0, 3)).toEqual([
         "refs/heads/feature",
         dependencySha,
@@ -581,12 +609,21 @@ it.each(["tracked", "untracked", "detached", "other-branch", "renamed-remote"])(
       ]);
       expect(
         git(root, "--git-dir", sub.remote, "for-each-ref", "--format=%(refname)", "refs/heads"),
-      ).toBe("refs/heads/feature\nrefs/heads/main");
+      ).toBe(
+        tracking === "rewritten-proxy" ? "refs/heads/main" : "refs/heads/feature\nrefs/heads/main",
+      );
+      if (tracking === "rewritten-proxy") {
+        await flushGitCommandTrace();
+        const trace = readFileSync(tracePath, "utf8");
+        expect(trace.includes("proxy-sentinel") || trace.includes("proxy-user")).toBe(false);
+      }
       expect(git(checkout, "config", "--get-regexp", "^remote\\.")).toBe(childRemotes);
       expect(git(checkout, "for-each-ref", "--format=%(upstream)", "refs/heads/feature")).toBe(
         childUpstream,
       );
     } finally {
+      await flushGitCommandTrace();
+      vi.unstubAllEnvs();
       rmSync(root, { recursive: true, force: true });
     }
   },
