@@ -3,7 +3,15 @@ import type { Logger } from "pino";
 import { withManagedGitDiscoveryCeiling } from "../utils/managed-workspace.js";
 import { looksLikeDefiniteWindowsPath, normalizePathForComparison } from "../utils/path.js";
 import type { RunGitCommand } from "../utils/run-git-command.js";
+import { createConfigCache } from "./internal/config-cache.js";
+import { createConfigSigner } from "./internal/config-signature.js";
 import {
+  GitConfigSnapshot,
+  hasLegacyGitRemotesDir,
+  readGitConfigSnapshot,
+} from "./internal/config-snapshot.js";
+import {
+  detectReftableStorage,
   resolveGitCommonDir,
   resolveGitDirsFromAncestors,
   resolveGitDirsFromWorktreeRoot,
@@ -23,18 +31,24 @@ import {
 import { ownRetainedString } from "./internal/own-retained-string.js";
 import { READ_ONLY_GIT_ENV } from "./internal/read-only-git-env.js";
 import { branchNameFromHeadsRef, parseObjectId, trimGitSpace } from "./internal/ref-name.js";
+import { createRefsCache, type RepoRefsSnapshot } from "./internal/refs-cache.js";
+import { createRefsSigner } from "./internal/refs-signature.js";
 import { createTopologyCache } from "./internal/topology-cache.js";
 
 export type {
   HeadFallbackReason,
   HeadState,
   RefOidResult,
+  RepoRefsSnapshot,
   ResolvedGitDirs,
   ResolvedHeadState,
   ValidatedGitDirs,
 };
 
 export {
+  GitConfigSnapshot,
+  hasLegacyGitRemotesDir,
+  readGitConfigSnapshot,
   readRebaseHeadBranch,
   readValidatedHeadState,
   readValidatedRefOid,
@@ -42,6 +56,15 @@ export {
   resolveGitDirsFromAncestors,
   resolveGitDirsFromWorktreeRoot,
 };
+
+/**
+ * Checks whether `commonDir` uses Git's `reftable` ref backend. Fails closed (`true`)
+ * on transient stat errors so callers never assume files-backend watcher semantics when unsure.
+ */
+export async function isReftableRepository(commonDir: string): Promise<boolean> {
+  const status = await detectReftableStorage({ gitDir: commonDir, commonDir });
+  return status !== "files";
+}
 
 export type GitMetadataLogger = Pick<Logger, "trace" | "warn"> & Partial<Pick<Logger, "debug">>;
 
@@ -51,6 +74,8 @@ export interface GitMetadataReaderOptions {
   readonly now?: () => number;
   readonly env?: NodeJS.ProcessEnv;
   readonly maxTopologyEntries?: number;
+  readonly maxConfigEntries?: number;
+  readonly maxRefsEntries?: number;
 }
 
 export interface GitMetadataReadOptions {
@@ -65,6 +90,16 @@ export interface GitMetadataReader {
     dirs: ValidatedGitDirs,
     options: GitMetadataReadOptions,
   ): Promise<ResolvedHeadState | null>;
+  readConfig(
+    cwd: string,
+    dirs: ValidatedGitDirs,
+    options: GitMetadataReadOptions,
+  ): Promise<GitConfigSnapshot | null>;
+  readRefsSnapshot(
+    cwd: string,
+    dirs: ValidatedGitDirs,
+    options: GitMetadataReadOptions & { readonly config?: GitConfigSnapshot | null },
+  ): Promise<RepoRefsSnapshot | null>;
 
   // Watcher & lifecycle integration (called by WorkspaceGitService / RepoGitTarget)
   setRepoWatchActive(
@@ -185,7 +220,8 @@ async function readHeadViaGitCli(
 
 /**
  * Creates an instance-scoped Git metadata reader with no shared cache or session globals.
- * Combines direct fail-closed `.git` filesystem reads with a validated per-`cwd` topology cache.
+ * Combines direct fail-closed `.git` filesystem reads with validated topology, config, and
+ * repository refs memoization shared safely across linked worktrees of a repository.
  */
 export function createGitMetadataReader(options: GitMetadataReaderOptions = {}): GitMetadataReader {
   const now = options.now ?? Date.now;
@@ -193,7 +229,11 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
   const getEnv = explicitEnv ? () => explicitEnv : () => process.env;
   const logger = options.logger;
 
+  const repoWatchStates = new Map<string, RepoWatchState>();
   const globalConfigSigner = createGlobalConfigSigner({ getEnv, now });
+  const configSigner = createConfigSigner({ globalConfigSigner, getEnv, now });
+  const refsSigner = createRefsSigner({ configSigner, getEnv, now });
+
   const topologyCache = createTopologyCache({
     paseoHome: options.paseoHome,
     logger,
@@ -202,7 +242,23 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
     globalConfigSigner,
     maxEntries: options.maxTopologyEntries,
   });
-  const repoWatchStates = new Map<string, RepoWatchState>();
+  const configCache = createConfigCache({
+    paseoHome: options.paseoHome,
+    logger,
+    getEnv,
+    configSigner,
+    maxEntries: options.maxConfigEntries,
+  });
+  const refsCache = createRefsCache({
+    paseoHome: options.paseoHome,
+    logger,
+    getEnv,
+    configSigner,
+    refsSigner,
+    readConfig: (cwd, dirs, readOptions) => configCache.readConfig(cwd, dirs, readOptions),
+    getRepoWatchState: (commonDir) => repoWatchStates.get(normalizeRepoKey(commonDir)) ?? null,
+    maxEntries: options.maxRefsEntries,
+  });
 
   return {
     readTopology(cwd: string, readOptions: GitMetadataReadOptions) {
@@ -228,6 +284,18 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
       return readHeadViaGitCli(cwd, dirs, state.reason, effectiveRunGit, logger);
     },
 
+    readConfig(cwd: string, dirs: ValidatedGitDirs, readOptions: GitMetadataReadOptions) {
+      return configCache.readConfig(cwd, dirs, readOptions);
+    },
+
+    readRefsSnapshot(
+      cwd: string,
+      dirs: ValidatedGitDirs,
+      readOptions: GitMetadataReadOptions & { readonly config?: GitConfigSnapshot | null },
+    ) {
+      return refsCache.readRefsSnapshot(cwd, dirs, readOptions);
+    },
+
     setRepoWatchActive(
       commonDir: string,
       active: boolean,
@@ -236,14 +304,19 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
       const key = normalizeRepoKey(commonDir);
       if (!active) {
         repoWatchStates.delete(key);
+        refsCache.invalidateWatchState(commonDir);
         return;
       }
       const existing = repoWatchStates.get(key);
+      const isReftable = watchOptions?.isReftable ?? false;
       repoWatchStates.set(key, {
         active: true,
-        isReftable: watchOptions?.isReftable ?? false,
+        isReftable,
         epoch: (existing?.epoch ?? 0) + 1,
       });
+      if (isReftable) {
+        refsCache.invalidateWatchState(commonDir);
+      }
     },
 
     invalidateRepo(commonDir: string, scope: "config" | "refs" | "all"): void {
@@ -252,6 +325,13 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
       if (watchState) {
         watchState.epoch += 1;
       }
+      if (scope === "config" || scope === "all") {
+        configCache.invalidateRepo(commonDir);
+        // RepoRefsSnapshot includes upstream tracking and remote names derived from config.
+        refsCache.invalidateRepo(commonDir);
+      } else if (scope === "refs") {
+        refsCache.invalidateRepo(commonDir);
+      }
       if (scope === "all") {
         topologyCache.invalidateRepo(commonDir);
       }
@@ -259,10 +339,14 @@ export function createGitMetadataReader(options: GitMetadataReaderOptions = {}):
 
     invalidateWorktree(cwdOrGitDir: string): void {
       topologyCache.invalidateWorktree(cwdOrGitDir);
+      configCache.invalidateWorktree(cwdOrGitDir);
+      refsCache.invalidateWorktree(cwdOrGitDir);
     },
 
     clear(): void {
       topologyCache.clear();
+      configCache.clear();
+      refsCache.clear();
       globalConfigSigner.clear();
       repoWatchStates.clear();
     },

@@ -16,7 +16,8 @@ import {
   parseGitRemoteLocation,
 } from "@getpaseo/protocol/git-remote";
 import { isExecutableLaunchFailure } from "../executable-resolution/executable-resolution.js";
-import { createRunGitCommand } from "../utils/run-git-command.js";
+import { createGitMetadataReader, type GitMetadataReader } from "../git-metadata/index.js";
+import { createRunGitCommand, type RunGitCommand } from "../utils/run-git-command.js";
 import {
   buildForkLocalBranchName,
   buildPullHeadCheckoutRefs,
@@ -1073,6 +1074,7 @@ interface CreateGitHubServiceOptions {
   resolveRepoHost?: (cwd: string) => Promise<string | null>;
   resolveRepoSlug?: (cwd: string) => Promise<string | null>;
   resolveOriginRepository?: (cwd: string) => Promise<string | null>;
+  metadataReader?: GitMetadataReader;
 }
 
 type PullRequestCheckRunNode = z.infer<typeof PullRequestCheckRunNodeSchema>;
@@ -1151,8 +1153,15 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     resolveGhPath: createForgeCliPathResolver("gh", options.resolveGhPath),
     now: options.now ?? Date.now,
   };
+  const ownedMetadataReader = options.metadataReader ? null : createGitMetadataReader();
+  const metadataReader = options.metadataReader ?? ownedMetadataReader!;
+  const runGitHubOriginUrlWithTimeout: RunGitCommand = (args, runOptions) =>
+    runGitHubOriginUrlGit(args, {
+      ...runOptions,
+      timeout: runOptions?.timeout ?? GIT_ORIGIN_URL_READ_TIMEOUT_MS,
+    });
   // Shared origin remote URL cache so host, slug, and fork-parent lookups never
-  // re-spawn `git config --get remote.origin.url` for the same cwd, and so callers
+  // re-spawn `git config` for the same cwd or sibling worktrees, and so callers
   // that already know `remoteUrl` avoid spawning git at all.
   const originRemoteUrlByCwd = new LRUCache<string, CachedCwdResolution>({
     max: GITHUB_CWD_CACHE_MAX_ENTRIES,
@@ -1283,13 +1292,28 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     return request;
   }
 
+  async function readOriginRemoteUrl(cwd: string, force = false): Promise<string | null> {
+    const dirs = await metadataReader.readTopology(cwd, {
+      runGit: runGitHubOriginUrlWithTimeout,
+      force,
+    });
+    if (!dirs) {
+      return null;
+    }
+    const config = await metadataReader.readConfig(cwd, dirs, {
+      runGit: runGitHubOriginUrlWithTimeout,
+      force,
+    });
+    return config?.get("remote.origin.url") ?? null;
+  }
+
   function readOriginRemoteUrlCached(cwd: string): Promise<string | null> {
     const cachedUrl = originRemoteUrlByCwd.get(cwd);
     if (cachedUrl && (cachedUrl.expiresAt === null || deps.now() < cachedUrl.expiresAt)) {
       return cachedUrl.promise;
     }
     const entry: CachedCwdResolution = {
-      promise: readGitOriginRemoteUrl(cwd).then((remoteUrl) => {
+      promise: readOriginRemoteUrl(cwd).then((remoteUrl) => {
         if (originRemoteUrlByCwd.get(cwd) === entry) {
           entry.resolved = { value: remoteUrl };
           if (remoteUrl === null) {
@@ -1420,7 +1444,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     if (options.resolveOriginRepository) {
       return options.resolveOriginRepository(cwd);
     }
-    const remoteUrl = await readGitOriginRemoteUrl(cwd);
+    const remoteUrl = await readOriginRemoteUrl(cwd, true);
     return remoteUrl ? parseOriginRepositoryFromRemoteUrl(remoteUrl) : null;
   }
 
@@ -3392,6 +3416,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       authByHost.clear();
       checkLogTailCache.clear();
       frozenPullRequestChecksCache.clear();
+      ownedMetadataReader?.clear();
     },
   };
 
@@ -4003,21 +4028,6 @@ async function runCurrentPullRequestStatusCommand(options: {
       cwd: options.cwd,
     });
   }
-}
-
-async function readGitOriginRemoteUrl(cwd: string): Promise<string | null> {
-  let stdout: string;
-  try {
-    ({ stdout } = await runGitHubOriginUrlGit(["config", "--get", "remote.origin.url"], {
-      cwd,
-      envOverlay: { GIT_OPTIONAL_LOCKS: "0" },
-      timeout: GIT_ORIGIN_URL_READ_TIMEOUT_MS,
-    }));
-  } catch {
-    return null;
-  }
-  const url = stdout.trim();
-  return url.length > 0 ? url : null;
 }
 
 function parseOriginRepositoryFromRemoteUrl(remoteUrl: string): string | null {

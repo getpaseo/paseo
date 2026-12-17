@@ -1535,10 +1535,21 @@ async function resolveBaseRefForCwd(
   if (storedBaseRef) {
     return { storedBaseRef, resolvedBaseRef: storedBaseRef, defaultBaseRef: null };
   }
+  const runGit = getRunGitCommand(context);
+  let refsSnapshot = null;
+  if (context?.metadataReader) {
+    const topology = await readCheckoutTopology(cwd, context);
+    if (topology) {
+      refsSnapshot = await context.metadataReader.readRefsSnapshot(cwd, topology, {
+        runGit,
+        config: context.gitConfigSnapshot,
+      });
+    }
+  }
   const { defaultBaseRef, baseRef } = await resolveCheckoutBase(
     cwd,
-    { storedBaseRef: null, currentBranch: null },
-    getRunGitCommand(context),
+    { storedBaseRef: null, currentBranch: null, ...(refsSnapshot ? { refsSnapshot } : {}) },
+    runGit,
   );
   return { storedBaseRef: null, resolvedBaseRef: baseRef, defaultBaseRef };
 }
@@ -2300,6 +2311,8 @@ interface CheckoutInspectionContext {
   absoluteGitDir: string | null;
   gitCommonDir: string | null;
   paseoWorktree: PaseoWorktreeForCwd;
+  topology?: ValidatedGitDirs;
+  configSnapshot?: GitConfigSnapshot | null;
 }
 
 async function readBranchFromValidatedTopology(
@@ -2315,6 +2328,21 @@ async function readBranchFromValidatedTopology(
   } catch {
     return null;
   }
+}
+
+function loadInspectionConfigSnapshot(
+  cwd: string,
+  topology: ValidatedGitDirs,
+  runGit: RunGitCommand,
+  context: CheckoutContext | undefined,
+): Promise<GitConfigSnapshot | null | undefined> {
+  if (context?.gitConfigSnapshot !== undefined) {
+    return Promise.resolve(context.gitConfigSnapshot);
+  }
+  if (context?.metadataReader) {
+    return context.metadataReader.readConfig(cwd, topology, { runGit });
+  }
+  return Promise.resolve(undefined);
 }
 
 async function inspectCheckoutContext(
@@ -2334,15 +2362,20 @@ async function inspectCheckoutContext(
     return null;
   }
 
-  const [currentBranch, remoteUrl, paseoWorktree] = await Promise.all([
+  const runGit = getRunGitCommand(context);
+  const [currentBranch, resolvedConfigSnapshot, paseoWorktree] = await Promise.all([
     readBranchFromValidatedTopology(cwd, topology, context),
-    getOriginRemoteUrl(cwd, context),
+    loadInspectionConfigSnapshot(cwd, topology, runGit, context),
     getPaseoWorktreeForCwd(cwd, {
       context,
       knownWorktreeRoot: topology.worktreeRoot,
       knownGitCommonDir: topology.commonDir,
     }),
   ]);
+
+  const remoteUrl = resolvedConfigSnapshot
+    ? resolvedConfigSnapshot.get("remote.origin.url")
+    : await getOriginRemoteUrl(cwd, context);
 
   return {
     worktreeRoot: topology.worktreeRoot,
@@ -2351,6 +2384,8 @@ async function inspectCheckoutContext(
     absoluteGitDir: options.includeAbsoluteGitDir ? topology.gitDir : null,
     gitCommonDir: topology.commonDir,
     paseoWorktree,
+    topology,
+    ...(resolvedConfigSnapshot !== undefined ? { configSnapshot: resolvedConfigSnapshot } : {}),
   };
 }
 
@@ -2664,6 +2699,38 @@ async function readBranchTrackingConfig(input: {
   return { branchRemoteName, branchMergeRef, branchRemoteUrl };
 }
 
+async function resolveCheckoutBaseWithMetadataReader(input: {
+  cwd: string;
+  topology: ValidatedGitDirs;
+  storedBaseRef: string | null;
+  currentBranch: string | null;
+  configSnapshot: GitConfigSnapshot | null;
+  hasLegacyRemotes: boolean;
+  runGit: RunGitCommand;
+  metadataReader: GitMetadataReader | undefined;
+}) {
+  const refsSnapshot = input.metadataReader
+    ? await input.metadataReader.readRefsSnapshot(input.cwd, input.topology, {
+        runGit: input.runGit,
+        config: input.configSnapshot,
+      })
+    : null;
+  const knownRemotes =
+    !refsSnapshot && input.configSnapshot && !input.hasLegacyRemotes
+      ? input.configSnapshot.getRemotes()
+      : undefined;
+  return resolveCheckoutBase(
+    input.cwd,
+    {
+      storedBaseRef: input.storedBaseRef,
+      currentBranch: input.currentBranch,
+      remotes: knownRemotes,
+      ...(refsSnapshot ? { refsSnapshot } : {}),
+    },
+    input.runGit,
+  );
+}
+
 async function collectCheckoutSnapshotFacts(
   cwd: string,
   context: CheckoutContext,
@@ -2688,7 +2755,9 @@ async function collectCheckoutSnapshotFacts(
   });
   const [configSnapshot, statusV2, headOnlyState, paseoWorktree, mainRepoRoot, hasLegacyRemotes] =
     await Promise.all([
-      readGitConfigSnapshot(cwd, runGit, context.logger),
+      context.metadataReader
+        ? context.metadataReader.readConfig(cwd, topology, { runGit })
+        : readGitConfigSnapshot(cwd, runGit, context.logger),
       includeWorktreeStatus ? readGitStatusPorcelainV2(cwd, runGit, context.logger) : null,
       !includeWorktreeStatus ? readHeadStateWithoutStatus(cwd, runGit, topology, context) : null,
       getPaseoWorktreeForCwd(cwd, {
@@ -2729,13 +2798,16 @@ async function collectCheckoutSnapshotFacts(
     : null;
   const storedBaseRef = storedBaseRefFromMetadata(paseoWorktreeMetadata);
 
-  const knownRemotes =
-    configSnapshot && !hasLegacyRemotes ? configSnapshot.getRemotes() : undefined;
-  const baseResolution = await resolveCheckoutBase(
+  const baseResolution = await resolveCheckoutBaseWithMetadataReader({
     cwd,
-    { storedBaseRef, currentBranch, remotes: knownRemotes },
+    topology,
+    storedBaseRef,
+    currentBranch,
+    configSnapshot,
+    hasLegacyRemotes,
     runGit,
-  );
+    metadataReader: context.metadataReader,
+  });
 
   if (headSha === null && baseResolution.currentBranchHeadOid !== null) {
     headSha = baseResolution.currentBranchHeadOid;
@@ -3031,12 +3103,36 @@ export async function getCheckoutIdentity(
     context,
   }).catch(() => null);
   // `getCheckoutStatus` reports a worktree as Paseo-owned only when it also resolves a base.
-  const isPaseoOwnedWorktree =
-    paseoWorktree.isPaseoOwnedWorktree &&
-    Boolean(
-      storedBaseRefFromMetadata(await readPaseoWorktreeMetadata(worktreeRoot)) ??
-      (await resolveRepositoryDefaultBranch(cwd, getRunGitCommand(context))),
-    );
+  let hasResolvedBase = false;
+  if (paseoWorktree.isPaseoOwnedWorktree) {
+    const storedBaseRef = storedBaseRefFromMetadata(await readPaseoWorktreeMetadata(worktreeRoot));
+    if (storedBaseRef !== null) {
+      hasResolvedBase = true;
+    } else {
+      const runGit = getRunGitCommand(context);
+      const refsSnapshot =
+        context?.metadataReader && inspected.topology
+          ? await context.metadataReader.readRefsSnapshot(cwd, inspected.topology, {
+              runGit,
+              config: inspected.configSnapshot,
+            })
+          : null;
+      const knownRemotes =
+        !refsSnapshot &&
+        inspected.configSnapshot &&
+        !(await hasLegacyGitRemotesDir(inspected.gitCommonDir))
+          ? inspected.configSnapshot.getRemotes()
+          : undefined;
+      hasResolvedBase = Boolean(
+        await resolveRepositoryDefaultBranch(cwd, runGit, {
+          ...(refsSnapshot ? { refsSnapshot } : {}),
+          ...(knownRemotes ? { remotes: knownRemotes } : {}),
+          currentBranch,
+        }),
+      );
+    }
+  }
+  const isPaseoOwnedWorktree = paseoWorktree.isPaseoOwnedWorktree && hasResolvedBase;
   const isLinkedCheckout = mainRepoRoot !== null && !areEquivalentPaths(mainRepoRoot, worktreeRoot);
   let reportedMainRepoRoot: string | null = null;
   if (isPaseoOwnedWorktree) {
@@ -3342,9 +3438,23 @@ export async function listCheckoutCommits({
   );
   if (!comparisonBaseRef && normalizedBaseRef && normalizedBaseRef !== currentBranch) {
     // Saved worktree metadata can outlive a renamed or deleted base branch.
+    const runGit = getRunGitCommand(context);
+    let refsSnapshot = null;
+    if (context?.metadataReader) {
+      const topology = await readCheckoutTopology(cwd, context);
+      if (topology) {
+        refsSnapshot = await context.metadataReader.readRefsSnapshot(cwd, topology, {
+          runGit,
+          config: context.gitConfigSnapshot,
+        });
+      }
+    }
     comparisonBaseRef = await tryResolveCheckoutCommitsBaseRef(
       cwd,
-      await resolveRepositoryDefaultBranch(cwd, getRunGitCommand(context)),
+      await resolveRepositoryDefaultBranch(cwd, runGit, {
+        ...(refsSnapshot ? { refsSnapshot } : {}),
+        currentBranch,
+      }),
       currentBranch,
     );
   }

@@ -1,0 +1,341 @@
+import { readdir } from "node:fs/promises";
+import os from "node:os";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import type { Logger } from "pino";
+import type { RunGitCommand } from "../../utils/run-git-command.js";
+import { ownRetainedString } from "./own-retained-string.js";
+import { READ_ONLY_GIT_ENV } from "./read-only-git-env.js";
+
+export type GitConfigLogger = Pick<Logger, "trace" | "warn"> & Partial<Pick<Logger, "debug">>;
+
+/**
+ * Normalizes a Git config key to match `git config --list -z` canonicalization:
+ * section and variable name are lowercased while the subsection (everything between
+ * the first and last dot, if any) keeps its exact case.
+ */
+export function normalizeGitConfigKey(key: string): string {
+  const firstDot = key.indexOf(".");
+  if (firstDot === -1) {
+    return ownRetainedString(key.toLowerCase());
+  }
+  const lastDot = key.lastIndexOf(".");
+  if (firstDot === lastDot) {
+    return ownRetainedString(key.toLowerCase());
+  }
+  const section = key.slice(0, firstDot).toLowerCase();
+  const subsection = key.slice(firstDot + 1, lastDot);
+  const variable = key.slice(lastDot + 1).toLowerCase();
+  return ownRetainedString(`${section}.${subsection}.${variable}`);
+}
+
+/**
+ * Immutable snapshot of one `git config --list --show-origin -z` invocation.
+ * Preserves Git's last-value-wins semantics, valueless boolean keys, case-sensitive
+ * subsections (`branch.<name>.*`, `remote.<name>.*`), `includeIf`, `~/.gitconfig`,
+ * and `config.worktree` because Git itself produces the listing.
+ */
+export class GitConfigSnapshot {
+  private readonly values: ReadonlyMap<string, string | null>;
+  private readonly sortedRemotes: readonly string[];
+
+  constructor(values: ReadonlyMap<string, string | null>, remotes: Iterable<string>) {
+    this.values = values;
+    this.sortedRemotes = Array.from(new Set(remotes)).sort(
+      (a, b) => b.length - a.length || a.localeCompare(b),
+    );
+  }
+
+  /**
+   * Matches `readGitConfigValue` (`git config --get <key>` trimmed, empty -> null).
+   */
+  get(key: string): string | null {
+    const raw = this.values.get(normalizeGitConfigKey(key));
+    if (raw === undefined || raw === null) {
+      return null;
+    }
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+
+  has(key: string): boolean {
+    return this.values.has(normalizeGitConfigKey(key));
+  }
+
+  /**
+   * Configured remote names sorted longest-first (then lexicographically), matching
+   * `readRemotes` in `worktree-base-ref.ts`.
+   */
+  getRemotes(): string[] {
+    return [...this.sortedRemotes];
+  }
+}
+
+export interface ParsedGitConfigWithOrigin {
+  readonly snapshot: GitConfigSnapshot;
+  /** Resolved file paths for every `file:` origin reported by Git, in Git's read order. */
+  readonly originFiles: readonly string[];
+  /** Resolved paths of `[include]` targets (`include.path`). */
+  readonly includeTargets: readonly string[];
+  /** Resolved paths of `[includeIf ...]` targets (`includeif.*.path`). */
+  readonly conditionalIncludeTargets: readonly string[];
+  /** True if any `includeif.*` key appeared in Git's output. */
+  readonly hasConditionalInclude: boolean;
+  /** True if any `includeif.onbranch:*` key appeared in Git's output. */
+  readonly hasOnBranchInclude: boolean;
+  /** True if any entry came from a non-file origin (`command line:`, `blob:`, `standard input:`). */
+  readonly hasNonFileOrigin: boolean;
+  /** True if an include path used unsupported `~user/` expansion. */
+  readonly hasUnsupportedInclude: boolean;
+}
+
+function recordConfigEntry(
+  entry: string,
+  values: Map<string, string | null>,
+  remotes: Set<string>,
+): { readonly canonicalKey: string; readonly value: string | null } {
+  const newlineIndex = entry.indexOf("\n");
+  const rawKey = newlineIndex === -1 ? entry : entry.slice(0, newlineIndex);
+  const rawValue = newlineIndex === -1 ? null : entry.slice(newlineIndex + 1);
+  const canonicalKey = normalizeGitConfigKey(rawKey);
+  const ownedValue = rawValue === null ? null : ownRetainedString(rawValue);
+  values.set(canonicalKey, ownedValue);
+
+  const firstDot = canonicalKey.indexOf(".");
+  const lastDot = canonicalKey.lastIndexOf(".");
+  if (firstDot > 0 && lastDot > firstDot && canonicalKey.slice(0, firstDot) === "remote") {
+    const remoteName = canonicalKey.slice(firstDot + 1, lastDot);
+    if (remoteName.length > 0) {
+      remotes.add(ownRetainedString(remoteName));
+    }
+  }
+  return { canonicalKey, value: ownedValue };
+}
+
+function resolveGitIncludeTargetPath(
+  includePath: string,
+  baseDir: string,
+  home: string,
+): string | null {
+  if (includePath === "~") {
+    return ownRetainedString(home);
+  }
+  if (includePath.startsWith("~/")) {
+    return ownRetainedString(join(home, includePath.slice(2)));
+  }
+  if (includePath.startsWith("~")) {
+    return null;
+  }
+  if (isAbsolute(includePath)) {
+    return ownRetainedString(includePath);
+  }
+  return ownRetainedString(resolve(baseDir, includePath));
+}
+
+/**
+ * Constant `-c` overrides injected by `runGitCommand` (`resolveGitLaunch`) on every Git
+ * subprocess. They are identical across every call and worktree, so they do not represent
+ * caller-specific or environment-specific `command line:` overrides.
+ */
+const PASEO_INJECTED_COMMAND_LINE_CONFIG: ReadonlyMap<string, string> = new Map([
+  ["core.quotepath", "false"],
+  ["core.fsmonitor", "false"],
+  ["safe.barerepository", "explicit"],
+]);
+
+function isPaseoInjectedCommandLineEntry(
+  origin: string,
+  canonicalKey: string,
+  value: string | null,
+): boolean {
+  if (origin !== "command line:") {
+    return false;
+  }
+  const expected = PASEO_INJECTED_COMMAND_LINE_CONFIG.get(canonicalKey);
+  return expected !== undefined && value === expected;
+}
+
+function isOnBranchIncludeKey(canonicalKey: string): boolean {
+  if (!canonicalKey.startsWith("includeif.")) {
+    return false;
+  }
+  return canonicalKey.slice("includeif.".length).toLowerCase().startsWith("onbranch:");
+}
+
+/**
+ * Parses `git config --list -z` output where entries are NUL-terminated and each entry
+ * is either `key\nvalue` (value may contain newlines) or `key` (valueless boolean).
+ */
+export function parseGitConfigListZ(stdout: string): GitConfigSnapshot {
+  const values = new Map<string, string | null>();
+  const remotes = new Set<string>();
+
+  let start = 0;
+  while (start < stdout.length) {
+    const end = stdout.indexOf("\0", start);
+    const entry = end === -1 ? stdout.slice(start) : stdout.slice(start, end);
+    start = end === -1 ? stdout.length : end + 1;
+    if (!entry) {
+      continue;
+    }
+    recordConfigEntry(entry, values, remotes);
+  }
+
+  return new GitConfigSnapshot(values, remotes);
+}
+
+function addUniquePath(list: string[], seen: Set<string>, pathValue: string): void {
+  if (!seen.has(pathValue)) {
+    seen.add(pathValue);
+    list.push(pathValue);
+  }
+}
+
+function classifyOriginField(
+  origin: string,
+  canonicalKey: string,
+  value: string | null,
+  cwd: string,
+): { readonly originFile: string | null; readonly isNonFileOrigin: boolean } {
+  if (origin.startsWith("file:")) {
+    const rawOriginPath = origin.slice("file:".length);
+    if (rawOriginPath.length > 0) {
+      return { originFile: ownRetainedString(resolve(cwd, rawOriginPath)), isNonFileOrigin: false };
+    }
+    return { originFile: null, isNonFileOrigin: true };
+  }
+  return {
+    originFile: null,
+    isNonFileOrigin: !isPaseoInjectedCommandLineEntry(origin, canonicalKey, value),
+  };
+}
+
+/**
+ * Parses `git config --list --show-origin -z` output where each record is two NUL-terminated
+ * fields (`<origin>\0<key>\n<value>\0` or `<origin>\0<key>\0`). Detaches all retained strings
+ * via `ownRetainedString` so multi-hundred-KB `.git/config` stdout buffers are never pinned in V8.
+ */
+export function parseGitConfigListWithOriginZ(
+  stdout: string,
+  cwd: string,
+  home: string,
+): ParsedGitConfigWithOrigin {
+  const values = new Map<string, string | null>();
+  const remotes = new Set<string>();
+  const originFiles: string[] = [];
+  const seenOriginFiles = new Set<string>();
+  const includeTargets: string[] = [];
+  const seenIncludeTargets = new Set<string>();
+  const conditionalIncludeTargets: string[] = [];
+  const seenConditionalIncludeTargets = new Set<string>();
+  let hasConditionalInclude = false;
+  let hasOnBranchInclude = false;
+  let hasNonFileOrigin = false;
+  let hasUnsupportedInclude = false;
+
+  let cursor = 0;
+  while (cursor < stdout.length) {
+    const originEnd = stdout.indexOf("\0", cursor);
+    if (originEnd === -1) {
+      break;
+    }
+    const origin = stdout.slice(cursor, originEnd);
+    cursor = originEnd + 1;
+
+    const entryEnd = stdout.indexOf("\0", cursor);
+    const entry = entryEnd === -1 ? stdout.slice(cursor) : stdout.slice(cursor, entryEnd);
+    cursor = entryEnd === -1 ? stdout.length : entryEnd + 1;
+
+    if (!entry) {
+      continue;
+    }
+
+    const { canonicalKey, value } = recordConfigEntry(entry, values, remotes);
+    const { originFile, isNonFileOrigin } = classifyOriginField(origin, canonicalKey, value, cwd);
+    if (originFile) {
+      addUniquePath(originFiles, seenOriginFiles, originFile);
+    }
+    hasNonFileOrigin ||= isNonFileOrigin;
+
+    const isConditional = canonicalKey.startsWith("includeif.");
+    hasConditionalInclude ||= isConditional;
+    hasOnBranchInclude ||= isConditional && isOnBranchIncludeKey(canonicalKey);
+
+    const isIncludePath = canonicalKey === "include.path";
+    const isConditionalIncludePath = isConditional && canonicalKey.endsWith(".path");
+    if ((isIncludePath || isConditionalIncludePath) && value) {
+      const target = resolveGitIncludeTargetPath(
+        value,
+        originFile ? dirname(originFile) : cwd,
+        home,
+      );
+      if (target === null) {
+        hasUnsupportedInclude = true;
+      } else if (isIncludePath) {
+        addUniquePath(includeTargets, seenIncludeTargets, target);
+      } else {
+        addUniquePath(conditionalIncludeTargets, seenConditionalIncludeTargets, target);
+      }
+    }
+  }
+
+  return {
+    snapshot: new GitConfigSnapshot(values, remotes),
+    originFiles,
+    includeTargets,
+    conditionalIncludeTargets,
+    hasConditionalInclude,
+    hasOnBranchInclude,
+    hasNonFileOrigin,
+    hasUnsupportedInclude,
+  };
+}
+
+/**
+ * Legacy Git repositories can define remotes as files inside `<commonDir>/remotes/` or
+ * `<commonDir>/branches/` instead of `.git/config`. Both directories are absent in modern
+ * repos (`ENOENT`), so checking them costs zero subprocesses and preserves full `git remote`
+ * compatibility if present.
+ */
+export async function hasLegacyGitRemotesDir(gitCommonDir: string | null): Promise<boolean> {
+  if (!gitCommonDir) {
+    return false;
+  }
+  for (const subdir of ["remotes", "branches"]) {
+    try {
+      const entries = await readdir(join(gitCommonDir, subdir));
+      if (entries.some((entry) => !entry.startsWith("."))) {
+        return true;
+      }
+    } catch {
+      // Directory absent or unreadable; modern repos have neither directory.
+    }
+  }
+  return false;
+}
+
+export async function readGitConfigListWithOrigin(
+  cwd: string,
+  runGit: RunGitCommand,
+  home: string,
+  logger?: GitConfigLogger,
+): Promise<ParsedGitConfigWithOrigin | null> {
+  try {
+    const { stdout } = await runGit(["config", "--list", "--show-origin", "-z"], {
+      cwd,
+      envOverlay: READ_ONLY_GIT_ENV,
+      logger,
+    });
+    return parseGitConfigListWithOriginZ(stdout, cwd, home);
+  } catch {
+    return null;
+  }
+}
+
+export async function readGitConfigSnapshot(
+  cwd: string,
+  runGit: RunGitCommand,
+  logger?: GitConfigLogger,
+): Promise<GitConfigSnapshot | null> {
+  const parsed = await readGitConfigListWithOrigin(cwd, runGit, os.homedir(), logger);
+  return parsed ? parsed.snapshot : null;
+}

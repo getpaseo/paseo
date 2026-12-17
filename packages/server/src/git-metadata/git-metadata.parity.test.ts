@@ -9,6 +9,7 @@ import {
   rmSync,
   symlinkSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -44,8 +45,43 @@ function expectSamePath(actual: string | null | undefined, expected: string): vo
   expect(actual ? areEquivalentPaths(actual, expected) : false).toBe(true);
 }
 
+function countCommands(
+  metrics: ReturnType<typeof stopGitCommandMetrics>,
+  subcommand: string,
+): number {
+  return metrics.commands.filter((command) => command.args[0] === subcommand).length;
+}
+
 function countRevParseCommands(metrics: ReturnType<typeof stopGitCommandMetrics>): number {
-  return metrics.commands.filter((command) => command.args[0] === "rev-parse").length;
+  return countCommands(metrics, "rev-parse");
+}
+
+function toGitConfigPosixPath(filePath: string): string {
+  return filePath.replaceAll("\\", "/");
+}
+
+async function readTopologiesOrThrow(
+  reader: ReturnType<typeof createGitMetadataReader>,
+  paths: readonly string[],
+) {
+  const results = [];
+  for (const dirPath of paths) {
+    results.push(
+      requireDefined(
+        await reader.readTopology(dirPath, { runGit: runGitCommand }),
+        `topology:${dirPath}`,
+      ),
+    );
+  }
+  return results;
+}
+
+function buildBulkBranchUpdates(count: number, headOid: string): string {
+  const lines: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    lines.push(`create refs/heads/bulk-${String(i).padStart(3, "0")} ${headOid}`);
+  }
+  return `${lines.join("\n")}\n`;
 }
 
 function makeUnreadableRestorer(filePath: string): () => void {
@@ -873,5 +909,528 @@ describe("git-metadata parity matrix", () => {
       expect(second).toEqual(first);
       expect(countRevParseCommands(metrics)).toBe(2);
     });
+  });
+
+  describe("13. Shared GitConfigSnapshot & RepoRefsSnapshot memoization (Phase 3)", () => {
+    it("shares config and refs across 5 linked worktrees with 1 git config, 1 git for-each-ref, and 0 git remote spawns", async () => {
+      const remoteDir = join(tempDir, "shared-remote.git");
+      const mainRepo = join(tempDir, "shared-main");
+      mkdirSync(remoteDir, { recursive: true });
+      git(remoteDir, "init", "--bare", "-b", "main");
+      initCommitRepo(mainRepo, "main");
+      git(mainRepo, "remote", "add", "origin", remoteDir);
+      git(mainRepo, "push", "-u", "origin", "main");
+      git(mainRepo, "config", "paseo.sharedMarker", "initial-value");
+
+      const worktreePaths: string[] = [];
+      for (let index = 1; index <= 5; index += 1) {
+        const wtPath = join(tempDir, `shared-wt-${index}`);
+        git(mainRepo, "worktree", "add", "-b", `feature/wt-${index}`, wtPath, "main");
+        worktreePaths.push(wtPath);
+      }
+
+      const reader = createGitMetadataReader();
+      const dirsList = await readTopologiesOrThrow(reader, worktreePaths);
+
+      // Concurrent cold read across all 5 linked worktrees: exactly 1 config + 1 for-each-ref + 0 remote.
+      startGitCommandMetrics();
+      const configPromises = [];
+      for (let i = 0; i < worktreePaths.length; i += 1) {
+        configPromises.push(
+          reader.readConfig(worktreePaths[i]!, dirsList[i]!, { runGit: runGitCommand }),
+        );
+      }
+      const configs = await Promise.all(configPromises);
+      const refsPromises = [];
+      for (let i = 0; i < worktreePaths.length; i += 1) {
+        refsPromises.push(
+          reader.readRefsSnapshot(worktreePaths[i]!, dirsList[i]!, {
+            runGit: runGitCommand,
+            config: configs[i],
+          }),
+        );
+      }
+      const refsSnapshots = await Promise.all(refsPromises);
+      const concurrentMetrics = stopGitCommandMetrics();
+
+      expect(countCommands(concurrentMetrics, "config")).toBe(1);
+      expect(countCommands(concurrentMetrics, "for-each-ref")).toBe(1);
+      expect(countCommands(concurrentMetrics, "remote")).toBe(0);
+
+      for (let i = 0; i < worktreePaths.length; i += 1) {
+        expect(configs[i]?.get("paseo.sharedMarker")).toBe("initial-value");
+        expect(configs[i]?.get("remote.origin.url")).toBe(remoteDir);
+        expect(configs[i]?.getRemotes()).toEqual(["origin"]);
+        expect(refsSnapshots[i]?.refs.has("refs/heads/main")).toBe(true);
+        expect(refsSnapshots[i]?.refs.has(`refs/heads/feature/wt-${i + 1}`)).toBe(true);
+        expect(refsSnapshots[i]?.refs.has("refs/remotes/origin/main")).toBe(true);
+        expect(refsSnapshots[i]?.remotes).toEqual(["origin"]);
+        expect(refsSnapshots[i]?.upstreams.get("refs/heads/main")).toBe("refs/remotes/origin/main");
+      }
+
+      // Warm sequential reads across all 5 worktrees spawn 0 git commands.
+      startGitCommandMetrics();
+      for (let i = 0; i < worktreePaths.length; i += 1) {
+        const cfg = await reader.readConfig(worktreePaths[i]!, dirsList[i]!, {
+          runGit: runGitCommand,
+        });
+        const refs = await reader.readRefsSnapshot(worktreePaths[i]!, dirsList[i]!, {
+          runGit: runGitCommand,
+          config: cfg,
+        });
+        expect(cfg?.get("paseo.sharedMarker")).toBe("initial-value");
+        expect(refs?.refs.has("refs/heads/feature/wt-5")).toBe(true);
+      }
+      const warmMetrics = stopGitCommandMetrics();
+      expect(warmMetrics.commands).toHaveLength(0);
+    });
+
+    it("invalidates on [include] edits, isolates [includeIf gitdir/onbranch] per worktree, and invalidates on branch switch", async () => {
+      const repoDir = join(tempDir, "include-main");
+      initCommitRepo(repoDir, "main");
+      const wtMatch = join(tempDir, "include-wt-match");
+      const wtOther = join(tempDir, "include-wt-other");
+      git(repoDir, "worktree", "add", "-b", "branch-a", wtMatch, "main");
+      git(repoDir, "worktree", "add", "-b", "branch-b", wtOther, "main");
+
+      // 1. Plain [include] edit invalidates shared config cache immediately.
+      const sharedInclude = join(tempDir, "shared-include.conf");
+      writeFileSync(sharedInclude, "[paseo]\n\tinc = v1\n");
+      const repoConfigPath = join(repoDir, ".git", "config");
+      const baseConfig = readFileSync(repoConfigPath, "utf8");
+      writeFileSync(
+        repoConfigPath,
+        `${baseConfig}\n[include]\n\tpath = ${toGitConfigPosixPath(sharedInclude)}\n`,
+      );
+
+      const reader = createGitMetadataReader();
+      const dirsMatch = requireDefined(
+        await reader.readTopology(wtMatch, { runGit: runGitCommand }),
+        "dirsMatch",
+      );
+      const dirsOther = requireDefined(
+        await reader.readTopology(wtOther, { runGit: runGitCommand }),
+        "dirsOther",
+      );
+
+      expect(
+        (await reader.readConfig(wtMatch, dirsMatch, { runGit: runGitCommand }))?.get("paseo.inc"),
+      ).toBe("v1");
+      writeFileSync(sharedInclude, "[paseo]\n\tinc = v2\n");
+      expect(
+        (await reader.readConfig(wtOther, dirsOther, { runGit: runGitCommand }))?.get("paseo.inc"),
+      ).toBe("v2");
+
+      // 2. [includeIf "gitdir:..."] opts out of cross-worktree sharing (Git matches `gitdir:` against the worktree's gitDir).
+      const gitdirConf = join(tempDir, "gitdir-only.conf");
+      writeFileSync(gitdirConf, "[paseo]\n\tgitdirOnly = matched\n");
+      const matchPrefix = toGitConfigPosixPath(dirsMatch.gitDir);
+      writeFileSync(
+        repoConfigPath,
+        `${baseConfig}\n[includeIf "gitdir:${matchPrefix}"]\n\tpath = ${toGitConfigPosixPath(gitdirConf)}\n`,
+      );
+
+      const matchCfg = await reader.readConfig(wtMatch, dirsMatch, { runGit: runGitCommand });
+      const otherCfg = await reader.readConfig(wtOther, dirsOther, { runGit: runGitCommand });
+      expect(matchCfg?.get("paseo.gitdirOnly")).toBe("matched");
+      expect(otherCfg?.get("paseo.gitdirOnly")).toBeNull();
+
+      // Warm per-worktree cache hits without spawning git.
+      startGitCommandMetrics();
+      expect(
+        (await reader.readConfig(wtMatch, dirsMatch, { runGit: runGitCommand }))?.get(
+          "paseo.gitdirOnly",
+        ),
+      ).toBe("matched");
+      expect(
+        (await reader.readConfig(wtOther, dirsOther, { runGit: runGitCommand }))?.get(
+          "paseo.gitdirOnly",
+        ),
+      ).toBeNull();
+      expect(stopGitCommandMetrics().commands).toHaveLength(0);
+
+      // 3. [includeIf "onbranch:..."] opts out of cross-worktree sharing and invalidates on branch switch.
+      const onBranchConf = join(tempDir, "onbranch-a.conf");
+      writeFileSync(onBranchConf, "[paseo]\n\tbranchOnly = on-branch-a\n");
+      writeFileSync(
+        repoConfigPath,
+        `${baseConfig}\n[includeIf "onbranch:branch-a"]\n\tpath = ${toGitConfigPosixPath(onBranchConf)}\n`,
+      );
+
+      const onA = await reader.readConfig(wtMatch, dirsMatch, { runGit: runGitCommand });
+      const onB = await reader.readConfig(wtOther, dirsOther, { runGit: runGitCommand });
+      expect(onA?.get("paseo.branchOnly")).toBe("on-branch-a");
+      expect(onB?.get("paseo.branchOnly")).toBeNull();
+
+      // Switch wtMatch off `branch-a` -> immediately invalidates cached worktree config.
+      git(wtMatch, "checkout", "-b", "branch-c");
+      const afterSwitch = await reader.readConfig(wtMatch, dirsMatch, { runGit: runGitCommand });
+      expect(afterSwitch?.get("paseo.branchOnly")).toBeNull();
+    });
+
+    it("isolates extensions.worktreeConfig + config.worktree per worktree while sharing clean siblings", async () => {
+      const repoDir = join(tempDir, "wtcfg-main");
+      initCommitRepo(repoDir, "main");
+      const wt1 = join(tempDir, "wtcfg-1");
+      const wt2 = join(tempDir, "wtcfg-2");
+      const wt3 = join(tempDir, "wtcfg-3");
+      git(repoDir, "worktree", "add", "-b", "w1", wt1, "main");
+      git(repoDir, "worktree", "add", "-b", "w2", wt2, "main");
+      git(repoDir, "worktree", "add", "-b", "w3", wt3, "main");
+
+      git(repoDir, "config", "extensions.worktreeConfig", "true");
+      git(wt1, "config", "--worktree", "paseo.wtKey", "from-wt1");
+
+      const reader = createGitMetadataReader();
+      const [d1, d2, d3] = await readTopologiesOrThrow(reader, [wt1, wt2, wt3]);
+
+      const cfg1 = await reader.readConfig(wt1, d1, { runGit: runGitCommand });
+      expect(cfg1?.get("paseo.wtKey")).toBe("from-wt1");
+
+      // wt2 and wt3 have no config.worktree -> they must NOT inherit wt1's worktree config,
+      // and wt3 should reuse wt2's shared commonDir config with 0 spawns.
+      startGitCommandMetrics();
+      const cfg2 = await reader.readConfig(wt2, d2, { runGit: runGitCommand });
+      const cfg3 = await reader.readConfig(wt3, d3, { runGit: runGitCommand });
+      const metrics = stopGitCommandMetrics();
+      expect(cfg2?.get("paseo.wtKey")).toBeNull();
+      expect(cfg3?.get("paseo.wtKey")).toBeNull();
+      expect(countCommands(metrics, "config")).toBe(1);
+
+      // Adding config.worktree to wt2 immediately opts wt2 out of the shared cache.
+      git(wt2, "config", "--worktree", "paseo.wtKey", "from-wt2");
+      const cfg2After = await reader.readConfig(wt2, d2, { runGit: runGitCommand });
+      expect(cfg2After?.get("paseo.wtKey")).toBe("from-wt2");
+      expect(
+        (await reader.readConfig(wt3, d3, { runGit: runGitCommand }))?.get("paseo.wtKey"),
+      ).toBeNull();
+    });
+
+    it("invalidates on GIT_CONFIG_GLOBAL edits and disables caching for relative GIT_CONFIG_GLOBAL, GIT_CONFIG_PARAMETERS, and non-file origins", async () => {
+      const repoDir = join(tempDir, "global-env-repo");
+      initCommitRepo(repoDir, "main");
+
+      const globalCfgPath = join(tempDir, "custom-global.gitconfig");
+      writeFileSync(globalCfgPath, "[paseo]\n\tglobalKey = initial\n");
+
+      const envWithGlobal: NodeJS.ProcessEnv = {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: globalCfgPath,
+        GIT_CONFIG_NOSYSTEM: "1",
+      };
+      const runWithGlobalEnv: RunGitCommand = (args, opts) =>
+        runGitCommand(args, {
+          ...opts,
+          envOverlay: {
+            ...opts?.envOverlay,
+            GIT_CONFIG_GLOBAL: globalCfgPath,
+            GIT_CONFIG_NOSYSTEM: "1",
+          },
+        });
+
+      const reader = createGitMetadataReader({ env: envWithGlobal });
+      const dirs = requireDefined(
+        await reader.readTopology(repoDir, { runGit: runWithGlobalEnv }),
+        "dirs",
+      );
+
+      expect(
+        (await reader.readConfig(repoDir, dirs, { runGit: runWithGlobalEnv }))?.get(
+          "paseo.globalKey",
+        ),
+      ).toBe("initial");
+
+      // Edit global config -> cache invalidates immediately.
+      writeFileSync(globalCfgPath, "[paseo]\n\tglobalKey = updated\n");
+      expect(
+        (await reader.readConfig(repoDir, dirs, { runGit: runWithGlobalEnv }))?.get(
+          "paseo.globalKey",
+        ),
+      ).toBe("updated");
+
+      // Relative GIT_CONFIG_GLOBAL disables caching cleanly.
+      const relReader = createGitMetadataReader({
+        env: {
+          ...process.env,
+          GIT_CONFIG_GLOBAL: "./relative.gitconfig",
+          GIT_CONFIG_NOSYSTEM: "1",
+        },
+      });
+      startGitCommandMetrics();
+      await relReader.readConfig(repoDir, dirs, { runGit: runGitCommand });
+      await relReader.readConfig(repoDir, dirs, { runGit: runGitCommand });
+      expect(countCommands(stopGitCommandMetrics(), "config")).toBe(2);
+
+      // GIT_CONFIG_PARAMETERS disables caching cleanly.
+      const paramsReader = createGitMetadataReader({
+        env: {
+          ...process.env,
+          GIT_CONFIG_PARAMETERS: "'paseo.paramKey=from-env'",
+        },
+      });
+      startGitCommandMetrics();
+      await paramsReader.readConfig(repoDir, dirs, { runGit: runGitCommand });
+      await paramsReader.readConfig(repoDir, dirs, { runGit: runGitCommand });
+      expect(countCommands(stopGitCommandMetrics(), "config")).toBe(2);
+
+      // Non-file origin (`command line:` via `-c`) declines caching cleanly.
+      const cliOverrideReader = createGitMetadataReader();
+      let cliCount = 0;
+      const runWithCliFlag: RunGitCommand = (args, opts) => {
+        cliCount += 1;
+        return runGitCommand(["-c", `paseo.cliVal=v${cliCount}`, ...args], opts);
+      };
+      const cli1 = await cliOverrideReader.readConfig(repoDir, dirs, { runGit: runWithCliFlag });
+      const cli2 = await cliOverrideReader.readConfig(repoDir, dirs, { runGit: runWithCliFlag });
+      expect(cli1?.get("paseo.cliVal")).toBe("v1");
+      expect(cli2?.get("paseo.cliVal")).toBe("v2");
+    });
+
+    it("protects against racy writes (<50ms), mid-flight edits during git config / for-each-ref, and >64 KiB racy config files", async () => {
+      const repoDir = join(tempDir, "racy-and-midflight-repo");
+      initCommitRepo(repoDir, "main");
+      const repoConfigPath = join(repoDir, ".git", "config");
+      const baseConfig = readFileSync(repoConfigPath, "utf8");
+
+      let fakeNowMs = Date.now() + 100;
+      const reader = createGitMetadataReader({ now: () => fakeNowMs });
+      const dirs = requireDefined(
+        await reader.readTopology(repoDir, { runGit: runGitCommand }),
+        "dirs",
+      );
+
+      // 1. Same-size racy rewrite with identical mtime inside 2s window invalidates config immediately.
+      const racyTime = new Date(fakeNowMs - 20);
+      writeFileSync(repoConfigPath, `${baseConfig}\n[paseo]\n\tracy = valA\n`);
+      utimesSync(repoConfigPath, racyTime, racyTime);
+      expect(
+        (await reader.readConfig(repoDir, dirs, { runGit: runGitCommand }))?.get("paseo.racy"),
+      ).toBe("valA");
+
+      writeFileSync(repoConfigPath, `${baseConfig}\n[paseo]\n\tracy = valB\n`);
+      utimesSync(repoConfigPath, racyTime, racyTime);
+      expect(
+        (await reader.readConfig(repoDir, dirs, { runGit: runGitCommand }))?.get("paseo.racy"),
+      ).toBe("valB");
+
+      // 2. Rapid loose-ref update (<50ms inside 2s window) invalidates readRefsSnapshot immediately.
+      const refs1 = await reader.readRefsSnapshot(repoDir, dirs, { runGit: runGitCommand });
+      const mainOid1 = refs1?.refOids.get("refs/heads/main");
+      writeFileSync(join(repoDir, "rapid.txt"), "rapid-commit\n");
+      git(repoDir, "add", "rapid.txt");
+      git(repoDir, "commit", "-m", "rapid commit");
+      const refs2 = await reader.readRefsSnapshot(repoDir, dirs, { runGit: runGitCommand });
+      const mainOid2 = refs2?.refOids.get("refs/heads/main");
+      expect(mainOid2).toBeDefined();
+      expect(mainOid2).not.toBe(mainOid1);
+
+      // 3. Mid-flight edit during async `git config` is rejected by bracketed stamp and never cached.
+      reader.clear();
+      let mutatedConfigMidFlight = false;
+      const midFlightConfigGit: RunGitCommand = async (args, opts) => {
+        const res = await runGitCommand(args, opts);
+        if (!mutatedConfigMidFlight && args[0] === "config") {
+          mutatedConfigMidFlight = true;
+          writeFileSync(repoConfigPath, `${baseConfig}\n[paseo]\n\tracy = valC\n`);
+        }
+        return res;
+      };
+      const midCfg = await reader.readConfig(repoDir, dirs, { runGit: midFlightConfigGit });
+      expect(midCfg?.get("paseo.racy")).toBe("valB");
+      const afterMidCfg = await reader.readConfig(repoDir, dirs, { runGit: runGitCommand });
+      expect(afterMidCfg?.get("paseo.racy")).toBe("valC");
+
+      // 4. Mid-flight branch creation during async `git for-each-ref` is rejected and never cached.
+      reader.clear();
+      let mutatedRefsMidFlight = false;
+      const midFlightRefsGit: RunGitCommand = async (args, opts) => {
+        const res = await runGitCommand(args, opts);
+        if (!mutatedRefsMidFlight && args[0] === "for-each-ref") {
+          mutatedRefsMidFlight = true;
+          git(repoDir, "branch", "created-mid-flight");
+        }
+        return res;
+      };
+      const midRefs = await reader.readRefsSnapshot(repoDir, dirs, { runGit: midFlightRefsGit });
+      expect(midRefs?.refs.has("refs/heads/created-mid-flight")).toBe(false);
+      const afterMidRefs = await reader.readRefsSnapshot(repoDir, dirs, { runGit: runGitCommand });
+      expect(afterMidRefs?.refs.has("refs/heads/created-mid-flight")).toBe(true);
+
+      // 5. >64 KiB racy config file declines caching during 2s window and caches once aged out.
+      const bigPadding = `# ${"x".repeat(70 * 1024)}\n`;
+      writeFileSync(repoConfigPath, `${baseConfig}\n${bigPadding}[paseo]\n\tbig = ok\n`);
+      fakeNowMs = Date.now() + 100;
+      const agedReader = createGitMetadataReader({ now: () => fakeNowMs });
+
+      startGitCommandMetrics();
+      expect(
+        (await agedReader.readConfig(repoDir, dirs, { runGit: runGitCommand }))?.get("paseo.big"),
+      ).toBe("ok");
+      expect(
+        (await agedReader.readConfig(repoDir, dirs, { runGit: runGitCommand }))?.get("paseo.big"),
+      ).toBe("ok");
+      expect(countCommands(stopGitCommandMetrics(), "config")).toBe(2);
+
+      // Advance clock past the 2s racy window: first read caches, second read hits cache (0 spawns).
+      fakeNowMs += 5_000;
+      startGitCommandMetrics();
+      expect(
+        (await agedReader.readConfig(repoDir, dirs, { runGit: runGitCommand }))?.get("paseo.big"),
+      ).toBe("ok");
+      expect(
+        (await agedReader.readConfig(repoDir, dirs, { runGit: runGitCommand }))?.get("paseo.big"),
+      ).toBe("ok");
+      expect(countCommands(stopGitCommandMetrics(), "config")).toBe(1);
+    });
+
+    it("degrades cleanly without stale cache when a repo exceeds 512 loose refs and validates via watcher epoch when watched", async () => {
+      const repoDir = join(tempDir, "many-refs-repo");
+      initCommitRepo(repoDir, "main");
+      const headOid = git(repoDir, "rev-parse", "HEAD").trim();
+      const wtDir = join(tempDir, "many-refs-wt");
+      git(repoDir, "worktree", "add", "-b", "wt-branch", wtDir, "main");
+
+      // Create 520 loose branches cleanly via `git update-ref --stdin`.
+      execFileSync("git", ["update-ref", "--stdin"], {
+        cwd: repoDir,
+        input: buildBulkBranchUpdates(520, headOid),
+        encoding: "utf8",
+      });
+
+      const reader = createGitMetadataReader();
+      const mainDirs = requireDefined(
+        await reader.readTopology(repoDir, { runGit: runGitCommand }),
+        "mainDirs",
+      );
+      const wtDirs = requireDefined(
+        await reader.readTopology(wtDir, { runGit: runGitCommand }),
+        "wtDirs",
+      );
+
+      // Pre-warm config so we measure only for-each-ref behavior.
+      const cfg = await reader.readConfig(repoDir, mainDirs, { runGit: runGitCommand });
+
+      // Concurrent reads across linked worktrees coalesce single-flight (1 for-each-ref).
+      startGitCommandMetrics();
+      const [r1, r2] = await Promise.all([
+        reader.readRefsSnapshot(repoDir, mainDirs, { runGit: runGitCommand, config: cfg }),
+        reader.readRefsSnapshot(wtDir, wtDirs, { runGit: runGitCommand, config: cfg }),
+      ]);
+      expect(countCommands(stopGitCommandMetrics(), "for-each-ref")).toBe(1);
+      expect(r1?.refs.has("refs/heads/bulk-519")).toBe(true);
+      expect(r2?.refs.has("refs/heads/bulk-519")).toBe(true);
+
+      // Because >512 loose refs are unsignable when unwatched, creating another branch is never stale.
+      git(repoDir, "branch", "bulk-520");
+      startGitCommandMetrics();
+      const r3 = await reader.readRefsSnapshot(repoDir, mainDirs, {
+        runGit: runGitCommand,
+        config: cfg,
+      });
+      expect(countCommands(stopGitCommandMetrics(), "for-each-ref")).toBe(1);
+      expect(r3?.refs.has("refs/heads/bulk-520")).toBe(true);
+
+      // Watcher-epoch fast path: warm reads hit with 0 spawns and invalidate immediately on invalidateRepo.
+      reader.setRepoWatchActive(mainDirs.commonDir, true, { isReftable: false });
+      startGitCommandMetrics();
+      const w1 = await reader.readRefsSnapshot(repoDir, mainDirs, {
+        runGit: runGitCommand,
+        config: cfg,
+      });
+      const w2 = await reader.readRefsSnapshot(wtDir, wtDirs, {
+        runGit: runGitCommand,
+        config: cfg,
+      });
+      expect(countCommands(stopGitCommandMetrics(), "for-each-ref")).toBe(1);
+      expect(w1?.refs.has("refs/heads/bulk-520")).toBe(true);
+      expect(w2?.refs.has("refs/heads/bulk-520")).toBe(true);
+
+      git(repoDir, "branch", "watched-new-branch");
+      reader.invalidateRepo(mainDirs.commonDir, "refs");
+      startGitCommandMetrics();
+      const w3 = await reader.readRefsSnapshot(wtDir, wtDirs, {
+        runGit: runGitCommand,
+        config: cfg,
+      });
+      expect(countCommands(stopGitCommandMetrics(), "for-each-ref")).toBe(1);
+      expect(w3?.refs.has("refs/heads/watched-new-branch")).toBe(true);
+
+      // Stopping the watch drops watch-epoch entries cleanly.
+      reader.setRepoWatchActive(mainDirs.commonDir, false);
+      git(repoDir, "branch", "after-unwatch-branch");
+      const afterUnwatch = await reader.readRefsSnapshot(repoDir, mainDirs, {
+        runGit: runGitCommand,
+        config: cfg,
+      });
+      expect(afterUnwatch?.refs.has("refs/heads/after-unwatch-branch")).toBe(true);
+    });
+
+    it.skipIf(!SUPPORTS_REFTABLE)(
+      "invalidates readRefsSnapshot on reftable branch/commit mutations via tables.list and fails closed on reftable onbranch: includeIf",
+      async () => {
+        const repoDir = join(tempDir, "reftable-refs-repo");
+        mkdirSync(repoDir, { recursive: true });
+        git(repoDir, "init", "--ref-format=reftable", "-b", "main");
+        git(repoDir, "config", "user.email", "test@test.com");
+        git(repoDir, "config", "user.name", "Test");
+        writeFileSync(join(repoDir, "README.md"), "reftable-1\n");
+        git(repoDir, "add", ".");
+        git(repoDir, "commit", "-m", "initial");
+
+        const reader = createGitMetadataReader();
+        const dirs = requireDefined(
+          await reader.readTopology(repoDir, { runGit: runGitCommand }),
+          "reftable dirs",
+        );
+
+        // Warm read hits cache (1 for-each-ref total across two calls).
+        startGitCommandMetrics();
+        const refs1 = await reader.readRefsSnapshot(repoDir, dirs, { runGit: runGitCommand });
+        const refs2 = await reader.readRefsSnapshot(repoDir, dirs, { runGit: runGitCommand });
+        expect(countCommands(stopGitCommandMetrics(), "for-each-ref")).toBe(1);
+        expect(refs1?.refs.has("refs/heads/main")).toBe(true);
+        expect(refs2?.refs.has("refs/heads/main")).toBe(true);
+        const mainOid1 = refs1?.refOids.get("refs/heads/main");
+
+        // Branch create invalidates immediately via reftable/tables.list.
+        git(repoDir, "branch", "reftable-feat");
+        const refsAfterBranch = await reader.readRefsSnapshot(repoDir, dirs, {
+          runGit: runGitCommand,
+        });
+        expect(refsAfterBranch?.refs.has("refs/heads/reftable-feat")).toBe(true);
+
+        // Commit invalidates immediately via reftable/tables.list.
+        writeFileSync(join(repoDir, "README.md"), "reftable-2\n");
+        git(repoDir, "add", ".");
+        git(repoDir, "commit", "-m", "second");
+        const refsAfterCommit = await reader.readRefsSnapshot(repoDir, dirs, {
+          runGit: runGitCommand,
+        });
+        const mainOid2 = refsAfterCommit?.refOids.get("refs/heads/main");
+        expect(mainOid2).toBeDefined();
+        expect(mainOid2).not.toBe(mainOid1);
+
+        // includeIf "onbranch:" on a reftable repo fails closed (declines caching) and reflects branch switches.
+        const onBranchConf = join(tempDir, "reftable-onbranch.conf");
+        writeFileSync(onBranchConf, "[paseo]\n\treftableBranch = yes\n");
+        const repoConfigPath = join(repoDir, ".git", "config");
+        const baseConfig = readFileSync(repoConfigPath, "utf8");
+        writeFileSync(
+          repoConfigPath,
+          `${baseConfig}\n[includeIf "onbranch:main"]\n\tpath = ${toGitConfigPosixPath(onBranchConf)}\n`,
+        );
+
+        startGitCommandMetrics();
+        const rtCfg1 = await reader.readConfig(repoDir, dirs, { runGit: runGitCommand });
+        const rtCfg2 = await reader.readConfig(repoDir, dirs, { runGit: runGitCommand });
+        expect(countCommands(stopGitCommandMetrics(), "config")).toBe(2);
+        expect(rtCfg1?.get("paseo.reftableBranch")).toBe("yes");
+        expect(rtCfg2?.get("paseo.reftableBranch")).toBe("yes");
+
+        git(repoDir, "checkout", "reftable-feat");
+        const rtCfgSwitched = await reader.readConfig(repoDir, dirs, { runGit: runGitCommand });
+        expect(rtCfgSwitched?.get("paseo.reftableBranch")).toBeNull();
+      },
+    );
   });
 });

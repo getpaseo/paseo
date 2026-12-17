@@ -1,19 +1,27 @@
 import { access, realpath } from "node:fs/promises";
 import os from "node:os";
-import { delimiter, dirname, isAbsolute, join, normalize, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
+import { looksLikeDefiniteWindowsPath, normalizePathForComparison } from "../../utils/path.js";
 import { stampFile } from "./file-stamp.js";
 import { hasRelocatingGitRefEnv } from "./head-reader.js";
 import { ownRetainedString } from "./own-retained-string.js";
 import { trimGitSpace } from "./ref-name.js";
-import { MAX_GITFILE_BYTES, readSafeUtf8File } from "./safe-file-read.js";
+import { readSafeUtf8File } from "./safe-file-read.js";
 
 const MAX_INCLUDE_CACHE_ENTRIES = 64;
+const MAX_DISCOVERED_SYSTEM_CONFIGS = 16;
 const MAX_INCLUDE_DEPTH = 16;
+const MAX_CONFIG_FILE_BYTES = 4 * 1024 * 1024; // 4 MiB cap for static include discovery
 const GIT_PATH_LOOKUP_TTL_MS = 30_000;
 
-interface CachedParsedIncludes {
-  readonly fileStamp: string;
+export interface ParsedConfigIncludes {
   readonly paths: readonly string[];
+  readonly hasConditionalInclude: boolean;
+  readonly hasOnBranch: boolean;
+}
+
+interface CachedParsedIncludes extends ParsedConfigIncludes {
+  readonly fileStamp: string;
 }
 
 interface CachedGitBinaryLookup {
@@ -22,8 +30,37 @@ interface CachedGitBinaryLookup {
   readonly candidate: string | null;
 }
 
+export interface StampedConfigTreeResult {
+  readonly entries: string[];
+  readonly hasConditionalInclude: boolean;
+  readonly hasOnBranch: boolean;
+}
+
+export interface GlobalAndSystemStampResult {
+  readonly envKey: string;
+  readonly home: string;
+  readonly entries: string[];
+  readonly visitedKeys: Set<string>;
+  readonly candidateKeys: ReadonlySet<string>;
+  readonly hasConditionalInclude: boolean;
+  readonly hasOnBranch: boolean;
+}
+
 export interface GlobalConfigSigner {
   readGlobalAndSystemSignature(): Promise<string | null>;
+  readGlobalAndSystemStamp(): Promise<GlobalAndSystemStampResult | null>;
+  stampConfigTrees(
+    configPaths: readonly string[],
+    home: string,
+    visited: Set<string>,
+  ): Promise<StampedConfigTreeResult | null>;
+  recordDiscoveredSystemConfigFiles(input: {
+    readonly originFiles: readonly string[];
+    readonly conditionalIncludeTargets: readonly string[];
+    readonly candidateKeys: ReadonlySet<string>;
+    readonly commonDir: string;
+    readonly gitDir: string;
+  }): void;
   clear(): void;
 }
 
@@ -32,11 +69,24 @@ export interface GlobalConfigSignerOptions {
   readonly now: () => number;
 }
 
-function normalizeConfigPathKey(configPath: string): string {
+export function normalizeConfigPathKey(configPath: string): string {
   return process.platform === "win32" ? normalize(configPath) : configPath;
 }
 
-function resolveGitHomeDirectories(env: NodeJS.ProcessEnv): {
+export function normalizeConfigContainmentKey(filePath: string): string {
+  const resolved = resolve(filePath);
+  return normalizePathForComparison(resolved, looksLikeDefiniteWindowsPath(resolved));
+}
+
+export function isPathWithinConfigDirectory(filePath: string, directory: string): boolean {
+  const rel = relative(
+    normalizeConfigContainmentKey(directory),
+    normalizeConfigContainmentKey(filePath),
+  );
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+export function resolveGitHomeDirectories(env: NodeJS.ProcessEnv): {
   readonly home: string;
   readonly xdgConfigHome: string;
 } {
@@ -287,17 +337,20 @@ function parseIncludedPathFromLine(line: string): string | null {
 }
 
 /**
- * Extracts `[include]` and `[includeIf ...]` `path = ...` targets from a Git config file.
- * Returns `null` if an unsupported `~user/` expansion is encountered (caller declines signing).
+ * Extracts `[include]` and `[includeIf ...]` `path = ...` targets and conditional-include flags
+ * from a Git config file. Returns `null` if an unsupported `~user/` expansion is encountered
+ * (caller declines signing).
  */
-export function parseIncludedConfigPaths(
+export function parseIncludedConfigMetadata(
   configText: string,
   baseDir: string,
   home: string,
-): readonly string[] | null {
+): ParsedConfigIncludes | null {
   const logicalText = joinGitConfigContinuedLines(configText);
   const includedPaths: string[] = [];
   let inIncludeSection = false;
+  let hasConditionalInclude = false;
+  let hasOnBranch = false;
   let cursor = 0;
   while (cursor <= logicalText.length) {
     const newlineIndex = logicalText.indexOf("\n", cursor);
@@ -314,7 +367,10 @@ export function parseIncludedConfigPaths(
     if (line.charCodeAt(0) === 91) {
       const section = parseConfigSection(line);
       if (section) {
-        inIncludeSection = section.name === "include" || /^includeif\s/.test(section.name);
+        const isConditional = /^includeif[\s.]/.test(section.name);
+        inIncludeSection = section.name === "include" || isConditional;
+        hasConditionalInclude ||= isConditional;
+        hasOnBranch ||= isConditional && /^includeif[\s.]+["']?onbranch:/.test(section.name);
         line = section.rest;
       }
     }
@@ -333,7 +389,11 @@ export function parseIncludedConfigPaths(
     }
     cursor = newlineIndex + 1;
   }
-  return includedPaths;
+  return {
+    paths: includedPaths,
+    hasConditionalInclude,
+    hasOnBranch,
+  };
 }
 
 async function scanPathForGitBinary(pathEnv: string): Promise<string | null> {
@@ -363,6 +423,7 @@ async function scanPathForGitBinary(pathEnv: string): Promise<string | null> {
  */
 export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): GlobalConfigSigner {
   const parsedIncludesCache = new Map<string, CachedParsedIncludes>();
+  const discoveredSystemConfigs = new Map<string, string>();
   let gitBinaryLookup: CachedGitBinaryLookup | null = null;
 
   const findGitBinaryOnPath = async (env: NodeJS.ProcessEnv): Promise<string | null> => {
@@ -417,12 +478,18 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
       paths.add(join(parentDir, "etc", "gitconfig"));
       paths.add(join(parentDir, "mingw64", "etc", "gitconfig"));
       paths.add(join(grandParentDir, "etc", "gitconfig"));
+      for (const discovered of discoveredSystemConfigs.values()) {
+        paths.add(discovered);
+      }
       return [...paths];
     }
 
     paths.add("/etc/gitconfig");
     paths.add("/usr/local/etc/gitconfig");
     paths.add("/opt/homebrew/etc/gitconfig");
+    for (const discovered of discoveredSystemConfigs.values()) {
+      paths.add(discovered);
+    }
     if (process.platform === "darwin") {
       paths.add("/Library/Developer/CommandLineTools/usr/share/git-core/gitconfig");
       paths.add("/Applications/Xcode.app/Contents/Developer/usr/share/git-core/gitconfig");
@@ -449,35 +516,47 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
     parsedIncludesCache.set(key, entry);
   };
 
+  const setDiscoveredSystemConfig = (key: string, filePath: string): void => {
+    if (discoveredSystemConfigs.has(key)) {
+      discoveredSystemConfigs.delete(key);
+    } else if (discoveredSystemConfigs.size >= MAX_DISCOVERED_SYSTEM_CONFIGS) {
+      const oldest = discoveredSystemConfigs.keys().next().value;
+      if (oldest !== undefined) {
+        discoveredSystemConfigs.delete(oldest);
+      }
+    }
+    discoveredSystemConfigs.set(key, ownRetainedString(filePath));
+  };
+
   const readParsedIncludes = async (input: {
     readonly configPath: string;
     readonly visitKey: string;
     readonly fileStamp: string;
     readonly prefetchedText: string | undefined;
     readonly home: string;
-  }): Promise<readonly string[] | null> => {
+  }): Promise<ParsedConfigIncludes | null> => {
     const cached = parsedIncludesCache.get(input.visitKey);
     if (cached && cached.fileStamp === input.fileStamp) {
-      return cached.paths;
+      return cached;
     }
     let configText = input.prefetchedText;
     if (configText === undefined) {
-      const read = await readSafeUtf8File(input.configPath, { maxBytes: MAX_GITFILE_BYTES });
+      const read = await readSafeUtf8File(input.configPath, { maxBytes: MAX_CONFIG_FILE_BYTES });
       if (read.kind === "missing") {
         parsedIncludesCache.delete(input.visitKey);
-        return [];
+        return { paths: [], hasConditionalInclude: false, hasOnBranch: false };
       }
       if (read.kind !== "ok") {
         return null;
       }
       configText = read.text;
     }
-    const paths = parseIncludedConfigPaths(configText, dirname(input.configPath), input.home);
-    if (paths === null) {
+    const parsed = parseIncludedConfigMetadata(configText, dirname(input.configPath), input.home);
+    if (parsed === null) {
       return null;
     }
-    setCachedIncludes(input.visitKey, { fileStamp: input.fileStamp, paths });
-    return paths;
+    setCachedIncludes(input.visitKey, { fileStamp: input.fileStamp, ...parsed });
+    return parsed;
   };
 
   const stampConfigTree = async (
@@ -485,13 +564,13 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
     home: string,
     visited: Set<string>,
     depth: number,
-  ): Promise<string[] | null> => {
+  ): Promise<StampedConfigTreeResult | null> => {
     if (depth > MAX_INCLUDE_DEPTH) {
       return null;
     }
     const visitKey = normalizeConfigPathKey(configPath);
     if (visited.has(visitKey)) {
-      return [];
+      return { entries: [], hasConditionalInclude: false, hasOnBranch: false };
     }
     visited.add(visitKey);
 
@@ -504,68 +583,139 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
     }
     if (stamped.kind === "missing") {
       parsedIncludesCache.delete(visitKey);
-      return [`${visitKey}\0missing`];
+      return {
+        entries: [`${visitKey}\0missing`],
+        hasConditionalInclude: false,
+        hasOnBranch: false,
+      };
     }
 
     const ownEntry = `${visitKey}\0${stamped.stamp}`;
-    const includedPaths = await readParsedIncludes({
+    const included = await readParsedIncludes({
       configPath,
       visitKey,
       fileStamp: stamped.stamp,
       prefetchedText: stamped.contentText,
       home,
     });
-    if (includedPaths === null) {
+    if (included === null) {
       return null;
     }
     const entries = [ownEntry];
-    for (const includedPath of includedPaths) {
-      const childEntries = await stampConfigTree(includedPath, home, visited, depth + 1);
-      if (childEntries === null) {
+    let hasConditionalInclude = included.hasConditionalInclude;
+    let hasOnBranch = included.hasOnBranch;
+    for (const includedPath of included.paths) {
+      const child = await stampConfigTree(includedPath, home, visited, depth + 1);
+      if (child === null) {
         return null;
       }
-      entries.push(...childEntries);
+      entries.push(...child.entries);
+      hasConditionalInclude ||= child.hasConditionalInclude;
+      hasOnBranch ||= child.hasOnBranch;
     }
-    return entries;
+    return { entries, hasConditionalInclude, hasOnBranch };
+  };
+
+  const stampConfigTrees = async (
+    configPaths: readonly string[],
+    home: string,
+    visited: Set<string>,
+  ): Promise<StampedConfigTreeResult | null> => {
+    const entries: string[] = [];
+    let hasConditionalInclude = false;
+    let hasOnBranch = false;
+    for (const configPath of configPaths) {
+      const tree = await stampConfigTree(configPath, home, visited, 0);
+      if (tree === null) {
+        return null;
+      }
+      entries.push(...tree.entries);
+      hasConditionalInclude ||= tree.hasConditionalInclude;
+      hasOnBranch ||= tree.hasOnBranch;
+    }
+    return { entries, hasConditionalInclude, hasOnBranch };
+  };
+
+  const readGlobalAndSystemStamp = async (): Promise<GlobalAndSystemStampResult | null> => {
+    const env = options.getEnv();
+    if (hasUnsignableGitConfigEnv(env)) {
+      return null;
+    }
+    const { home, xdgConfigHome } = resolveGitHomeDirectories(env);
+    let globalPaths: string[];
+    if (env.GIT_CONFIG_GLOBAL === undefined) {
+      globalPaths = [join(xdgConfigHome, "git", "config"), join(home, ".gitconfig")];
+    } else if (env.GIT_CONFIG_GLOBAL) {
+      globalPaths = [env.GIT_CONFIG_GLOBAL];
+    } else {
+      globalPaths = [];
+    }
+
+    const systemPaths = await resolveSystemConfigPaths(env);
+    if (systemPaths === null) {
+      return null;
+    }
+
+    const allPaths = [...globalPaths, ...systemPaths];
+    const candidateKeys = new Set(
+      allPaths.map((configPath) => normalizeConfigContainmentKey(configPath)),
+    );
+    const visitedKeys = new Set<string>();
+    const tree = await stampConfigTrees(allPaths, home, visitedKeys);
+    if (tree === null) {
+      return null;
+    }
+    return {
+      envKey: buildConfigEnvSignatureKey(env),
+      home,
+      entries: tree.entries,
+      visitedKeys,
+      candidateKeys,
+      hasConditionalInclude: tree.hasConditionalInclude,
+      hasOnBranch: tree.hasOnBranch,
+    };
   };
 
   return {
     async readGlobalAndSystemSignature(): Promise<string | null> {
+      const result = await readGlobalAndSystemStamp();
+      if (result === null) {
+        return null;
+      }
+      const sorted = [...result.entries].sort();
+      return `${result.envKey}\0${sorted.join("\0")}`;
+    },
+
+    readGlobalAndSystemStamp,
+    stampConfigTrees,
+
+    recordDiscoveredSystemConfigFiles(input): void {
       const env = options.getEnv();
-      if (hasUnsignableGitConfigEnv(env)) {
-        return null;
+      if (isGitConfigNoSystemEnabled(env.GIT_CONFIG_NOSYSTEM) || env.GIT_CONFIG_SYSTEM) {
+        return;
       }
-      const { home, xdgConfigHome } = resolveGitHomeDirectories(env);
-      let globalPaths: string[];
-      if (env.GIT_CONFIG_GLOBAL === undefined) {
-        globalPaths = [join(xdgConfigHome, "git", "config"), join(home, ".gitconfig")];
-      } else if (env.GIT_CONFIG_GLOBAL) {
-        globalPaths = [env.GIT_CONFIG_GLOBAL];
-      } else {
-        globalPaths = [];
-      }
-
-      const systemPaths = await resolveSystemConfigPaths(env);
-      if (systemPaths === null) {
-        return null;
-      }
-
-      const visited = new Set<string>();
-      const allPaths = [...globalPaths, ...systemPaths];
-      const parts: string[] = [];
-      for (const configPath of allPaths) {
-        const treeEntries = await stampConfigTree(configPath, home, visited, 0);
-        if (treeEntries === null) {
-          return null;
+      const conditionalKeys = new Set(
+        input.conditionalIncludeTargets.map((target) => normalizeConfigContainmentKey(target)),
+      );
+      // Origins arrive in Git's read order (system, global, then repository), so once we reach
+      // an origin inside the repository's commonDir or gitDir, everything afterward is repo-scoped.
+      for (const originFile of input.originFiles) {
+        if (
+          isPathWithinConfigDirectory(originFile, input.commonDir) ||
+          isPathWithinConfigDirectory(originFile, input.gitDir)
+        ) {
+          return;
         }
-        parts.push(...treeEntries);
+        const originKey = normalizeConfigContainmentKey(originFile);
+        if (!input.candidateKeys.has(originKey) && !conditionalKeys.has(originKey)) {
+          setDiscoveredSystemConfig(originKey, originFile);
+        }
       }
-      parts.sort();
-      return `${buildConfigEnvSignatureKey(env)}\0${parts.join("\0")}`;
     },
 
     clear(): void {
       parsedIncludesCache.clear();
+      discoveredSystemConfigs.clear();
       gitBinaryLookup = null;
     },
   };
