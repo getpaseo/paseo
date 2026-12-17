@@ -46,6 +46,8 @@ export interface PiHistoryMapperHooks {
     context: { toolCallId: string },
   ) => ToolCallDetail | null;
   paseoToolNames?: ReadonlySet<string>;
+  /** Whether the agent may still be executing the transcript's last tool calls. */
+  isAgentRunning?: () => boolean;
 }
 
 function isTextContentBlock(block: unknown): block is PiTextContent {
@@ -92,6 +94,8 @@ export class PiHistoryMapper {
     for (const message of messages) {
       switch (message.role) {
         case "user":
+          // A later user message proves earlier calls without a result can no longer be running.
+          events.push(...(await this.settleInterruptedToolCalls()));
           events.push(...this.mapUserMessage(message));
           break;
         case "custom":
@@ -113,8 +117,29 @@ export class PiHistoryMapper {
     return events;
   }
 
+  /** Settles calls that never got a result once the history ends while the agent is idle. */
+  async settleOpenToolCallsAtEnd(): Promise<AgentStreamEvent[]> {
+    return this.hooks.isAgentRunning?.() ? [] : this.settleInterruptedToolCalls();
+  }
+
   async hydrate(): Promise<AgentStreamEvent[]> {
     return (await Promise.all(this.hydrations)).flat();
+  }
+
+  private async settleInterruptedToolCalls(): Promise<AgentStreamEvent[]> {
+    const events: AgentStreamEvent[] = [];
+    for (const [toolCallId, tracked] of this.pendingToolCalls) {
+      events.push(
+        ...(await this.mapToolResultMessage({
+          role: "toolResult",
+          toolCallId,
+          toolName: tracked.toolName,
+          content: [{ type: "text", text: "Interrupted" }],
+          isError: true,
+        })),
+      );
+    }
+    return events;
   }
 
   private mapUserMessage(message: Extract<PiAgentMessage, { role: "user" }>): AgentStreamEvent[] {
@@ -355,6 +380,7 @@ export async function* streamPiHistory(
       yield event;
     }
   }
+  yield* await mapper.settleOpenToolCallsAtEnd();
   yield* turnCompleted(turns.end());
   replay.lastReply = turns.lastReply;
   for (const event of await mapper.hydrate()) {

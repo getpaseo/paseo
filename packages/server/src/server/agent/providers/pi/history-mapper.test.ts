@@ -21,6 +21,49 @@ async function collectHistory(
 }
 
 describe("Pi history mapper", () => {
+  const unansweredCall: PiAgentMessage[] = [
+    { role: "user", content: "run it" },
+    {
+      role: "assistant",
+      content: [{ type: "toolCall", id: "t1", name: "bash", arguments: { command: "sleep 120" } }],
+    },
+  ];
+  const toolStatuses = (events: AgentStreamEvent[]) =>
+    events.flatMap((event) =>
+      event.type === "timeline" && event.item.type === "tool_call"
+        ? [{ status: event.item.status, error: event.item.error }]
+        : [],
+    );
+
+  test("settles a tool call with no result once a later user message follows it", async () => {
+    const events = await collectHistory([
+      ...unansweredCall,
+      { role: "user", content: "next" },
+      { role: "assistant", content: [{ type: "text", text: "done" }] },
+    ]);
+    expect(toolStatuses(events)).toEqual([
+      { status: "running", error: null },
+      { status: "failed", error: "Interrupted" },
+    ]);
+  });
+
+  test("settles a trailing unanswered tool call when the agent is not running", async () => {
+    expect(toolStatuses(await collectHistory(unansweredCall)).at(-1)).toEqual({
+      status: "failed",
+      error: "Interrupted",
+    });
+  });
+
+  test("keeps a trailing unanswered tool call running while the agent is running", async () => {
+    const events: AgentStreamEvent[] = [];
+    for await (const event of streamPiHistory("pi", unansweredCall, [], {
+      isAgentRunning: () => true,
+    })) {
+      events.push(event);
+    }
+    expect(toolStatuses(events)).toEqual([{ status: "running", error: null }]);
+  });
+
   test("renders visible custom messages as completed tools and hides private context", async () => {
     const events = await collectHistory([
       {

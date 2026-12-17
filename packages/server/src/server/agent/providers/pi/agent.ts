@@ -1602,7 +1602,10 @@ export class PiRpcAgentSession implements AgentSession {
         this.provider,
         history.messages,
         history.userEntries,
-        this.paseoToolNames ? { paseoToolNames: this.paseoToolNames } : {},
+        {
+          ...(this.paseoToolNames ? { paseoToolNames: this.paseoToolNames } : {}),
+          isAgentRunning: () => this.activeTurnId !== null || this.activeTurnStarted,
+        },
         // At most eight 2 MiB child files per replay; later cards retain their summaries.
         createPiExtensionHost(this.logger, undefined, 16 * 1024 * 1024, this.mcpServerNames()),
         this.closeController.signal,
