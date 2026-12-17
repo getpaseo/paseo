@@ -645,7 +645,7 @@ it("requires workspace context for relative inline paths and escapes literal reg
 
 it("does not link speculative inline-code paths under a home directory or a non-git root", async () => {
   const source =
-    "`standalone-paper.lua` and `docs/paper/standalone-paper.lua` and `/tmp/keep.ts` and `~/notes.md`";
+    '`standalone-paper.lua` and `docs/paper/standalone-paper.lua` and `/tmp/keep.ts` and `~/notes.md` and `"~/notes.md"` and `"/tmp/keep.ts":12`';
   for (const prepared of [
     prepareMarkdownSource(source, "/Users/djbclark"),
     prepareMarkdownSource(source, "C:/Users/djbclark"),
@@ -663,7 +663,7 @@ it("does not link speculative inline-code paths under a home directory or a non-
       node.children?.forEach(collect);
     }
     collect(tree);
-    expect(links).toEqual(["/tmp/keep.ts", "~/notes.md"]);
+    expect(links).toEqual(["/tmp/keep.ts", "~/notes.md", '"~/notes.md"', '"/tmp/keep.ts":12']);
   }
 
   const gitWorkspace = prepareMarkdownSource("`standalone-paper.lua`", "/repo", {

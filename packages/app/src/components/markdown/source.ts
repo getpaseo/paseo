@@ -1,5 +1,5 @@
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
-import { classifyAssistantFileLink } from "@/assistant-file-links";
+import { classifyAssistantFileLink, normalizePathToken } from "@/assistant-file-links";
 import { ASSISTANT_FILE_EXTENSIONS } from "@/assistant-file-links/extensions";
 import { isAbsolutePath } from "@/utils/path";
 import { normalizeMarkdownHtml } from "./html";
@@ -148,8 +148,10 @@ function isHomeDirectoryWorkspaceRoot(workspaceRoot: string | undefined): boolea
 
 /** Bare and relative inline-code paths. Absolute, `~/`, and `file:` targets stay direct. */
 function isSpeculativeInlineCodeToken(value: string): boolean {
-  const trimmed = value.trim();
-  if (!trimmed || trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+  // The parser strips path quoting before classifying; normalize the same way so
+  // quoted absolute and home-relative targets stay direct links.
+  const trimmed = normalizePathToken(value);
+  if (!trimmed || trimmed === "~" || trimmed.startsWith("~/")) {
     return false;
   }
   if (isAbsolutePath(trimmed) || /^file:/i.test(trimmed)) return false;

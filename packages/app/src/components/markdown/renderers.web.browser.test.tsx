@@ -428,6 +428,34 @@ describe("web Markdown link tooltips", () => {
       .element(page.getByRole("link", { name: "standalone-paper.lua", exact: true }))
       .not.toBeInTheDocument();
   });
+
+  it("propagates a project-kind update through nested providers", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const markup = (projectKind: "git" | "non_git") => (
+      <QueryClientProvider client={client}>
+        <I18nextProvider i18n={i18n}>
+          <ToastApiProvider api={NOOP_TOAST}>
+            <AssistantFileLinkResolverProvider workspaceRoot="/srv/notes" projectKind={projectKind}>
+              <AssistantFileLinkResolverProvider workspaceRoot="/srv/notes">
+                <MarkdownRenderer text="See `standalone-paper.lua`." />
+              </AssistantFileLinkResolverProvider>
+            </AssistantFileLinkResolverProvider>
+          </ToastApiProvider>
+        </I18nextProvider>
+      </QueryClientProvider>
+    );
+
+    act(() => root.render(markup("non_git")));
+    await expect.element(page.getByText("standalone-paper.lua", { exact: true })).toBeVisible();
+    await expect
+      .element(page.getByRole("link", { name: "standalone-paper.lua", exact: true }))
+      .not.toBeInTheDocument();
+
+    act(() => root.render(markup("git")));
+    await expect
+      .element(page.getByRole("link", { name: "standalone-paper.lua", exact: true }))
+      .toBeVisible();
+  });
 });
 
 describe("web Markdown block spacing", () => {

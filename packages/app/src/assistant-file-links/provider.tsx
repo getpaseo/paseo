@@ -45,6 +45,8 @@ export interface AssistantFileLinkResolverProviderProps extends AssistantFileLin
 export interface AssistantFileLinkResolverContextValue {
   configRef: MutableRefObject<AssistantFileLinkResolverConfig>;
   getDirectorySuggestions: GetDirectorySuggestions;
+  /** Part of the value identity: when it changes, nested providers and parts must re-read it. */
+  projectKind: AssistantFileLinkResolverConfig["projectKind"];
 }
 
 const AssistantFileLinkResolverContext =
@@ -75,8 +77,7 @@ export function AssistantFileLinkResolverProvider({
   children,
 }: AssistantFileLinkResolverProviderProps) {
   // An inner provider that omits projectKind must not hide the workspace's kind.
-  const inheritedProjectKind = useContext(AssistantFileLinkResolverContext)?.configRef.current
-    .projectKind;
+  const inheritedProjectKind = useContext(AssistantFileLinkResolverContext)?.projectKind;
   const resolvedProjectKind = projectKind === undefined ? inheritedProjectKind : projectKind;
   const configRef = useRef<AssistantFileLinkResolverConfig>({
     client,
@@ -112,8 +113,8 @@ export function AssistantFileLinkResolverProvider({
   }, []);
 
   const value = useMemo<AssistantFileLinkResolverContextValue>(
-    () => ({ configRef, getDirectorySuggestions }),
-    [getDirectorySuggestions],
+    () => ({ configRef, getDirectorySuggestions, projectKind: resolvedProjectKind }),
+    [getDirectorySuggestions, resolvedProjectKind],
   );
 
   return (
@@ -133,6 +134,7 @@ export type { AssistantFileLinkContext };
 const EMPTY_CONTEXT: AssistantFileLinkResolverContextValue = {
   configRef: { current: {} },
   getDirectorySuggestions: async () => ({ entries: [], error: null }),
+  projectKind: undefined,
 };
 
 export function useAssistantFileLinkEnvironment() {
