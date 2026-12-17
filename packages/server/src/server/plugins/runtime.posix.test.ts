@@ -208,6 +208,52 @@ function createTrackedSessionHost() {
   };
 }
 
+const archiveCheckWorkspace = {
+  id: "wks_1",
+  projectId: null,
+  cwd: "/work/one",
+  name: null,
+  archivedAt: null,
+  untrusted: false,
+  metadata: {},
+};
+
+function identity(value: unknown): unknown {
+  return value;
+}
+
+function hookRequestId(sent: ReadonlyArray<{ type: string; requestId?: string }>) {
+  return sent.find((message) => message.type === "hook")?.requestId;
+}
+
+// A plugin that registers `workspace.archive.before` and never answers it.
+async function startSilentArchiveGuard() {
+  const directory = await createPlugin(
+    "silent-guard",
+    `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
+  );
+  const child = createReloadChild("silent-guard", []);
+  const sent: Array<{ type: string; requestId?: string }> = [];
+  const originalSend = child.send.bind(child);
+  child.send = (message, callback) => {
+    sent.push(message);
+    if (message.type !== "initialize") return originalSend(message, callback);
+    callback?.(null);
+    queueMicrotask(() =>
+      child.emitMessage({
+        type: "ready",
+        methods: [],
+        providers: [],
+        hooks: ["workspace.archive.before"],
+      }),
+    );
+    return true;
+  };
+  const runtime = createTestRuntime({ spawnChild: () => child });
+  await runtime.startPlugin("silent-guard", directory);
+  return { runtime, sent };
+}
+
 function lifecycleMessages(runtime: PluginRuntime): string[] {
   return runtime
     .getLogs("lifecycle-output")
@@ -1569,6 +1615,39 @@ export default function contribute(server: { registerProvider(provider: Provider
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("turns an archive check that outlasts its 30 second budget into a warning and cancels it", async () => {
+    vi.useFakeTimers();
+    try {
+      const { runtime, sent } = await startSilentArchiveGuard();
+      const checked = runtime.checkWorkspaceArchive(archiveCheckWorkspace, {
+        signal: new AbortController().signal,
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(checked).resolves.toEqual([
+        {
+          code: "check_failed",
+          // The plugin is named by `plugin`, so the message does not repeat it.
+          message: expect.stringMatching(/^Couldn't check this workspace: .*timed out/),
+          plugin: { id: "silent-guard", name: "silent-guard" },
+        },
+      ]);
+      expect(sent).toContainEqual({ type: "hook.cancel", requestId: hookRequestId(sent) });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels the plugin's archive check when the archive is canceled", async () => {
+    const { runtime, sent } = await startSilentArchiveGuard();
+    const controller = new AbortController();
+    const rejection = runtime
+      .checkWorkspaceArchive(archiveCheckWorkspace, { signal: controller.signal })
+      .catch(identity);
+    controller.abort(new Error("archive canceled"));
+    await expect(rejection).resolves.toMatchObject({ message: "archive canceled" });
+    expect(sent).toContainEqual({ type: "hook.cancel", requestId: hookRequestId(sent) });
   });
 
   it("escalates a plugin that ignores graceful shutdown from TERM to KILL", async () => {

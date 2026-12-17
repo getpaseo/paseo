@@ -2868,6 +2868,7 @@ class ClaudeAgentSession implements AgentSession {
    * limit", "API Error: 529 ..."), held back until the result says whether the turn failed: a
    * failed turn shows the same text as its error, so showing both would repeat it.
    */
+  private pendingErrorCode?: { turnId: string; code: string };
   private withheldErrorReply: AgentTimelineItem[] = [];
   private readonly contextUsage: ClaudeContextUsageState;
   private userMessageIds: string[] = [];
@@ -3357,6 +3358,10 @@ class ClaudeAgentSession implements AgentSession {
       this.planResumeMode = normalized;
     }
     this.currentMode = normalized;
+    this.config.modeId = normalized;
+    this.cachedRuntimeInfo = null;
+    // Mode is part of persistence metadata, so invalidate cached handle.
+    this.persistence = null;
     approval?.complete();
   }
 
@@ -4873,7 +4878,7 @@ class ClaudeAgentSession implements AgentSession {
       ...sdkProviderOptions
     } = this.config.providerOptions;
     const providerOptions = applyClaudeToolPolicy(sdkProviderOptions, this.config.toolPolicy);
-    const settingsOptions = await this.buildSettingsOptions(providerOptions);
+    const settingsOptions = await this.buildCliOptions(providerOptions);
     const sdkEnv = this.harnessEnvironment;
 
     const claudeBinary = await this.resolveBinary();
@@ -5041,16 +5046,20 @@ class ClaudeAgentSession implements AgentSession {
     };
   }
 
-  private async buildSettingsOptions(
+  private async buildCliOptions(
     providerOptions: ClaudeProviderOptions,
-  ): Promise<Pick<ClaudeOptions, "settings" | "extraArgs"> | Record<string, never>> {
+  ): Promise<Pick<ClaudeOptions, "settings" | "extraArgs">> {
+    const extraArgs: Record<string, string | null> = {
+      ...providerOptions.extraArgs,
+      "replay-user-messages": null,
+    };
     const fastMode = this.resolveFastModeSetting();
     const ultracode = this.resolveUltracodeSetting();
     // Internal agents do daemon work such as naming a branch, so the user's and
     // project's hooks must not run for them.
     const disableAllHooks = this.config.internal === true;
     if (fastMode === null && ultracode === undefined && !disableAllHooks) {
-      return {};
+      return { extraArgs };
     }
     const updates = {
       ...(fastMode === null ? {} : { fastMode }),
@@ -5059,13 +5068,13 @@ class ClaudeAgentSession implements AgentSession {
     };
     // The SDK replaces extraArgs.settings with Options.settings, so a user's
     // `--settings` would be dropped whenever Paseo sets flag settings. Fold it in.
-    const { settings: extraArgsSettings, ...extraArgs } = providerOptions.extraArgs ?? {};
+    const { settings: extraArgsSettings, ...remainingArgs } = extraArgs;
     if (typeof extraArgsSettings !== "string") {
-      return { settings: mergeClaudeSettings(providerOptions.settings, updates) };
+      return { extraArgs, settings: mergeClaudeSettings(providerOptions.settings, updates) };
     }
     const cliSettings = await readClaudeCliSettings(extraArgsSettings, this.config.cwd);
     return {
-      extraArgs,
+      extraArgs: remainingArgs,
       settings: { ...cliSettings, ...providerOptions.settings, ...updates },
     };
   }
@@ -5653,6 +5662,16 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private async routeSdkMessageFromPump(message: SDKMessage): Promise<void> {
+    // Paseo publishes the prompts it submits. The replay stream supplies the prompt
+    // of a turn submitted by a Claude Code plugin.
+    if (
+      message.type === "user" &&
+      "isReplay" in message &&
+      message.isReplay &&
+      toObjectRecord(toObjectRecord(message)?.origin)?.kind !== "plugin"
+    ) {
+      return;
+    }
     this.observeRateLimitUsage(message);
     await this.routeSdkMessage(message);
   }
@@ -5727,6 +5746,31 @@ class ClaudeAgentSession implements AgentSession {
     this.dispatchEvents(events);
   }
 
+  // Claude reports the reason before the result. A retry can still recover.
+  private trackTurnError(
+    message: SDKMessage,
+    turnId: string | null,
+    events: AgentStreamEvent[],
+  ): void {
+    if (message.type === "result") {
+      const pending = this.pendingErrorCode;
+      this.pendingErrorCode = undefined;
+      const failure = events.find((event) => event.type === "turn_failed");
+      if (failure && pending && pending.turnId === turnId) failure.code ??= pending.code;
+    } else if (
+      turnId &&
+      message.type === "rate_limit_event" &&
+      message.rate_limit_info.status === "rejected"
+    ) {
+      this.pendingErrorCode = { turnId, code: "rate_limit" };
+    } else if (message.type === "assistant" || message.type === "user") {
+      this.pendingErrorCode =
+        turnId && message.type === "assistant" && message.error
+          ? { turnId, code: message.error }
+          : undefined;
+    }
+  }
+
   private async buildPumpedMessageEvents(
     message: SDKMessage,
     messageIdHint: string | null,
@@ -5761,6 +5805,7 @@ class ClaudeAgentSession implements AgentSession {
           );
 
     if (!readClaudeParentToolUseId(message)) {
+      this.trackTurnError(message, turnId, messageEvents);
       if (message.type === "assistant" && message.error) {
         this.withheldErrorReply.push(...assistantTimelineEvents.map((event) => event.item));
         return messageEvents;
@@ -6622,8 +6667,14 @@ class ClaudeAgentSession implements AgentSession {
   private observePermissionMode(mode: PermissionMode): boolean {
     const changed = this.currentMode !== mode;
     this.currentMode = mode;
+    this.config.modeId = mode;
     if (mode !== "plan") {
       this.planResumeMode = mode;
+    }
+    if (changed) {
+      this.cachedRuntimeInfo = null;
+      // Mode is part of persistence metadata, so invalidate cached handle.
+      this.persistence = null;
     }
     return changed;
   }
@@ -8555,7 +8606,8 @@ function applyClaudeSessionEntryToAccumulator(
     acc.aiTitle = normalizeClaudeSessionTitle(entry.aiTitle);
     return;
   }
-  if (entry.type === "user" && entry.message) {
+  // Claude writes notifications as user messages. Check the origin so quoted XML stays visible.
+  if (entry.type === "user" && toObjectRecord(entry.origin)?.kind !== "task-notification") {
     const text = extractClaudeUserText(entry.message);
     if (text) {
       acc.firstPromptTitle ??= text;

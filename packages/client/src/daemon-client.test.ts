@@ -6,6 +6,7 @@ import {
   DaemonClient,
   DaemonConnectionError,
   DaemonHelloRejectedError,
+  ProjectRemoveBlockedError,
   getDaemonAuthFailureReason,
   getDaemonHelloRejection,
   normalizeHelloRejection,
@@ -5669,6 +5670,98 @@ test("sends project.remove.request", async () => {
   await expect(removePromise).resolves.toEqual({ removedWorkspaceIds: ["ws-main"] });
 });
 
+test("sends force on project.remove.request and throws ProjectRemoveBlockedError when blocked", async () => {
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const blockedPromise = client.removeProject("remote:github.com/acme/app", {
+    force: false,
+    requestId: "req-remove-blocked",
+  });
+
+  expect(parseSentFrame(mock.sent[0])).toEqual({
+    type: "project.remove.request",
+    requestId: "req-remove-blocked",
+    projectId: "remote:github.com/acme/app",
+  });
+
+  const blockedEntries = [
+    {
+      workspaceId: "ws-dirty",
+      warnings: [
+        {
+          code: "worktree.uncommitted_changes",
+          params: { files: 1, additions: 2, deletions: 0 },
+          message: "1 file has uncommitted changes that will be deleted.",
+        },
+      ],
+    },
+  ];
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "project.remove.response",
+      payload: {
+        requestId: "req-remove-blocked",
+        projectId: "remote:github.com/acme/app",
+        accepted: false,
+        removedWorkspaceIds: [],
+        error: "1 file has uncommitted changes that will be deleted.",
+        blocked: blockedEntries,
+      },
+    }),
+  );
+
+  await expect(blockedPromise).rejects.toSatisfy((error: unknown) => {
+    expect(error).toBeInstanceOf(ProjectRemoveBlockedError);
+    const blockedError = error as ProjectRemoveBlockedError;
+    expect(blockedError.message).toBe("1 file has uncommitted changes that will be deleted.");
+    expect(blockedError.projectId).toBe("remote:github.com/acme/app");
+    expect(blockedError.blocked).toEqual(blockedEntries);
+    expect(blockedError.removedWorkspaceIds).toEqual([]);
+    return true;
+  });
+
+  const forcedPromise = client.removeProject("remote:github.com/acme/app", {
+    force: true,
+    requestId: "req-remove-forced",
+  });
+
+  expect(parseSentFrame(mock.sent[1])).toEqual({
+    type: "project.remove.request",
+    requestId: "req-remove-forced",
+    projectId: "remote:github.com/acme/app",
+    force: true,
+  });
+
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "project.remove.response",
+      payload: {
+        requestId: "req-remove-forced",
+        projectId: "remote:github.com/acme/app",
+        accepted: true,
+        removedWorkspaceIds: ["ws-dirty"],
+        error: null,
+      },
+    }),
+  );
+
+  await expect(forcedPromise).resolves.toEqual({ removedWorkspaceIds: ["ws-dirty"] });
+});
+
 test("sends worktree base-ref fields in create_paseo_worktree_request", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();
@@ -6103,6 +6196,38 @@ test("closing a client while subscription releases are in flight reports only th
   expect(statuses).toEqual(["disposed"]);
   expect(client.lastError).toBeNull();
   expect(transportsCreated).toBe(1);
+});
+
+test("transitions out of connected synchronously when close() starts", async () => {
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+  expect(client.isConnected).toBe(true);
+
+  const closePromise = client.close();
+
+  // Synchronously — before awaiting close() — connectionState must no longer report "connected"
+  // while the transport is already disposed.
+  expect(client.isConnected).toBe(false);
+  expect(client.getConnectionState()).toEqual({ status: "disposed" });
+
+  const observed: string[] = [];
+  client.subscribeConnectionStatus((state) => observed.push(state.status));
+  expect(observed).toEqual(["disposed"]);
+
+  await closePromise;
 });
 
 test("subscribes to checkout diff updates via RPC handshake", async () => {

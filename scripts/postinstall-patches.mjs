@@ -109,6 +109,10 @@ const patchedPackages = [
   // https://github.com/software-mansion/react-native-gesture-handler/pull/4265 (2.33.0), so a
   // mouse click reaches Tap and LongPress. Remove the RNGestureHandlerRootView, Extensions and
   // LongPressGestureHandler hunks at >= 2.33.0.
+  // Android touch handoff: when the root starts intercepting, cancel the views that received the
+  // touch through Android's own dispatch, also when interception starts on UP or a system CANCEL,
+  // so text never long-presses behind an opened drawer. Covered by InterceptedTouchCancelTest.
+  // No upstream fix.
   {
     nodeModulesPath: "node_modules/react-native-gesture-handler",
     patchPrefix: "react-native-gesture-handler+",

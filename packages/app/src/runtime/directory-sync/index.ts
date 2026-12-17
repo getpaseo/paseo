@@ -584,7 +584,13 @@ export class DirectorySync {
       if (!useSessionStore.getState().sessions[this.serverId]) return;
       this.flushPendingWorkspaceDeltas();
       this.agents.commitCached(cached.agents);
-      this.workspaces.commitCached(cached);
+      const hasWorkspaceSnapshot =
+        cached.workspaces.size > 0 ||
+        cached.projects.size > 0 ||
+        (cached.checkpoint?.workspaces !== undefined && cached.checkpoint?.projects !== undefined);
+      if (hasWorkspaceSnapshot) {
+        this.workspaces.commitCached(cached);
+      }
       if (this.revision === revision) this.cursors = cached.checkpoint ?? {};
       this.cacheAccepted = true;
     })().finally(() => useSessionStore.getState().markCachedDirectoryRestored(this.serverId));
