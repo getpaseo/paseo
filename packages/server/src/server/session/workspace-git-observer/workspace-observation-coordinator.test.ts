@@ -1,7 +1,10 @@
 import { resolve } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { WorkspaceDescriptorPayload } from "../../messages.js";
-import type { WorkspaceObservationStatusSnapshot } from "../../workspace-directory.js";
+import type {
+  WorkspaceObservationStatusSnapshot,
+  WorkspaceObservationTarget,
+} from "../../workspace-directory.js";
 import { createWorkspaceGitObserverService } from "./workspace-git-observer-service.js";
 import {
   createWorkspaceObservationCoordinator,
@@ -47,6 +50,7 @@ function makeDescriptor(
 
 function createHarness(options?: {
   descriptors?: WorkspaceDescriptorPayload[];
+  targets?: WorkspaceObservationTarget[];
   statusByWorkspaceId?: Map<string, WorkspaceObservationStatusSnapshot>;
   focusedAgentIds?: string[];
   resolveStoredAgentTarget?: (agentId: string) => Promise<WorkspaceTargetRef | null>;
@@ -87,7 +91,7 @@ function createHarness(options?: {
     hasWorkspaceSubscriptions: () => options?.hasWorkspaceSubscriptions ?? true,
     wantsCheckoutStatusUpdates: () => options?.wantsCheckoutStatusUpdates ?? false,
     listSubscriptionDescriptors: () => descriptors,
-    listObservationTargets: async () => [],
+    listObservationTargets: async () => options?.targets ?? [],
     listObservationStatusByWorkspaceId: async () => {
       statusCalls += 1;
       return statusByWorkspaceId;
@@ -260,6 +264,56 @@ describe("createWorkspaceObservationCoordinator", () => {
 
       await vi.advanceTimersByTimeAsync(5_010);
       expect(h.unsubscribed).toEqual([cwd]);
+    } finally {
+      h.coordinator.dispose();
+    }
+  });
+
+  test("lets authoritative persisted pin and background flags override stale subscription descriptors", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW_MS);
+
+    const pinnedCwd = resolve("/repo/pinned-stale-sub");
+    const bgCwd = resolve("/repo/bg-stale-sub");
+    const h = createHarness({
+      wantsCheckoutStatusUpdates: true,
+      descriptors: [
+        makeDescriptor("ws-pinned", pinnedCwd, {
+          pinnedAt: null,
+          background: false,
+          updatedAt: isoAt(NOW_MS - 3 * DAY_MS),
+        }),
+        makeDescriptor("ws-bg", bgCwd, {
+          pinnedAt: null,
+          background: false,
+          updatedAt: isoAt(NOW_MS - HOUR_MS),
+        }),
+      ],
+      targets: [
+        {
+          id: "ws-pinned",
+          workspaceDirectory: pinnedCwd,
+          workspaceKind: "local_checkout",
+          background: false,
+          pinnedAt: isoAt(NOW_MS - HOUR_MS),
+          createdAt: isoAt(NOW_MS - 3 * DAY_MS),
+          updatedAt: isoAt(NOW_MS - 3 * DAY_MS),
+        },
+        {
+          id: "ws-bg",
+          workspaceDirectory: bgCwd,
+          workspaceKind: "local_checkout",
+          background: true,
+          pinnedAt: null,
+          createdAt: isoAt(NOW_MS - HOUR_MS),
+          updatedAt: isoAt(NOW_MS - HOUR_MS),
+        },
+      ],
+    });
+
+    try {
+      await h.coordinator.reconcileNow();
+      expect(h.registered).toEqual([pinnedCwd]);
     } finally {
       h.coordinator.dispose();
     }

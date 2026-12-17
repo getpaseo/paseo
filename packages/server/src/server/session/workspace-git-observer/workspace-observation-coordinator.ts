@@ -546,12 +546,10 @@ function mergePersistedTarget(
   if (!existing.createdAt) {
     existing.createdAt = target.createdAt;
   }
-  if (existing.pinnedAt === undefined) {
-    existing.pinnedAt = target.pinnedAt;
-  }
-  if (existing.background === undefined) {
-    existing.background = target.background;
-  }
+  // Persisted registry records are authoritative for pin/background mutations
+  // before a subscription's last-emitted descriptor catches up.
+  existing.pinnedAt = target.pinnedAt;
+  existing.background = target.background;
 }
 
 function mergeCandidateStatus(
