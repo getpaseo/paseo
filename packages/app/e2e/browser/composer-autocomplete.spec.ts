@@ -771,7 +771,7 @@ test.describe("Composer autocomplete", () => {
       await expect(option).toBeVisible({ timeout: 30_000 });
 
       await typeInComposerAndClickBeforeRender(page, {
-        edit: { text: "/tdd suffix", inserted: "d suffix", caret: 4 },
+        edit: { text: "/tdd suffix", caret: 4 },
         click: option,
       });
 

@@ -81,31 +81,125 @@ declare global {
   interface Window {
     __readComposerText?: (element: Element | null | undefined) => string | null;
     __readComposerSelection?: (element: Element | null | undefined) => ComposerSelection | null;
+    __selectComposerRange?: (element: Element, selection: ComposerSelection) => void;
+    __typeInComposer?: (element: Element, edit: ComposerTypedEdit) => void;
   }
 }
 
 /**
- * Installs the composer reads every helper uses: `window.__readComposerText(element)` and
- * `window.__readComposerSelection(element)`. They are the one place that knows how the editor
- * stores its text and selection. Code that runs inside the browser, such as a frame recorder or a
- * read in the same task as an action, calls them directly. Install them after the page has loaded
- * and before that code runs.
+ * Installs the composer access every helper uses: `window.__readComposerText(element)`,
+ * `window.__readComposerSelection(element)`, `window.__selectComposerRange(element, selection)` and
+ * `window.__typeInComposer(element, edit)`. They are the one place that knows how the editor lays
+ * out its text and selection: one paragraph per line, text offsets counting each line break as
+ * one. Code that runs inside the browser, such as a frame recorder or a read in the same task as
+ * an action, calls them directly. Install them after the page has loaded and before that code
+ * runs.
  */
 export async function exposeComposerToPage(page: Page): Promise<void> {
   await page.evaluate(() => {
-    window.__readComposerText = (element) =>
-      element instanceof HTMLTextAreaElement ? element.value : null;
-    window.__readComposerSelection = (element) =>
-      element instanceof HTMLTextAreaElement
-        ? { start: element.selectionStart, end: element.selectionEnd }
+    const editorOf = (element: Element | null | undefined): HTMLElement | null =>
+      element instanceof HTMLElement && element.matches("[data-prompt-editor]") ? element : null;
+    const linesOf = (editor: HTMLElement) => Array.from(editor.children);
+    const offsetOf = (editor: HTMLElement, node: Node, offset: number): number => {
+      const lines = linesOf(editor);
+      if (node === editor) {
+        return (
+          lines
+            .slice(0, offset)
+            .reduce(
+              (total, line, index) => total + (index > 0 ? 1 : 0) + (line.textContent ?? "").length,
+              0,
+            ) + (offset > 0 && offset < lines.length ? 1 : 0)
+        );
+      }
+      const lineIndex = lines.findIndex((line) => line.contains(node));
+      const line = lines[lineIndex];
+      if (!line) return 0;
+      const before = document.createRange();
+      before.setStart(line, 0);
+      before.setEnd(node, offset);
+      return (
+        lines
+          .slice(0, lineIndex)
+          .reduce((total, previous) => total + (previous.textContent ?? "").length + 1, 0) +
+        before.toString().length
+      );
+    };
+    const pointAt = (editor: HTMLElement, offset: number): [Node, number] => {
+      let remaining = offset;
+      const lines = linesOf(editor);
+      for (const line of lines) {
+        const length = (line.textContent ?? "").length;
+        if (remaining <= length) {
+          const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+          for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+            const textLength = (text.textContent ?? "").length;
+            if (remaining <= textLength) return [text, remaining];
+            remaining -= textLength;
+          }
+          return [line, 0];
+        }
+        remaining -= length + 1;
+      }
+      const last = lines.at(-1) ?? editor;
+      return [last, last.childNodes.length];
+    };
+    // The editor reads a moved selection on the browser's next selection event. Announcing it now
+    // makes the editor, and the app, see the edit in the same task.
+    const announceSelection = () => document.dispatchEvent(new Event("selectionchange"));
+    const select = (editor: HTMLElement, selection: { start: number; end: number }) => {
+      const [anchorNode, anchorOffset] = pointAt(editor, selection.start);
+      const [focusNode, focusOffset] = pointAt(editor, selection.end);
+      document.getSelection()?.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+      announceSelection();
+    };
+
+    window.__readComposerText = (element) => {
+      const editor = editorOf(element);
+      return editor
+        ? linesOf(editor)
+            .map((line) => line.textContent ?? "")
+            .join("\n")
         : null;
+    };
+    window.__readComposerSelection = (element) => {
+      const editor = editorOf(element);
+      const selection = document.getSelection();
+      if (!editor || !selection?.anchorNode || !selection.focusNode) return null;
+      if (!editor.contains(selection.anchorNode) || !editor.contains(selection.focusNode))
+        return null;
+      const anchor = offsetOf(editor, selection.anchorNode, selection.anchorOffset);
+      const focus = offsetOf(editor, selection.focusNode, selection.focusOffset);
+      return { start: Math.min(anchor, focus), end: Math.max(anchor, focus) };
+    };
+    window.__selectComposerRange = (element, selection) => {
+      const editor = editorOf(element);
+      if (!editor) throw new Error("The composer target is not a composer text box");
+      select(editor, selection);
+    };
+    window.__typeInComposer = (element, edit) => {
+      const editor = editorOf(element);
+      if (!editor) throw new Error("The composer target is not a composer text box");
+      editor.focus();
+      document.getSelection()?.selectAllChildren(editor);
+      if (edit.text.includes("\n")) {
+        // Lines arrive as paragraphs together with their text, so no line reads as an Enter press.
+        const escape = (line: string) =>
+          line.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        const paragraphs = edit.text.split("\n").map((line) => `<p>${escape(line) || "<br>"}</p>`);
+        document.execCommand("insertHTML", false, paragraphs.join(""));
+      } else {
+        document.execCommand("insertText", false, edit.text);
+      }
+      const caret = edit.caret ?? edit.text.length;
+      select(editor, { start: caret, end: caret });
+    };
   });
 }
 
-/** An edit applied as if typed: the resulting `text`, and what the browser reports as `inserted`. */
+/** An edit applied as if typed: the resulting `text`. */
 export interface ComposerTypedEdit {
   text: string;
-  inserted: string;
   /** Where the caret lands. Defaults to the end of the text. */
   caret?: number;
 }
@@ -120,26 +214,11 @@ export async function typeInComposerAndClickBeforeRender(
 ): Promise<void> {
   const composer = await resolveComposer(target).elementHandle();
   if (!composer) throw new Error("Composer input is not attached");
+  await exposeComposerToPage(click.page());
   try {
     await click.evaluate(
       (clicked, { input, edit: change }) => {
-        if (!(input instanceof HTMLTextAreaElement)) {
-          throw new Error("Composer input is not a textarea");
-        }
-        const valueSetter = Object.getOwnPropertyDescriptor(
-          HTMLTextAreaElement.prototype,
-          "value",
-        )?.set;
-        if (!valueSetter) throw new Error("Textarea value setter is unavailable");
-        valueSetter.call(input, change.text);
-        if (change.caret !== undefined) input.setSelectionRange(change.caret, change.caret);
-        input.dispatchEvent(
-          new InputEvent("input", {
-            bubbles: true,
-            data: change.inserted,
-            inputType: "insertText",
-          }),
-        );
+        window.__typeInComposer?.(input, change);
         if (!(clicked instanceof HTMLElement)) {
           throw new Error("Click target is not an HTML element");
         }
@@ -160,15 +239,10 @@ export async function typeInComposerAndPressBeforeRender(
   target: ComposerTarget,
   input: { text: string; key: string },
 ): Promise<void> {
-  await resolveComposer(target).evaluate(async (element, { text, key }) => {
-    if (!(element instanceof HTMLTextAreaElement)) {
-      throw new Error("Composer input is not a textarea");
-    }
-    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-    if (!setValue) throw new Error("Textarea value setter is unavailable");
-    setValue.call(element, text);
-    element.setSelectionRange(text.length, text.length);
-    element.dispatchEvent(new Event("input", { bubbles: true }));
+  const composer = resolveComposer(target);
+  await exposeComposerToPage(composer.page());
+  await composer.evaluate(async (element, { text, key }) => {
+    window.__typeInComposer?.(element, { text });
     await Promise.resolve();
     element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
     await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
@@ -177,19 +251,17 @@ export async function typeInComposerAndPressBeforeRender(
 
 /**
  * Move the caret to `offset` and press `key` in the same task, so the key arrives before the app
- * has seen the caret move.
+ * has rendered the caret move.
  */
 export async function moveComposerCaretAndPressBeforeRender(
   target: ComposerTarget,
   { offset, key }: { offset: number; key: string },
 ): Promise<void> {
-  await resolveComposer(target).evaluate(
+  const composer = resolveComposer(target);
+  await exposeComposerToPage(composer.page());
+  await composer.evaluate(
     (element, input) => {
-      if (!(element instanceof HTMLTextAreaElement)) {
-        throw new Error("Composer input is not a textarea");
-      }
-      element.setSelectionRange(input.offset, input.offset);
-      element.dispatchEvent(new Event("select", { bubbles: true }));
+      window.__selectComposerRange?.(element, { start: input.offset, end: input.offset });
       element.dispatchEvent(
         new KeyboardEvent("keydown", { key: input.key, bubbles: true, cancelable: true }),
       );
@@ -208,8 +280,7 @@ export async function expectComposerVisible(
 }
 
 export async function expectComposerDisabled(page: Page): Promise<void> {
-  // React Native TextInput with editable={false} renders as <textarea readonly> on web,
-  // not <textarea disabled>. Use not.toBeEditable() to match either form.
+  // A disabled composer is a read-only text box, which not.toBeEditable() reads.
   await expect(composerInput(page)).not.toBeEditable({ timeout: 10_000 });
 }
 
@@ -598,12 +669,9 @@ export async function selectComposerDraftRange(
   end: number,
 ): Promise<void> {
   await composerInput(page).focus();
+  await exposeComposerToPage(page);
   await composerInput(page).evaluate(
-    (element, selection) => {
-      const input = element as HTMLTextAreaElement;
-      input.setSelectionRange(selection.start, selection.end);
-      input.dispatchEvent(new Event("select", { bubbles: true }));
-    },
+    (element, selection) => window.__selectComposerRange?.(element, selection),
     { start, end },
   );
 }

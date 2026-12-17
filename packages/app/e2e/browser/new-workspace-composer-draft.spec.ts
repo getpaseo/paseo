@@ -115,7 +115,7 @@ test.describe("New workspace composer draft", () => {
       await expect(createButton).toBeEnabled({ timeout: 30_000 });
 
       await typeInComposerAndClickBeforeRender(composer, {
-        edit: { text: DRAFT, inserted: DRAFT },
+        edit: { text: DRAFT },
         click: createButton,
       });
 
