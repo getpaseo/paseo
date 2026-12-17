@@ -12438,7 +12438,9 @@ test("reconcileWorkspaceGitObservers live-watches only active workspaces and one
 
   const registerOrder: string[] = [];
   const oneShotOrder: string[] = [];
+  const workspaceRuntimeStore = createWorkspaceRuntimeStore();
   const session = createSessionForWorkspaceTests({
+    workspaceRuntimeStore,
     projectRegistry: {
       initialize: async () => {},
       existsOnDisk: async () => true,
@@ -12469,7 +12471,9 @@ test("reconcileWorkspaceGitObservers live-watches only active workspaces and one
       },
       getSnapshot: async (cwd) => {
         oneShotOrder.push(path.basename(cwd));
-        return createWorkspaceRuntimeSnapshot(cwd);
+        const snapshot = createWorkspaceRuntimeSnapshot(cwd);
+        workspaceRuntimeStore.set(snapshot);
+        return snapshot;
       },
     }),
   });

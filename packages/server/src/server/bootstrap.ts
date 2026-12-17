@@ -1189,7 +1189,7 @@ async function assemblePaseoDaemon({
     logger,
   });
   const runningAgentCwdById = new Map<string, string>();
-  agentManager.subscribe((event) => {
+  const unsubscribeRunningAgentInvalidation = agentManager.subscribe((event) => {
     if (event.type === "agent_removed") {
       const previousCwd = runningAgentCwdById.get(event.agentId);
       runningAgentCwdById.delete(event.agentId);
@@ -2427,6 +2427,8 @@ async function assemblePaseoDaemon({
       await mcpServer.stop().catch(() => undefined);
       await tunnelManager.closeAll().catch(() => undefined);
       unsubscribeObservedUsage();
+      unsubscribeRunningAgentInvalidation();
+      runningAgentCwdById.clear();
       await pluginRuntime.stopAllPlugins().catch(() => undefined);
       await agentProviderRuntime.shutdown().catch(() => undefined);
       await listeners.stop();
@@ -2459,6 +2461,8 @@ async function assemblePaseoDaemon({
       // they serve has been closed, further down.
       unsubscribePluginProviders();
       unsubscribeObservedUsage();
+      unsubscribeRunningAgentInvalidation();
+      runningAgentCwdById.clear();
       unsubscribeServiceTunnelStatus();
       // Stop outside apps before agents close, so no tool call starts work mid-shutdown.
       await mcpServer
