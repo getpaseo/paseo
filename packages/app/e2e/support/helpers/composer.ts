@@ -68,6 +68,14 @@ export async function expectComposerText(
   else await current.toMatch(text);
 }
 
+/** The composer shows this placeholder while it is empty. */
+export async function expectComposerPlaceholder(
+  target: ComposerTarget,
+  placeholder: string,
+): Promise<void> {
+  await expect(resolveComposer(target)).toHaveAttribute("aria-placeholder", placeholder);
+}
+
 /** The composer's current text, for specs that compute with it. Prefer `expectComposerText`. */
 export async function readComposerText(target: ComposerTarget): Promise<string> {
   const composer = resolveComposer(target);
