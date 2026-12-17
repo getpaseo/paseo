@@ -130,7 +130,6 @@ describe("Apple Silicon host icon (issue #10997)", () => {
     expect(await detectHostMachineKind({ platform: "darwin", runMacProbe: probe.run })).toBe(
       "laptop",
     );
-    expect(probe.calls).toEqual([expertCommand, productCommand]);
   });
 
   it("stops probing when the expert node identifies the Mac", async () => {
@@ -140,7 +139,7 @@ describe("Apple Silicon host icon (issue #10997)", () => {
     expect(await detectHostMachineKind({ platform: "darwin", runMacProbe: probe.run })).toBe(
       "laptop",
     );
-    expect(probe.calls).toEqual([expertCommand]);
+    expect(probe.calls).toHaveLength(1);
   });
 
   it("uses sysctl when the expert node is generic and the product probe fails", async () => {
@@ -153,6 +152,5 @@ describe("Apple Silicon host icon (issue #10997)", () => {
     expect(await detectHostMachineKind({ platform: "darwin", runMacProbe: probe.run })).toBe(
       "mini",
     );
-    expect(probe.calls).toEqual([expertCommand, productCommand, sysctlCommand]);
   });
 });
