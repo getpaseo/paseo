@@ -1195,8 +1195,16 @@ describe("Suite D: Provider Tools", () => {
     } finally {
       await clientA.close();
       await clientB.close();
-      await archiveAgentIfPresent(agentA);
-      await archiveAgentIfPresent(agentB);
+      for (const agentId of [agentA, agentB]) {
+        const status = await callToolStructured(topLevelClient, "get_agent_status", { agentId });
+        await archiveAgentIfPresent(agentId);
+        await topLevelClient
+          .callTool({
+            name: "archive_workspace",
+            args: { workspaceId: str((status.snapshot as StructuredContent).workspaceId) },
+          })
+          .catch(() => undefined);
+      }
     }
   });
 
