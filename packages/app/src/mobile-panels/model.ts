@@ -54,10 +54,19 @@ function settleMobilePanelAtPosition(
   };
 }
 
+export function isMobilePanelGestureCurrent(
+  state: MobilePanelMotionState,
+  startedRevision: number,
+): boolean {
+  "worklet";
+  return state.revision === startedRevision && state.gesture?.startedRevision === startedRevision;
+}
+
 export type MobilePanelEvent =
   | { type: "command"; selection: MobilePanelSelection }
   | { type: "viewport.snap"; target: MobilePanelView; revision: number }
   | { type: "gesture.begin"; origin: MobilePanelView }
+  | { type: "gesture.cancel"; startedRevision?: number; immediate?: boolean }
   | {
       type: "gesture.finish";
       startedRevision: number;
@@ -115,6 +124,33 @@ function transitionMobilePanelCommand(
   };
 }
 
+function transitionMobilePanelGestureCancel(
+  state: MobilePanelMotionState,
+  event: Extract<MobilePanelEvent, { type: "gesture.cancel" }>,
+): MobilePanelTransition {
+  "worklet";
+  if (!state.gesture) {
+    return { state };
+  }
+  if (
+    event.startedRevision !== undefined &&
+    !isMobilePanelGestureCurrent(state, event.startedRevision)
+  ) {
+    return { state };
+  }
+  const currentTarget = state.target;
+  const nextState: MobilePanelMotionState = {
+    ...state,
+    gesture: null,
+    motionTarget: currentTarget,
+  };
+  // Resigning active snaps straight to the anchor so the iOS app-switcher snapshot never shows a
+  // partially open overlay; in-app cancellations (onFinalize without onEnd) animate back smoothly.
+  return event.immediate
+    ? { snapTarget: currentTarget, state: nextState }
+    : { animationTarget: currentTarget, state: nextState };
+}
+
 export function transitionMobilePanel(
   state: MobilePanelMotionState,
   event: MobilePanelEvent,
@@ -158,6 +194,10 @@ export function transitionMobilePanel(
     };
   }
 
+  if (event.type === "gesture.cancel") {
+    return transitionMobilePanelGestureCancel(state, event);
+  }
+
   if (event.type === "gesture.finish") {
     const ownsCurrentRevision = state.gesture?.startedRevision === state.revision;
     const ownsFinish = state.gesture?.startedRevision === event.startedRevision;
@@ -190,14 +230,6 @@ export function canBeginMobilePanelGesture(
   const isMotionSettled = state.motionTarget === origin && state.settledTarget === origin;
   const isAtOrigin = Math.abs(position - getMobilePanelAnchor(origin)) <= 0.002;
   return !state.gesture && isCanonical && isMotionSettled && isAtOrigin;
-}
-
-export function isMobilePanelGestureCurrent(
-  state: MobilePanelMotionState,
-  startedRevision: number,
-): boolean {
-  "worklet";
-  return state.revision === startedRevision && state.gesture?.startedRevision === startedRevision;
 }
 
 export function isMobilePanelActive(

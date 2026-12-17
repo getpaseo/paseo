@@ -13,6 +13,25 @@ export interface MobilePanelOpenEdge {
   windowWidth: number;
 }
 
+export interface MobilePanelBottomInset {
+  startY: number;
+  windowHeight: number;
+  bottomInset: number;
+}
+
+/**
+ * Returns true when a touch starts inside the bottom safe-area strip (e.g. the iOS home indicator),
+ * where horizontal swipes belong to the OS app switcher rather than opening a drawer.
+ */
+export function isTouchInBottomSafeArea(input: MobilePanelBottomInset): boolean {
+  "worklet";
+  return (
+    input.bottomInset > 0 &&
+    input.windowHeight > 0 &&
+    input.startY >= input.windowHeight - input.bottomInset
+  );
+}
+
 function startsAtOpenEdge(edge: MobilePanelOpenEdge, direction: MobilePanelGestureDirection) {
   "worklet";
   return direction === 1

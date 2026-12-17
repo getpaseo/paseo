@@ -400,3 +400,57 @@ it("snaps an active mid-swipe gesture or in-flight overlay immediately on viewpo
   expect(snappedClosed.state.motionTarget).toBe("agent");
   expect(snappedClosed.state.gesture).toBeNull();
 });
+
+it("cancels an active gesture via snap on resign-active or animated cancel on finalize", () => {
+  const initial = createMobilePanelMotionState({ target: "agent", revision: 2 });
+  // No-op when idle.
+  const idleCancel = transitionMobilePanel(initial, { type: "gesture.cancel", immediate: true });
+  expect(idleCancel.state).toBe(initial);
+  expect(idleCancel.snapTarget).toBeUndefined();
+
+  // Mid-drag from settled center: immediate cancel (AppState) snaps straight to center.
+  const dragging = transitionMobilePanel(initial, {
+    type: "gesture.begin",
+    origin: "agent",
+  }).state;
+  expect(dragging.gesture).toEqual({ startedRevision: 2 });
+
+  const snapped = transitionMobilePanel(dragging, { type: "gesture.cancel", immediate: true });
+  expect(snapped.snapTarget).toBe("agent");
+  expect(snapped.animationTarget).toBeUndefined();
+  expect(snapped.state.gesture).toBeNull();
+  expect(snapped.state.motionTarget).toBe("agent");
+  expect(snapped.state.target).toBe("agent");
+  expect(canBeginMobilePanelGesture(snapped.state, "agent", 0)).toBe(true);
+
+  // In-app finalize cancel: stale revision is ignored; matching revision animates back smoothly.
+  const staleCancel = transitionMobilePanel(dragging, {
+    type: "gesture.cancel",
+    startedRevision: 1,
+  });
+  expect(staleCancel.state).toBe(dragging);
+
+  const animatedCancel = transitionMobilePanel(dragging, {
+    type: "gesture.cancel",
+    startedRevision: 2,
+  });
+  expect(animatedCancel.animationTarget).toBe("agent");
+  expect(animatedCancel.snapTarget).toBeUndefined();
+  expect(animatedCancel.state.gesture).toBeNull();
+  expect(animatedCancel.state.motionTarget).toBe("agent");
+
+  // Mid-drag from settled agent-list -> snaps back to agent-list and allows subsequent gestures.
+  const openSidebar = createMobilePanelMotionState({ target: "agent-list", revision: 3 });
+  const closingDrag = transitionMobilePanel(openSidebar, {
+    type: "gesture.begin",
+    origin: "agent-list",
+  }).state;
+  const cancelledClose = transitionMobilePanel(closingDrag, {
+    type: "gesture.cancel",
+    immediate: true,
+  });
+  expect(cancelledClose.snapTarget).toBe("agent-list");
+  expect(cancelledClose.state.gesture).toBeNull();
+  expect(cancelledClose.state.motionTarget).toBe("agent-list");
+  expect(canBeginMobilePanelGesture(cancelledClose.state, "agent-list", -1)).toBe(true);
+});
