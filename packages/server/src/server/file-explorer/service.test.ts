@@ -280,6 +280,54 @@ describe("file explorer service", () => {
     }
   });
 
+  it.each([
+    ["movie.mp4", "video/mp4"],
+    ["movie.m4v", "video/mp4"],
+    ["movie.webm", "video/webm"],
+    ["movie.mov", "video/quicktime"],
+    ["movie.mkv", "video/x-matroska"],
+    ["movie.ogv", "video/ogg"],
+  ])("reports %s as %s across file reads and downloads", async (name, mimeType) => {
+    const root = await createTempDir("paseo-file-video-");
+    try {
+      const bytes = Buffer.concat([
+        Buffer.from("000000186674797069736f6d", "hex"),
+        Buffer.alloc(300 * 1024, 0x61),
+      ]);
+      await writeFile(path.join(root, name), bytes);
+      const target = { root, relativePath: name };
+
+      expect(await getExplorerFileVersion(target)).toMatchObject({
+        status: "ready",
+        kind: "binary",
+        mimeType,
+      });
+      expect(await readExplorerFile(target)).toMatchObject({
+        kind: "binary",
+        mimeType,
+      });
+      expect(await readExplorerFileBytes(target)).toMatchObject({
+        kind: "binary",
+        mimeType,
+        bytes,
+      });
+      await streamExplorerFile(target, async (file) => {
+        expect(file.kind).toBe("binary");
+        expect(file.mimeType).toBe(mimeType);
+        const chunks: Uint8Array[] = [];
+        for await (const chunk of file.chunks) chunks.push(chunk);
+        expect(Buffer.concat(chunks)).toEqual(bytes);
+      });
+      expect(await getDownloadableFileInfo(target)).toMatchObject({
+        path: name,
+        mimeType,
+        size: bytes.byteLength,
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("classifies files with null bytes as binary", async () => {
     const root = await createTempDir("paseo-file-explorer-");
 

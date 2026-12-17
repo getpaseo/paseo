@@ -178,6 +178,25 @@ describe("classifyAssistantFileLink", () => {
     });
   });
 
+  it.each([
+    ["output/final.mp4", "/Users/test/project/output/final.mp4"],
+    ["output/final.webm", "/Users/test/project/output/final.webm"],
+  ])("classifies a relative video path %s as a direct file", (value, path) => {
+    expect(
+      classifyAssistantFileLink(value, {
+        workspaceRoot: "/Users/test/project",
+      }),
+    ).toEqual({
+      kind: "directFile",
+      target: {
+        raw: value,
+        path,
+        lineStart: undefined,
+        lineEnd: undefined,
+      },
+    });
+  });
+
   it("does not classify normal bare domains as file candidates", () => {
     expect(
       classifyAssistantFileLink("google.com", {
