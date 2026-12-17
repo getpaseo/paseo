@@ -1,5 +1,23 @@
-import { createRequire } from "node:module";
+import cp from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
 import vm from "node:vm";
+
+const WORKER_BUILTINS: ReadonlyMap<string, unknown> = new Map<string, unknown>([
+  ["node:child_process", cp],
+  ["node:fs", fs],
+  ["node:net", net],
+  ["node:path", path],
+]);
+
+function requireWorkerBuiltin(specifier: string): unknown {
+  const builtin = WORKER_BUILTINS.get(specifier);
+  if (builtin === undefined) {
+    throw new Error(`Unsupported process-launcher worker builtin: ${specifier}`);
+  }
+  return builtin;
+}
 
 /**
  * Single source of truth for the process-launcher helper worker.
@@ -291,9 +309,8 @@ process.on("message", (msg) => {
  * Executes `WORKER_SOURCE` directly so both launch paths share one implementation.
  */
 export function runProcessLauncherWorker(): void {
-  const workerRequire = createRequire(import.meta.url);
   const runWorker = vm.runInThisContext(`(function (require) {\n${WORKER_SOURCE}\n})`, {
     filename: "process-launcher-worker.cjs",
-  }) as (requireFn: NodeRequire) => void;
-  runWorker(workerRequire);
+  }) as (requireFn: (specifier: string) => unknown) => void;
+  runWorker(requireWorkerBuiltin);
 }
