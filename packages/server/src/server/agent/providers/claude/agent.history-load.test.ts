@@ -1047,6 +1047,44 @@ describe("ClaudeAgentSession persisted history load", () => {
     }
   });
 
+  test("names a queued prompt without source_uuid by its attachment uuid", async () => {
+    // Claude Code treats a queued prompt's source_uuid as optional. Reload agent compares
+    // prompts by id, so each prompt needs a stable one.
+    const entries = [
+      { type: "user", uuid: "u1", parentUuid: null, message: { content: "first" } },
+      { type: "assistant", uuid: "a1", parentUuid: "u1", message: { content: "working" } },
+      {
+        type: "attachment",
+        uuid: "attachment-1",
+        parentUuid: "a1",
+        attachment: {
+          type: "queued_command",
+          commandMode: "prompt",
+          prompt: "from a plugin",
+          isMeta: true,
+          origin: { kind: "plugin", name: "example" },
+        },
+      },
+      { type: "assistant", uuid: "a2", parentUuid: "attachment-1", message: { content: "answer" } },
+    ];
+    mkdirSync(path.dirname(transcriptPath()), { recursive: true });
+    writeFileSync(transcriptPath(), entries.map((entry) => JSON.stringify(entry)).join("\n"));
+
+    const session = await resume();
+    try {
+      const users = [];
+      for await (const event of session.streamHistory()) {
+        if (event.type === "timeline" && event.item.type === "user_message") users.push(event.item);
+      }
+      expect(users).toEqual([
+        { type: "user_message", text: "first", messageId: "u1" },
+        { type: "user_message", text: "from a plugin", messageId: "attachment-1" },
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
   test("loads readable history when the temporary directory is unavailable", async () => {
     const file = transcriptPath();
     const entry = { type: "assistant", message: { content: [{ type: "text", text: "saved" }] } };

@@ -98,13 +98,15 @@ export async function findSteeredMessageParent(
       }
       const record = entry as {
         type?: unknown;
+        uuid?: unknown;
         parentUuid?: unknown;
         attachment?: { type?: unknown; source_uuid?: unknown };
       };
       if (
         record.type === "attachment" &&
         record.attachment?.type === "queued_command" &&
-        record.attachment.source_uuid === messageId &&
+        // History names a queued prompt without source_uuid by the attachment's own uuid.
+        (record.attachment.source_uuid ?? record.uuid) === messageId &&
         typeof record.parentUuid === "string"
       ) {
         return record.parentUuid;
