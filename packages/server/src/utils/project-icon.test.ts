@@ -1,10 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-<<<<<<< HEAD
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, realpathSync, symlinkSync } from "fs";
-=======
 import { execFileSync } from "child_process";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, realpathSync } from "fs";
->>>>>>> 8e38b3f85 (fix(server): skip non-regular icon files and read VP8X WebP dimensions)
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, realpathSync, symlinkSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { DaemonStateGuard } from "../server/daemon-state-guard.js";
@@ -238,7 +234,9 @@ describe("findProjectIcon", () => {
 
   describe("monorepo package directories", () => {
     it("finds icon in packages/*/public directory", async () => {
-      mkdirSync(join(tempDir, "packages", "app", "public"), { recursive: true });
+      mkdirSync(join(tempDir, "packages", "app", "public"), {
+        recursive: true,
+      });
       writeFileSync(join(tempDir, "packages", "app", "public", "favicon.ico"), "icon");
 
       const result = await findProjectIcon(tempDir);
@@ -262,7 +260,9 @@ describe("findProjectIcon", () => {
     });
 
     it("finds icon in Phoenix app priv/static directory inside monorepo", async () => {
-      mkdirSync(join(tempDir, "apps", "api", "priv", "static"), { recursive: true });
+      mkdirSync(join(tempDir, "apps", "api", "priv", "static"), {
+        recursive: true,
+      });
       writeFileSync(join(tempDir, "apps", "api", "priv", "static", "favicon.ico"), "icon");
 
       const result = await findProjectIcon(tempDir);
@@ -271,7 +271,9 @@ describe("findProjectIcon", () => {
 
     it("prioritizes root priority dirs over monorepo dirs", async () => {
       mkdirSync(join(tempDir, "public"), { recursive: true });
-      mkdirSync(join(tempDir, "packages", "app", "public"), { recursive: true });
+      mkdirSync(join(tempDir, "packages", "app", "public"), {
+        recursive: true,
+      });
       writeFileSync(join(tempDir, "public", "favicon.ico"), "root icon");
       writeFileSync(join(tempDir, "packages", "app", "public", "favicon.ico"), "package icon");
 
@@ -280,7 +282,9 @@ describe("findProjectIcon", () => {
     });
 
     it("prioritizes monorepo dirs over root dir (non-priority)", async () => {
-      mkdirSync(join(tempDir, "packages", "app", "public"), { recursive: true });
+      mkdirSync(join(tempDir, "packages", "app", "public"), {
+        recursive: true,
+      });
       writeFileSync(join(tempDir, "logo.png"), "root icon");
       writeFileSync(join(tempDir, "packages", "app", "public", "favicon.ico"), "package icon");
 
