@@ -25,7 +25,7 @@ import {
   sendDraftToQueue,
   startRunningMockAgent,
   submitMessage,
-  exposeComposerTextToPage,
+  exposeComposerToPage,
 } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
@@ -167,7 +167,7 @@ async function submitMessageWithImage(page: Page, prompt: string): Promise<Locat
   await expectAttachmentPill(page, "composer-image-attachment-pill");
   const composer = page.getByRole("textbox", { name: "Message agent..." }).first();
   await composer.fill(prompt);
-  await exposeComposerTextToPage(page);
+  await exposeComposerToPage(page);
   await composer.press("Enter");
   const nextFrame = await composer.evaluate(
     (composerElement, submittedPrompt) =>

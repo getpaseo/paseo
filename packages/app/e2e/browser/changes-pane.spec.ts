@@ -21,7 +21,7 @@ import {
   openChangesTreePanel,
   waitForWorkspaceTabsVisible,
 } from "../support/helpers/workspace-tabs";
-import { visibleComposerLocator } from "../support/helpers/composer";
+import { expectOneVisibleComposer, visibleComposerLocator } from "../support/helpers/composer";
 
 interface DirtyWorkspace {
   id: string;
@@ -1071,7 +1071,7 @@ async function addTreeFileToChat(
   expectedTarget: string,
 ): Promise<void> {
   await createAgentTabFromMenu(page);
-  await expect(visibleComposerLocator(page)).toBeVisible();
+  await expectOneVisibleComposer(page);
   await openChangesTreePanel(page);
   const treeHeader = changesTree(page)
     .getByTestId(/^diff-tree-file-\d+$/)

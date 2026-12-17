@@ -405,6 +405,24 @@ describe("PromptEditor size", () => {
     await expect.poll(() => heightOf(mounted.editor())).toBe(2 * LINE_HEIGHT);
   });
 
+  it("holds a very long draft at the maximum height and shrinks back", async () => {
+    const mounted = mountEditor();
+    const draft = "Review the resulting change.\n".repeat(9_000);
+
+    mounted.handle().replaceText(draft);
+    await expect.poll(() => heightOf(mounted.editor())).toBe(MAX_HEIGHT);
+    await focusEditor(mounted);
+    mounted.handle().setSelection({ start: draft.length, end: draft.length });
+    await userEvent.keyboard("x");
+    await expect.poll(() => mounted.recorded.changes.at(-1)).toBe(draft + "x");
+    expect(heightOf(mounted.editor())).toBe(MAX_HEIGHT);
+    expect(mounted.recorded.lines.at(-1)).toBeGreaterThanOrEqual(MAX_HEIGHT / LINE_HEIGHT);
+
+    mounted.handle().replaceText("Short draft");
+    await expect.poll(() => heightOf(mounted.editor())).toBe(MIN_HEIGHT);
+    expect(mounted.recorded.lines.at(-1)).toBe(1);
+  });
+
   it("fills its container in fullscreen", async () => {
     const mounted = mountEditor(
       { fullscreen: true },

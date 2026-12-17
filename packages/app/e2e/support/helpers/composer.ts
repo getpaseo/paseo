@@ -33,7 +33,16 @@ export function composerLocator(page: Page): Locator {
  * mounted, so the first match in the page is not always on screen.
  */
 export function visibleComposerLocator(page: Page): Locator {
-  return page.getByRole("textbox", { name: "Message agent..." }).filter({ visible: true }).first();
+  return visibleComposers(page).first();
+}
+
+/** Exactly one agent composer is on screen. */
+export async function expectOneVisibleComposer(page: Page): Promise<void> {
+  await expect(visibleComposers(page)).toHaveCount(1);
+}
+
+function visibleComposers(page: Page): Locator {
+  return page.getByRole("textbox", { name: "Message agent..." }).filter({ visible: true });
 }
 
 /**
@@ -66,18 +75,24 @@ export async function readComposerText(target: ComposerTarget): Promise<string> 
 declare global {
   interface Window {
     __readComposerText?: (element: Element | null | undefined) => string | null;
+    __readComposerSelection?: (element: Element | null | undefined) => ComposerSelection | null;
   }
 }
 
 /**
- * Lets code running in the page read a composer's text with `window.__readComposerText(element)`.
- * Frame recorders run inside the browser and cannot call `readComposerText`. Install it after the
- * page has loaded and before the recorder starts.
+ * Lets code running in the page read a composer with `window.__readComposerText(element)` and
+ * `window.__readComposerSelection(element)`. Code that runs inside the browser, such as a frame
+ * recorder or a read in the same task as an action, cannot call `readComposerText`. Install it
+ * after the page has loaded and before that code runs.
  */
-export async function exposeComposerTextToPage(page: Page): Promise<void> {
+export async function exposeComposerToPage(page: Page): Promise<void> {
   await page.evaluate(() => {
     window.__readComposerText = (element) =>
       element instanceof HTMLTextAreaElement ? element.value : null;
+    window.__readComposerSelection = (element) =>
+      element instanceof HTMLTextAreaElement
+        ? { start: element.selectionStart, end: element.selectionEnd }
+        : null;
   });
 }
 

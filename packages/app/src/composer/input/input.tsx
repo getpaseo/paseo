@@ -497,13 +497,15 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
     onPasteFiles,
     onPasteImages,
   } = args;
-  const isMountedRef = useRef(true);
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-    };
-  }, []);
+  // Images are read asynchronously. A change to the composer's state or draft owner while they are
+  // read, or unmounting, starts a new generation and drops the pending result.
+  const pasteGenerationRef = useRef(0);
+  useEffect(
+    () => () => {
+      pasteGenerationRef.current += 1;
+    },
+    [disabled, isConnected, isDictating, isRealtimeVoiceForCurrentAgent, onAddImages],
+  );
 
   return useCallback(
     (paste: PromptPaste): string | null => {
@@ -531,9 +533,10 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
       }
       if (!isConnected || !onAddImages) return didPasteFiles ? null : paste.text;
 
+      const generation = pasteGenerationRef.current;
       void filesToImageAttachments(imageFiles)
         .then((pastedAttachments) => {
-          if (!isMountedRef.current || pastedAttachments.length === 0) return;
+          if (generation !== pasteGenerationRef.current || pastedAttachments.length === 0) return;
           onAddImages(pastedAttachments);
           return;
         })

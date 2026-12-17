@@ -5,7 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { gotoAppShell } from "./app";
 import {
   attachComposerTestImage,
-  expectComposerDraftSelection,
+  exposeComposerToPage,
   expectComposerText,
   openImageLightbox,
 } from "./composer";
@@ -535,16 +535,18 @@ export default function contribute(client) {
         }),
       expectOverlappingFocusesKeepTheLatestSelection: () =>
         test.step("two overlapping focus() calls leave the later selection", async () => {
-          await page.evaluate(async () => {
+          await exposeComposerToPage(page);
+          // Read in the same task the promises settle in, so a selection applied a frame later
+          // fails the check.
+          const selection = await page.evaluate(async () => {
             const composer = (globalThis as HeldComposerGlobal).heldComposer!;
             await Promise.all([
               composer.focus({ selection: { start: 0, end: 1 } }),
               composer.focus({ selection: { start: 2, end: 4 } }),
             ]);
+            return window.__readComposerSelection?.(document.activeElement) ?? null;
           });
-          const input = prompt(page).filter({ visible: true });
-          await expect(input).toBeFocused();
-          await expectComposerDraftSelection(input, 2, 4);
+          expect(selection).toEqual({ start: 2, end: 4 });
         }),
       expectHeldComposerReadyToType: () =>
         test.step("nothing covers the composer and the cursor is in it", async () => {

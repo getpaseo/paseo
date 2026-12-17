@@ -7,7 +7,7 @@ import {
   expectComposerVisible,
   submitMessage,
   expectComposerText,
-  exposeComposerTextToPage,
+  exposeComposerToPage,
 } from "../support/helpers/composer";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { seedWorkspace } from "../support/helpers/seed-client";
@@ -107,7 +107,7 @@ const test = baseTest.extend<{ streamingAgent: MockAgentWorkspace }>({
 });
 
 async function recordTurnFrames(page: Page, prompt: string): Promise<void> {
-  await exposeComposerTextToPage(page);
+  await exposeComposerToPage(page);
   await page.evaluate((promptText) => {
     const state = { active: true, frames: [] as TurnFrame[] };
     const emptyElement = (): ElementFrame => ({
