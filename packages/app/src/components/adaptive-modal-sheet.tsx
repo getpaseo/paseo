@@ -733,9 +733,19 @@ function CompactSheetBody({
   );
 }
 
-function getCompactSheetKeyboardBehavior(snapPoints: readonly string[]) {
-  // With one snap point, extending cannot lift the sheet above the Android keyboard.
-  return Platform.OS === "android" && snapPoints.length === 1 ? "interactive" : "extend";
+const MAX_LIFTABLE_SNAP_PERCENT = 50;
+
+// A single short snap point cannot extend above the Android keyboard, so lift the sheet by the
+// keyboard inset instead. Tall sheets would reach the window top and put the handle under the
+// status bar, so they keep `extend`.
+export function getCompactSheetKeyboardBehavior(
+  snapPoints: readonly string[],
+  platform: string = Platform.OS,
+) {
+  if (platform !== "android" || snapPoints.length !== 1) return "extend";
+  const percent = /^(\d+(?:\.\d+)?)%$/.exec(snapPoints[0] ?? "");
+  const isShort = percent !== null && Number(percent[1]) <= MAX_LIFTABLE_SNAP_PERCENT;
+  return isShort ? "interactive" : "extend";
 }
 
 export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {

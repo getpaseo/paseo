@@ -175,3 +175,16 @@ navigation bar height in pixels):
 ```sh
 node packages/app/e2e/mobile/modal-sheet/assert-sheet-footer-keyboard.mjs /path/to/recording.mp4 4 96
 ```
+
+## Add custom model keyboard lift
+
+`custom-model-keyboard.android.sh` checks that the **Add custom model** sheet (one short snap
+point) lifts above the Android keyboard, keeps Model ID, Add, and Cancel reachable, and returns to
+its resting bounds after the keyboard closes. Open Claude's provider details on a connected device
+first, launch the app with `agent-device --no-test-ime` so the soft keyboard is visible, and have
+`jq` installed. Like the other journeys here, it stays outside the default suite.
+
+```sh
+ANDROID_SERIAL=emulator-5554 \
+  packages/app/e2e/mobile/modal-sheet/custom-model-keyboard.android.sh
+```
