@@ -1,21 +1,53 @@
-import { mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import type { FileVersion } from "@getpaseo/protocol/messages";
 import { afterEach, describe, expect, test } from "vitest";
 import { isPlatform } from "../../test-utils/platform.js";
 import { FileObserver, type FileObserverDependencies } from "./observer.js";
+import { getExplorerFileVersion } from "./service.js";
+
+interface FileVersionInput {
+  cwd: string;
+  path: string;
+}
+type DirectoryIdentityRead = { status: "absent" } | { status: "present"; id: string };
+
+interface WatcherRecord {
+  onChange: (filename: string | null) => void;
+  onError: () => void;
+  closed: boolean;
+}
 
 class ObservationControls implements FileObserverDependencies {
   watches = 0;
   closes = 0;
-  private change: ((filename: string | null) => void) | null = null;
+  throwNextWatch = false;
+  readonly watcherRecords: WatcherRecord[] = [];
+  intervalActive = false;
+  getFileVersion?: (input: FileVersionInput) => Promise<FileVersion>;
+  readDirectoryIdentity?: (directory: string) => Promise<DirectoryIdentityRead>;
   private timeout: (() => void | Promise<void>) | null = null;
   private interval: (() => void | Promise<void>) | null = null;
 
-  watchDirectory(_directory: string, onChange: (filename: string | null) => void) {
+  watchDirectory(
+    _directory: string,
+    onChange: (filename: string | null) => void,
+    onError: () => void,
+  ) {
+    if (this.throwNextWatch) {
+      this.throwNextWatch = false;
+      throw new Error("watch failed");
+    }
     this.watches += 1;
-    this.change = onChange;
-    return { close: () => (this.closes += 1) };
+    const record: WatcherRecord = { onChange, onError, closed: false };
+    this.watcherRecords.push(record);
+    return {
+      close: () => {
+        record.closed = true;
+        this.closes += 1;
+      },
+    };
   }
 
   setTimeout(callback: () => void | Promise<void>): ReturnType<typeof setTimeout> {
@@ -29,15 +61,21 @@ class ObservationControls implements FileObserverDependencies {
 
   setInterval(callback: () => void | Promise<void>): ReturnType<typeof setInterval> {
     this.interval = callback;
+    this.intervalActive = true;
     return 2 as ReturnType<typeof setInterval>;
   }
 
   clearInterval(): void {
     this.interval = null;
+    this.intervalActive = false;
+  }
+
+  get hasInterval(): boolean {
+    return this.intervalActive;
   }
 
   signalFileChange(filename: string): void {
-    this.change?.(filename);
+    this.latestWatcher()?.onChange(filename);
   }
 
   async fileChanged(filename: string): Promise<void> {
@@ -49,6 +87,22 @@ class ObservationControls implements FileObserverDependencies {
     const timeout = this.timeout;
     this.timeout = null;
     await timeout?.();
+  }
+
+  emitWatcherError(index = this.watcherRecords.length - 1): void {
+    const record = this.watcherRecords[index];
+    if (!record) throw new Error(`No watcher at index ${index}`);
+    record.onError();
+  }
+
+  async tickInterval(): Promise<void> {
+    const interval = this.interval;
+    if (!interval) throw new Error("No active interval");
+    await interval();
+  }
+
+  private latestWatcher(): WatcherRecord | undefined {
+    return this.watcherRecords[this.watcherRecords.length - 1];
   }
 }
 
@@ -129,6 +183,200 @@ describe("FileObserver", () => {
     first.unsubscribe();
     second.unsubscribe();
     expect(controls.closes).toBe(1);
+  });
+
+  test("keeps an in-flight subscription attached when the existing subscriber unsubscribes first", async () => {
+    const root = await workspace();
+    const controls = new ObservationControls();
+    let holdFileVersion = false;
+    let fileVersionReached!: () => void;
+    let releaseFileVersion!: () => void;
+    const reached = new Promise<void>((resolve) => {
+      fileVersionReached = resolve;
+    });
+    const held = new Promise<void>((resolve) => {
+      releaseFileVersion = resolve;
+    });
+    controls.getFileVersion = async (input) => {
+      if (holdFileVersion) {
+        holdFileVersion = false;
+        fileVersionReached();
+        await held;
+      }
+      return getExplorerFileVersion({ root: input.cwd, relativePath: input.path });
+    };
+    const observer = new FileObserver(controls);
+    const firstUpdates: string[] = [];
+    const secondUpdates: string[] = [];
+    const first = await observer.subscribe({ cwd: root, path: "file.txt" }, (version) =>
+      firstUpdates.push(version.status),
+    );
+    expect(controls.watches).toBe(1);
+
+    holdFileVersion = true;
+    const secondPromise = observer.subscribe({ cwd: root, path: "file.txt" }, (version) =>
+      secondUpdates.push(version.status),
+    );
+    await reached;
+    first.unsubscribe();
+    expect(controls.closes).toBe(1);
+    releaseFileVersion();
+    const second = await secondPromise;
+
+    expect(controls.watches).toBe(2);
+    await writeFile(path.join(root, "file.txt"), "changed content", "utf8");
+    await controls.fileChanged("file.txt");
+    expect(firstUpdates).toEqual([]);
+    expect(secondUpdates).toEqual(["ready"]);
+
+    second.unsubscribe();
+    second.unsubscribe();
+    expect(controls.closes).toBe(2);
+  });
+
+  test("restarts the watcher from fallback polling after a watcher error on an existing directory", async () => {
+    const root = await workspace();
+    const controls = new ObservationControls();
+    const observer = new FileObserver(controls);
+    const updates: string[] = [];
+    const subscription = await observer.subscribe({ cwd: root, path: "file.txt" }, (version) =>
+      updates.push(version.status),
+    );
+    expect(controls.watches).toBe(1);
+    expect(controls.hasInterval).toBe(false);
+
+    controls.emitWatcherError();
+    expect(controls.closes).toBe(1);
+    expect(controls.hasInterval).toBe(true);
+
+    await controls.tickInterval();
+    expect(controls.hasInterval).toBe(false);
+    expect(controls.watches).toBe(2);
+
+    await writeFile(path.join(root, "file.txt"), "changed content", "utf8");
+    await controls.fileChanged("file.txt");
+    expect(updates).toEqual(["ready"]);
+
+    subscription.unsubscribe();
+    expect(controls.closes).toBe(2);
+  });
+
+  test("retries starting the watcher from fallback polling after an initial watch failure", async () => {
+    const root = await workspace();
+    const controls = new ObservationControls();
+    controls.throwNextWatch = true;
+    const observer = new FileObserver(controls);
+    const updates: string[] = [];
+    const subscription = await observer.subscribe({ cwd: root, path: "file.txt" }, (version) =>
+      updates.push(version.status),
+    );
+    expect(controls.watches).toBe(0);
+    expect(controls.hasInterval).toBe(true);
+
+    await controls.tickInterval();
+    expect(controls.hasInterval).toBe(false);
+    expect(controls.watches).toBe(1);
+
+    await writeFile(path.join(root, "file.txt"), "changed content", "utf8");
+    await controls.fileChanged("file.txt");
+    expect(updates).toEqual(["ready"]);
+    subscription.unsubscribe();
+  });
+
+  test("keeps polling while the directory is absent and restarts the watcher when it returns", async () => {
+    const root = await workspace();
+    const controls = new ObservationControls();
+    const observer = new FileObserver(controls);
+    const updates: string[] = [];
+    const subscription = await observer.subscribe({ cwd: root, path: "file.txt" }, (version) =>
+      updates.push(version.status),
+    );
+
+    await rm(root, { recursive: true, force: true });
+    controls.emitWatcherError();
+    expect(controls.hasInterval).toBe(true);
+
+    await controls.tickInterval();
+    expect(controls.hasInterval).toBe(true);
+    expect(controls.watches).toBe(1);
+
+    await mkdir(root);
+    await writeFile(path.join(root, "file.txt"), "restored", "utf8");
+    await controls.tickInterval();
+    expect(controls.hasInterval).toBe(false);
+    expect(controls.watches).toBe(2);
+
+    await writeFile(path.join(root, "file.txt"), "changed content", "utf8");
+    await controls.fileChanged("file.txt");
+    expect(updates).toEqual(["missing", "ready", "ready"]);
+    subscription.unsubscribe();
+  });
+
+  test("ignores a late watcher error from a replaced watcher", async () => {
+    const root = await workspace();
+    const controls = new ObservationControls();
+    const observer = new FileObserver(controls);
+    const updates: string[] = [];
+    const subscription = await observer.subscribe({ cwd: root, path: "file.txt" }, (version) =>
+      updates.push(version.status),
+    );
+    expect(controls.watcherRecords).toHaveLength(1);
+
+    controls.emitWatcherError(0);
+    await controls.tickInterval();
+    expect(controls.hasInterval).toBe(false);
+    expect(controls.watcherRecords).toHaveLength(2);
+    const closesAfterRestart = controls.closes;
+
+    controls.emitWatcherError(0);
+    expect(controls.hasInterval).toBe(false);
+    expect(controls.watcherRecords[1]?.closed).toBe(false);
+    expect(controls.closes).toBe(closesAfterRestart);
+
+    await writeFile(path.join(root, "file.txt"), "changed content", "utf8");
+    await controls.fileChanged("file.txt");
+    expect(updates).toEqual(["ready"]);
+
+    subscription.unsubscribe();
+    expect(controls.watcherRecords[1]?.closed).toBe(true);
+  });
+
+  test("retries watcher startup after a failure while the initial directory identity is unknown", async () => {
+    const root = await workspace();
+    const controls = new ObservationControls();
+    let identityReads = 0;
+    let resolveInitialIdentity!: (identity: DirectoryIdentityRead) => void;
+    controls.readDirectoryIdentity = (directory) => {
+      identityReads += 1;
+      if (identityReads === 1) {
+        return new Promise<DirectoryIdentityRead>((resolve) => {
+          resolveInitialIdentity = resolve;
+        });
+      }
+      return stat(directory)
+        .then((stats) => ({ status: "present" as const, id: `${stats.dev}:${stats.ino}` }))
+        .catch(() => ({ status: "absent" as const }));
+    };
+    const observer = new FileObserver(controls);
+    const updates: string[] = [];
+    const subscriptionPromise = observer.subscribe({ cwd: root, path: "file.txt" }, (version) =>
+      updates.push(version.status),
+    );
+
+    await expect.poll(() => identityReads).toBe(1);
+    controls.emitWatcherError(0);
+    expect(controls.hasInterval).toBe(true);
+    resolveInitialIdentity({ status: "absent" });
+    const subscription = await subscriptionPromise;
+
+    await controls.tickInterval();
+    expect(controls.hasInterval).toBe(false);
+    expect(controls.watches).toBe(2);
+
+    await writeFile(path.join(root, "file.txt"), "changed content", "utf8");
+    await controls.fileChanged("file.txt");
+    expect(updates).toEqual(["ready"]);
+    subscription.unsubscribe();
   });
 
   test("publishes shared watcher updates in each subscriber's path coordinates", async () => {
