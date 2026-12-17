@@ -241,6 +241,27 @@ describe("syncObservers", () => {
       subscriptionCount: 0,
     });
   });
+
+  test("reports whether a directory is actively git-observed", () => {
+    const h = buildHarness();
+    expect(h.service.isObservingGitCwd(WS1)).toBe(false);
+
+    h.service.syncObservers([
+      makeDescriptor({
+        id: "ws-dir",
+        workspaceDirectory: WS1,
+        projectKind: "directory",
+        workspaceKind: "directory",
+      }),
+    ]);
+    expect(h.service.isObservingGitCwd(WS1)).toBe(false);
+
+    h.service.syncObservers([makeDescriptor({ id: "ws-git", workspaceDirectory: WS1 })]);
+    expect(h.service.isObservingGitCwd(WS1)).toBe(true);
+
+    h.service.removeForWorkspaceId("ws-git");
+    expect(h.service.isObservingGitCwd(WS1)).toBe(false);
+  });
 });
 
 describe("git snapshot listener", () => {

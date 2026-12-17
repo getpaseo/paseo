@@ -14,6 +14,7 @@ const entries = {
   "./server/usage": "server",
   "./server/acp": "server",
   "./internal/lifecycle": "server",
+  "./internal/process-backend": "server",
   "./internal/windows-command": "server",
   "./client": "client",
   "./client/host": "client",
@@ -1360,6 +1361,129 @@ describe("agent chat SDK boundary", () => {
         client.addScreen({ id: "main", title: "Main", Component: Screen });
         return () => {};
       }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("ACP session observer SDK boundary", () => {
+  it("exposes createSessionObserver and AcpSessionObserver types without breaking root invariants", () => {
+    expect(
+      typeErrors(`
+      import {
+        runAcpProvider,
+        type AcpSessionObserver,
+        type AcpSessionObserverContext,
+        type AcpSessionObserverEvent,
+        type AcpTransformer,
+      } from "@getpaseo/plugin/server/acp";
+
+      const transformer: AcpTransformer = {
+        createSessionObserver(context: AcpSessionObserverContext): AcpSessionObserver {
+          const childOpened: AcpSessionObserverEvent = {
+            type: "session.opened",
+            sessionId: "child-1",
+            parentSessionId: context.sessionId,
+            toolCallId: "call-1",
+            capabilities: [],
+            restoration: "parent",
+            cwd: context.cwd,
+            title: context.nativeSessionId,
+          };
+          context.emit(childOpened);
+          // @ts-expect-error observer session.opened must set restoration: "parent"
+          context.emit({ type: "session.opened", sessionId: "c", parentSessionId: context.sessionId, capabilities: [], restoration: "core", cwd: context.cwd });
+          // @ts-expect-error observer session.opened requires parentSessionId
+          context.emit({ type: "session.opened", sessionId: "c", capabilities: [], restoration: "parent", cwd: context.cwd });
+          return {
+            onToolCall(snapshot) {
+              void snapshot.id;
+            },
+            onTurnEnd(outcome) {
+              void outcome.state;
+            },
+            async onReady() {},
+            async onClose() {},
+          };
+        },
+      };
+
+      void runAcpProvider({
+        id: "acp-subsession",
+        label: "ACP Subsession",
+        command: ["agent", "acp"],
+        transformers: [transformer],
+      });
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("ACP transformer SDK boundary", () => {
+  it("types toolCallTimeline returning an AcpToolCallTimelineResult or undefined", () => {
+    expect(
+      typeErrors(`
+      import type {
+        AcpToolCallContext,
+        AcpToolCallSnapshot,
+        AcpToolCallTimelineResult,
+        AcpTransformer,
+      } from "@getpaseo/plugin/server/acp";
+
+      function mapSteps(
+        call: AcpToolCallSnapshot,
+        context: AcpToolCallContext,
+      ): AcpToolCallTimelineResult | undefined {
+        if (call.name !== "update_steps") return undefined;
+        if (call.status === "in_progress" && context.previous === undefined) return { items: [] };
+        return {
+          items: [
+            {
+              type: "todo",
+              id: "acp-plan",
+              items: [{ text: call.title, completed: call.status === "completed" }],
+            },
+          ],
+        };
+      }
+
+      const valid: AcpTransformer = {
+        toolCallTimeline: mapSteps,
+      };
+
+      const invalidBareItem: AcpTransformer = {
+        // @ts-expect-error toolCallTimeline must return { items } or undefined, not a bare item
+        toolCallTimeline() {
+          return {
+            type: "todo",
+            id: "acp-plan",
+            items: [{ text: "Step", completed: false }],
+          };
+        },
+      };
+
+      const invalidBareArray: AcpTransformer = {
+        // @ts-expect-error toolCallTimeline must return { items } or undefined, not a bare array
+        toolCallTimeline() {
+          return [];
+        },
+      };
+
+      const invalidItem: AcpTransformer = {
+        // @ts-expect-error toolCallTimeline items must be ProviderTimelineItem
+        toolCallTimeline() {
+          return { items: [{ type: "not_a_timeline_item" }] };
+        },
+      };
+
+      const invalidPrimitive: AcpTransformer = {
+        // @ts-expect-error toolCallTimeline cannot return a primitive
+        toolCallTimeline() {
+          return 42;
+        },
+      };
+
+      void [valid, invalidBareItem, invalidBareArray, invalidItem, invalidPrimitive];
     `),
     ).toEqual([]);
   });

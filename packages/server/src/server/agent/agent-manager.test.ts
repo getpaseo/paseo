@@ -807,6 +807,31 @@ test("commits timeline items through an injected asynchronous backend", async ()
   }
 });
 
+test("a closed agent leaves no resident timeline size behind and keeps its history", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-timeline-size-"));
+  const timeline = new AgentTimeline();
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    timeline,
+    logger,
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.appendTimelineItem(agent.id, { type: "assistant_message", text: "stored" });
+    await manager.flush();
+    expect(timeline.residentSize({ agentId: agent.id })).toBe(1);
+
+    await manager.closeAgent(agent.id);
+
+    expect(timeline.residentSize({ agentId: agent.id })).toBeNull();
+    expect((await timeline.describe({ agentId: agent.id }))?.size).toBe(1);
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("a subscriber that throws on publication leaves the committed item in history", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-publish-failure-"));
   const logs: Array<Record<string, unknown>> = [];

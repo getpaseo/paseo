@@ -3464,9 +3464,13 @@ export const fr: TranslationResources = {
         relay: "Relais",
         local: "Local",
         remoteSsh: "SSH distant",
+        routedVia: "Via {{origin}}",
       },
       connectionKinds: {
         local: "Local",
+        localSocket: "Socket local",
+        localPipe: "Tube local",
+        localhost: "Localhost",
         relay: "Relais",
         tailscale: "Tailscale",
         ssh: "SSH",

@@ -21,31 +21,17 @@ import type {
   WorkspaceGitRuntimeSnapshot,
   WorkspaceGitService,
 } from "./workspace-git-service.js";
-import type { SessionOutboundMessage, WorkspaceDescriptorPayload } from "./messages.js";
+import type { SessionOutboundMessage } from "./messages.js";
 import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
 } from "./workspace-registry.js";
 import { createNoopWorkspaceGitService } from "./test-utils/workspace-git-service-stub.js";
-import type { WorkspaceGitObserverService } from "./session/workspace-git-observer/workspace-git-observer-service.js";
+import { ACTIVE_WORKSPACE_POLICY_DEFAULTS } from "./session/workspace-git-observer/active-workspace-policy.js";
 
 interface SessionInternals {
   buildWorkspaceDescriptorMap: () => Promise<Map<string, unknown>>;
-  workspaceGitObserver: WorkspaceGitObserverService;
   listAgentPayloads: () => Promise<unknown[]>;
-}
-
-// The observer's single public registration entry is syncObservers(descriptors); these
-// integration tests drive it with a minimal git descriptor for one workspace, then push
-// snapshots through the captured WorkspaceGitService listener.
-function syncGitObserver(session: Session, cwd: string, workspaceId: string): void {
-  asInternals<SessionInternals>(session).workspaceGitObserver.syncObservers([
-    {
-      id: workspaceId,
-      workspaceDirectory: cwd,
-      projectKind: "git",
-    } as unknown as WorkspaceDescriptorPayload,
-  ]);
 }
 
 type CheckoutStatusUpdatePayload = Extract<
@@ -130,6 +116,30 @@ function createSessionForWorkspaceGitWatchTests(options?: {
   ) => void;
   tunnelManager?: TunnelManager;
   scriptRuntimeStore?: WorkspaceScriptRuntimeStore;
+  liveAgents?: Map<
+    string,
+    {
+      id: string;
+      cwd: string;
+      workspaceId?: string;
+      lifecycle: string;
+      pendingPermissions?: Map<string, unknown>;
+      attention?: { requiresAttention: boolean; reason: string | null };
+      updatedAt?: Date;
+      lastUserMessageAt?: Date | null;
+      internal?: boolean;
+      background?: boolean;
+    }
+  >;
+  storedAgents?: Map<
+    string,
+    {
+      id: string;
+      cwd: string;
+      workspaceId?: string;
+      archivedAt?: string | null;
+    }
+  >;
 }): {
   session: Session;
   emitted: Array<{ type: string; payload: unknown }>;
@@ -207,9 +217,9 @@ function createSessionForWorkspaceGitWatchTests(options?: {
     projectIconStore: new ProjectIconStore({ paseoHome: "/tmp/paseo-test" }),
     agentManager: createStub<SessionOptions["agentManager"]>({
       subscribe: () => () => {},
-      listAgents: () => [],
+      listAgents: () => Array.from(options?.liveAgents?.values() ?? []),
       listProviderSubagentActivity: () => [],
-      getAgent: () => null,
+      getAgent: (agentId: string) => options?.liveAgents?.get(agentId) ?? null,
     }),
     agentStorage: createStub<SessionOptions["agentStorage"]>({
       onRecordChange: () => () => {},
@@ -217,7 +227,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
       listActive: async () => [],
       listByWorkspaces: async () => [],
       lastUserMessageAtByWorkspace: async () => new Map<string, string>(),
-      get: async () => null,
+      get: async (agentId: string) => options?.storedAgents?.get(agentId) ?? null,
     }),
     projectRegistry: createStub<SessionOptions["projectRegistry"]>({
       subscribeToMutations: () => () => {},
@@ -308,7 +318,9 @@ function seedGitWorkspace(input: {
   workspaceId: string;
   cwd: string;
   name: string;
+  updatedAt?: string;
 }) {
+  const timestamp = input.updatedAt ?? new Date().toISOString();
   input.projects.set(
     input.projectId,
     createPersistedProjectRecord({
@@ -316,8 +328,8 @@ function seedGitWorkspace(input: {
       rootPath: input.cwd,
       displayName: "repo",
       kind: "git",
-      createdAt: "2026-03-01T12:00:00.000Z",
-      updatedAt: "2026-03-01T12:00:00.000Z",
+      createdAt: timestamp,
+      updatedAt: timestamp,
     }),
   );
   input.workspaces.set(
@@ -328,8 +340,8 @@ function seedGitWorkspace(input: {
       cwd: input.cwd,
       displayName: input.name,
       kind: "local_checkout",
-      createdAt: "2026-03-01T12:00:00.000Z",
-      updatedAt: "2026-03-01T12:00:00.000Z",
+      createdAt: timestamp,
+      updatedAt: timestamp,
     }),
   );
 }
@@ -368,8 +380,6 @@ describe("workspace git watch targets", () => {
     };
 
     sessionAny.buildWorkspaceDescriptorMap = async () => new Map([[descriptor.id, descriptor]]);
-
-    syncGitObserver(session, REPO_CWD, "ws-10");
 
     expect(workspaceGitService.registerWorkspace).toHaveBeenCalledWith(
       { cwd: REPO_CWD },
@@ -421,8 +431,6 @@ describe("workspace git watch targets", () => {
       requestId: "workspace-demand",
       subscribe: {},
     });
-
-    syncGitObserver(session, REPO_CWD, "ws-10");
     emitted.length = 0;
 
     subscriptions[0]?.listener(
@@ -584,15 +592,17 @@ describe("workspace git watch targets", () => {
       name: "main",
     });
 
-    syncGitObserver(session, REPO_CWD, "ws-10");
+    await session.handleMessage({
+      type: "fetch_workspaces_request",
+      requestId: "workspace-demand",
+      subscribe: {},
+    });
     expect(subscriptions).toHaveLength(1);
+    expect(subscriptions[0]?.unsubscribe).not.toHaveBeenCalled();
 
     await sessionAny.archiveWorkspaceRecord("ws-10");
 
-    // Re-observing the directory establishes a fresh subscription only if archive
-    // tore down the prior one, which is keyed by cwd — not the opaque workspace id.
-    syncGitObserver(session, REPO_CWD, "ws-10");
-    expect(subscriptions).toHaveLength(2);
+    expect(subscriptions[0]?.unsubscribe).toHaveBeenCalledTimes(1);
 
     await session.cleanup();
   });
@@ -613,8 +623,6 @@ describe("workspace git watch targets", () => {
       requestId: "workspace-demand",
       subscribe: {},
     });
-
-    syncGitObserver(session, REPO_CWD, "ws-10");
     emitted.length = 0;
 
     subscriptions[0]?.listener(
@@ -802,5 +810,263 @@ describe("workspace git watch targets", () => {
     expect(workspaceGitService.refresh).not.toHaveBeenCalled();
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith(REPO_CWD, { includeForge: true });
     expect(emitted.find((message) => message.type === "checkout_pr_status_response")).toBeDefined();
+  });
+});
+
+describe("active workspace observation rule", () => {
+  test("connect with 100 idle workspaces and 1 active workspace observes only the 1 active workspace", async () => {
+    const { session, projects, workspaces, workspaceGitService } =
+      createSessionForWorkspaceGitWatchTests();
+    const nowMs = Date.now();
+    const dayMs = 24 * 60 * 60_000;
+    const oldIso = new Date(nowMs - 14 * dayMs).toISOString();
+    const recentIso = new Date(nowMs - 5 * 60_000).toISOString();
+
+    projects.set(
+      "proj-scale",
+      createPersistedProjectRecord({
+        projectId: "proj-scale",
+        rootPath: path.resolve("/tmp/scale-repo"),
+        displayName: "scale-repo",
+        kind: "git",
+        createdAt: oldIso,
+        updatedAt: oldIso,
+      }),
+    );
+
+    for (let index = 0; index < 100; index += 1) {
+      const workspaceId = `ws-idle-${index}`;
+      workspaces.set(
+        workspaceId,
+        createPersistedWorkspaceRecord({
+          workspaceId,
+          projectId: "proj-scale",
+          cwd: path.resolve(`/tmp/scale-repo/idle-${index}`),
+          displayName: `idle-${index}`,
+          kind: "worktree",
+          createdAt: oldIso,
+          updatedAt: oldIso,
+        }),
+      );
+    }
+
+    const activeCwd = path.resolve("/tmp/scale-repo/active-one");
+    workspaces.set(
+      "ws-active",
+      createPersistedWorkspaceRecord({
+        workspaceId: "ws-active",
+        projectId: "proj-scale",
+        cwd: activeCwd,
+        displayName: "active-one",
+        kind: "worktree",
+        createdAt: oldIso,
+        updatedAt: recentIso,
+      }),
+    );
+
+    try {
+      await session.handleMessage({
+        type: "fetch_workspaces_request",
+        requestId: "req-scale",
+        subscribe: {},
+      });
+
+      expect(workspaceGitService.registerWorkspace).toHaveBeenCalledTimes(1);
+      expect(workspaceGitService.registerWorkspace).toHaveBeenCalledWith(
+        { cwd: activeCwd },
+        expect.any(Function),
+      );
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test("reopening an idle workspace via checkout_status_request promotes it to Tier 1, catches up external edits, and expires after the lease", async () => {
+    vi.useFakeTimers();
+    const startMs = Date.parse("2026-12-07T12:00:00.000Z");
+    vi.setSystemTime(startMs);
+
+    const { session, emitted, projects, workspaces, workspaceGitService, subscriptions } =
+      createSessionForWorkspaceGitWatchTests();
+    const oldIso = new Date(startMs - 10 * 24 * 60 * 60_000).toISOString();
+    const idleCwd = path.resolve("/tmp/reopen-idle-repo");
+
+    projects.set(
+      "proj-reopen",
+      createPersistedProjectRecord({
+        projectId: "proj-reopen",
+        rootPath: idleCwd,
+        displayName: "reopen-repo",
+        kind: "git",
+        createdAt: oldIso,
+        updatedAt: oldIso,
+      }),
+    );
+    workspaces.set(
+      "ws-idle",
+      createPersistedWorkspaceRecord({
+        workspaceId: "ws-idle",
+        projectId: "proj-reopen",
+        cwd: idleCwd,
+        displayName: "idle-branch",
+        kind: "local_checkout",
+        createdAt: oldIso,
+        updatedAt: oldIso,
+      }),
+    );
+
+    try {
+      await session.handleMessage({
+        type: "fetch_workspaces_request",
+        requestId: "req-sub-reopen",
+        subscribe: {},
+      });
+
+      // Idle (> 24h, unpinned, done) workspace starts unwatched.
+      expect(workspaceGitService.registerWorkspace).not.toHaveBeenCalled();
+
+      // External edit happens while idle; reopening sends checkout_status_request.
+      workspaceGitService.getGitSnapshot.mockResolvedValueOnce(
+        createWorkspaceRuntimeSnapshot(idleCwd, {
+          git: { currentBranch: "edited-on-disk", isDirty: true },
+        }),
+      );
+
+      await session.handleMessage({
+        type: "checkout_status_request",
+        cwd: idleCwd,
+        requestId: "req-reopen-status",
+      });
+
+      // Immediately promoted to Tier 1 and forced fresh catch-up read.
+      expect(workspaceGitService.registerWorkspace).toHaveBeenCalledTimes(1);
+      expect(workspaceGitService.registerWorkspace).toHaveBeenCalledWith(
+        { cwd: idleCwd },
+        expect.any(Function),
+      );
+      expect(workspaceGitService.getGitSnapshot).toHaveBeenCalledWith(idleCwd, {
+        force: true,
+        reason: "checkout-status-catchup",
+      });
+      expect(
+        emitted.find(
+          (message) =>
+            message.type === "checkout_status_response" &&
+            (message.payload as { requestId?: string }).requestId === "req-reopen-status",
+        )?.payload,
+      ).toMatchObject({
+        cwd: idleCwd,
+        currentBranch: "edited-on-disk",
+        isDirty: true,
+      });
+
+      // Subsequent status read while already live-observed uses cached snapshot without forcing refresh.
+      workspaceGitService.getGitSnapshot.mockClear();
+      await session.handleMessage({
+        type: "checkout_status_request",
+        cwd: idleCwd,
+        requestId: "req-warm-status",
+      });
+      expect(workspaceGitService.getGitSnapshot).toHaveBeenCalledWith(idleCwd);
+
+      // Once the 5-minute demand lease expires (plus reconcile debounce), the idle workspace unsubscribes.
+      expect(subscriptions[0]?.unsubscribe).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(ACTIVE_WORKSPACE_POLICY_DEFAULTS.demandLeaseMs + 200);
+      expect(subscriptions[0]?.unsubscribe).toHaveBeenCalledTimes(1);
+    } finally {
+      await session.cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  test("focusing an idle workspace via client_heartbeat promotes it (even for a persisted closed agent) and releases it when focus leaves", async () => {
+    const storedAgents = new Map([
+      [
+        "agent-closed-idle",
+        {
+          id: "agent-closed-idle",
+          cwd: path.resolve("/tmp/focus-idle-repo"),
+          workspaceId: "ws-focus-idle",
+          archivedAt: null,
+        },
+      ],
+    ]);
+    const { session, projects, workspaces, workspaceGitService, subscriptions } =
+      createSessionForWorkspaceGitWatchTests({ storedAgents });
+    const oldIso = new Date(Date.now() - 10 * 24 * 60 * 60_000).toISOString();
+    const idleCwd = path.resolve("/tmp/focus-idle-repo");
+
+    projects.set(
+      "proj-focus",
+      createPersistedProjectRecord({
+        projectId: "proj-focus",
+        rootPath: idleCwd,
+        displayName: "focus-repo",
+        kind: "git",
+        createdAt: oldIso,
+        updatedAt: oldIso,
+      }),
+    );
+    workspaces.set(
+      "ws-focus-idle",
+      createPersistedWorkspaceRecord({
+        workspaceId: "ws-focus-idle",
+        projectId: "proj-focus",
+        cwd: idleCwd,
+        displayName: "focus-idle",
+        kind: "local_checkout",
+        createdAt: oldIso,
+        updatedAt: oldIso,
+      }),
+    );
+
+    const source = {};
+    session.delivery.attach(source, true);
+
+    try {
+      await session.handleMessage(
+        {
+          type: "fetch_workspaces_request",
+          requestId: "req-sub-focus",
+          subscribe: {},
+        },
+        source,
+      );
+      expect(workspaceGitService.registerWorkspace).not.toHaveBeenCalled();
+
+      await session.handleMessage(
+        {
+          type: "client_heartbeat",
+          deviceType: "web",
+          focusedAgentId: "agent-closed-idle",
+          lastActivityAt: new Date().toISOString(),
+          appVisible: true,
+        },
+        source,
+      );
+
+      await vi.waitFor(() =>
+        expect(workspaceGitService.registerWorkspace).toHaveBeenCalledWith(
+          { cwd: idleCwd },
+          expect.any(Function),
+        ),
+      );
+
+      // Switching focus away drops Tier 1 demand and releases the idle observer cleanly.
+      await session.handleMessage(
+        {
+          type: "client_heartbeat",
+          deviceType: "web",
+          focusedAgentId: null,
+          lastActivityAt: new Date().toISOString(),
+          appVisible: true,
+        },
+        source,
+      );
+
+      await vi.waitFor(() => expect(subscriptions[0]?.unsubscribe).toHaveBeenCalledTimes(1));
+    } finally {
+      await session.cleanup();
+    }
   });
 });

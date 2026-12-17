@@ -4315,7 +4315,10 @@ describe("session checkout status handling", () => {
     });
 
     expect(workspaceGitService.getGitSnapshot).toHaveBeenCalledTimes(1);
-    expect(workspaceGitService.getGitSnapshot).toHaveBeenCalledWith("/tmp/service-worktree");
+    expect(workspaceGitService.getGitSnapshot).toHaveBeenCalledWith("/tmp/service-worktree", {
+      force: true,
+      reason: "checkout-status-catchup",
+    });
     expect(workspaceGitService.getSnapshot).not.toHaveBeenCalled();
     expect(checkoutGitMocks.getCheckoutStatus).not.toHaveBeenCalled();
     expect(messages).toContainEqual({
