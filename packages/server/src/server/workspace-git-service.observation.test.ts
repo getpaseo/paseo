@@ -629,6 +629,84 @@ describe("WorkspaceGitService metadata watch scoping", () => {
     expect(getCalledCwds(getCheckoutSnapshotFacts)).toEqual([WORKTREE_A]);
   });
 
+  test("loose ref deletes verify via for-each-ref inside the post-packed-refs window and route directly after it", async () => {
+    let forEachRefStdout = [
+      "refs/heads/feat-a\u0000111",
+      "refs/heads/feat-b\u0000222",
+      "refs/remotes/origin/main\u0000333",
+      "refs/remotes/origin/feat-a\u0000555",
+      "refs/remotes/origin/feat-b\u0000666",
+    ].join("\n");
+    const {
+      watcher,
+      service,
+      getCheckoutSnapshotFacts,
+      getCheckoutRefDerivedState,
+      runGitCommand,
+      runGitFetch,
+    } = setupTwoWorktreeRepo({
+      initialRefs: new Map<string, string>([
+        ["refs/heads/feat-a", "111"],
+        ["refs/heads/feat-b", "222"],
+        ["refs/remotes/origin/main", "333"],
+        ["refs/remotes/origin/feat-a", "555"],
+        ["refs/remotes/origin/feat-b", "666"],
+      ]),
+      currentForEachRefOutput: () => `${forEachRefStdout}\n`,
+    });
+
+    service.registerWorkspace({ cwd: WORKTREE_A }, vi.fn());
+    service.registerWorkspace({ cwd: WORKTREE_B }, vi.fn());
+    await settleInitialObservation(service, watcher, runGitFetch, true);
+
+    const repoWatcher = getWatcherRecordsForDirectory(watcher, GIT_DIR)[0];
+    expect(repoWatcher).toBeDefined();
+    const forEachRefCalls = () =>
+      runGitCommand.mock.calls.filter((call) => call[0][0] === "for-each-ref").length;
+
+    // Open the 2s post-packed-refs loose-prune window.
+    repoWatcher!.callback(null, [{ path: path.join(GIT_DIR, "packed-refs"), type: "update" }]);
+    await flushPromises();
+    getCheckoutSnapshotFacts.mockClear();
+    getCheckoutRefDerivedState.mockClear();
+    const callsAfterPack = forEachRefCalls();
+
+    // Real delete inside the 2s window: verified via for-each-ref, refreshes only WORKTREE_A.
+    forEachRefStdout = [
+      "refs/heads/feat-a\u0000111",
+      "refs/heads/feat-b\u0000222",
+      "refs/remotes/origin/main\u0000333",
+      "refs/remotes/origin/feat-b\u0000666",
+    ].join("\n");
+    repoWatcher!.callback(null, [
+      { path: path.join(GIT_DIR, "refs", "remotes", "origin", "feat-a"), type: "delete" },
+    ]);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+
+    expect(forEachRefCalls()).toBe(callsAfterPack + 1);
+    expect(getCalledCwds(getCheckoutSnapshotFacts)).toEqual([WORKTREE_A]);
+    expect(getCheckoutRefDerivedState).not.toHaveBeenCalled();
+
+    // Advance past the 2s window: loose delete routes directly without spawning for-each-ref.
+    await vi.advanceTimersByTimeAsync(2_500);
+    getCheckoutSnapshotFacts.mockClear();
+    getCheckoutRefDerivedState.mockClear();
+    const callsBeforeDirectDelete = forEachRefCalls();
+
+    repoWatcher!.callback(null, [
+      { path: path.join(GIT_DIR, "refs", "remotes", "origin", "feat-b"), type: "delete" },
+    ]);
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+
+    expect(forEachRefCalls()).toBe(callsBeforeDirectDelete);
+    expect(getCalledCwds(getCheckoutSnapshotFacts)).toEqual([WORKTREE_B]);
+    expect(getCheckoutRefDerivedState).not.toHaveBeenCalled();
+  });
+
   test("non-seed packed-refs batch arriving while seed-only packed-refs resolution is in flight is not dropped", async () => {
     let resolveForEachRef: ((output: string) => void) | null = null;
     let forEachRefCalls = 0;
