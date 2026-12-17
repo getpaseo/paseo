@@ -7129,4 +7129,52 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     expect(store.getSnapshot("srv_local_cred_fallback")?.helloRejection).toBeNull();
     store.syncHosts([]);
   });
+
+  it("retains initial connection hint host when daemon requires a password and reconciles after password submission", async () => {
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        readInitialConnectionHint: () => ({
+          listen: "paseo.example.com:443",
+          useTls: true,
+        }),
+        connectToDaemon: async ({ host, connection }) => {
+          expect(connection).toEqual({
+            id: "direct:paseo.example.com:443",
+            type: "directTcp",
+            endpoint: "paseo.example.com:443",
+            useTls: true,
+          });
+          if (host.password !== "secret") {
+            throw new DaemonAuthenticationError("password_required");
+          }
+          return {
+            client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+            serverId: "srv_hint_pw",
+            hostname: "paseo-proxy",
+          };
+        },
+        getClientId: async () => "cid_hint_pw",
+      },
+    });
+
+    await store.boot();
+    expect(store.getHosts()).toHaveLength(1);
+    const placeholderId = store.getHosts()[0].serverId;
+    expect(placeholderId).toBe("local:direct:paseo.example.com:443");
+
+    await onceHostSnapshotMatches(
+      store,
+      placeholderId,
+      (snapshot) => snapshot?.helloRejection?.reason === "password_required",
+    );
+
+    const submitResult = await store.submitHostPassword(placeholderId, "secret");
+    expect(submitResult).toEqual({ status: "online" });
+    expect(store.getHosts().map((host) => host.serverId)).toEqual(["srv_hint_pw"]);
+    expect(store.getSnapshot("srv_hint_pw")?.connectionStatus).toBe("online");
+    expect(store.getSnapshot("srv_hint_pw")?.helloRejection).toBeNull();
+    store.syncHosts([]);
+  });
 });
