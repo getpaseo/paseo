@@ -2,6 +2,7 @@ import { decorateOpenCodeV2Env, materializeOpenCodeV2Plugin } from "../bridge.js
 import { resolvePaseoHome } from "../../../../paseo-home.js";
 import { OpenCode } from "@opencode/client";
 import type { V2Api } from "./api.js";
+import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import type { Logger } from "pino";
@@ -274,20 +275,23 @@ export class V2Runtime {
       }),
     );
     let stopped: Promise<void> | undefined;
-    const record =
-      process.pid && managedProcesses
-        ? managedProcesses
-            .record({
-              owner: { provider: "opencode", kind: "helper-server" },
-              pid: process.pid,
-              command: launch.command,
-              args,
-            })
-            .catch((error: unknown) => {
-              logger.warn({ error }, "Could not record OpenCode helper process");
-              return null;
-            })
-        : Promise.resolve(null);
+    const record = managedProcesses
+      ? waitForSpawnPid(process).then((pid) =>
+          pid === null
+            ? null
+            : managedProcesses
+                .record({
+                  owner: { provider: "opencode", kind: "helper-server" },
+                  pid,
+                  command: launch.command,
+                  args,
+                })
+                .catch((error: unknown) => {
+                  logger.warn({ error }, "Could not record OpenCode helper process");
+                  return null;
+                }),
+        )
+      : Promise.resolve(null);
     const stop = () => {
       stopped ??= (async () => {
         await terminateWithTreeKill(process, { gracefulTimeoutMs: 5_000, forceTimeoutMs: 1_000 });
@@ -354,4 +358,28 @@ export class V2Runtime {
       throw error;
     }
   }
+}
+
+function waitForSpawnPid(
+  child: Pick<ChildProcess, "pid" | "once" | "off">,
+): Promise<number | null> {
+  if (typeof child.pid === "number") {
+    return Promise.resolve(child.pid);
+  }
+  return new Promise<number | null>((resolve) => {
+    const cleanup = () => {
+      child.off("spawn", onDone);
+      child.off("error", onDone);
+      child.off("exit", onDone);
+      child.off("close", onDone);
+    };
+    const onDone = () => {
+      cleanup();
+      resolve(typeof child.pid === "number" ? child.pid : null);
+    };
+    child.once("spawn", onDone);
+    child.once("error", onDone);
+    child.once("exit", onDone);
+    child.once("close", onDone);
+  });
 }

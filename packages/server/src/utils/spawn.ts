@@ -1,9 +1,15 @@
 import type { ChildProcess } from "node:child_process";
+import { setProcessSpawnBackend } from "@getpaseo/plugin/internal/process-backend";
 import {
   spawnProcess as spawnCli,
   execCommand as execCli,
   type SpawnProcessOptions as CliSpawnOptions,
 } from "@getpaseo/plugin/server";
+import {
+  createProcessLauncher,
+  type ProcessLauncher,
+  type ProcessLauncherLogger,
+} from "../process-launcher/index.js";
 import {
   createExternalCommandProcessEnv,
   createPaseoInternalEnv,
@@ -13,6 +19,80 @@ import {
 } from "../server/paseo-env.js";
 
 export { stripAppImageRuntimeEnv, stripLinuxDesktopRuntimeEnv };
+
+export interface AcquireDaemonProcessLauncherOptions {
+  readonly socketBaseDir?: string;
+  readonly logger?: ProcessLauncherLogger;
+}
+
+interface ActiveLauncherLease {
+  readonly launcher: ProcessLauncher;
+  readonly startPromise: Promise<void>;
+  refCount: number;
+}
+
+let activeLauncherLease: ActiveLauncherLease | null = null;
+
+/**
+ * Acquires a ref-counted lease on the daemon's `ProcessLauncher` and binds it as
+ * the process spawn backend for `@getpaseo/plugin/server` (no-op in direct mode).
+ * Returns an idempotent release callback that unbinds and closes the launcher once
+ * the final daemon in this process stops.
+ */
+export async function acquireDaemonProcessLauncher(
+  options?: AcquireDaemonProcessLauncherOptions,
+): Promise<() => Promise<void>> {
+  let lease = activeLauncherLease;
+  if (lease === null) {
+    const launcher = createProcessLauncher({
+      mode: "auto",
+      socketBaseDir: options?.socketBaseDir,
+      logger: options?.logger,
+    });
+    if (launcher.mode === "direct") {
+      return async () => {};
+    }
+
+    const startPromise = (async () => {
+      await launcher.start();
+      if (activeLauncherLease?.launcher === launcher) {
+        setProcessSpawnBackend(launcher);
+      }
+    })();
+    lease = { launcher, startPromise, refCount: 1 };
+    activeLauncherLease = lease;
+  } else {
+    lease.refCount += 1;
+  }
+
+  const leasedLauncher = lease.launcher;
+  let released = false;
+  const release = async (): Promise<void> => {
+    if (released) {
+      return;
+    }
+    released = true;
+    if (!activeLauncherLease || activeLauncherLease.launcher !== leasedLauncher) {
+      return;
+    }
+    activeLauncherLease.refCount -= 1;
+    if (activeLauncherLease.refCount > 0) {
+      return;
+    }
+    activeLauncherLease = null;
+    setProcessSpawnBackend(null);
+    await leasedLauncher.close();
+  };
+
+  try {
+    await lease.startPromise;
+  } catch (error) {
+    await release();
+    throw error;
+  }
+
+  return release;
+}
 
 interface ExternalEnvOptions {
   baseEnv?: ProcessEnvRecord;

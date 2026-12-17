@@ -84,7 +84,7 @@ export function spawnGitCommandTrace(
 ): void {
   if (!context) return;
 
-  context.spawnedAtMs = Date.now();
+  context.spawnedAtMs ??= Date.now();
   context.pid = pid ?? null;
 }
 

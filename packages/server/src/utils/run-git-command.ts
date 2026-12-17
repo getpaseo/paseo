@@ -467,6 +467,13 @@ function executeGitCommand<Output>(
           stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         });
         spawnGitCommandTrace(commandTrace, child.pid);
+        if (commandTrace && child.pid === undefined) {
+          child.once("spawn", () => {
+            if (child.pid !== undefined) {
+              spawnGitCommandTrace(commandTrace, child.pid);
+            }
+          });
+        }
       } catch (error) {
         rejectSpawnFailure(error);
         return;
