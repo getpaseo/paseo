@@ -3394,11 +3394,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return false;
     }
 
+    // Bare remote directories (`refs/remotes/<remote>`) are never branch refs; delete events
+    // are deferred to `for-each-ref` verification in `processRepoMetadataBatch`, and
+    // create/update events only materialize the namespace directory before leaf refs arrive.
     if (!remoteRef.includes("/")) {
-      if (event.type === "delete") {
-        target.knownRemoteRefs = null;
-        return false;
-      }
       return true;
     }
 
