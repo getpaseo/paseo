@@ -1098,6 +1098,7 @@ async function assemblePaseoDaemon({
   });
   const workspaceRuntimeStore = createWorkspaceRuntimeStore();
   workspaceGitService.onSnapshotUpdated((snapshot) => workspaceRuntimeStore.set(snapshot));
+  workspaceGitService.onSnapshotInvalidated((cwd) => workspaceRuntimeStore.markStale(cwd));
   workspaceRegistry.subscribeToMutations(async (mutation) => {
     if (mutation.kind === "remove" && mutation.workspace) {
       const cwd = path.resolve(mutation.workspace.cwd);
@@ -1184,6 +1185,29 @@ async function assemblePaseoDaemon({
       );
     },
     logger,
+  });
+  const runningAgentCwdById = new Map<string, string>();
+  agentManager.subscribe((event) => {
+    if (event.type === "agent_removed") {
+      const previousCwd = runningAgentCwdById.get(event.agentId);
+      runningAgentCwdById.delete(event.agentId);
+      if (previousCwd) {
+        workspaceGitService.markUnwatchedStateStale(previousCwd);
+      }
+      return;
+    }
+    if (event.type !== "agent_state" || event.agent.internal) {
+      return;
+    }
+    const previousCwd = runningAgentCwdById.get(event.agent.id);
+    if (event.agent.lifecycle === "running") {
+      runningAgentCwdById.set(event.agent.id, event.agent.cwd);
+      return;
+    }
+    if (previousCwd) {
+      runningAgentCwdById.delete(event.agent.id);
+      workspaceGitService.markUnwatchedStateStale(previousCwd);
+    }
   });
   const syncPluginProviders = () => {
     agentManager.updateProviderRegistry(

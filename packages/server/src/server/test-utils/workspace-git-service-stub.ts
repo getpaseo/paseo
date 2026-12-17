@@ -42,6 +42,9 @@ export function createNoopWorkspaceGitService(
     onSnapshotUpdated: () => ({
       unsubscribe: () => {},
     }),
+    onSnapshotInvalidated: () => ({
+      unsubscribe: () => {},
+    }),
 
     getCheckout: async (cwd: string) => ({
       cwd,
@@ -78,6 +81,7 @@ export function createNoopWorkspaceGitService(
     }),
     scheduleRefreshForCwd: () => {},
     onWorkspaceStateMayHaveChanged: () => {},
+    markUnwatchedStateStale: () => {},
     invalidateForge: () => {},
     getMetrics: () => ({
       workspaceTargetCount: 0,

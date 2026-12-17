@@ -196,6 +196,7 @@ function createHarness(options?: CoordinatorHarnessOptions) {
     resolveLiveAgentTarget: options?.resolveLiveAgentTarget ?? (() => null),
     resolveStoredAgentTarget: options?.resolveStoredAgentTarget ?? (async () => null),
     getRuntimeSnapshot: (cwd) => runtimeStore.get(cwd),
+    isRuntimeSnapshotStale: (cwd) => runtimeStore.isStale(cwd),
     refreshWorkspaceSnapshot: async (cwd, refreshOptions) => {
       refreshedCwds.push(cwd);
       refreshCalls.push({ cwd, force: refreshOptions?.force === true });
@@ -1086,6 +1087,171 @@ describe("createWorkspaceObservationCoordinator", () => {
       await vi.advanceTimersByTimeAsync(10);
       expect(callsB).toBe(2);
       expect(h.runtimeStore.get(cwdB)?.forge.error).toBeNull();
+    } finally {
+      h.coordinator.dispose();
+    }
+  });
+
+  test("stale daemon runtimeStore snapshot from disconnected external change forces re-hydration on reconnect and attaches Mode 2 Forge polling", async () => {
+    const cwd = resolve("/repo/disconnected-pr");
+    const sharedStore = createWorkspaceRuntimeStore();
+    const initialNoPr = makeSnapshot(cwd);
+    const openedWhileDisconnected = makeSnapshot(cwd, {
+      forge: {
+        pullRequest: {
+          number: 612,
+          url: "https://github.com/acme/repo/pull/612",
+          title: "Opened while disconnected",
+          state: "open",
+          baseRefName: "main",
+          headRefName: "feature",
+          isMerged: false,
+          checksStatus: "pending",
+          checks: [{ name: "ci", status: "pending" }],
+        },
+      },
+    });
+
+    // Session 1 hydrates workspace (no PR) and then disconnects.
+    const session1 = createHarness({
+      runtimeStore: sharedStore,
+      descriptors: [makeDescriptor("ws-1", cwd)],
+      refreshWorkspaceSnapshot: async () => initialNoPr,
+    });
+    try {
+      await session1.coordinator.reconcileNow();
+      await vi.waitFor(() => expect(session1.refreshedCwds).toEqual([cwd]));
+      expect(sharedStore.get(cwd)?.forge.pullRequest).toBeNull();
+      expect(sharedStore.isStale(cwd)).toBe(false);
+    } finally {
+      session1.coordinator.dispose();
+    }
+
+    // While disconnected, external state invalidates the cwd (preserving displayed snapshot!).
+    sharedStore.markStale(cwd);
+    expect(sharedStore.get(cwd)?.git.currentBranch).toBe("feature");
+    expect(sharedStore.isStale(cwd)).toBe(true);
+
+    // Session 2 reconnects: Mode 3 forces re-hydration, clears staleness, delivers PR, attaches Mode 2.
+    const session2 = createHarness({
+      runtimeStore: sharedStore,
+      descriptors: [makeDescriptor("ws-1", cwd)],
+      refreshWorkspaceSnapshot: async () => openedWhileDisconnected,
+    });
+    try {
+      await session2.coordinator.reconcileNow();
+      await vi.waitFor(() => {
+        expect(session2.refreshCalls).toEqual([{ cwd, force: true }]);
+        expect(session2.coordinator.isObservingForgeCwd(cwd)).toBe(true);
+      });
+      expect(sharedStore.isStale(cwd)).toBe(false);
+      expect(sharedStore.get(cwd)?.forge.pullRequest?.number).toBe(612);
+      expect(session2.emittedOneShotCwds).toEqual([cwd]);
+    } finally {
+      session2.coordinator.dispose();
+    }
+  });
+
+  test("continues retrying transient forge errors and thrown refresh errors at capped backoff after 3rd failure while never retrying unauthenticated/cli_missing", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW_MS);
+
+    const outageCwd = resolve("/repo/outage-forge");
+    const thrownCwd = resolve("/repo/transient-throw");
+    const unauthCwd = resolve("/repo/unauth-forge");
+    const erroredSnapshot = makeSnapshot(outageCwd, {
+      forge: { authState: "authenticated", pullRequest: null, error: { message: "503 outage" } },
+    });
+    const recoveredSnapshot = makeSnapshot(outageCwd, {
+      forge: {
+        pullRequest: {
+          number: 901,
+          url: "https://github.com/acme/repo/pull/901",
+          title: "Recovered after outage",
+          state: "open",
+          baseRefName: "main",
+          headRefName: "feature",
+          isMerged: false,
+          checksStatus: "success",
+          checks: [{ name: "ci", status: "success" }],
+        },
+      },
+    });
+    const unauthSnapshot = makeSnapshot(unauthCwd, {
+      forge: {
+        authState: "unauthenticated",
+        featuresEnabled: false,
+        pullRequest: null,
+        error: null,
+      },
+    });
+
+    let outageAttempts = 0;
+    let thrownAttempts = 0;
+    let unauthAttempts = 0;
+    const h = createHarness({
+      oneShotRefreshConcurrency: 3,
+      transientRetryDelaysMs: [30_000, 120_000, 300_000],
+      descriptors: [
+        makeDescriptor("ws-outage", outageCwd, { updatedAt: isoAt(NOW_MS - HOUR_MS) }),
+        makeDescriptor("ws-thrown", thrownCwd, { updatedAt: isoAt(NOW_MS - 2 * HOUR_MS) }),
+        makeDescriptor("ws-unauth", unauthCwd, { updatedAt: isoAt(NOW_MS - 3 * HOUR_MS) }),
+      ],
+      refreshWorkspaceSnapshot: async (cwd) => {
+        if (cwd === outageCwd) {
+          outageAttempts += 1;
+          // Fail attempts 1, 2, 3, and 4 -> recover on attempt 5 (after capped 300s steady interval!).
+          return outageAttempts < 5 ? erroredSnapshot : recoveredSnapshot;
+        }
+        if (cwd === thrownCwd) {
+          thrownAttempts += 1;
+          if (thrownAttempts < 4) {
+            throw new Error("transient spawn failure");
+          }
+          return makeSnapshot(thrownCwd);
+        }
+        unauthAttempts += 1;
+        return unauthSnapshot;
+      },
+    });
+
+    try {
+      // Attempt 1 (t = 0)
+      await h.coordinator.reconcileNow();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(outageAttempts).toBe(1);
+      expect(thrownAttempts).toBe(1);
+      expect(unauthAttempts).toBe(1);
+
+      // Attempt 2 (+30s)
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(outageAttempts).toBe(2);
+      expect(thrownAttempts).toBe(2);
+      expect(unauthAttempts).toBe(1);
+
+      // Attempt 3 (+120s)
+      await vi.advanceTimersByTimeAsync(120_000);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(outageAttempts).toBe(3);
+      expect(thrownAttempts).toBe(3);
+      expect(unauthAttempts).toBe(1);
+
+      // Attempt 4 (+300s capped interval): thrownCwd recovers; outageCwd still failing -> stays scheduled at +300s.
+      await vi.advanceTimersByTimeAsync(300_000);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(outageAttempts).toBe(4);
+      expect(thrownAttempts).toBe(4);
+      expect(unauthAttempts).toBe(1);
+
+      // Attempt 5 (another +300s capped interval): outageCwd recovers PR and attaches Mode 2 Forge polling!
+      await vi.advanceTimersByTimeAsync(300_000);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(outageAttempts).toBe(5);
+      expect(thrownAttempts).toBe(4);
+      expect(unauthAttempts).toBe(1);
+      expect(h.runtimeStore.get(outageCwd)?.forge.pullRequest?.number).toBe(901);
+      expect(h.coordinator.isObservingForgeCwd(outageCwd)).toBe(true);
     } finally {
       h.coordinator.dispose();
     }

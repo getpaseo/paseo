@@ -1386,6 +1386,7 @@ export class Session {
         return { workspaceId: stored.workspaceId, cwd: stored.cwd };
       },
       getRuntimeSnapshot: (cwd) => this.workspaceRuntimeStore.get(cwd),
+      isRuntimeSnapshotStale: (cwd) => this.workspaceRuntimeStore.isStale(cwd),
       refreshWorkspaceSnapshot: (cwd, refreshOptions) =>
         refreshOptions?.force
           ? this.workspaceGitService.getSnapshot(cwd, {
@@ -2306,18 +2307,17 @@ export class Session {
           ),
         );
       }) ?? null;
-    this.unsubscribeProjectConfigChanges ??=
-      this.projectConfigStore.onChanged?.((repoRoot) => {
-        if (this.workspaceObservation.isObservingCwd(repoRoot)) {
-          return;
-        }
-        void this.emitWorkspaceUpdateForCwd(repoRoot).catch((error) =>
-          this.sessionLogger.warn(
-            { err: error, cwd: repoRoot },
-            "Failed to emit workspace update after shared paseo.json change",
-          ),
-        );
-      }) ?? null;
+    this.unsubscribeProjectConfigChanges ??= this.projectConfigStore.onChanged((repoRoot) => {
+      if (this.workspaceObservation.isObservingCwd(repoRoot)) {
+        return;
+      }
+      void this.emitWorkspaceUpdateForCwd(repoRoot).catch((error) =>
+        this.sessionLogger.warn(
+          { err: error, cwd: repoRoot },
+          "Failed to emit workspace update after shared paseo.json change",
+        ),
+      );
+    });
   }
 
   private unsubscribeWorkspaceProducers(): void {

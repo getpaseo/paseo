@@ -22,6 +22,28 @@ test("retains, replaces, and removes snapshots by resolved workspace directory",
   expect(store.get(cwd)).toBeNull();
 });
 
+test("markStale flags a cwd for re-hydration without erasing the displayed snapshot", () => {
+  const store = createWorkspaceRuntimeStore();
+  const cwd = "./workspace-stale";
+  const snapshot = createNoGitWorkspaceRuntimeSnapshot(cwd);
+  store.set(snapshot);
+  expect(store.isStale(cwd)).toBe(false);
+
+  store.markStale(cwd);
+  expect(store.isStale(resolve(cwd))).toBe(true);
+  expect(store.get(cwd)).toBe(snapshot);
+
+  const refreshed = createNoGitWorkspaceRuntimeSnapshot(cwd);
+  store.set(refreshed);
+  expect(store.isStale(cwd)).toBe(false);
+  expect(store.get(cwd)).toBe(refreshed);
+
+  store.markStale(cwd);
+  store.remove(cwd);
+  expect(store.isStale(cwd)).toBe(false);
+  expect(store.get(cwd)).toBeNull();
+});
+
 test("retains refreshed Git changes without a workspace subscription", async () => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-runtime-store-")));
   const repo = path.join(root, "repo");

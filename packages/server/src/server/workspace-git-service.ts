@@ -322,6 +322,8 @@ export interface WorkspaceGitService {
 
   /** Publishes computed snapshot changes independently of workspace UI subscriptions. */
   onSnapshotUpdated(listener: WorkspaceGitSnapshotUpdatedListener): WorkspaceGitSubscription;
+  /** Publishes cwd invalidations when unwatched state may have changed externally. */
+  onSnapshotInvalidated(listener: (cwd: string) => void): WorkspaceGitSubscription;
   getCheckout(
     cwd: string,
     options?: WorkspaceGitCheckoutReadOptions,
@@ -373,6 +375,8 @@ export interface WorkspaceGitService {
   ): Promise<{ repoRoot: string | null; unsubscribe: () => void }>;
   scheduleRefreshForCwd(cwd: string): void;
   onWorkspaceStateMayHaveChanged(cwd: string): void;
+  /** Marks an unwatched cwd stale without spawning Git/Forge commands while disconnected. */
+  markUnwatchedStateStale(cwd: string): void;
   invalidateForge(cwd: string): void;
   getMetrics(): WorkspaceGitServiceMetrics;
   dispose(): Promise<void>;
@@ -1006,6 +1010,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private readonly pendingCoverageProbes = new Set<Promise<void>>();
   private readonly pendingForgeWebLookups = new Set<Promise<void>>();
   private readonly snapshotUpdatedListeners = new Set<WorkspaceGitSnapshotUpdatedListener>();
+  private readonly snapshotInvalidatedListeners = new Set<(cwd: string) => void>();
   private readonly workspaceTargets = new Map<string, WorkspaceGitTarget>();
   private readonly repoTargets = new Map<string, RepoGitTarget>();
   private readonly workingTreeWatchTargets = new Map<string, WorkingTreeWatchTarget>();
@@ -1136,6 +1141,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     };
   }
 
+  onSnapshotInvalidated(listener: (cwd: string) => void): WorkspaceGitSubscription {
+    this.assertNotDisposed();
+    this.snapshotInvalidatedListeners.add(listener);
+    return {
+      unsubscribe: () => {
+        this.snapshotInvalidatedListeners.delete(listener);
+      },
+    };
+  }
+
   getMetrics(): WorkspaceGitServiceMetrics {
     let workspaceListenerCount = 0;
     let forgeListenerCount = 0;
@@ -1257,6 +1272,32 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
   }
 
+  private isForgeOnlyObservation(target: WorkspaceGitTarget): boolean {
+    return target.listeners.size === 0 && target.forgeListeners.size > 0;
+  }
+
+  private hasLiveGitSnapshot(target: WorkspaceGitTarget): boolean {
+    return (
+      target.latestSnapshot !== null &&
+      target.latestGitLoadedAtMs !== null &&
+      !this.isForgeOnlyObservation(target)
+    );
+  }
+
+  private snapshotSatisfiesForgeRequirement(
+    snapshot: WorkspaceGitRuntimeSnapshot,
+    forgeLoaded: boolean,
+    request: WorkspaceGitRefreshRequest,
+  ): boolean {
+    if (!request.includeForge) {
+      return true;
+    }
+    if (forgeLoaded && snapshotHasLoadedForge(snapshot)) {
+      return true;
+    }
+    return !snapshotHasForgeLookup(snapshot);
+  }
+
   private findStaleWhileRevalidateSnapshot(
     cwd: string,
     target: WorkspaceGitTarget,
@@ -1265,67 +1306,40 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (request.force || target.folderMissing) {
       return null;
     }
-    const isUnwatchedForgeOnlyTarget =
-      target.listeners.size === 0 && target.forgeListeners.size > 0;
     if (
       target.latestSnapshot &&
-      (target.latestGitLoadedAtMs === null || isUnwatchedForgeOnlyTarget) &&
-      this.hydratedForgeSnapshotSatisfiesRequest(target, request)
+      !this.hasLiveGitSnapshot(target) &&
+      this.snapshotSatisfiesForgeRequirement(
+        target.latestSnapshot,
+        target.latestForgeLoadedAtMs !== null,
+        request,
+      )
     ) {
       return target.latestSnapshot;
     }
     if (!target.latestSnapshot) {
       const retained = this.retainedSnapshots.get(cwd);
-      if (retained && this.retainedSnapshotSatisfiesRequest(retained, request)) {
+      if (
+        retained &&
+        this.snapshotSatisfiesForgeRequirement(retained.snapshot, retained.forgeLoaded, request)
+      ) {
         return retained.snapshot;
       }
     }
     return null;
   }
 
-  private retainedSnapshotSatisfiesRequest(
-    retained: RetainedWorkspaceSnapshot,
-    request: WorkspaceGitRefreshRequest,
-  ): boolean {
-    if (!request.includeForge) {
-      return true;
-    }
-    if (retained.forgeLoaded && snapshotHasLoadedForge(retained.snapshot)) {
-      return true;
-    }
-    return !snapshotHasForgeLookup(retained.snapshot);
-  }
-
-  private hydratedForgeSnapshotSatisfiesRequest(
-    target: WorkspaceGitTarget,
-    request: WorkspaceGitRefreshRequest,
-  ): boolean {
-    if (!target.latestSnapshot) {
-      return false;
-    }
-    if (!request.includeForge) {
-      return true;
-    }
-    if (target.latestForgeLoadedAtMs !== null && snapshotHasLoadedForge(target.latestSnapshot)) {
-      return true;
-    }
-    return !snapshotHasForgeLookup(target.latestSnapshot);
-  }
-
   private snapshotSatisfiesRequest(
     target: WorkspaceGitTarget,
     request: WorkspaceGitRefreshRequest,
   ): boolean {
-    if (!target.latestSnapshot || target.latestGitLoadedAtMs === null) {
-      return false;
-    }
-    if (target.listeners.size === 0 && target.forgeListeners.size > 0) {
+    if (!this.hasLiveGitSnapshot(target)) {
       return false;
     }
     if (!request.includeForge || !target.latestGit?.isGit) {
       return true;
     }
-    return target.latestForgeLoadedAtMs !== null && snapshotHasLoadedForge(target.latestSnapshot);
+    return target.latestForgeLoadedAtMs !== null && snapshotHasLoadedForge(target.latestSnapshot!);
   }
 
   private needsInitialForgeHydration(
@@ -1549,8 +1563,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const normalizedCwd = resolve(cwd);
     if (!options?.force) {
       const target = this.workspaceTargets.get(normalizedCwd);
-      if (target?.latestSnapshot && !target.folderMissing) {
-        const git = target.latestSnapshot.git;
+      if (target && this.hasLiveGitSnapshot(target) && !target.folderMissing) {
+        const git = target.latestSnapshot!.git;
         return Promise.resolve(
           git.isGit
             ? {
@@ -1666,12 +1680,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.assertNotDisposed();
     const normalizedCwd = resolve(cwd);
     this.checkoutIdentityCache.delete(normalizedCwd);
+    this.invalidateForge(normalizedCwd);
     const target = this.workspaceTargets.get(normalizedCwd);
     if (!target || target.closed) {
       this.retainedSnapshots.delete(normalizedCwd);
+      this.notifySnapshotInvalidated(normalizedCwd);
       return;
     }
-    this.invalidateForge(normalizedCwd);
     if (target.folderMissing) {
       void this.resumeWorkspaceIfFolderRestored(target);
       return;
@@ -1683,6 +1698,33 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       includeForge: true,
       reason: "external-state-change",
     });
+  }
+
+  markUnwatchedStateStale(cwd: string): void {
+    this.assertNotDisposed();
+    const normalizedCwd = resolve(cwd);
+    const target = this.workspaceTargets.get(normalizedCwd);
+    if (target && !target.closed && target.listeners.size > 0) {
+      return;
+    }
+    this.checkoutIdentityCache.delete(normalizedCwd);
+    this.invalidateForge(normalizedCwd);
+    this.retainedSnapshots.delete(normalizedCwd);
+    if (target && !target.closed) {
+      target.latestGitLoadedAtMs = null;
+      target.latestForgeLoadedAtMs = null;
+    }
+    this.notifySnapshotInvalidated(normalizedCwd);
+  }
+
+  private notifySnapshotInvalidated(cwd: string): void {
+    for (const listener of this.snapshotInvalidatedListeners) {
+      try {
+        listener(cwd);
+      } catch (error) {
+        this.logger.warn({ err: error, cwd }, "Workspace git invalidation listener threw");
+      }
+    }
   }
 
   /**
@@ -1723,6 +1765,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.checkoutIdentityCache.clear();
     this.retainedSnapshots.clear();
     this.snapshotUpdatedListeners.clear();
+    this.snapshotInvalidatedListeners.clear();
     // Unsubscribing can remove a target while its Git command still owns the cwd.
     // Stop admission first, then drain those refreshes and the parent lookups they start.
     this.disposePromise = (async () => {
@@ -1965,19 +2008,19 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   private scheduleInitialWorkspaceRefresh(target: WorkspaceGitTarget): void {
-    const hasRetainedSnapshot =
+    const hasSeededSnapshot =
       this.retainedSnapshots.has(target.cwd) || target.latestSnapshot !== null;
     queueMicrotask(() => {
       if (!this.isActiveObservedWorkspaceTarget(target) || target.latestGitLoadedAtMs !== null) {
         return;
       }
       void this.refreshWorkspaceTarget(target, {
-        origin: hasRetainedSnapshot ? "observation" : "initial",
+        origin: hasSeededSnapshot ? "observation" : "initial",
         force: false,
         refreshStructure: true,
         refreshWorktree: true,
         includeForge: false,
-        reason: hasRetainedSnapshot ? "revalidate" : "initial",
+        reason: hasSeededSnapshot ? "revalidate" : "initial",
         queueIfBusy: false,
         movedRemoteRefs: new Set(),
       });
@@ -1989,13 +2032,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     request: WorkspaceGitRefreshRequest,
   ): void {
     queueMicrotask(() => {
-      const isUnwatchedForgeOnlyTarget =
-        target.listeners.size === 0 && target.forgeListeners.size > 0;
       if (
         this.disposed ||
         target.closed ||
         target.folderMissing ||
-        (target.latestGitLoadedAtMs !== null && !isUnwatchedForgeOnlyTarget) ||
+        this.hasLiveGitSnapshot(target) ||
         this.workspaceTargets.get(target.cwd) !== target
       ) {
         if (!this.hasAnyWorkspaceListeners(target)) {

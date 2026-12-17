@@ -3040,4 +3040,72 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     forgeSub.unsubscribe();
     await service.dispose();
   });
+
+  test("onWorkspaceStateMayHaveChanged and markUnwatchedStateStale invalidate unwatched snapshots and notify runtimeStore without erasing displayed data", async () => {
+    const github = createGitHubServiceStub();
+    const openPr = createPullRequestStatusResult().status!;
+    const getPullRequestStatus = vi
+      .fn<() => Promise<PullRequestStatusResult>>()
+      .mockResolvedValueOnce({
+        featuresEnabled: true,
+        authState: "authenticated",
+        status: null,
+      })
+      .mockResolvedValueOnce({
+        featuresEnabled: true,
+        authState: "authenticated",
+        status: openPr,
+      });
+
+    const service = createService({
+      github,
+      getPullRequestStatus,
+    });
+    const runtimeStore = createWorkspaceRuntimeStore();
+    service.onSnapshotUpdated((snapshot) => runtimeStore.set(snapshot));
+    service.onSnapshotInvalidated((cwd) => runtimeStore.markStale(cwd));
+
+    // Hydrate while connected (no PR yet), then disconnect and let orphan target release.
+    await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      priority: "background",
+      reason: "ambient-hydration",
+    });
+    await vi.advanceTimersByTimeAsync(90_000);
+    await flushPromises();
+    expect(service.getMetrics().workspaceTargetCount).toBe(0);
+    expect(runtimeStore.get(REPO_CWD)?.forge.pullRequest).toBeNull();
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(false);
+
+    // While disconnected, agent runs `gh pr create` -> onWorkspaceStateMayHaveChanged fires.
+    service.onWorkspaceStateMayHaveChanged(REPO_CWD);
+    expect(github.invalidate).toHaveBeenCalledWith({ cwd: REPO_CWD });
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(true);
+    // Cached snapshot stays readable so sidebar does not flicker blank while re-fetching on reconnect.
+    expect(runtimeStore.get(REPO_CWD)?.git.currentBranch).toBe("main");
+
+    // Reconnecting session re-hydrates and clears staleness, surfacing the newly created PR.
+    const refreshed = await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      force: true,
+      priority: "background",
+      reason: "live-watch-exit-hydration",
+    });
+    expect(refreshed.forge.pullRequest?.url).toBe(openPr.url);
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(false);
+    expect(runtimeStore.get(REPO_CWD)?.forge.pullRequest?.url).toBe(openPr.url);
+
+    // markUnwatchedStateStale skips live-watched cwds but marks unwatched cwds stale.
+    const liveSub = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+    service.markUnwatchedStateStale(REPO_CWD);
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(false);
+
+    liveSub.unsubscribe();
+    await vi.advanceTimersByTimeAsync(90_000);
+    await flushPromises();
+    service.markUnwatchedStateStale(REPO_CWD);
+    expect(runtimeStore.isStale(REPO_CWD)).toBe(true);
+
+    await service.dispose();
+  });
 });

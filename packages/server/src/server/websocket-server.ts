@@ -376,6 +376,9 @@ function createFallbackWorkspaceGitService(): WorkspaceGitService {
     onSnapshotUpdated: () => ({
       unsubscribe: () => {},
     }),
+    onSnapshotInvalidated: () => ({
+      unsubscribe: () => {},
+    }),
     getCheckout: async (cwd: string) => ({
       cwd,
       isGit: false,
@@ -411,6 +414,7 @@ function createFallbackWorkspaceGitService(): WorkspaceGitService {
     }),
     scheduleRefreshForCwd: () => {},
     onWorkspaceStateMayHaveChanged: () => {},
+    markUnwatchedStateStale: () => {},
     invalidateForge: () => {},
     getMetrics: () => ({
       workspaceTargetCount: 0,
