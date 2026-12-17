@@ -6,6 +6,7 @@ import {
   type GitRemoteLocation,
 } from "@getpaseo/protocol/git-remote";
 import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
+import { compareText, compareTextAtBaseSensitivity } from "@/utils/collation";
 
 /** A host-local project identity. Keep this separate from daemon projectKey. */
 export interface ProjectLinkPlacementRef {
@@ -657,10 +658,10 @@ function compareProjectLinkPlacements(
   right: ProjectLinkPlacement,
 ): number {
   return (
-    left.serverName.localeCompare(right.serverName, undefined, { sensitivity: "base" }) ||
-    left.serverId.localeCompare(right.serverId) ||
-    left.projectName.localeCompare(right.projectName, undefined, { sensitivity: "base" }) ||
-    left.projectId.localeCompare(right.projectId)
+    compareTextAtBaseSensitivity(left.serverName, right.serverName) ||
+    compareText(left.serverId, right.serverId) ||
+    compareTextAtBaseSensitivity(left.projectName, right.projectName) ||
+    compareText(left.projectId, right.projectId)
   );
 }
 

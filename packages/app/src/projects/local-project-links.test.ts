@@ -123,6 +123,43 @@ function hosts() {
   ];
 }
 
+test("sorts placement names without numeric ordering and breaks ties by IDs", () => {
+  const placements = buildProjectLinkPlacements({
+    hosts: [
+      {
+        serverId: "host-0",
+        serverName: "Host 2",
+        projects: [project({ id: "other", root: "/other" })],
+        workspaces: [],
+      },
+      {
+        serverId: "host-2",
+        serverName: "Host 10",
+        projects: [project({ id: "alpha", name: "Alpha", root: "/alpha" })],
+        workspaces: [],
+      },
+      {
+        serverId: "host-10",
+        serverName: "hóst 10",
+        projects: [
+          project({ id: "project-1", name: "Project 2", root: "/one" }),
+          project({ id: "project-2", name: "Project 10", root: "/two" }),
+          project({ id: "project-10", name: "próject 10", root: "/ten" }),
+        ],
+        workspaces: [],
+      },
+    ],
+  });
+
+  expect(placements.map(({ projectId }) => projectId)).toEqual([
+    "project-10",
+    "project-2",
+    "project-1",
+    "alpha",
+    "other",
+  ]);
+});
+
 test("verifies only saved placements when rebuilding the sidebar structure", () => {
   const [desktop, laptop] = hosts();
   const unrelated = Array.from({ length: 40 }, (_, index) => {
