@@ -1,6 +1,7 @@
 import type { FetchRecentProviderSessionEntry } from "@getpaseo/client/internal/daemon-client";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import { i18n } from "@/i18n/i18next";
+import { normalizeWorkspacePath } from "@/utils/workspace-identity";
 
 export const PER_PROVIDER_LIMIT = 15;
 export const ALL_FILTER_VALUE = "__all__";
@@ -224,6 +225,19 @@ export interface ImportTarget {
   crossWorkspace: boolean;
 }
 
+function sameImportDirectory(entryCwd: string, workspaceCwd: string): boolean {
+  const entry = normalizeWorkspacePath(entryCwd);
+  const workspace = normalizeWorkspacePath(workspaceCwd);
+  if (!entry || !workspace) return false;
+  if (entry === workspace) return true;
+
+  // The daemon can be on a different OS. Drive paths and UNC backslashes
+  // identify Windows paths, while two leading forward slashes can be POSIX.
+  const windows =
+    /^[A-Z]:\//.test(entry) || entryCwd.startsWith("\\\\") || workspaceCwd.startsWith("\\\\");
+  return windows && entry.toLowerCase() === workspace.toLowerCase();
+}
+
 export function resolveImportTarget(input: {
   entryCwd: string;
   /** The directory the sheet was opened for, absent when it was opened host-wide. */
@@ -244,8 +258,7 @@ export function resolveImportTarget(input: {
   // workspace's directory with realpaths resolved, which the client cannot do.
   // "Show all" drops that guarantee, so each row is compared by path instead.
   const belongsToWorkspace =
-    input.isScopedListing ||
-    withoutTrailingSlash(input.entryCwd) === withoutTrailingSlash(input.workspaceCwd);
+    input.isScopedListing || sameImportDirectory(input.entryCwd, input.workspaceCwd);
   return belongsToWorkspace
     ? { workspaceId: input.workspaceId, crossWorkspace: false }
     : { crossWorkspace: true };
