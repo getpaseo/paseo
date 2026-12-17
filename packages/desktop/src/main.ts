@@ -132,11 +132,7 @@ import {
   parseInternalLink,
   type PaseoInternalLinkTarget,
 } from "@getpaseo/protocol/internal-link";
-import {
-  InternalNavigationInbox,
-  PendingNavigationQueue,
-  parseInternalLinkFromArgv,
-} from "./agent-navigation.js";
+import { InternalNavigationInbox, parseInternalLinkFromArgv } from "./agent-navigation.js";
 
 const DEV_SERVER_URL = process.env.EXPO_DEV_URL ?? "http://localhost:8081";
 const APP_SCHEME = "paseo";
@@ -160,6 +156,7 @@ let resolveBootstrapComplete: () => void;
 const bootstrapComplete = new Promise<void>((resolve) => {
   resolveBootstrapComplete = resolve;
 });
+let bootstrapIsComplete = false;
 
 app.setName(APP_NAME);
 log.info("[desktop] app startup", {
@@ -426,17 +423,13 @@ let pendingOpenProjectPath = parseOpenProjectPathFromArgv({
   argv: process.argv,
   isDefaultApp: process.defaultApp,
 });
-const launchInternalNavigation = parseInternalLinkFromArgv(process.argv);
+let pendingInternalNavigation = parseInternalLinkFromArgv(process.argv);
 
 // Each window pulls its own pending open-project path on mount, keyed by
 // webContents id, so deep-linked windows (second-instance launches, the
 // in-app "Open in new window" action) land on the right project without
 // racing a global.
 let desktopWindowOwner: DesktopWindowOwner<PaseoInternalLinkTarget>;
-const pendingInternalNavigation = new PendingNavigationQueue<PaseoInternalLinkTarget>(
-  (target) => desktopWindowOwner.openOrFocusNavigation(target),
-  (error) => log.error("[window] failed to route internal link", error),
-);
 
 if (PASEO_DEBUG) {
   log.info("[open-project] argv:", process.argv);
@@ -931,8 +924,6 @@ async function createWindow(
     }
   });
   mainWindow.webContents.once("destroyed", () => {
-    options.onClosed?.(webContentsId);
-    internalNavigationInbox.removeWindow(webContentsId);
     desktopAttachments.unregisterWindow(webContentsId);
   });
   mainWindow.on("closed", () => {
@@ -1106,7 +1097,24 @@ function receiveInternalDeepLink(input: string): void {
     return;
   }
 
-  pendingInternalNavigation.enqueue(target);
+  if (bootstrapIsComplete) {
+    void desktopWindowOwner
+      .openOrFocusNavigation(target)
+      .catch((error) => log.error("[window] failed to route internal link", error));
+    return;
+  }
+
+  pendingInternalNavigation = target;
+  void bootstrapComplete.then(() => {
+    if (pendingInternalNavigation !== target) {
+      return undefined;
+    }
+    pendingInternalNavigation = null;
+    void desktopWindowOwner
+      .openOrFocusNavigation(target)
+      .catch((error) => log.error("[window] failed to route queued internal link", error));
+    return undefined;
+  });
 }
 
 app.on("open-url", (event, url) => {
@@ -1129,7 +1137,11 @@ function setupSingleInstanceLock(): boolean {
   app.on("second-instance", (_event, commandLine) => {
     const internalTarget = parseInternalLinkFromArgv(commandLine);
     if (internalTarget) {
-      pendingInternalNavigation.enqueue(internalTarget);
+      void bootstrapComplete
+        .then(() => desktopWindowOwner.openOrFocusNavigation(internalTarget))
+        .catch((error) =>
+          log.error("[window] failed to route second-instance internal link", error),
+        );
       return;
     }
 
@@ -1263,9 +1275,11 @@ async function bootstrap(): Promise<void> {
   });
 
   // The first window of the session restores and persists saved geometry.
+  const initialInternalNavigation = pendingInternalNavigation;
+  pendingInternalNavigation = null;
   await desktopWindowOwner.openPrimary({
-    initialRoute: launchInternalNavigation
-      ? buildInternalLinkRoute(launchInternalNavigation)
+    initialRoute: initialInternalNavigation
+      ? buildInternalLinkRoute(initialInternalNavigation)
       : null,
     pendingProjectPath: pendingOpenProjectPath,
   });
@@ -1273,9 +1287,14 @@ async function bootstrap(): Promise<void> {
 
   // Protocol + IPC handlers and the first window now exist: release any
   // second-instance launches that arrived during cold start.
+  bootstrapIsComplete = true;
   resolveBootstrapComplete();
 
-  await pendingInternalNavigation.start();
+  if (pendingInternalNavigation) {
+    const target = pendingInternalNavigation;
+    pendingInternalNavigation = null;
+    await desktopWindowOwner.openOrFocusNavigation(target);
+  }
 
   app.on("activate", () => {
     void desktopWindowOwner.restoreWhenActivated().catch((error) => {
@@ -1285,7 +1304,7 @@ async function bootstrap(): Promise<void> {
 }
 
 void runDesktopStartup({
-  hasPendingGuiLaunchRequest: Boolean(pendingOpenProjectPath || launchInternalNavigation),
+  hasPendingGuiLaunchRequest: Boolean(pendingOpenProjectPath || pendingInternalNavigation),
   runCliPassthroughIfRequested,
   inheritLoginShellEnv,
   bootstrapGui: bootstrap,
