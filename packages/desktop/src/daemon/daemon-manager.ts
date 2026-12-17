@@ -49,6 +49,7 @@ import {
   readLegacySkillSelection,
 } from "../integrations/legacy-skill-selection.js";
 import { tailFile } from "../diagnostics/tail-file.js";
+import { resolveWorkflowEditorUrl } from "../workflow/editor-url.js";
 
 const DAEMON_LOG_FILENAME = "daemon.log";
 let ownedLaunch: { home: string; instance: DaemonInstance } | null = null;
@@ -569,6 +570,8 @@ export function createDaemonCommandHandlers(options?: {
       );
     },
     get_local_daemon_version: () => getLocalDaemonVersion(),
+    // 渲染进程没有文件系统访问权，端口指针文件只能由主进程读。
+    get_workflow_editor_url: () => resolveWorkflowEditorUrl(),
     install_cli: () => installCli(),
     uninstall_cli: () => uninstallCli(),
     get_cli_install_status: () => getCliInstallStatus(),

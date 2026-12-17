@@ -834,11 +834,12 @@ export function SidebarFooter({
   const activeWorkspace = useActiveWorkspaceSelection();
   const lastWorkspace = useLastWorkspaceSelection();
   const workflowWorkspace = activeWorkspace ?? lastWorkspace;
-  const handleOpenWorkflow = useCallback(() => {
+  const handleOpenWorkflow = useCallback(async () => {
     if (!workflowWorkspace || !getIsElectron()) {
       return;
     }
-    const { browserId } = createWorkspaceBrowser({ initialUrl: getWorkflowEditorUrl() });
+    // 地址要问主进程要（端口可配置、也可能漂移），所以这一步是异步的。
+    const { browserId } = createWorkspaceBrowser({ initialUrl: await getWorkflowEditorUrl() });
     navigateToWorkspace({
       serverId: workflowWorkspace.serverId,
       workspaceId: workflowWorkspace.workspaceId,
