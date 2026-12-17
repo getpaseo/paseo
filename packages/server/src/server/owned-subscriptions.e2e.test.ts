@@ -1878,6 +1878,37 @@ test("clearing a closed agent's attention does not resume its provider session",
   }
 });
 
+test("an SDK agent handle marks a settled agent unread and read again", async () => {
+  const daemon = await createTestPaseoDaemon({
+    mcpEnabled: false,
+    isDev: true,
+    agentClients: { mock: new MockLoadTestAgentClient() },
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await client.connect();
+    const created = await client.createAgent({ provider: "mock", cwd: daemon.workDir });
+    const agent = createPaseoApi(client).agents.ref(created.id);
+    expect((await client.fetchAgent(created.id))?.agent.requiresAttention).toBe(false);
+
+    await agent.markUnread();
+    const unread = (await client.fetchAgent(created.id))?.agent;
+    expect(unread?.requiresAttention).toBe(true);
+    expect(unread?.attentionReason).toBe("finished");
+
+    // Already unread: nothing to give back, so the daemon refuses.
+    await expect(agent.markUnread()).rejects.toThrow(
+      `Agent is no longer settled and read: ${created.id}`,
+    );
+
+    await agent.markRead();
+    expect((await client.fetchAgent(created.id))?.agent.requiresAttention).toBe(false);
+  } finally {
+    await client.close();
+    await daemon.close();
+  }
+});
+
 class SessionGoneAgentClient extends MockLoadTestAgentClient {
   resumeCalls = 0;
 
