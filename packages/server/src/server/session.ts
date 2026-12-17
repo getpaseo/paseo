@@ -1008,6 +1008,7 @@ export class Session {
     }
   >();
   private unsubscribeTerminalWorkspaceContributionEvents: (() => void) | null = null;
+  private unsubscribeProjectConfigChanges: (() => void) | null = null;
   private readonly agentUpdates: AgentUpdatesService;
   private readonly workspaceUpdatesSubscriptions = new Map<
     string,
@@ -1514,6 +1515,7 @@ export class Session {
           this.unsubscribePluginChanges,
           this.unsubscribeUsageReports,
           this.unsubscribeTerminalWorkspaceContributionEvents,
+          this.unsubscribeProjectConfigChanges,
           this.providerCatalogSession.isObserving,
           this.hubExecutionController?.isObserving,
         ].filter(Boolean).length,
@@ -2266,38 +2268,60 @@ export class Session {
 
   private refreshWorkspaceProducers(observing: boolean): void {
     if (observing) {
-      this.unsubscribeProjectMutations ??=
-        this.projectRegistry.subscribeToMutations?.((mutation) =>
-          this.enqueueRegistryMutation(() => this.handleProjectMutation(mutation)),
-        ) ?? null;
-      this.unsubscribeWorkspaceMutations ??=
-        this.workspaceRegistry.subscribeToMutations?.((mutation) =>
-          this.enqueueRegistryMutation(() => this.handleWorkspaceMutation(mutation)),
-        ) ?? null;
-      this.unsubscribeBeforeWorkspacePublish ??=
-        this.workspaceRegistry.subscribeBeforePublish?.(() =>
-          this.agentUpdates.flushPendingUpdates(),
-        ) ?? null;
-      this.unsubscribeTerminalWorkspaceContributionEvents ??=
-        this.terminalManager?.subscribeTerminalWorkspaceContributionChanged((event) => {
-          this.workspaceObservation.scheduleReconcile();
-          void this.emitWorkspaceUpdateForTerminalContribution(event).catch((error) =>
-            this.sessionLogger.warn(
-              { err: error, terminalId: event.terminalId },
-              "Failed to emit workspace terminal contribution",
-            ),
-          );
-        }) ?? null;
+      this.subscribeWorkspaceProducers();
     } else {
-      this.unsubscribeProjectMutations?.();
-      this.unsubscribeProjectMutations = null;
-      this.unsubscribeWorkspaceMutations?.();
-      this.unsubscribeWorkspaceMutations = null;
-      this.unsubscribeBeforeWorkspacePublish?.();
-      this.unsubscribeBeforeWorkspacePublish = null;
-      this.unsubscribeTerminalWorkspaceContributionEvents?.();
-      this.unsubscribeTerminalWorkspaceContributionEvents = null;
+      this.unsubscribeWorkspaceProducers();
     }
+  }
+
+  private subscribeWorkspaceProducers(): void {
+    this.unsubscribeProjectMutations ??=
+      this.projectRegistry.subscribeToMutations?.((mutation) =>
+        this.enqueueRegistryMutation(() => this.handleProjectMutation(mutation)),
+      ) ?? null;
+    this.unsubscribeWorkspaceMutations ??=
+      this.workspaceRegistry.subscribeToMutations?.((mutation) =>
+        this.enqueueRegistryMutation(() => this.handleWorkspaceMutation(mutation)),
+      ) ?? null;
+    this.unsubscribeBeforeWorkspacePublish ??=
+      this.workspaceRegistry.subscribeBeforePublish?.(() =>
+        this.agentUpdates.flushPendingUpdates(),
+      ) ?? null;
+    this.unsubscribeTerminalWorkspaceContributionEvents ??=
+      this.terminalManager?.subscribeTerminalWorkspaceContributionChanged((event) => {
+        this.workspaceObservation.scheduleReconcile();
+        void this.emitWorkspaceUpdateForTerminalContribution(event).catch((error) =>
+          this.sessionLogger.warn(
+            { err: error, terminalId: event.terminalId },
+            "Failed to emit workspace terminal contribution",
+          ),
+        );
+      }) ?? null;
+    this.unsubscribeProjectConfigChanges ??=
+      this.projectConfigStore.onChanged?.((repoRoot) => {
+        if (this.workspaceObservation.isObservingCwd(repoRoot)) {
+          return;
+        }
+        void this.emitWorkspaceUpdateForCwd(repoRoot).catch((error) =>
+          this.sessionLogger.warn(
+            { err: error, cwd: repoRoot },
+            "Failed to emit workspace update after shared paseo.json change",
+          ),
+        );
+      }) ?? null;
+  }
+
+  private unsubscribeWorkspaceProducers(): void {
+    this.unsubscribeProjectMutations?.();
+    this.unsubscribeProjectMutations = null;
+    this.unsubscribeWorkspaceMutations?.();
+    this.unsubscribeWorkspaceMutations = null;
+    this.unsubscribeBeforeWorkspacePublish?.();
+    this.unsubscribeBeforeWorkspacePublish = null;
+    this.unsubscribeTerminalWorkspaceContributionEvents?.();
+    this.unsubscribeTerminalWorkspaceContributionEvents = null;
+    this.unsubscribeProjectConfigChanges?.();
+    this.unsubscribeProjectConfigChanges = null;
   }
 
   private refreshCatalogProducers(legacy: boolean): void {
@@ -11731,6 +11755,10 @@ export class Session {
     if (this.unsubscribeTerminalWorkspaceContributionEvents) {
       this.unsubscribeTerminalWorkspaceContributionEvents();
       this.unsubscribeTerminalWorkspaceContributionEvents = null;
+    }
+    if (this.unsubscribeProjectConfigChanges) {
+      this.unsubscribeProjectConfigChanges();
+      this.unsubscribeProjectConfigChanges = null;
     }
     this.providerCatalogSession.dispose();
 
