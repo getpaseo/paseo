@@ -27,6 +27,19 @@ it("keeps Shift on an Enter the keyboard applies itself", async () => {
   expect(enterPresses.map((key) => key.shiftKey)).toEqual([true]);
 });
 
+it("keeps typing on the new line right after Shift+Enter", async () => {
+  const mounted = mountEditor({ initialText: "line", reserveEnter: true });
+  await focusEditor(mounted);
+
+  await userEvent.keyboard("{Shift>}{Enter}{/Shift}x");
+
+  await expect.poll(() => mounted.handle().getText()).toBe("line\nx");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(mounted.handle().getText()).toBe("line\nx");
+  const enterPresses = mounted.recorded.keys.filter((key) => key.key === "Enter");
+  expect(enterPresses.map((key) => key.shiftKey)).toEqual([true]);
+});
+
 it("offers a plain Enter to the caller once", async () => {
   const mounted = mountEditor({ initialText: "line", reserveEnter: true });
   await focusEditor(mounted);
