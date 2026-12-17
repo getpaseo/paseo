@@ -7164,6 +7164,7 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
         messageId: "msg-d4",
         sessionMode: "plan",
         activeTurnBehavior: "queue",
+        batchable: true,
         images: [{ data: "aW1n", mimeType: "image/png" }],
       });
 
@@ -7179,6 +7180,7 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
         },
       });
       expect(dispatched).toEqual([]);
+      expect((await agentMessages.list("agent-1")).items).toMatchObject([{ batchable: true }]);
       expect(setTitles).toEqual([["agent-1", "Approve decision D4"]]);
 
       // Finish the active turn so the queued non-agent message dispatches.
@@ -7206,6 +7208,7 @@ describe("non-agent activeTurnBehavior queue in Session", () => {
         messageId: "msg-d4",
         sessionMode: "plan",
         activeTurnBehavior: "queue",
+        batchable: true,
         images: [{ data: "aW1n", mimeType: "image/png" }],
       });
       expect(findByType(messages, "send_agent_message_response")).toMatchObject({

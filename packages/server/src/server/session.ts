@@ -11166,8 +11166,15 @@ export class Session {
         sourceAgentServerId: msg.sourceAgentServerId,
         sessionMode: msg.sessionMode,
         activeTurnBehavior: msg.activeTurnBehavior ?? (msg.sourceAgentId ? "steer" : "interrupt"),
+        ...(msg.batchable !== undefined ? { batchable: msg.batchable } : {}),
       };
       const fingerprint = msg.messageId ? fingerprintRequest(request) : undefined;
+      // A person's steer or interrupt sent batchable goes through the queue, which owns the
+      // batchable prefix it carries; a direct send carries nothing queued.
+      const urgentBatch = !msg.sourceAgentId && msg.batchable === true && requested !== "queue";
+      const personQueueBehavior: AgentMessageBehavior = urgentBatch
+        ? (requested ?? "interrupt")
+        : "queue";
       let queuedReceipt:
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
         | undefined;
@@ -11191,7 +11198,10 @@ export class Session {
                 },
               }
             : {}),
-          activeTurnBehavior: msg.sourceAgentId ? this.agentSenderBehavior(requested) : "queue",
+          activeTurnBehavior: msg.sourceAgentId
+            ? this.agentSenderBehavior(requested)
+            : personQueueBehavior,
+          batchable: msg.batchable,
           sessionMode: msg.sessionMode,
           clearPendingPermissions: false,
         });
@@ -11238,7 +11248,7 @@ export class Session {
           );
         }
       };
-      if (msg.sourceAgentId || requested === "queue") {
+      if (msg.sourceAgentId || requested === "queue" || urgentBatch) {
         // The queue owns the message until it is delivered, so a retry is answered at once.
         if (msg.messageId)
           await this.messageReceipts.accept({

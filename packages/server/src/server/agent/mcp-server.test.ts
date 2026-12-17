@@ -5745,10 +5745,16 @@ describe("message order for one recipient", () => {
       prompt: string,
       activeTurnBehavior: "queue" | "steer" | "interrupt" = "queue",
       awaitDispatch = activeTurnBehavior !== "queue",
+      batchable?: boolean,
     ) {
       return invokeToolWithParsedInput(
         agentSend,
-        { agentId: recipient.id, prompt, activeTurnBehavior },
+        {
+          agentId: recipient.id,
+          prompt,
+          activeTurnBehavior,
+          ...(batchable === undefined ? {} : { batchable }),
+        },
         awaitDispatch,
       );
     }
@@ -5835,6 +5841,48 @@ describe("message order for one recipient", () => {
       expect(recipient.prompt(1)).toEqual([
         { from: recipient.senderId, text: "Report the test results" },
       ]);
+    } finally {
+      await recipient.cleanup();
+    }
+  });
+
+  it("a steer sent batchable carries the message queued before it into the running turn", async () => {
+    const recipient = await setupRecipient({ steerResult: "accepted" });
+    try {
+      await recipient.agentSends("Report the test results");
+      await recipient.agentSends("Use the staging database", "steer", true, true);
+
+      expect(recipient.session.prompts).toHaveLength(1);
+      expect(
+        parseAgentMessages(String(recipient.session.steeredPrompts[0]))?.map(
+          (message) => message.text,
+        ),
+      ).toEqual(["Report the test results", "Use the staging database"]);
+    } finally {
+      await recipient.cleanup();
+    }
+  });
+
+  it("a queued message sent with batchable false gets a turn of its own", async () => {
+    const recipient = await setupRecipient();
+    try {
+      await recipient.agentSends("First report");
+      await recipient.agentSends("Needs its own turn", "queue", false, false);
+      await recipient.agentSends("Second report");
+      recipient.session.finishTurn();
+      recipient.advance(2000);
+      await vi.waitFor(() => expect(recipient.session.prompts).toHaveLength(2));
+      expect(recipient.prompt(1)).toEqual([{ from: recipient.senderId, text: "First report" }]);
+      recipient.session.finishTurn();
+      recipient.advance(2000);
+      await vi.waitFor(() => expect(recipient.session.prompts).toHaveLength(3));
+      expect(recipient.prompt(2)).toEqual([
+        { from: recipient.senderId, text: "Needs its own turn" },
+      ]);
+      recipient.session.finishTurn();
+      recipient.advance(2000);
+      await recipient.settled();
+      expect(recipient.prompt(3)).toEqual([{ from: recipient.senderId, text: "Second report" }]);
     } finally {
       await recipient.cleanup();
     }
