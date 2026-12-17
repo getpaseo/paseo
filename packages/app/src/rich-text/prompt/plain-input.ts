@@ -16,16 +16,14 @@ export type PlainKeyPressEvent = NativeSyntheticEvent<
   }
 >;
 
-/** Reloads `initialText` through `replaceText` each time `resetKey` changes after mount. */
-export function useResetKey({
-  resetKey,
-  initialText,
-  replaceText,
-}: {
+interface ResetKeyOptions {
   resetKey: string;
   initialText: string;
   replaceText: (text: string) => void;
-}): void {
+}
+
+/** Reloads `initialText` through `replaceText` each time `resetKey` changes after mount. */
+export function useResetKey({ resetKey, initialText, replaceText }: ResetKeyOptions): void {
   const initialTextRef = useRef(initialText);
   initialTextRef.current = initialText;
   const appliedResetKeyRef = useRef(resetKey);
@@ -34,6 +32,12 @@ export function useResetKey({
     appliedResetKeyRef.current = resetKey;
     replaceText(initialTextRef.current);
   }, [replaceText, resetKey]);
+}
+
+interface KeyPressOptions {
+  getSnapshot: () => PromptSnapshot;
+  onKeyPress: PromptEditorProps["onKeyPress"];
+  reserveEnter: boolean;
 }
 
 /**
@@ -45,11 +49,7 @@ export function useKeyPress({
   getSnapshot,
   onKeyPress,
   reserveEnter,
-}: {
-  getSnapshot: () => PromptSnapshot;
-  onKeyPress: PromptEditorProps["onKeyPress"];
-  reserveEnter: boolean;
-}): (event: PlainKeyPressEvent) => void {
+}: KeyPressOptions): (event: PlainKeyPressEvent) => void {
   return useCallback(
     (event: PlainKeyPressEvent) => {
       const { nativeEvent } = event;

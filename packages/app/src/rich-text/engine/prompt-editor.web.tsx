@@ -1,5 +1,5 @@
 import { EditorContent, useEditor } from "@tiptap/react";
-import { useImperativeHandle, useLayoutEffect, useMemo, useState, type ReactElement } from "react";
+import { useImperativeHandle, useLayoutEffect, useState, type ReactElement } from "react";
 import type { PromptEditorProps } from "../prompt/types";
 import { promptHostStyle } from "./prompt-editor-styles.web";
 import { PromptSession } from "./prompt-session.web";
@@ -22,6 +22,5 @@ export function EnginePromptEditor(props: PromptEditorProps): ReactElement {
 
   useImperativeHandle(props.ref, () => session.handle, [session]);
 
-  const hostStyle = useMemo(() => promptHostStyle(props.fullscreen), [props.fullscreen]);
-  return <EditorContent editor={editor} style={hostStyle} />;
+  return <EditorContent editor={editor} style={promptHostStyle(props.fullscreen)} />;
 }

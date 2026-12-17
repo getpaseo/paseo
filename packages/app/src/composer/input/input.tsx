@@ -660,12 +660,13 @@ function MessageInputOverlay({
   return null;
 }
 
-const uiPromptAppearance = (theme: Theme): { appearance: PromptEditorAppearance } => ({
-  appearance: promptAppearance(theme, theme.fontFamily.ui),
-});
-const monoPromptAppearance = (theme: Theme): { appearance: PromptEditorAppearance } => ({
-  appearance: promptAppearance(theme, theme.fontFamily.mono),
-});
+function uiPromptAppearance(theme: Theme): { appearance: PromptEditorAppearance } {
+  return { appearance: promptAppearance(theme, theme.fontFamily.ui) };
+}
+
+function monoPromptAppearance(theme: Theme): { appearance: PromptEditorAppearance } {
+  return { appearance: promptAppearance(theme, theme.fontFamily.mono) };
+}
 
 function promptAppearance(theme: Theme, fontFamily: string): PromptEditorAppearance {
   return {

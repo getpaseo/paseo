@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import type { PromptEditorAppearance } from "../prompt/types";
+import type { PromptEditorProps } from "../prompt/types";
 
 // The prompt editor's stylesheet. Colors arrive as CSS variables set from the caller's appearance,
 // so this file holds no color of its own.
@@ -45,13 +45,10 @@ export function installPromptEditorStyles(): void {
   document.head.append(style);
 }
 
-export interface PromptEditorLayout {
-  appearance: PromptEditorAppearance;
-  minHeight: number;
-  maxHeight: number;
-  fullscreen: boolean;
-  trailingInset: number;
-}
+export type PromptEditorLayout = Pick<
+  PromptEditorProps,
+  "appearance" | "minHeight" | "maxHeight" | "fullscreen" | "trailingInset"
+>;
 
 /** Inline style of the editable element. */
 export function promptEditorStyle(layout: PromptEditorLayout): string {
