@@ -743,7 +743,7 @@ export function getCompactSheetKeyboardBehavior(
   platform: string = Platform.OS,
 ) {
   if (platform !== "android" || snapPoints.length !== 1) return "extend";
-  const percent = /^(\d+(?:\.\d+)?)%$/.exec(snapPoints[0] ?? "");
+  const percent = /^(\d+(?:\.\d+)?)%$/.exec(snapPoints[0]);
   const isShort = percent !== null && Number(percent[1]) <= MAX_LIFTABLE_SNAP_PERCENT;
   return isShort ? "interactive" : "extend";
 }
