@@ -205,10 +205,11 @@ const TRANSIENT_REMOVE_ERRORS = new Set<string>(
 const TRANSIENT_REMOVE_WINDOW_MS = 3_000;
 const TRANSIENT_REMOVE_PAUSE_MS = 100;
 
-async function retryTransientRemoveError(
-  deadline: number,
-  attempt: () => Promise<void>,
-): Promise<void> {
+async function retryTransientRemoveError(options: {
+  deadline: number;
+  attempt: () => Promise<void>;
+}): Promise<void> {
+  const { deadline, attempt } = options;
   for (;;) {
     try {
       await attempt();
@@ -232,14 +233,17 @@ async function removeCopy(directory: string): Promise<void> {
   if (!name.startsWith(TEMP_PREFIX)) {
     doomed = path.join(path.dirname(directory), `${TEMP_PREFIX}${name}-${randomUUID()}`);
     try {
-      await retryTransientRemoveError(deadline, () => rename(directory, doomed));
+      await retryTransientRemoveError({ deadline, attempt: () => rename(directory, doomed) });
     } catch (error) {
       // Another prune can move the same copy after we read its marker.
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       throw error;
     }
   }
-  await retryTransientRemoveError(deadline, () => rm(doomed, { recursive: true, force: true }));
+  await retryTransientRemoveError({
+    deadline,
+    attempt: () => rm(doomed, { recursive: true, force: true }),
+  });
 }
 
 export interface PruneTerminalWorkerRuntimesResult {
