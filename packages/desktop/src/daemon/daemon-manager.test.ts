@@ -148,6 +148,8 @@ describe("daemon-manager commands", () => {
     rmSync(fixtureRoot, { recursive: true, force: true });
   });
 
+  const nowIso = (): string => new Date().toISOString();
+
   function daemonInstance(startedAt: string) {
     return {
       pid: process.pid,
@@ -324,9 +326,10 @@ describe("daemon-manager commands", () => {
   }, 15_000);
 
   it("restarts the desktop daemon when an app update fails after it stopped the daemon", async () => {
-    writeRunningDesktopDaemon("2026-12-17T10:00:00.000Z");
-    mockStoppedDaemon("2026-12-17T10:00:00.000Z");
-    mockRestartedDaemon("2026-12-17T10:01:00.000Z");
+    const startedAt = nowIso();
+    writeRunningDesktopDaemon(startedAt);
+    mockStoppedDaemon(startedAt);
+    mockRestartedDaemon(nowIso());
     mocks.downloadAndInstallUpdate.mockImplementation(
       async (
         _input: { currentVersion: string; releaseChannel: string },
@@ -372,8 +375,9 @@ describe("daemon-manager commands", () => {
   });
 
   it("leaves the daemon stopped when the app update installer starts", async () => {
-    writeRunningDesktopDaemon("2026-12-17T10:00:00.000Z");
-    mockStoppedDaemon("2026-12-17T10:00:00.000Z");
+    const startedAt = nowIso();
+    writeRunningDesktopDaemon(startedAt);
+    mockStoppedDaemon(startedAt);
     mocks.downloadAndInstallUpdate.mockImplementation(
       async (
         _input: { currentVersion: string; releaseChannel: string },
@@ -401,7 +405,7 @@ describe("daemon-manager commands", () => {
   });
 
   it("does not start the daemon when the install fails before the quit step", async () => {
-    mockRestartedDaemon("2026-12-17T10:01:00.000Z");
+    mockRestartedDaemon(nowIso());
     mocks.downloadAndInstallUpdate.mockResolvedValue({
       installed: false,
       version: "1.2.3",
@@ -420,7 +424,7 @@ describe("daemon-manager commands", () => {
   });
 
   it("does not start a daemon when the update fails and no daemon was running", async () => {
-    mockRestartedDaemon("2026-12-17T10:01:00.000Z");
+    mockRestartedDaemon(nowIso());
     mocks.downloadAndInstallUpdate.mockImplementation(
       async (
         _input: { currentVersion: string; releaseChannel: string },
@@ -449,7 +453,7 @@ describe("daemon-manager commands", () => {
   });
 
   it("does not restart when built-in daemon management is disabled and the daemon is not owned", async () => {
-    writeRunningDesktopDaemon("2026-12-17T10:00:00.000Z");
+    writeRunningDesktopDaemon(nowIso());
     mocks.settings = {
       ...DEFAULT_DESKTOP_SETTINGS,
       daemon: { ...DEFAULT_DESKTOP_SETTINGS.daemon, manageBuiltInDaemon: false },
@@ -482,8 +486,9 @@ describe("daemon-manager commands", () => {
   });
 
   it("restores the daemon when the stop fails after an owned daemon was selected", async () => {
-    writeRunningDesktopDaemon("2026-12-17T10:00:00.000Z");
-    mockRestartedDaemon("2026-12-17T10:01:00.000Z");
+    writeRunningDesktopDaemon(nowIso());
+    const restartedStartedAt = nowIso();
+    mockRestartedDaemon(restartedStartedAt);
     mocks.stopDaemonInstance.mockImplementation(async () => {
       rmSync(path.join(mocks.paseoHome, "paseo.pid"), { force: true });
       throw new Error("stop not confirmed");
@@ -517,7 +522,7 @@ describe("daemon-manager commands", () => {
     expect(mocks.stopDaemonInstance).toHaveBeenCalledTimes(1);
     expect(mocks.startDaemonInstance).toHaveBeenCalledTimes(1);
     await expect(readDaemonInstance(mocks.paseoHome)).resolves.toMatchObject({
-      startedAt: "2026-12-17T10:01:00.000Z",
+      startedAt: restartedStartedAt,
     });
     expect(result).toEqual({
       installed: false,
@@ -528,8 +533,9 @@ describe("daemon-manager commands", () => {
   });
 
   it("keeps the update failure visible when the daemon cannot be restarted", async () => {
-    writeRunningDesktopDaemon("2026-12-17T10:00:00.000Z");
-    mockStoppedDaemon("2026-12-17T10:00:00.000Z");
+    const startedAt = nowIso();
+    writeRunningDesktopDaemon(startedAt);
+    mockStoppedDaemon(startedAt);
     mocks.startDaemonInstance.mockRejectedValue(new Error("spawn ENOENT"));
     mocks.downloadAndInstallUpdate.mockImplementation(
       async (
@@ -558,8 +564,9 @@ describe("daemon-manager commands", () => {
   });
 
   it("reports recovery when the restarted daemon never becomes ready", async () => {
-    writeRunningDesktopDaemon("2026-12-17T10:00:00.000Z");
-    mockStoppedDaemon("2026-12-17T10:00:00.000Z");
+    const startedAt = nowIso();
+    writeRunningDesktopDaemon(startedAt);
+    mockStoppedDaemon(startedAt);
     mocks.startDaemonInstance.mockRejectedValue(
       new DaemonInstanceError("DAEMON_NOT_READY", "daemon is not ready"),
     );
