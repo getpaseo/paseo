@@ -77,11 +77,12 @@ export class GitConfigSnapshot {
  * and non-zero integers are true; absent, `"false"`, `"no"`, `"off"`, `"0"`, and `""`
  * are false. Unrecognized values return `defaultOnUnknown` (default `true` to fail safe).
  */
-export function isGitConfigBoolEnabled(
-  config: GitConfigSnapshot,
-  key: string,
-  defaultOnUnknown = true,
-): boolean {
+export function isGitConfigBoolEnabled(input: {
+  readonly config: GitConfigSnapshot;
+  readonly key: string;
+  readonly defaultOnUnknown?: boolean;
+}): boolean {
+  const { config, key, defaultOnUnknown = true } = input;
   if (!config.has(key)) {
     return false;
   }

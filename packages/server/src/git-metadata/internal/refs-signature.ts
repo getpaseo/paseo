@@ -58,14 +58,15 @@ function compareCodeUnits(a: string, b: string): number {
   return 0;
 }
 
-async function stampLooseRefEntry(
-  fullPath: string,
-  relPath: string,
-  isSymlink: boolean,
-  now: () => number,
-  racyAnchorMs: number | undefined,
-  state: LooseWalkState,
-): Promise<LooseWalkOutcome> {
+async function stampLooseRefEntry(input: {
+  readonly fullPath: string;
+  readonly relPath: string;
+  readonly isSymlink: boolean;
+  readonly now: () => number;
+  readonly racyAnchorMs: number | undefined;
+  readonly state: LooseWalkState;
+}): Promise<LooseWalkOutcome> {
+  const { fullPath, relPath, isSymlink, now, racyAnchorMs, state } = input;
   state.fileCount += 1;
   if (state.fileCount > MAX_LOOSE_REF_FILES) {
     return "too_many_loose_refs";
@@ -87,14 +88,15 @@ async function stampLooseRefEntry(
   return "ok";
 }
 
-async function walkLooseRefsDir(
-  dirPath: string,
-  relPrefix: string,
-  depth: number,
-  now: () => number,
-  racyAnchorMs: number | undefined,
-  state: LooseWalkState,
-): Promise<LooseWalkOutcome> {
+async function walkLooseRefsDir(input: {
+  readonly dirPath: string;
+  readonly relPrefix: string;
+  readonly depth: number;
+  readonly now: () => number;
+  readonly racyAnchorMs: number | undefined;
+  readonly state: LooseWalkState;
+}): Promise<LooseWalkOutcome> {
+  const { dirPath, relPrefix, depth, now, racyAnchorMs, state } = input;
   if (depth > MAX_LOOSE_REF_DEPTH) {
     return "too_many_loose_refs";
   }
@@ -122,14 +124,14 @@ async function walkLooseRefsDir(
     const relPath = `${relPrefix}/${dirent.name}`;
 
     if (dirent.isDirectory()) {
-      const childOutcome = await walkLooseRefsDir(
-        fullPath,
-        relPath,
-        depth + 1,
+      const childOutcome = await walkLooseRefsDir({
+        dirPath: fullPath,
+        relPrefix: relPath,
+        depth: depth + 1,
         now,
         racyAnchorMs,
         state,
-      );
+      });
       if (childOutcome !== "ok") {
         return childOutcome;
       }
@@ -137,14 +139,14 @@ async function walkLooseRefsDir(
     }
 
     if (dirent.isSymbolicLink() || dirent.isFile()) {
-      const entryOutcome = await stampLooseRefEntry(
+      const entryOutcome = await stampLooseRefEntry({
         fullPath,
         relPath,
-        dirent.isSymbolicLink(),
+        isSymlink: dirent.isSymbolicLink(),
         now,
         racyAnchorMs,
         state,
-      );
+      });
       if (entryOutcome !== "ok") {
         return entryOutcome;
       }
@@ -280,24 +282,24 @@ export function createRefsSigner(options: RefsSignerOptions): RefsSigner {
           : "shared";
 
       const walkState: LooseWalkState = { fileCount: 0, hasRacyHash: false, entries: [] };
-      const headsOutcome = await walkLooseRefsDir(
-        join(dirs.commonDir, "refs", "heads"),
-        "refs/heads",
-        0,
+      const headsOutcome = await walkLooseRefsDir({
+        dirPath: join(dirs.commonDir, "refs", "heads"),
+        relPrefix: "refs/heads",
+        depth: 0,
         now,
         racyAnchorMs,
-        walkState,
-      );
+        state: walkState,
+      });
       const looseOutcome =
         headsOutcome === "ok"
-          ? await walkLooseRefsDir(
-              join(dirs.commonDir, "refs", "remotes"),
-              "refs/remotes",
-              0,
+          ? await walkLooseRefsDir({
+              dirPath: join(dirs.commonDir, "refs", "remotes"),
+              relPrefix: "refs/remotes",
+              depth: 0,
               now,
               racyAnchorMs,
-              walkState,
-            )
+              state: walkState,
+            })
           : headsOutcome;
       if (looseOutcome !== "ok") {
         return {

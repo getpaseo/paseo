@@ -3765,7 +3765,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       if (watcherErrored) {
         return false;
       }
-      return this.activateRepoMetadataWatch(target, subscription, isReftable);
+      return this.activateRepoMetadataWatch({ target, subscription, isReftable });
     } catch (error) {
       abandoned = true;
       if (openedSubscription) {
@@ -3790,11 +3790,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
   }
 
-  private activateRepoMetadataWatch(
-    target: RepoGitTarget,
-    subscription: FileObserverSubscription,
-    isReftable: boolean,
-  ): boolean {
+  private activateRepoMetadataWatch(input: {
+    readonly target: RepoGitTarget;
+    readonly subscription: FileObserverSubscription;
+    readonly isReftable: boolean;
+  }): boolean {
+    const { target, subscription, isReftable } = input;
     if (
       target.closed ||
       target.subscription !== subscription ||

@@ -184,7 +184,12 @@ export function createRefsCache(options: RefsCacheOptions): RefsCache {
 
     if (effectiveCanCache && invalidationGeneration === generationBefore && !hasLegacyRemotes) {
       const hasWorktreeConfigExtension =
-        config === null || isGitConfigBoolEnabled(config, "extensions.worktreeConfig", true);
+        config === null ||
+        isGitConfigBoolEnabled({
+          config,
+          key: "extensions.worktreeConfig",
+          defaultOnUnknown: true,
+        });
       await storeValidatedRefsEntry({
         entries,
         refsSigner: options.refsSigner,

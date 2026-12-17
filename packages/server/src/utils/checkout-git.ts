@@ -2740,16 +2740,13 @@ async function resolveCheckoutBaseWithMetadataReader(input: {
     configSnapshot: input.configSnapshot,
     hasLegacyRemotes: input.hasLegacyRemotes,
   });
-  return resolveCheckoutBase(
-    input.cwd,
-    {
-      storedBaseRef: input.storedBaseRef,
-      currentBranch: input.currentBranch,
-      remotes: knownRemotes,
-      ...(refsSnapshot ? { refsSnapshot } : {}),
-    },
-    input.runGit,
-  );
+  const baseOptions: Parameters<typeof resolveCheckoutBase>[1] = {
+    storedBaseRef: input.storedBaseRef,
+    currentBranch: input.currentBranch,
+    remotes: knownRemotes,
+    refsSnapshot: refsSnapshot ?? undefined,
+  };
+  return resolveCheckoutBase(input.cwd, baseOptions, input.runGit);
 }
 
 async function collectCheckoutSnapshotFacts(
@@ -3146,12 +3143,13 @@ export async function getCheckoutIdentity(
             ? await hasLegacyGitRemotesDir(inspected.gitCommonDir)
             : false,
       });
+      const defaultBranchOptions: Parameters<typeof resolveRepositoryDefaultBranch>[2] = {
+        refsSnapshot: refsSnapshot ?? undefined,
+        remotes: knownRemotes,
+        currentBranch,
+      };
       hasResolvedBase = Boolean(
-        await resolveRepositoryDefaultBranch(cwd, runGit, {
-          ...(refsSnapshot ? { refsSnapshot } : {}),
-          ...(knownRemotes ? { remotes: knownRemotes } : {}),
-          currentBranch,
-        }),
+        await resolveRepositoryDefaultBranch(cwd, runGit, defaultBranchOptions),
       );
     }
   }

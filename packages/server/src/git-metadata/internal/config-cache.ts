@@ -73,6 +73,21 @@ interface InFlightWorktreeRead {
   readonly gitDir: string;
 }
 
+function isRepoScopedConfig(input: {
+  readonly beforeSig: ConfigSignatureResult;
+  readonly parsed: NonNullable<Awaited<ReturnType<typeof readGitConfigListWithOrigin>>>;
+  readonly hasWorktreeInput: boolean;
+}): boolean {
+  const { beforeSig, parsed, hasWorktreeInput } = input;
+  if (beforeSig.scope !== "shared" || beforeSig.worktreeConfigPresent) {
+    return false;
+  }
+  if (beforeSig.hasConditionalInclude || parsed.hasConditionalInclude) {
+    return false;
+  }
+  return !hasWorktreeInput;
+}
+
 export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
   const maxEntries = options.maxEntries ?? DEFAULT_MAX_CONFIG_ENTRIES;
   const entries = createBoundedLruCache<CachedConfigEntry>(maxEntries);
@@ -223,12 +238,11 @@ export function createConfigCache(options: ConfigCacheOptions): ConfigCache {
       return;
     }
 
-    const canShareAcrossWorktrees =
-      beforeSig.scope === "shared" &&
-      !beforeSig.worktreeConfigPresent &&
-      !beforeSig.hasConditionalInclude &&
-      !parsed.hasConditionalInclude &&
-      !hasWorktreeInput;
+    const canShareAcrossWorktrees = isRepoScopedConfig({
+      beforeSig,
+      parsed,
+      hasWorktreeInput,
+    });
 
     const afterSig = await options.configSigner.computeSignature(dirs, {
       requireWorktreeScope: !canShareAcrossWorktrees,
