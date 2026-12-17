@@ -479,6 +479,7 @@ export async function waitForQueuedRunStart(
     await waitForAgentRunStartWithTimeout(agentManager, agentId, started);
   } catch (error) {
     if (!(error instanceof Error) || error.name === "AbortError") throw error;
+    if (error instanceof AgentModeUnavailableError) throw error;
     throw new AgentTurnStartRejectedError(error.message, { cause: error });
   }
 }

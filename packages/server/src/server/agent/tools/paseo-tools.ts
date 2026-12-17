@@ -2538,23 +2538,25 @@ function createToolCatalog(
       }
 
       if (useQueue) {
-        const receipt = await agentMessages().enqueue({
-          recipientId: agentId,
-          messageId,
-          text: prompt,
-          source: callerAgentId
-            ? {
-                kind: "agent-message",
-                agentId: callerAgentId,
-                title: resolveCallerAgent()?.config.title ?? undefined,
-              }
-            : undefined,
-          sessionMode,
-          activeTurnBehavior: activeTurnBehavior ?? "steer",
-        }).catch((error) => {
-          if (error instanceof AgentSteerModeError) throw new PaseoToolInputError(error.message);
-          throw error;
-        });
+        const receipt = await agentMessages()
+          .enqueue({
+            recipientId: agentId,
+            messageId,
+            text: prompt,
+            source: callerAgentId
+              ? {
+                  kind: "agent-message",
+                  agentId: callerAgentId,
+                  title: resolveCallerAgent()?.config.title ?? undefined,
+                }
+              : undefined,
+            sessionMode,
+            activeTurnBehavior: activeTurnBehavior ?? "steer",
+          })
+          .catch((error) => {
+            if (error instanceof AgentSteerModeError) throw new PaseoToolInputError(error.message);
+            throw error;
+          });
         return formatQueuedResponse(receipt);
       }
 

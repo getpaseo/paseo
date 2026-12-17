@@ -1383,6 +1383,7 @@ test("a steer mode conflict at dispatch rejects the sender and saves the earlier
       delivery.enqueue({
         recipientId: "recipient",
         text: "steer",
+        source: { kind: "agent-message", agentId: "sender" },
         activeTurnBehavior: "steer",
         sessionMode: "mode-a",
       }),

@@ -13,7 +13,13 @@ export interface ForegroundTurnWaiter {
 type ForegroundRunStart =
   | { status: "pending" }
   | { status: "started"; turnId: string }
-  | { status: "failed"; error: string; stale?: true };
+  | {
+      status: "failed";
+      error: string;
+      stale?: true;
+      /** What `started` rejects with, when the caller must see the error's class. */
+      rejection?: Error;
+    };
 
 export interface PendingForegroundRun {
   token: string;
@@ -567,7 +573,8 @@ export class ForegroundPromptStart {
     // A stale-session failure is retried with a new run; wait for it unless dispatch ended.
     if (run?.start.status === "failed" && run.start.stale && !ended) return;
     this.done = true;
-    this.rejectStarted(new Error(this.describeUnstarted(run)));
+    const rejection = run?.start.status === "failed" ? run.start.rejection : undefined;
+    this.rejectStarted(rejection ?? new Error(this.describeUnstarted(run)));
   }
 
   private describeUnstarted(run: PendingForegroundRun | null): string {
