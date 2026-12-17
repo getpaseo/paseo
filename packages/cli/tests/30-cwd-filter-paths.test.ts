@@ -16,9 +16,19 @@
  */
 
 import assert from "node:assert";
-import { isSameOrDescendantPath } from "../src/utils/paths.ts";
+import { join, sep } from "node:path";
+import { isSameOrDescendantPath, shortenHomePath } from "../src/utils/paths.ts";
 
 console.log("=== CWD Filter Path Tests ===\n");
+
+{
+  const home = join(sep, "users", "alex");
+  const sibling = join(home + "-backup", "repo");
+  assert.equal(shortenHomePath(sibling, home), sibling);
+  assert.equal(shortenHomePath(home, home), "~");
+  assert.equal(shortenHomePath(join(home, "repo"), home), `~${sep}repo`);
+  assert.equal(shortenHomePath(join(home, "repo"), home + sep), `~${sep}repo`);
+}
 
 // Test 1: Unix exact match
 {

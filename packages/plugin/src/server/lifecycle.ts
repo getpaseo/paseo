@@ -15,10 +15,12 @@ export interface PluginHookContext {
 
 export interface PluginHookWorkspace {
   id: string;
-  projectId: string;
+  projectId: string | null;
   cwd: string;
   name: string | null;
   archivedAt: string | null;
+  /** True when the workspace comes from an untrusted source such as a fork change request. */
+  readonly untrusted: boolean;
   /** Data plugins stored on the workspace. Paseo never reads a key. */
   metadata: Record<string, JsonValue>;
 }
@@ -27,6 +29,8 @@ export interface PluginHookWorktree {
   path: string;
   branch: string;
   sourceCheckout: string;
+  /** True when the worktree comes from an untrusted source such as a fork change request. */
+  readonly untrusted: boolean;
 }
 
 /** Resolved creation options before Git fetches refs or chooses a unique branch name. */
@@ -111,6 +115,26 @@ export interface PluginCommandRunRequest {
   wrap?: PluginLaunchWrap;
 }
 
+/** Something archiving a workspace would destroy or interrupt that Restore cannot bring back. */
+export interface PluginArchiveWarning {
+  /** A complete sentence shown to the user as written. */
+  message: string;
+  /** Your own stable id for this kind of warning. */
+  code?: string;
+}
+
+/** Waiting checks that report warnings instead of changing a request. */
+export interface PluginHookChecks {
+  /**
+   * Runs before a non-forced archive and when a client previews one. Report what archiving would
+   * destroy or interrupt; change nothing. Any warning blocks the archive until the user forces it.
+   */
+  "workspace.archive.before": {
+    payload: { workspace: PluginHookWorkspace };
+    result: { warnings: PluginArchiveWarning[] };
+  };
+}
+
 export interface PluginHookAgent {
   id: string;
   workspaceId: string | null;
@@ -122,6 +146,17 @@ export interface PluginHookAgent {
   readonly background: boolean;
   /** Data plugins stored on the agent. Paseo never reads a key. */
   metadata: Record<string, JsonValue>;
+}
+
+export interface PluginSessionOpenCapabilities {
+  /** True when Paseo delivers attached plugin tools (`request.tools`) to this session. */
+  readonly tools: boolean;
+  /** Tool names blocked by provider Paseo tool policy for this session, if any. */
+  readonly disabledTools: readonly string[];
+  /** True when this provider applies `appendSystemPrompt` instructions. */
+  readonly appendSystemPrompt: boolean;
+  /** True when this provider accepts `mcpServers` entries. */
+  readonly mcpServers: boolean;
 }
 
 export interface PluginSessionOpenRequest {
@@ -136,6 +171,8 @@ export interface PluginSessionOpenRequest {
   readonly background: boolean;
   readonly labels: Readonly<Record<string, string>>;
   readonly metadata: Readonly<Record<string, JsonValue>>;
+  /** Effective capabilities for this open. Read-only; omitted returns keep it unchanged. */
+  readonly capabilities: PluginSessionOpenCapabilities;
   /** Instructions appended for this open; not saved on the agent. */
   appendSystemPrompt?: string[];
   tools: AgentToolDefinition[];
@@ -202,9 +239,13 @@ type PluginHookRequestResults = Omit<
   "agent.open.before" | "agent.create.before"
 > & {
   // Read-only fields added after the first SDK stay optional in a result; omitted means unchanged.
-  "agent.open.before": Omit<PluginSessionOpenRequest, "metadata" | "background"> & {
+  "agent.open.before": Omit<
+    PluginSessionOpenRequest,
+    "metadata" | "background" | "capabilities"
+  > & {
     readonly background?: boolean;
     metadata?: Readonly<Record<string, JsonValue>>;
+    readonly capabilities?: PluginSessionOpenCapabilities;
   };
   "agent.create.before": Omit<PluginHookRequests["agent.create.before"], "workspaceId"> & {
     readonly workspaceId?: string | null;
@@ -218,7 +259,7 @@ export type PluginHooks = {
   };
 } & { [Name in keyof PluginHookEvents]: { payload: PluginHookEvents[Name] } } & {
   "worktree.create.after": { payload: { worktree: PluginHookWorktree } };
-};
+} & PluginHookChecks;
 
 export type PluginHookPayload<Name extends keyof PluginHooks> = {
   [Key in keyof PluginHooks]: PluginHooks[Key] extends { request: infer Request }
@@ -264,6 +305,7 @@ export interface PluginLifecycleRegistration {
 export const pluginHookRegistry = {
   "workspace.create.before": { waits: true },
   "workspace.create.after": { waits: false },
+  "workspace.archive.before": { waits: true },
   "workspace.archive.after": { waits: false },
   "worktree.create.before": { waits: true },
   "worktree.create.after": { waits: true },

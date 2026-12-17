@@ -135,6 +135,16 @@ object SegmentViewCreators {
     allowFontScaling = config.allowFontScaling
     maxFontSizeMultiplier = config.maxFontSizeMultiplier
     accessibilityLabels = config.accessibilityLabels
+    selectionMenuConfig = config.selectionMenuConfig
+    setIsSelectable(config.selectable)
+    setSelectionColors(config.selectionColor, config.selectionHandleColor)
+    if (config.contextMenuItemTexts.isNotEmpty()) {
+      config.onContextMenuItemPress?.let { onPress ->
+        setContextMenuItems(config.contextMenuItemTexts) { itemText, selectedText, start, end ->
+          onPress(itemText, selectedText, start, end)
+        }
+      }
+    }
     onLinkPress = config.onLinkPress
     onLinkLongPress = config.onLinkLongPress
     applyTableNode(segment.node)
@@ -154,7 +164,7 @@ object SegmentViewCreators {
   private val cachedMathContainerClass: Class<*>? by lazy {
     try {
       Class.forName("com.swmansion.enriched.markdown.segments.MathContainerView")
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
       null
     }
   }
@@ -189,7 +199,7 @@ object SegmentViewCreators {
       }
       resolvedClass.getMethod("applyLatex", String::class.java).invoke(view, segment.latex)
       view
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
       Log.e(TAG, "Failed to create math view", e)
       View(config.context)
     }

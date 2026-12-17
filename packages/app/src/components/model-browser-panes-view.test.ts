@@ -152,18 +152,82 @@ describe("model picker layout", () => {
     expect(resolveModelPickerLayout(input({ profiles: null }))).toBe("twoPane");
   });
 
-  it("uses two panes for one provider with profiles", () => {
-    expect(resolveModelPickerLayout(input({ providers: [claude] }))).toBe("twoPane");
-  });
-
-  it("keeps two panes for one provider on a surface that offers profiles but has none", () => {
-    expect(resolveModelPickerLayout(input({ providers: [claude], profiles: [] }))).toBe("twoPane");
-  });
-
-  it("drops the rail for one provider on a surface without profiles", () => {
+  it("uses a single pane for one provider even when the surface offers profiles", () => {
+    expect(resolveModelPickerLayout(input({ providers: [claude] }))).toBe("singlePane");
+    expect(resolveModelPickerLayout(input({ providers: [claude], profiles: [] }))).toBe(
+      "singlePane",
+    );
     expect(resolveModelPickerLayout(input({ providers: [claude], profiles: null }))).toBe(
       "singlePane",
     );
+  });
+
+  it("lists matching profiles above models in a single-pane provider view", () => {
+    const { projection } = open(input({ providers: [claude], profiles: [profiles[1]] }));
+    expect(projection.layout).toBe("singlePane");
+    expect(projection.rail).toEqual([]);
+    expect(projection.pane).toMatchObject({
+      kind: "provider",
+      providerId: "claude",
+      label: "Claude",
+    });
+    if (projection.pane.kind !== "provider") return;
+    expect(keys(projection.pane.profiles)).toEqual(["profile:quick"]);
+    expect(keys(projection.pane.models)).toEqual([
+      "model:claude:opus-5.5",
+      "model:claude:fable-5.2",
+      "model:claude:sonnet-5.5",
+      "model:claude:haiku-5.5",
+      "fold:claude",
+    ]);
+    expect(projection.activeKey).toBe("model:claude:opus-5.5");
+  });
+
+  it("keeps profiles usable in single-pane mode while the lone provider is loading or errored", () => {
+    const loading = open(
+      input({
+        providers: [opencode],
+        profiles: [profiles[0]],
+        selectedProvider: "opencode",
+        selectedModel: "",
+      }),
+    ).projection;
+    expect(loading.layout).toBe("singlePane");
+    expect(loading.pane).toMatchObject({ kind: "providerLoading", providerId: "opencode" });
+    expect(keys(loading.pane.items)).toEqual(["profile:deep-review"]);
+    expect(loading.activeKey).toBe("profile:deep-review");
+
+    const errored = open(
+      input({
+        providers: [copilot],
+        profiles: [profiles[0]],
+        selectedProvider: "copilot",
+        selectedModel: "",
+      }),
+    ).projection;
+    expect(errored.layout).toBe("singlePane");
+    expect(errored.pane).toMatchObject({ kind: "providerError", providerId: "copilot" });
+    expect(keys(errored.pane.items)).toEqual(["profile:deep-review"]);
+    expect(errored.activeKey).toBe("profile:deep-review");
+  });
+
+  it("includes Create profile at the end of a single-pane list when there are no profiles", () => {
+    const { projection } = open(
+      input({
+        providers: [codex],
+        profiles: [],
+        selectedProvider: "codex",
+        selectedModel: "gpt-5.4",
+      }),
+    );
+    expect(projection.layout).toBe("singlePane");
+    if (projection.pane.kind !== "provider") return;
+    expect(projection.pane.profiles).toEqual([]);
+    expect(keys(projection.pane.models)).toEqual([
+      "model:codex:gpt-5.4",
+      "model:codex:gpt-5.4-mini",
+      "create-profile",
+    ]);
   });
 
   it("keeps a fixed two-pane height whatever the content", () => {
@@ -196,12 +260,6 @@ describe("model picker rail", () => {
       status: "error",
       startsErrorGroup: true,
     });
-  });
-
-  it("counts profiles and the models each provider shows first", () => {
-    const { projection } = open(input());
-    const counts = Object.fromEntries(projection.rail.map((item) => [item.key, item.count]));
-    expect(counts).toMatchObject({ profiles: 2, claude: 4, codex: 2, pi: 2 });
   });
 
   it("omits the Profiles row when the surface shows no profiles", () => {
@@ -244,9 +302,6 @@ describe("model picker provider pane", () => {
       kind: "provider",
       providerId: "claude",
       label: "Claude",
-      shown: 4,
-      total: 19,
-      foldKind: "older",
     });
     expect(modelIds(projection)).toEqual(claudeCurrent);
     expect(projection.pane.items.at(-1)).toMatchObject({
@@ -286,7 +341,6 @@ describe("model picker provider pane", () => {
     const state = reduceModelPicker(open(pickerInput).state, { kind: "selectRail", railKey: "pi" });
     const projection = projectModelPicker(pickerInput, state);
     expect(modelIds(projection)).toEqual(["anthropic/opus", "openai/gpt-5"]);
-    expect(projection.pane).toMatchObject({ shown: 2, total: 4, foldKind: "all" });
     expect(projection.pane.items.at(-1)).toMatchObject({ kind: "fold", foldKind: "all", count: 2 });
   });
 
@@ -297,7 +351,7 @@ describe("model picker provider pane", () => {
       railKey: "codex",
     });
     const projection = projectModelPicker(pickerInput, state);
-    expect(projection.pane).toMatchObject({ kind: "provider", foldKind: null });
+    expect(projection.pane).toMatchObject({ kind: "provider", providerId: "codex" });
     expect(keys(projection.pane.items)).toEqual([
       "model:codex:gpt-5.4",
       "model:codex:gpt-5.4-mini",

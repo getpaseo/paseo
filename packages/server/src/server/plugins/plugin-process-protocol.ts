@@ -55,7 +55,10 @@ export interface PluginUsageSourceMetadata {
   label: string;
   provider?: string;
   providers?: string[];
+  locatorEnvKeys?: string[];
   icon?: string;
+  refresh?: "automatic" | "manual";
+  cacheTtlMs?: number;
 }
 
 export interface PluginWorktreeManagerCapabilities {
@@ -78,7 +81,7 @@ export const TunnelTargetSchema: z.ZodType<TunnelTarget> = z
     label: z.string().optional(),
     slug: z.string().optional(),
   })
-  .strict();
+  .strip();
 
 export const TunnelProviderStatusSchema: z.ZodType<TunnelProviderStatus> = z.discriminatedUnion(
   "status",
@@ -88,7 +91,7 @@ export const TunnelProviderStatusSchema: z.ZodType<TunnelProviderStatus> = z.dis
         status: z.literal("available"),
         detail: z.string().optional(),
       })
-      .strict(),
+      .strip(),
     z
       .object({
         status: z.literal("unavailable"),
@@ -96,7 +99,7 @@ export const TunnelProviderStatusSchema: z.ZodType<TunnelProviderStatus> = z.dis
         installUrl: z.string().optional(),
         fixHint: z.string().optional(),
       })
-      .strict(),
+      .strip(),
   ],
 );
 
@@ -106,7 +109,7 @@ export const TunnelEventSchema: z.ZodType<TunnelEvent> = z.discriminatedUnion("t
       type: z.literal("connecting"),
       detail: z.string().optional(),
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("ready"),
@@ -114,26 +117,26 @@ export const TunnelEventSchema: z.ZodType<TunnelEvent> = z.discriminatedUnion("t
       stability: z.enum(["ephemeral", "stable"]).optional(),
       detail: z.string().optional(),
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("reconnecting"),
       reason: z.string().optional(),
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("error"),
       message: z.string().min(1),
       recoverable: z.boolean().optional(),
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("closed"),
       reason: z.string().optional(),
     })
-    .strict(),
+    .strip(),
 ]);
 
 export type PluginProcessRequest =
@@ -309,8 +312,11 @@ const usageSourceMetadataSchema = z
     id: z.string().min(1),
     label: z.string().min(1),
     provider: z.string().min(1).optional(),
-    providers: z.array(z.string().min(1)).optional(),
+    providers: z.array(z.string().trim().min(1)).optional(),
+    locatorEnvKeys: z.array(z.string().trim().min(1)).optional(),
     icon: z.string().optional(),
+    refresh: z.enum(["automatic", "manual"]).optional(),
+    cacheTtlMs: z.number().finite().positive().optional(),
   })
   .strict();
 const ProviderInstallationLaunchSchema = ProviderLaunchSchema.extend({
@@ -515,6 +521,7 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
               notificationId: z.string().min(1),
             })
             .strict(),
+          z.object({ status: z.literal("suppressed"), reason: z.literal("focused") }).strict(),
           z.object({ status: z.literal("deduplicated") }).strict(),
           z.object({ status: z.literal("rate_limited") }).strict(),
         ]),

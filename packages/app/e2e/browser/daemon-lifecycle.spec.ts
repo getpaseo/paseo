@@ -20,6 +20,9 @@ import {
   readTerminalProcessIds,
 } from "../support/helpers/daemon-lifecycle";
 
+// Page setup takes up to 30 s, then a restart can take DAEMON_RESTART_TIMEOUT_MS to confirm.
+test.describe.configure({ timeout: 120_000 });
+
 test("settings restart waits for a replacement worker while retaining the supervisor", async ({
   page,
 }, testInfo) => {

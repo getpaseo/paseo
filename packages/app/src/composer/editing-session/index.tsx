@@ -185,6 +185,13 @@ export function ComposerEditingScope({
   const scope = useMemo(() => ({ tabId, targetKey }), [tabId, targetKey]);
   return <ScopeContext.Provider value={scope}>{children}</ScopeContext.Provider>;
 }
+/**
+ * Composers inside edit in sessions of their own, apart from the workspace tab around them: a
+ * plugin's `AgentChat` in a panel must not share the panel's fullscreen, caret or command target.
+ */
+export function LocalComposerEditingScope({ children }: { children: ReactNode }) {
+  return <ScopeContext.Provider value={null}>{children}</ScopeContext.Provider>;
+}
 export function useComposerEditingSession(
   purpose: ComposerInputMode,
   provided?: ComposerEditingSession,

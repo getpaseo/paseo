@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test";
 
 declare global {
   var __PASEO_E2E_REACT_RENDERS__: Record<string, number> | undefined;
+  var __PASEO_E2E_REACT_COMMITS__: number | undefined;
 }
 
 /**
@@ -54,6 +55,8 @@ export async function recordReactRenders(page: Page): Promise<void> {
         checkDCE() {},
         onScheduleFiberRoot() {},
         onCommitFiberRoot(_rendererId: number, root: { current: Fiber }) {
+          globalThis.__PASEO_E2E_REACT_COMMITS__ =
+            (globalThis.__PASEO_E2E_REACT_COMMITS__ ?? 0) + 1;
           record(root.current);
         },
         onPostCommitFiberRoot() {},
@@ -66,6 +69,7 @@ export async function recordReactRenders(page: Page): Promise<void> {
 export async function resetReactRenders(page: Page): Promise<void> {
   await page.evaluate(() => {
     globalThis.__PASEO_E2E_REACT_RENDERS__ = {};
+    globalThis.__PASEO_E2E_REACT_COMMITS__ = 0;
   });
 }
 
@@ -74,5 +78,13 @@ export async function readReactRenders(page: Page): Promise<Record<string, numbe
   return page.evaluate(async () => {
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     return { ...globalThis.__PASEO_E2E_REACT_RENDERS__ };
+  });
+}
+
+/** React commits since the last reset, read after the next painted frame. */
+export async function readReactCommits(page: Page): Promise<number> {
+  return page.evaluate(async () => {
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return globalThis.__PASEO_E2E_REACT_COMMITS__ ?? 0;
   });
 }

@@ -1,33 +1,44 @@
 import { useCallback, useMemo, type ReactElement } from "react";
 import { View } from "react-native";
-import { Copy, Eye, Play, RotateCw, Square, SquareTerminal } from "lucide-react-native";
+import Copy from "lucide-react-native/icons/copy";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import Eye from "lucide-react-native/icons/eye";
+import Play from "lucide-react-native/icons/play";
+import Radio from "lucide-react-native/icons/radio";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import Square from "lucide-react-native/icons/square";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import {
+  DropdownMenuHint,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuSubTrigger,
   type MenuPageDefinition,
 } from "@/components/ui/dropdown-menu";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
+import { openExternalUrl } from "@/utils/open-external-url";
 import { openServiceUrl } from "@/utils/open-service-url";
-import type {
-  WorkspaceScriptLinkKind,
-  WorkspaceScriptLinkTarget,
-} from "@/utils/workspace-script-links";
-import { ExitCodeBadge, routeLabelKey, ScriptIcon } from "./script-marks";
+import { stripUrlProtocol } from "@/utils/workspace-script-links";
+import { ExitCodeBadge, ScriptIcon } from "./script-marks";
 import { scriptToneColorMapping, summarizeScripts, type ScriptsSummary } from "./script-status";
+import { TunnelProvidersPage } from "./tunnel-picker-page";
 import type { WorkspaceScriptActions } from "./use-workspace-script-actions";
 
 type WorkspaceScript = WorkspaceDescriptor["scripts"][number];
 
 const ThemedPlay = withUnistyles(Play);
 const ThemedEye = withUnistyles(Eye);
+const ThemedExternalLink = withUnistyles(ExternalLink);
+const ThemedRadio = withUnistyles(Radio);
 const ThemedSquareTerminal = withUnistyles(SquareTerminal);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedRotateCw = withUnistyles(RotateCw);
 const ThemedSquare = withUnistyles(Square);
+const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const playFillTransparent = { fill: "transparent" };
@@ -36,6 +47,8 @@ const ROW_ICON_SIZE = 16;
 const TRAILING_ICON_SIZE = 14;
 
 const OPEN_SERVICE_ICON = <ThemedEye size={ROW_ICON_SIZE} uniProps={mutedColorMapping} />;
+const OPEN_TUNNEL_ICON = <ThemedExternalLink size={ROW_ICON_SIZE} uniProps={mutedColorMapping} />;
+const TUNNEL_ICON = <ThemedRadio size={ROW_ICON_SIZE} uniProps={mutedColorMapping} />;
 const VIEW_TERMINAL_ICON = (
   <ThemedSquareTerminal size={ROW_ICON_SIZE} uniProps={mutedColorMapping} />
 );
@@ -45,11 +58,16 @@ const STOP_ICON = <ThemedSquare size={ROW_ICON_SIZE} uniProps={mutedColorMapping
 const RUN_ICON = (
   <ThemedPlay size={ROW_ICON_SIZE} uniProps={mutedColorMapping} {...playFillTransparent} />
 );
+const CONNECTING_ICON = <ThemedLoadingSpinner size={14} uniProps={mutedColorMapping} />;
 
 const SCRIPTS_PAGE_ID = "workspace-scripts";
 
 function scriptPageId(scriptName: string): string {
   return `${SCRIPTS_PAGE_ID}/${scriptName}`;
+}
+
+function scriptTunnelPageId(scriptName: string): string {
+  return `${SCRIPTS_PAGE_ID}/${scriptName}/tunnel`;
 }
 
 export interface UseWorkspaceScriptsMenuPagesInput {
@@ -70,7 +88,7 @@ export interface WorkspaceScriptsMenuPages {
 
 /**
  * Workspace scripts as pages of a sheet menu: a Scripts row on the root, a page listing every
- * script, and one page per script.
+ * script, one page per script, and a tunnel provider picker page for running services.
  *
  * Every script gets a page whether or not it runs, so stopping one from its own page flips that
  * page to its stopped state instead of pulling it out from under the user.
@@ -95,6 +113,23 @@ export function useWorkspaceScriptsMenuPages({
   const pages = useMemo<MenuPageDefinition[]>(() => {
     if (scripts.length === 0) return [];
     const liveTerminalIdSet = new Set(liveTerminalIds);
+    const tunnelPages: MenuPageDefinition[] = actions.supportsTunnels
+      ? scripts
+          .filter(
+            (script) =>
+              script.type === "service" &&
+              script.lifecycle === "running" &&
+              script.port !== null &&
+              !script.tunnel &&
+              !actions.isOpeningTunnel(script.scriptName),
+          )
+          .map((script) => ({
+            id: scriptTunnelPageId(script.scriptName),
+            title: t("workspace.scripts.tunnel.title"),
+            content: <TunnelProvidersPage script={script} actions={actions} />,
+          }))
+      : [];
+
     return [
       {
         id: SCRIPTS_PAGE_ID,
@@ -118,6 +153,7 @@ export function useWorkspaceScriptsMenuPages({
           />
         ),
       })),
+      ...tunnelPages,
     ];
   }, [actions, liveTerminalIds, onOpenUrlInBrowserTab, onViewTerminal, scripts, t]);
 
@@ -243,9 +279,131 @@ function ScriptPage(props: ScriptPageProps): ReactElement {
   );
 }
 
+function RunningScriptTunnelItems({
+  script,
+  actions,
+}: {
+  script: WorkspaceScript;
+  actions: WorkspaceScriptActions;
+}): ReactElement {
+  const { t } = useTranslation();
+  const { scriptName, tunnel } = script;
+  const isOpening = actions.isOpeningTunnel(scriptName);
+  const isClosing = actions.isClosingTunnel(scriptName);
+  const inlineError = actions.getTunnelError(scriptName);
+  const { copyUrl, closeTunnel } = actions;
+
+  const readyUrl = tunnel?.state === "ready" ? tunnel.url : null;
+  const readyLabel = readyUrl ? stripUrlProtocol(readyUrl) : null;
+
+  const handleOpenTunnel = useCallback(() => {
+    if (readyUrl) void openExternalUrl(readyUrl);
+  }, [readyUrl]);
+  const handleCopyTunnel = useCallback(() => {
+    if (readyUrl && readyLabel) copyUrl({ url: readyUrl, label: readyLabel });
+  }, [copyUrl, readyLabel, readyUrl]);
+  const handleStopTunnel = useCallback(() => {
+    closeTunnel(script);
+  }, [closeTunnel, script]);
+
+  if (!tunnel && !isOpening) {
+    return (
+      <>
+        <DropdownMenuSubTrigger
+          id={scriptTunnelPageId(scriptName)}
+          leading={TUNNEL_ICON}
+          testID={`workspace-script-${scriptName}-tunnel`}
+        >
+          {t("workspace.scripts.tunnel.title")}
+        </DropdownMenuSubTrigger>
+        {inlineError ? <DropdownMenuHint>{inlineError}</DropdownMenuHint> : null}
+      </>
+    );
+  }
+
+  if (tunnel?.state === "ready" && readyUrl && readyLabel) {
+    const openDescription =
+      tunnel.stability === "ephemeral"
+        ? `${readyLabel} · ${t("workspace.scripts.tunnel.ephemeralNote")}`
+        : readyLabel;
+    return (
+      <>
+        <DropdownMenuItem
+          leading={OPEN_TUNNEL_ICON}
+          description={openDescription}
+          onSelect={handleOpenTunnel}
+          testID={`workspace-script-${scriptName}-tunnel-open`}
+        >
+          {t("workspace.scripts.tunnel.openUrl")}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          leading={COPY_URL_ICON}
+          onSelect={handleCopyTunnel}
+          testID={`workspace-script-${scriptName}-tunnel-copy`}
+        >
+          {t("workspace.scripts.tunnel.copyUrl")}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          leading={STOP_ICON}
+          disabled={isClosing}
+          closeOnSelect={false}
+          onSelect={handleStopTunnel}
+          testID={`workspace-script-${scriptName}-tunnel-stop`}
+        >
+          {t("workspace.scripts.tunnel.stop")}
+        </DropdownMenuItem>
+      </>
+    );
+  }
+
+  if (tunnel?.state === "error") {
+    return (
+      <>
+        <DropdownMenuHint>
+          {tunnel.error ?? t("workspace.scripts.tunnel.errorFallback")}
+        </DropdownMenuHint>
+        <DropdownMenuItem
+          leading={STOP_ICON}
+          disabled={isClosing}
+          closeOnSelect={false}
+          onSelect={handleStopTunnel}
+          testID={`workspace-script-${scriptName}-tunnel-stop`}
+        >
+          {t("workspace.scripts.tunnel.stop")}
+        </DropdownMenuItem>
+      </>
+    );
+  }
+
+  const statusText =
+    tunnel?.state === "reconnecting"
+      ? t("workspace.scripts.tunnel.reconnecting")
+      : t("workspace.scripts.tunnel.connecting");
+  const providerLabel = tunnel ? actions.getTunnelProviderLabel(tunnel.providerId) : undefined;
+
+  return (
+    <>
+      <DropdownMenuItem disabled leading={CONNECTING_ICON} description={providerLabel}>
+        {statusText}
+      </DropdownMenuItem>
+      {tunnel ? (
+        <DropdownMenuItem
+          leading={STOP_ICON}
+          disabled={isClosing}
+          closeOnSelect={false}
+          onSelect={handleStopTunnel}
+          testID={`workspace-script-${scriptName}-tunnel-stop`}
+        >
+          {t("workspace.scripts.tunnel.stop")}
+        </DropdownMenuItem>
+      ) : null}
+    </>
+  );
+}
+
 /**
  * Rows that open something — the service, the terminal, the clipboard toast — close the sheet.
- * Stop and the URL choice stay: the page is where their result shows.
+ * Stop and tunnel controls stay: the page is where their result shows.
  */
 function RunningScriptPage({
   script,
@@ -256,28 +414,30 @@ function RunningScriptPage({
 }: ScriptPageProps): ReactElement {
   const { t } = useTranslation();
   const { scriptName } = script;
-  const { selected, targets } = actions.resolveLinks(script);
-  const { stop, restart, copyUrl, selectRoute } = actions;
+  const localLink = actions.resolveLocalLink(script);
+  const { stop, restart, copyUrl } = actions;
+  const showTunnelSection =
+    actions.supportsTunnels && script.type === "service" && script.port !== null;
 
   const handleOpenService = useCallback(() => {
-    if (!selected) return;
-    void openServiceUrl(selected.url, {
+    if (!localLink) return;
+    void openServiceUrl(localLink.url, {
       openInApp: onOpenUrlInBrowserTab,
       serverId: actions.serverId,
     });
-  }, [actions.serverId, selected, onOpenUrlInBrowserTab]);
+  }, [actions.serverId, localLink, onOpenUrlInBrowserTab]);
   const handleViewTerminal = useCallback(() => {
     if (liveTerminalId) onViewTerminal(liveTerminalId);
   }, [liveTerminalId, onViewTerminal]);
   const handleCopyUrl = useCallback(() => {
-    if (selected) copyUrl(selected);
-  }, [selected, copyUrl]);
+    if (localLink) copyUrl(localLink);
+  }, [localLink, copyUrl]);
   const handleRestart = useCallback(() => restart(scriptName), [restart, scriptName]);
   const handleStop = useCallback(() => stop(scriptName), [stop, scriptName]);
 
   return (
     <>
-      {selected ? (
+      {localLink ? (
         <DropdownMenuItem
           leading={OPEN_SERVICE_ICON}
           onSelect={handleOpenService}
@@ -295,15 +455,22 @@ function RunningScriptPage({
           {t("workspace.scripts.actions.view")}
         </DropdownMenuItem>
       ) : null}
-      {selected ? (
+      {localLink ? (
         <DropdownMenuItem
           leading={COPY_URL_ICON}
-          description={selected.label}
+          description={localLink.label}
           onSelect={handleCopyUrl}
           testID={`workspace-script-${scriptName}-copy`}
         >
           {t("workspace.scripts.actions.copyUrl")}
         </DropdownMenuItem>
+      ) : null}
+      {showTunnelSection ? (
+        <>
+          <DropdownMenuSeparator />
+          <RunningScriptTunnelItems script={script} actions={actions} />
+          <DropdownMenuSeparator />
+        </>
       ) : null}
       <DropdownMenuItem
         leading={RESTART_ICON}
@@ -322,49 +489,7 @@ function RunningScriptPage({
       >
         {t("workspace.scripts.actions.stop")}
       </DropdownMenuItem>
-      {selected && targets.length > 1 ? (
-        <>
-          <DropdownMenuSeparator />
-          {targets.map((target) => (
-            <ServiceRouteOption
-              key={target.kind}
-              scriptName={scriptName}
-              target={target}
-              selected={target.kind === selected.kind}
-              onSelect={selectRoute}
-            />
-          ))}
-        </>
-      ) : null}
     </>
-  );
-}
-
-/** A pick-one URL route. Choosing one keeps the page open so the check moves under the thumb. */
-function ServiceRouteOption({
-  scriptName,
-  target,
-  selected,
-  onSelect,
-}: {
-  scriptName: string;
-  target: WorkspaceScriptLinkTarget;
-  selected: boolean;
-  onSelect: (kind: WorkspaceScriptLinkKind) => void;
-}): ReactElement {
-  const { t } = useTranslation();
-  const handleSelect = useCallback(() => onSelect(target.kind), [onSelect, target.kind]);
-  return (
-    <DropdownMenuItem
-      selected={selected}
-      showSelectedCheck
-      description={target.label}
-      closeOnSelect={false}
-      onSelect={handleSelect}
-      testID={`workspace-script-${scriptName}-route-${target.kind}`}
-    >
-      {t(routeLabelKey(target.kind))}
-    </DropdownMenuItem>
   );
 }
 

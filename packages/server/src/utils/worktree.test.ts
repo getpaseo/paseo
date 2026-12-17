@@ -1,20 +1,25 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
 import {
   createWorktree as createWorktreePrimitive,
   deriveWorktreeProjectHash,
-  deletePaseoWorktree,
+  deletePaseoWorktree as deletePaseoWorktreePrimitive,
   readWorktreeHead,
   isPaseoOwnedWorktreeCwd,
   listPaseoWorktrees,
   mapWorkspaceCwdToWorktree,
-  runWorktreeTeardownCommands,
+  runWorktreeSetupCommands as runWorktreeSetupCommandsPrimitive,
+  runWorktreeTeardownCommands as runWorktreeTeardownCommandsPrimitive,
   slugify,
+  WorktreeSetupError,
   type CreateWorktreeOptions,
+  type DeletePaseoWorktreeOptions,
   type WorktreeConfig,
 } from "./worktree";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { execFileSync } from "child_process";
 import { rm } from "node:fs/promises";
 import {
+  cpSync,
   mkdtempSync,
   mkdirSync,
   rmSync,
@@ -28,6 +33,35 @@ import { join } from "path";
 import { createServer, type AddressInfo, type Socket } from "net";
 import { tmpdir } from "os";
 import { createRealpathAwarePathMatcher } from "./path";
+
+function runWorktreeSetupCommands(
+  options: Omit<Parameters<typeof runWorktreeSetupCommandsPrimitive>[0], "projectConfigStore">,
+) {
+  return runWorktreeSetupCommandsPrimitive({
+    ...options,
+    projectConfigStore: createTestProjectConfigStore(),
+  });
+}
+
+function runWorktreeTeardownCommands(
+  options: Omit<Parameters<typeof runWorktreeTeardownCommandsPrimitive>[0], "projectConfigStore">,
+) {
+  return runWorktreeTeardownCommandsPrimitive({
+    ...options,
+    projectConfigStore: createTestProjectConfigStore(),
+  });
+}
+
+function deletePaseoWorktree(
+  options: Omit<DeletePaseoWorktreeOptions, "projectConfigStore"> & {
+    projectConfigStore?: DeletePaseoWorktreeOptions["projectConfigStore"];
+  },
+) {
+  return deletePaseoWorktreePrimitive({
+    ...options,
+    projectConfigStore: options.projectConfigStore ?? createTestProjectConfigStore(),
+  });
+}
 
 interface LegacyCreateWorktreeTestOptions {
   branchName: string;
@@ -61,7 +95,12 @@ function createLegacyWorktreeForTest(
 // A remote that accepts connections and never answers, like a VPN-only host while off the VPN.
 async function startSilentRemote(): Promise<{ url: string; close: () => Promise<void> }> {
   const connections = new Set<Socket>();
-  const server = createServer((socket) => connections.add(socket));
+  const server = createServer((socket) => {
+    connections.add(socket);
+    socket.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ECONNRESET") throw error;
+    });
+  });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
   return {
@@ -78,20 +117,41 @@ describe("paseo worktree manager", () => {
   let repoDir: string;
   let paseoHome: string;
 
+  let templateRoot: string | null = null;
+  let templateRepoDir: string | null = null;
+
+  function getTemplateRepoDir(): string {
+    if (templateRepoDir) return templateRepoDir;
+    templateRoot = realpathSync(mkdtempSync(join(tmpdir(), "worktree-manager-template-")));
+    templateRepoDir = join(templateRoot, "test-repo");
+    mkdirSync(templateRepoDir, { recursive: true });
+    execFileSync("git", ["init", "-b", "main"], { cwd: templateRepoDir });
+    execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: templateRepoDir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: templateRepoDir });
+    execFileSync("git", ["config", "commit.gpgsign", "false"], { cwd: templateRepoDir });
+    execFileSync("git", ["config", "gc.auto", "0"], { cwd: templateRepoDir });
+    execFileSync("git", ["config", "maintenance.auto", "false"], { cwd: templateRepoDir });
+    writeFileSync(join(templateRepoDir, "file.txt"), "hello\n");
+    execFileSync("git", ["add", "."], { cwd: templateRepoDir });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "initial"], {
+      cwd: templateRepoDir,
+    });
+    return templateRepoDir;
+  }
+
+  afterAll(async () => {
+    if (templateRoot) {
+      await rm(templateRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      templateRoot = null;
+      templateRepoDir = null;
+    }
+  });
+
   beforeEach(() => {
     tempDir = realpathSync(mkdtempSync(join(tmpdir(), "worktree-manager-test-")));
     repoDir = join(tempDir, "test-repo");
     paseoHome = join(tempDir, "paseo-home");
-
-    mkdirSync(repoDir, { recursive: true });
-    execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
-    execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: repoDir });
-    execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
-    writeFileSync(join(repoDir, "file.txt"), "hello\n");
-    execFileSync("git", ["add", "."], { cwd: repoDir });
-    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "initial"], {
-      cwd: repoDir,
-    });
+    cpSync(getTemplateRepoDir(), repoDir, { recursive: true });
   });
 
   afterEach(async () => {
@@ -199,13 +259,52 @@ describe("paseo worktree manager", () => {
     });
   });
 
-  it("retains bounded diagnostic text per teardown output stream", async () => {
-    const limit = 1024 * 1024;
+  it("keeps only the tail of a failed setup command's multi-megabyte output", async () => {
+    const warnings = "npm warn tar TAR_ENTRY_ERROR\n".repeat(150_000);
+    const failure = "npm error code ENOSPC\nnpm error no space left on device\n";
+    const output = `${warnings}${failure}`;
+    writeFileSync(
+      join(repoDir, "fail.cjs"),
+      `const output = "npm warn tar TAR_ENTRY_ERROR\\n".repeat(150000) + ${JSON.stringify(failure)};
+process.stdout.write(output);
+process.stderr.write(output);
+process.exitCode = 1;`,
+    );
+    writeFileSync(
+      join(repoDir, "paseo.json"),
+      JSON.stringify({ worktree: { setup: "node fail.cjs" } }),
+    );
+
+    const error = await runWorktreeSetupCommands({
+      worktreePath: repoDir,
+      branchName: "main",
+      runtimeEnv: {
+        PASEO_SOURCE_CHECKOUT_PATH: repoDir,
+        PASEO_ROOT_PATH: repoDir,
+        PASEO_WORKTREE_PATH: repoDir,
+        PASEO_BRANCH_NAME: "main",
+        PASEO_WORKTREE_PORT: "12345",
+      },
+      onEvent: () => {},
+    }).catch((thrown: unknown) => thrown);
+
+    const limit = 64 * 1024;
+    const tail = `...<${output.length - limit} earlier characters omitted>...\n${output.slice(-limit)}`;
+    expect(error).toBeInstanceOf(WorktreeSetupError);
+    const setupError = error as WorktreeSetupError;
+    expect(setupError.message).toBe(`Worktree setup command failed: node fail.cjs\n${tail}`.trim());
+    expect(setupError.results).toEqual([
+      expect.objectContaining({ exitCode: 1, stdout: tail, stderr: tail }),
+    ]);
+  });
+
+  it("keeps only the tail of each teardown output stream", async () => {
+    const limit = 64 * 1024;
     writeFileSync(
       join(repoDir, "paseo.json"),
       JSON.stringify({
         worktree: {
-          teardown: `node -e "process.stdout.write('x'.repeat(${2 * limit})); process.stderr.write('y'.repeat(${2 * limit}))"`,
+          teardown: `node -e "process.stdout.write('x'.repeat(${2 * limit}) + 'out'); process.stderr.write('y'.repeat(${2 * limit}) + 'err')"`,
         },
       }),
     );
@@ -216,11 +315,12 @@ describe("paseo worktree manager", () => {
       branchName: "main",
     });
 
-    expect({
-      exitCode: result.exitCode,
-      stdoutLength: result.stdout.length,
-      stderrLength: result.stderr.length,
-    }).toEqual({ exitCode: 0, stdoutLength: limit, stderrLength: limit });
+    const marker = `...<${limit + 3} earlier characters omitted>...\n`;
+    expect(result).toMatchObject({
+      exitCode: 0,
+      stdout: `${marker}${"x".repeat(limit - 3)}out`,
+      stderr: `${marker}${"y".repeat(limit - 3)}err`,
+    });
   });
 
   it("stops teardown at its deadline while a plugin hook is pending, without starting the command", async () => {
@@ -419,6 +519,56 @@ describe("paseo worktree manager", () => {
       [realpathSync.native(created.worktreePath), "listed"],
     ]);
   });
+
+  it.each([false, true])(
+    "archives a worktree with an initialized submodule (dirty: %s)",
+    async (dirty) => {
+      const submoduleRepo = join(tempDir, "submodule-source");
+      execFileSync("git", ["clone", "--local", repoDir, submoduleRepo], {
+        stdio: "pipe",
+      });
+      execFileSync(
+        "git",
+        ["-c", "protocol.file.allow=always", "submodule", "add", submoduleRepo, "submodule"],
+        {
+          cwd: repoDir,
+          stdio: "pipe",
+        },
+      );
+      execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "Add submodule"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
+      const { worktreePath } = await createLegacyWorktreeForTest({
+        branchName: "with-submodule",
+        cwd: repoDir,
+        baseBranch: "main",
+        worktreeSlug: "with-submodule",
+        paseoHome,
+      });
+      execFileSync("git", ["-c", "protocol.file.allow=always", "submodule", "update", "--init"], {
+        cwd: worktreePath,
+        stdio: "pipe",
+      });
+
+      const remove = () =>
+        deletePaseoWorktree({
+          cwd: repoDir,
+          worktreePath,
+          paseoHome,
+          force: false,
+        });
+      if (dirty) {
+        const untracked = join(worktreePath, "submodule", "keep.txt");
+        writeFileSync(untracked, "keep");
+        await expect(remove()).rejects.toThrow("The worktree has uncommitted changes.");
+        expect(readFileSync(untracked, "utf8")).toBe("keep");
+      } else {
+        await remove();
+        expect(existsSync(worktreePath)).toBe(false);
+      }
+    },
+  );
 
   it("deletes a worktree whose .git admin dir has already been removed", async () => {
     const created = await createLegacyWorktreeForTest({

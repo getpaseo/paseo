@@ -60,6 +60,26 @@ export function parseSshTransportUri(value: string): SshTransportTarget {
   };
 }
 
+/** The `ssh://` URI that {@link parseSshTransportUri} reads back as this target. */
+export function serializeSshTransportUri(
+  target: Omit<SshTransportTarget, "daemonPort"> & { daemonPort?: number },
+): string {
+  const host = validateSshHost(target.host);
+  const at = host.lastIndexOf("@");
+  const user = at >= 0 ? host.slice(0, at) : "";
+  const hostname = (at >= 0 ? host.slice(at + 1) : host).replace(/^\[(.*)\]$/u, "$1");
+  const sshPort =
+    target.sshPort === undefined ? "" : `:${validatePort(target.sshPort, "SSH port")}`;
+  const daemonPort =
+    target.daemonPort === undefined
+      ? DEFAULT_SSH_DAEMON_PORT
+      : validatePort(target.daemonPort, "Daemon port");
+  const query = daemonPort === DEFAULT_SSH_DAEMON_PORT ? "" : `?daemonPort=${daemonPort}`;
+  return `ssh://${user ? `${encodeURIComponent(user)}@` : ""}${
+    hostname.includes(":") ? `[${hostname}]` : hostname
+  }${sshPort}${query}`;
+}
+
 export function buildSshTunnelArgs(target: SshTransportTarget): string[] {
   const host = validateSshHost(target.host);
   const daemonPort = validatePort(target.daemonPort, "Daemon port");

@@ -25,8 +25,10 @@ function problemText(problem: UsageProblem): string {
   return `Login rejected (HTTP ${problem.status}). ${remedy}`;
 }
 
-function failureText(report: UsageReport): string {
-  if (report.status === "error") return report.error;
+function failureText(report: UsageReportEntry["report"]): string {
+  if (report.status === "not_fetched") return "Not fetched yet. Run with --refresh to fetch it.";
+  if (report.status === "error")
+    return report.retryAt ? `${report.error} Retrying at ${report.retryAt}.` : report.error;
   if (report.status === "unavailable") return problemText(report.problem);
   return "-";
 }
@@ -95,6 +97,11 @@ function inspect(entry: UsageReportEntry): string {
   const report = entry.report.status === "available" ? entry.report : entry.lastSuccessful?.report;
   const successfulAt = successfulTime(entry);
   lines.push(successfulAt ? `Last successful: ${successfulAt}` : "No successful update");
+  if (entry.report.status === "available" && entry.refreshDeferred) {
+    lines.push(
+      `Refresh deferred: ${entry.refreshDeferred.reason} Retrying at ${entry.refreshDeferred.retryAt}.`,
+    );
+  }
   if (entry.report.status !== "available") lines.push(`Reason: ${failureText(entry.report)}`);
   if (report) {
     if (entry.report.status !== "available") lines.push("Retained usage:");

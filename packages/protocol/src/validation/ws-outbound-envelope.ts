@@ -13,7 +13,6 @@ import {
 
 export const sessionOutboundMessageOptions = SessionOutboundMessageSchema.options;
 export const sessionInboundMessageOptions = SessionInboundMessageSchema.options;
-export const helloRejectedReasons = WSHelloRejectedMessageSchema.shape.reason.options;
 export const agentSnapshotPayloadSchema = AgentSnapshotPayloadSchema;
 
 // Legacy `.transform()` schemas whose wire defaults cannot be seen as `.default()` nodes alone.

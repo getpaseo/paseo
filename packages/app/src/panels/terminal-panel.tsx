@@ -1,22 +1,30 @@
 import { useCallback } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { Terminal } from "lucide-react-native";
+import Terminal from "lucide-react-native/icons/terminal";
 import { Text, View } from "react-native";
 import invariant from "tiny-invariant";
 import type { ListTerminalsResponse } from "@getpaseo/protocol/messages";
 import { deriveTerminalActivityStatusBucket } from "@getpaseo/protocol/terminal-activity";
-import { TerminalPane } from "@/components/terminal-pane";
 import { openUrlInWorkspaceBrowser } from "@/desktop/browser/open-url-in-workspace";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
+import { createLazyPanel } from "@/panels/lazy-panel";
+import { PanelLoading } from "@/panels/panel-loading";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
+import { terminalTabLabel } from "@/panels/tab-labels";
 import { queryClient } from "@/data/query-client";
 import { buildTerminalsQueryKey } from "@/screens/workspace/terminals/state";
 import { showExplorerSidebar } from "@/workspace-tabs/explorer-sidebar";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceDirectory, useWorkspaceFields } from "@/stores/session-store-hooks";
+
+// The pane pulls in xterm, so it loads the first time a terminal tab renders instead of
+// shipping in the entry bundle.
+const TerminalPane = createLazyPanel(
+  async () => (await import("@/components/terminal-pane")).TerminalPane,
+  <PanelLoading testID="terminal-panel-loading" />,
+);
 
 type ListTerminalsPayload = ListTerminalsResponse["payload"];
 
@@ -26,14 +34,6 @@ const CENTERED_PADDED_STYLE = {
   justifyContent: "center",
   padding: 16,
 } as const;
-
-function trimNonEmpty(value: string | null | undefined): string | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
 
 function useTerminalPanelDescriptor(
   target: { kind: "terminal"; terminalId: string },
@@ -64,9 +64,7 @@ function useTerminalPanelDescriptor(
   );
   const terminal =
     terminalsQuery.data?.terminals.find((entry) => entry.id === target.terminalId) ?? null;
-  const label =
-    trimNonEmpty(terminal?.title ?? terminal?.name ?? null) ??
-    t("workspace.tabs.fallback.terminal");
+  const label = terminalTabLabel(terminal, t("workspace.tabs.fallback.terminal"));
 
   return {
     label,
@@ -79,7 +77,8 @@ function useTerminalPanelDescriptor(
 }
 
 function TerminalPanel() {
-  const { serverId, workspaceId, target, openFileInWorkspace } = usePaneContext();
+  const { workspace, target, openFileInWorkspace } = usePaneContext();
+  const { serverId, workspaceId } = workspace;
   const { isWorkspaceFocused, isPaneFocused } = usePaneFocus();
   const workspaceFields = useWorkspaceFields(serverId, workspaceId, (w) => ({
     workspaceDirectory: w.workspaceDirectory,
@@ -92,9 +91,9 @@ function TerminalPanel() {
     }
     showExplorerSidebar({
       isCompact,
-      workspaceKey: buildWorkspaceTabPersistenceKey({ serverId, workspaceId }),
+      workspaceKey: workspace.key,
     });
-  }, [isCompact, serverId, workspaceId, workspaceDirectory]);
+  }, [isCompact, workspace.key, workspaceDirectory]);
   const handleOpenBrowserUrl = useCallback(
     (url: string) => openUrlInWorkspaceBrowser({ serverId, workspaceId, url }),
     [serverId, workspaceId],

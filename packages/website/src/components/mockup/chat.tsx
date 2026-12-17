@@ -311,7 +311,7 @@ export function SubagentsTrack() {
         <motion.div
           initial={ROSTER_CLOSED}
           animate={ROSTER_OPEN}
-          className="mb-[6px] w-fit min-w-[280px] origin-bottom-left rounded-[11px] border border-mock-border-accent bg-mock-surface1 py-[4px] shadow-[0_8px_24px_rgba(0,0,0,0.4)]"
+          className="mb-[6px] w-fit min-w-[280px] origin-bottom-left rounded-[11px] border border-mock-border-accent bg-mock-surface1 py-[4px] shadow-[0_8px_24px_var(--color-popover-shadow)]"
         >
           {DELEGATED_TASKS.map((task) => (
             <SubagentRow key={task.id} task={task} />
@@ -367,16 +367,17 @@ export function Composer({
         {children}
         <div className="px-[14px] pt-[13px] pb-[12px]">
           <div className="flex items-start gap-[10px]">
+            {/* Keep text in its own element so browser translation cannot detach the caret’s sibling. */}
             {draft ? (
               <span className="min-w-0 flex-1 text-[13px] text-mock-fg">
-                {draft}
+                <span>{draft}</span>
                 <Caret className="ml-px" />
               </span>
             ) : (
               <span className="min-w-0 flex-1 text-[13px] text-mock-surface4">
                 {/* The caret takes no room, so the placeholder does not move when it appears. */}
                 {focused ? <Caret className="-mr-px" /> : null}
-                {t("landing.mockup.app.composerPlaceholder")}
+                <span>{t("landing.mockup.app.composerPlaceholder")}</span>
               </span>
             )}
           </div>

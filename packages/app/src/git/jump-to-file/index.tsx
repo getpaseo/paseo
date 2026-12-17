@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { FolderTree } from "lucide-react-native";
+import FolderTree from "lucide-react-native/icons/folder-tree";
 import {
   AdaptiveModalSheet,
   SHEET_HORIZONTAL_PADDING_SCALE,
@@ -90,6 +90,7 @@ export function JumpToFile({ files, mode, onSelectFile }: JumpToFileProps) {
         header={header}
         visible={isOpen}
         onClose={close}
+        desktopHeight="80%"
         scrollable={false}
         contentStyle={styles.sheetBody}
         testID="changes-jump-to-file-sheet"

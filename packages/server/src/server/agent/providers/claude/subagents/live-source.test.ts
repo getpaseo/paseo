@@ -192,6 +192,26 @@ describe("ClaudeTaskProtocolSource", () => {
     ]);
   });
 
+  it("settles a restored child from a stop notification before any new task announcement", () => {
+    const source = new ClaudeTaskProtocolSource();
+    source.restore([
+      {
+        taskId: "a1730a6215e1f5cf6",
+        id: "toolu_original",
+        presentation: { title: "general-purpose" },
+      },
+    ]);
+
+    expect(source.observe(taskNotification("stopped"))).toEqual([
+      { kind: "status", id: "toolu_original", status: "canceled" },
+    ]);
+    expect(source.observe(taskNotification("stopped"))).toEqual([]);
+    expect(source.resolveSubagentId("toolu_original")).toBeUndefined();
+    expect(source.observe(taskStarted({ tool_use_id: "toolu_resumed" }))).toEqual([
+      { kind: "status", id: "toolu_original", status: "running" },
+    ]);
+  });
+
   it("declares a distinct task separately", () => {
     const source = new ClaudeTaskProtocolSource();
     source.observe(taskStarted({ task_id: "first", tool_use_id: "toolu_first" }));

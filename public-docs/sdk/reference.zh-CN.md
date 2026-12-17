@@ -72,7 +72,29 @@ nav: API 参考
 | `options`          | JSON 对象                 | Provider 原生设置，严格校验。见 [Provider 选项](/docs/sdk/provider-options)。 |
 | `systemPrompt`     | `string`                  | 额外的系统或开发者指令。                                                      |
 | `mcpServers`       | MCP 服务器映射            | 作用于会话的 MCP 服务器。                                                     |
-| `toolPolicy`       | MCP 工具策略              | MCP 工具的精确预批准规则。                                                    |
+| `toolPolicy`       | 工具策略                  | 无需询问即可回应权限请求。见[工具策略](#tool-policy)。                        |
+
+### 工具策略 {#tool-policy}
+
+```ts
+toolPolicy: {
+  preapproved: [
+    { kind: "mcp", server: "github", tool: "get_issue" },
+    { kind: "tool", name: "Bash" },
+  ],
+  unmatched: "deny",
+}
+```
+
+| 字段          | 含义                                                                      |
+| ------------- | ------------------------------------------------------------------------- |
+| `preapproved` | 直接批准的请求。`mcp` 指定服务器和工具；`tool` 是 Provider 自己的工具名。 |
+| `unmatched`   | `"ask"`（默认）等待人工处理。`"deny"` 拒绝其他所有工具和提问。            |
+| `denyMessage` | 拒绝时告诉 Agent 的内容。                                                 |
+
+该策略叠加在 `modeId` 和 `options` 之上，适用于所有 Provider。它只回应 Provider 发出的询问：Provider 自行放行或拦截的工具不会经过该策略。无人值守的 Agent 应使用 `unmatched: "deny"`。这类 Agent 的子 Agent 同样会拒绝，但不继承其批准项。
+
+`tool` 的名称因 Provider 而异（Claude Code 中是 `Bash`，OpenCode 中是 `shell`）。它从不匹配 MCP 工具。
 
 ### Agent 句柄 {#agent-handle}
 
@@ -116,7 +138,7 @@ nav: API 参考
 
 `agent.timeline.refetch(options?)` 获取一页时间线。选项有 `direction`、`cursor`、`limit`、`projection`、`wholeTurns` 和 `requestId`。`wholeTurns: true` 会把 `tail` 或 `before` 页向前扩展到它所触及的最早一轮的开头，因此 `{ direction: "tail", limit: 1, wholeTurns: true }` 返回最近一轮。它需要 `features.wholeTurnTimeline`；旧版主机会忽略它，返回 `limit` 条记录。
 
-`agent.timeline.subscribe(handler)` 为该 Agent 建立网络订阅需求，并在重连后恢复它。它返回的取消订阅函数会释放这项需求；开始工作之前，请 await `unsubscribe.ready` 以等待 daemon 的初始确认。投递只包含实时内容。重连时会发出一个本地的 `subscription_restored` 事件；错过的历史请用 `refetch()` 显式请求。实时的替换会使之前的 epoch 失效。回调的形状、分页和失败行为见[时间线事件](./events.md#follow-timeline-events)。
+`agent.timeline.subscribe(handler)` 为该 Agent 建立网络订阅需求，并在重连后恢复它。它返回的取消订阅函数会释放这项需求；开始工作之前，请 await `unsubscribe.ready` 以等待 daemon 的初始确认。投递只包含实时内容。重连时会发出一个本地的 `subscription_restored` 事件；错过的历史请用 `refetch()` 显式请求。实时的替换会使之前的 epoch 失效；实时的回退会移除一段条目并保持 epoch 不变。回调的形状、分页和失败行为见[时间线事件](./events.md#follow-timeline-events)。
 
 ## `client.projects` {#clientprojects}
 
@@ -129,18 +151,26 @@ nav: API 参考
 
 ## `client.workspaces` {#clientworkspaces}
 
-| 方法                     | 结果                          | 行为                                                                                                      |
-| ------------------------ | ----------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `list(options?)`         | `PaseoWorkspaceListResult`    | 列出、过滤、分页或订阅工作区目录。                                                                        |
-| `open(cwd)`              | `PaseoWorkspaceHandle`        | 复用某个目录的活动工作区，或创建一个。                                                                    |
-| `create(options)`        | `PaseoWorkspaceHandle`        | 总是创建一个新的、由目录或 Paseo worktree 支撑的工作区。`background: true` 会把它从默认的发现结果中隐藏。 |
-| `ref(workspaceOrId)`     | `PaseoWorkspaceHandle`        | 创建一个本地句柄。                                                                                        |
-| `archive(workspaceOrId)` | `PaseoWorkspaceArchiveResult` | 无需先创建句柄即可归档。                                                                                  |
-| `subscribe(handler)`     | 取消订阅函数                  | 此 API 实例的本地监听器。需要一个由你持有的 `list({ subscribe: {} })` 观察。                              |
+| 方法                               | 结果                          | 行为                                                                                                      |
+| ---------------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `list(options?)`                   | `PaseoWorkspaceListResult`    | 列出、过滤、分页或订阅工作区目录。                                                                        |
+| `open(cwd)`                        | `PaseoWorkspaceHandle`        | 复用某个目录的活动工作区，或创建一个。                                                                    |
+| `create(options)`                  | `PaseoWorkspaceHandle`        | 总是创建一个新的、由目录或 Paseo worktree 支撑的工作区。`background: true` 会把它从默认的发现结果中隐藏。 |
+| `ref(workspaceOrId)`               | `PaseoWorkspaceHandle`        | 创建一个本地句柄。                                                                                        |
+| `archive(workspaceOrId, options?)` | `PaseoWorkspaceArchiveResult` | 无需先创建句柄即可归档。见[归档选项](#workspace-archive)。                                                |
+| `subscribe(handler)`               | 取消订阅函数                  | 此 API 实例的本地监听器。需要一个由你持有的 `list({ subscribe: {} })` 观察。                              |
 
 `create({ source, agent, background })` 会同时创建一个工作区及其初始 Agent。`agent` 接受除 `worktree`、`git`、`onEvent`、`idempotencyKey` 和 `requestId` 之外的 Agent 创建选项。请在工作区选项上设置 `background`；`agent.background` 会被拒绝。见[一次性创建的示例](./agents.md#run-work-in-a-background-workspace)。
 
-工作区句柄提供 `id`、`projectId`、`directory`、`name`、`status`、`current()`、`refresh()`、`setTitle(title)`、`archive()` 和 `subscribe()`。向 `setTitle` 传入 `null` 会恢复推导出的工作区名称。使用 `workspace.agents.create(options)` 创建 Agent，无需重复提供工作区 ID 或目录。
+工作区句柄提供 `id`、`projectId`、`directory`、`name`、`status`、`current()`、`refresh()`、`setTitle(title)`、`archive(options?)` 和 `subscribe()`。向 `setTitle` 传入 `null` 会恢复推导出的工作区名称。使用 `workspace.agents.create(options)` 创建 Agent，无需重复提供工作区 ID 或目录。
+
+### 工作区归档 {#workspace-archive}
+
+`archive` 接受 `{ force?, requestId? }`。不传 `force` 时，任何警告都会阻止归档：结果为 `archivedAt: null`，`error` 为一行摘要（第一条警告；如果由插件报告，前面加上插件名称；并注明其余警告的数量），`warnings: PaseoArchiveWarning[]`。不做任何更改。传入 `force: true` 时，Paseo 会跳过这些检查（包括插件检查）并归档。见[刷新和归档句柄](./workspaces.md#refresh-and-archive-a-handle)。
+
+`PaseoArchiveWarning` 为 `{ message, code?, params?, plugin? }`。警告由插件报告时，`plugin` 为 `{ id, name }`。
+
+位置参数形式 `archive(workspaceOrId, requestId)` 和 `handle.archive(requestId)` 已弃用，请改为传入 `{ requestId }`。
 
 ## `client.terminals` {#clientterminals}
 

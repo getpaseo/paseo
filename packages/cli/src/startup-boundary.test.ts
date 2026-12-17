@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { build, type Metafile } from "esbuild";
 import { describe, expect, it } from "vitest";
 
@@ -109,6 +109,23 @@ describe("CLI startup import boundary", () => {
   );
 
   const distEntry = path.join(packageRoot, "dist/index.js");
+
+  it.skipIf(!existsSync(distEntry))(
+    "bundled CLI exposes a programmatic entry for desktop passthrough",
+    () => {
+      const runnerUrl = pathToFileURL(path.join(packageRoot, "dist/run.js")).href;
+      const script = `
+        import { runCli } from ${JSON.stringify(runnerUrl)};
+        process.exitCode = await runCli(["--help"]);
+      `;
+      const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+        encoding: "utf8",
+      });
+
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stdout).toContain("Usage: paseo");
+    },
+  );
 
   it.skipIf(!existsSync(distEntry))(
     "bundled dist/index.js serves --version without loading heavy modules at runtime",

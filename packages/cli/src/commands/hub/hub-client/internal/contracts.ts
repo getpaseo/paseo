@@ -62,6 +62,16 @@ export const triggerInstallationResponseSchema = z
   })
   .strict();
 
+// Not strict: by the time this arrives the run exists. Rejecting a field a newer Hub adds
+// would report a failure and invite a second run.
+export const manualRunResponseSchema = z.object({
+  deliveryKey: z.string(),
+  providerEventReceiptId: z.string().min(1),
+  triggerRunId: z.string().min(1),
+  configuredTriggerName: z.string(),
+  workflowStatus: z.string().min(1),
+});
+
 export const configurationResourcesSchema = z
   .object({
     daemons: z.array(z.object({ id: z.string().uuid(), slug: z.string().min(1) }).strict()),
@@ -107,5 +117,6 @@ export type HubTrigger = z.infer<typeof triggerSchema>;
 export type HubTriggerValidationResult = z.infer<typeof triggerValidationResponseSchema>;
 export type HubTriggerInstallationResult = z.infer<typeof triggerInstallationResponseSchema>;
 export type HubConfigurationResources = z.infer<typeof configurationResourcesSchema>;
+export type HubManualRun = z.infer<typeof manualRunResponseSchema>;
 export type HubInstallResult = z.infer<typeof installResponseSchema>;
 export type HubValidationResult = z.infer<typeof validationResponseSchema>;

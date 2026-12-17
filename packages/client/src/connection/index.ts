@@ -135,6 +135,7 @@ export const DEFAULT_CLIENT_CAPABILITIES = {
   [CLIENT_CAPS.terminalChunkedReplay]: true,
   [CLIENT_CAPS.binaryChunkingV1]: true,
   [CLIENT_CAPS.helloRejection]: true,
+  [CLIENT_CAPS.evolvableHelloRejection]: true,
   [CLIENT_CAPS.ownedSubscriptions]: true,
   [CLIENT_CAPS.allProviders]: true,
   [CLIENT_CAPS.selectiveAgentTimeline]: true,
@@ -147,14 +148,31 @@ export const DEFAULT_CLIENT_CAPABILITIES = {
   [CLIENT_CAPS.compactProviderSnapshots]: true,
   [CLIENT_CAPS.providerSnapshotReferences]: true,
   [CLIENT_CAPS.timelineReplacementInvalidation]: true,
+  [CLIENT_CAPS.timelineRewindOperations]: true,
   [CLIENT_CAPS.timelineNotifications]: true,
   [CLIENT_CAPS.pluginTimelineItems]: true,
+  [CLIENT_CAPS.timelineProviderSwitches]: true,
   [CLIENT_CAPS.workspaceSetupBlocked]: true,
   [CLIENT_CAPS.workspaceSetupObservation]: true,
   [CLIENT_CAPS.pluginBinaryPayloads]: true,
   [CLIENT_CAPS.backgroundAgents]: true,
   [CLIENT_CAPS.explicitEventSubscriptions]: true,
-} satisfies Record<Exclude<ClientCapability, typeof CLIENT_CAPS.browserHost>, true>;
+  [CLIENT_CAPS.workspaceWaitingStatus]: true,
+  // COMPAT(projectlessWorkspaces): opt-in per consumer, since a workspace may then have no project.
+  // The app and CLI opt in; other SDK consumers keep receiving project-owned workspaces only.
+  // COMPAT(workspaceArchiveWarnings): opt-in per consumer, since warned archives block with warnings.
+  // The app, the CLI and the SDK (`createPaseoClient`, routed hosts, plugins) opt in; a bare
+  // DaemonClient keeps legacy non-blocking behavior until it opts in.
+} satisfies Record<
+  Exclude<
+    ClientCapability,
+    | typeof CLIENT_CAPS.browserHost
+    | typeof CLIENT_CAPS.frameCodecs
+    | typeof CLIENT_CAPS.projectlessWorkspaces
+    | typeof CLIENT_CAPS.workspaceArchiveWarnings
+  >,
+  true
+>;
 
 /** Calling releases demand; ready waits for membership, or local attachment on broadcast hosts. */
 export type TimelineSubscription = (() => void) & {

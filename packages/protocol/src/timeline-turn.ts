@@ -25,6 +25,7 @@ const DELIVERED_PROMPT_TOOL_NAMES: ReadonlySet<string> = new Set([
 export function isTimelineTurnTrigger(item: { type: string; name?: string }): boolean {
   return (
     item.type === "user_message" ||
+    item.type === "provider_switch" ||
     (item.type === "tool_call" &&
       item.name !== undefined &&
       DELIVERED_PROMPT_TOOL_NAMES.has(item.name))

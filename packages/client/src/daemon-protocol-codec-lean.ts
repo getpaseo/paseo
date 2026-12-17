@@ -6,7 +6,6 @@ import type {
   WSOutboundMessage,
 } from "@getpaseo/protocol/messages";
 import {
-  HELLO_REJECTED_REASONS,
   applyAgentSnapshotDefaults,
   applySessionInboundDefaults,
   applySessionOutboundDefaults,
@@ -21,8 +20,6 @@ import type {
   RestartRequestedStatusPayload,
   ShutdownRequestedStatusPayload,
 } from "./daemon-protocol-codec.js";
-
-const HELLO_REJECTED_REASON_SET = new Set<string>(HELLO_REJECTED_REASONS);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -65,13 +62,23 @@ function validateOutbound(input: unknown): OutboundValidationResult {
     ) {
       return { success: false, error: { message: "Invalid pong timestamp" } };
     }
-    return { success: true, data: input as unknown as WSOutboundMessage };
+    return { success: true, data: input as unknown as WSOutboundMessage, skipped: [] };
   }
   if (input.type === "hello.rejected") {
-    if (typeof input.reason !== "string" || !HELLO_REJECTED_REASON_SET.has(input.reason)) {
+    if (typeof input.reason !== "string" || input.reason.length === 0) {
       return { success: false, error: { message: "Invalid hello.rejected reason" } };
     }
-    return { success: true, data: input as unknown as WSOutboundMessage };
+    if (
+      input.accepts !== undefined &&
+      (!Array.isArray(input.accepts) ||
+        !input.accepts.every((entry) => typeof entry === "string" && entry.length > 0))
+    ) {
+      return { success: false, error: { message: "Invalid hello.rejected accepts" } };
+    }
+    if (input.message !== undefined && typeof input.message !== "string") {
+      return { success: false, error: { message: "Invalid hello.rejected message" } };
+    }
+    return { success: true, data: input as unknown as WSOutboundMessage, skipped: [] };
   }
   if (input.type === "session") {
     if (!isRecord(input.message) || typeof input.message.type !== "string") {
@@ -80,7 +87,7 @@ function validateOutbound(input: unknown): OutboundValidationResult {
     const normalizedMessage = applySessionOutboundDefaults(input.message);
     const data =
       normalizedMessage === input.message ? input : { ...input, message: normalizedMessage };
-    return { success: true, data: data as unknown as WSOutboundMessage };
+    return { success: true, data: data as unknown as WSOutboundMessage, skipped: [] };
   }
   return { success: false, error: { message: `Unknown envelope type: ${input.type}` } };
 }

@@ -198,6 +198,7 @@ const SourceSchema = z.object({
     expect(validateWSOutboundMessage(envelope)).toEqual({
       success: true,
       data: envelope,
+      skipped: [],
     });
   });
 
@@ -257,6 +258,7 @@ const SourceSchema = z.object({
     expect(validateWSOutboundMessage(envelope)).toEqual({
       success: true,
       data: envelope,
+      skipped: [],
     });
   });
 
@@ -312,8 +314,16 @@ const SourceSchema = z.object({
       },
     };
 
-    expect(validateWSOutboundMessage(completed)).toEqual({ success: true, data: completed });
-    expect(validateWSOutboundMessage(timeline)).toEqual({ success: true, data: timeline });
+    expect(validateWSOutboundMessage(completed)).toEqual({
+      success: true,
+      data: completed,
+      skipped: [],
+    });
+    expect(validateWSOutboundMessage(timeline)).toEqual({
+      success: true,
+      data: timeline,
+      skipped: [],
+    });
   });
 
   it("emits runtime imports with .js extensions", async () => {
@@ -451,7 +461,7 @@ const SourceSchema = z.object({
     const expected = WSOutboundMessageSchema.safeParse(envelope);
 
     expect(expected.success).toBe(true);
-    expect(result).toEqual(expected);
+    expect(result).toEqual({ ...expected, skipped: [] });
     expect(result.success && result.data).toMatchObject({
       message: { payload: { agent: { capabilities: { supportsRewindConversation: false } } } },
     });
@@ -461,4 +471,89 @@ const SourceSchema = z.object({
 it("accepts omitted RPC output so the receiving client can apply schema defaults", () => {
   const message = { type: "plugin.rpc.invoke.response", payload: { requestId: "default-output" } };
   expect(PluginRpcInvokeResponseSchema.safeParse(message).success).toBe(true);
+});
+
+it("validates agent.queue outbound responses and update events via zod-aot", () => {
+  const item = {
+    id: "msg-1",
+    seq: 1,
+    enqueuedAt: "2026-11-30T08:00:00.000Z",
+    text: "Queued prompt",
+    sender: { kind: "user" },
+    held: false,
+    state: "queued",
+  };
+  for (const message of [
+    {
+      type: "agent.queue.sync.response",
+      payload: {
+        requestId: "req-1",
+        subscriptionId: "sub-1",
+        sync: { mode: "snapshot", epoch: "epoch-1", headSeq: 1, reason: "no_cursor" },
+        snapshot: { items: [{ seq: 1, value: item }], meta: { held: false } },
+        error: null,
+      },
+    },
+    {
+      type: "agent.queue.sync.response",
+      payload: {
+        requestId: "req-1b",
+        subscriptionId: "sub-1",
+        sync: { mode: "changes", epoch: "epoch-1", headSeq: 4 },
+        delta: { upserts: [], removals: [{ id: "msg-0", seq: 4 }], meta: { held: true } },
+        error: null,
+      },
+    },
+    {
+      type: "agent.queue.withdraw.response",
+      payload: {
+        requestId: "req-2",
+        agentId: "agent-1",
+        messageId: "msg-1",
+        withdrawn: true,
+        item,
+        reason: null,
+        error: null,
+      },
+    },
+    {
+      type: "agent.queue.promote.response",
+      payload: {
+        requestId: "req-3",
+        agentId: "agent-1",
+        messageId: "msg-1",
+        promoted: false,
+        reason: "already_dispatching",
+        error: null,
+      },
+    },
+    {
+      type: "agent.queue.update",
+      payload: {
+        subscriptionId: "sub-1",
+        epoch: "epoch-1",
+        prevSeq: 4,
+        seq: 5,
+        event: { upserts: [{ seq: 5, value: item }], removals: [] },
+      },
+    },
+    {
+      type: "send_agent_message_response",
+      payload: {
+        requestId: "req-4",
+        agentId: "agent-1",
+        accepted: true,
+        deliveryStatus: "queued",
+        messageId: "msg-1",
+        error: null,
+      },
+    },
+  ]) {
+    const envelope = { type: "session", message };
+    expect(validateWSOutboundMessage(envelope)).toEqual({
+      success: true,
+      data: envelope,
+      skipped: [],
+    });
+  }
 });

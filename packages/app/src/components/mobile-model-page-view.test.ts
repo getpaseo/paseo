@@ -9,6 +9,8 @@ import {
   createMobileModelPageState,
   projectMobileModelPage,
   reduceMobileModelPage,
+  resolveMobileModelActiveKey,
+  stepMobileModelActiveKey,
   type MobileModelPageInput,
   type MobileModelPageProjection,
 } from "./mobile-model-page-view";
@@ -134,17 +136,15 @@ describe("mobile model page", () => {
               providerId: section.providerId,
               status: section.status,
               expanded: section.expanded,
-              shown: section.shown,
-              total: section.total,
             }
           : section,
       ),
     ).toEqual([
-      { providerId: "claude", status: "ready", expanded: true, shown: 4, total: 19 },
-      { providerId: "codex", status: "ready", expanded: false, shown: 2, total: 2 },
-      { providerId: "opencode", status: "loading", expanded: false, shown: 0, total: 0 },
-      { providerId: "pi", status: "ready", expanded: false, shown: 2, total: 4 },
-      { providerId: "copilot", status: "error", expanded: false, shown: 0, total: 0 },
+      { providerId: "claude", status: "ready", expanded: true },
+      { providerId: "codex", status: "ready", expanded: false },
+      { providerId: "opencode", status: "loading", expanded: false },
+      { providerId: "pi", status: "ready", expanded: false },
+      { providerId: "copilot", status: "error", expanded: false },
     ]);
   });
 
@@ -154,10 +154,24 @@ describe("mobile model page", () => {
     expect(projection.sections[0]).toEqual({
       kind: "profiles",
       key: MODEL_PICKER_PROFILES_RAIL_KEY,
-      count: 2,
       expanded: false,
     });
     expect(projection.sections.find((section) => section.expanded)?.key).toBe("claude");
+  });
+
+  it("omits the Profiles accordion when extracted to Home, while still searching profiles", () => {
+    const extractedInput: MobileModelPageInput = {
+      ...inputWithProfiles,
+      showProfilesSection: false,
+    };
+    const browsed = browse(project([], extractedInput));
+    expect(browsed.sections.map((section) => section.key)).not.toContain(
+      MODEL_PICKER_PROFILES_RAIL_KEY,
+    );
+    const searched = project([{ kind: "query", query: "reviewer" }], extractedInput);
+    expect(searched.kind).toBe("search");
+    if (searched.kind !== "search") return;
+    expect(searched.profiles.map((item) => item.key)).toEqual(["profile:reviewer"]);
   });
 
   it("expands Profiles to list saved profiles, or Create profile when there are none", () => {
@@ -360,5 +374,39 @@ describe("mobile model page", () => {
       kind: "noMatches",
       query: "zzz",
     });
+  });
+
+  it("highlights the top search match on pointer/keyboard devices and steps across matches with arrows", () => {
+    const searchProjection = project([{ kind: "query", query: "5.5" }]);
+    expect(searchProjection.kind).toBe("search");
+    if (searchProjection.kind !== "search") return;
+
+    const firstKey = searchProjection.items[0]?.key ?? null;
+    const secondKey = searchProjection.items[1]?.key ?? null;
+    const lastKey = searchProjection.items[searchProjection.items.length - 1]?.key ?? null;
+    expect(firstKey).toBeTruthy();
+    expect(secondKey).toBeTruthy();
+
+    // Pointer/keyboard auto-highlights the top search match; touch stays unhighlighted.
+    expect(resolveMobileModelActiveKey(searchProjection, null, true)).toBe(firstKey);
+    expect(resolveMobileModelActiveKey(searchProjection, null, false)).toBeNull();
+
+    // ArrowDown moves to the second match; ArrowUp wraps to the last match.
+    expect(stepMobileModelActiveKey(searchProjection, firstKey, 1)).toBe(secondKey);
+    expect(stepMobileModelActiveKey(searchProjection, firstKey, -1)).toBe(lastKey);
+  });
+
+  it("steps from the selected model in browse mode and resets activeKey on query or section change", () => {
+    const browseProjection = project([]);
+    expect(resolveMobileModelActiveKey(browseProjection, null, true)).toBeNull();
+    // Selected model is opus-5.5 (index 0); ArrowDown moves to fable-5.2 (index 1).
+    expect(stepMobileModelActiveKey(browseProjection, null, 1)).toBe("model:claude:fable-5.2");
+
+    let state = createMobileModelPageState(input);
+    state = reduceMobileModelPage(state, { kind: "setActive", key: "model:claude:fable-5.2" });
+    expect(state.activeKey).toBe("model:claude:fable-5.2");
+
+    state = reduceMobileModelPage(state, { kind: "query", query: "sonnet" });
+    expect(state.activeKey).toBeNull();
   });
 });

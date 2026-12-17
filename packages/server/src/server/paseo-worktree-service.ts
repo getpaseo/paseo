@@ -32,7 +32,14 @@ import { buildAgentBranchNameSeed } from "./agent/prompt-attachments.js";
 import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 import { runWithGitCommandPriority } from "../utils/run-git-command.js";
 
+export interface FirstAgentSelection {
+  provider?: string | null;
+  model?: string | null;
+  thinkingOptionId?: string | null;
+}
+
 export interface CreatePaseoWorktreeInput extends CreateWorktreeCoreInput {
+  firstAgentSelection?: FirstAgentSelection;
   workspaceId?: string;
   projectId?: string;
   title?: string;
@@ -51,9 +58,6 @@ export interface CreatePaseoWorktreeResult {
 
 export type CreatePaseoWorktreeFn = (
   input: CreatePaseoWorktreeInput,
-  options?: {
-    resolveDefaultBranch?: (repoRoot: string) => Promise<string>;
-  },
 ) => Promise<CreatePaseoWorktreeResult>;
 
 export interface AttemptFirstAgentBranchAutoNameResult {
@@ -92,6 +96,7 @@ async function createPaseoWorktreeWithPriority(
           path: createdWorktree.worktree.worktreePath,
           branch: createdWorktree.worktree.branchName,
           sourceCheckout: workspaceCwdPlan.sourceCheckout,
+          untrusted: Boolean(createdWorktree.untrustedSource),
         },
       });
     }

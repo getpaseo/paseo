@@ -1,5 +1,6 @@
 import React, { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import type { Root } from "react-dom/client";
+import { createRegistriesRoot } from "@/core-actions/testing";
 import { PortalProvider } from "@gorhom/portal";
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,7 +27,7 @@ beforeEach(() => {
   host = document.createElement("div");
   host.style.width = "880px";
   document.body.appendChild(host);
-  root = createRoot(host);
+  root = createRegistriesRoot(host);
 });
 
 afterEach(async () => {
@@ -159,10 +160,10 @@ const projectedReply: StreamItem = {
     id: "reply",
     messageId: "provider-reply-1",
     text: 'Done.\n\n```ui\nCard("Summary", [])\n```',
-    timelineCursor: { epoch: "e1", seq: 5 },
+    timelineCursor: { epoch: "e1", seq: 5, anchorSeq: 5 },
     timestamp: FRIDAY_NIGHT,
   },
-  timelineCursor: { epoch: "e1", seq: 5 },
+  timelineCursor: { epoch: "e1", seq: 5, anchorSeq: 5 },
   timestamp: FRIDAY_NIGHT,
   pluginId: "genui",
   pluginItemId: "reply/1",

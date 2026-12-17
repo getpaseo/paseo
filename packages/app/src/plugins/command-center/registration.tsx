@@ -1,16 +1,17 @@
 import { usePathname } from "expo-router";
 import { useEffect, useMemo } from "react";
-import { useCommandCenterActions } from "@/command-center/provider";
+import { useCommandCenterActionRunner, useCommandCenterActions } from "@/command-center/provider";
+import { displayKeysFor, getDisplayPlatform, useKeybindings } from "@/keyboard";
 import { useToast } from "@/contexts/toast-context";
-import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceExists } from "@/stores/session-store-hooks";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
 import { createPluginClientStateSource } from "../client-state/source";
-import { publishFocusedAgent } from "../focused-agent";
+import { publishPluginLocation } from "../location";
 import { hostIdFromPathname } from "../routes";
+import { pluginDisplayName, usePluginList } from "../plugin-list";
 import { useInstalledPlugins } from "../registry";
 import { buildPluginCommandCenterContributions } from "./contributions";
 import { getFocusedAgentId } from "./context";
@@ -39,15 +40,17 @@ export function PluginCommandCenterActions() {
     );
   });
   const handedAgentId = agentExists ? focusedAgentId : null;
-  // The agent a plugin's `{ focused: true }` composer names is the one handed to agent items.
+  const handedWorkspaceId = workspaceExists ? workspaceId : null;
+  // Plugin actions and a plugin's `{ focused: true }` composer read this location.
   // Known limit: this publishes in an effect, so a command that runs on the first commit after a
-  // route change can still see the previous route's agent. Publishing from a shared
+  // route change can still see the previous route's location. Publishing from a shared
   // navigation/focus context would remove the gap.
   useEffect(() => {
-    publishFocusedAgent(serverId && handedAgentId ? { serverId, agentId: handedAgentId } : null);
-    return () => publishFocusedAgent(null);
-  }, [handedAgentId, serverId]);
-  const client = useHostRuntimeClient(serverId ?? "");
+    publishPluginLocation(
+      serverId ? { serverId, workspaceId: handedWorkspaceId, agentId: handedAgentId } : null,
+    );
+    return () => publishPluginLocation(null);
+  }, [handedAgentId, handedWorkspaceId, serverId]);
   const installed = useInstalledPlugins();
   const plugins = useMemo(
     () => installed.filter((plugin) => plugin.serverId === serverId),
@@ -57,9 +60,16 @@ export function PluginCommandCenterActions() {
     () => (serverId ? createPluginClientStateSource(serverId) : null),
     [serverId],
   );
+  const configured = usePluginList(serverId ?? "", { enabled: serverId !== null });
+  const pluginNames = useMemo(
+    () => new Map((configured.data ?? []).map((item) => [item.id, pluginDisplayName(item)])),
+    [configured.data],
+  );
   const toast = useToast();
+  const actionRunner = useCommandCenterActionRunner();
+  const bindings = useKeybindings();
   const actions = useMemo(() => {
-    if (!client || !serverId || !stateSource) return [];
+    if (!serverId || !stateSource) return [];
     return buildPluginCommandCenterContributions({
       plugins,
       state: stateSource,
@@ -69,12 +79,27 @@ export function PluginCommandCenterActions() {
       reportError(error) {
         toast.error(error instanceof Error ? error.message : String(error));
       },
+      pluginName: (pluginId) => pluginNames.get(pluginId) ?? pluginId,
+      shortcutKeys: (actionId) => displayKeysFor(bindings, actionId, getDisplayPlatform()),
+      canDispatch: actionRunner.canDispatch,
+      dispatch: actionRunner.dispatch,
     });
-  }, [client, handedAgentId, plugins, serverId, stateSource, toast, workspaceExists, workspaceId]);
+  }, [
+    actionRunner,
+    bindings,
+    handedAgentId,
+    pluginNames,
+    plugins,
+    serverId,
+    stateSource,
+    toast,
+    workspaceExists,
+    workspaceId,
+  ]);
 
   useCommandCenterActions({
     sourceId: serverId ? `plugins:${serverId}` : "plugins",
-    enabled: Boolean(client && plugins.length > 0),
+    enabled: plugins.length > 0,
     actions,
   });
   return null;

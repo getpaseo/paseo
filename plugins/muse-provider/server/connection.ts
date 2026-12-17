@@ -155,8 +155,13 @@ export class MspConnection {
   close(): Promise<void> {
     if (this.closeResult) return this.closeResult;
     this.closing = true;
-    this.closeResult = this.finishClose();
-    return this.closeResult;
+    // A failed close leaves the host possibly alive, so the next close must try again.
+    const result = this.finishClose().catch((error: unknown) => {
+      if (this.closeResult === result) this.closeResult = null;
+      throw error;
+    });
+    this.closeResult = result;
+    return result;
   }
   private async finishClose(): Promise<void> {
     this.child.stdin.end();

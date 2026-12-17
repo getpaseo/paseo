@@ -1,7 +1,8 @@
-import { mkdtemp, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { isPlatform } from "../../test-utils/platform.js";
 import { FileObserver, type FileObserverDependencies } from "./observer.js";
 
 class ObservationControls implements FileObserverDependencies {
@@ -35,8 +36,16 @@ class ObservationControls implements FileObserverDependencies {
     this.interval = null;
   }
 
-  async fileChanged(filename: string): Promise<void> {
+  signalFileChange(filename: string): void {
     this.change?.(filename);
+  }
+
+  async fileChanged(filename: string): Promise<void> {
+    this.signalFileChange(filename);
+    await this.flushPendingChange();
+  }
+
+  async flushPendingChange(): Promise<void> {
     const timeout = this.timeout;
     this.timeout = null;
     await timeout?.();
@@ -80,6 +89,30 @@ describe("FileObserver", () => {
     expect(controls.closes).toBe(0);
     second.unsubscribe();
     expect(controls.closes).toBe(1);
+  });
+
+  test("reports a pending edit to existing listeners when another listener joins", async () => {
+    const root = await workspace();
+    const controls = new ObservationControls();
+    const observer = new FileObserver(controls);
+    const input = { cwd: root, path: "file.txt" };
+    const updates: string[] = [];
+    const first = await observer.subscribe(input, (version) => updates.push(version.status));
+
+    await unlink(path.join(root, input.path));
+    controls.signalFileChange(input.path);
+    const newListenerUpdates: string[] = [];
+    const second = await observer.subscribe(input, (version) =>
+      newListenerUpdates.push(version.status),
+    );
+    expect(second.initial.status).toBe("missing");
+
+    await controls.flushPendingChange();
+    expect(updates).toEqual(["missing"]);
+    expect(newListenerUpdates).toEqual([]);
+
+    first.unsubscribe();
+    second.unsubscribe();
   });
 
   test("coalesces concurrent subscriptions onto one watcher", async () => {
@@ -136,4 +169,42 @@ describe("FileObserver", () => {
     expect(updates).toEqual(["missing"]);
     subscription.unsubscribe();
   });
+
+  // POSIX-only: Windows locks an actively watched directory against rename.
+  test.skipIf(isPlatform("win32"))(
+    "reattaches watcher and publishes updates when the watched directory is renamed and recreated",
+    async () => {
+      const parent = await mkdtemp(path.join(os.tmpdir(), "paseo-file-observer-replace-"));
+      roots.push(parent);
+      const root = path.join(parent, "repo");
+      const moved = path.join(parent, "repo-old");
+      await mkdir(root);
+      await writeFile(path.join(root, "file.txt"), "v1", "utf8");
+
+      const observer = new FileObserver();
+      let latestVersion: { status: string; size?: number | null } | null = null;
+      const subscription = await observer.subscribe({ cwd: root, path: "file.txt" }, (version) => {
+        latestVersion = { status: version.status, size: version.size };
+      });
+
+      try {
+        await rename(root, moved);
+        await mkdir(root);
+        await writeFile(path.join(root, "file.txt"), "replaced-content", "utf8");
+
+        await expect
+          .poll(() => latestVersion, { timeout: 3_000 })
+          .toEqual({ status: "ready", size: 16 });
+
+        // Subsequent edits in the recreated directory are also observed by the reattached watcher.
+        await writeFile(path.join(root, "file.txt"), "subsequent-edit-in-new-dir", "utf8");
+        await expect
+          .poll(() => latestVersion, { timeout: 3_000 })
+          .toEqual({ status: "ready", size: 26 });
+      } finally {
+        subscription.unsubscribe();
+        observer.dispose();
+      }
+    },
+  );
 });

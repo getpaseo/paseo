@@ -1,7 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { RotateCw } from "lucide-react-native";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import {
@@ -38,8 +38,8 @@ export function TailscaleRow({ serverId }: { serverId: string }) {
   const client = useHostRuntimeClient(serverId);
   const connection = useHostRuntimeSnapshot(serverId)?.connectionStatus;
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo);
-  const updateLink = useMemo(
-    () => ({ href: UPDATES_DOCS_URL, label: t("devices.tailscale.updateDocs") }),
+  const updateLinks = useMemo(
+    () => [{ href: UPDATES_DOCS_URL, label: t("devices.tailscale.updateDocs") }],
     [t],
   );
   // COMPAT(tailscale): added in v0.16.0, remove after 2027-05-25 once daemon floor >= v0.16.0.
@@ -48,7 +48,7 @@ export function TailscaleRow({ serverId }: { serverId: string }) {
       <SettingsSwitch
         label={LABEL}
         hint={t("devices.tailscale.update")}
-        link={updateLink}
+        links={updateLinks}
         value={false}
         disabled
       />
@@ -73,8 +73,8 @@ function TailscaleControl({ serverId, client }: { serverId: string; client: Host
   const { t } = useTranslation();
   const tailscale = useTailscale(serverId, client);
   const { status } = tailscale;
-  const installLink = useMemo(
-    () => ({ href: TAILSCALE_DOWNLOAD_URL, label: t("devices.tailscale.install") }),
+  const installLinks = useMemo(
+    () => [{ href: TAILSCALE_DOWNLOAD_URL, label: t("devices.tailscale.install") }],
     [t],
   );
   const refreshLabel = t(
@@ -112,7 +112,7 @@ function TailscaleControl({ serverId, client }: { serverId: string; client: Host
       <SettingsRow
         label={LABEL}
         hint={status ? describeTailscale(status, t) : t("devices.tailscale.hint")}
-        link={tailscale.showInstallLink ? installLink : undefined}
+        links={tailscale.showInstallLink ? installLinks : undefined}
         error={tailscale.error}
       >
         {refreshButton && switchControl ? (

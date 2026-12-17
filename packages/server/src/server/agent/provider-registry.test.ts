@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import type {
@@ -732,76 +731,6 @@ test("new provider extending acp uses GenericACPAgentClient", () => {
       label: "My Agent",
     },
   ]);
-});
-
-test("Hub E2E ACP provider applies exact grants for its injected MCP server", () => {
-  const registry = buildProviderRegistry(logger, {
-    providerOverrides: {
-      "hub-e2e": {
-        extends: "acp",
-        label: "Hub E2E",
-        command: ["hub-e2e-agent"],
-      },
-    },
-  });
-  const config = {
-    provider: "hub-e2e",
-    cwd: "/tmp/hub-e2e",
-    mcpServers: { hub: { type: "http" as const, url: "http://127.0.0.1/execution" } },
-  };
-  const toolPolicy = {
-    preapproved: [
-      { kind: "mcp" as const, server: "hub", tool: "reply" },
-      { kind: "mcp" as const, server: "hub", tool: "finish_execution" },
-    ],
-  };
-
-  expect(registry["hub-e2e"].applyToolPolicy(config, toolPolicy)).toEqual({
-    ...config,
-    toolPolicy,
-  });
-});
-
-test.each([
-  { kind: "mcp", server: "hub", tool: "*" },
-  { kind: "mcp", server: "other", tool: "finish_execution" },
-  { kind: "mcp", server: "hub", tool: "" },
-  { kind: "native", server: "hub", tool: "Bash" },
-])("Hub E2E ACP provider rejects unsupported grant $kind:$server:$tool", (grant) => {
-  const registry = buildProviderRegistry(logger, {
-    providerOverrides: {
-      "hub-e2e": {
-        extends: "acp",
-        label: "Hub E2E",
-        command: ["hub-e2e-agent"],
-      },
-    },
-  });
-
-  expect(() =>
-    registry["hub-e2e"].applyToolPolicy({ provider: "hub-e2e", cwd: "/tmp/hub-e2e" }, {
-      preapproved: [grant],
-    } as unknown as ToolPolicy),
-  ).toThrow(/accepts only exact MCP tool grants for the injected 'hub' server/u);
-});
-
-test("ordinary custom ACP providers remain fail-closed for exact MCP grants", () => {
-  const registry = buildProviderRegistry(logger, {
-    providerOverrides: {
-      "my-agent": {
-        extends: "acp",
-        label: "My Agent",
-        command: ["my-agent"],
-      },
-    },
-  });
-
-  expect(() =>
-    registry["my-agent"].applyToolPolicy(
-      { provider: "my-agent", cwd: "/tmp/my-agent" },
-      { preapproved: [{ kind: "mcp", server: "hub", tool: "finish_execution" }] },
-    ),
-  ).toThrow(/cannot preapprove exact MCP tools for unattended execution/u);
 });
 
 test("ACP provider configuration retains opaque options", () => {
@@ -1848,5 +1777,50 @@ describe("fetchCatalog", () => {
     expect(injectedClient.fetchCatalog).toHaveBeenCalledTimes(1);
     expect(catalog.models.map((model) => model.id)).toEqual(["catalog-model"]);
     expect(catalog.modes.map((mode) => mode.id)).toEqual(["ask"]);
+  });
+
+  test("preserves OpenCode runtime hex colorTier while inheriting static permissionTier", async () => {
+    const injectedClient = {
+      provider: "opencode",
+      capabilities: {},
+      fetchCatalog: vi.fn(async () => ({
+        models: [{ provider: "opencode", id: "model-1", label: "Model 1" }],
+        modes: [
+          { id: "plan", label: "Plan", icon: "Bot", colorTier: "#ff6b6b" },
+          { id: "build", label: "Build", icon: "Bot", colorTier: "#4ecdc4" },
+          { id: "review", label: "Review", icon: "Bot", colorTier: "#ffd166" },
+        ],
+      })),
+      isAvailable: vi.fn(async () => true),
+    } satisfies Partial<AgentClient> as AgentClient;
+
+    const registry = buildProviderRegistry(logger);
+    const catalog = await registry.opencode.fetchCatalog(
+      { cwd: "/tmp/catalog", force: false },
+      injectedClient,
+    );
+
+    expect(catalog.modes).toEqual([
+      {
+        id: "plan",
+        label: "Plan",
+        icon: "Bot",
+        colorTier: "#ff6b6b",
+        permissionTier: "planning",
+      },
+      {
+        id: "build",
+        label: "Build",
+        icon: "Bot",
+        colorTier: "#4ecdc4",
+        permissionTier: "moderate",
+      },
+      {
+        id: "review",
+        label: "Review",
+        icon: "Bot",
+        colorTier: "#ffd166",
+      },
+    ]);
   });
 });

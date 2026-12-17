@@ -1,4 +1,5 @@
 import type pino from "pino";
+import { isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
 import type {
   AgentSnapshotPayload,
   ProjectPlacementPayload,
@@ -7,8 +8,13 @@ import type {
 } from "../../messages.js";
 import type { ManagedAgent } from "../../agent/agent-manager.js";
 import type { StoredAgentRecord } from "../../agent/agent-storage.js";
-import type { BackgroundVisibility } from "../../agent/directory.js";
+import {
+  agentQueryMatchClass,
+  matchesAgentCwd,
+  type BackgroundVisibility,
+} from "../../agent/directory.js";
 import { resolveEffectiveThinkingOptionId, toAgentPayload } from "../../agent/agent-projections.js";
+import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
 
 type AgentUpdatePayload = Extract<SessionOutboundMessage, { type: "agent_update" }>["payload"];
 type AgentUpdatesFilter = NonNullable<
@@ -16,7 +22,7 @@ type AgentUpdatesFilter = NonNullable<
 >;
 
 type PendingAgentUpdate =
-  | { kind: "upsert"; agent: AgentSnapshotPayload; project: ProjectPlacementPayload }
+  | { kind: "upsert"; agent: AgentSnapshotPayload; project: ProjectPlacementPayload | null }
   | { kind: "remove"; agentId: string };
 
 interface AgentUpdatesSubscriptionState {
@@ -62,6 +68,12 @@ export interface AgentUpdatesService {
   removeAgent(agentId: string): Promise<void>;
   /** Await all currently queued agent update emissions so callers can order follow-up broadcasts after them. */
   flushPendingUpdates(): Promise<void>;
+  /**
+   * Runs a per-agent outbound step (such as forwarding an `agent_stream` event) in strict FIFO
+   * order with queued `agent_update` frames for that agent. Runs synchronously when nothing is
+   * queued for the agent, and never waits on workspace broadcasts.
+   */
+  runAfterUpdates(agentId: string, action: () => void): Promise<void>;
   dispose(): void;
 }
 
@@ -75,6 +87,10 @@ export interface AgentUpdatesServiceDeps {
   buildStoredAgentPayload(record: StoredAgentRecord): AgentSnapshotPayload;
   isProviderVisibleToClient(provider: string): boolean;
   buildProjectPlacementForWorkspaceId(workspaceId: string): Promise<ProjectPlacementPayload | null>;
+  resolveWorkspacePlacement?(workspaceId: string): Promise<{
+    project: ProjectPlacementPayload | null;
+    workspace?: PersistedWorkspaceRecord | null;
+  } | null>;
   emitWorkspaceUpdateForWorkspaceId(workspaceId: string): Promise<void>;
   sequenceAgentUpdate<T extends AgentUpdatePayload>(
     payload: T,
@@ -108,7 +124,7 @@ function agentThinkingOptionMatchesFilter(
 
 function matchesAgentStructuralFilter(
   agent: AgentSnapshotPayload,
-  project: ProjectPlacementPayload,
+  project: ProjectPlacementPayload | null,
   filter: AgentUpdatesFilter,
 ): boolean {
   if (filter.statuses && filter.statuses.length > 0) {
@@ -127,11 +143,51 @@ function matchesAgentStructuralFilter(
 
   if (filter.projectKeys && filter.projectKeys.length > 0) {
     const projectKeys = new Set(filter.projectKeys.filter((item) => item.trim().length > 0));
-    if (projectKeys.size > 0 && !projectKeys.has(project.projectKey)) {
+    if (projectKeys.size > 0 && (!project || !projectKeys.has(project.projectKey))) {
       return false;
     }
   }
   return true;
+}
+
+function matchesAgentDiscoveryFilter(
+  agent: AgentSnapshotPayload,
+  project: ProjectPlacementPayload | null,
+  filter: AgentUpdatesFilter,
+  workspace?: PersistedWorkspaceRecord | null,
+): boolean {
+  if (filter.workspaceId?.trim() && agent.workspaceId !== filter.workspaceId.trim()) {
+    return false;
+  }
+  if (filter.cwd?.trim() && !matchesAgentCwd(filter.cwd, agent.cwd)) {
+    return false;
+  }
+  if (
+    filter.query?.trim() &&
+    !agentQueryMatchClass(filter.query, agent, project, workspace ?? undefined)
+  ) {
+    return false;
+  }
+  if (filter.excludeSubagents && isDelegatedAgent(agent)) {
+    return false;
+  }
+  if (filter.labels) {
+    const matchesLabels = Object.entries(filter.labels).every(
+      ([key, value]) => agent.labels[key] === value,
+    );
+    if (!matchesLabels) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** `archivedOnly` implies `includeArchived`, for subscriptions as for listings. */
+function matchesArchiveState(agent: AgentSnapshotPayload, filter?: AgentUpdatesFilter): boolean {
+  if (filter?.archivedOnly) {
+    return Boolean(agent.archivedAt);
+  }
+  return !agent.archivedAt || filter?.includeArchived === true;
 }
 
 /**
@@ -141,22 +197,17 @@ function matchesAgentStructuralFilter(
  */
 export function matchesAgentUpdatesFilter(input: {
   agent: AgentSnapshotPayload;
-  project: ProjectPlacementPayload;
+  project: ProjectPlacementPayload | null;
+  workspace?: PersistedWorkspaceRecord | null;
   filter?: AgentUpdatesFilter;
 }): boolean {
-  const { agent, project, filter } = input;
+  const { agent, project, workspace, filter } = input;
 
-  if (filter?.labels) {
-    const matchesLabels = Object.entries(filter.labels).every(
-      ([key, value]) => agent.labels[key] === value,
-    );
-    if (!matchesLabels) {
-      return false;
-    }
+  if (filter && !matchesAgentDiscoveryFilter(agent, project, filter, workspace)) {
+    return false;
   }
 
-  const includeArchived = filter?.includeArchived ?? false;
-  if (!includeArchived && agent.archivedAt) {
+  if (!matchesArchiveState(agent, filter)) {
     return false;
   }
 
@@ -182,6 +233,7 @@ function agentUpdateTargetId(update: AgentUpdatePayload): string {
 export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentUpdatesService {
   const subscriptions = new Map<string, AgentUpdatesSubscriptionState>();
   const liveAgentUpdateTails = new Map<string, Promise<void>>();
+  const pendingWorkspaceUpdates = new Set<Promise<void>>();
   const sequence = <T extends AgentUpdatePayload>(
     sub: AgentUpdatesSubscriptionState,
     payload: T,
@@ -292,6 +344,18 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     return subscriptions.size > 0;
   }
 
+  async function resolvePlacement(workspaceId: string | undefined): Promise<{
+    project: ProjectPlacementPayload | null;
+    workspace?: PersistedWorkspaceRecord | null;
+  } | null> {
+    if (!workspaceId) return null;
+    if (deps.resolveWorkspacePlacement) {
+      return deps.resolveWorkspacePlacement(workspaceId);
+    }
+    const project = await deps.buildProjectPlacementForWorkspaceId(workspaceId);
+    return project ? { project } : null;
+  }
+
   async function includesLiveAgent(
     agent: ManagedAgent,
     subscriptionIds?: ReadonlySet<string>,
@@ -301,19 +365,22 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     );
     if (observers.length === 0) return false;
     const payload = await deps.enrichAgentPayload(toAgentPayload(agent));
-    const project = payload.workspaceId
-      ? await deps.buildProjectPlacementForWorkspaceId(payload.workspaceId)
-      : null;
+    const resolved = await resolvePlacement(payload.workspaceId);
     const backgroundVisible = await Promise.all(
       observers.map((sub) => deps.includesWorkspace?.(payload, sub.backgroundVisibility) ?? true),
     );
     return (
-      project !== null &&
+      resolved !== null &&
       observers.some(
         (sub, index) =>
           backgroundVisible[index] &&
           sub.isProviderVisible(payload.provider) &&
-          matchesAgentUpdatesFilter({ agent: payload, project, filter: sub.filter }),
+          matchesAgentUpdatesFilter({
+            agent: payload,
+            project: resolved.project,
+            workspace: resolved.workspace,
+            filter: sub.filter,
+          }),
       )
     );
   }
@@ -321,18 +388,21 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
   async function publishPayload(payload: AgentSnapshotPayload): Promise<void> {
     const observers = [...subscriptions.values()];
     if (observers.length === 0) return;
-    const project = payload.workspaceId
-      ? await deps.buildProjectPlacementForWorkspaceId(payload.workspaceId)
-      : null;
+    const resolved = await resolvePlacement(payload.workspaceId);
     for (const sub of observers) {
       const matches =
-        project !== null &&
+        resolved !== null &&
         ((await deps.includesWorkspace?.(payload, sub.backgroundVisibility)) ?? true) &&
-        matchesAgentUpdatesFilter({ agent: payload, project, filter: sub.filter });
+        matchesAgentUpdatesFilter({
+          agent: payload,
+          project: resolved.project,
+          workspace: resolved.workspace,
+          filter: sub.filter,
+        });
       bufferOrEmit(
         sub,
         matches
-          ? { kind: "upsert", agent: payload, project }
+          ? { kind: "upsert", agent: payload, project: resolved.project }
           : { kind: "remove", agentId: payload.id },
       );
     }
@@ -344,13 +414,22 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     return payload;
   }
 
-  async function emitAgentUpdate(
-    workspaceId: string | undefined,
-    projectPayload?: () => AgentSnapshotPayload | Promise<AgentSnapshotPayload>,
+  function triggerWorkspaceUpdate(workspaceId: string): Promise<void> {
+    const update = deps.emitWorkspaceUpdateForWorkspaceId(workspaceId).catch((error) => {
+      deps.logger.error({ err: error }, "Failed to emit agent update");
+    });
+    pendingWorkspaceUpdates.add(update);
+    void update.finally(() => {
+      pendingWorkspaceUpdates.delete(update);
+    });
+    return update;
+  }
+
+  async function emitAgentPayload(
+    projectPayload: () => AgentSnapshotPayload | Promise<AgentSnapshotPayload>,
   ): Promise<void> {
     try {
-      if (projectPayload && hasSubscription()) await publishPayload(await projectPayload());
-      if (workspaceId) await deps.emitWorkspaceUpdateForWorkspaceId(workspaceId);
+      if (hasSubscription()) await publishPayload(await projectPayload());
     } catch (error) {
       deps.logger.error({ err: error }, "Failed to emit agent update");
     }
@@ -371,23 +450,40 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     return next;
   }
 
+  function forwardWithWorkspaceUpdate(
+    agentId: string,
+    workspaceId: string | undefined,
+    projectPayload: () => AgentSnapshotPayload | Promise<AgentSnapshotPayload>,
+  ): Promise<void> {
+    if (!hasSubscription()) {
+      return workspaceId ? triggerWorkspaceUpdate(workspaceId) : Promise.resolve();
+    }
+    // Keep workspace broadcasts off the per-agent queue so a slow workspace rebuild cannot
+    // stall a subsequent agent_update (for example, running -> idle) or agent_stream frame.
+    let workspaceUpdate: Promise<void> | null = null;
+    const agentUpdate = enqueueAgentUpdate(agentId, async () => {
+      await emitAgentPayload(projectPayload);
+      if (workspaceId) {
+        workspaceUpdate = triggerWorkspaceUpdate(workspaceId);
+      }
+    });
+    return agentUpdate.then(() => workspaceUpdate ?? undefined);
+  }
+
   function forwardLiveAgent(agent: ManagedAgent): Promise<void> {
     if (!hasSubscription()) {
-      const workspaceId = agent.workspaceId;
-      return workspaceId
-        ? enqueueAgentUpdate(agent.id, () => emitAgentUpdate(workspaceId))
-        : Promise.resolve();
+      return agent.workspaceId ? triggerWorkspaceUpdate(agent.workspaceId) : Promise.resolve();
     }
     const payload = toAgentPayload(agent);
-    return enqueueAgentUpdate(payload.id, () =>
-      emitAgentUpdate(payload.workspaceId, () => deps.enrichAgentPayload(payload)),
+    return forwardWithWorkspaceUpdate(payload.id, payload.workspaceId, () =>
+      deps.enrichAgentPayload(payload),
     );
   }
 
   function forwardStoredAgent(record: StoredAgentRecord): Promise<void> {
     if (!hasSubscription() && !record.workspaceId) return Promise.resolve();
-    return enqueueAgentUpdate(record.id, () =>
-      emitAgentUpdate(record.workspaceId, () => deps.buildStoredAgentPayload(record)),
+    return forwardWithWorkspaceUpdate(record.id, record.workspaceId, () =>
+      deps.buildStoredAgentPayload(record),
     );
   }
 
@@ -400,10 +496,23 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
   }
 
   async function flushPendingUpdates(): Promise<void> {
-    if (liveAgentUpdateTails.size === 0) return;
-    // Await a single snapshot of currently queued tails so pre-barrier updates settle
-    // ahead of workspace broadcasts without starving on unrelated active streams.
-    await Promise.allSettled(liveAgentUpdateTails.values());
+    if (liveAgentUpdateTails.size === 0 && pendingWorkspaceUpdates.size === 0) return;
+    // Await currently queued agent updates first (which may trigger workspace broadcasts),
+    // then settle any pending workspace updates.
+    if (liveAgentUpdateTails.size > 0) {
+      await Promise.allSettled(liveAgentUpdateTails.values());
+    }
+    if (pendingWorkspaceUpdates.size > 0) {
+      await Promise.allSettled(pendingWorkspaceUpdates);
+    }
+  }
+
+  function runAfterUpdates(agentId: string, action: () => void): Promise<void> {
+    if (!liveAgentUpdateTails.has(agentId)) {
+      action();
+      return Promise.resolve();
+    }
+    return enqueueAgentUpdate(agentId, action);
   }
 
   function dispose(): void {
@@ -421,6 +530,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     emitStoredRecord,
     removeAgent,
     flushPendingUpdates,
+    runAfterUpdates,
     dispose,
   };
 }

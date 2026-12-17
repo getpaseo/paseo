@@ -34,7 +34,7 @@ class FakeHost implements WorkspaceFileCommandsHost {
   download: WorkspaceFileCommandsHost["download"] = (input) => {
     this.downloads.push(input);
   };
-  revealInFiles = async (relativePath: string) => {
+  revealInFiles: WorkspaceFileCommandsHost["revealInFiles"] = async (relativePath: string) => {
     if (!this.existingEntries.has(relativePath)) return false;
     this.revealedInFiles.push(relativePath);
     return true;
@@ -144,6 +144,15 @@ describe("workspace file actions", () => {
     expect(host.openedInDefaultApp).toEqual(["~/Downloads/report.csv"]);
   });
 
+  it("reveals an entry in a workspace rooted at the filesystem root", async () => {
+    const host = new FakeHost();
+    host.workspaceRoot = "/";
+
+    await createWorkspaceFileCommands(host).revealInFileManager("usr/bin");
+
+    expect(host.revealedInFileManager).toEqual(["/usr/bin"]);
+  });
+
   it("reports a failed desktop action", async () => {
     const host = new FakeHost();
     host.fileManager = {
@@ -194,5 +203,21 @@ describe("workspace file actions", () => {
 
     expect(host.revealedInFiles).toEqual([]);
     expect(host.failures).toEqual(["outsideWorkspace", "notFoundInFiles"]);
+  });
+
+  it("omits reveal-in-files when there is no workspace Files tree", async () => {
+    const host = new FakeHost();
+    host.revealInFiles = null;
+
+    expect(actionIds(host, "src/data/report.csv")).toEqual([
+      "reveal-in-file-manager",
+      "open-in-default-app",
+      "download",
+      "copy-path",
+      "copy-relative-path",
+    ]);
+
+    await createWorkspaceFileCommands(host).revealInFiles("src/data/report.csv");
+    expect(host.failures).toEqual([]);
   });
 });

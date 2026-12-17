@@ -2,14 +2,11 @@ import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import { test, expect } from "vitest";
 import { selectDaemonTarget, describeDaemonTarget } from "./daemon-target.js";
 import {
-  resolveDaemonCredential,
+  resolveDaemonPassword,
+  defaultConnectTimeout,
   resolveClientPaseoHome,
   buildDaemonConnectionCommandError,
 } from "./client.js";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-
 test("explicit selectors win over both environment selectors", () => {
   const env = { PASEO_HOME: "/tmp/a", PASEO_HOST: "unused:12345" };
   expect(selectDaemonTarget({ home: "/tmp/b" }, env)).toEqual({ kind: "instance", home: "/tmp/b" });
@@ -19,6 +16,15 @@ test("explicit selectors win over both environment selectors", () => {
   });
   expect(() => selectDaemonTarget({}, env)).toThrow();
   expect(() => selectDaemonTarget({ home: "/tmp/b", host: "chosen:23456" }, {})).toThrow();
+});
+
+test("slow relay connections get the full handshake budget, including status probes", () => {
+  const relay = { kind: "endpoint", host: "relay://relay.example:443/srv?key=key" } as const;
+  const direct = { kind: "endpoint", host: "127.0.0.1:6767" } as const;
+  expect(defaultConnectTimeout(relay)).toBe(90_000);
+  expect(defaultConnectTimeout(relay, 1_500)).toBe(90_000);
+  expect(defaultConnectTimeout(direct)).toBe(15_000);
+  expect(defaultConnectTimeout(direct, 1_500)).toBe(1_500);
 });
 
 test("endpoint connections resolve local credentials from PASEO_HOME", () => {
@@ -74,30 +80,17 @@ test("malformed endpoint diagnostics never expose the supplied credential", () =
   }
 });
 
-test("CLI selects an explicit password before a matching local credential and never sends the latter remotely", async () => {
-  const home = await mkdtemp(join(tmpdir(), "paseo-cli-credential-"));
-  const previousPassword = process.env.PASEO_PASSWORD;
-  delete process.env.PASEO_PASSWORD;
-  try {
-    const token = "a".repeat(43);
-    await writeFile(join(home, "paseo.pid"), JSON.stringify({ listen: "127.0.0.1:6767" }));
-    await writeFile(join(home, "local-credential"), token);
-    expect(resolveDaemonCredential("tcp://localhost:6767", home)).toEqual({
-      kind: "localCredential",
-      token,
-    });
-    expect(resolveDaemonCredential("tcp://remote.example:6767", home)).toBeNull();
-    expect(resolveDaemonCredential("tcp://localhost:6767?password=explicit", home)).toEqual({
-      kind: "password",
-      password: "explicit",
-    });
-  } finally {
-    if (previousPassword === undefined) delete process.env.PASEO_PASSWORD;
-    else process.env.PASEO_PASSWORD = previousPassword;
-    await rm(home, { recursive: true, force: true });
-  }
+test("TLS guidance keeps port 80 from the bare endpoint", () => {
+  const result = buildDaemonConnectionCommandError({
+    target: { kind: "endpoint", host: "example.test:80" },
+    error: new Error("Unexpected server response: 400"),
+  });
+  expect(result.details).toContain("wss://example.test:80/ws");
 });
 
+test("explicit network targets use the supplied password", () => {
+  expect(resolveDaemonPassword("tcp://localhost:6767?password=explicit")).toBe("explicit");
+});
 test.each(["/tmp/paseo.sock", "\\\\.\\pipe\\paseo", "localhost:6767", "[::1]:6767", "6767"])(
   "validated bare target %s keeps its spelling in command hints",
   (host) => {

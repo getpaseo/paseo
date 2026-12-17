@@ -26,7 +26,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
 import pino from "pino";
 import {
@@ -242,7 +242,7 @@ function crashWorker(record: TerminalWorkerRecord): void {
 
 async function removeTemporaryDir(dir: string): Promise<void> {
   let lastError: unknown;
-  for (let attempt = 0; attempt < 5; attempt += 1) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
     try {
       rmSync(dir, { recursive: true, force: true });
       return;
@@ -274,7 +274,11 @@ afterEach(async () => {
   }
   terminalStopDirectories.clear();
   const crashed = crashedWorkerProcesses.splice(0);
-  await waitForCondition(() => !crashed.some(isProcessAlive), 10000);
+  // The pids are a courtesy wait so a program leaves before its directory goes. They are not
+  // proof: Windows hands a freed pid to another process at once, which can keep one "alive" for
+  // the whole wait. Removing the directory below is the proof, since Windows refuses while a
+  // program holds its cwd.
+  await waitForCondition(() => !crashed.some(isProcessAlive), 10000).catch(() => {});
   while (temporaryDirs.length > 0) {
     const dir = temporaryDirs.pop();
     if (dir) {
@@ -743,10 +747,12 @@ it("keeps registered cwd env inheritance behind the worker manager interface", a
       workspaceId: "ws-test",
       cwd,
       ...nodeTerminalCommand(`
-      require("node:fs").writeFileSync(
-        ${JSON.stringify(markerPath)},
-        process.env.PASEO_WORKER_TERMINAL_TEST ?? "",
-      );
+      const { writeFileSync, renameSync } = require("node:fs");
+      const markerPath = ${JSON.stringify(markerPath)};
+      const pendingPath = markerPath + ".tmp";
+      // Publish the file only after the parent can read complete contents.
+      writeFileSync(pendingPath, process.env.PASEO_WORKER_TERMINAL_TEST ?? "");
+      renameSync(pendingPath, markerPath);
       setInterval(() => {}, 1000);
     `),
     }),
@@ -771,8 +777,12 @@ it("injects parent-minted terminal activity env through the worker", async () =>
       workspaceId: "ws-test",
       cwd,
       ...nodeTerminalCommand(`
-        require("node:fs").writeFileSync(
-          ${JSON.stringify(envPath)},
+        const { writeFileSync, renameSync } = require("node:fs");
+        const envPath = ${JSON.stringify(envPath)};
+        const pendingPath = envPath + ".tmp";
+        // Publish the file only after the parent can read complete JSON.
+        writeFileSync(
+          pendingPath,
           JSON.stringify({
             terminalId: process.env.PASEO_TERMINAL_ID,
             token: process.env.PASEO_ACTIVITY_TOKEN,
@@ -781,6 +791,7 @@ it("injects parent-minted terminal activity env through the worker", async () =>
             path: process.env.PATH ?? process.env.Path,
           }),
         );
+        renameSync(pendingPath, envPath);
         setInterval(() => {}, 1000);
       `),
     }),
@@ -815,14 +826,17 @@ it("adopts a detached worker's terminals with their activity tokens and keeps th
   temporaryDirs.push(cwd);
   const envPath = join(cwd, "adopt-env.json");
   const first = await startRealWorkerManager({ paseoHome });
+  manager = first;
   const created = await first.createTerminal({
     workspaceId: "ws-adopt",
     cwd,
     ...nodeTerminalCommand(`
-      require("node:fs").writeFileSync(
-        ${JSON.stringify(envPath)},
-        JSON.stringify({ token: process.env.PASEO_ACTIVITY_TOKEN }),
-      );
+      const { writeFileSync, renameSync } = require("node:fs");
+      const envPath = ${JSON.stringify(envPath)};
+      const pendingPath = envPath + ".tmp";
+      // Publish the file only after the parent can read complete JSON.
+      writeFileSync(pendingPath, JSON.stringify({ token: process.env.PASEO_ACTIVITY_TOKEN }));
+      renameSync(pendingPath, envPath);
       process.stdin.on("data", (chunk) => {
         process.stdout.write("adopted-output:" + chunk.toString());
       });
@@ -1667,25 +1681,53 @@ async function startManagerWithWorkerProtocol(
   }
 }
 
+// Whether the program still accepts connections on its socket. Unlike its pid, which Windows
+// hands to another process as soon as the program ends and records without a birth time, the
+// socket closes with the program and nothing else answers on it.
+async function programListens(socketPath: string): Promise<boolean> {
+  return await new Promise((resolve) => {
+    const socket = createConnection(socketPath);
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once("error", () => resolve(false));
+  });
+}
+
 // A terminal running an idle program in a worker that reports `protocolVersion`, left running
-// after its daemon lets go (stop --keep-terminals).
+// after its daemon lets go (stop --keep-terminals). The program listens on `programSocket`.
 async function leaveWorkerWithTerminal(
   paseoHome: string,
   protocolVersion: number,
-): Promise<{ terminalId: string; programPid: number; workerPid: number; cwd: string }> {
+): Promise<{
+  terminalId: string;
+  programPid: number;
+  programSocket: string;
+  workerPid: number;
+  cwd: string;
+}> {
   const cwd = mkdtempSync(join(tmpdir(), "worker-terminal-manager-protocol-"));
   temporaryDirs.push(cwd);
+  const programSocket =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\paseo-test-program-${basename(cwd)}`
+      : join(cwd, "program.sock");
   const previous = await startManagerWithWorkerProtocol(paseoHome, protocolVersion);
   const session = await previous.createTerminal({
     workspaceId: "ws-protocol",
     cwd,
-    ...nodeTerminalCommand("setInterval(() => {}, 1000);"),
+    ...nodeTerminalCommand(
+      `require("node:net").createServer().listen(${JSON.stringify(programSocket)}); setInterval(() => {}, 1000);`,
+    ),
   });
+  await waitForCondition(() => programListens(programSocket), 10000);
   const [record] = await workerRecords(paseoHome);
   await previous.detach();
   return {
     terminalId: session.id,
     programPid: (await recordedTerminalPids(paseoHome)).get(session.id)!,
+    programSocket,
     workerPid: record!.pid,
     cwd,
   };
@@ -1697,24 +1739,14 @@ it.each([1, 4, 5])(
     const paseoHome = createTemporaryHome();
     const old = await leaveWorkerWithTerminal(paseoHome, version);
     const [record] = await workerRecords(paseoHome);
-    const program = record!.terminals.find((entry) => entry.id === old.terminalId)!;
-    const inspector = createTerminalWorkerProcessInspector();
 
     manager = await startRealWorkerManager({ paseoHome });
 
     expect(await readUnconfirmedTerminalCleanup(paseoHome)).toEqual([]);
-    // Startup launches a replacement worker after cleanup. Either old PID may already
-    // belong to another process, so verify that the recorded birth identities are gone.
+    // Startup launches a replacement worker after cleanup. The program's PID may already
+    // belong to another process, so its own socket is what proves it gone.
     await waitForCondition(() => !isProcessAlive(record!.pid), 10000);
-    await expect
-      .poll(
-        async () =>
-          !isProcessAlive(program.pid) ||
-          classifyTerminalProgramProcess(program, await inspector.inspect(program.pid)).status ===
-            "unrelated",
-        { timeout: 10000 },
-      )
-      .toBe(true);
+    await expect.poll(() => programListens(old.programSocket), { timeout: 10000 }).toBe(false);
     expect(manager.getTerminal(old.terminalId)).toBeUndefined();
     const workers = await workerRecords(paseoHome);
     expect(workers).toHaveLength(1);
@@ -1781,10 +1813,11 @@ it("leaves a worker from a newer Paseo running, reports it incompatible, and clo
 
   await manager.closeTerminals();
 
-  expect(isProcessAlive(newer.programPid)).toBe(false);
-  // Cleanup counts the worker gone once its socket refuses connections, which happens before
-  // its process exits.
-  await waitForCondition(() => !isProcessAlive(newer.workerPid), 5000);
+  // The worker can close its socket before the OS reports both processes gone.
+  await waitForCondition(
+    () => !isProcessAlive(newer.programPid) && !isProcessAlive(newer.workerPid),
+    5000,
+  );
   expect(await workerRecords(paseoHome)).toEqual([]);
 });
 
@@ -2421,8 +2454,10 @@ it.each(["replacement", "socket-overflow"] as const)(
         session.send({ type: "input", data: "BURST\r" });
         // Stall only the daemon event loop. The detached worker and PTY keep running,
         // filling the bounded worker socket and forcing its disconnect/re-adoption path.
+        // ConPTY takes 2-6 s to accept the burst on a loaded Windows runner, so give it
+        // far more than that before calling the write stuck.
         const stall = new Int32Array(new SharedArrayBuffer(4));
-        const deadline = Date.now() + 10000;
+        const deadline = Date.now() + 30000;
         while (!existsSync(drained) && Date.now() < deadline) Atomics.wait(stall, 0, 0, 25);
         expect(existsSync(drained), "terminal finished writing the overflow burst").toBe(true);
       }
@@ -2457,7 +2492,7 @@ it.each(["replacement", "socket-overflow"] as const)(
       await viewers.delivery.close();
     }
   },
-  40000,
+  60000,
 );
 
 it.each([true, false])(
@@ -2666,17 +2701,28 @@ it.each([false, true])(
       function nextRow() {
         return "\\x1b[31mrow-" + String(row++).padStart(5,"0") + " 界é🙂 " + "log ".repeat(20) + "\\x1b[0m\\r\\n";
       }
-      // Fill the initial history in batches to avoid a TTY write for every row.
-      for (let start = 0; start < 12050; start += 256) {
-        const count = Math.min(256, 12050 - start);
-        process.stdout.write(Array.from({ length: count }, nextRow).join(""));
+      // Write rows in batches: ConPTY on Windows pays for every TTY write.
+      function writeRows(total) {
+        for (let start = 0; start < total; start += 256) {
+          const count = Math.min(256, total - start);
+          process.stdout.write(Array.from({ length: count }, nextRow).join(""));
+        }
       }
+      writeRows(12050);
       process.stdout.write("READY\\r\\n");
+      // A PTY can split one input write across reads (ConPTY does on Windows),
+      // so match commands against everything read so far, not one chunk.
+      let input = "";
       process.stdin.on("data", data => {
-        if(data.toString().includes("BURST")) {
-          for (let i = 0; i < 4000; i++) process.stdout.write(nextRow());
+        input += data.toString();
+        if (input.includes("BURST")) {
+          input = "";
+          writeRows(4000);
           process.stdout.write("BURST-DONE\\r\\n");
-        } else process.stdout.write("ECHO:" + data.toString() + "\\r\\n");
+        } else if (input.includes("AFTER-CATCH-UP")) {
+          input = "";
+          process.stdout.write("ECHO:AFTER-CATCH-UP\\r\\n");
+        }
       });
       setInterval(()=>{},1000);
     `),
@@ -3011,6 +3057,165 @@ it("does not reach a newer worker through a stale record with its reused pid", a
     signaled: [],
   });
   await expectEcho(session, "alive:", "untouched");
+}, 30000);
+
+it("reaps a stranded worker on startup and launches a fresh worker without leaking a slot", async () => {
+  const paseoHome = createTemporaryHome();
+  const strandedRecordId = `stranded-startup-${Date.now()}`;
+  const stranded = spawn(
+    process.execPath,
+    ["-e", "setInterval(() => {}, 1e9)", "--", "--paseo-terminal-worker", strandedRecordId],
+    { detached: true, stdio: "ignore" },
+  );
+  try {
+    writeTerminalWorkerRecord(paseoHome, {
+      recordId: strandedRecordId,
+      pid: stranded.pid!,
+      bootId: currentBootId(),
+      createdAt: new Date().toISOString(),
+      protocolVersion: TERMINAL_WORKER_PROTOCOL_VERSION,
+      paseoVersion: "0.0.0-test",
+      socketPath:
+        process.platform === "win32"
+          ? `\\\\.\\pipe\\paseo-stranded-${strandedRecordId}`
+          : join(paseoHome, `stranded-${strandedRecordId}.sock`),
+      secret: "stranded-secret",
+      terminals: [],
+    });
+
+    manager = await startRealWorkerManager({ paseoHome });
+    await waitForCondition(() => !isProcessAlive(stranded.pid!), 5000);
+    expect(isProcessAlive(stranded.pid!)).toBe(false);
+
+    const session = trackTerminal(
+      await manager.createTerminal({
+        workspaceId: "ws-after-stranded-startup",
+        cwd: paseoHome,
+        ...echoTerminalCommand("fresh:"),
+      }),
+    );
+    await expectEcho(session, "fresh:", "ok");
+
+    const records = await workerRecords(paseoHome);
+    expect(records.map((record) => record.pid)).not.toContain(stranded.pid);
+    expect(records).toHaveLength(1);
+  } finally {
+    if (stranded.pid && isProcessAlive(stranded.pid)) {
+      stranded.kill("SIGKILL");
+    }
+  }
+}, 30000);
+
+async function spawnStrandableWorker(input: {
+  socketPath: string;
+  recordId: string;
+}): Promise<{ pid: number; strand: () => void; kill: () => void }> {
+  const worker = spawn(
+    process.execPath,
+    [
+      "-e",
+      `
+        const net = require("node:net");
+        const v8 = require("node:v8");
+        function sendFrame(socket, value) {
+          const payload = v8.serialize(value);
+          const header = Buffer.alloc(4);
+          header.writeUInt32BE(payload.length, 0);
+          socket.write(Buffer.concat([header, payload]));
+        }
+        let activeSocket = null;
+        const server = net.createServer((socket) => {
+          activeSocket = socket;
+          socket.on("error", () => {});
+          let buffer = Buffer.alloc(0);
+          socket.on("data", (chunk) => {
+            buffer = Buffer.concat([buffer, chunk]);
+            while (buffer.length >= 4) {
+              const len = buffer.readUInt32BE(0);
+              if (buffer.length < 4 + len) break;
+              const msg = v8.deserialize(buffer.subarray(4, 4 + len));
+              buffer = buffer.subarray(4 + len);
+              if (msg.type === "hello") {
+                sendFrame(socket, {
+                  type: "helloAck",
+                  pid: process.pid,
+                  protocolVersion: ${TERMINAL_WORKER_PROTOCOL_VERSION},
+                });
+              } else if (msg.type === "listTerminals") {
+                sendFrame(socket, { type: "response", requestId: msg.requestId, ok: true, result: [] });
+              }
+            }
+          });
+        });
+        server.listen(${JSON.stringify(input.socketPath)}, () => process.stdout.write("ready\\n"));
+        process.stdin.setEncoding("utf8");
+        process.stdin.on("data", () => {
+          if (activeSocket) activeSocket.destroy();
+          server.close();
+        });
+        setInterval(() => {}, 1e9);
+      `,
+      "--",
+      "--paseo-terminal-worker",
+      input.recordId,
+    ],
+    { detached: true, stdio: ["pipe", "pipe", "ignore"] },
+  );
+  await new Promise((resolve) => worker.stdout!.once("data", resolve));
+  return {
+    pid: worker.pid!,
+    strand: () => {
+      worker.stdin!.write("strand\n");
+    },
+    kill: () => {
+      if (worker.pid && isProcessAlive(worker.pid)) {
+        worker.kill("SIGKILL");
+      }
+    },
+  };
+}
+
+it("reaps a worker that becomes stranded during reconnect and replaces it on the next terminal", async () => {
+  const paseoHome = createTemporaryHome();
+  const strandedRecordId = `stranded-reconnect-${Date.now()}`;
+  const socketPath =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\paseo-stranded-reconnect-${strandedRecordId}`
+      : join(paseoHome, `sr-${strandedRecordId.slice(-12)}.sock`);
+  const fakeWorker = await spawnStrandableWorker({ socketPath, recordId: strandedRecordId });
+  try {
+    writeTerminalWorkerRecord(paseoHome, {
+      recordId: strandedRecordId,
+      pid: fakeWorker.pid,
+      bootId: currentBootId(),
+      createdAt: new Date().toISOString(),
+      protocolVersion: TERMINAL_WORKER_PROTOCOL_VERSION,
+      paseoVersion: "0.0.0-test",
+      socketPath,
+      secret: "stranded-reconnect-secret",
+      terminals: [],
+    });
+
+    manager = await startRealWorkerManager({ paseoHome });
+    fakeWorker.strand();
+    await waitForCondition(() => !isProcessAlive(fakeWorker.pid), 5000);
+    expect(isProcessAlive(fakeWorker.pid)).toBe(false);
+
+    const session = trackTerminal(
+      await manager.createTerminal({
+        workspaceId: "ws-after-stranded-reconnect",
+        cwd: paseoHome,
+        ...echoTerminalCommand("replaced:"),
+      }),
+    );
+    await expectEcho(session, "replaced:", "ok");
+
+    const records = await workerRecords(paseoHome);
+    expect(records.map((record) => record.pid)).not.toContain(fakeWorker.pid);
+    expect(records).toHaveLength(1);
+  } finally {
+    fakeWorker.kill();
+  }
 }, 30000);
 
 it.skipIf(!isPlatform("win32"))(

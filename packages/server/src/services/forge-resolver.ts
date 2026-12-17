@@ -88,6 +88,13 @@ export function createForgeResolver(options: CreateForgeResolverOptions = {}): F
     string,
     { forge: string | null; expiresAt: number | null }
   >({ max: FORGE_RESOLVER_CACHE_MAX });
+  // Keep SSH-alias resolutions separate from literal host probes so sync
+  // resolution preserves the resolved web host (e.g. github.com) and never
+  // leaks an SSH alias into non-SSH remotes with the same hostname.
+  const probedForgeBySshAlias = new LRUCache<
+    string,
+    { forge: string | null; host: string; expiresAt: number | null }
+  >({ max: FORGE_RESOLVER_CACHE_MAX });
   // Coalesce concurrent probes of the same host so "never re-probe" holds under
   // concurrency: callers racing on the same host await one shared probe.
   const inFlightProbes = new Map<string, Promise<string | null>>();
@@ -127,6 +134,18 @@ export function createForgeResolver(options: CreateForgeResolverOptions = {}): F
       return undefined;
     }
     return entry.forge;
+  }
+
+  function readFreshSshAlias(host: string): { forge: string | null; host: string } | undefined {
+    const entry = probedForgeBySshAlias.get(host);
+    if (!entry) {
+      return undefined;
+    }
+    if (entry.expiresAt !== null && now() >= entry.expiresAt) {
+      probedForgeBySshAlias.delete(host);
+      return undefined;
+    }
+    return { forge: entry.forge, host: entry.host };
   }
 
   function getService(forge: string): ForgeService | null {
@@ -190,15 +209,25 @@ export function createForgeResolver(options: CreateForgeResolverOptions = {}): F
     if (!remoteUrl) {
       return null;
     }
-    const host = parseRemoteHost(remoteUrl);
-    if (!host) {
+    const location = parseGitRemoteLocation(remoteUrl);
+    if (!location) {
       return null;
     }
-    const forge = matchHost(host) ?? readFreshProbe(host) ?? null;
-    if (!forge) {
+    const directForge = matchHost(location.host);
+    if (directForge) {
+      return buildResolution(directForge, location.host);
+    }
+    if (location.transport === "scp" || location.transport === "ssh") {
+      const alias = readFreshSshAlias(location.host);
+      if (alias?.forge) {
+        return buildResolution(alias.forge, alias.host);
+      }
+    }
+    const probed = readFreshProbe(location.host);
+    if (!probed) {
       return null;
     }
-    return buildResolution(forge, host);
+    return buildResolution(probed, location.host);
   }
 
   async function resolveHost(host: string): Promise<ForgeResolution | null> {
@@ -246,15 +275,15 @@ export function createForgeResolver(options: CreateForgeResolverOptions = {}): F
     return buildResolution(forge, resolved.host);
   }
 
-  // Seed the probe cache under the raw SSH-alias host too: the synchronous
-  // resolveFromRemoteUrl (PR-status poll gating) sees the alias, not the
-  // ssh -G resolved host, and would otherwise never find the forge.
+  // Seed the SSH-alias cache under the raw alias host with the resolved web
+  // host so the synchronous resolveFromRemoteUrl preserves the real hostname.
   function rememberAliasForge(aliasHost: string, resolvedHost: string, forge: string | null): void {
     if (aliasHost === resolvedHost) {
       return;
     }
-    probedForgeByHost.set(aliasHost, {
+    probedForgeBySshAlias.set(aliasHost, {
       forge,
+      host: resolvedHost,
       expiresAt: forge === null ? now() + NEGATIVE_PROBE_TTL_MS : null,
     });
   }

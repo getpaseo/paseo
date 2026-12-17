@@ -40,7 +40,7 @@ export async function fetchAllAgents(
 }
 
 /**
- * Resolve an agent by ID, prefix, or name from the directory, falling back to
+ * Resolve full IDs directly. Resolve prefixes and names from the directory, falling back to
  * `fetch_agent` for agents omitted from `fetch_agents` (for example after their
  * workspace or project was deleted).
  */

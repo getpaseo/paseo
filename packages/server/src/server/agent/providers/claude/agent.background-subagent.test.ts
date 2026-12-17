@@ -962,6 +962,36 @@ async function createPumpedClaudeSession() {
   return { session, push, stop, startTurn, init, result };
 }
 
+test("Claude delivers an autonomous reply after listing commands without a prompt", async () => {
+  const { session, push, init, result } = await createPumpedClaudeSession();
+  const events: AgentStreamEvent[] = [];
+  const unsubscribe = session.subscribe((event) => events.push(event));
+  try {
+    await session.listCommands!();
+    void push(init);
+    void push({
+      type: "assistant",
+      message: { role: "assistant", content: [{ type: "text", text: "Autonomous reply" }] },
+    });
+    void push(result);
+    void push({ type: "system", subtype: "session_state_changed", state: "idle" });
+
+    await expect
+      .poll(() => events.filter((event) => event.type === "timeline"))
+      .toContainEqual(
+        expect.objectContaining({
+          item: expect.objectContaining({ type: "assistant_message", text: "Autonomous reply" }),
+        }),
+      );
+    await expect
+      .poll(() => events.filter((event) => event.type === "turn_completed"))
+      .toHaveLength(1);
+  } finally {
+    unsubscribe();
+    await session.close();
+  }
+});
+
 test("Claude session runtime safety observes pumped background work and autonomous replies", async () => {
   const { session, push, stop, startTurn, init, result } = await createPumpedClaudeSession();
   try {

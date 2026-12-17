@@ -1,6 +1,7 @@
 import { PluginAgentTools } from "./agent-tools.js";
 import { PluginHookHandlers } from "./lifecycle/index.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
+import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
 import {
   PluginProcessRequestSchema,
   TunnelEventSchema,
@@ -38,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import type { ZodType } from "zod";
 import {
   ProviderCatalogRefreshModeSchema,
-  ProviderEventSchema,
+  parseProviderEvent,
   type ProviderConnection,
   type ProviderRegistration,
   ProviderStatusSchema,
@@ -49,6 +50,7 @@ import {
 } from "@getpaseo/plugin/server/provider";
 import { createPaseoApi, type PaseoApi } from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { createPluginDaemonTransportFactory } from "./daemon-transport.js";
 import { createPluginClientId } from "./plugin-session-identity.js";
 
@@ -257,6 +259,14 @@ export function createPluginWorker(options: {
     providers.set(id, { ...provider, id });
   }
 
+  function isOptionalStringList(values: unknown): boolean {
+    return (
+      values === undefined ||
+      (Array.isArray(values) &&
+        values.every((entry) => typeof entry === "string" && entry.trim().length > 0))
+    );
+  }
+
   function registerUsageSource(source: UsageSourceRegistration): void {
     const id = source.id.trim();
     if (
@@ -266,9 +276,15 @@ export function createPluginWorker(options: {
       typeof source.discover !== "function" ||
       !source.input ||
       typeof source.input.parseAsync !== "function" ||
-      (source.providers !== undefined &&
-        (!Array.isArray(source.providers) ||
-          source.providers.some((provider) => typeof provider !== "string" || !provider.trim())))
+      (source.refresh !== undefined &&
+        source.refresh !== "automatic" &&
+        source.refresh !== "manual") ||
+      (source.cacheTtlMs !== undefined &&
+        (typeof source.cacheTtlMs !== "number" ||
+          !Number.isFinite(source.cacheTtlMs) ||
+          source.cacheTtlMs <= 0)) ||
+      !isOptionalStringList(source.providers) ||
+      !isOptionalStringList(source.locatorEnvKeys)
     ) {
       throw new Error(`Invalid usage source: ${source.id}`);
     }
@@ -509,11 +525,10 @@ export function createPluginWorker(options: {
     let unsubscribe = () => {};
     unsubscribe = connection.onEvent((event) => {
       try {
-        send({
-          type: "provider.event",
-          connectionId: message.connectionId,
-          event: ProviderEventSchema.parse(jsonTransportValue(event)),
-        });
+        // An event kind this daemon does not know is dropped; a malformed event closes the connection.
+        const parsed = parseProviderEvent(jsonTransportValue(event));
+        if (!parsed) return;
+        send({ type: "provider.event", connectionId: message.connectionId, event: parsed });
       } catch (error) {
         providerConnections.delete(message.connectionId);
         unsubscribe();
@@ -586,6 +601,8 @@ export function createPluginWorker(options: {
       // The runtime re-attaches a session when the daemon drops this socket.
       reconnect: { enabled: true },
       transportFactory,
+      // Plugins archiving through the SDK get the daemon's archive warnings and `force`.
+      capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true },
       // The channel is a pipe to the daemon (or an in-process queue for built-in plugins); its
       // loss is reported directly, so a 10 s ping would only wake both sides.
       livenessHeartbeat: false,
@@ -620,7 +637,10 @@ export function createPluginWorker(options: {
           id: source.id,
           label: source.label,
           provider: source.provider,
-          providers: source.providers ? [...source.providers] : undefined,
+          providers: source.providers?.map((provider) => provider.trim()),
+          locatorEnvKeys: source.locatorEnvKeys?.map((key) => key.trim()),
+          refresh: source.refresh,
+          cacheTtlMs: source.cacheTtlMs,
           icon: source.icon
             ? await readPluginProviderIcon(message.pluginDirectory, source.icon)
             : undefined,
@@ -649,7 +669,7 @@ export function createPluginWorker(options: {
       .catch((error) => console.error("Plugin API cleanup failed", error));
     hooks.close();
     agentTools.close();
-    subscriptions.releaseAll();
+    const releaseSubscriptions = subscriptions.releaseAll();
     for (const pending of pendingProviderConnections.values()) pending.tombstoned = true;
     for (const request of installationRequests.values())
       request.abort(new Error("Plugin is stopping"));
@@ -676,6 +696,7 @@ export function createPluginWorker(options: {
       console.error("Plugin cleanup failed", error);
     }
     await Promise.all([...providerConnections.keys()].map(closeProviderConnection));
+    await releaseSubscriptions;
     await releaseApi;
     await daemonClient?.close().catch(() => undefined);
     await sendAndWait({ type: "paseo_close" });
@@ -764,7 +785,14 @@ export function createPluginWorker(options: {
         return true;
       }
       void agentTools
-        .call(message.requestId, message.agent, message.name, message.input, paseo)
+        .call({
+          requestId: message.requestId,
+          agent: message.agent,
+          name: message.name,
+          input: message.input,
+          paseo,
+          notifications,
+        })
         .then((output) =>
           send({
             type: "result",
@@ -1205,7 +1233,20 @@ export function createPluginWorker(options: {
     const report = (rawEvent: unknown) => {
       if (settled) return;
       try {
-        const event = TunnelEventSchema.parse(jsonTransportValue(rawEvent));
+        const parsed = safeParseSkippingUnknownVariants(
+          TunnelEventSchema,
+          jsonTransportValue(rawEvent),
+        );
+        if (!parsed.success) {
+          if (parsed.unknownVariant) {
+            console.warn(
+              `[Plugins] Tunnel provider ${provider.id} emitted unsupported event variant; ignoring`,
+            );
+            return;
+          }
+          throw parsed.error;
+        }
+        const event = parsed.data;
         if (event.type === "ready" && !isHttpUrl(event.url)) {
           throw new Error(`Tunnel provider ${provider.id} reported invalid URL: ${event.url}`);
         }

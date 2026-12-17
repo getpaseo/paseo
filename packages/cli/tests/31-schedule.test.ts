@@ -97,6 +97,20 @@ try {
     assert.strictEqual(inspectedJson.target.config.model, "gpt-5.4");
     assert.strictEqual(inspectedJson.target.config.thinkingOptionId, "high");
 
+    const updated = await ctx.paseo([
+      "schedule",
+      "update",
+      createdJson.id,
+      "--model",
+      "gpt-5.4-mini",
+      "--json",
+    ]);
+    assert.strictEqual(updated.exitCode, 0, updated.stderr);
+    assert.deepStrictEqual(JSON.parse(updated.stdout).target.config, {
+      ...inspectedJson.target.config,
+      model: "gpt-5.4-mini",
+    });
+
     const deleted = await ctx.paseo(["schedule", "delete", createdJson.id, "--json"]);
     assert.strictEqual(deleted.exitCode, 0, deleted.stderr);
     console.log("schedule provider/model syntax works\n");

@@ -1,6 +1,8 @@
 import { useCallback, useMemo, useState } from "react";
 import { Pressable, View, type ViewStyle } from "react-native";
-import { Code, Maximize2, Workflow } from "lucide-react-native";
+import Code from "lucide-react-native/icons/code";
+import Maximize2 from "lucide-react-native/icons/maximize-2";
+import Workflow from "lucide-react-native/icons/workflow";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { HighlightedCodeBlock } from "@/components/highlighted-code-block";

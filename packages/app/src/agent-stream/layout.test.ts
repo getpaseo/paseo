@@ -166,7 +166,7 @@ describe("layoutStream", () => {
   it("recomputes cached history layout when only the live boundary turn changes", () => {
     const priorAssistant = assistantMessage("prior", 1, undefined, "turn-1");
     const history = [priorAssistant];
-    const liveHead: StreamItem[] = [{ ...userMessage("live-user", 2), turnId: "turn-1" }];
+    const liveHead: StreamItem[] = [assistantMessage("live-reply", 2, undefined, "turn-1")];
     const strategy = strategyFor("web");
     const first = layoutStream({
       strategy,
@@ -294,7 +294,7 @@ describe("layoutStream", () => {
     expect(assistantRow.frameOrder).toBe("content-then-footer");
   });
 
-  it("keeps an accepted steer inline while its canonical turn is active", () => {
+  it("renders a completed footer above an accepted steer even while its runtime turn is active", () => {
     const assistant = { ...assistantMessage("a1", 2), turnId: "turn-1" };
     const steer = { ...userMessage("u2", 3), turnId: "turn-1" };
     const layout = layoutFor({
@@ -303,7 +303,7 @@ describe("layoutStream", () => {
       tail: [{ ...userMessage("u1", 1), turnId: "turn-1" }, assistant, steer],
       timingIds: [assistant.id],
     });
-    expect(footerOwners(layout)).toEqual([]);
+    expect(footerOwners(layout)).toEqual([assistant.id]);
   });
 
   it("keeps forward stream content before its completed footer", () => {
@@ -603,14 +603,15 @@ describe("layoutStream", () => {
         splitIntoCards,
       );
 
-      const layout = layoutFor({
-        platform,
-        tail,
-        timingIds: ["genui/a1/card", "genui/a2/card"],
-      });
+      const footerCardIds = tail
+        .filter((item) => item.kind === "plugin" && item.itemKind === "genui-card")
+        .map((item) => item.id);
+      expect(footerCardIds).toHaveLength(2);
 
-      expect(footerOwners(layout)).toEqual(["genui/a1/card", "genui/a2/card"]);
-      expect(findLayoutItem(layout, "genui/a1/card").completedFooter?.turnMetrics).toBe(
+      const layout = layoutFor({ platform, tail, timingIds: footerCardIds });
+
+      expect(footerOwners(layout)).toEqual(footerCardIds);
+      expect(findLayoutItem(layout, footerCardIds[0]).completedFooter?.turnMetrics).toBe(
         first.turnMetrics,
       );
       expect(layout.auxiliaryTurnFooter?.turnMetrics).toBe(metrics);

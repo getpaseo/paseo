@@ -30,6 +30,7 @@ describe("Hub commands", () => {
       "projects",
       "export",
       "deploy",
+      "run",
       "logout",
     ]);
     assert.match(connect?.helpInformation() ?? "", /--api-key <secret>/u);

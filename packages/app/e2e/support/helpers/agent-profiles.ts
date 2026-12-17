@@ -274,7 +274,7 @@ async function chooseSelectFieldOption(
   await editSurface(page).getByTestId(`agent-profile-${input.field}-trigger`).click();
   const option = page
     .getByTestId("combobox-desktop-container")
-    .getByRole("button", { name: input.option, exact: true });
+    .getByRole("option", { name: input.option, exact: true });
   await expect(option).toBeVisible({ timeout: 30_000 });
   await option.click();
 }
@@ -603,9 +603,12 @@ export function profilePickerRow(page: Page, name: string): Locator {
     .filter({ hasText: name });
 }
 
-/** Desktop keeps profiles behind the rail's Profiles entry, beside the providers. */
+/** Multi-provider desktop keeps profiles behind the rail; single-pane lists them inline. */
 export async function openPickerProfiles(page: Page): Promise<void> {
-  await pickerViewport(page).getByTestId("model-picker-rail-profiles").click();
+  const rail = pickerViewport(page).getByTestId("model-picker-rail-profiles");
+  if (await rail.isVisible().catch(() => false)) {
+    await rail.click();
+  }
 }
 
 export async function expectPickerProfile(
@@ -624,7 +627,8 @@ export async function expectProfilesEditLink(page: Page): Promise<void> {
     exact: true,
   });
   await expect(edit).toBeVisible();
-  await expect(edit).toHaveText("Edit");
+  await expect(edit).toHaveText("");
+  await expect(edit.locator("svg")).toBeVisible();
 }
 
 /** With no profiles, the Profiles entry offers to create one instead of listing any. */

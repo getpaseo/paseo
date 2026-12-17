@@ -1,11 +1,21 @@
 import { AgentStorage } from "../agent/agent-storage.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import {
+  agentMessageQueueSchema,
+  createSqliteAgentMessageQueueStore,
+} from "../agent/agent-messages/index.js";
+import {
+  agentSubscriptionsSchema,
+  createSqliteAgentSubscriptionStore,
+} from "../agent/agent-subscriptions/index.js";
+import { openDaemonDatabase } from "../database/index.js";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import type { PersistenceHandle } from "@getpaseo/protocol/messages";
 
 function tmpCwd(): string {
@@ -148,7 +158,10 @@ test.each([false, true])(
       mcp = new Client({ name: "durable-parent", version: "1" });
       await mcp.connect(
         new StreamableHTTPClientTransport(
-          new URL(`http://127.0.0.1:${first.port}/mcp/agents?callerAgentId=${parent.id}`),
+          new URL(`http://127.0.0.1:${first.port}/_internal/mcp/agents?callerAgentId=${parent.id}`),
+          {
+            requestInit: ownerRequest(first.ownerEndpoint!),
+          },
         ),
       );
       const result = await mcp.callTool({
@@ -174,9 +187,7 @@ test.each([false, true])(
             )?.lastStatus,
         )
         .toBe("running");
-      expect(
-        JSON.parse(await readFile(path.join(first.paseoHome, "finish-subscriptions.json"), "utf8")),
-      ).toHaveLength(1);
+      expect(await readSavedSubscriptions(first.paseoHome)).toHaveLength(1);
       await mcp.close();
       mcp = undefined;
       await client.close();
@@ -206,15 +217,12 @@ test.each([false, true])(
         cwd: original.cwd,
       });
 
+      // Subscription remains durable in SQLite with lastNotifiedTurnId recorded.
       await expect
-        .poll(
-          async () =>
-            JSON.parse(
-              await readFile(path.join(second.paseoHome, "finish-subscriptions.json"), "utf8"),
-            ),
-          { timeout: 5000 },
-        )
-        .toEqual([]);
+        .poll(async () => (await readSavedSubscriptions(second.paseoHome))[0]?.lastNotifiedTurnId, {
+          timeout: 5000,
+        })
+        .toBeTruthy();
       client = new DaemonClient({ url: `ws://127.0.0.1:${second.port}/ws`, appVersion: "0.13.0" });
       await client.connect();
       await client.fetchAgents({ subscribe: {} });
@@ -224,10 +232,9 @@ test.each([false, true])(
       await stopFixture(second.child, false);
       const third = await restartFixture(root, { resumeOnStartup: true });
       processes.push(third.child);
+      // Third restart must not replay the already-notified turn.
       expect(await readPrompts(root)).toHaveLength(1);
-      expect(
-        JSON.parse(await readFile(path.join(third.paseoHome, "finish-subscriptions.json"), "utf8")),
-      ).toEqual([]);
+      expect(await readSavedSubscriptions(third.paseoHome)).toHaveLength(1);
     } catch (error) {
       console.error(
         await readFile(path.join(root, "fixture.log"), "utf8").catch(() => "No fixture log"),
@@ -287,9 +294,20 @@ test.each([undefined, false, true])(
       processes.push(second.child);
       client = new DaemonClient({ url: `ws://127.0.0.1:${second.port}/ws`, appVersion: "0.13.0" });
       await client.connect();
-      const storage = new AgentStorage(path.join(second.paseoHome, "agents"), createTestLogger());
       // Resume runs in the background; it is done once the saved intent is consumed.
-      await expect.poll(async () => (await storage.get(working.id))?.resumeOnStartup).toBe(false);
+      // Construct a fresh AgentStorage per poll so the in-memory cache does not hide disk updates.
+      await expect
+        .poll(
+          async () =>
+            (
+              await new AgentStorage(path.join(second.paseoHome, "agents"), createTestLogger()).get(
+                working.id,
+              )
+            )?.resumeOnStartup,
+          { timeout: 10000 },
+        )
+        .toBe(false);
+      const storage = new AgentStorage(path.join(second.paseoHome, "agents"), createTestLogger());
       const resumePrompts = async () =>
         (await readFile(path.join(root, "all-prompts.jsonl"), "utf8"))
           .trim()
@@ -359,3 +377,321 @@ test("a provider that is slow to reopen does not hold daemon startup", async () 
     await rm(root, { recursive: true, force: true });
   }
 }, 30000);
+
+/** Real daemon processes: state reaches disk asynchronously. */
+const SETTLE = { timeout: 15000 };
+async function connectClient(port: number): Promise<DaemonClient> {
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${port}/ws`, appVersion: "0.13.0" });
+  await client.connect();
+  await client.fetchAgents({ subscribe: {} });
+  return client;
+}
+async function readSavedSubscriptions(paseoHome: string) {
+  const dbPath = path.join(paseoHome, "paseo.db");
+  if (!existsSync(dbPath)) return [];
+  const database = openDaemonDatabase({
+    path: dbPath,
+    modules: [agentSubscriptionsSchema],
+    logger: createTestLogger(),
+  });
+  try {
+    return await createSqliteAgentSubscriptionStore(database).list();
+  } finally {
+    database.close();
+  }
+}
+async function readSavedQueue(
+  paseoHome: string,
+  agentId: string,
+): Promise<Array<{ text: string; held: boolean; attachments: unknown[] }>> {
+  const dbPath = path.join(paseoHome, "paseo.db");
+  if (!existsSync(dbPath)) return [];
+  const database = openDaemonDatabase({
+    path: dbPath,
+    modules: [agentMessageQueueSchema],
+    logger: createTestLogger(),
+  });
+  try {
+    return await createSqliteAgentMessageQueueStore(database).listByRecipient(agentId);
+  } finally {
+    database.close();
+  }
+}
+async function readAllPrompts(root: string): Promise<string[]> {
+  return (await readFile(path.join(root, "all-prompts.jsonl"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.stringify(JSON.parse(line).prompt));
+}
+async function promptsContaining(root: string, text: string): Promise<string[]> {
+  return (await readAllPrompts(root)).filter((prompt) => prompt.includes(text));
+}
+/** An agent whose turn stays open until the daemon process goes away. */
+async function createBusyAgent(client: DaemonClient, paseoHome: string, cwd: string) {
+  const agent = await client.createAgent({ provider: "claude", cwd, modeId: "full-access" });
+  await client.sendMessage(agent.id, "HOLD_CHILD");
+  await expect
+    .poll(
+      async () =>
+        (await new AgentStorage(path.join(paseoHome, "agents"), createTestLogger()).get(agent.id))
+          ?.lastStatus,
+      SETTLE,
+    )
+    .toBe("running");
+  return agent.id;
+}
+async function withDaemons(
+  run: (daemons: {
+    root: string;
+    start(): ReturnType<typeof restartFixture>;
+    connect(port: number): Promise<DaemonClient>;
+  }) => Promise<void>,
+): Promise<void> {
+  const root = await mkdtemp(path.join(tmpdir(), "durable-queue-process-"));
+  const processes: ChildProcess[] = [];
+  const clients: DaemonClient[] = [];
+  try {
+    await run({
+      root,
+      async start() {
+        const fixture = await restartFixture(root);
+        processes.push(fixture.child);
+        return fixture;
+      },
+      async connect(port) {
+        const client = await connectClient(port);
+        clients.push(client);
+        return client;
+      },
+    });
+  } catch (error) {
+    console.error(
+      await readFile(path.join(root, "fixture.log"), "utf8").catch(() => "No fixture log"),
+    );
+    throw error;
+  } finally {
+    for (const client of clients) await client.close();
+    for (const child of processes.toReversed()) await stopFixture(child, true);
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+test.each([false, true])(
+  "a queued agent message survives a restart and runs before its finish notice (abrupt=%s)",
+  async (abrupt) => {
+    await withDaemons(async ({ root, start, connect }) => {
+      const first = await start();
+      const client = await connect(first.port);
+      const parent = await client.createAgent({
+        provider: "claude",
+        cwd: first.cwd,
+        modeId: "full-access",
+      });
+      const childId = await createBusyAgent(client, first.paseoHome, first.cwd);
+      const mcp = new Client({ name: "queue-parent", version: "1" });
+      await mcp.connect(
+        new StreamableHTTPClientTransport(
+          new URL(`http://127.0.0.1:${first.port}/_internal/mcp/agents?callerAgentId=${parent.id}`),
+          {
+            requestInit: ownerRequest(first.ownerEndpoint!),
+          },
+        ),
+      );
+      await mcp.callTool({
+        name: "subscribe_agent",
+        arguments: { agentId: childId },
+      });
+      const sent = await mcp.callTool({
+        name: "send_agent_prompt",
+        arguments: { agentId: childId, prompt: "QUEUED_FOLLOW_UP" },
+      });
+      expect(sent.structuredContent).toMatchObject({ deliveryStatus: "queued", subscribed: true });
+      expect(await readSavedQueue(first.paseoHome, childId)).toMatchObject([
+        { text: "QUEUED_FOLLOW_UP", held: false },
+      ]);
+      await mcp.close();
+      await client.close();
+      await stopFixture(first.child, abrupt);
+
+      await start();
+      await expect.poll(() => readPrompts(root), SETTLE).toHaveLength(1);
+
+      const prompts = await readAllPrompts(root);
+      const followUp = prompts.findIndex(
+        (prompt) => prompt.includes("QUEUED_FOLLOW_UP") && !prompt.includes("agent-notification"),
+      );
+      const notice = prompts.findIndex((prompt) => prompt.includes("agent-notification"));
+      expect(followUp).toBeGreaterThanOrEqual(0);
+      expect(notice).toBeGreaterThan(followUp);
+      expect(prompts[notice]).toContain("finished.");
+      expect(prompts[notice]).not.toContain("was closed");
+    });
+  },
+  60000,
+);
+
+test("Stop holds the queue and its finish notice across a restart until the next prompt", async () => {
+  await withDaemons(async ({ root, start, connect }) => {
+    const first = await start();
+    const client = await connect(first.port);
+    const parent = await client.createAgent({
+      provider: "claude",
+      cwd: first.cwd,
+      modeId: "full-access",
+    });
+    const agentId = await createBusyAgent(client, first.paseoHome, first.cwd);
+    const mcp = new Client({ name: "held-parent", version: "1" });
+    await mcp.connect(
+      new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${first.port}/_internal/mcp/agents?callerAgentId=${parent.id}`),
+        {
+          requestInit: ownerRequest(first.ownerEndpoint!),
+        },
+      ),
+    );
+    await mcp.callTool({
+      name: "send_agent_prompt",
+      arguments: { agentId, prompt: "HELD_NOTE respond with exactly: HELD_DONE" },
+    });
+    await client.cancelAgent(agentId);
+    await expect
+      .poll(() => readSavedQueue(first.paseoHome, agentId), SETTLE)
+      .toMatchObject([{ text: "HELD_NOTE respond with exactly: HELD_DONE", held: true }]);
+    await mcp.callTool({
+      name: "subscribe_agent",
+      arguments: { agentId },
+    });
+    await mcp.close();
+    await client.close();
+    await stopFixture(first.child, false);
+
+    const second = await start();
+    const restarted = await connect(second.port);
+    expect(await readSavedQueue(second.paseoHome, agentId)).toMatchObject([{ held: true }]);
+    await restarted.sendMessage(agentId, "NEXT_PROMPT respond with exactly: FOLLOW_UP_DONE");
+
+    // The held message stays held across restart, drains after the next prompt reopens the queue,
+    // and the durable subscription notifies once settled.
+    await expect.poll(() => readSavedQueue(second.paseoHome, agentId), SETTLE).toEqual([]);
+    await expect
+      .poll(async () => (await readPrompts(root)).join("\n"), SETTLE)
+      .toContain("HELD_DONE");
+    const prompts = await readAllPrompts(root);
+    const nextIdx = prompts.findIndex((prompt) => prompt.includes("NEXT_PROMPT"));
+    const heldIdx = prompts.findIndex((prompt) => prompt.includes("HELD_NOTE"));
+    expect(nextIdx).toBeGreaterThanOrEqual(0);
+    expect(heldIdx).toBeGreaterThan(nextIdx);
+  });
+}, 60000);
+
+test("archive and delete drop a recipient's queue, and shutdown keeps it", async () => {
+  await withDaemons(async ({ root, start, connect }) => {
+    const first = await start();
+    const client = await connect(first.port);
+    const archived = await createBusyAgent(client, first.paseoHome, first.cwd);
+    const deleted = await createBusyAgent(client, first.paseoHome, first.cwd);
+    const kept = await createBusyAgent(client, first.paseoHome, first.cwd);
+    for (const agentId of [archived, deleted, kept])
+      await client.sendMessage(agentId, `NOTE_FOR_${agentId}`, { activeTurnBehavior: "queue" });
+
+    await client.archiveAgent(archived);
+    await client.deleteAgent(deleted);
+
+    await expect.poll(() => readSavedQueue(first.paseoHome, archived), SETTLE).toEqual([]);
+    await expect.poll(() => readSavedQueue(first.paseoHome, deleted), SETTLE).toEqual([]);
+    await client.close();
+    await stopFixture(first.child, false);
+    expect(await readSavedQueue(first.paseoHome, kept)).toMatchObject([
+      { text: `NOTE_FOR_${kept}`, held: false },
+    ]);
+    expect(await promptsContaining(root, `NOTE_FOR_${archived}`)).toEqual([]);
+    expect(await promptsContaining(root, `NOTE_FOR_${deleted}`)).toEqual([]);
+    expect(await promptsContaining(root, `NOTE_FOR_${kept}`)).toEqual([]);
+  });
+}, 60000);
+
+test("a retried queued message is delivered once across a restart, with its image in uploads", async () => {
+  await withDaemons(async ({ root, start, connect }) => {
+    const first = await start();
+    const client = await connect(first.port);
+    const agentId = await createBusyAgent(client, first.paseoHome, first.cwd);
+    const imageData = Buffer.from("queued image bytes").toString("base64");
+    const options = {
+      messageId: "retried-message",
+      activeTurnBehavior: "queue" as const,
+      images: [{ data: imageData, mimeType: "image/png" }],
+    };
+    await client.sendMessage(agentId, "RETRIED_NOTE", options);
+    await client.sendMessage(agentId, "RETRIED_NOTE", options);
+
+    const saved = await readSavedQueue(first.paseoHome, agentId);
+    expect(saved).toMatchObject([
+      { text: "RETRIED_NOTE", attachments: [{ type: "uploaded_file", role: "image" }] },
+    ]);
+    expect(JSON.stringify(saved)).not.toContain(imageData);
+    await client.close();
+    await stopFixture(first.child, true);
+
+    const second = await start();
+    await expect.poll(() => promptsContaining(root, "RETRIED_NOTE"), SETTLE).toHaveLength(1);
+    await expect.poll(() => readSavedQueue(second.paseoHome, agentId), SETTLE).toEqual([]);
+    const restarted = await connect(second.port);
+    await restarted.sendMessage(agentId, "RETRIED_NOTE", options);
+    await restarted.sendMessage(agentId, "AFTER_RETRY", { activeTurnBehavior: "queue" });
+
+    await expect.poll(() => promptsContaining(root, "AFTER_RETRY"), SETTLE).toHaveLength(1);
+    const delivered = await promptsContaining(root, "RETRIED_NOTE");
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toContain(imageData);
+  });
+}, 60000);
+
+test("a message the saved timeline holds is not sent again after a crash mid-dispatch", async () => {
+  await withDaemons(async ({ root, start, connect }) => {
+    const first = await start();
+    const client = await connect(first.port);
+    const agent = await client.createAgent({
+      provider: "claude",
+      cwd: first.cwd,
+      modeId: "full-access",
+    });
+    const text = "DELIVERED_ONCE respond with exactly: OK";
+    await client.sendMessage(agent.id, text, { messageId: "crashed-delivery" });
+    expect((await client.waitForFinish(agent.id, 15000)).status).toBe("idle");
+    await client.close();
+    await stopFixture(first.child, false);
+    // What a daemon leaves when it dies after the provider took a queued message.
+    expect(existsSync(path.join(first.paseoHome, "agent-queues"))).toBe(false);
+    const database = openDaemonDatabase({
+      path: path.join(first.paseoHome, "paseo.db"),
+      modules: [agentMessageQueueSchema],
+      logger: createTestLogger(),
+    });
+    try {
+      const store = createSqliteAgentMessageQueueStore(database);
+      await store.enqueue({
+        id: "crashed-delivery",
+        recipientId: agent.id,
+        enqueuedAt: new Date().toISOString(),
+        text,
+        attachments: [],
+        source: null,
+        unarchive: true,
+        clearPendingPermissions: false,
+        urgency: null,
+        held: false,
+      });
+      await store.markDispatching(agent.id, ["crashed-delivery"], new Date().toISOString());
+    } finally {
+      database.close();
+    }
+
+    const second = await start();
+    const restarted = await connect(second.port);
+
+    await expect.poll(() => readSavedQueue(second.paseoHome, agent.id), SETTLE).toEqual([]);
+    expect(await promptsContaining(root, "DELIVERED_ONCE")).toHaveLength(1);
+    // Reading the saved timeline opened no provider session.
+    expect((await restarted.fetchAgent(agent.id))?.agent.status).toBe("closed");
+  });
+}, 60000);

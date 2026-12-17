@@ -4,7 +4,7 @@ import type {
   FetchAgentsEntry,
   FetchAgentsOptions,
 } from "@getpaseo/client/internal/daemon-client";
-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { fetchAgentTimelineOnce } from "@/timeline/fetch-agent-timeline-once";
 import {
   normalizeProjectDescriptor,
@@ -47,6 +47,17 @@ const WORKSPACE_DELTA_BATCH_FALLBACK_MS = 16;
 
 interface WorkspaceDeltaFlushHandle {
   cancel: () => void;
+}
+
+function isReply(message: SessionOutboundMessage): boolean {
+  if (!("payload" in message)) return false;
+  const payload: unknown = message.payload;
+  return (
+    typeof payload === "object" &&
+    payload !== null &&
+    "requestId" in payload &&
+    typeof payload.requestId === "string"
+  );
 }
 
 function scheduleWorkspaceDeltaFlush(callback: () => void): WorkspaceDeltaFlushHandle {
@@ -108,6 +119,18 @@ interface AgentPageInfo {
   afterCursor?: string | null;
 }
 
+function acceptSnapshotWorkspace(
+  snapshot: WorkspaceDirectorySnapshot,
+  workspace: WorkspaceDescriptor,
+): void {
+  snapshot.workspaces.set(workspace.id, workspace);
+  (snapshot.touchedWorkspaceIds ??= new Set()).add(workspace.id);
+  // A workspace with no project touches no project.
+  if (workspace.projectId !== null) {
+    (snapshot.touchedProjectIds ??= new Set()).add(workspace.projectId);
+  }
+}
+
 function applyWorkspaceSnapshotPage(
   snapshot: WorkspaceDirectorySnapshot,
   payload: Awaited<ReturnType<DaemonClient["fetchWorkspaces"]>>,
@@ -116,10 +139,7 @@ function applyWorkspaceSnapshotPage(
   if (firstPage && payload.sync?.mode !== "changes") snapshot.workspaces.clear();
   if (firstPage) (snapshot.syncModes ??= {}).workspaces = payload.sync?.mode ?? "snapshot";
   for (const entry of payload.entries) {
-    const workspace = normalizeWorkspaceDescriptor(entry);
-    snapshot.workspaces.set(workspace.id, workspace);
-    (snapshot.touchedWorkspaceIds ??= new Set()).add(workspace.id);
-    (snapshot.touchedProjectIds ??= new Set()).add(workspace.projectId);
+    acceptSnapshotWorkspace(snapshot, normalizeWorkspaceDescriptor(entry));
   }
   for (const removal of payload.sync?.removals ?? []) {
     snapshot.workspaces.delete(removal.id);
@@ -204,11 +224,11 @@ export class DirectorySync {
     delta: WorkspaceDirectoryDelta;
   }> = [];
   private workspaceDeltaFlush: WorkspaceDeltaFlushHandle | null = null;
+  private stopObservingReplies: (() => void) | null = null;
 
   constructor(
     private readonly serverId: string,
     private readonly callbacks: {
-      onAgentStoppedRunning: (agentId: string) => void;
       markAgentLoading: () => void;
       markAgentReady: () => void;
       markAgentError: (error: string) => void;
@@ -217,7 +237,7 @@ export class DirectorySync {
   ) {
     const persist = (mutations: readonly DirectoryReplicaMutation[]) =>
       this.checkpoints?.commitDirectoryMutations(this.serverId, mutations);
-    this.agents = new AgentDirectoryReplica(serverId, callbacks.onAgentStoppedRunning, persist);
+    this.agents = new AgentDirectoryReplica(serverId, persist);
     this.workspaces = new WorkspaceDirectoryReplica(serverId);
   }
 
@@ -235,10 +255,13 @@ export class DirectorySync {
     this.flushAbortedTransactions();
     this.releaseSubscriptions();
     this.releaseScriptStatusEvents();
+    this.stopObservingReplies?.();
+    this.stopObservingReplies = null;
     workspaceLabels.disconnect(this.serverId);
     this.connection = connection;
     this.abortPendingSessionWaits();
     if (!connection.client || connection.status !== "online") return true;
+    this.stopObservingReplies = this.applyWorkspaceUpdatesBeforeReplies(connection.client);
     if (this.scriptStatusDemand.size > 0) this.observeScriptStatusEvents();
     // Reattach labels here because route-only demand can satisfy the epoch before full demand requests them.
     void this.connectWorkspaceLabels().catch(() => undefined);
@@ -294,6 +317,8 @@ export class DirectorySync {
   }
 
   dispose(): void {
+    this.stopObservingReplies?.();
+    this.stopObservingReplies = null;
     this.cancelPendingWorkspaceDeltas();
     this.flushAbortedTransactions();
     this.abortPendingSessionWaits();
@@ -355,6 +380,16 @@ export class DirectorySync {
     }
     this.flushPendingWorkspaceDeltas();
     this.applyWorkspaceDeltas([{ source, delta }]);
+  }
+
+  /**
+   * The host sends a workspace update before the reply to the request that caused it, so a
+   * caller reading the store after its reply must see the update. Buffered updates end at a reply.
+   */
+  private applyWorkspaceUpdatesBeforeReplies(client: DaemonClient): () => void {
+    return client.subscribeRawMessages((message) => {
+      if (isReply(message)) this.flushPendingWorkspaceDeltas();
+    });
   }
 
   private flushPendingWorkspaceDeltas(): void {
@@ -538,7 +573,10 @@ export class DirectorySync {
 
   private loadCachedDirectory(): Promise<void> {
     const checkpoints = this.checkpoints;
-    if (!checkpoints) return Promise.resolve();
+    if (!checkpoints) {
+      useSessionStore.getState().markCachedDirectoryRestored(this.serverId);
+      return Promise.resolve();
+    }
     this.cacheLoad ??= (async () => {
       const revision = this.revision;
       const cached = await checkpoints.readDirectory(this.serverId);
@@ -546,10 +584,16 @@ export class DirectorySync {
       if (!useSessionStore.getState().sessions[this.serverId]) return;
       this.flushPendingWorkspaceDeltas();
       this.agents.commitCached(cached.agents);
-      this.workspaces.commitCached(cached);
+      const hasWorkspaceSnapshot =
+        cached.workspaces.size > 0 ||
+        cached.projects.size > 0 ||
+        (cached.checkpoint?.workspaces !== undefined && cached.checkpoint?.projects !== undefined);
+      if (hasWorkspaceSnapshot) {
+        this.workspaces.commitCached(cached);
+      }
       if (this.revision === revision) this.cursors = cached.checkpoint ?? {};
       this.cacheAccepted = true;
-    })();
+    })().finally(() => useSessionStore.getState().markCachedDirectoryRestored(this.serverId));
     return this.cacheLoad;
   }
 
@@ -566,6 +610,10 @@ export class DirectorySync {
 
   acceptAgent(agent: Agent): Agent {
     return this.agents.accept(agent);
+  }
+
+  acceptFetchedAgent(fetched: FetchAgentsEntry): Agent {
+    return this.agents.acceptFetched(fetched);
   }
 
   async fetchTimeline(
@@ -753,8 +801,8 @@ export class DirectorySync {
 
   private buildLegacyProjectSnapshot(snapshot: WorkspaceDirectorySnapshot): void {
     for (const workspace of snapshot.workspaces.values()) {
-      if (!snapshot.projects.has(workspace.projectId)) {
-        const project = legacyProjectDescriptorFromWorkspace(workspace);
+      const project = legacyProjectDescriptorFromWorkspace(workspace);
+      if (project && !snapshot.projects.has(project.projectId)) {
         snapshot.projects.set(project.projectId, project);
       }
     }
@@ -1164,14 +1212,20 @@ export class DirectorySync {
   }
 }
 
-function legacyProjectDescriptorFromWorkspace(workspace: WorkspaceDescriptor): ProjectDescriptor {
+// Hosts without project updates only send project-owned workspaces.
+function legacyProjectDescriptorFromWorkspace(
+  workspace: WorkspaceDescriptor,
+): ProjectDescriptor | null {
+  if (workspace.projectId === null) {
+    return null;
+  }
   return {
     projectId: workspace.projectId,
     projectKey: null,
-    projectDisplayName: workspace.projectDisplayName,
+    projectDisplayName: workspace.projectDisplayName ?? workspace.projectId,
     projectCustomName: workspace.projectCustomName ?? null,
-    projectRootPath: workspace.projectRootPath,
-    projectKind: workspace.projectKind,
+    projectRootPath: workspace.projectRootPath ?? workspace.workspaceDirectory,
+    projectKind: workspace.projectKind ?? "non_git",
   };
 }
 

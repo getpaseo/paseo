@@ -21,6 +21,49 @@ async function collectHistory(
 }
 
 describe("Pi history mapper", () => {
+  const unansweredCall: PiAgentMessage[] = [
+    { role: "user", content: "run it" },
+    {
+      role: "assistant",
+      content: [{ type: "toolCall", id: "t1", name: "bash", arguments: { command: "sleep 120" } }],
+    },
+  ];
+  const toolStatuses = (events: AgentStreamEvent[]) =>
+    events.flatMap((event) =>
+      event.type === "timeline" && event.item.type === "tool_call"
+        ? [{ status: event.item.status, error: event.item.error }]
+        : [],
+    );
+
+  test("settles a tool call with no result once a later user message follows it", async () => {
+    const events = await collectHistory([
+      ...unansweredCall,
+      { role: "user", content: "next" },
+      { role: "assistant", content: [{ type: "text", text: "done" }] },
+    ]);
+    expect(toolStatuses(events)).toEqual([
+      { status: "running", error: null },
+      { status: "failed", error: "Interrupted" },
+    ]);
+  });
+
+  test("settles a trailing unanswered tool call when the agent is not running", async () => {
+    expect(toolStatuses(await collectHistory(unansweredCall)).at(-1)).toEqual({
+      status: "failed",
+      error: "Interrupted",
+    });
+  });
+
+  test("keeps a trailing unanswered tool call running while the agent is running", async () => {
+    const events: AgentStreamEvent[] = [];
+    for await (const event of streamPiHistory("pi", unansweredCall, [], {
+      isAgentRunning: () => true,
+    })) {
+      events.push(event);
+    }
+    expect(toolStatuses(events)).toEqual([{ status: "running", error: null }]);
+  });
+
   test("renders visible custom messages as completed tools and hides private context", async () => {
     const events = await collectHistory([
       {
@@ -346,6 +389,59 @@ test("replays both sides of compaction with native IDs and isolates rewound bran
   ).toEqual(["u1"]);
 });
 
+test("keeps saved messages when auto-title metadata has no ID", () => {
+  const userMessage = { role: "user", content: "hello" };
+  const rows = [
+    { type: "session", version: 3, id: "session" },
+    { type: "session_info", name: "Automatic title", autoTitle: true },
+    { type: "message", id: "u1", parentId: null, message: userMessage },
+    { type: "session_info", name: "Updated title", autoTitle: true },
+  ];
+
+  const history = readPiTranscript(rows.map((row) => JSON.stringify(row)).join("\n"));
+  expect(history.messages).toEqual([userMessage]);
+  expect(history.userEntries).toEqual([{ id: "u1", text: "hello" }]);
+});
+
+test("replays the active branch rooted at a model change without a parent ID", () => {
+  const userMessage = { role: "user", content: "after reopening" };
+  const rows = [
+    { type: "session", version: 3, id: "session" },
+    {
+      type: "message",
+      id: "old",
+      parentId: null,
+      message: { role: "user", content: "old branch" },
+    },
+    { type: "session_info", name: "Automatic title", autoTitle: true },
+    { type: "model_change", id: "model", provider: "test", modelId: "test-model" },
+    { type: "message", id: "u1", parentId: "model", message: userMessage },
+  ];
+
+  const history = readPiTranscript(rows.map((row) => JSON.stringify(row)).join("\n"));
+  expect(history.messages).toEqual([userMessage]);
+  expect(history.userEntries).toEqual([{ id: "u1", text: "after reopening" }]);
+});
+
+test("replays a message that Pi writes without a parent ID after an ID-less title", () => {
+  const userMessage = { role: "user", content: "after reopening" };
+  const rows = [
+    { type: "session", version: 3, id: "session" },
+    {
+      type: "message",
+      id: "old",
+      parentId: null,
+      message: { role: "user", content: "old branch" },
+    },
+    { type: "session_info", name: "Automatic title", autoTitle: true },
+    { type: "message", id: "u1", message: userMessage },
+  ];
+
+  const history = readPiTranscript(rows.map((row) => JSON.stringify(row)).join("\n"));
+  expect(history.messages).toEqual([userMessage]);
+  expect(history.userEntries).toEqual([{ id: "u1", text: "after reopening" }]);
+});
+
 test("preserves native custom entries and legacy linear messages without inventing native IDs", async () => {
   const custom = {
     type: "custom_message",
@@ -529,4 +625,38 @@ test("restores surrounding chat when native system content uses text blocks", as
     { type: "user_message", text: "question", messageId: "u" },
     { type: "assistant_message", text: "answer", messageId: "pi-history-assistant-1" },
   ]);
+});
+
+test("restores native Paseo tool identity from persisted toolResult details during replay", async () => {
+  const messages = [
+    {
+      role: "assistant" as const,
+      content: [
+        {
+          type: "toolCall" as const,
+          id: "tc-1",
+          name: "list_agents",
+          arguments: { includeArchived: false },
+        },
+      ],
+    },
+    {
+      role: "toolResult" as const,
+      toolCallId: "tc-1",
+      toolName: "list_agents",
+      content: [{ type: "text" as const, text: "[]" }],
+      details: { server: "paseo", tool: "list_agents" },
+      isError: false,
+    },
+  ];
+  const events = await collectHistory(messages, []);
+  const toolItems = events.map((event) => event.item).filter((item) => item.type === "tool_call");
+  expect(toolItems).toHaveLength(2);
+  expect(toolItems[1]).toMatchObject({
+    type: "tool_call",
+    callId: "tc-1",
+    name: "list_agents",
+    mcp: { server: "paseo", tool: "list_agents" },
+    status: "completed",
+  });
 });

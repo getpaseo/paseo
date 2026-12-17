@@ -6,6 +6,7 @@ import { gotoAppShell, openSettings } from "./app";
 import { openModelPicker } from "./agent-profiles";
 import { openAgentRoute } from "./mock-agent";
 import { connectNewWorkspaceDaemonClient, openGlobalNewWorkspaceComposer } from "./new-workspace";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { copyPluginExample } from "./plugin-fixture";
 import { seedWorkspace, type SeededWorkspace } from "./seed-client";
 import { getServerId } from "./server-id";
@@ -15,7 +16,7 @@ const MODEL_LABEL = "Select model (Example 1)";
 const WIDE = { width: 1400, height: 950 };
 const COMPACT = { width: 390, height: 844 };
 
-async function readIconPaths(page: Page, pluginDirectory: string): Promise<string[]> {
+export async function readIconPaths(page: Page, pluginDirectory: string): Promise<string[]> {
   const svg = await readFile(path.join(pluginDirectory, "icon.svg"), "utf8");
   return page.evaluate(
     (source) =>
@@ -33,7 +34,7 @@ function readIconDrawings(icons: SVGElement[]): string[][] {
   );
 }
 
-async function expectProviderIcon(surface: Locator, paths: string[]): Promise<void> {
+export async function expectProviderIcon(surface: Locator, paths: string[]): Promise<void> {
   await expect(surface).toBeVisible();
   // Provider icons are decorative SVGs without accessible names. Compare the
   // plugin asset's drawing, allowing surface-specific size and theme colours.
@@ -76,6 +77,7 @@ export const test = base.extend<{ providerIcons: ProviderIconJourney }>({
           try {
             await page.setViewportSize(WIDE);
             await gotoAppShell(page);
+            await approveClientPluginsInUi(page, ["provider-direct-example"]);
             const iconPaths = await readIconPaths(page, plugin.directory);
             await provide({ page, testInfo, iconPaths, workspace });
           } finally {

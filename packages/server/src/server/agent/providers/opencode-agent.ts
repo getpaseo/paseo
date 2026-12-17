@@ -61,6 +61,8 @@ import {
   type SteerResult,
   type ToolCallDetail,
   type ToolCallTimelineItem,
+  type ConversationRewindCut,
+  RewindNotAppliedError,
 } from "../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../provider-session-import.js";
 import {
@@ -80,7 +82,7 @@ import {
 import { withTimeout } from "../../../utils/promise-timeout.js";
 import { execCommand } from "../../../utils/spawn.js";
 import type { LaunchWrap } from "../../../utils/launch-wrap.js";
-import { mapOpencodeToolCall } from "./opencode/tool-call-mapper.js";
+import { mapOpencodeToolCall, readOpenCodeMcpTool } from "./opencode/tool-call-mapper.js";
 import {
   OPENCODE_EVENT_STREAM_READY_TIMEOUT_MS,
   OpenCodeServerManager,
@@ -103,6 +105,10 @@ import {
   buildCommandResolutionDiagnosticRows,
   toDiagnosticErrorMessage,
 } from "./diagnostic-utils.js";
+import {
+  materializeProviderImage,
+  renderProviderImageOutputAsAssistantMarkdown,
+} from "./provider-image-output.js";
 import { runProviderTurn } from "./provider-runner.js";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { composeSystemPromptParts } from "../system-prompt.js";
@@ -118,6 +124,7 @@ import type { ManagedProcessRegistry } from "../../managed-processes/managed-pro
 import {
   buildOpenCodePermissionRules,
   OpenCodeProviderOptionsSchema,
+  type OpenCodePermissionRule,
   type OpenCodeProviderOptions,
 } from "./opencode/options.js";
 
@@ -138,6 +145,7 @@ const OPENCODE_CAPABILITIES: AgentCapabilityFlags = {
   supportsSessionListing: true,
   supportsDynamicModes: true,
   supportsMcpServers: true,
+  supportsAppendSystemPrompt: true,
   supportsReasoningStream: true,
   supportsToolInvocations: true,
   supportsRewindConversation: false,
@@ -488,18 +496,41 @@ const OpencodeToolPartTimelineEnvelopeSchema = OpencodeToolPartSchema.transform(
   metadata: part.metadata,
 }));
 
-const OpencodeToolPartToTimelineItemSchema = OpencodeToolPartTimelineEnvelopeSchema.transform(
-  (part) =>
-    mapOpencodeToolCall({
-      toolName: part.toolName,
-      callId: part.callId,
-      status: part.status,
-      input: part.input,
-      output: part.output,
-      error: part.error,
-      metadata: part.metadata,
-    }),
-);
+function mapOpenCodeToolPart(
+  part: unknown,
+  mcpServerNames: readonly string[],
+): ToolCallTimelineItem | null {
+  const parsed = OpencodeToolPartTimelineEnvelopeSchema.safeParse(part);
+  if (!parsed.success) {
+    return null;
+  }
+  const mcp = readOpenCodeMcpTool(parsed.data.toolName, mcpServerNames);
+  return mapOpencodeToolCall({ ...parsed.data, mcp });
+}
+
+function getCompletedToolWithAttachments(event: OpenCodeEvent) {
+  if (event.type !== "message.part.updated") return null;
+  const part = event.properties.part;
+  return part.type === "tool" &&
+    part.state?.status === "completed" &&
+    part.state.attachments?.length
+    ? part
+    : null;
+}
+
+async function renderOpenCodeToolImages(part: OpenCodePart): Promise<AgentTimelineItem[]> {
+  if (part.type !== "tool" || part.state?.status !== "completed") return [];
+  const images: AgentTimelineItem[] = [];
+  for (const [imageIndex, file] of (part.state.attachments ?? []).entries()) {
+    if (!file.url.startsWith("data:image/")) continue;
+    const item = await renderProviderImageOutputAsAssistantMarkdown(
+      { url: file.url, mimeType: file.mime },
+      { materialize: materializeProviderImage, toolCallId: part.callID, imageIndex },
+    );
+    if (item) images.push(item);
+  }
+  return images;
+}
 
 function toOpenCodeMcpConfig(config: McpServerConfig): OpenCodeMcpConfig {
   if (config.type === "stdio") {
@@ -1161,8 +1192,9 @@ function buildOpenCodeReplayPartTimelineEvent(params: {
     structured?: unknown;
     time?: { created?: number; completed?: number } | undefined;
   };
+  mcpServerNames: readonly string[];
 }): Extract<AgentStreamEvent, { type: "timeline" }> | null {
-  const { part, message } = params;
+  const { part, message, mcpServerNames } = params;
   if (part.type === "text" && part.text) {
     return buildOpenCodeReplayTimelineEvent({
       item: { type: "assistant_message", text: part.text, messageId: message.id },
@@ -1191,12 +1223,12 @@ function buildOpenCodeReplayPartTimelineEvent(params: {
       part,
     });
   }
-  const parsedToolPart = OpencodeToolPartToTimelineItemSchema.safeParse(part);
-  if (!parsedToolPart.success || !parsedToolPart.data) {
+  const toolCall = mapOpenCodeToolPart(part, mcpServerNames);
+  if (!toolCall) {
     return null;
   }
   return buildOpenCodeReplayTimelineEvent({
-    item: parsedToolPart.data,
+    item: toolCall,
     message,
     part,
   });
@@ -1237,9 +1269,9 @@ async function readOpenCodeSessionMessagesFromSdk(
   return filterOpenCodeRevertedMessages(response.data, session.revert);
 }
 
-function buildOpenCodeSessionTimeline(
+async function buildOpenCodeSessionTimeline(
   messages: ReadonlyArray<OpenCodeSessionMessage>,
-): AgentTimelineItem[] {
+): Promise<AgentTimelineItem[]> {
   const timeline: AgentTimelineItem[] = [];
   let hideNextAssistantAfterCompaction = false;
 
@@ -1253,7 +1285,7 @@ function buildOpenCodeSessionTimeline(
       hideNextAssistantAfterCompaction = false;
     }
 
-    timeline.push(...buildOpenCodeReplayTimelineEvents(message).map((event) => event.item));
+    timeline.push(...(await buildOpenCodeReplayTimelineEvents(message)).map((event) => event.item));
 
     if (message.info.role === "user" && compactionPart) {
       timeline.push(
@@ -1318,9 +1350,10 @@ function readOpenCodeMessageModel(
   };
 }
 
-function buildOpenCodeReplayTimelineEvents(
+async function buildOpenCodeReplayTimelineEvents(
   message: OpenCodeSessionMessage,
-): Extract<AgentStreamEvent, { type: "timeline" }>[] {
+  mcpServerNames: readonly string[] = [],
+): Promise<Extract<AgentStreamEvent, { type: "timeline" }>[]> {
   const { info, parts } = message;
   if (isOpenCodeCompactionSummaryMessage(info)) {
     return [];
@@ -1350,9 +1383,18 @@ function buildOpenCodeReplayTimelineEvents(
     if (part.type === "text" && part.text) {
       emittedAssistantText = true;
     }
-    const event = buildOpenCodeReplayPartTimelineEvent({ part, message: info });
+    const event = buildOpenCodeReplayPartTimelineEvent({
+      part,
+      message: info,
+      mcpServerNames,
+    });
     if (event) {
       events.push(event);
+      if (part.type === "tool") {
+        for (const item of await renderOpenCodeToolImages(part)) {
+          events.push(buildOpenCodeReplayTimelineEvent({ item, message: info, part }));
+        }
+      }
     }
   }
 
@@ -1586,6 +1628,12 @@ export class OpenCodeAgentClient implements AgentClient {
   ): Promise<void> {
     const permission = buildOpenCodePermissionRules(config.providerOptions, config.toolPolicy);
     if (!permission) return;
+    // OpenCode appends updated rules to the session's list and applies the last matching rule,
+    // so a session whose list already ends with these rules is already governed by them.
+    const current = readOpenCodeRecord(
+      await client.session.get({ sessionID: sessionId, directory: config.cwd }),
+    );
+    if (endsWithPermissionRules(readOpenCodeRecord(current?.data)?.permission, permission)) return;
     const response = readOpenCodeRecord(
       await client.session.update({ sessionID: sessionId, directory: config.cwd, permission }),
     );
@@ -1991,6 +2039,8 @@ export class OpenCodeAgentClient implements AgentClient {
 export interface OpenCodeEventTranslationState {
   sessionId: string;
   cwd?: string;
+  /** The session's configured MCP servers, which decide where the server ends in a tool name. */
+  mcpServerNames?: readonly string[];
   messageRoles: Map<string, OpenCodeMessageRole>;
   pendingUserMessageText?: string | null;
   pendingClientMessageId?: string | null;
@@ -2104,6 +2154,20 @@ async function listOpenCodeCommandsFromSdk(
   }
 
   return Array.from(commandsByName.values());
+}
+
+/** Whether `current` ends with `rules`, compared rule by rule. */
+function endsWithPermissionRules(current: unknown, rules: OpenCodePermissionRule[]): boolean {
+  if (!Array.isArray(current) || current.length < rules.length) return false;
+  const tail = current.slice(current.length - rules.length);
+  return rules.every((rule, index) => {
+    const existing = readOpenCodeRecord(tail[index]);
+    return (
+      existing?.permission === rule.permission &&
+      existing.pattern === rule.pattern &&
+      existing.action === rule.action
+    );
+  });
 }
 
 function readOpenCodeRecord(value: unknown): Record<string, unknown> | null {
@@ -2846,9 +2910,9 @@ function appendOpenCodeMessagePartUpdated(
     return;
   }
   if (part.type === "tool") {
-    const parsedToolPart = OpencodeToolPartToTimelineItemSchema.safeParse(part);
-    if (parsedToolPart.success && parsedToolPart.data) {
-      appendOpenCodeToolCallTimelineItem(parsedToolPart.data, state, events);
+    const toolCall = mapOpenCodeToolPart(part, state.mcpServerNames ?? []);
+    if (toolCall) {
+      appendOpenCodeToolCallTimelineItem(toolCall, state, events);
     }
     return;
   }
@@ -3086,6 +3150,7 @@ function appendOpenCodePermissionAsked(
     cwd,
   });
   const description = buildOpenCodePermissionDescription({ reason, patterns });
+  const mcp = readOpenCodeMcpTool(event.properties.permission, state.mcpServerNames ?? []);
 
   events.push({
     type: "permission_requested",
@@ -3094,6 +3159,7 @@ function appendOpenCodePermissionAsked(
       id: event.properties.id,
       provider: "opencode",
       name: event.properties.permission,
+      ...(mcp ? { mcp } : {}),
       kind: "tool",
       title: toHumanReadablePermissionTitle(event.properties.permission),
       ...(description ? { description } : {}),
@@ -3465,6 +3531,7 @@ class OpenCodeAgentSession implements AgentSession {
   private childHydrationPromise: Promise<void> | null = null;
   private childHydrationCompleted = false;
   private readonly unrelatedSessionIds = new Set<string>();
+  private readonly emittedToolImageIds = new Set<string>();
   private selectedModelContextWindowMaxTokens: number | undefined;
   private releaseBridge: (() => void) | null;
   private ingress = Promise.resolve();
@@ -3506,7 +3573,7 @@ class OpenCodeAgentSession implements AgentSession {
     this.logger = logger.child({ agentId: this.agentId });
     this.modelContextWindowsByModelKey = modelContextWindowsByModelKey;
     this.currentMode = normalizeOpenCodeModeId(config.modeId);
-    this.autoAcceptEnabled = !config.toolPolicy && isOpenCodeAutoAcceptEnabled(config);
+    this.autoAcceptEnabled = isOpenCodeAutoAcceptEnabled(config);
     this.releaseBridge = releaseBridge ?? null;
     this.persistSession = persistSession;
     this.selectedModelContextWindowMaxTokens = this.resolveConfiguredModelContextWindowMaxTokens(
@@ -3777,14 +3844,18 @@ class OpenCodeAgentSession implements AgentSession {
     }
   }
 
-  async revertBoth(input: { messageId: string }): Promise<void> {
-    await this.reconnectIfServerExited();
+  async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
+    await this.reconnectIfServerExited().catch((error: unknown) => {
+      throw RewindNotAppliedError.from(error);
+    });
+    // A rejected revert may still have staged its removal, so its error is left unknown.
     await revertOpenCodeConversationAndFiles({
       client: this.client,
       sessionId: this.sessionId,
       cwd: this.config.cwd,
       messageId: input.messageId,
     });
+    return { kind: "at_target" };
   }
 
   private abortSession(turnId: string | null, reason: string): Promise<void> {
@@ -4331,7 +4402,10 @@ class OpenCodeAgentSession implements AgentSession {
         continue;
       }
       latestReplayedMessage = message;
-      for (const timelineEvent of buildOpenCodeReplayTimelineEvents(message)) {
+      for (const timelineEvent of await buildOpenCodeReplayTimelineEvents(
+        message,
+        this.mcpServerNames(),
+      )) {
         const event: AgentStreamEvent = {
           type: "provider_subagent",
           provider: "opencode",
@@ -4940,21 +5014,29 @@ class OpenCodeAgentSession implements AgentSession {
       sessionID: this.sessionId,
       directory: this.config.cwd,
     });
+    if (sessionResponse.error || !sessionResponse.data) {
+      throw new Error(
+        `Failed to load OpenCode session ${this.sessionId}: ${
+          sessionResponse.error ? toDiagnosticErrorMessage(sessionResponse.error) : "empty response"
+        }`,
+      );
+    }
+
     const response = await this.client.session.messages({
       sessionID: this.sessionId,
       directory: this.config.cwd,
     });
-
     if (response.error || !response.data) {
-      return;
+      throw new Error(
+        `Failed to load OpenCode session messages for ${this.sessionId}: ${
+          response.error ? toDiagnosticErrorMessage(response.error) : "empty response"
+        }`,
+      );
     }
 
-    const messages = filterOpenCodeRevertedMessages(
-      response.data,
-      sessionResponse.error ? null : sessionResponse.data?.revert,
-    );
+    const messages = filterOpenCodeRevertedMessages(response.data, sessionResponse.data.revert);
     for (const message of messages) {
-      for (const event of buildOpenCodeReplayTimelineEvents(message)) {
+      for (const event of await buildOpenCodeReplayTimelineEvents(message, this.mcpServerNames())) {
         yield event;
       }
     }
@@ -5288,10 +5370,15 @@ class OpenCodeAgentSession implements AgentSession {
     );
   }
 
+  private mcpServerNames(): string[] {
+    return Object.keys(this.config.mcpServers ?? {});
+  }
+
   private createTranslationState(): OpenCodeEventTranslationState {
     return {
       sessionId: this.sessionId,
       cwd: this.config.cwd,
+      mcpServerNames: this.mcpServerNames(),
       messageRoles: this.messageRoles,
       pendingUserMessageText: this.pendingUserMessageText,
       pendingClientMessageId: this.pendingClientMessageId,
@@ -5333,6 +5420,7 @@ class OpenCodeAgentSession implements AgentSession {
     const state: OpenCodeEventTranslationState = {
       sessionId,
       cwd: this.config.cwd,
+      mcpServerNames: this.mcpServerNames(),
       messageRoles: new Map(),
       emittedUserMessageIds: new Set(),
       accumulatedUsage: {},
@@ -5474,6 +5562,29 @@ class OpenCodeAgentSession implements AgentSession {
     });
   }
 
+  private async appendToolImages(
+    part: OpenCodePart,
+    translated: AgentStreamEvent[],
+  ): Promise<void> {
+    if (!translated.length) return;
+    for (const item of await renderOpenCodeToolImages(part)) {
+      // A replayed completed part (e.g. after a stream gap) must not show its screenshot twice.
+      if (item.type === "assistant_message" && item.messageId) {
+        if (this.emittedToolImageIds.has(item.messageId)) continue;
+        this.emittedToolImageIds.add(item.messageId);
+      }
+      translated.push(
+        part.sessionID === this.sessionId
+          ? { type: "timeline", provider: "opencode", item }
+          : {
+              type: "provider_subagent",
+              provider: "opencode",
+              event: { type: "timeline", id: part.sessionID, item },
+            },
+      );
+    }
+  }
+
   private async translateEvent(event: OpenCodeEvent): Promise<AgentStreamEvent[]> {
     const eventSessionId = getOpenCodeEventSessionId(event);
     const runtimeModelChanged = this.syncRuntimeModel(event, eventSessionId);
@@ -5500,6 +5611,10 @@ class OpenCodeAgentSession implements AgentSession {
         runtimeInfo: await this.getRuntimeInfo(),
       });
     this.appendProviderSubagentEvents(event, translated);
+    const part = getCompletedToolWithAttachments(event);
+    if (part) {
+      await this.appendToolImages(part, translated);
+    }
 
     const events: AgentStreamEvent[] = [];
     if (typeof this.accumulatedUsage.totalCostUsd === "number") {

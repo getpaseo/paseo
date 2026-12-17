@@ -1026,7 +1026,7 @@ test("preserves bypass capability across query restarts triggered by thinking ch
         effort: options.effort,
       });
 
-      return createBaseQueryMock(vi.fn(async () => ({ done: true, value: undefined })));
+      return createPendingQueryMock();
     },
   );
 
@@ -1349,7 +1349,7 @@ test("a background subagent's frames never open a turn while the main session is
   await session.close();
 });
 
-test("a rate-limit event reports the account's usage, and each turn's result asks for a refetch", async () => {
+test("a rate-limit event reports the account's usage, and a turn's result reports nothing", async () => {
   const session = await createSession();
   const internal: SessionStateInternals = asInternals(session);
   const queryMock = createPendingQueryMock();
@@ -1409,22 +1409,14 @@ test("a rate-limit event reports the account's usage, and each turn's result ask
     },
   ]);
 
-  // An event without utilization reports nothing; every result asks for the turn's usage.
+  // An event without utilization reports nothing, and a result reports nothing: the account's
+  // usage moves only by what a rate-limit event carries, so a turn end never costs a vendor fetch.
   events.length = 0;
   await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
   await internal.routeSdkMessageFromPump(rateLimitEvent, queryMock);
+  await internal.routeSdkMessageFromPump(successResult(), queryMock);
+  expect(events.map((event) => event.type)).toContain("turn_completed");
   expect(usageEvents()).toEqual([]);
-  await internal.routeSdkMessageFromPump(successResult(), queryMock);
-  expect(usageEvents()).toEqual([
-    expect.objectContaining({ type: "usage_observed", sourceId: "claude", windows: [] }),
-  ]);
-  // The refetch request follows the turn's own events, so consumers see the turn end first.
-  const types = events.map((event) => event.type);
-  expect(types).toContain("turn_completed");
-  expect(types.at(-1)).toBe("usage_observed");
-  await internal.routeSdkMessageFromPump(claudeTurnInit(), queryMock);
-  await internal.routeSdkMessageFromPump(successResult(), queryMock);
-  expect(usageEvents()).toHaveLength(2);
 
   await session.close();
 });
@@ -2586,6 +2578,58 @@ test("shows a streamed narration block as assistant text before its question", a
   const comparisonIndex = items.findIndex((item) => item.type === "assistant_message");
   const questionIndex = items.findIndex((item) => item.type === "tool_call");
   expect(questionIndex).toBeGreaterThan(comparisonIndex);
+});
+
+test("shows the chosen answer in a live completed Claude question", async () => {
+  const callId = "toolu_live_question";
+  const question = "Which environment should receive the first rollout?";
+  const answer = "Preview";
+  const questions = [
+    {
+      question,
+      header: "Rollout",
+      multiSelect: false,
+      options: [
+        { label: "Staging", description: "Run integration checks." },
+        { label: answer, description: "Review the change." },
+      ],
+    },
+  ];
+
+  const items = await runScriptedTurn([
+    {
+      type: "assistant",
+      parent_tool_use_id: null,
+      message: {
+        id: "msg-question",
+        content: [{ type: "tool_use", id: callId, name: "AskUserQuestion", input: { questions } }],
+      },
+    },
+    {
+      type: "user",
+      parent_tool_use_id: null,
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: callId,
+            content: `Your questions have been answered: "${question}"="${answer}". You can now continue with these answers in mind.`,
+          },
+        ],
+      },
+      tool_use_result: { questions, answers: { [question]: answer } },
+    },
+  ]);
+
+  expect(items).toContainEqual({
+    type: "tool_call",
+    name: "AskUserQuestion",
+    callId,
+    status: "completed",
+    error: null,
+    detail: { type: "plain_text", label: question, text: `${question}\n${answer}` },
+  });
 });
 
 test("classifies only the marked thinking block of a snapshot-only message", async () => {

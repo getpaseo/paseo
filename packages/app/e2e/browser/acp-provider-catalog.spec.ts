@@ -125,10 +125,17 @@ for (const theme of ["light", "dark"] as const) {
       await expect(
         page.getByRole("button", { name: "Hoplite provider details", exact: true }),
       ).toHaveCount(0);
-      expect((await client.getDaemonConfig()).config.providers?.hoplite).toBeUndefined();
-      expect(
-        (await client.getProvidersSnapshot()).entries.some((entry) => entry.provider === "hoplite"),
-      ).toBe(false);
+      // The row leaves the list once Remove is confirmed, before the daemon answers.
+      await expect
+        .poll(async () => (await client.getDaemonConfig()).config.providers?.hoplite)
+        .toBeUndefined();
+      await expect
+        .poll(async () =>
+          (await client.getProvidersSnapshot()).entries.some(
+            (entry) => entry.provider === "hoplite",
+          ),
+        )
+        .toBe(false);
       await writeFile(
         testInfo.outputPath(`hoplite-removed-${theme}.json`),
         JSON.stringify(await client.getProvidersSnapshot(), null, 2),

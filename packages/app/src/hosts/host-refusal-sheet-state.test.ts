@@ -1,0 +1,286 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
+import {
+  dismissHostRefusalSheet,
+  getActiveRefusalHostServerId,
+  openHostRefusalSheet,
+  registerActiveRefusalHost,
+  resetHostRefusalSheetState,
+  resolveHostRefusalSheetTarget,
+  setHostRefusalFailed,
+  setHostRefusalSubmitting,
+  useHostRefusalSheetStore,
+  type HostRefusalSnapshotSummary,
+} from "./host-refusal-sheet-state";
+
+const PASSWORD_REJECTION: DaemonHelloRejection = {
+  reason: "incorrect_password",
+  accepts: ["password"],
+};
+
+const EMPTY_SNAPSHOT: HostRefusalSnapshotSummary = {
+  rejection: null,
+  episode: 0,
+  isOnline: false,
+};
+
+describe("host-refusal-sheet-state", () => {
+  beforeEach(() => {
+    resetHostRefusalSheetState();
+  });
+
+  it("auto-pops for the active host when refused and stays quiet when no host is active", () => {
+    expect(
+      resolveHostRefusalSheetTarget({
+        activeServerId: null,
+        activeSnapshot: { rejection: PASSWORD_REJECTION, episode: 1 },
+        manualOpen: null,
+        manualSnapshot: EMPTY_SNAPSHOT,
+        submittingServerId: null,
+        submittingSnapshot: EMPTY_SNAPSHOT,
+        failedAction: null,
+        failedSnapshot: EMPTY_SNAPSHOT,
+        dismissedEpisodes: {},
+        hasPendingConfirmation: false,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveHostRefusalSheetTarget({
+        activeServerId: "srv_active",
+        activeSnapshot: { rejection: PASSWORD_REJECTION, episode: 1 },
+        manualOpen: null,
+        manualSnapshot: EMPTY_SNAPSHOT,
+        submittingServerId: null,
+        submittingSnapshot: EMPTY_SNAPSHOT,
+        failedAction: null,
+        failedSnapshot: EMPTY_SNAPSHOT,
+        dismissedEpisodes: {},
+        hasPendingConfirmation: false,
+      }),
+    ).toEqual({
+      serverId: "srv_active",
+      rejection: PASSWORD_REJECTION,
+      episode: 1,
+      isManual: false,
+      actionErrorMessage: null,
+    });
+  });
+
+  it("stays dismissed for the same refusal episode and re-pops on a new episode", () => {
+    dismissHostRefusalSheet("srv_active", 1);
+    const { dismissedEpisodes } = useHostRefusalSheetStore.getState();
+
+    expect(
+      resolveHostRefusalSheetTarget({
+        activeServerId: "srv_active",
+        activeSnapshot: { rejection: PASSWORD_REJECTION, episode: 1 },
+        manualOpen: null,
+        manualSnapshot: EMPTY_SNAPSHOT,
+        submittingServerId: null,
+        submittingSnapshot: EMPTY_SNAPSHOT,
+        failedAction: null,
+        failedSnapshot: EMPTY_SNAPSHOT,
+        dismissedEpisodes,
+        hasPendingConfirmation: false,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveHostRefusalSheetTarget({
+        activeServerId: "srv_active",
+        activeSnapshot: { rejection: PASSWORD_REJECTION, episode: 2 },
+        manualOpen: null,
+        manualSnapshot: EMPTY_SNAPSHOT,
+        submittingServerId: null,
+        submittingSnapshot: EMPTY_SNAPSHOT,
+        failedAction: null,
+        failedSnapshot: EMPTY_SNAPSHOT,
+        dismissedEpisodes,
+        hasPendingConfirmation: false,
+      }),
+    ).toEqual({
+      serverId: "srv_active",
+      rejection: PASSWORD_REJECTION,
+      episode: 2,
+      isManual: false,
+      actionErrorMessage: null,
+    });
+  });
+
+  it("never cross-contaminates an online active host when another host has a stale manualOpen and refuses in background", () => {
+    openHostRefusalSheet("srv_staging", 1);
+    const state = useHostRefusalSheetStore.getState();
+
+    expect(
+      resolveHostRefusalSheetTarget({
+        activeServerId: "srv_local",
+        activeSnapshot: EMPTY_SNAPSHOT,
+        manualOpen: state.manualOpen,
+        manualSnapshot: { rejection: PASSWORD_REJECTION, episode: 3 },
+        submittingServerId: null,
+        submittingSnapshot: EMPTY_SNAPSHOT,
+        failedAction: null,
+        failedSnapshot: EMPTY_SNAPSHOT,
+        dismissedEpisodes: state.dismissedEpisodes,
+        hasPendingConfirmation: false,
+      }),
+    ).toBeNull();
+  });
+
+  it("reopens a dismissed episode when opened explicitly and keeps submitting mounted across transient clears", () => {
+    dismissHostRefusalSheet("srv_active", 1);
+    openHostRefusalSheet("srv_active", 1);
+    const state = useHostRefusalSheetStore.getState();
+
+    expect(
+      resolveHostRefusalSheetTarget({
+        activeServerId: "srv_active",
+        activeSnapshot: { rejection: PASSWORD_REJECTION, episode: 1 },
+        manualOpen: state.manualOpen,
+        manualSnapshot: { rejection: PASSWORD_REJECTION, episode: 1 },
+        submittingServerId: null,
+        submittingSnapshot: EMPTY_SNAPSHOT,
+        failedAction: null,
+        failedSnapshot: EMPTY_SNAPSHOT,
+        dismissedEpisodes: state.dismissedEpisodes,
+        hasPendingConfirmation: false,
+      }),
+    ).toEqual({
+      serverId: "srv_active",
+      rejection: PASSWORD_REJECTION,
+      episode: 1,
+      isManual: true,
+      actionErrorMessage: null,
+    });
+
+    setHostRefusalSubmitting("srv_active");
+    expect(
+      resolveHostRefusalSheetTarget({
+        activeServerId: "srv_active",
+        activeSnapshot: EMPTY_SNAPSHOT,
+        manualOpen: null,
+        manualSnapshot: EMPTY_SNAPSHOT,
+        submittingServerId: "srv_active",
+        submittingSnapshot: { rejection: null, episode: 1 },
+        failedAction: null,
+        failedSnapshot: EMPTY_SNAPSHOT,
+        dismissedEpisodes: state.dismissedEpisodes,
+        hasPendingConfirmation: false,
+      }),
+    ).toEqual({
+      serverId: "srv_active",
+      rejection: null,
+      episode: 1,
+      isManual: false,
+      actionErrorMessage: null,
+    });
+  });
+
+  it("keeps the sheet open with an actionable error after a failed retry or submit and expires once the host recovers", () => {
+    setHostRefusalFailed({
+      serverId: "srv_active",
+      message: "Unable to connect to host",
+      rejection: PASSWORD_REJECTION,
+      connectionEpoch: 1,
+    });
+    const { failedAction } = useHostRefusalSheetStore.getState();
+
+    expect(
+      resolveHostRefusalSheetTarget({
+        activeServerId: "srv_active",
+        activeSnapshot: EMPTY_SNAPSHOT,
+        manualOpen: null,
+        manualSnapshot: EMPTY_SNAPSHOT,
+        submittingServerId: null,
+        submittingSnapshot: EMPTY_SNAPSHOT,
+        failedAction,
+        failedSnapshot: { rejection: null, episode: 1, connectionEpoch: 1, isOnline: false },
+        dismissedEpisodes: {},
+        hasPendingConfirmation: false,
+      }),
+    ).toEqual({
+      serverId: "srv_active",
+      rejection: PASSWORD_REJECTION,
+      episode: 1,
+      isManual: true,
+      actionErrorMessage: "Unable to connect to host",
+    });
+
+    // Auto-closes once the host comes back online (connectionEpoch increments to 2).
+    expect(
+      resolveHostRefusalSheetTarget({
+        activeServerId: "srv_active",
+        activeSnapshot: { rejection: null, episode: 1, connectionEpoch: 2, isOnline: true },
+        manualOpen: null,
+        manualSnapshot: EMPTY_SNAPSHOT,
+        submittingServerId: null,
+        submittingSnapshot: EMPTY_SNAPSHOT,
+        failedAction,
+        failedSnapshot: { rejection: null, episode: 1, connectionEpoch: 2, isOnline: true },
+        dismissedEpisodes: {},
+        hasPendingConfirmation: false,
+      }),
+    ).toBeNull();
+
+    // Even if that host later disconnects normally (still epoch 2, offline, no refusal), the stale
+    // failedAction from epoch 1 never reactivates or blocks another host's refusal sheet.
+    expect(
+      resolveHostRefusalSheetTarget({
+        activeServerId: "srv_other",
+        activeSnapshot: { rejection: PASSWORD_REJECTION, episode: 1, connectionEpoch: 0 },
+        manualOpen: null,
+        manualSnapshot: EMPTY_SNAPSHOT,
+        submittingServerId: null,
+        submittingSnapshot: EMPTY_SNAPSHOT,
+        failedAction,
+        failedSnapshot: { rejection: null, episode: 1, connectionEpoch: 2, isOnline: false },
+        dismissedEpisodes: {},
+        hasPendingConfirmation: false,
+      }),
+    ).toEqual({
+      serverId: "srv_other",
+      rejection: PASSWORD_REJECTION,
+      episode: 1,
+      isManual: false,
+      actionErrorMessage: null,
+    });
+
+    // Explicitly opening another host's sheet also clears any prior failedAction immediately.
+    openHostRefusalSheet("srv_other", 1);
+    expect(useHostRefusalSheetStore.getState().failedAction).toBeNull();
+  });
+
+  it("defers when a HostConfirmationSheet is active and stacks active scopes cleanly", () => {
+    const unregisterFirst = registerActiveRefusalHost("srv_local");
+    const unregisterSecond = registerActiveRefusalHost("srv_staging");
+
+    expect(getActiveRefusalHostServerId(useHostRefusalSheetStore.getState().activeScopes)).toBe(
+      "srv_staging",
+    );
+
+    expect(
+      resolveHostRefusalSheetTarget({
+        activeServerId: "srv_staging",
+        activeSnapshot: { rejection: PASSWORD_REJECTION, episode: 1 },
+        manualOpen: null,
+        manualSnapshot: EMPTY_SNAPSHOT,
+        submittingServerId: null,
+        submittingSnapshot: EMPTY_SNAPSHOT,
+        failedAction: null,
+        failedSnapshot: EMPTY_SNAPSHOT,
+        dismissedEpisodes: {},
+        hasPendingConfirmation: true,
+      }),
+    ).toBeNull();
+
+    unregisterSecond();
+    expect(getActiveRefusalHostServerId(useHostRefusalSheetStore.getState().activeScopes)).toBe(
+      "srv_local",
+    );
+    unregisterFirst();
+    expect(
+      getActiveRefusalHostServerId(useHostRefusalSheetStore.getState().activeScopes),
+    ).toBeNull();
+  });
+});

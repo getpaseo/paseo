@@ -15,7 +15,7 @@ import { useStableEvent } from "@/hooks/use-stable-event";
 import { LinkMenuSurface } from "./internal/surface";
 import type { LinkMenuLink, LinkMenuSubject, OpenedLink, Point } from "./internal/types";
 
-export type { LinkMenuSubject } from "./internal/types";
+export type { LinkMenuSubject, LinkMenuWorkspace } from "./internal/types";
 
 /** Opens the menu for a link. False when the link has none, so the platform's own menu stays. */
 type OpenLinkMenu = (link: LinkMenuLink, point: Point) => boolean;
@@ -63,7 +63,7 @@ function LinkMenuHost({
   const open = useStableEvent((link: LinkMenuLink, point: Point) => {
     const subject = describeLink(link);
     if (!subject) return false;
-    if (subject.kind === "web") {
+    if (subject.kind === "link") {
       setOpened(subject);
     } else {
       // The menu opens on what the link says and settles on what the host finds.

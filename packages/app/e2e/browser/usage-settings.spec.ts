@@ -8,7 +8,7 @@ import {
   type UsageReportsFixture,
 } from "../support/helpers/usage-reports";
 import {
-  openUsageFromIcon,
+  openUsageFromItem,
   refreshAllUsage,
   showUsageAs,
 } from "../support/helpers/usage-sidebar-item";
@@ -34,7 +34,9 @@ function report(input: {
     sourceLabel: input.sourceLabel,
     icon: ICON,
     report:
-      input.report.status === "error" || input.report.status === "unavailable"
+      input.report.status === "error" ||
+      input.report.status === "unavailable" ||
+      input.report.status === "not_fetched"
         ? input.report
         : {
             status: "available",
@@ -103,7 +105,7 @@ test.describe("usage settings", () => {
     await expect(page.getByTestId("usage-options-menu")).toBeVisible();
     const hostUsageUrl = page.url();
     await gotoAppShell(page);
-    await openUsageFromIcon(page);
+    await openUsageFromItem(page);
     await showUsageAs(page, "remaining");
     await page.goto(hostUsageUrl);
     await expect(card.getByText("30% left")).toBeVisible();
@@ -136,6 +138,45 @@ test.describe("usage settings", () => {
     await refreshAllUsage(page);
     await expect.poll(() => forcedRefreshCount(usage)).toBe(1);
     await expect(card.getByText("64% used")).toBeVisible();
+  });
+
+  test("a manual report asks for Refresh and changes only on the user's Refresh", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const serverId = getServerId();
+    const manual = (entry: UsageReportEntry): UsageReportEntry => ({ ...entry, refresh: "manual" });
+    const usage = await installUsageReportsFixture(page, {
+      lists: [
+        (request) => [
+          manual(
+            report({
+              sourceId: "quota",
+              sourceLabel: "Quota",
+              report: request.forceRefresh
+                ? { status: "available", windows: [{ id: "w", label: "Weekly", usedPct: 12 }] }
+                : { status: "not_fetched" },
+            }),
+          ),
+        ],
+      ],
+    });
+
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openSettingsHostSection(page, serverId, "usage");
+    const card = page.getByTestId("usage-report-quota:account");
+    await expect(
+      card.getByText("Not checked yet. Quota usage updates only when you refresh it."),
+    ).toBeVisible({ timeout: 10_000 });
+    await expect(card.getByText("Error", { exact: true })).toHaveCount(0);
+    expect(forcedRefreshCount(usage)).toBe(0);
+
+    await card.getByTestId("usage-refresh").click();
+    await expect(card.getByText("12% used")).toBeVisible();
+    expect(usage.listRequests().filter((request) => request.forceRefresh)).toEqual([
+      { forceRefresh: true, reportIds: ["quota:account"] },
+    ]);
   });
 
   test("asks to update a host without usage support and never calls it", async ({ page }) => {

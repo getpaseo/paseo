@@ -1,3 +1,5 @@
+import { checkoutName } from "./options";
+
 export interface AddProjectHost {
   serverId: string;
   label: string;
@@ -262,11 +264,7 @@ export function getCloneFolderName(
 ): string {
   return (
     state.cloneFolderNames[cloneFolderKey(state, repository)] ??
-    repository.nameWithOwner
-      .split("/")
-      .at(-1)
-      ?.replace(/\.git$/u, "") ??
-    ""
+    checkoutName(repository.nameWithOwner)
   );
 }
 

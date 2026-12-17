@@ -206,10 +206,6 @@ describe("replaceFetchedAgentDirectory", () => {
       };
       store.setAgents(serverId, new Map([[agentId, agent]]));
       store.setAgentDetails(serverId, new Map([[agentId, agent]]));
-      store.setQueuedMessages(
-        serverId,
-        new Map([[agentId, [{ id: "queued", text: "next", attachments: [] }]]]),
-      );
       store.setAgentTimelineCursor(
         serverId,
         new Map([[agentId, { epoch: "epoch", startSeq: 1, endSeq: 2 }]]),
@@ -229,7 +225,6 @@ describe("replaceFetchedAgentDirectory", () => {
       expect({
         agents: session?.agents.has(agentId),
         details: session?.agentDetails.has(agentId),
-        queued: session?.queuedMessages.has(agentId),
         cursor: session?.agentTimelineCursor.has(agentId),
         permissions: session?.pendingPermissions.size,
         initializing: session?.initializingAgents.has(agentId),
@@ -237,7 +232,6 @@ describe("replaceFetchedAgentDirectory", () => {
       }).toEqual({
         agents: false,
         details: false,
-        queued: false,
         cursor: kind === "directory",
         permissions: 0,
         initializing: false,
@@ -295,7 +289,7 @@ describe("replaceFetchedAgentDirectory", () => {
     store.flushAgentLastActivity();
     setAgentArchiving({ queryClient, serverId, agentId, isArchiving: true });
 
-    const staleResult = projection.applyDelta({
+    projection.applyDelta({
       kind: "upsert",
       agent: {
         ...current,
@@ -317,7 +311,6 @@ describe("replaceFetchedAgentDirectory", () => {
       status: agent?.status,
       usage: agent?.lastUsage,
       workspaceId: agent?.workspaceId,
-      stoppedRunning: staleResult.stoppedRunning,
       permissions: Array.from(state.sessions[serverId]?.pendingPermissions.values() ?? []).map(
         ({ request }) => request.id,
       ),
@@ -328,7 +321,6 @@ describe("replaceFetchedAgentDirectory", () => {
       status: "running",
       usage: { inputTokens: 20, outputTokens: 8 },
       workspaceId: "legacy-workspace",
-      stoppedRunning: false,
       permissions: ["current-permission"],
       archivePending: true,
       activity: "2026-07-12T11:00:00.000Z",

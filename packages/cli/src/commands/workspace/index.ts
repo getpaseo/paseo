@@ -21,7 +21,10 @@ export function createWorkspaceCommand(): Command {
     workspace
       .command("create")
       .description("Create a workspace")
-      .requiredOption("--isolation <local|worktree>", "Workspace isolation")
+      .option(
+        "--isolation <local|worktree|managed>",
+        "Workspace isolation (defaults to managed when --path, --project, and worktree options are omitted)",
+      )
       .option("--path <path>", "Local directory or source checkout (default: current)")
       .option("--project <id>", "Existing project id")
       .option("--title <title>", "Workspace title")
@@ -31,7 +34,10 @@ export function createWorkspaceCommand(): Command {
       )
       .option("--worktree-slug <slug>", "Managed worktree path slug")
       .option("--new-branch <name>", "New branch name (--mode branch-off)")
-      .option("--base <ref>", "Base ref (--mode branch-off)")
+      .option(
+        "--base <ref>",
+        "Base ref (--mode branch-off). A bare branch resolves remote-first; use refs/heads/<name> for local commits",
+      )
       .option("--branch <name>", "Existing branch (--mode checkout-branch)")
       .option("--pr-number <n>", "Pull request or change request number (--mode checkout-pr)")
       .option("--forge <forge>", "Forge for --mode checkout-pr (default: source checkout)")
@@ -61,8 +67,9 @@ export function createWorkspaceCommand(): Command {
   addJsonAndDaemonHostOptions(
     workspace
       .command("archive")
-      .description("Archive a workspace and everything it owns")
-      .argument("<workspace-id>", "Workspace id"),
+      .description("Archive a workspace")
+      .argument("<workspace-id>", "Workspace id")
+      .option("--force", "Archive anyway even if checks report warnings"),
   ).action(withOutput(runArchiveCommand));
 
   return workspace;

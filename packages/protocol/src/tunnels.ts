@@ -52,12 +52,23 @@ export const TunnelExposureSchema = z.object({
   updatedAt: z.string(),
 });
 
+export const WorkspaceScriptTunnelSchema = z.object({
+  exposureId: z.string(),
+  providerId: z.string(),
+  state: TunnelExposureStateSchema,
+  url: z.string().nullable(),
+  stability: TunnelStabilitySchema.nullable(),
+  detail: z.string().nullable(),
+  error: z.string().nullable(),
+});
+
 export type TunnelStabilityWire = z.infer<typeof TunnelStabilitySchema>;
 export type TunnelExposureState = z.infer<typeof TunnelExposureStateSchema>;
 export type TunnelProviderAvailability = z.infer<typeof TunnelProviderAvailabilitySchema>;
 export type TunnelProviderInfo = z.infer<typeof TunnelProviderInfoSchema>;
 export type TunnelExposureTarget = z.infer<typeof TunnelExposureTargetSchema>;
 export type TunnelExposure = z.infer<typeof TunnelExposureSchema>;
+export type WorkspaceScriptTunnel = z.infer<typeof WorkspaceScriptTunnelSchema>;
 
 export const TunnelProvidersListRequestSchema = z.object({
   type: z.literal("tunnel.providers.list.request"),

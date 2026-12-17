@@ -3,7 +3,7 @@ import { View } from "react-native";
 import { useWorkspaceTabDrag } from "@/components/workspace-tab-drag-context";
 import { StyleSheet } from "react-native-unistyles";
 import { RetainedPanel } from "@/components/retained-panel";
-import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
+import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { WorkspacePanelHost } from "@/screens/workspace/workspace-panel-host";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import {
@@ -15,7 +15,13 @@ import type { WorkspacePaneContentModel } from "@/screens/workspace/workspace-pa
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import type { SplitPane } from "@/stores/workspace-layout-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
+import { controlSizingForLayout, ICON_BUTTON_SIZES } from "@/components/ui/control-geometry";
+import { useIsCompactFormFactor } from "@/constants/layout";
+import { useTrailingRegionLayout } from "@/shell-layout/provider";
+import { SPACING } from "@/styles/theme";
 import { WindowChromeRegion, WindowChromeSafeArea } from "@/utils/desktop-window";
+import { useWorkspaceScreenModel } from "@/workspace/context";
+import type { WorkspaceRef } from "@/workspace/ref";
 
 interface ExplorerSidebarDockProps extends Pick<
   WorkspaceDesktopTabsRowProps,
@@ -25,23 +31,15 @@ interface ExplorerSidebarDockProps extends Pick<
   | "onCopyTerminalId"
   | "onReloadAgent"
   | "onRenameTab"
-  | "onCreateNewTab"
   | "onExitFocusMode"
 > {
   hoveredCloseTabKey: string | null;
-  onCloseTabsToLeft: (tabId: string, tabs: WorkspaceTabDescriptor[]) => Promise<void> | void;
-  onCloseTabsToRight: (tabId: string, tabs: WorkspaceTabDescriptor[]) => Promise<void> | void;
-  onCloseOtherTabs: (tabId: string, tabs: WorkspaceTabDescriptor[]) => Promise<void> | void;
   pane: SplitPane;
   uiTabs: WorkspaceTab[];
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
+  workspace: WorkspaceRef;
   isWorkspaceFocused: boolean;
   paneFocusSuspended: boolean;
-  closingTabIds: Set<string>;
-  onSelectTab: (paneId: string, tabId: string) => void;
-  onCloseTab: (tabId: string) => Promise<void> | void;
-  onReorderTabsInPane: (paneId: string, tabIds: string[]) => void;
+  closingTabIds: ReadonlySet<string>;
   buildPaneContentModel: (input: {
     paneId: string;
     tab: WorkspaceTabDescriptor;
@@ -53,14 +51,10 @@ interface ExplorerSidebarDockProps extends Pick<
 export function ExplorerSidebarDock({
   pane,
   uiTabs,
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
   isWorkspaceFocused,
   paneFocusSuspended,
   closingTabIds,
-  onSelectTab,
-  onCloseTab,
-  onCreateNewTab,
   hoveredCloseTabKey,
   setHoveredCloseTabKey,
   onCopyResumeCommand,
@@ -68,15 +62,18 @@ export function ExplorerSidebarDock({
   onCopyTerminalId,
   onReloadAgent,
   onRenameTab,
-  onCloseTabsToLeft,
-  onCloseTabsToRight,
-  onCloseOtherTabs,
   onExitFocusMode,
-  onReorderTabsInPane,
   buildPaneContentModel,
   headerAction,
 }: ExplorerSidebarDockProps) {
+  const { commands } = useWorkspaceScreenModel();
   const { activeDragTabId, tabDropPreview, externalDndContext } = useWorkspaceTabDrag();
+  const isCompact = useIsCompactFormFactor();
+  const trailing = useTrailingRegionLayout();
+  const headerActionWidth = headerAction
+    ? ICON_BUTTON_SIZES.large[controlSizingForLayout(isCompact)] + SPACING[1]
+    : 0;
+  const explorerTabRailWidth = Math.max(0, trailing.tabRailWidth - headerActionWidth);
   const paneState = useMemo(() => deriveWorkspacePaneState({ pane, tabs: uiTabs }), [pane, uiTabs]);
   const tabs = useMemo(() => paneState.tabs.map((tab) => tab.descriptor), [paneState.tabs]);
   const activeTabId = paneState.activeTabId;
@@ -91,80 +88,80 @@ export function ExplorerSidebarDock({
     [activeTabId, closingTabIds, hoveredCloseTabKey, tabs],
   );
   const handleSelectTab = useCallback(
-    (tabId: string) => onSelectTab(pane.id, tabId),
-    [onSelectTab, pane.id],
+    (tabId: string) => commands.tabs.selectInPane(pane.id, tabId),
+    [commands, pane.id],
   );
   const handleReorderTabs = useCallback(
     (nextTabs: WorkspaceTabDescriptor[]) => {
-      onReorderTabsInPane(
+      commands.tabs.reorder(
         pane.id,
         nextTabs.map((tab) => tab.tabId),
       );
     },
-    [onReorderTabsInPane, pane.id],
+    [commands, pane.id],
   );
 
   const handleCloseTabsToLeft = useCallback(
-    (tabId: string) => onCloseTabsToLeft(tabId, tabs),
-    [onCloseTabsToLeft, tabs],
+    (tabId: string) => commands.tabs.closeToLeft(tabId, pane.id),
+    [commands, pane.id],
   );
   const handleCloseTabsToRight = useCallback(
-    (tabId: string) => onCloseTabsToRight(tabId, tabs),
-    [onCloseTabsToRight, tabs],
+    (tabId: string) => commands.tabs.closeToRight(tabId, pane.id),
+    [commands, pane.id],
   );
   const handleCloseOtherTabs = useCallback(
-    (tabId: string) => onCloseOtherTabs(tabId, tabs),
-    [onCloseOtherTabs, tabs],
+    (tabId: string) => commands.tabs.closeOthers(tabId, pane.id),
+    [commands, pane.id],
   );
 
   return (
     <RetainedPanel active>
       <WindowChromeRegion corners="top-right">
         <View style={styles.dock} testID="workspace-explorer-sidebar">
-          <WindowChromeSafeArea placement="inline" style={styles.tabRail}>
-            <TitlebarDragRegion />
-            <View style={styles.tabRow}>
-              <WorkspaceDesktopTabsRow
-                host="explorer"
-                launchPurpose="supporting"
-                isFocused={isWorkspaceFocused}
-                ownsKeyboardShortcuts={false}
-                setHoveredCloseTabKey={setHoveredCloseTabKey}
-                onCopyResumeCommand={onCopyResumeCommand}
-                onCopyAgentId={onCopyAgentId}
-                onCopyTerminalId={onCopyTerminalId}
-                onReloadAgent={onReloadAgent}
-                onRenameTab={onRenameTab}
-                onCloseTabsToLeft={handleCloseTabsToLeft}
-                onCloseTabsToRight={handleCloseTabsToRight}
-                onCloseOtherTabs={handleCloseOtherTabs}
-                focusModeEnabled={false}
-                onExitFocusMode={onExitFocusMode}
-                externalDndContext={externalDndContext}
-                paneId={pane.id}
-                tabs={tabItems}
-                normalizedServerId={normalizedServerId}
-                normalizedWorkspaceId={normalizedWorkspaceId}
-                activeDragTabId={activeDragTabId}
-                tabDropPreviewIndex={
-                  tabDropPreview?.paneId === pane.id ? tabDropPreview.indicatorIndex : null
-                }
-                onNavigateTab={handleSelectTab}
-                onCloseTab={onCloseTab}
-                onCreateNewTab={onCreateNewTab}
-                onReorderTabs={handleReorderTabs}
-              />
-            </View>
-            {headerAction ? <View style={styles.headerAction}>{headerAction}</View> : null}
-            <View pointerEvents="none" style={styles.tabRailDivider} />
-          </WindowChromeSafeArea>
+          <TitlebarDragSurface style={styles.tabRailDragSurface}>
+            <WindowChromeSafeArea placement="inline" style={styles.tabRail}>
+              <View style={styles.tabRow}>
+                <WorkspaceDesktopTabsRow
+                  host="explorer"
+                  launchPurpose="supporting"
+                  isFocused={isWorkspaceFocused}
+                  ownsKeyboardShortcuts={false}
+                  setHoveredCloseTabKey={setHoveredCloseTabKey}
+                  onCopyResumeCommand={onCopyResumeCommand}
+                  onCopyAgentId={onCopyAgentId}
+                  onCopyTerminalId={onCopyTerminalId}
+                  onReloadAgent={onReloadAgent}
+                  onRenameTab={onRenameTab}
+                  onCloseTabsToLeft={handleCloseTabsToLeft}
+                  onCloseTabsToRight={handleCloseTabsToRight}
+                  onCloseOtherTabs={handleCloseOtherTabs}
+                  focusModeEnabled={false}
+                  onExitFocusMode={onExitFocusMode}
+                  externalDndContext={externalDndContext}
+                  paneId={pane.id}
+                  tabs={tabItems}
+                  workspace={workspace}
+                  activeDragTabId={activeDragTabId}
+                  tabDropPreviewIndex={
+                    tabDropPreview?.paneId === pane.id ? tabDropPreview.indicatorIndex : null
+                  }
+                  onNavigateTab={handleSelectTab}
+                  onCloseTab={commands.tabs.close}
+                  onCreateNewTab={commands.tabs.openNewTab}
+                  onReorderTabs={handleReorderTabs}
+                  availableWidth={explorerTabRailWidth}
+                />
+              </View>
+              {headerAction ? <View style={styles.headerAction}>{headerAction}</View> : null}
+              <View pointerEvents="none" style={styles.tabRailDivider} />
+            </WindowChromeSafeArea>
+          </TitlebarDragSurface>
           <View style={styles.content}>
             <WorkspacePanelHost
               paneId={pane.id}
               tabs={tabs}
               activeTabId={activeTabId}
-              normalizedServerId={normalizedServerId}
-              normalizedWorkspaceId={normalizedWorkspaceId}
+              workspace={workspace}
               isWorkspaceFocused={isWorkspaceFocused}
               isPaneFocused={!paneFocusSuspended}
               buildPaneContentModel={buildPaneContentModel}
@@ -182,6 +179,10 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     minHeight: 0,
     backgroundColor: theme.colors.surfaceSidebar,
+  },
+  tabRailDragSurface: {
+    position: "relative",
+    flexShrink: 0,
   },
   tabRail: {
     position: "relative",

@@ -17,6 +17,7 @@ import { ProviderSnapshotManager } from "../../provider-snapshot-manager.js";
 import { createTestAgentClients } from "../../../test-utils/fake-agent-client.js";
 import { createTestAgentMessages } from "../../../test-utils/agent-messages.js";
 import { createPaseoAgentToolManifest, createPaseoToolCatalog } from "../../tools/paseo-tools.js";
+import { createTestProjectConfigStore } from "../../../../test-utils/project-config-store.js";
 import { serializePaseoToolInputParameters } from "../../tools/paseo-tool-serialization.js";
 import {
   OpenCodeBridge,
@@ -82,7 +83,7 @@ describe("OpenCodeBridge", () => {
     temporaryDirectories.push(paseoHome);
     const bridge = new OpenCodeBridge({ paseoHome, logger: createTestLogger() });
     const catalog = createCatalog();
-    bridge.setManifestCatalog(catalog);
+    bridge.setManifestCatalogFactory(() => catalog);
     await bridge.start();
     const unbind = bridge.bindSession({ sessionId: "bound", env: {}, tools: catalog });
     bridge.bindSession({ sessionId: "disabled", env: {} });
@@ -148,7 +149,7 @@ describe("OpenCodeBridge", () => {
         return { content: [{ type: "text", text: "Plugin action complete" }] };
       },
     };
-    bridge.setManifestCatalog(builtin);
+    bridge.setManifestCatalogFactory(() => builtin);
     await bridge.start();
     bridge.bindSession({ sessionId: "author/one", env: {}, tools: author });
     bridge.bindSession({ sessionId: "other", env: {}, tools: builtin });
@@ -245,12 +246,13 @@ describe("OpenCodeBridge", () => {
       agentManager,
       agentStorage,
       providerSnapshotManager,
+      projectConfigStore: createTestProjectConfigStore(),
       logger,
       agentMessages: () => agentMessages,
     };
     const bridge = new OpenCodeBridge({ paseoHome, logger });
     await bridge.start();
-    bridge.setManifestCatalog(createPaseoAgentToolManifest(dependencies));
+    bridge.setManifestCatalogFactory(() => createPaseoAgentToolManifest(dependencies));
     try {
       const parent = await agentManager.createAgent(
         { provider: "codex", cwd: paseoHome },
@@ -279,17 +281,20 @@ describe("OpenCodeBridge", () => {
       const createDefinition = definitions.get("create_agent")!;
       const sendDefinition = definitions.get("send_agent_prompt")!;
       const topLevelCatalog = createPaseoToolCatalog(dependencies);
-      for (const name of ["create_agent", "send_agent_prompt"]) {
-        expect(serializePaseoToolInputParameters(topLevelCatalog.getTool(name)!)).toMatchObject({
-          properties: { notifyOnFinish: { default: false } },
-        });
-      }
+      expect(
+        serializePaseoToolInputParameters(topLevelCatalog.getTool("create_agent")!),
+      ).toMatchObject({
+        properties: { subscribe: { default: false } },
+      });
+      expect(
+        serializePaseoToolInputParameters(topLevelCatalog.getTool("send_agent_prompt")!).properties,
+      ).not.toHaveProperty("notifyOnFinish");
       const ajv = new Ajv2020({ useDefaults: true, strict: false });
       const createInput = {
         title: "Bridge child",
         provider: "codex/gpt-5.4",
         initialPrompt: "Hello",
-        notifyOnFinish: false,
+        subscribe: false,
       };
       expect(ajv.compile(createDefinition.inputSchema)(createInput)).toBe(true);
 
@@ -334,12 +339,11 @@ describe("OpenCodeBridge", () => {
           expect(tools.get(`paseo_${definition.name}`)!.input).toEqual(definition.inputSchema);
         }
         expect(createDefinition.inputSchema).toMatchObject({
-          properties: { notifyOnFinish: { default: true } },
+          properties: { detached: { default: false } },
         });
+        expect(createDefinition.inputSchema.properties).toHaveProperty("subscribe");
         expect(createDefinition.inputSchema.properties).toHaveProperty("background");
-        expect(sendDefinition.inputSchema).toMatchObject({
-          properties: { notifyOnFinish: { default: true } },
-        });
+        expect(sendDefinition.inputSchema.properties).not.toHaveProperty("notifyOnFinish");
         await catalog.executeTool("create_agent", {
           ...createInput,
           title: "Background child",
@@ -356,14 +360,14 @@ describe("OpenCodeBridge", () => {
             z.record(z.string(), z.unknown()).parse(createDefinition.inputSchema.properties),
           ),
         );
-        const sendInput = { agentId: child.id, prompt: "Hello again", notifyOnFinish: false };
+        const sendInput = { agentId: child.id, prompt: "Hello again" };
         expect(ajv.compile(sendDefinition.inputSchema)(sendInput)).toBe(true);
         await expect(
           hooks.tool.paseo_send_agent_prompt.execute(sendInput, {
             sessionID: "bound",
             ask: async () => undefined,
           }),
-        ).resolves.toMatchObject({ output: expect.stringContaining('"deliveryStatus": "queued"') });
+        ).resolves.toMatchObject({ output: expect.stringContaining('"deliveryStatus":"queued"') });
         await agentMessages.waitForDispatch(child.id, new AbortController().signal);
       } finally {
         await dispose();
@@ -414,6 +418,41 @@ describe("OpenCodeBridge", () => {
     );
   });
 
+  test("builds the unbound tool manifest when OpenCode first requests it", async () => {
+    const paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-opencode-bridge-"));
+    temporaryDirectories.push(paseoHome);
+    const builds: string[] = [];
+    const bridge = new OpenCodeBridge({ paseoHome, logger: createTestLogger() });
+    await bridge.start();
+    try {
+      bridge.setManifestCatalogFactory(() => {
+        builds.push("first");
+        return createCatalog();
+      });
+      bridge.setManifestCatalogFactory(() => {
+        builds.push("second");
+        return createCatalog();
+      });
+      expect(builds).toEqual([]);
+
+      const plugin = readPluginOptions(bridge.decorateServerEnv({}));
+      const headers = { Authorization: `Bearer ${plugin.token}` };
+      const readToolNames = async () => {
+        const response = await fetch(`${plugin.baseUrl}/_internal/opencode/tools`, { headers });
+        const manifest = (await response.json()) as { tools: Array<{ name: string }> };
+        return manifest.tools.map((tool) => tool.name);
+      };
+      expect(await readToolNames()).toEqual(["echo_context"]);
+      expect(await readToolNames()).toEqual(["echo_context"]);
+      expect(builds).toEqual(["second"]);
+
+      bridge.setManifestCatalogFactory(null);
+      expect(await readToolNames()).toEqual([]);
+    } finally {
+      await bridge.close();
+    }
+  });
+
   test("serves authenticated session context and caller-scoped tools", async () => {
     const paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-opencode-bridge-"));
     temporaryDirectories.push(paseoHome);
@@ -426,7 +465,7 @@ describe("OpenCodeBridge", () => {
     };
     const bridge = new OpenCodeBridge({ paseoHome, logger: createTestLogger() });
     await bridge.start();
-    bridge.setManifestCatalog(catalog);
+    bridge.setManifestCatalogFactory(() => catalog);
     const release = bridge.bindSession({
       sessionId: "ses_one",
       env: {
@@ -554,7 +593,7 @@ describe("OpenCodeBridge", () => {
     temporaryDirectories.push(paseoHome);
     const catalog = createCatalog();
     const bridge = new OpenCodeBridge({ paseoHome, logger: createTestLogger() });
-    bridge.setManifestCatalog(catalog);
+    bridge.setManifestCatalogFactory(() => catalog);
     await bridge.start();
     const release = bridge.bindSession({ sessionId: "parent", env: {}, tools: catalog });
     const releaseDisabled = bridge.bindSession({ sessionId: "disabled", env: {} });
@@ -632,10 +671,11 @@ describe("OpenCodeBridge", () => {
       agentManager: new AgentManager({ logger }),
       agentStorage: new AgentStorage(paseoHome, logger),
       providerSnapshotManager,
+      projectConfigStore: createTestProjectConfigStore(),
       logger,
     });
     const bridge = new OpenCodeBridge({ paseoHome, logger });
-    bridge.setManifestCatalog(catalog);
+    bridge.setManifestCatalogFactory(() => catalog);
     await bridge.start();
     const release = bridge.bindSession({ sessionId: "caller", env: {}, tools: catalog });
     try {
@@ -692,7 +732,7 @@ describe("OpenCodeBridge", () => {
     }
   });
 
-  test("v2 plugin returns a tool image as OpenCode file content", async () => {
+  test("OpenCode plugins return the screenshot and its text", async () => {
     const paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-opencode-v2-image-"));
     temporaryDirectories.push(paseoHome);
     const png =
@@ -719,10 +759,22 @@ describe("OpenCodeBridge", () => {
         await tools.get(name)!.handler(input, context ?? {}),
     };
     const bridge = new OpenCodeBridge({ paseoHome, logger: createTestLogger() });
-    bridge.setManifestCatalog(catalog);
+    bridge.setManifestCatalogFactory(() => catalog);
     await bridge.start();
     const release = bridge.bindSession({ sessionId: "session", env: {}, tools: catalog });
     try {
+      const plugin = readPluginOptions(bridge.decorateServerEnv({}));
+      const hooks = await (await import(plugin.pluginUrl)).default({}, plugin);
+      await expect(
+        hooks.tool.paseo_browser_screenshot.execute(
+          {},
+          { sessionID: "session", ask: async () => {} },
+        ),
+      ).resolves.toMatchObject({
+        output: "Captured browser screenshot.",
+        attachments: [{ type: "file", mime: "image/png", url: `data:image/png;base64,${png}` }],
+      });
+
       const pluginTools = new Map<string, V2TestTool>();
       const dispose = await setupBoundV2Plugin(
         bridge,

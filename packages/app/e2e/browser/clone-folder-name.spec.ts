@@ -16,6 +16,7 @@ import { gotoAppShell } from "../support/helpers/app";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
 import { addConnectedHostAndReload } from "../support/helpers/hosts";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
+import { openPhoneMoreSheet } from "../support/helpers/phone-sidebar";
 import { expectOpenedProject } from "../support/helpers/project-picker-ui";
 import { createTempGitRepo } from "../support/helpers/workspace";
 
@@ -77,8 +78,10 @@ for (const viewport of [
         label: "Clone host",
         port: host.port,
       });
-      if (viewport.width === 390)
+      if (viewport.width === 390) {
         await page.getByRole("button", { name: "Open menu", exact: true }).click();
+        await openPhoneMoreSheet(page);
+      }
       await openAddProjectFlow(page);
       await chooseAddProjectHost(page, host.serverId);
       await chooseAddProjectTab(page, "clone");

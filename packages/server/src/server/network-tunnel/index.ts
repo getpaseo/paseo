@@ -40,6 +40,7 @@ export class NetworkTunnelService {
   createTicket(identity: {
     principalId: string;
     permissions: readonly DaemonPermission[];
+    sessionId?: string;
   }): IssuedTunnelTicket {
     return this.tickets.issue(identity);
   }
@@ -52,12 +53,14 @@ export class NetworkTunnelService {
     ws: TunnelSocketLike,
     params: {
       principalId: string;
+      sessionId?: string;
       logger: pino.Logger;
     },
   ): TunnelSession {
     const session = new TunnelSession({
       ws,
       principalId: params.principalId,
+      sessionId: params.sessionId,
       logger: params.logger,
       maxConcurrentStreams: this.options.maxConcurrentStreams,
       maxFramePayloadBytes: this.options.maxFramePayloadBytes,
@@ -81,6 +84,15 @@ export class NetworkTunnelService {
     this.tickets.revokePrincipal(principalId);
     for (const session of Array.from(this.activeSessions)) {
       if (session.principalId === principalId) {
+        session.close(4401, "Tunnel permission revoked");
+      }
+    }
+  }
+
+  revokeSession(sessionId: string): void {
+    this.tickets.revokeSession(sessionId);
+    for (const session of Array.from(this.activeSessions)) {
+      if (session.sessionId === sessionId) {
         session.close(4401, "Tunnel permission revoked");
       }
     }

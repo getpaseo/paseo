@@ -111,7 +111,7 @@ Keep generated screenshots, recordings, and run logs outside the repository.
 confirmation. It first types without tapping the input to verify autofocus, then cancels the
 confirmation, closes and reopens the underlying sheet, confirms again,
 and completes the password retry. `stacked-settings.ad` checks the same return and retry through
-Settings → add host → Direct connection → Advanced. Run both on phones and tablets so both the
+Settings → add host → Direct connection → URI. Run both on phones and tablets so both the
 bottom sheet and centered dialog are exercised.
 
 These integration journeys require the host-confirmation flow in the test app. Include both the
@@ -146,7 +146,7 @@ Android uses the same journeys: copy each script outside the repository, change 
 artifacts, and sessions separate from other runs. These host-dependent journeys remain outside the
 default mobile suite, alongside the existing modal-sheet scripts.
 
-On iPhone, bulk replacement or bulk keyboard entry of the advanced URI field triggers a
+On iPhone, bulk replacement or bulk keyboard entry of the Connection URI field triggers a
 repeated-update error with both the parent and stacked-sheet implementations. Entering the complete
 URI one character at a time passed with both implementations; faster typing remains unverified.
 On iPad, replacing the field a second time appends text. For this Settings journey, use the
@@ -174,4 +174,20 @@ navigation bar height in pixels):
 
 ```sh
 node packages/app/e2e/mobile/modal-sheet/assert-sheet-footer-keyboard.mjs /path/to/recording.mp4 4 96
+```
+
+## Add custom model keyboard lift
+
+`custom-model-keyboard.android.sh` checks that the **Add custom model** sheet (one short snap
+point) keeps **Cancel** tappable while the keyboard is open, and that Model ID returns to its
+resting bounds after the keyboard closes. It does not tap **Add**. Open Claude's provider details on
+a connected device first, launch the app (package ID by app variant: `sh.paseo.debug` for Development, `sh.paseo.nightly` for Nightly, `sh.paseo` for Production) with `--no-test-ime` so the soft keyboard is visible, and
+have `jq` installed. Use the same device and session for the launch and the script: the script reads
+the keyboard state from `ANDROID_SERIAL` and taps through `AGENT_DEVICE_SESSION` (`default` when
+unset). Like the other journeys here, it stays outside the default suite.
+
+```sh
+agent-device open sh.paseo.debug --platform android --serial emulator-5554 --session default --no-test-ime
+ANDROID_SERIAL=emulator-5554 AGENT_DEVICE_SESSION=default \
+  packages/app/e2e/mobile/modal-sheet/custom-model-keyboard.android.sh
 ```

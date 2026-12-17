@@ -95,7 +95,6 @@ const [
 const {
   sessionOutboundMessageOptions,
   sessionInboundMessageOptions,
-  helloRejectedReasons,
   agentSnapshotPayloadSchema,
   legacySchemaTransformDefaults,
 } = await loadSourceFile(envelopeSource, { cacheBust: true });
@@ -173,7 +172,6 @@ await writeFile(output, `${content}\n${sessionMessageValidators}`);
 const generatedDefaults = generateMessageDefaultsModule({
   sessionOutboundMessageOptions,
   sessionInboundMessageOptions,
-  helloRejectedReasons,
   agentSnapshotPayloadSchema,
   legacySchemaTransformDefaults,
 });

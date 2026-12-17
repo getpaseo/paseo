@@ -33,16 +33,20 @@ export async function restartDaemonInSettings(
   await expect(page.getByRole("button", { name: "Restarting...", exact: true })).toBeDisabled();
 }
 
+// The app reads the replacement worker only after it reconnects. Reconnect attempts back off
+// (1.5 s doubling to a 30 s cap), so the result can trail a ready worker by up to 30 s.
+export const DAEMON_RESTART_TIMEOUT_MS = 75_000;
+
 export async function expectDaemonRestartFailed(page: Page, text: string) {
   const error = page.getByTestId("host-page-restart-error");
-  await expect(error).toBeVisible({ timeout: 30_000 });
+  await expect(error).toBeVisible({ timeout: DAEMON_RESTART_TIMEOUT_MS });
   await expect(error).toContainText(text);
   await expect(page.getByRole("button", { name: "Restart", exact: true })).toBeEnabled();
 }
 
 export async function expectDaemonRestartComplete(page: Page) {
   await expect(page.getByRole("button", { name: "Restart", exact: true })).toBeEnabled({
-    timeout: 30_000,
+    timeout: DAEMON_RESTART_TIMEOUT_MS,
   });
 }
 

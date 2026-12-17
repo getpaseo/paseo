@@ -19,8 +19,8 @@ function pairingTarget(url: string): string | null {
 export class PairingTargetTracker {
   private currentTarget: string | null;
 
-  constructor(initialUrl = "", startsFromDirectForm = false) {
-    this.currentTarget = pairingTarget(initialUrl) ?? (startsFromDirectForm ? "direct-form" : null);
+  constructor(initialUrl = "") {
+    this.currentTarget = pairingTarget(initialUrl);
   }
 
   changeUrl(nextUrl: string): boolean {

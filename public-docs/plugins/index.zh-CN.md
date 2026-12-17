@@ -174,8 +174,8 @@ client.addCommandCenterItem({
   title: "Open workspace overview",
   icon: "PanelsTopLeft",
   context: "workspace",
-  onSelect({ openPanel }) {
-    openPanel("overview");
+  onSelect({ workspaceLayout }) {
+    workspaceLayout.open({ panelId: "overview" });
   },
 });
 ```

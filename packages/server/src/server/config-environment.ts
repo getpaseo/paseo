@@ -1,4 +1,4 @@
-import { stripAppImageRuntimeEnv } from "./paseo-env.js";
+import { stripLinuxDesktopRuntimeEnv } from "./paseo-env.js";
 
 // Daemon configuration inputs. General provider credentials and executable/runtime
 // controls remain available to managed launches and their agent processes.
@@ -37,6 +37,8 @@ export const DAEMON_SETTING_ENV_KEYS = [
   "PASEO_RELAY_PUBLIC_ENDPOINT",
   "PASEO_RELAY_PUBLIC_USE_TLS",
   "PASEO_RELAY_USE_TLS",
+  // COMPAT(serviceProxyRemoved): added in v0.19.0, remove after 2027-06-01.
+  // Kept here so startup deprecation checks can detect and warn on legacy env vars.
   "PASEO_SERVICE_PROXY_ENABLED",
   "PASEO_SERVICE_PROXY_LISTEN",
   "PASEO_SERVICE_PROXY_PUBLIC_BASE_URL",
@@ -88,7 +90,7 @@ export function daemonLaunchEnvironment(input: {
   }
   delete env.PASEO_HOST;
   delete env.PASEO_DESKTOP_MANAGED;
-  stripAppImageRuntimeEnv(env, { platform: input.platform });
+  stripLinuxDesktopRuntimeEnv(env, { platform: input.platform });
   env.PASEO_HOME = input.home;
   if (input.desktopManaged) env.PASEO_DESKTOP_MANAGED = "1";
   return env;

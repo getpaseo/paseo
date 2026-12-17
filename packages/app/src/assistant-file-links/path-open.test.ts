@@ -55,6 +55,47 @@ it("keeps unavailable probes and external paths on the existing file-open path",
   }
 });
 
+it("opens an existing absolute folder outside the workspace without a trailing slash", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "outside-folder-link-"));
+  roots.push(root);
+  const workspaceRoot = path.join(root, "workspace");
+  const folder = path.join(root, "reports").split(path.sep).join("/");
+  const file = path.join(root, "notes.txt").split(path.sep).join("/");
+  await mkdir(workspaceRoot);
+  await mkdir(folder);
+  await writeFile(file, "notes");
+
+  const { classifyForResolution } = await import("./resolver");
+  const { resolveInlinePathDestination } = await import("./path-open");
+  const client = {
+    listDirectory: (cwd: string, requestedPath: string) => {
+      const absolute = path.resolve(cwd, requestedPath);
+      if (path.relative(cwd, absolute).split(path.sep)[0] === "..") {
+        throw new Error("Access outside of workspace is not allowed");
+      }
+      return readdir(absolute);
+    },
+    getDirectorySuggestions: async () => ({ entries: [], error: null }),
+  };
+  const destination = async (href: string) => {
+    const resolution = classifyForResolution({ href, text: "Open path" }, { workspaceRoot });
+    if (resolution.kind !== "resolved" || resolution.value.kind !== "file") {
+      throw new Error("Expected an explicit path link");
+    }
+    return resolveInlinePathDestination({ target: resolution.value.target, workspaceRoot, client });
+  };
+
+  await expect(destination(file)).resolves.toMatchObject({
+    kind: "file",
+    location: { path: file },
+  });
+  await expect(destination(folder + "/")).resolves.toEqual({
+    kind: "outsideDirectory",
+    path: folder,
+  });
+  await expect(destination(folder)).resolves.toEqual({ kind: "outsideDirectory", path: folder });
+});
+
 it("ignores an older probe after a newer file link opens", async () => {
   const { createInlinePathOpener } = await import("./path-open");
   let rejectProbe!: (error: Error) => void;

@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import type { PluginTab } from "@getpaseo/plugin/client";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useStableEvent } from "@/hooks/use-stable-event";
 import { usePaneContext } from "@/panels/pane-context";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import type { WorkspaceRef } from "@/workspace/ref";
 
 export interface PanelInstanceIdentity {
-  serverId: string;
-  workspaceId: string;
+  workspace: WorkspaceRef;
   tabId: string;
 }
 
 export interface PanelInstanceAttributes {
   modified: boolean;
+  title?: string;
   suspendPendingSave?: () => () => void;
 }
 
@@ -19,12 +21,29 @@ const listenersByPanel = new Map<string, Set<() => void>>();
 const allListeners = new Set<() => void>();
 let attributesRevision = 0;
 
+export function normalizePanelTitle(title: string | null | undefined): string | undefined {
+  const trimmed = title?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function normalizePanelAttributes(attributes: PanelInstanceAttributes): PanelInstanceAttributes {
+  const title = normalizePanelTitle(attributes.title);
+  const next: PanelInstanceAttributes = { modified: attributes.modified };
+  if (title !== undefined) {
+    next.title = title;
+  }
+  if (attributes.modified && attributes.suspendPendingSave !== undefined) {
+    next.suspendPendingSave = attributes.suspendPendingSave;
+  }
+  return next;
+}
+
 function buildWorkspacePanelKey(workspaceKey: string, tabId: string): string {
   return `${workspaceKey}:${tabId}`;
 }
 
 export function buildPanelInstanceKey(identity: PanelInstanceIdentity): string {
-  return buildWorkspacePanelKey(buildWorkspaceTabPersistenceKey(identity) ?? "", identity.tabId);
+  return buildWorkspacePanelKey(identity.workspace.key, identity.tabId);
 }
 
 /** Looks a panel up by the workspace key the layout store uses. */
@@ -47,29 +66,35 @@ export function setPanelInstanceAttributes(
 ): void {
   const key = buildPanelInstanceKey(identity);
   const previous = attributesByPanel.get(key) ?? DEFAULT_ATTRIBUTES;
+  const next = normalizePanelAttributes(attributes);
   if (
-    previous.modified === attributes.modified &&
-    previous.suspendPendingSave === attributes.suspendPendingSave
+    previous.modified === next.modified &&
+    previous.title === next.title &&
+    previous.suspendPendingSave === next.suspendPendingSave
   ) {
     return;
   }
-  if (attributes.modified) attributesByPanel.set(key, attributes);
+  if (next.modified || next.title !== undefined) attributesByPanel.set(key, next);
   else attributesByPanel.delete(key);
   attributesRevision += 1;
   for (const listener of listenersByPanel.get(key) ?? []) listener();
   for (const listener of allListeners) listener();
 }
 
+/** Calls back when any panel's attributes change. */
+export function subscribeAllPanelInstanceAttributes(listener: () => void): () => void {
+  allListeners.add(listener);
+  return () => {
+    allListeners.delete(listener);
+  };
+}
+
 export function useModifiedPanelTabIds(input: {
-  serverId: string;
-  workspaceId: string;
+  workspace: WorkspaceRef;
   tabIds: string[];
 }): Set<string> {
   const revision = useSyncExternalStore(
-    useCallback((listener: () => void) => {
-      allListeners.add(listener);
-      return () => allListeners.delete(listener);
-    }, []),
+    subscribeAllPanelInstanceAttributes,
     () => attributesRevision,
     () => attributesRevision,
   );
@@ -79,13 +104,12 @@ export function useModifiedPanelTabIds(input: {
       input.tabIds.filter(
         (tabId) =>
           getPanelInstanceAttributes({
-            serverId: input.serverId,
-            workspaceId: input.workspaceId,
+            workspace: input.workspace,
             tabId,
           }).modified,
       ),
     );
-  }, [input.serverId, input.tabIds, input.workspaceId, revision]);
+  }, [input.tabIds, input.workspace, revision]);
 }
 
 export function subscribePanelInstanceAttributes(
@@ -103,29 +127,73 @@ export function subscribePanelInstanceAttributes(
 }
 
 export function usePanelInstanceAttributes({
-  serverId,
-  workspaceId,
+  workspace,
   tabId,
 }: PanelInstanceIdentity): PanelInstanceAttributes {
   const subscribe = useCallback(
-    (listener: () => void) =>
-      subscribePanelInstanceAttributes({ serverId, workspaceId, tabId }, listener),
-    [serverId, tabId, workspaceId],
+    (listener: () => void) => subscribePanelInstanceAttributes({ workspace, tabId }, listener),
+    [tabId, workspace],
   );
   const getSnapshot = useCallback(
-    () => getPanelInstanceAttributes({ serverId, workspaceId, tabId }),
-    [serverId, tabId, workspaceId],
+    () => getPanelInstanceAttributes({ workspace, tabId }),
+    [tabId, workspace],
   );
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 export function usePublishPanelInstanceAttributes(attributes: PanelInstanceAttributes): void {
-  const { serverId, workspaceId, tabId } = usePaneContext();
+  const { workspace, tabId } = usePaneContext();
   const modified = attributes.modified;
+  const title = normalizePanelTitle(attributes.title);
   const suspendPendingSave = attributes.suspendPendingSave;
   useEffect(() => {
-    const identity = { serverId, workspaceId, tabId };
-    setPanelInstanceAttributes(identity, { modified, suspendPendingSave });
+    const identity = { workspace, tabId };
+    setPanelInstanceAttributes(identity, { modified, title, suspendPendingSave });
     return () => setPanelInstanceAttributes(identity, DEFAULT_ATTRIBUTES);
-  }, [modified, serverId, suspendPendingSave, tabId, workspaceId]);
+  }, [modified, suspendPendingSave, tabId, title, workspace]);
+}
+
+const componentMountKeys = new WeakMap<object, number>();
+let nextComponentMountKey = 1;
+
+/** Returns a stable numeric React key for a component function/object identity. */
+export function getComponentMountKey(component: object): number {
+  let key = componentMountKeys.get(component);
+  if (key === undefined) {
+    key = nextComponentMountKey++;
+    componentMountKeys.set(component, key);
+  }
+  return key;
+}
+
+/**
+ * Publishes tab state (`modified` and `title`) for the current pane tab and resets it on unmount.
+ *
+ * The returned tab is a new object only when `tabId` or `state` changes, so a component that reads
+ * `tab.state` re-renders on every write. `setTitle`, `setModified`, and `setState` never change
+ * identity, so a plugin can destructure them and list them as effect dependencies.
+ */
+export function usePanelTab(options?: { suspendPendingSave?: () => () => void }): PluginTab {
+  const { tabId, state, setCurrentTabState } = usePaneContext();
+  const setState = useStableEvent(setCurrentTabState);
+  const [modified, setModified] = useState(false);
+  const [title, setTitleState] = useState<string | undefined>(undefined);
+  const setTitle = useCallback((nextTitle: string | null) => {
+    setTitleState(normalizePanelTitle(nextTitle));
+  }, []);
+  usePublishPanelInstanceAttributes({
+    modified,
+    title,
+    suspendPendingSave: options?.suspendPendingSave,
+  });
+  return useMemo<PluginTab>(
+    () => ({
+      id: tabId,
+      setModified,
+      setTitle,
+      state,
+      setState,
+    }),
+    [setState, setTitle, state, tabId],
+  );
 }

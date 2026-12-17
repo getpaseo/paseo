@@ -158,12 +158,11 @@ describe("plugin timeline rows", () => {
 });
 
 describe("user message identity", () => {
-  it("replaces provisional optimistic turn membership with canonical membership", () => {
+  it("adopts canonical turn membership on an optimistic user message", () => {
     const optimistic = createUserMessage({
       clientMessageId: "hello-client",
       text: "hello",
       timestamp: new Date("2026-08-15T10:00:00Z"),
-      turnId: "turn-a",
     });
 
     const result = applyStreamEvent({
@@ -194,12 +193,11 @@ describe("user message identity", () => {
     );
   });
 
-  it("clears provisional optimistic turn membership for a legacy canonical row", () => {
+  it("leaves turn membership omitted when a legacy canonical row has no turnId", () => {
     const optimistic = createUserMessage({
       clientMessageId: "hello-client",
       text: "hello",
       timestamp: new Date("2026-08-15T10:00:00Z"),
-      turnId: "turn-a",
     });
 
     const result = applyStreamEvent({
@@ -329,6 +327,104 @@ describe("user message identity", () => {
       },
     ]);
   });
+
+  it("assigns distinct row ids to batched user messages that share a provider messageId", () => {
+    const sharedProviderMessageId = "9ffc3d6e-f0ff-4005-8675-e76e9c5eb5a8";
+    const firstTimestamp = new Date("2026-11-29T13:00:00.000Z");
+    const secondTimestamp = new Date("2026-11-29T13:00:01.000Z");
+
+    const hydrated = hydrateStreamState(
+      [
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: {
+              type: "user_message",
+              text: "first queued prompt",
+              messageId: sharedProviderMessageId,
+              clientMessageId: "client-queued-1",
+            },
+          },
+          timestamp: firstTimestamp,
+          timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+        },
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: {
+              type: "user_message",
+              text: "second direct prompt",
+              messageId: sharedProviderMessageId,
+              clientMessageId: "client-direct-2",
+            },
+          },
+          timestamp: secondTimestamp,
+          timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
+        },
+      ],
+      { source: "canonical" },
+    );
+
+    expect(hydrated).toHaveLength(2);
+    expect(hydrated.map((item) => item.id)).toEqual(["client-queued-1", "client-direct-2"]);
+    expect(hydrated).toMatchObject([
+      {
+        kind: "user_message",
+        id: "client-queued-1",
+        clientMessageId: "client-queued-1",
+        messageId: sharedProviderMessageId,
+        text: "first queued prompt",
+      },
+      {
+        kind: "user_message",
+        id: "client-direct-2",
+        clientMessageId: "client-direct-2",
+        messageId: sharedProviderMessageId,
+        text: "second direct prompt",
+      },
+    ]);
+
+    const afterFirstLive = applyStreamEvent({
+      tail: [],
+      head: [],
+      event: {
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "user_message",
+          text: "first queued prompt",
+          messageId: sharedProviderMessageId,
+          clientMessageId: "client-queued-1",
+        },
+      },
+      timestamp: firstTimestamp,
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+    });
+    const afterSecondLive = applyStreamEvent({
+      tail: afterFirstLive.tail,
+      head: afterFirstLive.head,
+      event: {
+        type: "timeline",
+        provider: "claude",
+        item: {
+          type: "user_message",
+          text: "second direct prompt",
+          messageId: sharedProviderMessageId,
+          clientMessageId: "client-direct-2",
+        },
+      },
+      timestamp: secondTimestamp,
+      timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
+    });
+
+    expect(afterSecondLive.tail).toHaveLength(2);
+    expect(afterSecondLive.tail.map((item) => item.id)).toEqual([
+      "client-queued-1",
+      "client-direct-2",
+    ]);
+  });
 });
 
 function assistantTimeline(
@@ -365,6 +461,7 @@ function canonicalToolTimeline(params: {
   error?: unknown;
   metadata?: Record<string, unknown>;
   detail?: ToolCallDetail;
+  mcp?: { server: string; tool: string };
 }): AgentStreamEventPayload {
   const detail: ToolCallDetail = params.detail ?? {
     type: "unknown",
@@ -379,6 +476,7 @@ function canonicalToolTimeline(params: {
     status: params.status,
     detail,
     metadata: params.metadata,
+    ...(params.mcp ? { mcp: params.mcp } : {}),
   };
 
   const item =
@@ -1040,7 +1138,7 @@ describe("stream reducer canonical tool calls", () => {
   });
 
   it("keeps the timeline position on the whole assistant message", () => {
-    const timelineCursor = { epoch: "epoch-1", seq: 42 };
+    const timelineCursor = { epoch: "epoch-1", seq: 42, anchorSeq: 42 };
     const result = applyStreamEvent({
       tail: [],
       head: [],
@@ -1653,7 +1751,7 @@ describe("stream reducer canonical tool calls", () => {
     );
   });
 
-  it("keeps live submitted assistant merge behavior", () => {
+  it("starts a new assistant row after a user message during live streaming", () => {
     const state: StreamItem[] = [
       {
         kind: "assistant_message",
@@ -1684,11 +1782,15 @@ describe("stream reducer canonical tool calls", () => {
 
     assert.deepStrictEqual(
       next.map((item) => item.kind),
-      ["assistant_message", "user_message"],
+      ["assistant_message", "user_message", "assistant_message"],
     );
     assert.strictEqual(
       next[0]?.kind === "assistant_message" ? next[0].text : null,
-      "Saved that preference. Right. And it probably isn't.",
+      "Saved that preference. ",
+    );
+    assert.strictEqual(
+      next[2]?.kind === "assistant_message" ? next[2].text : null,
+      "Right. And it probably isn't.",
     );
   });
 });
@@ -1921,7 +2023,7 @@ describe("turn lifecycle events", () => {
       new Date("2025-01-01T15:03:11Z"),
       {
         source: "canonical",
-        timelineCursor: { epoch: "epoch-1", seq: 42 },
+        timelineCursor: { epoch: "epoch-1", seq: 42, anchorSeq: 42 },
       },
     );
 
@@ -1933,7 +2035,11 @@ describe("turn lifecycle events", () => {
     assert.strictEqual(userMessage.messageId, "provider-owned-canonical");
     assert.strictEqual(userMessage.text, "Analyze this");
     assert.strictEqual(userMessage.timestamp.getTime(), submittedTimestamp.getTime());
-    assert.deepStrictEqual(userMessage.timelineCursor, { epoch: "epoch-1", seq: 42 });
+    assert.deepStrictEqual(userMessage.timelineCursor, {
+      epoch: "epoch-1",
+      seq: 42,
+      anchorSeq: 42,
+    });
     assert.deepStrictEqual(userMessage.images, [image]);
     assert.deepStrictEqual(userMessage.attachments, [attachment]);
   });
@@ -2375,6 +2481,171 @@ describe("notification timeline items", () => {
     ]);
   });
 
+  it("keeps one live assistant row when a notification lands between chunks", () => {
+    let state: StreamItem[] = [];
+    state = reduceStreamUpdate(
+      state,
+      {
+        type: "timeline",
+        provider: "pi",
+        turnId: "turn-1",
+        item: { type: "assistant_message", text: "First", messageId: "m1" },
+      },
+      new Date(1),
+      { source: "live" },
+    );
+    state = reduceStreamUpdate(
+      state,
+      {
+        type: "timeline",
+        provider: "pi",
+        item: { type: "notification", level: "info", message: "Working" },
+      },
+      new Date(2),
+      { source: "live" },
+    );
+    state = reduceStreamUpdate(
+      state,
+      {
+        type: "timeline",
+        provider: "pi",
+        turnId: "turn-1",
+        item: { type: "assistant_message", text: " second", messageId: "m1" },
+      },
+      new Date(3),
+      { source: "live" },
+    );
+
+    expect(
+      state.map((item) => {
+        if (item.kind === "assistant_message") {
+          return { kind: item.kind, text: item.text, messageId: item.messageId };
+        }
+        if (item.kind === "notification") {
+          return { kind: item.kind, message: item.message };
+        }
+        return { kind: item.kind };
+      }),
+    ).toEqual([
+      { kind: "assistant_message", text: "First second", messageId: "m1" },
+      { kind: "notification", message: "Working" },
+    ]);
+  });
+
+  it("does not resume a live assistant message across a user_message boundary", () => {
+    let tail: StreamItem[] = [];
+    let head: StreamItem[] = [];
+
+    // 1. Streaming assistant message with messageId in tail, followed by user_message
+    const first = applyStreamEvent({
+      tail,
+      head,
+      event: {
+        type: "timeline",
+        provider: "claude",
+        turnId: "turn-1",
+        item: { type: "assistant_message", text: "Turn 1 prefix", messageId: "m1" },
+      },
+      timestamp: new Date(1),
+      source: "live",
+    });
+    const afterUser = applyStreamEvent({
+      tail: first.tail,
+      head: first.head,
+      event: {
+        type: "timeline",
+        provider: "claude",
+        turnId: "turn-1",
+        item: { type: "user_message", text: "Follow-up prompt", clientMessageId: "u2" },
+      },
+      timestamp: new Date(2),
+      source: "live",
+    });
+    const afterLateChunk = applyStreamEvent({
+      tail: afterUser.tail,
+      head: afterUser.head,
+      event: {
+        type: "timeline",
+        provider: "claude",
+        turnId: "turn-1",
+        item: { type: "assistant_message", text: " late suffix", messageId: "m1" },
+      },
+      timestamp: new Date(3),
+      source: "live",
+    });
+
+    expect([...afterLateChunk.tail, ...afterLateChunk.head]).toMatchObject([
+      { kind: "assistant_message", text: "Turn 1 prefix", messageId: "m1" },
+      { kind: "user_message", text: "Follow-up prompt" },
+      { kind: "assistant_message", text: " late suffix", messageId: "m1" },
+    ]);
+
+    // 2. Streaming assistant message in head with optimistic user_message appended to head
+    const headAssistant: StreamItem = {
+      kind: "assistant_message",
+      id: "a1-head",
+      messageId: "m1",
+      turnId: "turn-1",
+      text: "Streaming in head",
+      timestamp: new Date(1),
+    };
+    const optimisticUser = createUserMessage({
+      clientMessageId: "u2-head",
+      text: "Optimistic follow-up",
+      timestamp: new Date(2),
+    });
+    const afterHeadLateChunk = applyStreamEvent({
+      tail: [],
+      head: [headAssistant, optimisticUser],
+      event: {
+        type: "timeline",
+        provider: "claude",
+        turnId: "turn-1",
+        item: { type: "assistant_message", text: " more text", messageId: "m1" },
+      },
+      timestamp: new Date(3),
+      source: "live",
+    });
+    expect(afterHeadLateChunk.tail).toMatchObject([
+      { kind: "assistant_message", text: "Streaming in head" },
+      { kind: "user_message", text: "Optimistic follow-up" },
+    ]);
+    expect(afterHeadLateChunk.head).toMatchObject([
+      { kind: "assistant_message", text: " more text", messageId: "m1" },
+    ]);
+
+    // 3. MessageId-less live assistant chunk after user_message also starts a new row
+    const noIdState = reduceStreamUpdate(
+      [
+        {
+          kind: "assistant_message",
+          id: "a1-noid",
+          turnId: "turn-1",
+          text: "First reply",
+          timestamp: new Date(1),
+        },
+        createUserMessage({
+          clientMessageId: "u2-noid",
+          text: "Second prompt",
+          timestamp: new Date(2),
+        }),
+      ],
+      {
+        type: "timeline",
+        provider: "claude",
+        turnId: "turn-1",
+        item: { type: "assistant_message", text: "Second reply" },
+      },
+      new Date(3),
+      { source: "live" },
+    );
+    expect(noIdState).toMatchObject([
+      { kind: "assistant_message", text: "First reply" },
+      { kind: "user_message", text: "Second prompt" },
+      { kind: "assistant_message", text: "Second reply" },
+    ]);
+  });
+
   it("keeps repeated notifications with the same text in the same millisecond", () => {
     const timestamp = new Date("2026-07-26T10:00:00.000Z");
     const state = hydrateStreamState(
@@ -2509,4 +2780,264 @@ it("preserves daemon-uploaded images on canonical user_message events including 
     messageId: "provider-1",
     images: [localMeta],
   });
+});
+
+it("keeps a tool call's MCP identity across its updates", () => {
+  const mcp = { server: "test_mcp", tool: "echo_ping" };
+  const call = { provider: "pi" as const, callId: "mcp-1", name: "test_mcp.echo_ping" };
+  const running = reduceStreamUpdate(
+    [],
+    canonicalToolTimeline({ ...call, status: "running", mcp }),
+    new Date(1),
+  );
+  const completed = reduceStreamUpdate(
+    running,
+    canonicalToolTimeline({ ...call, status: "completed" }),
+    new Date(2),
+  );
+
+  expect(completed).toMatchObject([{ payload: { data: { status: "completed", mcp } } }]);
+});
+
+it("keeps deterministic item.id for tool-result image assistant_messages across live head and canonical hydration", () => {
+  const ts = new Date(20_000);
+  const textBeforeEvent = {
+    type: "timeline" as const,
+    provider: "claude" as const,
+    item: {
+      type: "assistant_message" as const,
+      messageId: "msg-before",
+      text: "Here is the screenshot:",
+    },
+  };
+  const imgEvent = {
+    type: "timeline" as const,
+    provider: "claude" as const,
+    item: {
+      type: "assistant_message" as const,
+      messageId: "tool-image:call-42:0",
+      text: "\n\n![Tool image](shots/tool-output.png)\n\n",
+    },
+  };
+  const textAfterEvent = {
+    type: "timeline" as const,
+    provider: "claude" as const,
+    item: {
+      type: "assistant_message" as const,
+      messageId: "msg-after",
+      text: "Above is the captured view.",
+    },
+  };
+
+  let live = applyStreamEvent({
+    tail: [],
+    head: [],
+    event: textBeforeEvent,
+    timestamp: new Date(19_000),
+  });
+  live = applyStreamEvent({ ...live, event: imgEvent, timestamp: ts });
+  live = applyStreamEvent({ ...live, event: textAfterEvent, timestamp: new Date(21_000) });
+
+  const canonicalEvents = [
+    ...Array.from({ length: 5 }, (_, index) => ({
+      event: {
+        type: "timeline" as const,
+        provider: "claude" as const,
+        item: { type: "user_message" as const, text: `prompt ${index}`, messageId: `u-${index}` },
+      },
+      timestamp: new Date(10_000 + index * 100),
+    })),
+    { event: textBeforeEvent, timestamp: new Date(19_000) },
+    { event: imgEvent, timestamp: ts },
+    { event: textAfterEvent, timestamp: new Date(21_000) },
+  ];
+  const canonical = hydrateStreamState(canonicalEvents, { source: "canonical" });
+
+  expect([...live.tail, ...live.head].map((item) => item.id)).toEqual([
+    "msg-before",
+    "tool-image:call-42:0",
+    "msg-after",
+  ]);
+  expect(canonical.slice(5).map((item) => item.id)).toEqual([
+    "msg-before",
+    "tool-image:call-42:0",
+    "msg-after",
+  ]);
+});
+
+it("live canonical user_message ack keeps prompt in place past late same-turn output but yields to an overtaking turn", () => {
+  const user1: StreamItem = {
+    kind: "user_message",
+    id: "u1",
+    text: "First prompt",
+    turnId: "turn-1",
+    timestamp: new Date("2025-01-01T15:00:00Z"),
+  };
+  const a1: StreamItem = {
+    kind: "assistant_message",
+    id: "a1",
+    messageId: "m1",
+    text: "Working...",
+    turnId: "turn-1",
+    timestamp: new Date("2025-01-01T15:00:01Z"),
+  };
+  const optimisticUser2: StreamItem = {
+    kind: "user_message",
+    id: "client-u2",
+    clientMessageId: "client-u2",
+    text: "Follow up",
+    timestamp: new Date("2025-01-01T15:00:02Z"),
+  };
+  const lateA1Chunk: StreamItem = {
+    kind: "assistant_message",
+    id: "a1-late",
+    messageId: "m1",
+    text: " still finishing",
+    turnId: "turn-1",
+    timestamp: new Date("2025-01-01T15:00:03Z"),
+  };
+
+  // Late same-turn chunk landed after optimistic User #2 before canonical ack: keep User #2 in place.
+  const keptInPlace = applyStreamEvent({
+    tail: [user1, a1, optimisticUser2],
+    head: [lateA1Chunk],
+    event: {
+      type: "timeline",
+      provider: "claude",
+      turnId: "turn-1",
+      item: {
+        type: "user_message",
+        text: "Follow up",
+        clientMessageId: "client-u2",
+        messageId: "provider-u2",
+      },
+    },
+    timestamp: new Date("2025-01-01T15:00:04Z"),
+    source: "live",
+  });
+  expect(keptInPlace.tail.map((item) => item.id)).toEqual(["u1", "a1", "client-u2", "a1-late"]);
+  expect(keptInPlace.tail[2]?.turnId).toBe("turn-1");
+
+  // Another client's turn overtook a held local submission from an empty chat: move local prompt to tail.
+  const localHeld: StreamItem = {
+    kind: "user_message",
+    id: "client-local",
+    clientMessageId: "client-local",
+    text: "Send this after the other client turn.",
+    timestamp: new Date("2025-01-01T15:01:00Z"),
+  };
+  const remoteUser: StreamItem = {
+    kind: "user_message",
+    id: "remote-u1",
+    text: "Commit this other client turn first.",
+    turnId: "turn-remote",
+    timestamp: new Date("2025-01-01T15:01:01Z"),
+  };
+  const remoteReply: StreamItem = {
+    kind: "assistant_message",
+    id: "remote-a1",
+    text: "Remote done",
+    turnId: "turn-remote",
+    timestamp: new Date("2025-01-01T15:01:02Z"),
+  };
+  const overtakenFromEmpty = applyStreamEvent({
+    tail: [localHeld, remoteUser, remoteReply],
+    head: [],
+    event: {
+      type: "timeline",
+      provider: "claude",
+      turnId: "turn-local",
+      item: {
+        type: "user_message",
+        text: "Send this after the other client turn.",
+        clientMessageId: "client-local",
+        messageId: "provider-local",
+      },
+    },
+    timestamp: new Date("2025-01-01T15:01:03Z"),
+    source: "live",
+  });
+  expect(overtakenFromEmpty.tail.map((item) => item.id)).toEqual([
+    "remote-u1",
+    "remote-a1",
+    "client-local",
+  ]);
+  expect(overtakenFromEmpty.tail[2]?.turnId).toBe("turn-local");
+
+  // Another client's turn overtook a held local submission after an earlier turn: also move to tail.
+  const overtakenAfterTurn = applyStreamEvent({
+    tail: [user1, a1, localHeld, remoteUser, remoteReply],
+    head: [],
+    event: {
+      type: "timeline",
+      provider: "claude",
+      turnId: "turn-local",
+      item: {
+        type: "user_message",
+        text: "Send this after the other client turn.",
+        clientMessageId: "client-local",
+        messageId: "provider-local",
+      },
+    },
+    timestamp: new Date("2025-01-01T15:01:04Z"),
+    source: "live",
+  });
+  expect(overtakenAfterTurn.tail.map((item) => item.id)).toEqual([
+    "u1",
+    "a1",
+    "remote-u1",
+    "remote-a1",
+    "client-local",
+  ]);
+
+  // Two unacknowledged optimistic follow-ups in flight: acking the first must not swap their order.
+  const optimisticUser3: StreamItem = {
+    kind: "user_message",
+    id: "client-u3",
+    clientMessageId: "client-u3",
+    text: "Second follow up",
+    timestamp: new Date("2025-01-01T15:00:02.500Z"),
+  };
+  const twoPendingAfterTurn = applyStreamEvent({
+    tail: [user1, a1, optimisticUser2, optimisticUser3],
+    head: [],
+    event: {
+      type: "timeline",
+      provider: "claude",
+      turnId: "turn-1",
+      item: {
+        type: "user_message",
+        text: "Follow up",
+        clientMessageId: "client-u2",
+        messageId: "provider-u2",
+      },
+    },
+    timestamp: new Date("2025-01-01T15:00:03Z"),
+    source: "live",
+  });
+  expect(twoPendingAfterTurn.tail.map((item) => item.id)).toEqual([
+    "u1",
+    "a1",
+    "client-u2",
+    "client-u3",
+  ]);
+
+  const twoPendingFromEmpty = applyStreamEvent({
+    tail: [optimisticUser2, optimisticUser3],
+    head: [],
+    event: {
+      type: "timeline",
+      provider: "claude",
+      turnId: "turn-1",
+      item: {
+        type: "user_message",
+        text: "Follow up",
+        clientMessageId: "client-u2",
+        messageId: "provider-u2",
+      },
+    },
+    timestamp: new Date("2025-01-01T15:00:03Z"),
+    source: "live",
+  });
+  expect(twoPendingFromEmpty.tail.map((item) => item.id)).toEqual(["client-u2", "client-u3"]);
 });

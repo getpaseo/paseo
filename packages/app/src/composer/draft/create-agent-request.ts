@@ -1,7 +1,7 @@
 import type { AgentSessionConfig } from "@getpaseo/protocol/agent-types";
 import type { AgentSnapshotPayload, CreateAgentRequestMessage } from "@getpaseo/protocol/messages";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { uploadImageAttachments } from "@/attachments/service";
+import { prepareImageAttachmentsForSend } from "@/attachments/service";
 import type { AttachmentMetadata } from "@/attachments/types";
 
 export interface WorkspaceDraftAgentRequest {
@@ -21,13 +21,14 @@ export async function requestWorkspaceDraftAgent(
   client: DaemonClient,
   request: WorkspaceDraftAgentRequest,
 ): Promise<AgentSnapshotPayload> {
-  const uploadedImageAttachments = await uploadImageAttachments({ client, images: request.images });
-  const mergedAttachments = [...(request.attachments ?? []), ...(uploadedImageAttachments ?? [])];
+  const imagePayload = await prepareImageAttachmentsForSend({ client, images: request.images });
+  const mergedAttachments = [...(request.attachments ?? []), ...(imagePayload.attachments ?? [])];
   return await client.createAgent({
     config: request.config,
     workspaceId: request.workspaceId,
     clientMessageId: request.clientMessageId,
     ...(request.text ? { initialPrompt: request.text } : {}),
+    ...(imagePayload.images ? { images: imagePayload.images } : {}),
     ...(mergedAttachments.length > 0 ? { attachments: mergedAttachments } : {}),
   });
 }

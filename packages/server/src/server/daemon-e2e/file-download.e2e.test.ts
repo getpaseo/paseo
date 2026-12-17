@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import {
+  mkdirSync,
   mkdtempSync,
   writeFileSync,
   rmSync,
@@ -67,6 +68,61 @@ describe("daemon E2E", () => {
   afterEach(async () => {
     await ctx.cleanup();
   }, 60000);
+
+  describe("daemon state", () => {
+    test("blanket-bans daemon secrets for owners while keeping settings, logs, and worktrees readable", async () => {
+      const home = ctx.daemon.paseoHome;
+      writeFileSync(path.join(home, "hosts.json"), '{"hosts":[]}');
+      writeFileSync(path.join(home, "config.json"), '{"daemon":{}}');
+      writeFileSync(path.join(home, "daemon.log"), "daemon started\n");
+      const worktree = path.join(home, "worktrees", "proj", "feature");
+      mkdirSync(worktree, { recursive: true });
+      writeFileSync(path.join(worktree, "README.md"), "worktree file");
+      const denied = "Access to Paseo daemon state is not allowed";
+
+      // Blanket-banned secrets are refused even for an owner client
+      await expect(ctx.client.readFile(home, "local-credential")).rejects.toThrow(denied);
+      await expect(
+        ctx.client.readFile(path.dirname(home), `${path.basename(home)}/hosts.json`),
+      ).rejects.toThrow(denied);
+      const deniedToken = await ctx.client.requestDownloadToken(home, "local-credential");
+      expect(deniedToken).toMatchObject({ token: null, error: denied });
+      const suggestions = await ctx.client.getDirectorySuggestions({
+        query: "",
+        cwd: home,
+        includeFiles: true,
+      });
+      expect(suggestions.entries).not.toContainEqual(
+        expect.objectContaining({ path: "local-credential" }),
+      );
+      expect(suggestions.entries).not.toContainEqual(
+        expect.objectContaining({ path: "hosts.json" }),
+      );
+
+      // Owner can read settings/logs and list $PASEO_HOME with secrets hidden
+      const configFile = await ctx.client.readFile(home, "config.json");
+      expect(new TextDecoder().decode(configFile.bytes)).toBe('{"daemon":{}}');
+      const logFile = await ctx.client.readFile(home, "daemon.log");
+      expect(new TextDecoder().decode(logFile.bytes)).toBe("daemon started\n");
+      const listing = await ctx.client.listDirectory(home, ".");
+      const listedNames: string[] = [];
+      for (const entry of listing.entries) listedNames.push(entry.name);
+      expect(listedNames).toContain("config.json");
+      expect(listedNames).toContain("daemon.log");
+      expect(listedNames).not.toContain("local-credential");
+      expect(listedNames).not.toContain("hosts.json");
+
+      const worktreeFile = await ctx.client.readFile(worktree, "README.md");
+      expect(new TextDecoder().decode(worktreeFile.bytes)).toBe("worktree file");
+      const token = await ctx.client.requestDownloadToken(worktree, "README.md");
+      expect(token.error).toBeNull();
+      const download = await fetch(
+        `http://127.0.0.1:${ctx.daemon.port}/api/files/download?token=${token.token}`,
+      );
+      expect(download.status).toBe(200);
+      expect(await download.text()).toBe("worktree file");
+    });
+  });
 
   describe("file download tokens", () => {
     test("lets a page on a loopback alias of the request's host and port fetch a download", async () => {

@@ -93,19 +93,69 @@ export function readPressModifiers(
   context: PressModifierContext = { isMac: getShortcutOs() === "mac", held: heldModifiers },
 ): PressModifiers {
   const modKey: HeldModifierKey = context.isMac ? "Meta" : "Control";
+  const trustEventFlags = !isTouchPressEvent(event);
   return {
-    shift: hasPressFlag(event, "shiftKey") || context.held.isDown("Shift"),
-    mod: hasPressFlag(event, MODIFIER_FLAGS[modKey]) || context.held.isDown(modKey),
+    shift: resolveModifierFlag(event, "shiftKey", "Shift", trustEventFlags, context.held),
+    mod: resolveModifierFlag(event, MODIFIER_FLAGS[modKey], modKey, trustEventFlags, context.held),
   };
 }
 
-function hasPressFlag(event: unknown, flag: "shiftKey" | "metaKey" | "ctrlKey"): boolean {
-  if (typeof event !== "object" || event === null) return false;
-  if (Reflect.get(event, flag) === true) return true;
+/**
+ * Whether a press-in came from a mouse button. react-native-web reports the DOM event type
+ * (`mousedown`, `touchstart`, `keydown`, and it starts a press only for the primary button); GPUI
+ * reports no type for its left-button press.
+ */
+export function isMousePress(event: unknown): boolean {
+  if (typeof event !== "object" || event === null || isTouchPressEvent(event)) return false;
   const nativeEvent = Reflect.get(event, "nativeEvent");
+  const type =
+    typeof nativeEvent === "object" && nativeEvent !== null
+      ? Reflect.get(nativeEvent, "type")
+      : undefined;
+  return type === undefined || type === "mousedown";
+}
+
+function resolveModifierFlag(
+  event: unknown,
+  flag: "shiftKey" | "metaKey" | "ctrlKey",
+  heldKey: HeldModifierKey,
+  trustEventFlags: boolean,
+  held: Pick<HeldModifierTracker, "isDown">,
+): boolean {
+  const eventFlag = readPressFlag(event, flag);
+  if (trustEventFlags && eventFlag !== undefined) {
+    return eventFlag;
+  }
+  return eventFlag === true || held.isDown(heldKey);
+}
+
+function readPressFlag(
+  event: unknown,
+  flag: "shiftKey" | "metaKey" | "ctrlKey",
+): boolean | undefined {
+  if (typeof event !== "object" || event === null) return undefined;
+  const direct = Reflect.get(event, flag);
+  if (typeof direct === "boolean") return direct;
+  const nativeEvent = Reflect.get(event, "nativeEvent");
+  if (typeof nativeEvent !== "object" || nativeEvent === null) return undefined;
+  const nativeFlag = Reflect.get(nativeEvent, flag);
+  return typeof nativeFlag === "boolean" ? nativeFlag : undefined;
+}
+
+function isTouchPressEvent(event: unknown): boolean {
+  if (typeof event !== "object" || event === null) return false;
+  return isTouchEventRecord(event) || isTouchEventRecord(Reflect.get(event, "nativeEvent"));
+}
+
+function isTouchEventRecord(record: unknown): boolean {
+  if (typeof record !== "object" || record === null) return false;
+  if (Reflect.get(record, "pointerType") === "touch") return true;
+  const type = Reflect.get(record, "type");
+  if (typeof type === "string" && type.startsWith("touch")) return true;
+  const sourceCapabilities = Reflect.get(record, "sourceCapabilities");
   return (
-    typeof nativeEvent === "object" &&
-    nativeEvent !== null &&
-    Reflect.get(nativeEvent, flag) === true
+    typeof sourceCapabilities === "object" &&
+    sourceCapabilities !== null &&
+    Reflect.get(sourceCapabilities, "firesTouchEvents") === true
   );
 }

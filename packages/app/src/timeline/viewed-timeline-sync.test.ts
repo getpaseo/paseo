@@ -1349,6 +1349,33 @@ test("membership retry cannot run while disconnected", async () => {
   expect(restored.agentIds).toEqual(["agent-a"]);
 });
 
+test("reopening a cached chat while its previous subscription is pending rechecks freshness", async () => {
+  const world = new TimelineWorld(undefined, true);
+  const agentId = "agent-a";
+  world.cursors.set(agentId, { epoch: "cached", endSeq: 9 });
+  world.show("workspace", [agentId]);
+  world.sync.setConnected(true);
+
+  try {
+    const previous = await world.nextMembership();
+    world.show("workspace", []);
+    world.sync.replaceOpenTabAgentIds([]);
+    world.show("workspace", [agentId]);
+    previous.succeed({ [agentId]: "current" });
+
+    const reopened = await world.nextMembership();
+    expect(reopened.agentIds).toEqual([agentId]);
+    expect(reopened.cursors).toEqual({ [agentId]: { epoch: "cached", seq: 9 } });
+    reopened.succeed({ [agentId]: "current" });
+
+    await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus(agentId)).toBe("ready"));
+    expect(world.appliedCurrent).toEqual([agentId]);
+    world.expectNoPendingFetch();
+  } finally {
+    world.sync.dispose();
+  }
+});
+
 test("returning to an open hidden agent stays live after inactivity", async () => {
   const world = new TimelineWorld();
   world.sync.setConnected(true);
@@ -1788,6 +1815,37 @@ test("reconnecting reports reattaching instead of pending until the check answer
     await vi.advanceTimersByTimeAsync(0);
     expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready");
     world.expectNoPendingFetch();
+    world.sync.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("an opened chat without a cursor stays quiet for FRESHNESS_CHECK_QUIET_MS across subscribe and tail catch-up", async () => {
+  vi.useFakeTimers();
+  try {
+    const world = freshnessWorld();
+    world.sync.setConnected(true);
+    world.show("pane", ["agent-a"]);
+
+    const membership = await world.nextMembership();
+    expect(membership.cursors).toEqual({});
+    expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("checking");
+
+    membership.succeed();
+    const fetch = await world.nextFetch("agent-a");
+    expect(fetch.request.direction).toBe("tail");
+    expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("checking");
+
+    await vi.advanceTimersByTimeAsync(FRESHNESS_CHECK_QUIET_MS - 1);
+    expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("checking");
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("pending");
+
+    fetch.respond({ hasNewer: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready");
     world.sync.dispose();
   } finally {
     vi.useRealTimers();

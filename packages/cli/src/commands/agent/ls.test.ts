@@ -5,6 +5,13 @@ import { buildAgentLsFetchOptions, listAgents } from "./ls.js";
 
 const daemonTarget = { kind: "endpoint" as const, host: "example.test:12345" };
 
+// Agent 3 has one running background task plus two awaited agents; agent 1 comes from a daemon
+// that predates the count.
+const waitingOnByAgent = new Map([
+  [3, 3],
+  [2, 0],
+]);
+
 function createPagingClient() {
   const daemonAgents: AgentSnapshotPayload[] = [3, 2, 1].map((n) => ({
     id: `${n}${n}${n}${n}${n}${n}${n}${n}-0000-4000-8000-000000000000`,
@@ -14,11 +21,13 @@ function createPagingClient() {
     archivedAt: null,
     cwd: "/tmp/project",
     createdAt: `2026-10-0${n}T00:00:00.000Z`,
-    updatedAt: `2026-10-0${n}T00:00:00.000Z`,
+    updatedAt: `2026-10-0${n}T02:00:00.000Z`,
     labels: n === 3 ? { bot: "worker", issue: "42" } : {},
     workspaceId: n === 3 ? "workspace-3" : undefined,
     model: null,
-    lastUserMessageAt: null,
+    lastUserMessageAt: n === 3 ? "2026-10-03T01:00:00.000Z" : null,
+    backgroundWork: n === 3 ? { count: 2, runningCount: 1 } : undefined,
+    waitingOn: waitingOnByAgent.get(n),
     currentModeId: null,
     availableModes: [],
     pendingPermissions: [],
@@ -80,6 +89,11 @@ describe("buildAgentLsFetchOptions", () => {
     });
   });
 
+  it("preserves empty values and punctuation in repeated label filters", () => {
+    const options = buildAgentLsFetchOptions({ label: ["tag=v=1,rc", "empty="] });
+    expect(options.filter?.labels).toEqual({ tag: "v=1,rc", empty: "" });
+  });
+
   it("asks the daemon for internal agents only with --internal", () => {
     expect(buildAgentLsFetchOptions({ background: true, global: true })).toEqual({
       filter: { includeBackground: true },
@@ -125,17 +139,42 @@ describe("buildAgentLsFetchOptions", () => {
 });
 
 describe("runLsCommand", () => {
-  it("includes labels and workspace IDs in JSON listings", async () => {
+  it.each(["team", "=blue", "  =blue"])(
+    "rejects the whole listing when a label filter is malformed (%j)",
+    async (label) => {
+      await expect(
+        listAgents({ daemonTarget, label: ["bot=worker", label] }, async () =>
+          createPagingClient(),
+        ),
+      ).rejects.toMatchObject({ code: "INVALID_LABEL", message: `Invalid label format: ${label}` });
+    },
+  );
+
+  it("includes agent snapshot metadata in JSON listings", async () => {
     const result = await listAgents({ daemonTarget, global: true }, async () =>
       createPagingClient(),
     );
     const rows = JSON.parse(render(result, { format: "json" }));
 
     expect(rows).toMatchObject([
-      { name: "agent 3", labels: { bot: "worker", issue: "42" }, workspaceId: "workspace-3" },
-      { name: "agent 2", labels: {}, workspaceId: null },
+      {
+        name: "agent 3",
+        labels: { bot: "worker", issue: "42" },
+        workspaceId: "workspace-3",
+        createdAt: "2026-10-03T00:00:00.000Z",
+        updatedAt: "2026-10-03T02:00:00.000Z",
+        lastUserMessageAt: "2026-10-03T01:00:00.000Z",
+        archivedAt: null,
+        backgroundWork: { count: 2, runningCount: 1 },
+        waitingOn: 3,
+        status: "closed",
+      },
+      { name: "agent 2", labels: {}, workspaceId: null, lastUserMessageAt: null, waitingOn: 0 },
       { name: "agent 1", labels: {}, workspaceId: null },
     ]);
+    expect(rows[1]).not.toHaveProperty("backgroundWork");
+    // A daemon that predates the count sends none, and the listing does not invent one.
+    expect(rows[2]).not.toHaveProperty("waitingOn");
   });
 
   it("lists agents on every page, including one updated during the listing", async () => {

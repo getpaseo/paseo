@@ -3,6 +3,13 @@ import { createAssistantMarkdownParser } from "./assistant-markdown-parser";
 const markdownRenderer = createAssistantMarkdownParser();
 // Disable linkify for selection HTML so text from unwrapped links stays unlinked.
 const unlinkedMarkdownRenderer = createAssistantMarkdownParser().set({ linkify: false });
+// Selection Markdown escapes every literal `<`, so a bare `<br>` is a table cell's line break.
+unlinkedMarkdownRenderer.inline.ruler.after("escape", "cell_line_break", (state, silent) => {
+  if (!state.src.startsWith("<br>", state.pos)) return false;
+  if (!silent) state.push("hardbreak", "br", 0);
+  state.pos += "<br>".length;
+  return true;
+});
 
 type ClipboardMimeType = "text/plain" | "text/html";
 

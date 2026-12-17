@@ -12,6 +12,7 @@ import {
   type UsageReport,
   type UsageDetail,
 } from "@getpaseo/plugin/server/usage";
+import { extractGithubComOAuthToken } from "./hosts-yml.js";
 
 const ApiOptionalStringSchema = z.preprocess(
   (value) => (value == null ? undefined : value),
@@ -27,8 +28,8 @@ const CopilotUsageResponseSchema = z.object({
       premium_interactions: z
         .object({
           entitlement: z.number().nonnegative().nullish(),
-          remaining: z.number().nonnegative().nullish(),
-          percent_remaining: z.number().min(0).max(100).nullish(),
+          remaining: z.number().nullish(),
+          percent_remaining: z.number().nullish(),
           unlimited: z.boolean().optional(),
         })
         .nullish(),
@@ -40,7 +41,7 @@ async function readToken(input: UsageInput): Promise<string | undefined> {
   if (input.store === "env") return process.env[input.locator];
   try {
     const raw = await fs.readFile(input.locator, "utf8");
-    return raw.match(/oauth_token:\s*["']?([a-zA-Z0-9_-]+)["']?/)?.[1];
+    return extractGithubComOAuthToken(raw);
   } catch {
     return undefined;
   }
@@ -122,7 +123,7 @@ export async function fetchUsage(
         windowFromUsedPct({
           id: "premium_interactions",
           label: "Premium requests",
-          utilizationPct: 100 - premium.percent_remaining,
+          utilizationPct: Math.max(0, Math.min(100, 100 - premium.percent_remaining)),
           resetsAt: resp.quota_reset_date_utc || resp.quota_reset_date,
         }),
       );
@@ -131,7 +132,7 @@ export async function fetchUsage(
       details.push({
         id: "premium_remaining",
         label: "Premium requests remaining",
-        value: `${premium.remaining} / ${premium.entitlement}`,
+        value: `${Math.max(0, premium.remaining)} / ${premium.entitlement}`,
       });
     }
   }
