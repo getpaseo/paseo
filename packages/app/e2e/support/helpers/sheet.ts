@@ -24,17 +24,24 @@ export async function expectSheetAtSnap(page: Page, label: string): Promise<void
   const snapTop = Math.round(viewportHeight * (1 - SHEET_SNAP_FRACTION));
   const header = sheetHeader(page, label);
   const body = sheet(page, label);
+  let previousTop: number | null = null;
   await expect
-    .poll(async () => {
-      const [headerBox, bodyBox] = await Promise.all([header.boundingBox(), body.boundingBox()]);
-      if (!headerBox || !bodyBox) return null;
-      const top = Math.round(headerBox.y);
-      return {
-        dockedToBottom: Math.round(bodyBox.y + bodyBox.height) === viewportHeight,
-        topAtSnap: top >= snapTop && top <= snapTop + SHEET_INDICATOR_MAX_HEIGHT,
-      };
-    })
-    .toEqual({ dockedToBottom: true, topAtSnap: true });
+    .poll(
+      async () => {
+        const [headerBox, bodyBox] = await Promise.all([header.boundingBox(), body.boundingBox()]);
+        if (!headerBox || !bodyBox) return null;
+        const top = Math.round(headerBox.y);
+        const settled = previousTop === headerBox.y;
+        previousTop = headerBox.y;
+        return {
+          dockedToBottom: Math.round(bodyBox.y + bodyBox.height) === viewportHeight,
+          topAtSnap: top >= snapTop && top <= snapTop + SHEET_INDICATOR_MAX_HEIGHT,
+          settled,
+        };
+      },
+      { intervals: [100, 100, 150, 200, 250] },
+    )
+    .toEqual({ dockedToBottom: true, topAtSnap: true, settled: true });
 }
 
 export async function expectOpenTabCount(page: Page, count: number): Promise<void> {
@@ -64,6 +71,10 @@ export async function replaceSheetFileText(
   label: string,
   content: string,
 ): Promise<void> {
+  // Wait for the sheet to settle at its snap point before clicking the editor; clicking while it is
+  // still sliding up makes Playwright scroll the overflow-hidden sheet host and shift the handle
+  // over the backdrop.
+  await expectSheetAtSnap(page, label);
   const editor = sheet(page, label).getByTestId("file-source-editor").locator(".cm-content");
   await editor.click();
   await editor.press("ControlOrMeta+A");

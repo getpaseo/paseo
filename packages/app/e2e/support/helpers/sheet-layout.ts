@@ -33,7 +33,10 @@ export async function waitForSettledPosition(locator: Locator): Promise<void> {
         previousTop = y;
         return settled;
       },
-      { message: "Expected the sheet to stop moving" },
+      {
+        message: "Expected the sheet to stop moving",
+        intervals: [100, 100, 150, 200, 250],
+      },
     )
     .toBe(true);
 }

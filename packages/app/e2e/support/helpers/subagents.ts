@@ -5,6 +5,7 @@ import { getE2EDaemonPort, getE2EMcpRequestInit } from "./daemon-port";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { waitForSettledPosition } from "./sheet-layout";
 import { createWsFrameAssembler, parseWsJsonFrame, sendWsFrames } from "./ws-frames";
 import type { SeededWorkspace } from "./seed-client";
 
@@ -163,9 +164,11 @@ export async function openSubagentFromCompactTrack(
 ): Promise<void> {
   await track.getByTestId("subagents-track-header").click();
   const row = page.getByTestId(`subagents-track-row-${childId}`);
-  // Tap the row once the sheet has brought it on screen, as a finger would. Clicking it while it is
-  // still below the fold makes Playwright scroll the sheet host, and every sheet then docks short.
-  await expect(row).toBeInViewport();
+  // Tap the row once the sheet has brought all of it on screen, as a finger would. Clicking it
+  // while any edge is still below the fold makes Playwright scroll the sheet host, and every sheet
+  // then docks short.
+  await expect(row).toBeInViewport({ ratio: 1 });
+  await waitForSettledPosition(row);
   await row.click();
 }
 
