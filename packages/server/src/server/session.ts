@@ -11246,6 +11246,17 @@ export class Session {
           clearPendingPermissions: false,
         });
         queuedReceipt = receipt;
+        if (sourceOrigin) {
+          this.sessionLogger.info(
+            {
+              agentId,
+              messageId: receipt.messageId,
+              sourceOrigin,
+              activeTurnBehavior: receipt.activeTurnBehavior,
+            },
+            "agent.session.send_agent_message.system_origin",
+          );
+        }
         void receipt.dispatched.catch((error) => {
           if (error instanceof Error && error.name === "AbortError") return;
           this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");

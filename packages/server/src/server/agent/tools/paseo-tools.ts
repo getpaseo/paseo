@@ -2592,6 +2592,17 @@ function createToolCatalog(
           activeTurnBehavior: resolveQueuedBehavior(activeTurnBehavior, systemOrigin),
           ...(callerAgentId || systemOrigin ? { unarchive: false } : {}),
         });
+        if (systemOrigin) {
+          childLogger.info(
+            {
+              agentId,
+              messageId: receipt.messageId,
+              sourceOrigin: systemOrigin,
+              activeTurnBehavior: receipt.activeTurnBehavior,
+            },
+            "agent.mcp.send_agent_prompt.system_origin",
+          );
+        }
         return formatQueuedResponse(receipt);
       }
 
