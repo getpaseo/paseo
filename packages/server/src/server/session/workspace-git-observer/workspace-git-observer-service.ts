@@ -49,6 +49,8 @@ export interface WorkspaceGitObserverService {
   ): void;
   recordDescriptorState(workspaceId: string, workspace: WorkspaceDescriptorPayload | null): void;
   handleBranchSnapshot(cwd: string, branchName: string | null): void;
+  isObservingCwd(cwd: string): boolean;
+  isObservingGitCwd(cwd: string): boolean;
   getMetrics(): WorkspaceGitObserverMetrics;
   removeForWorkspaceId(workspaceId: string): void;
   dispose(): void;
@@ -254,6 +256,15 @@ export function createWorkspaceGitObserverService(deps: {
     },
 
     handleBranchSnapshot,
+
+    isObservingCwd(cwd: string): boolean {
+      return cwdTargets.has(resolve(cwd));
+    },
+
+    isObservingGitCwd(cwd: string): boolean {
+      const target = cwdTargets.get(resolve(cwd));
+      return Boolean(target?.unsubscribeGit);
+    },
 
     getMetrics() {
       let watchedDirectoryCount = 0;

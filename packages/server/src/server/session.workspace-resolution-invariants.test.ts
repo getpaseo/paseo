@@ -113,6 +113,7 @@ function createHarness(input: {
     agentManager: createStub<SessionOptions["agentManager"]>({
       subscribe: () => () => {},
       listAgents: () => [],
+      listProviderSubagentActivity: async () => [],
       getAgent: () => null,
       archiveAgent: async () => ({ archivedAt: new Date().toISOString() }),
       archiveSnapshot: async () => ({}),
