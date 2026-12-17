@@ -12,12 +12,11 @@ afterEach(() => {
 });
 
 // Loads the document in a frame sandboxed the way the preview ships and waits for its `window.result`.
-function run(document: string): Promise<string> {
+function run(html: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const element = window.document.body.appendChild(
-      new DOMParser().parseFromString('<iframe sandbox="allow-scripts"></iframe>', "text/html").body
-        .firstChild as HTMLIFrameElement,
-    );
+    const element = document.createElement("iframe");
+    element.setAttribute("sandbox", "allow-scripts");
+    document.body.appendChild(element);
     const timer = setTimeout(() => reject(new Error("no reply")), 5000);
     window.addEventListener("message", function onMessage(event) {
       if (event.source !== element.contentWindow) return;
@@ -25,7 +24,7 @@ function run(document: string): Promise<string> {
       clearTimeout(timer);
       resolve(String(event.data));
     });
-    element.src = `data:text/html;charset=utf-8,${encodeURIComponent(document)}`;
+    element.src = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
     frame = element;
   });
 }
