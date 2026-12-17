@@ -229,9 +229,9 @@ export interface MessageInputRef {
   getText: () => string;
   getInputSnapshot: () => ComposerInputSnapshot;
   /** On the web the editor records this as one Undo step. */
-  replaceText: (text: string, selection?: { start: number; end: number }) => void;
+  replaceText: (text: string, selection?: PromptSelection) => void;
   /** Clamped to the text the input holds. */
-  setSelection: (selection: { start: number; end: number }) => void;
+  setSelection: (selection: PromptSelection) => void;
   runKeyboardAction: (action: MessageInputKeyboardActionKind) => boolean;
 }
 
@@ -1407,7 +1407,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     );
 
     const replaceText = useCallback(
-      (nextText: string, selection?: { start: number; end: number }) => {
+      (nextText: string, selection?: PromptSelection) => {
         valueRef.current = nextText;
         updateLiveTextPresence(nextText);
         selectionRef.current = selection ?? { start: nextText.length, end: nextText.length };

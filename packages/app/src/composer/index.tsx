@@ -7,6 +7,7 @@ import type { ComposerTextSource } from "./text-source";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import type { PromptSelection } from "@/rich-text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -1114,7 +1115,7 @@ function ComposerContentImpl({
   const isComposerLocked = resolveIsComposerLocked(submitBehavior, isSubmitLoading);
 
   const replaceUserInput = useCallback(
-    (text: string, selection?: { start: number; end: number }) => {
+    (text: string, selection?: PromptSelection) => {
       if (messageInputRef.current) {
         messageInputRef.current.replaceText(text, selection);
         return;

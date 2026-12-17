@@ -367,7 +367,11 @@ it("takes back focus and selection after a remount", async () => {
     act(() => root.unmount());
     container.remove();
   });
-  const editorElement = () => container.querySelector<HTMLElement>('[aria-label="Message agent"]')!;
+  const editorElement = () => {
+    const element = container.querySelector<HTMLElement>('[aria-label="Message agent"]');
+    if (!element) throw new Error("PromptEditor did not render a labelled editor");
+    return element;
+  };
 
   act(() => root.render(<Host key={1} text="keep my place" />));
   const first = editorElement();

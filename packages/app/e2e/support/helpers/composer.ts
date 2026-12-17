@@ -204,13 +204,31 @@ export interface ComposerTypedEdit {
   caret?: number;
 }
 
+/** An edit and the element to click before the app renders it. */
+export interface ComposerEditAndClick {
+  edit: ComposerTypedEdit;
+  click: Locator;
+}
+
+/** Text to type and the key to press before the app renders it. */
+export interface ComposerTextAndKey {
+  text: string;
+  key: string;
+}
+
+/** Where to move the caret and the key to press before the app renders the move. */
+export interface ComposerCaretAndKey {
+  offset: number;
+  key: string;
+}
+
 /**
  * Replace the composer text and click `click` in the same task, so the click arrives before the
  * app has rendered the edit.
  */
 export async function typeInComposerAndClickBeforeRender(
   target: ComposerTarget,
-  { edit, click }: { edit: ComposerTypedEdit; click: Locator },
+  { edit, click }: ComposerEditAndClick,
 ): Promise<void> {
   const composer = await resolveComposer(target).elementHandle();
   if (!composer) throw new Error("Composer input is not attached");
@@ -237,7 +255,7 @@ export async function typeInComposerAndClickBeforeRender(
  */
 export async function typeInComposerAndPressBeforeRender(
   target: ComposerTarget,
-  input: { text: string; key: string },
+  input: ComposerTextAndKey,
 ): Promise<void> {
   const composer = resolveComposer(target);
   await exposeComposerToPage(composer.page());
@@ -255,7 +273,7 @@ export async function typeInComposerAndPressBeforeRender(
  */
 export async function moveComposerCaretAndPressBeforeRender(
   target: ComposerTarget,
-  { offset, key }: { offset: number; key: string },
+  { offset, key }: ComposerCaretAndKey,
 ): Promise<void> {
   const composer = resolveComposer(target);
   await exposeComposerToPage(composer.page());
