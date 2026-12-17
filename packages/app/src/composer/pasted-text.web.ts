@@ -20,14 +20,23 @@ markdown.addRule("headerlessTable", {
     const row = (node as HTMLTableElement).rows[0];
     return row !== undefined && !isHeadingRow(row);
   },
-  replacement: (_content: string, node: HTMLElement) => {
-    const text = readableTableText(node as HTMLTableElement);
+  replacement: (content: string) => {
+    const text = content.trim();
     return text ? `\n\n${text}\n\n` : "";
   },
+});
+markdown.addRule("headerlessRow", {
+  filter: (node: HTMLElement) => node.nodeName === "TR" && isInHeaderlessTable(node),
+  replacement: (content: string) => `\n${content.trim()}`,
 });
 markdown.addRule("tableCell", {
   filter: ["th", "td"],
   replacement: (content, node) => {
+    if (isInHeaderlessTable(node)) {
+      const cell = content.trim();
+      if (!cell) return "";
+      return (node as HTMLTableCellElement).cellIndex === 0 ? cell : ` ${cell}`;
+    }
     const prefix = node.previousElementSibling ? " " : "| ";
     const cell = content.trim().replace(/\|/g, "\\|").replace(/ *\n/g, "<br>");
     return `${prefix}${cell} |`;
@@ -57,14 +66,11 @@ function isHeadingRow(row: HTMLTableRowElement): boolean {
   );
 }
 
-function readableTableText(table: HTMLTableElement): string {
-  return Array.from(table.rows, (row) =>
-    Array.from(row.cells, (cell) => markdown.turndown(cell).trim())
-      .filter((cell) => cell.length > 0)
-      .join(" "),
-  )
-    .filter((row) => row.length > 0)
-    .join("\n");
+function isInHeaderlessTable(node: Element): boolean {
+  const table = node.closest("table");
+  if (!table) return false;
+  const row = (table as HTMLTableElement).rows[0];
+  return row !== undefined && !isHeadingRow(row);
 }
 
 function linkDestinations(fragment: Document): string[] {

@@ -120,6 +120,45 @@ describe("pasted prompt links", () => {
     expect(input.value).toBe("Workflow failed\n[View run](https://example.com/run)");
   });
 
+  it("keeps a headerless table caption's text and link", () => {
+    const input = editor();
+    expect(
+      pasteLinkedClipboardText(
+        input,
+        clipboard(
+          '<table><caption><a href="https://example.com/caption">Report title</a></caption><tbody><tr><td>Body</td></tr></tbody></table>',
+          "Report title\nBody",
+        ),
+      ),
+    ).toBe(true);
+    expect(input.value).toBe("[Report title](https://example.com/caption)\nBody");
+  });
+
+  it("converts a nested headerless table once per level", () => {
+    const depth = 12;
+    let html = '<a href="https://example.com/deep">deep</a>';
+    for (let level = 0; level < depth; level += 1) {
+      html = `<table><tbody><tr><td>${html}</td></tr></tbody></table>`;
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLTableElement.prototype, "rows")!;
+    let tableReads = 0;
+    Object.defineProperty(HTMLTableElement.prototype, "rows", {
+      configurable: true,
+      get(this: HTMLTableElement) {
+        tableReads += 1;
+        return descriptor.get!.call(this);
+      },
+    });
+    try {
+      const input = editor();
+      expect(pasteLinkedClipboardText(input, clipboard(html, "deep"))).toBe(true);
+      expect(input.value).toBe("[deep](https://example.com/deep)");
+    } finally {
+      Object.defineProperty(HTMLTableElement.prototype, "rows", descriptor);
+    }
+    expect(tableReads).toBeLessThanOrEqual(depth * 8);
+  });
+
   it.each([
     ["<table></table>", ""],
     ["<table><caption>Context</caption></table>", "\n\nContext"],
