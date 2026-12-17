@@ -694,7 +694,11 @@ export async function openUsageFromEntryRow(page: Page): Promise<void> {
   await expect(usageModal(page)).toBeVisible();
 }
 
-/** Starts the drag from the last pixel inside the handle, next to the workspace. */
+/**
+ * Starts the drag from the last pixel inside the handle, next to the workspace. A drag from the
+ * handle center cannot catch a handle that is clipped at the sidebar edge, because the center
+ * already sits inside the sidebar.
+ */
 export async function dragSidebarOuterEdgeTo(page: Page, targetX: number): Promise<void> {
   const handle = page.getByTestId("left-sidebar-resize-handle");
   await expect(handle).toBeVisible();
