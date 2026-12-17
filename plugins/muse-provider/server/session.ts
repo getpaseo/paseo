@@ -417,7 +417,10 @@ export class Session {
   }
   async close(): Promise<void> {
     this.closing = true;
-    if (this.liveState) this.live().recovery.close();
+    if (this.liveState) {
+      this.live().recovery.close();
+      this.live().children.stop();
+    }
     await this.host.close();
     await this.notifications;
     if (this.liveState) this.live().children.close();

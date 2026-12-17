@@ -2179,6 +2179,37 @@ test("closing a session cancels pending child history retries", async () => {
   expect(vi.getTimerCount()).toBe(0);
 });
 
+test.runIf(process.platform !== "win32")(
+  "a failed host close still stops pending child history retries",
+  async () => {
+    const h = await harness("subagent", {
+      MUSE_TEST_CHILD: "dedicated",
+      MUSE_TEST_CHILD_PAGE_FAIL: "always",
+      MUSE_TEST_STUBBORN: "1",
+      MUSE_TEST_PIPE_HOLDER: "1",
+    });
+    try {
+      await h.open();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await h.prompt();
+      await h.wait(
+        (e) =>
+          e.type === "session.turn" && e.sessionId === "paseo-session" && e.state === "completed",
+      );
+      const from = await h.send({
+        type: "session.close",
+        sessionId: "paseo-session",
+        requestId: "close-1",
+      });
+      await h.wait((e) => e.type === "request.failed" && e.requestId === "close-1", from, 10_000);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      await cleanupStubbornHosts(h);
+    }
+  },
+  20000,
+);
+
 test("a final child update refreshes history after an older retry read", async () => {
   const h = await harness("subagent", {
     MUSE_TEST_CHILD: "dedicated",
