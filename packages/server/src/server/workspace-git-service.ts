@@ -5946,12 +5946,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         return;
       }
       const fetchError = thrownError ?? result?.error ?? null;
-      this.applyRepoFetchResult(
+      this.applyRepoFetchResult({
         target,
         result,
         eventsBeforeFetchSnapshot,
         sawPackedRefEventDuringFetch,
-      );
+      });
       this.completeInFlightRepoFetch(target, fetchError);
     } finally {
       this.finalizeInFlightRepoFetch(target);
@@ -6016,12 +6016,20 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     return remoteRefShapeChanged;
   }
 
-  private mergePreSnapshotPackedRefChanges(
-    preSnapshotKnownRefs: Map<string, string> | null,
-    hasPreSnapshotPackedRefEvent: boolean,
-    sawPackedRefEventDuringFetch: boolean,
-    result: WorkspaceGitFetchResult & { changes: WorkspaceGitRemoteRefChange[] },
-  ): { changes: WorkspaceGitRemoteRefChange[]; preSnapshotNonRemoteChanged: boolean } {
+  private mergePreSnapshotPackedRefChanges(input: {
+    preSnapshotKnownRefs: Map<string, string> | null;
+    preSnapshotKnownRemoteRefs: Set<string> | null;
+    hasPreSnapshotPackedRefEvent: boolean;
+    sawPackedRefEventDuringFetch: boolean;
+    result: WorkspaceGitFetchResult & { changes: WorkspaceGitRemoteRefChange[] };
+  }): { changes: WorkspaceGitRemoteRefChange[]; preSnapshotNonRemoteChanged: boolean } {
+    const {
+      preSnapshotKnownRefs,
+      preSnapshotKnownRemoteRefs,
+      hasPreSnapshotPackedRefEvent,
+      sawPackedRefEventDuringFetch,
+      result,
+    } = input;
     if (
       preSnapshotKnownRefs === null ||
       result.allRefs === undefined ||
@@ -6033,9 +6041,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const covered = new Set(result.changes.map((change) => change.ref));
     const reconciled = [...result.changes];
     for (const change of diff.remoteChanges) {
-      if (!covered.has(change.ref)) {
-        reconciled.push(change);
+      if (covered.has(change.ref)) {
+        continue;
       }
+      // A loose remote ref created earlier while idle is already recorded in `knownRemoteRefs`
+      // and routed; do not re-emit it as a newly added ref during fetch reconciliation.
+      if (change.kind === "added" && preSnapshotKnownRemoteRefs?.has(change.ref)) {
+        continue;
+      }
+      reconciled.push(change);
     }
     return {
       changes: reconciled,
@@ -6048,11 +6062,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     };
   }
 
-  private flushPreSnapshotFetchMetadataEvents(
-    target: RepoGitTarget,
-    eventsBeforeFetchSnapshot: FileChange[],
-    canReconcilePackedRefsFromFetch: boolean,
-  ): void {
+  private flushPreSnapshotFetchMetadataEvents(input: {
+    target: RepoGitTarget;
+    eventsBeforeFetchSnapshot: FileChange[];
+    canReconcilePackedRefsFromFetch: boolean;
+  }): void {
+    const { target, eventsBeforeFetchSnapshot, canReconcilePackedRefsFromFetch } = input;
     if (!canReconcilePackedRefsFromFetch) {
       this.flushFetchMetadataEvents(target, eventsBeforeFetchSnapshot);
       return;
@@ -6081,22 +6096,33 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         existenceChange: change.kind === "moved" ? undefined : change.kind,
       });
       if (!routed) {
-        this.scheduleRepoMetadataRefresh(target, "repo-fetch-ref-shape", false);
+        const hasMovedRemoteRef = changes.some((entry) => entry.kind === "moved");
+        this.scheduleRepoMetadataRefresh(target, "repo-fetch-ref-shape", hasMovedRemoteRef);
         return;
       }
     }
     if (refreshes.size > 0) {
-      this.scheduleRepoMetadataRefresh(target, "repo-fetch", false, refreshes);
+      const structureAbsorbedMove = Array.from(refreshes.values()).some(
+        (refresh) => refresh.structural && refresh.movedRemoteRefs.size > 0,
+      );
+      this.scheduleRepoMetadataRefresh(target, "repo-fetch", structureAbsorbedMove, refreshes);
     }
   }
 
-  private applyRepoFetchResult(
-    target: RepoGitTarget,
-    result: WorkspaceGitFetchResult | null,
-    eventsBeforeFetchSnapshot: FileChange[],
-    sawPackedRefEventDuringFetch = false,
-  ): void {
+  private applyRepoFetchResult(input: {
+    target: RepoGitTarget;
+    result: WorkspaceGitFetchResult | null;
+    eventsBeforeFetchSnapshot: FileChange[];
+    sawPackedRefEventDuringFetch?: boolean;
+  }): void {
+    const {
+      target,
+      result,
+      eventsBeforeFetchSnapshot,
+      sawPackedRefEventDuringFetch = false,
+    } = input;
     const preSnapshotKnownRefs = target.knownRefs;
+    const preSnapshotKnownRemoteRefs = target.knownRemoteRefs;
     const hasPreSnapshotPackedRefEvent = eventsBeforeFetchSnapshot.some((event) =>
       this.isPackedRefStoreEvent(target, event),
     );
@@ -6106,11 +6132,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       result.allRefs !== undefined &&
       preSnapshotKnownRefs !== null &&
       hasPreSnapshotPackedRefEvent;
-    this.flushPreSnapshotFetchMetadataEvents(
+    this.flushPreSnapshotFetchMetadataEvents({
       target,
       eventsBeforeFetchSnapshot,
       canReconcilePackedRefsFromFetch,
-    );
+    });
     if (!result || result.changes === null) {
       target.recentFetchRemoteRefChanges.clear();
       target.knownRemoteRefs = null;
@@ -6132,12 +6158,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         "Background git fetch completed with errors after changing refs",
       );
     }
-    const reconciled = this.mergePreSnapshotPackedRefChanges(
+    const reconciled = this.mergePreSnapshotPackedRefChanges({
       preSnapshotKnownRefs,
+      preSnapshotKnownRemoteRefs,
       hasPreSnapshotPackedRefEvent,
-      sawPackedRefEventDuringFetch || hasPreSnapshotPackedRefEvent,
-      { ...result, changes: result.changes },
-    );
+      sawPackedRefEventDuringFetch: sawPackedRefEventDuringFetch || hasPreSnapshotPackedRefEvent,
+      result: { ...result, changes: result.changes },
+    });
     const remoteRefShapeChanged = this.recordRepoFetchKnownState(target, {
       ...result,
       changes: reconciled.changes,
@@ -6148,13 +6175,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       result.nonRemoteRefsChanged === true ||
       remoteRefShapeChanged
     ) {
-      // Refresh worktree shortstat too when pre-snapshot non-remote changes coincided with fetch
-      // so any concurrent remote merge-base updates never leave diffStat stale.
-      this.scheduleRepoMetadataRefresh(
-        target,
-        "repo-fetch-ref-shape",
-        reconciled.preSnapshotNonRemoteChanged,
-      );
+      const refreshWorktree =
+        reconciled.preSnapshotNonRemoteChanged ||
+        reconciled.changes.some((change) => change.kind === "moved");
+      this.scheduleRepoMetadataRefresh(target, "repo-fetch-ref-shape", refreshWorktree);
       return;
     }
     this.routeFetchRemoteChanges(target, reconciled.changes);
