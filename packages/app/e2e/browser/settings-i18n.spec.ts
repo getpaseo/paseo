@@ -49,7 +49,7 @@ test("Settings language selector translates the sidebar Workspaces header to Fre
 
   try {
     await gotoAppShell(page);
-    const workspacesTitle = page.getByTestId("sidebar-workspaces-section-title");
+    const workspacesTitle = page.getByTestId("sidebar-workspaces-section-header");
     await expect(workspacesTitle).toHaveText("Workspaces", { timeout: 30_000 });
 
     await openSettings(page);
