@@ -37,6 +37,7 @@ const ManagedProcessRecordSchema = z.object({
   pid: z.number().int().positive(),
   command: z.string().min(1),
   args: z.array(z.string()),
+  ownsProcessGroup: z.boolean().optional(),
   metadata: z.record(z.string(), z.unknown()).default({}),
   identity: z.object({
     commandLine: z.string().nullable(),
@@ -80,6 +81,7 @@ export interface ManagedProcessRecordInput {
   pid: number;
   command: string;
   args: string[];
+  ownsProcessGroup?: boolean;
   metadata?: Record<string, unknown>;
 }
 
@@ -246,6 +248,7 @@ class FileBackedManagedProcessRegistry implements ManagedProcessRegistry {
       pid: input.pid,
       command: input.command,
       args: input.args,
+      ownsProcessGroup: input.ownsProcessGroup,
       metadata: input.metadata ?? {},
       identity: {
         commandLine: snapshot?.commandLine ?? null,
@@ -316,6 +319,7 @@ class FileBackedManagedProcessRegistry implements ManagedProcessRegistry {
         }
 
         await this.terminateProcess(createPidTarget(entry.record.pid), {
+          ...(entry.record.ownsProcessGroup ? { ownsProcessGroup: true } : {}),
           gracefulTimeoutMs: MANAGED_PROCESS_GRACEFUL_SHUTDOWN_TIMEOUT_MS,
           forceTimeoutMs: MANAGED_PROCESS_FORCE_SHUTDOWN_TIMEOUT_MS,
           onForceSignal: () => {
