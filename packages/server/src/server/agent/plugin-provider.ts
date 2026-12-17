@@ -578,8 +578,8 @@ class ProviderRuntime {
 
   private ensureConnectionForListing(): Promise<ProviderConnection | null> {
     if (this.closed) return Promise.reject(new Error("Provider runtime is closed"));
-    if (this.connection) return Promise.resolve(this.connection);
     if (this.listingConnect) return this.listingConnect;
+    if (this.connection) return Promise.resolve(this.connection);
 
     const attempt = this.connecting ?? this.connectForListing();
     const pending = attempt
