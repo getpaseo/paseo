@@ -4172,12 +4172,14 @@ test("multi-message batches carry per-message uploadedImagesByMessageId without 
     text: "Look at this screenshot",
     attachments: [uploaded],
     activeTurnBehavior: "queue",
+    batchable: true,
   });
   const second = await delivery.enqueue({
     recipientId: "parent",
     messageId: "text-only",
     text: "And also check the logs",
     activeTurnBehavior: "queue",
+    batchable: true,
   });
 
   running = false;

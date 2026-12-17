@@ -5369,10 +5369,7 @@ describe("send_agent_prompt MCP tool", () => {
           });
           // The next message reopens the queue and goes alone. The held one follows in a turn of
           // its own, and the durable subscription reports its completion.
-          await invokeToolWithParsedInput(tool, {
-            agentId: child.id,
-            prompt: "Recovery",
-          });
+          await invokeToolWithParsedInput(tool, { agentId: child.id, prompt: "Recovery" }, false);
           await vi.waitFor(() =>
             expect(String(childClient.sessions[0]!.prompts.at(-1))).toContain("Recovery"),
           );
