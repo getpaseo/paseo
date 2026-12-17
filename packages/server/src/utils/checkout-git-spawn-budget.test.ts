@@ -6,14 +6,17 @@ import pino from "pino";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFileObserver } from "../server/file-observer/index.js";
 import { WorkspaceGitServiceImpl } from "../server/workspace-git-service.js";
+import { createGitMetadataReader } from "../git-metadata/index.js";
 import { createGitHubService } from "../services/github-service.js";
 import {
+  getCheckoutIdentity,
   getCheckoutShortstat,
   getCheckoutSnapshotFacts,
   getCheckoutStatus,
   getCheckoutWorktreeState,
 } from "./checkout-git.js";
 import { withManagedGitDiscoveryCeiling } from "./managed-workspace.js";
+import { isolateTestGitEnv } from "./git-test-env.js";
 import {
   runGitCommand,
   snapshotGitCommandRuntimeMetrics,
@@ -186,10 +189,12 @@ describe("withManagedGitDiscoveryCeiling", () => {
 describe("Checkout Git spawn budgets", () => {
   let tempDir: string;
   let paseoHome: string;
+  let restoreAmbientGitEnv: (() => void) | null = null;
   const cleanups: Array<() => Promise<void> | void> = [];
 
   beforeEach(() => {
     tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), "paseo-git-spawn-metrics-")));
+    restoreAmbientGitEnv = isolateTestGitEnv();
     paseoHome = join(tempDir, "paseo-home");
     mkdirSync(paseoHome, { recursive: true });
   });
@@ -199,6 +204,8 @@ describe("Checkout Git spawn budgets", () => {
     for (const cleanup of cleanups.splice(0).toReversed()) {
       await cleanup();
     }
+    restoreAmbientGitEnv?.();
+    restoreAmbientGitEnv = null;
     rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -767,4 +774,75 @@ describe("Checkout Git spawn budgets", () => {
       ),
     ).toHaveLength(repoDirs.length);
   }, 20_000);
+
+  it("cuts cold getCheckoutIdentity to 1 rev-parse and warm getCheckoutIdentity + getCheckoutSnapshotFacts to 0 rev-parse spawns", async () => {
+    const { repoDir } = initTrackedRepo(tempDir, "phase2-revparse-budget");
+    const metadataReader = createGitMetadataReader({ paseoHome });
+
+    // Cold getCheckoutIdentity: 1 rev-parse (topology), 0 rev-parse --abbrev-ref HEAD.
+    startGitCommandMetrics();
+    const coldIdentity = await getCheckoutIdentity(repoDir, { paseoHome, metadataReader });
+    const coldMetrics = stopGitCommandMetrics();
+
+    expect(coldIdentity).toMatchObject({
+      isGit: true,
+      currentBranch: "main",
+      remoteUrl: join(tempDir, "phase2-revparse-budget-remote.git"),
+    });
+    expect(coldMetrics.commands.filter((c) => c.args[0] === "rev-parse")).toHaveLength(1);
+    expect(coldMetrics.commands.filter((c) => c.args.includes("--abbrev-ref"))).toHaveLength(0);
+    expect(coldMetrics.commands.length).toBeLessThanOrEqual(2);
+
+    // Warm getCheckoutIdentity after a branch switch: 0 rev-parse spawns, fresh branch read from .git/HEAD.
+    git(repoDir, "checkout", "-b", "feature/zero-rev-parse");
+    startGitCommandMetrics();
+    const warmIdentity = await getCheckoutIdentity(repoDir, { paseoHome, metadataReader });
+    const warmIdentityMetrics = stopGitCommandMetrics();
+
+    expect(warmIdentity).toMatchObject({
+      isGit: true,
+      currentBranch: "feature/zero-rev-parse",
+    });
+    expect(warmIdentityMetrics.commands.filter((c) => c.args[0] === "rev-parse")).toHaveLength(0);
+
+    // Warm getCheckoutSnapshotFacts reuses cached topology: 0 rev-parse spawns (and 0 symbolic-ref on structure-only).
+    startGitCommandMetrics();
+    const warmFacts = await getCheckoutSnapshotFacts(repoDir, {
+      paseoHome,
+      metadataReader,
+      preservedWorktreeDirty: false,
+    });
+    const warmFactsMetrics = stopGitCommandMetrics();
+
+    expect(warmFacts).toMatchObject({
+      isGit: true,
+      currentBranch: "feature/zero-rev-parse",
+    });
+    expect(warmFactsMetrics.commands.filter((c) => c.args[0] === "rev-parse")).toHaveLength(0);
+    expect(warmFactsMetrics.commands.filter((c) => c.args[0] === "symbolic-ref")).toHaveLength(0);
+
+    // End-to-end WorkspaceGitService: getCheckout warms topology, so subsequent getSnapshot runs 0 rev-parse spawns.
+    const service = new WorkspaceGitServiceImpl({
+      paseoHome,
+      logger: pino({ level: "silent" }),
+    });
+    cleanups.push(() => service.dispose());
+
+    startGitCommandMetrics();
+    const checkout = await service.getCheckout(repoDir);
+    const checkoutMetrics = stopGitCommandMetrics();
+    expect(checkout).toMatchObject({ isGit: true, currentBranch: "feature/zero-rev-parse" });
+    expect(checkoutMetrics.commands.filter((c) => c.args[0] === "rev-parse")).toHaveLength(1);
+
+    startGitCommandMetrics();
+    const snapshot = await service.getSnapshot(repoDir, {
+      force: true,
+      reason: "test-warm-topology",
+      includeForge: false,
+    });
+    const snapshotMetrics = stopGitCommandMetrics();
+    expect(snapshot.git).toMatchObject({ isGit: true, currentBranch: "feature/zero-rev-parse" });
+    expect(snapshotMetrics.commands.filter((c) => c.args[0] === "rev-parse")).toHaveLength(0);
+    expect(snapshotMetrics.submissions.filter((c) => c.provenance === "unattributed")).toEqual([]);
+  });
 });
