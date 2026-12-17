@@ -13,7 +13,7 @@ import {
   closeImageLightbox,
   pressInterruptShortcut,
   blurComposerInput,
-  expectComposerDraft,
+  expectComposerText,
   expectComposerDisabled,
   expectComposerEditable,
   expectComposerFocused,
@@ -196,7 +196,7 @@ test.describe("Composer attachments", () => {
       await expect(page.getByText(file.name, { exact: true })).toBeVisible();
       await expect(page.getByRole("button", { name: file.name, exact: true })).toBeVisible();
       expect(handled).toBe(true);
-      await expectComposerDraft(page, "");
+      await expectComposerText(page, "");
     });
 
     await test.step("dropping an image focuses the composer", async () => {
@@ -260,7 +260,7 @@ test.describe("Composer attachments", () => {
       await sendDraftToQueue(page);
 
       await expectQueuedMessageButton(page);
-      await expectComposerDraft(page, "");
+      await expectComposerText(page, "");
     } finally {
       await agent.cleanup();
     }
@@ -280,7 +280,7 @@ test.describe("Composer attachments", () => {
       await pressInterruptShortcut(page);
 
       await expectAgentIdle(page, 15_000);
-      await expectComposerDraft(page, "preserve me");
+      await expectComposerText(page, "preserve me");
     } finally {
       await agent.cleanup();
     }

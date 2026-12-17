@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { createTempGitRepo } from "./workspace";
 import { connectSeedClient, type SeedDaemonClient } from "./seed-client";
@@ -23,8 +23,150 @@ function composerInput(page: Page) {
   return page.getByRole("textbox", { name: "Message agent..." }).first();
 }
 
-export function composerLocator(page: Page) {
+/** The agent composer's text box, found by its role and accessible name. */
+export function composerLocator(page: Page): Locator {
   return composerInput(page);
+}
+
+/**
+ * The agent composer the user can see. Hidden panes and retained tabs keep their composers
+ * mounted, so the first match in the page is not always on screen.
+ */
+export function visibleComposerLocator(page: Page): Locator {
+  return page.getByRole("textbox", { name: "Message agent..." }).filter({ visible: true }).first();
+}
+
+/**
+ * A page means its agent composer. Pass a locator for any other composer text box, such as one
+ * inside a pane, a dialog or a plugin surface, or one with a different label.
+ */
+export type ComposerTarget = Page | Locator;
+
+function resolveComposer(target: ComposerTarget): Locator {
+  return "goto" in target ? composerInput(target) : target;
+}
+
+/**
+ * The composer holds exactly this text. The only place specs read composer text, so it can follow
+ * the editor's implementation.
+ */
+export async function expectComposerText(
+  target: ComposerTarget,
+  text: string | RegExp,
+  options?: { timeout?: number },
+): Promise<void> {
+  await expect(resolveComposer(target)).toHaveValue(text, { timeout: options?.timeout ?? 5_000 });
+}
+
+/** The composer's current text, for specs that compute with it. Prefer `expectComposerText`. */
+export async function readComposerText(target: ComposerTarget): Promise<string> {
+  return resolveComposer(target).inputValue();
+}
+
+declare global {
+  interface Window {
+    __readComposerText?: (element: Element | null | undefined) => string | null;
+  }
+}
+
+/**
+ * Lets code running in the page read a composer's text with `window.__readComposerText(element)`.
+ * Frame recorders run inside the browser and cannot call `readComposerText`. Install it after the
+ * page has loaded and before the recorder starts.
+ */
+export async function exposeComposerTextToPage(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    window.__readComposerText = (element) =>
+      element instanceof HTMLTextAreaElement ? element.value : null;
+  });
+}
+
+/**
+ * Replace the composer text and click `element` in the same task, so the click arrives before the
+ * app has rendered the edit. `inserted` is the text the browser reports as typed; `caret` places
+ * the caret, and the caret otherwise ends after the text.
+ */
+export async function typeInComposerAndClickBeforeRender(
+  target: ComposerTarget,
+  edit: { text: string; inserted: string; caret?: number },
+  element: Locator,
+): Promise<void> {
+  const composer = await resolveComposer(target).elementHandle();
+  if (!composer) throw new Error("Composer input is not attached");
+  try {
+    await element.evaluate(
+      (clicked, { input, edit: change }) => {
+        if (!(input instanceof HTMLTextAreaElement)) {
+          throw new Error("Composer input is not a textarea");
+        }
+        const valueSetter = Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          "value",
+        )?.set;
+        if (!valueSetter) throw new Error("Textarea value setter is unavailable");
+        valueSetter.call(input, change.text);
+        if (change.caret !== undefined) input.setSelectionRange(change.caret, change.caret);
+        input.dispatchEvent(
+          new InputEvent("input", {
+            bubbles: true,
+            data: change.inserted,
+            inputType: "insertText",
+          }),
+        );
+        (clicked as HTMLElement).click();
+      },
+      { input: composer, edit },
+    );
+  } finally {
+    await composer.dispose();
+  }
+}
+
+/**
+ * Replace the composer text with the caret at its end and press `key` one microtask later, before
+ * the app has rendered the edit or filtered its suggestions. Resolves after the next frame.
+ */
+export async function typeInComposerAndPressBeforeRender(
+  target: ComposerTarget,
+  input: { text: string; key: string },
+): Promise<void> {
+  await resolveComposer(target).evaluate(async (element, { text, key }) => {
+    if (!(element instanceof HTMLTextAreaElement)) {
+      throw new Error("Composer input is not a textarea");
+    }
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    if (!setValue) throw new Error("Textarea value setter is unavailable");
+    setValue.call(element, text);
+    element.setSelectionRange(text.length, text.length);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+    await Promise.resolve();
+    element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+  }, input);
+}
+
+/**
+ * Move the caret to `offset` and press `key` in the same task, so the key arrives before the app
+ * has seen the caret move.
+ */
+export async function moveComposerCaretAndPressBeforeRender(
+  target: ComposerTarget,
+  offset: number,
+  key: string,
+): Promise<void> {
+  await resolveComposer(target).evaluate(
+    (element, input) => {
+      if (!(element instanceof HTMLTextAreaElement)) {
+        throw new Error("Composer input is not a textarea");
+      }
+      element.setSelectionRange(input.offset, input.offset);
+      element.dispatchEvent(new Event("select", { bubbles: true }));
+      element.dispatchEvent(
+        new KeyboardEvent("keydown", { key: input.key, bubbles: true, cancelable: true }),
+      );
+    },
+    { offset, key },
+  );
 }
 
 export async function expectComposerVisible(
@@ -40,10 +182,6 @@ export async function expectComposerDisabled(page: Page): Promise<void> {
   // React Native TextInput with editable={false} renders as <textarea readonly> on web,
   // not <textarea disabled>. Use not.toBeEditable() to match either form.
   await expect(composerInput(page)).not.toBeEditable({ timeout: 10_000 });
-}
-
-export async function expectComposerDraft(page: Page, text: string): Promise<void> {
-  await expect(composerInput(page)).toHaveValue(text, { timeout: 5_000 });
 }
 
 export async function expectComposerEditable(page: Page): Promise<void> {
@@ -93,7 +231,7 @@ export async function sendDraftToQueue(page: Page): Promise<void> {
 export async function holdSendButton(page: Page, label: string): Promise<void> {
   await page.getByRole("button", { name: label, exact: true }).hover();
   await page.mouse.down();
-  await expect(composerInput(page)).toHaveValue("", { timeout: 5_000 });
+  await expectComposerText(page, "");
   await page.mouse.up();
 }
 
@@ -440,19 +578,25 @@ export async function selectComposerDraftRange(
     { start, end },
   );
 }
+export interface ComposerSelection {
+  start: number;
+  end: number;
+}
+
+/** The composer's selection as text offsets. A caret has `start === end`. */
+export async function readComposerSelection(target: ComposerTarget): Promise<ComposerSelection> {
+  return resolveComposer(target).evaluate((element) => {
+    const input = element as HTMLTextAreaElement;
+    return { start: input.selectionStart, end: input.selectionEnd };
+  });
+}
+
 export async function expectComposerDraftSelection(
-  page: Page,
+  target: ComposerTarget,
   start: number,
   end: number,
 ): Promise<void> {
-  await expect
-    .poll(() =>
-      composerInput(page).evaluate((element) => {
-        const input = element as HTMLTextAreaElement;
-        return [input.selectionStart, input.selectionEnd];
-      }),
-    )
-    .toEqual([start, end]);
+  await expect.poll(() => readComposerSelection(target)).toEqual({ start, end });
 }
 export async function expectComposerFullscreenControls(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: "Exit fullscreen", exact: true })).toBeVisible();
@@ -541,7 +685,7 @@ export async function recordVisibleComposerGeometry(page: Page): Promise<void> {
       if (!running) return;
       for (const root of document.querySelectorAll('[data-testid="message-input-root"]')) {
         if (root.getClientRects().length === 0) continue;
-        const input = root.querySelector("textarea");
+        const input = root.querySelector("[data-prompt-editor]");
         if (input)
           frames.push({
             input: input.getBoundingClientRect().height,

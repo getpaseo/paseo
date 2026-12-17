@@ -10,7 +10,7 @@ import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-
 import {
   attachComposerTestImage,
   composerLocator,
-  expectComposerDraft,
+  expectComposerText,
   expectComposerFocused,
   expectComposerNotFocused,
   expectComposerVisible,
@@ -236,7 +236,7 @@ test.describe("Rewind sheet", () => {
       await expect(userMessage(page, secondPrompt)).toHaveCount(0);
       await expect(page.getByText("Cycle 1", { exact: true })).toHaveCount(0);
       await expectUserMessageCount(page, 0);
-      await expectComposerDraft(page, firstPrompt);
+      await expectComposerText(page, firstPrompt);
       await expectComposerFocused(page);
 
       await submitMessage(page, replacementPrompt);
@@ -252,7 +252,7 @@ test.describe("Rewind sheet", () => {
       await expect(page.getByTestId("rewind-menu-content")).toBeVisible();
       await selectRewindOption(page, "Rewind files");
       await expect(page.getByTestId("rewind-menu-content")).toHaveCount(0);
-      await expectComposerDraft(page, "");
+      await expectComposerText(page, "");
       await expectComposerNotFocused(page);
       await expectUserMessageCount(page, 1);
 
@@ -264,7 +264,7 @@ test.describe("Rewind sheet", () => {
       await expect(page.getByTestId("rewind-menu-content")).toBeVisible();
       await selectRewindOption(page, "Rewind files");
       await expect(page.getByTestId("rewind-menu-content")).toHaveCount(0);
-      await expectComposerDraft(page, preservedDraft);
+      await expectComposerText(page, preservedDraft);
       await expectComposerNotFocused(page);
       await expectUserMessageCount(page, 1);
 
@@ -275,7 +275,7 @@ test.describe("Rewind sheet", () => {
       await expect(page.getByTestId("rewind-menu-content")).toBeVisible();
       await selectRewindOption(page, "Rewind conversation and files");
       await expect(page.getByTestId("rewind-menu-content")).toHaveCount(0);
-      await expectComposerDraft(page, replacementPrompt);
+      await expectComposerText(page, replacementPrompt);
       await expectComposerFocused(page);
       await expectUserMessageCount(page, 0);
     } finally {
@@ -306,7 +306,7 @@ test.describe("Rewind sheet", () => {
 
       await expectUserMessageVisible(page, firstPrompt);
       await expect(userMessage(page, latestPrompt)).toHaveCount(0);
-      await expectComposerDraft(page, latestPrompt);
+      await expectComposerText(page, latestPrompt);
       await expectComposerFocused(page);
     } finally {
       await session.cleanup();
@@ -343,7 +343,7 @@ test.describe("Rewind sheet", () => {
       await rewindAction(palette, "Rewind conversation").click();
 
       await expectUserMessageVisible(page, cachedPrompt);
-      await expectComposerDraft(page, latestPrompt);
+      await expectComposerText(page, latestPrompt);
     } finally {
       gate.restore();
       await session.cleanup();

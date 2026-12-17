@@ -20,7 +20,7 @@ import {
   reloadWorkspace,
 } from "../support/helpers/archive-tab";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import { expectComposerDraft, fillComposerDraft, submitMessage } from "../support/helpers/composer";
+import { expectComposerText, fillComposerDraft, submitMessage } from "../support/helpers/composer";
 import { awaitAssistantMessage, expectAgentIdle } from "../support/helpers/agent-stream";
 import { expectAgentTabActive } from "../support/helpers/launcher";
 
@@ -64,13 +64,13 @@ test.describe("Archive tab reconciliation", () => {
       await awaitAssistantMessage(page);
       await expectAgentIdle(page);
       await fillComposerDraft(page, "Keep this unsent message after closing");
-      await expectComposerDraft(page, "Keep this unsent message after closing");
+      await expectComposerText(page, "Keep this unsent message after closing");
       await closeActiveAgentWithShortcut(page, agent.agentId);
       await expect.poll(() => fetchAgentArchivedAt(agent.client, agent.agentId)).not.toBeNull();
       await page.reload();
       await openArchivedAgent(page, { agentId: agent.agentId });
       await unarchiveAgentFromConversation(page);
-      await expectComposerDraft(page, "Keep this unsent message after closing");
+      await expectComposerText(page, "Keep this unsent message after closing");
     } finally {
       await agent.cleanup();
     }
