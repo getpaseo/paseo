@@ -2717,13 +2717,17 @@ export class Session {
   }
 
   private async enrichAgentPayload(payload: AgentSnapshotPayload): Promise<AgentSnapshotPayload> {
-    return this.withAgentRecord(payload, await this.agentStorage.get(payload.id));
+    return this.withAgentRecord({
+      payload,
+      storedRecord: await this.agentStorage.get(payload.id),
+    });
   }
 
-  private withAgentRecord(
-    payload: AgentSnapshotPayload,
-    storedRecord: StoredAgentRecord | null,
-  ): AgentSnapshotPayload {
+  private withAgentRecord(input: {
+    payload: AgentSnapshotPayload;
+    storedRecord: StoredAgentRecord | null;
+  }): AgentSnapshotPayload {
+    const { payload, storedRecord } = input;
     payload.title = storedRecord?.title ?? null;
     payload.archivedAt = storedRecord?.archivedAt ?? null;
     if (!payload.internal && !storedRecord?.internal && !payload.archivedAt) {
@@ -2758,18 +2762,19 @@ export class Session {
       : this.buildStoredAgentPayload(source.record);
   }
 
-  private projectTimelineAgent(
-    agentId: string,
-    source: AgentHistorySource,
-    record: StoredAgentRecord | null,
-  ): AgentSnapshotPayload {
+  private projectTimelineAgent(input: {
+    agentId: string;
+    source: AgentHistorySource;
+    record: StoredAgentRecord | null;
+  }): AgentSnapshotPayload {
+    const { agentId, source, record } = input;
     // Sample the live agent after the timeline and metadata reads. Usage can change
     // without advancing updatedAt, so a snapshot taken earlier can undo a live update.
     const live = this.agentManager.getAgent(agentId);
-    if (live) return this.withAgentRecord(toAgentPayload(live), record);
+    if (live) return this.withAgentRecord({ payload: toAgentPayload(live), storedRecord: record });
     if (source.kind === "stored") return this.buildStoredAgentPayload(source.record);
     if (record) return this.buildStoredAgentPayload(record);
-    return this.withAgentRecord(toAgentPayload(source.agent), null);
+    return this.withAgentRecord({ payload: toAgentPayload(source.agent), storedRecord: null });
   }
 
   private buildStoredAgentPayload(
@@ -10086,7 +10091,11 @@ export class Session {
         historySource.kind === "stored"
           ? historySource.record
           : await this.agentStorage.get(msg.agentId);
-      const agentPayload = this.projectTimelineAgent(msg.agentId, historySource, record);
+      const agentPayload = this.projectTimelineAgent({
+        agentId: msg.agentId,
+        source: historySource,
+        record,
+      });
       const selectedTimeline = {
         timeline: fetchedControlTimeline,
         entries: fetchedControlTimeline.rows,
