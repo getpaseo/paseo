@@ -65,7 +65,10 @@ import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
 import { readValidatedString } from "@/storage/validated-storage";
 import {
+  isLocalIpcConnection,
+  orderConnectionsForProbe,
   selectBestConnection,
+  selectPriorityUpgradeConnection,
   type ConnectionCandidate,
   type ConnectionProbeState,
 } from "@/utils/connection-selection";
@@ -936,11 +939,15 @@ export class HostRuntimeController {
   private async performUpdateHost(host: HostProfile, updateVersion: number): Promise<void> {
     const passwordChanged = this.host.password !== host.password;
     const connectionsChanged = !equal(this.host.connections, host.connections);
-    if (passwordChanged || connectionsChanged) {
+    const preferredChanged =
+      this.host.preferredConnectionId !== host.preferredConnectionId &&
+      host.preferredConnectionId !== this.snapshot.activeConnectionId;
+    if (passwordChanged || connectionsChanged || preferredChanged) {
       this.probeRequestVersion += 1;
       this.probeCycleInFlight = null;
       this.refusedConnectionIds.clear();
       this.updateSnapshot({ helloRejection: null });
+      this.resetSwitchCandidate();
       this.resetInactiveOnlineProbeBackoff();
       this.connectionLastProbedAt.clear();
     }
@@ -1141,23 +1148,26 @@ export class HostRuntimeController {
     const hasActiveOnlineConnection = isOnline && activeConnectionId !== null;
 
     const inactiveOnlineIntervalMs = this.inactiveOnlineProbeIntervalMs();
-    const connectionsToProbe = this.host.connections.filter((connection) => {
-      if (this.refusedConnectionIds.has(connection.id)) return false;
-      const lastProbed = this.connectionLastProbedAt.get(connection.id);
-      if (lastProbed == null) {
-        return true;
-      }
-      const firstSeen = this.connectionFirstSeenAt.get(connection.id) ?? now;
-      const isActiveOnline = isOnline && connection.id === activeConnectionId;
-      const interval = probeIntervalForConnection(
-        firstSeen,
-        isActiveOnline,
-        hasActiveOnlineConnection,
-        inactiveOnlineIntervalMs,
-        now,
-      );
-      return now - lastProbed >= interval;
-    });
+    const connectionsToProbe = orderConnectionsForProbe(
+      this.host.connections.filter((connection) => {
+        if (this.refusedConnectionIds.has(connection.id)) return false;
+        const lastProbed = this.connectionLastProbedAt.get(connection.id);
+        if (lastProbed == null) {
+          return true;
+        }
+        const firstSeen = this.connectionFirstSeenAt.get(connection.id) ?? now;
+        const isActiveOnline = isOnline && connection.id === activeConnectionId;
+        const interval = probeIntervalForConnection(
+          firstSeen,
+          isActiveOnline,
+          hasActiveOnlineConnection,
+          inactiveOnlineIntervalMs,
+          now,
+        );
+        return now - lastProbed >= interval;
+      }),
+      this.host.preferredConnectionId,
+    );
 
     if (connectionsToProbe.length === 0) {
       return;
@@ -1228,14 +1238,12 @@ export class HostRuntimeController {
         ? probeByConnectionId.get(currentActiveConnectionId)
         : null;
 
-      if (
-        !currentActiveConnectionId ||
-        !this.snapshot.client ||
-        !findConnectionById(this.host, currentActiveConnectionId)
-      ) {
+      const activeConnection = findConnectionById(this.host, currentActiveConnectionId);
+      if (!currentActiveConnectionId || !this.snapshot.client || !activeConnection) {
         const nextConnectionId = selectBestConnection({
           candidates: buildConnectionCandidates(this.host),
           probeByConnectionId,
+          preferredConnectionId: this.host.preferredConnectionId,
         });
         if (nextConnectionId) {
           await this.switchToConnection({
@@ -1257,6 +1265,7 @@ export class HostRuntimeController {
         const nextConnectionId = selectBestConnection({
           candidates: buildConnectionCandidates(this.host),
           probeByConnectionId,
+          preferredConnectionId: this.host.preferredConnectionId,
         });
         if (nextConnectionId && nextConnectionId !== currentActiveConnectionId) {
           await this.switchToConnection({
@@ -1268,12 +1277,6 @@ export class HostRuntimeController {
         return;
       }
 
-      // Adaptive switching counts fresh comparisons only. The probe map keeps the last known
-      // sample per connection for display and failover; a streak hit needs a candidate measured
-      // in this cycle and a baseline RTT from the socket that is active right now. Using the
-      // rolling minimum of recent active heartbeats filters out single busy/stalled ticks so a
-      // loaded working socket does not lose to an idle probe, and a proportional threshold avoids
-      // flapping on normal jitter on high-RTT links.
       const sampledCandidates = connectionsToProbe.filter(
         (connection) => connection.id !== currentActiveConnectionId,
       );
@@ -1281,54 +1284,13 @@ export class HostRuntimeController {
         // An active-only tick carries no evidence about any candidate.
         return;
       }
-      const fastest =
-        sampledCandidates
-          .flatMap((connection) => {
-            const probe = probeByConnectionId.get(connection.id);
-            return probe?.status === "available"
-              ? [{ connectionId: connection.id, latencyMs: probe.latencyMs }]
-              : [];
-          })
-          .sort((left, right) => left.latencyMs - right.latencyMs)[0] ?? null;
-      if (!fastest) {
-        // Every candidate sampled this cycle failed: that breaks the streak and backs off.
-        this.resetSwitchCandidate();
-        this.advanceInactiveOnlineProbeBackoff();
-        return;
-      }
 
-      const activeRttMs = this.currentActiveSocketBaselineRttMs(performance.now());
-      if (activeRttMs === null) {
-        return;
-      }
-
-      const requiredImprovementMs = Math.max(
-        ADAPTIVE_SWITCH_THRESHOLD_MS,
-        activeRttMs * ADAPTIVE_SWITCH_MIN_IMPROVEMENT_RATIO,
-      );
-      const improvement = activeRttMs - fastest.latencyMs;
-      if (improvement < requiredImprovementMs) {
-        this.resetSwitchCandidate();
-        this.advanceInactiveOnlineProbeBackoff();
-        return;
-      }
-
-      this.resetInactiveOnlineProbeBackoff();
-      if (this.switchCandidateConnectionId === fastest.connectionId) {
-        this.switchCandidateHitCount += 1;
-      } else {
-        this.switchCandidateConnectionId = fastest.connectionId;
-        this.switchCandidateHitCount = 1;
-      }
-
-      if (this.switchCandidateHitCount >= ADAPTIVE_SWITCH_CONSECUTIVE_PROBES) {
-        this.resetSwitchCandidate();
-        await this.switchToConnection({
-          connectionId: fastest.connectionId,
-          expectedProbeVersion: requestVersion,
-          keepActiveUntilConnected: true,
-        });
-      }
+      await this.evaluateOnlineRouteSwitch({
+        activeConnection,
+        sampledCandidates,
+        probeByConnectionId,
+        requestVersion,
+      });
     };
 
     await new Promise<void>((resolve) => {
@@ -1429,6 +1391,97 @@ export class HostRuntimeController {
         })();
       }
     });
+  }
+
+  // Evaluates whether a healthy online connection should upgrade to a higher-priority local IPC
+  // route immediately, or adaptively switch to a much faster network route after consecutive wins.
+  // Adaptive switching counts fresh comparisons only: a streak hit needs a candidate measured in
+  // this cycle and a rolling-minimum baseline RTT from the active socket so busy ticks do not lose
+  // to an idle probe, and a proportional threshold avoids flapping on jitter on high-RTT links.
+  private async evaluateOnlineRouteSwitch(input: {
+    activeConnection: HostConnection;
+    sampledCandidates: readonly HostConnection[];
+    probeByConnectionId: Map<string, ConnectionProbeState>;
+    requestVersion: number;
+  }): Promise<void> {
+    const { activeConnection, sampledCandidates, probeByConnectionId, requestVersion } = input;
+    const priorityUpgradeId = selectPriorityUpgradeConnection({
+      activeConnection,
+      candidates: sampledCandidates,
+      probeByConnectionId,
+      preferredConnectionId: this.host.preferredConnectionId,
+    });
+    if (priorityUpgradeId) {
+      this.resetSwitchCandidate();
+      await this.switchToConnection({
+        connectionId: priorityUpgradeId,
+        expectedProbeVersion: requestVersion,
+        keepActiveUntilConnected: true,
+      });
+      if (
+        this.isCurrentProbeRequest(requestVersion) &&
+        this.snapshot.activeConnectionId !== priorityUpgradeId
+      ) {
+        this.advanceInactiveOnlineProbeBackoff();
+      }
+      return;
+    }
+
+    if (isLocalIpcConnection(activeConnection)) {
+      // Never adaptively downgrade a healthy local IPC session to a network route.
+      this.resetSwitchCandidate();
+      this.advanceInactiveOnlineProbeBackoff();
+      return;
+    }
+
+    const fastest =
+      sampledCandidates
+        .flatMap((connection) => {
+          const probe = probeByConnectionId.get(connection.id);
+          return probe?.status === "available"
+            ? [{ connectionId: connection.id, latencyMs: probe.latencyMs }]
+            : [];
+        })
+        .sort((left, right) => left.latencyMs - right.latencyMs)[0] ?? null;
+    if (!fastest) {
+      // Every candidate sampled this cycle failed: that breaks the streak and backs off.
+      this.resetSwitchCandidate();
+      this.advanceInactiveOnlineProbeBackoff();
+      return;
+    }
+
+    const activeRttMs = this.currentActiveSocketBaselineRttMs(performance.now());
+    if (activeRttMs === null) {
+      return;
+    }
+
+    const requiredImprovementMs = Math.max(
+      ADAPTIVE_SWITCH_THRESHOLD_MS,
+      activeRttMs * ADAPTIVE_SWITCH_MIN_IMPROVEMENT_RATIO,
+    );
+    const improvement = activeRttMs - fastest.latencyMs;
+    if (improvement < requiredImprovementMs) {
+      this.resetSwitchCandidate();
+      this.advanceInactiveOnlineProbeBackoff();
+      return;
+    }
+
+    this.resetInactiveOnlineProbeBackoff();
+    if (this.switchCandidateConnectionId === fastest.connectionId) {
+      this.switchCandidateHitCount += 1;
+    } else {
+      this.switchCandidateConnectionId = fastest.connectionId;
+      this.switchCandidateHitCount = 1;
+    }
+
+    if (this.switchCandidateHitCount >= ADAPTIVE_SWITCH_CONSECUTIVE_PROBES) {
+      this.resetSwitchCandidate();
+      await this.switchToConnection({
+        connectionId: fastest.connectionId,
+        expectedProbeVersion: requestVersion,
+        keepActiveUntilConnected: true,
+      });
+    }
   }
 
   // The client clears its heartbeat RTT when a socket connects, so a connected client's RTT
