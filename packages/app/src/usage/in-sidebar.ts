@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
+import { useSidebarNavItems } from "@/sidebar-nav";
 
 /**
  * Whether the sidebar footer shows the Usage item: the same switch as Settings > Sidebar.

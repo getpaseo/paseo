@@ -100,6 +100,15 @@ export class AgentStoreProjection {
     return accepted;
   }
 
+  /** Keeps an agent the active directory does not hold, such as an archived one opened for its history. */
+  holdDetail(agent: Agent): void {
+    useSessionStore.getState().setAgentDetails(this.serverId, (current) => {
+      const next = new Map(current);
+      next.set(agent.id, agent);
+      return next;
+    });
+  }
+
   applyDelta(delta: AgentDirectoryDelta): {
     agentId: string;
     agent?: Agent;
@@ -121,9 +130,11 @@ export class AgentStoreProjection {
     const accepted = this.accept({
       ...normalized,
       workspaceId: normalized.workspaceId ?? legacyWorkspaceId,
-      projectPlacement:
-        resolveProjectPlacement({ projectPlacement: delta.project, cwd: normalized.cwd }) ??
-        previous?.projectPlacement,
+      // An update without a project keeps the one already known; null means no project.
+      projectPlacement: resolveProjectPlacement({
+        projectPlacement: delta.project === undefined ? previous?.projectPlacement : delta.project,
+        cwd: normalized.cwd,
+      }),
     });
     if (accepted.archivedAt) {
       clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId: accepted.id });

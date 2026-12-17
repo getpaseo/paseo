@@ -35,6 +35,10 @@ async function loadCheckoutGitWithRevParseTopLevelOutput(stdout: string) {
   vi.resetModules();
 
   const runGitCommand = vi.fn(async (args: string[]) => {
+    if (args.join(" ") === "rev-parse --show-toplevel --absolute-git-dir --git-common-dir") {
+      return gitResult(stdout);
+    }
+
     if (args.join(" ") === "rev-parse --show-toplevel") {
       return gitResult(stdout);
     }
@@ -96,7 +100,10 @@ describe("checkout git rev-parse path handling", () => {
     const status = await getCheckoutStatus(VALID_WINDOWS_ROOT);
 
     expect(status).toEqual({ isGit: false });
-    expect(runGitCommand).toHaveBeenCalledWith(["rev-parse", "--show-toplevel"], expect.anything());
+    expect(runGitCommand).toHaveBeenCalledWith(
+      ["rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"],
+      expect.anything(),
+    );
     expect(runGitCommand).not.toHaveBeenCalledWith(
       ["rev-parse", "--path-format=absolute", "--show-toplevel"],
       expect.anything(),

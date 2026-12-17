@@ -135,4 +135,19 @@ if (snapshot) {
 }
 ```
 
+归档前，Paseo 会检查归档将丢失的工作：运行中的 Agent、将被移除的 worktree 中未提交的更改、Paseo 创建的文件夹中的文件，以及插件报告的警告。任何警告都会阻止归档，且不做任何更改。此时 `archivedAt` 为 `null`，`warnings` 列出发现的问题。每条警告包含应原样显示的 `message`、可选的 `code`，以及由插件报告时的 `plugin: { id, name }`。
+
+```ts
+const result = await workspace.archive();
+for (const warning of result.warnings ?? []) {
+  console.log(warning.message);
+}
+```
+
+如需仍然归档，请传入 `{ force: true }`。Paseo 会跳过这些检查（包括插件检查），并删除它们警告的内容。仅在用户同意或工作由你的集成创建时才强制归档。
+
+```ts
+await workspace.archive({ force: true });
+```
+
 工作区归档与 Agent 归档是分开的。请按照你的集成所负责的生命周期分别归档每个资源。

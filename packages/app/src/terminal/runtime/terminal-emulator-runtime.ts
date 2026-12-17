@@ -670,6 +670,14 @@ export class TerminalEmulatorRuntime {
       for (const code of [10, 11, 12]) {
         terminal.parser.registerOscHandler(code, (data) => data.trim() === "?");
       }
+      // OSC 4 carries "index;spec" pairs. A pair whose spec is "?" is a palette query;
+      // pairs that set colors still reach xterm when the sequence has no query.
+      terminal.parser.registerOscHandler(4, (data) =>
+        data
+          .split(";")
+          .filter((_, position) => position % 2 === 1)
+          .some((spec) => spec.trim() === "?"),
+      );
     };
     registerProtocolQuerySuppression();
 

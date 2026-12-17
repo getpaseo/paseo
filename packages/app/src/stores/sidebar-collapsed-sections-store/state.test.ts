@@ -20,6 +20,7 @@ function emptyState(): CollapsedProjectsState {
     collapsedWorkspaceGroupKeys: new Set(),
     collapsedPinned: false,
     collapsedWorkspaces: false,
+    collapsedPlugins: false,
     expandedArchived: false,
   };
 }
@@ -43,6 +44,7 @@ describe("sidebar collapsed projects transitions", () => {
       collapsedWorkspaceGroupKeys: new Set(["running"]),
       collapsedPinned: true,
       collapsedWorkspaces: true,
+      collapsedPlugins: false,
       expandedArchived: true,
     };
 
@@ -51,6 +53,7 @@ describe("sidebar collapsed projects transitions", () => {
       collapsedWorkspaceGroupKeys: ["running"],
       collapsedPinned: true,
       collapsedWorkspaces: true,
+      collapsedPlugins: false,
       expandedArchived: true,
     });
   });

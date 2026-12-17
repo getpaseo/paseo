@@ -1,8 +1,7 @@
 import { z } from "zod";
 import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
-import { findExecutable } from "../executable-resolution/executable-resolution.js";
 import {
-  createCachedCliPathResolver,
+  createForgeCliPathResolver,
   createForgeCliRunner,
   ForgeAuthenticationError,
   ForgeCliMissingError,
@@ -290,10 +289,6 @@ type GitLabApprovals = z.infer<typeof GitLabApprovalsSchema>;
 const TIMELINE_PAGE_SIZE = 100;
 const PIPELINE_JOBS_PAGE_SIZE = 100;
 const MAX_PIPELINE_JOBS_PAGES = 10;
-
-async function resolveGlabPath(): Promise<string | null> {
-  return findExecutable("glab");
-}
 
 const glabCliRunner = createForgeCliRunner({
   binary: "glab",
@@ -625,6 +620,15 @@ const PULL_REQUEST_CHECK_STATUS_BY_PIPELINE_JOB_STATUS = {
   unknown: "pending",
 } as const satisfies Record<PipelineJobStatus, PullRequestCheck["status"]>;
 
+function isCrossRepositoryMergeRequest(mr: GitLabMergeRequest): boolean {
+  if (mr.source_project_id == null || mr.target_project_id == null) {
+    throw new Error(
+      `Cannot tell whether merge request !${mr.iid} comes from a fork: glab returned no source or target project id`,
+    );
+  }
+  return mr.source_project_id !== mr.target_project_id;
+}
+
 function resolvePipelineProjectRef(mr: GitLabMergeRequest): string {
   if (mr.head_pipeline?.project_id != null) {
     return String(mr.head_pipeline.project_id);
@@ -953,7 +957,7 @@ function gitLabNumberQuery(query: string | undefined): string | null {
 
 export function createGitLabService(options: CreateGitLabServiceOptions = {}): ForgeService {
   const runner = options.runner ?? runGlabCommand;
-  const resolveGlab = createCachedCliPathResolver(options.resolveGlabPath ?? resolveGlabPath);
+  const resolveGlab = createForgeCliPathResolver("glab", options.resolveGlabPath);
   const resolveRemoteUrl = options.resolveRemoteUrl ?? defaultResolveRemoteUrl;
 
   async function runRaw(
@@ -1334,12 +1338,7 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
         headOwnerLogin: null,
         headRepositorySshUrl: null,
         headRepositoryUrl: null,
-        isCrossRepository:
-          mr.source_project_id !== undefined &&
-          mr.source_project_id !== null &&
-          mr.target_project_id !== undefined &&
-          mr.target_project_id !== null &&
-          mr.source_project_id !== mr.target_project_id,
+        isCrossRepository: isCrossRepositoryMergeRequest(mr),
         headRefKind: "branch",
       };
     },

@@ -1326,7 +1326,9 @@ describe("filesystem threads held by concurrent searches", () => {
 // reads behind it carry on, and a search answers with what it found instead of hanging.
 describe("stalled folder reads", () => {
   const READ_TIMEOUT_MS = 150;
-  const DEADLINE_MS = 2_000;
+  // A cap, not a measurement: five stalled folders cost about a second under load, and a CI
+  // runner running the whole suite can double that. Tests of the deadline pass their own.
+  const DEADLINE_MS = 10_000;
   let scanRoot: string;
   let stalledReads: Array<() => void>;
   let mountRecovered: boolean;

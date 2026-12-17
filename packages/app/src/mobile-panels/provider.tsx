@@ -1,11 +1,15 @@
-import { useWindowLayout, resolveDesktopDivisionLayout } from "@/window-layout";
+import {
+  shellOverlayToMobilePanelTarget,
+  useEffectiveOverlay,
+  useLeadingRegionLayout,
+} from "@/shell-layout/provider";
+import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { subscribeMobilePanelSelection } from "./selection";
 
 import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -13,8 +17,13 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { createStore, useStore } from "zustand";
-import { Keyboard, useWindowDimensions } from "react-native";
+import {
+  createSettledPanelStore,
+  SettledPanelContext,
+  useIsMobilePanelActive,
+  useSettledMobilePanel,
+} from "./settled-panel";
+import { Keyboard } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import {
   cancelAnimation,
@@ -24,10 +33,9 @@ import {
   withTiming,
   type SharedValue,
 } from "react-native-reanimated";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
-import { resolveDesktopSidebarWidth } from "@/components/desktop-sidebar-layout";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import { WorkspaceSwitchProvider } from "./switch-cover";
+import { runOnUISync, scheduleOnRN, scheduleOnUI } from "react-native-worklets";
+import { isWeb } from "@/constants/platform";
 import { hasSoftwareKeyboard } from "@/keyboard";
 import {
   usePanelStore,
@@ -49,10 +57,10 @@ const ANIMATION_DURATION = 220;
 const ANIMATION_EASING = Easing.bezier(0.25, 0.1, 0.25, 1);
 
 interface MobilePanelsRuntime {
+  abortPendingCommit: (expectedRevision: number) => void;
   beginGesture: (input: BeginGestureInput) => number;
   finishGesture: (input: FinishGestureInput) => MobilePanelCommit | null;
   leftCloseGestureRef: RefObject<GestureType | undefined>;
-  leftPanelWidth: number;
   leftOpenGestureRef: RefObject<GestureType | undefined>;
   motionState: SharedValue<MobilePanelMotionState>;
   openGesturesBlocked: SharedValue<boolean>;
@@ -60,11 +68,11 @@ interface MobilePanelsRuntime {
   rightOpenGestureRef: RefObject<GestureType | undefined>;
   updateGesture: (startedRevision: number, nextPosition: number) => boolean;
   setOpenGestureBlocked: (owner: symbol, blocked: boolean) => void;
-  windowWidth: number;
 }
 
 interface BeginGestureInput {
   origin: MobilePanelView;
+  destination: MobilePanelView;
 }
 
 interface FinishGestureInput {
@@ -74,43 +82,14 @@ interface FinishGestureInput {
 }
 
 const MobilePanelsContext = createContext<MobilePanelsRuntime | null>(null);
-function createSettledPanelStore(panel: MobilePanelView) {
-  return createStore(() => panel);
-}
-
-const SettledPanelContext = createContext(createSettledPanelStore("agent"));
-
-/**
- * The left sidebar's width: the full window for the compact drawer, the saved sidebar width
- * clamped to the safe viewport on wide layouts. The wide dock, its overlay, and the gestures that
- * drag it all read this one value.
- */
-function useResolvedLeftPanelWidth(windowWidth: number): number {
-  const isCompact = useIsCompactFormFactor();
-  const insets = useSafeAreaInsets();
-  const sidebarWidth = usePanelStore((state) => state.sidebarWidth);
-  const { height: windowHeight } = useWindowDimensions();
-  const divisionLayout = resolveDesktopDivisionLayout({
-    geometry: useWindowLayout(),
-    windowWidth,
-    windowHeight,
-    leftInset: insets.left,
-    rightInset: insets.right,
-  });
-  if (isCompact) return windowWidth;
-  return (
-    divisionLayout?.sidebarWidth ??
-    resolveDesktopSidebarWidth({
-      requestedWidth: sidebarWidth,
-      viewportWidth: windowWidth - insets.left - insets.right,
-    })
-  );
-}
 
 export function MobilePanelsProvider({ children }: { children: ReactNode }) {
-  const { width: windowWidth } = useWindowDimensions();
-  const leftPanelWidth = useResolvedLeftPanelWidth(windowWidth);
-  const initialSelection = useRef(usePanelStore.getState().mobilePanel).current;
+  const leading = useLeadingRegionLayout();
+  const effectiveOverlay = useEffectiveOverlay();
+  const viewport = useViewportSnapshot();
+  const leadingDisallowsOverlay = leading.placement !== "overlay";
+  const prevViewportRef = useRef(viewport);
+  const [initialSelection] = useState(() => usePanelStore.getState().mobilePanel);
   const position = useSharedValue(getMobilePanelAnchor(initialSelection.target));
   const motionState = useSharedValue(createMobilePanelMotionState(initialSelection));
   const openGesturesBlocked = useSharedValue(false);
@@ -118,7 +97,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   const leftOpenGestureRef = useRef<GestureType | undefined>(undefined);
   const leftCloseGestureRef = useRef<GestureType | undefined>(undefined);
   const rightOpenGestureRef = useRef<GestureType | undefined>(undefined);
-  const [settledPanel] = useState(() => createSettledPanelStore(initialSelection.target));
+  const [settledPanel] = useState(() => createSettledPanelStore(initialSelection));
 
   const setOpenGestureBlocked = useCallback(
     (owner: symbol, blocked: boolean) => {
@@ -141,7 +120,9 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       if (hasSoftwareKeyboard && panel !== "agent") {
         Keyboard.dismiss();
       }
-      settledPanel.setState(panel);
+      if (selection.closingWorkspaceSidebar)
+        usePanelStore.getState().finishWorkspaceClose(revision);
+      settledPanel.setState({ target: panel, revision });
     },
     [settledPanel],
   );
@@ -165,9 +146,9 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   const animateTransition = useCallback(
     (transition: MobilePanelTransition) => {
       "worklet";
-      if (transition.immediateTarget) {
+      if (transition.snapTarget) {
         cancelAnimation(position);
-        position.value = getMobilePanelAnchor(transition.immediateTarget);
+        position.value = getMobilePanelAnchor(transition.snapTarget);
         return;
       }
       if (!transition.animationTarget) {
@@ -183,35 +164,103 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
   );
 
   const applySelection = useCallback(
-    (selection: MobilePanelSelection, immediate: boolean) => {
+    (selection: MobilePanelSelection) => {
       "worklet";
       const currentState = motionState.value;
       const transition = transitionMobilePanel(currentState, {
         type: "command",
         selection,
-        immediate,
       });
       if (transition.state === currentState) {
         return;
       }
       motionState.value = transition.state;
       animateTransition(transition);
-      if (immediate) scheduleOnRN(publishActivePanel, selection.target, selection.revision);
     },
-    [animateTransition, motionState, publishActivePanel],
+    [animateTransition, motionState],
   );
 
-  useEffect(() => {
-    return subscribeMobilePanelSelection((selection, immediate) => {
-      scheduleOnUI(applySelection, selection, immediate);
-    });
-  }, [applySelection]);
+  const snapToTargetOnUI = useCallback(
+    (target: MobilePanelView, revision: number) => {
+      "worklet";
+      const transition = transitionMobilePanel(motionState.value, {
+        type: "viewport.snap",
+        target,
+        revision,
+      });
+      motionState.value = transition.state;
+      animateTransition(transition);
+    },
+    [animateTransition, motionState],
+  );
 
-  const beginGesture = useCallback(
-    ({ origin }: BeginGestureInput): number => {
+  // Whenever ViewportSnapshot changes (rotate, fold, resize) or leading stops presenting as an
+  // overlay (e.g. docking on toggle), synchronously cancel any in-flight animation or mid-swipe
+  // gesture and snap directly to the new settled ShellLayout anchor.
+  useLayoutEffect(() => {
+    const viewportChanged = prevViewportRef.current !== viewport;
+    prevViewportRef.current = viewport;
+    if (!viewportChanged && !leadingDisallowsOverlay) {
+      return;
+    }
+    const selection = usePanelStore.getState().mobilePanel;
+    const settledTarget = selection.closingWorkspaceSidebar
+      ? "agent"
+      : shellOverlayToMobilePanelTarget(effectiveOverlay);
+    if (selection.closingWorkspaceSidebar)
+      usePanelStore.getState().finishWorkspaceClose(selection.revision);
+    scheduleOnUI(snapToTargetOnUI, settledTarget, selection.revision);
+    if (
+      settledPanel.getState().target !== settledTarget ||
+      settledPanel.getState().revision !== selection.revision
+    ) {
+      settledPanel.setState({ target: settledTarget, revision: selection.revision });
+    }
+  }, [effectiveOverlay, leadingDisallowsOverlay, settledPanel, snapToTargetOnUI, viewport]);
+
+  useLayoutEffect(() => {
+    return subscribeMobilePanelSelection((selection) => {
+      if (selection.immediate) {
+        publishActivePanel(selection.target, selection.revision);
+        if (isWeb) {
+          applySelection(selection);
+          return;
+        }
+      }
+      if (!isWeb && selection.target === "agent") runOnUISync(applySelection, selection);
+      else scheduleOnUI(applySelection, selection);
+    });
+  }, [applySelection, publishActivePanel]);
+
+  const abortPendingCommit = useCallback(
+    (expectedRevision: number) => {
       "worklet";
       const currentState = motionState.value;
-      if (!canBeginMobilePanelGesture(currentState, origin, position.value)) {
+      const transition = transitionMobilePanel(currentState, {
+        type: "commit.aborted",
+        expectedRevision,
+      });
+      if (transition.state === currentState) {
+        return;
+      }
+      motionState.value = transition.state;
+      animateTransition(transition);
+    },
+    [animateTransition, motionState],
+  );
+
+  const beginGesture = useCallback(
+    ({ origin, destination }: BeginGestureInput): number => {
+      "worklet";
+      const currentState = motionState.value;
+      if (
+        !canBeginMobilePanelGesture({
+          state: currentState,
+          origin,
+          destination,
+          position: position.value,
+        })
+      ) {
         return -1;
       }
       const transition = transitionMobilePanel(currentState, {
@@ -259,35 +308,35 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<MobilePanelsRuntime>(
     () => ({
+      abortPendingCommit,
       beginGesture,
       finishGesture,
       leftCloseGestureRef,
       leftOpenGestureRef,
-      leftPanelWidth,
       motionState,
       openGesturesBlocked,
       position,
       rightOpenGestureRef,
       updateGesture,
       setOpenGestureBlocked,
-      windowWidth,
     }),
     [
+      abortPendingCommit,
       beginGesture,
       finishGesture,
-      leftPanelWidth,
       motionState,
       openGesturesBlocked,
       position,
       setOpenGestureBlocked,
       updateGesture,
-      windowWidth,
     ],
   );
 
   return (
     <MobilePanelsContext.Provider value={value}>
-      <SettledPanelContext.Provider value={settledPanel}>{children}</SettledPanelContext.Provider>
+      <SettledPanelContext.Provider value={settledPanel}>
+        {isWeb ? children : <WorkspaceSwitchProvider>{children}</WorkspaceSwitchProvider>}
+      </SettledPanelContext.Provider>
     </MobilePanelsContext.Provider>
   );
 }
@@ -317,16 +366,14 @@ export function useMobilePanelGestureRefs(): readonly RefObject<GestureType | un
 
 /** The resolved left sidebar width shared by the dock, the overlay, and their gestures. */
 export function useLeftPanelWidth(): number {
-  return useMobilePanelsRuntime().leftPanelWidth;
+  return useLeadingRegionLayout().width;
 }
 
-export function useIsMobilePanelActive(panel: MobilePanelView): boolean {
-  return useStore(useContext(SettledPanelContext), (settledPanel) => settledPanel === panel);
-}
+export { useIsMobilePanelActive, useSettledMobilePanel };
 
 export function useBlockMobilePanelOpenGestures(blocked: boolean): void {
   const { setOpenGestureBlocked } = useMobilePanelsRuntime();
-  const owner = useRef(Symbol("mobile-panel-open-gesture-blocker")).current;
+  const [owner] = useState(() => Symbol("mobile-panel-open-gesture-blocker"));
 
   useLayoutEffect(() => {
     setOpenGestureBlocked(owner, blocked);

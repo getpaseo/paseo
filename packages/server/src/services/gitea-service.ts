@@ -3,7 +3,6 @@ import { CHECK_TRAIT_ACTION_REQUIRED, CHECK_TRAIT_WARNING } from "@getpaseo/prot
 import { mapGiteaCommitState } from "@getpaseo/protocol/gitea-status";
 import pLimit from "p-limit";
 import { parseGitHubRemoteIdentity, parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
-import { findExecutable } from "../executable-resolution/executable-resolution.js";
 import { runGitCommand } from "../utils/run-git-command.js";
 import {
   buildForkLocalBranchName,
@@ -11,7 +10,7 @@ import {
 } from "../utils/change-request-checkout.js";
 import { execCommand } from "../utils/spawn.js";
 import {
-  createCachedCliPathResolver,
+  createForgeCliPathResolver,
   createForgeCliRunner,
   ForgeAuthenticationError,
   ForgeCliMissingError,
@@ -245,7 +244,11 @@ const GiteaPullRequestViewSchema = z
  * that `tea pr -o json` flattens away: the head/base repositories. Comparing their
  * ids tells a fork PR (cross-repo) from a same-repo PR, and the head repo carries
  * the contributor remote we push back to. `head.repo` is null when the fork was
- * deleted, which we treat as same-repo.
+ * deleted, which is still a cross-repository PR.
+ *
+ * `head` and `base.repo.id` are required, like `full_name` on the repository
+ * schema: `tea api` returns an HTTP error body with exit code 0, and that must
+ * fail the parse rather than read as a same-repository PR.
  */
 const GiteaPullRequestRepoSchema = z
   .object({
@@ -264,12 +267,8 @@ const GiteaPullRequestApiSchema = z
         ref: z.string().optional(),
         repo: GiteaPullRequestRepoSchema.nullable().optional(),
       })
-      .passthrough()
-      .optional(),
-    base: z
-      .object({ repo: GiteaPullRequestRepoSchema.nullable().optional() })
-      .passthrough()
-      .optional(),
+      .passthrough(),
+    base: z.object({ repo: GiteaPullRequestRepoSchema.required({ id: true }) }).passthrough(),
   })
   .passthrough();
 
@@ -393,10 +392,6 @@ type GiteaReviewComment = z.infer<typeof GiteaReviewCommentSchema>;
 interface GiteaTimelineBucket<T> {
   items: T[];
   truncated: boolean;
-}
-
-async function resolveTeaPath(): Promise<string | null> {
-  return findExecutable("tea");
 }
 
 const teaCliRunner = createForgeCliRunner({
@@ -1065,16 +1060,18 @@ function redactTeaArgs(args: string[]): string[] {
  * holds a usable token for it. Mirrors the role of `glab auth status` for GitLab.
  */
 export async function probeGiteaHost(host: string): Promise<boolean> {
-  const teaPath = await findExecutable("tea");
-  if (!teaPath) {
-    return false;
-  }
   try {
-    const { stdout } = await execCommand(teaPath, ["login", "list", "-o", "json"], {
-      envOverlay: TEA_ENV,
-      timeout: CLI_AUTH_PROBE_TIMEOUT_MS,
+    return await runWithResolvedCliPath({
+      resolvePath: createForgeCliPathResolver("tea"),
+      createMissingError: () => new Error("tea CLI not found"),
+      run: async (teaPath) => {
+        const { stdout } = await execCommand(teaPath, ["login", "list", "-o", "json"], {
+          envOverlay: TEA_ENV,
+          timeout: CLI_AUTH_PROBE_TIMEOUT_MS,
+        });
+        return hostHasLogin(stdout, host);
+      },
     });
-    return hostHasLogin(stdout, host);
   } catch {
     return false;
   }
@@ -1102,7 +1099,7 @@ export interface DetectGiteaFamilyOptions {
 }
 
 function createDefaultRunTea(): TeaApiRunner {
-  const resolveTea = createCachedCliPathResolver(resolveTeaPath);
+  const resolveTea = createForgeCliPathResolver("tea");
   return async (args: string[]): Promise<{ stdout: string; stderr: string }> => {
     const teaPath = await resolveTea();
     if (!teaPath) {
@@ -1245,7 +1242,7 @@ function throwFirstNonTeaAuthSearchRejection(results: PromiseSettledResult<unkno
 
 export function createGiteaService(options: CreateGiteaServiceOptions = {}): ForgeService {
   const runner = options.runner ?? runTeaCommand;
-  const resolveTea = createCachedCliPathResolver(options.resolveTeaPath ?? resolveTeaPath);
+  const resolveTea = createForgeCliPathResolver("tea", options.resolveTeaPath);
   const resolveRemoteUrl = options.resolveRemoteUrl ?? defaultResolveRemoteUrl;
   const resolveCurrentBranch = options.resolveCurrentBranch ?? defaultResolveCurrentBranch;
   const now = options.now ?? Date.now;
@@ -1398,7 +1395,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     // head.ref only becomes the branch name when the branch still exists,
     // agit PRs and deleted branches keep the pull ref
     const isPullRefOnly =
-      pr.flow === GITEA_PULL_REQUEST_FLOW_AGIT || pr.head?.ref === `refs/pull/${number}/head`;
+      pr.flow === GITEA_PULL_REQUEST_FLOW_AGIT || pr.head.ref === `refs/pull/${number}/head`;
     return isPullRefOnly ? "pull-ref" : "branch";
   }
 
@@ -1412,30 +1409,24 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     headRepositorySshUrl: string | null;
     headRepositoryUrl: string | null;
   }> {
-    const sameRepo = {
-      isCrossRepository: false,
-      headRefKind: "branch" as const,
-      headOwnerLogin: null,
-      headRepositorySshUrl: null,
-      headRepositoryUrl: null,
-    };
-    const { owner, name } = parseGiteaRepoFromUrl(summary.url);
-    if (!owner || !name) {
-      return sameRepo;
-    }
+    // `{owner}/{repo}` expand from the same tea repository context `tea pr <n>` used
+    // to read the summary, so this targets the same repository on any instance,
+    // including ones served under a URL sub-path.
     const pr = await runJson(
-      [
-        "api",
-        `repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${summary.number}`,
-      ],
+      ["api", `repos/{owner}/{repo}/pulls/${summary.number}`],
       { cwd },
       GiteaPullRequestApiSchema,
     );
-    const headRepo = pr.head?.repo ?? null;
-    const baseRepo = pr.base?.repo ?? null;
+    const headRepo = pr.head.repo ?? null;
     const headRefKind = resolveHeadRefKind(pr, summary.number);
-    if (baseRepo?.id == null || headRepo?.id === baseRepo.id) {
-      return { ...sameRepo, headRefKind };
+    if (headRepo?.id === pr.base.repo.id) {
+      return {
+        isCrossRepository: false,
+        headRefKind,
+        headOwnerLogin: null,
+        headRepositorySshUrl: null,
+        headRepositoryUrl: null,
+      };
     }
     // headRepo is null when the fork was deleted
     return {

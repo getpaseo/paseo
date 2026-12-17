@@ -10,6 +10,7 @@ import type { CurrentPullRequestStatus, ForgeService } from "../services/forge-s
 import { defaultForgeRegistry } from "../services/forge-registry.js";
 import {
   getCheckoutDiff as getCheckoutDiffUncached,
+  getCheckoutIdentity as getCheckoutIdentityUncached,
   getCheckoutSnapshotFacts as getCheckoutSnapshotFactsUncached,
   getCheckoutStatus as getCheckoutStatusUncached,
   resolveAbsoluteGitDir as resolveAbsoluteGitDirReal,
@@ -352,6 +353,25 @@ function buildDefaultServiceDeps() {
       upstreamStatus: facts.upstreamStatus,
     })),
     getCheckoutStatus: vi.fn(async (cwd: string) => createCheckoutStatus(cwd)),
+    getCheckoutIdentity: vi.fn(async (cwd: string) => ({
+      isGit: true as const,
+      repoRoot: cwd,
+      mainRepoRoot: null,
+      currentBranch: "main",
+      remoteUrl: "https://github.com/acme/repo.git",
+      isPaseoOwnedWorktree: false,
+    })),
+    readCheckoutCoverageState: vi.fn(async () => ({
+      headOid: null,
+      branchHead: "main",
+      isDetached: false,
+      isUnborn: false,
+      upstreamName: null,
+      upstreamGone: false,
+      upstreamAheadBehind: null,
+      isDirty: false,
+      hasUntracked: false,
+    })),
     getCheckoutShortstat: vi.fn(async () => ({
       additions: 1,
       deletions: 0,
@@ -446,9 +466,13 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
       now: () => new Date(nowMs),
     });
 
-    await expect(service.getSnapshot(REPO_CWD)).resolves.toEqual(createSnapshot(REPO_CWD));
+    await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toEqual(
+      createSnapshot(REPO_CWD),
+    );
     nowMs += 1_000;
-    await expect(service.getSnapshot(REPO_CWD)).resolves.toEqual(createSnapshot(REPO_CWD));
+    await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toEqual(
+      createSnapshot(REPO_CWD),
+    );
 
     expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
 
@@ -484,7 +508,11 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     });
 
     try {
-      await service.getSnapshot(repoDir, { force: true, reason: "provenance-test" });
+      await service.getSnapshot(repoDir, {
+        includeForge: true,
+        force: true,
+        reason: "provenance-test",
+      });
 
       const metrics = snapshotGitCommandRuntimeMetrics();
       expect(metrics.submitted).toBeGreaterThan(0);
@@ -507,7 +535,9 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
       getPullRequestStatus,
     });
 
-    await expect(service.getSnapshot(REPO_CWD)).resolves.toEqual(createSnapshot(REPO_CWD));
+    await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toEqual(
+      createSnapshot(REPO_CWD),
+    );
 
     expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
     expect(getCheckoutShortstat).toHaveBeenCalledTimes(1);
@@ -538,7 +568,7 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     });
 
     try {
-      await expect(service.getSnapshot(REPO_CWD)).resolves.toMatchObject({
+      await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toMatchObject({
         forge: {
           featuresEnabled: false,
           authState: "unauthenticated",
@@ -581,7 +611,9 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
 
     checkoutStatusDeferred.resolve(createCheckoutStatus(REPO_CWD));
 
-    await expect(service.getSnapshot(REPO_CWD)).resolves.toEqual(createSnapshot(REPO_CWD));
+    await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toEqual(
+      createSnapshot(REPO_CWD),
+    );
     expect(listener.mock.lastCall?.[0] ?? null).toEqual(createSnapshot(REPO_CWD));
 
     subscription.unsubscribe();
@@ -596,9 +628,9 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
       now: () => new Date(nowMs),
     });
 
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
     nowMs = 1;
-    await service.getSnapshot(REPO_CWD, { force: true, reason: "test" });
+    await service.getSnapshot(REPO_CWD, { includeForge: true, force: true, reason: "test" });
 
     expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
 
@@ -608,12 +640,12 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
   test("forced getSnapshot emits even when the fingerprint matches", async () => {
     const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));
     const service = createService({ getCheckoutStatus });
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
 
     const listener = vi.fn();
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
 
-    await service.getSnapshot(REPO_CWD, { force: true, reason: "test" });
+    await service.getSnapshot(REPO_CWD, { includeForge: true, force: true, reason: "test" });
 
     expect(listener).toHaveBeenCalledTimes(1);
     expect(listener).toHaveBeenCalledWith(createSnapshot(REPO_CWD));
@@ -631,7 +663,7 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
       getCheckoutStatus,
       now: () => new Date(nowMs),
     });
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
 
     const listener = vi.fn();
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
@@ -650,8 +682,8 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     const getCheckoutStatus = vi.fn(async () => checkoutStatusDeferred.promise);
     const service = createService({ getCheckoutStatus });
 
-    const first = service.getSnapshot(REPO_CWD);
-    const second = service.getSnapshot(join(REPO_CWD, "."));
+    const first = service.getSnapshot(REPO_CWD, { includeForge: true });
+    const second = service.getSnapshot(join(REPO_CWD, "."), { includeForge: true });
     await vi.waitFor(() => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
     });
@@ -686,7 +718,7 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
       now: () => new Date(nowMs),
     });
 
-    await expect(service.getSnapshot(REPO_CWD)).resolves.toEqual(
+    await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toEqual(
       createSnapshot(REPO_CWD, {
         git: { diffStat: { additions: 4, deletions: 2 } },
       }),
@@ -699,7 +731,7 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     nowMs += 3_000;
     const refresh = service.refresh(REPO_CWD);
     await flushPromises();
-    const directRead = service.getSnapshot(REPO_CWD);
+    const directRead = service.getSnapshot(REPO_CWD, { includeForge: true });
 
     expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
     expect(getCheckoutShortstat).toHaveBeenCalledTimes(1);
@@ -708,7 +740,7 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     refreshStatus.resolve(createCheckoutStatus(REPO_CWD, { currentBranch: "feature" }));
     await refresh;
     // A branch change resets the PR status but not where the same remote lives on the web.
-    expect(await service.getSnapshot(REPO_CWD)).toEqual({
+    expect(await service.getSnapshot(REPO_CWD, { includeForge: true })).toEqual({
       ...createSnapshot(REPO_CWD, {
         git: {
           currentBranch: "feature",
@@ -735,7 +767,7 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
       getCheckoutStatus,
       now: () => new Date(nowMs),
     });
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
 
     nowMs = 3_000;
     for (let index = 0; index < 5; index += 1) {
@@ -761,13 +793,18 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
       getCheckoutStatus,
       now: () => new Date(nowMs),
     });
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
 
     nowMs = 3_000;
     const refreshPromise = service.refresh(REPO_CWD);
     await flushPromises();
-    const forcedPromise = service.getSnapshot(REPO_CWD, { force: true, reason: "test" });
+    const forcedPromise = service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      force: true,
+      reason: "test",
+    });
     const duplicateForcedPromise = service.getSnapshot(REPO_CWD, {
+      includeForge: true,
       force: true,
       reason: "test",
     });
@@ -790,11 +827,19 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
       .mockImplementationOnce(async () => createCheckoutStatus(REPO_CWD))
       .mockImplementationOnce(async () => forcedRefresh.promise);
     const service = createService({ getCheckoutStatus });
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
 
-    const first = service.getSnapshot(REPO_CWD, { force: true, reason: "test" });
+    const first = service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      force: true,
+      reason: "test",
+    });
     await flushPromises();
-    const second = service.getSnapshot(REPO_CWD, { force: true, reason: "test" });
+    const second = service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      force: true,
+      reason: "test",
+    });
     await flushPromises();
 
     expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
@@ -871,9 +916,13 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
       .mockImplementationOnce(async () => createCheckoutStatus(REPO_CWD))
       .mockImplementationOnce(async () => forcedRefresh.promise);
     const service = createService({ getCheckoutStatus });
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
 
-    const forcePromise = service.getSnapshot(REPO_CWD, { force: true, reason: "test" });
+    const forcePromise = service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      force: true,
+      reason: "test",
+    });
     await flushPromises();
     service.scheduleRefreshForCwd(REPO_CWD);
     await vi.advanceTimersByTimeAsync(1_000);
@@ -894,7 +943,7 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
       getCheckoutStatus,
       now: () => new Date(nowMs),
     });
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
 
     nowMs = 3_000;
     await service.refresh(REPO_CWD);
@@ -913,10 +962,10 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
       getCheckoutStatus,
       now: () => new Date(nowMs),
     });
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
 
     nowMs = 16_000;
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
 
     expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
 
@@ -964,9 +1013,21 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
       createCheckoutStatus(cwd, { remoteUrl: null }),
     );
     const subscribe = vi.fn(async () => createAsyncSubscription());
+    const readCheckoutCoverageState = vi.fn(async () => ({
+      headOid: null,
+      branchHead: "main",
+      isDetached: false,
+      isUnborn: false,
+      upstreamName: null,
+      upstreamGone: false,
+      upstreamAheadBehind: null,
+      isDirty: false,
+      hasUntracked: false,
+    }));
     const service = createService({
       getCheckoutSnapshotFacts,
       getCheckoutStatus,
+      readCheckoutCoverageState,
       subscribe,
       now: () => new Date(nowMs),
     });
@@ -982,7 +1043,11 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     expect(subscribe).not.toHaveBeenCalled();
 
     nowMs = 30_000;
-    await service.getSnapshot(REPO_CWD, { force: true, reason: "recovered-git-read" });
+    await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      force: true,
+      reason: "recovered-git-read",
+    });
     expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
     expect(subscribe).not.toHaveBeenCalled();
 
@@ -991,9 +1056,10 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     await flushPromises();
 
     await vi.waitFor(() => expect(subscribe).toHaveBeenCalledTimes(2));
-    // Setup itself does no snapshot read; once the watcher covers the tree, one
-    // checkout read catches changes made since the forced read.
-    await vi.waitFor(() => expect(getCheckoutStatus).toHaveBeenCalledTimes(2));
+    // Setup itself does no snapshot read; once the watcher covers the tree, the
+    // lightweight coverage probe verifies state without a redundant full checkout read.
+    await vi.waitFor(() => expect(readCheckoutCoverageState).toHaveBeenCalledTimes(1));
+    expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
 
     subscription.unsubscribe();
     service.dispose();
@@ -1559,7 +1625,7 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     const workspaceRuntimeStore = createWorkspaceRuntimeStore();
     service.onSnapshotUpdated((snapshot) => workspaceRuntimeStore.set(snapshot));
     try {
-      workspaceRuntimeStore.set(await service.getSnapshot(REPO_CWD));
+      workspaceRuntimeStore.set(await service.getSnapshot(REPO_CWD, { includeForge: true }));
       const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
       expect(workspaceRuntimeStore.get(REPO_CWD)?.forge.pullRequest?.title).toBe("Visible PR");
 
@@ -1690,7 +1756,7 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     });
     const first = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
     const second = service.registerWorkspace({ cwd: join(REPO_CWD, ".") }, vi.fn());
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
 
     nowMs = 120_000;
     await vi.advanceTimersByTimeAsync(120_000);
@@ -2162,6 +2228,7 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     ];
     const listPaseoWorktrees = vi.fn(async () => worktrees);
     const service = createService({
+      getCheckoutIdentity: getCheckoutIdentityUncached as never,
       getCheckoutSnapshotFacts: getCheckoutSnapshotFactsUncached as never,
       getCheckoutStatus: getCheckoutStatusUncached as never,
       listPaseoWorktrees,
@@ -2184,47 +2251,83 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     }
   });
 
-  test("resolveRepoRoot cold-loads, warms, forces, and coalesces through snapshots", async () => {
+  test("resolveRepoRoot cold-loads via getCheckoutIdentity, warms, forces, coalesces, and uses warm snapshot without shelling out", async () => {
     let nowMs = 0;
-    const checkoutDeferred = createDeferred<CheckoutStatusGit>();
-    const getCheckoutStatus = vi
+    const identityDeferred = createDeferred<{
+      isGit: true;
+      repoRoot: string;
+      mainRepoRoot: string | null;
+      currentBranch: string | null;
+      remoteUrl: string | null;
+      isPaseoOwnedWorktree: boolean;
+    }>();
+    const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));
+    const getCheckoutIdentity = vi
       .fn()
-      .mockImplementationOnce(async () => checkoutDeferred.promise)
-      .mockResolvedValue(createCheckoutStatus(REPO_CWD));
+      .mockImplementationOnce(async () => identityDeferred.promise)
+      .mockResolvedValue({
+        isGit: true as const,
+        repoRoot: REPO_CWD,
+        mainRepoRoot: null,
+        currentBranch: "main",
+        remoteUrl: "https://github.com/acme/repo.git",
+        isPaseoOwnedWorktree: false,
+      });
     const service = createService({
       getCheckoutStatus,
+      getCheckoutIdentity,
       now: () => new Date(nowMs),
     });
 
     const first = service.resolveRepoRoot(REPO_CWD);
     const second = service.resolveRepoRoot(join(REPO_CWD, "."));
     await vi.waitFor(() => {
-      expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
+      expect(getCheckoutIdentity).toHaveBeenCalledTimes(1);
     });
     await flushPromises();
-    expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
-    checkoutDeferred.resolve(createCheckoutStatus(REPO_CWD));
+    expect(getCheckoutIdentity).toHaveBeenCalledTimes(1);
+    expect(getCheckoutStatus).not.toHaveBeenCalled();
+    identityDeferred.resolve({
+      isGit: true,
+      repoRoot: REPO_CWD,
+      mainRepoRoot: null,
+      currentBranch: "main",
+      remoteUrl: "https://github.com/acme/repo.git",
+      isPaseoOwnedWorktree: false,
+    });
     await expect(Promise.all([first, second])).resolves.toEqual([REPO_CWD, REPO_CWD]);
 
     nowMs = 1_000;
     await service.resolveRepoRoot(REPO_CWD);
-    expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
+    expect(getCheckoutIdentity).toHaveBeenCalledTimes(1);
 
     await service.resolveRepoRoot(REPO_CWD, { force: true, reason: "test" });
-    expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
+    expect(getCheckoutIdentity).toHaveBeenCalledTimes(2);
+    expect(getCheckoutStatus).not.toHaveBeenCalled();
+
+    // Once a warm snapshot exists, resolveRepoRoot reads from latestSnapshot with zero identity calls.
+    await service.getGitSnapshot(REPO_CWD);
+    nowMs = 60_000;
+    await expect(service.resolveRepoRoot(REPO_CWD)).resolves.toBe(REPO_CWD);
+    expect(getCheckoutIdentity).toHaveBeenCalledTimes(2);
 
     service.dispose();
   });
 
-  test("resolveRepoRemoteUrl reads remote URL through the snapshot cache", async () => {
+  test("resolveRepoRemoteUrl reads remote URL via getCheckoutIdentity and caches cold reads", async () => {
     let nowMs = 0;
-    const getCheckoutStatus = vi.fn(async (cwd: string) =>
-      createCheckoutStatus(cwd, {
-        remoteUrl: "https://github.com/getpaseo/paseo.git",
-      }),
-    );
+    const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));
+    const getCheckoutIdentity = vi.fn(async (cwd: string) => ({
+      isGit: true as const,
+      repoRoot: cwd,
+      mainRepoRoot: null,
+      currentBranch: "main",
+      remoteUrl: "https://github.com/getpaseo/paseo.git",
+      isPaseoOwnedWorktree: false,
+    }));
     const service = createService({
       getCheckoutStatus,
+      getCheckoutIdentity,
       now: () => new Date(nowMs),
     });
 
@@ -2236,22 +2339,26 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
       "https://github.com/getpaseo/paseo.git",
     );
 
-    expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
+    expect(getCheckoutIdentity).toHaveBeenCalledTimes(1);
+    expect(getCheckoutStatus).not.toHaveBeenCalled();
 
     service.dispose();
   });
 
-  test("getProjectSlug derives the slug from the snapshot cache", async () => {
+  test("getProjectSlug derives the slug via getCheckoutIdentity and caches cold reads", async () => {
     let nowMs = 0;
-    const getCheckoutStatus = vi.fn(async (cwd: string) =>
-      createCheckoutStatus(cwd, {
-        currentBranch: "feature/service-metadata",
-        remoteUrl: "https://github.com/getpaseo/paseo.git",
-        repoRoot: REPO_CWD,
-      }),
-    );
+    const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));
+    const getCheckoutIdentity = vi.fn(async () => ({
+      isGit: true as const,
+      repoRoot: REPO_CWD,
+      mainRepoRoot: null,
+      currentBranch: "feature/service-metadata",
+      remoteUrl: "https://github.com/getpaseo/paseo.git",
+      isPaseoOwnedWorktree: false,
+    }));
     const service = createService({
       getCheckoutStatus,
+      getCheckoutIdentity,
       now: () => new Date(nowMs),
     });
 
@@ -2259,7 +2366,8 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
 
     nowMs = 1_000;
     await service.getProjectSlug(join(REPO_CWD, "."));
-    expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
+    expect(getCheckoutIdentity).toHaveBeenCalledTimes(1);
+    expect(getCheckoutStatus).not.toHaveBeenCalled();
 
     service.dispose();
   });
@@ -2443,6 +2551,7 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
       expect(subscribe).toHaveBeenCalledTimes(1);
       expect(subscribe).toHaveBeenCalledWith(repoDir, expect.any(Function), {
         ignore: [join(repoDir, ".git"), ignoredRoot],
+        precision: "exact",
         signal: expect.any(AbortSignal),
       });
 
@@ -2463,7 +2572,7 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
       github,
     });
 
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
     expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
     expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
 
@@ -2489,7 +2598,7 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
       github,
     });
 
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
     expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
 
     service.onWorkspaceStateMayHaveChanged(REPO_CWD);
@@ -2514,5 +2623,94 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
 
     expect(github.invalidate).not.toHaveBeenCalled();
     service.dispose();
+  });
+
+  test("resolveRepoRoot, getProjectSlug, and resolveRepoRemoteUrl never invoke forge CLIs on cold unwatched cwds", async () => {
+    const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+    const getReferenceRepository = vi.fn(async () => "upstream/repo");
+    const github = {
+      ...createGitHubServiceStub(),
+      getReferenceRepository,
+    };
+    const getCheckoutStatus = vi.fn(async (cwd: string) =>
+      createCheckoutStatus(cwd, { remoteUrl: "https://github.com/acme/repo.git" }),
+    );
+    const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) =>
+      createCheckoutFacts(cwd, { remoteUrl: "https://github.com/acme/repo.git" }),
+    );
+    const service = createService({
+      github,
+      getCheckoutStatus,
+      getCheckoutSnapshotFacts,
+      getPullRequestStatus,
+    });
+
+    const repoRoot = await service.resolveRepoRoot(REPO_CWD);
+    const slug = await service.getProjectSlug(REPO_CWD);
+    const remoteUrl = await service.resolveRepoRemoteUrl(REPO_CWD);
+    await flushPromises();
+
+    expect(repoRoot).toBe(REPO_CWD);
+    expect(slug).toBe("repo");
+    expect(remoteUrl).toBe("https://github.com/acme/repo.git");
+    expect(getCheckoutStatus).not.toHaveBeenCalled();
+    expect(getCheckoutSnapshotFacts).not.toHaveBeenCalled();
+    expect(getPullRequestStatus).not.toHaveBeenCalled();
+    expect(getReferenceRepository).not.toHaveBeenCalled();
+
+    await service.dispose();
+  });
+
+  test("getGitSnapshot skips forge CLIs, returns sync-derived forgeWeb on unwatched cwds, and leaves forge unhydrated for later includeForge reads", async () => {
+    let remoteUrl = "https://github.com/acme/repo.git";
+    const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+    const getReferenceRepository = vi.fn(async () => "upstream/repo");
+    const github = {
+      ...createGitHubServiceStub(),
+      getReferenceRepository,
+    };
+    const service = createService({
+      github,
+      getCheckoutStatus: vi.fn(async (cwd: string) => createCheckoutStatus(cwd, { remoteUrl })),
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) =>
+        createCheckoutFacts(cwd, { remoteUrl }),
+      ),
+      getPullRequestStatus,
+    });
+
+    const localSnapshot = await service.getGitSnapshot(REPO_CWD);
+    await flushPromises();
+    expect(localSnapshot.cwd).toBe(REPO_CWD);
+    expect(localSnapshot.git.remoteUrl).toBe("https://github.com/acme/repo.git");
+    expect(localSnapshot.forgeWeb).toEqual({ host: "github.com" });
+    expect("forge" in localSnapshot).toBe(false);
+    expect(getPullRequestStatus).not.toHaveBeenCalled();
+    expect(getReferenceRepository).not.toHaveBeenCalled();
+
+    // Switching remotes on an unwatched cwd updates sync-derived forgeWeb without invoking forge CLIs.
+    remoteUrl = "https://gitlab.com/acme/repo.git";
+    const updatedLocalSnapshot = await service.getGitSnapshot(REPO_CWD, {
+      force: true,
+      reason: "remote-changed",
+    });
+    await flushPromises();
+    expect(updatedLocalSnapshot.forgeWeb).toEqual({ host: "gitlab.com" });
+    expect(getPullRequestStatus).not.toHaveBeenCalled();
+    expect(getReferenceRepository).not.toHaveBeenCalled();
+
+    // A later explicit forge-inclusive read still hydrates forge because latestForgeLoadedAtMs stayed null.
+    remoteUrl = "https://github.com/acme/repo.git";
+    await service.getGitSnapshot(REPO_CWD, { force: true, reason: "remote-restored" });
+    await flushPromises();
+    expect(getPullRequestStatus).not.toHaveBeenCalled();
+    expect(getReferenceRepository).not.toHaveBeenCalled();
+
+    const fullSnapshot = await service.getSnapshot(REPO_CWD, { includeForge: true });
+    await flushPromises();
+    expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
+    expect(getReferenceRepository).toHaveBeenCalledTimes(1);
+    expect(fullSnapshot.forge.pullRequest?.url).toBe("https://github.com/acme/repo/pull/123");
+
+    await service.dispose();
   });
 });

@@ -32,12 +32,13 @@ import { SettingsGroup } from "@/components/settings/headings/settings-group";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import type { PageTitleParent } from "@/components/page-layout";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { SettingsCard, SettingsDetailHeader } from "@/components/settings";
+import { SettingsCard, SettingsDetailHeader, SettingsRow } from "@/components/settings";
 import { settingsStyles } from "@/styles/settings";
 import { useProjects } from "@/hooks/use-projects";
 import type { ProjectEditFormSnapshot } from "@/projects/edit-form";
 import { useProjectIcons } from "@/projects/icons";
 import { createProjectIconTarget } from "@/projects/icon-target";
+import { useRemoveProject } from "@/projects/use-remove-project";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
 import { useToast } from "@/contexts/toast-context";
@@ -100,6 +101,13 @@ export interface ProjectSettingsScreenProps {
   onBackToProjects: () => void;
 }
 
+interface ActiveProjectTarget {
+  key: string;
+  project: ProjectSummary;
+  selectedHost: ProjectHostEntry;
+  client: DaemonClient;
+}
+
 export default function ProjectSettingsScreen({
   serverId,
   projectId,
@@ -122,17 +130,70 @@ export default function ProjectSettingsScreen({
     selectedHost?.isOnline === true &&
     selectedHost.serverId.trim().length > 0 &&
     selectedHost.repoRoot.trim().length > 0;
+  const targetKey = `${serverId}:${projectId}`;
+  const liveTarget = useMemo<ActiveProjectTarget | null>(
+    () =>
+      project && selectedHost && client && canEdit
+        ? { key: targetKey, project, selectedHost, client }
+        : null,
+    [canEdit, client, project, selectedHost, targetKey],
+  );
+  // Snapshot the target only while a removal is active or unwinding so live project-list
+  // updates never flash NoProject before navigation settles, without double-rendering on updates.
+  const [removalHold, setRemovalHold] = useState<{
+    target: ActiveProjectTarget;
+    done: boolean;
+  } | null>(null);
+  const heldTarget = removalHold?.target.key === targetKey ? removalHold : null;
+  const shownTarget = liveTarget ?? heldTarget?.target ?? null;
+  const activeHosts = useMemo(
+    () =>
+      shownTarget
+        ? [
+            {
+              serverId: shownTarget.selectedHost.serverId,
+              projectId: shownTarget.selectedHost.projectId,
+            },
+          ]
+        : [],
+    [shownTarget],
+  );
+  const activeDisplayName = shownTarget?.selectedHost.projectName ?? "";
+  const { isRemoving, removeProject } = useRemoveProject({
+    displayName: activeDisplayName,
+    hosts: activeHosts,
+    targetKey,
+    onRemoved: onBackToProjects,
+  });
+  const handlePressRemove = useCallback(() => {
+    const captured = liveTarget;
+    if (captured) {
+      setRemovalHold({ target: captured, done: false });
+    }
+    void (async () => {
+      const outcome = await removeProject();
+      if (outcome === "canceled" || outcome === "failed") {
+        setRemovalHold((current) => (current?.target.key === captured?.key ? null : current));
+      } else if (outcome === "removed" && captured) {
+        setRemovalHold((current) =>
+          current?.target.key === captured.key ? { target: captured, done: true } : current,
+        );
+      }
+    })();
+  }, [liveTarget, removeProject]);
 
-  if (!project || !selectedHost || !client || !canEdit) {
+  if (!shownTarget) {
     return <NoProject onBackToProjects={onBackToProjects} />;
   }
 
   return (
     <ProjectSettingsBody
-      project={project}
-      selectedHost={selectedHost}
-      client={client}
+      project={shownTarget.project}
+      selectedHost={shownTarget.selectedHost}
+      client={shownTarget.client}
       isHostGone={isHostGone}
+      isRemoving={isRemoving || Boolean(heldTarget?.done)}
+      onRemoveProject={handlePressRemove}
       onBackToProjects={onBackToProjects}
     />
   );
@@ -188,6 +249,8 @@ interface ProjectSettingsBodyProps {
   selectedHost: ProjectHostEntry;
   client: DaemonClient;
   isHostGone: boolean;
+  isRemoving: boolean;
+  onRemoveProject: () => void;
   onBackToProjects: () => void;
 }
 
@@ -196,6 +259,8 @@ function ProjectSettingsBody({
   selectedHost,
   client,
   isHostGone,
+  isRemoving,
+  onRemoveProject,
   onBackToProjects,
 }: ProjectSettingsBodyProps) {
   const { t } = useTranslation();
@@ -320,7 +385,41 @@ function ProjectSettingsBody({
         isHostGone,
         onBackToProjects,
       })}
+
+      {!readQuery.isLoading && !isHostGone ? (
+        <ProjectDangerZone removing={isRemoving} onRemove={onRemoveProject} />
+      ) : null}
     </View>
+  );
+}
+
+function ProjectDangerZone({ removing, onRemove }: { removing: boolean; onRemove: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <SettingsSection
+      title={t("settings.project.dangerZone")}
+      testID="project-settings-danger-zone"
+      flush
+    >
+      <SettingsCard>
+        <SettingsRow
+          label={t("sidebar.project.actions.remove")}
+          hint={t("settings.project.removeHint")}
+        >
+          <Button
+            variant="outline"
+            onPress={onRemove}
+            loading={removing}
+            disabled={removing}
+            testID="project-settings-remove-button"
+          >
+            {removing
+              ? t("sidebar.project.actions.removing")
+              : t("sidebar.project.confirmations.removeConfirm")}
+          </Button>
+        </SettingsRow>
+      </SettingsCard>
+    </SettingsSection>
   );
 }
 
@@ -740,23 +839,20 @@ function ProjectConfigForm({
         trailing={scriptsTrailing}
         testID="scripts-group"
       >
-        <View style={settingsStyles.card} testID="scripts-list">
+        <SettingsCard testID="scripts-list">
           {draft.scripts.length === 0 ? (
-            <View style={settingsStyles.row}>
-              <Text style={styles.emptyScripts}>{t("settings.project.scripts.empty")}</Text>
-            </View>
+            <SettingsRow hint={t("settings.project.scripts.empty")} />
           ) : (
-            draft.scripts.map((script, index) => (
+            draft.scripts.map((script) => (
               <ScriptRow
                 key={script.id}
                 script={script}
-                isFirst={index === 0}
                 onEdit={handleEditScript}
                 onRemove={handleRemoveScript}
               />
             ))
           )}
-        </View>
+        </SettingsCard>
       </SettingsGroup>
 
       <SettingsGroup
@@ -897,24 +993,22 @@ function MetadataPromptSection({ promptKey, value, onChange, flush }: MetadataPr
 
 interface ScriptRowProps {
   script: ProjectScriptDraft;
-  isFirst: boolean;
   onEdit: (script: ProjectScriptDraft) => void;
   onRemove: (script: ProjectScriptDraft) => void;
 }
 
-function ScriptRow({ script, isFirst, onEdit, onRemove }: ScriptRowProps) {
+function ScriptRow({ script, onEdit, onRemove }: ScriptRowProps) {
   const { t } = useTranslation();
   const handleEdit = useCallback(() => onEdit(script), [onEdit, script]);
   const handleRemove = useCallback(() => onRemove(script), [onRemove, script]);
-  const rowStyle = isFirst ? styles.scriptRow : styles.scriptRowWithBorder;
 
   return (
-    <View style={rowStyle} testID={`script-row-${script.id}`}>
+    <View style={styles.scriptRow} testID={`script-row-${script.id}`}>
       <Pressable style={styles.scriptRowMain} onPress={handleEdit}>
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
+        <Text style={styles.scriptTitle} numberOfLines={1}>
           {script.name || t("settings.project.scripts.untitled")}
         </Text>
-        <Text style={settingsStyles.rowHint} numberOfLines={1}>
+        <Text style={styles.scriptHint} numberOfLines={1}>
           {scriptHint(script, t)}
         </Text>
       </Pressable>
@@ -1131,10 +1225,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   errorBlock: {
     marginTop: theme.spacing[2],
-  },
-  emptyScripts: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
+    marginBottom: theme.spacing[6],
   },
   scriptRow: {
     flexDirection: "row",
@@ -1143,19 +1234,18 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[4],
     paddingHorizontal: theme.spacing[4],
   },
-  scriptRowWithBorder: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingVertical: theme.spacing[4],
-    paddingHorizontal: theme.spacing[4],
-    borderTopWidth: 1,
-    borderTopColor: theme.colors.border,
-  },
   scriptRowMain: {
     flex: 1,
     minWidth: 0,
     gap: theme.spacing[1],
+  },
+  scriptTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+  },
+  scriptHint: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
   scriptKebab: {
     padding: theme.spacing[1],
@@ -1165,6 +1255,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   footer: {
     marginTop: theme.spacing[4],
+    marginBottom: theme.spacing[8],
     flexDirection: "row",
     justifyContent: "flex-end",
   },

@@ -195,7 +195,7 @@ Legacy fields `log.level` and `log.format` are still supported and map to the ne
 
 ## Password authentication
 
-You can require a password to connect to the daemon. When set, all HTTP and WebSocket clients must authenticate. Only the `/api/health` liveness endpoint is exempt, so that process supervisors and load balancers can probe without credentials.
+A daemon password protects network access, including browser sessions and explicit targets such as `--host localhost:6767`. Health checks at `/api/health` remain public. The local CLI and Desktop connect through a private socket or named pipe and need no password.
 
 The easiest way to set a password is with the CLI:
 
@@ -238,7 +238,7 @@ The CLI picks up a password from, in order:
 2. The `PASEO_PASSWORD` environment variable, used as a fallback when the host carries no embedded password (works for `localhost:6767`, bare `host:port`, or `tcp://` hosts without a `password=` query):
 
    ```bash
-   PASEO_PASSWORD=my-secret paseo ls
+   PASEO_PASSWORD=my-secret paseo --host localhost:6767 ls
    PASEO_PASSWORD=my-secret paseo --host 192.168.1.10:6767 ls
    ```
 

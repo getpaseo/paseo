@@ -14,7 +14,7 @@ const ChangeRequestLookupTargetSchema = z.object({
   localBranchName: z.string().min(1).optional(),
 });
 
-const UntrustedWorktreeSourceSchema = z.object({
+export const UntrustedWorktreeSourceSchema = z.object({
   kind: z.literal("change_request"),
   forge: z.string().min(1),
   number: z.number().int().positive(),
@@ -190,6 +190,19 @@ export async function getGitCommonDirForWorktreeRoot(worktreeRoot: string): Prom
     return commonDir ? resolve(gitDir, commonDir) : gitDir;
   } catch {
     return gitDir;
+  }
+}
+
+/**
+ * A main checkout's `.git` (a directory, or a file for a separate Git directory) leads straight to
+ * the common directory. A linked worktree's leads to `<common dir>/worktrees/<name>`.
+ */
+export async function isMainCheckoutRoot(worktreeRoot: string): Promise<boolean> {
+  try {
+    const gitDir = await getGitDirForWorktreeRoot(worktreeRoot);
+    return gitDir === (await getGitCommonDirForWorktreeRoot(worktreeRoot));
+  } catch {
+    return false;
   }
 }
 

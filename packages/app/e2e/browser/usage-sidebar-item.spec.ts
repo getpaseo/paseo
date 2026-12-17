@@ -14,6 +14,7 @@ import {
   openCompactSettings,
   openSettingsHostSection,
 } from "../support/helpers/settings";
+import { openPhoneMoreSheet } from "../support/helpers/phone-sidebar";
 import {
   expectFooterItemSetting,
   expectFooterSeparator,
@@ -21,7 +22,10 @@ import {
   openSidebarNavSettings,
   setFooterItemVisible,
 } from "../support/helpers/sidebar-nav-settings";
-import { installUsageReportsFixture } from "../support/helpers/usage-reports";
+import {
+  installUsageReportsFixture,
+  type UsageReportsFixture,
+} from "../support/helpers/usage-reports";
 import {
   claudeAndCodexReports,
   closeUsage,
@@ -35,15 +39,14 @@ import {
   liftPressOpensUsage,
   openUsageFromEntryRow,
   pressUsageItem,
-  tapUsageItemOnceReachable,
   recordUsageItemFramesFromLoad,
   seedUsagePins,
   expectSummaryInSidebar,
   expectUnpinnableRows,
   openCompactSidebar,
   openUsageFromIcon,
+  openUsageFromPhoneMore,
   openUsageFromItem,
-  openUsageFromItemWithPressFeedback,
   pinRow,
   scrollUsageToWindow,
   setSummaryInSidebar,
@@ -63,7 +66,7 @@ import { seedDockedSidebarWidth } from "../support/helpers/sidebar-footer-overfl
 import { seedSidebarFooterPreferences } from "../support/helpers/sidebar-nav-settings";
 import { waitForSettledPosition } from "../support/helpers/sheet-layout";
 import { createTempGitRepo } from "../support/helpers/workspace";
-import { buildOpenProjectRoute } from "@/utils/host-routes";
+import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 
 const WIDE = { width: 1440, height: 900 };
 const COMPACT = { width: 390, height: 844 };
@@ -103,6 +106,33 @@ async function setPageVisibility(page: Page, visibility: DocumentVisibilityState
   }, visibility);
 }
 
+/**
+ * Flush React effects and settle in-flight daemon RPCs/pings before jumping the fake clock so
+ * `page.clock.fastForward()` cannot time out a pending request (such as archive sync's
+ * `subscription.release.request` on visibility change) and trigger a WebSocket reconnect.
+ */
+async function fastForwardUsageClock(
+  page: Page,
+  usage: UsageReportsFixture,
+  ms: number,
+): Promise<void> {
+  const flushMacrotask = () =>
+    page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const channel = new MessageChannel();
+          channel.port1.addEventListener("message", () => resolve(), { once: true });
+          channel.port1.start();
+          channel.port2.postMessage(undefined);
+        }),
+    );
+  await flushMacrotask();
+  await flushMacrotask();
+  await usage.waitForSettledTransport();
+  await flushMacrotask();
+  await page.clock.fastForward(ms);
+}
+
 test.describe("Usage item", () => {
   test("visible summary refreshes every five minutes without opening Usage", async ({ page }) => {
     let usedPct = 31;
@@ -131,7 +161,7 @@ test.describe("Usage item", () => {
     const requestsBeforeRefresh = usage.listRequests();
 
     usedPct = 42;
-    await page.clock.fastForward(5 * 60_000);
+    await fastForwardUsageClock(page, usage, 5 * 60_000);
     await qaScreenshot(page, "usage-auto-refresh-after-interval", { kind: "footer" });
     await expectPinnedUsage(page, ["42% 5h"]);
     await expect(usageModal(page)).toHaveCount(0);
@@ -144,11 +174,11 @@ test.describe("Usage item", () => {
     await setPageVisibility(page, "hidden");
     const requestsBeforeBackgrounding = usage.listRequests();
     usedPct = 47;
-    await page.clock.fastForward(5 * 60_000);
+    await fastForwardUsageClock(page, usage, 5 * 60_000);
     expect(usage.listRequests()).toEqual(requestsBeforeBackgrounding);
     await expectPinnedUsage(page, ["42% 5h"]);
     await setPageVisibility(page, "visible");
-    await page.clock.fastForward(5 * 60_000);
+    await fastForwardUsageClock(page, usage, 5 * 60_000);
     await expectPinnedUsage(page, ["47% 5h"]);
     expect(usage.listRequests()).toEqual([
       ...requestsBeforeBackgrounding,
@@ -158,14 +188,14 @@ test.describe("Usage item", () => {
     await page.setViewportSize(COMPACT);
     await expect(usageItem(page)).toHaveCount(0);
     const requestsBeforeHiding = usage.listRequests();
-    await page.clock.fastForward(5 * 60_000);
+    await fastForwardUsageClock(page, usage, 5 * 60_000);
     expect(usage.listRequests()).toEqual(requestsBeforeHiding);
 
     await openCompactSidebar(page);
-    await expectPinnedUsage(page, ["47% 5h"]);
     await expect(page.getByTestId("agent-list-backdrop")).toBeVisible();
+    await expectPinnedUsage(page, ["47% 5h"]);
     usedPct = 53;
-    await page.clock.fastForward(5 * 60_000);
+    await fastForwardUsageClock(page, usage, 5 * 60_000);
     await expectPinnedUsage(page, ["53% 5h"]);
     await expect(usageModal(page)).toHaveCount(0);
 
@@ -175,7 +205,7 @@ test.describe("Usage item", () => {
     await leaveSettings(page);
     await expectNoUsageItem(page);
     const requestsBeforeDisabling = usage.listRequests();
-    await page.clock.fastForward(5 * 60_000);
+    await fastForwardUsageClock(page, usage, 5 * 60_000);
     expect(usage.listRequests()).toEqual(requestsBeforeDisabling);
   });
 
@@ -187,48 +217,61 @@ test.describe("Usage item", () => {
     await page.setViewportSize(COMPACT);
     await seedSidebarFooterPreferences(page, [{ key: "usage", visible: true }]);
     await gotoAppShell(page);
-    await openCompactSettings(page, buildOpenProjectRoute());
+    await openCompactSettings(page, buildNewWorkspaceRoute({ serverId: getServerId() }));
     await openSettingsHostSection(page, getServerId(), "usage");
     await expect(page.getByTestId("usage-card").getByText("31% used")).toBeVisible();
     await expect(usageItem(page)).toHaveCount(0);
     const requestsBeforeWaiting = usage.listRequests();
 
-    await page.clock.fastForward(5 * 60_000);
+    await fastForwardUsageClock(page, usage, 5 * 60_000);
     expect(usage.listRequests()).toEqual(requestsBeforeWaiting);
     await expect(page.getByTestId("usage-card").getByText("31% used")).toBeVisible();
   });
 
-  test("both compact footer entry points open Usage as a sheet", async ({ page }) => {
+  test("phone Usage lives in More when summary is off, and in the sidebar without duplication when on", async ({
+    page,
+  }) => {
     await page.setViewportSize(COMPACT);
     await installUsageReportsFixture(page, { lists: [() => claudeAndCodexReports()] });
     await seedSidebarFooterPreferences(page, [{ key: "usage", visible: false }]);
     await gotoAppShell(page);
     await openCompactSidebar(page);
     const startingUrl = page.url();
-    await expectNoUsageItem(page);
 
-    await test.step("the icon opens a sheet without leaving the current screen", async () => {
-      await openUsageFromIcon(page);
+    await test.step("with summary off, More's Usage row opens a sheet without leaving the current screen", async () => {
+      await openUsageFromPhoneMore(page);
       await expect(usageModal(page).getByText("Claude", { exact: true })).toBeVisible();
       await expect(page).toHaveURL(startingUrl);
       await qaScreenshot(page, "compact-usage-icon-sheet");
       await setSummaryInSidebar(page, true);
-      await expectPinnedUsage(page, ["31% 5h", "54% wk", "7% 5h", "12% wk"]);
       await closeUsageFromBackdrop(page);
     });
 
-    await test.step("the summary opens the same sheet", async () => {
-      await openUsageFromItemWithPressFeedback(page);
+    await test.step("with summary enabled, the sidebar strip shows live numbers and More omits Usage", async () => {
+      await expectPinnedUsage(page, ["31% 5h", "54% wk", "7% 5h", "12% wk"]);
+      await openPhoneMoreSheet(page);
+      await expect(
+        page.getByTestId("sidebar-more-sheet-content").getByTestId("sidebar-usage"),
+      ).toHaveCount(0);
+      await expect(
+        page.getByTestId("sidebar-more-sheet-content").getByTestId("sidebar-usage-icon"),
+      ).toHaveCount(0);
+      await page
+        .getByRole("button", { name: "Bottom sheet backdrop" })
+        .first()
+        .click({ position: { x: 12, y: 12 } });
+      await openUsageFromItem(page);
       await expect(usageModal(page).getByText("Codex", { exact: true })).toBeVisible();
       await expect(page).toHaveURL(startingUrl);
       await qaScreenshot(page, "compact-usage-summary-sheet");
       await closeUsageFromBackdrop(page);
     });
 
-    await test.step("a tap while the sidebar slides open opens the sheet and keeps it", async () => {
+    await test.step("reopening the sidebar after closing Usage keeps the live summary", async () => {
       await closeCompactSidebar(page);
       await openCompactSidebar(page);
-      await tapUsageItemOnceReachable(page);
+      await expectPinnedUsage(page, ["31% 5h", "54% wk", "7% 5h", "12% wk"]);
+      await openUsageFromItem(page);
       await expect(usageModal(page)).toBeVisible();
     });
   });
@@ -277,7 +320,12 @@ test.describe("Usage item", () => {
 
   const layouts = {
     desktop: { viewport: WIDE, showSidebar: async (_page: Page) => {} },
-    compact: { viewport: COMPACT, showSidebar: openCompactSidebar },
+    compact: {
+      viewport: COMPACT,
+      showSidebar: async (page: Page) => {
+        await openCompactSidebar(page);
+      },
+    },
   };
   for (const [size, { viewport, showSidebar }] of Object.entries(layouts)) {
     test(`long usage reports scroll between their first and last windows on ${size}`, async ({
@@ -325,8 +373,7 @@ test.describe("Usage item", () => {
       await expectFooterItemSetting(page, "usage", true);
       await qaScreenshot(page, "desktop-settings-sidebar-footer");
       await page.setViewportSize(COMPACT);
-      await expectFooterItemSetting(page, "usage", true);
-      await qaScreenshot(page, "compact-settings-sidebar-footer");
+      await expect(page.getByTestId("sidebar-nav-section-listTop")).toHaveCount(0);
       await gotoAppShell(page);
       await openCompactSidebar(page);
       await expectPinnedUsage(page, ["31% 5h", "54% wk", "7% 5h", "12% wk"]);
@@ -520,6 +567,39 @@ test("the Usage item holds its place from the first frame while reports load", a
   });
 });
 
+test("on a phone the sidebar Usage strip shows loading, then transitions to the summary with 0px shift", async ({
+  page,
+}) => {
+  const reports = heldReports(claudeAndCodexReports());
+  await installUsageReportsFixture(page, { lists: [() => reports.response] });
+  await page.setViewportSize(COMPACT);
+  await gotoAppShell(page);
+  await openCompactSidebar(page);
+
+  const workspacesHeader = page
+    .locator('[data-testid="sidebar-workspaces-section-header"]:visible')
+    .first();
+  const loadingHeaderTop = (await workspacesHeader.boundingBox())!.y;
+
+  await test.step("while reports load, the strip shows the loading placeholder", async () => {
+    await expectUsageItemLoading(page);
+  });
+
+  await test.step("once every report is in, the summary replaces it without shifting Workspaces", async () => {
+    reports.release();
+    await expectPinnedUsage(page, [/^31%/, /^54%/, /^7%/, /^12%/]);
+    await expect(usageItem(page)).not.toHaveAttribute("aria-busy", "true");
+    await expect(usageItem(page).getByTestId("sidebar-usage-skeleton")).toHaveCount(0);
+    const loadedHeaderTop = (await workspacesHeader.boundingBox())!.y;
+    expect(loadedHeaderTop).toBe(loadingHeaderTop);
+  });
+
+  await test.step("the summary opens Usage as a sheet", async () => {
+    await usageItem(page).click();
+    await expect(usageModal(page)).toBeVisible();
+  });
+});
+
 test("a summary that wrapped onto two lines holds both while it loads again", async ({ page }) => {
   const reports = reportsInTwoParts(usageReportsWithBalances());
   const noData = heldReports([]);
@@ -553,8 +633,9 @@ test("a summary that wrapped onto two lines holds both while it loads again", as
   await page.reload();
   await expectUsageItemLoading(page);
   await qaScreenshot(page, "usage-item-loading-two-lines", { kind: "footer" });
+  // The first source alone is not the summary: the item keeps loading until the list is complete.
   reports.releaseFirst();
-  await expectPinnedUsage(page, [/^31%/, /^54%/, /^\$14\/\$50/]);
+  await expectUsageItemLoading(page);
   reports.releaseRest();
   await expectPinnedUsage(page, twoLines);
   await expectUsageItemHeldItsPlace(page, "summary");
@@ -969,7 +1050,7 @@ test("a pushed report for one source does not postpone the five-minute poll of o
   const initialRequests = usage.listRequests();
 
   // Push a Claude update 2 minutes into the 5-minute poll window.
-  await page.clock.fastForward(2 * 60_000);
+  await fastForwardUsageClock(page, usage, 2 * 60_000);
   const pushedAt = "2026-11-28T10:02:00.000Z";
   usage.pushReportUpdate({
     ...claude!,
@@ -988,7 +1069,7 @@ test("a pushed report for one source does not postpone the five-minute poll of o
   // Only 3 minutes later (t = 5m from initial fetch), the scheduled poll still runs for Codex.
   codexUsedPct = 19;
   listFetchedAt = "2026-11-28T10:05:00.000Z";
-  await page.clock.fastForward(3 * 60_000);
+  await fastForwardUsageClock(page, usage, 3 * 60_000);
   await expectPinnedUsage(page, ["31% 5h", "19% 5h"]);
   expect(usage.listRequests()).toHaveLength(initialRequests.length + 1);
 });
@@ -1027,28 +1108,29 @@ test("hiding and showing the sidebar preserves the five-minute poll schedule and
 
   // Hide and reopen the sidebar within the stale window: no extra fetch starts on remount,
   // and the original 5-minute poll slot fires on time rather than restarting from zero.
-  await page.clock.fastForward(20_000);
+  await fastForwardUsageClock(page, usage, 20_000);
   await page.setViewportSize(COMPACT);
   await expect(usageItem(page)).toHaveCount(0);
-  await page.clock.fastForward(15_000);
+  await fastForwardUsageClock(page, usage, 15_000);
   await openCompactSidebar(page);
+  await openPhoneMoreSheet(page);
   await expectPinnedUsage(page, ["31% 5h"]);
   expect(usage.listRequests()).toEqual(initialRequests);
 
   usedPct = 44;
-  await page.clock.fastForward(4 * 60_000 + 25_000);
+  await fastForwardUsageClock(page, usage, 4 * 60_000 + 25_000);
   await expectPinnedUsage(page, ["44% 5h"]);
   expect(usage.listRequests()).toHaveLength(initialRequests.length + 1);
 
   // When a report enters error state, the app retries after 1 minute instead of waiting 5 minutes.
   mode = "error";
-  await page.clock.fastForward(5 * 60_000);
+  await fastForwardUsageClock(page, usage, 5 * 60_000);
   const requestsAfterError = usage.listRequests();
   expect(requestsAfterError).toHaveLength(initialRequests.length + 2);
 
   mode = "ok";
   usedPct = 58;
-  await page.clock.fastForward(60_000);
+  await fastForwardUsageClock(page, usage, 60_000);
   await expectPinnedUsage(page, ["58% 5h"]);
   expect(usage.listRequests()).toHaveLength(requestsAfterError.length + 1);
 });

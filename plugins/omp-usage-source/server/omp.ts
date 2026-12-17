@@ -102,7 +102,7 @@ export interface RunOmpUsageOptions {
 }
 
 const UNSUPPORTED_USAGE_PATTERN =
-  /nonexistent flag|unknown (?:command|flag|option)|unexpected argument|unrecognized (?:option|flag)|no such command|command .* not found|did you mean/i;
+  /nonexistent flag|unknown (?:command|flag|option)|unexpected argument|unrecognized (?:option|flag)|no such command|command .* not found|is not recognized as an internal or external command|is not recognized as the name of a cmdlet|did you mean/i;
 
 const HELP_OUTPUT_PATTERN = /^\s*(?:USAGE|Usage:|Commands:|FLAGS)\b/m;
 
