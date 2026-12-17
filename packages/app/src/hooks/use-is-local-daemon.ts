@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { getDesktopDaemonStatus, shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 
 const DESKTOP_DAEMON_SERVER_ID_QUERY_KEY = ["desktop-daemon-server-id"] as const;
@@ -15,13 +15,12 @@ async function loadDesktopDaemonServerId(): Promise<DesktopDaemonServerIdResult>
   };
 }
 
-function useLocalDaemonServerIdQuery() {
-  const isDesktopApp = shouldUseDesktopDaemon();
-
-  return useQuery({
+/** Shared by the hooks below and by non-React readers that observe the same cached query. */
+export function localDaemonServerIdQueryOptions() {
+  return queryOptions({
     queryKey: DESKTOP_DAEMON_SERVER_ID_QUERY_KEY,
     queryFn: loadDesktopDaemonServerId,
-    enabled: isDesktopApp,
+    enabled: shouldUseDesktopDaemon(),
     staleTime: Infinity,
     gcTime: Infinity,
     refetchInterval: (activeQuery) => (activeQuery.state.data?.serverId ? false : 1000),
@@ -30,6 +29,10 @@ function useLocalDaemonServerIdQuery() {
     refetchOnWindowFocus: false,
     retry: false,
   });
+}
+
+function useLocalDaemonServerIdQuery() {
+  return useQuery(localDaemonServerIdQueryOptions());
 }
 
 export function useLocalDaemonServerId(): string | null {
@@ -48,20 +51,25 @@ export type LocalDaemonServerIdState =
   | { status: "error" }
   | { status: "resolved"; serverId: string | null };
 
-export function useLocalDaemonServerIdState(): LocalDaemonServerIdState {
-  const isDesktopApp = shouldUseDesktopDaemon();
-  const query = useLocalDaemonServerIdQuery();
-
-  if (!isDesktopApp) {
+export function toLocalDaemonServerIdState(query: {
+  isError: boolean;
+  isSuccess: boolean;
+  data?: DesktopDaemonServerIdResult;
+}): LocalDaemonServerIdState {
+  if (!shouldUseDesktopDaemon()) {
     return { status: "resolved", serverId: null };
   }
   if (query.isError) {
     return { status: "error" };
   }
-  if (query.isSuccess) {
+  if (query.isSuccess && query.data) {
     return { status: "resolved", serverId: query.data.serverId };
   }
   return { status: "loading" };
+}
+
+export function useLocalDaemonServerIdState(): LocalDaemonServerIdState {
+  return toLocalDaemonServerIdState(useLocalDaemonServerIdQuery());
 }
 
 export function useIsLocalDaemon(serverId: string): boolean {
