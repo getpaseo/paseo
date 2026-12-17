@@ -14,7 +14,8 @@ const inputsSchema = z
   )
   .optional();
 
-const singleRunSchema = z.object({
+// Shared by `single_run`, `workflow_v2`, and forward-compatible trigger documents.
+const workflowDocumentSchema = z.object({
   on: z.record(z.string(), z.unknown()),
   inputs: inputsSchema,
 });
@@ -65,6 +66,6 @@ function readDocument(
     const { on, inputs } = legacyMultistepSchema.parse(document).legacy_multistep.trigger;
     return { manual: on === "manual.run", inputs };
   }
-  const { on, inputs } = singleRunSchema.parse(document);
+  const { on, inputs } = workflowDocumentSchema.parse(document);
   return { manual: Object.hasOwn(on, "manual.run"), inputs };
 }
