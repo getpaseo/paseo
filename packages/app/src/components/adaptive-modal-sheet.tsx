@@ -740,7 +740,7 @@ const MAX_LIFTABLE_SNAP_PERCENT = 50;
 // status bar, so they keep `extend`.
 export function getCompactSheetKeyboardBehavior(
   snapPoints: readonly string[],
-  platform: string = Platform.OS,
+  platform: typeof Platform.OS = Platform.OS,
 ) {
   if (platform !== "android" || snapPoints.length !== 1) return "extend";
   const percent = /^(\d+(?:\.\d+)?)%$/.exec(snapPoints[0]);
