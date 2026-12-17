@@ -1,5 +1,7 @@
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render } from "@testing-library/react";
+import { router } from "expo-router";
 import React from "react";
 import { Text, View } from "react-native";
 import {
@@ -20,6 +22,7 @@ import {
   expectConsumesBottomInsetOnce,
   expectPreservesZeroBottomInset,
 } from "@/test/safe-area-inset";
+import { getPreferredPluginContributionHost, pluginScreensHostKey } from "./contribution-host";
 import { pluginExecutionApprovals } from "./execution-approval";
 import { pluginRegistry } from "./registry";
 import { PluginSurfaceScreenView } from "./surface-screen";
@@ -33,7 +36,7 @@ const PLUGIN_ID = "screen-safe-area-plugin";
 const FILL_STYLE = { flex: 1, minHeight: 0 };
 const BAR_STYLE = { padding: 12 };
 const IDENTITY = { kind: "surface" as const, id: "main" };
-const SCREEN_PARAMS = {};
+const SCREEN_PARAMS = { item: "a/b" };
 const INSETS_48: EdgeInsets = { top: 24, right: 0, bottom: 48, left: 0 };
 const INSETS_34: EdgeInsets = { top: 47, right: 0, bottom: 34, left: 0 };
 const INSETS_0: EdgeInsets = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -79,12 +82,12 @@ function createFakeClient() {
   return client;
 }
 
-function installScreenPlugin() {
+function installScreenPlugin(serverId = SERVER_ID) {
   const client = createFakeClient();
-  setHostRuntimeClient(SERVER_ID, client);
-  pluginExecutionApprovals.setDecision(SERVER_ID, PLUGIN_ID, "approved");
+  setHostRuntimeClient(serverId, client);
+  pluginExecutionApprovals.setDecision(serverId, PLUGIN_ID, "approved");
   pluginRegistry.installCatalog(
-    SERVER_ID,
+    serverId,
     [
       {
         id: PLUGIN_ID,
@@ -105,7 +108,9 @@ function installScreenPlugin() {
     ],
     { client, audio: { play: async () => 0 } },
   );
-  const plugin = pluginRegistry.getSnapshot().find((p) => p.id === PLUGIN_ID);
+  const plugin = pluginRegistry
+    .getSnapshot()
+    .find((p) => p.id === PLUGIN_ID && p.serverId === serverId);
   if (!plugin) throw new Error("Failed to install screen plugin");
   plugin.surfaces[0] = {
     ...plugin.surfaces[0]!,
@@ -123,6 +128,7 @@ function installScreenPlugin() {
       );
     },
   };
+  return plugin;
 }
 
 const SCREEN_PROBE = {
@@ -142,7 +148,7 @@ const SCREEN_PROBE = {
   descendantTestID: "screen-descendant-insets",
 };
 
-describe("PluginSurfaceScreen bottom safe-area inset (browser)", () => {
+describe("PluginSurfaceScreen (browser)", () => {
   beforeEach(async () => {
     useSessionStore.setState((state) => ({ ...state, sessions: {} }));
     seedSessionHosts([SERVER_ID]);
@@ -156,6 +162,59 @@ describe("PluginSurfaceScreen bottom safe-area inset (browser)", () => {
     pluginRegistry.removeHost(SERVER_ID);
     pluginExecutionApprovals.clearHost(SERVER_ID);
     seedSessionHosts([]);
+  });
+
+  it("selects only hosts offering the screen and keeps its params", () => {
+    const target = "other-screen-host";
+    // seedSessionHosts syncs controllers without populating the picker's host list.
+    const store = getHostRuntimeStore();
+    const sync = vi.spyOn(store, "syncHosts");
+    seedSessionHosts([SERVER_ID, target, "without-plugin"]);
+    const [hosts] = sync.mock.calls[0]!;
+    sync.mockRestore();
+    const hostList = vi.spyOn(store, "getHosts").mockReturnValue(hosts);
+    const replace = vi.spyOn(router, "replace").mockImplementation(() => {});
+    let view: ReturnType<typeof render> | undefined;
+    try {
+      installScreenPlugin(target);
+      const plugin = installScreenPlugin();
+      let select: ((serverId: string) => void) | undefined;
+      plugin.surfaces[0]!.Component = ({ selectHost }) => {
+        select = selectHost;
+        return null;
+      };
+      view = render(
+        <CoreRegistriesProvider>
+          <QueryClientProvider client={new QueryClient()}>
+            <SafeAreaInsetsContext.Provider value={INSETS_0}>
+              <PluginSurfaceScreenView
+                serverId={SERVER_ID}
+                pluginId={PLUGIN_ID}
+                identity={IDENTITY}
+                params={SCREEN_PARAMS}
+                focused
+                onClose={noop}
+              />
+            </SafeAreaInsetsContext.Provider>
+          </QueryClientProvider>
+        </CoreRegistriesProvider>,
+      );
+      if (!select) throw new Error("Missing selectHost");
+      select(SERVER_ID);
+      expect(() => select!("without-plugin")).toThrow("Host is unavailable");
+      expect(replace).not.toHaveBeenCalled();
+      select(target);
+      expect(replace).toHaveBeenCalledExactlyOnceWith(
+        `/h/${target}/plugin/${PLUGIN_ID}/surface/main?param.item=a%2Fb`,
+      );
+      expect(getPreferredPluginContributionHost(pluginScreensHostKey(PLUGIN_ID))).toBe(target);
+    } finally {
+      replace.mockRestore();
+      view?.unmount();
+      hostList.mockRestore();
+      pluginRegistry.removeHost(target);
+      pluginExecutionApprovals.clearHost(target);
+    }
   });
 
   it.each([

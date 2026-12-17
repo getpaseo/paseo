@@ -2443,6 +2443,12 @@ display text. The function runs again when params or language change. Invalid or
 titles are rejected. A title function that throws or resolves to an empty string shows the screen
 ID instead; the screen still renders.
 
+Use `selectHost?.(serverId)` to switch hosts just like the screen's host picker. Paseo remembers
+the choice and replaces the current route, keeping the screen ID and params. The destination
+screen mounts fresh, so local state such as scroll position can reset. Selecting the current
+host does nothing. A host that doesn't offer this screen throws an error. Older apps omit
+`selectHost`.
+
 `openScreen({ screenId, params })` opens a screen with params, such as the bot a bot screen shows.
 Params live in the screen's URL query, so a reload, back and forward, and a link to the screen keep
 them. Any string key works; values must be strings, and anything else throws. Opening the same
