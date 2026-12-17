@@ -1,6 +1,6 @@
 import { act, useLayoutEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { cdp, userEvent } from "vitest/browser";
+import { userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   PromptEditor,
@@ -11,6 +11,10 @@ import {
 import {
   APPEARANCE,
   cleanUpMountedEditors,
+  commitComposition,
+  composeText,
+  pressEnterWhileComposing,
+  releaseEnter,
   focusEditor,
   heightOf,
   ignore,
@@ -398,24 +402,15 @@ describe("PromptEditor IME composition", () => {
   it("holds callbacks until the composition commits", async () => {
     const mounted = mountEditor();
     await focusEditor(mounted);
-    const session = cdp();
 
-    await session.send("Input.imeSetComposition", {
-      text: "にほ",
-      selectionStart: 2,
-      selectionEnd: 2,
-    });
+    await composeText("にほ");
     await expect.poll(() => shownText(mounted.editor())).toBe("にほ");
     expect(mounted.recorded.changes).toEqual([]);
 
-    await session.send("Input.imeSetComposition", {
-      text: "日本",
-      selectionStart: 2,
-      selectionEnd: 2,
-    });
+    await composeText("日本");
     expect(mounted.recorded.changes).toEqual([]);
 
-    await session.send("Input.insertText", { text: "日本" });
+    await commitComposition("日本");
     await expect.poll(() => mounted.recorded.changes).toEqual(["日本"]);
     expect(mounted.handle().getSnapshot()).toEqual({
       text: "日本",
@@ -426,28 +421,12 @@ describe("PromptEditor IME composition", () => {
   it("never offers a composing key to the caller", async () => {
     const mounted = mountEditor({ reserveEnter: true });
     await focusEditor(mounted);
-    const session = cdp();
 
-    await session.send("Input.imeSetComposition", {
-      text: "か",
-      selectionStart: 1,
-      selectionEnd: 1,
-    });
+    await composeText("か");
     const keysBefore = mounted.recorded.keys.length;
-    await session.send("Input.dispatchKeyEvent", {
-      type: "rawKeyDown",
-      key: "Process",
-      code: "Enter",
-      windowsVirtualKeyCode: 229,
-      nativeVirtualKeyCode: 229,
-    });
-    await session.send("Input.insertText", { text: "か" });
-    await session.send("Input.dispatchKeyEvent", {
-      type: "keyUp",
-      key: "Enter",
-      code: "Enter",
-      windowsVirtualKeyCode: 13,
-    });
+    await pressEnterWhileComposing();
+    await commitComposition("か");
+    await releaseEnter();
 
     await expect.poll(() => mounted.recorded.changes).toEqual(["か"]);
     expect(mounted.recorded.keys.slice(keysBefore)).toEqual([]);

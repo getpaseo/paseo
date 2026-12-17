@@ -1,8 +1,11 @@
 import { act } from "react";
-import { cdp, userEvent } from "vitest/browser";
+import { userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   cleanUpMountedEditors,
+  commitComposition,
+  composeText,
+  pressEnterWhileComposing,
   focusEditor,
   waitForFrames,
   LINE_HEIGHT,
@@ -33,13 +36,8 @@ function clipboardEvent(element: HTMLElement, type: "copy" | "cut") {
 }
 
 async function composeAndCommit(text: string) {
-  const session = cdp();
-  await session.send("Input.imeSetComposition", {
-    text,
-    selectionStart: text.length,
-    selectionEnd: text.length,
-  });
-  await session.send("Input.insertText", { text });
+  await composeText(text);
+  await commitComposition(text);
 }
 
 async function expectText(mounted: MountedEditor, text: string) {
@@ -143,21 +141,10 @@ describe("PromptEditor IME composition on the web", () => {
   it("offers Enter to the caller only after the composition commits", async () => {
     const mounted = mountEditor({ reserveEnter: true });
     await focusEditor(mounted);
-    const session = cdp();
 
-    await session.send("Input.imeSetComposition", {
-      text: "に",
-      selectionStart: 1,
-      selectionEnd: 1,
-    });
-    await session.send("Input.dispatchKeyEvent", {
-      type: "rawKeyDown",
-      key: "Process",
-      code: "Enter",
-      windowsVirtualKeyCode: 229,
-      nativeVirtualKeyCode: 229,
-    });
-    await session.send("Input.insertText", { text: "に" });
+    await composeText("に");
+    await pressEnterWhileComposing();
+    await commitComposition("に");
     await expectText(mounted, "に");
     expect(mounted.recorded.keys.map((key) => key.key)).toEqual([]);
 
@@ -171,17 +158,12 @@ describe("PromptEditor IME composition on the web", () => {
   it("holds a programmatic change until the composition commits", async () => {
     const mounted = mountEditor();
     await focusEditor(mounted);
-    const session = cdp();
-    await session.send("Input.imeSetComposition", {
-      text: "か",
-      selectionStart: 1,
-      selectionEnd: 1,
-    });
+    await composeText("か");
     await expect.poll(() => shownText(mounted.editor())).toBe("か");
 
     mounted.handle().replaceText("replaced");
     expect(shownText(mounted.editor())).toBe("か");
-    await session.send("Input.insertText", { text: "か" });
+    await commitComposition("か");
 
     await expectText(mounted, "replaced");
     // The caller already holds the replacement, so the composed text it replaced is never reported.
@@ -191,16 +173,11 @@ describe("PromptEditor IME composition on the web", () => {
   it("reports the composed text when only a selection waited for the commit", async () => {
     const mounted = mountEditor();
     await focusEditor(mounted);
-    const session = cdp();
-    await session.send("Input.imeSetComposition", {
-      text: "か",
-      selectionStart: 1,
-      selectionEnd: 1,
-    });
+    await composeText("か");
     await expect.poll(() => shownText(mounted.editor())).toBe("か");
 
     mounted.handle().setSelection({ start: 0, end: 0 });
-    await session.send("Input.insertText", { text: "か" });
+    await commitComposition("か");
 
     await expect.poll(() => mounted.recorded.changes).toEqual(["か"]);
     expect(mounted.handle().getSnapshot().selection).toEqual({ start: 0, end: 0 });

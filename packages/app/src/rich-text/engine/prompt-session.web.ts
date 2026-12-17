@@ -185,7 +185,10 @@ export class PromptSession {
       focus: () => this.view?.focus(),
       blur: () => this.view?.dom.blur(),
       isFocused: () => this.view?.hasFocus() ?? false,
-      getText: () => (this.view ? this.textOf(this.view.state.doc) : this.reported.text),
+      getText: () => {
+        if (!this.view) return this.reported.text;
+        return this.textOf(this.view.state.doc);
+      },
       getSnapshot: () => (this.view ? this.snapshot(this.view.state) : this.reported),
       replaceText: (text, selection) =>
         this.whenNotComposing(REPLACES_TEXT, (view) =>
@@ -445,7 +448,8 @@ export class PromptSession {
     }
     const paste = readPaste(event.clipboardData);
     const { onPaste } = this.props;
-    const inserted = onPaste ? onPaste(paste) : paste.text;
+    let inserted: string | null = paste.text;
+    if (onPaste) inserted = onPaste(paste);
     event.preventDefault();
     if (!inserted) return true;
     const { state } = view;

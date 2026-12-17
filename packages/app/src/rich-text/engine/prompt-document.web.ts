@@ -77,7 +77,8 @@ export function positionOf(doc: Node, offset: number): number {
 export function promptSelection(state: EditorState): PromptSelection {
   const { from, to } = state.selection;
   const start = offsetOf(state.doc, from);
-  return { start, end: from === to ? start : start + textBetween(state.doc, from, to).length };
+  if (from === to) return { start, end: start };
+  return { start, end: start + textBetween(state.doc, from, to).length };
 }
 
 export function promptSnapshot(state: EditorState): PromptSnapshot {
