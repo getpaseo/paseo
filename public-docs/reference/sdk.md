@@ -260,6 +260,12 @@ Use `workspace.terminals.create(options?)` and `workspace.terminals.list(options
 | `listUsage(options?)`                 | `PaseoProviderUsageResult`    | Returns normalized subscription windows, balances, and provider details. Rejects with an update-host error when unsupported. Options: `requestId`.       |
 | `subscribe(handler)`                  | Unsubscribe function          | Requests future catalog updates; unsubscribe releases demand.                                                                                            |
 
+## `client.usage` {#clientusage}
+
+`usage.listReports(options?, onReport?)` returns `{ requestId, reports }` with one `PaseoUsageReport` per usage account, the same reports Paseo's Usage view shows. Each report has a stable `id`, its `sourceId` and `sourceLabel`, the `account` label, `fetchedAt`, and a `report` whose `status` is `available`, `unavailable`, `error`, or `not_fetched`. `onReport` receives each report as its source answers, so a slow source does not hold up the others; the promise resolves once every report has arrived.
+
+Reports come from the host's cache. Pass `forceRefresh: true` to ask the sources again; a source that refreshes only on demand reports `not_fetched` until you do. `reportIds` limits the list to those reports, and `agentId` to the accounts that agent runs under; the two cannot be combined. A host older than usage sources answers through the `providers.listUsage()` list, without `forceRefresh` or `onReport` calls, and a host with neither rejects with an update-host error. Plugins get this method through `usePaseo()` and the handler's `paseo` context.
+
 ## `client.config` {#clientconfig}
 
 `config.get(requestId?)` returns the daemon's mutable configuration.
