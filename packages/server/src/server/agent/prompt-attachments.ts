@@ -6,7 +6,7 @@ import type {
   UploadedImage,
 } from "@getpaseo/protocol/messages";
 import type { Logger } from "pino";
-import { readUploadedImageFile } from "../file-upload/index.js";
+import { readUploadedImageFile, writeUploadedImage } from "../file-upload/index.js";
 import type { AgentPromptContentBlock, AgentPromptInput } from "./agent-sdk-types.js";
 import { sniffRasterMimeType } from "./image-dimensions.js";
 import { preprocessImages } from "./preprocess-image.js";
@@ -16,6 +16,10 @@ const REVIEW_LINE_MARKERS = { add: "+", remove: "-", context: " " } as const;
 export interface ResolvedAgentPrompt {
   prompt: AgentPromptInput;
   uploadedImages: UploadedImage[];
+  /** The uploaded images the client sent, without the files just saved from inline images. */
+  clientUploadedImages: UploadedImage[];
+  /** What a queued message saves: inline images as uploaded files, then the sent attachments. */
+  attachments: AgentAttachment[];
 }
 
 export function buildAgentPrompt(
@@ -61,6 +65,9 @@ function isUploadedImageAttachment(
   return attachment.type === "uploaded_file" && attachment.role === "image";
 }
 
+/**
+ * Inline images are saved as uploaded files, so history records name a file instead of its bytes.
+ */
 export async function resolveAgentPrompt(input: {
   paseoHome?: string;
   text: string;
@@ -68,11 +75,20 @@ export async function resolveAgentPrompt(input: {
   attachments?: AgentAttachment[];
   logger?: Logger;
 }): Promise<ResolvedAgentPrompt> {
-  const inlineImages: Array<{ data: string; mimeType: string }> = [...(input.images ?? [])];
+  const inlineImages = input.images ?? [];
+  if (inlineImages.length > 0 && !input.paseoHome) {
+    throw new Error("paseoHome is required to save inline images.");
+  }
+  const savedInlineImages = await Promise.all(
+    inlineImages.map((image) =>
+      writeUploadedImage({ paseoHome: input.paseoHome as string, ...image }),
+    ),
+  );
+  const attachments = [...savedInlineImages, ...(input.attachments ?? [])];
   const uploadedImages: UploadedImage[] = [];
   const uploadedImageAttachments: Array<UploadedFileAttachment & { role: "image" }> = [];
   const remainingAttachments: AgentAttachment[] = [];
-  for (const attachment of input.attachments ?? []) {
+  for (const attachment of attachments) {
     if (isUploadedImageAttachment(attachment)) {
       uploadedImageAttachments.push(attachment);
     } else {
@@ -111,15 +127,17 @@ export async function resolveAgentPrompt(input: {
     }
   }
 
-  const combinedImages = [...inlineImages, ...uploadedPayloads];
   const processedImages =
-    combinedImages.length > 0
-      ? ((await preprocessImages({ images: combinedImages, logger: input.logger })) ?? [])
+    uploadedPayloads.length > 0
+      ? ((await preprocessImages({ images: uploadedPayloads, logger: input.logger })) ?? [])
       : [];
 
+  const savedInlineImageIds = new Set(savedInlineImages.map((image) => image.id));
   return {
     prompt: buildAgentPrompt(input.text, processedImages, remainingAttachments),
     uploadedImages,
+    clientUploadedImages: uploadedImages.filter((image) => !savedInlineImageIds.has(image.id)),
+    attachments,
   };
 }
 
