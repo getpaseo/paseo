@@ -1668,7 +1668,11 @@ describe("ClaudeAgentSession features", () => {
       turnId: expect.stringMatching(/^foreground-turn-/),
     });
 
-    expect(launches[0]?.options.extraArgs).toEqual({ chrome: null, model: "x" });
+    expect(launches[0]?.options.extraArgs).toEqual({
+      chrome: null,
+      model: "x",
+      "replay-user-messages": null,
+    });
     await session.close();
   });
 
@@ -1697,7 +1701,7 @@ describe("ClaudeAgentSession features", () => {
     await session.startTurn("hello");
 
     const options = queryFactory.mock.calls[0]?.[0].options;
-    expect(options?.extraArgs).toEqual({ chrome: null });
+    expect(options?.extraArgs).toEqual({ chrome: null, "replay-user-messages": null });
     expect(options?.settings).toEqual({
       env: { ENABLE_TOOL_SEARCH: "false" },
       permissions: { deny: ["Monitor"] },
@@ -1726,7 +1730,7 @@ describe("ClaudeAgentSession features", () => {
     await session.startTurn("hello");
 
     const options = queryFactory.mock.calls[0]?.[0].options;
-    expect(options?.extraArgs).toEqual({});
+    expect(options?.extraArgs).toEqual({ "replay-user-messages": null });
     expect(options?.settings).toEqual({
       env: { ENABLE_TOOL_SEARCH: "false" },
       disableAllHooks: true,
