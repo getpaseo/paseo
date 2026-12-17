@@ -7,6 +7,7 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { SettingsCard, SettingsDetailRow } from "@/components/settings";
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { ExternalLink } from "@/components/ui/external-link";
 import { openExternalUrl } from "@/utils/open-external-url";
 import {
   CONNECT_APPS,
@@ -16,6 +17,7 @@ import {
   type ConnectAppId,
   type ConnectGuideMode,
 } from "./connect-apps";
+import { ConnectAppIcon } from "./connect-app-icon";
 import { TokenCreator } from "./grant-sheets";
 import type { McpServerModel } from "./model";
 import { CopyBlock, Steps } from "./parts";
@@ -53,6 +55,7 @@ export function ConnectAppSheet({
       app
         ? {
             title: appName(app),
+            leading: <ConnectAppIcon id={app.id} />,
             back: { onPress: back, accessibilityLabel: t("common.actions.back") },
           }
         : { title: t("mcpServer.connect.title") },
@@ -95,8 +98,14 @@ function AppRow({
   onChoose(id: ConnectAppId): void;
 }) {
   const choose = useCallback(() => onChoose(app.id), [app.id, onChoose]);
+  const leading = useMemo(() => <ConnectAppIcon id={app.id} />, [app.id]);
   return (
-    <SettingsDetailRow label={name} onPress={choose} testID={`mcp-server-connect-${app.id}`} />
+    <SettingsDetailRow
+      label={name}
+      leading={leading}
+      onPress={choose}
+      testID={`mcp-server-connect-${app.id}`}
+    />
   );
 }
 
@@ -191,10 +200,21 @@ function ReadySteps({
           {t("mcpServer.connect.open", { app: name })}
         </Button>
       ) : null}
+      {app.docsUrl ? (
+        <View style={styles.docs}>
+          <ExternalLink
+            href={app.docsUrl}
+            label={t("mcpServer.connect.docs", { app: name })}
+            testID="mcp-server-connect-docs"
+          />
+        </View>
+      ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
   body: { gap: theme.spacing[4] },
+  // The link hugs its label, so it does not stretch across the sheet like the steps above it.
+  docs: { alignSelf: "flex-start" },
 }));

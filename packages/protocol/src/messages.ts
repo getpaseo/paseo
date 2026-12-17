@@ -584,7 +584,6 @@ const AgentCapabilityFlagsSchema: z.ZodType<AgentCapabilityFlags> = z
     supportsRewindFiles: z.boolean().optional().default(false),
     // COMPAT(rewind): added in v0.1.X, drop when floor >= v0.1.X.
     supportsRewindBoth: z.boolean().optional().default(false),
-    supportsActiveTurnSteering: z.boolean().optional(),
   })
   .catchall(z.boolean());
 
@@ -1274,6 +1273,8 @@ export const ProjectIconSetRequestSchema = z.object({
 export const ProjectRemoveRequestSchema = z.object({
   type: z.literal("project.remove.request"),
   projectId: z.string(),
+  // COMPAT(workspaceArchiveWarnings): added in v0.22.0.
+  force: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -1392,6 +1393,12 @@ export const WorkspaceArchiveListRequestSchema = z.object({
 export const WorkspaceArchiveUndoRequestSchema = z.object({
   type: z.literal("workspace.archive.undo.request"),
   workspaceId: z.string(),
+  requestId: z.string(),
+});
+
+export const WorkspaceArchiveInspectRequestSchema = z.object({
+  type: z.literal("workspace.archive.inspect.request"),
+  workspaceIds: z.array(z.string()),
   requestId: z.string(),
 });
 
@@ -2661,12 +2668,26 @@ export const ProjectIconSetResponseSchema = z.object({
   }),
 });
 
+export const WorkspaceArchiveWarningSchema = z.object({
+  message: z.string(),
+  code: z.string().optional(),
+  params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+  plugin: z.object({ id: z.string(), name: z.string() }).optional(),
+});
+
+export const ProjectRemoveBlockedWorkspaceSchema = z.object({
+  workspaceId: z.string(),
+  warnings: z.array(WorkspaceArchiveWarningSchema),
+});
+
 export const ProjectRemoveResponsePayloadSchema = z.object({
   requestId: z.string(),
   projectId: z.string(),
   accepted: z.boolean(),
   removedWorkspaceIds: z.array(z.string()).default([]),
   error: z.string().nullable(),
+  // COMPAT(workspaceArchiveWarnings): added in v0.22.0.
+  blocked: z.array(ProjectRemoveBlockedWorkspaceSchema).optional(),
 });
 
 export const ProjectRemoveResponseSchema = z.object({
@@ -2835,6 +2856,21 @@ export const WorkspaceArchiveListResponseSchema = z.object({
     workspaces: z.array(ArchivedWorkspacePayloadSchema),
     // The list was cut at `limit`.
     hasMore: z.boolean(),
+  }),
+});
+
+export const WorkspaceArchiveInspectResponseSchema = z.object({
+  type: z.literal("workspace.archive.inspect.response"),
+  payload: z.object({
+    requestId: z.string(),
+    results: z.array(
+      z.object({
+        workspaceId: z.string(),
+        warnings: z.array(WorkspaceArchiveWarningSchema),
+        error: z.string().nullable(),
+      }),
+    ),
+    error: z.string().nullable(),
   }),
 });
 
@@ -4087,6 +4123,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceRecoveryRestoreRequestSchema,
   WorkspaceArchiveListRequestSchema,
   WorkspaceArchiveUndoRequestSchema,
+  WorkspaceArchiveInspectRequestSchema,
   SetVoiceModeMessageSchema,
   SendAgentMessageRequestSchema,
   AgentProviderSwitchRequestSchema,
@@ -4742,6 +4779,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentTurnIdentity: z.boolean().optional(),
         // COMPAT(projectlessWorkspaces): added in v0.22.0, remove gate after 2027-06-10.
         projectlessWorkspaces: z.boolean().optional(),
+        // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove gate after 2027-06-15.
+        workspaceArchiveWarnings: z.boolean().optional(),
         // COMPAT(stableProjectIdentity): added in v0.1.109, remove gate after 2027-01-15.
         stableProjectIdentity: z.boolean().optional(),
         // COMPAT(workspaceScriptManagement): added in v0.1.105, remove gate after 2027-01-10.
@@ -5717,6 +5756,8 @@ export const ArchiveWorkspaceResponseMessageSchema = z.object({
     directoryLeftBehind: z.object({ path: z.string(), reason: z.string() }).optional(),
     // An undo stopped this archive before it finished; `error` carries the reason.
     canceled: z.boolean().optional(),
+    // COMPAT(workspaceArchiveWarnings): added in v0.22.0.
+    warnings: z.array(WorkspaceArchiveWarningSchema).optional(),
   }),
 });
 
@@ -7334,6 +7375,8 @@ export const PaseoWorktreeArchiveResponseSchema = z.object({
     removedAgents: z.array(z.string()).optional(),
     removedDirectory: z.boolean().optional(),
     directoryLeftBehind: z.object({ path: z.string(), reason: z.string() }).optional(),
+    // COMPAT(workspaceArchiveWarnings): added in v0.22.0.
+    warnings: z.array(WorkspaceArchiveWarningSchema).optional(),
     error: CheckoutErrorSchema.nullable(),
     requestId: z.string(),
   }),
@@ -8698,6 +8741,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceRecoveryRestoreResponseSchema,
   WorkspaceArchiveListResponseSchema,
   WorkspaceArchiveUndoResponseSchema,
+  WorkspaceArchiveInspectResponseSchema,
   WaitForFinishResponseMessageSchema,
   AgentPermissionRequestMessageSchema,
   AgentPermissionResolvedMessageSchema,
@@ -8932,8 +8976,11 @@ export type WorkspaceRecoveryRestoreResponse = z.infer<
   typeof WorkspaceRecoveryRestoreResponseSchema
 >;
 export type ArchivedWorkspacePayload = z.infer<typeof ArchivedWorkspacePayloadSchema>;
+export type WorkspaceArchiveWarning = z.infer<typeof WorkspaceArchiveWarningSchema>;
+export type ProjectRemoveBlockedWorkspace = z.infer<typeof ProjectRemoveBlockedWorkspaceSchema>;
 export type WorkspaceArchiveListResponse = z.infer<typeof WorkspaceArchiveListResponseSchema>;
 export type WorkspaceArchiveUndoResponse = z.infer<typeof WorkspaceArchiveUndoResponseSchema>;
+export type WorkspaceArchiveInspectResponse = z.infer<typeof WorkspaceArchiveInspectResponseSchema>;
 export type WorkspaceCreateRequest = z.infer<typeof WorkspaceCreateRequestSchema>;
 export type WorkspaceCreateResponse = z.infer<typeof WorkspaceCreateResponseSchema>;
 export type ProjectRenameResponsePayload = z.infer<typeof ProjectRenameResponsePayloadSchema>;
@@ -9124,6 +9171,7 @@ export type WorkspaceRecoveryInspectRequest = z.infer<typeof WorkspaceRecoveryIn
 export type WorkspaceRecoveryRestoreRequest = z.infer<typeof WorkspaceRecoveryRestoreRequestSchema>;
 export type WorkspaceArchiveListRequest = z.infer<typeof WorkspaceArchiveListRequestSchema>;
 export type WorkspaceArchiveUndoRequest = z.infer<typeof WorkspaceArchiveUndoRequestSchema>;
+export type WorkspaceArchiveInspectRequest = z.infer<typeof WorkspaceArchiveInspectRequestSchema>;
 export type SetAgentModeRequestMessage = z.infer<typeof SetAgentModeRequestMessageSchema>;
 export type SetAgentModelRequestMessage = z.infer<typeof SetAgentModelRequestMessageSchema>;
 export type SetAgentThinkingRequestMessage = z.infer<typeof SetAgentThinkingRequestMessageSchema>;
@@ -9385,6 +9433,7 @@ export const WSHelloMessageSchema = z.object({
       [CLIENT_CAPS.timelineProviderSwitches]: z.boolean().optional(),
       [CLIENT_CAPS.backgroundAgents]: z.boolean().optional(),
       [CLIENT_CAPS.projectlessWorkspaces]: z.boolean().optional(),
+      [CLIENT_CAPS.workspaceArchiveWarnings]: z.boolean().optional(),
       [CLIENT_CAPS.browserHost]: BrowserAutomationHostCapabilitySchema.optional(),
       // COMPAT(frameCodecs): added in v0.20.0, keep optional while older clients omit frame codecs.
       [CLIENT_CAPS.frameCodecs]: z.array(z.string().min(1)).optional(),

@@ -1,8 +1,7 @@
 import { z } from "zod";
 import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
-import { findExecutable } from "../executable-resolution/executable-resolution.js";
 import {
-  createCachedCliPathResolver,
+  createForgeCliPathResolver,
   createForgeCliRunner,
   ForgeAuthenticationError,
   ForgeCliMissingError,
@@ -19,6 +18,8 @@ import {
   normalizeForgeSearchKinds,
   isOnDefaultBranch,
   parseOptionalTime,
+  resolveForgeRemoteUrl,
+  resolveForgeRemoteUrlOrLoad,
 } from "./forge-service.js";
 import type {
   CheckDetails,
@@ -291,10 +292,6 @@ type GitLabApprovals = z.infer<typeof GitLabApprovalsSchema>;
 const TIMELINE_PAGE_SIZE = 100;
 const PIPELINE_JOBS_PAGE_SIZE = 100;
 const MAX_PIPELINE_JOBS_PAGES = 10;
-
-async function resolveGlabPath(): Promise<string | null> {
-  return findExecutable("glab");
-}
 
 const glabCliRunner = createForgeCliRunner({
   binary: "glab",
@@ -963,7 +960,7 @@ function gitLabNumberQuery(query: string | undefined): string | null {
 
 export function createGitLabService(options: CreateGitLabServiceOptions = {}): ForgeService {
   const runner = options.runner ?? runGlabCommand;
-  const resolveGlab = createCachedCliPathResolver(options.resolveGlabPath ?? resolveGlabPath);
+  const resolveGlab = createForgeCliPathResolver("glab", options.resolveGlabPath);
   const resolveRemoteUrl = options.resolveRemoteUrl ?? defaultResolveRemoteUrl;
 
   async function runRaw(
@@ -1244,15 +1241,19 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
     return issues.map(toIssueSummary);
   }
 
-  async function readOriginProject(cwd: string) {
-    const remoteUrl = await resolveRemoteUrl(cwd);
+  async function readOriginProject(input: { cwd: string; remoteUrl?: string | null }) {
+    const remoteUrl = await resolveForgeRemoteUrlOrLoad({
+      cwd: input.cwd,
+      remoteUrl: input.remoteUrl,
+      loadRemoteUrl: resolveRemoteUrl,
+    });
     const projectPath = remoteUrl ? parseGitRemoteLocation(remoteUrl)?.path : null;
     if (!projectPath) {
       return null;
     }
     return runJson(
       ["api", `projects/${encodeURIComponent(projectPath)}`],
-      { cwd: cwd },
+      { cwd: input.cwd },
       GitLabProjectSchema,
     );
   }
@@ -1263,7 +1264,11 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
       if (!glabPath) {
         return false;
       }
-      const remoteUrl = await resolveRemoteUrl(input.cwd);
+      const remoteUrl = await resolveForgeRemoteUrlOrLoad({
+        cwd: input.cwd,
+        remoteUrl: input.remoteUrl,
+        loadRemoteUrl: resolveRemoteUrl,
+      });
       const host = remoteUrl ? parseGitLabHostFromRemoteUrl(remoteUrl) : null;
       if (!host) {
         return false;
@@ -1285,12 +1290,13 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
     },
 
     async getReferenceRepository(input): Promise<string | null> {
-      const project = await readOriginProject(input.cwd);
+      const project = await readOriginProject({ cwd: input.cwd, remoteUrl: input.remoteUrl });
       return project?.forked_from_project?.path_with_namespace ?? null;
     },
 
     async getWebScheme(input): Promise<"http" | "https" | null> {
-      const webUrl = (await readOriginProject(input.cwd))?.web_url;
+      const project = await readOriginProject({ cwd: input.cwd, remoteUrl: input.remoteUrl });
+      const webUrl = project?.web_url;
       try {
         const scheme = webUrl ? new URL(webUrl).protocol.slice(0, -1) : "";
         return scheme === "http" || scheme === "https" ? scheme : null;
@@ -1306,7 +1312,10 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
           return null;
         }
         if (mapMergeRequestState(mr.state) !== "open") {
-          const project = await readOriginProject(input.cwd).catch(() => null);
+          const project = await readOriginProject({
+            cwd: input.cwd,
+            remoteUrl: resolveForgeRemoteUrl(input),
+          }).catch(() => null);
           if (isOnDefaultBranch(input, project?.default_branch)) {
             return null;
           }

@@ -115,6 +115,26 @@ export interface PluginCommandRunRequest {
   wrap?: PluginLaunchWrap;
 }
 
+/** Something archiving a workspace would destroy or interrupt that Restore cannot bring back. */
+export interface PluginArchiveWarning {
+  /** A complete sentence shown to the user as written. */
+  message: string;
+  /** Your own stable id for this kind of warning. */
+  code?: string;
+}
+
+/** Waiting checks that report warnings instead of changing a request. */
+export interface PluginHookChecks {
+  /**
+   * Runs before a non-forced archive and when a client previews one. Report what archiving would
+   * destroy or interrupt; change nothing. Any warning blocks the archive until the user forces it.
+   */
+  "workspace.archive.before": {
+    payload: { workspace: PluginHookWorkspace };
+    result: { warnings: PluginArchiveWarning[] };
+  };
+}
+
 export interface PluginHookAgent {
   id: string;
   workspaceId: string | null;
@@ -239,7 +259,7 @@ export type PluginHooks = {
   };
 } & { [Name in keyof PluginHookEvents]: { payload: PluginHookEvents[Name] } } & {
   "worktree.create.after": { payload: { worktree: PluginHookWorktree } };
-};
+} & PluginHookChecks;
 
 export type PluginHookPayload<Name extends keyof PluginHooks> = {
   [Key in keyof PluginHooks]: PluginHooks[Key] extends { request: infer Request }
@@ -285,6 +305,7 @@ export interface PluginLifecycleRegistration {
 export const pluginHookRegistry = {
   "workspace.create.before": { waits: true },
   "workspace.create.after": { waits: false },
+  "workspace.archive.before": { waits: true },
   "workspace.archive.after": { waits: false },
   "worktree.create.before": { waits: true },
   "worktree.create.after": { waits: true },

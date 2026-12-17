@@ -202,7 +202,10 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
     clientType: "cli",
     clientInfo: resolveCliClientInfo(),
     appVersion: resolveCliVersion(),
-    capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
+    capabilities: {
+      [CLIENT_CAPS.projectlessWorkspaces]: true,
+      [CLIENT_CAPS.workspaceArchiveWarnings]: true,
+    },
     ...(password ? { password } : {}),
     ...(legacyLocalCredential ? { legacyLocalCredential } : {}),
     connectTimeoutMs: timeout,

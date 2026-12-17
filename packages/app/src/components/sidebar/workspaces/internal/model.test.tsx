@@ -5,9 +5,12 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { memo, type ReactNode } from "react";
+import { useLocalSearchParams, usePathname } from "expo-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveSidebarGroupVisibility } from "@/components/sidebar/sidebar-group-visibility";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
@@ -15,11 +18,15 @@ import { seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
 import {
   SidebarModelProvider,
+  useIsSidebarRowSelected,
   useSidebarDisplayModel,
   useSidebarListMeta,
   useSidebarModel,
+  useSidebarRowShortcut,
   useSidebarVisualSnapshot,
+  useSidebarWorkspaceEntry,
 } from "./model-provider";
+import { collectVisibleKeys } from "./projection";
 
 const SERVER_ID = "srv-model-test";
 const SERVER_ID_B = "srv-model-test-b";
@@ -89,7 +96,10 @@ function seedTwoProjects() {
 describe("sidebar model provider (Phase 2 demand and isolation)", () => {
   afterEach(() => {
     cleanup();
+    vi.mocked(usePathname).mockReturnValue("/");
+    vi.mocked(useLocalSearchParams).mockReturnValue({});
     act(() => {
+      useKeyboardShortcutsStore.setState({ showShortcutBadges: false });
       useSidebarViewStore.getState().setGroupMode("project");
       useSidebarViewStore.getState().clearHostFilters();
       useSidebarOrderStore.setState({ projectOrder: [], workspaceOrderByProject: {} });
@@ -216,7 +226,7 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
     );
 
     expect(result.current.meta.isInitialLoad).toBe(false);
-    expect(result.current.visual.projection.visibleKeys).toEqual([
+    expect(collectVisibleKeys(result.current.visual.projection.sections, null)).toEqual([
       `${SERVER_ID}:ws-1`,
       `${SERVER_ID}:ws-2`,
     ]);
@@ -335,11 +345,8 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
         kind: "icon",
         uri: "data:image/png;base64,AAAA",
       });
-      const rowsBlock = prj1?.body[0];
-      expect(rowsBlock?.kind).toBe("rows");
-      if (rowsBlock?.kind === "rows") {
-        expect(rowsBlock.items[0]?.hostBadge?.label).toBe("Host Alpha");
-      }
+      const resolvedRows = resolveSidebarGroupVisibility(prj1?.rows ?? null, null);
+      expect(resolvedRows.items[0]?.hostBadge?.label).toBe("Host Alpha");
     }
 
     snapshots.length = 0;
@@ -378,7 +385,7 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       },
     );
 
-    expect(result.current.projection.visibleKeys).toEqual([
+    expect(collectVisibleKeys(result.current.projection.sections, null)).toEqual([
       `${SERVER_ID}:ws-1`,
       `${SERVER_ID}:ws-2`,
     ]);
@@ -388,7 +395,7 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
     activeProp = false;
     rerender();
     expect(result.current).toBe(committedBeforeHide);
-    expect(result.current.projection.visibleKeys).toEqual([
+    expect(collectVisibleKeys(result.current.projection.sections, null)).toEqual([
       `${SERVER_ID}:ws-1`,
       `${SERVER_ID}:ws-2`,
     ]);
@@ -428,7 +435,7 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
     // Reopen sidebar (active -> true): immediately reads fresh data (ws-2 removed, ws-1 pinned, ws-3 added).
     activeProp = true;
     rerender();
-    expect(result.current.projection.visibleKeys).toEqual([
+    expect(collectVisibleKeys(result.current.projection.sections, null)).toEqual([
       `${SERVER_ID}:ws-1`,
       `${SERVER_ID}:ws-3`,
     ]);
@@ -574,7 +581,7 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
 
     expect(result.current.meta.isInitialLoad).toBe(false);
     expect(result.current.visual.projection.sections[0]?.key).toBe("section:pinned");
-    expect(result.current.visual.projection.visibleKeys).toEqual([
+    expect(collectVisibleKeys(result.current.visual.projection.sections, null)).toEqual([
       `${SERVER_ID}:ws-pin`,
       `${SERVER_ID}:ws-2`,
     ]);
@@ -605,7 +612,9 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
     // Step 5: Opening the sidebar wakes the producer with fresh data; closing detaches again.
     active = true;
     rerender();
-    expect(result.current.visual.projection.visibleKeys).toEqual([`${SERVER_ID}:ws-pin`]);
+    expect(collectVisibleKeys(result.current.visual.projection.sections, null)).toEqual([
+      `${SERVER_ID}:ws-pin`,
+    ]);
 
     active = false;
     rerender();
@@ -642,7 +651,7 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
 
     // Loaded with 0 hosts: settles immediately as genuinely empty and detaches.
     expect(result.current.meta.isInitialLoad).toBe(false);
-    expect(result.current.visual.projection.visibleKeys).toEqual([]);
+    expect(collectVisibleKeys(result.current.visual.projection.sections, null)).toEqual([]);
     visualRenders = 0;
     act(() => {
       useSidebarViewStore.getState().setGroupMode("status");
@@ -678,7 +687,9 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
     });
 
     expect(result.current.meta.isInitialLoad).toBe(false);
-    expect(result.current.visual.projection.visibleKeys).toEqual([`${SERVER_ID}:ws-1`]);
+    expect(collectVisibleKeys(result.current.visual.projection.sections, null)).toEqual([
+      `${SERVER_ID}:ws-1`,
+    ]);
 
     visualRenders = 0;
     act(() => {
@@ -826,7 +837,9 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID);
     });
     expect(result.current.meta.isInitialLoad).toBe(false);
-    expect(result.current.visual.projection.visibleKeys).toEqual([`${SERVER_ID}:ws-a`]);
+    expect(collectVisibleKeys(result.current.visual.projection.sections, null)).toEqual([
+      `${SERVER_ID}:ws-a`,
+    ]);
 
     // Host B finishes its SQLite restore shortly afterward; priming must still capture it.
     act(() => {
@@ -843,7 +856,7 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID_B);
     });
 
-    expect(result.current.visual.projection.visibleKeys).toEqual([
+    expect(collectVisibleKeys(result.current.visual.projection.sections, null)).toEqual([
       `${SERVER_ID}:ws-a`,
       `${SERVER_ID_B}:ws-b`,
     ]);
@@ -901,7 +914,9 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID);
     });
 
-    expect(result.current.visual.projection.visibleKeys).toEqual([`${SERVER_ID}:ws-first`]);
+    expect(collectVisibleKeys(result.current.visual.projection.sections, null)).toEqual([
+      `${SERVER_ID}:ws-first`,
+    ]);
   });
 
   it("acquires directory demand and hands off to SidebarShortcutProducer when hidden with hardware keyboard on a cold cache miss", () => {
@@ -1088,7 +1103,9 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
     });
 
     expect(result.current.meta.isInitialLoad).toBe(false);
-    expect(result.current.visual.projection.visibleKeys).toEqual([`${SERVER_ID}:ws-a`]);
+    expect(collectVisibleKeys(result.current.visual.projection.sections, null)).toEqual([
+      `${SERVER_ID}:ws-a`,
+    ]);
 
     // Closed producer detached once both local cache reads settled (does not leak waiting on Host B).
     visualRenders = 0;
@@ -1191,5 +1208,289 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
     act(() => {
       useSidebarViewStore.getState().clearHostFilters();
     });
+  });
+
+  it("wakes strictly 2 selected rows on workspace switch with 0 visualStore updates, including while active=false", () => {
+    vi.mocked(usePathname).mockReturnValue(`/h/${SERVER_ID}/workspace/ws-1`);
+    act(() => {
+      seedTwoProjects();
+      useSessionStore.getState().setWorkspaces(
+        SERVER_ID,
+        new Map([
+          [
+            "ws-1",
+            makeWorkspace({ id: "ws-1", projectId: "prj-1", projectDisplayName: "Project 1" }),
+          ],
+          [
+            "ws-2",
+            makeWorkspace({ id: "ws-2", projectId: "prj-1", projectDisplayName: "Project 1" }),
+          ],
+          [
+            "ws-3",
+            makeWorkspace({ id: "ws-3", projectId: "prj-2", projectDisplayName: "Project 2" }),
+          ],
+        ]),
+      );
+    });
+
+    let activeProp = true;
+    let visualRenders = 0;
+    const rowRenders = { ws1: 0, ws2: 0, ws3: 0 };
+    const rowSelected = { ws1: false, ws2: false, ws3: false };
+
+    const VisualObserver = memo(function VisualObserver() {
+      useSidebarVisualSnapshot();
+      visualRenders += 1;
+      return null;
+    });
+    const RowProbe = memo(function RowProbe({
+      workspaceKey,
+      slot,
+    }: {
+      workspaceKey: string;
+      slot: "ws1" | "ws2" | "ws3";
+    }) {
+      rowSelected[slot] = useIsSidebarRowSelected(workspaceKey);
+      rowRenders[slot] += 1;
+      return null;
+    });
+
+    const { rerender } = renderHook(() => null, {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <SidebarModelProvider active={activeProp} keyboardNavigationActive={false}>
+          <VisualObserver />
+          <RowProbe workspaceKey={`${SERVER_ID}:ws-1`} slot="ws1" />
+          <RowProbe workspaceKey={`${SERVER_ID}:ws-2`} slot="ws2" />
+          <RowProbe workspaceKey={`${SERVER_ID}:ws-3`} slot="ws3" />
+          {children}
+        </SidebarModelProvider>
+      ),
+    });
+
+    expect(rowSelected).toEqual({ ws1: true, ws2: false, ws3: false });
+
+    // Switch while active=true: strictly ws-1 and ws-2 re-render; ws-3 and visualStore render 0 times.
+    visualRenders = 0;
+    rowRenders.ws1 = 0;
+    rowRenders.ws2 = 0;
+    rowRenders.ws3 = 0;
+    vi.mocked(usePathname).mockReturnValue(`/h/${SERVER_ID}/workspace/ws-2`);
+    rerender();
+
+    expect(rowSelected).toEqual({ ws1: false, ws2: true, ws3: false });
+    expect(visualRenders).toBe(0);
+    expect(rowRenders).toEqual({ ws1: 1, ws2: 1, ws3: 0 });
+
+    // Close mobile sidebar (active=false), then navigate ws-2 -> ws-3: still updates strictly 2 rows offscreen!
+    activeProp = false;
+    rerender();
+    visualRenders = 0;
+    rowRenders.ws1 = 0;
+    rowRenders.ws2 = 0;
+    rowRenders.ws3 = 0;
+    vi.mocked(usePathname).mockReturnValue(`/h/${SERVER_ID}/workspace/ws-3`);
+    rerender();
+
+    expect(rowSelected).toEqual({ ws1: false, ws2: false, ws3: true });
+    expect(visualRenders).toBe(0);
+    expect(rowRenders).toEqual({ ws1: 0, ws2: 1, ws3: 1 });
+  });
+
+  it("isolates in-place entry updates to 1 row with 0 visualStore updates and wakes 0 unchanged rows on idle reopen", () => {
+    act(() => {
+      seedTwoProjects();
+    });
+
+    let activeProp = true;
+    let visualRenders = 0;
+    let ws1Renders = 0;
+    let ws2Renders = 0;
+    let latestWs2Name = "";
+
+    const VisualObserver = memo(function VisualObserver() {
+      useSidebarVisualSnapshot();
+      visualRenders += 1;
+      return null;
+    });
+    const EntryProbe = memo(function EntryProbe({ workspaceKey }: { workspaceKey: string }) {
+      const entry = useSidebarWorkspaceEntry(workspaceKey);
+      if (workspaceKey.endsWith(":ws-1")) {
+        ws1Renders += 1;
+      } else {
+        ws2Renders += 1;
+        latestWs2Name = entry?.name ?? "";
+      }
+      return null;
+    });
+
+    const { rerender } = renderHook(() => null, {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <SidebarModelProvider active={activeProp} keyboardNavigationActive={false}>
+          <VisualObserver />
+          <EntryProbe workspaceKey={`${SERVER_ID}:ws-1`} />
+          <EntryProbe workspaceKey={`${SERVER_ID}:ws-2`} />
+          {children}
+        </SidebarModelProvider>
+      ),
+    });
+
+    expect(latestWs2Name).toBe("ws-1");
+
+    // In-place diffStat + title update on ws-2: 0 visualStore renders, 0 ws-1 renders, 1 ws-2 render.
+    visualRenders = 0;
+    ws1Renders = 0;
+    ws2Renders = 0;
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          [
+            "ws-1",
+            makeWorkspace({ id: "ws-1", projectId: "prj-1", projectDisplayName: "Project 1" }),
+          ],
+          [
+            "ws-2",
+            makeWorkspace({
+              id: "ws-2",
+              projectId: "prj-2",
+              projectDisplayName: "Project 2",
+              name: "ws-2-renamed",
+              diffStat: { additions: 5, deletions: 1 },
+            }),
+          ],
+        ]),
+      );
+    });
+
+    expect(latestWs2Name).toBe("ws-2-renamed");
+    expect(visualRenders).toBe(0);
+    expect(ws1Renders).toBe(0);
+    expect(ws2Renders).toBe(1);
+
+    // Hide and reopen with no changes: previousEntriesRef seeds from entriesStore -> 0 row renders!
+    activeProp = false;
+    rerender();
+    visualRenders = 0;
+    ws1Renders = 0;
+    ws2Renders = 0;
+    activeProp = true;
+    rerender();
+
+    expect(visualRenders).toBe(0);
+    expect(ws1Renders).toBe(0);
+    expect(ws2Renders).toBe(0);
+
+    // Subsequent update after reopen stays converged: ws-1 still renders 0 times!
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          [
+            "ws-1",
+            makeWorkspace({ id: "ws-1", projectId: "prj-1", projectDisplayName: "Project 1" }),
+          ],
+          [
+            "ws-2",
+            makeWorkspace({
+              id: "ws-2",
+              projectId: "prj-2",
+              projectDisplayName: "Project 2",
+              name: "ws-2-after-reopen",
+            }),
+          ],
+        ]),
+      );
+    });
+    expect(latestWs2Name).toBe("ws-2-after-reopen");
+    expect(visualRenders).toBe(0);
+    expect(ws1Renders).toBe(0);
+    expect(ws2Renders).toBe(1);
+  });
+
+  it("reads shortcut badge numbers from shortcutStore without waking visualStore or unbadged rows", () => {
+    const workspaces = new Map(
+      Array.from({ length: 10 }, (_, index) => [
+        `ws-${index + 1}`,
+        makeWorkspace({
+          id: `ws-${index + 1}`,
+          name: `Workspace ${String(index + 1).padStart(2, "0")}`,
+          projectId: "prj-1",
+          projectDisplayName: "Project 1",
+          createdAt: new Date(Date.UTC(2026, 0, 20 - index)),
+        }),
+      ]),
+    );
+    act(() => {
+      seedTwoProjects();
+      seedSessionWorkspaces(SERVER_ID, workspaces);
+    });
+
+    let visualRenders = 0;
+    const renders = { first: 0, ninth: 0, tenth: 0 };
+    const badges: { first: number | null; ninth: number | null; tenth: number | null } = {
+      first: null,
+      ninth: null,
+      tenth: null,
+    };
+    const VisualObserver = memo(function VisualObserver() {
+      useSidebarVisualSnapshot();
+      visualRenders += 1;
+      return null;
+    });
+    const ShortcutProbe = memo(function ShortcutProbe({
+      workspaceKey,
+      slot,
+    }: {
+      workspaceKey: string;
+      slot: "first" | "ninth" | "tenth";
+    }) {
+      badges[slot] = useSidebarRowShortcut(workspaceKey);
+      renders[slot] += 1;
+      return null;
+    });
+
+    renderHook(() => null, {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <SidebarModelProvider active keyboardNavigationActive={false}>
+          <VisualObserver />
+          <ShortcutProbe workspaceKey={`${SERVER_ID}:ws-1`} slot="first" />
+          <ShortcutProbe workspaceKey={`${SERVER_ID}:ws-9`} slot="ninth" />
+          <ShortcutProbe workspaceKey={`${SERVER_ID}:ws-10`} slot="tenth" />
+          {children}
+        </SidebarModelProvider>
+      ),
+    });
+
+    expect(badges).toEqual({ first: null, ninth: null, tenth: null });
+
+    // Hold Cmd/Alt: strictly badged rows (<=9) render; unbadged 10th row and visualStore render 0 times!
+    visualRenders = 0;
+    renders.first = 0;
+    renders.ninth = 0;
+    renders.tenth = 0;
+    act(() => {
+      useKeyboardShortcutsStore.setState({ showShortcutBadges: true });
+    });
+
+    expect(badges).toEqual({ first: 1, ninth: 9, tenth: null });
+    expect(visualRenders).toBe(0);
+    expect(renders).toEqual({ first: 1, ninth: 1, tenth: 0 });
+
+    // Unrelated keyboard store churn (e.g. Command Center open) wakes 0 rows.
+    renders.first = 0;
+    renders.ninth = 0;
+    renders.tenth = 0;
+    act(() => {
+      useKeyboardShortcutsStore.setState({ commandCenterOpen: true });
+    });
+    expect(renders).toEqual({ first: 0, ninth: 0, tenth: 0 });
+
+    // Release Cmd/Alt: strictly badged rows render; unbadged 10th row still renders 0 times!
+    act(() => {
+      useKeyboardShortcutsStore.setState({ showShortcutBadges: false, commandCenterOpen: false });
+    });
+    expect(badges).toEqual({ first: null, ninth: null, tenth: null });
+    expect(visualRenders).toBe(0);
+    expect(renders).toEqual({ first: 1, ninth: 1, tenth: 0 });
   });
 });

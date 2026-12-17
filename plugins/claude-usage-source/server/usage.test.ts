@@ -1951,6 +1951,7 @@ describe("claude planLabel resolution", () => {
         uuid: string;
         organization_type?: string | null;
         rate_limit_tier?: string | null;
+        plan_display_name?: string | null;
       };
     };
   }) {
@@ -2028,6 +2029,39 @@ describe("claude planLabel resolution", () => {
 
     const refreshed = await fetchUsage(account!.input as UsageInput, env.api, env.lookup);
     expect(refreshed).toMatchObject({ status: "available", planLabel: "Pro" });
+  });
+
+  it("prefers the profile's plan_display_name over the label derived from organization_type and rate_limit_tier", async () => {
+    const env = setupAccount({
+      token: "plan-display-name-token",
+      profile: {
+        account: { uuid: "acct-plan-ultra" },
+        organization: {
+          uuid: "org-plan-ultra",
+          organization_type: "claude_max",
+          rate_limit_tier: "default_claude_max_20x",
+          plan_display_name: "Ultra",
+        },
+      },
+    });
+
+    const [account] = await discover({ kind: "global" }, env.lookup, env.api);
+    const report = await fetchUsage(account!.input as UsageInput, env.api, env.lookup);
+    expect(report).toMatchObject({ status: "available", planLabel: "Ultra" });
+
+    env.setProfile({
+      account: { uuid: "acct-plan-ultra" },
+      organization: {
+        uuid: "org-plan-ultra",
+        organization_type: "claude_max",
+        rate_limit_tier: "default_claude_max_20x",
+        plan_display_name: "  ",
+      },
+    });
+    env.advance(24 * 60 * 60_000);
+
+    const blank = await fetchUsage(account!.input as UsageInput, env.api, env.lookup);
+    expect(blank).toMatchObject({ status: "available", planLabel: "Max 20x" });
   });
 
   it("does not mix stale credential rateLimitTier with live profile organization_type", async () => {

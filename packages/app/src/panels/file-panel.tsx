@@ -43,7 +43,8 @@ function useFilePanelDescriptor(target: { kind: "file"; path: string }) {
 
 function FilePanel() {
   const { t } = useTranslation();
-  const { serverId, workspaceId, target, panelRevision } = usePaneContext();
+  const { workspace, target, panelRevision } = usePaneContext();
+  const { serverId, workspaceId } = workspace;
   const workspaceDirectory = useWorkspaceDirectory(serverId, workspaceId);
   invariant(target.kind === "file", "FilePanel requires file target");
   if (!workspaceDirectory) {

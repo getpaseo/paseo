@@ -81,6 +81,11 @@ export const CLIENT_CAPS = {
   // Older clients require non-null project fields on workspace/archive/agent-directory payloads;
   // the daemon omits projectless workspaces (and their agents) unless the client advertises this.
   projectlessWorkspaces: "projectless_workspaces",
+  // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15 once client floor >= v0.22.0.
+  // Clients advertising this handle a blocked archive (archivedAt null plus warnings) and re-send with force.
+  // Clients without it keep the previous behavior: built-in checks are skipped and non-forced disposal refuses
+  // to destroy dirty state (reporting directoryLeftBehind).
+  workspaceArchiveWarnings: "workspace_archive_warnings",
 } as const;
 
 export type ClientCapability = (typeof CLIENT_CAPS)[keyof typeof CLIENT_CAPS];

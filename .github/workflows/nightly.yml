@@ -7,7 +7,7 @@ name: Nightly
 
 on:
   schedule:
-    - cron: "0 5 * * *"
+    - cron: "0 22 * * *" # 05:00 Asia/Ho_Chi_Minh (UTC+7)
   workflow_dispatch:
     inputs:
       retry_version:

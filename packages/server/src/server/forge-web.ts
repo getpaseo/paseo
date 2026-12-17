@@ -67,7 +67,10 @@ export async function resolveForgeWebReference(input: {
   }
   try {
     const referenceRepository = lookup
-      ? await lookup.call(input.resolution.service, { cwd: input.cwd })
+      ? await lookup.call(input.resolution.service, {
+          cwd: input.cwd,
+          remoteUrl: input.entry.remoteUrl,
+        })
       : null;
     // A failed scheme lookup must not settle the entry: keep the reference
     // repository it arrived with and retry the scheme after the delay.
@@ -75,7 +78,10 @@ export async function resolveForgeWebReference(input: {
     let schemeFailed = false;
     if (schemeLookup) {
       try {
-        scheme = await schemeLookup.call(input.resolution.service, { cwd: input.cwd });
+        scheme = await schemeLookup.call(input.resolution.service, {
+          cwd: input.cwd,
+          remoteUrl: input.entry.remoteUrl,
+        });
       } catch {
         schemeFailed = true;
       }

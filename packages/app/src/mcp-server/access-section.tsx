@@ -21,6 +21,7 @@ import {
 } from "@/components/settings";
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { formatTimeAgo } from "@/utils/time";
@@ -73,15 +74,14 @@ export function AccessSection({
   return (
     <>
       <SettingsSection title={t("mcpServer.auth.section")}>
-        <AuthCard model={model} status={status} signInSupported={signInSupported} />
-        {isOpen(status) ? <UnauthenticatedAccess model={model} status={status} /> : null}
-        <AccessGrants
+        <AuthCard
           model={model}
           status={status}
-          access={access}
-          onCreateToken={createToken}
+          signInSupported={signInSupported}
           onCreateCode={createCode}
         />
+        {isOpen(status) ? <UnauthenticatedAccess model={model} status={status} /> : null}
+        <AccessGrants model={model} status={status} access={access} onCreateToken={createToken} />
       </SettingsSection>
       <TokenSheet model={model} visible={creating === "token"} onClose={stopCreating} />
       <ApprovalCodeSheet model={model} visible={creating === "code"} onClose={stopCreating} />
@@ -113,15 +113,20 @@ function authSwitches(
   };
 }
 
-/** Tokens and sign-in switch independently. A tunnel needs one of them on. */
+/**
+ * Bearer tokens and OAuth switch independently. A tunnel needs one of them on. While OAuth is on,
+ * its menu creates an approval code for a sign-in that cannot reach a Paseo app.
+ */
 function AuthCard({
   model,
   status,
   signInSupported,
+  onCreateCode,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
   signInSupported: boolean;
+  onCreateCode(): void;
 }) {
   const { t } = useTranslation();
   const configureAuth = useMutation({
@@ -142,6 +147,22 @@ function AuthCard({
     : undefined;
   // The error shows under the switch the owner last changed.
   const changedSignIn = configureAuth.variables?.oauth !== undefined;
+  const oauthMenu = useMemo(
+    () => ({
+      label: t("mcpServer.auth.oauthActions"),
+      testID: "mcp-server-oauth-menu",
+      items: (
+        <DropdownMenuItem
+          description={t("mcpServer.access.createCodeHint")}
+          onSelect={onCreateCode}
+          testID="mcp-server-create-code"
+        >
+          {t("mcpServer.access.createCode")}
+        </DropdownMenuItem>
+      ),
+    }),
+    [onCreateCode, t],
+  );
 
   return (
     <SettingsCard>
@@ -158,11 +179,12 @@ function AuthCard({
       />
       {signInSupported ? (
         <SettingsSwitch
-          label={t("mcpServer.auth.signIn")}
-          hint={signInLocked ? t("mcpServer.auth.lastWayInHint") : t("mcpServer.auth.signInHint")}
+          label={t("mcpServer.auth.oauth")}
+          hint={signInLocked ? t("mcpServer.auth.lastWayInHint") : t("mcpServer.auth.oauthHint")}
           value={signInEnabled}
           onValueChange={configureAuth.isPending || signInLocked ? undefined : setSignIn}
           disabled={configureAuth.isPending || signInLocked}
+          menu={status.auth.oauth === true ? oauthMenu : undefined}
           error={changedSignIn ? error : undefined}
           testID="mcp-server-auth-sign-in"
         />
@@ -200,13 +222,11 @@ function AccessGrants({
   status,
   access,
   onCreateToken,
-  onCreateCode,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
   access: McpServerLoad<McpServerAccess>;
   onCreateToken(): void;
-  onCreateCode(): void;
 }) {
   const { t } = useTranslation();
   if (access.kind === "error") {
@@ -223,32 +243,20 @@ function AccessGrants({
   }
 
   const { credentials, approvals } = access.value;
-  const signIn = status.auth.oauth === true;
   // Tokens and sign-ins stay listed while both are off, so the owner can still revoke them.
   const showCredentials = !isOpen(status) || credentials.length > 0;
 
   return (
     <>
-      {status.auth.bearerTokens || signIn ? (
+      {status.auth.bearerTokens ? (
         <SettingsCard>
-          {status.auth.bearerTokens ? (
-            <SettingsAction
-              label={t("mcpServer.access.createToken")}
-              hint={t("mcpServer.access.createTokenHint")}
-              actionLabel={t("mcpServer.token.create")}
-              onPress={onCreateToken}
-              testID="mcp-server-create-token"
-            />
-          ) : null}
-          {signIn ? (
-            <SettingsAction
-              label={t("mcpServer.access.createCode")}
-              hint={t("mcpServer.access.createCodeHint")}
-              actionLabel={t("mcpServer.code.create")}
-              onPress={onCreateCode}
-              testID="mcp-server-create-code"
-            />
-          ) : null}
+          <SettingsAction
+            label={t("mcpServer.access.createToken")}
+            hint={t("mcpServer.access.createTokenHint")}
+            actionLabel={t("mcpServer.token.create")}
+            onPress={onCreateToken}
+            testID="mcp-server-create-token"
+          />
         </SettingsCard>
       ) : null}
       {approvals.length > 0 ? <ApprovalsCard model={model} approvals={approvals} /> : null}
