@@ -94,6 +94,8 @@ export interface PluginScreenLocation {
 export interface PluginSurfaceProps extends PluginNavigableHostProps {}
 
 export interface PluginScreenProps extends PluginSurfaceProps {
+  /** Switch like the header picker, preserving params but remounting the screen. Throws for unavailable hosts. */
+  selectHost?(serverId: string): void;
   /** The params the screen was opened with; `{}` when none. */
   params: PluginScreenParams;
   openScreen(input: PluginOpenScreenInput): void;
