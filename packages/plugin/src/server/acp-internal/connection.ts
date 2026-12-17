@@ -2377,6 +2377,13 @@ class AcpRuntime {
       if (isOpen) this.replacedOpenToolIds.add(snapshot.id);
       else this.replacedOpenToolIds.delete(snapshot.id);
     }
+    if (publishedToolRow && (snapshot.status === "completed" || snapshot.status === "failed")) {
+      this.emit({
+        type: "timeline.item",
+        sessionId: this.options.boundarySessionId,
+        item: toolTimelineItem(snapshot),
+      });
+    }
     if (replacement.length > 0) {
       this.fallbackChunkIds.clear();
       this.recordLastAssistantMessage(undefined);

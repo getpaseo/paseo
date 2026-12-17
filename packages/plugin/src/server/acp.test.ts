@@ -11059,6 +11059,70 @@ describe("toolCallTimeline", () => {
     }
   });
 
+  it("closes a published tool row when a later update is replaced by timeline items", async () => {
+    const session = await runTimelineSession({
+      transformer: {
+        toolCallTimeline(toolCall) {
+          if (toolCall.name !== "update_steps" || toolCall.status !== "completed") return undefined;
+          return {
+            items: [
+              {
+                type: "todo",
+                id: "acp-plan",
+                items: [{ id: "step", text: "Step", status: "completed", completed: true }],
+              },
+            ],
+          };
+        },
+      },
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        notify(instance, {
+          sessionUpdate: "tool_call",
+          toolCallId: "steps-late",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "in_progress",
+          rawInput: { steps: [{ title: "Step", status: "in_progress" }] },
+        });
+        notify(instance, {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "steps-late",
+          status: "completed",
+          rawInput: { steps: [{ title: "Step", status: "done" }] },
+        });
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    try {
+      await session.connection.send(openInput());
+      await waitForEvent(session.events, (event) => event.type === "session.ready");
+      await session.connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "late-replace",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "go" }] },
+        },
+      });
+      await waitForEvent(
+        session.events,
+        (event) =>
+          event.type === "session.turn" &&
+          event.turnId === "acp:late-replace" &&
+          event.state === "completed",
+      );
+      const toolRows = session.timeline().filter((item) => item.type === "tool_call");
+      expect(toolRows.at(-1)).toMatchObject({ id: "steps-late", status: "completed" });
+      expect(session.timeline().some((item) => item.type === "todo")).toBe(true);
+    } finally {
+      await session.connection.close();
+    }
+  });
+
   it("does not terminalize a suppressed tool call when a turn ends or cancels", async () => {
     let promptRequest: AcpRequestMessage | null = null;
     const session = await runTimelineSession({
