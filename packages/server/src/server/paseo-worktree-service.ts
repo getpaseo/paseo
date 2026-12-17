@@ -32,7 +32,14 @@ import { buildAgentBranchNameSeed } from "./agent/prompt-attachments.js";
 import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 import { runWithGitCommandPriority } from "../utils/run-git-command.js";
 
+export interface FirstAgentSelection {
+  provider?: string | null;
+  model?: string | null;
+  thinkingOptionId?: string | null;
+}
+
 export interface CreatePaseoWorktreeInput extends CreateWorktreeCoreInput {
+  firstAgentSelection?: FirstAgentSelection;
   workspaceId?: string;
   projectId?: string;
   title?: string;
