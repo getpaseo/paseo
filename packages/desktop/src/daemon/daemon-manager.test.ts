@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DaemonInstanceError, readDaemonInstance } from "@getpaseo/server/daemon-control";
 
 import { createDesktopAttachmentManager } from "../features/attachments";
 import { DEFAULT_DESKTOP_SETTINGS } from "../settings/desktop-settings";
@@ -39,6 +40,8 @@ const mocks = vi.hoisted(() => ({
     env: {},
   })),
   spawnProcess: vi.fn(),
+  startDaemonInstance: vi.fn(),
+  stopDaemonInstance: vi.fn(),
   logInfo: vi.fn(),
   logError: vi.fn(),
   appLogPath: "",
@@ -72,6 +75,8 @@ vi.mock("electron-log/main", () => ({
 vi.mock("@getpaseo/server/daemon-control", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   spawnProcess: mocks.spawnProcess,
+  startDaemonInstance: mocks.startDaemonInstance,
+  stopDaemonInstance: mocks.stopDaemonInstance,
 }));
 
 vi.mock("../settings/desktop-settings-electron.js", () => ({
@@ -126,6 +131,8 @@ describe("daemon-manager commands", () => {
     mocks.createNodeEntrypointInvocation.mockReset();
     mocks.createNodeEntrypointInvocation.mockReturnValue({ command: "node", args: [], env: {} });
     mocks.spawnProcess.mockReset();
+    mocks.startDaemonInstance.mockReset();
+    mocks.stopDaemonInstance.mockReset();
     mocks.logInfo.mockReset();
     mocks.logError.mockReset();
     mocks.getElectronLogFile.mockReset();
@@ -140,6 +147,55 @@ describe("daemon-manager commands", () => {
     }
     rmSync(fixtureRoot, { recursive: true, force: true });
   });
+
+  function daemonInstance(startedAt: string) {
+    return {
+      pid: process.pid,
+      startedAt,
+      hostname: hostname(),
+      uid: process.getuid?.() ?? 0,
+      listen: "127.0.0.1:6799",
+      desktopManaged: true,
+    };
+  }
+
+  function writeRunningDesktopDaemon(startedAt: string): void {
+    mkdirSync(mocks.paseoHome, { recursive: true });
+    writeFileSync(
+      path.join(mocks.paseoHome, "paseo.pid"),
+      JSON.stringify(daemonInstance(startedAt)),
+    );
+  }
+
+  function mockStoppedDaemon(startedAt: string): void {
+    mocks.stopDaemonInstance.mockImplementation(async () => {
+      rmSync(path.join(mocks.paseoHome, "paseo.pid"), { force: true });
+      return {
+        action: "stopped",
+        pid: process.pid,
+        startedAt,
+        forced: false,
+        usedLifecycleRpc: true,
+      };
+    });
+  }
+
+  function mockRestartedDaemon(startedAt: string): void {
+    const restarted = daemonInstance(startedAt);
+    mocks.startDaemonInstance.mockImplementation(
+      async (input: { onAcquired?: (instance: ReturnType<typeof daemonInstance>) => void }) => {
+        writeFileSync(path.join(mocks.paseoHome, "paseo.pid"), JSON.stringify(restarted));
+        input.onAcquired?.(restarted);
+        return { instance: restarted, spawned: true };
+      },
+    );
+    mocks.runExternalCliJsonCommand.mockResolvedValue({
+      ...restarted,
+      localDaemon: "running",
+      serverId: "srv_restarted",
+      daemonVersion: "1.2.3",
+    });
+  }
 
   it("returns the Electron main-process log tail from electron-log", () => {
     writeFileSync(
@@ -266,6 +322,273 @@ describe("daemon-manager commands", () => {
       consoleWarn.mockRestore();
     }
   }, 15_000);
+
+  it("restarts the desktop daemon when an app update fails after it stopped the daemon", async () => {
+    writeRunningDesktopDaemon("2026-12-17T10:00:00.000Z");
+    mockStoppedDaemon("2026-12-17T10:00:00.000Z");
+    mockRestartedDaemon("2026-12-17T10:01:00.000Z");
+    mocks.downloadAndInstallUpdate.mockImplementation(
+      async (
+        _input: { currentVersion: string; releaseChannel: string },
+        onBeforeQuit?: () => Promise<void>,
+      ) => {
+        await onBeforeQuit?.();
+        return {
+          installed: false,
+          version: "1.2.3",
+          message: "Update failed: Update installer did not start.",
+          errorMessage: "Update installer did not start.",
+        };
+      },
+    );
+
+    const result = await createDaemonCommandHandlers().install_app_update({});
+
+    expect(mocks.stopDaemonInstance).toHaveBeenCalledTimes(1);
+    expect(mocks.stopDaemonInstance).toHaveBeenCalledWith(
+      mocks.paseoHome,
+      expect.objectContaining({
+        keepTerminals: keepsTerminalsOnStop("app_update", process.platform),
+      }),
+    );
+    expect(mocks.startDaemonInstance).toHaveBeenCalledTimes(1);
+    expect(mocks.startDaemonInstance).toHaveBeenCalledWith(
+      expect.objectContaining({
+        home: mocks.paseoHome,
+        mode: "managed",
+        desktopManaged: true,
+      }),
+    );
+    await expect(readDaemonInstance(mocks.paseoHome)).resolves.toMatchObject({
+      pid: process.pid,
+      desktopManaged: true,
+    });
+    expect(result).toEqual({
+      installed: false,
+      version: "1.2.3",
+      message: "Update failed: Update installer did not start.",
+      errorMessage: "Update installer did not start.",
+    });
+  });
+
+  it("leaves the daemon stopped when the app update installer starts", async () => {
+    writeRunningDesktopDaemon("2026-12-17T10:00:00.000Z");
+    mockStoppedDaemon("2026-12-17T10:00:00.000Z");
+    mocks.downloadAndInstallUpdate.mockImplementation(
+      async (
+        _input: { currentVersion: string; releaseChannel: string },
+        onBeforeQuit?: () => Promise<void>,
+      ) => {
+        await onBeforeQuit?.();
+        return {
+          installed: true,
+          version: "1.2.4",
+          message: "Update downloaded. The app will restart shortly.",
+        };
+      },
+    );
+
+    const result = await createDaemonCommandHandlers().install_app_update({});
+
+    expect(mocks.stopDaemonInstance).toHaveBeenCalledTimes(1);
+    expect(mocks.startDaemonInstance).not.toHaveBeenCalled();
+    await expect(readDaemonInstance(mocks.paseoHome)).resolves.toBeNull();
+    expect(result).toEqual({
+      installed: true,
+      version: "1.2.4",
+      message: "Update downloaded. The app will restart shortly.",
+    });
+  });
+
+  it("does not start the daemon when the install fails before the quit step", async () => {
+    mockRestartedDaemon("2026-12-17T10:01:00.000Z");
+    mocks.downloadAndInstallUpdate.mockResolvedValue({
+      installed: false,
+      version: "1.2.3",
+      message: "No update available.",
+    });
+
+    const result = await createDaemonCommandHandlers().install_app_update({});
+
+    expect(mocks.stopDaemonInstance).not.toHaveBeenCalled();
+    expect(mocks.startDaemonInstance).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      installed: false,
+      version: "1.2.3",
+      message: "No update available.",
+    });
+  });
+
+  it("does not start a daemon when the update fails and no daemon was running", async () => {
+    mockRestartedDaemon("2026-12-17T10:01:00.000Z");
+    mocks.downloadAndInstallUpdate.mockImplementation(
+      async (
+        _input: { currentVersion: string; releaseChannel: string },
+        onBeforeQuit?: () => Promise<void>,
+      ) => {
+        await onBeforeQuit?.();
+        return {
+          installed: false,
+          version: "1.2.3",
+          message: "Update failed: Update installer did not start.",
+          errorMessage: "Update installer did not start.",
+        };
+      },
+    );
+
+    const result = await createDaemonCommandHandlers().install_app_update({});
+
+    expect(mocks.stopDaemonInstance).not.toHaveBeenCalled();
+    expect(mocks.startDaemonInstance).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      installed: false,
+      version: "1.2.3",
+      message: "Update failed: Update installer did not start.",
+      errorMessage: "Update installer did not start.",
+    });
+  });
+
+  it("does not restart when built-in daemon management is disabled and the daemon is not owned", async () => {
+    writeRunningDesktopDaemon("2026-12-17T10:00:00.000Z");
+    mocks.settings = {
+      ...DEFAULT_DESKTOP_SETTINGS,
+      daemon: { ...DEFAULT_DESKTOP_SETTINGS.daemon, manageBuiltInDaemon: false },
+    };
+    mocks.downloadAndInstallUpdate.mockImplementation(
+      async (
+        _input: { currentVersion: string; releaseChannel: string },
+        onBeforeQuit?: () => Promise<void>,
+      ) => {
+        await onBeforeQuit?.();
+        return {
+          installed: false,
+          version: "1.2.3",
+          message: "Update failed: Update installer did not start.",
+          errorMessage: "Update installer did not start.",
+        };
+      },
+    );
+
+    const result = await createDaemonCommandHandlers().install_app_update({});
+
+    expect(mocks.stopDaemonInstance).not.toHaveBeenCalled();
+    expect(mocks.startDaemonInstance).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      installed: false,
+      version: "1.2.3",
+      message: "Update failed: Update installer did not start.",
+      errorMessage: "Update installer did not start.",
+    });
+  });
+
+  it("restores the daemon when the stop fails after an owned daemon was selected", async () => {
+    writeRunningDesktopDaemon("2026-12-17T10:00:00.000Z");
+    mockRestartedDaemon("2026-12-17T10:01:00.000Z");
+    mocks.stopDaemonInstance.mockImplementation(async () => {
+      rmSync(path.join(mocks.paseoHome, "paseo.pid"), { force: true });
+      throw new Error("stop not confirmed");
+    });
+    mocks.downloadAndInstallUpdate.mockImplementation(
+      async (
+        _input: { currentVersion: string; releaseChannel: string },
+        onBeforeQuit?: () => Promise<void>,
+      ) => {
+        try {
+          await onBeforeQuit?.();
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return {
+            installed: false,
+            version: "1.2.3",
+            message: `Update failed: ${message}`,
+            errorMessage: message,
+          };
+        }
+        return {
+          installed: true,
+          version: "1.2.4",
+          message: "Update downloaded. The app will restart shortly.",
+        };
+      },
+    );
+
+    const result = await createDaemonCommandHandlers().install_app_update({});
+
+    expect(mocks.stopDaemonInstance).toHaveBeenCalledTimes(1);
+    expect(mocks.startDaemonInstance).toHaveBeenCalledTimes(1);
+    await expect(readDaemonInstance(mocks.paseoHome)).resolves.toMatchObject({
+      startedAt: "2026-12-17T10:01:00.000Z",
+    });
+    expect(result).toEqual({
+      installed: false,
+      version: "1.2.3",
+      message: "Update failed: stop not confirmed",
+      errorMessage: "stop not confirmed",
+    });
+  });
+
+  it("keeps the update failure visible when the daemon cannot be restarted", async () => {
+    writeRunningDesktopDaemon("2026-12-17T10:00:00.000Z");
+    mockStoppedDaemon("2026-12-17T10:00:00.000Z");
+    mocks.startDaemonInstance.mockRejectedValue(new Error("spawn ENOENT"));
+    mocks.downloadAndInstallUpdate.mockImplementation(
+      async (
+        _input: { currentVersion: string; releaseChannel: string },
+        onBeforeQuit?: () => Promise<void>,
+      ) => {
+        await onBeforeQuit?.();
+        return {
+          installed: false,
+          version: "1.2.3",
+          message: "Update failed: Update installer did not start.",
+          errorMessage: "Update installer did not start.",
+        };
+      },
+    );
+
+    const result = await createDaemonCommandHandlers().install_app_update({});
+
+    expect(mocks.startDaemonInstance).toHaveBeenCalledTimes(1);
+    expect(result.installed).toBe(false);
+    expect(result.message).toContain("Update failed: Update installer did not start.");
+    expect(result.message).toContain("spawn ENOENT");
+    expect(result.errorMessage).toContain("Update installer did not start.");
+    expect(result.errorMessage).toContain("spawn ENOENT");
+    await expect(readDaemonInstance(mocks.paseoHome)).resolves.toBeNull();
+  });
+
+  it("reports recovery when the restarted daemon never becomes ready", async () => {
+    writeRunningDesktopDaemon("2026-12-17T10:00:00.000Z");
+    mockStoppedDaemon("2026-12-17T10:00:00.000Z");
+    mocks.startDaemonInstance.mockRejectedValue(
+      new DaemonInstanceError("DAEMON_NOT_READY", "daemon is not ready"),
+    );
+    mocks.downloadAndInstallUpdate.mockImplementation(
+      async (
+        _input: { currentVersion: string; releaseChannel: string },
+        onBeforeQuit?: () => Promise<void>,
+      ) => {
+        await onBeforeQuit?.();
+        return {
+          installed: false,
+          version: "1.2.3",
+          message: "Update failed: Update installer did not start.",
+          errorMessage: "Update installer did not start.",
+        };
+      },
+    );
+
+    const result = await createDaemonCommandHandlers().install_app_update({});
+
+    expect(mocks.startDaemonInstance).toHaveBeenCalledTimes(1);
+    expect(result.installed).toBe(false);
+    expect(result.message).toContain("Update failed: Update installer did not start.");
+    expect(result.message).toContain("Desktop daemon could not be restarted");
+    expect(result.message).toContain("status: stopped");
+    expect(result.errorMessage).toContain("Update installer did not start.");
+    expect(result.errorMessage).toContain("Desktop daemon could not be restarted");
+    await expect(readDaemonInstance(mocks.paseoHome)).resolves.toBeNull();
+  });
 });
 
 describe("desktop stops and terminals", () => {

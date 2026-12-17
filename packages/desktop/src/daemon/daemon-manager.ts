@@ -13,7 +13,7 @@ import {
   type DesktopAttachmentManager,
 } from "../features/attachments.js";
 import type { stopDaemonInstance } from "@getpaseo/server/daemon-control";
-import type { AppUpdateCheckIntent, AppReleaseChannel } from "../features/app-update-types.js";
+import type { AppUpdateCheckIntent, AppUpdateInstallResult, AppReleaseChannel } from "../features/app-update-types.js";
 
 function loadDaemonControl() {
   return import("@getpaseo/server/daemon-control");
@@ -325,10 +325,22 @@ async function startDaemon(): Promise<DesktopDaemonStatus> {
   return resolveDesktopDaemonStatus();
 }
 
-export async function stopDesktopDaemon(
-  reason: DesktopDaemonStopReason = DEFAULT_DESKTOP_DAEMON_STOP_REASON,
+interface DesktopDaemonStopSelection {
+  home: string;
+  instance: DaemonInstance;
+  owned: boolean;
+  keepTerminals: boolean;
+  launchedThisSession: boolean;
+}
+
+/**
+ * Captures the running daemon this stop owns. Returns null when there is nothing to stop, or
+ * when the caller neither owns the instance nor may replace it.
+ */
+async function selectDesktopDaemonStop(
+  reason: DesktopDaemonStopReason,
   confirmedInstance?: { pid: number; startedAt: string },
-): Promise<DesktopDaemonStatus> {
+): Promise<DesktopDaemonStopSelection | null> {
   const home = getPaseoHome();
   const instance = await readDaemonInstance(home);
   const launchedThisSession = Boolean(
@@ -348,16 +360,42 @@ export async function stopDesktopDaemon(
     throw new Error(
       "Daemon changed since confirmation; inspect its current home and PID before stopping it.",
     );
-  if (!instance || (!owned && !explicit)) return resolveDesktopDaemonStatus();
-  const keepTerminals = keepsTerminalsOnStop(reason, process.platform);
+  if (!instance || (!owned && !explicit)) return null;
+  return {
+    home,
+    instance,
+    owned,
+    keepTerminals: keepsTerminalsOnStop(reason, process.platform),
+    launchedThisSession,
+  };
+}
+
+async function stopSelectedDesktopDaemon(
+  selection: DesktopDaemonStopSelection,
+  reason: DesktopDaemonStopReason,
+): Promise<void> {
   logDesktopDaemonLifecycle("stopping captured supervisor", {
     reason,
-    pid: instance.pid,
-    owned,
-    keepTerminals,
+    pid: selection.instance.pid,
+    owned: selection.owned,
+    keepTerminals: selection.keepTerminals,
   });
-  await stopCapturedDaemon({ home, instance, reason, keepTerminals });
-  if (launchedThisSession) ownedLaunch = null;
+  await stopCapturedDaemon({
+    home: selection.home,
+    instance: selection.instance,
+    reason,
+    keepTerminals: selection.keepTerminals,
+  });
+  if (selection.launchedThisSession) ownedLaunch = null;
+}
+
+export async function stopDesktopDaemon(
+  reason: DesktopDaemonStopReason = DEFAULT_DESKTOP_DAEMON_STOP_REASON,
+  confirmedInstance?: { pid: number; startedAt: string },
+): Promise<DesktopDaemonStatus> {
+  const selection = await selectDesktopDaemonStop(reason, confirmedInstance);
+  if (!selection) return resolveDesktopDaemonStatus();
+  await stopSelectedDesktopDaemon(selection, reason);
   return resolveDesktopDaemonStatus();
 }
 
@@ -448,6 +486,41 @@ export function keepsTerminalsOnStop(
 async function restartDaemon(): Promise<DesktopDaemonStatus> {
   await runExternalCliJsonCommand(["daemon", "restart", "--home", getPaseoHome(), "--json"]);
   return resolveDesktopDaemonStatus();
+}
+
+/**
+ * Restores the daemon an app update stopped before the installer launched. A failed launch
+ * leaves the app running, so keeping the daemon down would strand its agent sessions. A failed
+ * restart is reported next to the update failure instead of replacing it.
+ */
+async function restartDaemonAfterFailedUpdate(
+  result: AppUpdateInstallResult,
+): Promise<AppUpdateInstallResult> {
+  let recoveryError: string | null = null;
+  try {
+    const status = await startDaemon();
+    if (status.status === "running" || status.status === "starting") {
+      logDesktopDaemonLifecycle("restarted daemon after failed app update", {
+        status: status.status,
+      });
+      return result;
+    }
+    recoveryError =
+      status.error ?? `Desktop daemon did not become ready (status: ${status.status})`;
+  } catch (error) {
+    recoveryError = error instanceof Error ? error.message : String(error);
+  }
+  logDesktopDaemonLifecycle("failed to restart daemon after failed app update", {
+    error: recoveryError,
+  });
+  const recoveryFailure = `Desktop daemon could not be restarted: ${recoveryError}`;
+  return {
+    ...result,
+    message: `${result.message} ${recoveryFailure}`,
+    errorMessage: result.errorMessage
+      ? `${result.errorMessage}; ${recoveryFailure}`
+      : recoveryFailure,
+  };
 }
 
 function getDaemonLogs(): DesktopDaemonLogs {
@@ -565,12 +638,20 @@ export function createDaemonCommandHandlers(options?: {
     install_app_update: async (args) => {
       const currentVersion = resolveDesktopAppVersion();
       const { downloadAndInstallUpdate } = await loadAutoUpdater();
-      return downloadAndInstallUpdate(
+      let stoppedDaemonForUpdate = false;
+      const result = await downloadAndInstallUpdate(
         { currentVersion, releaseChannel: await resolveRequestedReleaseChannel(args) },
         async () => {
-          await stopDesktopDaemon("app_update");
+          const selection = await selectDesktopDaemonStop("app_update");
+          if (!selection) return;
+          stoppedDaemonForUpdate = true;
+          await stopSelectedDesktopDaemon(selection, "app_update");
         },
       );
+      if (result.installed || !stoppedDaemonForUpdate) {
+        return result;
+      }
+      return restartDaemonAfterFailedUpdate(result);
     },
     get_local_daemon_version: () => getLocalDaemonVersion(),
     install_cli: () => installCli(),
