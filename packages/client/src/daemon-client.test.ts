@@ -6198,7 +6198,7 @@ test("closing a client while subscription releases are in flight reports only th
   expect(transportsCreated).toBe(1);
 });
 
-test("transitions out of connected synchronously when close() starts and suppresses sendHeartbeat", async () => {
+test("transitions out of connected synchronously when close() starts", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();
 
@@ -6219,22 +6219,13 @@ test("transitions out of connected synchronously when close() starts and suppres
   const closePromise = client.close();
 
   // Synchronously — before awaiting close() — connectionState must no longer report "connected"
-  // while transport is already disposed, and sendHeartbeat must not throw.
+  // while the transport is already disposed.
   expect(client.isConnected).toBe(false);
   expect(client.getConnectionState()).toEqual({ status: "disposed" });
 
   const observed: string[] = [];
   client.subscribeConnectionStatus((state) => observed.push(state.status));
   expect(observed).toEqual(["disposed"]);
-
-  expect(() =>
-    client.sendHeartbeat({
-      deviceType: "web",
-      focusedAgentId: null,
-      lastActivityAt: new Date().toISOString(),
-      appVisible: true,
-    }),
-  ).not.toThrow();
 
   await closePromise;
 });

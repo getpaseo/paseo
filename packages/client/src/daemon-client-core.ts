@@ -2191,12 +2191,7 @@ export class DaemonClientCore {
     this.connectReject = null;
   }
 
-  private closePromise: Promise<void> | null = null;
-
   async close(): Promise<void> {
-    if (this.closePromise) {
-      return this.closePromise;
-    }
     if (this.connectionState.status === "disposed") {
       return;
     }
@@ -2223,17 +2218,14 @@ export class DaemonClientCore {
       { status: "disposed" },
       { event: "DISPOSE", reason: "Client closed", reasonCode: "disposed" },
     );
-    this.closePromise = (async () => {
-      await this.diffStreams.close();
-      this.syncStores.clear();
-      await this.owned.close();
-      this.creations.close();
-      this.rejectPendingSendQueue(new Error("Daemon client closed"));
-      this.rejectPingProbe(new Error("Daemon client closed"));
-      this.rejectPongWaiters(new Error("Daemon client closed"));
-      this.terminalStreams.clearSlots();
-    })();
-    return this.closePromise;
+    await this.diffStreams.close();
+    this.syncStores.clear();
+    await this.owned.close();
+    this.creations.close();
+    this.rejectPendingSendQueue(new Error("Daemon client closed"));
+    this.rejectPingProbe(new Error("Daemon client closed"));
+    this.rejectPongWaiters(new Error("Daemon client closed"));
+    this.terminalStreams.clearSlots();
   }
 
   ensureConnected(options?: { verify?: boolean }): void {
@@ -2449,7 +2441,7 @@ export class DaemonClientCore {
   }
 
   get isConnected(): boolean {
-    return this.connectionState.status === "connected" && this.transport !== null;
+    return this.connectionState.status === "connected";
   }
 
   get isConnecting(): boolean {
@@ -3019,9 +3011,6 @@ export class DaemonClientCore {
     appVisible: boolean;
     appVisibilityChangedAt?: string;
   }): void {
-    if (!this.transport || this.connectionState.status !== "connected") {
-      return;
-    }
     this.sendSessionMessage({
       type: "client_heartbeat",
       deviceType: params.deviceType,
