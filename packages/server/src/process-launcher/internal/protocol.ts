@@ -152,6 +152,25 @@ export function snapshotProcessEnv(env: NodeJS.ProcessEnv | undefined): Record<s
   return snapshot;
 }
 
+export function createErrnoError(
+  message: string,
+  code: string,
+  errno: number,
+  syscall?: string,
+  targetPath?: string,
+): NodeJS.ErrnoException {
+  const error: NodeJS.ErrnoException = new Error(message);
+  error.code = code;
+  error.errno = errno;
+  if (syscall !== undefined) {
+    error.syscall = syscall;
+  }
+  if (targetPath !== undefined) {
+    error.path = targetPath;
+  }
+  return error;
+}
+
 export function deserializeSpawnError(serialized: SerializedSpawnError): NodeJS.ErrnoException {
   const error: NodeJS.ErrnoException = new Error(serialized.message);
   if (serialized.code !== undefined) {

@@ -12,6 +12,7 @@ import {
   type ProcessLauncher,
   type ResolvedProcessLauncherMode,
 } from "./index.js";
+import { isProcessGoneOrZombie, waitUntil } from "./internal/test-helpers.js";
 
 const isLinux = process.platform === "linux";
 const isPosix = process.platform !== "win32";
@@ -64,42 +65,6 @@ function collectOutput(child: ChildProcess): Promise<{
       });
     });
   });
-}
-
-async function waitUntil(
-  predicate: () => boolean,
-  timeoutMs: number,
-  description: string,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) {
-      return;
-    }
-    await new Promise<void>((resolve) => setTimeout(resolve, 20));
-  }
-  throw new Error(`Timed out after ${timeoutMs}ms waiting for: ${description}`);
-}
-
-function isProcessGoneOrZombie(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ESRCH";
-  }
-  if (isLinux) {
-    try {
-      const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-      const closeParen = stat.lastIndexOf(")");
-      if (closeParen !== -1) {
-        const state = stat.slice(closeParen + 2, closeParen + 3);
-        return state === "Z" || state === "X";
-      }
-    } catch {
-      return true;
-    }
-  }
-  return false;
 }
 
 describe("platform & libuv policy", () => {
@@ -677,6 +642,39 @@ describe.each(modesToTest)("ProcessLauncher parity (%s mode)", (mode) => {
     expect(maxBufferError?.code).toBe("ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
     expect(maxBufferError?.stdout?.length).toBe(128);
   });
+
+  test.runIf(isPosix)(
+    "execFile settles promptly on timeout even when a background child holds stdout/stderr open",
+    async () => {
+      const launcher = await makeLauncher();
+      const pidFile = path.join(makeTempDir("pl-held-pipe-"), "bg.pid");
+      let heldTimeoutError: (ExecFileException & { stdout?: string; stderr?: string }) | null =
+        null;
+      const startedAt = Date.now();
+      try {
+        await launcher.execFile(
+          "sh",
+          ["-c", `sleep 60 & echo $! > ${JSON.stringify(pidFile)}; sleep 60`],
+          { timeout: 100, killSignal: "SIGKILL" },
+        );
+      } catch (error) {
+        heldTimeoutError = error as ExecFileException & { stdout?: string; stderr?: string };
+      }
+      const elapsedMs = Date.now() - startedAt;
+      if (fs.existsSync(pidFile)) {
+        const bgPid = Number(fs.readFileSync(pidFile, "utf8").trim());
+        if (bgPid > 0) {
+          try {
+            process.kill(bgPid, "SIGKILL");
+          } catch {
+            // Already exited.
+          }
+        }
+      }
+      expect(heldTimeoutError?.killed).toBe(true);
+      expect(elapsedMs).toBeLessThan(5_000);
+    },
+  );
 });
 
 describe.runIf(isLinux)("ProcessLauncher Linux proxy-specific guarantees", () => {

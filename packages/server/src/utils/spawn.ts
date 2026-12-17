@@ -55,7 +55,7 @@ export async function acquireDaemonProcessLauncher(
 
     const startPromise = (async () => {
       await launcher.start();
-      if (activeLauncherLease?.launcher === launcher) {
+      if (activeLauncherLease?.launcher === launcher && launcher.helperPid !== null) {
         setProcessSpawnBackend(launcher);
       }
     })();
@@ -116,6 +116,30 @@ interface ExecCommandOptions extends ExternalEnvOptions {
 interface ExecCommandResult {
   stdout: string;
   stderr: string;
+}
+
+export function waitForSpawnedPid(
+  child: Pick<ChildProcess, "pid" | "once" | "off">,
+): Promise<number | null> {
+  if (typeof child.pid === "number") {
+    return Promise.resolve(child.pid);
+  }
+  return new Promise<number | null>((resolve) => {
+    const cleanup = (): void => {
+      child.off("spawn", onSettled);
+      child.off("error", onSettled);
+      child.off("exit", onSettled);
+      child.off("close", onSettled);
+    };
+    const onSettled = (): void => {
+      cleanup();
+      resolve(typeof child.pid === "number" ? child.pid : null);
+    };
+    child.once("spawn", onSettled);
+    child.once("error", onSettled);
+    child.once("exit", onSettled);
+    child.once("close", onSettled);
+  });
 }
 
 export function spawnProcess(

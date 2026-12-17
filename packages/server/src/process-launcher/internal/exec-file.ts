@@ -89,6 +89,10 @@ export function execFileWithSpawn(
       } catch {
         // Ignore cleanup races when the child already exited.
       }
+      // Match native execFile(): destroy stdio pipes so a grandchild inheriting stdout/stderr
+      // cannot hold the promise open indefinitely after timeout, abort, or maxBuffer.
+      child.stdout?.destroy();
+      child.stderr?.destroy();
     };
 
     const onAbort = (): void => {

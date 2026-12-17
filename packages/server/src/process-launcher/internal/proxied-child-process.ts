@@ -86,7 +86,9 @@ export class ProxiedChildProcess extends EventEmitter {
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
 
+  private readonly expectedPipeFds: readonly StdioFd[];
   private readonly pendingAttachFds = new Set<StdioFd>();
+  private readonly stagedSockets = new Map<StdioFd, net.Socket>();
   private openOutputStreams = 0;
   private hasEmittedSpawn = false;
   private hasExited = false;
@@ -118,11 +120,14 @@ export class ProxiedChildProcess extends EventEmitter {
     this.stderr = options.stdio[2] === "pipe" ? new DeferredReadable() : null;
     this.stdio = [this.stdin, this.stdout, this.stderr, null, null];
 
+    const expected: StdioFd[] = [];
     for (const fd of [0, 1, 2] as const) {
       if (options.stdio[fd] === "pipe") {
+        expected.push(fd);
         this.pendingAttachFds.add(fd);
       }
     }
+    this.expectedPipeFds = expected;
 
     const trackReadable = (stream: DeferredReadable | null): void => {
       if (!stream) {
@@ -183,23 +188,35 @@ export class ProxiedChildProcess extends EventEmitter {
   }
 
   attachSocket(fd: StdioFd, socket: net.Socket): void {
-    if (this.hasFailed || this.hasClosed) {
+    if (this.hasFailed || this.hasClosed || !this.pendingAttachFds.has(fd)) {
       socket.destroy();
       return;
     }
 
-    this.pendingAttachFds.delete(fd);
-    if (fd === 0 && this.stdin) {
-      this.stdin.attach(socket, this.refed);
-    } else if (fd === 1 && this.stdout) {
-      this.stdout.attach(socket, this.refed);
-    } else if (fd === 2 && this.stderr) {
-      this.stderr.attach(socket, this.refed);
-    } else {
-      socket.destroy();
+    socket.pause();
+    if (!this.refed) {
+      socket.unref();
     }
-
+    // Absorb transient errors while staged until all stdio sockets and pid arrive.
+    socket.on("error", this.onStagedSocketError);
+    this.stagedSockets.set(fd, socket);
+    this.pendingAttachFds.delete(fd);
     this.maybeEmitSpawn();
+  }
+
+  /**
+   * Discards any partial sockets from a failed pre-spawn attempt so a retry can
+   * attach fresh sockets without closing `stdin` or losing queued writes.
+   */
+  resetForRetry(): void {
+    if (this.hasEmittedSpawn || this.hasFailed || this.hasClosed) {
+      return;
+    }
+    this.destroyStagedSockets();
+    this.pendingAttachFds.clear();
+    for (const fd of this.expectedPipeFds) {
+      this.pendingAttachFds.add(fd);
+    }
   }
 
   handleSpawned(pid: number): void {
@@ -241,6 +258,7 @@ export class ProxiedChildProcess extends EventEmitter {
     this.hasFailed = true;
     this.hasClosed = true;
     this.clearLifecycleGuards();
+    this.destroyStagedSockets();
     this.stdin?.closeSilently();
     this.stdout?.endSilently();
     this.stderr?.endSilently();
@@ -266,6 +284,7 @@ export class ProxiedChildProcess extends EventEmitter {
     this.hasFailed = true;
     this.hasClosed = true;
     this.clearLifecycleGuards();
+    this.destroyStagedSockets();
     this.stdin?.closeSilently();
     this.stdout?.endSilently();
     this.stderr?.endSilently();
@@ -302,6 +321,9 @@ export class ProxiedChildProcess extends EventEmitter {
   ref(): this {
     if (!this.refed) {
       this.refed = true;
+      for (const socket of this.stagedSockets.values()) {
+        socket.ref();
+      }
       this.stdin?.setRefed(true);
       this.stdout?.setRefed(true);
       this.stderr?.setRefed(true);
@@ -313,6 +335,9 @@ export class ProxiedChildProcess extends EventEmitter {
   unref(): this {
     if (this.refed) {
       this.refed = false;
+      for (const socket of this.stagedSockets.values()) {
+        socket.unref();
+      }
       this.stdin?.setRefed(false);
       this.stdout?.setRefed(false);
       this.stderr?.setRefed(false);
@@ -339,6 +364,35 @@ export class ProxiedChildProcess extends EventEmitter {
     return this as unknown as ChildProcess;
   }
 
+  private readonly onStagedSocketError = (): void => {
+    // Staged sockets are destroyed cleanly if the attempt fails or retries.
+  };
+
+  private destroyStagedSockets(): void {
+    for (const socket of this.stagedSockets.values()) {
+      socket.off("error", this.onStagedSocketError);
+      socket.destroy();
+    }
+    this.stagedSockets.clear();
+  }
+
+  private attachStagedSockets(): void {
+    const staged = Array.from(this.stagedSockets.entries());
+    this.stagedSockets.clear();
+    for (const [fd, socket] of staged) {
+      socket.off("error", this.onStagedSocketError);
+      if (fd === 0 && this.stdin) {
+        this.stdin.attach(socket, this.refed);
+      } else if (fd === 1 && this.stdout) {
+        this.stdout.attach(socket, this.refed);
+      } else if (fd === 2 && this.stderr) {
+        this.stderr.attach(socket, this.refed);
+      } else {
+        socket.destroy();
+      }
+    }
+  }
+
   private maybeEmitSpawn(): void {
     if (this.hasEmittedSpawn || this.hasFailed || this.hasClosed) {
       return;
@@ -348,6 +402,7 @@ export class ProxiedChildProcess extends EventEmitter {
     }
 
     this.hasEmittedSpawn = true;
+    this.attachStagedSockets();
     this.emit("spawn");
     this.stdout?.activate();
     this.stderr?.activate();

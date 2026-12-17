@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { killProcessTarget, type ProxiedChildProcess } from "./proxied-child-process.js";
 import {
+  createErrnoError,
   decodeSocketHeader,
   deserializeSpawnError,
   isHelperToDaemonMessage,
@@ -74,17 +75,17 @@ interface AbandonedSpawn {
 type SessionStatus = "starting" | "ready" | "retired" | "closing" | "closed";
 
 function buildHelperEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value === undefined) {
-      continue;
+  const env: NodeJS.ProcessEnv = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
+  for (const key of Object.keys(env)) {
+    if (
+      env[key] === undefined ||
+      STRIPPED_HELPER_ENV_KEYS.has(key) ||
+      key.startsWith("TSX_") ||
+      key.startsWith("VITEST")
+    ) {
+      delete env[key];
     }
-    if (STRIPPED_HELPER_ENV_KEYS.has(key) || key.startsWith("TSX_") || key.startsWith("VITEST")) {
-      continue;
-    }
-    env[key] = value;
   }
-  env.ELECTRON_RUN_AS_NODE = "1";
   return env;
 }
 
@@ -121,25 +122,6 @@ async function createPrivateSocketDirectory(preferredBaseDir?: string): Promise<
   }
 
   throw new Error("Could not create a private Unix domain socket directory within sun_path limits");
-}
-
-function createErrnoError(
-  message: string,
-  code: string,
-  errno: number,
-  syscall?: string,
-  targetPath?: string,
-): NodeJS.ErrnoException {
-  const error: NodeJS.ErrnoException = new Error(message);
-  error.code = code;
-  error.errno = errno;
-  if (syscall !== undefined) {
-    error.syscall = syscall;
-  }
-  if (targetPath !== undefined) {
-    error.path = targetPath;
-  }
-  return error;
 }
 
 export class ProxySession {

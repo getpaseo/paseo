@@ -5,42 +5,9 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
 import { createProcessLauncher, type ProcessLauncher } from "./index.js";
+import { isProcessGoneOrZombie, waitUntil } from "./internal/test-helpers.js";
 
 const isLinux = process.platform === "linux";
-
-function isProcessGoneOrZombie(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ESRCH";
-  }
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-    const closeParen = stat.lastIndexOf(")");
-    if (closeParen !== -1) {
-      const state = stat.slice(closeParen + 2, closeParen + 3);
-      return state === "Z" || state === "X";
-    }
-  } catch {
-    return true;
-  }
-  return false;
-}
-
-async function waitUntil(
-  predicate: () => boolean,
-  timeoutMs: number,
-  description: string,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) {
-      return;
-    }
-    await new Promise<void>((resolve) => setTimeout(resolve, 20));
-  }
-  throw new Error(`Timed out after ${timeoutMs}ms waiting for: ${description}`);
-}
 
 describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () => {
   const launchers: ProcessLauncher[] = [];
@@ -131,7 +98,20 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
         });
         child.once("error", reject);
       });
-      process.stdout.write(JSON.stringify({ helperPid: launcher.helperPid, childPid: child.pid }) + "\\n");
+      // Also spawn a detached command whose leader exits immediately while a background
+      // grandchild remains alive in that detached process group.
+      const bgLeader = launcher.spawn("sh", ["-c", "sleep 60 </dev/null >/dev/null 2>&1 & echo $!"], {
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let bgOut = "";
+      bgLeader.stdout.on("data", (c) => { bgOut += c.toString("utf8"); });
+      await new Promise((resolve, reject) => {
+        bgLeader.once("error", reject);
+        bgLeader.once("close", () => resolve());
+      });
+      const escapedChildPid = Number(bgOut.trim());
+      process.stdout.write(JSON.stringify({ helperPid: launcher.helperPid, childPid: child.pid, escapedChildPid }) + "\\n");
       setInterval(() => {}, 60_000);
     `;
 
@@ -141,38 +121,52 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
       { stdio: ["ignore", "pipe", "pipe"] },
     );
 
-    let pids: { helperPid: number; childPid: number } | null = null;
+    let pids: { helperPid: number; childPid: number; escapedChildPid: number } | null = null;
     try {
       let stdout = "";
-      pids = await new Promise<{ helperPid: number; childPid: number }>((resolve, reject) => {
-        fakeDaemon.stdout.on("data", (chunk: Buffer) => {
-          stdout += chunk.toString("utf8");
-          const line = stdout.split("\n")[0]?.trim();
-          if (line && line.startsWith("{") && line.endsWith("}")) {
-            resolve(JSON.parse(line) as { helperPid: number; childPid: number });
-          }
-        });
-        fakeDaemon.once("error", reject);
-        fakeDaemon.once("exit", (code, signal) => {
-          reject(
-            new Error(`Fake daemon exited before reporting PIDs (code=${code}, signal=${signal})`),
-          );
-        });
-      });
+      pids = await new Promise<{ helperPid: number; childPid: number; escapedChildPid: number }>(
+        (resolve, reject) => {
+          fakeDaemon.stdout.on("data", (chunk: Buffer) => {
+            stdout += chunk.toString("utf8");
+            const line = stdout.split("\n")[0]?.trim();
+            if (line && line.startsWith("{") && line.endsWith("}")) {
+              resolve(
+                JSON.parse(line) as {
+                  helperPid: number;
+                  childPid: number;
+                  escapedChildPid: number;
+                },
+              );
+            }
+          });
+          fakeDaemon.once("error", reject);
+          fakeDaemon.once("exit", (code, signal) => {
+            reject(
+              new Error(
+                `Fake daemon exited before reporting PIDs (code=${code}, signal=${signal})`,
+              ),
+            );
+          });
+        },
+      );
 
       const reported = pids;
       expect(reported.helperPid).toBeGreaterThan(0);
       expect(reported.childPid).toBeGreaterThan(0);
+      expect(reported.escapedChildPid).toBeGreaterThan(0);
 
       // Simulate daemon crash / OOM with SIGKILL.
       process.kill(fakeDaemon.pid!, "SIGKILL");
       await new Promise<void>((resolve) => fakeDaemon.once("close", () => resolve()));
 
-      // Both helper AND detached grandchild must exit promptly.
+      // Helper, live detached child, AND surviving background child whose leader already exited must all exit.
       await waitUntil(
-        () => isProcessGoneOrZombie(reported.helperPid) && isProcessGoneOrZombie(reported.childPid),
+        () =>
+          isProcessGoneOrZombie(reported.helperPid) &&
+          isProcessGoneOrZombie(reported.childPid) &&
+          isProcessGoneOrZombie(reported.escapedChildPid),
         5_000,
-        `helper ${reported.helperPid} and detached grandchild ${reported.childPid} to exit after daemon SIGKILL`,
+        `helper ${reported.helperPid}, child ${reported.childPid}, and escaped child ${reported.escapedChildPid} to exit`,
       );
     } finally {
       if (fakeDaemon.exitCode === null && fakeDaemon.signalCode === null) {
@@ -183,7 +177,7 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
         }
       }
       if (pids) {
-        for (const pid of [pids.childPid, pids.helperPid]) {
+        for (const pid of [pids.escapedChildPid, pids.childPid, pids.helperPid]) {
           try {
             process.kill(-pid, "SIGKILL");
           } catch {
@@ -214,7 +208,24 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
       fs.rmSync(path.join(socketBaseDir, dirName), { recursive: true, force: true });
     }
 
-    // Subsequent spawn must detect the missing socket, rotate to a fresh helper + socket, and succeed.
+    // Subsequent spawn with early stdin write must detect the missing socket, rotate to a fresh helper + socket,
+    // preserve queued stdin input across the retry, and succeed.
+    const catChild = launcher.spawn("cat", [], { stdio: ["pipe", "pipe", "pipe"] });
+    catChild.stdin?.end("preserved-across-socket-retry\n");
+    const catOut = await new Promise<string>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      catChild.stdout?.on("data", (chunk: Buffer) => chunks.push(chunk));
+      catChild.once("error", reject);
+      catChild.once("close", (code) => {
+        if (code === 0) {
+          resolve(Buffer.concat(chunks).toString("utf8"));
+        } else {
+          reject(new Error(`cat exited with ${code}`));
+        }
+      });
+    });
+    expect(catOut).toBe("preserved-across-socket-retry\n");
+
     const result = await launcher.execFile("sh", ["-c", "echo recovered-socket:$PPID"]);
     const secondHelperPid = launcher.helperPid!;
     expect(secondHelperPid).toBeGreaterThan(0);
@@ -355,6 +366,28 @@ describe.runIf(isLinux)("ProcessLauncher crash recovery & fault tolerance", () =
     // Circuit breaker is now open: spawns transparently fall back to direct node:child_process.
     const result = await launcher.execFile("sh", ["-c", "echo fallback:$PPID"]);
     expect(result.stdout.trim()).toBe(`fallback:${process.pid}`);
+  });
+
+  test("degrades immediately to direct spawn on the first command when auto-mode start() fails", async () => {
+    const launcher = createProcessLauncher({
+      mode: "auto",
+      platform: "linux",
+      uvVersion: "1.51.0",
+      maxConsecutiveStartFailures: 3,
+      helperCommand: {
+        executable: "/nonexistent/process-launcher-helper",
+        args: [],
+      },
+    });
+    launchers.push(launcher);
+
+    // In auto mode, start() degrades cleanly without throwing.
+    await expect(launcher.start()).resolves.toBeUndefined();
+    expect(launcher.helperPid).toBeNull();
+
+    // The very first command must succeed immediately via direct fallback (not fail 3 times first).
+    const first = await launcher.execFile("sh", ["-c", "echo auto-fallback:$PPID"]);
+    expect(first.stdout.trim()).toBe(`auto-fallback:${process.pid}`);
   });
 
   test("graceful close() terminates the helper and deletes its private 0700 socket directory", async () => {

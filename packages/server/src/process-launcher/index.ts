@@ -18,7 +18,11 @@ import {
   type ProcessLauncherMode,
   type ResolvedProcessLauncherMode,
 } from "./internal/platform-policy.js";
-import { normalizeProxiedStdio, snapshotProcessEnv } from "./internal/protocol.js";
+import {
+  createErrnoError,
+  normalizeProxiedStdio,
+  snapshotProcessEnv,
+} from "./internal/protocol.js";
 import { createAbortError, ProxiedChildProcess } from "./internal/proxied-child-process.js";
 import {
   ProxySession,
@@ -149,26 +153,12 @@ function buildSpawnDispatchPayload(
   };
 }
 
-function createSocketConnectError(
+function spawnDirect(
   command: string,
-  code: string | undefined,
-  message: string,
-): NodeJS.ErrnoException {
-  const error: NodeJS.ErrnoException = new Error(
-    `Process launcher socket connection failed: ${message}`,
-  );
-  error.code = code ?? "ENOENT";
-  error.errno = -os.constants.errno.ENOENT;
-  error.syscall = `spawn ${command}`;
-  error.path = command;
-  return error;
-}
-
-function createClosedLauncherError(): NodeJS.ErrnoException {
-  const error: NodeJS.ErrnoException = new Error("Process launcher is closed");
-  error.code = "EPIPE";
-  error.errno = -os.constants.errno.EPIPE;
-  return error;
+  args: readonly string[],
+  options?: SpawnOptions,
+): ChildProcess {
+  return nodeSpawn(command, [...args], options ?? {});
 }
 
 function createDirectLauncher(): ProcessLauncher {
@@ -179,7 +169,7 @@ function createDirectLauncher(): ProcessLauncher {
       // No-op in direct mode.
     },
     spawn(command: string, args: readonly string[] = [], options?: SpawnOptions): ChildProcess {
-      return options ? nodeSpawn(command, [...args], options) : nodeSpawn(command, [...args]);
+      return spawnDirect(command, args, options);
     },
     async execFile(
       command: string,
@@ -253,9 +243,10 @@ class ProxyProcessLauncher implements ProcessLauncher {
       this.resetFailureCount();
     } catch (error) {
       if (this.requestedMode === "auto") {
+        this.openCircuitBreaker(error);
         this.logger?.warn?.(
           { err: error },
-          "Process launcher helper failed to start; degrading to direct spawn",
+          "Process launcher helper failed to start; degrading immediately to direct spawn",
         );
         return;
       }
@@ -265,12 +256,12 @@ class ProxyProcessLauncher implements ProcessLauncher {
 
   spawn(command: string, args: readonly string[] = [], options?: SpawnOptions): ChildProcess {
     if (this.closed || this.isCircuitOpen()) {
-      return options ? nodeSpawn(command, [...args], options) : nodeSpawn(command, [...args]);
+      return spawnDirect(command, args, options);
     }
 
     const stdio = normalizeProxiedStdio(options?.stdio);
     if (stdio === null) {
-      return options ? nodeSpawn(command, [...args], options) : nodeSpawn(command, [...args]);
+      return spawnDirect(command, args, options);
     }
 
     const killSignal = options?.killSignal ?? "SIGTERM";
@@ -318,7 +309,12 @@ class ProxyProcessLauncher implements ProcessLauncher {
     retriedForSocketRecovery: boolean,
   ): void {
     if (this.closed || this.isCircuitOpen()) {
-      process.nextTick(() => handle.failBeforeSpawn(createClosedLauncherError()));
+      const closedError = createErrnoError(
+        "Process launcher is closed",
+        "EPIPE",
+        -os.constants.errno.EPIPE,
+      );
+      process.nextTick(() => handle.failBeforeSpawn(closedError));
       return;
     }
 
@@ -334,12 +330,19 @@ class ProxyProcessLauncher implements ProcessLauncher {
             "Process launcher socket unavailable; rotating helper and retrying spawn",
           );
           this.retireSession(session, "socket_unavailable");
+          handle.resetForRetry();
           this.dispatchToSession(dispatchPayload, handle, binding, true);
           return;
         }
 
         handle.failBeforeSpawn(
-          createSocketConnectError(dispatchPayload.command, socketErrorCode, socketErrorMessage),
+          createErrnoError(
+            `Process launcher socket connection failed: ${socketErrorMessage}`,
+            socketErrorCode ?? "ENOENT",
+            -os.constants.errno.ENOENT,
+            `spawn ${dispatchPayload.command}`,
+            dispatchPayload.command,
+          ),
         );
       },
     );
@@ -387,8 +390,8 @@ class ProxyProcessLauncher implements ProcessLauncher {
       helperCommand: this.helperCommand,
       responseTimeoutMs: this.responseTimeoutMs,
       logger: this.logger,
-      onRetireRequested: (target) => {
-        this.retireSession(target, "session_retired");
+      onRetireRequested: (target, reason) => {
+        this.retireSession(target, reason);
       },
       onClosed: (target, failedDuringStart) => {
         if (this.activeSession === target) {
@@ -416,7 +419,11 @@ class ProxyProcessLauncher implements ProcessLauncher {
     }
   }
 
-  private retireSession(session: ProxySession, _reason: string): void {
+  private retireSession(session: ProxySession, reason: string): void {
+    this.logger?.debug?.(
+      { reason, helperPid: session.helperPid },
+      "Retiring process launcher helper session",
+    );
     if (this.activeSession === session) {
       this.activeSession = null;
     }
@@ -452,16 +459,20 @@ class ProxyProcessLauncher implements ProcessLauncher {
     }
 
     if (this.consecutiveStartFailures >= this.maxConsecutiveStartFailures) {
-      this.circuitOpenUntilMs = now + CIRCUIT_COOLDOWN_MS;
-      this.logger?.warn?.(
-        {
-          err: error,
-          consecutiveFailures: this.consecutiveStartFailures,
-          cooldownMs: CIRCUIT_COOLDOWN_MS,
-        },
-        "Process launcher circuit breaker opened; falling back to direct spawn temporarily",
-      );
+      this.openCircuitBreaker(error);
     }
+  }
+
+  private openCircuitBreaker(error: unknown): void {
+    this.circuitOpenUntilMs = Date.now() + CIRCUIT_COOLDOWN_MS;
+    this.logger?.warn?.(
+      {
+        err: error,
+        consecutiveFailures: this.consecutiveStartFailures,
+        cooldownMs: CIRCUIT_COOLDOWN_MS,
+      },
+      "Process launcher circuit breaker opened; falling back to direct spawn temporarily",
+    );
   }
 }
 

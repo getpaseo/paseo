@@ -16,7 +16,7 @@ import {
   readSafeBareRepositorySupport,
   resolveGitDiscovery,
 } from "./git-repository-discovery.js";
-import { spawnProcess } from "./spawn.js";
+import { spawnProcess, waitForSpawnedPid } from "./spawn.js";
 import { terminateWithTreeKill, type ProcessTerminator } from "./tree-kill.js";
 import {
   GitProcessScheduler,
@@ -468,10 +468,11 @@ function executeGitCommand<Output>(
         });
         spawnGitCommandTrace(commandTrace, child.pid);
         if (commandTrace && child.pid === undefined) {
-          child.once("spawn", () => {
-            if (child.pid !== undefined) {
-              spawnGitCommandTrace(commandTrace, child.pid);
+          void waitForSpawnedPid(child).then((pid) => {
+            if (pid !== null) {
+              spawnGitCommandTrace(commandTrace, pid);
             }
+            return undefined;
           });
         }
       } catch (error) {

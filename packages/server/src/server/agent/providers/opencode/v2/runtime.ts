@@ -2,12 +2,11 @@ import { decorateOpenCodeV2Env, materializeOpenCodeV2Plugin } from "../bridge.js
 import { resolvePaseoHome } from "../../../../paseo-home.js";
 import { OpenCode } from "@opencode/client";
 import type { V2Api } from "./api.js";
-import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import type { Logger } from "pino";
 import type { LaunchWrap } from "../../../../../utils/launch-wrap.js";
-import { spawnProcess } from "../../../../../utils/spawn.js";
+import { spawnProcess, waitForSpawnedPid } from "../../../../../utils/spawn.js";
 import { terminateWithTreeKill } from "../../../../../utils/tree-kill.js";
 import {
   createProviderEnvSpec,
@@ -276,7 +275,7 @@ export class V2Runtime {
     );
     let stopped: Promise<void> | undefined;
     const record = managedProcesses
-      ? waitForSpawnPid(process).then((pid) =>
+      ? waitForSpawnedPid(process).then((pid) =>
           pid === null
             ? null
             : managedProcesses
@@ -358,28 +357,4 @@ export class V2Runtime {
       throw error;
     }
   }
-}
-
-function waitForSpawnPid(
-  child: Pick<ChildProcess, "pid" | "once" | "off">,
-): Promise<number | null> {
-  if (typeof child.pid === "number") {
-    return Promise.resolve(child.pid);
-  }
-  return new Promise<number | null>((resolve) => {
-    const cleanup = () => {
-      child.off("spawn", onDone);
-      child.off("error", onDone);
-      child.off("exit", onDone);
-      child.off("close", onDone);
-    };
-    const onDone = () => {
-      cleanup();
-      resolve(typeof child.pid === "number" ? child.pid : null);
-    };
-    child.once("spawn", onDone);
-    child.once("error", onDone);
-    child.once("exit", onDone);
-    child.once("close", onDone);
-  });
 }
