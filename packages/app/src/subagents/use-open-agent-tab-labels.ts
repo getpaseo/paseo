@@ -21,6 +21,7 @@ export function useOpenAgentTabLabels(input: {
     () => input.tabs.flatMap((tab) => (tab.target.kind === "agent" ? [tab.target.agentId] : [])),
     [input.tabs],
   );
+  const openAgentIdSet = useMemo(() => new Set(openAgentIds), [openAgentIds]);
   // Only the agents with open tabs can need a label. Subscribing to the whole agent map would
   // re-render the workspace screen on every update to any agent on the host.
   const openAgents = useSessionStore(
@@ -30,6 +31,9 @@ export function useOpenAgentTabLabels(input: {
   );
   const pendingAgentIdsRef = useRef(new Set<string>());
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // An in-flight write must know whether its agent still has an open tab after it resumes.
+  const openAgentIdSetRef = useRef<ReadonlySet<string>>(openAgentIdSet);
+  openAgentIdSetRef.current = openAgentIdSet;
   const [retryVersion, setRetryVersion] = useState(0);
 
   useEffect(
@@ -46,6 +50,7 @@ export function useOpenAgentTabLabels(input: {
     if (!client || !input.enabled) {
       return;
     }
+    let cancelled = false;
 
     const agentsById = new Map(openAgentIds.map((agentId, index) => [agentId, openAgents[index]]));
     for (const agentId of pendingAgentIdsRef.current) {
@@ -60,6 +65,7 @@ export function useOpenAgentTabLabels(input: {
     void (async () => {
       try {
         const clientId = await getOrCreateClientId();
+        if (cancelled) return;
         const label = getOpenAgentTabLabel(clientId);
         const agentIds = getAgentTabsNeedingOpenLabel({
           tabs: input.tabs,
@@ -68,6 +74,7 @@ export function useOpenAgentTabLabels(input: {
           pendingAgentIds: pendingAgentIdsRef.current,
         });
         for (const agentId of agentIds) {
+          if (cancelled || !openAgentIdSetRef.current.has(agentId)) continue;
           pendingAgentIdsRef.current.add(agentId);
           try {
             await client.updateAgent(agentId, { labels: { [label]: "true" } });
@@ -76,17 +83,25 @@ export function useOpenAgentTabLabels(input: {
               error,
               agentId,
             });
-            retryTimerRef.current ??= setTimeout(() => {
-              retryTimerRef.current = null;
-              setRetryVersion(increment);
-            }, 2_000);
+            if (openAgentIdSetRef.current.has(agentId)) {
+              retryTimerRef.current ??= setTimeout(() => {
+                retryTimerRef.current = null;
+                setRetryVersion(increment);
+              }, 2_000);
+            }
           } finally {
             pendingAgentIdsRef.current.delete(agentId);
           }
         }
       } catch (error) {
-        console.warn("[OpenAgentTabLabels] Failed to resolve client ID", { error });
+        if (!cancelled) {
+          console.warn("[OpenAgentTabLabels] Failed to resolve client ID", { error });
+        }
       }
     })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [input.client, input.enabled, input.tabs, openAgentIds, openAgents, retryVersion]);
 }

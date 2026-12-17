@@ -3,6 +3,7 @@ import { useDraftStore } from "@/stores/draft-store";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useBrowserStore } from "@/desktop/browser/store";
 import { setPanelInstanceAttributes } from "@/panels/panel-instance-attributes";
 import { buildTerminalsQueryKey } from "@/screens/workspace/terminals/state";
 import { useSessionStore, type Agent } from "@/stores/session-store";
@@ -396,6 +397,99 @@ describe("closing a terminal tab", () => {
     await first;
     expect(closing.getState()[WORKSPACE_KEY]?.has(tabId)).toBe(false);
     expect(dialog.prompts).toHaveLength(1);
+  });
+});
+
+describe("closing one tab concurrently", () => {
+  it("closes a simple tab once when two closes race and still reopens it", async () => {
+    const { closeTab, closedTabs, reopenClosedTab } = setup();
+    const tabId = open({ kind: "file", path: "src/a.ts" });
+
+    const first = closeTab(WORKSPACE_KEY, tabId);
+    const second = closeTab(WORKSPACE_KEY, tabId);
+
+    await expect(first).resolves.toBe(true);
+    await expect(second).resolves.toBe(false);
+    expect(openTabIds()).not.toContain(tabId);
+    expect(closedTabs.getState()[WORKSPACE_KEY]).toHaveLength(1);
+
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+    expect(openTabIds()).toContain(tabId);
+  });
+
+  it("runs browser cleanup once when two closes race", async () => {
+    const { closeTab } = setup();
+    const browserId = "browser-race";
+    const tabId = open({ kind: "browser", browserId });
+    const browserState = useBrowserStore.getState();
+    const removeBrowser = vi.spyOn(browserState, "removeBrowser");
+
+    try {
+      const first = closeTab(WORKSPACE_KEY, tabId);
+      const second = closeTab(WORKSPACE_KEY, tabId);
+
+      await expect(Promise.all([first, second])).resolves.toEqual([true, false]);
+      expect(removeBrowser).toHaveBeenCalledTimes(1);
+      expect(removeBrowser).toHaveBeenCalledWith(browserId);
+      expect(openTabIds()).not.toContain(tabId);
+    } finally {
+      removeBrowser.mockRestore();
+    }
+  });
+
+  it("guards a modified tab before the discard prompt so only one prompt opens", async () => {
+    const { closeTab, closing, dialog } = setup();
+    const tabId = open({ kind: "file", path: "src/a.ts" });
+    setModified(tabId);
+    const answer = Promise.withResolvers<boolean>();
+    dialog.answer(answer.promise);
+
+    const first = closeTab(WORKSPACE_KEY, tabId);
+    await vi.waitFor(() => expect(dialog.prompts).toHaveLength(1));
+    expect(closing.getState()[WORKSPACE_KEY]?.has(tabId)).toBe(true);
+
+    await expect(closeTab(WORKSPACE_KEY, tabId)).resolves.toBe(false);
+    expect(dialog.prompts).toHaveLength(1);
+
+    answer.resolve(true);
+    await expect(first).resolves.toBe(true);
+    expect(openTabIds()).not.toContain(tabId);
+    expect(closing.getState()[WORKSPACE_KEY]?.has(tabId)).toBe(false);
+  });
+
+  it("dismisses a sheet once when two closes race", async () => {
+    const { closeTab } = setup();
+    open({ kind: "file", path: "src/stays.ts" });
+    useWorkspaceLayoutStore.getState().setLayoutMode("compact");
+    seedAgent("parent");
+    seedAgent("a-sheet", { parentAgentId: "parent" });
+    const tabId = open({ kind: "agent", agentId: "a-sheet" });
+    const sheetTabIds = () =>
+      useWorkspaceLayoutStore
+        .getState()
+        .sheetsByWorkspace[WORKSPACE_KEY]?.map((sheet) => sheet.tab.tabId) ?? [];
+    expect(sheetTabIds()).toEqual([tabId]);
+
+    const first = closeTab(WORKSPACE_KEY, tabId);
+    const second = closeTab(WORKSPACE_KEY, tabId);
+
+    await expect(first).resolves.toBe(true);
+    await expect(second).resolves.toBe(false);
+    expect(sheetTabIds()).toEqual([]);
+  });
+
+  it("archives an agent once when two closes race", async () => {
+    const { closeTab, daemon, toasts } = setup();
+    seedAgent("a-race");
+    const tabId = open({ kind: "agent", agentId: "a-race" });
+
+    const first = closeTab(WORKSPACE_KEY, tabId);
+    const second = closeTab(WORKSPACE_KEY, tabId);
+
+    await expect(first).resolves.toBe(true);
+    await expect(second).resolves.toBe(false);
+    await vi.waitFor(() => expect(daemon.requests).toEqual([["archiveAgent", "a-race"]]));
+    expect(toasts).toHaveLength(1);
   });
 });
 
