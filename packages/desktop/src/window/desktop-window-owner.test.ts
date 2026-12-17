@@ -12,6 +12,20 @@ function harness() {
   let nextId = 1;
   let focused: OwnedDesktopWindow<Target> | null = null;
   let closeWindow = (_id: number) => {};
+  const addUnownedWindow = (webContentsId: number): OwnedDesktopWindow<Target> => {
+    const window: OwnedDesktopWindow<Target> = {
+      webContentsId,
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      restore: () => {},
+      show: () => {},
+      focus: () => {},
+      sendNavigation: (target) => sent.push({ webContentsId, target }),
+    };
+    windows.push(window);
+    return window;
+  };
   const owner = createDesktopWindowOwner<Target>({
     async create(input) {
       launches.push({
@@ -44,6 +58,7 @@ function harness() {
     launches,
     sent,
     windows,
+    addUnownedWindow,
     setFocused: (window: OwnedDesktopWindow<Target>) => {
       focused = window;
     },
@@ -88,5 +103,98 @@ describe("desktop window owner", () => {
     await h.owner.openAdditional({ pendingProjectPath: "/project/a" });
     h.close(1);
     expect(h.owner.takePendingProject(1)).toBeNull();
+  });
+
+  it("never selects a non app-owned popup as focused or fallback navigation target", async () => {
+    const h = harness();
+    await h.owner.openPrimary();
+    const popup = h.addUnownedWindow(99);
+    h.setFocused(popup);
+
+    await h.owner.openOrFocusNavigation({ id: "agent-1" });
+
+    expect(h.launches).toHaveLength(1);
+    expect(h.sent).toEqual([{ webContentsId: 1, target: { id: "agent-1" } }]);
+  });
+
+  it("ignores a visible popup when falling back to the first navigation target", async () => {
+    const h = harness();
+    await h.owner.openPrimary();
+    // Put an unowned popup first in the port's window list; it is visible and
+    // unfocused, but the fallback must still choose the first app-owned window.
+    h.addUnownedWindow(99);
+    h.windows.unshift(h.windows.pop()!);
+
+    await h.owner.openOrFocusNavigation({ id: "agent-2" });
+
+    expect(h.sent.map((entry) => entry.webContentsId)).toEqual([1]);
+  });
+
+  it("evicts closed app-owned windows from the registry", async () => {
+    const h = harness();
+    await h.owner.openPrimary();
+    h.addUnownedWindow(99);
+    h.close(1);
+    h.setFocused(h.windows[0]);
+
+    await h.owner.restoreWhenActivated();
+    expect(h.launches).toEqual([
+      { initialRoute: null, restoreWindowState: true },
+      { initialRoute: null, restoreWindowState: true },
+    ]);
+
+    await h.owner.openOrFocusNavigation({ id: "agent-7" });
+    expect(h.sent).toEqual([{ webContentsId: 2, target: { id: "agent-7" } }]);
+  });
+
+  it("restores the primary window on activation when only a popup is open", async () => {
+    const h = harness();
+    h.addUnownedWindow(99);
+
+    await h.owner.restoreWhenActivated();
+
+    expect(h.launches).toEqual([{ initialRoute: null, restoreWindowState: true }]);
+  });
+
+  it("creates a primary window instead of routing into a popup-only session", async () => {
+    const h = harness();
+    const popup = h.addUnownedWindow(99);
+    h.setFocused(popup);
+
+    await h.owner.openOrFocusNavigation({ id: "agent-3" });
+
+    expect(h.launches).toEqual([{ initialRoute: "/agent/agent-3", restoreWindowState: true }]);
+    expect(h.sent).toEqual([]);
+  });
+
+  it("keeps primary and additional app-owned windows selectable", async () => {
+    const h = harness();
+    await h.owner.openPrimary();
+    await h.owner.openAdditional();
+    const popup = h.addUnownedWindow(99);
+    h.setFocused(popup);
+
+    await h.owner.openOrFocusNavigation({ id: "agent-4" });
+    expect(h.sent).toEqual([{ webContentsId: 1, target: { id: "agent-4" } }]);
+
+    h.setFocused(h.windows[1]);
+    await h.owner.openOrFocusNavigation({ id: "agent-5" });
+    expect(h.sent).toEqual([
+      { webContentsId: 1, target: { id: "agent-4" } },
+      { webContentsId: 2, target: { id: "agent-5" } },
+    ]);
+
+    await h.owner.restoreWhenActivated();
+    expect(h.launches).toHaveLength(2);
+  });
+
+  it("ignores a non app-owned preferred window", async () => {
+    const h = harness();
+    await h.owner.openPrimary();
+    const popup = h.addUnownedWindow(99);
+
+    await h.owner.openOrFocusNavigation({ id: "agent-6" }, { preferredWindow: popup });
+
+    expect(h.sent).toEqual([{ webContentsId: 1, target: { id: "agent-6" } }]);
   });
 });
