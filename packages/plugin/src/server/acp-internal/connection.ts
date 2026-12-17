@@ -529,7 +529,13 @@ async function openSession(
       capabilities,
       mutationLane: Promise.resolve(),
     });
-    state.emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+    const title = runtime.nativeTitle;
+    state.emit({
+      type: "session.ready",
+      requestId: input.requestId,
+      sessionId: input.sessionId,
+      ...(title ? { title } : {}),
+    });
   } catch (error) {
     await runtime.close();
     throw error;
@@ -710,6 +716,19 @@ class AcpRuntime {
   private autoAccept = false;
   private activePrompt: ActivePrompt | null = null;
   private lastUsage: ProviderUsage = {};
+  private currentTitle: string | null = null;
+
+  get nativeTitle(): string | null {
+    return this.currentTitle;
+  }
+
+  private recordSessionInfoUpdate(
+    update: Extract<SessionUpdate, { sessionUpdate: "session_info_update" }>,
+  ): void {
+    if (!("title" in update)) return;
+    this.currentTitle =
+      typeof update.title === "string" && update.title.trim() ? update.title.trim() : null;
+  }
 
   static async start(options: StartRuntimeOptions): Promise<AcpRuntime> {
     options.signal?.throwIfAborted();
@@ -2082,6 +2101,10 @@ class AcpRuntime {
       this.emitConfig();
       return;
     }
+    if (update.sessionUpdate === "session_info_update") {
+      this.recordSessionInfoUpdate(update);
+      return;
+    }
     if (update.sessionUpdate === "usage_update") {
       this.lastUsage = {
         ...this.lastUsage,
@@ -2803,6 +2826,7 @@ function isSessionStateUpdate(update: SessionUpdate): boolean {
     update.sessionUpdate === "available_commands_update" ||
     update.sessionUpdate === "config_option_update" ||
     update.sessionUpdate === "current_mode_update" ||
+    update.sessionUpdate === "session_info_update" ||
     update.sessionUpdate === "usage_update"
   );
 }

@@ -776,7 +776,7 @@ export type ProviderEvent =
       description?: string;
       cwd: string;
     }
-  | { type: "session.ready"; requestId?: string; sessionId: string }
+  | { type: "session.ready"; requestId?: string; sessionId: string; title?: string }
   | { type: "session.closed"; sessionId: string; error?: ProviderError }
   | { type: "session.runtime_failed"; sessionId: string; error: ProviderError }
   | { type: "session.persistence"; sessionId: string; persistence: ProviderPersistence }
@@ -1599,6 +1599,7 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
       type: z.literal("session.ready"),
       requestId: idSchema.optional(),
       sessionId: idSchema,
+      title: z.string().optional(),
     })
     .strip(),
   z
