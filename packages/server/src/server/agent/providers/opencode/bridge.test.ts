@@ -732,7 +732,7 @@ describe("OpenCodeBridge", () => {
     }
   });
 
-  test("v2 plugin returns a tool image as OpenCode file content", async () => {
+  test("OpenCode plugins return the screenshot and its text", async () => {
     const paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-opencode-v2-image-"));
     temporaryDirectories.push(paseoHome);
     const png =
@@ -763,6 +763,18 @@ describe("OpenCodeBridge", () => {
     await bridge.start();
     const release = bridge.bindSession({ sessionId: "session", env: {}, tools: catalog });
     try {
+      const plugin = readPluginOptions(bridge.decorateServerEnv({}));
+      const hooks = await (await import(plugin.pluginUrl)).default({}, plugin);
+      await expect(
+        hooks.tool.paseo_browser_screenshot.execute(
+          {},
+          { sessionID: "session", ask: async () => {} },
+        ),
+      ).resolves.toMatchObject({
+        output: "Captured browser screenshot.",
+        attachments: [{ type: "file", mime: "image/png", url: `data:image/png;base64,${png}` }],
+      });
+
       const pluginTools = new Map<string, V2TestTool>();
       const dispose = await setupBoundV2Plugin(
         bridge,

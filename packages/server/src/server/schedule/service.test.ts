@@ -21,7 +21,7 @@ import type {
   AgentSessionConfig,
   AgentStreamEvent,
 } from "../agent/agent-sdk-types.js";
-import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import type { ProviderSnapshotManager } from "../agent/provider-snapshot-manager.js";
 import { createWorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
@@ -1313,6 +1313,71 @@ describe("ScheduleService", () => {
       expect(reenabled.workspaceId).not.toBe(fresh.workspaceId);
     },
   );
+
+  test("rejects Pi fallback on resume without confusing a provider:id alias with drift", async () => {
+    const { workspaceRegistry, createDirectoryWorkspace } =
+      await createRegistryBackedScheduleWorkspaceDeps(tempDir);
+    const pi = createTestAgentClient("pi");
+    let resolved = "openrouter/a";
+    const create = pi.createSession.bind(pi);
+    const resume = pi.resumeSession.bind(pi);
+    vi.spyOn(pi, "createSession").mockImplementation(async (...args) => {
+      const session = await create(...args);
+      session.getResolvedModelId = () => resolved;
+      return session;
+    });
+    vi.spyOn(pi, "resumeSession").mockImplementation(async (...args) => {
+      const session = await resume(...args);
+      session.getResolvedModelId = () => resolved;
+      const info = await session.getRuntimeInfo();
+      vi.spyOn(session, "getRuntimeInfo").mockResolvedValue({ ...info, model: resolved });
+      vi.spyOn(session, "startTurn");
+      return session;
+    });
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      clients: { pi },
+      registry: agentStorage,
+    });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      createDirectoryWorkspace,
+      getWorkspace: (id) => workspaceRegistry.get(id),
+      now: () => now,
+    });
+    await service.start();
+    onTestFinished(() => service.stop());
+    const { id } = await service.create({
+      prompt: "Review synthetic project status",
+      cadence: { type: "every", everyMs: 60000 },
+      target: {
+        type: "new-agent",
+        config: {
+          provider: "pi",
+          model: "openrouter:a",
+          cwd: tempDir,
+          sessionPolicy: "shared-agent",
+        },
+      },
+      runOnCreate: false,
+    });
+    const run = async () => (await service.runOnce(id)).runs.at(-1)!;
+    const first = await run();
+    expect(first.status, first.error ?? "").toBe("succeeded");
+    const agentId = first.agentId!;
+    await manager.closeAgent(agentId);
+    expect(await run()).toMatchObject({ status: "succeeded", agentId });
+    await manager.closeAgent(agentId);
+    resolved = "kimi-coding/kimi-k3";
+    const blocked = await run();
+    expect(blocked.error).toMatch(/settings changed/);
+    expect(manager.getAgent(agentId)?.session?.startTurn).not.toHaveBeenCalled();
+    expect(pi.createSession).toHaveBeenCalledTimes(1);
+  });
 
   test.each([
     { provider: "claude", model: "opus" },

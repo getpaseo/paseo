@@ -49,12 +49,17 @@ function settingsKey(value: unknown): string {
 }
 
 function effectiveAgentSettingsKey(agent: ManagedAgent): string {
+  // Pi can resume on a fallback while the manager still holds the requested alias.
+  // Only use a provider identity available synchronously from the first dispatch.
+  const resolvedModel = agent.session?.getResolvedModelId?.();
+  if (resolvedModel === null) throw new Error("Schedule-owned agent model is unavailable");
   return settingsKey({
     provider: agent.provider,
     cwd: agent.cwd,
     mode: agent.currentModeId ?? agent.runtimeInfo?.modeId ?? agent.config.modeId ?? null,
     // Provider discovery can update runtimeInfo.model during a turn without changing the selection.
     model: agent.config.model ?? null,
+    resolvedModel,
     thinking: agent.runtimeInfo?.thinkingOptionId ?? agent.config.thinkingOptionId ?? null,
     options: agent.effectiveOptions ?? agent.config.providerOptions ?? {},
     toolPolicy: agent.config.toolPolicy ?? null,
