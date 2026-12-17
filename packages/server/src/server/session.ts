@@ -31,7 +31,7 @@ import type {
   UsageReportEntry,
   ProviderUsage,
 } from "@getpaseo/protocol/messages";
-import { relative } from "node:path";
+import { relative, resolve as resolvePath } from "node:path";
 import { isAbsolute } from "node:path";
 import { CreationService, type CreatedAgent } from "./creation/index.js";
 import type {
@@ -243,6 +243,21 @@ import { ProjectIconReader, ProjectIconStore } from "../utils/project-custom-ico
 import { VoiceSessions } from "./session/voice/index.js";
 import { CheckoutSession } from "./session/checkout/checkout-session.js";
 import {
+  deriveAgentStateBucket,
+  getWorkspaceStateBucketPriority,
+  type WorkspaceStateBucket,
+} from "@getpaseo/protocol/agent-state-bucket";
+import {
+  ACTIVE_WORKSPACE_POLICY_DEFAULTS,
+  nextAmbientRecencyExpiryMs,
+  selectObservedWorkspaces,
+  type ActiveWorkspaceCandidate,
+} from "./session/workspace-git-observer/active-workspace-policy.js";
+import {
+  createWorkspaceDemandTracker,
+  type WorkspaceDemandTracker,
+} from "./session/workspace-git-observer/workspace-demand-tracker.js";
+import {
   createWorkspaceGitObserverService,
   type WorkspaceGitObserverService,
 } from "./session/workspace-git-observer/workspace-git-observer-service.js";
@@ -324,7 +339,6 @@ import {
 } from "../services/github-service.js";
 import type { ForgeService } from "../services/forge-service.js";
 import {
-  compareWorkspaceObservationPriority,
   projectWorkspaceDescriptorRecord,
   resolveWorkspaceDescriptorName,
   resolveWorkspaceRootAgent,
@@ -1035,6 +1049,11 @@ export class Session {
   private readonly workspaceArchiveOperations: WorkspaceArchiveOperations;
   private readonly workspaceArchiveFactory: WorkspaceArchiveFactory;
   private readonly workspaceGitObserver: WorkspaceGitObserverService;
+  private readonly workspaceDemandTracker: WorkspaceDemandTracker;
+  private workspaceGitReconcileTimer: ReturnType<typeof setTimeout> | null = null;
+  private workspaceGitRecencyTimer: ReturnType<typeof setTimeout> | null = null;
+  private workspaceGitReconcileInFlight: Promise<void> | null = null;
+  private workspaceGitReconcilePending = false;
   private readonly workspaceDirectory: WorkspaceDirectory;
   private readonly voiceSessions: VoiceSessions;
   private readonly checkoutSession: CheckoutSession;
@@ -1190,6 +1209,7 @@ export class Session {
         emit: (msg, source) => this.emitForSource(msg, source),
         emitBinary: (frame, source) => this.emitBinaryReply(frame, source),
         hasBinaryChannel: () => this.onBinaryMessage !== null,
+        retainWorkspaceDemand: (key, cwd) => this.retainWorkspaceCwdDemand(key, cwd),
       },
       downloadTokenStore,
       paseoHome,
@@ -1217,10 +1237,19 @@ export class Session {
         workspaceGitService: this.workspaceGitService,
       });
 
+    this.workspaceDemandTracker = createWorkspaceDemandTracker({
+      onLeaseExpired: () => {
+        this.scheduleWorkspaceGitObserverReconcile();
+      },
+    });
+
     this.gitMutation = createGitMutationService({
       workspaceGitService: this.workspaceGitService,
       logger: this.sessionLogger,
       paseoHome: this.paseoHome,
+      onGitMutation: (cwd) => {
+        void this.noteWorkspaceDemandForCwd(cwd);
+      },
     });
     this.workspaceAutoName = workspaceAutoName;
     this.workspaceProvisioning = createWorkspaceProvisioningService({
@@ -1275,13 +1304,19 @@ export class Session {
         }
       },
     });
-    this.diffSession = new DiffSession(checkoutDiffManager.streams, this.sessionLogger);
+    this.diffSession = new DiffSession(checkoutDiffManager.streams, this.sessionLogger, {
+      retainWorkspaceDemand: (key, cwd) => this.retainWorkspaceCwdDemand(key, cwd),
+    });
     this.checkoutSession = new CheckoutSession({
       host: {
         emit: (msg) => this.emit(msg),
         emitWorkspaceUpdateForCwd: (cwd) => this.emitWorkspaceUpdateForCwd(cwd),
         handleWorkspaceGitBranchSnapshot: (cwd, branchName) =>
           this.workspaceGitObserver.handleBranchSnapshot(cwd, branchName),
+        isWorkspaceGitObserved: (cwd) => this.workspaceGitObserver.isObservingGitCwd(cwd),
+        noteWorkspaceDemand: (cwd, demandOptions) =>
+          this.noteWorkspaceDemandForCwd(cwd, demandOptions),
+        retainWorkspaceDemand: (key, cwd) => this.retainWorkspaceCwdDemand(key, cwd),
         renameCurrentBranch: async (cwd, branch) =>
           (await resolveManagedWorkspaceScopeAsync(cwd, this.paseoHome))
             ? this.renameCurrentBranch(cwd, branch, {
@@ -1693,6 +1728,7 @@ export class Session {
       .catch((err) => this.sessionLogger.error({ err }, "Failed to release source subscriptions"));
     this.clientSources.delete(source);
     this.refreshObservationProducers();
+    this.scheduleWorkspaceGitObserverReconcile();
   }
 
   private async compareTimelineCursors(
@@ -1765,9 +1801,11 @@ export class Session {
     const owner = this.delivery.begin("timelines", undefined, (id) => {
       this.timelineSubscriptions.delete(id);
       this.refreshObservationProducers();
+      this.scheduleWorkspaceGitObserverReconcile();
     });
     this.timelineSubscriptions.set(owner.id, { owner, agentIds: new Set(agentIds) });
     this.refreshObservationProducers();
+    this.scheduleWorkspaceGitObserverReconcile({ immediate: true });
     return owner;
   }
 
@@ -1905,17 +1943,6 @@ export class Session {
     this.emit(message);
   }
 
-  async syncWorkspaceGitObserverForWorkspace(workspace: PersistedWorkspaceRecord): Promise<void> {
-    if (this.workspaceUpdatesSubscriptions.size === 0 && !this.wantsEvent("checkout_status_update"))
-      return;
-    const descriptor = await this.describeWorkspaceRecord(workspace);
-    const demanded = [...this.workspaceUpdatesSubscriptions.values()].some((subscription) =>
-      this.matchesWorkspaceFilter({ workspace: descriptor, filter: subscription.filter }),
-    );
-    if (demanded || this.wantsEvent("checkout_status_update"))
-      this.workspaceGitObserver.syncObservers([descriptor]);
-  }
-
   async emitWorkspaceUpdateForWorkspaceId(workspaceId: string): Promise<void> {
     await this.emitWorkspaceUpdatesForWorkspaceIds([workspaceId]);
   }
@@ -1958,11 +1985,15 @@ export class Session {
   ): Promise<void> {
     if (!this.delivery.hasDemand("workspaces") && !this.wantsEvent("checkout_status_update"))
       return;
+    await this.reconcileWorkspaceGitObservers();
     await Promise.all(
       Array.from(new Set(workspaceIds)).map(async (workspaceId) => {
         const workspace = await this.workspaceRegistry.get(workspaceId);
-        if (workspace && !workspace.archivedAt) {
-          await this.syncWorkspaceGitObserverForWorkspace(workspace);
+        if (
+          workspace &&
+          !workspace.archivedAt &&
+          this.workspaceGitObserver.isObservingGitCwd(workspace.cwd)
+        ) {
           // Reconciliation read Git before this session started observing, so the observer has
           // no change to report. A directory that just became Git still needs its status.
           await this.publishCurrentCheckoutStatus(workspace, { force: false });
@@ -1983,8 +2014,11 @@ export class Session {
   }
 
   async warmWorkspaceGitDataForWorkspace(workspace: PersistedWorkspaceRecord): Promise<void> {
-    await this.syncWorkspaceGitObserverForWorkspace(workspace);
+    if (!workspace.background) {
+      this.workspaceDemandTracker.touchWorkspace(workspace.workspaceId);
+    }
     await this.emitWorkspaceUpdateForWorkspaceId(workspace.workspaceId);
+    await this.reconcileWorkspaceGitObservers();
   }
 
   async refreshRecoveredWorkspaceForExternalMutation(
@@ -1992,11 +2026,16 @@ export class Session {
   ): Promise<void> {
     try {
       await this.agentUpdates.flushPendingUpdates();
-      await this.syncWorkspaceGitObserverForWorkspace(workspace);
+      if (!workspace.background) {
+        this.workspaceDemandTracker.touchWorkspace(workspace.workspaceId);
+      }
+      await this.emitWorkspaceUpdateForWorkspaceId(workspace.workspaceId);
+      await this.reconcileWorkspaceGitObservers();
       // Recovery can refresh Git before this session starts observing again.
       // Publish the current status to replace any read made while archived.
-      await this.publishCurrentCheckoutStatus(workspace, { force: true });
-      await this.emitWorkspaceUpdateForWorkspaceId(workspace.workspaceId);
+      if (this.workspaceGitObserver.isObservingGitCwd(workspace.cwd)) {
+        await this.publishCurrentCheckoutStatus(workspace, { force: true });
+      }
     } catch (error) {
       this.sessionLogger.warn(
         { err: error, workspaceId: workspace.workspaceId },
@@ -2201,6 +2240,7 @@ export class Session {
         ) ?? null;
       this.unsubscribeTerminalWorkspaceContributionEvents ??=
         this.terminalManager?.subscribeTerminalWorkspaceContributionChanged((event) => {
+          this.scheduleWorkspaceGitObserverReconcile();
           void this.emitWorkspaceUpdateForTerminalContribution(event).catch((error) =>
             this.sessionLogger.warn(
               { err: error, terminalId: event.terminalId },
@@ -2260,14 +2300,13 @@ export class Session {
       if (this.isCleanedUp) {
         return;
       }
-      if (
+      const removedOrArchived =
         mutation.kind === "archive" ||
         mutation.kind === "remove" ||
-        mutation.workspace?.archivedAt
-      ) {
+        Boolean(mutation.workspace?.archivedAt);
+      if (removedOrArchived) {
+        this.workspaceDemandTracker.clearWorkspace(mutation.workspaceId);
         this.workspaceGitObserver.removeForWorkspaceId(mutation.workspaceId);
-      } else {
-        await this.syncWorkspaceMutationObserver(mutation);
       }
       if (this.isCleanedUp) {
         return;
@@ -2277,43 +2316,15 @@ export class Session {
         [mutation.workspaceId],
         mutation.expectsInitialAgent ? { optimisticStatus: "running" } : undefined,
       );
+      if (this.isCleanedUp) {
+        return;
+      }
+      await this.reconcileWorkspaceGitObservers();
     } catch (error) {
       this.sessionLogger.warn(
         { err: error, workspaceId: mutation.workspaceId, mutationKind: mutation.kind },
         "Failed to apply workspace mutation to session",
       );
-    }
-  }
-
-  private async syncWorkspaceMutationObserver(mutation: WorkspaceMutation): Promise<void> {
-    if (
-      !mutation.workspace ||
-      (this.workspaceUpdatesSubscriptions.size === 0 && !this.wantsEvent("checkout_status_update"))
-    )
-      return;
-    const descriptorsByWorkspaceId = await this.buildWorkspaceDescriptorMap({
-      workspaceIds: [mutation.workspaceId],
-      includeGitData: false,
-    });
-    const descriptor = descriptorsByWorkspaceId.get(mutation.workspaceId);
-    if (
-      !descriptor ||
-      (!this.wantsEvent("checkout_status_update") &&
-        ![...this.workspaceUpdatesSubscriptions.values()].some((subscription) =>
-          this.matchesWorkspaceFilter({ workspace: descriptor, filter: subscription.filter }),
-        ))
-    ) {
-      this.workspaceGitObserver.removeForWorkspaceId(mutation.workspaceId);
-      return;
-    }
-    const currentWorkspace = await this.workspaceRegistry.get(mutation.workspaceId);
-    if (!currentWorkspace || currentWorkspace.archivedAt) {
-      this.workspaceGitObserver.removeForWorkspaceId(mutation.workspaceId);
-      return;
-    }
-    await this.syncWorkspaceGitObserverForWorkspace(currentWorkspace);
-    if (this.isCleanedUp) {
-      this.workspaceGitObserver.removeForWorkspaceId(mutation.workspaceId);
     }
   }
 
@@ -2367,8 +2378,10 @@ export class Session {
           return;
         }
         for (const workspaceId of projectWorkspaceIds) {
+          this.workspaceDemandTracker.clearWorkspace(workspaceId);
           this.workspaceGitObserver.removeForWorkspaceId(workspaceId);
         }
+        this.scheduleWorkspaceGitObserverReconcile();
         await this.enqueueWorkspaceUpdates(new Set(updateIds), subscription, {
           removedProjectId: mutation.projectId,
         });
@@ -2377,8 +2390,10 @@ export class Session {
 
       if (mutation.kind === "archive" || mutation.project?.archivedAt) {
         for (const workspaceId of projectWorkspaceIds) {
+          this.workspaceDemandTracker.clearWorkspace(workspaceId);
           this.workspaceGitObserver.removeForWorkspaceId(workspaceId);
         }
+        this.scheduleWorkspaceGitObserverReconcile();
       }
       await this.enqueueWorkspaceUpdates(new Set(projectWorkspaceIds), subscription, undefined);
     } catch (error) {
@@ -2528,6 +2543,7 @@ export class Session {
 
         if (event.type === "agent_removed") {
           if (event.internal) return;
+          this.scheduleWorkspaceGitObserverReconcile();
           void this.agentUpdates
             .removeAgent(event.agentId)
             .then(() => {
@@ -2555,16 +2571,19 @@ export class Session {
             },
             "agent.session.forward_update",
           );
+          this.scheduleWorkspaceGitObserverReconcile();
           void this.agentUpdates.forwardLiveAgent(event.agent);
           return;
         }
 
         if (event.type === "provider_subagent") {
+          this.scheduleWorkspaceGitObserverReconcile();
           this.forwardProviderSubagent(event.event);
           return;
         }
 
         if (event.type === "background_work") {
+          this.scheduleWorkspaceGitObserverReconcile();
           void this.forwardBackgroundWork(event.agentId).catch((error) =>
             this.sessionLogger.error(
               { err: error, agentId: event.agentId },
@@ -2575,6 +2594,7 @@ export class Session {
         }
 
         if (event.type === "waiting_on") {
+          this.scheduleWorkspaceGitObserverReconcile();
           void this.forwardAgentUpdate(event.agentId).catch((error) =>
             this.sessionLogger.error(
               { err: error, agentId: event.agentId },
@@ -6338,6 +6358,8 @@ export class Session {
       ? new Date(msg.appVisibilityChangedAt)
       : new Date(msg.lastActivityAt);
     const metadata = this.currentClientMetadata();
+    const previousFocusedAgentId = metadata.activity?.focusedAgentId ?? null;
+    const previousFocusedTerminalId = metadata.activity?.focusedTerminalId ?? null;
     metadata.activity = {
       deviceType: msg.deviceType,
       focusedAgentId: msg.focusedAgentId,
@@ -6346,6 +6368,12 @@ export class Session {
       appVisible: msg.appVisible,
       appVisibilityChangedAt,
     };
+    if (
+      previousFocusedAgentId !== msg.focusedAgentId ||
+      previousFocusedTerminalId !== focusedTerminalId
+    ) {
+      this.scheduleWorkspaceGitObserverReconcile({ immediate: true });
+    }
     if (msg.appVisible && focusedTerminalId) {
       void this.clearFocusedTerminalAttention(focusedTerminalId);
     }
@@ -7759,7 +7787,9 @@ export class Session {
       workspaceRegistry: this.workspaceRegistry,
     });
     if (!existingWorkspace) {
+      this.workspaceDemandTracker.clearWorkspace(workspaceId);
       this.workspaceGitObserver.removeForWorkspaceId(workspaceId);
+      this.scheduleWorkspaceGitObserverReconcile();
       return;
     }
 
@@ -7787,7 +7817,9 @@ export class Session {
   }
 
   private async teardownArchivedWorkspace(workspaceId: string): Promise<void> {
+    this.workspaceDemandTracker.clearWorkspace(workspaceId);
     this.workspaceGitObserver.removeForWorkspaceId(workspaceId);
+    this.scheduleWorkspaceGitObserverReconcile();
     await closeWorkspaceServiceTunnels(this.tunnelManager, workspaceId);
     this.scriptRuntimeStore?.removeForWorkspace(workspaceId);
     releaseWorkspaceServicePortPlan(workspaceId);
@@ -7919,6 +7951,7 @@ export class Session {
       subscription.owner.source,
     );
     const payloadsToEmit: WorkspaceUpdatePayload[] = [];
+    let shouldReconcileObservers = false;
     for (const [workspaceId, options] of optionsByWorkspaceId) {
       if (this.workspaceUpdatesSubscriptions.get(subscription.subscriptionId) !== subscription) {
         return;
@@ -7943,6 +7976,7 @@ export class Session {
           return;
         }
         subscription.lastEmittedByWorkspaceId.delete(workspaceId);
+        shouldReconcileObservers = true;
         const removePayload = await this.buildWorkspaceRemoveUpdatePayload(
           workspaceId,
           options?.removedProjectId,
@@ -7979,10 +8013,16 @@ export class Session {
         continue;
       }
 
+      if (workspaceObservationInputsChanged(lastEmitted, nextWorkspace)) {
+        shouldReconcileObservers = true;
+      }
       this.collectWorkspaceUpdatePayload(subscription, workspaceId, nextPayload, payloadsToEmit);
     }
 
     this.enqueueOutboundWorkspacePayloads(subscription, payloadsToEmit);
+    if (shouldReconcileObservers) {
+      this.scheduleWorkspaceGitObserverReconcile();
+    }
   }
 
   private selectVisibleWorkspaceForSubscription(
@@ -8664,20 +8704,361 @@ export class Session {
     return { snapshotByWorkspaceId };
   }
 
+  private retainWorkspaceCwdDemand(key: string, cwd: string): () => void {
+    const release = this.workspaceDemandTracker.retainCwdSubscription(key, expandTilde(cwd));
+    this.scheduleWorkspaceGitObserverReconcile({ immediate: true });
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      release();
+      this.scheduleWorkspaceGitObserverReconcile();
+    };
+  }
+
+  private noteWorkspaceDemandForCwd(
+    cwd: string,
+    options?: { ensureObserved?: boolean },
+  ): Promise<void> | void {
+    const resolvedCwd = expandTilde(cwd);
+    this.workspaceDemandTracker.touchCwd(resolvedCwd);
+    if (options?.ensureObserved) {
+      return this.reconcileWorkspaceGitObservers().catch((error) => {
+        this.sessionLogger.warn(
+          { err: error, cwd: resolvedCwd },
+          "Failed to promote workspace git observer on checkout demand",
+        );
+      });
+    }
+    if (!this.workspaceGitObserver.isObservingGitCwd(resolvedCwd)) {
+      this.scheduleWorkspaceGitObserverReconcile({ immediate: true });
+    }
+  }
+
+  private clearWorkspaceGitReconcileTimers(): void {
+    if (this.workspaceGitReconcileTimer) {
+      clearTimeout(this.workspaceGitReconcileTimer);
+      this.workspaceGitReconcileTimer = null;
+    }
+    if (this.workspaceGitRecencyTimer) {
+      clearTimeout(this.workspaceGitRecencyTimer);
+      this.workspaceGitRecencyTimer = null;
+    }
+  }
+
+  private scheduleWorkspaceGitObserverReconcile(options?: { immediate?: boolean }): void {
+    if (this.isCleanedUp) {
+      return;
+    }
+    if (options?.immediate) {
+      if (this.workspaceGitReconcileTimer) {
+        clearTimeout(this.workspaceGitReconcileTimer);
+        this.workspaceGitReconcileTimer = null;
+      }
+      void this.reconcileWorkspaceGitObservers().catch((error) => {
+        this.sessionLogger.warn(
+          { err: error },
+          "Failed to reconcile workspace git observers immediately",
+        );
+      });
+      return;
+    }
+    if (this.workspaceGitReconcileTimer) {
+      return;
+    }
+    this.workspaceGitReconcileTimer = setTimeout(() => {
+      this.workspaceGitReconcileTimer = null;
+      void this.reconcileWorkspaceGitObservers().catch((error) => {
+        this.sessionLogger.warn({ err: error }, "Failed to reconcile workspace git observers");
+      });
+    }, WORKSPACE_GIT_RECONCILE_DEBOUNCE_MS);
+    this.workspaceGitReconcileTimer.unref?.();
+  }
+
+  private scheduleWorkspaceGitRecencyExpiry(
+    selected: readonly ActiveWorkspaceCandidate[],
+    demandedWorkspaceIds: ReadonlySet<string>,
+    demandedCwds: ReadonlySet<string>,
+    nowMs: number,
+  ): void {
+    if (this.workspaceGitRecencyTimer) {
+      clearTimeout(this.workspaceGitRecencyTimer);
+      this.workspaceGitRecencyTimer = null;
+    }
+    if (this.isCleanedUp) {
+      return;
+    }
+    const nextExpiryMs = nextAmbientRecencyExpiryMs({
+      selected,
+      demandedWorkspaceIds,
+      demandedCwds,
+      config: ACTIVE_WORKSPACE_POLICY_DEFAULTS,
+    });
+    if (nextExpiryMs === null) {
+      return;
+    }
+    // Wait 1ms past the boundary so latestWorkspaceActivityMs(candidate) < nowMs - recencyWindowMs.
+    const delayMs = Math.min(MAX_RECONCILE_TIMEOUT_MS, Math.max(1, nextExpiryMs - nowMs + 1));
+    this.workspaceGitRecencyTimer = setTimeout(() => {
+      this.workspaceGitRecencyTimer = null;
+      this.scheduleWorkspaceGitObserverReconcile({ immediate: true });
+    }, delayMs);
+    this.workspaceGitRecencyTimer.unref?.();
+  }
+
+  private async collectDemandedWorkspaceTargets(nowMs: number): Promise<{
+    demandedWorkspaceIds: Set<string>;
+    demandedCwds: Set<string>;
+  }> {
+    const demandedWorkspaceIds = this.workspaceDemandTracker.getDemandedWorkspaceIds(nowMs);
+    const demandedCwds = this.workspaceDemandTracker.getDemandedCwds(nowMs);
+    const referencedAgentIds = new Set<string>();
+
+    for (const metadata of this.clientSources.values()) {
+      const activity = metadata.activity;
+      if (!activity) {
+        continue;
+      }
+      if (activity.focusedAgentId) {
+        referencedAgentIds.add(activity.focusedAgentId);
+      }
+      if (activity.focusedTerminalId) {
+        addWorkspaceTarget(
+          this.terminalManager?.getTerminal?.(activity.focusedTerminalId),
+          demandedWorkspaceIds,
+          demandedCwds,
+        );
+      }
+    }
+
+    for (const subscription of this.timelineSubscriptions.values()) {
+      for (const agentId of subscription.agentIds) {
+        referencedAgentIds.add(agentId);
+      }
+    }
+
+    const unresolvedAgentIds: string[] = [];
+    for (const agentId of referencedAgentIds) {
+      const liveAgent = this.agentManager.getAgent(agentId);
+      if (liveAgent) {
+        addWorkspaceTarget(liveAgent, demandedWorkspaceIds, demandedCwds);
+      } else {
+        unresolvedAgentIds.push(agentId);
+      }
+    }
+
+    if (unresolvedAgentIds.length > 0) {
+      const storedAgents = await Promise.all(
+        unresolvedAgentIds.map((agentId) => this.agentStorage.get(agentId).catch(() => null)),
+      );
+      for (const stored of storedAgents) {
+        if (!stored || stored.archivedAt) {
+          continue;
+        }
+        addWorkspaceTarget(stored, demandedWorkspaceIds, demandedCwds);
+      }
+    }
+
+    return { demandedWorkspaceIds, demandedCwds };
+  }
+
+  private collectSubscriptionObservationCandidates(): Map<string, ActiveWorkspaceCandidate> {
+    const candidatesById = new Map<string, ActiveWorkspaceCandidate>();
+    for (const subscription of this.workspaceUpdatesSubscriptions.values()) {
+      for (const update of subscription.lastEmittedByWorkspaceId.values()) {
+        if (update.kind !== "upsert" || !update.workspace.workspaceDirectory) {
+          continue;
+        }
+        mergeSubscriptionCandidate(candidatesById, update.workspace);
+      }
+    }
+    return candidatesById;
+  }
+
+  private enrichCandidatesWithLiveAgents(
+    candidatesById: Map<string, ActiveWorkspaceCandidate>,
+    candidatesByCwd: Map<string, ActiveWorkspaceCandidate[]>,
+  ): void {
+    for (const agent of this.agentManager.listAgents()) {
+      if (agent.internal || agent.background) {
+        continue;
+      }
+      const bucket = deriveAgentStateBucket({
+        status: agent.lifecycle,
+        pendingPermissionCount: agent.pendingPermissions?.size ?? 0,
+        requiresAttention: agent.attention?.requiresAttention === true,
+        attentionReason: agent.attention?.requiresAttention
+          ? agent.attention.attentionReason
+          : null,
+      });
+      const updatedIso = toOptionalIsoString(agent.updatedAt);
+      const lastUserMessageIso = toOptionalIsoString(agent.lastUserMessageAt);
+      for (const candidate of lookupWorkspaceCandidates(
+        candidatesById,
+        candidatesByCwd,
+        agent.workspaceId,
+        agent.cwd,
+      )) {
+        mergeCandidateStatus(candidate, bucket);
+        candidate.updatedAt = maxIsoTimestamp(candidate.updatedAt, updatedIso);
+        candidate.lastUserMessageAt = maxIsoTimestamp(
+          candidate.lastUserMessageAt,
+          lastUserMessageIso,
+        );
+      }
+    }
+  }
+
+  private async enrichCandidatesWithLiveSubagents(
+    candidatesById: Map<string, ActiveWorkspaceCandidate>,
+    candidatesByCwd: Map<string, ActiveWorkspaceCandidate[]>,
+  ): Promise<void> {
+    const subagents = (await this.agentManager.listProviderSubagentActivity?.()) ?? [];
+    if (this.isCleanedUp) {
+      return;
+    }
+    for (const subagent of subagents) {
+      if (subagent.status !== "running") {
+        continue;
+      }
+      const parent = this.agentManager.getAgent(subagent.parentAgentId);
+      if (parent?.internal || parent?.background) {
+        continue;
+      }
+      for (const candidate of lookupWorkspaceCandidates(
+        candidatesById,
+        candidatesByCwd,
+        parent?.workspaceId,
+        subagent.cwd ?? parent?.cwd,
+      )) {
+        mergeCandidateStatus(candidate, "running");
+        candidate.updatedAt = maxIsoTimestamp(candidate.updatedAt, subagent.updatedAt);
+      }
+    }
+  }
+
+  private async buildWorkspaceObservationCandidates(): Promise<ActiveWorkspaceCandidate[]> {
+    const candidatesById = this.collectSubscriptionObservationCandidates();
+
+    if (this.wantsEvent("checkout_status_update")) {
+      const targets = await this.workspaceDirectory.listObservationTargets();
+      if (this.isCleanedUp) {
+        return [];
+      }
+      for (const target of targets) {
+        mergePersistedObservationTarget(candidatesById, target);
+      }
+    }
+
+    if (candidatesById.size === 0) {
+      return [];
+    }
+
+    const candidatesByCwd = indexCandidatesByCwd(candidatesById.values());
+    this.enrichCandidatesWithLiveAgents(candidatesById, candidatesByCwd);
+    await this.enrichCandidatesWithLiveSubagents(candidatesById, candidatesByCwd);
+    if (this.isCleanedUp) {
+      return [];
+    }
+
+    if (this.terminalManager && this.terminalManager.listDirectories().length > 0) {
+      const terminalContributions = await this.listTerminalActivityContributions();
+      if (this.isCleanedUp) {
+        return [];
+      }
+      for (const contribution of terminalContributions) {
+        const bucket = terminalActivityStateBucket(contribution.activity);
+        if (!bucket) {
+          continue;
+        }
+        const changedAtIso =
+          contribution.activity && Number.isFinite(contribution.activity.changedAt)
+            ? new Date(contribution.activity.changedAt).toISOString()
+            : null;
+        for (const candidate of lookupWorkspaceCandidates(
+          candidatesById,
+          candidatesByCwd,
+          contribution.workspaceId,
+          contribution.cwd,
+        )) {
+          mergeCandidateStatus(candidate, bucket);
+          candidate.activityAt = maxIsoTimestamp(candidate.activityAt, changedAtIso);
+        }
+      }
+    }
+
+    return Array.from(candidatesById.values());
+  }
+
+  private async runWorkspaceGitObserverReconcilePass(): Promise<void> {
+    if (this.isCleanedUp) {
+      return;
+    }
+    if (
+      this.workspaceUpdatesSubscriptions.size === 0 &&
+      !this.wantsEvent("checkout_status_update")
+    ) {
+      if (this.workspaceGitRecencyTimer) {
+        clearTimeout(this.workspaceGitRecencyTimer);
+        this.workspaceGitRecencyTimer = null;
+      }
+      this.workspaceGitObserver.reconcileObservers([]);
+      return;
+    }
+
+    const nowMs = Date.now();
+    const { demandedWorkspaceIds, demandedCwds } =
+      await this.collectDemandedWorkspaceTargets(nowMs);
+    if (this.isCleanedUp) {
+      return;
+    }
+    const candidates = await this.buildWorkspaceObservationCandidates();
+    if (this.isCleanedUp) {
+      return;
+    }
+
+    const selected = selectObservedWorkspaces({
+      candidates,
+      demandedWorkspaceIds,
+      demandedCwds,
+      nowMs,
+      config: ACTIVE_WORKSPACE_POLICY_DEFAULTS,
+    });
+    this.workspaceGitObserver.reconcileObservers(selected);
+    this.scheduleWorkspaceGitRecencyExpiry(selected, demandedWorkspaceIds, demandedCwds, nowMs);
+  }
+
   private async reconcileWorkspaceGitObservers(): Promise<void> {
-    const all = this.wantsEvent("checkout_status_update")
-      ? await this.workspaceDirectory.listObservationTargets()
-      : [];
-    const entries = [...this.workspaceUpdatesSubscriptions.values()]
-      .flatMap((subscription) =>
-        [...subscription.lastEmittedByWorkspaceId.values()].flatMap((update) =>
-          update.kind === "upsert" ? [update.workspace] : [],
-        ),
-      )
-      .sort(compareWorkspaceObservationPriority);
-    this.workspaceGitObserver.reconcileObservers(
-      this.wantsEvent("checkout_status_update") ? [...entries, ...all] : entries,
-    );
+    if (this.isCleanedUp) {
+      return;
+    }
+    if (this.workspaceGitReconcileTimer) {
+      clearTimeout(this.workspaceGitReconcileTimer);
+      this.workspaceGitReconcileTimer = null;
+    }
+    if (this.workspaceGitReconcileInFlight) {
+      this.workspaceGitReconcilePending = true;
+      await this.workspaceGitReconcileInFlight;
+      return;
+    }
+
+    const run = (async () => {
+      try {
+        do {
+          this.workspaceGitReconcilePending = false;
+          if (this.isCleanedUp) {
+            return;
+          }
+          await this.runWorkspaceGitObserverReconcilePass();
+        } while (this.workspaceGitReconcilePending && !this.isCleanedUp);
+      } finally {
+        this.workspaceGitReconcileInFlight = null;
+      }
+    })();
+    this.workspaceGitReconcileInFlight = run;
+    await run;
   }
 
   private seedWorkspaceSubscriptionSnapshot(
@@ -8702,9 +9083,12 @@ export class Session {
     workspace: PersistedWorkspaceRecord,
   ): Promise<void> {
     try {
-      await this.syncWorkspaceGitObserverForWorkspace(workspace);
+      if (!workspace.background) {
+        this.workspaceDemandTracker.touchWorkspace(workspace.workspaceId);
+      }
       await this.describeWorkspaceRecord(workspace);
       await this.emitWorkspaceUpdateForWorkspaceId(workspace.workspaceId);
+      await this.reconcileWorkspaceGitObservers();
     } catch (error) {
       this.sessionLogger.warn(
         { err: error, workspaceId: workspace.workspaceId, cwd: workspace.cwd },
@@ -8800,12 +9184,15 @@ export class Session {
       expectsInitialAgent: Boolean(request.firstAgentContext),
       ...backgroundIntent,
     });
-    await this.syncWorkspaceGitObserverForWorkspace(workspace);
+    if (!workspace.background) {
+      this.workspaceDemandTracker.touchWorkspace(workspace.workspaceId);
+    }
     const descriptor = await this.describeWorkspaceRecord(workspace);
     await this.emitCreatedWorkspaceUpdate(
       descriptor,
       request.firstAgentContext ? "running" : undefined,
     );
+    await this.reconcileWorkspaceGitObservers();
     void this.workspaceGitService
       .getSnapshot(workspace.cwd, { force: true, includeForge: true, reason: "open_project" })
       .catch((error) => {
@@ -8861,12 +9248,15 @@ export class Session {
         },
       );
     });
-    await this.syncWorkspaceGitObserverForWorkspace(workspace);
+    if (!workspace.background) {
+      this.workspaceDemandTracker.touchWorkspace(workspace.workspaceId);
+    }
     const descriptor = await this.describeWorkspaceRecord(workspace);
     await this.emitCreatedWorkspaceUpdate(
       descriptor,
       request.firstAgentContext ? "running" : undefined,
     );
+    await this.reconcileWorkspaceGitObservers();
     void this.workspaceGitService
       .getSnapshot(workspace.cwd, { force: true, includeForge: true, reason: "open_project" })
       .catch((error) => {
@@ -8991,9 +9381,10 @@ export class Session {
       const project = workspace.projectId
         ? await this.projectRegistry.get(workspace.projectId)
         : null;
-      await this.syncWorkspaceGitObserverForWorkspace(workspace);
+      this.workspaceDemandTracker.touchWorkspace(workspace.workspaceId);
       const descriptor = await this.describeWorkspaceRecord(workspace);
       await this.emitWorkspaceUpdateForWorkspaceId(workspace.workspaceId);
+      await this.reconcileWorkspaceGitObservers();
       this.sessionLogger.info(
         {
           requestedCwd,
@@ -11618,6 +12009,8 @@ export class Session {
 
     this.checkoutSession.cleanup();
 
+    this.clearWorkspaceGitReconcileTimers();
+    this.workspaceDemandTracker.dispose();
     this.workspaceGitObserver.dispose();
   }
 }
@@ -11841,4 +12234,194 @@ function dedupeSlashCommands<T extends { name: string }>(commands: readonly T[])
     unique.push(command);
   }
   return unique;
+}
+
+const WORKSPACE_GIT_RECONCILE_DEBOUNCE_MS = 150;
+const MAX_RECONCILE_TIMEOUT_MS = 2_147_483_647;
+
+function workspaceObservationInputsChanged(
+  previous: WorkspaceUpdatePayload | undefined,
+  next: WorkspaceDescriptorPayload,
+): boolean {
+  if (!previous || previous.kind !== "upsert") {
+    return true;
+  }
+  const prev = previous.workspace;
+  return (
+    prev.status !== next.status ||
+    prev.pinnedAt !== next.pinnedAt ||
+    prev.background !== next.background ||
+    prev.workspaceKind !== next.workspaceKind ||
+    prev.workspaceDirectory !== next.workspaceDirectory ||
+    prev.lastUserMessageAt !== next.lastUserMessageAt ||
+    prev.activityAt !== next.activityAt ||
+    prev.statusEnteredAt !== next.statusEnteredAt ||
+    prev.updatedAt !== next.updatedAt
+  );
+}
+
+function mergeCandidateStatus(
+  candidate: ActiveWorkspaceCandidate,
+  nextStatus: WorkspaceStateBucket | undefined,
+): void {
+  if (!nextStatus) {
+    return;
+  }
+  if (
+    candidate.status === undefined ||
+    getWorkspaceStateBucketPriority(nextStatus) < getWorkspaceStateBucketPriority(candidate.status)
+  ) {
+    candidate.status = nextStatus;
+  }
+}
+
+function maxIsoTimestamp(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): string | null {
+  if (!left) {
+    return right ?? null;
+  }
+  if (!right) {
+    return left;
+  }
+  const leftMs = Date.parse(left);
+  const rightMs = Date.parse(right);
+  if (!Number.isFinite(leftMs)) {
+    return right;
+  }
+  if (!Number.isFinite(rightMs)) {
+    return left;
+  }
+  return rightMs > leftMs ? right : left;
+}
+
+function toOptionalIsoString(value: Date | string | null | undefined): string | null {
+  if (!value) {
+    return null;
+  }
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? value.toISOString() : null;
+  }
+  return value;
+}
+
+function addWorkspaceTarget(
+  entity: { workspaceId?: string; cwd?: string } | null | undefined,
+  demandedWorkspaceIds: Set<string>,
+  demandedCwds: Set<string>,
+): void {
+  if (!entity) {
+    return;
+  }
+  if (entity.workspaceId) {
+    demandedWorkspaceIds.add(entity.workspaceId);
+  } else if (entity.cwd) {
+    demandedCwds.add(resolvePath(entity.cwd));
+  }
+}
+
+function mergeSubscriptionCandidate(
+  candidatesById: Map<string, ActiveWorkspaceCandidate>,
+  workspace: WorkspaceDescriptorPayload,
+): void {
+  const existing = candidatesById.get(workspace.id);
+  if (!existing) {
+    candidatesById.set(workspace.id, {
+      id: workspace.id,
+      workspaceDirectory: workspace.workspaceDirectory ?? "",
+      workspaceKind: workspace.workspaceKind,
+      background: workspace.background ?? false,
+      pinnedAt: workspace.pinnedAt ?? null,
+      status: workspace.status,
+      lastUserMessageAt: workspace.lastUserMessageAt ?? null,
+      activityAt: workspace.activityAt ?? null,
+      statusEnteredAt: workspace.statusEnteredAt ?? null,
+      updatedAt: workspace.updatedAt ?? null,
+      createdAt: workspace.createdAt ?? null,
+    });
+    return;
+  }
+  mergeCandidateStatus(existing, workspace.status);
+  existing.lastUserMessageAt = maxIsoTimestamp(
+    existing.lastUserMessageAt,
+    workspace.lastUserMessageAt,
+  );
+  existing.activityAt = maxIsoTimestamp(existing.activityAt, workspace.activityAt);
+  existing.statusEnteredAt = maxIsoTimestamp(existing.statusEnteredAt, workspace.statusEnteredAt);
+  existing.updatedAt = maxIsoTimestamp(existing.updatedAt, workspace.updatedAt);
+  existing.createdAt = maxIsoTimestamp(existing.createdAt, workspace.createdAt);
+}
+
+function mergePersistedObservationTarget(
+  candidatesById: Map<string, ActiveWorkspaceCandidate>,
+  target: ActiveWorkspaceCandidate,
+): void {
+  const existing = candidatesById.get(target.id);
+  if (!existing) {
+    candidatesById.set(target.id, { ...target });
+    return;
+  }
+  if (!existing.updatedAt) {
+    existing.updatedAt = target.updatedAt;
+  }
+  if (!existing.createdAt) {
+    existing.createdAt = target.createdAt;
+  }
+  if (existing.pinnedAt === undefined) {
+    existing.pinnedAt = target.pinnedAt;
+  }
+  if (existing.background === undefined) {
+    existing.background = target.background;
+  }
+}
+
+function indexCandidatesByCwd(
+  candidates: Iterable<ActiveWorkspaceCandidate>,
+): Map<string, ActiveWorkspaceCandidate[]> {
+  const candidatesByCwd = new Map<string, ActiveWorkspaceCandidate[]>();
+  for (const candidate of candidates) {
+    const normalizedCwd = resolvePath(candidate.workspaceDirectory);
+    const list = candidatesByCwd.get(normalizedCwd);
+    if (list) {
+      list.push(candidate);
+    } else {
+      candidatesByCwd.set(normalizedCwd, [candidate]);
+    }
+  }
+  return candidatesByCwd;
+}
+
+function lookupWorkspaceCandidates(
+  candidatesById: ReadonlyMap<string, ActiveWorkspaceCandidate>,
+  candidatesByCwd: ReadonlyMap<string, ActiveWorkspaceCandidate[]>,
+  workspaceId: string | undefined,
+  cwd: string | undefined,
+): ActiveWorkspaceCandidate[] {
+  if (workspaceId) {
+    const direct = candidatesById.get(workspaceId);
+    return direct ? [direct] : [];
+  }
+  if (!cwd) {
+    return [];
+  }
+  return candidatesByCwd.get(resolvePath(cwd)) ?? [];
+}
+
+function terminalActivityStateBucket(
+  activity: TerminalActivity | null | undefined,
+): WorkspaceStateBucket | null {
+  if (!activity) {
+    return null;
+  }
+  if (activity.attentionReason === "needs_input") {
+    return "needs_input";
+  }
+  if (activity.state === "working") {
+    return "running";
+  }
+  if (activity.state === "attention" || activity.attentionReason === "finished") {
+    return "attention";
+  }
+  return null;
 }

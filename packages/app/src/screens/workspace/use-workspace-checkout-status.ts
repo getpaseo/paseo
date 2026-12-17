@@ -44,7 +44,7 @@ export function useWorkspaceCheckoutStatus(input: UseWorkspaceCheckoutStatusInpu
       });
     },
     staleTime: Infinity,
-    refetchOnMount: true,
+    refetchOnMount: "always",
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
   });

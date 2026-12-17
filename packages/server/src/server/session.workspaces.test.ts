@@ -8588,13 +8588,14 @@ test("workspace mutation handling does not let a delayed upsert recreate an arch
   let mutationListener: ((mutation: WorkspaceMutation) => void | Promise<void>) | null = null;
   const registerCalls: string[] = [];
   const unsubscribeCalls: string[] = [];
+  const nowIso = new Date().toISOString();
   const project = createPersistedProjectRecord({
     projectId: "proj-race",
     rootPath: REPO_CWD,
     kind: "git",
     displayName: "repo",
-    createdAt: "2026-03-01T12:00:00.000Z",
-    updatedAt: "2026-03-01T12:00:00.000Z",
+    createdAt: nowIso,
+    updatedAt: nowIso,
   });
   const workspace = createPersistedWorkspaceRecord({
     workspaceId: "ws-race",
@@ -8602,8 +8603,8 @@ test("workspace mutation handling does not let a delayed upsert recreate an arch
     cwd: REPO_CWD,
     kind: "local_checkout",
     displayName: "main",
-    createdAt: "2026-03-01T12:00:00.000Z",
-    updatedAt: "2026-03-01T12:00:00.000Z",
+    createdAt: nowIso,
+    updatedAt: nowIso,
   });
   let listedWorkspaces: PersistedWorkspaceRecord[] = [];
   const workspaceRegistry: SessionOptions["workspaceRegistry"] = {
@@ -8613,7 +8614,8 @@ test("workspace mutation handling does not let a delayed upsert recreate an arch
       return (await this.listAll()).filter((record) => !record.archivedAt);
     },
     listAll: async () => listedWorkspaces,
-    get: async (workspaceId: string) => (workspaceId === workspace.workspaceId ? workspace : null),
+    get: async (workspaceId: string) =>
+      listedWorkspaces.find((record) => record.workspaceId === workspaceId) ?? null,
     update: async () => null,
     upsert: async () => {},
     archive: async () => {},
@@ -8648,8 +8650,6 @@ test("workspace mutation handling does not let a delayed upsert recreate an arch
       },
     }),
   });
-  session.emitWorkspaceUpdatesForWorkspaceIds = async () => {};
-
   await session.handleMessage({
     type: "fetch_workspaces_request",
     requestId: "req-fetch-workspaces-subscribe",
@@ -8679,7 +8679,8 @@ test("workspace mutation handling does not let a delayed upsert recreate an arch
   const upsertPromise = Promise.resolve(upsertMutation);
   await describeStarted;
 
-  const archivedWorkspace = { ...workspace, archivedAt: "2026-03-02T12:00:00.000Z" };
+  const archivedWorkspace = { ...workspace, archivedAt: new Date(Date.now() + 1000).toISOString() };
+  listedWorkspaces = [archivedWorkspace];
   const archivePromise = Promise.resolve(
     mutationListener?.({
       kind: "archive",
@@ -8695,8 +8696,9 @@ test("workspace mutation handling does not let a delayed upsert recreate an arch
   await upsertPromise;
   await archivePromise;
 
-  expect(registerCalls).toEqual([REPO_CWD]);
-  expect(unsubscribeCalls).toEqual([REPO_CWD]);
+  expect(registerCalls).toEqual([]);
+  expect(unsubscribeCalls).toEqual([]);
+  await session.cleanup();
 });
 
 test("workspace mutations outside a filtered subscription neither watch nor emit", async () => {
@@ -8898,13 +8900,14 @@ test("workspace mutation handling drops queued observer sync after session clean
   let mutationListener: ((mutation: WorkspaceMutation) => void | Promise<void>) | null = null;
   const registerCalls: string[] = [];
   const unsubscribeCalls: string[] = [];
+  const nowIso = new Date().toISOString();
   const project = createPersistedProjectRecord({
     projectId: "proj-cleanup-race",
     rootPath: REPO_CWD,
     kind: "git",
     displayName: "repo",
-    createdAt: "2026-03-01T12:00:00.000Z",
-    updatedAt: "2026-03-01T12:00:00.000Z",
+    createdAt: nowIso,
+    updatedAt: nowIso,
   });
   const firstWorkspace = createPersistedWorkspaceRecord({
     workspaceId: "ws-cleanup-first",
@@ -8912,8 +8915,8 @@ test("workspace mutation handling drops queued observer sync after session clean
     cwd: REPO_CWD,
     kind: "local_checkout",
     displayName: "main",
-    createdAt: "2026-03-01T12:00:00.000Z",
-    updatedAt: "2026-03-01T12:00:00.000Z",
+    createdAt: nowIso,
+    updatedAt: nowIso,
   });
   const queuedWorkspace = createPersistedWorkspaceRecord({
     workspaceId: "ws-cleanup-queued",
@@ -8921,8 +8924,8 @@ test("workspace mutation handling drops queued observer sync after session clean
     cwd: "/tmp/repo/queued",
     kind: "local_checkout",
     displayName: "queued",
-    createdAt: "2026-03-01T12:00:00.000Z",
-    updatedAt: "2026-03-01T12:00:00.000Z",
+    createdAt: nowIso,
+    updatedAt: nowIso,
   });
   const workspaces = new Map([
     [firstWorkspace.workspaceId, firstWorkspace],
@@ -9027,8 +9030,8 @@ test("workspace mutation handling drops queued observer sync after session clean
   await firstMutationPromise;
   await queuedMutationPromise;
 
-  expect(registerCalls).toEqual([REPO_CWD]);
-  expect(unsubscribeCalls).toEqual([REPO_CWD]);
+  expect(registerCalls).toEqual([]);
+  expect(unsubscribeCalls).toEqual([]);
 });
 
 test("a workspace leaving a filtered subscription after bootstrap emits a removal", async () => {
@@ -11267,13 +11270,14 @@ test.each(["failed", "blocked"] as const)(
 // disconnect) when the daemon already observed it.
 test("workspace PR status survives session cleanup and reconnect", async () => {
   const cwd = path.resolve("/tmp/repro-pr-repo");
+  const nowIso = new Date().toISOString();
   const project = createPersistedProjectRecord({
     projectId: "proj-repro",
     rootPath: cwd,
     kind: "git",
     displayName: "repro",
-    createdAt: "2026-03-01T12:00:00.000Z",
-    updatedAt: "2026-03-01T12:00:00.000Z",
+    createdAt: nowIso,
+    updatedAt: nowIso,
   });
   const workspace = createPersistedWorkspaceRecord({
     workspaceId: "ws-repro",
@@ -11283,8 +11287,8 @@ test("workspace PR status survives session cleanup and reconnect", async () => {
     isPaseoOwnedWorktree: false,
     mainRepoRoot: null,
     displayName: "repro",
-    createdAt: "2026-03-01T12:00:00.000Z",
-    updatedAt: "2026-03-01T12:00:00.000Z",
+    createdAt: nowIso,
+    updatedAt: nowIso,
   });
   const projectRegistry: SessionOptions["projectRegistry"] = {
     initialize: async () => {},
@@ -11560,14 +11564,15 @@ test.each([
   async ({ useCursor, includeBackground }) => {
     const emitted: SessionOutboundMessage[] = [];
     const cwd = path.join(tmpdir(), "paseo-sequenced-workspace-baseline");
+    const nowIso = new Date().toISOString();
     const foreground = createPersistedWorkspaceRecord({
       workspaceId: "ws-sequenced-fg",
       projectId: "proj-sequenced",
       cwd,
       kind: "local_checkout",
       displayName: "main",
-      createdAt: "2026-03-01T12:00:00.000Z",
-      updatedAt: "2026-03-01T12:00:00.000Z",
+      createdAt: nowIso,
+      updatedAt: nowIso,
     });
     const background = createPersistedWorkspaceRecord({
       workspaceId: "ws-sequenced-bg",
@@ -11576,8 +11581,8 @@ test.each([
       kind: "local_checkout",
       displayName: "bg-worker",
       background: true,
-      createdAt: "2026-03-01T12:00:00.000Z",
-      updatedAt: "2026-03-01T12:00:00.000Z",
+      createdAt: nowIso,
+      updatedAt: nowIso,
     });
     const records = [foreground, background];
     const gitListeners: Array<(snapshot: WorkspaceGitRuntimeSnapshot) => void> = [];
@@ -12355,15 +12360,20 @@ test("fetch_workspaces_request pre-filters without building unrelated descriptor
   }
 });
 
-test("reconcileWorkspaceGitObservers registers top-of-sidebar active and recent workspaces before older or background ones", async () => {
+test("reconcileWorkspaceGitObservers orders active workspaces by priority and excludes background and expired idle workspaces", async () => {
+  const nowMs = Date.now();
+  const isoAgo = (ms: number) => new Date(nowMs - ms).toISOString();
+  const hourMs = 60 * 60_000;
+  const dayMs = 24 * hourMs;
+
   const project: PersistedProjectRecord = {
     projectId: "proj_order",
     rootPath: "/repo/main",
     kind: "git",
     displayName: "main",
     customName: null,
-    createdAt: "2026-08-01T00:00:00.000Z",
-    updatedAt: "2026-08-01T00:00:00.000Z",
+    createdAt: isoAgo(120 * dayMs),
+    updatedAt: isoAgo(120 * dayMs),
     archivedAt: null,
   };
   const makeWorkspace = (
@@ -12380,8 +12390,8 @@ test("reconcileWorkspaceGitObservers registers top-of-sidebar active and recent 
     baseBranch: "main",
     isPaseoOwnedWorktree: true,
     mainRepoRoot: project.rootPath,
-    createdAt: "2026-08-01T00:00:00.000Z",
-    updatedAt: "2026-08-01T00:00:00.000Z",
+    createdAt: isoAgo(120 * dayMs),
+    updatedAt: isoAgo(120 * dayMs),
     archivedAt: null,
     autoArchivedChangeRequestUrl: null,
     pinnedAt: null,
@@ -12393,35 +12403,35 @@ test("reconcileWorkspaceGitObservers registers top-of-sidebar active and recent 
   // Persisted in oldest-first creation order, matching FileBackedRegistry.
   const workspaces = [
     makeWorkspace("oldest-done", {
-      createdAt: "2026-08-01T00:00:00.000Z",
-      updatedAt: "2026-08-01T00:00:00.000Z",
+      createdAt: isoAgo(120 * dayMs),
+      updatedAt: isoAgo(120 * dayMs),
     }),
     makeWorkspace("bg-running-newest", {
       background: true,
-      pinnedAt: "2026-12-07T00:00:00.000Z",
-      createdAt: "2026-12-07T00:00:00.000Z",
-      updatedAt: "2026-12-07T00:00:00.000Z",
+      pinnedAt: isoAgo(hourMs),
+      createdAt: isoAgo(hourMs),
+      updatedAt: isoAgo(hourMs),
     }),
     makeWorkspace("done-recent-msg", {
-      createdAt: "2026-09-01T00:00:00.000Z",
-      updatedAt: "2026-09-01T00:00:00.000Z",
+      createdAt: isoAgo(90 * dayMs),
+      updatedAt: isoAgo(90 * dayMs),
     }),
     makeWorkspace("running-mid", {
-      createdAt: "2026-10-01T00:00:00.000Z",
-      updatedAt: "2026-10-01T00:00:00.000Z",
+      createdAt: isoAgo(60 * dayMs),
+      updatedAt: isoAgo(60 * dayMs),
     }),
     makeWorkspace("needs-input-old", {
-      createdAt: "2026-08-15T00:00:00.000Z",
-      updatedAt: "2026-08-15T00:00:00.000Z",
+      createdAt: isoAgo(105 * dayMs),
+      updatedAt: isoAgo(105 * dayMs),
     }),
     makeWorkspace("pinned-done", {
-      pinnedAt: "2026-09-10T00:00:00.000Z",
-      createdAt: "2026-09-10T00:00:00.000Z",
-      updatedAt: "2026-09-10T00:00:00.000Z",
+      pinnedAt: isoAgo(80 * dayMs),
+      createdAt: isoAgo(80 * dayMs),
+      updatedAt: isoAgo(80 * dayMs),
     }),
     makeWorkspace("newest-done", {
-      createdAt: "2026-12-06T00:00:00.000Z",
-      updatedAt: "2026-12-06T00:00:00.000Z",
+      createdAt: isoAgo(12 * hourMs),
+      updatedAt: isoAgo(12 * hourMs),
     }),
   ];
 
@@ -12472,8 +12482,8 @@ test("reconcileWorkspaceGitObservers registers top-of-sidebar active and recent 
       pendingPermissionCount: 0,
       requiresAttention: false,
       attentionReason: null,
-      createdAt: "2026-08-01T00:00:00.000Z",
-      updatedAt: "2026-08-01T00:00:00.000Z",
+      createdAt: isoAgo(120 * dayMs),
+      updatedAt: isoAgo(120 * dayMs),
       lastUserMessageAt: null,
       archivedAt: null,
       background: false,
@@ -12485,19 +12495,19 @@ test("reconcileWorkspaceGitObservers registers top-of-sidebar active and recent 
     createTestAgent("a-needs-input", "needs-input-old", {
       pendingPermissionCount: 1,
       attentionReason: "permission",
-      updatedAt: "2026-11-01T00:00:00.000Z",
+      updatedAt: isoAgo(30 * dayMs),
     }),
     createTestAgent("a-running", "running-mid", {
       status: "running",
-      updatedAt: "2026-11-15T00:00:00.000Z",
+      updatedAt: isoAgo(15 * dayMs),
     }),
     createTestAgent("a-bg-running", "bg-running-newest", {
       status: "running",
-      updatedAt: "2026-12-07T00:00:00.000Z",
+      updatedAt: isoAgo(hourMs),
     }),
   ];
   session.agentDirectory.workspaceLastUserMessageTimes = async () =>
-    new Map([["done-recent-msg", "2026-12-07T01:00:00.000Z"]]);
+    new Map([["done-recent-msg", isoAgo(2 * hourMs)]]);
 
   try {
     await session.handleMessage({
@@ -12513,8 +12523,6 @@ test("reconcileWorkspaceGitObservers registers top-of-sidebar active and recent 
       "running-mid",
       "done-recent-msg",
       "newest-done",
-      "oldest-done",
-      "bg-running-newest",
     ]);
   } finally {
     await session.cleanup();

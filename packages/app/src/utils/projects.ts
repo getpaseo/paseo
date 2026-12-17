@@ -162,7 +162,11 @@ function toChangeRequestNumber(workspace: WorkspaceDescriptor): number | null {
 }
 
 function toWorkspaceSummary(workspace: WorkspaceDescriptor): WorkspaceSummary {
-  const currentBranch = workspace.gitRuntime?.currentBranch?.trim();
+  const rawBranch =
+    workspace.gitRuntime?.currentBranch !== undefined
+      ? workspace.gitRuntime.currentBranch
+      : workspace.branch;
+  const currentBranch = rawBranch?.trim();
   return {
     id: workspace.id,
     name: workspace.name,

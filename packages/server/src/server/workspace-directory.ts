@@ -961,9 +961,7 @@ export class WorkspaceDirectory {
       }));
   }
 
-  async listObservationTargets(): Promise<
-    Pick<WorkspaceDescriptorPayload, "id" | "workspaceDirectory" | "workspaceKind">[]
-  > {
+  async listObservationTargets(): Promise<WorkspaceObservationTarget[]> {
     const [workspaces, projects] = await Promise.all([
       this.deps.workspaceRegistry.listActive(),
       this.deps.projectRegistry.list(),
@@ -977,6 +975,10 @@ export class WorkspaceDirectory {
         id: workspace.workspaceId,
         workspaceDirectory: workspace.cwd,
         workspaceKind: workspace.kind,
+        background: workspace.background === true,
+        pinnedAt: workspace.pinnedAt ?? null,
+        createdAt: workspace.createdAt,
+        updatedAt: workspace.updatedAt,
       }));
   }
 
@@ -1670,7 +1672,17 @@ function parseTimestampMs(value: string | null | undefined): number {
   return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
 }
 
-function latestWorkspaceActivityMs(workspace: WorkspaceObservationPriorityInput): number {
+export interface WorkspaceObservationTarget {
+  id: string;
+  workspaceDirectory: string;
+  workspaceKind: WorkspaceDescriptorPayload["workspaceKind"];
+  background: boolean;
+  pinnedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function latestWorkspaceActivityMs(workspace: WorkspaceObservationPriorityInput): number {
   return Math.max(
     parseTimestampMs(workspace.lastUserMessageAt),
     parseTimestampMs(workspace.activityAt),
