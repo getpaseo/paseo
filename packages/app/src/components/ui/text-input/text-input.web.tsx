@@ -57,7 +57,8 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
     const initialTextRef = useRef(initialValue);
     const textRef = useRef(initialTextRef.current);
     const isComposingRef = useRef(false);
-    const lastUndoableEditRef = useRef<UndoableEdit | null>(null);
+    // Chromium keeps every undoable edit in its history, so keep a caret for each.
+    const undoableEditsRef = useRef<UndoableEdit[]>([]);
     const onChangeTextRef = useRef(onChangeText);
     onChangeTextRef.current = onChangeText;
 
@@ -84,10 +85,9 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
 
       // Undo selects the text the edit replaced. Put the caret at its end so typing continues it.
       const restoreCaretAfterUndo = (event: Event) => {
-        const edit = lastUndoableEditRef.current;
-        if ((event as InputEvent).inputType !== "historyUndo" || !edit) return;
-        if (input.value !== edit.previousValue) return;
-        input.setSelectionRange(edit.caret, edit.caret);
+        if ((event as InputEvent).inputType !== "historyUndo") return;
+        const edit = undoableEditsRef.current.findLast((e) => e.previousValue === input.value);
+        if (edit) input.setSelectionRange(edit.caret, edit.caret);
       };
 
       input.addEventListener("compositionstart", startComposition);
@@ -128,10 +128,11 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
               document.activeElement === input;
             const edit = canEditNatively ? replaceWithUndo(input, input.value, nextText) : null;
             if (edit) {
-              lastUndoableEditRef.current = edit;
+              undoableEditsRef.current.push(edit);
             } else {
               // A DOM value assignment clears the undo history.
               input.value = nextText;
+              undoableEditsRef.current = [];
             }
           }
           if (selection) input?.setSelectionRange(selection.start, selection.end);
@@ -143,6 +144,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
           textRef.current = "";
           const input = domInput();
           if (input) input.value = "";
+          undoableEditsRef.current = [];
         },
         getNativeRef: () => inputRef.current,
       }),

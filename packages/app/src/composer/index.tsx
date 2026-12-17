@@ -1118,21 +1118,13 @@ function ComposerContentImpl({
   const isComposerLocked = resolveIsComposerLocked(submitBehavior, isSubmitLoading);
 
   const replaceUserInput = useCallback(
-    (text: string, selection?: { start: number; end: number }) => {
+    (
+      text: string,
+      selection?: { start: number; end: number },
+      options?: { undoable?: boolean },
+    ) => {
       if (messageInputRef.current) {
-        messageInputRef.current.replaceText(text, selection);
-        return;
-      }
-      onChangeText(text);
-    },
-    [onChangeText],
-  );
-
-  // A picked suggestion joins the editor's Undo history. Other replacements start a fresh one.
-  const applyUserInputEdit = useCallback(
-    (text: string) => {
-      if (messageInputRef.current) {
-        messageInputRef.current.replaceText(text, undefined, { undoable: true });
+        messageInputRef.current.replaceText(text, selection, options);
         return;
       }
       onChangeText(text);
@@ -2181,7 +2173,8 @@ function ComposerContentImpl({
 
   const autocompleteConfiguration = useMemo(
     () => ({
-      setUserInput: applyUserInputEdit,
+      // A picked suggestion joins the editor's Undo history.
+      setUserInput: (text: string) => replaceUserInput(text, undefined, { undoable: true }),
       serverId,
       agentId,
       draft: commandDraft,
@@ -2190,7 +2183,7 @@ function ComposerContentImpl({
       pluginClientSlashCommands,
     }),
     [
-      applyUserInputEdit,
+      replaceUserInput,
       serverId,
       agentId,
       commandDraft,

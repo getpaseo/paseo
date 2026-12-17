@@ -121,6 +121,53 @@ it("undoes and redoes a programmatic edit in the focused composer", () => {
   expect(textarea.value).toBe("");
 });
 
+it("puts the caret after each restored query when two completions are undone", () => {
+  const { inputRef, textarea } = mountInput(createTextRecorder().onChangeText);
+  const input = inputRef.current!;
+  act(() => {
+    input.focus();
+    document.execCommand("insertText", false, "A @one");
+  });
+  act(() => input.replaceText('A "one.md"', undefined, { undoable: true }));
+  act(() => {
+    document.execCommand("insertText", false, " B @two");
+  });
+  act(() => input.replaceText('A "one.md" B "two.md"', undefined, { undoable: true }));
+
+  act(() => {
+    document.execCommand("undo");
+  });
+  expect(textarea.value).toBe('A "one.md" B @two');
+  expect(textarea.selectionStart).toBe(textarea.value.length);
+
+  for (let i = 0; i < 4 && textarea.value !== "A @one"; i++) {
+    act(() => {
+      document.execCommand("undo");
+    });
+  }
+  expect(textarea.value).toBe("A @one");
+  expect(textarea.selectionStart).toBe(textarea.selectionEnd);
+  expect(textarea.selectionEnd).toBe("A @one".length);
+});
+
+it("leaves the caret alone when Undo restores text from before a reset", () => {
+  const { inputRef, textarea } = mountInput(createTextRecorder().onChangeText);
+  const input = inputRef.current!;
+  act(() => {
+    input.focus();
+    document.execCommand("insertText", false, "Review @README");
+  });
+  act(() => input.replaceText('Review "README.md"', undefined, { undoable: true }));
+  act(() => input.reset());
+  act(() => {
+    document.execCommand("insertText", false, "Review @README");
+  });
+  act(() => {
+    document.execCommand("undo");
+  });
+  expect(textarea.value).toBe("");
+});
+
 it("keeps an edit that is not undoable out of the native undo history", () => {
   const recorder = createTextRecorder();
   const { inputRef, textarea } = mountInput(recorder.onChangeText);
