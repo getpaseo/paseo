@@ -353,7 +353,8 @@ function resolveActiveKey(
   if (state.activeKey && items.some((item) => item.key === state.activeKey)) {
     return state.activeKey;
   }
-  if (pane.kind === "provider") {
+  // With inline profiles the list opens at its top; centering on the selected model hides them.
+  if (pane.kind === "provider" && pane.profiles.length === 0) {
     const selectedKey = modelBrowserModelKey(`${input.selectedProvider}:${input.selectedModel}`);
     if (items.some((item) => item.key === selectedKey)) return selectedKey;
   }
@@ -361,11 +362,12 @@ function resolveActiveKey(
 }
 
 function resolveInitialRailKey(input: ModelPickerInput): string {
-  const selected = input.providers.find((provider) => provider.id === input.selectedProvider);
-  if (selected) return selected.id;
+  // Profiles are the curated shortlist, so they come first even when a raw model is selected.
   if (resolveModelPickerLayout(input) === "twoPane" && (input.profiles?.length ?? 0) > 0) {
     return MODEL_PICKER_PROFILES_RAIL_KEY;
   }
+  const selected = input.providers.find((provider) => provider.id === input.selectedProvider);
+  if (selected) return selected.id;
   const ready = input.providers.find((provider) => provider.modelSelection.kind === "models");
   return (ready ?? input.providers[0])?.id ?? MODEL_PICKER_PROFILES_RAIL_KEY;
 }
