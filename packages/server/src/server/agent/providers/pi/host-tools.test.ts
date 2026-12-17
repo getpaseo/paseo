@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -24,10 +25,20 @@ import {
 } from "./host-tools.js";
 
 const bridges: PiPaseoToolBridge[] = [];
+const extraServers: Server[] = [];
 const tempDirs: string[] = [];
 
 afterEach(async () => {
   await Promise.all(bridges.splice(0).map((bridge) => bridge.close()));
+  await Promise.all(
+    extraServers.splice(0).map(
+      (server) =>
+        new Promise<void>((resolve) => {
+          server.close(() => resolve());
+          server.closeAllConnections?.();
+        }),
+    ),
+  );
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -235,15 +246,15 @@ describe("serializePiPaseoTools", () => {
 describe("PiPaseoToolBridge", () => {
   test("returns null when catalog is absent or empty", async () => {
     const logger = createTestLogger();
-    expect(await startPiPaseoToolBridge(undefined, logger)).toBeNull();
-    expect(await startPiPaseoToolBridge(createCatalog([]), logger)).toBeNull();
+    expect(await startPiPaseoToolBridge({ catalog: undefined, logger })).toBeNull();
+    expect(await startPiPaseoToolBridge({ catalog: createCatalog([]), logger })).toBeNull();
   });
 
   test("enforces loopback binding and per-session bearer authentication", async () => {
-    const bridge = await startPiPaseoToolBridge(
-      createCatalog([createTool({ name: "list_agents" })]),
-      createTestLogger(),
-    );
+    const bridge = await startPiPaseoToolBridge({
+      catalog: createCatalog([createTool({ name: "list_agents" })]),
+      logger: createTestLogger(),
+    });
     expect(bridge).not.toBeNull();
     bridges.push(bridge!);
 
@@ -304,7 +315,7 @@ describe("PiPaseoToolBridge", () => {
       },
     );
 
-    const bridge = await startPiPaseoToolBridge(catalog, createTestLogger());
+    const bridge = await startPiPaseoToolBridge({ catalog, logger: createTestLogger() });
     bridges.push(bridge!);
     const headers = {
       Authorization: `Bearer ${bridge!.extensionConfig.token}`,
@@ -385,7 +396,10 @@ describe("PiPaseoToolBridge", () => {
 
   test("aborts in-flight tool execution on client disconnect and bridge close", async () => {
     const first = createAbortableSlowCatalog();
-    const bridge = await startPiPaseoToolBridge(first.catalog, createTestLogger());
+    const bridge = await startPiPaseoToolBridge({
+      catalog: first.catalog,
+      logger: createTestLogger(),
+    });
     bridges.push(bridge!);
 
     const clientAbort = new AbortController();
@@ -406,7 +420,10 @@ describe("PiPaseoToolBridge", () => {
 
     // Closing the bridge is idempotent and aborts any newly started in-flight calls too.
     const second = createAbortableSlowCatalog();
-    const bridge2 = await startPiPaseoToolBridge(second.catalog, createTestLogger());
+    const bridge2 = await startPiPaseoToolBridge({
+      catalog: second.catalog,
+      logger: createTestLogger(),
+    });
     bridges.push(bridge2!);
 
     const req2 = fetch(`${bridge2!.extensionConfig.baseUrl}/tools/slow_tool`, {
@@ -427,8 +444,8 @@ describe("PiPaseoToolBridge", () => {
 
 describe("renderPiPaseoToolsExtensionBridge", () => {
   test("activates tool_search when loaded and keeps Paseo tools deferred with a 1-line prompt hint", async () => {
-    const bridge = await startPiPaseoToolBridge(
-      createCatalog([
+    const bridge = await startPiPaseoToolBridge({
+      catalog: createCatalog([
         createTool({
           name: "list_agents",
           handler: async () => ({
@@ -437,8 +454,8 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
           }),
         }),
       ]),
-      createTestLogger(),
-    );
+      logger: createTestLogger(),
+    });
     bridges.push(bridge!);
 
     const ext = await loadExtensionBridge(bridge!.extensionConfig, {
@@ -472,10 +489,10 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
   });
 
   test("falls back to activating codemode when tool_search is absent", async () => {
-    const bridge = await startPiPaseoToolBridge(
-      createCatalog([createTool({ name: "list_agents" })]),
-      createTestLogger(),
-    );
+    const bridge = await startPiPaseoToolBridge({
+      catalog: createCatalog([createTool({ name: "list_agents" })]),
+      logger: createTestLogger(),
+    });
     bridges.push(bridge!);
 
     const ext = await loadExtensionBridge(bridge!.extensionConfig, {
@@ -492,10 +509,13 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
   });
 
   test("ignores non-reaching tools named tool_search or codemode and activates Paseo tools directly", async () => {
-    const bridge = await startPiPaseoToolBridge(
-      createCatalog([createTool({ name: "list_agents" }), createTool({ name: "create_agent" })]),
-      createTestLogger(),
-    );
+    const bridge = await startPiPaseoToolBridge({
+      catalog: createCatalog([
+        createTool({ name: "list_agents" }),
+        createTool({ name: "create_agent" }),
+      ]),
+      logger: createTestLogger(),
+    });
     bridges.push(bridge!);
 
     const ext = await loadExtensionBridge(bridge!.extensionConfig, {
@@ -518,13 +538,13 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
   });
 
   test("registers speak as direct and re-activates it on session_start even when previously deactivated", async () => {
-    const bridge = await startPiPaseoToolBridge(
-      createCatalog([
+    const bridge = await startPiPaseoToolBridge({
+      catalog: createCatalog([
         createTool({ name: "list_agents" }),
         createTool({ name: "speak", group: "voice" }),
       ]),
-      createTestLogger(),
-    );
+      logger: createTestLogger(),
+    });
     bridges.push(bridge!);
 
     const ext = await loadExtensionBridge(bridge!.extensionConfig, {
@@ -550,10 +570,10 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
   });
 
   test("degrades gracefully on older Pi binaries missing getAllTools or registerTool", async () => {
-    const bridge = await startPiPaseoToolBridge(
-      createCatalog([createTool({ name: "list_agents" })]),
-      createTestLogger(),
-    );
+    const bridge = await startPiPaseoToolBridge({
+      catalog: createCatalog([createTool({ name: "list_agents" })]),
+      logger: createTestLogger(),
+    });
     bridges.push(bridge!);
 
     const noToolApi = await loadExtensionBridge(bridge!.extensionConfig, { omitToolApi: true });
@@ -565,5 +585,50 @@ describe("renderPiPaseoToolsExtensionBridge", () => {
     });
     expect(noRegister.registeredTools).toHaveLength(0);
     await expect(noRegister.emit("session_start")).resolves.toBeUndefined();
+  });
+
+  test("rejects malformed JSON or missing content on HTTP 200 bridge responses instead of returning empty success", async () => {
+    let responseBody = "{broken-json";
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(responseBody);
+    });
+    extraServers.push(server);
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Expected TCP server address");
+    }
+
+    const ext = await loadExtensionBridge({
+      baseUrl: `http://127.0.0.1:${address.port}`,
+      token: "test-token",
+      namespace: { ...PI_PASEO_TOOL_NAMESPACE },
+      tools: [
+        {
+          name: "list_agents",
+          label: "List Agents",
+          description: "List agents",
+          parameters: { type: "object", properties: {} },
+          exposure: "deferred",
+        },
+      ],
+    });
+
+    await expect(ext.registeredTools[0]!.execute("call-1", {})).rejects.toThrow(
+      /Invalid JSON response from Paseo tool bridge/,
+    );
+
+    responseBody = JSON.stringify({ ok: true });
+    await expect(ext.registeredTools[0]!.execute("call-2", {})).rejects.toThrow(
+      /Missing content array from Paseo tool bridge/,
+    );
+
+    responseBody = JSON.stringify([]);
+    await expect(ext.registeredTools[0]!.execute("call-3", {})).rejects.toThrow(
+      /Malformed response from Paseo tool bridge/,
+    );
   });
 });

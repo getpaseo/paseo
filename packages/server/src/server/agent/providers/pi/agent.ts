@@ -131,7 +131,7 @@ import {
   mapToolDetail,
   parseToolArgs,
   parseToolResult,
-  resolveNativePaseoToolIdentity,
+  resolvePiToolMcpIdentity,
   splitPiToolResultImages,
   type PiToolResult,
   type PiTrackedToolCall,
@@ -2803,9 +2803,12 @@ export class PiRpcAgentSession implements AgentSession {
     if (!detail) {
       return false;
     }
-    const mcp =
-      mapping?.mcp ??
-      resolveNativePaseoToolIdentity(toolCall.toolName, result, this.paseoToolNames);
+    const mcp = resolvePiToolMcpIdentity({
+      toolName: toolCall.toolName,
+      result,
+      extensionMcp: mapping?.mcp,
+      paseoToolNames: this.paseoToolNames,
+    });
     const baseItem = {
       type: "tool_call" as const,
       callId: toolCallId,
@@ -3221,7 +3224,10 @@ export class PiRpcAgentClient implements AgentClient {
       paseoExtension: PiTempFile;
     }) => Promise<PiRuntimeSession>;
   }): Promise<PiStartedMcpSession> {
-    const toolBridge = await startPiPaseoToolBridge(input.paseoToolsCatalog, this.logger);
+    const toolBridge = await startPiPaseoToolBridge({
+      catalog: input.paseoToolsCatalog,
+      logger: this.logger,
+    });
     try {
       const started = await this.startSessionWithPreparedTools({
         cwd: input.cwd,

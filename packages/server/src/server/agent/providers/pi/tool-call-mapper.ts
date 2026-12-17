@@ -300,18 +300,33 @@ function toPiImageOutput(block: unknown): ProviderImageOutput | null {
   return { data: parsed.data.data, mimeType: parsed.data.mimeType ?? null };
 }
 
-export function resolveNativePaseoToolIdentity(
-  toolName: string,
-  result: PiToolResult | undefined,
-  knownPaseoToolNames?: ReadonlySet<string>,
+export interface ResolvePiToolMcpIdentityInput {
+  toolName: string;
+  result?: PiToolResult;
+  extensionMcp?: McpToolIdentity;
+  paseoToolNames?: ReadonlySet<string>;
+}
+
+export function resolvePiToolMcpIdentity(
+  input: ResolvePiToolMcpIdentityInput,
 ): McpToolIdentity | undefined {
-  if (knownPaseoToolNames?.has(toolName)) {
-    return { server: "paseo", tool: toolName };
+  if (input.extensionMcp) {
+    return input.extensionMcp;
   }
-  if (!result || typeof result === "string" || !result.details) {
+  const { toolName, result, paseoToolNames } = input;
+  // Once a result exists, require the Paseo bridge's `details` marker so a shadowing extension tool
+  // with the same bare name is not misattributed to Paseo.
+  if (result !== undefined && result !== null) {
+    if (
+      typeof result !== "string" &&
+      result.details?.server === "paseo" &&
+      result.details?.tool === toolName
+    ) {
+      return { server: "paseo", tool: toolName };
+    }
     return undefined;
   }
-  if (result.details.server === "paseo" && result.details.tool === toolName) {
+  if (paseoToolNames?.has(toolName)) {
     return { server: "paseo", tool: toolName };
   }
   return undefined;

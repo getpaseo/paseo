@@ -36,11 +36,11 @@ export interface PiPaseoToolExtensionConfig {
 }
 
 class PiToolBridgeClientError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
+  readonly status: number;
+
+  constructor(input: { status: number; message: string }) {
+    super(input.message);
+    this.status = input.status;
     this.name = "PiToolBridgeClientError";
   }
 }
@@ -102,17 +102,21 @@ export class PiPaseoToolBridge {
     };
   }
 
-  static async start(catalog: PaseoToolCatalog, logger: Logger): Promise<PiPaseoToolBridge> {
+  static async start(input: {
+    catalog: PaseoToolCatalog;
+    logger: Logger;
+  }): Promise<PiPaseoToolBridge> {
+    const { catalog, logger } = input;
     const childLogger = logger.child({ module: "agent", component: "pi-tool-bridge" });
     const token = randomBytes(32).toString("hex");
     const tools = serializePiPaseoTools(catalog);
     let bridge: PiPaseoToolBridge | null = null;
     const server = createServer((request, response) => {
       if (!bridge) {
-        sendJson(response, 503, { error: "Bridge is starting" });
+        sendJson({ response, status: 503, body: { error: "Bridge is starting" } });
         return;
       }
-      void bridge.route(request, response);
+      void bridge.route({ request, response });
     });
 
     await new Promise<void>((resolve, reject) => {
@@ -153,31 +157,44 @@ export class PiPaseoToolBridge {
     return this.closePromise;
   }
 
-  private async route(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  private async route(input: {
+    request: IncomingMessage;
+    response: ServerResponse;
+  }): Promise<void> {
+    const { request, response } = input;
     try {
       if (this.closed) {
-        sendJson(response, 503, { error: "Bridge closed" });
+        sendJson({ response, status: 503, body: { error: "Bridge closed" } });
         return;
       }
-      if (!hasValidBearerToken(request.headers.authorization, this.token)) {
-        sendJson(response, 401, { error: "Unauthorized" });
+      if (
+        !hasValidBearerToken({
+          header: request.headers.authorization,
+          expectedToken: this.token,
+        })
+      ) {
+        sendJson({ response, status: 401, body: { error: "Unauthorized" } });
         return;
       }
-      await this.dispatch(request, response);
+      await this.dispatch({ request, response });
     } catch (error) {
       if (this.closed || response.destroyed || response.writableEnded) {
         return;
       }
       this.logger.warn({ err: error }, "Pi tool bridge request failed");
-      sendFailure(response, error);
+      sendFailure({ response, error });
     }
   }
 
-  private async dispatch(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  private async dispatch(input: {
+    request: IncomingMessage;
+    response: ServerResponse;
+  }): Promise<void> {
+    const { request, response } = input;
     const url = new URL(request.url ?? "/", this.baseUrl);
     const match = /^\/tools\/([^/]+)$/.exec(url.pathname);
     if (request.method !== "POST" || !match) {
-      sendJson(response, 404, { error: "Not found" });
+      sendJson({ response, status: 404, body: { error: "Not found" } });
       return;
     }
 
@@ -185,11 +202,14 @@ export class PiPaseoToolBridge {
     try {
       toolName = decodeURIComponent(match[1]);
     } catch {
-      throw new PiToolBridgeClientError(400, "Invalid tool name encoding");
+      throw new PiToolBridgeClientError({ status: 400, message: "Invalid tool name encoding" });
     }
 
     if (!this.catalog.getTool(toolName)) {
-      throw new PiToolBridgeClientError(404, `Paseo tool not found: ${toolName}`);
+      throw new PiToolBridgeClientError({
+        status: 404,
+        message: `Paseo tool not found: ${toolName}`,
+      });
     }
 
     const body = await readJsonBody(request);
@@ -214,7 +234,7 @@ export class PiPaseoToolBridge {
       ) {
         return;
       }
-      sendJson(response, 200, addModelVisibleStructuredContent(result));
+      sendJson({ response, status: 200, body: addModelVisibleStructuredContent(result) });
     } finally {
       response.off("close", onResponseClose);
       this.pendingControllers.delete(controller);
@@ -222,14 +242,14 @@ export class PiPaseoToolBridge {
   }
 }
 
-export async function startPiPaseoToolBridge(
-  catalog: PaseoToolCatalog | undefined,
-  logger: Logger,
-): Promise<PiPaseoToolBridge | null> {
-  if (!catalog || catalog.tools.size === 0) {
+export async function startPiPaseoToolBridge(input: {
+  catalog: PaseoToolCatalog | undefined;
+  logger: Logger;
+}): Promise<PiPaseoToolBridge | null> {
+  if (!input.catalog || input.catalog.tools.size === 0) {
     return null;
   }
-  return await PiPaseoToolBridge.start(catalog, logger);
+  return await PiPaseoToolBridge.start({ catalog: input.catalog, logger: input.logger });
 }
 
 /**
@@ -290,6 +310,16 @@ export function renderPiPaseoToolsExtensionBridge(config: PiPaseoToolExtensionCo
     return items;
   }
 
+  function parsePaseoBridgeSuccessPayload(payload, toolName) {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      throw new Error("Malformed response from Paseo tool bridge for tool " + toolName);
+    }
+    if (!Array.isArray(payload.content)) {
+      throw new Error("Missing content array from Paseo tool bridge for tool " + toolName);
+    }
+    return payload;
+  }
+
   if (typeof pi.registerTool === "function") {
     for (const tool of paseoToolsConfig.tools) {
       if (tool.exposure === "direct") {
@@ -317,20 +347,27 @@ export function renderPiPaseoToolsExtensionBridge(config: PiPaseoToolExtensionCo
               signal,
             },
           );
-          const payload = await response.json().catch(() => ({}));
           if (!response.ok) {
-            throw new Error(formatPaseoBridgeError(payload, response.status));
+            const errorPayload = await response.json().catch(() => null);
+            throw new Error(formatPaseoBridgeError(errorPayload, response.status));
           }
-          const isError = payload?.isError === true;
+          let rawPayload;
+          try {
+            rawPayload = await response.json();
+          } catch {
+            throw new Error("Invalid JSON response from Paseo tool bridge for tool " + tool.name);
+          }
+          const payload = parsePaseoBridgeSuccessPayload(rawPayload, tool.name);
+          const isError = payload.isError === true;
           return {
             content: normalizePaseoToolContent(
-              payload?.content,
-              payload?.structuredContent,
+              payload.content,
+              payload.structuredContent,
               tool.name,
               isError,
             ),
             details: { server: "paseo", tool: tool.name },
-            ...(payload?.structuredContent !== undefined
+            ...(payload.structuredContent !== undefined
               ? { structuredContent: payload.structuredContent }
               : {}),
             ...(isError ? { isError: true } : {}),
@@ -403,7 +440,11 @@ export function renderPiPaseoToolsExtensionBridge(config: PiPaseoToolExtensionCo
 `.trim();
 }
 
-function hasValidBearerToken(header: string | undefined, expectedToken: string): boolean {
+function hasValidBearerToken(input: {
+  header: string | undefined;
+  expectedToken: string;
+}): boolean {
+  const { header, expectedToken } = input;
   if (!header || !header.startsWith("Bearer ")) {
     return false;
   }
@@ -419,7 +460,10 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buffer.byteLength;
     if (size > MAX_REQUEST_BYTES) {
-      throw new PiToolBridgeClientError(413, "Pi tool bridge request body is too large");
+      throw new PiToolBridgeClientError({
+        status: 413,
+        message: "Pi tool bridge request body is too large",
+      });
     }
     chunks.push(buffer);
   }
@@ -429,36 +473,37 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
   try {
     return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
   } catch {
-    throw new PiToolBridgeClientError(400, "Malformed JSON request body");
+    throw new PiToolBridgeClientError({ status: 400, message: "Malformed JSON request body" });
   }
 }
 
-function sendFailure(response: ServerResponse, error: unknown): void {
+function sendFailure(input: { response: ServerResponse; error: unknown }): void {
+  const { response, error } = input;
   const failure = error instanceof Error ? error : new Error(String(error));
   if (response.headersSent) {
     response.destroy(failure);
     return;
   }
   if (error instanceof PiToolBridgeClientError) {
-    sendJson(response, error.status, { error: error.message });
+    sendJson({ response, status: error.status, body: { error: error.message } });
     return;
   }
   if (error instanceof PaseoToolInputError) {
-    sendJson(
+    sendJson({
       response,
-      error.status,
-      error.issues
+      status: error.status,
+      body: error.issues
         ? { error: "Invalid tool input", issues: error.issues }
         : { error: error.message },
-    );
+    });
     return;
   }
-  sendJson(response, 500, { error: failure.message });
+  sendJson({ response, status: 500, body: { error: failure.message } });
 }
 
-function sendJson(response: ServerResponse, status: number, body: unknown): void {
-  response.writeHead(status, { "Content-Type": "application/json" });
-  response.end(JSON.stringify(body));
+function sendJson(input: { response: ServerResponse; status: number; body: unknown }): void {
+  input.response.writeHead(input.status, { "Content-Type": "application/json" });
+  input.response.end(JSON.stringify(input.body));
 }
 
 function closeServer(server: Server): Promise<void> {

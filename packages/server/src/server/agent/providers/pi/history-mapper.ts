@@ -23,7 +23,7 @@ import {
   mapToolDetail,
   parseToolArgs,
   parseToolResult,
-  resolveNativePaseoToolIdentity,
+  resolvePiToolMcpIdentity,
   splitPiToolResultImages,
   type PiToolResult,
   type PiTrackedToolCall,
@@ -204,9 +204,12 @@ export class PiHistoryMapper {
         if (!detail) {
           continue;
         }
-        const mcp =
-          mapping?.mcp ??
-          resolveNativePaseoToolIdentity(tracked.toolName, null, this.hooks.paseoToolNames);
+        const mcp = resolvePiToolMcpIdentity({
+          toolName: tracked.toolName,
+          result: null,
+          extensionMcp: mapping?.mcp,
+          paseoToolNames: this.hooks.paseoToolNames,
+        });
         events.push({
           type: "timeline",
           provider: this.provider,
@@ -264,13 +267,12 @@ export class PiHistoryMapper {
         item: toToolResultTimelineItem({
           callId: this.resolveToolCallId(message.toolCallId, tracked),
           name: mapping?.name ?? tracked.toolName,
-          mcp:
-            mapping?.mcp ??
-            resolveNativePaseoToolIdentity(
-              tracked.toolName,
-              splitResult,
-              this.hooks.paseoToolNames,
-            ),
+          mcp: resolvePiToolMcpIdentity({
+            toolName: tracked.toolName,
+            result: splitResult,
+            extensionMcp: mapping?.mcp,
+            paseoToolNames: this.hooks.paseoToolNames,
+          }),
           isError: Boolean(message.isError),
           detail,
           errorText: extractTextFromToolResult(splitResult) ?? "Tool call failed",

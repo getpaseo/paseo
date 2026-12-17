@@ -5,7 +5,7 @@ import {
   mapToolDetail,
   parseToolArgs,
   parseToolResult,
-  resolveNativePaseoToolIdentity,
+  resolvePiToolMcpIdentity,
   splitPiToolResultImages,
 } from "./tool-call-mapper.js";
 
@@ -138,44 +138,63 @@ test("tool-result images remove nested structured image data while preserving me
   });
 });
 
-describe("resolveNativePaseoToolIdentity", () => {
-  test("identifies native Paseo tools from known session tool names before results arrive", () => {
-    const known = new Set(["list_agents", "speak", "browser_snapshot"]);
-    expect(resolveNativePaseoToolIdentity("list_agents", null, known)).toEqual({
+describe("resolvePiToolMcpIdentity", () => {
+  test("prefers extension MCP identity and identifies native Paseo tools before results arrive", () => {
+    const paseoToolNames = new Set(["list_agents", "speak", "browser_snapshot"]);
+    expect(
+      resolvePiToolMcpIdentity({
+        toolName: "list_agents",
+        result: null,
+        extensionMcp: { server: "custom", tool: "list_agents" },
+        paseoToolNames,
+      }),
+    ).toEqual({ server: "custom", tool: "list_agents" });
+    expect(
+      resolvePiToolMcpIdentity({ toolName: "list_agents", result: null, paseoToolNames }),
+    ).toEqual({
       server: "paseo",
       tool: "list_agents",
     });
-    expect(resolveNativePaseoToolIdentity("speak", null, known)).toEqual({
+    expect(resolvePiToolMcpIdentity({ toolName: "speak", result: null, paseoToolNames })).toEqual({
       server: "paseo",
       tool: "speak",
     });
-    expect(resolveNativePaseoToolIdentity("browser_snapshot", null, known)).toEqual({
+    expect(
+      resolvePiToolMcpIdentity({ toolName: "browser_snapshot", result: null, paseoToolNames }),
+    ).toEqual({
       server: "paseo",
       tool: "browser_snapshot",
     });
-    expect(resolveNativePaseoToolIdentity("bash", null, known)).toBeUndefined();
+    expect(
+      resolvePiToolMcpIdentity({ toolName: "bash", result: null, paseoToolNames }),
+    ).toBeUndefined();
   });
 
-  test("recovers native Paseo tool identity from tool result details during history replay", () => {
-    const result = parseToolResult({
+  test("requires Paseo result details once a result exists and recovers identity during replay", () => {
+    const paseoToolNames = new Set(["list_agents"]);
+    const paseoResult = parseToolResult({
       content: [{ type: "text", text: "[]" }],
       details: { server: "paseo", tool: "list_agents" },
     });
-    expect(resolveNativePaseoToolIdentity("list_agents", result)).toEqual({
+    expect(resolvePiToolMcpIdentity({ toolName: "list_agents", result: paseoResult })).toEqual({
       server: "paseo",
       tool: "list_agents",
     });
     expect(
-      resolveNativePaseoToolIdentity(
-        "other_tool",
-        parseToolResult({ details: { server: "paseo", tool: "list_agents" } }),
-      ),
+      resolvePiToolMcpIdentity({
+        toolName: "list_agents",
+        result: parseToolResult({
+          content: [{ type: "text", text: "from shadowing extension" }],
+          details: { server: "other", tool: "list_agents" },
+        }),
+        paseoToolNames,
+      }),
     ).toBeUndefined();
     expect(
-      resolveNativePaseoToolIdentity(
-        "list_agents",
-        parseToolResult({ details: { server: "github", tool: "list_agents" } }),
-      ),
+      resolvePiToolMcpIdentity({
+        toolName: "other_tool",
+        result: parseToolResult({ details: { server: "paseo", tool: "list_agents" } }),
+      }),
     ).toBeUndefined();
   });
 });
