@@ -314,17 +314,14 @@ export function resolvePiToolMcpIdentity(
     return input.extensionMcp;
   }
   const { toolName, result, paseoToolNames } = input;
-  // Once a result exists, require the Paseo bridge's `details` marker so a shadowing extension tool
-  // with the same bare name is not misattributed to Paseo.
-  if (result !== undefined && result !== null) {
-    if (
-      typeof result !== "string" &&
-      result.details?.server === "paseo" &&
-      result.details?.tool === toolName
-    ) {
+  if (result !== undefined && result !== null && typeof result !== "string" && result.details) {
+    if (result.details.server === "paseo" && result.details.tool === toolName) {
       return { server: "paseo", tool: toolName };
     }
-    return undefined;
+    // Reject calls whose result explicitly names another server or tool.
+    if (typeof result.details.server === "string") {
+      return undefined;
+    }
   }
   if (paseoToolNames?.has(toolName)) {
     return { server: "paseo", tool: toolName };

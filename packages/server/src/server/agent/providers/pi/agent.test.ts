@@ -5627,8 +5627,35 @@ describe("Pi native Paseo tools", () => {
     });
 
     // Closing the session tears down both the temp extension file and the localhost bridge.
+    const persistence = session.describePersistence()!;
     await session.close();
     expect(existsSync(extensionPath)).toBe(false);
     await expect(registered[0]!.execute("call-2", {})).rejects.toThrow();
+
+    // Resuming the session spins up a fresh bridge and extension with the resumed catalog.
+    const resumed = await client.resumeSession(persistence, undefined, { paseoTools });
+    const resumedExtensionPath = pi.recordedLaunches[1]!.extensionPaths[0]!;
+    const resumedRegistered: typeof registered = [];
+    const resumedMod = (await import(
+      `${pathToFileURL(resumedExtensionPath).href}?t=${Date.now()}`
+    )) as { default: (api: Record<string, unknown>) => void };
+    resumedMod.default({
+      registerTool: (tool: (typeof registered)[number]) => resumedRegistered.push(tool),
+      on: () => undefined,
+      events: { on: () => undefined },
+      registerCommand: () => undefined,
+      getAllTools: () => [],
+      getActiveTools: () => ["read", "bash"],
+      setActiveTools: () => undefined,
+    });
+    const resumedResult = await resumedRegistered[0]!.execute("call-3", {});
+    expect(resumedResult).toEqual({
+      content: [{ type: "text", text: "ran:list_agents" }],
+      details: { server: "paseo", tool: "list_agents" },
+      structuredContent: { ok: true, name: "list_agents" },
+    });
+    await resumed.close();
+    expect(existsSync(resumedExtensionPath)).toBe(false);
+    await expect(resumedRegistered[0]!.execute("call-4", {})).rejects.toThrow();
   });
 });

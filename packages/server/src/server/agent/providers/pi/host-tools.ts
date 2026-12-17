@@ -430,7 +430,11 @@ export function renderPiPaseoToolsExtensionBridge(config: PiPaseoToolExtensionCo
       const active = pi.getActiveTools();
       if (active.includes("tool_search")) {
         sections.paseo_tools =
-          "Paseo host tools (namespace \`paseo\`: agents, workspaces, terminals, schedules, browser, and host tools) are available on demand via \`tool_search\`.";
+          "Paseo host tools (namespace \`" +
+          paseoToolsConfig.namespace.name +
+          "\`: " +
+          paseoToolsConfig.namespace.description +
+          ") are available on demand via \`tool_search\`.";
       } else {
         delete sections.paseo_tools;
       }

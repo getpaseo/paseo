@@ -192,6 +192,8 @@ test("Scenario A: default Pi keeps Paseo tools deferred (zero initial schema blo
   expect(initialDeclared.toolNames).not.toContain("create_agent");
   expect(initialDeclared.toolNames.some((name) => name.startsWith("mcp__paseo__"))).toBe(false);
   expect(initialDeclared.toolNames.length).toBeLessThanOrEqual(6);
+  expect(initialDeclared.declaredToolsJsonBytes).toBeLessThan(8_000);
+  expect(initialDeclared.systemSections.paseo_tools).toContain("tool_search");
 
   expect(toolCalls.some((call) => call.name === "tool_search" && call.status === "completed")).toBe(
     true,
@@ -218,6 +220,8 @@ test("Scenario B: Pi without codemode keeps Paseo tools deferred and discovers l
   expect(initialDeclared.toolNames).not.toContain("list_agents");
   expect(initialDeclared.toolNames.some((name) => name.startsWith("mcp__paseo__"))).toBe(false);
   expect(initialDeclared.toolNames.length).toBeLessThanOrEqual(6);
+  expect(initialDeclared.declaredToolsJsonBytes).toBeLessThan(8_000);
+  expect(initialDeclared.systemSections.paseo_tools).toContain("tool_search");
 
   expect(toolCalls.some((call) => call.name === "tool_search" && call.status === "completed")).toBe(
     true,
@@ -244,6 +248,8 @@ test("Scenario C: Pi with codemode active calls deferred Paseo list_agents from 
   expect(initialDeclared.toolNames).not.toContain("list_agents");
   expect(initialDeclared.toolNames.some((name) => name.startsWith("mcp__paseo__"))).toBe(false);
   expect(initialDeclared.toolNames.length).toBeLessThanOrEqual(6);
+  expect(initialDeclared.declaredToolsJsonBytes).toBeLessThan(8_000);
+  expect(initialDeclared.systemSections.codemode).toContain("paseo");
 
   expect(toolCalls.some((call) => call.name === "codemode" && call.status === "completed")).toBe(
     true,
@@ -269,6 +275,8 @@ test("Scenario D: Pi with --no-extensions falls back to activating Paseo tools d
   expect(initialDeclared.toolNames).not.toContain("codemode");
   expect(initialDeclared.toolNames).toContain("list_agents");
   expect(initialDeclared.toolNames.some((name) => name.startsWith("mcp__paseo__"))).toBe(false);
+  expect(initialDeclared.declaredToolsJsonBytes).toBeGreaterThan(20_000);
+  expect(initialDeclared.systemSections.paseo_tools).toBeUndefined();
 
   expect(
     toolCalls.some(

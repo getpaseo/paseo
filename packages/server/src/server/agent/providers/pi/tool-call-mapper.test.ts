@@ -170,7 +170,7 @@ describe("resolvePiToolMcpIdentity", () => {
     ).toBeUndefined();
   });
 
-  test("requires Paseo result details once a result exists and recovers identity during replay", () => {
+  test("preserves Paseo identity on error results with empty details, rejects foreign servers, and recovers identity on replay", () => {
     const paseoToolNames = new Set(["list_agents"]);
     const paseoResult = parseToolResult({
       content: [{ type: "text", text: "[]" }],
@@ -180,6 +180,17 @@ describe("resolvePiToolMcpIdentity", () => {
       server: "paseo",
       tool: "list_agents",
     });
+    // Thrown/aborted Pi tool errors produce `{ content, details: {} }` without server metadata.
+    expect(
+      resolvePiToolMcpIdentity({
+        toolName: "list_agents",
+        result: parseToolResult({
+          content: [{ type: "text", text: "Invalid tool input" }],
+          details: {},
+        }),
+        paseoToolNames,
+      }),
+    ).toEqual({ server: "paseo", tool: "list_agents" });
     expect(
       resolvePiToolMcpIdentity({
         toolName: "list_agents",
