@@ -178,8 +178,45 @@ export interface DirectoryLabel {
   detail?: string;
 }
 
-function withoutTrailingSlash(path: string): string {
-  return path.length > 1 ? path.replace(/\/+$/, "") : path;
+// The daemon can run on a different OS. Only a drive, device prefix or UNC
+// backslashes establish Windows semantics. A leading // alone can be POSIX.
+function isWindowsDirectory(path: string): boolean {
+  return /^(?:[a-z]:[\\/]|[\\/]{2}\?[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/i.test(path);
+}
+
+function directoryParts(path: string, windows: boolean): string[] | null {
+  const normalized = windows ? normalizeWorkspacePath(path) : path;
+  if (!normalized) return null;
+
+  // Keep the drive or UNC share outside the stack so ".." cannot escape it.
+  const root = windows
+    ? normalized.match(/^(?:[A-Z]:\/|\/\/[^/]+\/[^/]+)/)?.[0]
+    : normalized.match(/^\//)?.[0];
+  if (!root) return null;
+  const parts: string[] = [root];
+  for (const part of normalized.slice(root.length).split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (parts.length > 1) parts.pop();
+    } else {
+      parts.push(part);
+    }
+  }
+  return parts;
+}
+
+// An empty suffix means the same directory. A child can share a label, but
+// must not inherit the parent workspace ID when importing.
+function relativeImportDirectory(directory: string, rootPath: string): string[] | null {
+  const windows = isWindowsDirectory(directory) || isWindowsDirectory(rootPath);
+  const root = directoryParts(rootPath, windows);
+  const entry = directoryParts(directory, windows);
+  if (!root || !entry || root.length > entry.length) return null;
+  for (const [index, part] of root.entries()) {
+    const other = entry[index]!;
+    if (part !== other && !(windows && part.toLowerCase() === other.toLowerCase())) return null;
+  }
+  return entry.slice(root.length);
 }
 
 /** The project's name when the app knows the directory, else the directory itself. */
@@ -187,22 +224,16 @@ export function resolveDirectoryLabel(
   directory: string,
   projects: ReadonlyArray<DirectoryProject>,
 ): DirectoryLabel {
-  const normalized = withoutTrailingSlash(directory);
-  let bestRoot: string | null = null;
-  let bestName: string | null = null;
+  let best: DirectoryLabel | null = null;
+  let shortest = Infinity;
   for (const project of projects) {
-    const root = withoutTrailingSlash(project.rootPath);
-    if (!root) continue;
-    if (bestRoot !== null && root.length <= bestRoot.length) continue;
-    if (normalized !== root && !normalized.startsWith(`${root}/`)) continue;
-    bestRoot = root;
-    bestName = project.name;
+    const relative = relativeImportDirectory(directory, project.rootPath);
+    if (!relative || relative.length >= shortest) continue;
+    if (!relative.length) return { name: project.name };
+    shortest = relative.length;
+    best = { name: project.name, detail: relative.join("/") };
   }
-  if (bestRoot === null || bestName === null) {
-    return { name: normalized };
-  }
-  const relative = normalized.slice(bestRoot.length + 1);
-  return relative ? { name: bestName, detail: relative } : { name: bestName };
+  return best ?? { name: directory.length > 1 ? directory.replace(/\/+$/, "") : directory };
 }
 
 /** The one-line form a row shows under its prompt preview. */
@@ -225,19 +256,6 @@ export interface ImportTarget {
   crossWorkspace: boolean;
 }
 
-function sameImportDirectory(entryCwd: string, workspaceCwd: string): boolean {
-  const entry = normalizeWorkspacePath(entryCwd);
-  const workspace = normalizeWorkspacePath(workspaceCwd);
-  if (!entry || !workspace) return false;
-  if (entry === workspace) return true;
-
-  // The daemon can be on a different OS. Drive paths and UNC backslashes
-  // identify Windows paths, while two leading forward slashes can be POSIX.
-  const windows =
-    /^[A-Z]:\//.test(entry) || entryCwd.startsWith("\\\\") || workspaceCwd.startsWith("\\\\");
-  return windows && entry.toLowerCase() === workspace.toLowerCase();
-}
-
 export function resolveImportTarget(input: {
   entryCwd: string;
   /** The directory the sheet was opened for, absent when it was opened host-wide. */
@@ -258,7 +276,8 @@ export function resolveImportTarget(input: {
   // workspace's directory with realpaths resolved, which the client cannot do.
   // "Show all" drops that guarantee, so each row is compared by path instead.
   const belongsToWorkspace =
-    input.isScopedListing || sameImportDirectory(input.entryCwd, input.workspaceCwd);
+    input.isScopedListing ||
+    relativeImportDirectory(input.entryCwd, input.workspaceCwd)?.length === 0;
   return belongsToWorkspace
     ? { workspaceId: input.workspaceId, crossWorkspace: false }
     : { crossWorkspace: true };

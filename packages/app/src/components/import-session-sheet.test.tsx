@@ -1302,12 +1302,14 @@ describe("ImportSessionSheet", () => {
     renderSheet(client, {
       cwd: "C:\\Work\\Repo",
       workspaceId: "ws-current",
+      projects: [{ iconWorkingDir: "C:\\Work\\Repo", projectName: "Demo" }],
       onImportedAgent,
       onImported,
       snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("pi")] },
     });
 
     fireEvent.click(screen.getByTestId("import-session-show-all"));
+    expect((await screen.findByTestId(/^import-session-row-folder-/)).textContent).toBe("Demo");
     fireEvent.click(await screen.findByTestId("import-session-session-pi-provider-thread-1"));
 
     await waitFor(() => expect(onImportedAgent).toHaveBeenCalledWith("agent-imported"));
