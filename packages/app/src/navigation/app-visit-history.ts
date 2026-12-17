@@ -72,7 +72,7 @@ export function createAppVisitHistory() {
   const queuedDirections: AppVisitDirection[] = [];
 
   return {
-    record(visit: AppVisit) {
+    record(visit: AppVisit, { selectedByReconciliation = false } = {}) {
       const previous = observed;
       observed = visit;
       if (replaying && acknowledgesReplay(replaying.replay, visit)) {
@@ -82,6 +82,16 @@ export function createAppVisitHistory() {
         return queuedDirections.length > 0;
       }
       if (sameVisit(previous, visit)) return false;
+
+      if (
+        selectedByReconciliation &&
+        previous?.kind === "workspace" &&
+        previous.tabId === null &&
+        sameVisitRoute(visit, previous)
+      ) {
+        visits[cursor] = visit;
+        return false;
+      }
 
       replaying = undefined;
       queuedDirections.length = 0;

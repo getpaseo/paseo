@@ -1,5 +1,5 @@
 import { router } from "expo-router";
-import { useLayoutEffect } from "react";
+import { useLayoutEffect, type RefObject } from "react";
 import { confirmRouteLeaveIfDirty } from "./route-leave-guard";
 import { pluginRegistry } from "@/plugins/registry";
 import { parsePluginSurfaceRoute } from "@/plugins/routes";
@@ -52,8 +52,8 @@ export function navigateAppVisitHistory(
   replayNextVisit(activeWorkspace ?? parsePluginSurfaceRoute(pathname));
 }
 
-export function recordAppVisit(visit: AppVisit): void {
-  if (appVisitHistory.record(visit)) {
+export function recordAppVisit(visit: AppVisit, selectedByReconciliation = false): void {
+  if (appVisitHistory.record(visit, { selectedByReconciliation })) {
     // Screen observers run in layout effects. Apply the next shortcut after that commit.
     queueMicrotask(() => replayNextVisit(visit));
   }
@@ -65,6 +65,7 @@ export function useRecordWorkspaceVisit({
   pane,
   workspaceKey,
   layout,
+  reconciledFromEmpty,
   routeFocused,
   workspaceExists,
   layoutHydrated,
@@ -73,6 +74,7 @@ export function useRecordWorkspaceVisit({
   pane: Pick<WorkspacePaneState, "activeTab" | "activeTabId">;
   workspaceKey: string;
   layout: WorkspaceLayout | null;
+  reconciledFromEmpty: RefObject<WorkspaceLayout | undefined>;
   routeFocused: boolean;
   workspaceExists: boolean;
   layoutHydrated: boolean;
@@ -84,7 +86,9 @@ export function useRecordWorkspaceVisit({
       // Reconciliation runs in an earlier layout effect and may have selected a tab.
       const reconciledLayout = useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
       if ((reconciledLayout ?? null) !== layout) return;
-      recordAppVisit({ kind: "workspace", serverId, workspaceId, tabId });
+      const selectedByReconciliation = layout === reconciledFromEmpty.current;
+      if (selectedByReconciliation) reconciledFromEmpty.current = undefined;
+      recordAppVisit({ kind: "workspace", serverId, workspaceId, tabId }, selectedByReconciliation);
     }
   }, [
     routeFocused,
@@ -96,6 +100,7 @@ export function useRecordWorkspaceVisit({
     tabId,
     workspaceKey,
     layout,
+    reconciledFromEmpty,
   ]);
 }
 

@@ -95,6 +95,18 @@ describe("app visit history", () => {
     expect(history.move(-1, third, available)?.visit).toEqual(first);
   });
 
+  it("keeps Forward when a later terminal refresh fills the restored workspace", () => {
+    const empty = { ...first, tabId: null };
+    const terminal = { ...first, tabId: "terminal" };
+    const history = historyFromVisits(empty, third);
+    expect(history.move(-1, third, available)?.visit).toEqual(empty);
+    history.record(empty);
+    history.record(terminal, { selectedByReconciliation: true });
+    expect(history.move(1, terminal, available)?.visit).toEqual(third);
+    history.record(third);
+    expect(history.move(-1, third, available)?.visit).toEqual(terminal);
+  });
+
   it("skips closed visits and drops forward history after a new visit", () => {
     const history = historyFromVisits(first, second, third);
 

@@ -1482,6 +1482,7 @@ function WorkspaceScreenContent({
     (state) => state.sheetsByWorkspace[workspaceKey] ?? NO_SHEETS,
   );
   const reconcileWorkspaceTabs = useWorkspaceLayoutStore((state) => state.reconcileTabs);
+  const reconciledFromEmpty = useRef<WorkspaceLayout | undefined>(undefined);
   const handleToggleExplorerSidebar = useCallback(() => {
     toggleExplorerSidebar({
       isCompact: isMobile,
@@ -1646,6 +1647,7 @@ function WorkspaceScreenContent({
       return pending?.serverId === normalizedServerId && pending.lifecycle === "active";
     });
 
+    const before = useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
     reconcileWorkspaceTabs(
       workspaceKey,
       buildWorkspaceTabSnapshot({
@@ -1660,6 +1662,11 @@ function WorkspaceScreenContent({
         hasActivePendingDraftCreate: hasActivePendingDraftCreateInWorkspace,
       }),
     );
+    const after = useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+    const target = focusedPaneTabState.activeTab?.descriptor.target;
+    if (after !== before && (!target || target.kind === "new_tab")) {
+      reconciledFromEmpty.current = after;
+    }
   }, [
     agentsHydratedForTabs,
     hasHydratedWorkspaceLayoutStore,
@@ -1676,6 +1683,7 @@ function WorkspaceScreenContent({
     terminalsSettledForTabs,
     uiTabs,
     workspaceAgentVisibility,
+    focusedPaneTabState.activeTab,
   ]);
 
   const activeTabId = focusedPaneTabState.activeTabId;
@@ -1686,6 +1694,7 @@ function WorkspaceScreenContent({
     pane: focusedPaneTabState,
     workspaceKey,
     layout: workspaceLayout,
+    reconciledFromEmpty,
     routeFocused: isRouteFocused,
     workspaceExists: Boolean(workspaceDescriptor),
     layoutHydrated: hasHydratedWorkspaceLayoutStore,

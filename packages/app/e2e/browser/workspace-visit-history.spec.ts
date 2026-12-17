@@ -36,12 +36,16 @@ import {
   installSidebarPlugins,
 } from "../support/helpers/plugin-sidebar-items";
 
-function listsTerminal(message: string, terminalId: string): boolean {
+function listsTerminal(
+  message: string,
+  terminalId: string,
+  type = "list_terminals_response",
+): boolean {
   const envelope = JSON.parse(message) as {
     message?: { type: string; payload?: { terminals?: { id: string }[] } };
   };
   return (
-    envelope.message?.type === "list_terminals_response" &&
+    envelope.message?.type === type &&
     (envelope.message.payload?.terminals?.some(({ id }) => id === terminalId) ?? false)
   );
 }
@@ -99,6 +103,72 @@ test("can retry Back after canceling the Settings discard dialog", async ({ page
   } finally {
     await workspace.cleanup();
     await profiles.restore();
+  }
+});
+
+test("keeps Forward when the restored workspace gets a delayed terminal update", async ({
+  page,
+}) => {
+  const first = await seedWorkspace({ repoPrefix: "terminal-refresh-history-source-" });
+  const empty = await seedWorkspace({ repoPrefix: "terminal-refresh-history-empty-" });
+  let hiddenTerminalId: string | undefined;
+  const deliverTerminal: Array<() => void> = [];
+  try {
+    await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
+      const server = browser.connectToServer();
+      server.onMessage((message) => {
+        if (
+          hiddenTerminalId &&
+          typeof message === "string" &&
+          (listsTerminal(message, hiddenTerminalId, "terminals_changed") ||
+            listsTerminal(message, hiddenTerminalId))
+        ) {
+          const deliver = () => browser.send(message);
+          deliverTerminal.push(deliver);
+          return;
+        }
+        browser.send(message);
+      });
+    });
+    const agent = await createMockIdleAgent(first.client, {
+      cwd: first.repoPath,
+      workspaceId: first.workspaceId,
+      title: "Alpha",
+    });
+    await openWorkspaceWithAgents(page, [agent]);
+    const firstUrl = page.url();
+    const workspace = (workspaceId: string) => ({ page, serverId: getServerId(), workspaceId });
+    await switchWorkspaceViaSidebar(workspace(empty.workspaceId));
+    const emptyUrl = page.url();
+    await openFilesPanel(page);
+    await switchWorkspaceViaSidebar(workspace(first.workspaceId));
+
+    const { terminal } = await empty.client.createTerminal(
+      empty.repoPath,
+      "Created while hidden",
+      undefined,
+      {
+        workspaceId: empty.workspaceId,
+      },
+    );
+    expect(terminal).not.toBeNull();
+    hiddenTerminalId = terminal!.id;
+    await page.keyboard.press("Alt+[");
+    await expect(page).toHaveURL(emptyUrl);
+    await expect.poll(() => deliverTerminal.length).toBeGreaterThan(0);
+    const terminalTab = page
+      .getByTestId(`workspace-tab-terminal_${terminal!.id}`)
+      .filter({ visible: true });
+    await expect(terminalTab).toHaveCount(0);
+    hiddenTerminalId = undefined;
+    for (const deliver of deliverTerminal) deliver();
+    await expect(terminalTab).toHaveAttribute("aria-selected", "true");
+
+    await page.keyboard.press("Alt+]");
+    await expect(page).toHaveURL(firstUrl);
+  } finally {
+    await empty.cleanup();
+    await first.cleanup();
   }
 });
 
