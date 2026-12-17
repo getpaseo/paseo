@@ -473,6 +473,21 @@ export function resolveForgeRemoteUrl(
   return options.pollRemoteUrl;
 }
 
+/**
+ * Returns the caller-supplied origin remote URL when present (including explicit
+ * `null`), or loads it via `loadRemoteUrl` when omitted.
+ */
+export async function resolveForgeRemoteUrlOrLoad(input: {
+  cwd: string;
+  remoteUrl: string | null | undefined;
+  loadRemoteUrl: (cwd: string) => Promise<string | null>;
+}): Promise<string | null> {
+  if (input.remoteUrl !== undefined) {
+    return input.remoteUrl;
+  }
+  return input.loadRemoteUrl(input.cwd);
+}
+
 export interface ForgeService {
   listPullRequests(options: ListPullRequestsOptions): Promise<PullRequestSummary[]>;
   listIssues(options: ListIssuesOptions): Promise<IssueSummary[]>;

@@ -29,6 +29,7 @@ import {
   isOnDefaultBranch,
   parseOptionalTime,
   resolveForgeRemoteUrl,
+  resolveForgeRemoteUrlOrLoad,
 } from "./forge-service.js";
 import type {
   CheckDetails,
@@ -1250,8 +1251,19 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
   const resolveCurrentBranch = options.resolveCurrentBranch ?? defaultResolveCurrentBranch;
   const now = options.now ?? Date.now;
   const statusPausedUntilByHost = new Map<string, number>();
-  const sharedStatusReads = new Map<string, { result: Promise<string>; expiresAt: number }>();
+  const sharedStatusReads = new Map<
+    string,
+    { repositoryKey: string; result: Promise<string>; expiresAt: number }
+  >();
   const currentPrHeadShaCache = new Map<string, { sha: string; expiresAt: number }>();
+
+  function clearSharedStatusReadsForRepository(repositoryKey: string): void {
+    for (const [readKey, entry] of sharedStatusReads) {
+      if (entry.repositoryKey === repositoryKey) {
+        sharedStatusReads.delete(readKey);
+      }
+    }
+  }
 
   async function runRaw(
     args: string[],
@@ -1331,16 +1343,21 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     if (shared) return shared.result;
 
     const read = {
+      repositoryKey: statusRepositoryKey,
       result: runStatusRead(args, commandOptions, statusHost),
       expiresAt: Infinity,
     };
     sharedStatusReads.set(key, read);
     try {
       const result = await read.result;
-      read.expiresAt = now() + CURRENT_PR_LIST_SHARE_MS;
+      if (sharedStatusReads.get(key) === read) {
+        read.expiresAt = now() + CURRENT_PR_LIST_SHARE_MS;
+      }
       return result;
     } catch (error) {
-      sharedStatusReads.delete(key);
+      if (sharedStatusReads.get(key) === read) {
+        sharedStatusReads.delete(key);
+      }
       throw error;
     }
   }
@@ -1519,22 +1536,25 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
   ): Promise<CurrentPullRequestStatus | null> {
     const providedRemoteUrl = resolveForgeRemoteUrl(input);
     const location = providedRemoteUrl ? parseGitRemoteLocation(providedRemoteUrl) : null;
+    const repositoryKey = location
+      ? JSON.stringify([location.host, location.port, location.path])
+      : undefined;
+    if (input.force && repositoryKey) {
+      // Drop cached and in-flight shared poll responses for this repo so neither
+      // this forced read nor a subsequent poll within 15 s observes stale PR state.
+      clearSharedStatusReadsForRepository(repositoryKey);
+    }
     const statusRead = {
       cwd: input.cwd,
       statusHost: location?.host,
-      // Forced refreshes must bypass the 15 s shared poll cache so merge
-      // validation and post-merge refreshes never observe stale PR state.
-      statusRepositoryKey:
-        location && !input.force
-          ? JSON.stringify([location.host, location.port, location.path])
-          : undefined,
+      statusRepositoryKey: input.force ? undefined : repositoryKey,
     };
-    const match = await findCurrentPullRequestForHeadRef(
+    const match = await findCurrentPullRequestForHeadRef({
       input,
       location,
       statusRead,
       providedRemoteUrl,
-    );
+    });
     if (!match) {
       return null;
     }
@@ -1546,8 +1566,11 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     cwd: string;
     remoteUrl?: string | null;
   }): Promise<{ owner: string; name: string } | null> {
-    const remoteUrl =
-      input.remoteUrl !== undefined ? input.remoteUrl : await resolveRemoteUrl(input.cwd);
+    const remoteUrl = await resolveForgeRemoteUrlOrLoad({
+      cwd: input.cwd,
+      remoteUrl: input.remoteUrl,
+      loadRemoteUrl: resolveRemoteUrl,
+    });
     if (!remoteUrl) {
       return null;
     }
@@ -1569,12 +1592,14 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
       : "repos/{owner}/{repo}";
   }
 
-  async function findCurrentPullRequestForHeadRef(
-    input: CurrentPullRequestLookup & ForgeReadOptions,
-    location?: ReturnType<typeof parseGitRemoteLocation>,
-    statusRead: TeaStatusReadOptions = { cwd: input.cwd },
-    providedRemoteUrl?: string | null,
-  ): Promise<GiteaPrListItem | null> {
+  async function findCurrentPullRequestForHeadRef(params: {
+    input: CurrentPullRequestLookup & ForgeReadOptions;
+    location?: ReturnType<typeof parseGitRemoteLocation>;
+    statusRead?: TeaStatusReadOptions;
+    providedRemoteUrl?: string | null;
+  }): Promise<GiteaPrListItem | null> {
+    const { input, location, providedRemoteUrl } = params;
+    const statusRead = params.statusRead ?? { cwd: input.cwd };
     let repoIdentity: { owner: string; name: string } | null;
     if (location) {
       repoIdentity = parseGitHubRemoteIdentity(location.path);
@@ -1886,7 +1911,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     if (cached && cached.expiresAt > nowMs) {
       return cached.sha;
     }
-    const match = await findCurrentPullRequestForHeadRef({ cwd, headRef });
+    const match = await findCurrentPullRequestForHeadRef({ input: { cwd, headRef } });
     const number = match ? parseGiteaInt(match.index) : null;
     if (!match || number === null) {
       throw new Error(`Gitea pull request for branch ${headRef} was not found`);
@@ -1985,8 +2010,11 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
       if (!teaPath) {
         return false;
       }
-      const remoteUrl =
-        input.remoteUrl !== undefined ? input.remoteUrl : await resolveRemoteUrl(input.cwd);
+      const remoteUrl = await resolveForgeRemoteUrlOrLoad({
+        cwd: input.cwd,
+        remoteUrl: input.remoteUrl,
+        loadRemoteUrl: resolveRemoteUrl,
+      });
       const host = remoteUrl ? parseGiteaHostFromRemoteUrl(remoteUrl) : null;
       if (!host) {
         return false;

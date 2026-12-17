@@ -1740,6 +1740,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   }): void {
     if (input.remoteUrl === undefined) {
       if (input.force) {
+        clearCwdResponseCaches(input.cwd);
         clearCwdRemoteIdentityCaches(input.cwd);
       }
       return;

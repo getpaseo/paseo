@@ -19,6 +19,7 @@ import {
   isOnDefaultBranch,
   parseOptionalTime,
   resolveForgeRemoteUrl,
+  resolveForgeRemoteUrlOrLoad,
 } from "./forge-service.js";
 import type {
   CheckDetails,
@@ -1240,8 +1241,11 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
   }
 
   async function readOriginProject(input: { cwd: string; remoteUrl?: string | null }) {
-    const remoteUrl =
-      input.remoteUrl !== undefined ? input.remoteUrl : await resolveRemoteUrl(input.cwd);
+    const remoteUrl = await resolveForgeRemoteUrlOrLoad({
+      cwd: input.cwd,
+      remoteUrl: input.remoteUrl,
+      loadRemoteUrl: resolveRemoteUrl,
+    });
     const projectPath = remoteUrl ? parseGitRemoteLocation(remoteUrl)?.path : null;
     if (!projectPath) {
       return null;
@@ -1259,8 +1263,11 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
       if (!glabPath) {
         return false;
       }
-      const remoteUrl =
-        input.remoteUrl !== undefined ? input.remoteUrl : await resolveRemoteUrl(input.cwd);
+      const remoteUrl = await resolveForgeRemoteUrlOrLoad({
+        cwd: input.cwd,
+        remoteUrl: input.remoteUrl,
+        loadRemoteUrl: resolveRemoteUrl,
+      });
       const host = remoteUrl ? parseGitLabHostFromRemoteUrl(remoteUrl) : null;
       if (!host) {
         return false;

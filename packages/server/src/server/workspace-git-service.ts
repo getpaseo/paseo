@@ -1013,26 +1013,26 @@ export async function workspaceFolderExists(cwd: string): Promise<boolean> {
   }
 }
 
-function resolveWorkspaceGitServiceDeps(
-  subscribe: SubscribeToFileChanges,
-  paseoHome: string,
-  deps: Partial<WorkspaceGitServiceDependencies> | undefined,
-): WorkspaceGitServiceDependencies {
-  const defaults = buildDefaultWorkspaceGitServiceDeps(subscribe);
-  const injectedRunGit = deps?.runGitCommand;
+function resolveWorkspaceGitServiceDeps(input: {
+  subscribe: SubscribeToFileChanges;
+  paseoHome: string;
+  deps: Partial<WorkspaceGitServiceDependencies> | undefined;
+}): WorkspaceGitServiceDependencies {
+  const defaults = buildDefaultWorkspaceGitServiceDeps(input.subscribe);
+  const injectedRunGit = input.deps?.runGitCommand;
   let resolvedCreateRunGitCommand: typeof createRunGitCommand = (provenance, runnerOptions) =>
     withManagedGitDiscoveryCeiling(
       defaults.createRunGitCommand(provenance, runnerOptions),
-      paseoHome,
+      input.paseoHome,
     );
-  if (deps?.createRunGitCommand) {
-    resolvedCreateRunGitCommand = deps.createRunGitCommand;
+  if (input.deps?.createRunGitCommand) {
+    resolvedCreateRunGitCommand = input.deps.createRunGitCommand;
   } else if (injectedRunGit) {
     resolvedCreateRunGitCommand = () => injectedRunGit;
   }
   return {
     ...defaults,
-    ...deps,
+    ...input.deps,
     createRunGitCommand: resolvedCreateRunGitCommand,
   };
 }
@@ -1116,11 +1116,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.worktreesRoot = options.worktreesRoot;
     this.releaseGraceMs = options.releaseGraceMs ?? WORKSPACE_GIT_RELEASE_GRACE_MS;
     this.fileObserver = options.fileObserver ?? createFileObserver();
-    this.deps = resolveWorkspaceGitServiceDeps(
-      this.fileObserver.subscribe.bind(this.fileObserver),
-      this.paseoHome,
-      options.deps,
-    );
+    this.deps = resolveWorkspaceGitServiceDeps({
+      subscribe: this.fileObserver.subscribe.bind(this.fileObserver),
+      paseoHome: this.paseoHome,
+      deps: options.deps,
+    });
     this.forgeResolver =
       this.deps.forgeResolver ??
       createForgeResolver({
@@ -2118,18 +2118,18 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     return this.retainedSnapshots.has(target.cwd) || target.latestSnapshot !== null;
   }
 
-  private settlePendingInitialFacts(
-    target: WorkspaceGitTarget,
-    pending: PendingInitialFacts | null,
-    outcome: PendingInitialFactsOutcome,
-  ): void {
-    if (!pending) {
+  private settlePendingInitialFacts(input: {
+    target: WorkspaceGitTarget;
+    pending: PendingInitialFacts | null;
+    outcome: PendingInitialFactsOutcome;
+  }): void {
+    if (!input.pending) {
       return;
     }
-    if (target.pendingInitialFacts === pending) {
-      target.pendingInitialFacts = null;
+    if (input.target.pendingInitialFacts === input.pending) {
+      input.target.pendingInitialFacts = null;
     }
-    pending.resolve(outcome);
+    input.pending.resolve(input.outcome);
   }
 
   private scheduleInitialWorkspaceRefresh(target: WorkspaceGitTarget): void {
@@ -2148,7 +2148,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         const outcome: PendingInitialFactsOutcome = target.latestFacts
           ? { kind: "facts", facts: target.latestFacts }
           : { kind: "skipped" };
-        this.settlePendingInitialFacts(target, pending, outcome);
+        this.settlePendingInitialFacts({ target, pending, outcome });
         return;
       }
       void this.refreshWorkspaceTarget(target, {
@@ -2164,7 +2164,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         const outcome: PendingInitialFactsOutcome = target.latestFacts
           ? { kind: "facts", facts: target.latestFacts }
           : { kind: "skipped" };
-        this.settlePendingInitialFacts(target, pending, outcome);
+        this.settlePendingInitialFacts({ target, pending, outcome });
       });
     });
   }
@@ -2226,7 +2226,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
   private async setupWorkspaceObservation(target: WorkspaceGitTarget): Promise<void> {
     const facts = await this.getFactsForObservation(target);
-    if (!this.isActiveObservedWorkspaceTarget(target)) {
+    if (!facts || !this.isActiveObservedWorkspaceTarget(target)) {
       return;
     }
     const watchCwd = facts.isGit ? facts.worktreeRoot : target.cwd;
@@ -2372,12 +2372,17 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
   }
 
-  private async getFactsForObservation(target: WorkspaceGitTarget): Promise<CheckoutSnapshotFacts> {
+  private async getFactsForObservation(
+    target: WorkspaceGitTarget,
+  ): Promise<CheckoutSnapshotFacts | null> {
     if (target.latestFacts) {
       return target.latestFacts;
     }
     if (target.pendingInitialFacts) {
       const outcome = await target.pendingInitialFacts.promise;
+      if (!this.isActiveObservedWorkspaceTarget(target)) {
+        return null;
+      }
       if (outcome.kind === "facts") {
         return outcome.facts;
       }
@@ -2413,18 +2418,20 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         (facts) => {
           if (!target.closed) target.latestFacts = facts;
           if (target.pendingInitialFacts) {
-            this.settlePendingInitialFacts(target, target.pendingInitialFacts, {
-              kind: "facts",
-              facts,
+            this.settlePendingInitialFacts({
+              target,
+              pending: target.pendingInitialFacts,
+              outcome: { kind: "facts", facts },
             });
           }
           return facts;
         },
         (error: unknown) => {
           if (target.pendingInitialFacts) {
-            this.settlePendingInitialFacts(target, target.pendingInitialFacts, {
-              kind: "failed",
-              error,
+            this.settlePendingInitialFacts({
+              target,
+              pending: target.pendingInitialFacts,
+              outcome: { kind: "failed", error },
             });
           }
           throw error;
@@ -6328,7 +6335,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
   private closeWorkspaceTarget(target: WorkspaceGitTarget): void {
     target.closed = true;
-    this.settlePendingInitialFacts(target, target.pendingInitialFacts, { kind: "skipped" });
+    this.settlePendingInitialFacts({
+      target,
+      pending: target.pendingInitialFacts,
+      outcome: { kind: "skipped" },
+    });
     this.cancelWorkspaceRelease(target);
     this.stopWorkspaceObservation(target);
     target.listeners.clear();
@@ -6339,7 +6350,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const outcome: PendingInitialFactsOutcome = target.latestFacts
       ? { kind: "facts", facts: target.latestFacts }
       : { kind: "skipped" };
-    this.settlePendingInitialFacts(target, target.pendingInitialFacts, outcome);
+    this.settlePendingInitialFacts({ target, pending: target.pendingInitialFacts, outcome });
     if (target.workingTreeWatchTarget) {
       this.removeWorkspaceWorkingTreeLink(target.workingTreeWatchTarget, target.cwd);
       target.workingTreeWatchTarget = null;

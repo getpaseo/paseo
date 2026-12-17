@@ -575,10 +575,17 @@ describe("createGiteaService getReferenceRepository", () => {
       force: true,
       reason: "post-merge-refresh",
     });
+    const followUp = await service.getCurrentPullRequestStatus({
+      cwd: "/repo",
+      headRef: "feat/forced",
+      headSha,
+      remoteUrl,
+    });
 
     expect(first?.state).toBe("open");
     expect(forced?.state).toBe("merged");
-    expect(prListCalls).toBe(2);
+    expect(followUp?.state).toBe("merged");
+    expect(prListCalls).toBe(3);
   });
 });
 
