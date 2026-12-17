@@ -5,6 +5,7 @@ import {
   mapToolDetail,
   parseToolArgs,
   parseToolResult,
+  resolveNativePaseoToolIdentity,
   splitPiToolResultImages,
 } from "./tool-call-mapper.js";
 
@@ -134,5 +135,47 @@ test("tool-result images remove nested structured image data while preserving me
       read: { type: "image", data: "[image]", mimeType: "image/png", note: "Read image file" },
       extra: { data: "keep ordinary data" },
     },
+  });
+});
+
+describe("resolveNativePaseoToolIdentity", () => {
+  test("identifies native Paseo tools from known session tool names before results arrive", () => {
+    const known = new Set(["list_agents", "speak", "browser_snapshot"]);
+    expect(resolveNativePaseoToolIdentity("list_agents", null, known)).toEqual({
+      server: "paseo",
+      tool: "list_agents",
+    });
+    expect(resolveNativePaseoToolIdentity("speak", null, known)).toEqual({
+      server: "paseo",
+      tool: "speak",
+    });
+    expect(resolveNativePaseoToolIdentity("browser_snapshot", null, known)).toEqual({
+      server: "paseo",
+      tool: "browser_snapshot",
+    });
+    expect(resolveNativePaseoToolIdentity("bash", null, known)).toBeUndefined();
+  });
+
+  test("recovers native Paseo tool identity from tool result details during history replay", () => {
+    const result = parseToolResult({
+      content: [{ type: "text", text: "[]" }],
+      details: { server: "paseo", tool: "list_agents" },
+    });
+    expect(resolveNativePaseoToolIdentity("list_agents", result)).toEqual({
+      server: "paseo",
+      tool: "list_agents",
+    });
+    expect(
+      resolveNativePaseoToolIdentity(
+        "other_tool",
+        parseToolResult({ details: { server: "paseo", tool: "list_agents" } }),
+      ),
+    ).toBeUndefined();
+    expect(
+      resolveNativePaseoToolIdentity(
+        "list_agents",
+        parseToolResult({ details: { server: "github", tool: "list_agents" } }),
+      ),
+    ).toBeUndefined();
   });
 });

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { ToolCallDetail } from "../../agent-sdk-types.js";
+import type { McpToolIdentity, ToolCallDetail } from "../../agent-sdk-types.js";
 import type { ProviderImageOutput } from "../provider-image-output.js";
 import { omitNullArgs } from "../tool-call-args.js";
 
@@ -298,6 +298,23 @@ function toPiImageOutput(block: unknown): ProviderImageOutput | null {
   const parsed = PiToolResultImageContentSchema.safeParse(block);
   if (!parsed.success) return null;
   return { data: parsed.data.data, mimeType: parsed.data.mimeType ?? null };
+}
+
+export function resolveNativePaseoToolIdentity(
+  toolName: string,
+  result: PiToolResult | undefined,
+  knownPaseoToolNames?: ReadonlySet<string>,
+): McpToolIdentity | undefined {
+  if (knownPaseoToolNames?.has(toolName)) {
+    return { server: "paseo", tool: toolName };
+  }
+  if (!result || typeof result === "string" || !result.details) {
+    return undefined;
+  }
+  if (result.details.server === "paseo" && result.details.tool === toolName) {
+    return { server: "paseo", tool: toolName };
+  }
+  return undefined;
 }
 
 export function extractTextFromToolResult(result: PiToolResult): string | undefined {
