@@ -171,6 +171,40 @@ export async function releaseEnter(): Promise<void> {
   });
 }
 
+/** Text the browser inserts itself, and the range it names for the edit. */
+export interface BrowserInsert {
+  text: string;
+  over?: "everything";
+}
+
+/**
+ * Dispatches the `beforeinput` a browser sends when it inserts `text` itself, as a text service or
+ * autofill does. With `over: "everything"` the browser names the whole editor as the range to edit.
+ */
+export function insertTextAsBrowser(editor: HTMLElement, { text, over }: BrowserInsert): void {
+  const targetRanges = [];
+  if (over === "everything") {
+    targetRanges.push(
+      new StaticRange({
+        startContainer: editor,
+        startOffset: 0,
+        endContainer: editor,
+        endOffset: editor.childNodes.length,
+      }),
+    );
+  }
+  const event = new InputEvent("beforeinput", {
+    inputType: "insertText",
+    data: text,
+    targetRanges,
+    bubbles: true,
+    cancelable: true,
+  });
+  act(() => {
+    editor.dispatchEvent(event);
+  });
+}
+
 /** Resolves after the browser has painted `count` more frames. */
 export async function waitForFrames(count: number): Promise<void> {
   for (let frame = 0; frame < count; frame += 1) {

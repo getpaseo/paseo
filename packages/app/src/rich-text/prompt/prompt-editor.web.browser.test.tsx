@@ -7,6 +7,7 @@ import {
   composeText,
   pressEnterWhileComposing,
   focusEditor,
+  insertTextAsBrowser,
   waitForFrames,
   LINE_HEIGHT,
   type MountedEditor,
@@ -220,16 +221,7 @@ describe("PromptEditor when locked on the web", () => {
     const editor = mounted.editor();
 
     pasteInto(editor, { text: "pasted" });
-    act(() => {
-      editor.dispatchEvent(
-        new InputEvent("beforeinput", {
-          inputType: "insertText",
-          data: "first\nsecond",
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
+    insertTextAsBrowser(editor, { text: "first\nsecond" });
 
     expect(mounted.handle().getText()).toBe("locked");
     expect(mounted.recorded.changes).toEqual([]);
@@ -295,24 +287,7 @@ describe("PromptEditor text edges on the web", () => {
     const editor = mounted.editor();
     // The browser names the range it is about to edit before the editor has read the page's
     // selection, as when a test driver or text service selects everything and inserts at once.
-    const everything = new StaticRange({
-      startContainer: editor,
-      startOffset: 0,
-      endContainer: editor,
-      endOffset: editor.childNodes.length,
-    });
-
-    act(() => {
-      editor.dispatchEvent(
-        new InputEvent("beforeinput", {
-          inputType: "insertText",
-          data: "alpha\nbeta",
-          targetRanges: [everything],
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
+    insertTextAsBrowser(editor, { text: "alpha\nbeta", over: "everything" });
 
     expect(mounted.handle().getSnapshot()).toEqual({
       text: "alpha\nbeta",

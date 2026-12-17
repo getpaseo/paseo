@@ -67,9 +67,8 @@ export function useKeyPress({
           event.preventDefault();
         },
       });
-      if (!prevented && reserveEnter && nativeEvent.key === "Enter" && !nativeEvent.shiftKey) {
-        event.preventDefault();
-      }
+      const isPlainEnter = nativeEvent.key === "Enter" && !nativeEvent.shiftKey;
+      if (!prevented && reserveEnter && isPlainEnter) event.preventDefault();
     },
     [getSnapshot, onKeyPress, reserveEnter],
   );

@@ -27,10 +27,16 @@ export function promptDocument(schema: Schema, text: string): Node {
   return schema.nodeFromJSON(promptDocumentJSON(text));
 }
 
+/** A text node for `line`; an empty line has none. */
+function textNode(schema: Schema, line: string): Node | null {
+  if (!line) return null;
+  return schema.text(line);
+}
+
 function paragraphs(schema: Schema, text: string): Node[] {
   return text
     .split(ANY_LINE_BREAK)
-    .map((line) => schema.nodes.paragraph.create(null, line ? schema.text(line) : null));
+    .map((line) => schema.nodes.paragraph.create(null, textNode(schema, line)));
 }
 
 /** Text to put inside a paragraph. Each line break splits the paragraph it lands in. */

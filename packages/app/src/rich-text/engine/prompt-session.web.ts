@@ -401,7 +401,8 @@ export class PromptSession {
       },
     });
     if (prevented) return true;
-    if (press.key !== "Enter" || press.altKey || press.ctrlKey || press.metaKey) return false;
+    const isEnterWithoutCommand = press.key === "Enter" && !hasCommandModifier(press);
+    if (!isEnterWithoutCommand) return false;
     if (this.props.reserveEnter && !press.shiftKey) return true;
     return splitBlock(view.state, (transaction) => view.dispatch(transaction.scrollIntoView()));
   }
@@ -490,6 +491,11 @@ export class PromptSession {
     this.renderedLines = lines;
     report(lines);
   }
+}
+
+/** Alt, Control or Command: a press that is a shortcut, not text. */
+function hasCommandModifier(press: KeyPress): boolean {
+  return press.altKey || press.ctrlKey || press.metaKey;
 }
 
 /** The selection an input event will edit: the range the browser names, else the editor's own. */

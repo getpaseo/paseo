@@ -75,7 +75,9 @@ export function promptEditorStyle(layout: PromptEditorLayout): string {
 }
 
 /** Inline style of the element that hosts the editable element. */
-export function promptHostStyle(fullscreen: boolean): CSSProperties {
+export function promptHostStyle({
+  fullscreen,
+}: Pick<PromptEditorProps, "fullscreen">): CSSProperties {
   return {
     display: "flex",
     flexDirection: "column",

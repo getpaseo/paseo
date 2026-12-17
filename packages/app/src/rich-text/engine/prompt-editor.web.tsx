@@ -22,5 +22,5 @@ export function EnginePromptEditor(props: PromptEditorProps): ReactElement {
 
   useImperativeHandle(props.ref, () => session.handle, [session]);
 
-  return <EditorContent editor={editor} style={promptHostStyle(props.fullscreen)} />;
+  return <EditorContent editor={editor} style={promptHostStyle(props)} />;
 }

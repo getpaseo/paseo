@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   PromptEditor,
   type PromptEditorHandle,
+  type PromptKeyEvent,
   type PromptPaste,
   type PromptSelection,
 } from "@/rich-text";
@@ -170,12 +171,14 @@ describe("PromptEditor keys", () => {
     expect(mounted.recorded.keys.at(-1)).toMatchObject({ key: "Enter", shiftKey: true });
   });
 
+  function stopEnterAndZ(event: PromptKeyEvent) {
+    if (event.key === "Enter" || event.key === "z") event.preventDefault();
+  }
+
   it("lets the caller stop a key", async () => {
     const mounted = mountEditor({
       initialText: "keep",
-      onKeyPress: (event) => {
-        if (event.key === "Enter" || event.key === "z") event.preventDefault();
-      },
+      onKeyPress: stopEnterAndZ,
     });
     await focusEditor(mounted);
     mounted.handle().setSelection({ start: 4, end: 4 });
