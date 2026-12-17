@@ -98,7 +98,7 @@ export function isSafeSessionId(id: string): boolean {
 }
 
 function resolveGeminiDir(home: string, geminiDirFlag: string | undefined): string {
-  if (!geminiDirFlag) return path.join(home, ".gemini");
+  if (!geminiDirFlag) return path.resolve(home, ".gemini");
   return path.isAbsolute(geminiDirFlag)
     ? path.resolve(geminiDirFlag)
     : path.resolve(home, geminiDirFlag);
@@ -155,12 +155,12 @@ export function resolveAntigravityAppDataDir(launch: ProviderLaunch): string | n
   const geminiDir = resolveGeminiDir(home, geminiDirFlag);
 
   if (appDataDirFlag) {
-    return path.join(geminiDir, appDataDirFlag);
+    return path.resolve(geminiDir, appDataDirFlag);
   }
   if (!geminiDirFlag && launch.env.ANTIGRAVITY_HOME?.trim()) {
     return path.resolve(launch.env.ANTIGRAVITY_HOME.trim());
   }
-  return path.join(geminiDir, "antigravity-cli");
+  return path.resolve(geminiDir, "antigravity-cli");
 }
 
 export function defaultTranscriptPath(appDataDir: string, sessionId: string): string {
