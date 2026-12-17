@@ -389,6 +389,64 @@ describe("paseo inbox", () => {
     expect(second.data.pageInfo).toMatchObject({ hasMore: false, nextCursor: null });
   });
 
+  it("bounds routed scans below the same-session route cap and releases every route", async () => {
+    const hostCount = 40;
+    const directory: HostDirectory = {
+      self: { serverId: "srv-self", label: "Self" },
+      hosts: Array.from({ length: hostCount }, (_, index) => ({
+        registrationId: `hst-${index}`,
+        serverId: `srv-${index}`,
+        label: `Host ${index}`,
+        source: { id: "owner", key: "manual" },
+        metadata: {},
+        enabled: true,
+        status: "online" as const,
+        targetDescription: "saved host",
+        lastOnlineAt: null,
+        nextRetryAt: null,
+        error: null,
+      })),
+    };
+    const origin = fakeClient({ directory });
+    let activeRoutes = 0;
+    let peakRoutes = 0;
+    async function releaseRoute(): Promise<void> {
+      activeRoutes -= 1;
+    }
+    const connectRouted = vi.fn(async (_origin, target: { serverId: string }) => {
+      activeRoutes += 1;
+      peakRoutes = Math.max(peakRoutes, activeRoutes);
+      if (activeRoutes > 32) {
+        activeRoutes -= 1;
+        throw new Error("synthetic same-session route cap exceeded");
+      }
+      const remote = fakeClient({
+        agentPages: [
+          [
+            entry(
+              agent(`agent-${target.serverId}`, {
+                requiresAttention: true,
+                attentionReason: "finished",
+              }),
+            ),
+          ],
+        ],
+      });
+      return {
+        ...remote,
+        close: vi.fn(releaseRoute),
+      } as never;
+    });
+
+    const result = await listInbox({ daemonTarget }, async () => origin as never, connectRouted);
+
+    expect(result.data.items).toHaveLength(hostCount);
+    expect(result.data.unavailableHosts).toEqual([]);
+    expect(connectRouted).toHaveBeenCalledTimes(hostCount);
+    expect(peakRoutes).toBeLessThanOrEqual(32);
+    expect(activeRoutes).toBe(0);
+  });
+
   it("reports offline hosts in an all-host read and rejects an explicitly offline host", async () => {
     const directory: HostDirectory = {
       self: { serverId: "srv-self", label: "Self" },

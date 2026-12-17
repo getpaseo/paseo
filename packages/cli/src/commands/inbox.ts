@@ -19,6 +19,9 @@ const AGENT_PAGE_SIZE = 200;
 const DEFAULT_RESULT_LIMIT = 100;
 const MAX_RESULT_LIMIT = 1_000;
 const SAFE_TEXT_LIMIT = 500;
+// The daemon admits 32 routed sessions per caller. Leave headroom and close each route before a
+// worker takes its next host so large registries cannot turn healthy hosts into scan failures.
+const MAX_CONCURRENT_INBOX_SCANS = 16;
 
 export type InboxState = "pending" | "historical";
 export type InboxKind = "question" | "approval" | "attention" | "failed" | "review";
@@ -416,6 +419,28 @@ function resultLimit(raw: string | number | undefined): number {
   return limit;
 }
 
+async function allSettledWithConcurrency<Input, Output>(
+  inputs: readonly Input[],
+  concurrency: number,
+  operation: (input: Input) => Promise<Output>,
+): Promise<PromiseSettledResult<Output>[]> {
+  const results: PromiseSettledResult<Output>[] = [];
+  let nextIndex = 0;
+  const workers = Array.from({ length: Math.min(concurrency, inputs.length) }, async () => {
+    while (nextIndex < inputs.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      try {
+        results[index] = { status: "fulfilled", value: await operation(inputs[index]!) };
+      } catch (reason) {
+        results[index] = { status: "rejected", reason };
+      }
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 export async function listInbox(
   options: InboxOptions,
   connectOrigin: ConnectOrigin = connectToDaemon,
@@ -430,8 +455,10 @@ export async function listInbox(
     );
     const unavailable = [...unavailableTargets];
     const workspaceReference = optionalText(options.workspace);
-    const settledScans = await Promise.allSettled(
-      selected.map(async (target) => {
+    const settledScans = await allSettledWithConcurrency(
+      selected,
+      MAX_CONCURRENT_INBOX_SCANS,
+      async (target) => {
         const client = target.status === "self" ? origin : await connectRouted(origin, target);
         try {
           const [agents, workspaces] = await Promise.all([
@@ -469,7 +496,7 @@ export async function listInbox(
         } finally {
           if (client !== origin) await client.close().catch(() => undefined);
         }
-      }),
+      },
     );
     const scans: InboxScanResult[] = [];
     for (let index = 0; index < settledScans.length; index += 1) {
