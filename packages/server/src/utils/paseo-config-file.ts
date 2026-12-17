@@ -219,6 +219,7 @@ export class ProjectConfigStore {
   private readonly pendingAliases = new Map<string, Promise<string>>();
   private readonly snapshots = new Map<string, Snapshot>();
   private readonly watches = new Map<string, WatchedRoot>();
+  private readonly changeListeners = new Set<(repoRoot: string) => void>();
   private readonly pending = new Map<
     string,
     { kind: "read" | "reload" | "write"; promise: Promise<unknown> }
@@ -266,6 +267,20 @@ export class ProjectConfigStore {
       if (entry.listeners.size === 0) {
         this.releaseWatch({ root, entry });
       }
+    };
+  }
+
+  /**
+   * Passive daemon-wide listener notified whenever any observed or edited `paseo.json`
+   * snapshot changes, without installing additional filesystem watches.
+   */
+  onChanged(listener: (repoRoot: string) => void): () => void {
+    if (this.disposed) {
+      return () => {};
+    }
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
     };
   }
 
@@ -331,6 +346,7 @@ export class ProjectConfigStore {
       this.releaseWatch({ root, entry });
     }
     this.watches.clear();
+    this.changeListeners.clear();
   }
 
   private releaseWatch(options: { root: string; entry: WatchedRoot }): void {
@@ -477,13 +493,22 @@ export class ProjectConfigStore {
   private notifyObservers(root: string): void {
     if (this.disposed) return;
     const entry = this.watches.get(root);
-    if (!entry || entry.released || entry.listeners.size === 0) return;
-    for (const listener of Array.from(entry.listeners)) {
-      if (entry.released || this.disposed) break;
+    if (entry && !entry.released && entry.listeners.size > 0) {
+      for (const listener of Array.from(entry.listeners)) {
+        if (entry.released || this.disposed) break;
+        try {
+          listener();
+        } catch (error) {
+          this.logger?.warn({ err: error, cwd: root }, "paseo.json observer callback failed");
+        }
+      }
+    }
+    for (const listener of Array.from(this.changeListeners)) {
+      if (this.disposed) break;
       try {
-        listener();
+        listener(root);
       } catch (error) {
-        this.logger?.warn({ err: error, cwd: root }, "paseo.json observer callback failed");
+        this.logger?.warn({ err: error, cwd: root }, "paseo.json change listener failed");
       }
     }
   }

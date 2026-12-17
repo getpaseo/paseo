@@ -1,8 +1,75 @@
-import { en, type TranslationResources } from "./en";
+import type { TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const fr: TranslationResources = {
+  schedules: {
+    title: "Planifications",
+    active: "Actives",
+    ended: "Terminées",
+    empty: "Aucune planification active",
+    emptyHint: "Exécutez des agents à intervalles réguliers.",
+    noEnded: "Aucune planification terminée",
+    loadFailed: "Impossible de charger les planifications",
+    connecting: "Connexion en cours",
+    docs: "Voir la documentation",
+    new: "Nouvelle planification",
+    edit: "Modifier la planification",
+    editHeartbeat: "Modifier le battement",
+    create: "Créer la planification",
+    save: "Enregistrer les modifications",
+    name: "Nom",
+    nameLabel: "Nom de la planification",
+    optional: "Facultatif",
+    prompt: "Prompt",
+    promptHint: "Que doit faire l’agent à chaque exécution ?",
+    maxRuns: "Nombre maximal d’exécutions",
+    unlimited: "Illimité",
+    archive: "Archiver à la fin",
+    cadence: "Fréquence",
+    selectCadence: "Choisir la fréquence",
+    cron: "Expression cron",
+    custom: "Cron personnalisé",
+    minute: "Toutes les minutes",
+    hour: "Toutes les heures",
+    hourAt: "Toutes les heures à la minute {{minute}}",
+    dailyAtNine: "Tous les jours à 9 h",
+    weekdaysAtNine: "Du lundi au vendredi à 9 h",
+    mondaysAtNine: "Le lundi à 9 h",
+    at: "{{day}} à {{time}} ({{timezone}})",
+    daily: "Tous les jours",
+    weekdays: "Du lundi au vendredi",
+    weekends: "Le week-end",
+    sunday: "Le dimanche",
+    monday: "Le lundi",
+    tuesday: "Le mardi",
+    wednesday: "Le mercredi",
+    thursday: "Le jeudi",
+    friday: "Le vendredi",
+    saturday: "Le samedi",
+    selectHost: "Choisir un hôte",
+    selectProject: "Choisir un projet",
+    hostFirst: "Choisissez d’abord un hôte.",
+    searchProjects: "Rechercher des projets...",
+    thinking: "Réflexion",
+    selectThinking: "Choisir le niveau de réflexion",
+    mode: "Mode",
+    selectMode: "Choisir un mode",
+    defaultMode: "Mode par défaut",
+    noModes: "Aucun mode disponible pour ce modèle.",
+    selectIsolation: "Choisir l’isolation",
+    target: "Cible",
+    agentUnavailable: "Agent indisponible",
+    untitledAgent: "Agent sans titre",
+    noHosts: "Aucun hôte trouvé",
+    noProjects: "Aucun projet trouvé",
+    noThinking: "Aucun niveau de réflexion disponible",
+    noModeOptions: "Aucun mode trouvé",
+    noIsolation: "Aucune option d’isolation disponible",
+    noCadences: "Aucune fréquence trouvée",
+    retry: "Réessayer",
+    hostLoadFailed: "Échec du chargement des planifications",
+  },
   pluginCombobox: {
     searching: "Recherche…",
     empty: "Aucun résultat",
@@ -241,6 +308,8 @@ export const fr: TranslationResources = {
     errors: {
       removePluginCommandAttachments: "Retirez les pièces jointes pour exécuter /{{command}}.",
       failedToSend: "Impossible d’envoyer le message",
+      sendConnectionLost:
+        "La connexion a été interrompue. Paseo n’a pas pu confirmer l’envoi de votre message.",
       failedToCreateAgent: "Impossible de créer l’agent",
       noHostSelected: "Aucun hôte sélectionné",
       initialPromptRequired: "Un prompt initial est requis",
@@ -494,7 +563,7 @@ export const fr: TranslationResources = {
     },
   },
   importSession: {
-    chooseHostTitle: en.importSession.chooseHostTitle,
+    chooseHostTitle: "Importer depuis un hôte",
     title: "Importer une session",
     searchPlaceholder: "Rechercher des sessions…",
     scope: {
@@ -1476,6 +1545,9 @@ export const fr: TranslationResources = {
     plugins: {
       title: "Plugins",
     },
+    workspaces: {
+      title: "Espaces de travail",
+    },
     host: {
       noHost: "Aucun hôte",
       switchTitle: "Changer d’hôte",
@@ -1717,7 +1789,25 @@ export const fr: TranslationResources = {
       detail: "Arrêt du daemon local.",
     },
     daemon: {
-      lifecycle: en.desktop.daemon.lifecycle,
+      lifecycle: {
+        owned: "Lancé par cette session de l’application de bureau",
+        attached: "Rattaché à un daemon existant",
+        ownedMessage: "Ce daemon a été lancé par cette session de l’application de bureau.",
+        attachedMessage:
+          "Ce daemon n’a pas été lancé par cette session de l’application de bureau.",
+        stopTitle: "Arrêter le daemon local ?",
+        stopMessage:
+          "{{ownership}}\nRépertoire Paseo : {{home}}\nPID du superviseur : {{pid}}\nLe travail des agents en cours sera interrompu.",
+        stop: "Arrêter le daemon",
+        stopping: "Arrêt…",
+        stopFailed: "Impossible d’arrêter le daemon",
+        pauseAttached:
+          "Suspendre la gestion automatique du daemon ? Le daemon rattaché continuera de tourner.",
+        pause: "Suspendre la gestion",
+        workerUpdated: "Worker mis à jour vers la version {{version}}",
+        supervisorRefresh:
+          "Le superviseur en cours d’exécution conserve son code d’origine. Son lanceur doit l’arrêter puis le redémarrer pour le mettre à jour.",
+      },
       title: "Daemon",
       status: {
         title: "Statut",
@@ -2850,7 +2940,49 @@ export const fr: TranslationResources = {
       addRoute: "Ajouter une route",
       activeRoute: "Active",
     },
-    layout: en.settings.layout,
+    layout: {
+      openInSidePane: {
+        title: "Emplacement d’ouverture",
+        destinations: {
+          main: "Panneau principal",
+          side: "Sur le côté",
+          explorer: "Barre latérale de l’explorateur",
+        },
+        sources: {
+          explorerFiles: {
+            label: "Clic sur un fichier dans la barre latérale de l’explorateur",
+            description:
+              "Ouvrir les fichiers sélectionnés dans la barre latérale de l’explorateur à côté de votre travail",
+          },
+          diffs: {
+            label: "Clic sur une modification dans l’explorateur ou une conversation",
+            description:
+              "Ouvrir les diffs de l’explorateur et des conversations d’agent à côté de votre travail",
+          },
+          chatFiles: {
+            label: "Clic sur un fichier dans une conversation d’agent",
+            description:
+              "Ouvrir les liens de fichiers et les fichiers des appels d’outils à côté de la conversation",
+          },
+          diffFiles: {
+            label: "Clic sur un fichier dans un diff",
+            description:
+              "Ouvrir les fichiers source sélectionnés depuis un diff à côté de celui-ci",
+          },
+          subagents: {
+            label: "Clic sur un sous-agent dans une conversation d’agent",
+            description: "Ouvrir les sous-agents à côté de leur agent parent",
+          },
+          pullRequests: {
+            label: "Clic sur une pull request dans la barre latérale de l’explorateur",
+            description: "Ouvrir les détails de la pull request à côté de Modifications",
+          },
+          serviceUrls: {
+            label: "Clic sur l’URL de service d’un script",
+          },
+        },
+      },
+    },
     editor: {
       title: "Éditeur",
       vimKeybindings: "Raccourcis Vim",
@@ -3015,7 +3147,7 @@ export const fr: TranslationResources = {
         extracting: "Extraction...",
         delete: "Supprimer",
         deleteAction: "Supprimer {{label}}",
-        deleteTitle: "Supprimer {{label}} ?",
+        deleteTitle: "Supprimer {{label}} ?",
         deleteMessage: "Cela libère {{size}}. Vous pourrez le retélécharger plus tard.",
         languages: "Langues de {{label}}",
         moreLanguages: "{{languages}} et {{count}} autres",
@@ -3492,9 +3624,13 @@ export const fr: TranslationResources = {
         relay: "Relais",
         local: "Local",
         remoteSsh: "SSH distant",
+        routedVia: "Via {{origin}}",
       },
       connectionKinds: {
         local: "Local",
+        localSocket: "Socket local",
+        localPipe: "Tube local",
+        localhost: "Localhost",
         relay: "Relais",
         tailscale: "Tailscale",
         ssh: "SSH",
@@ -3514,10 +3650,13 @@ export const fr: TranslationResources = {
         rowTitle: "Associer un appareil",
       },
       skills: {
-        ...en.settings.host.skills,
         sectionTitle: "Skills d’orchestration",
         title: "Skills d’orchestration",
         description: "Apprenez à vos agents à utiliser les outils Paseo",
+        docs: "Skills",
+        openDocs: "Ouvrir la documentation des skills",
+        unavailable: "Connectez-vous à cet hôte pour gérer les skills d’orchestration",
+        unsupported: "Mettez à jour cet hôte pour gérer les skills d’orchestration",
         updateAvailable: "Mise à jour disponible",
         updateTitle: "Mettre à jour les skills Paseo ?",
         uninstallTitle: "Désinstaller les skills Paseo ?",

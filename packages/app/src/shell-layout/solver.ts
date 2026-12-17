@@ -16,7 +16,7 @@ import {
 import {
   BAR_HEIGHT,
   COMPACT_CONTENT_WIDTH,
-  HEADER_INNER_HEIGHT_MOBILE,
+  compactHeaderInnerHeight,
   HEADER_TOP_PADDING_MOBILE,
 } from "@/constants/layout";
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store/state";
@@ -280,7 +280,10 @@ function resolveCenterChrome(input: {
 
   let headerHeight = input.centerTopInset + wideHeaderInnerHeight;
   if (headerVariant === "compact" && !usesCompactTitlebarHeight) {
-    headerHeight = input.centerTopInset + HEADER_TOP_PADDING_MOBILE + HEADER_INNER_HEIGHT_MOBILE;
+    headerHeight =
+      input.centerTopInset +
+      HEADER_TOP_PADDING_MOBILE +
+      compactHeaderInnerHeight(input.viewport.fontScale);
   }
 
   const centerTabRailObstruction =

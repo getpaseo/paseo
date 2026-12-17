@@ -181,6 +181,18 @@ class WorkspaceStatus {
     this.workspaces.push(this.sameCwdWorkspace);
   }
 
+  archiveWorkspace(): void {
+    this.workspaces[0] = { ...this.workspace, archivedAt: NOW };
+  }
+
+  unarchiveWorkspace(): void {
+    this.workspaces[0] = this.workspace;
+  }
+
+  removeAgents(): void {
+    this.agents.length = 0;
+  }
+
   // A root agent owned by a specific workspace, even though both same-cwd
   // workspaces share the directory. Ownership follows workspaceId, and status is
   // computed per id: only the owning workspace reflects this agent's bucket.
@@ -813,6 +825,24 @@ describe("WorkspaceDirectory", () => {
   });
 });
 
+describe("WorkspaceDirectory status history", () => {
+  test("a workspace comes back from archive with no status history from before", async () => {
+    const workspace = new WorkspaceStatus();
+    workspace.hasRootAgent({ id: "running-agent", status: "running" });
+    expect((await workspace.workspaceDescriptor()).status).toBe("running");
+
+    workspace.archiveWorkspace();
+    workspace.removeAgents();
+    expect(await workspace.workspaceStatuses()).toEqual({});
+    workspace.unarchiveWorkspace();
+
+    const fresh = await new WorkspaceStatus().workspaceDescriptor();
+    const restored = await workspace.workspaceDescriptor();
+    expect(restored.status).toBe("done");
+    expect(restored.statusEnteredAt).toBe(fresh.statusEnteredAt);
+  });
+});
+
 describe("WorkspaceDirectory empty projects", () => {
   function makeDirectory(input: {
     projects: PersistedProjectRecord[];
@@ -1198,12 +1228,20 @@ test("Git observation targets exclude archived records without hydrating app des
       workspaceDirectory: "/workspace/observed",
       workspaceKind: "local_checkout",
       projectRootPath: "/workspace/active",
+      background: false,
+      pinnedAt: null,
+      createdAt: NOW,
+      updatedAt: NOW,
     },
     {
       id: "standalone",
       workspaceDirectory: "/workspace/standalone",
       workspaceKind: "local_checkout",
       projectRootPath: null,
+      background: false,
+      pinnedAt: null,
+      createdAt: NOW,
+      updatedAt: NOW,
     },
   ]);
 });

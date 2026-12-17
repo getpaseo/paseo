@@ -2,6 +2,7 @@ import type { SessionInfo, SessionMessageInfo } from "@opencode/client";
 import { describe, expect, test, vi } from "vitest";
 
 import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
+import { OpenCodeHttpError } from "../http-error.js";
 import { V2Harness } from "../test-utils/v2-harness.js";
 import { SessionChildren } from "./children.js";
 import { ProviderSubagentStore } from "../../../provider-subagents/store.js";
@@ -221,6 +222,86 @@ describe("OpenCode v2 child presentation", () => {
     harness.api.session.get = get;
     await children.reconcile("session");
     expect(await ids()).toEqual(["second"]);
+  });
+
+  test("reconciles the other children when one child's working directory is gone", async () => {
+    const harness = new V2Harness();
+    const sessions = [
+      { ...harness.info, id: "gone", parentID: "session" },
+      { ...harness.info, id: "available", parentID: "session" },
+    ];
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? sessions : [],
+      cursor: {},
+    });
+    harness.api.session.get = async ({ sessionID }) => sessions.find((s) => s.id === sessionID)!;
+    const locationNotFound = () =>
+      new Error("Transport", {
+        cause: new OpenCodeHttpError({
+          operation: "permission.list",
+          status: 404,
+          html: false,
+          errorTag: "LocationNotFoundError",
+        }),
+      });
+    const reconciled: string[] = [];
+    const store = new ProviderSubagentStore(new AgentTimeline());
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: (event) => {
+        if (event.type === "provider_subagent") void store.apply("parent", "opencode", event.event);
+      },
+      reconcilePermissions: async (id) => {
+        if (id === "gone") throw locationNotFound();
+        reconciled.push(id);
+      },
+    });
+
+    await children.reconcile("session");
+
+    expect(reconciled).toEqual(["available"]);
+    expect((await store.list("parent")).map((child) => child.id)).toEqual(["available"]);
+  });
+
+  test("restores the other adoptions when one child's working directory is gone", async () => {
+    const harness = new V2Harness();
+    const sessions = [
+      { ...harness.info, id: "gone", parentID: "session" },
+      { ...harness.info, id: "available", parentID: "session" },
+    ];
+    harness.api.session.list = async (input) => ({
+      data: input?.parentID === "session" ? sessions : [],
+      cursor: {},
+    });
+    harness.api.session.get = async ({ sessionID }) => sessions.find((s) => s.id === sessionID)!;
+    const adopted: string[] = [];
+    let failing = false;
+    const children = new SessionChildren({
+      client: () => harness.api,
+      id: "session",
+      emit: () => {},
+      reconcilePermissions: async () => {},
+      adoptChild: async (id) => {
+        if (failing && id === "gone") {
+          throw new Error("Transport", {
+            cause: new OpenCodeHttpError({
+              operation: "session.environment",
+              status: 404,
+              html: false,
+              errorTag: "LocationNotFoundError",
+            }),
+          });
+        }
+        if (failing) adopted.push(id);
+      },
+    });
+    await children.reconcile("session");
+    failing = true;
+
+    await children.restoreAdoptions();
+
+    expect(adopted).toEqual(["available"]);
   });
 
   test("keeps missing children when a listing fails before its last page", async () => {

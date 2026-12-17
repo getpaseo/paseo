@@ -90,7 +90,7 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     description: "Attach to a running agent's output stream",
     load: async () => {
       const { addAttachOptions, runAttachCommand } = await import("./commands/agent/attach.js");
-      return addDaemonHostOption(addAttachOptions(new Command("attach"))).action(
+      return addJsonAndDaemonHostOptions(addAttachOptions(new Command("attach"))).action(
         withGlobalOptions(runAttachCommand),
       );
     },

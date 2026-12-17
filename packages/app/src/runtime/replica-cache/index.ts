@@ -220,6 +220,7 @@ const AgentCapabilitiesSchema = z.strictObject({
   supportsRewindConversation: z.boolean().optional(),
   supportsRewindFiles: z.boolean().optional(),
   supportsRewindBoth: z.boolean().optional(),
+  // COMPAT(supportsActiveTurnSteering): written by v0.21.1 caches, remove after 2027-06-16.
   supportsActiveTurnSteering: z.boolean().optional(),
 });
 
@@ -362,6 +363,7 @@ const StoredWorkspaceSchema = z.strictObject({
   background: z.boolean(),
   name: z.string(),
   title: z.string().nullable(),
+  branch: z.string().nullable().optional(),
   pinnedAt: z.string().nullable(),
   // Optional because entries written before labels existed have none. A cached workspace that
   // dropped them painted its row without its chips and stayed that way: the directory cursor is
@@ -782,9 +784,6 @@ function serializeAgentCapabilities(
     ...(capabilities.supportsRewindBoth !== undefined
       ? { supportsRewindBoth: capabilities.supportsRewindBoth }
       : {}),
-    ...(capabilities.supportsActiveTurnSteering !== undefined
-      ? { supportsActiveTurnSteering: capabilities.supportsActiveTurnSteering }
-      : {}),
   };
 }
 
@@ -880,6 +879,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     background: workspace.background ?? false,
     name: workspace.name,
     title: workspace.title ?? null,
+    branch: workspace.branch ?? null,
     pinnedAt: workspace.pinnedAt ?? null,
     labels: workspace.labels,
     metadata: workspace.metadata ?? {},

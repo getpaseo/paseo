@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import { isLibuvPosixSpawnSupported } from "../process-launcher/index.js";
 import { buildSelfNodeCommand } from "../server/paseo-env.js";
-import { execCommand, spawnProcess } from "./spawn.js";
+import { acquireDaemonProcessLauncher, execCommand, spawnProcess } from "./spawn.js";
 
 const printEnvScript = `
 const keys = [
@@ -230,6 +231,35 @@ describe("execCommand", () => {
         env: { PATH: process.env.PATH, NoDefaultCurrentDirectoryInExePath: "0" },
       });
       expect(JSON.parse(overridden.stdout.trim())).toEqual({ value: "0" });
+    },
+  );
+
+  test.runIf(process.platform === "linux" && !isLibuvPosixSpawnSupported())(
+    "acquireDaemonProcessLauncher ref-counts concurrent leases and routes spawns through the helper",
+    async () => {
+      const releaseA = await acquireDaemonProcessLauncher();
+      const releaseB = await acquireDaemonProcessLauncher();
+      try {
+        const first = await execCommand("sh", ["-c", "echo $PPID"]);
+        const firstHelperPid = Number(first.stdout.trim());
+        expect(firstHelperPid).toBeGreaterThan(0);
+        expect(firstHelperPid).not.toBe(process.pid);
+
+        // Releasing the first lease must keep the shared helper active for the second lease.
+        await releaseA();
+        // Idempotent second release must not decrement refCount twice.
+        await releaseA();
+
+        const second = await execCommand("sh", ["-c", "echo $PPID"]);
+        expect(Number(second.stdout.trim())).toBe(firstHelperPid);
+      } finally {
+        await releaseA();
+        await releaseB();
+      }
+
+      // After the final lease releases, execCommand falls back to direct spawning.
+      const direct = await execCommand("sh", ["-c", "echo $PPID"]);
+      expect(Number(direct.stdout.trim())).toBe(process.pid);
     },
   );
 });
