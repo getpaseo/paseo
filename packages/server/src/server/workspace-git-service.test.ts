@@ -4825,6 +4825,93 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     await service.dispose();
   });
 
+  test.each([
+    { error: new Error("GitLab lookup failed"), authState: "authenticated" },
+    {
+      error: new ForgeAuthenticationError("GitLab sign-in required", { stderr: "glab auth login" }),
+      authState: "unauthenticated",
+    },
+  ])(
+    "forge-only observers retain the last PR when a generic poll fails ($authState)",
+    async ({ error, authState }) => {
+      const remoteUrl = "https://gitlab.com/acme/repo.git";
+      const status: CurrentPullRequestStatus = {
+        number: 7,
+        url: "https://gitlab.com/acme/repo/-/merge_requests/7",
+        title: "GitLab MR",
+        state: "open",
+        baseRefName: "main",
+        headRefName: "main",
+        isMerged: false,
+        mergeable: "MERGEABLE",
+        checks: [],
+        checksStatus: "pending",
+        reviewDecision: null,
+      };
+      const getCurrentPullRequestStatus = vi
+        .fn<ForgeService["getCurrentPullRequestStatus"]>(async () => null)
+        .mockResolvedValueOnce(status)
+        .mockRejectedValueOnce(error);
+      const service = createService({
+        getCheckoutStatus: vi.fn(async (cwd: string) => createCheckoutStatus(cwd, { remoteUrl })),
+        getCheckoutSnapshotFacts: async (cwd) => ({
+          ...createCheckoutSnapshotFacts(cwd),
+          remoteUrl,
+        }),
+        getPullRequestStatus: vi.fn(async () => createPullRequestStatusResult({ status })),
+        forgeOverrides: {
+          gitlab: {
+            ...createGitHubServiceStub(),
+            authProbeCanThrow: undefined,
+            getCurrentPullRequestStatus,
+          },
+        },
+        now: () => new Date(),
+      });
+      const listener = vi.fn<(snapshot: WorkspaceGitRuntimeSnapshot) => void>();
+      const observation = service.observeForge({ cwd: REPO_CWD }, listener);
+      try {
+        await settle(() => {
+          expect(service.readPrStatus(REPO_CWD)).toMatchObject({
+            state: "ready",
+            status: { number: 7, state: "open" },
+            authState: "authenticated",
+          });
+        });
+        expect(service.getMetrics()).toMatchObject({
+          workspaceListenerCount: 0,
+          forgeListenerCount: 1,
+        });
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(getCurrentPullRequestStatus).toHaveBeenCalledTimes(1);
+        const previous = service.readPrStatus(REPO_CWD);
+        expect(previous.updatedAt).toBe(new Date().toISOString());
+
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(getCurrentPullRequestStatus).toHaveBeenCalledTimes(2);
+        expect(service.readPrStatus(REPO_CWD)).toEqual({
+          ...previous,
+          state: "error",
+          stale: true,
+          authState,
+          error: error.message,
+        });
+        expect(listener.mock.lastCall?.[0].forge.authState).toBe(authState);
+
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(getCurrentPullRequestStatus).toHaveBeenCalledTimes(3);
+        expect(service.readPrStatus(REPO_CWD)).toEqual({
+          ...previous,
+          status: null,
+          updatedAt: new Date().toISOString(),
+        });
+      } finally {
+        observation.unsubscribe();
+        await service.dispose();
+      }
+    },
+  );
+
   test("cold-start SSH alias hydration uses the resolved forge host for web links", async () => {
     const root = await createTemporaryFolder();
     const ws1 = join(root, "ws-1");

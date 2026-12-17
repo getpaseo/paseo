@@ -4799,7 +4799,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           );
         }
       } catch (error) {
-        if (!closed && this.isActiveObservedWorkspaceTarget(target)) {
+        if (!closed && this.isActiveForgeObservedWorkspaceTarget(target)) {
           this.recordForgePollError(target, pollKey, resolution, error);
         }
         consecutiveErrors += 1;
