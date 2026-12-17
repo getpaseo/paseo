@@ -245,7 +245,11 @@ const GiteaPullRequestViewSchema = z
  * that `tea pr -o json` flattens away: the head/base repositories. Comparing their
  * ids tells a fork PR (cross-repo) from a same-repo PR, and the head repo carries
  * the contributor remote we push back to. `head.repo` is null when the fork was
- * deleted, which we treat as same-repo.
+ * deleted, which is still a cross-repository PR.
+ *
+ * `head` and `base.repo.id` are required, like `full_name` on the repository
+ * schema: `tea api` returns an HTTP error body with exit code 0, and that must
+ * fail the parse rather than read as a same-repository PR.
  */
 const GiteaPullRequestRepoSchema = z
   .object({
@@ -264,12 +268,8 @@ const GiteaPullRequestApiSchema = z
         ref: z.string().optional(),
         repo: GiteaPullRequestRepoSchema.nullable().optional(),
       })
-      .passthrough()
-      .optional(),
-    base: z
-      .object({ repo: GiteaPullRequestRepoSchema.nullable().optional() })
-      .passthrough()
-      .optional(),
+      .passthrough(),
+    base: z.object({ repo: GiteaPullRequestRepoSchema.required({ id: true }) }).passthrough(),
   })
   .passthrough();
 
@@ -1398,7 +1398,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     // head.ref only becomes the branch name when the branch still exists,
     // agit PRs and deleted branches keep the pull ref
     const isPullRefOnly =
-      pr.flow === GITEA_PULL_REQUEST_FLOW_AGIT || pr.head?.ref === `refs/pull/${number}/head`;
+      pr.flow === GITEA_PULL_REQUEST_FLOW_AGIT || pr.head.ref === `refs/pull/${number}/head`;
     return isPullRefOnly ? "pull-ref" : "branch";
   }
 
@@ -1412,30 +1412,24 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     headRepositorySshUrl: string | null;
     headRepositoryUrl: string | null;
   }> {
-    const sameRepo = {
-      isCrossRepository: false,
-      headRefKind: "branch" as const,
-      headOwnerLogin: null,
-      headRepositorySshUrl: null,
-      headRepositoryUrl: null,
-    };
-    const { owner, name } = parseGiteaRepoFromUrl(summary.url);
-    if (!owner || !name) {
-      return sameRepo;
-    }
+    // `{owner}/{repo}` expand from the same tea repository context `tea pr <n>` used
+    // to read the summary, so this targets the same repository on any instance,
+    // including ones served under a URL sub-path.
     const pr = await runJson(
-      [
-        "api",
-        `repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/pulls/${summary.number}`,
-      ],
+      ["api", `repos/{owner}/{repo}/pulls/${summary.number}`],
       { cwd },
       GiteaPullRequestApiSchema,
     );
-    const headRepo = pr.head?.repo ?? null;
-    const baseRepo = pr.base?.repo ?? null;
+    const headRepo = pr.head.repo ?? null;
     const headRefKind = resolveHeadRefKind(pr, summary.number);
-    if (baseRepo?.id == null || headRepo?.id === baseRepo.id) {
-      return { ...sameRepo, headRefKind };
+    if (headRepo?.id === pr.base.repo.id) {
+      return {
+        isCrossRepository: false,
+        headRefKind,
+        headOwnerLogin: null,
+        headRepositorySshUrl: null,
+        headRepositoryUrl: null,
+      };
     }
     // headRepo is null when the fork was deleted
     return {

@@ -485,6 +485,10 @@ describe("ReplicaCache", () => {
       "before the eviction fix",
       (checkpoint: DirectoryCheckpoint): unknown => ({ version: 1, cursors: checkpoint }),
     ],
+    [
+      "before the app received workspaces with no project",
+      (checkpoint: DirectoryCheckpoint): unknown => ({ version: 3, cursors: checkpoint }),
+    ],
   ])(
     "rejects checkpoints written %s without discarding cached rows or timelines",
     async (_era, legacyPayload) => {
@@ -628,6 +632,23 @@ describe("ReplicaCache", () => {
 
     expect(restored.agents.get("helper")?.background).toBe(true);
     expect(restored.agents.get("visible")?.background).toBe(false);
+  });
+
+  it("tells an agent with no project from one whose project is not known yet across cache reopen", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const projectless = { ...agent("projectless"), projectPlacement: null };
+    const unplaced = { ...agent("unplaced"), projectPlacement: undefined };
+    writer.commitDirectoryMutations(SERVER_ID, [
+      { kind: "agent", type: "upsert", id: projectless.id, value: projectless },
+      { kind: "agent", type: "upsert", id: unplaced.id, value: unplaced },
+    ]);
+    await writer.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+
+    expect(restored.agents.get("projectless")?.projectPlacement).toBeNull();
+    expect(restored.agents.get("unplaced")?.projectPlacement).toBeUndefined();
   });
 
   it("round-trips identified and anonymous open turns without changing protocol status", async () => {
@@ -1669,4 +1690,22 @@ it("discards the agent cursor when a pre-metadata agent row is restored", async 
   const restored = await createCache(storage).readDirectory(SERVER_ID);
   expect(restored.checkpoint).toEqual({ projects: baseline.checkpoint.projects });
   expect(restored.agents.size).toBe(0);
+});
+
+it("preserves supportsActiveTurnSteering across replica cache reload", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const baseline = directory();
+  const steerable = agent("agent-steer");
+  steerable.capabilities = { ...steerable.capabilities, supportsActiveTurnSteering: true };
+  const nonSteerable = agent("agent-no-steer");
+  nonSteerable.capabilities = { ...nonSteerable.capabilities, supportsActiveTurnSteering: false };
+  baseline.agents.set(steerable.id, steerable);
+  baseline.agents.set(nonSteerable.id, nonSteerable);
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restored.agents.get(steerable.id)?.capabilities.supportsActiveTurnSteering).toBe(true);
+  expect(restored.agents.get(nonSteerable.id)?.capabilities.supportsActiveTurnSteering).toBe(false);
 });

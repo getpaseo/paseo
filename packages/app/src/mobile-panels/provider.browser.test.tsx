@@ -1,10 +1,106 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
+import { Dimensions, View } from "react-native";
+import { GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
 import { expect, it } from "vitest";
+import { cdp, page } from "vitest/browser";
+import {
+  createNativePointerCapabilitiesSource,
+  PointerCapabilitiesProvider,
+} from "@/hooks/pointer-capabilities";
+import { ShellLayoutProvider } from "@/shell-layout/provider";
+import type { ShellIntent } from "@/shell-layout/types";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { usePanelStore } from "@/stores/panel-store";
-import { MobilePanelsProvider, useIsMobilePanelActive } from "./provider";
+import { useCloseAgentListGesture, useOpenAgentListGesture } from "./gestures";
+import { MobilePanelOverlay } from "./presentation";
+import { MobilePanelsProvider, useIsMobilePanelActive, useSettledMobilePanel } from "./provider";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const FILL = { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 } as const;
+const SIDEBAR_CONTENT_STYLE = { flex: 1, backgroundColor: "#222" } as const;
+const COMPACT_INTENT: ShellIntent = {
+  chromeEnabled: true,
+  focusMode: false,
+  leadingWantedDocked: false,
+  leadingPreferredWidth: 320,
+  trailingWantedOpen: false,
+  trailingPreferredWidth: 320,
+  trailingMinWidth: 240,
+  centerMinWidth: 0,
+  activeOverlay: "none",
+  floatingHeaderEligible: true,
+  hasTopLeftWindowControls: false,
+  leadingUsageItemShown: false,
+  consumesWideTopInset: true,
+};
+
+function toPage(x: number, y: number): { x: number; y: number } {
+  const frame = window.frameElement?.getBoundingClientRect();
+  const scale = frame ? frame.width / window.innerWidth : 1;
+  return { x: x * scale, y: y * scale };
+}
+
+async function swipeTouch(
+  fromX: number,
+  toX: number,
+  y: number,
+  options?: { beforeEnd?: () => void },
+) {
+  const session = cdp();
+  const touch = (type: "touchStart" | "touchMove", x: number) =>
+    session.send("Input.dispatchTouchEvent", { type, touchPoints: [toPage(x, y)] });
+  await touch("touchStart", fromX);
+  const steps = 8;
+  for (let i = 1; i <= steps; i += 1) {
+    const x = fromX + ((toX - fromX) * i) / steps;
+    await touch("touchMove", x);
+  }
+  options?.beforeEnd?.();
+  await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+}
+
+function createAnimationFrameGate() {
+  const realRequestAnimationFrame = window.requestAnimationFrame.bind(window);
+  const realCancelAnimationFrame = window.cancelAnimationFrame.bind(window);
+  let paused = false;
+  let nextHandle = 1;
+  const queued = new Map<number, FrameRequestCallback>();
+
+  window.requestAnimationFrame = (callback) => {
+    if (!paused) {
+      return realRequestAnimationFrame(callback);
+    }
+    const handle = nextHandle++;
+    queued.set(handle, callback);
+    return handle;
+  };
+  window.cancelAnimationFrame = (handle) => {
+    if (handle != null && queued.delete(handle)) return;
+    realCancelAnimationFrame(handle);
+  };
+
+  return {
+    pause() {
+      paused = true;
+    },
+    resume() {
+      if (!paused) return;
+      paused = false;
+      const pending = Array.from(queued.values());
+      queued.clear();
+      for (const callback of pending) {
+        realRequestAnimationFrame(callback);
+      }
+    },
+    restore() {
+      this.resume();
+      window.requestAnimationFrame = realRequestAnimationFrame;
+      window.cancelAnimationFrame = realCancelAnimationFrame;
+    },
+  };
+}
 
 it("renders a panel subscriber only when that panel settles or stops being settled", async () => {
   const initial = usePanelStore.getState();
@@ -58,6 +154,154 @@ it("renders a panel subscriber only when that panel settles or stops being settl
     });
     expect(host.textContent).toBe("Agent covered");
   } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    usePanelStore.setState(initial, true);
+  }
+});
+
+function waitForPanelTarget(target: "agent" | "agent-list" | "file-explorer"): Promise<void> {
+  if (usePanelStore.getState().mobilePanel.target === target) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      unsubscribe();
+      reject(
+        new Error(
+          `Timed out waiting for mobilePanel.target="${target}" (got "${usePanelStore.getState().mobilePanel.target}")`,
+        ),
+      );
+    }, 2_000);
+    const unsubscribe = usePanelStore.subscribe((state) => {
+      if (state.mobilePanel.target === target) {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
+}
+
+it("accepts an immediate second swipe in both directions before the first swipe settles", async () => {
+  const initial = usePanelStore.getState();
+  const host = document.createElement("div");
+  host.style.position = "fixed";
+  host.style.inset = "0";
+  host.style.width = "390px";
+  host.style.height = "800px";
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const touchCapabilities = createNativePointerCapabilitiesSource();
+  let latestSettled = usePanelStore.getState().mobilePanel;
+
+  function SidebarSurface() {
+    const openGesture = useOpenAgentListGesture(true);
+    const { gesture: closeGesture } = useCloseAgentListGesture(true);
+    latestSettled = useSettledMobilePanel();
+    return (
+      <GestureDetector gesture={openGesture} touchAction="pan-y">
+        <View collapsable={false} style={FILL} testID="swipe-shell">
+          <View style={FILL} testID="workspace-pane" />
+          <MobilePanelOverlay panel="agent-list" presentation="overlay" closeGesture={closeGesture}>
+            <View style={SIDEBAR_CONTENT_STYLE} testID="sidebar-pane" />
+          </MobilePanelOverlay>
+        </View>
+      </GestureDetector>
+    );
+  }
+
+  const rafGate = createAnimationFrameGate();
+
+  try {
+    await page.viewport(390, 800);
+    await expect.poll(() => Dimensions.get("window").width).toBe(390);
+    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+    usePanelStore.setState({ mobilePanel: { target: "agent", revision: 0 } });
+    await act(async () => {
+      root.render(
+        <GestureHandlerRootView style={FILL}>
+          <PointerCapabilitiesProvider value={touchCapabilities}>
+            <ViewportProvider>
+              <ShellLayoutProvider intent={COMPACT_INTENT} reconcileOverlayStore={false}>
+                <MobilePanelsProvider>
+                  <SidebarSurface />
+                </MobilePanelsProvider>
+              </ShellLayoutProvider>
+            </ViewportProvider>
+          </PointerCapabilitiesProvider>
+        </GestureHandlerRootView>,
+      );
+    });
+
+    const sidebar = host.querySelector('[data-testid="sidebar-pane"]');
+    expect(sidebar).not.toBeNull();
+
+    // 1. Swipe sidebar in and hold the slide animation mid-flight so the panel cannot settle.
+    const opened = waitForPanelTarget("agent-list");
+    await swipeTouch(10, 220, 300, { beforeEnd: () => rafGate.pause() });
+    await opened;
+    expect(latestSettled.target).toBe("agent");
+
+    // Verify the overlay host is already pointer-interactive while still unsettled so closeGesture gets the touch.
+    const hitDuringOpen = document.elementFromPoint(100, 300);
+    expect(sidebar!.contains(hitDuringOpen) || hitDuringOpen === sidebar).toBe(true);
+
+    const closed = waitForPanelTarget("agent");
+    await swipeTouch(220, 20, 300);
+    await closed;
+    expect(latestSettled.target).toBe("agent");
+    rafGate.resume();
+    await expect.poll(() => latestSettled.target).toBe("agent");
+
+    // 2. Open sidebar and settle, then swipe out and hold the close animation mid-flight before reversing.
+    await act(async () => {
+      usePanelStore.getState().snapMobileAgentList();
+    });
+    await expect.poll(() => latestSettled.target).toBe("agent-list");
+
+    const closing = waitForPanelTarget("agent");
+    await swipeTouch(220, 20, 300, { beforeEnd: () => rafGate.pause() });
+    await closing;
+    expect(latestSettled.target).toBe("agent-list");
+
+    const reopened = waitForPanelTarget("agent-list");
+    await swipeTouch(10, 220, 300);
+    await reopened;
+    expect(latestSettled.target).toBe("agent-list");
+    rafGate.resume();
+    await expect.poll(() => latestSettled.target).toBe("agent-list");
+
+    // 3. Adding a second finger mid-drag must not lock out subsequent swipes.
+    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 2 });
+    const session = cdp();
+    const p1Start = toPage(220, 300);
+    const p1Mid = toPage(170, 300);
+    const p2Down = toPage(260, 420);
+    await session.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ ...p1Start, id: 1 }],
+    });
+    await session.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ ...p1Mid, id: 1 }],
+    });
+    await session.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [
+        { ...p1Mid, id: 1 },
+        { ...p2Down, id: 2 },
+      ],
+    });
+    await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+
+    const closedAfterTwoFinger = waitForPanelTarget("agent");
+    await swipeTouch(220, 20, 300);
+    await closedAfterTwoFinger;
+    await expect.poll(() => latestSettled.target).toBe("agent");
+  } finally {
+    rafGate.restore();
+    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await act(async () => root.unmount());
     host.remove();
     usePanelStore.setState(initial, true);

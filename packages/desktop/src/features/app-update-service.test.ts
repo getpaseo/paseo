@@ -1592,16 +1592,16 @@ describe("automatic check interval", () => {
     expect(app.runtime.checkCount).toBe(1);
   });
 
-  it("does not space out checks on the beta channel", async () => {
+  it("does not space out checks on the Nightly channel", async () => {
     const install = await createInstall();
-    const app = await install.launch("1.3.0-beta.1");
-    app.publish(pacedRelease("1.3.0-beta.1"));
-    app.publish(pacedRelease("1.3.0-beta.2"));
+    const app = await install.launch("1.3.0-nightly.20261214.1");
+    app.publish(pacedRelease("1.3.0-nightly.20261214.1"));
+    app.publish(pacedRelease("1.3.0-nightly.20261214.2"));
 
-    await app.check({ releaseChannel: "beta" });
-    expect(await app.check({ releaseChannel: "beta" })).toMatchObject({
+    await app.check({ releaseChannel: "nightly" });
+    expect(await app.check({ releaseChannel: "nightly" })).toMatchObject({
       hasUpdate: true,
-      latestVersion: "1.3.0-beta.2",
+      latestVersion: "1.3.0-nightly.20261214.2",
     });
     expect(app.runtime.checkCount).toBe(2);
   });
@@ -1612,10 +1612,10 @@ describe("automatic check interval", () => {
     app.publish(pacedRelease("1.2.3"));
     await app.check();
 
-    app.publish(pacedRelease("1.3.0-beta.1"));
-    expect(await app.check({ releaseChannel: "beta" })).toMatchObject({
+    app.publish(pacedRelease("1.3.0-nightly.20261214.1"));
+    expect(await app.check({ releaseChannel: "nightly" })).toMatchObject({
       hasUpdate: true,
-      latestVersion: "1.3.0-beta.1",
+      latestVersion: "1.3.0-nightly.20261214.1",
     });
 
     app.publish(pacedRelease("1.2.3"));
@@ -1685,6 +1685,29 @@ describe("automatic check interval", () => {
     expect(await app.check()).toMatchObject({ hasUpdate: true, downloading: true });
     expect(app.runtime.checkCount).toBe(2);
   });
+
+  it("applies the update mode to a daily Nightly the same way", async () => {
+    let mode: DesktopUpdateMode = "off";
+    const install = await createInstall();
+    const app = await install.launch("1.3.0-nightly.20261214.1", { updateMode: () => mode });
+    const nightly = { releaseChannel: "nightly" } as const;
+    const release = pacedRelease("1.3.0-nightly.20261215.1");
+    app.publish(release);
+
+    expect(await app.check(nightly)).toMatchObject(noUpdate);
+    expect(app.runtime.checkCount).toBe(0);
+
+    mode = "notify";
+    expect(await app.check(nightly)).toMatchObject({
+      hasUpdate: true,
+      downloading: false,
+      latestVersion: "1.3.0-nightly.20261215.1",
+    });
+
+    mode = "automatic";
+    app.publish(release);
+    expect(await app.check(nightly)).toMatchObject({ hasUpdate: true, downloading: true });
+  });
 });
 
 describe("update cooldown", () => {
@@ -1752,13 +1775,13 @@ describe("update cooldown", () => {
     expect(await app.check()).toMatchObject({ hasUpdate: true, latestVersion: "1.2.5" });
   });
 
-  it("does not defer the beta channel", async () => {
+  it("does not defer the Nightly channel", async () => {
     const { app } = await launchRightAfterUpdating();
 
-    app.publish(pacedRelease("1.3.0-beta.1"));
-    expect(await app.check({ releaseChannel: "beta" })).toMatchObject({
+    app.publish(pacedRelease("1.3.0-nightly.20261214.1"));
+    expect(await app.check({ releaseChannel: "nightly" })).toMatchObject({
       hasUpdate: true,
-      latestVersion: "1.3.0-beta.1",
+      latestVersion: "1.3.0-nightly.20261214.1",
     });
   });
 

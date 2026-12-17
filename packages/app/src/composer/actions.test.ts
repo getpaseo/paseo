@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { createAgentQueueModel } from "@/agent-queue/model";
 import { createLocalFileAttachmentStore } from "@/attachments/local-file-attachment-store";
+import { queuedItem, startAgentQueueDaemon } from "@/test/agent-queue-daemon";
 import { garbageCollectAttachments, persistAttachmentFromBytes } from "@/attachments/service";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
@@ -30,6 +32,7 @@ import {
   cancelComposerAgent,
   dispatchComposerAgentMessage,
   enqueueComposerAgentMessage,
+  resolveOptimisticSteerTurnId,
   findForgeItemByOption,
   isAttachmentSelectedForForgeItem,
   openComposerAttachment,
@@ -488,6 +491,158 @@ describe("dispatchComposerAgentMessage", () => {
     expect(legacy.tail.get("legacy")?.[0]?.turnId).toBeUndefined();
   });
 
+  it("omits optimistic turnId when the provider does not support active-turn steering, on slash commands, or on interrupt", async () => {
+    const nonSteeringClient = createFakeSendClient();
+    const nonSteeringStream = createFakeStream();
+    await dispatchComposerAgentMessage({
+      client: nonSteeringClient,
+      agentId: "acp-agent",
+      text: "follow up",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: nonSteeringStream,
+      activeTurnBehavior: "steer",
+      activeTurnId: "turn-1",
+      supportsActiveTurnSteering: false,
+    });
+    expect(nonSteeringStream.tail.get("acp-agent")?.[0]?.turnId).toBeUndefined();
+    expect(nonSteeringClient.calls[0]?.options.activeTurnBehavior).toBe("steer");
+
+    const slashStream = createFakeStream();
+    await dispatchComposerAgentMessage({
+      client: createFakeSendClient(),
+      agentId: "claude-agent",
+      text: "  /compact  ",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: slashStream,
+      activeTurnBehavior: "steer",
+      activeTurnId: "turn-1",
+      supportsActiveTurnSteering: true,
+    });
+    expect(slashStream.tail.get("claude-agent")?.[0]?.turnId).toBeUndefined();
+
+    const pathStream = createFakeStream();
+    await dispatchComposerAgentMessage({
+      client: createFakeSendClient(),
+      agentId: "claude-agent",
+      text: "/tmp/build.log inspect this",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: pathStream,
+      activeTurnBehavior: "steer",
+      activeTurnId: "turn-1",
+      supportsActiveTurnSteering: true,
+    });
+    expect(pathStream.tail.get("claude-agent")?.[0]).toMatchObject({ turnId: "turn-1" });
+
+    const steerableStream = createFakeStream();
+    await dispatchComposerAgentMessage({
+      client: createFakeSendClient(),
+      agentId: "codex-agent",
+      text: "steer this turn",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: steerableStream,
+      activeTurnBehavior: "steer",
+      activeTurnId: "turn-1",
+      supportsActiveTurnSteering: true,
+    });
+    expect(steerableStream.tail.get("codex-agent")?.[0]).toMatchObject({ turnId: "turn-1" });
+
+    const olderDaemonStream = createFakeStream();
+    await dispatchComposerAgentMessage({
+      client: createFakeSendClient(),
+      agentId: "legacy-daemon-agent",
+      text: "steer on older daemon",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: olderDaemonStream,
+      activeTurnBehavior: "steer",
+      activeTurnId: "turn-1",
+      supportsActiveTurnSteering: undefined,
+    });
+    expect(olderDaemonStream.tail.get("legacy-daemon-agent")?.[0]).toMatchObject({
+      turnId: "turn-1",
+    });
+
+    const interruptStream = createFakeStream();
+    await dispatchComposerAgentMessage({
+      client: createFakeSendClient(),
+      agentId: "codex-agent",
+      text: "interrupt this turn",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: interruptStream,
+      activeTurnBehavior: "interrupt",
+      activeTurnId: "turn-1",
+      supportsActiveTurnSteering: true,
+    });
+    expect(interruptStream.tail.get("codex-agent")?.[0]?.turnId).toBeUndefined();
+  });
+
+  it("resolves optimistic steer turnId across staged provider switch and capability combinations", () => {
+    expect(
+      resolveOptimisticSteerTurnId({
+        activeTurnBehavior: "steer",
+        activeTurnId: "turn-1",
+        supportsActiveTurnSteering: true,
+        stagedProviderSwitch: {
+          provider: "claude",
+          model: "claude-opus-4-6",
+          modeId: null,
+          thinkingOptionId: null,
+          providerOptions: {},
+        },
+        text: "switch provider",
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveOptimisticSteerTurnId({
+        activeTurnBehavior: "steer",
+        activeTurnId: "turn-1",
+        supportsActiveTurnSteering: true,
+        text: "/review now",
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveOptimisticSteerTurnId({
+        activeTurnBehavior: "steer",
+        activeTurnId: "turn-1",
+        supportsActiveTurnSteering: false,
+        text: "follow up",
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveOptimisticSteerTurnId({
+        activeTurnBehavior: "steer",
+        activeTurnId: "turn-1",
+        supportsActiveTurnSteering: true,
+        text: "follow up",
+      }),
+    ).toBe("turn-1");
+  });
+
+  it("rolls back optimistic non-steering steer message cleanly on host rejection", async () => {
+    const rejection = new Error("Non-steering host rejected prompt");
+    const stream = createFakeStream();
+    await expect(
+      dispatchComposerAgentMessage({
+        client: createFakeSendClient({ rejection }),
+        agentId: "acp-agent",
+        text: "rejected follow-up",
+        attachments: [],
+        uploadImages: async () => [],
+        submission: stream,
+        activeTurnBehavior: "steer",
+        activeTurnId: "turn-1",
+        supportsActiveTurnSteering: false,
+      }),
+    ).rejects.toBe(rejection);
+    expect(stream.head.get("acp-agent")).toEqual([]);
+    expect(stream.tail.get("acp-agent") ?? []).toEqual([]);
+  });
+
   it("removes the submitted prompt when the host rejects it", async () => {
     const rejection = new Error("Host rejected prompt");
     const client = createFakeSendClient({ rejection });
@@ -896,8 +1051,6 @@ describe("enqueueComposerAgentMessage", () => {
   });
 
   it("shows an optimistic row immediately during upload and send, disables it while pending, and reconciles or rolls back cleanly", async () => {
-    const { createAgentQueueModel } = await import("@/agent-queue/model");
-    const { queuedItem, startAgentQueueDaemon } = await import("@/test/agent-queue-daemon");
     const daemon = await startAgentQueueDaemon();
     try {
       await daemon.publish("agent", {

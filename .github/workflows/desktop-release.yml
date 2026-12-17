@@ -1,4 +1,6 @@
 name: Desktop Release
+# The Nightly workflow finds the build it dispatched by this name.
+run-name: ${{ github.event.inputs.nightly_version && format('Desktop Nightly {0}', github.event.inputs.nightly_version) || github.event_name == 'workflow_dispatch' && format('Desktop Release {0}', github.event.inputs.tag) || format('Desktop Release {0}', github.ref_name) }}
 
 on:
   push:
@@ -42,21 +44,28 @@ on:
         required: false
         default: "18"
         type: string
+      nightly_version:
+        description: "Set by the Nightly workflow. Builds this Nightly version into workflow artifacts and never publishes."
+        required: false
+        default: ""
+        type: string
 
 concurrency:
-  group: desktop-release-${{ github.ref }}
+  group: desktop-release-${{ github.event.inputs.nightly_version || github.ref }}
   cancel-in-progress: false
 
 env:
   SOURCE_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag || github.ref_name }}
   CHECKOUT_REF: ${{ github.event_name == 'workflow_dispatch' && (github.event.inputs.checkout_ref || github.ref_name) || github.ref_name }}
-  SHOULD_PUBLISH: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.publish != 'false' }}
+  # A Nightly build only produces workflow artifacts. The Nightly workflow owns its release.
+  SHOULD_PUBLISH: ${{ github.event_name != 'workflow_dispatch' || (github.event.inputs.publish != 'false' && !github.event.inputs.nightly_version) }}
+  NIGHTLY_VERSION: ${{ github.event.inputs.nightly_version }}
   ROLLOUT_HOURS: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.rollout_hours || '18' }}
   DESKTOP_PACKAGE_PATH: "packages/desktop"
 
 jobs:
   create-release:
-    if: ${{ (github.event_name == 'push' && !startsWith(github.ref_name, 'desktop-macos-v') && !startsWith(github.ref_name, 'desktop-linux-v') && !startsWith(github.ref_name, 'desktop-windows-v')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.platform == 'all' && github.event.inputs.publish != 'false') }}
+    if: ${{ (github.event_name == 'push' && !startsWith(github.ref_name, 'desktop-macos-v') && !startsWith(github.ref_name, 'desktop-linux-v') && !startsWith(github.ref_name, 'desktop-windows-v')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.platform == 'all' && github.event.inputs.publish != 'false' && !github.event.inputs.nightly_version) }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -122,13 +131,20 @@ jobs:
 
       - name: Resolve release metadata
         shell: bash
-        run: node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" >> "$GITHUB_ENV"
+        run: node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" --nightly-version "$NIGHTLY_VERSION" >> "$GITHUB_ENV"
 
       - name: Verify attestation source
-        if: env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true'
+        if: (env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true') || env.RELEASE_CHANNEL == 'nightly'
         shell: bash
         run: |
-          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$(git rev-parse "refs/tags/${SOURCE_TAG#refs/tags/}^{commit}")" != "$GITHUB_SHA" ]]; then
+          if [[ "$RELEASE_CHANNEL" == "nightly" ]]; then
+            # Provenance names this run's commit, so a Nightly builds only that commit.
+            # A rebuild after main has moved stops here instead of attesting the wrong source.
+            if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+              echo "::error::This run is at $GITHUB_SHA but the Nightly is $(git rev-parse HEAD). main has moved, so the next Nightly will include this commit."
+              exit 1
+            fi
+          elif [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$(git rev-parse "refs/tags/${SOURCE_TAG#refs/tags/}^{commit}")" != "$GITHUB_SHA" ]]; then
             echo "::error::Run this workflow from the checked-out release ref so provenance names the built commit."
             exit 1
           fi
@@ -148,6 +164,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set desktop package version from tag
+        if: env.RELEASE_CHANNEL != 'nightly'
         shell: bash
         run: |
           node <<'NODE'
@@ -162,6 +179,11 @@ jobs:
           packageJson.version = version;
           fs.writeFileSync(packageJsonPath, `${JSON.stringify(packageJson, null, 2)}\n`);
           NODE
+
+      - name: Stamp Nightly version
+        if: env.RELEASE_CHANNEL == 'nightly'
+        shell: bash
+        run: npm pkg set version="$RELEASE_VERSION" && npm run version:sync-internal
 
       - name: Build desktop release
         shell: bash
@@ -217,7 +239,7 @@ jobs:
           node scripts/upload-release-assets.mjs "$release_lookup" "$release_dir" "${{ github.repository }}"
 
       - name: Attest desktop binaries
-        if: env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true'
+        if: (env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true') || env.RELEASE_CHANNEL == 'nightly'
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
           subject-path: |
@@ -234,7 +256,11 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-macos-${{ matrix.electron_arch }}
-          path: ${{ env.DESKTOP_PACKAGE_PATH }}/release/*.dmg
+          path: |
+            ${{ env.DESKTOP_PACKAGE_PATH }}/release/*.dmg
+            ${{ env.DESKTOP_PACKAGE_PATH }}/release/*.zip
+            ${{ env.DESKTOP_PACKAGE_PATH }}/release/*.blockmap
+            ${{ env.DESKTOP_PACKAGE_PATH }}/release/*.yml
           retention-days: 7
 
       - name: Upload manifest artifact
@@ -263,13 +289,20 @@ jobs:
 
       - name: Resolve release metadata
         shell: bash
-        run: node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" >> "$GITHUB_ENV"
+        run: node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" --nightly-version "$NIGHTLY_VERSION" >> "$GITHUB_ENV"
 
       - name: Verify attestation source
-        if: env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true'
+        if: (env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true') || env.RELEASE_CHANNEL == 'nightly'
         shell: bash
         run: |
-          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$(git rev-parse "refs/tags/${SOURCE_TAG#refs/tags/}^{commit}")" != "$GITHUB_SHA" ]]; then
+          if [[ "$RELEASE_CHANNEL" == "nightly" ]]; then
+            # Provenance names this run's commit, so a Nightly builds only that commit.
+            # A rebuild after main has moved stops here instead of attesting the wrong source.
+            if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+              echo "::error::This run is at $GITHUB_SHA but the Nightly is $(git rev-parse HEAD). main has moved, so the next Nightly will include this commit."
+              exit 1
+            fi
+          elif [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$(git rev-parse "refs/tags/${SOURCE_TAG#refs/tags/}^{commit}")" != "$GITHUB_SHA" ]]; then
             echo "::error::Run this workflow from the checked-out release ref so provenance names the built commit."
             exit 1
           fi
@@ -289,6 +322,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set desktop package version from tag
+        if: env.RELEASE_CHANNEL != 'nightly'
         shell: bash
         run: |
           node <<'NODE'
@@ -303,6 +337,11 @@ jobs:
           packageJson.version = version;
           fs.writeFileSync(packageJsonPath, `${JSON.stringify(packageJson, null, 2)}\n`);
           NODE
+
+      - name: Stamp Nightly version
+        if: env.RELEASE_CHANNEL == 'nightly'
+        shell: bash
+        run: npm pkg set version="$RELEASE_VERSION" && npm run version:sync-internal
 
       - name: Install Linux smoke display
         run: sudo apt-get update && sudo apt-get install -y xvfb xauth rpm
@@ -319,6 +358,11 @@ jobs:
           build_args=(-- --publish never --linux --x64)
           build_args+=("-c.publish.releaseType=$RELEASE_TYPE")
           build_args+=("-c.publish.channel=$RELEASE_CHANNEL")
+          if [[ "$RELEASE_CHANNEL" == nightly ]]; then
+            # Every Nightly shares one release, so its AppImage needs a versioned name.
+            # The Nightly workflow also publishes an unversioned copy for downloads.
+            build_args+=('-c.appImage.artifactName=Paseo-${version}-${arch}.${ext}')
+          fi
           npm run build:desktop "${build_args[@]}"
 
       - name: Upload packaged smoke diagnostics
@@ -346,7 +390,7 @@ jobs:
           node scripts/upload-release-assets.mjs "$release_lookup" "$release_dir" "${{ github.repository }}"
 
       - name: Attest desktop binaries
-        if: env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true'
+        if: (env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true') || env.RELEASE_CHANNEL == 'nightly'
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
           subject-path: |
@@ -392,13 +436,20 @@ jobs:
 
       - name: Resolve release metadata
         shell: bash
-        run: node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" >> "$GITHUB_ENV"
+        run: node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" --nightly-version "$NIGHTLY_VERSION" >> "$GITHUB_ENV"
 
       - name: Verify attestation source
-        if: env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true'
+        if: (env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true') || env.RELEASE_CHANNEL == 'nightly'
         shell: bash
         run: |
-          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$(git rev-parse "refs/tags/${SOURCE_TAG#refs/tags/}^{commit}")" != "$GITHUB_SHA" ]]; then
+          if [[ "$RELEASE_CHANNEL" == "nightly" ]]; then
+            # Provenance names this run's commit, so a Nightly builds only that commit.
+            # A rebuild after main has moved stops here instead of attesting the wrong source.
+            if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+              echo "::error::This run is at $GITHUB_SHA but the Nightly is $(git rev-parse HEAD). main has moved, so the next Nightly will include this commit."
+              exit 1
+            fi
+          elif [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$(git rev-parse "refs/tags/${SOURCE_TAG#refs/tags/}^{commit}")" != "$GITHUB_SHA" ]]; then
             echo "::error::Run this workflow from the checked-out release ref so provenance names the built commit."
             exit 1
           fi
@@ -418,6 +469,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set desktop package version from tag
+        if: env.RELEASE_CHANNEL != 'nightly'
         shell: bash
         run: |
           node <<'NODE'
@@ -432,6 +484,11 @@ jobs:
           packageJson.version = version;
           fs.writeFileSync(packageJsonPath, `${JSON.stringify(packageJson, null, 2)}\n`);
           NODE
+
+      - name: Stamp Nightly version
+        if: env.RELEASE_CHANNEL == 'nightly'
+        shell: bash
+        run: npm pkg set version="$RELEASE_VERSION" && npm run version:sync-internal
 
       - name: Build desktop release
         shell: bash
@@ -472,7 +529,7 @@ jobs:
           node scripts/upload-release-assets.mjs "$release_lookup" "$release_dir" "${{ github.repository }}"
 
       - name: Attest desktop binaries
-        if: env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true'
+        if: (env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true') || env.RELEASE_CHANNEL == 'nightly'
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
           subject-path: |
@@ -502,7 +559,7 @@ jobs:
 
   finalize-rollout:
     needs: [publish-macos, publish-linux, publish-windows]
-    if: ${{ always() && (github.event_name != 'workflow_dispatch' || github.event.inputs.publish != 'false') }}
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || (github.event.inputs.publish != 'false' && !github.event.inputs.nightly_version)) }}
     permissions:
       contents: write
     runs-on: ubuntu-latest

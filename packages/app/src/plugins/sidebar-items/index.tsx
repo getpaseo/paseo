@@ -15,6 +15,7 @@ import {
   SidebarPopoverSurface,
   useSidebarPopoverAnchor,
 } from "@/components/sidebar/sidebar-popover";
+import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
 import { useHosts } from "@/runtime/host-runtime";
@@ -142,6 +143,48 @@ function PluginSidebarItemHost({
 
 const ThemedPluginSidebarItem = withUnistyles(PluginSidebarItemHost);
 
+function SidebarItemPopoverHost({
+  plugin,
+  item,
+  section,
+  frame,
+  environment,
+  occurrenceContext,
+  Popover,
+  hostProps,
+  close,
+  openScreen,
+}: {
+  plugin: PluginSidebarTarget["plugin"];
+  item: PluginSidebarTarget["item"];
+  section: PluginSidebarSection;
+  frame: SidebarItemFrame;
+  environment: PluginEnvironment;
+  occurrenceContext: { occurrenceKey: string; ephemeral?: boolean };
+  Popover: PopoverContent;
+  hostProps: PluginHostProps;
+  close: () => void;
+  openScreen: (screen: PluginOpenScreenInput) => void;
+}) {
+  return (
+    <SidebarPopoverSurface
+      section={section}
+      title={plugin.i18n.resolve(item.title, plugin.locale)}
+      testID={`${frame.testID}-popover`}
+    >
+      <SurfaceErrorBoundary installation={plugin} Surface={Popover}>
+        <PluginEnvironmentProvider environment={environment}>
+          <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+            <PluginPopoverContent>
+              <Popover {...hostProps} close={close} openScreen={openScreen} />
+            </PluginPopoverContent>
+          </MarkdownOccurrenceContext.Provider>
+        </PluginEnvironmentProvider>
+      </SurfaceErrorBoundary>
+    </SidebarPopoverSurface>
+  );
+}
+
 function SidebarItemContent({
   plugin,
   item,
@@ -222,26 +265,34 @@ function SidebarItemContent({
     () => ({ ...hostProps, currentScreen, openScreen, openPopover }),
     [currentScreen, hostProps, openPopover, openScreen],
   );
+  const occurrenceContext = useMemo(
+    () => ({
+      occurrenceKey: `plugin-sidebar-item:${plugin.serverId}:${plugin.id}:${item.id}`,
+      ephemeral: true,
+    }),
+    [item.id, plugin.id, plugin.serverId],
+  );
   const Item = item.Component;
   const Popover = popover;
   return (
     <SidebarItemFrameContext.Provider value={frame}>
-      <Item {...itemProps} />
-      {Popover ? (
-        <SidebarPopoverSurface
-          section={section}
-          title={plugin.i18n.resolve(item.title, plugin.locale)}
-          testID={`${frame.testID}-popover`}
-        >
-          <SurfaceErrorBoundary installation={plugin} Surface={Popover}>
-            <PluginEnvironmentProvider environment={environment}>
-              <PluginPopoverContent>
-                <Popover {...hostProps} close={close} openScreen={openScreen} />
-              </PluginPopoverContent>
-            </PluginEnvironmentProvider>
-          </SurfaceErrorBoundary>
-        </SidebarPopoverSurface>
-      ) : null}
+      <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+        <Item {...itemProps} />
+        {Popover ? (
+          <SidebarItemPopoverHost
+            plugin={plugin}
+            item={item}
+            section={section}
+            frame={frame}
+            environment={environment}
+            occurrenceContext={occurrenceContext}
+            Popover={Popover}
+            hostProps={hostProps}
+            close={close}
+            openScreen={openScreen}
+          />
+        ) : null}
+      </MarkdownOccurrenceContext.Provider>
     </SidebarItemFrameContext.Provider>
   );
 }

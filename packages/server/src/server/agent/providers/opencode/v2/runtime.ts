@@ -15,7 +15,7 @@ import {
 } from "../../../provider-launch-config.js";
 import type { ManagedProcessRegistry } from "../../../../managed-processes/managed-processes.js";
 import { resolveOpenCodeHomeDir } from "../paths.js";
-import { validateOpenCodeResponse } from "./http-response.js";
+import { AbortGroup } from "./abort-scope.js";
 import { raceProviderRefreshAbort } from "../../../provider-refresh-deadline.js";
 import { resolveExternalOpenCodeServer, type ExternalOpenCodeServer } from "./external-server.js";
 import {
@@ -265,11 +265,11 @@ export class V2Runtime {
         overlays: [{ ...decorated, OPENCODE_PASSWORD: password }],
       }),
     });
-    const processAbort = new AbortController();
+    const requestAbort = new AbortGroup();
     const exited = new Promise<Error>((resolve) =>
       process.once("exit", (code) => {
         const error = new Error(`OpenCode helper server exited (${code})`);
-        processAbort.abort(error);
+        requestAbort.abort(error);
         resolve(error);
       }),
     );
@@ -331,13 +331,7 @@ export class V2Runtime {
         headers: {
           Authorization: `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`,
         },
-        fetch: async (request, init) => {
-          const signal = init?.signal
-            ? AbortSignal.any([init.signal, processAbort.signal])
-            : processAbort.signal;
-          const response = await fetch(request, { ...init, signal });
-          return validateOpenCodeResponse(request, response);
-        },
+        fetch: requestAbort.createFetch(),
       });
       await client.server.info({ signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
       const generation: Generation = {

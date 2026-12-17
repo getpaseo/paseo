@@ -1,7 +1,7 @@
 import { Stack } from "expo-router";
 import type { ComponentProps, ComponentType, ReactNode } from "react";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { useHasSettingsSidebarVisit } from "@/navigation/settings-presentation/sidebar-workspace";
+import { useHosts } from "@/runtime/host-runtime";
 import { ThemedStack } from "./themed-stack";
 
 export const ROOT_STACK_SCREEN_OPTIONS = {
@@ -52,11 +52,11 @@ function isSettingsDetailScreen(name: string): boolean {
 export function resolveRootStackScreenOptions(
   name: string,
   isCompactLayout: boolean,
-  hasSettingsSidebarVisit = false,
+  hasHosts = false,
 ): typeof COMPACT_SETTINGS_DETAIL_OPTIONS | typeof COMPACT_SETTINGS_ROOT_OPTIONS | undefined {
   if (!isCompactLayout) return undefined;
   if (name === "settings/index") {
-    return hasSettingsSidebarVisit ? COMPACT_SETTINGS_ROOT_OPTIONS : undefined;
+    return hasHosts ? COMPACT_SETTINGS_ROOT_OPTIONS : undefined;
   }
   return isSettingsDetailScreen(name) ? COMPACT_SETTINGS_DETAIL_OPTIONS : undefined;
 }
@@ -80,7 +80,7 @@ export function AppRootStack({
   ProtectedComponent?: RootProtectedComponent;
 }) {
   const isCompactLayout = useIsCompactFormFactor();
-  const hasSettingsSidebarVisit = useHasSettingsSidebarVisit();
+  const hasHosts = useHosts().length > 0;
   return (
     <StackComponent
       screenOptions={ROOT_STACK_SCREEN_OPTIONS}
@@ -93,7 +93,7 @@ export function AppRootStack({
           <ScreenComponent
             key={name}
             name={name}
-            options={resolveRootStackScreenOptions(name, isCompactLayout, hasSettingsSidebarVisit)}
+            options={resolveRootStackScreenOptions(name, isCompactLayout, hasHosts)}
           />
         ))}
       </ProtectedComponent>
@@ -101,7 +101,7 @@ export function AppRootStack({
         <ScreenComponent
           key={name}
           name={name}
-          options={resolveRootStackScreenOptions(name, isCompactLayout, hasSettingsSidebarVisit)}
+          options={resolveRootStackScreenOptions(name, isCompactLayout, hasHosts)}
         />
       ))}
     </StackComponent>

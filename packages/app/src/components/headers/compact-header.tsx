@@ -40,6 +40,7 @@ interface CompactHeaderProps {
   loading?: boolean;
   /** Icon actions inherit the island chrome through the shared button primitives. */
   actions?: ReactNode;
+  testID?: string;
 }
 
 /**
@@ -59,6 +60,7 @@ export function CompactHeader({
   subtitle,
   loading = false,
   actions,
+  testID,
 }: CompactHeaderProps) {
   const insets = useSafeAreaInsets();
   const inTopBand = useTopBand() !== null;
@@ -79,7 +81,7 @@ export function CompactHeader({
     <IconButtonChromeProvider value="header-island">
       <TitlebarDragSurface style={styles.chromeContainer}>
         <WindowChromeSafeArea placement="inline">
-          <View style={rootStyle}>
+          <View style={rootStyle} testID={testID}>
             <View
               style={[
                 usesTitlebarHeight ? styles.titlebarRow : styles.row,
@@ -97,7 +99,7 @@ export function CompactHeader({
                   subtitle={subtitle}
                 />
               </View>
-              {actions ? <View style={styles.island}>{actions}</View> : null}
+              {actions ? <View style={styles.actionsIsland}>{actions}</View> : null}
             </View>
           </View>
         </WindowChromeSafeArea>
@@ -187,6 +189,12 @@ const styles = StyleSheet.create((theme) => ({
   island: {
     flexDirection: "row",
     alignItems: "center",
+  },
+  actionsIsland: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 1,
+    minWidth: 0,
   },
   title: {
     fontSize: theme.fontSize.base,

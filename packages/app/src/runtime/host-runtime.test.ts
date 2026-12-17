@@ -5,13 +5,14 @@ import {
   startHostRuntimeBootstrap,
 } from "@/navigation/host-runtime-bootstrap";
 import type {
-  DaemonClient,
   ConnectionState,
+  DaemonTransport,
   FetchAgentsEntry,
   FetchAgentsOptions,
 } from "@getpaseo/client/internal/daemon-client";
 import {
   DaemonAuthenticationError,
+  DaemonClient,
   DaemonHelloRejectedError,
   type DaemonHelloRejection,
 } from "@getpaseo/client/internal/daemon-client";
@@ -38,30 +39,7 @@ import { replicaPayloadBytes } from "./replica-cache/payload-bytes";
 import type { ReplicaRow, ReplicaRowSize, ReplicaRowStore } from "./replica-cache/row-store";
 
 import { subscriptionFixture } from "./subscription-fixture";
-import { readDesktopManagedLocalCredential } from "@/desktop/daemon/local-credential";
 import type { HostConfirmationRequest } from "./host-confirmation";
-
-it("requests the managed connection credential through desktop main without a web hint", async () => {
-  const requests: string[] = [];
-  const connection: HostConnection = {
-    id: "direct:localhost:6767",
-    type: "directTcp",
-    endpoint: "localhost:6767",
-  };
-  let token = "local-token";
-  const invoke = async (listen: string) => {
-    requests.push(listen);
-    return token;
-  };
-  expect(
-    await readDesktopManagedLocalCredential({ serverId: "srv-local", connection }, invoke),
-  ).toBe("local-token");
-  token = "rotated-token";
-  expect(
-    await readDesktopManagedLocalCredential({ serverId: "srv-local", connection }, invoke),
-  ).toBe("rotated-token");
-  expect(requests).toEqual(["localhost:6767", "localhost:6767"]);
-});
 
 class FakeDaemonClient {
   supportsBackgroundWorkspaces(): boolean {
@@ -3101,6 +3079,90 @@ describe("HostRuntimeStore", () => {
     },
   );
 
+  it.each([
+    {
+      reachedDirectly: true,
+      title: "discovers hosts through a host reached directly that also has a Via connection",
+    },
+    {
+      reachedDirectly: false,
+      title: "does not discover hosts through a host reached only through another host",
+    },
+  ])("$title", async ({ reachedDirectly }) => {
+    const origin = new FakeDaemonClient();
+    origin.setConnectionState({ status: "connected" });
+    origin.connectedHosts = true;
+    origin.hostDirectory = Promise.resolve({
+      self: { serverId: "srv_a", label: "A" },
+      hosts: [
+        {
+          registrationId: "reg_b",
+          serverId: "srv_b",
+          label: "B",
+          source: { id: "user", key: "b" },
+          metadata: {},
+          enabled: true,
+          status: "online" as const,
+          targetDescription: "b:6767",
+          lastOnlineAt: null,
+          nextRetryAt: null,
+          error: null,
+        },
+      ],
+    });
+    const hosts = [
+      makeHost({
+        serverId: "srv_a",
+        connections: [
+          ...(reachedDirectly
+            ? [{ id: "direct:a:6767", type: "directTcp" as const, endpoint: "a:6767" }]
+            : []),
+          { id: "via:srv_b", type: "routed" as const, originServerId: "srv_b" },
+        ],
+      }),
+      makeHost({
+        serverId: "srv_b",
+        connections: [{ id: "direct:b:6767", type: "directTcp", endpoint: "b:6767" }],
+      }),
+    ];
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage({
+        "@paseo:e2e": "1",
+        "@paseo:daemon-registry": JSON.stringify(hosts),
+      }),
+      deps: {
+        getClientId: async () => "cid_via_and_direct",
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host }) => ({
+          client: (host.serverId === "srv_a"
+            ? origin
+            : makeConnectedProbeClient(5)) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: host.label,
+        }),
+      },
+    });
+    try {
+      await store.boot();
+      await waitForHostOnline(store, "srv_a");
+      expect(store.getSnapshot("srv_a")?.activeConnection?.type).toBe(
+        reachedDirectly ? "directTcp" : "routed",
+      );
+      const viaA = { id: "via:srv_a", type: "routed", originServerId: "srv_a" };
+      const connectionsOfB = () =>
+        store.getHosts().find((host) => host.serverId === "srv_b")?.connections;
+      if (reachedDirectly) {
+        await vi.waitFor(() => expect(connectionsOfB()).toContainEqual(viaA));
+      } else {
+        await origin.hostDirectory;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(connectionsOfB()).not.toContainEqual(viaA);
+      }
+    } finally {
+      store.syncHosts([]);
+    }
+  });
+
   it.each(["active", "inactive", "background"] as const)(
     "keeps reconnect enabled through inactive/background and resumes immediately (mounted %s)",
     async (currentState) => {
@@ -5556,28 +5618,23 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       store.syncHosts([]);
     }
   });
-  it("resolves a local credential for a reopened saved desktop host connection", async () => {
+  it("reopens a saved desktop socket without a password", async () => {
     const host = makeHost({
       serverId: "srv_desktop_reopened",
-      connections: [{ id: "direct:localhost:6799", type: "directTcp", endpoint: "localhost:6799" }],
+      connections: [
+        { id: "socket:/tmp/owner.sock", type: "directSocket", path: "/tmp/owner.sock" },
+      ],
     });
     const storage = createMemoryHostRuntimeStorage();
     await storage.setItem("@paseo:daemon-registry", JSON.stringify([host]));
-    const credentialRequests: string[] = [];
+    const probes: string[] = [];
     const store = new HostRuntimeStore({
       storage,
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async ({ host: probeHost, connection }) => {
           expect(probeHost.password).toBeUndefined();
-          const credential = await readDesktopManagedLocalCredential(
-            { serverId: probeHost.serverId, connection },
-            async (listen) => {
-              credentialRequests.push(listen);
-              return listen === "localhost:6799" ? "local-token" : null;
-            },
-          );
-          expect(credential).toBe("local-token");
+          probes.push(connection.id);
           return {
             client: makeConnectedProbeClient(5) as unknown as DaemonClient,
             serverId: host.serverId,
@@ -5595,7 +5652,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       },
     });
     await waitForHostOnline(store, host.serverId);
-    expect(credentialRequests).toContain("localhost:6799");
+    expect(probes).toContain("socket:/tmp/owner.sock");
     store.syncHosts([]);
   });
   it("requires a new password and stops reconnecting after a previously connected client is rejected", async () => {
@@ -6448,5 +6505,141 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     expect(openedScopes).toHaveLength(1);
     expect(openedScopes[0]).not.toBe("cid_persisted_device");
     expect(cancelledScopes).toEqual([openedScopes[0]]);
+  });
+
+  it("submitHostPassword connects with user password", async () => {
+    const createAuthServerTransport = (): DaemonTransport => {
+      let onOpen = () => {};
+      let onMessage = (_data: unknown, _isBinary: boolean) => {};
+      let onClose = (_event?: unknown) => {};
+      return {
+        onOpen: (handler) => {
+          onOpen = handler;
+          queueMicrotask(() => handler());
+          return () => {
+            onOpen = () => {};
+          };
+        },
+        onMessage: (handler) => {
+          onMessage = handler;
+          return () => {
+            onMessage = () => {};
+          };
+        },
+        onClose: (handler) => {
+          onClose = handler;
+          return () => {
+            onClose = () => {};
+          };
+        },
+        onError: () => () => {},
+        send: (data) => {
+          if (typeof data !== "string") return;
+          const parsed = JSON.parse(data) as {
+            type?: string;
+            auth?: { kind?: string; password?: string; token?: string };
+          };
+          if (parsed.type === "ping") {
+            queueMicrotask(() => {
+              onMessage(JSON.stringify({ type: "pong" }), false);
+            });
+            return;
+          }
+          if (parsed.type !== "hello") return;
+          if (parsed.auth?.kind === "password" && parsed.auth.password === "right-password") {
+            queueMicrotask(() => {
+              onMessage(
+                JSON.stringify({
+                  type: "session",
+                  message: {
+                    type: "status",
+                    payload: {
+                      status: "server_info",
+                      serverId: "srv_local_cred_fallback",
+                      hostname: "lan-host",
+                      version: "0.21.0",
+                      features: { ownedSubscriptions: true },
+                    },
+                  },
+                }),
+                false,
+              );
+            });
+            return;
+          }
+          queueMicrotask(() => {
+            onMessage(
+              JSON.stringify({
+                type: "hello.rejected",
+                reason: "incorrect_password",
+                accepts: ["password"],
+              }),
+              false,
+            );
+            onClose({ code: 4401, reason: "Incorrect password" });
+          });
+        },
+        close: () => {
+          void onOpen;
+        },
+      };
+    };
+
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: ({ host: currentHost, clientId }) =>
+          new DaemonClient({
+            url: "ws://192.168.1.50:6767/ws",
+            clientId,
+            ...(currentHost.password ? { password: currentHost.password } : {}),
+            transportFactory: () => createAuthServerTransport(),
+          }),
+        connectToDaemon: async ({ host: currentHost }) => {
+          const client = new DaemonClient({
+            url: "ws://192.168.1.50:6767/ws",
+            clientId: "cid_probe_local_cred",
+            ...(currentHost.password ? { password: currentHost.password } : {}),
+            reconnect: { enabled: false },
+            transportFactory: () => createAuthServerTransport(),
+          });
+          try {
+            await client.connect();
+            return {
+              client,
+              serverId: currentHost.serverId,
+              hostname: currentHost.label,
+            };
+          } catch (error) {
+            await client.close();
+            throw error;
+          }
+        },
+        getClientId: async () => "cid_host_fallback",
+      },
+    });
+
+    await store.upsertDirectConnection({
+      serverId: "srv_local_cred_fallback",
+      endpoint: "192.168.1.50:6767",
+    });
+
+    await onceHostSnapshotMatches(
+      store,
+      "srv_local_cred_fallback",
+      (snapshot) => snapshot?.helloRejection?.reason === "incorrect_password",
+    );
+
+    const wrongResult = await store.submitHostPassword("srv_local_cred_fallback", "wrong-password");
+    expect(wrongResult).toEqual({
+      status: "rejected",
+      rejection: { reason: "incorrect_password", accepts: ["password"] },
+    });
+
+    const okResult = await store.submitHostPassword("srv_local_cred_fallback", "right-password");
+    expect(okResult).toEqual({ status: "online" });
+    expect(store.getSnapshot("srv_local_cred_fallback")?.connectionStatus).toBe("online");
+    expect(store.getSnapshot("srv_local_cred_fallback")?.helloRejection).toBeNull();
+    store.syncHosts([]);
   });
 });

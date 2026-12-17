@@ -6,7 +6,16 @@ import { InstallCount } from "./install-count";
 import { pluginCardScreenshot } from "./thumbnails";
 import { pluginHref } from "./links";
 import { PluginTile } from "./plugin-tile";
-import { firstMediaImage, getAuthor, getCategory, type Plugin, pluginListing } from "./registry";
+import {
+  categoryLabel,
+  FALLBACK_CATEGORIES,
+  findCategory,
+  firstMediaImage,
+  getAuthor,
+  type Plugin,
+  type PluginCategory,
+  pluginListing,
+} from "./registry";
 
 export const PLUGIN_GRID_CLASS =
   "grid gap-x-4 gap-y-8 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4";
@@ -72,17 +81,19 @@ export function PluginCard({ plugin, children }: { plugin: Plugin; children?: Re
 /** Ranked row for the directory's Most installed list. */
 export function PluginRankRow({
   plugin,
+  categories = FALLBACK_CATEGORIES,
   rank,
   installs,
 }: {
   plugin: Plugin;
+  categories?: readonly PluginCategory[];
   rank: number;
   installs: number;
 }) {
   const { t } = useTranslation();
   const listing = pluginListing(plugin, useLocale());
   const localize = useLocalizePath();
-  const category = getCategory(plugin.categories[0]);
+  const category = plugin.categories[0] ? findCategory(plugin.categories[0], categories) : null;
   return (
     <a
       href={localize(pluginHref(plugin.id))}
@@ -93,7 +104,7 @@ export function PluginRankRow({
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm text-foreground">{listing.name}</p>
         <p className="truncate text-xs text-extra-muted-foreground">
-          {category && t(`plugins.categories.${category}.label`)}
+          {category && categoryLabel(category, t)}
         </p>
       </div>
       <span className="text-xs text-muted-foreground">

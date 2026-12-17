@@ -1,8 +1,10 @@
+import { LRUCache } from "lru-cache";
 import type { ChangeRequestSource } from "./change-request-source.js";
 import {
   GITHUB_POLL_CHECK_CONTEXT_FIELDS,
   describeGitHubChangeRequest,
   githubChangeRequestHost,
+  githubCheckRunRecency,
   readGitHubChangeRequests,
   resolveGitHubChangeRequest,
 } from "./github-change-requests.js";
@@ -140,6 +142,10 @@ const BATCH_PR_CANDIDATE_LIMIT = 10;
 const FORK_PR_VIEW_LIMIT = 3;
 const FORK_PR_PAGE_SIZE = 100;
 const FROZEN_PR_CHECKS_CACHE_MAX_ENTRIES = 512;
+const GITHUB_CACHE_MAX_ENTRIES = 1024;
+const GITHUB_REPO_VIEW_CACHE_MAX_ENTRIES = 512;
+const GITHUB_CWD_CACHE_MAX_ENTRIES = 512;
+const GITHUB_POLL_REDIRECTS_MAX_ENTRIES = 512;
 const GITHUB_ENV = {
   GIT_TERMINAL_PROMPT: "0",
 } as const;
@@ -502,7 +508,7 @@ const PullRequestCheckoutTargetSchema = z.object({
           number: z.number(),
           baseRefName: z.string().catch(""),
           headRefName: z.string().catch(""),
-          isCrossRepository: z.boolean().catch(false),
+          isCrossRepository: z.boolean(),
           headRepositoryOwner: z
             .object({
               login: z.string().catch(""),
@@ -1162,35 +1168,37 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   // run after the first probe is picked up without a daemon restart. The
   // `resolved` marker survives a TTL refresh so poll batching can keep using
   // the last known host synchronously while the refresh is in flight.
-  const repoHostByCwd = new Map<
+  const repoHostByCwd = new LRUCache<
     string,
     {
       promise: Promise<string | null>;
       expiresAt: number | null;
       resolved?: { value: string | null };
     }
-  >();
+  >({ max: GITHUB_CWD_CACHE_MAX_ENTRIES });
   // owner/name from the origin remote, cached until invalidate() (which fires
   // on remote changes) so batched polls can group targets synchronously. Null
   // resolutions expire like the host cache's so transient git failures don't
   // permanently degrade a cwd to per-target polling.
-  const repoSlugByCwd = new Map<
+  const repoSlugByCwd = new LRUCache<
     string,
     {
       promise: Promise<string | null>;
       expiresAt: number | null;
       resolved?: { value: string | null };
     }
-  >();
-  const lastPollRemoteUrlByCwd = new Map<string, string>();
-  const cache = new Map<string, CacheEntry>();
+  >({ max: GITHUB_CWD_CACHE_MAX_ENTRIES });
+  const lastPollRemoteUrlByCwd = new LRUCache<string, string>({
+    max: GITHUB_CWD_CACHE_MAX_ENTRIES,
+  });
+  const cache = new LRUCache<string, CacheEntry>({ max: GITHUB_CACHE_MAX_ENTRIES });
   const inFlight = new Map<string, InFlightCacheEntry>();
   const authByHost = new Map<string, { expiresAt: number }>();
   const inFlightAuthByHost = new Map<string, { promise: Promise<boolean>; force: boolean }>();
-  const repoViewByKey = new Map<
+  const repoViewByKey = new LRUCache<
     string,
     { value: z.infer<typeof GitHubRepoViewSchema>; expiresAt: number }
-  >();
+  >({ max: GITHUB_REPO_VIEW_CACHE_MAX_ENTRIES });
   const inFlightRepoViewByKey = new Map<
     string,
     { promise: Promise<z.infer<typeof GitHubRepoViewSchema>>; force: boolean }
@@ -1200,10 +1208,10 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   // Rollup nodes for merged/closed PRs keyed by repo#number@headOid: their
   // checks can no longer change, so each is fetched at most once per daemon run.
   const frozenPullRequestChecksCache = new Map<string, unknown[]>();
-  const pollRepositoryRedirects = new Map<
+  const pollRepositoryRedirects = new LRUCache<
     string,
     { owner: string; name: string; headRepositoryOwner: string }
-  >();
+  >({ max: GITHUB_POLL_REDIRECTS_MAX_ENTRIES });
   const pollPausedUntilByHost = new Map<string, number>();
   const hostQueries = new Map<string, Promise<unknown>>();
   const activePollWaveHosts = new Set<string>();
@@ -1871,8 +1879,6 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             selections: () =>
               selections.filter(({ url }) => isObserved(url)).map(({ graphql }) => graphql),
           });
-          if (!response.rateLimit)
-            throw new Error("GitHub returned no rate limit for the polling request.");
           const data = { ...response.aliases };
           const errors = z
             .array(z.object({ path: z.array(z.union([z.string(), z.number()])).optional() }))
@@ -3135,10 +3141,14 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     invalidate(input) {
       // Local checkout mutations that can alter the current PR identity or PR status
       // must call this with the affected cwd before broadcasting fresh git state.
+      const cacheKeysToDelete: string[] = [];
       for (const [key, entry] of cache.entries()) {
         if (entry.cwd === input.cwd) {
-          cache.delete(key);
+          cacheKeysToDelete.push(key);
         }
+      }
+      for (const key of cacheKeysToDelete) {
+        cache.delete(key);
       }
       for (const [key, entry] of inFlight.entries()) {
         if (entry.cwd === input.cwd) {
@@ -3157,10 +3167,14 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         inFlightRepoViewByKey.delete(defaultRepoKey);
       } else {
         const defaultSuffix = `\ndefault\n${input.cwd}`;
+        const repoViewKeysToDelete: string[] = [];
         for (const key of repoViewByKey.keys()) {
           if (key.endsWith(defaultSuffix)) {
-            repoViewByKey.delete(key);
+            repoViewKeysToDelete.push(key);
           }
+        }
+        for (const key of repoViewKeysToDelete) {
+          repoViewByKey.delete(key);
         }
         for (const key of inFlightRepoViewByKey.keys()) {
           if (key.endsWith(defaultSuffix)) {
@@ -3221,6 +3235,14 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       pollRepositoryRedirects.clear();
       pollPausedUntilByHost.clear();
       rateLimitResetLoads.clear();
+      cache.clear();
+      repoViewByKey.clear();
+      repoHostByCwd.clear();
+      repoSlugByCwd.clear();
+      lastPollRemoteUrlByCwd.clear();
+      authByHost.clear();
+      checkLogTailCache.clear();
+      frozenPullRequestChecksCache.clear();
     },
   };
 
@@ -3368,6 +3390,11 @@ async function probeGitHubHostAuthentication(host: string): Promise<boolean> {
   if (!ghPath) {
     throw new GitHubCliMissingError();
   }
+  // Without a login for the host, gh api sends the request anonymously, and a server that
+  // answers 200 to every path would pass as GitHub Enterprise.
+  if (!(await hasGitHubHostLogin(ghPath, host))) {
+    return false;
+  }
 
   const args = githubHostAuthArgs(host);
   try {
@@ -3387,6 +3414,31 @@ async function probeGitHubHostAuthentication(host: string): Promise<boolean> {
       return false;
     }
     throw new GitHubEnterpriseHostProbeError({ host, cause: normalized });
+  }
+}
+
+async function hasGitHubHostLogin(ghPath: string, host: string): Promise<boolean> {
+  const args = ["auth", "token", "--hostname", host];
+  try {
+    await execCommand(ghPath, args, {
+      envOverlay: { ...GITHUB_ENV, GH_PROMPT_DISABLED: "1" },
+      timeout: CLI_AUTH_PROBE_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    });
+    return true;
+  } catch (error) {
+    const stderr = String((error as { stderr?: unknown }).stderr ?? "");
+    if (/no oauth token/i.test(stderr)) return false;
+    // gh before 2.17 has no `auth token`, so only the API probe below can decide.
+    if (/unknown (command|flag)/i.test(stderr)) return true;
+    throw new GitHubEnterpriseHostProbeError({
+      host,
+      cause: githubCliRunner.normalizeError(error, {
+        args,
+        cwd: process.cwd(),
+        timeoutMs: CLI_AUTH_PROBE_TIMEOUT_MS,
+      }),
+    });
   }
 }
 
@@ -4741,7 +4793,7 @@ function buildPullRequestCheck(
         ? { workflowRunId: context.checkSuite.workflowRun.databaseId }
         : {}),
       ...formatCheckRunDuration(context, nowMs),
-      recency: getCheckRunRecency(context),
+      recency: githubCheckRunRecency(context),
     };
   }
   if (context.__typename === "StatusContext") {
@@ -4789,14 +4841,6 @@ function mapStatusContextState(state: unknown): PullRequestCheckStatus {
     default:
       return "pending";
   }
-}
-
-function getCheckRunRecency(context: PullRequestCheckRunNode): number {
-  const workflowRunId = context.checkSuite?.workflowRun?.databaseId;
-  if (typeof workflowRunId === "number") {
-    return workflowRunId;
-  }
-  return parseOptionalTime(context.completedAt ?? context.startedAt ?? null);
 }
 
 /**
