@@ -10,10 +10,12 @@ export function createHistoryStartSettleScheduler(input: {
   isSettling: () => boolean;
   isLoading: () => boolean;
   onFrame?: () => void;
-  onSettle: () => void;
+  /** Return false to request another settle pass while still settling. */
+  onSettle: () => boolean | void;
 }): HistoryStartSettleScheduler {
   let frameId: number | null = null;
   let remainingFrames = 0;
+  let run = 0;
 
   const tick = () => {
     input.onFrame?.();
@@ -30,7 +32,12 @@ export function createHistoryStartSettleScheduler(input: {
       return;
     }
     frameId = null;
-    input.onSettle();
+    const currentRun = run;
+    const applied = input.onSettle();
+    if (applied === false && run === currentRun && frameId === null && input.isSettling()) {
+      remainingFrames = input.settleFrames;
+      frameId = input.requestFrame(tick);
+    }
   };
 
   return {
@@ -38,6 +45,7 @@ export function createHistoryStartSettleScheduler(input: {
       if (frameId !== null) {
         return;
       }
+      run += 1;
       remainingFrames = input.settleFrames;
       frameId = input.requestFrame(tick);
     },
@@ -47,6 +55,7 @@ export function createHistoryStartSettleScheduler(input: {
       }
       frameId = null;
       remainingFrames = 0;
+      run += 1;
     },
   };
 }

@@ -730,6 +730,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       read: getHistoryStartPaginationInput,
       load: async () => onNearHistoryStart(),
       scheduleSettle: () => scheduleHistoryStartPrependSettle(),
+      // Prompt jumps can restore readiness across rAF ticks without a resize or update.
+      retrySettleWhenNotReady: true,
     });
   const evaluateHistoryStart = useStableEvent(() => historyStartPagination.update());
   const disposeHistoryStart = useStableEvent(() => historyStartPagination.dispose());
@@ -745,6 +747,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   }, [props.agentId, historyStartPaginationState.visible, reportInitialHistoryVisibility]);
   const rearmHistoryStartFromUserIntent = useStableEvent(() => historyStartPagination.rearm());
   const scheduleHistoryStartPrependSettle = useStableEvent(() => {
+    historyStartPagination.resetSettleRetry();
     let scheduler = historyStartSettleSchedulerRef.current;
     if (!scheduler) {
       scheduler = createHistoryStartSettleScheduler({
@@ -752,10 +755,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         requestFrame: (callback) => window.requestAnimationFrame(callback),
         cancelFrame: (frame) => window.cancelAnimationFrame(frame),
         isSettling: () => isHistoryStartSettling(),
-        isLoading: () => {
-          const input = getHistoryStartPaginationInput();
-          return !input || input.isLoadingOlderHistory;
-        },
+        isLoading: () => getHistoryStartPaginationInput()?.isLoadingOlderHistory === true,
         onSettle: () => historyStartPagination.settle(),
       });
       historyStartSettleSchedulerRef.current = scheduler;
