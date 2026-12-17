@@ -10,6 +10,7 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import type { ReplaceTextOptions } from "@/components/ui/text-input";
 import {
   beginStagedProviderSwitch,
   clearStagedProviderSwitch,
@@ -675,7 +676,13 @@ function ComposerAutocompleteBinding({
   ]);
   const selectOption = autocomplete.onSelectOption;
   const onSelect = useCallback(
-    (option: AutocompleteOption) => selectOption(option, inputRef.current?.getInputSnapshot()),
+    (option: AutocompleteOption) => {
+      const input = inputRef.current;
+      const snapshot = input?.getInputSnapshot();
+      // The clicked suggestion takes focus. Restore it before applying the edit.
+      input?.focus();
+      selectOption(option, snapshot);
+    },
     [selectOption, inputRef],
   );
   return (
@@ -1112,9 +1119,9 @@ function ComposerContentImpl({
   const isComposerLocked = resolveIsComposerLocked(submitBehavior, isSubmitLoading);
 
   const replaceUserInput = useCallback(
-    (text: string, selection?: { start: number; end: number }) => {
+    (text: string, selection?: { start: number; end: number }, options?: ReplaceTextOptions) => {
       if (messageInputRef.current) {
-        messageInputRef.current.replaceText(text, selection);
+        messageInputRef.current.replaceText(text, selection, options);
         return;
       }
       onChangeText(text);
@@ -2163,7 +2170,8 @@ function ComposerContentImpl({
 
   const autocompleteConfiguration = useMemo(
     () => ({
-      setUserInput: replaceUserInput,
+      // A picked suggestion joins the editor's Undo history.
+      setUserInput: (text: string) => replaceUserInput(text, undefined, { undoable: true }),
       serverId,
       agentId,
       draft: commandDraft,
