@@ -24,6 +24,7 @@ import {
   type BranchCheckoutResolution,
   type BranchSuggestion,
   type CheckoutSnapshotFacts,
+  type KnownMergeBase,
   type CheckoutDiffCompare,
   type CheckoutDiffResult,
   configuredUpstreamRef,
@@ -98,11 +99,13 @@ import {
 } from "./workspace-git-remote-ref-routing.js";
 import {
   collectWorkspaceGitRemoteRefs,
+  diffWorkspaceGitRefs,
   fetchWorkspaceGitRemote,
   isGitFetchAuthError,
   tryReadWorkspaceGitRefs,
   type WorkspaceGitFetchResult,
   type WorkspaceGitFetchObserver,
+  type WorkspaceGitFetchOptions,
   type WorkspaceGitRemoteRefChange,
 } from "./workspace-git-fetch.js";
 import { deriveProjectSlug } from "./workspace-git-metadata.js";
@@ -713,6 +716,7 @@ interface WorkspaceGitServiceDependencies {
     cwd: string,
     observer: WorkspaceGitFetchObserver,
     runGitCommand: RunGitCommand,
+    options?: WorkspaceGitFetchOptions,
   ) => Promise<WorkspaceGitFetchResult>;
   runGitCommand: typeof runGitCommand;
   createRunGitCommand: typeof createRunGitCommand;
@@ -722,6 +726,7 @@ interface WorkspaceGitServiceDependencies {
   workspaceFolderExists: (cwd: string) => Promise<boolean>;
   now: () => Date;
   monotonicNow: () => number;
+  scheduleRepoFetch: (callback: () => void, delayMs: number) => NodeJS.Timeout;
 }
 
 interface WorkspaceGitServiceOptions {
@@ -795,6 +800,8 @@ interface WorkspaceGitTarget {
   latestSnapshot: WorkspaceGitRuntimeSnapshot | null;
   latestSnapshotLoadedAtMs: number | null;
   latestFacts: CheckoutSnapshotFacts | null;
+  /** Exact self-verifying merge-base used for `latestGit.diffStat`, reused on worktree edits and ref-only moves. */
+  latestMergeBase: KnownMergeBase | null;
   factsPromise: Promise<CheckoutSnapshotFacts> | null;
   /** Handle settled once the scheduled initial refresh loads facts (or exits), so observation joins it without microtask timing. */
   pendingInitialFacts: PendingInitialFacts | null;
@@ -858,6 +865,8 @@ interface RepoGitTarget {
   >;
   knownRemoteRefs: Set<string> | null;
   knownRefs: Map<string, string> | null;
+  /** Memoized `<commonDir>/objects` path resolved by the first background fetch. */
+  objectsDir: string | null;
   packedRefsResolve: CoalescedRepoReadState;
   packedRefsResolvePendingRequiresRefresh: boolean;
   packedRefsLoosePruneUntilMs: number;
@@ -1008,6 +1017,7 @@ function buildDefaultWorkspaceGitServiceDeps(
     workspaceFolderExists,
     now: () => new Date(),
     monotonicNow: () => performance.now(),
+    scheduleRepoFetch: (callback, delayMs) => setTimeout(callback, delayMs),
   };
 }
 
@@ -2086,6 +2096,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       latestSnapshot: null,
       latestSnapshotLoadedAtMs: null,
       latestFacts: null,
+      latestMergeBase: null,
       factsPromise: null,
       pendingInitialFacts: null,
       latestFingerprint: retained ? JSON.stringify(retained.snapshot) : null,
@@ -2931,6 +2942,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
     target.latestFacts = null;
+    target.latestMergeBase = null;
     target.folderMissing = false;
     await this.refreshWorkspaceTarget(target, {
       origin: "observation",
@@ -3589,6 +3601,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       recentFetchRemoteRefChanges: new Map(),
       knownRemoteRefs: null,
       knownRefs: null,
+      objectsDir: null,
       packedRefsResolve: { inFlight: null, pending: false },
       packedRefsResolvePendingRequiresRefresh: false,
       packedRefsLoosePruneUntilMs: 0,
@@ -5060,10 +5073,20 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       throw new Error("Remote ref refresh requires a warmed Git snapshot");
     }
     target.lastShellOutAtMs = this.deps.now().getTime();
+    type ResolvedUpdate<T> = { kind: "unresolved" } | { kind: "resolved"; value: T };
+    const mergeBaseUpdate: { state: ResolvedUpdate<KnownMergeBase | null> } = {
+      state: { kind: "unresolved" },
+    };
+    const comparisonBaseOidUpdate: { state: ResolvedUpdate<string | null> } = {
+      state: { kind: "unresolved" },
+    };
     const derived = await this.deps.getCheckoutRefDerivedState(
       target.cwd,
       facts,
-      { aheadBehind: latestGit.aheadBehind, diffStat: latestGit.diffStat },
+      {
+        aheadBehind: latestGit.aheadBehind,
+        diffStat: latestGit.diffStat,
+      },
       movedRemoteRefs,
       {
         paseoHome: this.paseoHome,
@@ -5072,9 +5095,26 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         facts,
         runGitCommand: runRefreshGitCommand,
         metadataReader: this.metadataReader,
+        knownMergeBase: target.latestMergeBase,
+        onMergeBaseResolved: (resolved) => {
+          mergeBaseUpdate.state = { kind: "resolved", value: resolved };
+        },
+        onComparisonBaseOidResolved: (comparisonBaseOid) => {
+          comparisonBaseOidUpdate.state = { kind: "resolved", value: comparisonBaseOid };
+        },
       },
     );
-    target.latestFacts = { ...facts, upstreamStatus: derived.upstreamStatus };
+    const nextFacts: Extract<CheckoutSnapshotFacts, { isGit: true }> = {
+      ...facts,
+      upstreamStatus: derived.upstreamStatus,
+    };
+    if (comparisonBaseOidUpdate.state.kind === "resolved") {
+      nextFacts.comparisonBaseOid = comparisonBaseOidUpdate.state.value;
+    }
+    target.latestFacts = nextFacts;
+    if (mergeBaseUpdate.state.kind === "resolved") {
+      target.latestMergeBase = mergeBaseUpdate.state.value;
+    }
     target.latestGit = {
       ...latestGit,
       aheadBehind: derived.aheadBehind,
@@ -5096,6 +5136,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
 
     target.lastShellOutAtMs = this.deps.now().getTime();
+    const mergeBaseUpdate: { value: KnownMergeBase | null } = { value: target.latestMergeBase };
     const context: CheckoutContext = {
       paseoHome: this.paseoHome,
       worktreesRoot: this.worktreesRoot,
@@ -5103,8 +5144,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       facts,
       runGitCommand: runRefreshGitCommand,
       metadataReader: this.metadataReader,
+      onMergeBaseResolved: (resolved) => {
+        mergeBaseUpdate.value = resolved;
+      },
     };
     const worktree = await this.deps.getCheckoutWorktreeState(target.cwd, context);
+    target.latestMergeBase = mergeBaseUpdate.value;
     target.latestGit = {
       ...latestGit,
       isDirty: worktree.isDirty,
@@ -5112,6 +5157,53 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     };
     const loadedAtMs = this.deps.now().getTime();
     target.latestGitLoadedAtMs = loadedAtMs;
+  }
+
+  private async resolveGitSnapshotDiffStat(input: {
+    target: WorkspaceGitTarget;
+    request: WorkspaceGitRefreshRequest;
+    context: CheckoutContext;
+    facts: CheckoutSnapshotFacts;
+    previousFacts: CheckoutSnapshotFacts | null;
+    refreshWorktree: boolean;
+    isDirty: boolean;
+  }): Promise<{ additions: number; deletions: number } | null> {
+    const { target, request, context, facts, previousFacts, refreshWorktree, isDirty } = input;
+    if (!refreshWorktree) {
+      const bothGit = facts.isGit && previousFacts?.isGit === true;
+      const headChanged = !bothGit || (facts.headSha ?? null) !== (previousFacts.headSha ?? null);
+      const baseOidChanged =
+        !bothGit || (facts.comparisonBaseOid ?? null) !== (previousFacts.comparisonBaseOid ?? null);
+      const baseRefChanged = !bothGit || facts.resolvedBaseRef !== previousFacts.resolvedBaseRef;
+      if (headChanged || baseOidChanged || baseRefChanged) {
+        target.latestMergeBase = null;
+      }
+      return target.latestGit?.diffStat ?? null;
+    }
+
+    const mergeBaseUpdate: { value: KnownMergeBase | null } = { value: null };
+    let shortstatFailed = false;
+    const diffStat = await this.deps
+      .getCheckoutShortstat(
+        target.cwd,
+        {
+          ...context,
+          onMergeBaseResolved: (resolved) => {
+            mergeBaseUpdate.value = resolved;
+          },
+        },
+        {
+          force: request.force || target.latestGit !== null,
+          hasUntracked: resolveFactsHasUntracked(facts),
+          isDirty,
+        },
+      )
+      .catch(() => {
+        shortstatFailed = true;
+        return null;
+      });
+    target.latestMergeBase = shortstatFailed ? null : mergeBaseUpdate.value;
+    return diffStat;
   }
 
   private async refreshGitSnapshot(
@@ -5126,7 +5218,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const hadPreviousGit = target.latestGit !== null;
     const previousRemoteUrl = target.latestGit?.isGit ? target.latestGit.remoteUrl : null;
     const previousForgePrStatusPollKey = this.getForgePrStatusPollKey(target);
-    const previousBaseRef = target.latestFacts?.isGit ? target.latestFacts.resolvedBaseRef : null;
+    const previousFacts = target.latestFacts;
+    const previousBaseRef = previousFacts?.isGit ? previousFacts.resolvedBaseRef : null;
     const refreshWorktree = request.refreshWorktree || target.latestGit === null;
     const baseContext: CheckoutContext = {
       paseoHome: this.paseoHome,
@@ -5146,6 +5239,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const context: CheckoutContext = { ...baseContext, facts };
     const checkoutStatus = await this.deps.getCheckoutStatus(cwd, context);
     if (!checkoutStatus.isGit) {
+      target.latestMergeBase = null;
       target.latestGit = buildNotGitSnapshot(cwd).git;
       const loadedAtMs = this.deps.now().getTime();
       target.latestGitLoadedAtMs = loadedAtMs;
@@ -5156,14 +5250,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return facts;
     }
 
-    const diffStat = refreshWorktree
-      ? await this.deps
-          .getCheckoutShortstat(cwd, context, {
-            force: request.force || target.latestGit !== null,
-            hasUntracked: resolveFactsHasUntracked(facts),
-          })
-          .catch(() => null)
-      : (target.latestGit?.diffStat ?? null);
+    const diffStat = await this.resolveGitSnapshotDiffStat({
+      target,
+      request,
+      context,
+      facts,
+      previousFacts,
+      refreshWorktree,
+      isDirty: checkoutStatus.isDirty,
+    });
 
     target.latestGit = {
       isGit: true,
@@ -5744,7 +5839,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target.fetchState.kind === "scheduled") {
       clearTimeout(target.fetchState.timer);
     }
-    const timer = setTimeout(() => {
+    const timer = this.deps.scheduleRepoFetch(() => {
       void this.runRepoFetch(target);
     }, delayMs);
     target.fetchState = { kind: "scheduled", remoteUrl, timer, consecutiveErrors };
@@ -5819,20 +5914,31 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     let result: WorkspaceGitFetchResult | null = null;
     let thrownError: unknown = null;
     const eventsBeforeFetchSnapshot: FileChange[] = [];
+    let sawPackedRefEventDuringFetch = false;
     try {
       try {
-        result = await this.deps.runGitFetch(
-          target.cwd,
-          {
-            onRefSnapshot: (phase) => {
-              const events = target.bufferedFetchMetadataEvents.splice(0);
-              if (phase === "before") {
-                eventsBeforeFetchSnapshot.push(...events);
-              }
-            },
+        const memoizedObjectsDir = target.objectsDir ?? undefined;
+        const skipRefSnapshotsWhenNoOp = target.knownRefs !== null;
+        const fetchObserver: WorkspaceGitFetchObserver = {
+          onRefSnapshot: (phase) => {
+            const events = target.bufferedFetchMetadataEvents.splice(0);
+            if (events.some((event) => this.isPackedRefStoreEvent(target, event))) {
+              sawPackedRefEventDuringFetch = true;
+            }
+            if (phase === "before") {
+              eventsBeforeFetchSnapshot.push(...events);
+            }
           },
-          createRunGitCommand("background-fetch", { priority: "background" }),
-        );
+        };
+        const fetchRunGit = createRunGitCommand("background-fetch", { priority: "background" });
+        const fetchOptions: WorkspaceGitFetchOptions = {};
+        if (memoizedObjectsDir !== undefined) {
+          fetchOptions.objectsDir = memoizedObjectsDir;
+        }
+        if (skipRefSnapshotsWhenNoOp) {
+          fetchOptions.skipRefSnapshotsWhenNoOp = true;
+        }
+        result = await this.deps.runGitFetch(target.cwd, fetchObserver, fetchRunGit, fetchOptions);
       } catch (error) {
         thrownError = error;
       }
@@ -5840,7 +5946,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         return;
       }
       const fetchError = thrownError ?? result?.error ?? null;
-      this.applyRepoFetchResult(target, result, eventsBeforeFetchSnapshot);
+      this.applyRepoFetchResult({
+        target,
+        result,
+        eventsBeforeFetchSnapshot,
+        sawPackedRefEventDuringFetch,
+      });
       this.completeInFlightRepoFetch(target, fetchError);
     } finally {
       this.finalizeInFlightRepoFetch(target);
@@ -5880,16 +5991,157 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
   }
 
-  private applyRepoFetchResult(
+  private recordRepoFetchKnownState(
     target: RepoGitTarget,
-    result: WorkspaceGitFetchResult | null,
-    eventsBeforeFetchSnapshot: FileChange[],
+    result: WorkspaceGitFetchResult & { changes: WorkspaceGitRemoteRefChange[] },
+  ): boolean {
+    const expiresAtMs = this.deps.now().getTime() + FETCH_METADATA_ECHO_TTL_MS;
+    const remoteRefShapeChanged =
+      target.knownRemoteRefs !== null &&
+      result.remoteRefs !== undefined &&
+      !remoteRefShapeExplainedByChanges(target.knownRemoteRefs, result.remoteRefs, result.changes);
+    if (result.remoteRefs) {
+      target.knownRemoteRefs = new Set(result.remoteRefs);
+    }
+    if (result.allRefs) {
+      target.knownRefs = new Map(result.allRefs);
+    }
+    if (result.objectsDir) {
+      target.objectsDir = result.objectsDir;
+    }
+    target.recentFetchRemoteRefChanges.clear();
+    for (const change of result.changes) {
+      target.recentFetchRemoteRefChanges.set(change.ref, { change, expiresAtMs });
+    }
+    return remoteRefShapeChanged;
+  }
+
+  private mergePreSnapshotPackedRefChanges(input: {
+    preSnapshotKnownRefs: Map<string, string> | null;
+    preSnapshotKnownRemoteRefs: Set<string> | null;
+    hasPreSnapshotPackedRefEvent: boolean;
+    sawPackedRefEventDuringFetch: boolean;
+    result: WorkspaceGitFetchResult & { changes: WorkspaceGitRemoteRefChange[] };
+  }): { changes: WorkspaceGitRemoteRefChange[]; preSnapshotNonRemoteChanged: boolean } {
+    const {
+      preSnapshotKnownRefs,
+      preSnapshotKnownRemoteRefs,
+      hasPreSnapshotPackedRefEvent,
+      sawPackedRefEventDuringFetch,
+      result,
+    } = input;
+    if (
+      preSnapshotKnownRefs === null ||
+      result.allRefs === undefined ||
+      !sawPackedRefEventDuringFetch
+    ) {
+      return { changes: result.changes, preSnapshotNonRemoteChanged: false };
+    }
+    const diff = diffWorkspaceGitRefs(preSnapshotKnownRefs, result.allRefs);
+    const covered = new Set(result.changes.map((change) => change.ref));
+    const reconciled = [...result.changes];
+    for (const change of diff.remoteChanges) {
+      if (covered.has(change.ref)) {
+        continue;
+      }
+      // A loose remote ref created earlier while idle is already recorded in `knownRemoteRefs`
+      // and routed; do not re-emit it as a newly added ref during fetch reconciliation.
+      if (change.kind === "added" && preSnapshotKnownRemoteRefs?.has(change.ref)) {
+        continue;
+      }
+      reconciled.push(change);
+    }
+    return {
+      changes: reconciled,
+      // Only treat baseline non-remote diffs as requiring a full refresh when a packed-ref or
+      // reftable store event arrived before the fetch `before` snapshot (e.g. a concurrent local
+      // branch commit in a reftable repo). Events between `before` and `after` come from fetch
+      // itself (such as pruning a packed ref) and must not let older loose local commits derail
+      // narrow remote routing.
+      preSnapshotNonRemoteChanged: hasPreSnapshotPackedRefEvent && diff.nonRemoteRefsChanged,
+    };
+  }
+
+  private flushPreSnapshotFetchMetadataEvents(input: {
+    target: RepoGitTarget;
+    eventsBeforeFetchSnapshot: FileChange[];
+    canReconcilePackedRefsFromFetch: boolean;
+  }): void {
+    const { target, eventsBeforeFetchSnapshot, canReconcilePackedRefsFromFetch } = input;
+    if (!canReconcilePackedRefsFromFetch) {
+      this.flushFetchMetadataEvents(target, eventsBeforeFetchSnapshot);
+      return;
+    }
+    this.invalidateMetadataReaderFromRepoEvents(target, eventsBeforeFetchSnapshot);
+    target.packedRefsLoosePruneUntilMs =
+      this.deps.now().getTime() + PACKED_REFS_LOOSE_PRUNE_WINDOW_MS;
+    const remainingPreSnapshotEvents = eventsBeforeFetchSnapshot.filter(
+      (event) =>
+        !this.isPackedRefStoreEvent(target, event) && !this.isLooseRefDeleteEvent(target, event),
+    );
+    this.flushFetchMetadataEvents(target, remainingPreSnapshotEvents);
+  }
+
+  private routeFetchRemoteChanges(
+    target: RepoGitTarget,
+    changes: readonly WorkspaceGitRemoteRefChange[],
   ): void {
-    this.flushFetchMetadataEvents(target, eventsBeforeFetchSnapshot);
+    if (changes.length === 0) {
+      return;
+    }
+    const refreshes = new Map<string, RepoMetadataWorkspaceRefresh>();
+    for (const change of changes) {
+      const routed = this.routeRemoteBranchRef(target, change.ref, refreshes, {
+        narrow: change.kind === "moved",
+        existenceChange: change.kind === "moved" ? undefined : change.kind,
+      });
+      if (!routed) {
+        const hasMovedRemoteRef = changes.some((entry) => entry.kind === "moved");
+        this.scheduleRepoMetadataRefresh(target, "repo-fetch-ref-shape", hasMovedRemoteRef);
+        return;
+      }
+    }
+    if (refreshes.size > 0) {
+      const structureAbsorbedMove = Array.from(refreshes.values()).some(
+        (refresh) => refresh.structural && refresh.movedRemoteRefs.size > 0,
+      );
+      this.scheduleRepoMetadataRefresh(target, "repo-fetch", structureAbsorbedMove, refreshes);
+    }
+  }
+
+  private applyRepoFetchResult(input: {
+    target: RepoGitTarget;
+    result: WorkspaceGitFetchResult | null;
+    eventsBeforeFetchSnapshot: FileChange[];
+    sawPackedRefEventDuringFetch?: boolean;
+  }): void {
+    const {
+      target,
+      result,
+      eventsBeforeFetchSnapshot,
+      sawPackedRefEventDuringFetch = false,
+    } = input;
+    const preSnapshotKnownRefs = target.knownRefs;
+    const preSnapshotKnownRemoteRefs = target.knownRemoteRefs;
+    const hasPreSnapshotPackedRefEvent = eventsBeforeFetchSnapshot.some((event) =>
+      this.isPackedRefStoreEvent(target, event),
+    );
+    const canReconcilePackedRefsFromFetch =
+      result !== null &&
+      result.changes !== null &&
+      result.allRefs !== undefined &&
+      preSnapshotKnownRefs !== null &&
+      hasPreSnapshotPackedRefEvent;
+    this.flushPreSnapshotFetchMetadataEvents({
+      target,
+      eventsBeforeFetchSnapshot,
+      canReconcilePackedRefsFromFetch,
+    });
     if (!result || result.changes === null) {
       target.recentFetchRemoteRefChanges.clear();
       target.knownRemoteRefs = null;
       target.knownRefs = null;
+      target.objectsDir = null;
       this.flushBufferedFetchMetadataEvents(target);
       if (result && !result.error) {
         this.logger.warn(
@@ -5906,43 +6158,30 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         "Background git fetch completed with errors after changing refs",
       );
     }
-    const expiresAtMs = this.deps.now().getTime() + FETCH_METADATA_ECHO_TTL_MS;
-    const remoteRefShapeChanged =
-      target.knownRemoteRefs !== null &&
-      result.remoteRefs !== undefined &&
-      !remoteRefShapeExplainedByChanges(target.knownRemoteRefs, result.remoteRefs, result.changes);
-    if (result.remoteRefs) {
-      target.knownRemoteRefs = new Set(result.remoteRefs);
-    }
-    if (result.allRefs) {
-      target.knownRefs = new Map(result.allRefs);
-    }
-    target.recentFetchRemoteRefChanges.clear();
-    for (const change of result.changes) {
-      target.recentFetchRemoteRefChanges.set(change.ref, { change, expiresAtMs });
-    }
+    const reconciled = this.mergePreSnapshotPackedRefChanges({
+      preSnapshotKnownRefs,
+      preSnapshotKnownRemoteRefs,
+      hasPreSnapshotPackedRefEvent,
+      sawPackedRefEventDuringFetch: sawPackedRefEventDuringFetch || hasPreSnapshotPackedRefEvent,
+      result: { ...result, changes: result.changes },
+    });
+    const remoteRefShapeChanged = this.recordRepoFetchKnownState(target, {
+      ...result,
+      changes: reconciled.changes,
+    });
     this.flushBufferedFetchMetadataEvents(target);
-    if (result.nonRemoteRefsChanged === true || remoteRefShapeChanged) {
-      this.scheduleRepoMetadataRefresh(target, "repo-fetch-ref-shape", false);
+    if (
+      reconciled.preSnapshotNonRemoteChanged ||
+      result.nonRemoteRefsChanged === true ||
+      remoteRefShapeChanged
+    ) {
+      const refreshWorktree =
+        reconciled.preSnapshotNonRemoteChanged ||
+        reconciled.changes.some((change) => change.kind === "moved");
+      this.scheduleRepoMetadataRefresh(target, "repo-fetch-ref-shape", refreshWorktree);
       return;
     }
-    if (result.changes.length === 0) {
-      return;
-    }
-    const refreshes = new Map<string, RepoMetadataWorkspaceRefresh>();
-    for (const change of result.changes) {
-      const routed = this.routeRemoteBranchRef(target, change.ref, refreshes, {
-        narrow: change.kind === "moved",
-        existenceChange: change.kind === "moved" ? undefined : change.kind,
-      });
-      if (!routed) {
-        this.scheduleRepoMetadataRefresh(target, "repo-fetch-ref-shape", false);
-        return;
-      }
-    }
-    if (refreshes.size > 0) {
-      this.scheduleRepoMetadataRefresh(target, "repo-fetch", false, refreshes);
-    }
+    this.routeFetchRemoteChanges(target, reconciled.changes);
   }
 
   private flushBufferedFetchMetadataEvents(target: RepoGitTarget): void {
