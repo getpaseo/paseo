@@ -2158,22 +2158,33 @@ test("onWorkspaceStateMayHaveChanged refreshes watched shared refs while watcher
   runGit(repo, "push", "origin", "release");
   runGit(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
 
+  const repoGitDir = realpathSync(path.join(repo, ".git"));
   const realObserver = createFileObserver({ logger: pino({ enabled: false }) });
+  let repoWatchSubscribed = false;
   let holdWatcherEvents = false;
-  let suppressedEventCount = 0;
+  let suppressedOriginHeadEvents = 0;
   const holdingObserver: FileObserver = {
-    subscribe: (directory, callback, options) =>
-      realObserver.subscribe(
+    subscribe: async (directory, callback, options) => {
+      const subscription = await realObserver.subscribe(
         directory,
         (error, events) => {
           if (holdWatcherEvents) {
-            suppressedEventCount += events.length;
+            for (const event of events) {
+              if (event.path.replaceAll("\\", "/").endsWith("/refs/remotes/origin/HEAD")) {
+                suppressedOriginHeadEvents += 1;
+              }
+            }
             return;
           }
           callback(error, events);
         },
         options,
-      ),
+      );
+      if (realpathSync(directory) === repoGitDir) {
+        repoWatchSubscribed = true;
+      }
+      return subscription;
+    },
     getDiagnostics: () => realObserver.getDiagnostics(),
     close: () => realObserver.close(),
   };
@@ -2196,6 +2207,7 @@ test("onWorkspaceStateMayHaveChanged refreshes watched shared refs while watcher
   startGitCommandMetrics();
   const initial = await service.getSnapshot(repo, { includeForge: false });
   expect(initial.git.baseRef).toBe("main");
+  await expect.poll(() => repoWatchSubscribed, { timeout: 10_000 }).toBe(true);
   await waitForGitCommandMetricsIdle({ quietMs: 300, timeoutMs: 10_000 });
   stopGitCommandMetrics();
 
@@ -2211,6 +2223,6 @@ test("onWorkspaceStateMayHaveChanged refreshes watched shared refs while watcher
     .toContain("release");
   const after = await service.getSnapshot(repo, { includeForge: false });
   expect(after.git.baseRef).toBe("release");
-  // Prove the real watcher did observe the ref edit and our wrapper suppressed it.
-  await expect.poll(() => suppressedEventCount, { timeout: 5_000 }).toBeGreaterThan(0);
+  // Prove the real `.git` watcher observed `refs/remotes/origin/HEAD` and our wrapper suppressed it.
+  await expect.poll(() => suppressedOriginHeadEvents, { timeout: 5_000 }).toBeGreaterThan(0);
 }, 30_000);

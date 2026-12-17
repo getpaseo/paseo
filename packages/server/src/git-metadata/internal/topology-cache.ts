@@ -73,12 +73,13 @@ function formatOwnerStamp(stats: { uid?: number; gid?: number }): string {
   return `${uid}:${gid}`;
 }
 
-async function readDotGitTopologyStamp(
-  worktreeRoot: string,
-  dotGitPath: string,
-  now: () => number,
-  racyAnchorMs?: number,
-): Promise<{ readonly stamp: string; readonly racyHashed: boolean } | null> {
+async function readDotGitTopologyStamp(input: {
+  readonly worktreeRoot: string;
+  readonly dotGitPath: string;
+  readonly now: () => number;
+  readonly racyAnchorMs?: number;
+}): Promise<{ readonly stamp: string; readonly racyHashed: boolean } | null> {
+  const { worktreeRoot, dotGitPath, now, racyAnchorMs } = input;
   const [linkSig, targetStat, rootStat] = await Promise.all([
     readDotGitLinkSignature(dotGitPath),
     stat(dotGitPath).catch(() => null),
@@ -346,13 +347,16 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
     entries.set(key, entry);
   };
 
-  const computeTopologyStamp = async (
-    normalizedCwd: string,
-    dirs: ValidatedGitDirs,
-    racyAnchorMs?: number,
-  ): Promise<TopologyStamp | null> => {
+  const computeTopologyStamp = async (input: {
+    readonly normalizedCwd: string;
+    readonly dirs: ValidatedGitDirs;
+    readonly racyAnchorMs?: number;
+  }): Promise<TopologyStamp | null> => {
+    const { normalizedCwd, dirs, racyAnchorMs } = input;
     const stampedAtMs = options.now();
-    const globalResult = await options.globalConfigSigner.readGlobalAndSystemStamp(racyAnchorMs);
+    const globalResult = await options.globalConfigSigner.readGlobalAndSystemStamp({
+      racyAnchorMs,
+    });
     if (globalResult === null) {
       return null;
     }
@@ -366,7 +370,12 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
       worktreeConfigStamp,
       interveningStamp,
     ] = await Promise.all([
-      readDotGitTopologyStamp(dirs.worktreeRoot, dotGitPath, options.now, racyAnchorMs),
+      readDotGitTopologyStamp({
+        worktreeRoot: dirs.worktreeRoot,
+        dotGitPath,
+        now: options.now,
+        racyAnchorMs,
+      }),
       readGitDirPresenceStamp(dirs.gitDir),
       stampFile(join(dirs.gitDir, "commondir"), { now: options.now, racyAnchorMs }),
       stampFile(join(dirs.commonDir, "config"), { now: options.now, racyAnchorMs }),
@@ -424,11 +433,11 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
       if (!effectiveCanCache || !preDirs) {
         return null;
       }
-      const result = await computeTopologyStamp(
+      const result = await computeTopologyStamp({
         normalizedCwd,
-        preDirs,
-        getRacyAnchorMs(beforeStampResult),
-      );
+        dirs: preDirs,
+        racyAnchorMs: getRacyAnchorMs(beforeStampResult),
+      });
       if (beforeStampResult === null) {
         beforeStampResult = result;
       }
@@ -464,7 +473,7 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
         areEquivalentPaths(preDirs.gitDir, dirs.gitDir);
       let finalStamp: TopologyStamp | null = sameDirs ? beforeStampResult : null;
       if (!sameDirs) {
-        finalStamp = await computeTopologyStamp(normalizedCwd, dirs);
+        finalStamp = await computeTopologyStamp({ normalizedCwd, dirs });
       }
       if (finalStamp !== null && invalidationGeneration === generationBefore) {
         touchEntry(normalizedCwd, {
@@ -484,13 +493,13 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
     normalizedCwd: string,
     cached: CachedTopologyEntry,
   ): Promise<ValidatedGitDirs | null> => {
-    const current = await computeTopologyStamp(normalizedCwd, cached.dirs);
+    const current = await computeTopologyStamp({ normalizedCwd, dirs: cached.dirs });
     if (current !== null) {
       const match = await matchOrUpgradeAnchoredStamp({
         cached,
         current,
         restampAtAnchor: (racyAnchorMs) =>
-          computeTopologyStamp(normalizedCwd, cached.dirs, racyAnchorMs),
+          computeTopologyStamp({ normalizedCwd, dirs: cached.dirs, racyAnchorMs }),
       });
       if (match.matched) {
         touchEntry(normalizedCwd, { ...cached, ...match.stamp });

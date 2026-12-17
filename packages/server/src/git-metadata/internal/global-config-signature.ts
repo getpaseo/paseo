@@ -40,8 +40,14 @@ export interface StampConfigTreesOptions {
   readonly racyAnchorMs?: number;
 }
 
+export interface ReadGlobalAndSystemStampOptions {
+  readonly racyAnchorMs?: number;
+}
+
 export interface GlobalConfigSigner {
-  readGlobalAndSystemStamp(racyAnchorMs?: number): Promise<GlobalAndSystemStampResult | null>;
+  readGlobalAndSystemStamp(
+    options?: ReadGlobalAndSystemStampOptions,
+  ): Promise<GlobalAndSystemStampResult | null>;
   stampConfigTrees(input: StampConfigTreesOptions): Promise<StampedConfigTreeResult | null>;
   recordDiscoveredSystemConfigFiles(input: {
     readonly originFiles: readonly string[];
@@ -287,8 +293,9 @@ export function createGlobalConfigSigner(options: GlobalConfigSignerOptions): Gl
   };
 
   const readGlobalAndSystemStamp = async (
-    racyAnchorMs?: number,
+    stampOptions?: ReadGlobalAndSystemStampOptions,
   ): Promise<GlobalAndSystemStampResult | null> => {
+    const racyAnchorMs = stampOptions?.racyAnchorMs;
     const env = options.getEnv();
     if (hasUnsignableGitConfigEnv(env)) {
       return null;

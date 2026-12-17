@@ -295,7 +295,7 @@ export function createConfigSigner(options: ConfigSignerOptions): ConfigSigner {
     ): Promise<ConfigSignatureResult | null> {
       const stampedAtMs = now();
       const racyAnchorMs = computeOptions.racyAnchorMs;
-      const globalResult = await globalConfigSigner.readGlobalAndSystemStamp(racyAnchorMs);
+      const globalResult = await globalConfigSigner.readGlobalAndSystemStamp({ racyAnchorMs });
       if (globalResult === null) {
         return null;
       }
