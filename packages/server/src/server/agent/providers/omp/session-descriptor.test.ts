@@ -95,6 +95,7 @@ describe("OMP session descriptor", () => {
       }),
     ]);
     await expect(readOmpImportSessionConfig(sessionFile)).resolves.toEqual({
+      title: "Deploy Paseo and verify",
       model: "openai-codex/gpt-5.1",
     });
   });
@@ -406,9 +407,11 @@ test("workspace filtering preserves large-session metadata and malformed-file ha
       lastActivityAt: new Date("2026-06-09T00:00:00Z"),
     });
     expect(await readOmpImportSessionConfig(olderActivity)).toEqual({
+      title: "latest title",
       model: "test/latest",
       thinkingOptionId: "high",
     });
+    expect(await readOmpImportSessionConfig(latestActivity)).toEqual({});
     expect(await readOmpImportSessionConfig(path.join(root, "missing.jsonl"))).toEqual({});
     expect(
       await listOmpImportableSessions({ sessionDir: path.join(root, "missing"), cwd }),
