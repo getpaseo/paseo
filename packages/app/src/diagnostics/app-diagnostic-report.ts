@@ -1,3 +1,4 @@
+import { RELAY_ROUTE_ID_PATTERN } from "@getpaseo/protocol/connection-offer";
 import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import type { HostRuntimeSnapshot } from "@/runtime/host-runtime";
 import type { HostConnection, HostProfile } from "@/types/host-connection";
@@ -107,6 +108,11 @@ export function describeConnectionKind(type: HostConnection["type"] | string): s
   }
 }
 
+const RELAY_ROUTE_ID_GLOBAL_PATTERN = new RegExp(
+  `\\b${RELAY_ROUTE_ID_PATTERN.source.slice(1, -1)}\\b`,
+  "g",
+);
+
 export function redactAppDiagnosticReport(report: string, hosts: HostProfile[]): string {
   let redacted = report;
   for (const value of collectSensitiveHostValues(hosts)) {
@@ -114,14 +120,14 @@ export function redactAppDiagnosticReport(report: string, hosts: HostProfile[]):
   }
   return redacted
     .replace(/paseo:\/\/\S+/gi, "paseo://[redacted]")
-    .replace(/\brt-[a-z2-7]{52}\b/g, "rt-[redacted]")
+    .replace(RELAY_ROUTE_ID_GLOBAL_PATTERN, "rt-[redacted]")
     .replace(/\b(?:preimage|grant)\.v1\.[^\s"']+/gi, "[redacted]")
     .replace(
       /([?&](?:password|token|secret|key|publicKey|daemonPublicKeyB64|route|routeId|routeSecret)=)[^&\s"']+/gi,
       "$1[redacted]",
     )
     .replace(
-      /((?:password|token|secret|authorization|api[_-]?key|daemonPublicKeyB64|relayKey|route|routeId|routeSecret|secretB64Url)\s*[:=]\s*)("[^"]+"|'[^']+'|[^\s,}]+)/gi,
+      /((?:password|token|secret|authorization|api[_-]?key|daemonPublicKeyB64|relayKey|routeId|routeSecret|secretB64Url)\s*[:=]\s*)("[^"]+"|'[^']+'|[^\s,}]+)/gi,
       "$1[redacted]",
     );
 }

@@ -179,6 +179,8 @@ describe("app diagnostics report", () => {
         "password=tcp-password",
         "paseo://pairing-secret",
         `route=${otherRouteId}`,
+        `route: directTcp`,
+        `routeId: ${otherRouteId}`,
         `routeSecret=super-secret-value`,
         `Authorization: Bearer preimage.v1.${"A".repeat(43)}`,
       ].join("\n"),
@@ -194,6 +196,7 @@ describe("app diagnostics report", () => {
     expect(redacted).not.toContain("pairing-secret");
     expect(redacted).not.toContain(routeId);
     expect(redacted).not.toContain(otherRouteId);
+    expect(redacted).toContain("route: directTcp");
     expect(redacted).not.toContain("super-secret-value");
     expect(redacted).not.toContain(`preimage.v1.${"A".repeat(43)}`);
   });

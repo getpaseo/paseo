@@ -1,9 +1,11 @@
 import { z } from "zod";
 import { RELAY_ROUTE_ID_PATTERN } from "./connection-offer-wire.js";
 export {
+  buildConnectionOffer,
   decodeOfferFragmentPayload,
   encodeConnectionOffer,
   isRelayPreimageRouteId,
+  isReservedRelayRouteId,
   parseConnectionOffer,
   parseConnectionOfferFromUrl,
   RELAY_ROUTE_ID_PATTERN,

@@ -5895,6 +5895,145 @@ describe("HostRuntimeStore", () => {
       store.syncHosts([]);
     });
 
+    it("upgrades saved v2 relay connection to v3 routeId via calm changedConnection while preserving password and security pin", async () => {
+      const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+      const savedV2Relay: HostConnection = {
+        id: "relay:wss:relay.paseo.sh:443",
+        type: "relay",
+        relayEndpoint: "relay.paseo.sh:443",
+        useTls: true,
+        daemonPublicKeyB64: "pk_saved_key",
+        minimumSecurityMode: "protected",
+      };
+      const storage = createMemoryHostRuntimeStorage({
+        "@paseo:daemon-registry": JSON.stringify([
+          makeHost({
+            serverId: "srv_offer",
+            label: "MacBook Pro",
+            password: "saved-secret",
+            connections: [savedV2Relay],
+            preferredConnectionId: savedV2Relay.id,
+          }),
+        ]),
+        "@paseo:e2e": "1",
+      });
+      const dialedConnections: HostConnection[] = [];
+      const store = new HostRuntimeStore({
+        storage,
+        deps: {
+          createClient: ({ connection }) => {
+            dialedConnections.push(connection);
+            return new FakeDaemonClient() as unknown as DaemonClient;
+          },
+          connectToDaemon: async ({ host, connection }) => {
+            dialedConnections.push(connection);
+            return {
+              client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+              serverId: host.serverId,
+              hostname: "MacBook Pro",
+            };
+          },
+          getClientId: async () => "cid_pairing",
+          readInitialConnectionHint: () => null,
+        },
+      });
+      const requests = answerHostConfirmations(store, true);
+
+      const v3OfferUrl = encodeOfferUrl({
+        v: 3,
+        serverId: "srv_offer",
+        daemonPublicKeyB64: "pk_saved_key",
+        relay: { endpoint: "relay.paseo.sh:443", useTls: true, routeId },
+      });
+
+      await expect(store.beginLinkPairing().submit(v3OfferUrl)).resolves.toMatchObject({
+        status: "connected",
+        serverId: "srv_offer",
+      });
+      await waitForHostOnline(store, "srv_offer");
+
+      expect(requests).toMatchObject([{ kind: "changedConnection" }]);
+      const host = store.getHosts()[0];
+      expect(host?.password).toBe("saved-secret");
+      expect(host?.connections).toEqual([{ ...savedV2Relay, routeId }]);
+      expect(dialedConnections).toContainEqual({ ...savedV2Relay, routeId });
+      store.syncHosts([]);
+    });
+
+    it("handles saved v3 relay connection receiving a v2 offer via calm changedConnection, clearing routeId and preserving password and security pin", async () => {
+      const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+      const savedV3Relay: HostConnection = {
+        id: "relay:wss:relay.paseo.sh:443",
+        type: "relay",
+        relayEndpoint: "relay.paseo.sh:443",
+        useTls: true,
+        daemonPublicKeyB64: "pk_saved_key",
+        routeId,
+        minimumSecurityMode: "protected",
+      };
+      const storage = createMemoryHostRuntimeStorage({
+        "@paseo:daemon-registry": JSON.stringify([
+          makeHost({
+            serverId: "srv_offer",
+            label: "MacBook Pro",
+            password: "saved-secret",
+            connections: [savedV3Relay],
+            preferredConnectionId: savedV3Relay.id,
+          }),
+        ]),
+        "@paseo:e2e": "1",
+      });
+      const dialedConnections: HostConnection[] = [];
+      const store = new HostRuntimeStore({
+        storage,
+        deps: {
+          createClient: ({ connection }) => {
+            dialedConnections.push(connection);
+            return new FakeDaemonClient() as unknown as DaemonClient;
+          },
+          connectToDaemon: async ({ host, connection }) => {
+            dialedConnections.push(connection);
+            return {
+              client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+              serverId: host.serverId,
+              hostname: "MacBook Pro",
+            };
+          },
+          getClientId: async () => "cid_pairing",
+          readInitialConnectionHint: () => null,
+        },
+      });
+      const requests = answerHostConfirmations(store, true);
+
+      const v2OfferUrl = encodeOfferUrl({
+        v: 2,
+        serverId: "srv_offer",
+        daemonPublicKeyB64: "pk_saved_key",
+        relay: { endpoint: "relay.paseo.sh:443", useTls: true },
+      });
+
+      await expect(store.beginLinkPairing().submit(v2OfferUrl)).resolves.toMatchObject({
+        status: "connected",
+        serverId: "srv_offer",
+      });
+      await waitForHostOnline(store, "srv_offer");
+
+      expect(requests).toMatchObject([{ kind: "changedConnection" }]);
+      const host = store.getHosts()[0];
+      expect(host?.password).toBe("saved-secret");
+      const expectedLegacy: HostConnection = {
+        id: "relay:wss:relay.paseo.sh:443",
+        type: "relay",
+        relayEndpoint: "relay.paseo.sh:443",
+        useTls: true,
+        daemonPublicKeyB64: "pk_saved_key",
+        minimumSecurityMode: "protected",
+      };
+      expect(host?.connections).toEqual([expectedLegacy]);
+      expect(dialedConnections).toContainEqual(expectedLegacy);
+      store.syncHosts([]);
+    });
+
     it("still triggers red keyChanged and wipes saved password when v3 offer has a different key", async () => {
       const routeA = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
       const routeB = "rt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

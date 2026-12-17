@@ -1,4 +1,8 @@
-import { isRelayPreimageRouteId, type ConnectionOffer } from "./connection-offer-wire.js";
+import {
+  buildConnectionOffer,
+  isRelayPreimageRouteId,
+  type ConnectionOffer,
+} from "./connection-offer-wire.js";
 
 export interface HostPortParts {
   host: string;
@@ -60,24 +64,14 @@ export function parseRelayConnectionUri(input: string): ParsedRelayConnectionUri
   }
   const routeId = readRelayRouteFromParams(url.searchParams);
   const useTls = url.searchParams.get("ssl") === "true";
-  const minimumSecurity =
-    security === "protected" ? { minimumSecurityMode: "protected" as const } : {};
-  const offer: ConnectionOffer =
-    routeId !== undefined
-      ? {
-          v: 3,
-          serverId,
-          daemonPublicKeyB64: key,
-          relay: { endpoint, useTls, routeId },
-          ...minimumSecurity,
-        }
-      : {
-          v: 2,
-          serverId,
-          daemonPublicKeyB64: key,
-          relay: { endpoint, useTls },
-          ...minimumSecurity,
-        };
+  const offer = buildConnectionOffer({
+    serverId,
+    daemonPublicKeyB64: key,
+    endpoint,
+    useTls,
+    routeId,
+    ...(security === "protected" ? { minimumSecurityMode: "protected" as const } : {}),
+  });
   return {
     offer,
     ...(password ? { password } : {}),

@@ -1,4 +1,8 @@
-import { RELAY_ROUTE_ID_PATTERN, type ConnectionOffer } from "@getpaseo/protocol/connection-offer";
+import {
+  buildConnectionOffer,
+  RELAY_ROUTE_ID_PATTERN,
+  type ConnectionOffer,
+} from "@getpaseo/protocol/connection-offer";
 import {
   normalizeHostPort,
   normalizeLoopbackToLocalhost,
@@ -499,35 +503,15 @@ export function hostConnectionUri(connection: HostConnection, serverId: string):
       return serializeSshTransportUri(connection);
     case "relay": {
       if (!serverId || !connection.daemonPublicKeyB64) return null;
-      const useTls =
-        connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint);
       return serializeRelayConnectionUri({
-        offer: connection.routeId
-          ? {
-              v: 3,
-              serverId,
-              daemonPublicKeyB64: connection.daemonPublicKeyB64,
-              relay: {
-                endpoint: connection.relayEndpoint,
-                useTls,
-                routeId: connection.routeId,
-              },
-              ...(connection.minimumSecurityMode
-                ? { minimumSecurityMode: connection.minimumSecurityMode }
-                : {}),
-            }
-          : {
-              v: 2,
-              serverId,
-              daemonPublicKeyB64: connection.daemonPublicKeyB64,
-              relay: {
-                endpoint: connection.relayEndpoint,
-                useTls,
-              },
-              ...(connection.minimumSecurityMode
-                ? { minimumSecurityMode: connection.minimumSecurityMode }
-                : {}),
-            },
+        offer: buildConnectionOffer({
+          serverId,
+          daemonPublicKeyB64: connection.daemonPublicKeyB64,
+          endpoint: connection.relayEndpoint,
+          useTls: connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
+          routeId: connection.routeId,
+          minimumSecurityMode: connection.minimumSecurityMode,
+        }),
       });
     }
     case "routed":

@@ -7,6 +7,10 @@
  */
 export const RELAY_ROUTE_ID_PATTERN = /^rt-[a-z2-7]{52}$/;
 
+export function isReservedRelayRouteId(value: string): boolean {
+  return value.startsWith("rt-");
+}
+
 export function isRelayPreimageRouteId(value: string): boolean {
   return RELAY_ROUTE_ID_PATTERN.test(value);
 }
@@ -71,10 +75,43 @@ function extractOfferFragmentEncoded(input: string): string | null {
   return encoded.length > 0 ? encoded : null;
 }
 
-function parseConnectionOfferRelay(
-  relay: unknown,
-  requireRouteId: boolean,
-): { endpoint: string; useTls?: boolean; routeId?: string } {
+export function buildConnectionOffer(input: {
+  serverId: string;
+  daemonPublicKeyB64: string;
+  endpoint: string;
+  useTls?: boolean;
+  routeId?: string;
+  minimumSecurityMode?: "protected";
+}): ConnectionOffer {
+  const relay = {
+    endpoint: input.endpoint,
+    ...(input.useTls !== undefined ? { useTls: input.useTls } : {}),
+  };
+  const minimumSecurity: { minimumSecurityMode?: "protected" } =
+    input.minimumSecurityMode === "protected" ? { minimumSecurityMode: "protected" } : {};
+  if (input.routeId !== undefined) {
+    return {
+      v: 3,
+      serverId: input.serverId,
+      daemonPublicKeyB64: input.daemonPublicKeyB64,
+      relay: { ...relay, routeId: input.routeId },
+      ...minimumSecurity,
+    };
+  }
+  return {
+    v: 2,
+    serverId: input.serverId,
+    daemonPublicKeyB64: input.daemonPublicKeyB64,
+    relay,
+    ...minimumSecurity,
+  };
+}
+
+function parseBaseConnectionOfferRelay(relay: unknown): {
+  record: Record<string, unknown>;
+  endpoint: string;
+  useTls?: boolean;
+} {
   if (!relay || typeof relay !== "object" || Array.isArray(relay)) {
     throw new Error("Invalid connection offer relay");
   }
@@ -85,17 +122,11 @@ function parseConnectionOfferRelay(
   if (relayRecord.useTls !== undefined && typeof relayRecord.useTls !== "boolean") {
     throw new Error("Invalid connection offer relay useTls");
   }
-  const base = {
+  return {
+    record: relayRecord,
     endpoint: relayRecord.endpoint,
     ...(relayRecord.useTls !== undefined ? { useTls: relayRecord.useTls } : {}),
   };
-  if (!requireRouteId) {
-    return base;
-  }
-  if (typeof relayRecord.routeId !== "string" || !isRelayPreimageRouteId(relayRecord.routeId)) {
-    throw new Error("Invalid connection offer relay routeId");
-  }
-  return { ...base, routeId: relayRecord.routeId };
 }
 
 export function parseConnectionOffer(payload: unknown): ConnectionOffer {
@@ -115,27 +146,24 @@ export function parseConnectionOffer(payload: unknown): ConnectionOffer {
   if (record.minimumSecurityMode !== undefined && record.minimumSecurityMode !== "protected") {
     throw new Error("Invalid connection offer minimumSecurityMode");
   }
-  const minimumSecurity: { minimumSecurityMode?: "protected" } =
-    record.minimumSecurityMode === "protected" ? { minimumSecurityMode: "protected" } : {};
-  const relay = parseConnectionOfferRelay(record.relay, record.v === 3);
-
+  const minimumSecurityMode = record.minimumSecurityMode === "protected" ? "protected" : undefined;
+  const relay = parseBaseConnectionOfferRelay(record.relay);
+  let routeId: string | undefined;
   if (record.v === 3) {
-    return {
-      v: 3,
-      serverId: record.serverId,
-      daemonPublicKeyB64: record.daemonPublicKeyB64,
-      relay: relay as ConnectionOfferV3["relay"],
-      ...minimumSecurity,
-    };
+    if (typeof relay.record.routeId !== "string" || !isRelayPreimageRouteId(relay.record.routeId)) {
+      throw new Error("Invalid connection offer relay routeId");
+    }
+    routeId = relay.record.routeId;
   }
 
-  return {
-    v: 2,
+  return buildConnectionOffer({
     serverId: record.serverId,
     daemonPublicKeyB64: record.daemonPublicKeyB64,
-    relay,
-    ...minimumSecurity,
-  };
+    endpoint: relay.endpoint,
+    useTls: relay.useTls,
+    routeId,
+    minimumSecurityMode,
+  });
 }
 
 export function encodeConnectionOffer(offer: ConnectionOffer): string {

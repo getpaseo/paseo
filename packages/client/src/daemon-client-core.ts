@@ -196,6 +196,7 @@ import type {
   MutableDaemonConfig,
   MutableDaemonConfigPatch,
 } from "@getpaseo/protocol/messages";
+import { isReservedRelayRouteId } from "@getpaseo/protocol/connection-offer-wire";
 import { isRelayClientWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
 import {
   asUint8Array,
@@ -637,18 +638,6 @@ export interface PluginClientBundleStore {
   load(): Promise<PluginClientBundle[]>;
   replace(bundles: PluginClientBundle[]): Promise<void>;
 }
-function resolveLogServerId(url: string): string | null {
-  let parsedUrl: URL | null = null;
-  try {
-    parsedUrl = new URL(url);
-  } catch {
-    return null;
-  }
-  const rawServerId = normalizeClientId(parsedUrl.searchParams.get("serverId"));
-  const serverId = rawServerId && rawServerId.startsWith("rt-") ? null : rawServerId;
-  return serverId ?? (parsedUrl.host || null);
-}
-
 /** Endpoint security negotiated on a relay connection. See docs/relay-endpoint-security.md. */
 export type RelaySecurityMode = "legacy" | "protected";
 
@@ -1646,6 +1635,18 @@ function hashForLog(value: string): string {
     hash = (hash * 31 + value.charCodeAt(index)) | 0;
   }
   return `h_${Math.abs(hash).toString(16)}`;
+}
+
+function resolveLogServerId(url: string): string | null {
+  let parsedUrl: URL | null = null;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    return null;
+  }
+  const rawServerId = normalizeClientId(parsedUrl.searchParams.get("serverId"));
+  const serverId = rawServerId && isReservedRelayRouteId(rawServerId) ? null : rawServerId;
+  return serverId ?? (parsedUrl.host || null);
 }
 
 function toReasonCode(reason: string | null | undefined): string | null {
