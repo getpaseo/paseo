@@ -299,6 +299,7 @@ function formatOutOfBandStatusMessage(text: string): string {
 const CODEX_APP_SERVER_CAPABILITIES: AgentCapabilityFlags = {
   supportsStreaming: true,
   supportsSessionPersistence: true,
+  supportsSessionFilePath: true,
   supportsSessionListing: true,
   supportsDynamicModes: false,
   supportsMcpServers: true,
@@ -9262,6 +9263,22 @@ export class CodexAppServerAgentClient implements AgentClient {
     } finally {
       context?.signal.removeEventListener("abort", handleAbort);
       await dispose();
+    }
+  }
+
+  async resolveSessionFile(handle: AgentPersistenceHandle): Promise<string | null> {
+    const client = await this.startAppServer();
+    try {
+      const result = toObjectRecord(
+        await client.request("thread/read", {
+          threadId: handle.nativeHandle ?? handle.sessionId,
+          includeTurns: false,
+        }),
+      );
+      const file = toObjectRecord(result?.thread)?.path;
+      return typeof file === "string" ? file : null;
+    } finally {
+      await client.dispose();
     }
   }
 

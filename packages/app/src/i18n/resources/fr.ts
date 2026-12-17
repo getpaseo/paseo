@@ -786,6 +786,7 @@ export const fr: TranslationResources = {
       },
       menu: {
         openFor: "Ouvrir le menu de {{label}}",
+        copySessionFile: "Copier le chemin du fichier de session",
         copyResumeCommand: "Copier la commande de reprise",
         copyAgentId: "Copier l’ID de l’agent",
         copyTerminalId: "Copier l’ID du terminal",
@@ -835,6 +836,8 @@ export const fr: TranslationResources = {
         copyFailed: "Impossible de copier",
         agentIdCopiedLabel: "ID de l’agent",
         terminalIdCopiedLabel: "ID du terminal",
+        sessionFileCopiedLabel: "chemin du fichier de session",
+        sessionFileUnavailable: "Aucun fichier de session disponible sur cet hôte.",
         resumeCommandCopiedLabel: "Commande de reprise",
         resumeIdUnavailable: "ID de reprise indisponible",
         resumeCommandUnavailable: "Commande de reprise indisponible",

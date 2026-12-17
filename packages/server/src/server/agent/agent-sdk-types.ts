@@ -1027,6 +1027,12 @@ export type AgentClientAvailability =
   | { status: "error"; message: string };
 
 export interface AgentClient {
+  /** Absolute transcript path on the host, resolved only on explicit user request. */
+  resolveSessionFile?(
+    handle: AgentPersistenceHandle,
+    cwd: string,
+  ): Promise<string | null> | string | null;
+
   /** Internal identity of a native session store shared across provider profiles. */
   nativeSessionStoreKey?(): string;
 

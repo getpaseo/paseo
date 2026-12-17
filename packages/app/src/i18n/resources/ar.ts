@@ -788,6 +788,7 @@ export const ar: TranslationResources = {
       },
       menu: {
         openFor: "فتح القائمة لـ{{label}}",
+        copySessionFile: "نسخ مسار ملف الجلسة",
         copyResumeCommand: "نسخ أمر السيرة الذاتية",
         copyAgentId: "نسخ معرف الوكيل",
         copyTerminalId: "نسخ معرف المحطة",
@@ -836,6 +837,8 @@ export const ar: TranslationResources = {
         copyFailed: "فشل النسخ",
         agentIdCopiedLabel: "AgentID",
         terminalIdCopiedLabel: "معرف المحطة",
+        sessionFileCopiedLabel: "مسار ملف الجلسة",
+        sessionFileUnavailable: "لا يتوفر ملف جلسة على هذا المضيف.",
         resumeCommandCopiedLabel: "أمر الاستئناف",
         resumeIdUnavailable: "السيرة الذاتية ID غير متوفرة",
         resumeCommandUnavailable: "أمر الاستئناف غير متوفر",

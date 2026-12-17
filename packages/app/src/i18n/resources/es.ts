@@ -785,6 +785,7 @@ export const es: TranslationResources = {
       },
       menu: {
         openFor: "Menú abierto para{{label}}",
+        copySessionFile: "Copiar ruta del archivo de sesión",
         copyResumeCommand: "Copiar comando de reanudación",
         copyAgentId: "Copiar ID del agente",
         copyTerminalId: "Copiar ID del terminal",
@@ -834,6 +835,8 @@ export const es: TranslationResources = {
         copyFailed: "Copia fallida",
         agentIdCopiedLabel: "AgentID",
         terminalIdCopiedLabel: "ID del terminal",
+        sessionFileCopiedLabel: "ruta del archivo de sesión",
+        sessionFileUnavailable: "No hay ningún archivo de sesión disponible en este host.",
         resumeCommandCopiedLabel: "reanudar el comando",
         resumeIdUnavailable: "ReanudarIDno disponible",
         resumeCommandUnavailable: "Comando de reanudación no disponible",

@@ -779,6 +779,7 @@ export const en = {
       },
       menu: {
         openFor: "Open menu for {{label}}",
+        copySessionFile: "Copy session file path",
         copyResumeCommand: "Copy resume command",
         copyAgentId: "Copy agent id",
         copyTerminalId: "Copy terminal id",
@@ -827,6 +828,8 @@ export const en = {
         copyFailed: "Copy failed",
         agentIdCopiedLabel: "Agent ID",
         terminalIdCopiedLabel: "Terminal ID",
+        sessionFileCopiedLabel: "session file path",
+        sessionFileUnavailable: "No session file is available on this host.",
         resumeCommandCopiedLabel: "resume command",
         resumeIdUnavailable: "Resume ID not available",
         resumeCommandUnavailable: "Resume command not available",

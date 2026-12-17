@@ -109,6 +109,7 @@ import { useSettings } from "@/hooks/use-settings";
 import { type ActionDeclined, type ActionInvocation, useActionHandler } from "@/actions";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { normalizeWorkspaceTabTarget, workspaceTabTargetsEqual } from "@/workspace-tabs/identity";
+import { useCopySessionFile } from "./use-copy-session-file";
 import { useVisibleAgentIds } from "./visible-agent-ids";
 import {
   getHostRuntimeStore,
@@ -2123,6 +2124,7 @@ function WorkspaceScreenContent({
     [commands, focusedPaneTabState.pane?.id, isMobile, workspaceKey, pullRequestOpenLocation],
   );
 
+  const copySessionFile = useCopySessionFile(normalizedServerId, activeTab?.descriptor.target);
   const handleWorkspaceCurrentTabMetadataAction = useCallback(
     (invocation: ActionInvocation): void | ActionDeclined => {
       const descriptor = activeTab?.descriptor;
@@ -2133,6 +2135,10 @@ function WorkspaceScreenContent({
         case "paseo/workspace.tab.reload-current":
           if (descriptor?.target.kind === "agent")
             void handleReloadAgent(descriptor.target.agentId);
+          return;
+        case "paseo/workspace.tab.copy-session-file":
+          if (!copySessionFile) return DECLINED;
+          void copySessionFile();
           return;
         case "paseo/workspace.tab.copy-resume-command":
           if (descriptor?.target.kind === "agent") {
@@ -2151,6 +2157,7 @@ function WorkspaceScreenContent({
       }
     },
     [
+      copySessionFile,
       activeTab,
       handleCopyAgentId,
       handleCopyResumeCommand,
@@ -2391,6 +2398,7 @@ function WorkspaceScreenContent({
     [
       "paseo/workspace.tab.rename-current",
       "paseo/workspace.tab.reload-current",
+      "paseo/workspace.tab.copy-session-file",
       "paseo/workspace.tab.copy-resume-command",
       "paseo/workspace.tab.copy-id",
     ],

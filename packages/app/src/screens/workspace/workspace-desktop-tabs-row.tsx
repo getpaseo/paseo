@@ -1,3 +1,4 @@
+import { useCopySessionFile } from "@/screens/workspace/use-copy-session-file";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import React, {
   Fragment,
@@ -1276,6 +1277,7 @@ function ResolvedWorkspaceDesktopTabsRow({
   );
   const tabMenuLabels = useMemo<WorkspaceTabMenuLabels>(
     () => ({
+      copySessionFile: t("workspace.tabs.menu.copySessionFile"),
       copyResumeCommand: t("workspace.tabs.menu.copyResumeCommand"),
       copyAgentId: t("workspace.tabs.menu.copyAgentId"),
       copyTerminalId: t("workspace.tabs.menu.copyTerminalId"),
@@ -1595,9 +1597,11 @@ function ResolvedDesktopTabChip({
 }) {
   const { t } = useTranslation();
   const presentation = item.presentation;
+  const onCopySessionFile = useCopySessionFile(serverId, item.tab.target);
   const resolvedTab = useMemo(
     () =>
       buildWorkspaceDesktopTabActions({
+        onCopySessionFile,
         tab: item.tab,
         index,
         tabCount,
@@ -1614,6 +1618,7 @@ function ResolvedDesktopTabChip({
       }),
     [
       index,
+      onCopySessionFile,
       item.tab,
       onCloseOtherTabs,
       onCloseTab,

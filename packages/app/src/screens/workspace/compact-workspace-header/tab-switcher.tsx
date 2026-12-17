@@ -1,3 +1,4 @@
+import { useCopySessionFile } from "@/screens/workspace/use-copy-session-file";
 import { workspaceTabSwitcherPopoverLayout } from "../workspace-tab-layout";
 import { memo, useCallback, useMemo, useRef, useState, type ReactElement } from "react";
 import { Keyboard, Pressable, Text, View } from "react-native";
@@ -237,6 +238,7 @@ function MobileWorkspaceTabOption({
   const { t } = useTranslation();
   const tabMenuLabels = useMemo<WorkspaceTabMenuLabels>(
     () => ({
+      copySessionFile: t("workspace.tabs.menu.copySessionFile"),
       copyResumeCommand: t("workspace.tabs.menu.copyResumeCommand"),
       copyAgentId: t("workspace.tabs.menu.copyAgentId"),
       copyTerminalId: t("workspace.tabs.menu.copyTerminalId"),
@@ -253,7 +255,9 @@ function MobileWorkspaceTabOption({
     [t],
   );
   const menuTestIDBase = `workspace-tab-menu-${tab.tabId}`;
+  const onCopySessionFile = useCopySessionFile(normalizedServerId, tab.target);
   const menuEntries = buildWorkspaceTabMenuEntries({
+    onCopySessionFile,
     surface: "mobile",
     tab,
     index: tabIndex,
