@@ -43,6 +43,8 @@ export interface MountedEditor {
   editor: () => HTMLElement;
   recorded: Recorded;
   render: (options: EditorOptions & { mountKey?: string }) => void;
+  /** Hides or shows the editor the way a retained, inactive tab does: with `display: none`. */
+  setHidden: (hidden: boolean) => void;
 }
 
 const cleanups: Array<() => void> = [];
@@ -127,6 +129,9 @@ export function mountEditor(
     },
     recorded,
     render,
+    setHidden: (hidden) => {
+      container.style.display = hidden ? "none" : "";
+    },
   };
   return mounted;
 }

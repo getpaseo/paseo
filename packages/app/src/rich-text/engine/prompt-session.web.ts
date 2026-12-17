@@ -473,6 +473,9 @@ export class PromptSession {
     const report = this.props.onRenderedLinesChange;
     const view = this.view;
     if (!report || !view) return;
+    // A hidden editor, such as one in a retained inactive tab, has no layout; keep the last count.
+    const bounds = view.dom.getBoundingClientRect();
+    if (bounds.width <= 0 || bounds.height <= 0) return;
     const first = view.dom.firstElementChild;
     const last = view.dom.lastElementChild;
     if (!first || !last) return;

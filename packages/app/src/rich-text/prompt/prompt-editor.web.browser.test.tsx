@@ -284,6 +284,20 @@ describe("PromptEditor text edges on the web", () => {
     await expect.poll(() => mounted.recorded.lines.at(-1)).toBe(2);
   });
 
+  it("keeps its line count while hidden and measures again when shown", async () => {
+    const mounted = mountEditor({ initialText: "one\ntwo\nthree" });
+    await expect.poll(() => mounted.recorded.lines.at(-1)).toBe(3);
+
+    mounted.setHidden(true);
+    act(() => mounted.handle().replaceText("one\ntwo\nthree\nfour"));
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    expect(mounted.recorded.lines.at(-1)).toBe(3);
+
+    mounted.setHidden(false);
+    await expect.poll(() => mounted.recorded.lines.at(-1)).toBe(4);
+    expect(mounted.recorded.lines).not.toContain(1);
+  });
+
   it("puts the caret after multi-line text the browser inserts", async () => {
     const mounted = mountEditor();
     await focusEditor(mounted);
