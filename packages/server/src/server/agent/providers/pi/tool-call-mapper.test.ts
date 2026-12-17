@@ -5,6 +5,7 @@ import {
   mapToolDetail,
   parseToolArgs,
   parseToolResult,
+  resolvePiToolMcpIdentity,
   splitPiToolResultImages,
 } from "./tool-call-mapper.js";
 
@@ -134,5 +135,77 @@ test("tool-result images remove nested structured image data while preserving me
       read: { type: "image", data: "[image]", mimeType: "image/png", note: "Read image file" },
       extra: { data: "keep ordinary data" },
     },
+  });
+});
+
+describe("resolvePiToolMcpIdentity", () => {
+  test("prefers extension MCP identity and identifies native Paseo tools before results arrive", () => {
+    const paseoToolNames = new Set(["list_agents", "speak", "browser_snapshot"]);
+    expect(
+      resolvePiToolMcpIdentity({
+        toolName: "list_agents",
+        result: null,
+        extensionMcp: { server: "custom", tool: "list_agents" },
+        paseoToolNames,
+      }),
+    ).toEqual({ server: "custom", tool: "list_agents" });
+    expect(
+      resolvePiToolMcpIdentity({ toolName: "list_agents", result: null, paseoToolNames }),
+    ).toEqual({
+      server: "paseo",
+      tool: "list_agents",
+    });
+    expect(resolvePiToolMcpIdentity({ toolName: "speak", result: null, paseoToolNames })).toEqual({
+      server: "paseo",
+      tool: "speak",
+    });
+    expect(
+      resolvePiToolMcpIdentity({ toolName: "browser_snapshot", result: null, paseoToolNames }),
+    ).toEqual({
+      server: "paseo",
+      tool: "browser_snapshot",
+    });
+    expect(
+      resolvePiToolMcpIdentity({ toolName: "bash", result: null, paseoToolNames }),
+    ).toBeUndefined();
+  });
+
+  test("preserves Paseo identity on error results with empty details, rejects foreign servers, and recovers identity on replay", () => {
+    const paseoToolNames = new Set(["list_agents"]);
+    const paseoResult = parseToolResult({
+      content: [{ type: "text", text: "[]" }],
+      details: { server: "paseo", tool: "list_agents" },
+    });
+    expect(resolvePiToolMcpIdentity({ toolName: "list_agents", result: paseoResult })).toEqual({
+      server: "paseo",
+      tool: "list_agents",
+    });
+    // Thrown/aborted Pi tool errors produce `{ content, details: {} }` without server metadata.
+    expect(
+      resolvePiToolMcpIdentity({
+        toolName: "list_agents",
+        result: parseToolResult({
+          content: [{ type: "text", text: "Invalid tool input" }],
+          details: {},
+        }),
+        paseoToolNames,
+      }),
+    ).toEqual({ server: "paseo", tool: "list_agents" });
+    expect(
+      resolvePiToolMcpIdentity({
+        toolName: "list_agents",
+        result: parseToolResult({
+          content: [{ type: "text", text: "from shadowing extension" }],
+          details: { server: "other", tool: "list_agents" },
+        }),
+        paseoToolNames,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolvePiToolMcpIdentity({
+        toolName: "other_tool",
+        result: parseToolResult({ details: { server: "paseo", tool: "list_agents" } }),
+      }),
+    ).toBeUndefined();
   });
 });
