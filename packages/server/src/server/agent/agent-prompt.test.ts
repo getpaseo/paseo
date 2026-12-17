@@ -15,6 +15,7 @@ import { AgentStorage } from "./agent-storage.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import type {
   AgentClient,
+  AgentMode,
   AgentRunResult,
   AgentSession,
   AgentStreamEvent,
@@ -96,7 +97,7 @@ class SlowStartAgentSession implements AgentSession {
     return { provider: this.provider, sessionId: this.id, model: null, modeId: null };
   }
 
-  async getAvailableModes() {
+  async getAvailableModes(): Promise<AgentMode[]> {
     return [];
   }
 
@@ -104,7 +105,7 @@ class SlowStartAgentSession implements AgentSession {
     return null;
   }
 
-  async setMode(): Promise<void> {}
+  async setMode(_modeId: string): Promise<void> {}
 
   getPendingPermissions() {
     return [];
@@ -286,14 +287,10 @@ test("a provider's refusal of an unlisted session mode reaches delivery as Agent
     logger,
   });
   const agentStorage = new AgentStorage(join(workdir, "agents"), logger);
+  const snapshot = await agentManager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
   try {
-    const snapshot = await agentManager.createAgent(
-      { provider: "codex", cwd: workdir },
-      undefined,
-      {
-        workspaceId: undefined,
-      },
-    );
     await expect(
       sendPreparedPromptToAgent({
         agentManager,
@@ -305,9 +302,7 @@ test("a provider's refusal of an unlisted session mode reaches delivery as Agent
       }),
     ).rejects.toBeInstanceOf(AgentModeUnavailableError);
   } finally {
-    await agentManager
-      .closeAgent((await agentManager.listAgents())[0]?.id ?? "")
-      .catch(() => undefined);
+    await agentManager.closeAgent(snapshot.id);
     rmSync(workdir, { recursive: true, force: true });
   }
 });
