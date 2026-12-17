@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmod, readFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test as base, type Page } from "../support/fixtures";
 import { connectSeedClient, seedWorkspace } from "../support/helpers/seed-client";
@@ -45,7 +45,7 @@ import {
   saveProjectEdits,
   unblockPaseoConfigWrites,
 } from "../support/helpers/project-settings";
-import { gotoAppShell } from "../support/helpers/app";
+import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { openProjectContextMenu } from "../support/helpers/sidebar";
 import { openCompactSettings } from "../support/helpers/settings";
 import { addProjectFlowInput, openAddProjectFlow } from "../support/helpers/add-project-flow";
@@ -58,6 +58,11 @@ import {
 import { getServerId } from "../support/helpers/server-id";
 import { TEST_HOST_LABEL } from "../support/helpers/daemon-registry";
 import { installLocalDesktopHost } from "../support/helpers/local-desktop-host";
+import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
+import {
+  openProjectDirectoryWithHosts,
+  openProjectsForSettingsHost,
+} from "../support/helpers/project-grouping";
 import type { OpenDesktopTargetInput } from "@/workspace/desktop-open-targets";
 
 const updatedSetup = ["npm install", "npm run build"];
@@ -336,6 +341,71 @@ test.describe("Projects settings", () => {
       }
       await client.close().catch(() => undefined);
       await repo.cleanup().catch(() => undefined);
+    }
+  });
+
+  test("reopens workspace-less Project Details with the selected host's SSH repository link", async ({
+    page,
+  }) => {
+    const repo = await createTempGitRepo("projects-settings-ssh-", {
+      originUrl: "https://gitlab.com/acme/empty-project.git",
+    });
+    const sshBin = path.join(repo.path, ".git", "fixture-bin");
+    await mkdir(sshBin);
+    // Only the selected daemon knows this alias. The fixture never connects over SSH.
+    await writeFile(
+      path.join(sshBin, "ssh"),
+      '#!/bin/sh\n[ "$1" = -G ] && [ "$2" = github-work ] || exit 1\necho \'hostname github.com\'\n',
+      { mode: 0o755 },
+    );
+    const host = await startIsolatedHostDaemon("project-details-ssh-host", {
+      environment: {
+        NODE_ENV: "development",
+        PATH: [sshBin, process.env.PATH].filter(Boolean).join(path.delimiter),
+      },
+    });
+    const client = await connectSeedClient({ port: host.port });
+    try {
+      const { project, error } = await client.addProject(repo.path);
+      if (!project) throw new Error(error ?? "Expected a project on the selected host");
+      expect(
+        (await client.fetchWorkspaces({ filter: { projectId: project.projectId } })).entries,
+      ).toEqual([]);
+
+      const hostLabel = "Work Git Host";
+      await openProjectDirectoryWithHosts(page, {
+        hosts: [{ serverId: host.serverId, label: hostLabel, port: host.port }],
+      });
+      await openSettings(page);
+      await page.getByRole("button", { name: "Projects", exact: true }).click();
+      await openProjectsForSettingsHost(page, {
+        serverId: host.serverId,
+        projectName: project.projectDisplayName,
+      });
+      const settingsUrl = page.url();
+      const details = page.getByTestId("project-details-section");
+      await expect(details.getByText(hostLabel, { exact: true })).toBeVisible();
+      await expect(details.getByRole("link", { name: "Repository" })).toBeVisible();
+      await expect(details.getByText("https://gitlab.com/acme/empty-project")).toBeVisible();
+
+      await page.getByRole("button", { name: "Back to projects", exact: true }).click();
+      await expect(page).toHaveURL(buildProjectsSettingsRoute(host.serverId));
+      execFileSync(
+        "git",
+        ["remote", "set-url", "origin", "git@github-work:acme/moved-project.git"],
+        {
+          cwd: repo.path,
+        },
+      );
+      await openProjectSettings(page, project.projectDisplayName);
+      await expect(page).toHaveURL(settingsUrl);
+      await expect(details).toHaveCount(1);
+      await expect(details.getByText("https://github.com/acme/moved-project")).toBeVisible();
+      await expect(details.getByRole("link", { name: "Repository" })).toBeVisible();
+    } finally {
+      await client.close().catch(() => undefined);
+      await host.close();
+      await repo.cleanup();
     }
   });
 

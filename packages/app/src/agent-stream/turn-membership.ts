@@ -2,12 +2,26 @@ import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol
 import type { StreamItem } from "@/types/stream";
 
 /**
- * Canonical turn IDs take precedence. Timelines without them retain the legacy
- * trigger boundary rule; missing IDs cannot reconstruct historical batching.
+ * Runtime turn membership shared with daemon pagination and turnMetrics stamping.
+ * Canonical turn IDs take precedence over trigger-shaped rows steered into that run.
+ */
+export function continuesRuntimeTurn(
+  previous: StreamItem | null,
+  next: StreamItem | null,
+): boolean {
+  if (!previous || !next) return false;
+  return continuesTimelineTurn(previous.turnId, next.turnId, isTurnTrigger(next));
+}
+
+/**
+ * Visual turn membership: every user prompt starts a new visual turn even when
+ * steered into the same provider runtime turn. Non-user / autonomous turns still
+ * split on runtime turn IDs (or trigger fallback when IDs are absent).
  */
 export function continuesTurn(previous: StreamItem | null, next: StreamItem | null): boolean {
   if (!previous || !next) return false;
-  return continuesTimelineTurn(previous.turnId, next.turnId, isTurnTrigger(next));
+  if (next.kind === "user_message") return false;
+  return continuesRuntimeTurn(previous, next);
 }
 
 /**

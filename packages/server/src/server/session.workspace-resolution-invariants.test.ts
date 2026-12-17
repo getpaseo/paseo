@@ -113,6 +113,7 @@ function createHarness(input: {
     agentManager: createStub<SessionOptions["agentManager"]>({
       subscribe: () => () => {},
       listAgents: () => [],
+      listProviderSubagentActivity: async () => [],
       getAgent: () => null,
       archiveAgent: async () => ({ archivedAt: new Date().toISOString() }),
       archiveSnapshot: async () => ({}),
@@ -183,7 +184,7 @@ function createHarness(input: {
         workspaces.delete(id);
       },
     }),
-    filesystem: { isDirectory: async () => true },
+    filesystem: { isDirectory: async () => true, ensureDirectory: async () => {} },
     scheduleService: createStub<SessionOptions["scheduleService"]>({}),
     checkoutDiffManager: createStub<SessionOptions["checkoutDiffManager"]>({
       subscribe: async () => ({
