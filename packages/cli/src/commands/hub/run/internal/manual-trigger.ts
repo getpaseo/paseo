@@ -3,20 +3,21 @@ import { z } from "zod";
 import type { HubTrigger } from "../../hub-client/index.js";
 
 const inputValueSchema = z.union([z.string(), z.number(), z.boolean(), z.null()]);
-type RawInputValue = z.infer<typeof inputValueSchema>;
-type NonNullInputValue = Exclude<RawInputValue, null>;
+const sendableChoiceSchema = z.union([z.string(), z.number(), z.boolean()]);
 
-const inputsSchema = z
-  .record(
-    z.string(),
-    z.object({
-      type: z.enum(["string", "number", "boolean"]),
-      required: z.boolean().optional(),
-      default: inputValueSchema.optional(),
-      choices: z.array(inputValueSchema).optional(),
-    }),
-  )
-  .optional();
+const rawInputSchema = z.object({
+  type: z.enum(["string", "number", "boolean"]),
+  required: z.boolean().optional(),
+  default: inputValueSchema.optional(),
+  choices: z.array(inputValueSchema).optional(),
+});
+
+const declaredInputSchema = rawInputSchema.extend({
+  name: z.string(),
+  choices: z.array(sendableChoiceSchema).optional(),
+});
+
+const inputsSchema = z.record(z.string(), rawInputSchema).optional();
 
 // Shared by `single_run`, `workflow_v2`, and forward-compatible trigger documents.
 const workflowDocumentSchema = z.object({
@@ -31,13 +32,7 @@ const legacyMultistepSchema = z.object({
   }),
 });
 
-export interface DeclaredInput {
-  name: string;
-  type: "string" | "number" | "boolean";
-  required?: boolean;
-  default?: NonNullInputValue;
-  choices?: NonNullInputValue[];
-}
+export type DeclaredInput = z.infer<typeof declaredInputSchema>;
 
 export interface ManualTrigger {
   name: string;
@@ -64,17 +59,15 @@ export function readManualTrigger(trigger: HubTrigger): ManualTrigger | null {
   }
 }
 
-function normalizeInput(
-  name: string,
-  input: NonNullable<z.infer<typeof inputsSchema>>[string],
-): DeclaredInput {
-  const choices = input.choices?.filter((choice): choice is NonNullInputValue => choice !== null);
+function normalizeInput(name: string, input: z.infer<typeof rawInputSchema>): DeclaredInput {
+  const { choices: rawChoices, ...rest } = input;
+  const choices = rawChoices?.filter(
+    (choice): choice is z.infer<typeof sendableChoiceSchema> => choice !== null,
+  );
   return {
+    ...rest,
     name,
-    type: input.type,
-    ...(input.required === undefined ? {} : { required: input.required }),
-    ...(input.default === undefined || input.default === null ? {} : { default: input.default }),
-    ...(choices === undefined || choices.length === 0 ? {} : { choices }),
+    ...(choices === undefined ? {} : { choices }),
   };
 }
 

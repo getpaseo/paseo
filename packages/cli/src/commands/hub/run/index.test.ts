@@ -731,11 +731,36 @@ on:
 inputs:
   notes:
     type: string
+    required: true
     default: null
   env:
     type: string
     required: true
     choices: [staging, null]
+initial: run
+states:
+  run:
+    kind: agent
+    target:
+      daemon: devbox
+      cwd: /workspace/app
+    agent:
+      provider: codex
+    prompt: "Run"
+`,
+          "workflow_v2",
+        ),
+        trigger(
+          "null-only-choice-v2",
+          `version: 2
+name: null-only-choice-v2
+on:
+  manual.run: {}
+inputs:
+  only_null:
+    type: string
+    required: true
+    choices: [null]
 initial: run
 states:
   run:
@@ -760,7 +785,7 @@ states:
     await cli.run(undefined, undefined);
 
     assert.deepEqual(cli.asked, [
-      { message: "Which trigger?", options: ["nullable-v2"] },
+      { message: "Which trigger?", options: ["null-only-choice-v2", "nullable-v2"] },
       { message: "env", options: ["staging"] },
     ]);
     assert.deepEqual(
@@ -775,7 +800,27 @@ states:
     );
     assert.equal(
       error.details,
-      ['Inputs of "nullable-v2":', "  -i notes=<text>", "  -i env=<staging>  required"].join("\n"),
+      [
+        'Inputs of "nullable-v2":',
+        "  -i notes=<text>   default null",
+        "  -i env=<staging>  required",
+      ].join("\n"),
+    );
+
+    const nullOnlyError = await rejectsWith(
+      cli.run("null-only-choice-v2", undefined, { input: ["unknown=x"] }),
+      "HUB_RUN_INPUT",
+      /Trigger "null-only-choice-v2" has no input "unknown"/u,
+    );
+    assert.equal(
+      nullOnlyError.details,
+      ['Inputs of "null-only-choice-v2":', "  -i only_null=<null>  required"].join("\n"),
+    );
+
+    await rejectsWith(
+      cli.run("null-only-choice-v2", undefined),
+      "HUB_RUN_INPUT",
+      /only allows null/u,
     );
   });
 });

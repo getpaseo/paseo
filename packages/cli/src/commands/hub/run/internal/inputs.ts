@@ -77,7 +77,7 @@ export function describeInputs(trigger: ManualTrigger): string {
     return `Trigger "${trigger.name}" declares no inputs. Put free text in the prompt.`;
   }
   const rows = trigger.inputs.map((input) => ({
-    flag: `-i ${input.name}=<${input.choices?.join("|") ?? VALUE_PLACEHOLDERS[input.type]}>`,
+    flag: `-i ${input.name}=<${inputPlaceholder(input)}>`,
     note: inputNote(input),
   }));
   const width = Math.max(...rows.map(({ flag }) => flag.length));
@@ -92,6 +92,11 @@ const VALUE_PLACEHOLDERS: Record<DeclaredInput["type"], string> = {
   number: "number",
   boolean: "true|false",
 };
+
+function inputPlaceholder(input: DeclaredInput): string {
+  if (input.choices === undefined) return VALUE_PLACEHOLDERS[input.type];
+  return input.choices.length === 0 ? "null" : input.choices.join("|");
+}
 
 function inputNote(input: DeclaredInput): string {
   if (input.default !== undefined) return `default ${String(input.default)}`;
