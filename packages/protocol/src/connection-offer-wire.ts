@@ -8,7 +8,7 @@
 export const RELAY_ROUTE_ID_PATTERN = /^rt-[a-z2-7]{52}$/;
 
 export function isReservedRelayRouteId(value: string): boolean {
-  return value.startsWith("rt-");
+  return /^rt-/i.test(value);
 }
 
 export function isRelayPreimageRouteId(value: string): boolean {

@@ -15,7 +15,7 @@ export type RelayRouteAuthResult =
   | { ok: false; reason: RelayRouteAuthErrorReason };
 
 export function isReservedRelayRouteId(id: string): boolean {
-  return id.startsWith("rt-");
+  return /^rt-/i.test(id);
 }
 
 export function isPreimageRouteId(id: string): boolean {

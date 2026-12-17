@@ -51,6 +51,9 @@ describe("route-auth", () => {
 
     expect(isReservedRelayRouteId("rt-bad")).toBe(true);
     expect(isReservedRelayRouteId("rt-")).toBe(true);
+    expect(isReservedRelayRouteId("RT-bad")).toBe(true);
+    expect(isReservedRelayRouteId("Rt-bad")).toBe(true);
+    expect(isReservedRelayRouteId("rT-bad")).toBe(true);
     expect(isReservedRelayRouteId("srv_legacy123")).toBe(false);
     expect(isPreimageRouteId("srv_legacy123")).toBe(false);
   });
@@ -130,6 +133,9 @@ describe("route-auth", () => {
   it.each([
     "rt-",
     "rt-bad",
+    "RT-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq",
+    "Rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq",
+    "rT-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq",
     `rt-${"A".repeat(52)}`,
     `rt-${"a".repeat(51)}`,
     `rt-${"a".repeat(53)}`,
