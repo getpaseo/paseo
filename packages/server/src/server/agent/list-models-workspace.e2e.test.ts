@@ -1,6 +1,6 @@
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { expect, test } from "vitest";
-import { readLocalCredential } from "../local-credential.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
@@ -17,15 +17,13 @@ test("list_models uses the caller's workspace and keeps top-level discovery glob
   const daemon = await createTestPaseoDaemon({ agentClients });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   async function listModels(callerAgentId?: string) {
-    const url = new URL(`http://127.0.0.1:${daemon.port}/mcp/agents`);
+    const url = new URL(`http://127.0.0.1:${daemon.port}/_internal/mcp/agents`);
     if (callerAgentId) url.searchParams.set("callerAgentId", callerAgentId);
     const mcp = new Client({ name: "list-models-test", version: "0.0.0" });
     try {
       await mcp.connect(
         new StreamableHTTPClientTransport(url, {
-          requestInit: {
-            headers: { Authorization: `Bearer ${readLocalCredential(daemon.paseoHome)}` },
-          },
+          requestInit: ownerRequest(daemon.ownerEndpoint!),
         }),
       );
       const response = await mcp.callTool({
