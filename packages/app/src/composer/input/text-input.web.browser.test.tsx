@@ -140,17 +140,15 @@ it("puts the caret after each restored query when two completions are undone", (
   expect(textarea.value).toBe('A "one.md" B @two');
   expect(textarea.selectionStart).toBe(textarea.value.length);
 
-  for (let i = 0; i < 4 && textarea.value !== "A @one"; i++) {
-    act(() => {
-      document.execCommand("undo");
-    });
-  }
+  act(() => {
+    document.execCommand("undo");
+  });
   expect(textarea.value).toBe("A @one");
   expect(textarea.selectionStart).toBe(textarea.selectionEnd);
   expect(textarea.selectionEnd).toBe("A @one".length);
 });
 
-it("leaves the caret alone when Undo restores text from before a reset", () => {
+it("leaves the caret alone when Undo follows a reset", () => {
   const { inputRef, textarea } = mountInput(createTextRecorder().onChangeText);
   const input = inputRef.current!;
   act(() => {
@@ -163,9 +161,15 @@ it("leaves the caret alone when Undo restores text from before a reset", () => {
     document.execCommand("insertText", false, "Review @README");
   });
   act(() => {
+    textarea.setSelectionRange(0, 0);
+    document.execCommand("insertText", false, "x");
+  });
+  act(() => {
     document.execCommand("undo");
   });
-  expect(textarea.value).toBe("");
+  expect(textarea.value).toBe("Review @README");
+  expect(textarea.selectionStart).toBe(0);
+  expect(textarea.selectionEnd).toBe(0);
 });
 
 it("keeps the caret where the user typed when Undo reverts ordinary typing", () => {

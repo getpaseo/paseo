@@ -7,7 +7,8 @@ type WebTextInputElement = HTMLInputElement | HTMLTextAreaElement;
 interface UndoableEdit {
   /** The value Undo restores. */
   previousValue: string;
-  /** Where the caret belongs once Undo restores it: the end of the replaced text. */
+  /** The range Undo re-selects: the text the edit replaced. Its end is where the caret belongs. */
+  replacedStart: number;
   caret: number;
 }
 
@@ -38,7 +39,9 @@ function replaceWithUndo(
     false,
     next.slice(start, nextEnd),
   );
-  return input.value === next ? { previousValue: previous, caret: previousEnd } : null;
+  return input.value === next
+    ? { previousValue: previous, replacedStart: start, caret: previousEnd }
+    : null;
 }
 
 export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextInputProps>(
@@ -85,10 +88,14 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
 
       // Undo selects the text the edit replaced. Put the caret at its end so typing continues it.
       const restoreCaretAfterUndo = (event: Event) => {
-        if ((event as InputEvent).inputType !== "historyUndo") return;
-        // Undoing one of our edits re-selects the text it replaced; any other Undo leaves a caret.
-        if (input.selectionStart === input.selectionEnd) return;
-        const edit = undoableEditsRef.current.findLast((e) => e.previousValue === input.value);
+        if (!(event instanceof InputEvent) || event.inputType !== "historyUndo") return;
+        // Undoing one of our edits re-selects exactly the text it replaced; any other Undo differs.
+        const edit = undoableEditsRef.current.findLast(
+          (e) =>
+            e.previousValue === input.value &&
+            e.replacedStart === input.selectionStart &&
+            e.caret === input.selectionEnd,
+        );
         if (edit) input.setSelectionRange(edit.caret, edit.caret);
       };
 
