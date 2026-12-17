@@ -12,7 +12,10 @@ export function EnginePromptEditor(props: PromptEditorProps): ReactElement {
   const editor = useEditor(session.editorOptions);
 
   useLayoutEffect(() => {
-    if (!editor) return;
+    // A screen that suspends while it mounts can commit the editor its first render built, which
+    // the engine already destroyed because that render never mounted. The engine builds a new
+    // one at once, and this effect attaches that.
+    if (!editor || editor.isDestroyed) return;
     return session.attach(editor);
   }, [editor, session]);
 

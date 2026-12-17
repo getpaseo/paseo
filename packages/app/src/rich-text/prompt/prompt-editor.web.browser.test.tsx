@@ -12,6 +12,7 @@ import {
   LINE_HEIGHT,
   type MountedEditor,
   mountEditor,
+  mountEditorWhileLoading,
   pasteInto,
   shownText,
 } from "./prompt-editor.browser-support";
@@ -266,6 +267,23 @@ describe("PromptEditor text edges on the web", () => {
     mounted.setHidden(false);
     await expect.poll(() => mounted.recorded.lines.at(-1)).toBe(4);
     expect(mounted.recorded.lines).not.toContain(1);
+  });
+
+  it("works in a screen that opens while its content is still loading", async () => {
+    let finishLoading = () => {};
+    const loaded = new Promise<void>((resolve) => {
+      finishLoading = resolve;
+    });
+
+    const mounted = mountEditorWhileLoading(loaded, { initialText: "draft" });
+    // Long enough for the engine to discard the editor it built for the unfinished screen.
+    await waitForFrames(2);
+    finishLoading();
+    await expect.poll(() => shownText(mounted.editor())).toBe("draft");
+    await focusEditor(mounted);
+    await userEvent.keyboard("!");
+
+    await expectText(mounted, "draft!");
   });
 
   it("puts the caret after multi-line text the browser inserts", async () => {

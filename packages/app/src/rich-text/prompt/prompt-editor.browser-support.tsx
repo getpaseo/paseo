@@ -1,4 +1,4 @@
-import React, { act } from "react";
+import React, { act, Suspense, use } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { cdp, userEvent } from "vitest/browser";
 import { expect } from "vitest";
@@ -12,7 +12,11 @@ import {
 
 // Mounts a PromptEditor for browser tests and drives it the way a user does.
 
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+function setActEnvironment(isActEnvironment: boolean): void {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: isActEnvironment });
+}
+
+setActEnvironment(true);
 
 export const MIN_HEIGHT = 24;
 export const MAX_HEIGHT = 96;
@@ -47,6 +51,12 @@ export interface MountedEditor {
   setHidden: (hidden: boolean) => void;
 }
 
+/** Suspends its Suspense boundary until `loading` settles. */
+function SuspendWhile({ loading }: { loading: Promise<void> | null }): null {
+  if (loading) use(loading);
+  return null;
+}
+
 const cleanups: Array<() => void> = [];
 
 /** Runs `cleanup` after the current test. */
@@ -62,7 +72,30 @@ export function cleanUpMountedEditors(): void {
 export function mountEditor(
   initial: EditorOptions = {},
   containerStyle?: Partial<CSSStyleDeclaration>,
-) {
+): MountedEditor {
+  const screen = createEditorScreen(initial, containerStyle);
+  screen.render({});
+  return screen.mounted;
+}
+
+/**
+ * Mounts the editor beside content that has not loaded yet, as a screen that opens while its data
+ * is on the way: React renders the editor, suspends, and finishes the screen once `loaded` settles.
+ * `act()` would start that render over once the content loads, so this mount runs on React's own
+ * scheduler, which finishes the render it began, as the app does.
+ */
+export function mountEditorWhileLoading(
+  loaded: Promise<void>,
+  initial: EditorOptions = {},
+): MountedEditor {
+  setActEnvironment(false);
+  onCleanup(() => setActEnvironment(true));
+  const screen = createEditorScreen(initial);
+  screen.renderWhileLoading(loaded);
+  return screen.mounted;
+}
+
+function createEditorScreen(initial: EditorOptions, containerStyle?: Partial<CSSStyleDeclaration>) {
   const container = document.body.appendChild(document.createElement("div"));
   Object.assign(container.style, { width: "400px" }, containerStyle);
   const root: Root = createRoot(container);
@@ -75,6 +108,7 @@ export function mountEditor(
     focusEvents: [],
   };
   let current: EditorOptions & { mountKey?: string } = initial;
+  let loading: Promise<void> | null = null;
   const recorders = {
     onChangeText: (text) => recorded.changes.push(text),
     onSelectionChange: (selection) => recorded.selections.push(selection),
@@ -84,11 +118,10 @@ export function mountEditor(
     onRenderedLinesChange: (lines) => recorded.lines.push(lines),
   } satisfies EditorOptions;
 
-  function render(options: EditorOptions & { mountKey?: string }) {
-    current = { ...current, ...options };
+  function screen() {
     const { mountKey = "editor", ...props } = current;
-    act(() =>
-      root.render(
+    return (
+      <Suspense fallback={null}>
         <PromptEditor
           key={mountKey}
           ref={handleRef}
@@ -106,12 +139,22 @@ export function mountEditor(
           reserveEnter={false}
           {...recorders}
           {...props}
-        />,
-      ),
+        />
+        <SuspendWhile loading={loading} />
+      </Suspense>
     );
   }
 
-  render({});
+  function render(options: EditorOptions & { mountKey?: string }) {
+    current = { ...current, ...options };
+    act(() => root.render(screen()));
+  }
+
+  function renderWhileLoading(loaded: Promise<void>) {
+    loading = loaded;
+    root.render(screen());
+  }
+
   onCleanup(() => {
     act(() => root.unmount());
     container.remove();
@@ -133,7 +176,7 @@ export function mountEditor(
       container.style.display = hidden ? "none" : "";
     },
   };
-  return mounted;
+  return { mounted, render, renderWhileLoading };
 }
 
 /** Shows `text` as the IME's uncommitted composition, with the caret at its end. */
