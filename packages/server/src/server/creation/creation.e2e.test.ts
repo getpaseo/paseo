@@ -567,61 +567,66 @@ test.each([
   20_000,
 );
 
-test("automatic workspace naming uses the draft model before any agent has focus", async () => {
-  const root = await mkdtemp(join(tmpdir(), "creation-auto-name-draft-"));
-  const cwd = join(root, "project");
-  await mkdir(cwd);
-  const internalModels: Array<string | undefined> = [];
-  class RecordingMockClient extends MockLoadTestAgentClient {
-    override async createSession(
-      config: Parameters<MockLoadTestAgentClient["createSession"]>[0],
-      context?: Parameters<MockLoadTestAgentClient["createSession"]>[1],
-    ) {
-      if (config.internal) {
-        internalModels.push(config.model);
+test.each(["directory", "worktree"] as const)(
+  "automatic workspace naming uses the draft model before any agent has focus (%s)",
+  async (kind) => {
+    const root = await mkdtemp(join(tmpdir(), "creation-auto-name-draft-"));
+    const cwd = join(root, "project");
+    await mkdir(cwd);
+    if (kind === "worktree") await initializeSetupRepository(cwd);
+    const internalModels: Array<string | undefined> = [];
+    class RecordingMockClient extends MockLoadTestAgentClient {
+      override async createSession(
+        config: Parameters<MockLoadTestAgentClient["createSession"]>[0],
+        context?: Parameters<MockLoadTestAgentClient["createSession"]>[1],
+      ) {
+        if (config.internal) {
+          internalModels.push(config.model);
+        }
+        return super.createSession(config, context);
       }
-      return super.createSession(config, context);
     }
-  }
-  try {
-    const daemon = await createCreationDaemon({
-      paseoHomeRoot: root,
-      workDir: cwd,
-      cleanup: false,
-      isDev: true,
-      agentClients: { mock: new RecordingMockClient() },
-    });
-    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
     try {
-      await client.connect();
-      const result = await client.createWorkspace({
-        source: { kind: "directory", path: cwd },
-        agent: {
-          provider: "mock",
-          cwd,
-          model: "ten-second-stream",
-          initialPrompt: '"Plan a library visit"',
-        },
+      const daemon = await createCreationDaemon({
+        paseoHomeRoot: root,
+        workDir: cwd,
+        cleanup: false,
+        isDev: true,
+        agentClients: { mock: new RecordingMockClient() },
       });
-      expect(result.workspace?.id).toBeTruthy();
-      await expect
-        .poll(
-          async () => {
-            const { entries } = await client.fetchWorkspaces();
-            return entries.find((workspace) => workspace.id === result.workspace?.id)?.title;
+      const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+      try {
+        await client.connect();
+        const result = await client.createWorkspace({
+          source: kind === "worktree" ? { kind, cwd } : { kind, path: cwd },
+          agent: {
+            provider: "mock",
+            cwd,
+            model: "ten-second-stream",
+            initialPrompt: '"Plan a library visit"',
           },
-          { timeout: 5000 },
-        )
-        .toBe("Plan a library visit");
-      expect(internalModels).toEqual(["ten-second-stream"]);
+        });
+        expect(result.workspace?.id).toBeTruthy();
+        await expect
+          .poll(
+            async () => {
+              const { entries } = await client.fetchWorkspaces();
+              return entries.find((workspace) => workspace.id === result.workspace?.id)?.title;
+            },
+            { timeout: 5000 },
+          )
+          .toBe("Plan a library visit");
+        expect(internalModels).toEqual(["ten-second-stream"]);
+      } finally {
+        await client.close();
+        await daemon.close();
+      }
     } finally {
-      await client.close();
-      await daemon.close();
+      await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }
-  } finally {
-    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-  }
-}, 20_000);
+  },
+  20_000,
+);
 
 test("creation clamps image attachments before provider dispatch and later turns stay usable", async () => {
   const directory = await mkdtemp(join(tmpdir(), "creation-image-clamp-"));
