@@ -4476,6 +4476,151 @@ describe("subagents", () => {
     }
   });
 
+  it("scopes manage_subagents list idle transitions to the turn they describe", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-list-scope-1", update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: "agy-list-scope-1", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const prompt = async (clientMessageId: string) => {
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "list-scope-parent",
+        prompt: {
+          clientMessageId,
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Tick" }] },
+        },
+      });
+    };
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-list-scope",
+        sessionId: "list-scope-parent",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      const rootPath = await writeTranscriptLines(appDataDir, "agy-list-scope-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "invoke_subagent", args: { Role: "Worker", Prompt: "Old task" } }],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T20:30:00Z\nCreated the following subagent:\n{"conversationId":"list-scope-child"}\n',
+        },
+      ]);
+      const childPath = await writeTranscriptLines(appDataDir, "list-scope-child", [
+        { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Old reply" },
+      ]);
+      await prompt("list-scope-turn-1");
+      await expect
+        .poll(() => events.some(timelineAssistantText("list-scope-child", "Old reply")))
+        .toBe(true);
+      await appendFile(
+        childPath,
+        `${JSON.stringify({
+          step_index: 1,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          created_at: "2026-12-04T20:30:02Z",
+          content:
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T20:30:02Z sender=agy-list-scope-1 content=Follow up\n</SYSTEM_MESSAGE>",
+        })}\n${JSON.stringify({
+          step_index: 2,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-12-04T20:30:02Z",
+          tool_calls: [{ name: "read_file", args: { Path: '"/follow.txt"' } }],
+        })}\n`,
+      );
+      await appendFile(
+        rootPath,
+        `${JSON.stringify({
+          step_index: 2,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-12-04T20:30:01Z",
+          tool_calls: [{ name: "manage_subagents", args: { Action: '"list"' } }],
+        })}\n${JSON.stringify({
+          step_index: 3,
+          type: "GENERIC",
+          status: "DONE",
+          created_at: "2026-12-04T20:30:01Z",
+          content:
+            'Created At: 2026-12-04T20:30:01Z\nCompleted At: 2026-12-04T20:30:01Z\nYou have 1 active subagent(s):\n[{"conversationId":"list-scope-child","state":"idle"}]\n',
+        })}\n`,
+      );
+      await prompt("list-scope-turn-2");
+      await expect
+        .poll(() =>
+          events.some(turnEvent("list-scope-child", "completed", "list-scope-child:turn:1")),
+        )
+        .toBe(true);
+      await expect
+        .poll(() =>
+          events.some(turnEvent("list-scope-child", "started", "list-scope-child:turn:2")),
+        )
+        .toBe(true);
+      // Turn 2 must stay running — the stale 20:30:01Z list must NOT complete turn 2.
+      expect(
+        events.some(turnEvent("list-scope-child", "completed", "list-scope-child:turn:2")),
+      ).toBe(false);
+      // Because polling stays active, later follow-up tool results and reply arrive without another prompt.
+      await appendFile(
+        childPath,
+        `${JSON.stringify({
+          step_index: 3,
+          type: "GENERIC",
+          status: "DONE",
+          created_at: "2026-12-04T20:30:03Z",
+          content: "follow result",
+        })}\n${JSON.stringify({
+          step_index: 4,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-12-04T20:30:03Z",
+          content: "Follow reply",
+        })}\n`,
+      );
+      await expect
+        .poll(() => events.some(timelineAssistantText("list-scope-child", "Follow reply")), {
+          timeout: 3_000,
+        })
+        .toBe(true);
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("preserves nested baseline topology and opens ancestors on wake", async () => {
     const { directory, launch } = await launchAgent(`
       const { createInterface } = require("node:readline");

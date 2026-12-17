@@ -957,7 +957,7 @@ class AcpRuntime {
     this.orderedLoad?.releaseLive(true);
     this.orderedLoad = null;
     await this.finishSessionOpen(isConnectionClosed);
-    await this.settleObservers(isLoadedReplay, isConnectionClosed);
+    await this.settleObservers(isConnectionClosed);
     this.canReopen =
       input.config.persist &&
       this.agentCapabilities.loadSession === true &&
@@ -976,18 +976,11 @@ class AcpRuntime {
   }
 
   /**
-   * Settles history before `session.ready`: replay first, then any observer initialization that
-   * must finish before prompts are admitted.
+   * Settles observers before `session.ready`, after any history replay has finished.
    */
-  private async settleObservers(
-    isLoadedReplay: boolean,
-    isConnectionClosed: () => boolean,
-  ): Promise<void> {
+  private async settleObservers(isConnectionClosed: () => boolean): Promise<void> {
     if (this.observers.length === 0) return;
     if (this.closing || this.processFailed || isConnectionClosed()) return;
-    if (isLoadedReplay) {
-      await Promise.all(this.observers.map((observer) => observer.onReplayEnd?.()));
-    }
     await Promise.all(this.observers.map((observer) => observer.onReady?.()));
   }
 

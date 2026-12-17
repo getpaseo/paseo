@@ -4798,8 +4798,8 @@ lines.on("line", (line) => {
         update: {
           sessionUpdate: "tool_call",
           toolCallId: "spawn-1",
-          name: "invoke_subagent",
-          title: "Invoke subagent",
+          name: "spawn_child",
+          title: "Spawn child",
           status: "completed",
           rawInput: { Role: "Researcher", Prompt: "Find docs" },
         },
@@ -4815,8 +4815,8 @@ lines.on("line", (line) => {
         update: {
           sessionUpdate: "tool_call",
           toolCallId: "spawn-1",
-          name: "invoke_subagent",
-          title: "Invoke subagent",
+          name: "spawn_child",
+          title: "Spawn child",
           status: "in_progress",
           rawInput: { Role: "Researcher", Prompt: "Find docs" },
         },
@@ -4919,8 +4919,8 @@ lines.on("line", (line) => {
                 emitSubtree("running");
               }
             },
-            onReplayEnd() {
-              emitSubtree("completed");
+            onReady() {
+              if (context.history === "replay") emitSubtree("completed");
             },
             onClose() {
               closeObserverCalls += 1;

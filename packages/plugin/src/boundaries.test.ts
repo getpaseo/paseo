@@ -1401,7 +1401,7 @@ describe("ACP session observer SDK boundary", () => {
             onTurnEnd(outcome) {
               void outcome.state;
             },
-            async onReplayEnd() {},
+            async onReady() {},
             async onClose() {},
           };
         },

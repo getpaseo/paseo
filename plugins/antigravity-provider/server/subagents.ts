@@ -2,7 +2,6 @@ import { open, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type {
   AcpSessionObserver,
   AcpSessionObserverContext,
@@ -16,6 +15,7 @@ import {
   mapTranscriptToolDetail,
   mapUpdateStepsTodo,
   type AntigravityInvokeSubagentInput,
+  type JsonValue,
   parseInvokeSubagentInput,
   parseManageSubagentsInput,
   parseSendMessageInput,
@@ -32,6 +32,8 @@ const MAX_SUBAGENT_DEPTH = 8;
 const SUBAGENT_CREATED_MARKER = "Created the following subagent:";
 const MANAGE_LIST_MARKER_RE = /^You have \d+ active subagent\(s\):\r?\n/;
 const TIMESTAMP_HEADER_RE = /^(?:(?:Created At|Completed At): [^\r\n]*\r?\n)+/;
+const COMPLETED_AT_HEADER_RE = /^Completed At:\s*([^\r\n]+)/m;
+const CREATED_AT_HEADER_RE = /^Created At:\s*([^\r\n]+)/m;
 const IDLE_NOTICE_RE = /^Subagent\s+([^\s]+)\s+has gone idle\.?$/;
 const SENDER_RE = /\bsender=([^\s\]]+)/;
 const MESSAGE_TIMESTAMP_RE = /\btimestamp=([^\s\]]+)/;
@@ -112,6 +114,7 @@ interface ChildState extends TranscriptOwnerState {
   closed: boolean;
   turnNumber: number;
   lifecycleRevision: number;
+  lastTurnWakeTimestamp: number | null;
   sawPlannerResponseInTurn: boolean;
   lastPlannerHadToolCalls: boolean;
   parentReceivedMessageInTurn: boolean;
@@ -506,22 +509,39 @@ function isIncomingMessageStep(step: RawTranscriptStep): boolean {
   return sender !== undefined && sender !== "system";
 }
 
+function parseIsoTimestamp(raw: unknown): number | null {
+  if (typeof raw !== "string") return null;
+  const parsed = Date.parse(raw.trim());
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
 function messageTimestamp(content: unknown): number | null {
   if (typeof content !== "string") return null;
   const raw = MESSAGE_TIMESTAMP_RE.exec(content)?.[1];
-  if (!raw) return null;
-  const parsed = Date.parse(raw);
-  return Number.isNaN(parsed) ? null : parsed;
+  return parseIsoTimestamp(raw);
+}
+
+function stepCompletedTimestamp(rawStepContent: unknown, stepCreatedAt: unknown): number | null {
+  if (typeof rawStepContent === "string") {
+    const headerBlock = TIMESTAMP_HEADER_RE.exec(rawStepContent)?.[0];
+    if (headerBlock) {
+      const completedAt = parseIsoTimestamp(COMPLETED_AT_HEADER_RE.exec(headerBlock)?.[1]);
+      if (completedAt !== null) return completedAt;
+      const createdAt = parseIsoTimestamp(CREATED_AT_HEADER_RE.exec(headerBlock)?.[1]);
+      if (createdAt !== null) return createdAt;
+    }
+  }
+  return parseIsoTimestamp(stepCreatedAt);
 }
 
 function isIdleFollowUpStep(
   step: RawTranscriptStep,
-  noticeTimestamp: number | null,
+  idleTimestamp: number | null,
   crossed: boolean,
 ): boolean {
-  if (noticeTimestamp === null || crossed || !isIncomingMessageStep(step)) return false;
-  const incomingTimestamp = messageTimestamp(step.content);
-  return incomingTimestamp !== null && noticeTimestamp < incomingTimestamp;
+  if (idleTimestamp === null || crossed || !isIncomingMessageStep(step)) return false;
+  const incomingTimestamp = messageTimestamp(step.content) ?? parseIsoTimestamp(step.created_at);
+  return incomingTimestamp !== null && idleTimestamp < incomingTimestamp;
 }
 
 function isNonBlankString(value: unknown): value is string {
@@ -769,21 +789,21 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     this.requestPollAfterActivity();
   }
 
-  async onReplayEnd(): Promise<void> {
+  async onReady(): Promise<void> {
     if (this.closed) return;
-    this.inReplay = false;
-    await this.enqueue(async () => {
-      this.suppressTranscriptWakes = true;
-      try {
-        await this.pollAll(true);
-      } finally {
-        this.suppressTranscriptWakes = false;
-      }
-    });
-  }
-
-  onReady(): Promise<void> | undefined {
-    return this.baseline ?? undefined;
+    if (this.inReplay) {
+      this.inReplay = false;
+      await this.enqueue(async () => {
+        this.suppressTranscriptWakes = true;
+        try {
+          await this.pollAll(true);
+        } finally {
+          this.suppressTranscriptWakes = false;
+        }
+      });
+      return;
+    }
+    if (this.baseline) await this.baseline;
   }
 
   async onClose(): Promise<void> {
@@ -1061,33 +1081,45 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     const idleMatch =
       sender === "system" ? IDLE_NOTICE_RE.exec(extractSystemMessageBody(content)) : null;
     if (idleMatch) {
-      await this.handleIdleNotice(idleMatch[1]!, ctx.emit, messageTimestamp(content));
+      await this.settleIdleChild(
+        idleMatch[1]!,
+        ctx.emit,
+        messageTimestamp(content) ?? parseIsoTimestamp(ctx.step.created_at),
+      );
       return;
     }
     if (!sender || sender === "system") return;
-    if (await this.handleSentChildMessage(ctx.owner, sender, ctx.emit)) return;
+    if (await this.handleSentChildMessage(ctx, sender, content)) return;
     this.handleParentMessage(ctx, sender, content);
   }
 
-  private async handleIdleNotice(
+  private async settleIdleChild(
     childId: string,
     emit: boolean,
-    noticeTimestamp: number | null,
+    idleTimestamp: number | null,
   ): Promise<void> {
     const target = this.children.get(childId);
     if (!target || target.closed || !target.opened || !emit) return;
-    const crossed = await this.drainChildLines(target, noticeTimestamp);
-    if (!crossed && target.running) {
-      this.finishChildTurn(target, plannerTerminalState(target), target.lastError);
+    const crossed = await this.drainChildLines(target, idleTimestamp);
+    if (crossed || !target.running) return;
+    if (
+      idleTimestamp !== null &&
+      target.lastTurnWakeTimestamp !== null &&
+      idleTimestamp < target.lastTurnWakeTimestamp
+    ) {
+      return;
     }
+    if (target.pendingToolCalls.length > 0) return;
+    this.finishChildTurn(target, plannerTerminalState(target), target.lastError);
   }
 
   /** Returns true when the sender is a child of `owner`, whether or not its turn finished. */
   private async handleSentChildMessage(
-    owner: TranscriptOwnerState,
+    ctx: StepContext,
     senderId: string,
-    emit: boolean,
+    content: string,
   ): Promise<boolean> {
+    const { owner, step, emit } = ctx;
     const sentChild = this.children.get(senderId);
     if (!sentChild || sentChild.parentId !== owner.id || sentChild.closed || !emit) return false;
     sentChild.parentReceivedMessageInTurn = true;
@@ -1095,7 +1127,11 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     if (isTurnSettled(sentChild)) this.finishChildTurn(sentChild, "completed");
     // The message woke this owner, so its next planner steps belong to a new turn.
     const waking = this.children.get(owner.id);
-    if (waking && !waking.running) this.startChildTurn(waking);
+    if (waking && !waking.running) {
+      this.startChildTurn(waking);
+      const wakeTimestamp = messageTimestamp(content) ?? parseIsoTimestamp(step.created_at);
+      if (wakeTimestamp !== null) waking.lastTurnWakeTimestamp = wakeTimestamp;
+    }
     return true;
   }
 
@@ -1111,9 +1147,11 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   }
 
   private handleParentMessage(ctx: StepContext, sender: string, content: string): void {
-    const { childOwner, stepIndex, timestamp, emit } = ctx;
+    const { childOwner, step, stepIndex, timestamp, emit } = ctx;
     if (!childOwner || !emit || !this.isAncestorSender(childOwner, sender)) return;
     if (!childOwner.running) this.startChildTurn(childOwner);
+    const wakeTimestamp = messageTimestamp(content) ?? parseIsoTimestamp(step.created_at);
+    if (wakeTimestamp !== null) childOwner.lastTurnWakeTimestamp = wakeTimestamp;
     const body = extractSystemMessageBody(content);
     if (!body) return;
     this.emitChildItem(
@@ -1273,7 +1311,8 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       }
     }
     if (pending?.name === "manage_subagents" && status === "completed") {
-      await this.applyManageSubagentsResult(owner, pending.args, rawContent, emit);
+      const listTimestamp = stepCompletedTimestamp(step.content, step.created_at);
+      await this.applyManageSubagentsResult(owner, pending.args, rawContent, emit, listTimestamp);
     }
     this.scheduleTranscriptSendWake(childOwner, emit, pending, status);
     if (childOwner && emit && pending) {
@@ -1286,6 +1325,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     args: JsonValue,
     rawContent: string,
     emit: boolean,
+    listTimestamp: number | null,
   ): Promise<void> {
     const managed = parseManageSubagentsInput(args);
     if (managed?.action === "kill" && managed.conversationIds) {
@@ -1293,7 +1333,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     } else if (managed?.action === "kill_all") {
       await this.applyKillAllChildren(owner.id, emit);
     } else if (managed?.action === "list" && emit) {
-      await this.applyListedChildren(rawContent);
+      await this.applyListedChildren(rawContent, listTimestamp);
     }
   }
 
@@ -1320,19 +1360,17 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     this.killChildrenOf(parentId);
   }
 
-  private async applyListedChildren(rawContent: string): Promise<void> {
+  private async applyListedChildren(
+    rawContent: string,
+    listTimestamp: number | null,
+  ): Promise<void> {
     const list = parseManagedSubagentsList(rawContent);
     if (!list) return;
     for (const entry of list) {
-      if (entry.state === "idle") await this.finishIdleListedChild(entry.conversationId);
+      if (entry.state === "idle") {
+        await this.settleIdleChild(entry.conversationId, true, listTimestamp);
+      }
     }
-  }
-
-  private async finishIdleListedChild(childId: string): Promise<void> {
-    const target = this.children.get(childId);
-    if (!target || !target.opened || target.closed || !target.running) return;
-    await this.drainChildTranscript(target);
-    if (target.running) this.finishChildTurn(target, "completed");
   }
 
   private emitSuppressedInvocationResult(
@@ -1551,6 +1589,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       closed: false,
       turnNumber: 0,
       lifecycleRevision: 0,
+      lastTurnWakeTimestamp: null,
       sawPlannerResponseInTurn: false,
       lastPlannerHadToolCalls: false,
       parentReceivedMessageInTurn: false,
@@ -1654,6 +1693,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     child.turnNumber += 1;
     child.lifecycleRevision += 1;
     child.running = true;
+    child.lastTurnWakeTimestamp = null;
     child.sawPlannerResponseInTurn = false;
     child.lastPlannerHadToolCalls = false;
     child.parentReceivedMessageInTurn = false;

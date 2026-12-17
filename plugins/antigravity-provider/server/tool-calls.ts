@@ -1,4 +1,3 @@
-import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import {
   parseMcpToolName,
   type AcpToolCallSnapshot,
@@ -9,6 +8,8 @@ import type {
   ProviderToolCallDetail,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
+
+export type JsonValue = AcpToolCallSnapshot["input"];
 
 const wrappedMcpInput = z.object({
   ServerName: z.string().min(1),

@@ -10519,7 +10519,7 @@ lines.on("line", (line) => {
     expect(closed.sort()).toEqual(["recording", "throwing"]);
   });
 
-  it("awaits onReplayEnd before emitting session.ready and feeds pre-opened replayed tool calls", async () => {
+  it("awaits onReady before emitting session.ready and feeds pre-opened replayed tool calls", async () => {
     const executable = await fakeAcp(`
 const readline = require("node:readline");
 const lines = readline.createInterface({ input: process.stdin });
@@ -10541,8 +10541,8 @@ lines.on("line", (line) => {
         update: {
           sessionUpdate: "tool_call",
           toolCallId: "replay-call-1",
-          name: "invoke_subagent",
-          title: "Invoke subagent",
+          name: "spawn_child",
+          title: "Spawn child",
           status: "completed",
           rawInput: { Role: "Explorer" },
         },
@@ -10561,7 +10561,7 @@ lines.on("line", (line) => {
           onToolCall(snapshot) {
             replayCalls.push(snapshot.id);
           },
-          async onReplayEnd() {
+          async onReady() {
             await new Promise((resolve) => setTimeout(resolve, 40));
             context.emit({
               type: "session.opened",

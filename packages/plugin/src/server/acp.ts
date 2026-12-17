@@ -199,11 +199,9 @@ export interface AcpSessionObserver {
     state: "completed" | "failed" | "canceled";
     error?: ProviderError;
   }): void;
-  onReplayEnd?(): Promise<void> | void;
   /**
-   * Called once during `session.open`, after replay settles (if any) and before `session.ready`.
-   * Await initialization that must finish before the first prompt can arrive, such as seeding a
-   * baseline from an existing transcript.
+   * Called once during `session.open`, after any history replay settles and before `session.ready`.
+   * Await setup or replay finalization that must finish before the first prompt can arrive.
    */
   onReady?(): Promise<void> | void;
   onClose?(): Promise<void> | void;
