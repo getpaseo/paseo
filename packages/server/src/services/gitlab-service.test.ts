@@ -290,6 +290,40 @@ describe("createGitLabService getReferenceRepository", () => {
 
     await expect(service.getReferenceRepository?.({ cwd: "/repo" })).resolves.toBeNull();
   });
+
+  it("uses provided remoteUrl without calling resolveRemoteUrl for auth and reference lookups", async () => {
+    let remoteReads = 0;
+    const { service, calls } = makeService(
+      (args) => {
+        if (args[0] === "auth") {
+          return ok("Logged in to gitlab.example.com");
+        }
+        return ok(
+          JSON.stringify({
+            path_with_namespace: "passed-group/passed-project",
+            forked_from_project: { path_with_namespace: "upstream/passed-project" },
+          }),
+        );
+      },
+      {
+        resolveRemoteUrl: async () => {
+          remoteReads += 1;
+          return "git@wrong.example.com:wrong/repo.git";
+        },
+      },
+    );
+    const remoteUrl = "https://gitlab.example.com/passed-group/passed-project.git";
+
+    await expect(service.isAuthenticated({ cwd: "/repo", remoteUrl })).resolves.toBe(true);
+    await expect(service.getReferenceRepository?.({ cwd: "/repo", remoteUrl })).resolves.toBe(
+      "upstream/passed-project",
+    );
+    expect(remoteReads).toBe(0);
+    expect(calls).toEqual([
+      ["auth", "status", "--hostname", "gitlab.example.com"],
+      ["api", "projects/passed-group%2Fpassed-project"],
+    ]);
+  });
 });
 
 describe("createGitLabService", () => {

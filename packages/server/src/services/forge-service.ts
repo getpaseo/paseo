@@ -233,10 +233,14 @@ export type ForgeReadOptions =
   | {
       force?: false;
       reason?: string;
+      /** Origin remote URL already resolved by WorkspaceGitService, avoiding redundant `git config` spawns. */
+      remoteUrl?: string | null;
     }
   | {
       force: true;
       reason: string;
+      /** Origin remote URL already resolved by WorkspaceGitService, avoiding redundant `git config` spawns. */
+      remoteUrl?: string | null;
     };
 
 export type ListPullRequestsOptions = {

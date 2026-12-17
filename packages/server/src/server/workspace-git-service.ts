@@ -61,6 +61,7 @@ import {
 } from "../utils/path.js";
 import {
   createRunGitCommand,
+  type GitCommandRunnerOptions,
   runGitCommand,
   type RunGitCommand,
 } from "../utils/run-git-command.js";
@@ -1393,14 +1394,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       worktreesRoot: this.worktreesRoot,
       logger: this.logger,
       readSession: options?.readSession,
-      ...(options?.priority
-        ? {
-            runGitCommand: withManagedGitDiscoveryCeiling(
-              createRunGitCommand("checkout-read", { priority: options.priority }),
-              this.paseoHome,
-            ),
-          }
-        : {}),
+      runGitCommand: withManagedGitDiscoveryCeiling(
+        createRunGitCommand("checkout-read", { priority: options?.priority }),
+        this.paseoHome,
+      ),
     });
     const cached = this.getCachedSnapshot(normalizedCwd);
     if (cached && cached.git.isGit !== identity.isGit) {
@@ -1505,11 +1502,14 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const ref = `refs/heads/${normalizedBranch}`;
     const key = JSON.stringify(["local-branch", normalizedCwd, ref]);
     return this.readAuxiliaryCache(this.localBranchCache, key, options, async () => {
-      const result = await this.deps.runGitCommand(["rev-parse", "--verify", "--quiet", ref], {
-        cwd: normalizedCwd,
-        envOverlay: READ_ONLY_GIT_ENV,
-        acceptExitCodes: [0, 1],
-      });
+      const result = await this.getAttributedGitCommand("workspace-aux:local-branch")(
+        ["rev-parse", "--verify", "--quiet", ref],
+        {
+          cwd: normalizedCwd,
+          envOverlay: READ_ONLY_GIT_ENV,
+          acceptExitCodes: [0, 1],
+        },
+      );
       return result.exitCode === 0;
     });
   }
@@ -1545,10 +1545,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const paseoOnly = options?.paseoOnly !== false;
     const key = JSON.stringify(["stashes", normalizedCwd, paseoOnly]);
     return this.readAuxiliaryCache(this.stashListCache, key, readOptions, async () => {
-      const { stdout } = await this.deps.runGitCommand(["stash", "list", "--format=%gd%x00%s"], {
-        cwd: normalizedCwd,
-        envOverlay: READ_ONLY_GIT_ENV,
-      });
+      const { stdout } = await this.getAttributedGitCommand("workspace-aux:stash-list")(
+        ["stash", "list", "--format=%gd%x00%s"],
+        {
+          cwd: normalizedCwd,
+          envOverlay: READ_ONLY_GIT_ENV,
+        },
+      );
       return parseWorkspaceGitStashList(stdout, { paseoOnly });
     });
   }
@@ -1601,6 +1604,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         paseoHome: this.paseoHome,
         worktreesRoot: this.worktreesRoot,
         logger: this.logger,
+        runGitCommand: withManagedGitDiscoveryCeiling(
+          createRunGitCommand("checkout-identity"),
+          this.paseoHome,
+        ),
       }),
     );
   }
@@ -2029,9 +2036,22 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     });
   }
 
+  private getAttributedGitCommand(
+    provenance: string,
+    options?: GitCommandRunnerOptions,
+  ): RunGitCommand {
+    if (this.deps.runGitCommand !== runGitCommand) {
+      return this.deps.runGitCommand;
+    }
+    return withManagedGitDiscoveryCeiling(createRunGitCommand(provenance, options), this.paseoHome);
+  }
+
+  private hasSeededSnapshot(target: WorkspaceGitTarget): boolean {
+    return this.retainedSnapshots.has(target.cwd) || target.latestSnapshot !== null;
+  }
+
   private scheduleInitialWorkspaceRefresh(target: WorkspaceGitTarget): void {
-    const hasSeededSnapshot =
-      this.retainedSnapshots.has(target.cwd) || target.latestSnapshot !== null;
+    const hasSeededSnapshot = this.hasSeededSnapshot(target);
     queueMicrotask(() => {
       if (!this.isActiveObservedWorkspaceTarget(target) || target.latestGitLoadedAtMs !== null) {
         return;
@@ -2087,6 +2107,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target.observationSetupPromise = this.workspaceObservationSetupLimit(async () => {
       if (!this.isActiveObservedWorkspaceTarget(target)) {
         return;
+      }
+      // Yield one microtask when an initial refresh was scheduled alongside
+      // observation setup so the refresh can start `loadCheckoutFacts` first
+      // with its own provenance and priority before observation joins it.
+      if (!target.latestFacts && !target.factsPromise && target.latestGitLoadedAtMs === null) {
+        await Promise.resolve();
+        if (!this.isActiveObservedWorkspaceTarget(target)) {
+          return;
+        }
       }
       await this.setupWorkspaceObservation(target);
     })
@@ -2256,9 +2285,17 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target.latestFacts) {
       return target.latestFacts;
     }
+    const runObservationGitCommand = withManagedGitDiscoveryCeiling(
+      createRunGitCommand("workspace-observation:facts", {
+        priority: this.hasSeededSnapshot(target) ? "background" : undefined,
+      }),
+      this.paseoHome,
+    );
     return this.loadCheckoutFacts(target, {
       paseoHome: this.paseoHome,
+      worktreesRoot: this.worktreesRoot,
       logger: this.logger,
+      runGitCommand: runObservationGitCommand,
     });
   }
 
@@ -3309,7 +3346,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
   private async resolveCheckoutWatchRoot(cwd: string): Promise<string | null> {
     try {
-      const { stdout } = await this.deps.runGitCommand(["rev-parse", "--show-toplevel"], {
+      const { stdout } = await this.getAttributedGitCommand("workspace-observation:watch-root", {
+        priority: "background",
+      })(["rev-parse", "--show-toplevel"], {
         cwd,
         envOverlay: READ_ONLY_GIT_ENV,
       });
@@ -4473,10 +4512,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   ): Promise<{ ignored: Set<string>; failed: boolean }> {
     const ignored = new Set<string>();
     try {
-      const result = await this.deps.runGitCommand(
-        ["ls-files", "-o", "-i", "--directory", "--exclude-standard"],
-        { cwd: rootPath, env: READ_ONLY_GIT_ENV },
-      );
+      const result = await this.getAttributedGitCommand("workspace-observation:ignored-dirs", {
+        priority: "background",
+      })(["ls-files", "-o", "-i", "--directory", "--exclude-standard"], {
+        cwd: rootPath,
+        env: READ_ONLY_GIT_ENV,
+      });
       for (const raw of result.stdout.split("\n")) {
         if (!raw.endsWith("/")) {
           continue;
@@ -5127,6 +5168,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       force: forceForge,
       reason: request.reason,
       facts,
+      remoteUrl,
       runGitCommand: runRefreshGitCommand,
     });
     // Carry the resolved forge (probe-aware) so the wire projection labels
@@ -5891,7 +5933,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target,
       target.packedRefsResolve,
       async () => {
-        const after = await tryReadWorkspaceGitRefs(target.cwd, this.deps.runGitCommand);
+        const after = await tryReadWorkspaceGitRefs(
+          target.cwd,
+          this.getAttributedGitCommand("workspace-observation:packed-refs", {
+            priority: "background",
+          }),
+        );
         if (target.closed || this.repoTargets.get(target.repoGitRoot) !== target) {
           return;
         }
@@ -6269,11 +6316,16 @@ async function loadForgeSnapshot(options: {
   force?: boolean;
   reason?: string;
   facts?: CheckoutSnapshotFacts;
+  remoteUrl?: string | null;
   runGitCommand: RunGitCommand;
 }): Promise<WorkspaceGitRuntimeSnapshot["forge"]> {
   const forgeService = options.forgeService;
   if (!forgeService) {
     return buildForgeSnapshot("no_remote", null, null);
+  }
+  let remoteUrl: string | null | undefined = options.remoteUrl;
+  if (remoteUrl === undefined && options.facts?.isGit) {
+    remoteUrl = options.facts.remoteUrl;
   }
 
   // GitHub's isAuthenticated throws the precise CLI-missing / auth error; GitLab's
@@ -6282,7 +6334,10 @@ async function loadForgeSnapshot(options: {
   // outcome and would just be a wasted CLI spawn on every refresh.
   if (forgeService.authProbeCanThrow) {
     try {
-      await forgeService.isAuthenticated({ cwd: options.cwd });
+      await forgeService.isAuthenticated({
+        cwd: options.cwd,
+        ...(remoteUrl !== undefined ? { remoteUrl } : {}),
+      });
     } catch (error) {
       if (isForgeAuthError(error)) {
         return buildForgeSnapshot(forgeAuthStateFromError(error), null, null);
@@ -6300,6 +6355,7 @@ async function loadForgeSnapshot(options: {
       {
         force: options.force,
         reason: options.reason,
+        ...(remoteUrl !== undefined ? { remoteUrl } : {}),
       },
       { facts: options.facts, runGitCommand: options.runGitCommand },
     );

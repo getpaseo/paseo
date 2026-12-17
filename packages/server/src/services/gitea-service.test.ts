@@ -467,6 +467,43 @@ describe("createGiteaService getReferenceRepository", () => {
 
     await expect(service.getReferenceRepository?.({ cwd: "/repo" })).resolves.toBeNull();
   });
+
+  it("uses provided remoteUrl without calling resolveRemoteUrl for auth and reference lookups", async () => {
+    let remoteReads = 0;
+    const { service, calls } = makeService(
+      (args) => {
+        if (args[0] === "login") {
+          return ok(
+            JSON.stringify([{ name: "gitea.example.com", url: "https://gitea.example.com" }]),
+          );
+        }
+        return ok(
+          JSON.stringify({
+            full_name: "passed-user/passed-repo",
+            fork: true,
+            parent: { full_name: "upstream-org/passed-repo" },
+          }),
+        );
+      },
+      {
+        resolveRemoteUrl: async () => {
+          remoteReads += 1;
+          return "https://wrong.example.com/wrong/repo.git";
+        },
+      },
+    );
+    const remoteUrl = "https://gitea.example.com/passed-user/passed-repo.git";
+
+    await expect(service.isAuthenticated({ cwd: "/repo", remoteUrl })).resolves.toBe(true);
+    await expect(service.getReferenceRepository?.({ cwd: "/repo", remoteUrl })).resolves.toBe(
+      "upstream-org/passed-repo",
+    );
+    expect(remoteReads).toBe(0);
+    expect(calls).toEqual([
+      ["login", "list", "-o", "json"],
+      ["api", "repos/passed-user/passed-repo"],
+    ]);
+  });
 });
 
 describe("createGiteaService", () => {

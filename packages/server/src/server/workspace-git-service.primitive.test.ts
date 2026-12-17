@@ -907,7 +907,11 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     expect(getPullRequestStatus).toHaveBeenCalledWith(
       REPO_CWD,
       expect.anything(),
-      { force: true, reason: "merge-pr-validation" },
+      {
+        force: true,
+        reason: "merge-pr-validation",
+        remoteUrl: "https://github.com/acme/repo.git",
+      },
       expect.anything(),
     );
 

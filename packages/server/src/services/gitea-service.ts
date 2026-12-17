@@ -3,7 +3,7 @@ import { CHECK_TRAIT_ACTION_REQUIRED, CHECK_TRAIT_WARNING } from "@getpaseo/prot
 import { mapGiteaCommitState } from "@getpaseo/protocol/gitea-status";
 import pLimit from "p-limit";
 import { parseGitHubRemoteIdentity, parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
-import { runGitCommand } from "../utils/run-git-command.js";
+import { createRunGitCommand } from "../utils/run-git-command.js";
 import {
   buildForkLocalBranchName,
   buildPullHeadCheckoutRefs,
@@ -417,9 +417,11 @@ async function runTeaCommand(
   return teaCliRunner.run(args, options);
 }
 
+const runGiteaBranchGit = createRunGitCommand("forge:gitea-branch");
+
 async function defaultResolveCurrentBranch(cwd: string): Promise<string | null> {
   try {
-    const { stdout } = await runGitCommand(["branch", "--show-current"], { cwd });
+    const { stdout } = await runGiteaBranchGit(["branch", "--show-current"], { cwd });
     const branch = stdout.trim();
     return branch.length > 0 ? branch : null;
   } catch {
@@ -1512,9 +1514,10 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
   }
 
   async function loadCurrentPullRequestStatus(
-    input: CurrentPullRequestLookup,
+    input: CurrentPullRequestLookup & ForgeReadOptions,
   ): Promise<CurrentPullRequestStatus | null> {
-    const location = input.pollRemoteUrl ? parseGitRemoteLocation(input.pollRemoteUrl) : null;
+    const remoteUrl = input.remoteUrl !== undefined ? input.remoteUrl : input.pollRemoteUrl;
+    const location = remoteUrl ? parseGitRemoteLocation(remoteUrl) : null;
     const statusRead = {
       cwd: input.cwd,
       statusHost: location?.host,
@@ -1532,8 +1535,10 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
 
   async function resolveCurrentRepoIdentity(
     cwd: string,
+    providedRemoteUrl?: string | null,
   ): Promise<{ owner: string; name: string } | null> {
-    const remoteUrl = await resolveRemoteUrl(cwd);
+    const remoteUrl =
+      providedRemoteUrl !== undefined ? providedRemoteUrl : await resolveRemoteUrl(cwd);
     if (!remoteUrl) {
       return null;
     }
@@ -1556,13 +1561,18 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
   }
 
   async function findCurrentPullRequestForHeadRef(
-    input: CurrentPullRequestLookup,
+    input: CurrentPullRequestLookup & ForgeReadOptions,
     location?: ReturnType<typeof parseGitRemoteLocation>,
     statusRead: TeaStatusReadOptions = { cwd: input.cwd },
   ): Promise<GiteaPrListItem | null> {
-    const repoIdentity = location
-      ? parseGitHubRemoteIdentity(location.path)
-      : await resolveCurrentRepoIdentity(input.cwd);
+    let repoIdentity: { owner: string; name: string } | null;
+    if (location) {
+      repoIdentity = parseGitHubRemoteIdentity(location.path);
+    } else if (input.remoteUrl === null) {
+      repoIdentity = null;
+    } else {
+      repoIdentity = await resolveCurrentRepoIdentity(input.cwd);
+    }
     const repoPath = repositoryApiPath(repoIdentity);
     const expectedHeadOwner = repoIdentity?.owner ?? null;
     const openMatch = await findOpenPullRequestForHeadRef(
@@ -1965,7 +1975,8 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
       if (!teaPath) {
         return false;
       }
-      const remoteUrl = await resolveRemoteUrl(input.cwd);
+      const remoteUrl =
+        input.remoteUrl !== undefined ? input.remoteUrl : await resolveRemoteUrl(input.cwd);
       const host = remoteUrl ? parseGiteaHostFromRemoteUrl(remoteUrl) : null;
       if (!host) {
         return false;
@@ -1979,7 +1990,7 @@ export function createGiteaService(options: CreateGiteaServiceOptions = {}): For
     },
 
     async getReferenceRepository(input): Promise<string | null> {
-      const repo = await resolveCurrentRepoIdentity(input.cwd);
+      const repo = await resolveCurrentRepoIdentity(input.cwd, input.remoteUrl);
       if (!repo) {
         return null;
       }

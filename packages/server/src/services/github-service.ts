@@ -16,7 +16,7 @@ import {
   parseGitRemoteLocation,
 } from "@getpaseo/protocol/git-remote";
 import { isExecutableLaunchFailure } from "../executable-resolution/executable-resolution.js";
-import { runGitCommand } from "../utils/run-git-command.js";
+import { createRunGitCommand } from "../utils/run-git-command.js";
 import {
   buildForkLocalBranchName,
   buildPullHeadCheckoutRefs,
@@ -154,6 +154,8 @@ const GITHUB_ENV = {
 const GITHUB_COMMAND_TIMEOUT_MS = 30_000;
 const REPO_HOST_NULL_TTL_MS = 60_000;
 const GIT_ORIGIN_URL_READ_TIMEOUT_MS = 5_000;
+const runGitHubOriginUrlGit = createRunGitCommand("forge:github-origin-url");
+const runGitHubRemotesGit = createRunGitCommand("forge:github-remotes");
 
 const LabelSchema = z.object({
   name: z.string().optional(),
@@ -976,24 +978,6 @@ interface GitHubServiceDependencies {
   runner: GitHubCommandRunner;
   resolveGhPath: CachedCliPathResolver;
   now: () => number;
-  /**
-   * GitHub Enterprise host for a workspace, or null for github.com (where `gh`
-   * already defaults correctly). Used to set GH_HOST so every `gh api`/`graphql`
-   * call routes to the workspace's instance instead of github.com.
-   */
-  resolveRepoHost: (cwd: string) => Promise<string | null>;
-  /**
-   * owner/name slug for a workspace, resolved offline from the origin remote.
-   * Batched PR status polls need the repository identity up front (GraphQL
-   * repository(owner:, name:) aliases), unlike `gh pr view` which resolves it
-   * per invocation.
-   */
-  resolveRepoSlug: (cwd: string) => Promise<string | null>;
-  /**
-   * owner/name of the origin remote on any host: an SSH alias or Enterprise
-   * host included, which `resolveRepoSlug` leaves to `gh`.
-   */
-  resolveOriginRepository: (cwd: string) => Promise<string | null>;
 }
 
 export interface GitHubCommandRunnerOptions {
@@ -1101,6 +1085,12 @@ type GitHubPullRequestFactsPullRequest = NonNullable<
   GitHubPullRequestFactsRepository["pullRequest"]
 >;
 
+interface CachedCwdResolution {
+  promise: Promise<string | null>;
+  expiresAt: number | null;
+  resolved?: { value: string | null };
+}
+
 interface InFlightCacheEntry {
   cwd: string;
   promise: Promise<unknown>;
@@ -1159,36 +1149,30 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     runner: options.runner ?? runGhCommand,
     resolveGhPath: createForgeCliPathResolver("gh", options.resolveGhPath),
     now: options.now ?? Date.now,
-    resolveRepoHost: options.resolveRepoHost ?? resolveGitHubEnterpriseHost,
-    resolveRepoSlug: options.resolveRepoSlug ?? resolveGitHubSlugFromOrigin,
-    resolveOriginRepository: options.resolveOriginRepository ?? resolveOriginRepositoryPath,
   };
-  // A resolved enterprise host is cached permanently; a null resolution (no
-  // host, or the auth probe said no) expires so `gh auth login --hostname`
-  // run after the first probe is picked up without a daemon restart. The
-  // `resolved` marker survives a TTL refresh so poll batching can keep using
+  // Shared origin remote URL cache so host, slug, and fork-parent lookups never
+  // re-spawn `git config --get remote.origin.url` for the same cwd, and so callers
+  // that already know `remoteUrl` avoid spawning git at all.
+  const originRemoteUrlByCwd = new LRUCache<string, CachedCwdResolution>({
+    max: GITHUB_CWD_CACHE_MAX_ENTRIES,
+  });
+  // Authoritative host resolutions (an Enterprise host or confirmed github.com)
+  // stay cached until invalidate() or a remote URL change. Non-authoritative null
+  // results (missing remote, transient git failure, or an injected resolver) expire
+  // so `gh auth login --hostname` or a newly added remote is picked up without restart.
+  // The `resolved` marker survives a TTL refresh so poll batching can keep using
   // the last known host synchronously while the refresh is in flight.
-  const repoHostByCwd = new LRUCache<
-    string,
-    {
-      promise: Promise<string | null>;
-      expiresAt: number | null;
-      resolved?: { value: string | null };
-    }
-  >({ max: GITHUB_CWD_CACHE_MAX_ENTRIES });
+  const repoHostByCwd = new LRUCache<string, CachedCwdResolution>({
+    max: GITHUB_CWD_CACHE_MAX_ENTRIES,
+  });
   // owner/name from the origin remote, cached until invalidate() (which fires
   // on remote changes) so batched polls can group targets synchronously. Null
-  // resolutions expire like the host cache's so transient git failures don't
-  // permanently degrade a cwd to per-target polling.
-  const repoSlugByCwd = new LRUCache<
-    string,
-    {
-      promise: Promise<string | null>;
-      expiresAt: number | null;
-      resolved?: { value: string | null };
-    }
-  >({ max: GITHUB_CWD_CACHE_MAX_ENTRIES });
-  const lastPollRemoteUrlByCwd = new LRUCache<string, string>({
+  // resolutions expire when the origin remote could not be read so transient git
+  // failures don't permanently degrade a cwd to per-target polling.
+  const repoSlugByCwd = new LRUCache<string, CachedCwdResolution>({
+    max: GITHUB_CWD_CACHE_MAX_ENTRIES,
+  });
+  const lastKnownRemoteUrlByCwd = new LRUCache<string, { value: string | null }>({
     max: GITHUB_CWD_CACHE_MAX_ENTRIES,
   });
   const cache = new LRUCache<string, CacheEntry>({ max: GITHUB_CACHE_MAX_ENTRIES });
@@ -1251,6 +1235,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     if (params.readOptions?.force && !params.readOptions.reason) {
       throw new Error("ForgeService forced read requires a reason");
     }
+    syncProvidedRemoteUrl(params.cwd, params.readOptions?.remoteUrl);
 
     const key = buildCacheKey({
       cwd: params.cwd,
@@ -1293,18 +1278,53 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     return request;
   }
 
+  function readOriginRemoteUrlCached(cwd: string): Promise<string | null> {
+    const cachedUrl = originRemoteUrlByCwd.get(cwd);
+    if (cachedUrl && (cachedUrl.expiresAt === null || deps.now() < cachedUrl.expiresAt)) {
+      return cachedUrl.promise;
+    }
+    const entry: CachedCwdResolution = {
+      promise: readGitOriginRemoteUrl(cwd).then((remoteUrl) => {
+        if (originRemoteUrlByCwd.get(cwd) === entry) {
+          entry.resolved = { value: remoteUrl };
+          if (remoteUrl === null) {
+            entry.expiresAt = deps.now() + REPO_HOST_NULL_TTL_MS;
+          }
+        }
+        return remoteUrl;
+      }),
+      expiresAt: null,
+      ...(cachedUrl?.resolved ? { resolved: cachedUrl.resolved } : {}),
+    };
+    originRemoteUrlByCwd.set(cwd, entry);
+    return entry.promise;
+  }
+
+  async function resolveRepoHostInternal(
+    cwd: string,
+  ): Promise<{ host: string | null; authoritative: boolean }> {
+    if (options.resolveRepoHost) {
+      const host = await options.resolveRepoHost(cwd);
+      return { host, authoritative: host !== null };
+    }
+    const remoteUrl = await readOriginRemoteUrlCached(cwd);
+    if (!remoteUrl) {
+      return { host: null, authoritative: false };
+    }
+    return resolveGitHubEnterpriseHostFromRemoteUrl(remoteUrl);
+  }
+
   function resolveRepoHostCached(cwd: string): Promise<string | null> {
     const cachedHost = repoHostByCwd.get(cwd);
     if (cachedHost && (cachedHost.expiresAt === null || deps.now() < cachedHost.expiresAt)) {
       return cachedHost.promise;
     }
-    const pending = deps
-      .resolveRepoHost(cwd)
-      .then((host) => {
+    const pending = resolveRepoHostInternal(cwd)
+      .then(({ host, authoritative }) => {
         const current = repoHostByCwd.get(cwd);
         if (current?.promise === pending) {
           current.resolved = { value: host };
-          if (host === null) {
+          if (!authoritative) {
             current.expiresAt = deps.now() + REPO_HOST_NULL_TTL_MS;
           }
         }
@@ -1335,26 +1355,35 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       : { settled: false, value: null };
   }
 
+  async function resolveRepoSlugInternal(
+    cwd: string,
+  ): Promise<{ slug: string | null; authoritative: boolean }> {
+    if (options.resolveRepoSlug) {
+      const slug = await options.resolveRepoSlug(cwd);
+      return { slug, authoritative: slug !== null };
+    }
+    const remoteUrl = await readOriginRemoteUrlCached(cwd);
+    if (!remoteUrl) {
+      return { slug: null, authoritative: false };
+    }
+    return { slug: parseGitHubRemoteUrl(remoteUrl)?.repo ?? null, authoritative: true };
+  }
+
   function resolveRepoSlugCached(cwd: string): Promise<string | null> {
     const cachedSlug = repoSlugByCwd.get(cwd);
     if (cachedSlug && (cachedSlug.expiresAt === null || deps.now() < cachedSlug.expiresAt)) {
       return cachedSlug.promise;
     }
-    // A null slug expires: resolveRepoSlug also returns null for transient git
-    // failures (lock contention, timeout), and a permanent null would silently
-    // pin this cwd to the legacy per-target poll path. The `resolved` marker
-    // survives the refresh so batching keeps the last known slug meanwhile.
-    const entry: {
-      promise: Promise<string | null>;
-      expiresAt: number | null;
-      resolved?: { value: string | null };
-    } = {
-      promise: deps
-        .resolveRepoSlug(cwd)
-        .then((slug) => {
+    // A non-authoritative null slug expires: reading git config can fail transiently
+    // (lock contention, timeout), and a permanent null would silently pin this cwd
+    // to the legacy per-target poll path. The `resolved` marker survives the refresh
+    // so batching keeps the last known slug meanwhile.
+    const entry: CachedCwdResolution = {
+      promise: resolveRepoSlugInternal(cwd)
+        .then(({ slug, authoritative }) => {
           if (repoSlugByCwd.get(cwd) === entry) {
             entry.resolved = { value: slug };
-            if (slug === null) {
+            if (!authoritative) {
               entry.expiresAt = deps.now() + REPO_HOST_NULL_TTL_MS;
             }
           }
@@ -1372,6 +1401,14 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     };
     repoSlugByCwd.set(cwd, entry);
     return entry.promise;
+  }
+
+  async function resolveOriginRepositoryCached(cwd: string): Promise<string | null> {
+    if (options.resolveOriginRepository) {
+      return options.resolveOriginRepository(cwd);
+    }
+    const remoteUrl = await readOriginRemoteUrlCached(cwd);
+    return remoteUrl ? parseOriginRepositoryFromRemoteUrl(remoteUrl) : null;
   }
 
   function peekRepoSlug(cwd: string): { settled: boolean; value: string | null } {
@@ -1580,39 +1617,65 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     }
   }
 
-  function syncPollRemoteUrlIdentity(cwd: string, remoteUrl: string | undefined): void {
-    if (!remoteUrl) {
+  function seedResolvedCwdEntry(
+    targetCache: LRUCache<string, CachedCwdResolution>,
+    cwd: string,
+    value: string | null,
+    expiresAt: number | null,
+    seedOptions?: { caseInsensitive?: boolean },
+  ): void {
+    const existing = targetCache.get(cwd);
+    const matchesExisting =
+      existing?.resolved !== undefined &&
+      existing.expiresAt === expiresAt &&
+      (seedOptions?.caseInsensitive
+        ? existing.resolved.value?.toLowerCase() === value?.toLowerCase()
+        : existing.resolved.value === value);
+    if (matchesExisting) {
       return;
     }
-    const previousRemoteUrl = lastPollRemoteUrlByCwd.get(cwd);
-    if (previousRemoteUrl && previousRemoteUrl !== remoteUrl) {
-      repoHostByCwd.delete(cwd);
-      repoSlugByCwd.delete(cwd);
-    }
-    lastPollRemoteUrlByCwd.set(cwd, remoteUrl);
-    if (options.resolveRepoHost || options.resolveRepoSlug) {
-      return;
-    }
+    targetCache.set(cwd, {
+      promise: Promise.resolve(value),
+      expiresAt,
+      resolved: { value },
+    });
+  }
+
+  function seedGitHubCloudIdentity(cwd: string, remoteUrl: string): void {
     const location = parseGitRemoteLocation(remoteUrl);
     if (!location || !isGitHubHost(location.host)) {
       return;
     }
-    const resolvedHost = repoHostByCwd.get(cwd)?.resolved;
-    if (!resolvedHost || resolvedHost.value !== null) {
-      repoHostByCwd.set(cwd, {
-        promise: Promise.resolve(null),
-        expiresAt: null,
-        resolved: { value: null },
-      });
+    if (!options.resolveRepoHost) {
+      seedResolvedCwdEntry(repoHostByCwd, cwd, null, null);
     }
-    const slug = parseGitHubRemoteIdentity(location.path)?.repo ?? null;
-    const resolvedSlug = repoSlugByCwd.get(cwd)?.resolved;
-    if (slug && (!resolvedSlug || resolvedSlug.value?.toLowerCase() !== slug.toLowerCase())) {
-      repoSlugByCwd.set(cwd, {
-        promise: Promise.resolve(slug),
-        expiresAt: null,
-        resolved: { value: slug },
-      });
+    if (!options.resolveRepoSlug) {
+      const slug = parseGitHubRemoteIdentity(location.path)?.repo ?? null;
+      if (slug) {
+        seedResolvedCwdEntry(repoSlugByCwd, cwd, slug, null, { caseInsensitive: true });
+      }
+    }
+  }
+
+  function syncProvidedRemoteUrl(cwd: string, remoteUrl: string | null | undefined): void {
+    if (remoteUrl === undefined) {
+      return;
+    }
+    const previousKnown = lastKnownRemoteUrlByCwd.get(cwd);
+    const previousRemoteUrl =
+      previousKnown !== undefined
+        ? previousKnown.value
+        : originRemoteUrlByCwd.get(cwd)?.resolved?.value;
+    if (previousRemoteUrl !== undefined && previousRemoteUrl !== remoteUrl) {
+      repoHostByCwd.delete(cwd);
+      repoSlugByCwd.delete(cwd);
+      originRemoteUrlByCwd.delete(cwd);
+    }
+    lastKnownRemoteUrlByCwd.set(cwd, { value: remoteUrl });
+    const desiredExpiresAt = remoteUrl === null ? deps.now() + REPO_HOST_NULL_TTL_MS : null;
+    seedResolvedCwdEntry(originRemoteUrlByCwd, cwd, remoteUrl, desiredExpiresAt);
+    if (remoteUrl) {
+      seedGitHubCloudIdentity(cwd, remoteUrl);
     }
   }
 
@@ -2603,6 +2666,10 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     },
 
     getCurrentPullRequestStatus(input) {
+      syncProvidedRemoteUrl(
+        input.cwd,
+        input.remoteUrl !== undefined ? input.remoteUrl : input.pollRemoteUrl,
+      );
       return cached({
         cwd: input.cwd,
         method: "getCurrentPullRequestStatus",
@@ -2839,6 +2906,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       if (input.force && !input.reason) {
         throw new Error("ForgeService forced read requires a reason");
       }
+      syncProvidedRemoteUrl(input.cwd, input.remoteUrl);
 
       const kinds = normalizeForgeSearchKinds(input.kinds);
       const shouldFetchIssues = kinds.includes("issue");
@@ -2937,7 +3005,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     },
 
     async createPullRequest(input) {
-      const origin = await deps.resolveOriginRepository(input.cwd);
+      const origin = await resolveOriginRepositoryCached(input.cwd);
       let slug = origin;
       if (origin) {
         // Only a configured default overrides origin. gh repo view also
@@ -3017,7 +3085,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         args: {},
         readOptions: input,
         load: async () => {
-          const repo = await deps.resolveOriginRepository(input.cwd);
+          const repo = await resolveOriginRepositoryCached(input.cwd);
           if (!repo) {
             return null;
           }
@@ -3038,6 +3106,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       if (input.force && !input.reason) {
         throw new Error("ForgeService forced read requires a reason");
       }
+      syncProvidedRemoteUrl(input.cwd, input.remoteUrl);
       const host = (await resolveRepoHostCached(input.cwd)) ?? "github.com";
       const cachedAuth = authByHost.get(host);
       if (!input.force && cachedAuth && cachedAuth.expiresAt > deps.now()) {
@@ -3075,7 +3144,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     },
 
     retainCurrentPullRequestStatusPoll(input) {
-      syncPollRemoteUrlIdentity(input.cwd, input.pollRemoteUrl);
+      syncProvidedRemoteUrl(input.cwd, input.pollRemoteUrl);
       const key = getPollTargetKey(input);
       let target = pollTargets.get(key);
       if (!target) {
@@ -3188,11 +3257,12 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         repoViewByKey.delete(explicitRepoKey);
         inFlightRepoViewByKey.delete(explicitRepoKey);
       }
-      // Drop the cached host and slug so a changed remote re-resolves GH_HOST
-      // and the batch-poll repository identity instead of reusing stale ones.
+      // Drop the cached remote, host, and slug so a changed remote re-resolves
+      // GH_HOST and the batch-poll repository identity instead of reusing stale ones.
+      originRemoteUrlByCwd.delete(input.cwd);
       repoHostByCwd.delete(input.cwd);
       repoSlugByCwd.delete(input.cwd);
-      lastPollRemoteUrlByCwd.delete(input.cwd);
+      lastKnownRemoteUrlByCwd.delete(input.cwd);
     },
 
     changeRequests: {
@@ -3237,9 +3307,10 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       rateLimitResetLoads.clear();
       cache.clear();
       repoViewByKey.clear();
+      originRemoteUrlByCwd.clear();
       repoHostByCwd.clear();
       repoSlugByCwd.clear();
-      lastPollRemoteUrlByCwd.clear();
+      lastKnownRemoteUrlByCwd.clear();
       authByHost.clear();
       checkLogTailCache.clear();
       frozenPullRequestChecksCache.clear();
@@ -3856,41 +3927,32 @@ async function runCurrentPullRequestStatusCommand(options: {
   }
 }
 
-async function resolveGitHubSlugFromOrigin(cwd: string): Promise<string | null> {
+async function readGitOriginRemoteUrl(cwd: string): Promise<string | null> {
   let stdout: string;
   try {
-    ({ stdout } = await runGitCommand(["config", "--get", "remote.origin.url"], {
+    ({ stdout } = await runGitHubOriginUrlGit(["config", "--get", "remote.origin.url"], {
       cwd,
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+      envOverlay: { GIT_OPTIONAL_LOCKS: "0" },
       timeout: GIT_ORIGIN_URL_READ_TIMEOUT_MS,
     }));
   } catch {
     return null;
   }
-  return parseGitHubRemoteUrl(stdout.trim())?.repo ?? null;
+  const url = stdout.trim();
+  return url.length > 0 ? url : null;
 }
 
-async function resolveOriginRepositoryPath(cwd: string): Promise<string | null> {
-  let stdout: string;
-  try {
-    ({ stdout } = await runGitCommand(["config", "--get", "remote.origin.url"], {
-      cwd,
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
-      timeout: GIT_ORIGIN_URL_READ_TIMEOUT_MS,
-    }));
-  } catch {
-    return null;
-  }
-  const location = parseGitRemoteLocation(stdout.trim());
+function parseOriginRepositoryFromRemoteUrl(remoteUrl: string): string | null {
+  const location = parseGitRemoteLocation(remoteUrl);
   return location ? (parseGitHubRemoteIdentity(location.path)?.repo ?? null) : null;
 }
 
 async function listRemotesForRepository(cwd: string, repo: string): Promise<string[]> {
   let stdout: string;
   try {
-    ({ stdout } = await runGitCommand(["config", "--get-regexp", "^remote\\..+\\.url$"], {
+    ({ stdout } = await runGitHubRemotesGit(["config", "--get-regexp", "^remote\\..+\\.url$"], {
       cwd,
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+      envOverlay: { GIT_OPTIONAL_LOCKS: "0" },
       timeout: GIT_ORIGIN_URL_READ_TIMEOUT_MS,
       acceptExitCodes: [0, 1],
     }));
@@ -4697,21 +4759,12 @@ function toCurrentPullRequestStatus(
   };
 }
 
-async function resolveGitHubEnterpriseHost(cwd: string): Promise<string | null> {
-  let stdout: string;
-  try {
-    ({ stdout } = await runGitCommand(["config", "--get", "remote.origin.url"], {
-      cwd,
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
-      timeout: 5_000,
-    }));
-  } catch {
-    return null;
-  }
-
-  const location = parseGitRemoteLocation(stdout.trim());
+async function resolveGitHubEnterpriseHostFromRemoteUrl(
+  remoteUrl: string,
+): Promise<{ host: string | null; authoritative: boolean }> {
+  const location = parseGitRemoteLocation(remoteUrl);
   if (!location) {
-    return null;
+    return { host: null, authoritative: false };
   }
   let host = location.host;
   if (!isGitHubHost(host) && (location.transport === "scp" || location.transport === "ssh")) {
@@ -4722,10 +4775,10 @@ async function resolveGitHubEnterpriseHost(cwd: string): Promise<string | null> 
   // github.com (including via ssh alias) needs no GH_HOST — gh defaults there.
   // Only a self-hosted/Enterprise host must be passed explicitly.
   if (isGitHubHost(host)) {
-    return null;
+    return { host: null, authoritative: true };
   }
   if (await probeGitHubHostAuthentication(host)) {
-    return host;
+    return { host, authoritative: true };
   }
   // A non-cloud (Enterprise) host that isn't authenticated must NOT resolve to
   // "no host": that would let gh default to github.com and silently query the

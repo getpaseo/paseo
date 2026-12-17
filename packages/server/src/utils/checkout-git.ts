@@ -38,8 +38,8 @@ import {
 import { parseGitHubRepoFromRemote } from "../server/workspace-git-metadata.js";
 import { createGitHubService } from "../services/github-service.js";
 import type {
-  CurrentPullRequestStatus,
   ForgeAuthState,
+  ForgeReadOptions,
   ForgeService,
   ForgeSpecificStatusFacts,
   PullRequestCheck as ForgePullRequestCheck,
@@ -145,6 +145,8 @@ interface CheckoutReadCacheOptions {
    * `false` lets `getCheckoutShortstat` skip `git ls-files --others`.
    */
   hasUntracked?: boolean | Promise<boolean>;
+  /** Origin remote URL already resolved for this checkout, forwarded to forge reads. */
+  remoteUrl?: string | null;
 }
 
 interface PullRequestStatusLookupTarget {
@@ -5360,6 +5362,25 @@ export async function getPullRequestStatus(
   return lookup;
 }
 
+function buildPullRequestForgeReadOptions(
+  options: CheckoutReadCacheOptions | undefined,
+  context: CheckoutContext | undefined,
+): ForgeReadOptions {
+  let remoteUrl: string | null | undefined = options?.remoteUrl;
+  if (remoteUrl === undefined && context?.facts?.isGit) {
+    remoteUrl = context.facts.remoteUrl;
+  }
+  const remoteField = remoteUrl !== undefined ? { remoteUrl } : {};
+  if (options?.force) {
+    const reason = options.reason;
+    if (!reason) {
+      throw new Error("Forced PR status read requires a reason");
+    }
+    return { force: true, reason, ...remoteField };
+  }
+  return { reason: options?.reason, ...remoteField };
+}
+
 async function getPullRequestStatusUncached(
   cwd: string,
   forgeService: ForgeService,
@@ -5383,25 +5404,11 @@ async function getPullRequestStatusUncached(
       ...(headSha && !resolvedLookupTarget.headSha ? { headSha } : {}),
       ...(head !== resolvedLookupTarget.headRef ? { currentBranch: head } : {}),
     };
-    let status: CurrentPullRequestStatus | null;
-    if (options?.force) {
-      const reason = options.reason;
-      if (!reason) {
-        throw new Error("Forced PR status read requires a reason");
-      }
-      status = await forgeService.getCurrentPullRequestStatus({
-        cwd,
-        ...lookupTarget,
-        force: true,
-        reason,
-      });
-    } else {
-      status = await forgeService.getCurrentPullRequestStatus({
-        cwd,
-        ...lookupTarget,
-        reason: options?.reason,
-      });
-    }
+    const status = await forgeService.getCurrentPullRequestStatus({
+      cwd,
+      ...lookupTarget,
+      ...buildPullRequestForgeReadOptions(options, context),
+    });
     return buildPullRequestStatusResult(status, "authenticated");
   } catch (error) {
     if (isForgeAuthError(error)) {

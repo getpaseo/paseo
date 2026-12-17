@@ -1238,8 +1238,9 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
     return issues.map(toIssueSummary);
   }
 
-  async function readOriginProject(cwd: string) {
-    const remoteUrl = await resolveRemoteUrl(cwd);
+  async function readOriginProject(cwd: string, providedRemoteUrl?: string | null) {
+    const remoteUrl =
+      providedRemoteUrl !== undefined ? providedRemoteUrl : await resolveRemoteUrl(cwd);
     const projectPath = remoteUrl ? parseGitRemoteLocation(remoteUrl)?.path : null;
     if (!projectPath) {
       return null;
@@ -1257,7 +1258,8 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
       if (!glabPath) {
         return false;
       }
-      const remoteUrl = await resolveRemoteUrl(input.cwd);
+      const remoteUrl =
+        input.remoteUrl !== undefined ? input.remoteUrl : await resolveRemoteUrl(input.cwd);
       const host = remoteUrl ? parseGitLabHostFromRemoteUrl(remoteUrl) : null;
       if (!host) {
         return false;
@@ -1279,7 +1281,7 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
     },
 
     async getReferenceRepository(input): Promise<string | null> {
-      const project = await readOriginProject(input.cwd);
+      const project = await readOriginProject(input.cwd, input.remoteUrl);
       return project?.forked_from_project?.path_with_namespace ?? null;
     },
 
@@ -1290,7 +1292,9 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
           return null;
         }
         if (mapMergeRequestState(mr.state) !== "open") {
-          const project = await readOriginProject(input.cwd).catch(() => null);
+          const providedRemoteUrl =
+            input.remoteUrl !== undefined ? input.remoteUrl : input.pollRemoteUrl;
+          const project = await readOriginProject(input.cwd, providedRemoteUrl).catch(() => null);
           if (isOnDefaultBranch(input, project?.default_branch)) {
             return null;
           }
