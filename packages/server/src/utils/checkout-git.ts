@@ -5660,7 +5660,11 @@ async function trackApprovedPrPush(cwd: string, head: string, headSha: string): 
   // Match push -u without requiring a remote-tracking ref: single-branch
   // clones may deliberately exclude this branch from origin's fetch refspec.
   await runGitCommand(["config", `branch.${head}.remote`, "origin"], { cwd });
-  await runGitCommand(["config", `branch.${head}.merge`, `refs/heads/${head}`], { cwd });
+  // Replace all entries so a previous multi-upstream pull configuration
+  // cannot leave a different first ref or make the tracking write fail.
+  await runGitCommand(["config", "--replace-all", `branch.${head}.merge`, `refs/heads/${head}`], {
+    cwd,
+  });
   // Literal-URL pushes do not update origin's tracking refs. Let Git resolve
   // the configured fetch mapping (which may deliberately exclude this head).
   const upstream = (

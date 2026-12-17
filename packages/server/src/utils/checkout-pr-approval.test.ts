@@ -436,6 +436,53 @@ it("keeps HTTP push credentials out of failures and the Git trace", async () => 
   }
 });
 
+it("records the pushed upstream when the branch already has multiple merge refs", async () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-pr-multi-upstream-"));
+  try {
+    const { repo, remote } = initializeRepo(root, "parent");
+    const { repo: legacy } = initializeRepo(root, "legacy");
+    for (const checkout of [repo, legacy]) {
+      git(checkout, "switch", "-c", "feature");
+      git(checkout, "commit", "--allow-empty", "-m", "Feature");
+      git(checkout, "config", "branch.feature.remote", "origin");
+      git(checkout, "config", "--add", "branch.feature.merge", "refs/heads/main");
+      git(checkout, "config", "--add", "branch.feature.merge", "refs/heads/another-base");
+    }
+    git(legacy, "push", "--set-upstream", "origin", "feature");
+    const pushedRef = git(legacy, "config", "--get-all", "branch.feature.merge").split("\n").at(-1);
+    expect(pushedRef).toBe("refs/heads/feature");
+
+    const approved = await capturePrCheckoutState(repo, "main");
+    const unchangedMain = git(repo, "rev-parse", "origin/main");
+    git(repo, "commit", "--allow-empty", "-m", "Not approved");
+    const currentHead = git(repo, "rev-parse", "HEAD");
+    const create = vi.fn(async () => ({ url: "https://example.com/pull/1", number: 1 }));
+    await createPullRequest(
+      repo,
+      {
+        title: "Approved",
+        head: approved.head,
+        base: approved.base,
+        approvedHeadSha: approved.headSha,
+        approvedPushUrls: approved.pushUrls,
+        approvedOriginConfig: approved.originConfig,
+      },
+      { ...createGitHubService(), createPullRequest: create },
+    );
+    expect(git(repo, "config", "--get-all", "branch.feature.merge")).toBe(pushedRef);
+    expect(git(repo, "rev-parse", "--abbrev-ref", "@{upstream}")).toBe("origin/feature");
+    expect(git(repo, "rev-parse", "origin/feature")).toBe(approved.headSha);
+    expect(git(repo, "rev-parse", "origin/main")).toBe(unchangedMain);
+    expect(git(root, "--git-dir", remote, "rev-parse", "refs/heads/feature")).toBe(
+      approved.headSha,
+    );
+    expect(git(repo, "rev-parse", "HEAD")).toBe(currentHead);
+    expect(create).toHaveBeenCalledOnce();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it.each(["local", "symbolic"])(
   "does not rewind a local branch through a %s upstream mapping",
   async (mapping) => {
