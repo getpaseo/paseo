@@ -28,6 +28,7 @@ import {
 } from "./workspace-registry.js";
 import { createNoopWorkspaceGitService } from "./test-utils/workspace-git-service-stub.js";
 import { ACTIVE_WORKSPACE_POLICY_DEFAULTS } from "./session/workspace-git-observer/active-workspace-policy.js";
+import type { AgentSnapshotPayload } from "./messages.js";
 
 interface SessionInternals {
   buildWorkspaceDescriptorMap: () => Promise<Map<string, unknown>>;
@@ -50,6 +51,20 @@ function getWorkspaceUpdates(
     type: "workspace_update";
     payload: WorkspaceUpdatePayload;
   }>;
+}
+
+function findLatestWorkspaceUpsert(
+  emitted: Array<{ type: string; payload: unknown }>,
+  workspaceId: string,
+): Extract<WorkspaceUpdatePayload, { kind: "upsert" }>["workspace"] | undefined {
+  const updates = getWorkspaceUpdates(emitted);
+  for (let index = updates.length - 1; index >= 0; index -= 1) {
+    const update = updates[index];
+    if (update?.payload.kind === "upsert" && update.payload.workspace.id === workspaceId) {
+      return update.payload.workspace;
+    }
+  }
+  return undefined;
 }
 
 const REPO_CWD = path.resolve("/tmp/repo");
@@ -176,6 +191,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
     warn: vi.fn(),
     error: vi.fn(),
   };
+  const workspaceRuntimeStore = createWorkspaceRuntimeStore();
   const workspaceGitService = {
     ...createNoopWorkspaceGitService(),
     registerWorkspace: vi.fn((params: { cwd: string }, listener: WorkspaceGitListener) => {
@@ -190,8 +206,16 @@ function createSessionForWorkspaceGitWatchTests(options?: {
       };
     }),
 
-    getGitSnapshot: vi.fn(async (cwd: string) => createWorkspaceRuntimeSnapshot(cwd)),
-    getSnapshot: vi.fn(async (cwd: string) => createWorkspaceRuntimeSnapshot(cwd)),
+    getGitSnapshot: vi.fn(async (cwd: string) => {
+      const snapshot = createWorkspaceRuntimeSnapshot(cwd);
+      workspaceRuntimeStore.set(snapshot);
+      return snapshot;
+    }),
+    getSnapshot: vi.fn(async (cwd: string) => {
+      const snapshot = createWorkspaceRuntimeSnapshot(cwd);
+      workspaceRuntimeStore.set(snapshot);
+      return snapshot;
+    }),
     refresh: vi.fn(async () => {}),
     requestWorkingTreeWatch: vi.fn(async (cwd: string) => ({
       repoRoot: cwd,
@@ -202,7 +226,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
   };
 
   const session = new Session({
-    workspaceRuntimeStore: createWorkspaceRuntimeStore(),
+    workspaceRuntimeStore,
     messageReceipts: createMessageReceiptsStub(),
     agentMessages: createAgentMessageDeliveryStub(),
     creationService: createTestCreationService(),
@@ -299,13 +323,31 @@ function createSessionForWorkspaceGitWatchTests(options?: {
     getDaemonTcpPort: () => 6767,
   });
 
-  asInternals<SessionInternals>(session).listAgentPayloads = async () => [];
+  asInternals<SessionInternals>(session).listAgentPayloads = async () =>
+    Array.from(options?.liveAgents?.values() ?? []).map(
+      (agent) =>
+        ({
+          id: agent.id,
+          provider: "claude",
+          cwd: agent.cwd,
+          workspaceId: agent.workspaceId,
+          status: agent.lifecycle,
+          pendingPermissions: Array.from(agent.pendingPermissions?.values() ?? []),
+          requiresAttention: agent.attention?.requiresAttention === true,
+          attentionReason: agent.attention?.reason ?? null,
+          updatedAt: (agent.updatedAt ?? new Date()).toISOString(),
+          lastUserMessageAt: agent.lastUserMessageAt?.toISOString() ?? null,
+          archivedAt: null,
+          background: agent.background === true,
+        }) as unknown as AgentSnapshotPayload,
+    );
 
   return {
     session,
     emitted,
     projects,
     workspaces,
+    workspaceRuntimeStore,
     workspaceGitService,
     subscriptions,
   };
@@ -346,10 +388,24 @@ function seedGitWorkspace(input: {
   );
 }
 
+function createRunningLiveAgent(workspaceId: string, cwd: string, id = `agent-${workspaceId}`) {
+  return [
+    id,
+    {
+      id,
+      cwd,
+      workspaceId,
+      lifecycle: "running",
+    },
+  ] as const;
+}
+
 describe("workspace git watch targets", () => {
   test("emits one workspace_update when the workspace git service emits a changed snapshot", async () => {
     const { session, emitted, projects, workspaces, workspaceGitService, subscriptions } =
-      createSessionForWorkspaceGitWatchTests();
+      createSessionForWorkspaceGitWatchTests({
+        liveAgents: new Map([createRunningLiveAgent("ws-10", REPO_CWD)]),
+      });
     const sessionAny = asInternals<SessionInternals>(session);
     seedGitWorkspace({
       projects,
@@ -417,7 +473,9 @@ describe("workspace git watch targets", () => {
 
   test("emits checkout_status_update to a client subscribed to the workspace git target", async () => {
     const { session, emitted, projects, workspaces, workspaceGitService, subscriptions } =
-      createSessionForWorkspaceGitWatchTests();
+      createSessionForWorkspaceGitWatchTests({
+        liveAgents: new Map([createRunningLiveAgent("ws-10", REPO_CWD)]),
+      });
     seedGitWorkspace({
       projects,
       workspaces,
@@ -578,8 +636,11 @@ describe("workspace git watch targets", () => {
   });
 
   test("archiving a workspace releases its git watch subscription for the directory", async () => {
-    const { session, projects, workspaces, subscriptions } =
-      createSessionForWorkspaceGitWatchTests();
+    const { session, projects, workspaces, subscriptions } = createSessionForWorkspaceGitWatchTests(
+      {
+        liveAgents: new Map([createRunningLiveAgent("ws-10", REPO_CWD)]),
+      },
+    );
     const sessionAny = asInternals<
       SessionInternals & { archiveWorkspaceRecord: (workspaceId: string) => Promise<void> }
     >(session);
@@ -609,7 +670,9 @@ describe("workspace git watch targets", () => {
 
   test("embeds PR status in checkout_status_update for GitHub-inclusive snapshot pushes", async () => {
     const { session, emitted, projects, workspaces, subscriptions } =
-      createSessionForWorkspaceGitWatchTests();
+      createSessionForWorkspaceGitWatchTests({
+        liveAgents: new Map([createRunningLiveAgent("ws-10", REPO_CWD)]),
+      });
     seedGitWorkspace({
       projects,
       workspaces,
@@ -814,9 +877,12 @@ describe("workspace git watch targets", () => {
 });
 
 describe("active workspace observation rule", () => {
-  test("connect with 100 idle workspaces and 1 active workspace observes only the 1 active workspace", async () => {
+  test("connect with 100 idle workspaces and 1 running workspace live-watches only the 1 running workspace while hydrating idle ones via one-shot refresh", async () => {
+    const activeCwd = path.resolve("/tmp/scale-repo/active-one");
     const { session, projects, workspaces, workspaceGitService } =
-      createSessionForWorkspaceGitWatchTests();
+      createSessionForWorkspaceGitWatchTests({
+        liveAgents: new Map([createRunningLiveAgent("ws-active", activeCwd)]),
+      });
     const nowMs = Date.now();
     const dayMs = 24 * 60 * 60_000;
     const oldIso = new Date(nowMs - 14 * dayMs).toISOString();
@@ -850,7 +916,6 @@ describe("active workspace observation rule", () => {
       );
     }
 
-    const activeCwd = path.resolve("/tmp/scale-repo/active-one");
     workspaces.set(
       "ws-active",
       createPersistedWorkspaceRecord({
@@ -876,6 +941,183 @@ describe("active workspace observation rule", () => {
         { cwd: activeCwd },
         expect.any(Function),
       );
+      await vi.waitFor(() =>
+        expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith(
+          expect.stringContaining("idle-"),
+          {
+            includeForge: true,
+            priority: "background",
+            reason: "ambient-hydration",
+          },
+        ),
+      );
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test("hydrates idle foreground workspace PR and CI checks via one-shot refresh and emits workspace_update without installing a live watcher", async () => {
+    const idleCwd = path.resolve("/tmp/oneshot-pr-repo");
+    const { session, emitted, projects, workspaces, workspaceRuntimeStore, workspaceGitService } =
+      createSessionForWorkspaceGitWatchTests();
+
+    const oldIso = new Date(Date.now() - 10 * 24 * 60 * 60_000).toISOString();
+    seedGitWorkspace({
+      projects,
+      workspaces,
+      projectId: "proj-oneshot",
+      workspaceId: "ws-oneshot",
+      cwd: idleCwd,
+      name: "feature-pr",
+      updatedAt: oldIso,
+    });
+
+    const prSnapshot = createWorkspaceRuntimeSnapshot(idleCwd, {
+      git: {
+        currentBranch: "feature-pr",
+        diffStat: { additions: 12, deletions: 4 },
+      },
+      forge: {
+        forge: "github",
+        featuresEnabled: true,
+        authState: "authenticated",
+        pullRequest: {
+          number: 777,
+          url: "https://github.com/acme/repo/pull/777",
+          title: "Hydrate sidebar PRs",
+          state: "open",
+          baseRefName: "main",
+          headRefName: "feature-pr",
+          isMerged: false,
+          checksStatus: "success",
+          checks: [{ name: "ci", status: "success" }],
+        },
+        error: null,
+      },
+    });
+    workspaceGitService.getSnapshot.mockImplementationOnce(async () => {
+      workspaceRuntimeStore.set(prSnapshot);
+      return prSnapshot;
+    });
+
+    try {
+      await session.handleMessage({
+        type: "fetch_workspaces_request",
+        requestId: "req-oneshot",
+        subscribe: {},
+      });
+
+      await vi.waitFor(() => {
+        const upserted = findLatestWorkspaceUpsert(emitted, "ws-oneshot");
+        expect(upserted?.githubRuntime?.pullRequest?.number).toBe(777);
+        expect(upserted?.githubRuntime?.pullRequest?.checksStatus).toBe("success");
+      });
+
+      expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith(idleCwd, {
+        includeForge: true,
+        priority: "background",
+        reason: "ambient-hydration",
+      });
+      // Settled PR stays unwatched (zero persistent file watchers).
+      expect(workspaceGitService.registerWorkspace).not.toHaveBeenCalled();
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test("promotes idle workspace to live watch when one-shot hydration discovers pending CI checks and releases it once checks settle", async () => {
+    const pendingCwd = path.resolve("/tmp/pending-ci-session-repo");
+    const {
+      session,
+      emitted,
+      projects,
+      workspaces,
+      workspaceRuntimeStore,
+      workspaceGitService,
+      subscriptions,
+    } = createSessionForWorkspaceGitWatchTests();
+
+    const oldIso = new Date(Date.now() - 10 * 24 * 60 * 60_000).toISOString();
+    seedGitWorkspace({
+      projects,
+      workspaces,
+      projectId: "proj-pending",
+      workspaceId: "ws-pending",
+      cwd: pendingCwd,
+      name: "ci-branch",
+      updatedAt: oldIso,
+    });
+
+    const pendingSnapshot = createWorkspaceRuntimeSnapshot(pendingCwd, {
+      git: { currentBranch: "ci-branch" },
+      forge: {
+        forge: "github",
+        featuresEnabled: true,
+        authState: "authenticated",
+        pullRequest: {
+          number: 888,
+          url: "https://github.com/acme/repo/pull/888",
+          title: "Running CI",
+          state: "open",
+          baseRefName: "main",
+          headRefName: "ci-branch",
+          isMerged: false,
+          checksStatus: "pending",
+          checks: [{ name: "ci", status: "pending" }],
+        },
+        error: null,
+      },
+    });
+    workspaceGitService.getSnapshot.mockImplementationOnce(async () => {
+      workspaceRuntimeStore.set(pendingSnapshot);
+      return pendingSnapshot;
+    });
+
+    try {
+      await session.handleMessage({
+        type: "fetch_workspaces_request",
+        requestId: "req-pending-ci",
+        subscribe: {},
+      });
+
+      // One-shot refresh discovers pending checks -> automatically promotes to live watch.
+      await vi.waitFor(() =>
+        expect(workspaceGitService.registerWorkspace).toHaveBeenCalledWith(
+          { cwd: pendingCwd },
+          expect.any(Function),
+        ),
+      );
+      expect(subscriptions).toHaveLength(1);
+
+      // Checks finish on live watch -> updates sidebar and drops back to unwatched.
+      const settledSnapshot = createWorkspaceRuntimeSnapshot(pendingCwd, {
+        git: { currentBranch: "ci-branch" },
+        forge: {
+          forge: "github",
+          featuresEnabled: true,
+          authState: "authenticated",
+          pullRequest: {
+            number: 888,
+            url: "https://github.com/acme/repo/pull/888",
+            title: "Running CI",
+            state: "open",
+            baseRefName: "main",
+            headRefName: "ci-branch",
+            isMerged: false,
+            checksStatus: "success",
+            checks: [{ name: "ci", status: "success" }],
+          },
+          error: null,
+        },
+      });
+      workspaceRuntimeStore.set(settledSnapshot);
+      subscriptions[0]?.listener(settledSnapshot);
+
+      await vi.waitFor(() => expect(subscriptions[0]?.unsubscribe).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => {
+        const upserted = findLatestWorkspaceUpsert(emitted, "ws-pending");
+        expect(upserted?.githubRuntime?.pullRequest?.checksStatus).toBe("success");
+      });
     } finally {
       await session.cleanup();
     }

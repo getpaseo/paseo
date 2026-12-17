@@ -1328,6 +1328,7 @@ export class Session {
       projectConfigStore: this.projectConfigStore,
       emitWorkspaceUpdateForCwd: (cwd) => this.emitWorkspaceUpdateForCwd(cwd),
       emitStatusUpdate: (cwd, snapshot) => this.checkoutSession.emitStatusUpdate(cwd, snapshot),
+      onSnapshot: (cwd, snapshot) => this.workspaceObservation.onLiveSnapshot(cwd, snapshot),
       onBranchChanged,
       logger: this.sessionLogger,
     });
@@ -1382,6 +1383,16 @@ export class Session {
           return null;
         }
         return { workspaceId: stored.workspaceId, cwd: stored.cwd };
+      },
+      getRuntimeSnapshot: (cwd) => this.workspaceRuntimeStore.get(cwd),
+      refreshWorkspaceSnapshot: (cwd) =>
+        this.workspaceGitService.getSnapshot(cwd, {
+          includeForge: true,
+          priority: "background",
+          reason: "ambient-hydration",
+        }),
+      onOneShotSnapshot: async (cwd) => {
+        await this.emitWorkspaceUpdateForCwd(cwd);
       },
     });
     this.scheduleSession = new ScheduleSession({

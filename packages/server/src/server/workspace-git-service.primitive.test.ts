@@ -2599,4 +2599,107 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
 
     await service.dispose();
   });
+
+  test("background getSnapshot with includeForge hydrates runtime store without installing file watchers, releases orphan target after grace, and yields to promoted work", async () => {
+    const subscribe = vi.fn(async () => ({ unsubscribe: vi.fn() }));
+    const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+    const service = createService({
+      subscribe,
+      getPullRequestStatus,
+      releaseGraceMs: 90_000,
+    });
+    const runtimeStore = createWorkspaceRuntimeStore();
+    service.onSnapshotUpdated((snapshot) => runtimeStore.set(snapshot));
+
+    const snapshot = await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      priority: "background",
+      reason: "ambient-hydration",
+    });
+
+    expect(snapshot.forge.pullRequest?.url).toBe("https://github.com/acme/repo/pull/123");
+    expect(runtimeStore.get(REPO_CWD)?.forge.pullRequest?.url).toBe(
+      "https://github.com/acme/repo/pull/123",
+    );
+    expect(subscribe).not.toHaveBeenCalled();
+    expect(service.getMetrics()).toMatchObject({
+      workspaceListenerCount: 0,
+      workingTreeWatchTargetCount: 0,
+      repositoryTargetCount: 0,
+    });
+
+    // After release grace expires, the orphan target is released cleanly while runtimeStore retains the snapshot.
+    await vi.advanceTimersByTimeAsync(90_000);
+    await flushPromises();
+    expect(service.getMetrics().workspaceTargetCount).toBe(0);
+    expect(runtimeStore.get(REPO_CWD)?.forge.pullRequest?.url).toBe(
+      "https://github.com/acme/repo/pull/123",
+    );
+
+    await service.dispose();
+  });
+
+  test("registerWorkspace immediately promotes an already-queued background getSnapshot ahead of remaining background refreshes", async () => {
+    const started: string[] = [];
+    const deferredByCwd = new Map<
+      string,
+      ReturnType<typeof createDeferred<CheckoutSnapshotFacts>>
+    >();
+    const service = createService({
+      getCheckoutSnapshotFacts: vi.fn((cwd: string) => {
+        started.push(cwd);
+        const deferred = createDeferred<CheckoutSnapshotFacts>();
+        deferredByCwd.set(cwd, deferred);
+        return deferred.promise;
+      }),
+    });
+
+    // Saturate all 4 admission slots with background refreshes, then queue 2 more background cwds.
+    const slotCwds = Array.from({ length: 4 }, (_, i) => join(REPO_CWD, `slot-${i}`));
+    const queuedLow = join(REPO_CWD, "queued-low");
+    const queuedPromoted = join(REPO_CWD, "queued-promoted");
+
+    const inflight = [
+      ...slotCwds.map((cwd) =>
+        service.getSnapshot(cwd, {
+          includeForge: true,
+          priority: "background",
+          reason: "ambient-hydration",
+        }),
+      ),
+      service.getSnapshot(queuedLow, {
+        includeForge: true,
+        priority: "background",
+        reason: "ambient-hydration",
+      }),
+      service.getSnapshot(queuedPromoted, {
+        includeForge: true,
+        priority: "background",
+        reason: "ambient-hydration",
+      }),
+    ];
+    await flushPromises();
+    expect(started).toEqual(slotCwds);
+
+    // Focusing/registering queuedPromoted jumps it ahead of queuedLow in workspaceRefreshLimit.
+    const sub = service.registerWorkspace({ cwd: queuedPromoted }, vi.fn());
+
+    // Release one admission slot -> queuedPromoted must start before queuedLow.
+    deferredByCwd.get(slotCwds[0]!)!.resolve(createCheckoutFacts(slotCwds[0]!));
+    await vi.advanceTimersByTimeAsync(0);
+    await flushPromises();
+    expect(started[4]).toBe(queuedPromoted);
+
+    for (const cwd of [...slotCwds.slice(1), queuedPromoted]) {
+      deferredByCwd.get(cwd)!.resolve(createCheckoutFacts(cwd));
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    await flushPromises();
+    expect(started[5]).toBe(queuedLow);
+    deferredByCwd.get(queuedLow)!.resolve(createCheckoutFacts(queuedLow));
+    await Promise.all(inflight);
+
+    sub.unsubscribe();
+    await service.dispose();
+  });
 });

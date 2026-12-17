@@ -11,19 +11,25 @@ import {
   type WorkspaceObservationStatusSnapshot,
   type WorkspaceObservationTarget,
 } from "../../workspace-directory.js";
+import type { WorkspaceGitRuntimeSnapshot } from "../../workspace-git-service.js";
 import { expandTilde } from "../../../utils/path.js";
 import {
   ACTIVE_WORKSPACE_POLICY_DEFAULTS,
-  nextAmbientRecencyExpiryMs,
-  selectObservedWorkspaces,
+  hasPendingChecksInPullRequest,
+  hasPendingPullRequestChecks,
+  isSnapshotHydrated,
+  planWorkspaceObservation,
   type ActiveWorkspaceCandidate,
-  type ActiveWorkspacePolicyConfig,
 } from "./active-workspace-policy.js";
-import { createWorkspaceDemandTracker, MAX_TIMER_DELAY_MS } from "./workspace-demand-tracker.js";
+import { createWorkspaceDemandTracker } from "./workspace-demand-tracker.js";
 import type {
   WorkspaceGitObserverMetrics,
   WorkspaceGitObserverService,
 } from "./workspace-git-observer-service.js";
+import {
+  createWorkspaceRefreshQueue,
+  type WorkspaceRefreshQueueMetrics,
+} from "./workspace-refresh-queue.js";
 
 const DEFAULT_RECONCILE_DEBOUNCE_MS = 150;
 
@@ -59,19 +65,30 @@ export interface WorkspaceObservationCoordinatorDeps {
   listSubscribedTimelineAgentIds: () => Iterable<string>;
   resolveLiveAgentTarget: (agentId: string) => WorkspaceTargetRef | null;
   resolveStoredAgentTarget: (agentId: string) => Promise<WorkspaceTargetRef | null>;
+  getRuntimeSnapshot: (cwd: string) => WorkspaceGitRuntimeSnapshot | null;
+  refreshWorkspaceSnapshot: (cwd: string) => Promise<WorkspaceGitRuntimeSnapshot>;
+  onOneShotSnapshot: (cwd: string, snapshot: WorkspaceGitRuntimeSnapshot) => Promise<void> | void;
   now?: () => number;
   debounceMs?: number;
   demandLeaseMs?: number;
-  policyConfig?: ActiveWorkspacePolicyConfig;
+  oneShotRefreshConcurrency?: number;
+}
+
+export interface WorkspaceObservationCoordinatorMetrics extends WorkspaceGitObserverMetrics {
+  oneShotRefresh: WorkspaceRefreshQueueMetrics;
 }
 
 /**
- * Owns the complete per-session workspace observation lifecycle: Tier 1 demand leases and
- * subscription refs, Tier 2 active-workspace policy selection, debounced single-flight
- * reconciliation, and ambient recency expiry timers.
+ * Owns the complete per-session workspace observation lifecycle:
+ * - Mode 1 (Live Watch, uncapped): demand leases/subscriptions, foreground running workspaces,
+ *   and foreground workspaces with pending CI checks.
+ * - Mode 2 (Prioritized One-Shot Refresh, bounded concurrency, zero persistent file watchers):
+ *   hydrates Git + Forge PR/check metadata for unwatched foreground workspaces in priority order
+ *   (`attention` -> `pinned` -> recent -> rest), promotes to Mode 1 if pending CI checks arrive,
+ *   and preempts immediately on focus/demand.
  *
  * Session supplies lightweight read-only signal sources and forwards lifecycle events;
- * every watch decision and timer lives behind this single boundary.
+ * every watch decision, queue, and timer lives behind this single boundary.
  */
 export interface WorkspaceObservationCoordinator {
   touchWorkspace(workspaceId: string): void;
@@ -80,6 +97,7 @@ export interface WorkspaceObservationCoordinator {
   forgetWorkspace(workspaceId: string): void;
   onAgentState(event: AgentObservationStateEvent): void;
   onAgentRemoved(agentId: string): void;
+  onLiveSnapshot(cwd: string, snapshot: WorkspaceGitRuntimeSnapshot): void;
   onDescriptorUpsert(
     previous: WorkspaceDescriptorPayload | null,
     next: WorkspaceDescriptorPayload,
@@ -91,7 +109,7 @@ export interface WorkspaceObservationCoordinator {
   isObservingGitCwd(cwd: string): boolean;
   handleBranchSnapshot(cwd: string, branchName: string | null): void;
   recordDescriptorState(workspaceId: string, workspace: WorkspaceDescriptorPayload | null): void;
-  getMetrics(): WorkspaceGitObserverMetrics;
+  getMetrics(): WorkspaceObservationCoordinatorMetrics;
   dispose(): void;
 }
 
@@ -100,7 +118,8 @@ export function createWorkspaceObservationCoordinator(
 ): WorkspaceObservationCoordinator {
   const now = deps.now ?? (() => Date.now());
   const debounceMs = deps.debounceMs ?? DEFAULT_RECONCILE_DEBOUNCE_MS;
-  const policyConfig = deps.policyConfig ?? ACTIVE_WORKSPACE_POLICY_DEFAULTS;
+  const oneShotRefreshConcurrency =
+    deps.oneShotRefreshConcurrency ?? ACTIVE_WORKSPACE_POLICY_DEFAULTS.oneShotRefreshConcurrency;
 
   const demandTracker = createWorkspaceDemandTracker({
     demandLeaseMs: deps.demandLeaseMs,
@@ -111,11 +130,45 @@ export function createWorkspaceObservationCoordinator(
   });
 
   const lastAgentObservationKeyById = new Map<string, string>();
+  const lastPendingChecksByCwd = new Map<string, boolean>();
+  const completedOneShotCwds = new Set<string>();
   let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
-  let recencyTimer: ReturnType<typeof setTimeout> | null = null;
   let reconcileInFlight: Promise<void> | null = null;
   let reconcilePending = false;
   let disposed = false;
+
+  const refreshQueue = createWorkspaceRefreshQueue<WorkspaceGitRuntimeSnapshot>({
+    concurrency: oneShotRefreshConcurrency,
+    refresh: (cwd) => deps.refreshWorkspaceSnapshot(cwd),
+    onSuccess: async (cwd, snapshot) => {
+      if (disposed || !hasObservationInterest()) {
+        return;
+      }
+      completedOneShotCwds.add(cwd);
+      try {
+        await deps.onOneShotSnapshot(cwd, snapshot);
+      } catch (error) {
+        deps.logger.warn(
+          { err: error, cwd },
+          "Failed to emit workspace update after one-shot git refresh",
+        );
+      }
+      if (disposed || !hasObservationInterest()) {
+        return;
+      }
+      if (hasPendingPullRequestChecks(snapshot)) {
+        lastPendingChecksByCwd.set(cwd, true);
+        scheduleReconcile({ immediate: true });
+      }
+    },
+    onError: (cwd, error) => {
+      if (disposed) {
+        return;
+      }
+      completedOneShotCwds.add(cwd);
+      deps.logger.warn({ err: error, cwd }, "Failed to run one-shot workspace git refresh");
+    },
+  });
 
   function hasObservationInterest(): boolean {
     return deps.hasWorkspaceSubscriptions() || deps.wantsCheckoutStatusUpdates();
@@ -126,41 +179,6 @@ export function createWorkspaceObservationCoordinator(
       clearTimeout(reconcileTimer);
       reconcileTimer = null;
     }
-    if (recencyTimer !== null) {
-      clearTimeout(recencyTimer);
-      recencyTimer = null;
-    }
-  }
-
-  function scheduleRecencyExpiry(
-    selected: readonly ActiveWorkspaceCandidate[],
-    demandedWorkspaceIds: ReadonlySet<string>,
-    demandedCwds: ReadonlySet<string>,
-    nowMs: number,
-  ): void {
-    if (recencyTimer !== null) {
-      clearTimeout(recencyTimer);
-      recencyTimer = null;
-    }
-    if (disposed) {
-      return;
-    }
-    const nextExpiryMs = nextAmbientRecencyExpiryMs({
-      selected,
-      demandedWorkspaceIds,
-      demandedCwds,
-      config: policyConfig,
-    });
-    if (nextExpiryMs === null) {
-      return;
-    }
-    // Wait 1ms past the boundary so latestWorkspaceActivityMs(candidate) < nowMs - recencyWindowMs.
-    const delayMs = Math.min(MAX_TIMER_DELAY_MS, Math.max(1, nextExpiryMs - nowMs + 1));
-    recencyTimer = setTimeout(() => {
-      recencyTimer = null;
-      scheduleReconcile({ immediate: true });
-    }, delayMs);
-    recencyTimer.unref?.();
   }
 
   async function collectDemandedTargets(nowMs: number): Promise<{
@@ -248,12 +266,23 @@ export function createWorkspaceObservationCoordinator(
         continue;
       }
       mergeCandidateStatus(candidate, snapshot.status);
+      if (snapshot.hasRunningActivity) {
+        candidate.hasRunningActivity = true;
+      }
       candidate.activityAt = maxValidIsoTimestamp(candidate.activityAt, snapshot.activityAt);
       candidate.updatedAt = maxValidIsoTimestamp(candidate.updatedAt, snapshot.updatedAt);
       candidate.lastUserMessageAt = maxValidIsoTimestamp(
         candidate.lastUserMessageAt,
         snapshot.lastUserMessageAt,
       );
+    }
+
+    for (const candidate of candidatesById.values()) {
+      const resolvedCwd = resolve(candidate.workspaceDirectory);
+      const runtimeSnapshot = deps.getRuntimeSnapshot(resolvedCwd);
+      candidate.hasPendingChecks = hasPendingPullRequestChecks(runtimeSnapshot);
+      candidate.hasHydratedSnapshot =
+        isSnapshotHydrated(runtimeSnapshot) || completedOneShotCwds.has(resolvedCwd);
     }
 
     return Array.from(candidatesById.values());
@@ -264,10 +293,8 @@ export function createWorkspaceObservationCoordinator(
       return;
     }
     if (!hasObservationInterest()) {
-      if (recencyTimer !== null) {
-        clearTimeout(recencyTimer);
-        recencyTimer = null;
-      }
+      refreshQueue.clear();
+      lastPendingChecksByCwd.clear();
       deps.observer.reconcileObservers([]);
       return;
     }
@@ -282,15 +309,34 @@ export function createWorkspaceObservationCoordinator(
       return;
     }
 
-    const selected = selectObservedWorkspaces({
+    const plan = planWorkspaceObservation({
       candidates,
       demandedWorkspaceIds,
       demandedCwds,
-      nowMs,
-      config: policyConfig,
     });
-    deps.observer.reconcileObservers(selected);
-    scheduleRecencyExpiry(selected, demandedWorkspaceIds, demandedCwds, nowMs);
+
+    const nextLiveGitCwds = new Set<string>();
+    for (const candidate of plan.liveWatch) {
+      const resolvedCwd = resolve(candidate.workspaceDirectory);
+      refreshQueue.cancel(resolvedCwd);
+      if (candidate.workspaceKind !== "directory") {
+        nextLiveGitCwds.add(resolvedCwd);
+        completedOneShotCwds.delete(resolvedCwd);
+        lastPendingChecksByCwd.set(resolvedCwd, candidate.hasPendingChecks === true);
+      }
+    }
+    for (const cwd of Array.from(lastPendingChecksByCwd.keys())) {
+      if (!nextLiveGitCwds.has(cwd)) {
+        lastPendingChecksByCwd.delete(cwd);
+      }
+    }
+
+    deps.observer.reconcileObservers(plan.liveWatch);
+    if (deps.hasWorkspaceSubscriptions()) {
+      refreshQueue.sync(plan.oneShotRefresh.map((candidate) => candidate.workspaceDirectory));
+    } else {
+      refreshQueue.clear();
+    }
   }
 
   async function reconcileNow(): Promise<void> {
@@ -358,6 +404,7 @@ export function createWorkspaceObservationCoordinator(
     noteCwdDemand(cwd, options) {
       const resolvedCwd = expandTilde(cwd);
       demandTracker.touchCwd(resolvedCwd);
+      refreshQueue.cancel(resolvedCwd);
       if (!hasObservationInterest()) {
         return;
       }
@@ -375,7 +422,9 @@ export function createWorkspaceObservationCoordinator(
     },
 
     retainCwdDemand(key, cwd) {
-      const release = demandTracker.retainCwdSubscription(key, expandTilde(cwd));
+      const resolvedCwd = expandTilde(cwd);
+      const release = demandTracker.retainCwdSubscription(key, resolvedCwd);
+      refreshQueue.cancel(resolvedCwd);
       scheduleReconcile({ immediate: true });
       let released = false;
       return () => {
@@ -418,6 +467,20 @@ export function createWorkspaceObservationCoordinator(
       }
     },
 
+    onLiveSnapshot(cwd, snapshot) {
+      if (disposed) {
+        return;
+      }
+      const normalizedCwd = resolve(cwd);
+      const nextPending = hasPendingPullRequestChecks(snapshot);
+      const previousPending = lastPendingChecksByCwd.get(normalizedCwd);
+      if (previousPending === nextPending) {
+        return;
+      }
+      lastPendingChecksByCwd.set(normalizedCwd, nextPending);
+      scheduleReconcile();
+    },
+
     onDescriptorUpsert(previous, next) {
       if (workspaceObservationInputsChanged(previous, next)) {
         scheduleReconcile();
@@ -448,13 +511,19 @@ export function createWorkspaceObservationCoordinator(
     },
 
     getMetrics() {
-      return deps.observer.getMetrics();
+      return {
+        ...deps.observer.getMetrics(),
+        oneShotRefresh: refreshQueue.getMetrics(),
+      };
     },
 
     dispose() {
       disposed = true;
       clearTimers();
+      refreshQueue.dispose();
       lastAgentObservationKeyById.clear();
+      lastPendingChecksByCwd.clear();
+      completedOneShotCwds.clear();
       demandTracker.dispose();
       deps.observer.dispose();
     },
@@ -492,7 +561,9 @@ function workspaceObservationInputsChanged(
     previous.lastUserMessageAt !== next.lastUserMessageAt ||
     previous.activityAt !== next.activityAt ||
     previous.statusEnteredAt !== next.statusEnteredAt ||
-    previous.updatedAt !== next.updatedAt
+    previous.updatedAt !== next.updatedAt ||
+    hasPendingChecksInPullRequest(previous.githubRuntime?.pullRequest) !==
+      hasPendingChecksInPullRequest(next.githubRuntime?.pullRequest)
   );
 }
 
@@ -509,6 +580,7 @@ function mergeSubscriptionDescriptor(
       background: workspace.background ?? false,
       pinnedAt: workspace.pinnedAt ?? null,
       status: workspace.status,
+      hasRunningActivity: workspace.status === "running",
       lastUserMessageAt: workspace.lastUserMessageAt ?? null,
       activityAt: workspace.activityAt ?? null,
       statusEnteredAt: workspace.statusEnteredAt ?? null,
@@ -518,6 +590,9 @@ function mergeSubscriptionDescriptor(
     return;
   }
   mergeCandidateStatus(existing, workspace.status);
+  if (workspace.status === "running") {
+    existing.hasRunningActivity = true;
+  }
   existing.lastUserMessageAt = maxValidIsoTimestamp(
     existing.lastUserMessageAt,
     workspace.lastUserMessageAt,

@@ -421,12 +421,14 @@ export type WorkspaceGitSnapshotOptions =
   | {
       force?: false;
       includeForge: boolean;
+      priority?: "background";
       reason?: string;
     }
   | {
       force: true;
       includeForge: boolean;
       afterInFlight?: boolean;
+      priority?: "background";
       reason: string;
     };
 
@@ -1044,6 +1046,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
     if (target.listeners.size === 1) {
       this.startWorkspaceSubscriptionTimers(target);
+    }
+    if (target.refreshState.status === "in-flight") {
+      this.workspaceRefreshLimit.promote(target.cwd, refreshOriginPriority("initial"));
     }
     if (!target.latestSnapshot) {
       this.scheduleInitialWorkspaceRefresh(target);
@@ -4318,7 +4323,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
     const force = options.force === true;
     return {
-      origin: "demand",
+      origin: options.priority === "background" ? "observation" : "demand",
       force,
       refreshStructure: true,
       refreshWorktree: true,

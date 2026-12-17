@@ -61,6 +61,7 @@ export function createWorkspaceGitObserverService(deps: {
   projectConfigStore: Pick<ProjectConfigStore, "observe">;
   emitWorkspaceUpdateForCwd: (cwd: string) => Promise<void>;
   emitStatusUpdate: (cwd: string, snapshot: WorkspaceGitRuntimeSnapshot) => void;
+  onSnapshot?: (cwd: string, snapshot: WorkspaceGitRuntimeSnapshot) => void;
   onBranchChanged?: (
     workspaceId: string,
     oldBranch: string | null,
@@ -73,6 +74,7 @@ export function createWorkspaceGitObserverService(deps: {
     projectConfigStore,
     emitWorkspaceUpdateForCwd,
     emitStatusUpdate,
+    onSnapshot,
     onBranchChanged,
     logger,
   } = deps;
@@ -205,6 +207,7 @@ export function createWorkspaceGitObserverService(deps: {
     try {
       subscription = workspaceGitService.registerWorkspace({ cwd: normalizedCwd }, (snapshot) => {
         handleBranchSnapshot(normalizedCwd, snapshot.git.currentBranch ?? null);
+        onSnapshot?.(normalizedCwd, snapshot);
         void emitWorkspaceUpdateForCwd(normalizedCwd).catch((error) => {
           logger.warn(
             { err: error, cwd: normalizedCwd },
