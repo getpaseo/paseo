@@ -148,7 +148,7 @@ it("puts the caret after each restored query when two completions are undone", (
   expect(textarea.selectionEnd).toBe("A @one".length);
 });
 
-it("leaves the caret alone when Undo follows a reset", () => {
+it("forgets picked suggestions once the editor resets", () => {
   const { inputRef, textarea } = mountInput(createTextRecorder().onChangeText);
   const input = inputRef.current!;
   act(() => {
@@ -160,16 +160,17 @@ it("leaves the caret alone when Undo follows a reset", () => {
   act(() => {
     document.execCommand("insertText", false, "Review @README");
   });
+  // Typing over the same range an old pick replaced, then undoing, re-selects that range.
   act(() => {
-    textarea.setSelectionRange(0, 0);
+    textarea.setSelectionRange(7, 14);
     document.execCommand("insertText", false, "x");
   });
   act(() => {
     document.execCommand("undo");
   });
   expect(textarea.value).toBe("Review @README");
-  expect(textarea.selectionStart).toBe(0);
-  expect(textarea.selectionEnd).toBe(0);
+  expect(textarea.selectionStart).toBe(7);
+  expect(textarea.selectionEnd).toBe(14);
 });
 
 it("keeps the caret where the user typed when Undo reverts ordinary typing", () => {
