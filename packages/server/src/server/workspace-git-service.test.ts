@@ -295,6 +295,25 @@ function buildDefaultTestServiceDeps() {
       upstreamStatus: facts.upstreamStatus,
     })),
     getCheckoutStatus: vi.fn(async (cwd: string) => createCheckoutStatus(cwd)),
+    getCheckoutIdentity: vi.fn(async (cwd: string) => ({
+      isGit: true as const,
+      repoRoot: cwd,
+      mainRepoRoot: null,
+      currentBranch: "main",
+      remoteUrl: "https://github.com/acme/repo.git",
+      isPaseoOwnedWorktree: false,
+    })),
+    readCheckoutCoverageState: vi.fn(async () => ({
+      headOid: null,
+      branchHead: "main",
+      isDetached: false,
+      isUnborn: false,
+      upstreamName: null,
+      upstreamGone: false,
+      upstreamAheadBehind: null,
+      isDirty: false,
+      hasUntracked: false,
+    })),
     getCheckoutShortstat: vi.fn(async () => ({
       additions: 1,
       deletions: 0,
@@ -323,8 +342,8 @@ function buildDefaultTestServiceDeps() {
   };
 }
 
-// Registering a workspace reads the checkout twice: once at start and once
-// when observation setup establishes watcher coverage.
+// Registering a workspace reads the checkout once at start, then runs a
+// lightweight coverage probe once watchers subscribe (only refreshing again if state moved).
 function createService(options?: CreateServiceTestOptions) {
   const deps = { ...buildDefaultTestServiceDeps(), ...options };
   deps.getCheckoutWorktreeState =
@@ -373,6 +392,33 @@ function createFolderBackedGit(options?: FolderBackedGitOptions) {
   const getCheckoutStatus = vi.fn(async (cwd: string) =>
     existsSync(cwd) ? createCheckoutStatus(cwd) : ({ isGit: false } as const),
   );
+  const getCheckoutIdentity = vi.fn(async (cwd: string) =>
+    existsSync(cwd)
+      ? {
+          isGit: true as const,
+          repoRoot: cwd,
+          mainRepoRoot: null,
+          currentBranch: "main",
+          remoteUrl: "https://github.com/acme/repo.git",
+          isPaseoOwnedWorktree: false,
+        }
+      : ({ isGit: false } as const),
+  );
+  const readCheckoutCoverageState = vi.fn(async (cwd: string) =>
+    existsSync(cwd)
+      ? {
+          headOid: null,
+          branchHead: "main",
+          isDetached: false,
+          isUnborn: false,
+          upstreamName: null,
+          upstreamGone: false,
+          upstreamAheadBehind: null,
+          isDirty: false,
+          hasUntracked: false,
+        }
+      : null,
+  );
   const getCheckoutShortstat = vi.fn(async (_cwd: string) => ({ additions: 1, deletions: 0 }));
   const getCheckoutWorktreeState = vi.fn(async (_cwd: string) => ({
     isDirty: false,
@@ -394,6 +440,8 @@ function createFolderBackedGit(options?: FolderBackedGitOptions) {
       subscribe,
       getCheckoutSnapshotFacts,
       getCheckoutStatus,
+      getCheckoutIdentity,
+      readCheckoutCoverageState,
       getCheckoutShortstat,
       getCheckoutWorktreeState,
       runGitCommand,
@@ -1415,6 +1463,76 @@ describe("WorkspaceGitServiceImpl", () => {
     },
   );
 
+  test("a failed PR refresh keeps its cooldown and cached observation after target release", async () => {
+    const watcher = createDeferred<ReturnType<typeof createAsyncSubscription>>();
+    const lookupStarted = createDeferred<void>();
+    const lookupResult = createDeferred<PullRequestStatusResult>();
+    const original = createPullRequestStatusResult();
+    const replacement = createPullRequestStatusResult({ status: null });
+    const getPullRequestStatus = vi
+      .fn(async () => replacement)
+      .mockResolvedValueOnce(original)
+      .mockImplementationOnce(() => {
+        lookupStarted.resolve();
+        return lookupResult.promise;
+      });
+    const service = createService({
+      subscribe: vi.fn(() => watcher.promise),
+      getPullRequestStatus,
+      now: () => new Date(),
+    });
+    try {
+      const observer = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+      await expect(service.refreshPrStatus(REPO_CWD)).resolves.toEqual({
+        outcome: "completed",
+        error: null,
+      });
+      const previous = service.readPrStatus(REPO_CWD);
+      expect(previous).toMatchObject({
+        status: { state: "open" },
+        updatedAt: new Date().toISOString(),
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      const refresh = service.refreshPrStatus(REPO_CWD);
+      await lookupStarted.promise;
+      expect(service.readPrStatus(REPO_CWD)).toEqual({ ...previous, refreshing: true });
+      const error = "Forge lookup failed";
+      lookupResult.reject(new Error(error));
+      await expect(refresh).resolves.toEqual({ outcome: "failed", error });
+
+      observer.unsubscribe();
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+      const failed = { ...previous, state: "error", stale: true, error };
+      expect(service.readPrStatus(REPO_CWD)).toEqual(failed);
+      await vi.advanceTimersByTimeAsync(4_999);
+      await expect(service.refreshPrStatus(REPO_CWD)).resolves.toEqual({
+        outcome: "throttled",
+        error: "Workspace PR status was just refreshed.",
+        retryAfterMs: 1,
+      });
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+      expect(service.readPrStatus(REPO_CWD)).toEqual(failed);
+      expect(getPullRequestStatus).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(service.refreshPrStatus(REPO_CWD)).resolves.toEqual({
+        outcome: "completed",
+        error: null,
+      });
+      expect(service.readPrStatus(REPO_CWD)).toEqual({
+        ...previous,
+        status: null,
+        updatedAt: new Date().toISOString(),
+      });
+      expect(getPullRequestStatus).toHaveBeenCalledTimes(3);
+    } finally {
+      lookupResult.resolve(replacement);
+      watcher.resolve(createAsyncSubscription());
+      await service.dispose();
+    }
+  });
+
   test("a background forge link update preserves cached PR status during a refresh", async () => {
     let headSha = "first";
     const referenceStarted = createDeferred<void>();
@@ -2174,7 +2292,7 @@ describe("WorkspaceGitServiceImpl", () => {
     const first = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
     const second = service.registerWorkspace({ cwd: secondCwd }, vi.fn());
     await vi.waitFor(() => {
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(4);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
       expect(runGitFetch).toHaveBeenCalledTimes(1);
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
@@ -2189,7 +2307,7 @@ describe("WorkspaceGitServiceImpl", () => {
     await flushPromises();
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => {
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(4);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
       expect(getCheckoutRefDerivedState).toHaveBeenCalledTimes(2);
     });
 
@@ -2237,7 +2355,7 @@ describe("WorkspaceGitServiceImpl", () => {
     await vi.waitFor(() => {
       expect(runGitFetch).toHaveBeenCalledTimes(1);
       expect(service.getMetrics().fetchInFlightCount).toBe(0);
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(4);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
     });
     getCheckoutSnapshotFacts.mockClear();
 
@@ -2257,14 +2375,7 @@ describe("WorkspaceGitServiceImpl", () => {
 
   test.each([
     {
-      name: "an added remote ref",
-      result: {
-        changes: [{ kind: "added" as const, ref: "origin/new", afterOid: "b" }],
-        error: null,
-      },
-    },
-    {
-      name: "a deleted remote ref",
+      name: "a deleted remote ref every workspace uses as its base",
       result: {
         changes: [{ kind: "deleted" as const, ref: "origin/main", beforeOid: "a" }],
         error: null,
@@ -2274,7 +2385,7 @@ describe("WorkspaceGitServiceImpl", () => {
       name: "a concurrent local ref change",
       result: { changes: [], nonRemoteRefsChanged: true, error: null },
     },
-  ])("$name takes the repository-wide structural fallback", async ({ result }) => {
+  ])("$name refreshes every workspace", async ({ result }) => {
     const releaseFetch = createDeferred<void>();
     const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) => ({
       ...createCheckoutSnapshotFacts(cwd),
@@ -2299,7 +2410,7 @@ describe("WorkspaceGitServiceImpl", () => {
     );
     await vi.waitFor(
       () => {
-        expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(4);
+        expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
         expect(service.getMetrics()).toMatchObject({
           repositoryWorkspaceLinkCount: 2,
           workspaceObservationSetupInFlightCount: 0,
@@ -2316,8 +2427,61 @@ describe("WorkspaceGitServiceImpl", () => {
     });
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => {
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(6);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(4);
     });
+    expect(getCheckoutRefDerivedState).not.toHaveBeenCalled();
+
+    first.unsubscribe();
+    second.unsubscribe();
+    service.dispose();
+  });
+
+  test("an added remote ref no workspace names refreshes no workspace", async () => {
+    const releaseFetch = createDeferred<void>();
+    const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) => ({
+      ...createCheckoutSnapshotFacts(cwd),
+      gitCommonDir: join(REPO_CWD, ".git"),
+      absoluteGitDir: join(REPO_CWD, ".git"),
+    }));
+    const getCheckoutRefDerivedState = vi.fn();
+    const service = createService({
+      getCheckoutSnapshotFacts,
+      getCheckoutRefDerivedState,
+      resolveAbsoluteGitDir: vi.fn(async () => join(REPO_CWD, ".git")),
+      hasOriginRemote: vi.fn(async () => true),
+      runGitFetch: vi.fn(async () => {
+        await releaseFetch.promise;
+        return {
+          changes: [{ kind: "added" as const, ref: "origin/new", afterOid: "b" }],
+          error: null,
+        };
+      }),
+    });
+    const first = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    const second = service.registerWorkspace(
+      { cwd: join(REPO_CWD, "packages", "server") },
+      vi.fn(),
+    );
+    await vi.waitFor(
+      () => {
+        expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+        expect(service.getMetrics()).toMatchObject({
+          repositoryWorkspaceLinkCount: 2,
+          workspaceObservationSetupInFlightCount: 0,
+          workspaceRefreshInFlightCount: 0,
+          fetchInFlightCount: 1,
+        });
+      },
+      { timeout: 10_000 },
+    );
+
+    releaseFetch.resolve();
+    await vi.waitFor(() => {
+      expect(service.getMetrics().fetchInFlightCount).toBe(0);
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+    expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     expect(getCheckoutRefDerivedState).not.toHaveBeenCalled();
 
     first.unsubscribe();
@@ -2356,7 +2520,7 @@ describe("WorkspaceGitServiceImpl", () => {
     const listener = vi.fn();
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
     await vi.waitFor(() => {
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
       expect(service.getMetrics().fetchInFlightCount).toBe(1);
     });
 
@@ -2368,10 +2532,9 @@ describe("WorkspaceGitServiceImpl", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => {
       expect(getCheckoutRefDerivedState).toHaveBeenCalledTimes(1);
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(3);
-      // Initial read, the checkout read once the watcher covers the tree,
-      // then the fallback.
-      expect(getCheckoutShortstat).toHaveBeenCalledTimes(3);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+      // Initial read, then the fallback when the narrow remote-ref refresh fails.
+      expect(getCheckoutShortstat).toHaveBeenCalledTimes(2);
     });
     expect(listener.mock.lastCall?.[0].git.diffStat).toEqual({ additions: 2, deletions: 0 });
 

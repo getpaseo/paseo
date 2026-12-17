@@ -633,6 +633,22 @@ describe("app update service", () => {
     });
   });
 
+  it.each([
+    new Error(
+      'Cannot parse releases feed: HttpError: 504 "Data: <html>gateway</html>" Headers: {"set-cookie":["example"]}',
+    ),
+    Object.assign(new Error("Gateway response with headers"), { statusCode: 504 }),
+  ])("keeps HTTP response details out of manual update feedback (%#)", async (error) => {
+    const { runtime, service } = createService();
+    runtime.failNextCheck(error);
+    const result = await service.checkForAppUpdate({
+      currentVersion: "1.2.3",
+      releaseChannel: "stable",
+      intent: "manual",
+    });
+    expect(result.errorMessage).toBe("Update check failed (HTTP 504). Try again later.");
+  });
+
   it("returns check errors so the renderer can show feedback", async () => {
     const { runtime, service } = createService();
     runtime.failNextCheck(new Error("network down"));

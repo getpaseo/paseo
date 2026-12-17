@@ -2,7 +2,6 @@ import type { SelectedFile } from "@/attachments/selected-file";
 import { prepareImageAttachmentsForSend, withRetainedAttachments } from "@/attachments/service";
 import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
 import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
-import { isLeadingSlashCommand } from "@getpaseo/protocol/timeline-turn";
 import { optimisticEnqueueAgentMessage } from "@/agent-queue";
 import type { SyncClient } from "@/sync";
 import type {
@@ -212,8 +211,6 @@ export interface DispatchComposerAgentMessageInput {
   uploadImages?: (images: AttachmentMetadata[]) => Promise<UploadedFileAttachment[] | undefined>;
   submission: MessageSubmissionWriter;
   activeTurnBehavior?: ActiveTurnBehavior;
-  activeTurnId?: string;
-  supportsActiveTurnSteering?: boolean;
   currentProvider?: AgentProvider | null;
   currentModel?: string | null;
   stagedProviderSwitch?: StagedProviderSwitch | null;
@@ -253,22 +250,6 @@ function isQueuedDeliveryResult(result: unknown): boolean {
   );
 }
 
-export function resolveOptimisticSteerTurnId(input: {
-  activeTurnBehavior?: ActiveTurnBehavior;
-  activeTurnId?: string;
-  stagedProviderSwitch?: StagedProviderSwitch | null;
-  supportsActiveTurnSteering?: boolean;
-  text: string;
-}): string | undefined {
-  if (input.activeTurnBehavior !== "steer") return undefined;
-  if (!input.activeTurnId) return undefined;
-  if (input.stagedProviderSwitch) return undefined;
-  // COMPAT(supportsActiveTurnSteering): added in v0.21.1, remove after 2027-06-12 once daemon floor >= v0.21.1.
-  if (input.supportsActiveTurnSteering === false) return undefined;
-  if (isLeadingSlashCommand(input.text)) return undefined;
-  return input.activeTurnId;
-}
-
 export async function dispatchComposerAgentMessage(
   input: DispatchComposerAgentMessageInput,
 ): Promise<void> {
@@ -278,20 +259,12 @@ export async function dispatchComposerAgentMessage(
   const clientMessageId = generateMessageId();
   const timestamp = new Date();
   const sent = separateUploadedImages(wirePayload.attachments);
-  const optimisticTurnId = resolveOptimisticSteerTurnId({
-    activeTurnBehavior: input.activeTurnBehavior,
-    activeTurnId: input.activeTurnId,
-    stagedProviderSwitch: input.stagedProviderSwitch,
-    supportsActiveTurnSteering: input.supportsActiveTurnSteering,
-    text: input.text,
-  });
   const userMessage = createUserMessage({
     clientMessageId,
     text: input.text,
     timestamp,
     images: [...wirePayload.images, ...sent.images],
     attachments: sent.attachments,
-    ...(optimisticTurnId ? { turnId: optimisticTurnId } : {}),
   });
   const pendingProviderSwitch = buildPendingProviderSwitch(input, clientMessageId, timestamp);
   input.submission.begin(
@@ -426,11 +399,7 @@ function buildOptimisticQueueItem(input: {
 export async function enqueueComposerAgentMessage(
   input: Omit<
     DispatchComposerAgentMessageInput,
-    | "submission"
-    | "activeTurnBehavior"
-    | "activeTurnId"
-    | "supportsActiveTurnSteering"
-    | "onProviderSwitchCommitted"
+    "submission" | "activeTurnBehavior" | "onProviderSwitchCommitted"
   > & { onProviderSwitchQueued?: () => void },
 ): Promise<void> {
   const text = input.text.trim();
