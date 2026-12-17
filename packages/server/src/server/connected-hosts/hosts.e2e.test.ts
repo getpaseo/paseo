@@ -3218,6 +3218,10 @@ test(
       config: { provider: "claude/claude-test", modeId: "full-access" },
       title: "Busy paired recipient",
     });
+    const localSender = await wsB.agents.create({
+      config: { provider: "claude/claude-test", modeId: "full-access" },
+      title: "Local Class 0 sender",
+    });
 
     // Start a long-running turn on B so queued messages cannot drain on idle.
     await clientB.sendMessage(recipient.id, "HOLD_LONG_TURN");
@@ -3225,33 +3229,62 @@ test(
 
     const senderMcp = new Client({ name: "paired-soft-steer-sender", version: "1" });
     const extMcp = new Client({ name: "paired-ext-sender", version: "1" });
+    const localSenderMcp = new Client({ name: "local-c0-sender", version: "1" });
     const targetMcp = new Client({ name: "paired-target-inspector", version: "1" });
     cleanup.push(
       () => senderMcp.close(),
       () => extMcp.close(),
+      () => localSenderMcp.close(),
       () => targetMcp.close(),
     );
     await senderMcp.connect(mcpTransport(a, sender.id));
     await extMcp.connect(mcpTransport(a, extSender.id));
+    await localSenderMcp.connect(mcpTransport(b, localSender.id));
     await targetMcp.connect(mcpTransport(b));
 
-    const sentAtMs = Date.now();
-    // 1) Cross-host Class 3 with 2500ms override -> must soft-steer during the running turn.
-    const c3Res = await senderMcp.callTool({
+    // 1) Cross-host Class 0 -> capped at Class 1 floor (120_000ms), NEVER immediate steer.
+    const c0Res = await senderMcp.callTool({
       name: "send_agent_prompt",
       arguments: {
         serverId: bId,
         agentId: recipient.id,
-        prompt: "PAIRED_CLASS3_UPDATE",
+        prompt: "PAIRED_CLASS0_CAPPED_AT_120S",
+        activeTurnBehavior: "queue",
+        deliveryClass: 0,
+        notifyOnFinish: false,
+      },
+    });
+    expect(c0Res.isError, JSON.stringify(c0Res)).not.toBe(true);
+
+    // 2) Cross-host Class 3 with <120s override -> floored at 120_000ms; default Class 3 -> 600_000ms.
+    const c3FloorRes = await senderMcp.callTool({
+      name: "send_agent_prompt",
+      arguments: {
+        serverId: bId,
+        agentId: recipient.id,
+        prompt: "PAIRED_CLASS3_FLOORED",
         activeTurnBehavior: "queue",
         deliveryClass: 3,
         maxQueueWaitMs: 2500,
         notifyOnFinish: false,
       },
     });
-    expect(c3Res.isError, JSON.stringify(c3Res)).not.toBe(true);
+    expect(c3FloorRes.isError, JSON.stringify(c3FloorRes)).not.toBe(true);
 
-    // 2) Cross-host cloud originTransport -> must remain strictly queue-only even with maxQueueWaitMs=0.
+    const c3DefaultRes = await senderMcp.callTool({
+      name: "send_agent_prompt",
+      arguments: {
+        serverId: bId,
+        agentId: recipient.id,
+        prompt: "PAIRED_CLASS3_600S",
+        activeTurnBehavior: "queue",
+        deliveryClass: 3,
+        notifyOnFinish: false,
+      },
+    });
+    expect(c3DefaultRes.isError, JSON.stringify(c3DefaultRes)).not.toBe(true);
+
+    // 3) Cross-host cloud originTransport -> must remain strictly queue-only even with maxQueueWaitMs=0.
     const cloudRes = await senderMcp.callTool({
       name: "send_agent_prompt",
       arguments: {
@@ -3267,7 +3300,7 @@ test(
     });
     expect(cloudRes.isError, JSON.stringify(cloudRes)).not.toBe(true);
 
-    // 3) Cross-host external-review sender (even when closed/unloaded from live agentManager)
+    // 4) Cross-host external-review sender (even when closed/unloaded from live agentManager)
     //    -> host A resolves labels via agentStorage fallback and forces maxQueueWaitMs=null.
     await a.daemon.agentManager.closeAgent(extSender.id);
     const extRes = await extMcp.callTool({
@@ -3283,7 +3316,7 @@ test(
     });
     expect(extRes.isError, JSON.stringify(extRes)).not.toBe(true);
 
-    // 4) Direct (unrouted) WS client spoofing sourceAgentServerId -> daemon B fails closed (maxQueueWaitMs=null).
+    // 5) Direct (unrouted) WS client spoofing sourceAgentServerId -> daemon B fails closed (maxQueueWaitMs=null).
     await clientB.sendMessage(recipient.id, "SPOOFED_REMOTE_STAY_QUEUED", {
       sourceAgentId: sender.id,
       sourceAgentServerId: "srv_spoofed_unpaired",
@@ -3291,7 +3324,8 @@ test(
       deliveryClass: 0,
     });
 
-    // Inspect queue on B before promotion: PAIRED_CLASS3_UPDATE has a real steerEligibleAt timestamp.
+    // Inspect queue on B: paired Class 0 and <120s override floor at 120_000ms; Class 3 gets 600_000ms;
+    // cloud, unloaded external-review, and spoofed unrouted report steerEligibleAt: null.
     const queueBefore = await targetMcp.callTool({
       name: "get_agent_queue",
       arguments: { agentId: recipient.id },
@@ -3299,28 +3333,61 @@ test(
     expect(queueBefore.isError, JSON.stringify(queueBefore)).not.toBe(true);
     const queuedItems = (
       queueBefore.structuredContent as {
-        items: Array<{ text: string; steerEligibleAt?: string | null }>;
+        items: Array<{
+          text: string;
+          enqueuedAt: string;
+          maxQueueWaitMs?: number | null;
+          steerEligibleAt?: string | null;
+        }>;
       }
     ).items;
-    const c3Item = queuedItems.find((item) => item.text === "PAIRED_CLASS3_UPDATE");
-    expect(c3Item?.steerEligibleAt).toEqual(expect.any(String));
-    const cloudItem = queuedItems.find((item) => item.text === "CLOUD_ORIGIN_STAY_QUEUED");
-    expect(cloudItem?.steerEligibleAt).toBeNull();
-    const extItem = queuedItems.find((item) => item.text === "EXT_REVIEW_STAY_QUEUED");
-    expect(extItem?.steerEligibleAt).toBeNull();
-    const spoofedItem = queuedItems.find((item) => item.text === "SPOOFED_REMOTE_STAY_QUEUED");
-    expect(spoofedItem?.steerEligibleAt).toBeNull();
+    const c0Item = queuedItems.find((item) => item.text === "PAIRED_CLASS0_CAPPED_AT_120S")!;
+    expect(c0Item.maxQueueWaitMs).toBe(120_000);
+    expect(Date.parse(c0Item.steerEligibleAt!) - Date.parse(c0Item.enqueuedAt)).toBe(120_000);
+    const c3FloorItem = queuedItems.find((item) => item.text === "PAIRED_CLASS3_FLOORED")!;
+    expect(c3FloorItem.maxQueueWaitMs).toBe(120_000);
+    expect(Date.parse(c3FloorItem.steerEligibleAt!) - Date.parse(c3FloorItem.enqueuedAt)).toBe(
+      120_000,
+    );
+    const c3DefaultItem = queuedItems.find((item) => item.text === "PAIRED_CLASS3_600S")!;
+    expect(c3DefaultItem.maxQueueWaitMs).toBe(600_000);
+    expect(Date.parse(c3DefaultItem.steerEligibleAt!) - Date.parse(c3DefaultItem.enqueuedAt)).toBe(
+      600_000,
+    );
+    expect(
+      queuedItems.find((item) => item.text === "CLOUD_ORIGIN_STAY_QUEUED")?.steerEligibleAt,
+    ).toBeNull();
+    expect(
+      queuedItems.find((item) => item.text === "EXT_REVIEW_STAY_QUEUED")?.steerEligibleAt,
+    ).toBeNull();
+    expect(
+      queuedItems.find((item) => item.text === "SPOOFED_REMOTE_STAY_QUEUED")?.steerEligibleAt,
+    ).toBeNull();
 
-    // Daemon B actually executes soft-steer at ~2.5s while the turn is still running, with 0 interrupts.
+    // No cross-host message soft-steers immediately. Now send a LOCAL Class 0 control message:
+    // ONLY the local Class 0 message executes immediate soft-steer with 0 interrupts.
+    expect(steeredPrompts).toEqual([]);
+    const localC0Res = await localSenderMcp.callTool({
+      name: "send_agent_prompt",
+      arguments: {
+        agentId: recipient.id,
+        prompt: "LOCAL_CLASS0_IMMEDIATE",
+        activeTurnBehavior: "queue",
+        deliveryClass: 0,
+        notifyOnFinish: false,
+      },
+    });
+    expect(localC0Res.isError, JSON.stringify(localC0Res)).not.toBe(true);
+
     await expect.poll(() => steeredPrompts.length, { timeout: 10000 }).toBe(1);
-    expect(steeredPrompts[0]!.prompt).toContain("PAIRED_CLASS3_UPDATE");
+    expect(steeredPrompts[0]!.prompt).toContain("LOCAL_CLASS0_IMMEDIATE");
+    expect(steeredPrompts[0]!.prompt).not.toContain("PAIRED_CLASS0_CAPPED_AT_120S");
+    expect(steeredPrompts[0]!.prompt).not.toContain("PAIRED_CLASS3_FLOORED");
     expect(steeredPrompts[0]!.prompt).not.toContain("CLOUD_ORIGIN_STAY_QUEUED");
-    expect(steeredPrompts[0]!.prompt).not.toContain("EXT_REVIEW_STAY_QUEUED");
-    expect(steeredPrompts[0]!.prompt).not.toContain("SPOOFED_REMOTE_STAY_QUEUED");
-    expect(steeredPrompts[0]!.atMs - sentAtMs).toBeGreaterThanOrEqual(2000);
     expect(interruptCount).toBe(0);
 
-    // Cloud, unloaded external-review, and spoofed unrouted items remain queued while turn is still running.
+    // All cross-host items remain queued (paired ones waiting for their 120s/600s timers;
+    // cloud, unloaded external-review, and spoofed unrouted waiting for idle).
     await expect
       .poll(
         async () => {
@@ -3335,6 +3402,9 @@ test(
         { timeout: 5000 },
       )
       .toEqual([
+        "PAIRED_CLASS0_CAPPED_AT_120S",
+        "PAIRED_CLASS3_FLOORED",
+        "PAIRED_CLASS3_600S",
         "CLOUD_ORIGIN_STAY_QUEUED",
         "EXT_REVIEW_STAY_QUEUED",
         "SPOOFED_REMOTE_STAY_QUEUED",

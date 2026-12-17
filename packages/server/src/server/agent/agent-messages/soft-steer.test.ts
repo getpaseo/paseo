@@ -171,6 +171,18 @@ describe("soft-steer policy helpers", () => {
     expect(resolveMaxQueueWaitMs({ deliveryClass: 2, maxQueueWaitMs: 300_000 })).toBe(300_000);
     expect(resolveMaxQueueWaitMs({ maxQueueWaitMs: null })).toBeNull();
     expect(resolveMaxQueueWaitMs({})).toBeUndefined();
+    // Class 0 immediate steer stays local-only: paired cross-host peers floor at Class 1 (120s).
+    expect(resolveMaxQueueWaitMs({ deliveryClass: 0, hasRemoteServerId: true })).toBe(120_000);
+    expect(resolveMaxQueueWaitMs({ maxQueueWaitMs: 0, hasRemoteServerId: true })).toBe(120_000);
+    expect(
+      resolveMaxQueueWaitMs({ deliveryClass: 3, maxQueueWaitMs: 45_000, hasRemoteServerId: true }),
+    ).toBe(120_000);
+    expect(
+      resolveMaxQueueWaitMs({ deliveryClass: 3, maxQueueWaitMs: 300_000, hasRemoteServerId: true }),
+    ).toBe(300_000);
+    expect(
+      resolveMaxQueueWaitMs({ deliveryClass: 0, maxQueueWaitMs: null, hasRemoteServerId: true }),
+    ).toBeNull();
   });
 
   test("computes steerEligibleAt for eligible local and paired-host classes (defaulting omitted class to 600s)", () => {
@@ -200,6 +212,22 @@ describe("soft-steer policy helpers", () => {
     expect(computeSteerEligibleAt({ enqueuedAt, hasSource: true })).toBe(
       "2026-12-10T12:10:00.000Z",
     );
+    expect(
+      computeSteerEligibleAt({
+        enqueuedAt,
+        deliveryClass: 0,
+        hasSource: true,
+        hasRemoteServerId: true,
+      }),
+    ).toBe("2026-12-10T12:02:00.000Z");
+    expect(
+      computeSteerEligibleAt({
+        enqueuedAt,
+        maxQueueWaitMs: 30_000,
+        hasSource: true,
+        hasRemoteServerId: true,
+      }),
+    ).toBe("2026-12-10T12:02:00.000Z");
     expect(
       computeSteerEligibleAt({
         enqueuedAt,
@@ -468,7 +496,7 @@ describe("4-class cooperative tool-boundary soft-steer scheduler", () => {
     await h.delivery.close();
   });
 
-  test("paired-daemon cross-host peer messages soft-steer by class while cloud/nats/holepunch/github remain queue-only", async () => {
+  test("paired-daemon cross-host peer messages cap at Class 1 (120s floor, Class 0 stays local-only) while cloud/nats/holepunch/github remain queue-only", async () => {
     const h = createHarness({
       running: true,
       canSteer: true,
@@ -480,22 +508,10 @@ describe("4-class cooperative tool-boundary soft-steer scheduler", () => {
       recipientId: "lead",
       messageId: "remote-c0",
       source: { kind: "agent-message", agentId: "shared-id", serverId: "srv_peer_host" },
-      text: "Cross-host urgent",
+      text: "Cross-host Class 0 capped at 120s",
       activeTurnBehavior: "queue",
       deliveryClass: 0,
     });
-    await h.flushMicrotasks();
-    expect(h.dispatches).toEqual([
-      {
-        messageIds: ["remote-c0"],
-        activeTurnBehavior: "steer",
-        idleOnly: false,
-        steerOnly: true,
-        replaceRunning: false,
-        clearPendingPermissions: false,
-      },
-    ]);
-
     await h.delivery.enqueue({
       recipientId: "lead",
       messageId: "remote-c1",
@@ -514,12 +530,21 @@ describe("4-class cooperative tool-boundary soft-steer scheduler", () => {
     });
     await h.delivery.enqueue({
       recipientId: "lead",
-      messageId: "remote-c3-override",
+      messageId: "remote-c3-floor",
       source: { kind: "agent-message", agentId: "w-remote", serverId: "srv_peer_host" },
-      text: "Cross-host Class 3 overridden to 45s",
+      text: "Cross-host Class 3 overridden to 45s (floored at 120s)",
       activeTurnBehavior: "queue",
       deliveryClass: 3,
       maxQueueWaitMs: 45_000,
+    });
+    await h.delivery.enqueue({
+      recipientId: "lead",
+      messageId: "remote-c3-300s",
+      source: { kind: "agent-message", agentId: "w-remote", serverId: "srv_peer_host" },
+      text: "Cross-host Class 3 overridden to 300s",
+      activeTurnBehavior: "queue",
+      deliveryClass: 3,
+      maxQueueWaitMs: 300_000,
     });
     for (const transport of ["cloud", "nats", "holepunch", "github"] as const) {
       await h.delivery.enqueue({
@@ -533,24 +558,37 @@ describe("4-class cooperative tool-boundary soft-steer scheduler", () => {
       });
     }
 
-    await h.advance(44_000);
-    expect(h.dispatches).toHaveLength(1);
+    // Class 0 and <120s overrides never steer immediately or before 120s for cross-host peers.
+    await h.flushMicrotasks();
+    expect(h.dispatches).toEqual([]);
+    await h.advance(119_000);
+    expect(h.dispatches).toEqual([]);
+
+    // At t=120s, remote-c0, remote-c1, and remote-c3-floor coalesce at the Class 1 floor.
     await h.advance(1000);
+    expect(h.dispatches).toHaveLength(1);
+    expect(h.dispatches[0]).toEqual({
+      messageIds: ["remote-c0", "remote-c1", "remote-c3-floor"],
+      activeTurnBehavior: "steer",
+      idleOnly: false,
+      steerOnly: true,
+      replaceRunning: false,
+      clearPendingPermissions: false,
+    });
+
+    // At t=300s, explicit >120s override promotes.
+    await h.advance(180_000);
+    expect(h.dispatches).toHaveLength(2);
     expect(h.dispatches[1]).toMatchObject({
-      messageIds: ["remote-c3-override"],
+      messageIds: ["remote-c3-300s"],
       steerOnly: true,
       replaceRunning: false,
     });
 
-    await h.advance(75_000); // t=120s
+    // At t=600s, Class 3 promotes.
+    await h.advance(300_000);
+    expect(h.dispatches).toHaveLength(3);
     expect(h.dispatches[2]).toMatchObject({
-      messageIds: ["remote-c1"],
-      steerOnly: true,
-      replaceRunning: false,
-    });
-
-    await h.advance(480_000); // t=600s
-    expect(h.dispatches[3]).toMatchObject({
       messageIds: ["remote-c3"],
       steerOnly: true,
       replaceRunning: false,
@@ -558,7 +596,7 @@ describe("4-class cooperative tool-boundary soft-steer scheduler", () => {
 
     // Non-local transports stay strictly queue-only even after an hour.
     await h.advance(3_600_000);
-    expect(h.dispatches).toHaveLength(4);
+    expect(h.dispatches).toHaveLength(3);
     expect((await h.delivery.list("lead")).items.map((item) => item.id)).toEqual([
       "remote-cloud",
       "remote-nats",

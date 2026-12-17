@@ -576,6 +576,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       nowMs,
     });
 
+  function hasRemoteSourceServerId(source: AgentPromptSource | null): boolean {
+    return Boolean(source && "serverId" in source && source.serverId);
+  }
+
   function softSteerDueAtMs(message: Admitted): number | null {
     if (!isQueued(message) || message.held || message.retryCoolingDown || message.urgency !== null)
       return null;
@@ -594,6 +598,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       maxQueueWaitMs: message.maxQueueWaitMs,
       originTransport: message.originTransport,
       hasSource: true,
+      hasRemoteServerId: hasRemoteSourceServerId(message.source),
       isChangeRequestUpdate: false,
     });
     if (baseDueMs === null) return null;
@@ -1486,9 +1491,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       attempt(item.recipientId);
       return;
     }
-    if (softSteerDueAtMs(item) !== null && item.maxQueueWaitMs === 0) {
-      // Class 0 immediate cooperative soft steer skips the 2s quiet window: it steers now when
-      // eligible, runs now when idle, or waits while a safety gate (compacting/permission/nosteer) holds.
+    if (
+      !hasRemoteSourceServerId(item.source) &&
+      softSteerDueAtMs(item) !== null &&
+      item.maxQueueWaitMs === 0
+    ) {
+      // Class 0 immediate cooperative soft steer is local-only and skips the 2s quiet window:
+      // it steers now when eligible, runs now when idle, or waits while a safety gate holds.
       clearCap(inbox);
       inbox.phase = "waiting";
       attempt(item.recipientId);
@@ -1864,6 +1873,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       : resolveMaxQueueWaitMs({
           deliveryClass: message.deliveryClass,
           maxQueueWaitMs: message.maxQueueWaitMs,
+          hasRemoteServerId: hasRemoteSourceServerId(source),
         });
     const metadata: Pick<QueuedContent, "deliveryClass" | "maxQueueWaitMs" | "originTransport"> =
       {};
