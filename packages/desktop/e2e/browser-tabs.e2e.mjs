@@ -853,15 +853,7 @@ async function copyGuestElementScreenshot({ page, client, browserId, selector, n
   await assertGuestElementText(client, browserId, selector, name);
 }
 
-async function annotateGuestElement({
-  page,
-  client,
-  browserId,
-  deck,
-  selector,
-  tag,
-  name,
-}) {
+async function annotateGuestElement({ page, client, browserId, deck, selector, tag, name }) {
   await deck.getByRole("button", { name: "Annotate element" }).click();
   assert(await waitForGuestSelector(client, browserId), "Element selector did not start");
   await clickGuestElement(page, client, browserId, selector);
