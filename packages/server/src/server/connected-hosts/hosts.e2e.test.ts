@@ -1228,7 +1228,7 @@ test("source-key registration remains idempotent at directory capacity", async (
     connection: "127.0.0.1:1",
   }));
   await writeFile(join(home, "hosts.json"), JSON.stringify(rows));
-  const registry = new ConnectedHosts(home, { serverId: "self", label: "self" });
+  const registry = new ConnectedHosts({ home, self: { serverId: "self", label: "self" } });
   cleanup.push(() => registry.close());
   const actor = { sourceId: "plugin:capacity", manageSources: false };
   await expect(

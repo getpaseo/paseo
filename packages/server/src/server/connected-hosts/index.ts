@@ -70,6 +70,12 @@ interface Route {
 }
 
 /** Daemon-owned configuration, identity pinning, retry and routed session lifetime. */
+export interface ConnectedHostsOptions {
+  home: string;
+  self: HostDirectory["self"] & { version?: string };
+  logger?: Logger;
+}
+
 export class ConnectedHosts {
   private readonly budget = new HostTransportBudget();
   private rows: Saved[] = [];
@@ -79,11 +85,13 @@ export class ConnectedHosts {
   private queue: Promise<unknown> = Promise.resolve();
   private readonly ready: Promise<void>;
   private closed = false;
-  constructor(
-    private readonly home: string,
-    private readonly self: HostDirectory["self"] & { version?: string },
-    private readonly logger?: Logger,
-  ) {
+  private readonly home: string;
+  private readonly self: HostDirectory["self"] & { version?: string };
+  private readonly logger?: Logger;
+  constructor(options: ConnectedHostsOptions) {
+    this.home = options.home;
+    this.self = options.self;
+    this.logger = options.logger;
     this.ready = this.load();
     void this.ready.catch(() => {});
   }
@@ -413,7 +421,7 @@ export class ConnectedHosts {
               code: row.error.code,
               nextRetryAt: row.nextRetryAt,
             },
-            row.error.message,
+            "Connected host SSH authentication failed; retrying",
           );
         }
       } else if (row.error?.code !== "unsupported_capability") row.error = null;
