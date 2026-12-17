@@ -1,4 +1,4 @@
-import { expect, test, waitForHydration, type Page } from "./fixtures";
+import { expect, test, waitForHydration, type Locator, type Page } from "./fixtures";
 
 const desktopName =
   "Paseo desktop app with coding agents, a conversation, and a code diff open side by side";
@@ -38,6 +38,41 @@ test("switches between hero scenes via the scene pills", async ({ page }) => {
   }
 });
 
+async function translateDemoText(mockup: Locator, label: string, translation: string) {
+  // A translator replaces text nodes, including short-lived placeholders added during playback.
+  return mockup.evaluateHandle(
+    (root, replacement) => {
+      const result = { count: 0 };
+      function translate() {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const text = walker.currentNode as Text;
+          if (text.data !== replacement.label) continue;
+          const font = document.createElement("font");
+          font.textContent = replacement.translation;
+          text.replaceWith(font);
+          result.count++;
+          break;
+        }
+      }
+      new MutationObserver(translate).observe(root, { childList: true, subtree: true });
+      translate();
+      return result;
+    },
+    { label, translation },
+  );
+}
+
+test("switches to Pull requests after browser translation replaces the Commit label", async ({
+  page,
+}) => {
+  await openHomepage(page);
+  const mockup = page.getByRole("img", { name: desktopName, exact: true });
+  await translateDemoText(mockup, "Commit", "提交");
+  await expect(mockup.getByText("提交", { exact: true })).toBeVisible();
+  await selectHeroScene(page, "Pull requests", "Merge PR");
+});
+
 const composerPlaceholder = "Message the agent, tag @files, or use /commands and /skills";
 
 for (const { pill: scene, shows } of HERO_SCENES) {
@@ -54,25 +89,7 @@ for (const { pill: scene, shows } of HERO_SCENES) {
       await page.getByRole("button", { name: scene, exact: true }).click();
     }
 
-    // A translator replaces text nodes, including short-lived placeholders added during playback.
-    const translated = await mockup.evaluateHandle((root, label) => {
-      const result = { count: 0 };
-      function translate() {
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-        while (walker.nextNode()) {
-          const text = walker.currentNode as Text;
-          if (text.data !== label) continue;
-          const font = document.createElement("font");
-          font.textContent = "输入消息";
-          text.replaceWith(font);
-          result.count++;
-          break;
-        }
-      }
-      new MutationObserver(translate).observe(root, { childList: true, subtree: true });
-      translate();
-      return result;
-    }, placeholder);
+    const translated = await translateDemoText(mockup, placeholder, "输入消息");
 
     if (scene === "Orchestration") await mockup.scrollIntoViewIfNeeded();
     await expect(mockup.getByText(shows, { exact: true }).first()).toBeVisible({
