@@ -6412,16 +6412,13 @@ export class Session {
     }
   }
 
-  // Terminal ownership stays case-sensitive; unlike `isPathInsideRoot`, workspace
-  // roots that differ only by case must not match each other.
   private isPathWithinRoot(rootPath: string, candidatePath: string): boolean {
     const resolvedRoot = resolve(rootPath);
     const resolvedCandidate = resolve(candidatePath);
     if (resolvedCandidate === resolvedRoot) {
       return true;
     }
-    const prefix = resolvedRoot.endsWith(sep) ? resolvedRoot : resolvedRoot + sep;
-    return resolvedCandidate.startsWith(prefix);
+    return resolvedCandidate.startsWith(resolvedRoot + sep);
   }
 
   /**
