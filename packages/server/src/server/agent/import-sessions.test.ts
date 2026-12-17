@@ -1866,8 +1866,46 @@ async function createRealWorkspaceImportEnv(
     await storage.flush().catch(() => undefined);
   });
 
-  return { cwd, logger, manager, storage, workspaceRegistry, workspaceProvisioning };
+  return { root, cwd, logger, manager, storage, workspaceRegistry, workspaceProvisioning };
 }
+
+test.each(["read", "write"])(
+  "keeps the imported workspace when the title %s fails",
+  async (failure) => {
+    const env = await createRealWorkspaceImportEnv({ thread: { title: "Release audit" } });
+    const error = new Error("Title storage unavailable");
+    // Only fail the importer's title lookup, not the manager's own storage reads.
+    const storage: AgentStorage = Object.create(env.storage);
+    const fault =
+      failure === "read"
+        ? vi.spyOn(storage, "get").mockRejectedValueOnce(error)
+        : vi.spyOn(env.workspaceRegistry, "update").mockRejectedValueOnce(error);
+    const run = () =>
+      importProviderSession({
+        request: {
+          requestId: "title-failure",
+          provider: "codex",
+          providerHandleId: "thread",
+          cwd: env.cwd,
+          newWorkspace: true,
+        },
+        workspaceProvisioning: env.workspaceProvisioning,
+        agentManager: env.manager,
+        agentStorage: storage,
+        logger: env.logger,
+      });
+    const result = await run();
+    expect(fault).toHaveBeenCalled();
+    fault.mockRestore();
+    await env.storage.flush();
+    const reopened = new AgentStorage(path.join(env.root, "agents"), env.logger);
+    await reopened.initialize();
+    const [agent] = await reopened.listByProviderSession("codex", "thread");
+    expect(agent.workspaceId).toBe(result.createdWorkspace?.workspaceId);
+    expect(await env.workspaceRegistry.get(agent.workspaceId!)).toMatchObject({ title: null });
+    await expect(run()).rejects.toThrow("already imported");
+  },
+);
 
 test("importProviderSession seeds titles for auto-created workspaces from the same directory", async () => {
   const env = await createRealWorkspaceImportEnv({
