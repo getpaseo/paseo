@@ -279,7 +279,7 @@ export const DaemonMcpServerAuthConfigSchema = z
       .boolean()
       .optional()
       .describe(
-        "Let apps sign in over OAuth 2.1, approved by the owner from a connected device. Defaults to false.",
+        "Accept OAuth 2.1 sign-ins, each approved by the owner from a connected device. Defaults to false.",
       ),
     defaultPermissions: z
       .array(DaemonPermissionSchema)

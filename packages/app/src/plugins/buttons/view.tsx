@@ -756,7 +756,7 @@ const styles = StyleSheet.create((theme) => ({
   active: { backgroundColor: theme.colors.surface2 },
   disabled: { opacity: theme.opacity[50] },
   tooltipLabel: { fontSize: theme.fontSize.sm, color: theme.colors.foreground },
-  composerPill: { maxWidth: 160 },
+  composerPill: { maxWidth: 240 },
   label: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted, flexShrink: 1 },
   icon: {
     width: 16,

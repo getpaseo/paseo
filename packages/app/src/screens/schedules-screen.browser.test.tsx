@@ -25,13 +25,15 @@ const hosts = [
 ];
 
 function schedule(
-  input: Pick<AggregatedSchedule, "id" | "name" | "prompt" | "serverId" | "serverName">,
+  input: Pick<
+    AggregatedSchedule,
+    "id" | "name" | "prompt" | "serverId" | "serverName" | "createdAt"
+  >,
 ): AggregatedSchedule {
   return {
     cadence: { type: "cron", expression: "0 9 * * *" },
     target: { type: "new-agent", config: { provider: "codex", cwd: "/projects/orchard" } },
     status: "active",
-    createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     nextRunAt: null,
     lastRunAt: null,
@@ -46,6 +48,7 @@ const schedules = [
   schedule({
     id: "digest",
     name: "Weekly digest",
+    createdAt: "2026-12-02T00:00:00.000Z",
     prompt: "Summarize orchard changes.",
     serverId: "studio",
     serverName: "Studio",
@@ -53,7 +56,8 @@ const schedules = [
   schedule({
     id: "backup",
     name: "Database backup",
-    prompt: "Check snapshot health.",
+    createdAt: "2026-12-03T00:00:00.000Z",
+    prompt: "Check snapshot health." + " ".repeat(4096) + "blueprint",
     serverId: "workshop",
     serverName: "Workshop",
   }),
@@ -131,6 +135,16 @@ test("searches schedules in the selected host and status", async () => {
   const digest = page.getByTestId("schedule-row-digest");
   const backup = page.getByTestId("schedule-row-backup");
   const empty = page.getByTestId("schedules-search-empty");
+
+  await search.fill("orchad");
+  const rows = page.getByTestId("schedules-list").getByTestId(/^schedule-row-/);
+  await expect.element(rows.nth(0)).toHaveTextContent("Database backup");
+  await expect.element(rows.nth(1)).toHaveTextContent("Weekly digest");
+  await search.fill("blueprnit");
+  await expect.element(empty).toBeVisible();
+  await search.fill("blueprint");
+  await expect.element(backup).toBeVisible();
+  await expect.element(digest).not.toBeInTheDocument();
 
   await search.fill("  DIGEST orchard ");
   await expect.element(digest).toBeVisible();

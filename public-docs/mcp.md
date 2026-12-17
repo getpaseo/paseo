@@ -82,12 +82,18 @@ that can access the host through a shell.
 
 ## Connect other MCP clients
 
-The MCP Server gives clients outside Paseo, such as Claude Code, Codex, Cursor, or a script, the same top-level tools over HTTP. It is off by default.
+The MCP Server gives clients outside Paseo, such as Claude Code, Codex, Cursor, Hermes Agent, or a script, the same top-level tools over HTTP. It is off by default.
 
 1. In the app, open **Settings → Host → MCP Server** and turn on **Enable MCP Server**.
-2. Choose **Connect an app**, then pick the client. The guide shows the MCP URL and the command or config entry. With **Require tokens** on, it creates a token and fills it in.
+2. Choose **Connect a client**, then pick the client. The guide shows the MCP URL, the command or config entry, and a link to the client's own MCP docs. With **Bearer tokens** on, it creates a token and fills it in.
 
-The server mounts on the daemon's HTTP address at `/mcp` (`http://127.0.0.1:6767/mcp` by default). On the daemon port, `/mcp/agents` aliases `/mcp` with the same authentication and tools for existing client configurations. Add a public HTTPS address with **Tunnel**, or set **Public URL** when your own reverse proxy forwards to the daemon. If your reverse proxy forwards its own `Host` header, add that hostname to `daemon.hostnames` in `config.json`. Tunnels expose only the MCP Server, and need **Require tokens** or **Let apps sign in** on.
+The server mounts on the daemon's HTTP address at `/mcp` (`http://127.0.0.1:6767/mcp` by default). On the daemon port, `/mcp/agents` aliases `/mcp` with the same authentication and tools for existing client configurations.
+
+**URLs** lists every address that reaches the server, each with **Copy**:
+
+- The addresses on this computer and your network.
+- **Tunnel**, a public HTTPS address. Choose **Add tunnel** and pick a provider. The row shows **Connecting...** until the URL is ready. If the tunnel cannot open, the row shows the provider's error and **Retry**. A tunnel exposes only the MCP Server, and needs **Bearer tokens** or **OAuth** on.
+- **Custom URL**, for your own reverse proxy that forwards to the daemon. If the proxy forwards its own `Host` header, add that hostname to `daemon.hostnames` in `config.json`.
 
 A client sees only the tools its access allows:
 
@@ -101,7 +107,7 @@ A client sees only the tools its access allows:
 
 ### Tokens
 
-**Require tokens** is on by default. Each client sends a token created in Paseo, `Authorization: Bearer <token>`, and gets that token's access. Paseo shows a token once and keeps only its hash. **Revoke** ends a token's access on the next request.
+**Bearer tokens** is on by default. Each client sends a token created in Paseo, `Authorization: Bearer <token>`, and gets that token's access. Paseo shows a token once and keeps only its hash. **Revoke** ends a token's access on the next request.
 
 Claude Code:
 
@@ -118,9 +124,9 @@ codex mcp add paseo --url http://127.0.0.1:6767/mcp --bearer-token-env-var PASEO
 
 Set `PASEO_MCP_TOKEN` in your shell profile too. When it is missing, Codex reports only `MCP server unavailable … initialization failed`.
 
-### Sign in
+### OAuth
 
-Turn on **Let apps sign in** for apps that cannot send a token you paste, such as Claude, ChatGPT, Poke, and Grok. It works alongside **Require tokens**, or on its own.
+Turn on **OAuth** for clients that sign in instead of sending a token you paste, such as Claude, ChatGPT, Poke, and Grok. It works alongside **Bearer tokens**, or on its own.
 
 1. Add the MCP URL in the app. The app opens a Paseo sign-in page in your browser, which shows a code.
 2. Paseo asks you to approve the sign-in on every device connected to the host. Check that it shows the same code, choose the access, then choose **Approve**.
@@ -128,11 +134,11 @@ Turn on **Let apps sign in** for apps that cannot send a token you paste, such a
 
 Settings lists each app that signed in, marked **Signed in** with the address its browser returned to. **Revoke** ends its access. If you close the prompt, the sign-in stays under **Waiting for approval** for 3 minutes, and **Review** opens it again.
 
-No Paseo app nearby? Choose **Create approval code** in settings. On the sign-in page, choose **Enter an approval code** and type it in. A code approves one sign-in and expires after 10 minutes.
+To approve from the sign-in page instead, open the menu on the **OAuth** row and choose **Create approval code**. On the sign-in page, choose **Enter an approval code** and type it in. A code approves one sign-in and expires after 10 minutes.
 
-Apps that run in the cloud reach Paseo from the internet, so they need an HTTPS address. Their setup guides use **Public URL**, or the tunnel URL when no public URL is set. A tunnel that restarts gets a new address, so apps saved with the old one must connect again.
+Apps that run in the cloud reach Paseo from the internet, so they need an HTTPS address. Their setup guides use the **Custom URL**, or the tunnel URL when no custom URL is set. A tunnel that restarts gets a new address, so apps saved with the old one must connect again.
 
-When **Require tokens** and **Let apps sign in** are both off, every client that can reach an MCP URL gets **Default access**, with or without a token. Tokens neither add to nor narrow it. **Default access** starts at None, which exposes no tools. Tunnels cannot run while both are off.
+When **Bearer tokens** and **OAuth** are both off, every client that can reach an MCP URL gets **Default access**, with or without a token. Tokens neither add to nor narrow it. **Default access** starts at None, which exposes no tools. Tunnels cannot run while both are off.
 
 ## Mental model
 
