@@ -1,10 +1,14 @@
 import type { ChildProcess, ExecFileException } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
+import vm from "node:vm";
+import * as esbuild from "esbuild";
+import ts from "typescript";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   createProcessLauncher,
@@ -104,6 +108,77 @@ describe("platform & libuv policy", () => {
     expect(
       createProcessLauncher({ mode: "proxy", platform: "linux", uvVersion: "1.54.0" }).mode,
     ).toBe("proxy");
+  });
+});
+
+function listProductionSourceFiles(dir: string): string[] {
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...listProductionSourceFiles(fullPath));
+    } else if (
+      entry.isFile() &&
+      entry.name.endsWith(".ts") &&
+      !entry.name.endsWith(".test.ts") &&
+      entry.name !== "test-helpers.ts"
+    ) {
+      files.push(fullPath);
+    }
+  }
+  return files;
+}
+
+describe("CommonJS and Playwright TS-loader compatibility", () => {
+  test("transpiles all production source files to valid CommonJS without import.meta", () => {
+    const sourceFiles = listProductionSourceFiles(import.meta.dirname);
+    expect(sourceFiles.length).toBeGreaterThan(0);
+
+    for (const filePath of sourceFiles) {
+      const source = fs.readFileSync(filePath, "utf8");
+      const { outputText } = ts.transpileModule(source, {
+        fileName: filePath,
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+          esModuleInterop: true,
+        },
+      });
+      // Playwright's CJS TS loader evaluates transpiled files in CommonJS (or fails in
+      // `"type": "module"` packages if `import.meta` forces ESM scope). Parsing as a
+      // script rejects `import.meta` immediately with SyntaxError.
+      expect(() => new vm.Script(outputText, { filename: filePath })).not.toThrow();
+    }
+  });
+
+  test("bundles and evaluates cleanly as CommonJS without warnings", async () => {
+    const indexPath = path.resolve(import.meta.dirname, "index.ts");
+    const result = await esbuild.build({
+      entryPoints: [indexPath],
+      bundle: true,
+      platform: "node",
+      format: "cjs",
+      write: false,
+    });
+    expect(result.warnings).toEqual([]);
+    expect(result.outputFiles).toHaveLength(1);
+
+    const cjsModule: { exports: Record<string, unknown> } = { exports: {} };
+    const cjsRequire = createRequire(indexPath);
+    const evaluate = vm.runInThisContext(
+      `(function (exports, require, module, __filename, __dirname) {\n${result.outputFiles[0].text}\n})`,
+      { filename: "process-launcher-bundle.cjs" },
+    ) as (
+      exports: Record<string, unknown>,
+      require: NodeRequire,
+      module: { exports: Record<string, unknown> },
+      filename: string,
+      dirname: string,
+    ) => void;
+    evaluate(cjsModule.exports, cjsRequire, cjsModule, indexPath, import.meta.dirname);
+
+    expect(typeof cjsModule.exports.createProcessLauncher).toBe("function");
+    expect(typeof cjsModule.exports.runProcessLauncherWorker).toBe("function");
   });
 });
 
@@ -835,5 +910,34 @@ describe.runIf(isLinux)("ProcessLauncher Linux proxy-specific guarantees", () =>
 
     const { stdout } = await launcher.execFile("sh", ["-c", "echo sea:$PPID"]);
     expect(stdout.trim()).toBe(`sea:${launcher.helperPid}`);
+  });
+
+  test("supports CommonJS-bundled helperCommand invoking runProcessLauncherWorker()", async () => {
+    const bundleDir = fs.mkdtempSync(path.join(os.tmpdir(), "pl-cjs-"));
+    tempDirs.push(bundleDir);
+    const bundlePath = path.join(bundleDir, "process-launcher.cjs");
+
+    await esbuild.build({
+      entryPoints: [path.resolve(import.meta.dirname, "index.ts")],
+      bundle: true,
+      platform: "node",
+      format: "cjs",
+      outfile: bundlePath,
+    });
+
+    const launcher = createProcessLauncher({
+      mode: "proxy",
+      helperCommand: {
+        executable: process.execPath,
+        args: ["-e", `require(${JSON.stringify(bundlePath)}).runProcessLauncherWorker();`],
+      },
+    });
+    launchers.push(launcher);
+
+    await launcher.start();
+    expect(launcher.helperPid).not.toBeNull();
+
+    const { stdout } = await launcher.execFile("sh", ["-c", "echo cjs:$PPID"]);
+    expect(stdout.trim()).toBe(`cjs:${launcher.helperPid}`);
   });
 });

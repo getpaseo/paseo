@@ -84,7 +84,7 @@ import {
 } from "./agent-sdk-types.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import type { JsonValue, ProviderOptions, UploadedImage } from "@getpaseo/protocol/agent-types";
-import { sessionCanSteer, toStoredAgentRecord } from "./agent-projections.js";
+import { toStoredAgentRecord } from "./agent-projections.js";
 import { sanitizeAgentMetrics, withModelMetric } from "./agent-metrics.js";
 import {
   applyProviderOptionsPatch,
@@ -196,7 +196,6 @@ const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
   supportsRewindConversation: false,
   supportsRewindFiles: false,
   supportsRewindBoth: false,
-  supportsActiveTurnSteering: false,
 };
 
 type TimeoutResult = "completed" | "timed_out";
@@ -686,8 +685,6 @@ export interface AgentPromptSubmissionOptions extends AgentRunOptions {
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
-  /** Publish canonical prompt before turn_started and hold start settlement until published. */
-  publishPromptBeforeTurnStart?: boolean;
 }
 
 export interface AgentPromptSteerOptions extends AgentSteerOptions {
@@ -695,8 +692,6 @@ export interface AgentPromptSteerOptions extends AgentSteerOptions {
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
-  /** Publish canonical prompt before turn_started if steering falls back to replacing the turn. */
-  publishPromptBeforeTurnStart?: boolean;
   /** Whether unavailable/rejected mid-turn steering may cancel and replace the running turn. */
   allowReplace?: boolean;
 }
@@ -728,12 +723,7 @@ function formatSubmittedTimelineItem(input: {
 
 function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunOptions | undefined {
   if (!options) return undefined;
-  const {
-    uploadedImages: _,
-    uploadedImagesByMessageId: _byMsg,
-    publishPromptBeforeTurnStart: _publishBefore,
-    ...providerOptions
-  } = options;
+  const { uploadedImages: _, uploadedImagesByMessageId: _byMsg, ...providerOptions } = options;
   return providerOptions;
 }
 
@@ -742,7 +732,6 @@ function toProviderSteerOptions(options?: AgentPromptSteerOptions): AgentSteerOp
   const {
     uploadedImages: _,
     uploadedImagesByMessageId: _byMsg,
-    publishPromptBeforeTurnStart: _publishBefore,
     allowReplace: _allowReplace,
     ...providerOptions
   } = options;
@@ -1885,7 +1874,7 @@ export class AgentManager {
    * steerActiveTurn. A provider can still refuse one steer; the prompt then replaces the turn.
    */
   canSteer(agentId: string): boolean {
-    return sessionCanSteer(this.agents.get(agentId)?.session);
+    return Boolean(this.agents.get(agentId)?.session?.steerActiveTurn);
   }
 
   private reserveProviderSwitch(
@@ -5708,9 +5697,9 @@ export class AgentManager {
         )
       : undefined;
     let submittedPromptReady: Promise<void> | undefined;
-    if (options?.clientMessageId && options.publishPromptBeforeTurnStart) {
-      // Queued dispatches publish canonical user_message(s) before turn_started and before
-      // settling promptStart.started so queue removal never overtakes a slow timeline write.
+    if (options?.clientMessageId) {
+      // Every accepted prompt (direct or queued) publishes canonical user_message(s) before
+      // turn_started and holds staged/live turn output and start settlement behind that boundary.
       submittedPromptReady = this.publishAcceptedPromptAndTurnStart({
         agent,
         effectivePrompt,
@@ -5727,16 +5716,6 @@ export class AgentManager {
         { type: "turn_started", provider: agent.provider, turnId },
         { timestamp: turnStartedAt.toISOString() },
       );
-      if (options?.clientMessageId) {
-        this.publishAcceptedPromptInBackground({
-          agent,
-          effectivePrompt,
-          clientMessageId: options.clientMessageId,
-          turnId,
-          options,
-          stagedSubmittedPromptEcho,
-        });
-      }
     }
     this.runs.settleForegroundStart(pendingRun, { status: "started", turnId });
     for (const stagedEvent of pendingRun.stagedEvents.splice(0)) {
@@ -5751,43 +5730,6 @@ export class AgentManager {
       this.emitState(agent);
     }
     return submittedPromptReady;
-  }
-
-  private publishAcceptedPromptInBackground(params: {
-    agent: ActiveManagedAgent;
-    effectivePrompt: AgentPromptInput;
-    clientMessageId: string;
-    turnId: string;
-    options: AgentPromptSubmissionOptions;
-    stagedSubmittedPromptEcho: Extract<AgentStreamEvent, { type: "timeline" }> | undefined;
-  }): void {
-    const { agent, effectivePrompt, clientMessageId, turnId, options, stagedSubmittedPromptEcho } =
-      params;
-    const echoItem =
-      stagedSubmittedPromptEcho?.item.type === "user_message"
-        ? stagedSubmittedPromptEcho.item
-        : undefined;
-    const recordWrite = this.recordSubmittedPrompt(
-      agent,
-      effectivePrompt,
-      clientMessageId,
-      "accepted",
-      {
-        messageId: clientMessageId,
-        turnId,
-        uploadedImages: options.uploadedImages,
-        uploadedImagesByMessageId: options.uploadedImagesByMessageId,
-        providerMessageId: echoItem?.messageId,
-        providerPromptText: echoItem ? echoItem.text : renderProviderPromptText(effectivePrompt),
-      },
-    );
-    this.trackTimelineWrite(agent.id, recordWrite);
-    const cleanup = recordWrite
-      .catch(() => undefined)
-      .finally(() => {
-        this.pendingSubmittedPrompts.delete(clientMessageId);
-      });
-    this.trackBackgroundTask(cleanup);
   }
 
   private publishAcceptedPromptAndTurnStart(params: {
@@ -7584,10 +7526,7 @@ export class AgentManager {
       owner: options.owner,
       launchEnv: options.launchEnv,
       session,
-      capabilities: {
-        ...session.capabilities,
-        supportsActiveTurnSteering: sessionCanSteer(session),
-      },
+      capabilities: { ...session.capabilities },
       config,
       // What the session opened with. Provider defaults edited later reach it when it next opens.
       effectiveOptions,

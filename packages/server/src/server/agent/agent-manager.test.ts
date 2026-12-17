@@ -1824,7 +1824,7 @@ test("a steer the provider names without echoing it can be rewound to", async ()
   }
 });
 
-test("keeps one assistant message whole when a steer lands between its chunks", async () => {
+test("keeps assistant chunks separate across a steering user message in persisted history", async () => {
   const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-steer-split-"));
   const manager = new AgentManager({
@@ -1880,8 +1880,9 @@ test("keeps one assistant message whole when a steer lands between its chunks", 
     });
 
     await expect.poll(conversation).toMatchObject([
-      { type: "assistant_message", text: "with the uncommitted changes.", messageId: "msg-1" },
+      { type: "assistant_message", text: "with the uncommit", messageId: "msg-1" },
       { type: "user_message", text: "keep going" },
+      { type: "assistant_message", text: "ted changes.", messageId: "msg-1" },
     ]);
   } finally {
     if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
@@ -15203,7 +15204,6 @@ test("canonical submitted prompt keeps wire identity while rewind resolves provi
     expect(await run).toMatchObject({ canceled: false });
 
     expect(streamEvents()).toEqual([
-      { type: "turn_started" },
       {
         type: "user_message",
         seq: 1,
@@ -15211,6 +15211,7 @@ test("canonical submitted prompt keeps wire identity while rewind resolves provi
         clientMessageId: "msg-client-1",
         messageId: "msg-client-1",
       },
+      { type: "turn_started" },
       { type: "assistant_message", seq: 2 },
       { type: "turn_completed" },
     ]);
@@ -20391,7 +20392,6 @@ test("streamAgent broadcasts canonical user_message before turn_started and isol
 
     const stream = manager.streamAgent(agent.id, batchedPrompt, {
       clientMessageId: "msg-1",
-      publishPromptBeforeTurnStart: true,
       uploadedImages: [img],
       uploadedImagesByMessageId: new Map([
         ["msg-1", [img]],
@@ -20437,7 +20437,6 @@ test("streamAgent broadcasts canonical user_message before turn_started and isol
     ].join("\n\n");
     const rejectedStream = manager.streamAgent(agent.id, rejectedPrompt, {
       clientMessageId: "rej-1",
-      publishPromptBeforeTurnStart: true,
       uploadedImages: [img],
       uploadedImagesByMessageId: new Map([
         ["rej-1", [img]],
@@ -20690,7 +20689,6 @@ test("wired AgentManager + AgentMessageDelivery keeps user_message before queue 
         agentStorage: storage,
         agentId: batch.recipientId,
         prompt: batch.prompt,
-        publishPromptBeforeTurnStart: true,
         activeTurnBehavior: batch.activeTurnBehavior,
         idleOnly: batch.idleOnly,
         admit: batch.admit,
@@ -20982,56 +20980,92 @@ test("provider availability caches positive and negative probes, deduplicates in
   }
 });
 
-test("exposes supportsActiveTurnSteering matching AgentManager.canSteer for steering and non-steering providers", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-steering-capability-"));
-  const steeringSession = new SteeringTestSession({ provider: "codex", cwd: workdir });
-  const nonSteeringSession = new TestAgentSession({ provider: "copilot", cwd: workdir });
-  const steeringClient = new (class extends TestAgentClient {
+test("direct streamAgent publishes canonical user_message before turn_started and before any turn output", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-direct-send-order-"));
+  const testLogger = createTestLogger();
+  const observed: Array<{ label: string; turnId?: string }> = [];
+  const session = new TestAgentSession({ provider: "codex", cwd: workdir });
+  let turnSeq = 0;
+  session.startTurn = async () => {
+    turnSeq += 1;
+    const turnId = `direct-turn-${turnSeq}`;
+    session.pushEvent({ type: "turn_started", provider: "codex", turnId });
+    session.pushEvent({
+      type: "timeline",
+      provider: "codex",
+      turnId,
+      item: { type: "assistant_message", text: `Immediate output ${turnSeq}` },
+    });
+    return { turnId };
+  };
+  const client = new (class extends TestAgentClient {
     override readonly provider = "codex" as const;
     override async createSession(): Promise<AgentSession> {
-      return steeringSession;
+      return session;
     }
   })();
-  const nonSteeringClient = new (class extends TestAgentClient {
-    override readonly provider = "copilot" as const;
-    override async createSession(): Promise<AgentSession> {
-      return nonSteeringSession;
-    }
-  })();
-  const storage = new AgentStorage(join(workdir, "agents"), logger);
   const manager = new AgentManager({
-    clients: { codex: steeringClient, copilot: nonSteeringClient },
-    registry: storage,
-    logger,
+    clients: { codex: client },
+    logger: testLogger,
   });
-
-  const steeringAgent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
     workspaceId: undefined,
   });
-  const nonSteeringAgent = await manager.createAgent(
-    { provider: "copilot", cwd: workdir },
-    undefined,
-    { workspaceId: undefined },
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type !== "agent_stream" || event.agentId !== agent.id) return;
+      if (event.event.type === "turn_started") {
+        observed.push({ label: "turn_started", turnId: event.event.turnId });
+      } else if (event.event.type === "timeline" && event.event.item.type === "user_message") {
+        observed.push({
+          label: `user_message:${event.event.item.clientMessageId}`,
+          turnId: event.event.turnId,
+        });
+      } else if (event.event.type === "timeline" && event.event.item.type === "assistant_message") {
+        observed.push({
+          label: `assistant_message:${event.event.item.text}`,
+          turnId: event.event.turnId,
+        });
+      }
+    },
+    { agentId: agent.id, replayState: false },
   );
-  try {
-    expect(manager.canSteer(steeringAgent.id)).toBe(true);
-    expect(manager.getAgent(steeringAgent.id)?.capabilities.supportsActiveTurnSteering).toBe(true);
-    expect(
-      toAgentPayload(manager.getAgent(steeringAgent.id)!).capabilities.supportsActiveTurnSteering,
-    ).toBe(true);
 
-    expect(manager.canSteer(nonSteeringAgent.id)).toBe(false);
-    expect(manager.getAgent(nonSteeringAgent.id)?.capabilities.supportsActiveTurnSteering).toBe(
-      false,
+  try {
+    const stream = manager.streamAgent(agent.id, "Direct follow-up", {
+      clientMessageId: "direct-msg-1",
+    });
+    const firstYielded = await stream.next();
+    expect(firstYielded.value?.type).toBe("turn_started");
+    const turnId =
+      firstYielded.value?.type === "turn_started" ? firstYielded.value.turnId : undefined;
+    expect(turnId).toBe("direct-turn-1");
+
+    await expect
+      .poll(() => observed.some((entry) => entry.label === "assistant_message:Immediate output 1"))
+      .toBe(true);
+    await expect
+      .poll(() => observed.some((entry) => entry.label === "user_message:direct-msg-1"))
+      .toBe(true);
+
+    const userIdx = observed.findIndex((entry) => entry.label === "user_message:direct-msg-1");
+    const startIdx = observed.findIndex((entry) => entry.label === "turn_started");
+    const outputIdx = observed.findIndex(
+      (entry) => entry.label === "assistant_message:Immediate output 1",
     );
-    expect(
-      toAgentPayload(manager.getAgent(nonSteeringAgent.id)!).capabilities
-        .supportsActiveTurnSteering,
-    ).toBe(false);
+    expect(userIdx).toBeGreaterThanOrEqual(0);
+    expect(startIdx).toBeGreaterThan(userIdx);
+    expect(outputIdx).toBeGreaterThan(startIdx);
+    expect(observed[userIdx]?.turnId).toBe(turnId);
+    expect(observed[startIdx]?.turnId).toBe(turnId);
+
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId });
+    for await (const _ of stream) {
+      // drain
+    }
   } finally {
-    await manager.closeAgent(steeringAgent.id);
-    await manager.closeAgent(nonSteeringAgent.id);
-    await storage.flush();
+    unsubscribe();
+    await manager.closeAgent(agent.id);
     rmSync(workdir, { recursive: true, force: true });
   }
 });

@@ -1907,7 +1907,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
     expect(rows[1]).toMatchObject({ item: { status: "completed" }, turnMetrics: metrics });
   });
 
-  it("keeps a streaming assistant message whole when a steering prompt is recorded mid-stream", async () => {
+  it("keeps streaming assistant chunks separate when a steering prompt is recorded mid-stream", async () => {
     const timeline = new AgentTimeline(create());
     await timeline.create(scope, { epoch: "e" });
     await timeline.ingest(scope, {
@@ -1919,8 +1919,9 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
     });
 
     expect((await timeline.readRows(scope)).map((row) => row.item)).toEqual([
-      { type: "assistant_message", text: "with the uncommitted changes.", messageId: "msg-1" },
+      { type: "assistant_message", text: "with the uncommit", messageId: "msg-1" },
       { type: "user_message", text: "keep going" },
+      { type: "assistant_message", text: "ted changes.", messageId: "msg-1" },
     ]);
   });
 
