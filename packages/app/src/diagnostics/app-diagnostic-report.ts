@@ -114,14 +114,14 @@ const RELAY_ROUTE_ID_GLOBAL_PATTERN = new RegExp(
 );
 
 export function redactAppDiagnosticReport(report: string, hosts: HostProfile[]): string {
-  let redacted = report;
+  let redacted = report
+    .replace(/paseo:\/\/\S+/gi, "paseo://[redacted]")
+    .replace(RELAY_ROUTE_ID_GLOBAL_PATTERN, "rt-[redacted]")
+    .replace(/\b(?:preimage|grant)\.v1\.[^\s"']+/gi, "[redacted]");
   for (const value of collectSensitiveHostValues(hosts)) {
     redacted = redacted.split(value).join("[redacted]");
   }
   return redacted
-    .replace(/paseo:\/\/\S+/gi, "paseo://[redacted]")
-    .replace(RELAY_ROUTE_ID_GLOBAL_PATTERN, "rt-[redacted]")
-    .replace(/\b(?:preimage|grant)\.v1\.[^\s"']+/gi, "[redacted]")
     .replace(
       /([?&](?:password|token|secret|key|publicKey|daemonPublicKeyB64|route|routeId|routeSecret)=)[^&\s"']+/gi,
       "$1[redacted]",
