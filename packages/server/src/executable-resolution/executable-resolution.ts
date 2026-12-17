@@ -1,12 +1,124 @@
 import { constants as fsConstants, existsSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
-import { delimiter, dirname, isAbsolute, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, resolve } from "node:path";
+import { LRUCache } from "lru-cache";
 import type { ProcessEnvRecord } from "../server/paseo-env.js";
 import { execCommand } from "../utils/spawn.js";
 import which from "which";
 import { windowsExecutableResolution } from "./windows.js";
 
 const PROBE_TIMEOUT_MS = 2000;
+const POSITIVE_CACHE_TTL_MS = 30_000;
+const NEGATIVE_CACHE_TTL_MS = 15_000;
+const MAX_EXECUTABLE_CACHE_ENTRIES = 256;
+
+interface ExecutableCacheEntry {
+  name: string;
+  value: string | null;
+  expiresAtMs: number;
+}
+
+interface InFlightExecutableLookup {
+  name: string;
+  promise: Promise<string | null>;
+}
+
+const executableResolutionCache = new LRUCache<string, ExecutableCacheEntry>({
+  max: MAX_EXECUTABLE_CACHE_ENTRIES,
+});
+const executableResolutionInFlight = new Map<string, InFlightExecutableLookup>();
+let executableCacheGeneration = 0;
+
+function matchesInvalidationTarget(lookupName: string, normalizedTarget: string): boolean {
+  if (lookupName === normalizedTarget) {
+    return true;
+  }
+  if (!hasPathSeparator(normalizedTarget)) {
+    return false;
+  }
+  const targetBase = basename(normalizedTarget);
+  if (process.platform === "win32") {
+    const lowerBase = targetBase.toLowerCase();
+    const lowerLookup = lookupName.toLowerCase();
+    return (
+      lowerBase === lowerLookup ||
+      lowerBase === `${lowerLookup}.exe` ||
+      lowerBase === `${lowerLookup}.cmd`
+    );
+  }
+  return targetBase === lookupName;
+}
+
+export function invalidateExecutableCache(target?: string): void {
+  executableCacheGeneration += 1;
+  if (target === undefined) {
+    executableResolutionCache.clear();
+    executableResolutionInFlight.clear();
+    return;
+  }
+  const normalizedTarget = target.trim();
+  for (const [key, entry] of executableResolutionCache.entries()) {
+    if (
+      entry.value === normalizedTarget ||
+      matchesInvalidationTarget(entry.name, normalizedTarget)
+    ) {
+      executableResolutionCache.delete(key);
+    }
+  }
+  for (const [key, entry] of executableResolutionInFlight.entries()) {
+    if (matchesInvalidationTarget(entry.name, normalizedTarget)) {
+      executableResolutionInFlight.delete(key);
+    }
+  }
+}
+
+export function isExecutableLaunchFailure(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "ENOENT" || code === "EACCES";
+}
+
+function resolveWindowsLocalAppData(env: ProcessEnvRecord | undefined): string {
+  if (process.platform !== "win32") {
+    return "";
+  }
+  if (env?.LOCALAPPDATA !== undefined) {
+    return env.LOCALAPPDATA;
+  }
+  return process.env.LOCALAPPDATA ?? "";
+}
+
+function buildExecutableCacheKey(
+  trimmedName: string,
+  env: ProcessEnvRecord | undefined,
+  probe: boolean,
+): string {
+  const pathEnv = env?.PATH !== undefined ? env.PATH : (process.env.PATH ?? "");
+  const pathExtEnv = env?.PATHEXT !== undefined ? env.PATHEXT : (process.env.PATHEXT ?? "");
+  const localAppData = resolveWindowsLocalAppData(env);
+  const relativeCwd =
+    hasPathSeparator(trimmedName) && !isAbsolute(trimmedName) ? process.cwd() : "";
+  return JSON.stringify([
+    process.platform,
+    trimmedName,
+    pathEnv,
+    pathExtEnv,
+    localAppData,
+    probe,
+    relativeCwd,
+  ]);
+}
+
+async function pathExistsAsync(candidate: string): Promise<boolean> {
+  try {
+    await access(candidate);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function hasPathSeparator(value: string): boolean {
   return value.includes("/") || value.includes("\\");
@@ -36,11 +148,7 @@ function extractAbsolutePathDirs(rawPath: string | undefined): string[] {
     .filter((entry) => entry.length > 0 && isAbsolute(entry));
 }
 
-async function enumerateCandidates(
-  name: string,
-  env?: ProcessEnvRecord,
-  probe = true,
-): Promise<string[]> {
+async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promise<string[]> {
   const rawPath = env?.PATH !== undefined ? env.PATH : process.env.PATH;
   const absolutePathDirs = extractAbsolutePathDirs(rawPath);
   if (absolutePathDirs.length === 0) {
@@ -51,29 +159,8 @@ async function enumerateCandidates(
     PATH: absolutePathDirs.join(delimiter),
   };
   const allowedDirs = new Set(absolutePathDirs.map(normalizeDirectory));
-  const candidates =
-    probe && process.platform !== "win32" && existsSync("/usr/bin/which")
-      ? await enumerateCandidatesViaSystemWhich(name, filteredEnv)
-      : await enumerateCandidatesViaLibrary(name, filteredEnv);
+  const candidates = await enumerateCandidatesViaLibrary(name, filteredEnv);
   return candidates.filter((candidate) => allowedDirs.has(normalizeDirectory(dirname(candidate))));
-}
-
-async function enumerateCandidatesViaSystemWhich(
-  name: string,
-  env?: ProcessEnvRecord,
-): Promise<string[]> {
-  try {
-    const { stdout } = await execCommand("/usr/bin/which", ["-a", name], {
-      baseEnv: env,
-      timeout: 3000,
-      killSignal: "SIGKILL",
-    });
-    return Array.from(new Set(stdout.trim().split("\n").filter(Boolean)));
-  } catch (error) {
-    // which exits 1 for a missing command. A failed lookup is not evidence of absence.
-    if (error instanceof Error && "code" in error && error.code === 1) return [];
-    throw error;
-  }
 }
 
 async function enumerateCandidatesViaLibrary(
@@ -197,6 +284,39 @@ export interface ExecutableResolutionOptions {
   probe?: boolean;
 }
 
+async function findExecutableUncached(
+  trimmed: string,
+  options: { probeTimeoutMs: number; env?: ProcessEnvRecord; probe: boolean },
+): Promise<string | null> {
+  const { probeTimeoutMs, env, probe } = options;
+  const checkCandidate = probe
+    ? (command: string, timeout: number) =>
+        probeExecutable(command, { probeTimeoutMs: timeout, env })
+    : (command: string) => isLocalExecutable(command);
+
+  if (process.platform === "win32") {
+    return windowsExecutableResolution.find(trimmed, {
+      enumeratePathCandidates: (command) => enumerateCandidates(command, env),
+      probeExecutable: checkCandidate,
+      exists: pathExistsAsync,
+      localAppData: env?.LOCALAPPDATA,
+      probeTimeoutMs,
+    });
+  }
+
+  if (hasPathSeparator(trimmed)) {
+    return (await checkCandidate(trimmed, probeTimeoutMs)) ? trimmed : null;
+  }
+
+  const candidates = await enumerateCandidates(trimmed, env);
+  for (const candidate of candidates) {
+    if (await checkCandidate(candidate, probeTimeoutMs)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 export async function findExecutable(
   name: string,
   options: number | ExecutableResolutionOptions = PROBE_TIMEOUT_MS,
@@ -211,32 +331,39 @@ export async function findExecutable(
     return null;
   }
 
-  const checkCandidate = probe
-    ? (command: string, timeout: number) =>
-        probeExecutable(command, { probeTimeoutMs: timeout, env })
-    : (command: string) => isLocalExecutable(command);
+  const cacheKey = buildExecutableCacheKey(trimmed, env, probe);
+  const nowMs = Date.now();
+  const cached = executableResolutionCache.get(cacheKey);
+  if (cached && nowMs < cached.expiresAtMs) {
+    return cached.value;
+  }
 
-  if (process.platform === "win32") {
-    return windowsExecutableResolution.find(trimmed, {
-      enumeratePathCandidates: (command) => enumerateCandidates(command, env, probe),
-      probeExecutable: checkCandidate,
-      exists: existsSync,
-      localAppData: env?.LOCALAPPDATA,
-      probeTimeoutMs,
+  const existingInFlight = executableResolutionInFlight.get(cacheKey);
+  if (existingInFlight) {
+    return existingInFlight.promise;
+  }
+
+  const generation = executableCacheGeneration;
+  const lookup = findExecutableUncached(trimmed, { probeTimeoutMs, env, probe })
+    .then((resolved) => {
+      if (generation === executableCacheGeneration) {
+        const ttlMs = resolved !== null ? POSITIVE_CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS;
+        executableResolutionCache.set(cacheKey, {
+          name: trimmed,
+          value: resolved,
+          expiresAtMs: Date.now() + ttlMs,
+        });
+      }
+      return resolved;
+    })
+    .finally(() => {
+      if (executableResolutionInFlight.get(cacheKey)?.promise === lookup) {
+        executableResolutionInFlight.delete(cacheKey);
+      }
     });
-  }
 
-  if (hasPathSeparator(trimmed)) {
-    return (await checkCandidate(trimmed, probeTimeoutMs)) ? trimmed : null;
-  }
-
-  const candidates = await enumerateCandidates(trimmed, env, probe);
-  for (const candidate of candidates) {
-    if (await checkCandidate(candidate, probeTimeoutMs)) {
-      return candidate;
-    }
-  }
-  return null;
+  executableResolutionInFlight.set(cacheKey, { name: trimmed, promise: lookup });
+  return lookup;
 }
 
 /** Find a launcher on disk even if it cannot be executed. */

@@ -15,7 +15,10 @@ import {
   parseGitHubRemoteUrl,
   parseGitRemoteLocation,
 } from "@getpaseo/protocol/git-remote";
-import { findExecutable } from "../executable-resolution/executable-resolution.js";
+import {
+  findExecutable,
+  isExecutableLaunchFailure,
+} from "../executable-resolution/executable-resolution.js";
 import { runGitCommand } from "../utils/run-git-command.js";
 import {
   buildForkLocalBranchName,
@@ -30,6 +33,7 @@ import {
   createForgeCliRunner,
   ForgeAuthenticationError,
   ForgeCliMissingError,
+  getSharedCliPathResolver,
   parseCliJsonOutput,
   runWithResolvedCliPath,
   ForgeCommandError,
@@ -3386,35 +3390,40 @@ function githubHostAuthArgs(host: string): string[] {
 }
 
 async function probeGitHubHostAuthentication(host: string): Promise<boolean> {
-  const ghPath = await findExecutable("gh");
-  if (!ghPath) {
-    throw new GitHubCliMissingError();
-  }
-  // Without a login for the host, gh api sends the request anonymously, and a server that
-  // answers 200 to every path would pass as GitHub Enterprise.
-  if (!(await hasGitHubHostLogin(ghPath, host))) {
-    return false;
-  }
+  return runWithResolvedCliPath({
+    resolvePath: getSharedCliPathResolver("gh"),
+    createMissingError: () => new GitHubCliMissingError(),
+    run: async (ghPath) => {
+      // Without a login for the host, gh api sends the request anonymously, and a server that
+      // answers 200 to every path would pass as GitHub Enterprise.
+      if (!(await hasGitHubHostLogin(ghPath, host))) {
+        return false;
+      }
 
-  const args = githubHostAuthArgs(host);
-  try {
-    await execCommand(ghPath, args, {
-      envOverlay: { ...GITHUB_ENV, GH_PROMPT_DISABLED: "1" },
-      timeout: CLI_AUTH_PROBE_TIMEOUT_MS,
-      killSignal: "SIGKILL",
-    });
-    return true;
-  } catch (error) {
-    const normalized = githubCliRunner.normalizeError(error, {
-      args,
-      cwd: process.cwd(),
-      timeoutMs: CLI_AUTH_PROBE_TIMEOUT_MS,
-    });
-    if (isGitHubAuthenticationError(normalized)) {
-      return false;
-    }
-    throw new GitHubEnterpriseHostProbeError({ host, cause: normalized });
-  }
+      const args = githubHostAuthArgs(host);
+      try {
+        await execCommand(ghPath, args, {
+          envOverlay: { ...GITHUB_ENV, GH_PROMPT_DISABLED: "1" },
+          timeout: CLI_AUTH_PROBE_TIMEOUT_MS,
+          killSignal: "SIGKILL",
+        });
+        return true;
+      } catch (error) {
+        if (isExecutableLaunchFailure(error)) {
+          throw error;
+        }
+        const normalized = githubCliRunner.normalizeError(error, {
+          args,
+          cwd: process.cwd(),
+          timeoutMs: CLI_AUTH_PROBE_TIMEOUT_MS,
+        });
+        if (isGitHubAuthenticationError(normalized)) {
+          return false;
+        }
+        throw new GitHubEnterpriseHostProbeError({ host, cause: normalized });
+      }
+    },
+  });
 }
 
 async function hasGitHubHostLogin(ghPath: string, host: string): Promise<boolean> {
@@ -3427,6 +3436,9 @@ async function hasGitHubHostLogin(ghPath: string, host: string): Promise<boolean
     });
     return true;
   } catch (error) {
+    if (isExecutableLaunchFailure(error)) {
+      throw error;
+    }
     const stderr = String((error as { stderr?: unknown }).stderr ?? "");
     if (/no oauth token/i.test(stderr)) return false;
     // gh before 2.17 has no `auth token`, so only the API probe below can decide.

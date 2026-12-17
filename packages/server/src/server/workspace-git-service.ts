@@ -8,7 +8,12 @@ import type pino from "pino";
 import type { ForgeWeb, ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
 import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import type { CheckoutReadSession } from "../utils/checkout-read-session.js";
-import type { CheckoutContext, UpstreamState } from "../utils/checkout-git.js";
+import type {
+  CheckoutContext,
+  CheckoutCoverageState,
+  CheckoutIdentity,
+  UpstreamState,
+} from "../utils/checkout-git.js";
 import {
   type BranchCheckoutResolution,
   type BranchSuggestion,
@@ -29,6 +34,7 @@ import {
   projectUpstreamStatus,
   hasOriginRemote,
   listBranchSuggestions,
+  readCheckoutCoverageState,
   resolveBranchCheckout,
   resolveAbsoluteGitDir,
 } from "../utils/checkout-git.js";
@@ -609,6 +615,7 @@ interface WorkspaceGitServiceDependencies {
   getCheckoutStatus: typeof getCheckoutStatus;
   getCheckoutShortstat: typeof getCheckoutShortstat;
   getCheckoutWorktreeState: typeof getCheckoutWorktreeState;
+  readCheckoutCoverageState: typeof readCheckoutCoverageState;
   getCheckoutDiff: typeof getCheckoutDiff;
   getPullRequestStatus: typeof getPullRequestStatus;
   resolveBranchCheckout: typeof resolveBranchCheckout;
@@ -880,6 +887,7 @@ function buildDefaultWorkspaceGitServiceDeps(
     getCheckoutStatus,
     getCheckoutShortstat,
     getCheckoutWorktreeState,
+    readCheckoutCoverageState,
     getCheckoutDiff,
     getPullRequestStatus,
     resolveBranchCheckout,
@@ -964,6 +972,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private readonly worktreeListCache = new LRUCache<
     string,
     WorkspaceGitAuxiliaryReadCacheEntry<WorkspaceGitWorktreeInfo[]>
+  >({ max: WORKSPACE_GIT_AUXILIARY_CACHE_MAX });
+  private readonly checkoutIdentityCache = new LRUCache<
+    string,
+    WorkspaceGitAuxiliaryReadCacheEntry<CheckoutIdentity>
   >({ max: WORKSPACE_GIT_AUXILIARY_CACHE_MAX });
   private readonly retainedSnapshots = new LRUCache<string, RetainedWorkspaceSnapshot>({
     max: WORKSPACE_GIT_RETAINED_SNAPSHOT_MAX,
@@ -1373,15 +1385,51 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     );
   }
 
+  private readCheckoutIdentity(
+    cwd: string,
+    options?: WorkspaceGitReadOptions,
+  ): Promise<CheckoutIdentity> {
+    this.assertNotDisposed();
+    if (options?.force && !options.reason) {
+      throw new Error("WorkspaceGitService forced read requires a reason");
+    }
+    const normalizedCwd = resolve(cwd);
+    if (!options?.force) {
+      const target = this.workspaceTargets.get(normalizedCwd);
+      if (target?.latestSnapshot && !target.folderMissing) {
+        const git = target.latestSnapshot.git;
+        return Promise.resolve(
+          git.isGit
+            ? {
+                isGit: true,
+                repoRoot: git.repoRoot ?? normalizedCwd,
+                mainRepoRoot: git.mainRepoRoot ?? null,
+                currentBranch: git.currentBranch,
+                remoteUrl: git.remoteUrl,
+                isPaseoOwnedWorktree: git.isPaseoOwnedWorktree,
+              }
+            : { isGit: false },
+        );
+      }
+    }
+    return this.readAuxiliaryCache(this.checkoutIdentityCache, normalizedCwd, options, () =>
+      this.deps.getCheckoutIdentity(normalizedCwd, {
+        paseoHome: this.paseoHome,
+        worktreesRoot: this.worktreesRoot,
+        logger: this.logger,
+      }),
+    );
+  }
+
   async resolveRepoRoot(cwd: string, options?: WorkspaceGitReadOptions): Promise<string> {
-    const snapshot = await this.getGitSnapshot(cwd, options);
-    if (!snapshot.git.isGit) {
+    const identity = await this.readCheckoutIdentity(cwd, options);
+    if (!identity.isGit) {
       throw new Error("Create worktree requires a git repository");
     }
 
-    return snapshot.git.isPaseoOwnedWorktree
-      ? (snapshot.git.mainRepoRoot ?? snapshot.git.repoRoot ?? resolve(cwd))
-      : (snapshot.git.repoRoot ?? resolve(cwd));
+    return identity.isPaseoOwnedWorktree
+      ? (identity.mainRepoRoot ?? identity.repoRoot)
+      : identity.repoRoot;
   }
 
   invalidateWorktrees(): void {
@@ -1392,16 +1440,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   async getProjectSlug(cwd: string, options?: WorkspaceGitReadOptions): Promise<string> {
-    const snapshot = await this.getGitSnapshot(cwd, options);
-    return deriveProjectSlug(resolve(cwd), snapshot.git.isGit ? snapshot.git.remoteUrl : null);
+    const identity = await this.readCheckoutIdentity(cwd, options);
+    return deriveProjectSlug(resolve(cwd), identity.isGit ? identity.remoteUrl : null);
   }
 
   async resolveRepoRemoteUrl(
     cwd: string,
     options?: WorkspaceGitReadOptions,
   ): Promise<string | null> {
-    const snapshot = await this.getGitSnapshot(cwd, options);
-    return snapshot.git.remoteUrl;
+    const identity = await this.readCheckoutIdentity(cwd, options);
+    return identity.isGit ? identity.remoteUrl : null;
   }
 
   async refresh(cwd: string, _options?: { priority?: "normal" | "high" }): Promise<void> {
@@ -1464,6 +1512,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   onWorkspaceStateMayHaveChanged(cwd: string): void {
     this.assertNotDisposed();
     const normalizedCwd = resolve(cwd);
+    this.checkoutIdentityCache.delete(normalizedCwd);
     const target = this.workspaceTargets.get(normalizedCwd);
     if (!target || target.closed) {
       this.retainedSnapshots.delete(normalizedCwd);
@@ -1518,6 +1567,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.workingTreeWatchResolutions.clear();
     this.workingTreeWatchAliases.clear();
     this.watchSetupTimeouts.clear();
+    this.checkoutIdentityCache.clear();
     this.retainedSnapshots.clear();
     this.snapshotUpdatedListeners.clear();
     // Unsubscribing can remove a target while its Git command still owns the cwd.
@@ -1607,7 +1657,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     return entry;
   }
 
-  private ensureWorkingTreeWatchTarget(cwd: string): Promise<WorkingTreeWatchTarget> {
+  private ensureWorkingTreeWatchTarget(
+    cwd: string,
+    options?: { knownRepoRoot?: string | null },
+  ): Promise<WorkingTreeWatchTarget> {
     this.assertNotDisposed();
     const targetCwd = this.workingTreeWatchAliases.get(cwd);
     if (targetCwd) {
@@ -1623,7 +1676,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return existingResolution;
     }
 
-    const resolution = this.resolveWorkingTreeWatchTarget(cwd).finally(() => {
+    const resolution = this.resolveWorkingTreeWatchTarget(cwd, options).finally(() => {
       if (this.workingTreeWatchResolutions.get(cwd) === resolution) {
         this.workingTreeWatchResolutions.delete(cwd);
       }
@@ -1632,8 +1685,14 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     return resolution;
   }
 
-  private async resolveWorkingTreeWatchTarget(cwd: string): Promise<WorkingTreeWatchTarget> {
-    const repoRoot = await this.resolveCheckoutWatchRoot(cwd);
+  private async resolveWorkingTreeWatchTarget(
+    cwd: string,
+    options?: { knownRepoRoot?: string | null },
+  ): Promise<WorkingTreeWatchTarget> {
+    const repoRoot =
+      options?.knownRepoRoot !== undefined
+        ? options.knownRepoRoot
+        : await this.resolveCheckoutWatchRoot(cwd);
     const cwdPaths = repoRoot ? await GitObservationPaths.create(cwd) : null;
     this.assertNotDisposed();
     const targetCwd = repoRoot ?? cwd;
@@ -1789,7 +1848,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
     const watchCwd = facts.isGit ? facts.worktreeRoot : target.cwd;
-    const workingTreeTargetPromise = this.ensureWorkingTreeWatchTarget(watchCwd);
+    const workingTreeTargetPromise = this.ensureWorkingTreeWatchTarget(watchCwd, {
+      knownRepoRoot: facts.isGit ? facts.worktreeRoot : null,
+    });
     const workingTreeTarget = await workingTreeTargetPromise;
     if (!this.isActiveObservedWorkspaceTarget(target)) {
       queueMicrotask(() => this.closeWorkingTreeWatchTargetIfUnused(workingTreeTarget));
@@ -1828,19 +1889,94 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
   // Watchers report only changes made after they subscribe, and the initial
   // snapshot is read in parallel with observation setup, so an edit or branch
-  // switch in between reaches no watcher. Read the checkout once more now that
-  // every later change will. Degraded polling keeps its own cadence.
+  // switch in between reaches no watcher. Probe once with a lightweight
+  // `git status --porcelain=v2 --branch` after watchers subscribe and only
+  // schedule a structural or worktree refresh when state actually moved.
+  // Degraded polling keeps its own cadence.
   private refreshAfterWorkingTreeCoverage(target: WorkspaceGitTarget): void {
     if (!target.workingTreeWatchTarget?.subscription) {
       return;
     }
-    void this.refreshWorkspaceTarget(
-      target,
-      this.buildScheduledRefreshRequest({
-        origin: "observation",
-        reason: "observation-established",
+    void this.runCoverageRefreshIfChanged(target).catch(() => {
+      // Target disposal or transient errors during probe are non-fatal; live watchers own updates.
+    });
+  }
+
+  private async runCoverageRefreshIfChanged(target: WorkspaceGitTarget): Promise<void> {
+    if (target.refreshState.status === "in-flight") {
+      await target.refreshState.promise.catch(() => {});
+    }
+    if (
+      !this.isActiveObservedWorkspaceTarget(target) ||
+      !target.workingTreeWatchTarget?.subscription
+    ) {
+      return;
+    }
+
+    const latestGit = target.latestGit;
+    const latestFacts = target.latestFacts;
+    if (!latestGit?.isGit || !latestFacts?.isGit) {
+      void this.refreshWorkspaceTarget(
+        target,
+        this.buildScheduledRefreshRequest({
+          origin: "observation",
+          reason: "observation-established",
+        }),
+      );
+      return;
+    }
+
+    const runProbeGitCommand = withManagedGitDiscoveryCeiling(
+      createRunGitCommand("workspace-refresh:observation-coverage-probe", {
+        priority: "background",
       }),
+      this.paseoHome,
     );
+    const probe = await this.deps.readCheckoutCoverageState(target.cwd, {
+      paseoHome: this.paseoHome,
+      worktreesRoot: this.worktreesRoot,
+      logger: this.logger,
+      runGitCommand: runProbeGitCommand,
+    });
+    if (
+      !this.isActiveObservedWorkspaceTarget(target) ||
+      !target.workingTreeWatchTarget?.subscription
+    ) {
+      return;
+    }
+
+    if (!probe) {
+      void this.refreshWorkspaceTarget(
+        target,
+        this.buildScheduledRefreshRequest({
+          origin: "observation",
+          reason: "observation-established",
+        }),
+      );
+      return;
+    }
+
+    if (hasCoverageStructuralChange(probe, latestGit, latestFacts)) {
+      void this.refreshWorkspaceTarget(
+        target,
+        this.buildScheduledRefreshRequest({
+          origin: "observation",
+          reason: "observation-established",
+        }),
+      );
+      return;
+    }
+
+    if (probe.isDirty !== latestGit.isDirty || probe.isDirty) {
+      void this.refreshWorkspaceTarget(
+        target,
+        this.buildScheduledRefreshRequest({
+          origin: "observation",
+          scope: "worktree",
+          reason: "observation-established",
+        }),
+      );
+    }
   }
 
   private async getFactsForObservation(target: WorkspaceGitTarget): Promise<CheckoutSnapshotFacts> {
@@ -4304,10 +4440,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const previousRemoteUrl = target.latestGit?.isGit ? target.latestGit.remoteUrl : null;
     const previousForgePrStatusPollKey = this.getForgePrStatusPollKey(target);
     const previousBaseRef = target.latestFacts?.isGit ? target.latestFacts.resolvedBaseRef : null;
+    const refreshWorktree = request.refreshWorktree || target.latestGit === null;
     const baseContext: CheckoutContext = {
       paseoHome: this.paseoHome,
       worktreesRoot: this.worktreesRoot,
       logger: this.logger,
+      includeWorktreeStatus: refreshWorktree,
       runGitCommand: runRefreshGitCommand,
     };
     const facts = await this.loadCheckoutFacts(target, baseContext);
@@ -4328,11 +4466,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return facts;
     }
 
-    const refreshWorktree = request.refreshWorktree || target.latestGit === null;
     const diffStat = refreshWorktree
       ? await this.deps
           .getCheckoutShortstat(cwd, context, {
             force: request.force || target.latestGit !== null,
+            hasUntracked: resolveFactsHasUntracked(facts),
           })
           .catch(() => null)
       : (target.latestGit?.diffStat ?? null);
@@ -4343,7 +4481,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       mainRepoRoot: checkoutStatus.mainRepoRoot,
       worktreeRelativeCwd: checkoutStatus.worktreeRelativeCwd,
       currentBranch: checkoutStatus.currentBranch,
-      headSha: facts.isGit ? facts.pullRequestLookupTarget?.headSha : undefined,
+      headSha: resolveFactsHeadSha(facts),
       remoteUrl: checkoutStatus.remoteUrl,
       isPaseoOwnedWorktree: checkoutStatus.isPaseoOwnedWorktree,
       isDirty: refreshWorktree
@@ -5672,4 +5810,59 @@ function computeGenericForgeNextInterval(
     baseInterval * 2 ** (consecutiveErrors - 1),
     FORGE_PR_STATUS_POLL_ERROR_BACKOFF_CAP_MS,
   );
+}
+
+function resolveFactsHeadSha(facts: CheckoutSnapshotFacts): string | undefined {
+  if (!facts.isGit) {
+    return undefined;
+  }
+  return facts.headSha ?? facts.pullRequestLookupTarget?.headSha ?? undefined;
+}
+
+function resolveFactsHasUntracked(facts: CheckoutSnapshotFacts): boolean | undefined {
+  return facts.isGit ? facts.worktreeStatus?.hasUntracked : undefined;
+}
+
+function normalizeUpstreamShortName(fullRef: string): string {
+  if (fullRef.startsWith("refs/remotes/")) {
+    return fullRef.slice("refs/remotes/".length);
+  }
+  if (fullRef.startsWith("refs/heads/")) {
+    return fullRef.slice("refs/heads/".length);
+  }
+  return fullRef;
+}
+
+function hasCoverageStructuralChange(
+  probe: CheckoutCoverageState,
+  latestGit: WorkspaceGitRuntimeSnapshot["git"],
+  latestFacts: Extract<CheckoutSnapshotFacts, { isGit: true }>,
+): boolean {
+  const knownHeadSha = latestFacts.headSha ?? latestGit.headSha ?? null;
+  if (probe.headOid !== knownHeadSha) {
+    return true;
+  }
+  if (probe.isUnborn) {
+    return latestGit.currentBranch !== null;
+  }
+  if (probe.isDetached) {
+    return latestGit.currentBranch !== null;
+  }
+  if (probe.branchHead !== latestGit.currentBranch) {
+    return true;
+  }
+  const upstream = latestFacts.upstreamStatus;
+  if (upstream.state === "tracked") {
+    return (
+      probe.upstreamGone ||
+      probe.upstreamName !== normalizeUpstreamShortName(upstream.ref) ||
+      !probe.upstreamAheadBehind ||
+      probe.upstreamAheadBehind.ahead !== upstream.aheadBehind.ahead ||
+      probe.upstreamAheadBehind.behind !== upstream.aheadBehind.behind
+    );
+  }
+  if (upstream.state === "gone") {
+    return !probe.upstreamGone || probe.upstreamName !== normalizeUpstreamShortName(upstream.ref);
+  }
+  return probe.upstreamName !== null;
 }

@@ -1,6 +1,10 @@
 import { access } from "node:fs/promises";
+import { LRUCache } from "lru-cache";
 import { z } from "zod";
-import { findExecutable } from "../executable-resolution/executable-resolution.js";
+import {
+  findExecutable,
+  invalidateExecutableCache,
+} from "../executable-resolution/executable-resolution.js";
 import { runGitCommand } from "../utils/run-git-command.js";
 import { execCommand } from "../utils/spawn.js";
 
@@ -254,34 +258,52 @@ export class ForgeCommandError extends Error {
   }
 }
 
+const DEFAULT_NEGATIVE_CLI_CACHE_TTL_MS = 15_000;
+const MAX_SHARED_CLI_RESOLVERS = 64;
+
 export interface CachedCliPathResolver {
   (): Promise<string | null>;
   invalidate(expectedPath?: string): void;
 }
 
+export interface CachedCliPathResolverOptions {
+  negativeTtlMs?: number;
+  now?: () => number;
+}
+
 /**
  * Memoize a CLI path resolver (`findExecutable`) for the lifetime of a service
  * instance. A found path stays cached until invalidated (for example, when the
- * binary disappears at launch time); a miss or rejected probe evicts the cache
- * so a CLI installed after the daemon started is picked up on the next call.
- * Concurrent callers during resolution share the same in-flight promise.
+ * binary disappears at launch time); a miss stays cached briefly (`negativeTtlMs`)
+ * so uninstalled CLIs are not re-probed on every request while newly installed
+ * binaries are still picked up promptly. Concurrent callers during resolution
+ * share the same in-flight promise.
  */
 export function createCachedCliPathResolver(
   resolve: () => Promise<string | null>,
+  options?: CachedCliPathResolverOptions,
 ): CachedCliPathResolver {
+  const negativeTtlMs = options?.negativeTtlMs ?? DEFAULT_NEGATIVE_CLI_CACHE_TTL_MS;
+  const now = options?.now ?? Date.now;
   let pending: Promise<string | null> | null = null;
   let resolvedPath: string | null = null;
+  let negativeExpiresAtMs: number | null = null;
 
   const resolveCliPath = function resolveCliPath(): Promise<string | null> {
     if (pending) {
       return pending;
     }
+    if (negativeExpiresAtMs !== null && now() < negativeExpiresAtMs) {
+      return Promise.resolve(null);
+    }
+    negativeExpiresAtMs = null;
     const current: Promise<string | null> = resolve()
       .then((path) => {
         if (pending === current) {
           resolvedPath = path;
           if (path === null) {
             pending = null;
+            negativeExpiresAtMs = negativeTtlMs > 0 ? now() + negativeTtlMs : null;
           }
         }
         return path;
@@ -290,6 +312,7 @@ export function createCachedCliPathResolver(
         if (pending === current) {
           resolvedPath = null;
           pending = null;
+          negativeExpiresAtMs = null;
         }
         throw error;
       });
@@ -301,10 +324,36 @@ export function createCachedCliPathResolver(
     if (expectedPath === undefined || resolvedPath === expectedPath) {
       resolvedPath = null;
       pending = null;
+      negativeExpiresAtMs = null;
     }
   };
 
   return resolveCliPath;
+}
+
+const sharedCliPathResolvers = new LRUCache<string, CachedCliPathResolver>({
+  max: MAX_SHARED_CLI_RESOLVERS,
+});
+
+/**
+ * Returns a shared cached CLI path resolver keyed by CLI name and active PATH/PATHEXT.
+ * Used by standalone forge host probes so repeated probes reuse resolved paths and brief
+ * negative misses without ignoring PATH changes.
+ */
+export function getSharedCliPathResolver(cli: string): CachedCliPathResolver {
+  const key = JSON.stringify([
+    process.platform,
+    cli,
+    process.env.PATH ?? "",
+    process.env.PATHEXT ?? "",
+    process.platform === "win32" ? (process.env.LOCALAPPDATA ?? "") : "",
+  ]);
+  let resolver = sharedCliPathResolvers.get(key);
+  if (!resolver) {
+    resolver = createCachedCliPathResolver(() => findExecutable(cli));
+    sharedCliPathResolvers.set(key, resolver);
+  }
+  return resolver;
 }
 
 /**
@@ -326,6 +375,7 @@ export async function runWithResolvedCliPath<T>(options: {
     if (!(await isUnlaunchableExecutableError(error, executablePath))) {
       throw error;
     }
+    invalidateExecutableCache(executablePath);
     options.resolvePath.invalidate(executablePath);
     const refreshedPath = await options.resolvePath();
     if (!refreshedPath) {
@@ -428,18 +478,21 @@ export async function defaultResolveRemoteUrl(cwd: string): Promise<string | nul
 export async function probeHostViaCliAuthStatus(
   options: ProbeHostViaCliAuthStatusOptions,
 ): Promise<boolean> {
-  const cliPath = await findExecutable(options.cli);
-  if (!cliPath) {
-    return false;
-  }
+  const resolvePath = getSharedCliPathResolver(options.cli);
   try {
-    await execCommand(cliPath, ["auth", "status", "--hostname", options.host], {
-      envOverlay: options.envOverlay,
-      timeout: CLI_AUTH_PROBE_TIMEOUT_MS,
-      // execFile sends one signal at the deadline. A CLI can ignore SIGTERM.
-      killSignal: "SIGKILL",
+    return await runWithResolvedCliPath({
+      resolvePath,
+      createMissingError: () => new Error(`CLI not found: ${options.cli}`),
+      run: async (cliPath) => {
+        await execCommand(cliPath, ["auth", "status", "--hostname", options.host], {
+          envOverlay: options.envOverlay,
+          timeout: CLI_AUTH_PROBE_TIMEOUT_MS,
+          // execFile sends one signal at the deadline. A CLI can ignore SIGTERM.
+          killSignal: "SIGKILL",
+        });
+        return true;
+      },
     });
-    return true;
   } catch {
     return false;
   }

@@ -10,6 +10,7 @@ import type { CurrentPullRequestStatus, ForgeService } from "../services/forge-s
 import { defaultForgeRegistry } from "../services/forge-registry.js";
 import {
   getCheckoutDiff as getCheckoutDiffUncached,
+  getCheckoutIdentity as getCheckoutIdentityUncached,
   getCheckoutSnapshotFacts as getCheckoutSnapshotFactsUncached,
   getCheckoutStatus as getCheckoutStatusUncached,
   resolveAbsoluteGitDir as resolveAbsoluteGitDirReal,
@@ -352,6 +353,25 @@ function buildDefaultServiceDeps() {
       upstreamStatus: facts.upstreamStatus,
     })),
     getCheckoutStatus: vi.fn(async (cwd: string) => createCheckoutStatus(cwd)),
+    getCheckoutIdentity: vi.fn(async (cwd: string) => ({
+      isGit: true as const,
+      repoRoot: cwd,
+      mainRepoRoot: null,
+      currentBranch: "main",
+      remoteUrl: "https://github.com/acme/repo.git",
+      isPaseoOwnedWorktree: false,
+    })),
+    readCheckoutCoverageState: vi.fn(async () => ({
+      headOid: null,
+      branchHead: "main",
+      isDetached: false,
+      isUnborn: false,
+      upstreamName: null,
+      upstreamGone: false,
+      upstreamAheadBehind: null,
+      isDirty: false,
+      hasUntracked: false,
+    })),
     getCheckoutShortstat: vi.fn(async () => ({
       additions: 1,
       deletions: 0,
@@ -993,9 +1013,21 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
       createCheckoutStatus(cwd, { remoteUrl: null }),
     );
     const subscribe = vi.fn(async () => createAsyncSubscription());
+    const readCheckoutCoverageState = vi.fn(async () => ({
+      headOid: null,
+      branchHead: "main",
+      isDetached: false,
+      isUnborn: false,
+      upstreamName: null,
+      upstreamGone: false,
+      upstreamAheadBehind: null,
+      isDirty: false,
+      hasUntracked: false,
+    }));
     const service = createService({
       getCheckoutSnapshotFacts,
       getCheckoutStatus,
+      readCheckoutCoverageState,
       subscribe,
       now: () => new Date(nowMs),
     });
@@ -1024,9 +1056,10 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     await flushPromises();
 
     await vi.waitFor(() => expect(subscribe).toHaveBeenCalledTimes(2));
-    // Setup itself does no snapshot read; once the watcher covers the tree, one
-    // checkout read catches changes made since the forced read.
-    await vi.waitFor(() => expect(getCheckoutStatus).toHaveBeenCalledTimes(2));
+    // Setup itself does no snapshot read; once the watcher covers the tree, the
+    // lightweight coverage probe verifies state without a redundant full checkout read.
+    await vi.waitFor(() => expect(readCheckoutCoverageState).toHaveBeenCalledTimes(1));
+    expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
 
     subscription.unsubscribe();
     service.dispose();
@@ -2081,6 +2114,7 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     ];
     const listPaseoWorktrees = vi.fn(async () => worktrees);
     const service = createService({
+      getCheckoutIdentity: getCheckoutIdentityUncached as never,
       getCheckoutSnapshotFacts: getCheckoutSnapshotFactsUncached as never,
       getCheckoutStatus: getCheckoutStatusUncached as never,
       listPaseoWorktrees,
@@ -2103,47 +2137,83 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     }
   });
 
-  test("resolveRepoRoot cold-loads, warms, forces, and coalesces through snapshots", async () => {
+  test("resolveRepoRoot cold-loads via getCheckoutIdentity, warms, forces, coalesces, and uses warm snapshot without shelling out", async () => {
     let nowMs = 0;
-    const checkoutDeferred = createDeferred<CheckoutStatusGit>();
-    const getCheckoutStatus = vi
+    const identityDeferred = createDeferred<{
+      isGit: true;
+      repoRoot: string;
+      mainRepoRoot: string | null;
+      currentBranch: string | null;
+      remoteUrl: string | null;
+      isPaseoOwnedWorktree: boolean;
+    }>();
+    const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));
+    const getCheckoutIdentity = vi
       .fn()
-      .mockImplementationOnce(async () => checkoutDeferred.promise)
-      .mockResolvedValue(createCheckoutStatus(REPO_CWD));
+      .mockImplementationOnce(async () => identityDeferred.promise)
+      .mockResolvedValue({
+        isGit: true as const,
+        repoRoot: REPO_CWD,
+        mainRepoRoot: null,
+        currentBranch: "main",
+        remoteUrl: "https://github.com/acme/repo.git",
+        isPaseoOwnedWorktree: false,
+      });
     const service = createService({
       getCheckoutStatus,
+      getCheckoutIdentity,
       now: () => new Date(nowMs),
     });
 
     const first = service.resolveRepoRoot(REPO_CWD);
     const second = service.resolveRepoRoot(join(REPO_CWD, "."));
     await vi.waitFor(() => {
-      expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
+      expect(getCheckoutIdentity).toHaveBeenCalledTimes(1);
     });
     await flushPromises();
-    expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
-    checkoutDeferred.resolve(createCheckoutStatus(REPO_CWD));
+    expect(getCheckoutIdentity).toHaveBeenCalledTimes(1);
+    expect(getCheckoutStatus).not.toHaveBeenCalled();
+    identityDeferred.resolve({
+      isGit: true,
+      repoRoot: REPO_CWD,
+      mainRepoRoot: null,
+      currentBranch: "main",
+      remoteUrl: "https://github.com/acme/repo.git",
+      isPaseoOwnedWorktree: false,
+    });
     await expect(Promise.all([first, second])).resolves.toEqual([REPO_CWD, REPO_CWD]);
 
     nowMs = 1_000;
     await service.resolveRepoRoot(REPO_CWD);
-    expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
+    expect(getCheckoutIdentity).toHaveBeenCalledTimes(1);
 
     await service.resolveRepoRoot(REPO_CWD, { force: true, reason: "test" });
-    expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
+    expect(getCheckoutIdentity).toHaveBeenCalledTimes(2);
+    expect(getCheckoutStatus).not.toHaveBeenCalled();
+
+    // Once a warm snapshot exists, resolveRepoRoot reads from latestSnapshot with zero identity calls.
+    await service.getGitSnapshot(REPO_CWD);
+    nowMs = 60_000;
+    await expect(service.resolveRepoRoot(REPO_CWD)).resolves.toBe(REPO_CWD);
+    expect(getCheckoutIdentity).toHaveBeenCalledTimes(2);
 
     service.dispose();
   });
 
-  test("resolveRepoRemoteUrl reads remote URL through the snapshot cache", async () => {
+  test("resolveRepoRemoteUrl reads remote URL via getCheckoutIdentity and caches cold reads", async () => {
     let nowMs = 0;
-    const getCheckoutStatus = vi.fn(async (cwd: string) =>
-      createCheckoutStatus(cwd, {
-        remoteUrl: "https://github.com/getpaseo/paseo.git",
-      }),
-    );
+    const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));
+    const getCheckoutIdentity = vi.fn(async (cwd: string) => ({
+      isGit: true as const,
+      repoRoot: cwd,
+      mainRepoRoot: null,
+      currentBranch: "main",
+      remoteUrl: "https://github.com/getpaseo/paseo.git",
+      isPaseoOwnedWorktree: false,
+    }));
     const service = createService({
       getCheckoutStatus,
+      getCheckoutIdentity,
       now: () => new Date(nowMs),
     });
 
@@ -2155,22 +2225,26 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
       "https://github.com/getpaseo/paseo.git",
     );
 
-    expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
+    expect(getCheckoutIdentity).toHaveBeenCalledTimes(1);
+    expect(getCheckoutStatus).not.toHaveBeenCalled();
 
     service.dispose();
   });
 
-  test("getProjectSlug derives the slug from the snapshot cache", async () => {
+  test("getProjectSlug derives the slug via getCheckoutIdentity and caches cold reads", async () => {
     let nowMs = 0;
-    const getCheckoutStatus = vi.fn(async (cwd: string) =>
-      createCheckoutStatus(cwd, {
-        currentBranch: "feature/service-metadata",
-        remoteUrl: "https://github.com/getpaseo/paseo.git",
-        repoRoot: REPO_CWD,
-      }),
-    );
+    const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));
+    const getCheckoutIdentity = vi.fn(async () => ({
+      isGit: true as const,
+      repoRoot: REPO_CWD,
+      mainRepoRoot: null,
+      currentBranch: "feature/service-metadata",
+      remoteUrl: "https://github.com/getpaseo/paseo.git",
+      isPaseoOwnedWorktree: false,
+    }));
     const service = createService({
       getCheckoutStatus,
+      getCheckoutIdentity,
       now: () => new Date(nowMs),
     });
 
@@ -2178,7 +2252,8 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
 
     nowMs = 1_000;
     await service.getProjectSlug(join(REPO_CWD, "."));
-    expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
+    expect(getCheckoutIdentity).toHaveBeenCalledTimes(1);
+    expect(getCheckoutStatus).not.toHaveBeenCalled();
 
     service.dispose();
   });
@@ -2443,14 +2518,16 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
       ...createGitHubServiceStub(),
       getReferenceRepository,
     };
+    const getCheckoutStatus = vi.fn(async (cwd: string) =>
+      createCheckoutStatus(cwd, { remoteUrl: "https://github.com/acme/repo.git" }),
+    );
+    const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) =>
+      createCheckoutFacts(cwd, { remoteUrl: "https://github.com/acme/repo.git" }),
+    );
     const service = createService({
       github,
-      getCheckoutStatus: vi.fn(async (cwd: string) =>
-        createCheckoutStatus(cwd, { remoteUrl: "https://github.com/acme/repo.git" }),
-      ),
-      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) =>
-        createCheckoutFacts(cwd, { remoteUrl: "https://github.com/acme/repo.git" }),
-      ),
+      getCheckoutStatus,
+      getCheckoutSnapshotFacts,
       getPullRequestStatus,
     });
 
@@ -2462,6 +2539,8 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     expect(repoRoot).toBe(REPO_CWD);
     expect(slug).toBe("repo");
     expect(remoteUrl).toBe("https://github.com/acme/repo.git");
+    expect(getCheckoutStatus).not.toHaveBeenCalled();
+    expect(getCheckoutSnapshotFacts).not.toHaveBeenCalled();
     expect(getPullRequestStatus).not.toHaveBeenCalled();
     expect(getReferenceRepository).not.toHaveBeenCalled();
 

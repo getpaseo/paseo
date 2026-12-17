@@ -15,6 +15,7 @@ import {
   createForgeCliRunner,
   ForgeAuthenticationError,
   ForgeCliMissingError,
+  getSharedCliPathResolver,
   CLI_AUTH_PROBE_TIMEOUT_MS,
   defaultResolveRemoteUrl,
   parseCliJsonOutput,
@@ -1065,16 +1066,18 @@ function redactTeaArgs(args: string[]): string[] {
  * holds a usable token for it. Mirrors the role of `glab auth status` for GitLab.
  */
 export async function probeGiteaHost(host: string): Promise<boolean> {
-  const teaPath = await findExecutable("tea");
-  if (!teaPath) {
-    return false;
-  }
   try {
-    const { stdout } = await execCommand(teaPath, ["login", "list", "-o", "json"], {
-      envOverlay: TEA_ENV,
-      timeout: CLI_AUTH_PROBE_TIMEOUT_MS,
+    return await runWithResolvedCliPath({
+      resolvePath: getSharedCliPathResolver("tea"),
+      createMissingError: () => new Error("tea CLI not found"),
+      run: async (teaPath) => {
+        const { stdout } = await execCommand(teaPath, ["login", "list", "-o", "json"], {
+          envOverlay: TEA_ENV,
+          timeout: CLI_AUTH_PROBE_TIMEOUT_MS,
+        });
+        return hostHasLogin(stdout, host);
+      },
     });
-    return hostHasLogin(stdout, host);
   } catch {
     return false;
   }
