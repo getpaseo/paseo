@@ -62,8 +62,8 @@ test("Enter sends email formats intact and still completes file mentions", async
   }
 });
 
-function isCursorBeforeTail({ start, end }: ComposerSelection): boolean {
-  return start === end && start < 23;
+function isCursorBeforeTail(selection: ComposerSelection | null): boolean {
+  return selection !== null && selection.start === selection.end && selection.start < 23;
 }
 
 test.describe("touch mobile fullscreen mention keys", () => {

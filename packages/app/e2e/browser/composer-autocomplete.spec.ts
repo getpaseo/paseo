@@ -750,7 +750,7 @@ test.describe("Composer autocomplete", () => {
       await moveComposerCaretAndPressBeforeRender(page, { offset: 0, key: "Tab" });
 
       await expectComposerText(page, "/tdd");
-      expect((await readComposerSelection(page)).start).toBe(0);
+      expect(await readComposerSelection(page)).toMatchObject({ start: 0 });
     } finally {
       await agent.cleanup();
     }

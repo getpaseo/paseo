@@ -680,15 +680,16 @@ export interface ComposerSelection {
   end: number;
 }
 
-/** The composer's selection as text offsets. A caret has `start === end`. */
-export async function readComposerSelection(target: ComposerTarget): Promise<ComposerSelection> {
+/**
+ * The composer's selection as text offsets, or null while the page's selection is outside it, as
+ * when a replacement editor has not restored its caret yet. A caret has `start === end`.
+ */
+export async function readComposerSelection(
+  target: ComposerTarget,
+): Promise<ComposerSelection | null> {
   const composer = resolveComposer(target);
   await exposeComposerToPage(composer.page());
-  const selection = await composer.evaluate(
-    (element) => window.__readComposerSelection?.(element) ?? null,
-  );
-  if (selection === null) throw new Error("The composer target is not a composer text box");
-  return selection;
+  return composer.evaluate((element) => window.__readComposerSelection?.(element) ?? null);
 }
 
 export async function expectComposerDraftSelection(
