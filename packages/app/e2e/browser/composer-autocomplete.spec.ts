@@ -739,7 +739,10 @@ test.describe("Composer autocomplete", () => {
     try {
       const input = composerLocator(page);
       await expect(input).toBeEditable({ timeout: 30_000 });
-      await input.fill("/tdd");
+      await input.fill("/");
+      // Type at a person's pace: the editor reads a caret jump to the start in the moment after
+      // focus as the browser's focus reset and keeps the caret where it was.
+      await page.keyboard.type("tdd", { delay: 100 });
       await expect(
         page
           .getByTestId("composer-autocomplete-popover")
