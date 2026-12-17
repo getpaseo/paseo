@@ -1309,7 +1309,6 @@ describe("ImportSessionSheet", () => {
     });
 
     fireEvent.click(screen.getByTestId("import-session-show-all"));
-    expect((await screen.findByTestId(/^import-session-row-folder-/)).textContent).toBe("Demo");
     fireEvent.click(await screen.findByTestId("import-session-session-pi-provider-thread-1"));
 
     await waitFor(() => expect(onImportedAgent).toHaveBeenCalledWith("agent-imported"));

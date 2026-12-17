@@ -1,7 +1,7 @@
 import type { FetchRecentProviderSessionEntry } from "@getpaseo/client/internal/daemon-client";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import { i18n } from "@/i18n/i18next";
-import { relativeDirectoryWithin } from "@/utils/workspace-identity";
+import { isSameWorkspacePath } from "@/utils/workspace-identity";
 
 export const PER_PROVIDER_LIMIT = 15;
 export const ALL_FILTER_VALUE = "__all__";
@@ -178,25 +178,31 @@ export interface DirectoryLabel {
   detail?: string;
 }
 
+function withoutTrailingSlash(path: string): string {
+  return path.length > 1 ? path.replace(/\/+$/, "") : path;
+}
+
 /** The project's name when the app knows the directory, else the directory itself. */
 export function resolveDirectoryLabel(
   directory: string,
   projects: ReadonlyArray<DirectoryProject>,
 ): DirectoryLabel {
-  let best: DirectoryLabel | null = null;
-  let shortest = Infinity;
+  const normalized = withoutTrailingSlash(directory);
+  let bestRoot: string | null = null;
+  let bestName: string | null = null;
   for (const project of projects) {
-    const relative = relativeDirectoryWithin(directory, project.rootPath);
-    if (!relative || relative.length >= shortest) continue;
-    if (!relative.length) return { name: project.name };
-    shortest = relative.length;
-    best = { name: project.name, detail: relative.join("/") };
+    const root = withoutTrailingSlash(project.rootPath);
+    if (!root) continue;
+    if (bestRoot !== null && root.length <= bestRoot.length) continue;
+    if (normalized !== root && !normalized.startsWith(`${root}/`)) continue;
+    bestRoot = root;
+    bestName = project.name;
   }
-  return (
-    best ?? {
-      name: directory.length > 1 ? directory.replace(/\/+$/, "") : directory,
-    }
-  );
+  if (bestRoot === null || bestName === null) {
+    return { name: normalized };
+  }
+  const relative = normalized.slice(bestRoot.length + 1);
+  return relative ? { name: bestName, detail: relative } : { name: bestName };
 }
 
 /** The one-line form a row shows under its prompt preview. */
@@ -239,8 +245,7 @@ export function resolveImportTarget(input: {
   // workspace's directory with realpaths resolved, which the client cannot do.
   // "Show all" drops that guarantee, so each row is compared by path instead.
   const belongsToWorkspace =
-    input.isScopedListing ||
-    relativeDirectoryWithin(input.entryCwd, input.workspaceCwd)?.length === 0;
+    input.isScopedListing || isSameWorkspacePath(input.entryCwd, input.workspaceCwd);
   return belongsToWorkspace
     ? { workspaceId: input.workspaceId, crossWorkspace: false }
     : { crossWorkspace: true };
@@ -295,19 +300,14 @@ export function computeEmptyState(input: EmptyStateInputs): {
   // A query narrowing the list to nothing is a different answer from a host with
   // nothing to import, and the recovery is different too.
   if (input.hasQuery) {
-    return {
-      showEmptyState,
-      emptyStateTitle: i18n.t("importSession.empty.noMatches"),
-    };
+    return { showEmptyState, emptyStateTitle: i18n.t("importSession.empty.noMatches") };
   }
   const isFilteredEmpty = input.selectedProvider !== ALL_FILTER_VALUE && input.aggregatedCount > 0;
   if (isFilteredEmpty) {
     const label = input.providerLabelById.get(input.selectedProvider) ?? input.selectedProvider;
     return {
       showEmptyState,
-      emptyStateTitle: i18n.t("importSession.empty.noProviderSessions", {
-        provider: label,
-      }),
+      emptyStateTitle: i18n.t("importSession.empty.noProviderSessions", { provider: label }),
     };
   }
   if (input.totalAlreadyImportedCount > 0) {
@@ -316,8 +316,5 @@ export function computeEmptyState(input: EmptyStateInputs): {
       emptyStateTitle: i18n.t("importSession.empty.alreadyImported"),
     };
   }
-  return {
-    showEmptyState,
-    emptyStateTitle: i18n.t("importSession.empty.noRecent"),
-  };
+  return { showEmptyState, emptyStateTitle: i18n.t("importSession.empty.noRecent") };
 }

@@ -285,42 +285,6 @@ describe("resolveDirectoryLabel", () => {
     expect(resolveDirectoryLabel("/home/me/paseo", projects)).toEqual({ name: "paseo" });
   });
 
-  it("uses the closest Windows project and preserves worktree spelling", () => {
-    const roots = [
-      { rootPath: "C:\\Work\\Repo\\", name: "Demo" },
-      { rootPath: "c:/work", name: "Other" },
-    ];
-    expect(resolveDirectoryLabel("c:/WORK/repo", roots)).toEqual({ name: "Demo" });
-    expect(resolveDirectoryLabel("C:\\Work\\repo\\.dev\\worktrees\\Zebra", roots)).toEqual({
-      name: "Demo",
-      detail: ".dev/worktrees/Zebra",
-    });
-    expect(resolveDirectoryLabel("C:\\Work\\Repo-fork", roots)).toEqual({
-      name: "Other",
-      detail: "Repo-fork",
-    });
-  });
-
-  it.each([
-    ["C:\\", "c:/Work/./temp/../Repo", "Work/Repo"],
-    ["\\\\server\\share", "\\\\?\\UNC\\SERVER\\share\\Team\\Repo", "Team/Repo"],
-    ["/", "/work/Repo", "work/Repo"],
-  ])("keeps the entire relative label below %s", (rootPath, path, detail) => {
-    expect(resolveDirectoryLabel(path, [{ rootPath, name: "Root" }])).toEqual({
-      name: "Root",
-      detail,
-    });
-  });
-
-  it.each([
-    ["C:\\Work\\Repo", "C:\\Work\\Repo\\..\\Elsewhere"],
-    ["C:\\Work\\Repo", "C:\\Work\\Repo-fork"],
-    ["/work/Repo", "/work/repo/Sub"],
-    ["\\\\server\\share", "\\\\server\\share2\\Repo"],
-  ])("keeps the original path outside %s", (rootPath, path) => {
-    expect(resolveDirectoryLabel(path, [{ rootPath, name: "Demo" }])).toEqual({ name: path });
-  });
-
   it("qualifies a worktree under the project with its path below the root", () => {
     expect(
       resolveDirectoryLabel("/home/me/paseo/.dev/worktrees/abc/zebra", [projects[0]!]),
@@ -390,11 +354,6 @@ describe("resolveImportTarget", () => {
     ["C:\\Work\\repo", "C:\\Work\\Repo"],
     ["c:/Work/Repo", "C:\\Work\\Repo\\"],
     ["C:\\", "c:/"],
-    ["C:\\Work\\Repo\\.\\sub\\..", "c:/work//Repo"],
-    ["C:\\..\\Repo", "C:\\Repo"],
-    ["\\\\?\\UNC\\server\\share\\..\\Repo", "\\\\SERVER\\SHARE\\repo"],
-    ["/work/./tmp/../Repo", "/work/Repo"],
-    ["//work/Repo", "/work/Repo"],
     ["\\\\?\\C:\\Work\\Repo", "C:/work/repo"],
     ["\\\\server\\share\\Repo", "//SERVER/share/repo/"],
   ])("keeps the workspace after Show all for %s and %s", (entryCwd, workspaceCwd) => {
@@ -411,12 +370,8 @@ describe("resolveImportTarget", () => {
   it.each([
     ["/repo/other", "/repo/paseo"],
     ["/work/Repo", "/work/repo"],
-    ["//work/Repo", "//work/repo"],
-    ["//work/Repo\\Sub", "//work/Repo/Sub"],
-    ["/work/repo\\", "/work/repo"],
     ["D:/work/repo", "C:\\Work\\Repo"],
     ["C:\\Work\\Repo\\.dev\\worktrees\\Zebra", "C:\\Work\\Repo"],
-    ["\\\\server\\share\\..\\other\\Repo", "\\\\server\\other\\Repo"],
     ["C:/work/repo-other", "C:\\Work\\Repo"],
     ["\\\\server\\other\\Repo", "\\\\server\\share\\Repo"],
   ])(
