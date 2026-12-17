@@ -3095,6 +3095,22 @@ export class DaemonClientCore {
     }
   }
 
+  /** Gives a settled, read agent its unread attention back. Needs a host with `agentMarkUnread`. */
+  async markAgentUnread(agentId: string, requestId?: string): Promise<void> {
+    this.requireAgentMarkUnread();
+    const response =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.mark_unread.response">({
+        requestId,
+        message: {
+          type: "agent.mark_unread.request",
+          agentId,
+        },
+      });
+    if (!response.success) {
+      throw new Error(response.error ?? "Failed to mark agent unread");
+    }
+  }
+
   async markWorkspaceUnread(workspaceId: string, requestId?: string): Promise<void> {
     const response =
       await this.sendNamespacedCorrelatedSessionRequest<"workspace.mark_unread.response">({
@@ -4119,6 +4135,13 @@ export class DaemonClientCore {
     legacyAgent: (input) => this.createLegacyAgent(input),
     legacyWorkspace: (input) => this.createLegacyWorkspace(input, input.requestId),
   });
+
+  // COMPAT(agentMarkUnread): added after v0.21.5, remove gate after 2027-12-17.
+  private requireAgentMarkUnread(): void {
+    if (this.lastServerInfoMessage?.features?.agentMarkUnread !== true) {
+      throw new Error("Update the host to mark an agent unread.");
+    }
+  }
 
   // Entity metadata is gated once at the transport boundary.
   private requireEntityMetadata(): void {

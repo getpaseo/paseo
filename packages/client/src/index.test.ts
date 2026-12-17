@@ -281,6 +281,39 @@ test("createPaseoApi borrows daemon capabilities without exposing connection own
   expect("skills" in paseo.agents).toBe(false);
 });
 
+test("agent handles mark their agent read and unread", async () => {
+  const { client, ws } = await connectClient({ ownedSubscriptions: true, agentMarkUnread: true });
+  const agent = client.agents.ref("agent_sdk");
+
+  const read = agent.markRead();
+  const readRequest = parseSentSessionMessage(ws.sent.at(-1));
+  expect(readRequest).toMatchObject({ type: "clear_agent_attention", agentId: "agent_sdk" });
+  ws.message(
+    sessionMessage({
+      type: "clear_agent_attention_response",
+      payload: { requestId: readRequest.requestId, agentId: "agent_sdk", agents: [] },
+    }),
+  );
+  await expect(read).resolves.toBeUndefined();
+
+  const unread = agent.markUnread();
+  const unreadRequest = parseSentSessionMessage(ws.sent.at(-1));
+  expect(unreadRequest).toMatchObject({ type: "agent.mark_unread.request", agentId: "agent_sdk" });
+  ws.message(
+    sessionMessage({
+      type: "agent.mark_unread.response",
+      payload: {
+        requestId: unreadRequest.requestId,
+        agentId: "agent_sdk",
+        success: true,
+        error: null,
+      },
+    }),
+  );
+  await expect(unread).resolves.toBeUndefined();
+  await client.close();
+});
+
 test("agent handles send permission responses for their agent", async () => {
   const { client, ws } = await connectClient();
 
