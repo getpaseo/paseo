@@ -129,6 +129,52 @@ describe("OpenCode auto_accept feature", () => {
     });
   });
 
+  test("restores the provider default after selecting a named agent", async () => {
+    const { openCodeClient, runtime } = mockOpenCodeClient();
+    const client = new OpenCodeAgentClient(createTestLogger(), undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+
+    try {
+      expect(await session.getCurrentMode()).toBeNull();
+      const restoreDefault = session.preparePromptModeChange?.("plan");
+      if (!restoreDefault) throw new Error("Missing OpenCode default rollback");
+
+      await session.setMode("plan");
+      await session.run("Use the selected agent");
+      expect(openCodeClient.calls.sessionPromptAsync.at(-1)).toHaveProperty("agent", "plan");
+
+      await restoreDefault();
+      expect(await session.getCurrentMode()).toBeNull();
+      await session.run("Use the configured default");
+      expect(openCodeClient.calls.sessionPromptAsync.at(-1)).not.toHaveProperty("agent");
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("rejects the legacy full-access alias before it can enable Auto Accept during startup", async () => {
+    const { runtime } = mockOpenCodeClient();
+    const client = new OpenCodeAgentClient(createTestLogger(), undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    try {
+      expect(() => session.preparePromptModeChange?.("full-access")).toThrow(
+        "legacy full-access setting must be changed outside prompt startup",
+      );
+      expect(await session.getCurrentMode()).toBeNull();
+      expect(events.some((event) => event.type === "options_changed")).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
+
   test("keeps legacy full-access as an alias for build plus auto accept", async () => {
     const { openCodeClient, runtime } = mockOpenCodeClient();
 
