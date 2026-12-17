@@ -40,6 +40,7 @@ import {
 } from "./acp-agent.js";
 import { createIdleRuntimeCleanup } from "../idle-runtime-cleanup/index.js";
 import { AgentManager } from "../agent-manager.js";
+import { AgentStorage } from "../agent-storage.js";
 import { StaleProviderSessionError } from "../stale-provider-session-error.js";
 import type { ProcessTerminator, TreeKillTarget } from "../../../utils/tree-kill.js";
 import {
@@ -7203,5 +7204,158 @@ describe("deriveModelDefinitionsFromACP default thinking level", () => {
     );
 
     expect(models.find((model) => model.id === "flash")?.defaultThinkingOptionId).toBeUndefined();
+  });
+});
+
+describe("ACPAgentClient.importSession native title preservation", () => {
+  async function writeImportTitleAcpScript(
+    dir: string,
+    options: {
+      sessionId: string;
+      sessionInfoTitle?: string | null;
+      firstPrompt: string;
+    },
+  ): Promise<string> {
+    const scriptPath = path.join(dir, "acp-import-title.mjs");
+    const script = `
+import readline from "node:readline";
+
+const SESSION_ID = ${JSON.stringify(options.sessionId)};
+const SESSION_INFO_TITLE = ${JSON.stringify(options.sessionInfoTitle)};
+const FIRST_PROMPT = ${JSON.stringify(options.firstPrompt)};
+
+function send(message) {
+  process.stdout.write(JSON.stringify(message) + "\\n");
+}
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true },
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/load") {
+    if (SESSION_INFO_TITLE !== undefined) {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: SESSION_ID,
+          update: {
+            sessionUpdate: "session_info_update",
+            title: SESSION_INFO_TITLE,
+          },
+        },
+      });
+    }
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: SESSION_ID,
+        update: {
+          sessionUpdate: "user_message_chunk",
+          content: { type: "text", text: FIRST_PROMPT },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: SESSION_ID,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Build is green." },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {},
+    });
+    return;
+  }
+  if (msg.id !== undefined) {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  }
+});
+`;
+    await writeFile(scriptPath, script, "utf8");
+    return scriptPath;
+  }
+
+  test.each([
+    {
+      label: "preserves native title from session_info_update",
+      sessionInfoTitle: "Release audit",
+      expectedTitle: "Release audit",
+    },
+    {
+      label: "trims surrounding whitespace on native title",
+      sessionInfoTitle: "  Release audit  ",
+      expectedTitle: "Release audit",
+    },
+    {
+      label: "falls back to first user prompt when native title is blank",
+      sessionInfoTitle: "   ",
+      expectedTitle: "Check the build",
+    },
+    {
+      label: "falls back to first user prompt when no session_info_update title is sent",
+      sessionInfoTitle: undefined,
+      expectedTitle: "Check the build",
+    },
+  ])("$label", async ({ sessionInfoTitle, expectedTitle }) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-import-title-"));
+    const sessionId = "acp-session-import-title";
+    const scriptPath = await writeImportTitleAcpScript(dir, {
+      sessionId,
+      sessionInfoTitle,
+      firstPrompt: "Check the build",
+    });
+    const logger = createTestLogger();
+    const client = new ACPAgentClient({
+      provider: "acp-test",
+      logger,
+      defaultCommand: [process.execPath, scriptPath],
+      capabilities: {
+        supportsStreaming: true,
+        supportsSessionPersistence: true,
+        supportsDynamicModes: false,
+        supportsMcpServers: false,
+        supportsReasoningStream: false,
+        supportsToolInvocations: false,
+      },
+    });
+    const storage = new AgentStorage(path.join(dir, "agents"), logger);
+    const manager = new AgentManager({
+      clients: { "acp-test": client },
+      registry: storage,
+      logger,
+    });
+
+    try {
+      const imported = await manager.importProviderSession({
+        provider: "acp-test",
+        providerHandleId: sessionId,
+        cwd: dir,
+        workspaceId: "wks-acp-import-title",
+      });
+      expect((await storage.get(imported.id))?.title).toBe(expectedTitle);
+    } finally {
+      await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
   });
 });
