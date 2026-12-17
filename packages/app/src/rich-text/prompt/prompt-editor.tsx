@@ -17,9 +17,13 @@ import {
   type TextStyle,
 } from "react-native";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
-import type { NativePastedFile } from "@/composer/native-pasted-image";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
-import type { PromptEditorHandle, PromptEditorProps, PromptSelection } from "./types";
+import type {
+  PromptEditorHandle,
+  PromptEditorProps,
+  PromptLocalFile,
+  PromptSelection,
+} from "./types";
 
 // Plain implementation: the platform text input. It ignores `tokenize` and `renderToken` and
 // cannot measure character offsets. Caret and selection keep the platform's colors.
@@ -161,7 +165,7 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
 
   // The platform pastes text itself and reports only files.
   const handlePasteImages = useCallback(
-    (files: readonly NativePastedFile[]) => {
+    (files: readonly PromptLocalFile[]) => {
       onPaste?.({
         text: "",
         html: null,

@@ -42,9 +42,15 @@ export interface PromptKeyEvent {
  * A pasted file. Browsers hand over its bytes. iOS and Android hand over a local file, described
  * by the same fields the platform clipboard reports.
  */
-export type PromptPastedFile =
-  | { kind: "blob"; file: File }
-  | { kind: "uri"; uri: string; fileName: string; fileSize: number; type: string };
+export type PromptPastedFile = { kind: "blob"; file: File } | ({ kind: "uri" } & PromptLocalFile);
+
+/** A file the iOS or Android clipboard saved locally, with the fields the platform reports. */
+export interface PromptLocalFile {
+  uri: string;
+  fileName: string;
+  fileSize: number;
+  type: string;
+}
 
 export interface PromptPaste {
   text: string;
@@ -79,7 +85,10 @@ export interface PromptEditorHandle {
   isFocused(): boolean;
   getText(): string;
   getSnapshot(): PromptSnapshot;
-  /** Applies the smallest change that turns the current text into `text`, as one undo step. */
+  /**
+   * Turns the current text into `text`. An editor that keeps its own undo history records this as
+   * one undo step. The plain platform input replaces its value, which drops the browser's history.
+   */
   replaceText(text: string, selection?: PromptSelection): void;
   setSelection(selection: PromptSelection): void;
   /** Clears text and undo history. Keeps focus intent. */

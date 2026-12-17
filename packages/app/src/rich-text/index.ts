@@ -7,6 +7,7 @@ export type {
   PromptEditorHandle,
   PromptEditorProps,
   PromptKeyEvent,
+  PromptLocalFile,
   PromptPaste,
   PromptPastedFile,
   PromptRect,
