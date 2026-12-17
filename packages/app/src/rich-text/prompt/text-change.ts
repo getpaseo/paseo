@@ -1,3 +1,5 @@
+import type { PromptSelection } from "./types";
+
 // Prompt string rules every editor engine applies the same way.
 
 /** Replace `text.slice(start, end)` with `insert`. Offsets are UTF-16 code units. */
@@ -48,4 +50,10 @@ export function findTextChange(before: string, after: string): TextChange | null
 /** Text from another program, such as the clipboard, with its line breaks turned into `\n`. */
 export function normalizeLineBreaks(text: string): string {
   return text.replace(/\r\n?/g, "\n");
+}
+
+/** `selection` in `text`, moved onto the same places once the line breaks are normalized. */
+export function normalizeSelection(text: string, selection: PromptSelection): PromptSelection {
+  const offsetIn = (offset: number) => normalizeLineBreaks(text.slice(0, offset)).length;
+  return { start: offsetIn(selection.start), end: offsetIn(selection.end) };
 }

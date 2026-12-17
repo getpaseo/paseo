@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findTextChange, normalizeLineBreaks } from "./text-change";
+import { findTextChange, normalizeLineBreaks, normalizeSelection } from "./text-change";
 
 function apply(before: string, after: string): string {
   const change = findTextChange(before, after);
@@ -37,5 +37,15 @@ describe("findTextChange", () => {
 describe("normalizeLineBreaks", () => {
   it("turns every line break style into a line feed", () => {
     expect(normalizeLineBreaks("a\r\nb\rc\nd")).toBe("a\nb\nc\nd");
+  });
+});
+
+describe("normalizeSelection", () => {
+  it("moves offsets past carriage returns onto the normalized text", () => {
+    expect(normalizeSelection("a\r\nb\rc", { start: 3, end: 6 })).toEqual({ start: 2, end: 5 });
+  });
+
+  it("puts an offset inside a CRLF after the line break", () => {
+    expect(normalizeSelection("a\r\nb", { start: 2, end: 2 })).toEqual({ start: 2, end: 2 });
   });
 });

@@ -5,10 +5,11 @@ import { EditorState, type Selection, TextSelection, type Transaction } from "@t
 import type { EditorView } from "@tiptap/pm/view";
 import { StarterKit } from "@tiptap/starter-kit";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
-import { findTextChange, normalizeLineBreaks } from "../prompt/text-change";
+import { findTextChange, normalizeLineBreaks, normalizeSelection } from "../prompt/text-change";
 import type {
   PromptEditorHandle,
   PromptEditorProps,
+  PromptKeyEvent,
   PromptPaste,
   PromptSelection,
   PromptSnapshot,
@@ -95,6 +96,32 @@ function editorAttributes(props: PromptEditorProps): Record<string, string> {
   };
 }
 
+interface HeldWork {
+  replacesText: boolean;
+  run(view: EditorView): void;
+}
+
+const REPLACES_TEXT = { replacesText: true };
+const KEEPS_TEXT = { replacesText: false };
+
+type KeyPress = Pick<PromptKeyEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey">;
+
+const NO_MODIFIERS = { shiftKey: false, altKey: false, ctrlKey: false, metaKey: false };
+
+interface PendingEnter {
+  press: KeyPress;
+  /** The editor already applied this press as the browser's line break. */
+  applied: boolean;
+}
+
+/** A key the engine hands over: a real key press, or a replay that carries only its key. */
+type EngineKeyEvent = KeyboardEvent | (Event & { key: string });
+
+function keyPressOf(event: KeyboardEvent): KeyPress {
+  const { key, shiftKey, altKey, ctrlKey, metaKey } = event;
+  return { key, shiftKey, altKey, ctrlKey, metaKey };
+}
+
 export class PromptSession {
   readonly editorOptions: Partial<EditorOptions>;
   readonly handle: PromptEditorHandle;
@@ -107,7 +134,9 @@ export class PromptSession {
   private attributesKey: string;
   private renderedLines: number | null = null;
   private renderedWidth: number | null = null;
-  private heldForComposition: Array<() => void> = [];
+  private heldForComposition: HeldWork[] = [];
+  /** The last Enter key press, kept for when the engine replays it after the browser's own edit. */
+  private pendingEnter: PendingEnter | null = null;
   private textCache: { doc: Node; text: string } | null = null;
 
   constructor(props: PromptEditorProps) {
@@ -127,6 +156,10 @@ export class PromptSession {
         handleKeyDown: (_view, event) => this.handleKeyDown(event),
         clipboardTextSerializer: sliceText,
         handleDOMEvents: {
+          keydown: (_view, event) => {
+            this.recordKeyDown(event);
+            return false;
+          },
           beforeinput: (_view, event) => this.handleBeforeInput(event),
           paste: (_view, event) => this.handlePaste(event),
           copy: (_view, event) => this.handleCopy(event, { cut: false }),
@@ -155,15 +188,17 @@ export class PromptSession {
       getText: () => (this.view ? this.textOf(this.view.state.doc) : this.reported.text),
       getSnapshot: () => (this.view ? this.snapshot(this.view.state) : this.reported),
       replaceText: (text, selection) =>
-        this.whenNotComposing((view) => this.replace(view, text, selection ?? endOf(text))),
+        this.whenNotComposing(REPLACES_TEXT, (view) =>
+          this.replace(view, text, selection ?? endOf(text)),
+        ),
       setSelection: (selection) =>
-        this.whenNotComposing((view) =>
+        this.whenNotComposing(KEEPS_TEXT, (view) =>
           this.dispatchProgrammatic(
             view,
             view.state.tr.setSelection(selectionAt(view.state.doc, selection)),
           ),
         ),
-      reset: () => this.whenNotComposing((view) => this.load(view, "")),
+      reset: () => this.whenNotComposing(REPLACES_TEXT, (view) => this.load(view, "")),
       getOffsetRect: (offset) => {
         const view = this.view;
         if (!view) return null;
@@ -230,7 +265,7 @@ export class PromptSession {
     }
     if (props.resetKey !== this.appliedResetKey) {
       this.appliedResetKey = props.resetKey;
-      this.whenNotComposing((current) => this.load(current, this.props.initialText));
+      this.whenNotComposing(REPLACES_TEXT, (current) => this.load(current, this.props.initialText));
     }
   }
 
@@ -268,22 +303,28 @@ export class PromptSession {
   private finishComposition = () => {
     const view = this.view;
     if (!view || view.composing) return;
-    this.report(view);
-    for (const work of this.heldForComposition.splice(0)) work();
+    const held = this.heldForComposition.splice(0);
+    // The caller already holds the text of a held replacement, so the composed text it replaces
+    // is never reported.
+    if (!held.some((work) => work.replacesText)) this.report(view);
+    for (const work of held) {
+      const current = this.view;
+      if (current) work.run(current);
+    }
   };
 
   /** Programmatic work waits for an open IME composition to end, so it cannot break it. */
-  private whenNotComposing(work: (view: EditorView) => void): void {
+  private whenNotComposing(
+    { replacesText }: { replacesText: boolean },
+    run: (view: EditorView) => void,
+  ): void {
     const view = this.view;
     if (!view) return;
     if (!view.composing) {
-      work(view);
+      run(view);
       return;
     }
-    this.heldForComposition.push(() => {
-      const current = this.view;
-      if (current) work(current);
-    });
+    this.heldForComposition.push({ replacesText, run });
   }
 
   private dispatchProgrammatic(view: EditorView, transaction: Transaction): void {
@@ -292,9 +333,11 @@ export class PromptSession {
     view.dispatch(transaction);
   }
 
-  private replace(view: EditorView, text: string, selection: PromptSelection): void {
+  private replace(view: EditorView, rawText: string, rawSelection: PromptSelection): void {
     const { state } = view;
     const transaction = state.tr;
+    const text = normalizeLineBreaks(rawText);
+    const selection = normalizeSelection(rawText, rawSelection);
     const change = findTextChange(this.textOf(state.doc), text);
     if (change) {
       transaction.replace(
@@ -319,25 +362,52 @@ export class PromptSession {
     this.measureLines();
   }
 
-  private handleKeyDown(event: KeyboardEvent): boolean {
+  private recordKeyDown(event: KeyboardEvent): void {
+    const isEnter = event.key === "Enter" && !isImeComposingKeyboardEvent(event);
+    this.pendingEnter = isEnter ? { press: keyPressOf(event), applied: false } : null;
+  }
+
+  private handleKeyDown(event: EngineKeyEvent): boolean {
     const view = this.view;
-    if (!view || isImeComposingKeyboardEvent(event)) return false;
+    if (!view) return false;
+    if (!(event instanceof KeyboardEvent)) return this.replayKey(view, event.key);
+    if (isImeComposingKeyboardEvent(event)) return false;
+    return this.pressKey(view, keyPressOf(event));
+  }
+
+  /**
+   * Some mobile browsers apply Enter and Backspace as edits of their own, and the engine replays
+   * them as bare key events. A replayed Enter carries the modifiers of the key press, and one the
+   * editor already applied as a line break does nothing more.
+   */
+  private replayKey(view: EditorView, key: string): boolean {
+    if (key !== "Enter") return this.pressKey(view, { ...NO_MODIFIERS, key });
+    const pending = this.pendingEnter;
+    this.pendingEnter = null;
+    if (pending?.applied) return true;
+    return this.pressKey(view, pending?.press ?? { ...NO_MODIFIERS, key });
+  }
+
+  private pressKey(view: EditorView, press: KeyPress): boolean {
     let prevented = false;
     this.props.onKeyPress?.({
-      key: event.key,
-      shiftKey: event.shiftKey,
-      altKey: event.altKey,
-      ctrlKey: event.ctrlKey,
-      metaKey: event.metaKey,
+      ...press,
       snapshot: this.snapshot(view.state),
       preventDefault: () => {
         prevented = true;
       },
     });
     if (prevented) return true;
-    if (event.key !== "Enter" || event.altKey || event.ctrlKey || event.metaKey) return false;
-    if (this.props.reserveEnter && !event.shiftKey) return true;
+    if (press.key !== "Enter" || press.altKey || press.ctrlKey || press.metaKey) return false;
+    if (this.props.reserveEnter && !press.shiftKey) return true;
     return splitBlock(view.state, (transaction) => view.dispatch(transaction.scrollIntoView()));
+  }
+
+  /** A line break the browser would insert itself is a Shift+Enter, offered to the caller once. */
+  private applyLineBreak(view: EditorView): void {
+    const pending = this.pendingEnter;
+    this.pressKey(view, pending?.press ?? { ...NO_MODIFIERS, key: "Enter", shiftKey: true });
+    if (pending) pending.applied = true;
   }
 
   /**
@@ -348,24 +418,31 @@ export class PromptSession {
    */
   private handleBeforeInput(event: InputEvent): boolean {
     const view = this.view;
+    if (!view || !view.editable || view.composing) return false;
+    if (event.inputType === "insertLineBreak") {
+      event.preventDefault();
+      this.applyLineBreak(view);
+      return true;
+    }
     const isTextInsert =
       event.inputType === "insertText" || event.inputType === "insertReplacementText";
     const text = event.data ?? event.dataTransfer?.getData("text/plain") ?? "";
-    if (!view || view.composing || !isTextInsert || !/[\r\n]/.test(text)) return false;
+    if (!isTextInsert || !/[\r\n]/.test(text)) return false;
     event.preventDefault();
     const { state } = view;
     const transaction = state.tr.setSelection(targetSelection(view, event));
-    view.dispatch(
-      transaction
-        .replaceSelection(promptSlice(state.schema, normalizeLineBreaks(text)))
-        .scrollIntoView(),
-    );
+    view.dispatch(transaction.replaceSelection(promptSlice(state.schema, text)).scrollIntoView());
     return true;
   }
 
   private handlePaste(event: ClipboardEvent): boolean {
     const view = this.view;
     if (!view) return false;
+    // A locked editor takes no pasted text or files.
+    if (!view.editable) {
+      event.preventDefault();
+      return true;
+    }
     const paste = readPaste(event.clipboardData);
     const { onPaste } = this.props;
     const inserted = onPaste ? onPaste(paste) : paste.text;
@@ -373,7 +450,7 @@ export class PromptSession {
     if (!inserted) return true;
     const { state } = view;
     const transaction = state.tr
-      .replaceSelection(promptSlice(state.schema, normalizeLineBreaks(inserted)))
+      .replaceSelection(promptSlice(state.schema, inserted))
       .scrollIntoView()
       .setMeta("uiEvent", "paste");
     view.dispatch(markEdit(transaction, "pasting"));

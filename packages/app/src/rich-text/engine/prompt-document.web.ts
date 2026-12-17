@@ -4,15 +4,17 @@ import { TextSelection, type EditorState } from "@tiptap/pm/state";
 import type { PromptSelection, PromptSnapshot } from "../prompt/types";
 
 // The prompt document: one paragraph per line, text only. The prompt string is the paragraphs'
-// text joined by "\n", and a UTF-16 offset into that string maps to one document position.
+// text joined by "\n", and a UTF-16 offset into that string maps to one document position. Text
+// coming in may end its lines with "\r\n" or "\r" too.
 
 const LINE_BREAK = "\n";
+const ANY_LINE_BREAK = /\r\n?|\n/;
 
 export function promptDocumentJSON(text: string): JSONContent {
   return {
     type: "doc",
     content: text
-      .split(LINE_BREAK)
+      .split(ANY_LINE_BREAK)
       .map((line) =>
         line
           ? { type: "paragraph", content: [{ type: "text", text: line }] }
@@ -27,7 +29,7 @@ export function promptDocument(schema: Schema, text: string): Node {
 
 function paragraphs(schema: Schema, text: string): Node[] {
   return text
-    .split(LINE_BREAK)
+    .split(ANY_LINE_BREAK)
     .map((line) => schema.nodes.paragraph.create(null, line ? schema.text(line) : null));
 }
 

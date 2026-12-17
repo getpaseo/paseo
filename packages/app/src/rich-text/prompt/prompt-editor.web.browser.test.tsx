@@ -183,7 +183,26 @@ describe("PromptEditor IME composition on the web", () => {
     await session.send("Input.insertText", { text: "か" });
 
     await expectText(mounted, "replaced");
-    expect(mounted.recorded.changes).toEqual(["か"]);
+    // The caller already holds the replacement, so the composed text it replaced is never reported.
+    expect(mounted.recorded.changes).toEqual([]);
+  });
+
+  it("reports the composed text when only a selection waited for the commit", async () => {
+    const mounted = mountEditor();
+    await focusEditor(mounted);
+    const session = cdp();
+    await session.send("Input.imeSetComposition", {
+      text: "か",
+      selectionStart: 1,
+      selectionEnd: 1,
+    });
+    await expect.poll(() => shownText(mounted.editor())).toBe("か");
+
+    mounted.handle().setSelection({ start: 0, end: 0 });
+    await session.send("Input.insertText", { text: "か" });
+
+    await expect.poll(() => mounted.recorded.changes).toEqual(["か"]);
+    expect(mounted.handle().getSnapshot().selection).toEqual({ start: 0, end: 0 });
   });
 });
 
@@ -213,7 +232,45 @@ describe("PromptEditor clipboard on the web", () => {
   });
 });
 
+describe("PromptEditor when locked on the web", () => {
+  it("keeps its text when text is pasted or inserted", async () => {
+    const mounted = mountEditor({
+      initialText: "locked",
+      editable: false,
+      onPaste: (paste) => paste.text,
+    });
+    const editor = mounted.editor();
+
+    pasteInto(editor, { text: "pasted" });
+    act(() => {
+      editor.dispatchEvent(
+        new InputEvent("beforeinput", {
+          inputType: "insertText",
+          data: "first\nsecond",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+
+    expect(mounted.handle().getText()).toBe("locked");
+    expect(mounted.recorded.changes).toEqual([]);
+  });
+});
+
 describe("PromptEditor text edges on the web", () => {
+  it("reads every kind of line ending as a line break", async () => {
+    const mounted = mountEditor({ initialText: "a\r\nb\rc" });
+    expect(mounted.handle().getText()).toBe("a\nb\nc");
+
+    mounted.handle().replaceText("x\r\nyz", { start: 4, end: 4 });
+
+    expect(mounted.handle().getSnapshot()).toEqual({
+      text: "x\nyz",
+      selection: { start: 3, end: 3 },
+    });
+  });
+
   it("keeps a trailing line break as an empty last line", async () => {
     const mounted = mountEditor();
     await focusEditor(mounted);
