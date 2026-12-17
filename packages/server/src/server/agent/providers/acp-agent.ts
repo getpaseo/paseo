@@ -1223,7 +1223,7 @@ export class ACPAgentClient implements AgentClient {
     overrides?: Partial<AgentSessionConfig>,
     launchContext?: AgentLaunchContext,
     options?: AgentResumeSessionOptions,
-  ): Promise<AgentSession> {
+  ): Promise<ACPAgentSession> {
     if (handle.provider !== this.provider) {
       throw new Error(`Cannot resume ${handle.provider} handle with ${this.provider} provider`);
     }
@@ -1587,15 +1587,18 @@ export class ACPAgentClient implements AgentClient {
   }
 
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
+    let readNativeTitle = (): string | null => null;
     const imported = await importSessionFromPersistence({
       provider: this.provider,
       request: input,
       context,
-      resumeSession: this.resumeSession.bind(this),
+      resumeSession: async (handle, overrides, launchContext, options) => {
+        const session = await this.resumeSession(handle, overrides, launchContext, options);
+        readNativeTitle = () => session.nativeTitle;
+        return session;
+      },
     });
-    const rawTitle = imported.persistence.metadata?.title;
-    const nativeTitle = typeof rawTitle === "string" && rawTitle.trim() ? rawTitle.trim() : null;
-    const importedTitle = imported.config.title ?? nativeTitle;
+    const importedTitle = imported.config.title ?? readNativeTitle();
     return importedTitle
       ? { ...imported, config: { ...imported.config, title: importedTitle } }
       : imported;
@@ -2217,10 +2220,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.currentMode = config.modeId ?? null;
     this.currentModel = config.model ?? null;
     this.thinkingOptionId = config.thinkingOptionId ?? null;
-    this.currentTitle = config.title ?? null;
+    this.currentTitle = config.title?.trim() || null;
     this.waitForInitialCommands = options.waitForInitialCommands ?? false;
     this.initialCommandsWaitTimeoutMs = options.initialCommandsWaitTimeoutMs ?? 1500;
     this.extensionCommandsParser = options.extensionCommandsParser;
+  }
+
+  get nativeTitle(): string | null {
+    return this.currentTitle;
   }
 
   get capabilities(): AgentCapabilityFlags {
@@ -4120,7 +4127,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   private handleSessionInfoUpdate(update: SessionInfoUpdate): void {
     if ("title" in update) {
-      this.currentTitle = update.title ?? null;
+      this.currentTitle =
+        typeof update.title === "string" && update.title.trim() ? update.title.trim() : null;
     }
     if ("updatedAt" in update) {
       this.lastActivityAt = update.updatedAt ?? null;
