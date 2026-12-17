@@ -119,7 +119,7 @@ export function describeCron(cadence: CronCadence): string | null {
     return null;
   }
 
-  // i18n.t("schedules.hour") / "Every hour at :MM"
+  // every hour, or every hour at :MM
   if (hour === "*") {
     if (dayOfWeek !== "*") {
       return null;
