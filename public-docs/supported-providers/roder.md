@@ -15,7 +15,7 @@ Paseo runs Roder through the Agent Client Protocol (`roder acp`) over stdio on y
 Add Roder from Settings in Paseo before you start an agent.
 
 1. [Install Roder](https://github.com/RoderAI/roder#quick-start) on your daemon host.
-2. Authenticate with a model provider, such as running `roder auth login codex`, or follow the [model providers guide](https://github.com/RoderAI/roder/blob/main/docs/model-providers.md).
+2. Authenticate with a model provider, such as running `roder auth login codex`, or follow the [model providers guide](https://github.com/RoderAI/roder/blob/master/docs/model-providers.md).
 3. In Paseo, open **Settings → Host → Providers**, select **+ Provider**, find **Roder**, and select **Add**.
 
 If `roder` is outside your daemon PATH, use a [command override](/docs/custom-providers#custom-binary) and keep `acp` in the arguments.
@@ -28,4 +28,4 @@ If `roder` is outside your daemon PATH, use a [command override](/docs/custom-pr
 - Paseo's system prompt is stored as persistent thread developer instructions alongside workspace `AGENTS.md`. Changing the system prompt requires a new session.
 - Unsupported features include SSE MCP, MCP resources and prompts, session deletion, extra workspace roots, audio prompts, embedded resource content, and other Paseo metadata (`persist`, `providerOptions`, and `toolPolicy`).
 
-See [Roder's ACP guide](https://github.com/RoderAI/roder/blob/main/docs/roder-acp.md) for protocol details.
+See [Roder's ACP guide](https://github.com/RoderAI/roder/blob/master/docs/roder-acp.md) for protocol details.

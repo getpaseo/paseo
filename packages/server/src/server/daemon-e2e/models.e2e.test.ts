@@ -381,7 +381,7 @@ test("bundled Roder requires a config entry and lists models for a workspace", a
   });
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
-    appVersion: "0.21.5",
+    appVersion: "0.21.6",
   });
   try {
     await client.connect();

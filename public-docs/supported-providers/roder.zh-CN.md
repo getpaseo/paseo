@@ -13,7 +13,7 @@ Paseo 通过你已安装的 `roder` CLI 经由 stdio 上的 Agent Client Protoco
 启动 Agent 前，请先在 Paseo 设置中添加 Roder。
 
 1. 在 daemon 主机上[安装 Roder](https://github.com/RoderAI/roder#quick-start)。
-2. 为模型提供方完成认证，例如运行 `roder auth login codex`，或参考 [model providers guide](https://github.com/RoderAI/roder/blob/main/docs/model-providers.md)。
+2. 为模型提供方完成认证，例如运行 `roder auth login codex`，或参考 [model providers guide](https://github.com/RoderAI/roder/blob/master/docs/model-providers.md)。
 3. 在 Paseo 中打开 **设置 → 主机 → Providers**，选择 **+ Provider**，找到 **Roder**，然后选择 **添加**。
 
 如果 `roder` 不在 daemon 的 PATH 中，请使用[命令覆盖](/docs/custom-providers#custom-binary)，并在参数中保留 `acp`。
@@ -26,4 +26,4 @@ Paseo 通过你已安装的 `roder` CLI 经由 stdio 上的 Agent Client Protoco
 - Paseo 的系统提示词会作为持久化线程开发者指令与工作区 `AGENTS.md` 一同生效。更改系统提示词需要新建会话。
 - 不支持的功能包括 SSE MCP、MCP 资源和提示词、会话删除、额外工作区根目录、音频提示词、内嵌资源内容，以及其他 Paseo 元数据（`persist`、`providerOptions` 和 `toolPolicy`）。
 
-协议细节见 [Roder's ACP guide](https://github.com/RoderAI/roder/blob/main/docs/roder-acp.md)。
+协议细节见 [Roder's ACP guide](https://github.com/RoderAI/roder/blob/master/docs/roder-acp.md)。

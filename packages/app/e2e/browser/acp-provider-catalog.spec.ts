@@ -33,6 +33,7 @@ interface ProviderCatalogDaemonClient {
       gooseProvider?: boolean;
       fxProvider?: boolean;
       hopliteProvider?: boolean;
+      roderProvider?: boolean;
       plugins?: boolean;
     };
   } | null;
@@ -85,6 +86,31 @@ test("adds fx from the catalog with only a config entry", async ({ page }, testI
     expect((await client.getDaemonConfig()).config.providers?.fx).toEqual({ enabled: true });
   } finally {
     await client.patchDaemonConfig({ removeProviders: ["fx"] }).catch(() => undefined);
+    await client.close().catch(() => undefined);
+  }
+});
+
+test("adds Roder from the catalog with only a config entry", async ({ page }, testInfo) => {
+  const client = await connectDaemonClient<ProviderCatalogDaemonClient>({
+    clientIdPrefix: "roder-catalog-e2e",
+  });
+  try {
+    expect(client.getLastServerInfoMessage()?.features?.roderProvider).toBe(true);
+    await client.patchDaemonConfig({ removeProviders: ["roder"] });
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openSettingsHost(page, getServerId());
+    await openSettingsHostSection(page, getServerId(), "providers");
+    await openAddProvider(page);
+
+    await findAcpCatalogProvider(page, "Roder");
+    await page.screenshot({ path: testInfo.outputPath("roder-catalog.png") });
+    await installAcpCatalogProvider(page, "Roder");
+    await expectProviderInstalledInSettings(page, "Roder");
+    await page.screenshot({ path: testInfo.outputPath("roder-installed.png") });
+    expect((await client.getDaemonConfig()).config.providers?.roder).toEqual({ enabled: true });
+  } finally {
+    await client.patchDaemonConfig({ removeProviders: ["roder"] }).catch(() => undefined);
     await client.close().catch(() => undefined);
   }
 });
