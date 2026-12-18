@@ -564,6 +564,7 @@ function createPairingStore(
     relayDials?: Array<{ daemonPublicKeyB64: string; password: string | undefined }>;
     serverIdForHost?: (host: HostProfile) => string;
     storage?: HostRuntimeStorage;
+    credentialStorage?: HostRuntimeStorage;
     probeSecurityFloor?: "legacy" | "protected";
   } = {},
 ): HostRuntimeStore {
@@ -576,7 +577,7 @@ function createPairingStore(
   };
   return new HostRuntimeStore({
     storage: input.storage ?? createMemoryHostRuntimeStorage(),
-    credentialStorage: input.storage ?? createMemoryHostRuntimeStorage(),
+    credentialStorage: input.credentialStorage ?? input.storage ?? createMemoryHostRuntimeStorage(),
     deps: {
       createClient: ({ host, connection }) => {
         recordRelayDial(host, connection);
@@ -3347,17 +3348,27 @@ async function bootWhileUnreadable() {
       makeHost({ serverId: "srv_saved", password: "saved", connections: [unreadSavedRelay] }),
     ]),
   });
+  const { storage, vault } = refusingReads(saved);
+  const { store } = await bootWithCredentialStorage(storage);
+  expect(store.getHosts()).toEqual([]);
+  return { store, saved, vault };
+}
+
+/** `saved`, behind a vault that refuses reads until `vault.refuseReads` is cleared. */
+function refusingReads(saved: HostRuntimeStorage): {
+  storage: HostRuntimeStorage;
+  vault: { refuseReads: boolean };
+} {
   const vault = { refuseReads: true };
-  const { store } = await bootWithCredentialStorage({
+  const storage: HostRuntimeStorage = {
     getItem: async (key) => {
       if (vault.refuseReads) throw new Error("Keychain is locked");
       return saved.getItem(key);
     },
     setItem: (key, value) => saved.setItem(key, value),
     removeItem: (key) => saved.removeItem(key),
-  });
-  expect(store.getHosts()).toEqual([]);
-  return { store, saved, vault };
+  };
+  return { storage, vault };
 }
 
 async function restart(saved: HostRuntimeStorage): Promise<HostProfile[]> {
@@ -4117,6 +4128,47 @@ describe("HostRuntimeStore", () => {
     store.syncHosts([]);
 
     expect(await restart(saved)).toEqual([]);
+  });
+
+  it("warns about a changed key when a link pairs a saved host it failed to read at startup", async () => {
+    const saved = createMemoryHostRuntimeStorage({
+      [REGISTRY_KEY]: JSON.stringify([
+        makeHost({ serverId: "srv_offer", label: "MacBook Pro", connections: [unreadSavedRelay] }),
+      ]),
+    });
+    const { storage, vault } = refusingReads(saved);
+    const store = createPairingStore({
+      storage: createMemoryHostRuntimeStorage({ "@paseo:e2e": "1" }),
+      credentialStorage: storage,
+    });
+    await store.boot();
+    expect(store.getHosts()).toEqual([]);
+    vault.refuseReads = false;
+    const requests = answerHostConfirmations(store, false);
+
+    await expect(
+      store.importConnectionLink(
+        encodeOfferUrl(makeOffer({ daemonPublicKeyB64: "pk_new_key" })),
+        "openProject",
+      ),
+    ).resolves.toEqual({ status: "cancelled" });
+
+    expect(requests).toMatchObject([{ kind: "keyChanged", savedLabel: "MacBook Pro" }]);
+    store.syncHosts([]);
+  });
+
+  it("tells the caller when a paired host could not be saved", async () => {
+    const { store } = await bootWithCredentialStorage({
+      ...createMemoryHostRuntimeStorage(),
+      setItem: async () => {
+        throw new Error("Keychain refused the write");
+      },
+    });
+
+    await expect(
+      store.upsertDirectConnection({ serverId: "srv_new", endpoint: directA.endpoint }),
+    ).rejects.toThrow("Keychain refused the write");
+    store.syncHosts([]);
   });
 
   it("refuses to pair while saved hosts still can't be read", async () => {

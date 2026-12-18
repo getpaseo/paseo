@@ -2538,6 +2538,8 @@ export class HostRuntimeStore {
     if (input.connection.type === "relay") {
       throw new Error("Cannot probe a relay connection without a server id.");
     }
+    // Fails before the probe opens a client the upsert would then not take.
+    if (this.storedRegistryUnread) await this.loadMissedRegistry();
     const probeHost: HostProfile = {
       serverId: "",
       ...(input.password ? { password: input.password } : {}),
@@ -2605,6 +2607,7 @@ export class HostRuntimeStore {
   // TLS setting. The answer needs the saved hosts, so it waits for them to load.
   private async confirmLink(offer: ConnectionOffer): Promise<boolean> {
     await this.loadRegistry();
+    if (this.storedRegistryUnread) await this.loadMissedRegistry();
     return this.hostConfirmations.confirmLink(offer, this.hosts);
   }
 
@@ -2942,9 +2945,8 @@ export class HostRuntimeStore {
           ])
         : undefined,
     });
-    void this.persistHosts().catch((error) =>
-      console.error("[HostRuntime] Failed to persist host registry", error),
-    );
+    // A host that is shown but not saved is gone after a restart, so the caller hears about it.
+    await this.persistHosts();
     const profile = next.find((daemon) => daemon.serverId === input.serverId);
     if (!profile) {
       throw new Error(`Host ${input.serverId} was not inserted`);
