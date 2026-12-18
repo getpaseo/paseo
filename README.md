@@ -1,235 +1,144 @@
 <p align="center">
-  <img src="packages/website/public/logo.svg" width="64" height="64" alt="Paseo logo">
+  <img src="assets/brand/marks/paseo-green.svg" width="64" height="64" alt="Paseo Video logo">
 </p>
 
-<h1 align="center">Paseo</h1>
+<h1 align="center">Paseo Video</h1>
 
 <p align="center">
   <a href="README.md">English</a> ·
-  <a href="README.zh-CN.md">简体中文</a> ·
-  <a href="README.ja.md">日本語</a> ·
-  <a href="README.ko.md">한국어</a>
+  <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/getpaseo/paseo/stargazers">
-    <img src="https://img.shields.io/github/stars/getpaseo/paseo?style=flat&logo=github" alt="GitHub stars">
+  <a href="https://github.com/gongstudent/paseo-video/stargazers">
+    <img src="https://img.shields.io/github/stars/gongstudent/paseo-video?style=flat&logo=github" alt="GitHub stars">
   </a>
-  <a href="https://github.com/getpaseo/paseo/releases">
-    <img src="https://img.shields.io/github/v/release/getpaseo/paseo?style=flat&logo=github" alt="GitHub release">
+  <a href="https://github.com/gongstudent/paseo-video/releases">
+    <img src="https://img.shields.io/github/v/release/gongstudent/paseo-video?style=flat&logo=github" alt="Latest release">
   </a>
-  <a href="https://x.com/moboudra">
-    <img src="https://img.shields.io/badge/%40moboudra-555?logo=x" alt="X">
-  </a>
-  <a href="https://discord.gg/jz8T2uahpH">
-    <img src="https://img.shields.io/badge/Discord-555?logo=discord" alt="Discord">
-  </a>
-  <a href="https://www.reddit.com/r/PaseoAI/">
-    <img src="https://img.shields.io/badge/Reddit-555?logo=reddit" alt="Reddit">
-  </a>
-</p>
-
-<p align="center">One interface for Claude Code, Codex, Copilot, OpenCode, Pi, Antigravity, and Muse Code agents.</p>
-
-<p align="center">
-  <img src="https://paseo.sh/hero-mockup.png" alt="Paseo app screenshot" width="100%">
 </p>
 
 <p align="center">
-  <img src="https://paseo.sh/mobile-mockup.png" alt="Paseo mobile app" width="100%">
+  <strong><a href="https://github.com/gongstudent/paseo-video/releases">Windows Desktop downloads</a></strong><br>
+  <code>Paseo-Setup-&lt;version&gt;-x64.exe</code> ·
+  <code>Paseo-Setup-&lt;version&gt;-arm64.exe</code><br>
+  Portable ZIPs: <code>Paseo-Setup-&lt;version&gt;-x64.zip</code> ·
+  <code>Paseo-Setup-&lt;version&gt;-arm64.zip</code>
 </p>
 
-Paseo is an open source agentic development environment for desktop, mobile, web, and CLI. Open the desktop app and work: agents, editor, terminals, diffs, pull requests, and a browser in one window. Run many agents at once, each in its own worktree, on one machine or several. The mobile app is the full app, native on iOS and Android.
+Paseo Video is a project-focused video production environment built on Paseo. It runs local coding agents and lets a Bot direct specialized workers through scripting, motion design, TTS, rendering, frame checks, and final assembly.
 
-- **Parallel agents:** Run many agents at once, each in its own worktree.
-- **Built-in orchestration:** Agents in Paseo can create worktrees, launch other agents, and talk to them, across providers.
-- **Complete development workflow:** Edit files, review diffs, open pull requests, and run terminals, in split panes you arrange how you want.
-- **Self-hosted:** Agents run on your machine with your full dev environment. Use your tools, your configs, and your skills.
-- **Multi-provider:** Claude Code, Codex, Copilot, OpenCode, Pi, Antigravity, and Muse Code through the same interface. Pick the right model for each job.
-- **Voice control:** Dictate tasks or talk through problems in voice mode. Hands-free when you need it.
-- **Cross-device:** iOS, Android, desktop, web, and CLI. Start work at your desk, check in from your phone, script it from the terminal.
-- **Privacy-first:** No telemetry, tracking, or forced login. Remote access uses an optional end-to-end encrypted relay.
+Agents and rendered files stay on your machine. The desktop app starts its local daemon, while the mobile, web, and CLI clients can connect to the same host.
 
-[Run parallel tasks in Paseo](https://paseo.sh/docs/parallel-development): start agents in separate worktrees, review their diffs, run each app, and check it in the built-in browser.
+## Features
 
-## Sponsors
+- **Vertical Bot Sidebar:** Organize agents by `Bot -> Project -> Main Agent -> Subagent`. Launch a focused Bot, switch projects, and follow delegated work in one tree.
+- **Bot Builder:** The locked `bot-builder` Bot inspects, creates, updates, and deletes custom vertical Bots with `list_bots`, `create_bot`, `update_bot`, and `delete_bot`. Custom Bots can carry a provider, model, tool groups, bundled skills, SOP, placeholder, and notes.
+- **Coordinator and worker rules:** Bots with the `orchestration` tool group can delegate with `create_agent`, `send_agent_prompt`, and `subscribe_agent`. Workers stay within an assigned scope, do not spawn nested subagents, and report verification results.
+- **Video Studio:** The built-in `video-studio` Bot combines `video-studio`, `huashu-art-motion`, and `video-talkcraft` playbooks. It handles scene work directly or dispatches independent scenes to Studio workers.
+- **Chromium and FFmpeg pipeline:** The `video_*` tools statically check scenes, extract keyframes, render HTML scenes to MP4, and assemble clips with audio and subtitles.
+- **Breezeblue TTS:** `video_tts_breezeblue` synthesizes narration with word-level timestamps; `video_tts_list_voices` finds available voices and models. Configure the API key in **Settings → Tools → Breezeblue TTS** or with `BREEZE_API_KEY`.
+- **Built-in video player:** The `builtin:video` file panel accepts `.mp4`, `.m4v`, `.webm`, `.mov`, `.mkv`, and `.ogv`. Web and Electron use an HTML5 player with native controls; playable codecs stream inline, while unsupported codecs show a clear status. Video links in chat open the same panel.
+- **Parallel workspaces:** Run agents in separate worktrees, edit files, inspect diffs, and use terminals, browser panes, and pull requests in one app.
 
-<!-- Sponsors: one cell per sponsor in the order of packages/website/src/data/sponsors.ts, then "become a sponsor" cells up to three. -->
-<table>
-  <tr valign="top">
-    <td align="center" width="33%"><a href="https://hoplite.sh/?utm_source=paseo&utm_medium=readme&utm_campaign=sponsor"><picture><source media="(prefers-color-scheme: dark)" srcset="packages/website/public/sponsors/hoplite-on-dark.svg"><img src="packages/website/public/sponsors/hoplite-on-light.svg" alt="Hoplite" height="56"></picture></a><br><sub>Hoplite runs swarms of coding agents in the cloud.</sub></td>
-    <td align="center" width="33%"><a href="https://encore.dev/?utm_source=paseo&utm_medium=readme&utm_campaign=sponsor"><picture><source media="(prefers-color-scheme: dark)" srcset="packages/website/public/sponsors/encore-on-dark.svg"><img src="packages/website/public/sponsors/encore-on-light.svg" alt="Encore" height="56"></picture></a><br><sub>Encore lets AI agents ship to production safely, at scale, in your own cloud.</sub></td>
-    <td align="center" width="33%"><a href="https://logits.com/?utm_source=paseo&utm_medium=readme&utm_campaign=sponsor"><picture><source media="(prefers-color-scheme: dark)" srcset="packages/website/public/sponsors/logits-on-dark.svg"><img src="packages/website/public/sponsors/logits-on-light.svg" alt="Logits" height="56"></picture></a><br><sub>Logits is a neolab that trains custom models and offers optimized inference for enterprises.</sub></td>
-  </tr>
-</table>
+The built-in player recognizes these containers. The available Chromium codecs still determine whether a particular `.mov` or `.mkv` file can play; the panel reports unsupported playback instead of showing a blank frame.
 
-## Plugins
+## Supported Providers
 
-Plugins run on the daemon and show up in every client you connect, with the same UI on desktop, web,
-iOS, and Android. Write a plugin once and it is on your phone.
+This fork exposes three coding agent providers:
 
-- **UI:** screens, sidebar items, workspace panels, Command Center items, slash commands, composer pills, attachment sources, timeline items, themes.
-- **Agent lifecycle:** change configuration, environment, and MCP servers, answer permissions, follow up when a turn ends.
-- **Providers:** add a coding agent as a provider.
+| Provider    | Local setup                                                                                                                                                                                                                                                   |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code | Sign in with the Claude Code CLI and set `CLAUDE_CONFIG_DIR` if needed. Paseo forwards the string values in `$CLAUDE_CONFIG_DIR/settings.json`'s `env` block, including `ccswitch` provider settings such as `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`. |
+| Codex       | Install and sign in with the [Codex CLI](https://github.com/openai/codex).                                                                                                                                                                                    |
+| Antigravity | Install the Antigravity CLI, `agy`, and complete its sign-in. Paseo connects over `agy acp` and requires CLI `1.5.1` or later.                                                                                                                                |
 
-Install from the registry with `paseo plugin add owner/slug`, or from Git or a local directory.
+OpenCode, Pi, GitHub Copilot, Muse Code, and other upstream Paseo providers are not claimed as supported in Paseo Video.
 
-**[Browse plugins](https://paseo.sh/plugins)** · **[Plugin docs](https://paseo.sh/docs/plugins)**
+## Quick Start
 
-Plugins run with access to your daemon machine and inside connected clients; install only code you trust.
+### Windows Desktop
 
-## Getting Started
+1. Open [GitHub Releases](https://github.com/gongstudent/paseo-video/releases).
+2. Download `Paseo-Setup-<version>-x64.exe` for an Intel or AMD Windows PC, or `Paseo-Setup-<version>-arm64.exe` for Windows on Arm.
+3. If you prefer not to install, download the matching `Paseo-Setup-<version>-x64.zip` or `Paseo-Setup-<version>-arm64.zip` and extract it.
+4. Install at least one supported agent CLI and sign in. Then open Paseo Video and choose a Bot.
 
-Paseo runs a local server called the daemon that manages your coding agents. Clients like the desktop app, mobile app, web app, and CLI connect to it.
+The desktop app starts a local daemon automatically. Use **Settings → Tools → Breezeblue TTS** to add the voice key when you want narration. The video tools find Chrome, Chromium, or Edge, or use `PASEO_VIDEO_CHROMIUM`. FFmpeg and ffprobe must be on `PATH` or set with `PASEO_FFMPEG` and `PASEO_FFPROBE`.
 
-### Prerequisites
+To connect a phone to the desktop host, open **Settings → your host → Pair Device** and scan the code.
 
-You need at least one agent CLI installed and configured with your credentials:
+### From Source
 
-- [Claude Code](https://docs.anthropic.com/en/docs/claude-code)
-- [Codex](https://github.com/openai/codex)
-- [GitHub Copilot](https://github.com/features/copilot/cli/)
-- [OpenCode](https://github.com/anomalyco/opencode)
-- [Pi](https://pi.dev)
-- [Antigravity](https://paseo.sh/docs/supported-providers/antigravity)
-- [Muse Code](https://paseo.sh/docs/supported-providers/muse-code)
-- [fx](https://paseo.sh/docs/supported-providers/fx)
-- [Hoplite](https://paseo.sh/docs/supported-providers/hoplite)
-
-Paseo also runs Cursor, Gemini CLI, and many other agents. See [Supported providers](https://paseo.sh/docs/supported-providers) for the full list and setup steps.
-
-### Desktop app (recommended)
-
-Download it from [paseo.sh/download](https://paseo.sh/download) or the [GitHub releases page](https://github.com/getpaseo/paseo/releases). Open the app and the daemon starts automatically. Nothing else to install.
-
-To connect from your phone, open **Settings → your host → Pair Device**.
-
-### Server
-
-For a server, a VM, or any machine without the desktop app. Install the CLI and start the daemon:
+Paseo Video requires Node.js `22.16.0` or later.
 
 ```bash
-npm install -g @getpaseo/cli
-paseo
+npm ci
+npm run dev
 ```
 
-Paseo starts, then asks whether to enable the end-to-end encrypted relay for device pairing. If you decline, connect directly over TCP, Tailscale, or another VPN. The desktop, mobile, and web apps connect to this daemon like any other host.
-
-For full setup and configuration, see:
-
-- [Docs](https://paseo.sh/docs)
-- [Connectivity guide](https://paseo.sh/docs/connectivity)
-- [Configuration reference](https://paseo.sh/docs/configuration)
-
-### Docker
-
-Run the Paseo daemon and self-hosted web UI in Docker:
+`npm run dev` starts the local daemon on `127.0.0.1:6788` with checkout-local state in `.dev/paseo-home`. In another terminal, run:
 
 ```bash
-docker run -d --name paseo \
-  -p 6767:6767 \
-  -e PASEO_PASSWORD=change-me \
-  -v "$PWD/paseo-home:/home/paseo" \
-  -v "$PWD:/workspace" \
-  ghcr.io/getpaseo/paseo:latest
+npm run dev:app
 ```
 
-Open `http://localhost:6767` after it starts. Extend the base image with the agent CLIs you use, then provide credentials through environment variables or the persistent `/home/paseo` volume. See the [Docker documentation](docs/docker.md) for full setup details.
+For Electron development, run `npm run dev:desktop` in a separate terminal.
 
 ## CLI
 
-Everything you can do in the app, you can do from the terminal.
+The in-repo CLI uses the same development home as the server scripts:
 
 ```bash
-paseo run --provider claude/opus-4.6 "implement user authentication"
-paseo run --provider codex/gpt-5.5 --worktree feature-x "implement feature X"
-
-paseo ls                           # list running agents
-paseo attach abc123                # stream live output
-paseo send abc123 "also add tests" # follow-up task
-
-# run on a remote daemon; --cwd is a path on that host
-paseo run --host workstation.local:6767 --cwd /workspace "run the full test suite"
+npm run cli -- ls
+npm run cli -- run --provider claude "Plan a three-scene product video"
+npm run cli -- logs <agent-id>
 ```
 
-See the [full CLI reference](https://paseo.sh/docs/cli) for more.
+Run `npm run cli -- --help` for the command and daemon options in this checkout.
 
-## TypeScript SDK
+## Built-in Bots
 
-Build issue integrations, dashboards, and orchestration services with `@getpaseo/client`:
+### Video Studio
 
-```ts
-import { createPaseoClient } from "@getpaseo/client";
+`video-studio` is seeded as an editable Bot when no Bot profiles exist. It starts with the three Studio playbooks and only the `video` and `orchestration` tool groups. The Director can:
 
-const client = createPaseoClient({ url: "ws://127.0.0.1:6767/ws" });
-await client.connect();
+- Write the treatment, script, and shot plan.
+- Use `video-studio` for scene direction and QA, `huashu-art-motion` for visual motion, and `video-talkcraft` for narration and Remotion work.
+- Create workers through `studio_dispatch_work_order`, track them through `subscribe_agent`, request rework, and accept a scene only after `video_check_scene` passes.
+- Join scenes and audio with `video_assemble`, or hand the finished file to the player.
 
-const agent = await client.agents.create({
-  config: { provider: "codex/gpt-5.5" },
-  cwd: "/Users/me/dev/storefront",
-  prompt: "Review the current diff and name the riskiest change.",
-});
+### Bot Builder
 
-const result = await agent.waitForFinish();
-console.log(result.lastMessage);
+`bot-builder` is a locked Bot for designing reusable workflow Bots. It discovers existing IDs, providers, models, and tools before changing anything. Its Bot management group is closed to every other Bot, and its locked definition cannot be edited or deleted.
 
-await client.close();
-```
+Start with a recurring job rather than a broad role. For example: "Create a Bot that reviews a video cut against a shot list, flags timing problems, and returns a prioritized QA report."
 
-See the [SDK quickstart](https://paseo.sh/docs/sdk/quickstart), [recipes](https://paseo.sh/docs/sdk/recipes), and [API reference](https://paseo.sh/docs/sdk/reference).
+## Monorepo
 
-## Skills
+- `packages/server`: daemon, agent lifecycle, Bot runtime, WebSocket API, MCP server, video tools
+- `packages/app`: Expo client for desktop, web, iOS, and Android
+- `packages/cli`: `paseo` command for daemon and agent workflows
+- `packages/desktop`: Electron desktop wrapper
+- `packages/relay`: relay transport and encryption
+- `packages/protocol`: shared protocol schemas
+- `packages/client`: TypeScript client and SDK
+- `packages/plugin`: plugin SDK and host
+- `plugins/`: bundled Antigravity, Studio, and worktree plugins
 
-Skills teach your agent to use Paseo to orchestrate other agents.
+## Development Commands
 
 ```bash
-npx skills add getpaseo/paseo
+npm run dev            # start the checkout dev daemon
+npm run dev:app        # start Expo against the dev daemon
+npm run dev:desktop    # start Electron desktop development
+npm run build:server   # build daemon and CLI dependencies
+npm run typecheck      # typecheck all workspaces
+npm run lint           # lint the repository
+npm run format         # format with Biome
 ```
 
-Then use them in any agent conversation:
-
-- `/paseo-handoff` — hand off work between agents. I use this to plan with Claude and then handoff to Codex to implement.
-- `/paseo-advisor` — spin up a single agent as an advisor for a second opinion, without delegating the work itself.
-- `/paseo-committee` — form a committee of two contrasting agents to step back, do root cause analysis, and produce a plan.
-
-## Development
-
-Quick monorepo package map:
-
-- `packages/server`: Paseo daemon (agent process orchestration, WebSocket API, MCP server)
-- `packages/app`: Expo client (iOS, Android, web)
-- `packages/cli`: `paseo` CLI for daemon and agent workflows
-- `packages/desktop`: Electron desktop app
-- `packages/relay`: Relay transport and encryption used by the daemon and clients
-- `packages/website`: Marketing site and documentation (`paseo.sh`)
-
-Common commands:
-
-```bash
-# run all local dev services
-npm run dev
-
-# run individual surfaces
-npm run dev:server
-npm run dev:app
-npm run dev:desktop
-npm run dev:website
-
-# build the server stack
-npm run build:server
-
-# repo-wide checks
-npm run typecheck
-```
-
-## Support Paseo
-
-Paseo is an independent project used by tens of thousands of developers daily, built by one person and funded by the people who use it. Support the work on [GitHub Sponsors](https://github.com/sponsors/boudra). Companies can [sponsor Paseo](https://paseo.sh/sponsor#spot) monthly and have their logo shown at the top of this README and on the paseo.sh homepage and docs.
-
-## Related projects
-
-- [getpaseo/paseo-relay](https://github.com/getpaseo/paseo-relay) — official distributed relay, written in Elixir
-- [paseo-vscode](https://marketplace.visualstudio.com/items?itemName=hinnes.paseo-vscode) — VS Code extension
+For clean CI installs, use `npm ci`; it reads `package-lock.json`. Use `npm install` when you need to regenerate that lockfile without installing packages.
 
 ## License
 
