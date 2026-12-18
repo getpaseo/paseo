@@ -5,6 +5,7 @@ import {
 } from "./agent-history-search.js";
 
 function candidate(input: {
+  id?: string;
   title?: string | null;
   workspaceName?: string | null;
   branch?: string | null;
@@ -14,7 +15,7 @@ function candidate(input: {
   const branch = input.branch ?? null;
   return {
     agent: {
-      id: input.title ?? "agent",
+      id: input.id ?? input.title ?? "agent",
       title: input.title ?? null,
       updatedAt: input.updatedAt ?? "2026-08-07T00:00:00.000Z",
     },
@@ -95,5 +96,30 @@ describe("matchesAgentHistoryQuery", () => {
 
   it("keeps candidates for a blank query", () => {
     expect(matchesAgentHistoryQuery("   ", candidate({ title: "anything" }))).toBe(true);
+  });
+
+  it("matches archived agents strictly by agent ID prefix, substring, or full UUID in both scopes", () => {
+    const entry = candidate({
+      id: "54b15a51-1111-4222-8333-444455556666",
+      title: "Unrelated title",
+      workspaceName: "Unrelated workspace",
+      projectName: "acme/widgets",
+    });
+    for (const scope of [{ oneWorkspace: false }, { oneWorkspace: true }]) {
+      expect(matchesAgentHistoryQuery("54b1", entry, scope)).toBe(true);
+      expect(matchesAgentHistoryQuery("54b15a51", entry, scope)).toBe(true);
+      expect(matchesAgentHistoryQuery("4222-8333", entry, scope)).toBe(true);
+      expect(matchesAgentHistoryQuery("54b15a51-1111-4222-8333-444455556666", entry, scope)).toBe(
+        true,
+      );
+      // Short prefix, short mid-UUID fragment, scattered subsequence, and fuzzy near-misses must not match.
+      expect(matchesAgentHistoryQuery("54b", entry, scope)).toBe(false);
+      expect(matchesAgentHistoryQuery("5a51", entry, scope)).toBe(false);
+      expect(matchesAgentHistoryQuery("541236", entry, scope)).toBe(false);
+      expect(matchesAgentHistoryQuery("42", entry, scope)).toBe(false);
+      expect(matchesAgentHistoryQuery("54b1x", entry, scope)).toBe(false);
+      expect(matchesAgentHistoryQuery("54b15a99", entry, scope)).toBe(false);
+      expect(matchesAgentHistoryQuery("9999aaaa", entry, scope)).toBe(false);
+    }
   });
 });

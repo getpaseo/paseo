@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -23,13 +23,19 @@ afterEach(async () => {
   }
 });
 
-async function createWorkspace(title: string, options: { background?: boolean } = {}) {
-  const directory = mkdtempSync(path.join(tmpdir(), "workspace-archive-list-"));
-  tempRoots.push(directory);
+async function createWorkspace(
+  title: string,
+  options: { background?: boolean; dirName?: string } = {},
+) {
+  const { dirName, ...createOptions } = options;
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "workspace-archive-list-"));
+  tempRoots.push(tempRoot);
+  const directory = dirName ? path.join(tempRoot, dirName) : tempRoot;
+  if (dirName) mkdirSync(directory);
   const result = await ctx.client.createWorkspace({
     source: { kind: "directory", path: directory },
     title,
-    ...options,
+    ...createOptions,
   });
   if (!result.workspace) throw new Error(result.error ?? "Failed to create workspace");
   return {
@@ -160,6 +166,35 @@ test("searches every archived workspace by name and agent title, naming the agen
   expect(agentIds).toEqual([totalsId, auditId]);
 
   expect(await listedNames({ query: "nothing like it" })).toEqual([]);
+});
+
+test("matches archived workspaces strictly by archived agent ID prefix or substring", async () => {
+  // Use hex-free project, workspace, and agent names so negative hex-ID queries are 100% deterministic.
+  const shop = await createWorkspace("Monolith", { dirName: "shop" });
+  const olderId = await addAgent(shop, "Trim logs");
+  const newerId = await addAgent(shop, "Run jobs");
+  await archive(shop.id);
+
+  const byPrefix = await ctx.client.listArchivedWorkspaces({
+    limit: 20,
+    query: olderId.slice(0, 8),
+  });
+  expect(byPrefix.workspaces.map((workspace) => workspace.name)).toEqual(["Monolith"]);
+  expect(byPrefix.workspaces[0].agents.map((agent) => agent.id)).toEqual([newerId, olderId]);
+
+  const bySubstring = await ctx.client.listArchivedWorkspaces({
+    limit: 20,
+    query: olderId.slice(9, 18),
+  });
+  expect(bySubstring.workspaces.map((workspace) => workspace.name)).toEqual(["Monolith"]);
+  expect(bySubstring.workspaces[0].agents.map((agent) => agent.id)).toEqual([newerId, olderId]);
+
+  // Short prefix (<4), hex-only fuzzy near-miss (1-edit off), and non-hex noise must not match.
+  expect(await listedNames({ query: olderId.slice(0, 3) })).toEqual([]);
+  const otherDigit = ["0", "1", "2"].find((ch) => ch !== olderId[7] && ch !== newerId[7]) ?? "3";
+  const nearMiss = `${olderId.slice(0, 7)}${otherDigit}`;
+  expect(await listedNames({ query: nearMiss })).toEqual([]);
+  expect(await listedNames({ query: `${olderId.slice(0, 5)}x` })).toEqual([]);
 });
 
 test("leads with the same chat whatever order its agents were archived in", async () => {

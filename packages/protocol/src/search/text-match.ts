@@ -404,3 +404,34 @@ export function textFieldsMatchClass(
   }
   return loosest;
 }
+
+/** An agent-ID query: hex digits and dashes only. */
+const AGENT_ID_QUERY = /^[0-9a-f-]+$/i;
+/** Shortest agent-ID prefix that counts as an ID query. */
+const MIN_AGENT_ID_PREFIX = 4;
+/**
+ * Shortest agent-ID fragment matched anywhere in the ID. Longer than a prefix, because a short
+ * hex word ("face", "dead", "beef") would otherwise match random UUIDs.
+ */
+const MIN_AGENT_ID_SUBSTRING = 6;
+
+export const AGENT_ID_MATCH_PREFIX = 0;
+export const AGENT_ID_MATCH_SUBSTRING = 1;
+
+/**
+ * How an agent ID matches an ID-shaped query, or null. Trims and lowercases both sides;
+ * accepts hex digits and dashes only, with prefix >= 4 chars or substring >= 6 chars,
+ * and never uses subsequence or typo-tolerant matching.
+ */
+export function matchAgentIdQuery(query: string, agentId: string): number | null {
+  const normalized = query.trim().toLowerCase();
+  if (!AGENT_ID_QUERY.test(normalized)) return null;
+  const id = agentId.toLowerCase();
+  if (normalized.length >= MIN_AGENT_ID_PREFIX && id.startsWith(normalized)) {
+    return AGENT_ID_MATCH_PREFIX;
+  }
+  if (normalized.length >= MIN_AGENT_ID_SUBSTRING && id.includes(normalized)) {
+    return AGENT_ID_MATCH_SUBSTRING;
+  }
+  return null;
+}

@@ -1,4 +1,8 @@
-import { compareMatchClasses, type MatchClass } from "@getpaseo/protocol/search/text-match";
+import {
+  compareMatchClasses,
+  matchAgentIdQuery,
+  type MatchClass,
+} from "@getpaseo/protocol/search/text-match";
 import {
   compareByRecency,
   compareCommandCenterScores,
@@ -27,26 +31,8 @@ function parseChangeRequestQuery(query: string): number | null {
   return Number.isSafeInteger(number) ? number : null;
 }
 
-/** An agent-ID query: hex digits and dashes only. */
-const AGENT_ID_QUERY = /^[0-9a-f-]+$/i;
-/** Shortest agent-ID prefix that counts as an ID query. */
-const MIN_AGENT_ID_PREFIX = 4;
-/**
- * Shortest agent-ID fragment matched anywhere in the ID. Longer than a prefix, because a short
- * hex word ("face", "dead", "beef") would otherwise match random UUIDs.
- */
-const MIN_AGENT_ID_SUBSTRING = 6;
-
-const ID_PREFIX = 0;
-const ID_SUBSTRING = 1;
-
-/** How an agent ID matches an ID-shaped query, or null. IDs are lowercase UUIDs. */
 function agentIdMatchRank(query: string, agentId: string): number | null {
-  if (!AGENT_ID_QUERY.test(query)) return null;
-  const id = agentId.toLowerCase();
-  if (query.length >= MIN_AGENT_ID_PREFIX && id.startsWith(query)) return ID_PREFIX;
-  if (query.length >= MIN_AGENT_ID_SUBSTRING && id.includes(query)) return ID_SUBSTRING;
-  return null;
+  return matchAgentIdQuery(query, agentId);
 }
 
 /** Within a match class, a match on the workspace's own text ranks ahead of one through an agent. */
@@ -232,7 +218,7 @@ export function createWorkspaceRanker(): WorkspaceRanker {
     for (const workspace of workspaces) {
       const changeRequestHit =
         changeRequestNumber !== null && workspace.changeRequestNumber === changeRequestNumber;
-      const idMatch = agentIdMatch(workspace, idQuery);
+      const idMatch = changeRequestHit ? null : agentIdMatch(workspace, idQuery);
       if (idMatch) {
         matches.push({
           workspace,

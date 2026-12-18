@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  AGENT_ID_MATCH_PREFIX,
+  AGENT_ID_MATCH_SUBSTRING,
   compareMatchScores,
   fuzzyPolicyForToken,
+  matchAgentIdQuery,
   matchRanges,
   scoreMatch,
   scorePathMatch,
@@ -316,5 +319,32 @@ describe("matchRanges", () => {
 
   it("returns nothing for an empty query", () => {
     expect(matchRanges("", "anything", { tier: 0, offset: 0 })).toEqual([]);
+  });
+});
+
+describe("matchAgentIdQuery", () => {
+  const id = "54b15a51-1111-4222-8333-444455556666";
+
+  it("matches prefixes from 4 hex characters case-insensitively", () => {
+    expect(matchAgentIdQuery("54b1", id)).toBe(AGENT_ID_MATCH_PREFIX);
+    expect(matchAgentIdQuery("  54B15A51  ", id)).toBe(AGENT_ID_MATCH_PREFIX);
+    expect(matchAgentIdQuery("54b", id)).toBeNull();
+  });
+
+  it("matches mid-ID substrings from 6 characters and rejects shorter fragments", () => {
+    expect(matchAgentIdQuery("5a51-1", id)).toBe(AGENT_ID_MATCH_SUBSTRING);
+    expect(matchAgentIdQuery("4222-8333", id)).toBe(AGENT_ID_MATCH_SUBSTRING);
+    expect(matchAgentIdQuery("5a51", id)).toBeNull();
+    expect(matchAgentIdQuery("15a51", id)).toBeNull();
+  });
+
+  it("rejects non-hex characters, scattered subsequences, and fuzzy near-misses", () => {
+    expect(matchAgentIdQuery("", id)).toBeNull();
+    expect(matchAgentIdQuery("   ", id)).toBeNull();
+    expect(matchAgentIdQuery("54b1x", id)).toBeNull();
+    expect(matchAgentIdQuery("54b15a99", id)).toBeNull();
+    expect(matchAgentIdQuery("541236", id)).toBeNull();
+    expect(matchAgentIdQuery("42", id)).toBeNull();
+    expect(matchAgentIdQuery("add", "a1b2c3d4-d5e6-4f78-9012-3456789abcde")).toBeNull();
   });
 });

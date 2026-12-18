@@ -1,4 +1,4 @@
-import { scoreTextFields } from "@getpaseo/protocol/search/text-match";
+import { matchAgentIdQuery, scoreTextFields } from "@getpaseo/protocol/search/text-match";
 import type { ArchivedWorkspacePayload, WorkspaceArchiveListRequest } from "./messages.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
 import {
@@ -57,8 +57,9 @@ async function listWorkspaceAgents(
 }
 
 /**
- * Matches the names people recall, as agent history search does: the workspace's own, or those
- * together with one agent's title. Null when the workspace does not match.
+ * Matches the names people recall, as agent history search does: the workspace's own, those
+ * together with one agent's title, or a strict agent-ID prefix/substring. Null when the workspace
+ * does not match.
  */
 function matchArchivedWorkspace(input: {
   query: string;
@@ -67,9 +68,17 @@ function matchArchivedWorkspace(input: {
 }): { agents: StoredAgentRecord[] } | null {
   const matches = (fields: string[]) =>
     scoreTextFields(input.query, fields, { typoTolerant: true }) !== null;
-  if (matches(input.names)) return { agents: [] };
-  const agents = input.agents.filter((agent) => matches([...input.names, agent.title ?? ""]));
-  return agents.length > 0 ? { agents } : null;
+  const idMatchedAgents = input.agents.filter(
+    (agent) => matchAgentIdQuery(input.query, agent.id) !== null,
+  );
+  if (matches(input.names)) return { agents: idMatchedAgents };
+  const textMatchedAgents = input.agents.filter((agent) =>
+    matches([...input.names, agent.title ?? ""]),
+  );
+  if (idMatchedAgents.length === 0 && textMatchedAgents.length === 0) return null;
+  const seen = new Set(idMatchedAgents.map((agent) => agent.id));
+  const agents = [...idMatchedAgents, ...textMatchedAgents.filter((agent) => !seen.has(agent.id))];
+  return { agents };
 }
 
 function toPayload(input: {

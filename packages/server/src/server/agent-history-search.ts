@@ -1,5 +1,5 @@
 import type { AgentSnapshotPayload, ProjectPlacementPayload } from "@getpaseo/protocol/messages";
-import { scoreTextFields } from "@getpaseo/protocol/search/text-match";
+import { matchAgentIdQuery, scoreTextFields } from "@getpaseo/protocol/search/text-match";
 
 export interface AgentHistorySearchCandidate {
   agent: AgentSnapshotPayload;
@@ -9,17 +9,18 @@ export interface AgentHistorySearchCandidate {
 export interface AgentHistorySearchScope {
   /**
    * The results come from one workspace. Its name, branch and project are then the same on every
-   * row, so matching them would keep every row; only titles are searched.
+   * row, so matching them would keep every row; only titles and agent IDs are searched.
    */
   oneWorkspace: boolean;
 }
 
-/** Search the names people recall, never an incomplete subset of transcripts. */
+/** Search the names people recall (or a strict hex agent-ID prefix/substring), never transcripts. */
 export function matchesAgentHistoryQuery(
   query: string,
   { agent, project }: AgentHistorySearchCandidate,
   scope: AgentHistorySearchScope = { oneWorkspace: false },
 ): boolean {
+  if (matchAgentIdQuery(query, agent.id) !== null) return true;
   const title = agent.title ?? "";
   const fields = scope.oneWorkspace
     ? [title]
