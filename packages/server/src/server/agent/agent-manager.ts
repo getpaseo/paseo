@@ -7521,6 +7521,10 @@ export class AgentManager {
     return history;
   }
 
+  private readonly publishHistoricalSubagent = (event: ProviderSubagentStoreEvent): void => {
+    this.dispatch({ type: "provider_subagent", event });
+  };
+
   private async applyProviderSubagentHistory(
     agentId: string,
     session: AgentSession,
@@ -7530,9 +7534,7 @@ export class AgentManager {
     await this.providerSubagents.applyHistory(agentId, events, {
       settleHeld: Boolean(session.readProviderSubagentHistory),
       ownedLive: this.ownsLiveProviderSubagent(agentId),
-      publish: options.dispatch
-        ? (update) => this.dispatch({ type: "provider_subagent", event: update })
-        : undefined,
+      publish: options.dispatch ? this.publishHistoricalSubagent : undefined,
     });
   }
 
@@ -7547,7 +7549,7 @@ export class AgentManager {
   ): Promise<void> {
     await this.providerSubagents.settleHeld(agentId, events, {
       ownedLive: this.ownsLiveProviderSubagent(agentId),
-      publish: (update) => this.dispatch({ type: "provider_subagent", event: update }),
+      publish: this.publishHistoricalSubagent,
     });
   }
 
