@@ -571,7 +571,7 @@ object MeasurementStore {
       style.imageRequestHeaders = parseImageRequestHeaders(props.getArrayOrNull("imageRequestHeaders"))
       style.linkPillContent = parseLinkPillContent(props.getArrayOrNull("linkPillContent"))
       val segments = splitASTIntoSegments(ast)
-      val renderedSegments = MarkdownSegmentRenderer.render(segments, style, context, null, null)
+      val renderedSegments = MarkdownSegmentRenderer.render(segments, style, context, null, null, measureOnly = true)
 
       val mathHeightByIndex = HashMap<Int, Float>()
       val mathSegmentIndices = mutableListOf<Int>()
@@ -726,7 +726,7 @@ object MeasurementStore {
       val style = StyleConfig(styleMap, context, allowFontScaling, maxFontSizeMultiplier)
       style.imageRequestHeaders = imageRequestHeaders
       style.linkPillContent = linkPillContent
-      measureRenderer.configure(style, context)
+      measureRenderer.configure(style, context, measureOnly = true)
       measureRenderer.renderDocument(ast, null)
     } catch (e: Exception) {
       Log.w(TAG, "Failed to render markdown for measurement, falling back to raw text", e)

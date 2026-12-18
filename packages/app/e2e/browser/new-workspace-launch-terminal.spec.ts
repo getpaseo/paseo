@@ -180,11 +180,13 @@ test.describe("New workspace: launching a terminal", () => {
 });
 
 async function expectNewWorkspaceHeaderHidden(page: Page): Promise<void> {
-  await expect(page.getByTestId("menu-button").filter({ visible: true })).toHaveCount(0);
+  await expect(page.getByTestId("new-workspace-header").filter({ visible: true })).toHaveCount(0);
 }
 
 async function expectNewWorkspaceHeaderVisible(page: Page): Promise<void> {
-  await expect(page.getByTestId("menu-button").filter({ visible: true }).first()).toBeVisible();
+  await expect(
+    page.getByTestId("new-workspace-header").filter({ visible: true }).first(),
+  ).toBeVisible();
 }
 
 /**

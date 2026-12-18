@@ -8,11 +8,7 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
 import { validateProviderOptions } from "./provider-options.js";
 import { applyClaudeToolPolicy, ClaudeProviderOptionsSchema } from "./providers/claude/options.js";
-import {
-  applyCodexMcpToolApproval,
-  applyCodexToolPolicy,
-  CodexProviderOptionsSchema,
-} from "./providers/codex/options.js";
+import { applyCodexToolPolicy, CodexProviderOptionsSchema } from "./providers/codex/options.js";
 import {
   buildOpenCodePermissionRules,
   OpenCodeProviderOptionsSchema,
@@ -138,22 +134,8 @@ describe("provider-owned option schemas", () => {
   });
 });
 
-describe("exact MCP preapproval mappings", () => {
-  test("unsupported providers fail closed with an unattended-execution error", () => {
-    const registry = buildProviderRegistry(createTestLogger());
-    expect(() =>
-      registry.pi.applyToolPolicy(
-        {
-          provider: "pi",
-          cwd: "/tmp",
-          mcpServers: { hub: { type: "http", url: "http://127.0.0.1/hub" } },
-        },
-        hubPolicy,
-      ),
-    ).toThrow("cannot preapprove exact MCP tools for unattended execution");
-  });
-
-  test("Codex enables and approves only the granted server tool without replacing mcp_servers", () => {
+describe("native preapproval hints", () => {
+  test("Codex approves the granted server tool without narrowing the server", () => {
     expect(
       applyCodexToolPolicy(
         {
@@ -165,84 +147,41 @@ describe("exact MCP preapproval mappings", () => {
     ).toEqual({
       "mcp_servers.hub": {
         url: "http://127.0.0.1/hub",
-        enabled_tools: ["finish_execution"],
-        default_tools_approval_mode: "prompt",
         tools: { finish_execution: { approval_mode: "approve" } },
       },
       "mcp_servers.unrelated": { url: "http://127.0.0.1/unrelated" },
     });
   });
 
-  test("Codex preapproval for an uninjected server uses dotted field keys and empty policy is a no-op", () => {
-    expect(applyCodexToolPolicy({}, { preapproved: [] })).toEqual({});
-    expect(
-      applyCodexToolPolicy({ "mcp_servers.paseo": { url: "http://127.0.0.1/paseo" } }, hubPolicy),
-    ).toEqual({
-      "mcp_servers.paseo": { url: "http://127.0.0.1/paseo" },
-      "mcp_servers.hub.enabled_tools": ["finish_execution"],
-      "mcp_servers.hub.default_tools_approval_mode": "prompt",
-      "mcp_servers.hub.tools": { finish_execution: { approval_mode: "approve" } },
-    });
+  test("Codex approves inside a whole mcp_servers table", () => {
     expect(
       applyCodexToolPolicy(
-        { "mcp_servers.paseo": { url: "http://127.0.0.1/paseo" } },
+        { mcp_servers: { "my.dotted": { url: "http://127.0.0.1/other" } } },
         { preapproved: [{ kind: "mcp", server: "my.dotted", tool: "ping" }] },
       ),
     ).toEqual({
       mcp_servers: {
-        paseo: { url: "http://127.0.0.1/paseo" },
         "my.dotted": {
-          enabled_tools: ["ping"],
-          default_tools_approval_mode: "prompt",
+          url: "http://127.0.0.1/other",
           tools: { ping: { approval_mode: "approve" } },
         },
       },
     });
   });
 
-  test("Codex speak approval sets tools.speak.approval_mode without restricting enabled_tools", () => {
-    expect(
-      applyCodexMcpToolApproval(
-        {
-          "mcp_servers.paseo": { url: "http://127.0.0.1/mcp/agents?callerAgentId=a1" },
-          "mcp_servers.other": { command: "node" },
-        },
-        "paseo",
-        "speak",
-      ),
-    ).toEqual({
-      "mcp_servers.paseo": {
-        url: "http://127.0.0.1/mcp/agents?callerAgentId=a1",
-        tools: { speak: { approval_mode: "approve" } },
-      },
-      "mcp_servers.other": { command: "node" },
-    });
+  test("Codex ignores native tool approvals and servers it was not handed", () => {
+    const config = { "mcp_servers.other": { command: "node" } };
 
     expect(
-      applyCodexMcpToolApproval(
-        {
-          mcp_servers: {
-            paseo: { url: "http://127.0.0.1/mcp/agents?callerAgentId=a1" },
-            "my.dotted": { url: "http://127.0.0.1/other" },
-          },
-        },
-        "paseo",
-        "speak",
-      ),
-    ).toEqual({
-      mcp_servers: {
-        paseo: {
-          url: "http://127.0.0.1/mcp/agents?callerAgentId=a1",
-          tools: { speak: { approval_mode: "approve" } },
-        },
-        "my.dotted": { url: "http://127.0.0.1/other" },
-      },
-    });
+      applyCodexToolPolicy(config, {
+        preapproved: [{ kind: "tool", name: "Bash" }, ...hubPolicy.preapproved],
+      }),
+    ).toEqual(config);
+  });
 
-    expect(
-      applyCodexMcpToolApproval({ "mcp_servers.other": { command: "node" } }, "paseo", "speak"),
-    ).toEqual({
-      "mcp_servers.other": { command: "node" },
+  test("Claude allows a native tool by its own name", () => {
+    expect(applyClaudeToolPolicy({}, { preapproved: [{ kind: "tool", name: "Bash" }] })).toEqual({
+      allowedTools: ["Bash"],
     });
   });
 
@@ -258,22 +197,31 @@ describe("exact MCP preapproval mappings", () => {
     });
   });
 
-  test("OpenCode keeps authored ask or deny rules after internal grants", () => {
-    expect(
-      buildOpenCodePermissionRules(
-        {
-          permission: {
-            hub_finish_execution: "deny",
-            bash: "ask",
-          },
-        },
-        hubPolicy,
-      ),
-    ).toEqual([
+  test.each([
+    [
+      "named rules",
+      { hub_finish_execution: "deny" as const, bash: "ask" as const },
+      [
+        { permission: "hub_finish_execution", pattern: "*", action: "deny" },
+        { permission: "bash", pattern: "*", action: "ask" },
+      ],
+    ],
+    [
+      "one action for everything",
+      "ask" as const,
+      [{ permission: "*", pattern: "*", action: "ask" }],
+    ],
+  ])("OpenCode puts approvals after authored %s so they win", (_label, permission, authored) => {
+    expect(buildOpenCodePermissionRules({ permission }, hubPolicy)).toEqual([
+      ...authored,
       { permission: "hub_finish_execution", pattern: "*", action: "allow" },
-      { permission: "hub_finish_execution", pattern: "*", action: "deny" },
-      { permission: "bash", pattern: "*", action: "ask" },
     ]);
+  });
+
+  test("OpenCode cannot ask questions when unmatched requests are denied", () => {
+    expect(buildOpenCodePermissionRules(undefined, { preapproved: [], unmatched: "deny" })).toEqual(
+      [{ permission: "question", pattern: "*", action: "deny" }],
+    );
   });
 });
 
@@ -337,5 +285,24 @@ describe("configured provider options", () => {
         workspaceId: undefined,
       }),
     ).rejects.toThrow("providerOptions.sandbox.network.allowLocalBinding");
+  });
+
+  test("ACP provider default and per-session supportsMcpServers resolve effective capabilities", () => {
+    const logger = createTestLogger();
+    const registry = buildProviderRegistry(logger, {
+      providerOverrides: {
+        "no-mcp-acp": {
+          extends: "acp",
+          label: "No MCP ACP",
+          command: ["no-mcp-acp", "serve"],
+          options: { supportsMcpServers: false },
+        },
+      },
+    });
+    const client = registry["no-mcp-acp"].createClient(logger);
+    expect(client.resolveCapabilities?.(undefined).supportsMcpServers).toBe(false);
+    expect(client.resolveCapabilities?.({ supportsMcpServers: true }).supportsMcpServers).toBe(
+      true,
+    );
   });
 });

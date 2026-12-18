@@ -68,6 +68,7 @@ export interface WorkspaceCommandCenterLabels {
   previousTab: string;
   nextTab: string;
   closeCurrentTab: string;
+  reopenClosedTab: string;
   renameAgent: string;
   renameTerminal: string;
   reloadAgent: string;
@@ -113,6 +114,7 @@ export interface WorkspaceCommandCenterIcons {
   previousTab?: CommandCenterIcon;
   nextTab?: CommandCenterIcon;
   close?: CommandCenterIcon;
+  reopenClosedTab?: CommandCenterIcon;
   rename?: CommandCenterIcon;
   reload?: CommandCenterIcon;
   copy?: CommandCenterIcon;
@@ -591,6 +593,16 @@ function buildCreationContributions(
       }),
     );
   }
+  contributions.push(
+    buildQueryAction(source, {
+      id: "tab:reopen-closed",
+      rank: 3.5,
+      title: source.labels.reopenClosedTab,
+      keywords: ["tab", "reopen", "closed", "restore", "undo"],
+      icon: source.icons.reopenClosedTab,
+      actionId: "paseo/workspace.tab.reopen-closed",
+    }),
+  );
   return contributions;
 }
 
@@ -696,8 +708,8 @@ export function buildWorkspaceCommandCenterContributions(
 
   // Toggle Explorer sidebar and Toggle focus mode belong here, NOT in root-registration.tsx:
   // their handlers live in workspace-screen.tsx behind `enabled: isRouteFocused && ...`, so a
-  // global registration would list two entries that silently no-op on /settings, /sessions,
-  // /schedules and Home. Toggle sidebar (left) is global and stays in the root set — that is why
+  // global registration would list two entries that silently no-op on /settings, /schedules,
+  // and Home. Toggle sidebar (left) is global and stays in the root set — that is why
   // the three toggles render in two non-adjacent sections. Don't "tidy" them back together.
   contributions.push(
     buildWorkspaceAction({

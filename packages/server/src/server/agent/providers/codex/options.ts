@@ -1,6 +1,8 @@
 import type { ProviderOptions, ToolPolicy } from "@getpaseo/protocol/agent-types";
 import { z } from "zod";
 
+import { preapprovedMcpTools } from "../../tool-policy.js";
+
 const ApprovalPolicySchema = z.union([
   z.enum(["untrusted", "on-request", "never"]),
   z
@@ -66,79 +68,22 @@ export type CodexProviderOptions = z.infer<typeof CodexProviderOptionsSchema>;
 
 const MCP_SERVERS_PREFIX = "mcp_servers.";
 
-function buildCodexToolApprovals(tools: string[]): Record<string, { approval_mode: "approve" }> {
-  return Object.fromEntries(tools.map((tool) => [tool, { approval_mode: "approve" }]));
-}
-
-function withCodexToolApprovals(
-  serverConfig: Record<string, unknown>,
-  tools: string[],
-): Record<string, unknown> {
-  return {
-    ...serverConfig,
-    enabled_tools: tools,
-    default_tools_approval_mode: "prompt",
-    tools: buildCodexToolApprovals(tools),
-  };
-}
-
+/**
+ * Tells Codex the granted MCP tools need no approval, because some Codex modes refuse an MCP call
+ * without ever prompting. It narrows nothing: other tools keep their visibility and approval policy.
+ */
 export function applyCodexToolPolicy(
   config: Record<string, unknown>,
   toolPolicy: ToolPolicy | undefined,
 ): Record<string, unknown> {
-  if (!toolPolicy || toolPolicy.preapproved.length === 0) return config;
-
-  const grantsByServer = new Map<string, string[]>();
-  for (const grant of toolPolicy.preapproved) {
-    const tools = grantsByServer.get(grant.server) ?? [];
-    tools.push(grant.tool);
-    grantsByServer.set(grant.server, tools);
-  }
-
-  // Codex's `apply_toml_override` splits dotted paths on `.`, so a server name
-  // containing `.` cannot be addressed as `mcp_servers.<name>`. Keep all MCP
-  // entries in one `mcp_servers` table in that case so Codex's unordered config
-  // map cannot apply a whole-table override after a dotted one.
-  const hasWholeTable = "mcp_servers" in config;
-  const hasDottedGrantName = [...grantsByServer.keys()].some((server) => server.includes("."));
-  if (hasWholeTable || hasDottedGrantName) {
-    const next: Record<string, unknown> = {};
-    const mcpServers = readRecord(config.mcp_servers);
-    for (const [key, value] of Object.entries(config)) {
-      if (key === "mcp_servers") continue;
-      if (key.startsWith(MCP_SERVERS_PREFIX)) {
-        mcpServers[key.slice(MCP_SERVERS_PREFIX.length)] = value;
-      } else {
-        next[key] = value;
-      }
-    }
-    for (const [server, tools] of grantsByServer) {
-      mcpServers[server] = withCodexToolApprovals(readRecord(mcpServers[server]), tools);
-    }
-    next.mcp_servers = mcpServers;
-    return next;
-  }
-
-  const next: Record<string, unknown> = { ...config };
-  for (const [server, tools] of grantsByServer) {
-    const key = `${MCP_SERVERS_PREFIX}${server}`;
-    if (key in next) {
-      next[key] = withCodexToolApprovals(readRecord(next[key]), tools);
-    } else {
-      next[`${key}.enabled_tools`] = tools;
-      next[`${key}.default_tools_approval_mode`] = "prompt";
-      next[`${key}.tools`] = buildCodexToolApprovals(tools);
-    }
-  }
-  return next;
+  return preapprovedMcpTools(toolPolicy).reduce(
+    (next, grant) => approveCodexMcpTool(next, grant.server, grant.tool),
+    config,
+  );
 }
 
-/**
- * Auto-approves a single tool on an already-configured Codex MCP server without
- * narrowing `enabled_tools` or changing `default_tools_approval_mode`, so other
- * tools on the same server keep their existing visibility and approval policy.
- */
-export function applyCodexMcpToolApproval(
+// A server Codex was not handed here is left alone: a table with only approvals has no transport.
+function approveCodexMcpTool(
   config: Record<string, unknown>,
   server: string,
   tool: string,
@@ -161,6 +106,8 @@ export function applyCodexMcpToolApproval(
     };
   };
 
+  // A server name containing `.` forces one whole `mcp_servers` table, since Codex splits dotted
+  // override paths on `.`.
   if ("mcp_servers" in config) {
     const mcpServers = readRecord(config.mcp_servers);
     if (!(server in mcpServers)) return config;

@@ -43,7 +43,9 @@ fall back to creating a fresh agent when continuation was requested.
 
 Hub owns conversation keys, trigger policy, execution records, and the mapping to workspace/agent
 IDs. None of these routing concepts are part of the generic daemon RPCs. Creation accepts ordinary
-provider configuration, exact MCP tool policy, environment, and workspace/worktree selection.
+provider configuration, [tool policy](providers.md#tool-policy), environment, and workspace/worktree
+selection. A policy asks about unmatched requests unless it says `unmatched: "deny"`; the older
+`hub.execution.agent.create.request` defaults to `deny`.
 Private session configuration is persisted for recovery and is not exposed in agent snapshots.
 Provider controls remain provider-native; see [providers.md](providers.md).
 
@@ -59,7 +61,8 @@ for the lifetime of a draft and reuses the first message ID after failures.
 
 The daemon journals the assigned agent ID before creation. Concurrent retries share one operation,
 and a retry after a lost acknowledgement or restart returns the durable agent without creating a
-workspace or starting a turn. Deleting that agent does not make its old creation key reusable.
+workspace or starting a turn. When a stop, such as a daemon shutdown, interrupts a creation without
+an initial prompt after the agent was saved, the retry returns that agent as the result. Deleting that agent does not make its old creation key reusable.
 Confirmed message delivery is also journaled, so retrying its message ID does not submit it again.
 A direct send (one without `sourceAgentId`) rejected before its prompt is handed to a run, for
 example because the agent could not be loaded or the requested mode could not be set, leaves no
@@ -102,5 +105,3 @@ The consumer implementation lives in Paseo Cloud. Cloud owns its copy of the Hub
 has no Paseo runtime or build dependency. Cross-repository end-to-end verification separately builds
 a Paseo source checkout and exercises the real daemon, CLI, direct WebSocket, Cloud service, and
 Postgres. That compatibility fixture is not a package dependency or fallback implementation.
-Its `hub-e2e` ACP provider accepts only exact tool names on the injected `hub` MCP server. Other
-custom ACP providers remain unsupported for unattended preapproval.
