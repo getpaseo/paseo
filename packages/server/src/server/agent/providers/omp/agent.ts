@@ -750,7 +750,7 @@ export class OmpAgentSession implements AgentSession {
 
   private readonly subscribers = new Map<
     (event: AgentStreamEvent) => void,
-    (record: () => void) => void
+    Parameters<AgentSession["subscribe"]>[1]
   >();
   private pendingOutput: Promise<void> | null = null;
   private readonly activeToolCalls = new Map<string, OmpTrackedToolCall>();
@@ -1150,9 +1150,9 @@ export class OmpAgentSession implements AgentSession {
 
   subscribe(
     callback: (event: AgentStreamEvent) => void,
-    whenAccepted: (record: () => void) => void = (record) => record(),
+    trackDelivery?: Parameters<AgentSession["subscribe"]>[1],
   ): () => void {
-    this.subscribers.set(callback, whenAccepted);
+    this.subscribers.set(callback, trackDelivery);
     return () => {
       this.subscribers.delete(callback);
     };
@@ -1189,20 +1189,23 @@ export class OmpAgentSession implements AgentSession {
     return this.agentId ? this.mountNotices.forAgent(this.agentId) : this.sessionMountNotices;
   }
 
-  /**
-   * Drops a mount notice whose devices already have that state in the projected timeline.
-   * A notice no subscriber can receive is not recorded, so it cannot hide a later one.
-   */
-  private isRedundantMountNotice(event: OmpRuntimeEvent): boolean {
-    if (event.type !== "notice") return false;
+  private shouldEmitNotice(event: OmpRuntimeEvent, item: AgentTimelineItem): boolean {
+    if (event.type !== "notice") return true;
     const notice = parseOmpMountNotice(event);
-    if (!notice || this.subscribers.size === 0) return false;
+    if (!notice || this.subscribers.size === 0) return true;
     const ledger = this.mountNoticeLedger();
-    if (!ledger.announces(notice)) return true;
-    for (const whenAccepted of this.subscribers.values()) {
-      whenAccepted(() => ledger.recordDelivered(notice));
+    for (const trackDelivery of this.subscribers.values()) {
+      if (!trackDelivery) continue;
+      trackDelivery(item, {
+        shouldRecord: () => ledger.announces(notice),
+        onRecorded: (seq) => ledger.recordDelivered(notice, seq),
+      });
+      return true;
     }
-    return false;
+    // Direct SDK subscribers receive the notice without a managed timeline.
+    if (!ledger.announces(notice)) return false;
+    ledger.recordDelivered(notice);
+    return true;
   }
 
   async getRuntimeInfo(): Promise<AgentRuntimeInfo> {
@@ -1463,20 +1466,11 @@ export class OmpAgentSession implements AgentSession {
     await this.refreshState().catch((error: unknown) => {
       this.logger.warn({ err: error }, "OMP rewound the conversation but failed to refresh state");
     });
-    // Rewind can retire the rows that announced these devices.
-    if (this.agentId) this.mountNotices.forget(this.agentId);
-    else this.sessionMountNotices.clear();
     return { kind: "at_target" };
   }
 
-  onTimelineRewound(items: readonly AgentTimelineItem[]): void {
-    const ledger = this.mountNoticeLedger();
-    ledger.clear();
-    for (const item of items) {
-      if (item.type !== "notification") continue;
-      const notice = parseOmpMountNotice({ ...item, type: "notice" });
-      if (notice) ledger.recordDelivered(notice);
-    }
+  onTimelineRewound(retireFromSeq: number): void {
+    this.mountNoticeLedger().rewind(retireFromSeq);
   }
 
   async canStopRuntime(): Promise<boolean> {
@@ -2170,15 +2164,12 @@ export class OmpAgentSession implements AgentSession {
       }
       return true;
     }
-    if (this.isRedundantMountNotice(event)) {
-      this.logger.debug({ event }, "Dropped OMP mount notice already shown in this timeline");
-      return true;
-    }
     const mappedEvent = mapOmpRuntimeEventToTimelineItem(event);
     if (!mappedEvent.handled) {
       return false;
     }
     if (mappedEvent.item) {
+      if (!this.shouldEmitNotice(event, mappedEvent.item)) return true;
       this.emit({
         type: "timeline",
         provider: this.provider,

@@ -56,22 +56,33 @@ type OmpMountState = "mounted" | "unmounted";
 
 /** Last announced state per device, independent of the runtime that delivered it. */
 export class OmpMountNoticeLedger {
-  private readonly announced = new Map<string, OmpMountState>();
+  private readonly announced = new Map<string, { state: OmpMountState; seq: number }[]>();
 
   announces(notice: OmpMountNotice): boolean {
     return (
-      notice.mounted.some((name) => this.announced.get(name) !== "mounted") ||
-      notice.unmounted.some((name) => this.announced.get(name) !== "unmounted")
+      notice.mounted.some((name) => this.announced.get(name)?.at(-1)?.state !== "mounted") ||
+      notice.unmounted.some((name) => this.announced.get(name)?.at(-1)?.state !== "unmounted")
     );
   }
 
-  recordDelivered(notice: OmpMountNotice): void {
-    for (const name of notice.mounted) this.announced.set(name, "mounted");
-    for (const name of notice.unmounted) this.announced.set(name, "unmounted");
+  recordDelivered(notice: OmpMountNotice, seq?: number): void {
+    for (const name of notice.mounted) this.record(name, "mounted", seq);
+    for (const name of notice.unmounted) this.record(name, "unmounted", seq);
   }
 
-  clear(): void {
-    this.announced.clear();
+  private record(name: string, state: OmpMountState, seq?: number): void {
+    const changes = this.announced.get(name) ?? [];
+    if (changes.at(-1)?.state === state) return;
+    if (seq === undefined) changes.length = 0;
+    changes.push({ state, seq: seq ?? 0 });
+    this.announced.set(name, changes);
+  }
+
+  rewind(retireFromSeq: number): void {
+    for (const [name, changes] of this.announced) {
+      while (changes.length && changes[changes.length - 1].seq >= retireFromSeq) changes.pop();
+      if (!changes.length) this.announced.delete(name);
+    }
   }
 }
 
@@ -85,9 +96,5 @@ export class OmpMountNoticeLedgers {
       this.byAgentId.set(agentId, ledger);
     }
     return ledger;
-  }
-
-  forget(agentId: string): void {
-    this.byAgentId.delete(agentId);
   }
 }

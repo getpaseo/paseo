@@ -71,6 +71,7 @@ import {
   type SteerResult,
   type AgentStreamEvent,
   type AgentTimelineItem,
+  type TimelineDelivery,
   type AgentMetric,
   type AgentUsage,
   type AgentRuntimeInfo,
@@ -1393,6 +1394,7 @@ export class AgentManager {
   private awaitedAgents?: AwaitedAgents;
   private readonly agentsAwaitingInitialSnapshotPersist = new Set<string>();
   private readonly sessionEventTails = new Map<string, Promise<void>>();
+  private readonly timelineDeliveries = new WeakMap<AgentTimelineItem, TimelineDelivery>();
   private readonly sessionEventQueues = new Map<string, SessionEventQueueItem[]>();
   private readonly steerEventBarriers = new Map<string, SteerEventBarrier>();
   private readonly foregroundMutationTails = new Map<string, Promise<void>>();
@@ -6816,16 +6818,6 @@ export class AgentManager {
         "Failed to publish committed rewind",
       );
     }
-    if (agent.session.onTimelineRewound) {
-      try {
-        agent.session.onTimelineRewound(await this.getTimeline(agent.id));
-      } catch (error) {
-        this.logger.warn(
-          { err: error, agentId: agent.id },
-          "Failed to refresh provider after rewind",
-        );
-      }
-    }
   }
 
   private async persistRewoundSession(agent: ActiveManagedAgent): Promise<void> {
@@ -7698,14 +7690,7 @@ export class AgentManager {
     const agentId = agent.id;
     const unsubscribe = agent.session.subscribe(
       (event) => this.enqueueSessionEvent(agentId, event),
-      (record) => {
-        const run = this.runs.getPendingRun(agentId);
-        if (run?.start.status === "pending") {
-          void run.turnStartedPromise.then(record);
-        } else {
-          record();
-        }
-      },
+      (item, delivery) => this.timelineDeliveries.set(item, delivery),
     );
     agent.unsubscribeSession = unsubscribe;
   }
@@ -8443,7 +8428,11 @@ export class AgentManager {
         continue;
       }
 
-      await this.recordAndDispatchTimelineItem(agent.id, item, event.provider, event.turnId);
+      const delivery = this.timelineDeliveries.get(item);
+      if (delivery && !delivery.shouldRecord()) continue;
+      await this.recordAndDispatchTimelineItem(agent.id, item, event.provider, event.turnId, {
+        onRecorded: delivery?.onRecorded,
+      });
       flags.shouldNotifyWaiters = true;
     }
   }
@@ -8745,7 +8734,7 @@ export class AgentManager {
       providerPromptText?: string;
       rejected?: boolean;
       notifyWaiters?: boolean;
-      onRecorded?: () => void;
+      onRecorded?: (seq: number) => void;
     },
   ): Promise<void> {
     const event: AgentStreamEvent = {
@@ -8768,7 +8757,7 @@ export class AgentManager {
       },
       {
         publish: (commit) => {
-          options?.onRecorded?.();
+          options?.onRecorded?.(commit.row.seq);
           this.publishTimelineEvent(agentId, event, commit);
           if (options?.notifyWaiters) this.notifyForegroundTurnWaiters(agentId, event);
           if (item.type === "user_message") {
@@ -8827,6 +8816,7 @@ export class AgentManager {
 
   /** Children spawned by retired tool calls leave with them, before clients learn of the retirement. */
   private publishRetirement(agentId: string, commit: TimelineRetirementCommit): void {
+    this.agents.get(agentId)?.session?.onTimelineRewound?.(commit.retirement.retireFromSeq);
     for (const subagentId of commit.retiredChildIds) {
       this.publishProviderSubagent({ type: "remove", parentAgentId: agentId, subagentId });
     }

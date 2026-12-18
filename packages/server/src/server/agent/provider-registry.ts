@@ -453,8 +453,8 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     get steerActiveTurn() {
       return inner.steerActiveTurn?.bind(inner);
     },
-    subscribe: (callback, whenAccepted) =>
-      inner.subscribe((event) => callback(mapStreamEvent(provider, event)), whenAccepted),
+    subscribe: (callback, trackDelivery) =>
+      inner.subscribe((event) => callback(mapStreamEvent(provider, event)), trackDelivery),
     async *streamHistory() {
       for await (const event of inner.streamHistory()) {
         yield mapStreamEvent(provider, event);
