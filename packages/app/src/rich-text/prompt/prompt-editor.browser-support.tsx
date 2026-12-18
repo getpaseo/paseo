@@ -49,6 +49,26 @@ export interface MountedEditor {
   render: (options: EditorOptions & { mountKey?: string }) => void;
   /** Hides or shows the editor the way a retained, inactive tab does: with `display: none`. */
   setHidden: (hidden: boolean) => void;
+  /**
+   * Freezes the screen around the editor until `shown` settles, the way a retained chat tab
+   * freezes while it is in the background: React hides the editor and runs its layout effects
+   * again when the screen shows.
+   */
+  freezeUntil: (shown: Promise<void>) => Promise<void>;
+}
+
+/** A promise the test settles when it chooses, such as content finishing loading. */
+export interface Gate {
+  settled: Promise<void>;
+  settle: () => void;
+}
+
+export function createGate(): Gate {
+  let settle = () => {};
+  const settled = new Promise<void>((resolve) => {
+    settle = resolve;
+  });
+  return { settled, settle };
 }
 
 /** Suspends its Suspense boundary until `loading` settles. */
@@ -56,6 +76,9 @@ function SuspendWhile({ loading }: { loading: Promise<void> | null }): null {
   if (loading) use(loading);
   return null;
 }
+
+/** What the screen shows while its content loads. */
+const LOADING = <div data-loading="" />;
 
 const cleanups: Array<() => void> = [];
 
@@ -82,17 +105,26 @@ export function mountEditor(
  * Mounts the editor beside content that has not loaded yet, as a screen that opens while its data
  * is on the way: React renders the editor, suspends, and finishes the screen once `loaded` settles.
  * `act()` would start that render over once the content loads, so this mount runs on React's own
- * scheduler, which finishes the render it began, as the app does.
+ * scheduler, which finishes the render it began, as the app does. It resolves once the screen
+ * shows its loading state and the engine has had time to discard what it built for the unfinished
+ * render.
  */
-export function mountEditorWhileLoading(
+export async function mountEditorWhileLoading(
   loaded: Promise<void>,
   initial: EditorOptions = {},
-): MountedEditor {
+): Promise<MountedEditor> {
   setActEnvironment(false);
   onCleanup(() => setActEnvironment(true));
   const screen = createEditorScreen(initial);
   screen.renderWhileLoading(loaded);
+  await expect.poll(screen.showsLoading).toBe(true);
+  await outlastEngineTeardown();
   return screen.mounted;
+}
+
+/** The engine discards an editor that never mounted 1 ms after building it. */
+function outlastEngineTeardown(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 20));
 }
 
 function createEditorScreen(initial: EditorOptions, containerStyle?: Partial<CSSStyleDeclaration>) {
@@ -121,7 +153,7 @@ function createEditorScreen(initial: EditorOptions, containerStyle?: Partial<CSS
   function screen() {
     const { mountKey = "editor", ...props } = current;
     return (
-      <Suspense fallback={null}>
+      <Suspense fallback={LOADING}>
         <PromptEditor
           key={mountKey}
           ref={handleRef}
@@ -175,8 +207,17 @@ function createEditorScreen(initial: EditorOptions, containerStyle?: Partial<CSS
     setHidden: (hidden) => {
       container.style.display = hidden ? "none" : "";
     },
+    freezeUntil: async (shown) => {
+      loading = shown;
+      await act(async () => root.render(screen()));
+    },
   };
-  return { mounted, render, renderWhileLoading };
+  return {
+    mounted,
+    render,
+    renderWhileLoading,
+    showsLoading: () => container.querySelector("[data-loading]") !== null,
+  };
 }
 
 /** Shows `text` as the IME's uncommitted composition, with the caret at its end. */

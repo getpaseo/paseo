@@ -135,7 +135,8 @@ export class PromptSession {
   private attributesKey: string;
   private renderedLines: number | null = null;
   private renderedWidth: number | null = null;
-  private heldForComposition: HeldWork[] = [];
+  /** Programmatic work waiting for the editor to be attached and free of an IME composition. */
+  private held: HeldWork[] = [];
   /** The last Enter key press, kept for when the engine replays it after the browser's own edit. */
   private pendingEnter: PendingEnter | null = null;
   private textCache: { doc: Node; text: string } | null = null;
@@ -182,7 +183,7 @@ export class PromptSession {
       },
     };
     this.handle = {
-      focus: () => this.view?.focus(),
+      focus: () => this.whenReady(KEEPS_TEXT, (view) => view.focus()),
       blur: () => this.view?.dom.blur(),
       isFocused: () => this.view?.hasFocus() ?? false,
       getText: () => {
@@ -194,17 +195,15 @@ export class PromptSession {
         return this.snapshot(this.view.state);
       },
       replaceText: (text, selection) =>
-        this.whenNotComposing(REPLACES_TEXT, (view) =>
-          this.replace(view, text, selection ?? endOf(text)),
-        ),
+        this.whenReady(REPLACES_TEXT, (view) => this.replace(view, text, selection ?? endOf(text))),
       setSelection: (selection) =>
-        this.whenNotComposing(KEEPS_TEXT, (view) =>
+        this.whenReady(KEEPS_TEXT, (view) =>
           this.dispatchProgrammatic(
             view,
             view.state.tr.setSelection(selectionAt(view.state.doc, selection)),
           ),
         ),
-      reset: () => this.whenNotComposing(REPLACES_TEXT, (view) => this.load(view, "")),
+      reset: () => this.whenReady(REPLACES_TEXT, (view) => this.load(view, "")),
       getOffsetRect: (offset) => {
         const view = this.view;
         if (!view) return null;
@@ -219,7 +218,10 @@ export class PromptSession {
     };
   }
 
-  /** The engine view while mounted. A detached editor reports its last text and ignores changes. */
+  /**
+   * The engine view while attached. While detached, as on a frozen screen, the session reports
+   * the caller's last snapshot and holds programmatic work until the next attach.
+   */
   private get view(): EditorView | null {
     return this.editor?.view ?? null;
   }
@@ -231,9 +233,10 @@ export class PromptSession {
     // bring back the value the editor was created with.
     editor.setEditable(this.props.editable, false);
     const { view } = editor;
+    // A screen shown again puts the caret back where the caller last saw it.
     this.dispatchProgrammatic(
       view,
-      view.state.tr.setSelection(selectionAt(view.state.doc, endOf(this.textOf(view.state.doc)))),
+      view.state.tr.setSelection(selectionAt(view.state.doc, this.reported.selection)),
     );
     editor.on("transaction", this.handleTransaction);
     const resizeObserver = new ResizeObserver(([entry]) => {
@@ -245,6 +248,7 @@ export class PromptSession {
     resizeObserver.observe(view.dom);
     this.measureLines();
     if (this.props.autoFocus) view.focus();
+    this.runHeld(view);
     return () => {
       resizeObserver.disconnect();
       editor.off("transaction", this.handleTransaction);
@@ -271,7 +275,7 @@ export class PromptSession {
     }
     if (props.resetKey !== this.appliedResetKey) {
       this.appliedResetKey = props.resetKey;
-      this.whenNotComposing(REPLACES_TEXT, (current) => this.load(current, this.props.initialText));
+      this.whenReady(REPLACES_TEXT, (current) => this.load(current, this.props.initialText));
     }
   }
 
@@ -309,28 +313,29 @@ export class PromptSession {
   private finishComposition = () => {
     const view = this.view;
     if (!view || view.composing) return;
-    const held = this.heldForComposition.splice(0);
     // The caller already holds the text of a held replacement, so the composed text it replaces
     // is never reported.
-    if (!held.some((work) => work.replacesText)) this.report(view);
-    for (const work of held) {
-      const current = this.view;
-      if (current) work.run(current);
-    }
+    if (!this.held.some((work) => work.replacesText)) this.report(view);
+    this.runHeld(view);
   };
 
-  /** Programmatic work waits for an open IME composition to end, so it cannot break it. */
-  private whenNotComposing(
-    { replacesText }: { replacesText: boolean },
-    run: (view: EditorView) => void,
-  ): void {
+  private runHeld(view: EditorView): void {
+    for (const work of this.held.splice(0)) {
+      if (this.view === view) work.run(view);
+    }
+  }
+
+  /**
+   * Programmatic work waits for a detached editor to attach, and for an open IME composition to
+   * end so it cannot break it.
+   */
+  private whenReady({ replacesText }: { replacesText: boolean }, run: (view: EditorView) => void) {
     const view = this.view;
-    if (!view) return;
-    if (!view.composing) {
+    if (view && !view.composing) {
       run(view);
       return;
     }
-    this.heldForComposition.push({ replacesText, run });
+    this.held.push({ replacesText, run });
   }
 
   private dispatchProgrammatic(view: EditorView, transaction: Transaction): void {

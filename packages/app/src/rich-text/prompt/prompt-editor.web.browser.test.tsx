@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   cleanUpMountedEditors,
   commitComposition,
+  createGate,
   composeText,
   pressEnterWhileComposing,
   focusEditor,
@@ -186,6 +187,39 @@ describe("PromptEditor IME composition on the web", () => {
   });
 });
 
+describe("PromptEditor on a screen that freezes in the background", () => {
+  it("keeps the caret where it was when the screen shows again", async () => {
+    const mounted = mountEditor({ initialText: "hello world" });
+    mounted.handle().setSelection({ start: 2, end: 5 });
+    const background = createGate();
+
+    await mounted.freezeUntil(background.settled);
+    await act(async () => background.settle());
+
+    expect(mounted.handle().getSnapshot().selection).toEqual({ start: 2, end: 5 });
+  });
+
+  it("applies text, a caret and focus asked for while frozen once the screen shows", async () => {
+    const mounted = mountEditor({ initialText: "hello" });
+    // A caller that holds on to the handle, such as a composer session restoring its caret.
+    const handle = mounted.handle();
+    const background = createGate();
+    await mounted.freezeUntil(background.settled);
+
+    handle.replaceText("hello world", { start: 5, end: 5 });
+    handle.setSelection({ start: 6, end: 11 });
+    handle.focus();
+    await act(async () => background.settle());
+
+    expect(mounted.handle().getSnapshot()).toEqual({
+      text: "hello world",
+      selection: { start: 6, end: 11 },
+    });
+    expect(mounted.handle().isFocused()).toBe(true);
+    expect(mounted.recorded.changes).toEqual([]);
+  });
+});
+
 describe("PromptEditor clipboard on the web", () => {
   it("copies the selection as plain text with its line breaks", async () => {
     const mounted = mountEditor({ initialText: "first\nsecond" });
@@ -270,15 +304,10 @@ describe("PromptEditor text edges on the web", () => {
   });
 
   it("works in a screen that opens while its content is still loading", async () => {
-    let finishLoading = () => {};
-    const loaded = new Promise<void>((resolve) => {
-      finishLoading = resolve;
-    });
+    const loading = createGate();
 
-    const mounted = mountEditorWhileLoading(loaded, { initialText: "draft" });
-    // Long enough for the engine to discard the editor it built for the unfinished screen.
-    await waitForFrames(2);
-    finishLoading();
+    const mounted = await mountEditorWhileLoading(loading.settled, { initialText: "draft" });
+    loading.settle();
     await expect.poll(() => shownText(mounted.editor())).toBe("draft");
     await focusEditor(mounted);
     await userEvent.keyboard("!");
