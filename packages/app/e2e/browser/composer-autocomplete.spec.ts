@@ -513,6 +513,29 @@ async function menuOffsetFromComposer(page: Page): Promise<number | null> {
   return menu.x - composer.x;
 }
 
+/**
+ * Fills the composer with `lines`, then a last line whose `/r` sits within 160 px of the composer's
+ * right edge, so a growing search wraps the slash. Returns the slash's window x.
+ */
+async function placeSlashNearLineEnd(page: Page, lines: string): Promise<number> {
+  const composer = await composerLocator(page).boundingBox();
+  if (!composer) throw new Error("The composer has no box");
+  let filler = "";
+  let slash: number | null = null;
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    await composerLocator(page).fill(`${lines}\nplease ${filler} /r`);
+    await expect(autocompletePopover(page).getByText("/review", { exact: true })).toBeVisible({
+      timeout: 30_000,
+    });
+    slash = await lastSlashLeft(page);
+    if (slash !== null && composer.x + composer.width - slash < 160) return slash;
+    filler += "xxxx";
+  }
+  throw new Error(
+    `The slash never reached the line end: slash at ${slash}, composer right edge at ${composer.x + composer.width}`,
+  );
+}
+
 /** Checks the content of the menu row `name` starts at the slash that opened the menu. */
 async function expectMenuAtSlash(page: Page, name: string): Promise<void> {
   await expect.poll(() => rowDistanceFromSlash(page, name)).toBeLessThanOrEqual(2);
@@ -1014,25 +1037,13 @@ test.describe("Composer autocomplete", () => {
       await expect(input).toBeEditable({ timeout: 30_000 });
       // Enough lines that the composer stops growing and scrolls, so typing never resizes it.
       const lines = Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n");
-      const composer = await composerLocator(page).boundingBox();
-      // Places the slash near the end of the last line, so the search wraps it as it grows.
-      let filler = "";
-      for (;;) {
-        await input.fill(`${lines}\nplease ${filler} /r`);
-        await expect(autocompletePopover(page).getByText("/review", { exact: true })).toBeVisible({
-          timeout: 30_000,
-        });
-        const slash = await lastSlashLeft(page);
-        if (slash !== null && composer!.x + composer!.width - slash < 160) break;
-        filler += "xxxx";
-      }
-      const slashBefore = await lastSlashLeft(page);
+      const slashBefore = await placeSlashNearLineEnd(page, lines);
 
       await page.keyboard.type(command.slice(1), { delay: 20 });
 
       await expect
         .poll(() => lastSlashLeft(page), { timeout: 10_000 })
-        .toBeLessThan(slashBefore! - 100);
+        .toBeLessThan(slashBefore - 100);
       await expectMenuAtSlash(page, `/${command}`);
     } finally {
       await agent.cleanup();

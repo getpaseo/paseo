@@ -37,7 +37,7 @@ function rectWithin(
  * paints the popover against the composer's new rect in the same frame. The point the rows line up
  * with is read again with each rect, since a resize can rewrap the text that holds it. Typing can
  * rewrap that text without resizing anything, once the composer stops growing and scrolls, so an
- * edit inside the composer reads it again too.
+ * edit inside the composer reads it again too when the rows line up with a point.
  */
 export function PopoverFrame({
   anchorRef,
@@ -72,8 +72,11 @@ export function PopoverFrame({
       resizes.observe(element);
     }
     resizes.observe(host);
+    // Without a point to line up with, an edit moves nothing that a resize does not.
     const edits = new MutationObserver(remeasure);
-    edits.observe(anchorElement, { subtree: true, childList: true, characterData: true });
+    if (measureAlignX) {
+      edits.observe(anchorElement, { subtree: true, childList: true, characterData: true });
+    }
     return () => {
       resizes.disconnect();
       edits.disconnect();
