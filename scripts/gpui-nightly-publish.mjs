@@ -66,11 +66,7 @@ export function parseGpuiNightlyAssetVersion(assetName) {
   if (!candidate) {
     return null;
   }
-  try {
-    return assertNightlyVersion(candidate);
-  } catch {
-    return null;
-  }
+  return assertNightlyVersion(candidate);
 }
 
 /** Returns strictly older GPUI experimental assets (including orphaned partials) to delete by ID. */
@@ -413,7 +409,7 @@ function parseChecksumsFile(sumsPath, requiredFileName) {
   return entries;
 }
 
-async function verifyArtifactChecksums(dir, sumsFileName, requiredAssetNames) {
+async function verifyArtifactChecksums({ dir, sumsFileName, requiredAssetNames }) {
   const required = Array.isArray(requiredAssetNames) ? requiredAssetNames : [requiredAssetNames];
   const entries = parseChecksumsFile(path.join(dir, sumsFileName), required[0]);
   for (const name of required) {
@@ -452,10 +448,11 @@ export async function verifyStagedGpuiNightlyAssets({ stagedDir, version }) {
     );
   }
 
-  const verifiedSums = await verifyArtifactChecksums(stagedDir, names.checksums, [
-    names.dmg,
-    names.tarGz,
-  ]);
+  const verifiedSums = await verifyArtifactChecksums({
+    dir: stagedDir,
+    sumsFileName: names.checksums,
+    requiredAssetNames: [names.dmg, names.tarGz],
+  });
   if (verifiedSums.size !== 2) {
     throw new Error(`Staged checksum file ${names.checksums} has unexpected entries.`);
   }
@@ -489,8 +486,16 @@ export async function stageGpuiNightlyAssets({ macosDir, linuxDir, stagedDir, ve
   const rawLinuxTar = path.join(linuxDir, RAW_LINUX_TAR);
   assertRegularFile(rawMacDmg);
   assertRegularFile(rawLinuxTar);
-  await verifyArtifactChecksums(macosDir, RAW_MACOS_SUMS, RAW_MACOS_DMG);
-  await verifyArtifactChecksums(linuxDir, RAW_LINUX_SUMS, RAW_LINUX_TAR);
+  await verifyArtifactChecksums({
+    dir: macosDir,
+    sumsFileName: RAW_MACOS_SUMS,
+    requiredAssetNames: RAW_MACOS_DMG,
+  });
+  await verifyArtifactChecksums({
+    dir: linuxDir,
+    sumsFileName: RAW_LINUX_SUMS,
+    requiredAssetNames: RAW_LINUX_TAR,
+  });
 
   rmSync(stagedDir, { recursive: true, force: true });
   mkdirSync(stagedDir, { recursive: true });
@@ -614,7 +619,7 @@ function deleteAssetById(runGh, repo, assetId, { ignoreNotFound = false } = {}) 
   return true;
 }
 
-function cleanupPartialAsset(runGh, repo, releaseId, fileName, preExistingIds) {
+function cleanupPartialAsset({ runGh, repo, releaseId, fileName, preExistingIds, warn }) {
   try {
     const current = listReleaseAssets(runGh, repo, releaseId);
     for (const asset of current) {
@@ -622,8 +627,8 @@ function cleanupPartialAsset(runGh, repo, releaseId, fileName, preExistingIds) {
         deleteAssetById(runGh, repo, asset.id, { ignoreNotFound: true });
       }
     }
-  } catch {
-    // Outer rollback also cleans up newly created assets.
+  } catch (cleanupError) {
+    warn(`::warning::Failed while cleaning up partial asset ${fileName}: ${cleanupError.message}`);
   }
 }
 
@@ -697,7 +702,14 @@ async function uploadAndVerifyTargets({
             if (result.stderr?.trim()) {
               warn(`gh release upload ${path.basename(file)} failed: ${result.stderr.trim()}`);
             }
-            cleanupPartialAsset(runGh, targetRepo, releaseId, path.basename(file), preExistingIds);
+            cleanupPartialAsset({
+              runGh,
+              repo: targetRepo,
+              releaseId,
+              fileName: path.basename(file),
+              preExistingIds,
+              warn,
+            });
           }
           return result.status;
         },
@@ -730,7 +742,7 @@ async function uploadAndVerifyTargets({
   }
 }
 
-function findStaleUploadReason(state, existingAssets, normalizedVersion, normalizedCommit) {
+function findStaleUploadReason({ state, existingAssets, normalizedVersion, normalizedCommit }) {
   const newest = state?.nightlies?.find(hasStandardNightlyPlatform);
   if (
     !newest ||
@@ -811,12 +823,12 @@ export async function publishGpuiNightly(options, deps = {}) {
   }
   const state = downloadNightlyState(runGh, repo, tag);
   const existingAssets = listReleaseAssets(runGh, repo, release.id);
-  const staleReason = findStaleUploadReason(
+  const staleReason = findStaleUploadReason({
     state,
     existingAssets,
     normalizedVersion,
     normalizedCommit,
-  );
+  });
   if (staleReason) {
     warn(`::warning::${staleReason}`);
     return { status: "skipped_stale", reason: staleReason, releaseId: release.id };
