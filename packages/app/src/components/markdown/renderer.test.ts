@@ -1804,3 +1804,77 @@ describe("strikethrough tildes", () => {
     expect(collect(tree).some((node) => node.type === "Subscript")).toBe(true);
   });
 });
+
+describe("fullwidth punctuation beside emphasis delimiters", () => {
+  const TAGS: Record<string, string> = { Strong: "strong", Emphasis: "em", Strikethrough: "del" };
+  const rendered = async (source: string) => {
+    const tree = await parseMarkdown(prepareMarkdownSource(source).render(), {
+      latexMath: false,
+    });
+    const show = (nodes: readonly ASTNode[]): string =>
+      nodes
+        .map((node) => {
+          if (node.type === "Text") return node.content ?? "";
+          if (node.type === "SoftBreak" || node.type === "LineBreak") return "\n";
+          const tag = TAGS[node.type] ?? node.type.toLowerCase();
+          return `<${tag}>${show(node.children ?? [])}</${tag}>`;
+        })
+        .join("");
+    return (tree.children ?? []).map((block) => show(block.children ?? [])).join("\n");
+  };
+
+  it.each([
+    [
+      "**Obsidian：**决定去哪找、哪些文件算更新包。",
+      "<strong>Obsidian：</strong>决定去哪找、哪些文件算更新包。",
+    ],
+    ["**「中文」**后", "<strong>「中文」</strong>后"],
+    ["*重要：*です", "<em>重要：</em>です"],
+    ["*「中文」*后", "<em>「中文」</em>后"],
+    ["**A：**后 **B：**后", "<strong>A：</strong>后 <strong>B：</strong>后"],
+  ])("closes asterisk runs that follow fullwidth punctuation: %s", async (source, expected) => {
+    expect(await rendered(source)).toBe(expected);
+  });
+
+  it.each([
+    ["说明：**重点**。", "说明：<strong>重点</strong>。"],
+    ["说明：*重点*。", "说明：<em>重点</em>。"],
+    ["「**word!**」和**普通粗体**。", "「<strong>word!</strong>」和<strong>普通粗体</strong>。"],
+    ["**Obsidian：** 决定去哪找", "<strong>Obsidian：</strong> 决定去哪找"],
+    ["说明：**「重点」**", "说明：<strong>「重点」</strong>"],
+    ["说明：**（重点）**。", "说明：<strong>（重点）</strong>。"],
+    ["x：*「y」*", "x：<em>「y」</em>"],
+  ])(
+    "keeps asterisk runs next to fullwidth punctuation on either side: %s",
+    async (source, expected) => {
+      expect(await rendered(source)).toBe(expected);
+    },
+  );
+
+  it("closes an earlier asterisk run with a fullwidth colon when no other closer exists", async () => {
+    expect(await rendered("**标题\n：**正文**后面")).toBe("<strong>标题\n：</strong>正文**后面");
+  });
+
+  it("keeps underscore intraword rules and emphasis intact", async () => {
+    expect(await rendered("_italic_ and __bold__ and snake_case_name")).toBe(
+      "<em>italic</em> and <strong>bold</strong> and snake_case_name",
+    );
+    expect(await rendered("说明：__重点__。")).toBe("说明：<strong>重点</strong>。");
+    expect(await rendered("__Obsidian：__决定")).toBe("__Obsidian：__决定");
+  });
+
+  it("keeps GFM strikethrough working beside fullwidth punctuation", async () => {
+    expect(await rendered("~~deleted~~")).toBe("<del>deleted</del>");
+    expect(await rendered("说明：~~重点~~。")).toBe("说明：<del>重点</del>。");
+    expect(await rendered("~~「中文」~~。")).toBe("<del>「中文」</del>。");
+  });
+
+  it("keeps ordinary Markdown emphasis and intraword asterisks unchanged", async () => {
+    expect(await rendered("This is *emphasis* and **bold** text.")).toBe(
+      "This is <em>emphasis</em> and <strong>bold</strong> text.",
+    );
+    expect(await rendered("foo*bar*baz and 2*3*4")).toBe("foo<em>bar</em>baz and 2<em>3</em>4");
+    for (const source of ["`**x**`", "`*y*`", "```md\n**z**\n```"])
+      expect(await rendered(source)).not.toMatch(/<(strong|em)>/);
+  });
+});
