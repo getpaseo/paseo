@@ -1,3 +1,4 @@
+import type { WorkspaceLabelProjection } from "@/workspace-labels";
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { SIDEBAR_UNLABELLED_LABEL_KEY, type SidebarLabelFilter } from "@/stores/sidebar-view-store";
@@ -26,12 +27,12 @@ export function filterWorkspacesByLabels(
 
 export function resolveActiveLabelFilter(input: {
   filter: SidebarLabelFilter;
-  catalogLabelNames: readonly string[];
+  projection: WorkspaceLabelProjection;
   workspaces: Iterable<SidebarWorkspaceEntry>;
 }): SidebarLabelFilter {
-  const { filter, catalogLabelNames, workspaces } = input;
+  const { filter, projection, workspaces } = input;
   if (filter.labels.length === 0) return filter;
-  const known = new Set(catalogLabelNames.map(workspaceLabelKey));
+  const known = new Set(projection.labels.map((label) => workspaceLabelKey(label.name)));
   for (const workspace of workspaces) {
     for (const name of workspace.labels ?? []) known.add(workspaceLabelKey(name));
   }

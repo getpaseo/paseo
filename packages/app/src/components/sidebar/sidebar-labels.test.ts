@@ -1,3 +1,4 @@
+import { projectWorkspaceLabels } from "@/workspace-labels";
 import { describe, expect, test } from "vitest";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import {
@@ -5,6 +6,17 @@ import {
   SIDEBAR_UNLABELLED_LABEL_KEY,
 } from "@/stores/sidebar-view-store";
 import { filterWorkspacesByLabels, resolveActiveLabelFilter } from "./sidebar-labels";
+
+function catalog(...names: string[]) {
+  return projectWorkspaceLabels({
+    host: {
+      serverId: "host",
+      status: "online",
+      error: null,
+      labels: names.map((name) => ({ name, color: "red" as const })),
+    },
+  });
+}
 
 function workspace(
   workspaceId: string,
@@ -65,6 +77,22 @@ describe("sidebar label filtering", () => {
     expect(filtered(["backend", SIDEBAR_UNLABELLED_LABEL_KEY])).toEqual(["one", "two", "three"]);
   });
 
+  test("an offline replica alone cannot keep hiding the remaining workspaces", () => {
+    const projection = projectWorkspaceLabels({
+      removed: {
+        serverId: "removed",
+        status: "offline",
+        error: null,
+        labels: [{ name: "X", color: "red" }],
+      },
+    });
+    const filter = { labels: ["x"] };
+    const remaining = [workspace("remaining", [])];
+    const resolved = resolveActiveLabelFilter({ filter, projection, workspaces: remaining });
+    expect(filterWorkspacesByLabels({ workspaces: remaining, ...resolved })).toEqual(remaining);
+    expect(filter.labels).toEqual(["x"]);
+  });
+
   test("keeps a label only a host still connecting defines and applies it once that host loads", () => {
     const filter = { labels: ["x", "y"] };
     const hostB = [workspace("b-shared", ["Y"]), workspace("b-plain", [])];
@@ -72,7 +100,7 @@ describe("sidebar label filtering", () => {
 
     const firstHost = resolveActiveLabelFilter({
       filter,
-      catalogLabelNames: ["Y"],
+      projection: catalog("Y"),
       workspaces: hostB,
     });
     expect(firstHost).toEqual({ labels: ["y"] });
@@ -80,7 +108,7 @@ describe("sidebar label filtering", () => {
 
     const bothHosts = resolveActiveLabelFilter({
       filter,
-      catalogLabelNames: ["Y", "X"],
+      projection: catalog("Y", "X"),
       workspaces: [...hostB, ...hostA],
     });
     expect(bothHosts).toEqual({ labels: ["x", "y"] });
@@ -94,7 +122,7 @@ describe("sidebar label filtering", () => {
   test("goes inert instead of matching nothing when nothing in view knows a saved label", () => {
     const resolved = resolveActiveLabelFilter({
       filter: { labels: ["gone"] },
-      catalogLabelNames: ["Backend", "Urgent"],
+      projection: catalog("Backend", "Urgent"),
       workspaces,
     });
     expect(hasActiveSidebarLabelFilter(resolved)).toBe(false);
@@ -104,7 +132,7 @@ describe("sidebar label filtering", () => {
     expect(
       resolveActiveLabelFilter({
         filter: { labels: ["gone"] },
-        catalogLabelNames: [],
+        projection: catalog(),
         workspaces: [],
       }),
     ).toEqual({ labels: [] });
@@ -114,7 +142,7 @@ describe("sidebar label filtering", () => {
     expect(
       resolveActiveLabelFilter({
         filter: { labels: ["urgent"] },
-        catalogLabelNames: [],
+        projection: catalog(),
         workspaces,
       }),
     ).toEqual({ labels: ["urgent"] });
@@ -124,7 +152,7 @@ describe("sidebar label filtering", () => {
     expect(
       resolveActiveLabelFilter({
         filter: { labels: [SIDEBAR_UNLABELLED_LABEL_KEY, "empty", "gone"] },
-        catalogLabelNames: ["Empty"],
+        projection: catalog("Empty"),
         workspaces: [],
       }),
     ).toEqual({ labels: [SIDEBAR_UNLABELLED_LABEL_KEY, "empty"] });

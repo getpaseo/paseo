@@ -446,7 +446,7 @@ function useSidebarFilteredData(options: {
   const labelFilter = useSidebarViewStore((state) => state.labelFilter);
   const projectFilters = useSidebarViewStore((state) => state.projectFilters);
   const hostFilters = useSidebarViewStore((state) => state.hostFilters);
-  const { hosts: labelHosts } = useWorkspaceLabelProjection();
+  const labelProjection = useWorkspaceLabelProjection();
 
   const collapsedProjectKeys = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedProjectKeys,
@@ -460,10 +460,6 @@ function useSidebarFilteredData(options: {
   );
   const pinnedWorkspaceOrder = useSidebarOrderStore((state) => state.pinnedWorkspaceOrder);
 
-  const availableLabelNames = useMemo(
-    () => labelHosts.flatMap((host) => host.labels.map((label) => label.name)),
-    [labelHosts],
-  );
   const hasActiveHostFilter = hostFilters.length > 0;
   const resolvedProjectFilters = useMemo(
     () =>
@@ -490,10 +486,10 @@ function useSidebarFilteredData(options: {
     () =>
       resolveActiveLabelFilter({
         filter: labelFilter,
-        catalogLabelNames: availableLabelNames,
+        projection: labelProjection,
         workspaces: workspaceEntriesByKey.values(),
       }),
-    [labelFilter, availableLabelNames, workspaceEntriesByKey],
+    [labelFilter, labelProjection, workspaceEntriesByKey],
   );
   const hasActiveLabelFilter = hasActiveSidebarLabelFilter(resolvedLabelFilter);
   const filteredWorkspaceEntriesByKey = useMemo(() => {
