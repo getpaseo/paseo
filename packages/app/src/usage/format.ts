@@ -34,22 +34,23 @@ function getNumberFormatter(
   return created;
 }
 
+// Keyed by the current time zone too: a formatter keeps the zone it was created in, and the
+// process zone can change (TZ in Node, the OS setting on a device).
 function getDateTimeFormatter(
-  cache: LocaleCache<Intl.DateTimeFormat>,
+  cache: Map<string, Intl.DateTimeFormat>,
   locale: string | undefined,
   options: Intl.DateTimeFormatOptions,
 ): Intl.DateTimeFormat {
-  if (locale === undefined) {
-    return (cache.defaultValue ??= new Intl.DateTimeFormat(undefined, options));
-  }
-  const existing = cache.byLocale.get(locale);
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const key = `${locale ?? ""}|${timeZone}`;
+  const existing = cache.get(key);
   if (existing !== undefined) return existing;
-  const created = new Intl.DateTimeFormat(locale, options);
-  if (cache.byLocale.size >= MAX_FORMATTER_CACHE_SIZE) {
-    const oldest = cache.byLocale.keys().next().value;
-    if (oldest !== undefined) cache.byLocale.delete(oldest);
+  const created = new Intl.DateTimeFormat(locale, { ...options, timeZone });
+  if (cache.size >= MAX_FORMATTER_CACHE_SIZE) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
   }
-  cache.byLocale.set(locale, created);
+  cache.set(key, created);
   return created;
 }
 
@@ -120,8 +121,8 @@ const shortUsdIntFormatterCache = createLocaleCache<Intl.NumberFormat>();
 const shortUsdFracFormatterCache = createLocaleCache<Intl.NumberFormat>();
 const shortIntFormatterCache = createLocaleCache<Intl.NumberFormat>();
 const shortFracFormatterCache = createLocaleCache<Intl.NumberFormat>();
-const weekdayFormatterCache = createLocaleCache<Intl.DateTimeFormat>();
-const weekdayDateFormatterCache = createLocaleCache<Intl.DateTimeFormat>();
+const weekdayFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const weekdayDateFormatterCache = new Map<string, Intl.DateTimeFormat>();
 
 const providerUsageLabels = {
   session: { label: "Session", key: "providerUsage.labels.session" },
