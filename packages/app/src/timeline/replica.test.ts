@@ -1335,8 +1335,11 @@ describe("the turn footer changes together with its messages", () => {
     owner.dispose();
   });
 
-  it("keeps caught-up reasoning settled when a permission request precedes the agent snapshot", async () => {
+  it("keeps caught-up reasoning settled when a permission request precedes the agent snapshot", async ({
+    onTestFinished,
+  }) => {
     const owner = createChat(null);
+    onTestFinished(() => owner.dispose());
     agentIsRunning();
     await connectAndCatchUp(owner);
     const request = {
@@ -1368,7 +1371,6 @@ describe("the turn footer changes together with its messages", () => {
       { kind: "thought", status: "ready", text: "Thinking" },
     ]);
     expect(footer()).toBe("running");
-    owner.dispose();
   });
 
   it("messages before snapshot: running stays until the idle snapshot, then completes", async () => {
