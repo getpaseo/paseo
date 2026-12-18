@@ -461,10 +461,42 @@ test("stageGpuiNightlyAssets verifies original sums, drops the macOS zip, rename
         }),
       /regular file/i,
     );
+    await assert.rejects(
+      () =>
+        stageGpuiNightlyAssets({
+          macosDir: path.join(symlinked.macosDir, "Paseo-GPUI-experimental-macos-arm64.dmg"),
+          linuxDir: symlinked.linuxDir,
+          stagedDir: symlinked.stagedDir,
+          version: VERSION,
+        }),
+      (error) => error?.code === "ENOTDIR",
+    );
   } finally {
     symlinked.cleanup();
   }
 });
+
+function buildMockAssetDigest(content, omitDigest) {
+  if (omitDigest || !content) {
+    return null;
+  }
+  return `sha256:${sha256Hex(Buffer.from(content))}`;
+}
+
+function makePaginatedCoreAssets(count) {
+  return Array.from({ length: count }, (_, index) => {
+    const day = String((index % 28) + 1).padStart(2, "0");
+    let name = `Paseo-0.21.6-nightly.202612${day}.1-asset-${index}.bin`;
+    if (index === 0) {
+      name = "nightly.json";
+    }
+    return {
+      id: index + 1,
+      name,
+      content: "core",
+    };
+  });
+}
 
 function createReleaseHarness({
   initialAssets = [],
@@ -479,7 +511,7 @@ function createReleaseHarness({
   const assets = initialAssets.map((asset) => ({
     state: "uploaded",
     size: asset.content?.length ?? 10,
-    digest: omitDigest || !asset.content ? null : `sha256:${sha256Hex(Buffer.from(asset.content))}`,
+    digest: buildMockAssetDigest(asset.content, omitDigest),
     ...asset,
   }));
   let nextId = 5000;
@@ -544,15 +576,19 @@ function createReleaseHarness({
     if (assets.some((a) => a.name === name)) {
       return { status: 1, stdout: "", stderr: "already exists (HTTP 422)" };
     }
-    const bytes =
-      corruptUploadedName === name ? Buffer.from("corrupted-remote") : readFileSync(filePath);
+    let bytes;
+    if (corruptUploadedName === name) {
+      bytes = Buffer.from("corrupted-remote");
+    } else {
+      bytes = readFileSync(filePath);
+    }
     const id = ++nextId;
     assets.push({
       id,
       name,
       size: bytes.length,
       state: "uploaded",
-      digest: omitDigest ? null : `sha256:${sha256Hex(bytes)}`,
+      digest: buildMockAssetDigest(bytes, omitDigest),
       content: bytes,
     });
     actions.push(`upload:${id}:${name}`);
@@ -588,14 +624,7 @@ function createReleaseHarness({
 }
 
 test("publishGpuiNightly paginates >100 assets, uploads sums last without --clobber, verifies hashes, and prunes only older GPUI assets", async () => {
-  const coreAssets = Array.from({ length: 175 }, (_, index) => ({
-    id: index + 1,
-    name:
-      index === 0
-        ? "nightly.json"
-        : `Paseo-0.21.6-nightly.202612${String((index % 28) + 1).padStart(2, "0")}.1-asset-${index}.bin`,
-    content: "core",
-  }));
+  const coreAssets = makePaginatedCoreAssets(175);
   const olderGpui = [
     {
       id: 401,

@@ -220,11 +220,11 @@ function validateUpstreamAttemptJobs(jobs, run) {
   const runStartedMs = Date.parse(run.run_started_at ?? "");
   const planStartedMs = Date.parse(planJob.started_at ?? "");
   const publishCompletedMs = Date.parse(publishJob.completed_at ?? "");
-  if (
-    !Number.isFinite(runStartedMs) ||
-    !Number.isFinite(planStartedMs) ||
-    !Number.isFinite(publishCompletedMs)
-  ) {
+  const hasCompleteTimestamps =
+    Number.isFinite(runStartedMs) &&
+    Number.isFinite(planStartedMs) &&
+    Number.isFinite(publishCompletedMs);
+  if (!hasCompleteTimestamps) {
     return { reason: "Upstream attempt timestamps are incomplete." };
   }
   return {
@@ -256,11 +256,11 @@ function validateEligibleNightlyEntry(state, headSha, attemptWindow) {
   }
 
   const newestCreatedMs = Date.parse(newest.createdAt ?? "");
-  if (
-    !Number.isFinite(newestCreatedMs) ||
-    newestCreatedMs < attemptWindow.startMs ||
-    newestCreatedMs > attemptWindow.endMs
-  ) {
+  const isCreatedWithinAttempt =
+    Number.isFinite(newestCreatedMs) &&
+    newestCreatedMs >= attemptWindow.startMs &&
+    newestCreatedMs <= attemptWindow.endMs;
+  if (!isCreatedWithinAttempt) {
     return {
       reason: `Newest Nightly ${newest.version} (${newest.createdAt}) was not created within this run attempt.`,
     };
@@ -363,8 +363,11 @@ function assertRegularFile(filePath) {
   let stats;
   try {
     stats = lstatSync(filePath);
-  } catch {
-    throw new Error(`Missing required regular file: ${filePath}`);
+  } catch (error) {
+    if (error && error.code === "ENOENT") {
+      throw new Error(`Missing required regular file: ${filePath}`, { cause: error });
+    }
+    throw error;
   }
   if (stats.isSymbolicLink() || !stats.isFile()) {
     throw new Error(`Expected regular file (not symlink or directory): ${filePath}`);
@@ -619,17 +622,37 @@ function deleteAssetById(runGh, repo, assetId, { ignoreNotFound = false } = {}) 
   return true;
 }
 
-function cleanupPartialAsset({ runGh, repo, releaseId, fileName, preExistingIds, warn }) {
+function cleanupCreatedAssets({
+  runGh,
+  repo,
+  releaseId,
+  targetNameSet,
+  preExistingIds,
+  warn,
+  failureContext,
+}) {
   try {
-    const current = listReleaseAssets(runGh, repo, releaseId);
-    for (const asset of current) {
-      if (asset.name === fileName && !preExistingIds.has(asset.id)) {
+    const currentAssets = listReleaseAssets(runGh, repo, releaseId);
+    for (const asset of currentAssets) {
+      if (targetNameSet.has(asset?.name) && !preExistingIds.has(asset.id)) {
         deleteAssetById(runGh, repo, asset.id, { ignoreNotFound: true });
       }
     }
   } catch (cleanupError) {
-    warn(`::warning::Failed while cleaning up partial asset ${fileName}: ${cleanupError.message}`);
+    warn(`::warning::${failureContext}: ${cleanupError.message}`);
   }
+}
+
+function cleanupPartialAsset({ runGh, repo, releaseId, fileName, preExistingIds, warn }) {
+  cleanupCreatedAssets({
+    runGh,
+    repo,
+    releaseId,
+    targetNameSet: new Set([fileName]),
+    preExistingIds,
+    warn,
+    failureContext: `Failed while cleaning up partial asset ${fileName}`,
+  });
 }
 
 function collectPreExistingTargetAssets(existingAssets, targetNameSet) {
@@ -649,18 +672,15 @@ function collectPreExistingTargetAssets(existingAssets, targetNameSet) {
 }
 
 function rollbackCreatedAssets({ runGh, repo, releaseId, targetNameSet, preExistingIds, warn }) {
-  try {
-    const currentAssets = listReleaseAssets(runGh, repo, releaseId);
-    for (const asset of currentAssets) {
-      if (targetNameSet.has(asset?.name) && !preExistingIds.has(asset.id)) {
-        deleteAssetById(runGh, repo, asset.id, { ignoreNotFound: true });
-      }
-    }
-  } catch (rollbackError) {
-    warn(
-      `::warning::Failed while rolling back newly created GPUI assets: ${rollbackError.message}`,
-    );
-  }
+  cleanupCreatedAssets({
+    runGh,
+    repo,
+    releaseId,
+    targetNameSet,
+    preExistingIds,
+    warn,
+    failureContext: "Failed while rolling back newly created GPUI assets",
+  });
 }
 
 async function uploadAndVerifyTargets({
