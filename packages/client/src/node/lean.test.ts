@@ -52,6 +52,53 @@ function handleDirectServerConnection(ws: WebSocket): void {
   });
 }
 
+function handleMalformedThenHostsConnection(ws: WebSocket): void {
+  ws.on("message", (raw) => {
+    const parsed = JSON.parse(raw.toString("utf8")) as {
+      type: string;
+      message?: { type: string; requestId?: string };
+    };
+    if (parsed.type === "hello") {
+      ws.send(
+        JSON.stringify({
+          type: "session",
+          message: {
+            type: "status",
+            payload: {
+              status: "server_info",
+              serverId: "srv_lean_test",
+              hostname: "lean-host",
+              version: "0.18.1",
+              features: { ownedSubscriptions: true, connectedHosts: true },
+            },
+          },
+        }),
+      );
+      return;
+    }
+    if (parsed.type === "session" && parsed.message?.type === "hosts.list.request") {
+      // No payload at all: rejected by outbound validation.
+      ws.send(JSON.stringify({ type: "session", message: { type: "agent_update" } }));
+      // Payload is a record but has no agent: passes lean validation, crashes event mapping.
+      ws.send(
+        JSON.stringify({
+          type: "session",
+          message: { type: "agent_update", payload: { kind: "upsert" } },
+        }),
+      );
+      ws.send(
+        JSON.stringify({
+          type: "session",
+          message: {
+            type: "hosts.list.response",
+            payload: { requestId: parsed.message.requestId, directory: { hosts: [] } },
+          },
+        }),
+      );
+    }
+  });
+}
+
 function createRelayWireTransport(ws: WebSocket): Transport {
   const transport: Transport = {
     send: (data) => {
@@ -206,6 +253,38 @@ describe("leanProtocolCodec", () => {
       false,
     );
     expect(leanProtocolCodec.validateOutbound({ type: "unknown" }).success).toBe(false);
+  });
+
+  it("rejects session messages whose payload is missing or not a record, without rejecting payload-less valid types", () => {
+    const missingOrMalformedPayloadFrames: unknown[] = [
+      { type: "session", message: { type: "agent_update" } },
+      { type: "session", message: { type: "agent_update", payload: null } },
+      { type: "session", message: { type: "agent_update", payload: "upsert" } },
+      { type: "session", message: { type: "agent_update", payload: [] } },
+      { type: "session", message: { type: "agent_update", payload: 42 } },
+    ];
+    for (const frame of missingOrMalformedPayloadFrames) {
+      expect(leanProtocolCodec.validateOutbound(frame)).toEqual({
+        success: false,
+        error: { message: "Invalid session outbound message payload" },
+      });
+    }
+
+    // Payload is prefault-seeded by protocol defaults, so a payload-less frame stays valid.
+    expect(
+      leanProtocolCodec.validateOutbound({
+        type: "session",
+        message: { type: "pull_request_timeline_response" },
+      }).success,
+    ).toBe(true);
+
+    // The one session outbound type whose schema has no payload field at all.
+    expect(
+      leanProtocolCodec.validateOutbound({
+        type: "session",
+        message: { type: "browser.automation.execute.request", requestId: "req_1" },
+      }).success,
+    ).toBe(true);
   });
 
   it("applies protocol schema defaults matching strictProtocolCodec on outbound responses", () => {
@@ -632,6 +711,41 @@ describe("createLeanHostClient", () => {
       expect(client.getLastServerInfoMessage()?.serverId).toBe("srv_relay_lean");
       expect(dialedUrls[0]).toContain(`serverId=${routeId}`);
       expect(loggedLines.join("\n")).not.toContain(routeId);
+    } finally {
+      await client.close();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
+  });
+
+  it("discards malformed agent_update frames and still serves the next valid frame", async () => {
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((resolve) => wss.once("listening", () => resolve()));
+    const address = wss.address();
+    if (!address || typeof address === "string") throw new Error("Expected TCP address");
+    wss.on("connection", handleMalformedThenHostsConnection);
+
+    const warnLines: string[] = [];
+    const logger = {
+      debug: () => {},
+      info: () => {},
+      warn: (obj: object, msg?: string) => warnLines.push(`${JSON.stringify(obj)} ${msg ?? ""}`),
+      error: () => {},
+      child: () => logger,
+    };
+    const client = createLeanHostClient(`127.0.0.1:${address.port}`, {
+      clientId: "cid_lean_malformed_test",
+      clientType: "cli",
+      reconnect: { enabled: false },
+      logger: logger as unknown as Parameters<typeof createLeanHostClient>[1]["logger"],
+    });
+    try {
+      await client.connect();
+      const hosts = await client.listHosts();
+      expect(hosts.hosts).toEqual([]);
+      expect(client.getLastServerInfoMessage()?.serverId).toBe("srv_lean_test");
+      const warnings = warnLines.join("\n");
+      expect(warnings).toContain("Message validation failed");
+      expect(warnings).toContain("Discarding session message");
     } finally {
       await client.close();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
