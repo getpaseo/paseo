@@ -149,7 +149,6 @@ describe("agent lifecycle commands", () => {
     );
 
     expect(result).toEqual({
-      agent: manager.liveAgents.get("agent-1"),
       cancelled: true,
     });
     expect(manager.cancelledAgentIds).toEqual(["agent-1"]);
@@ -165,7 +164,6 @@ describe("agent lifecycle commands", () => {
     await expect(
       cancelAgentRunCommand({ agentManager: manager, agentStorage: storage, logger }, "agent-1"),
     ).resolves.toEqual({
-      agent: manager.liveAgents.get("agent-1"),
       cancelled: false,
     });
   });
@@ -177,16 +175,16 @@ describe("agent lifecycle commands", () => {
       const manager = new FakeLifecycleAgentManager(storage);
       const record = { ...storedAgent("agent-1"), lastStatus };
       storage.records.set("agent-1", record);
+      const beforeStop = structuredClone(record);
 
       await expect(
         cancelAgentRunCommand({ agentManager: manager, agentStorage: storage, logger }, "agent-1"),
       ).resolves.toEqual({
-        agent: { id: "agent-1", cwd: record.cwd, lifecycle: lastStatus },
         cancelled: false,
       });
       expect(manager.cancelledAgentIds).toEqual([]);
       expect(storage.upserts).toEqual([]);
-      expect(storage.records.get("agent-1")).toEqual(record);
+      expect(storage.records.get("agent-1")).toEqual(beforeStop);
     },
   );
 
