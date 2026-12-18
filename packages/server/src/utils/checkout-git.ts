@@ -82,7 +82,7 @@ import {
   readGitStatusPorcelainV2,
   readGitWorktreeDirtyState,
 } from "./git-status-v2.js";
-import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
+import { runGitCommand, runGitWithLiteralPaths, type RunGitCommand } from "./run-git-command.js";
 import { readGitFileContents, readGitFileContentAtRef } from "./git-file-contents.js";
 import {
   isPaseoOwnedWorktreeCwd,
@@ -104,8 +104,6 @@ const READ_ONLY_GIT_ENV = {
   GIT_OPTIONAL_LOCKS: "0",
   LC_ALL: "C",
 } as const;
-// Inherited literal mode would treat the :(literal) prefix as part of the filename.
-const LITERAL_PATHSPEC_ENV = { ...READ_ONLY_GIT_ENV, GIT_LITERAL_PATHSPECS: undefined };
 
 /**
  * Why a git mutation is forcing a workspace snapshot refresh. Shared between the
@@ -799,19 +797,18 @@ async function getTrackedDiffTextForPath(input: {
   ignoreWhitespace: boolean;
 }): Promise<{ path: string; text: string; truncated: boolean }> {
   const paths = input.oldPath ? [input.oldPath, input.path] : [input.path];
-  const result = await runGitCommand(
+  const result = await runGitWithLiteralPaths(
     buildGitDiffArgs({
       ignoreWhitespace: input.ignoreWhitespace,
       extra: [
         ...(input.oldPath ? ["--diff-filter=RC"] : []),
         ...getCheckoutDiffRefArgs(input.refsForDiff),
-        "--",
-        ...paths.map((path) => `:(literal)${path}`),
       ],
     }),
+    paths,
     {
       cwd: input.cwd,
-      envOverlay: { ...LITERAL_PATHSPEC_ENV, ...input.refsForDiff.indexEnv },
+      envOverlay: { ...READ_ONLY_GIT_ENV, ...input.refsForDiff.indexEnv },
       maxOutputBytes: PER_FILE_DIFF_MAX_BYTES,
     },
   );
@@ -845,18 +842,15 @@ async function getTrackedDiffTexts(input: {
   if (input.paths.length === 0) return [];
   if (input.paths.length === 1)
     return [await getTrackedDiffTextForPath({ ...input, path: input.paths[0] })];
-  const result = await runGitCommand(
+  const result = await runGitWithLiteralPaths(
     buildGitDiffArgs({
       ignoreWhitespace: input.ignoreWhitespace,
-      extra: [
-        ...getCheckoutDiffRefArgs(input.refsForDiff),
-        "--",
-        ...input.paths.map((path) => `:(literal)${path}`),
-      ],
+      extra: getCheckoutDiffRefArgs(input.refsForDiff),
     }),
+    input.paths,
     {
       cwd: input.cwd,
-      envOverlay: { ...LITERAL_PATHSPEC_ENV, ...input.refsForDiff.indexEnv },
+      envOverlay: { ...READ_ONLY_GIT_ENV, ...input.refsForDiff.indexEnv },
       maxOutputBytes: 8 * PER_FILE_DIFF_MAX_BYTES,
     },
   );
@@ -3670,20 +3664,12 @@ export async function getCommitFileDiff({
   const renames = await getCommitRenames(worktreeRoot, sha);
   const oldPath = renames.get(path);
   const paths = oldPath === undefined ? [path] : [oldPath, path];
-  const { stdout } = await runGitCommand(
-    [
-      "show",
-      sha,
-      "--format=",
-      "--diff-merges=first-parent",
-      "-M",
-      ...GIT_PATCH_FORMAT_ARGS,
-      "--",
-      ...paths.map((filePath) => `:(literal)${filePath}`),
-    ],
+  const { stdout } = await runGitWithLiteralPaths(
+    ["show", sha, "--format=", "--diff-merges=first-parent", "-M", ...GIT_PATCH_FORMAT_ARGS],
+    paths,
     {
       cwd: worktreeRoot,
-      envOverlay: LITERAL_PATHSPEC_ENV,
+      envOverlay: READ_ONLY_GIT_ENV,
     },
   );
 
@@ -4739,16 +4725,10 @@ export async function prepareAllChangesIndex(cwd: string, baseRef: string) {
   if (paths.length === 0) return null;
   let entries = "";
   for (let start = 0; start < paths.length; start += TRACKED_DIFF_BATCH_SIZE) {
-    const result = await runGitCommand(
-      [
-        "ls-tree",
-        "-r",
-        "-z",
-        baseRef,
-        "--",
-        ...paths.slice(start, start + TRACKED_DIFF_BATCH_SIZE).map((path) => `:(literal)${path}`),
-      ],
-      { cwd, envOverlay: LITERAL_PATHSPEC_ENV },
+    const result = await runGitWithLiteralPaths(
+      ["ls-tree", "-r", "-z", baseRef],
+      paths.slice(start, start + TRACKED_DIFF_BATCH_SIZE),
+      { cwd, envOverlay: READ_ONLY_GIT_ENV },
     );
     entries += result.stdout;
   }

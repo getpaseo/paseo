@@ -52,6 +52,7 @@ test("inherited literal pathspecs preserve checkout, streamed and commit patches
     });
     if (streamed.phase !== "ready") throw new Error(`Unexpected diff phase: ${streamed.phase}`);
     expect(streamed.files.find((file) => file.path === name)).toMatchObject(edit);
+    expect(git("diff", "--cached", "--name-status")).toBe(`D\t${name}`);
 
     git("add", ".");
     git("-c", "commit.gpgsign=false", "commit", "-m", "edit");
