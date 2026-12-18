@@ -70,6 +70,13 @@ const INITIAL_STATE: ScriptOperationsState = {
   pendingTerminalIds: new Set(),
 };
 
+/**
+ * How long a restart stays pending while waiting for the daemon to report the script stopped.
+ * After this window the pending restart expires: a later stopped report must not resurrect an
+ * auto-start the user no longer asked for.
+ */
+export const PENDING_RESTART_TTL_MS = 10_000;
+
 function withMember(set: ReadonlySet<string>, member: string): ReadonlySet<string> {
   return set.has(member) ? set : new Set(set).add(member);
 }
@@ -114,6 +121,8 @@ export function createScriptOperations(
   let isDisposed = false;
   let startsInFlight = 0;
   let stopsInFlight = 0;
+  // Script name to the epoch ms when its pending restart stops being honored.
+  const restartExpiries = new Map<string, number>();
 
   function update(patch: Partial<ScriptOperationsState>): void {
     state = { ...state, ...patch };
@@ -168,6 +177,7 @@ export function createScriptOperations(
         terminalId: script.terminalId ?? null,
       });
     } catch (error) {
+      restartExpiries.delete(script.scriptName);
       update({ restarting: withoutMember(state.restarting, script.scriptName) });
       host.scripts.notifyFailure(toErrorMessage(error));
     } finally {
@@ -229,10 +239,23 @@ export function createScriptOperations(
   }
 
   function startRestartsThatStopped(scripts: readonly WorkspaceScript[]): void {
+    const now = Date.now();
+    let restarting = state.restarting;
+    for (const scriptName of restarting) {
+      const expiresAt = restartExpiries.get(scriptName);
+      if (expiresAt !== undefined && expiresAt <= now) {
+        restartExpiries.delete(scriptName);
+        restarting = withoutMember(restarting, scriptName);
+      }
+    }
+    if (restarting !== state.restarting) {
+      update({ restarting });
+    }
     for (const script of scripts) {
-      if (!state.restarting.has(script.scriptName) || script.lifecycle === "running") {
+      if (!restarting.has(script.scriptName) || script.lifecycle === "running") {
         continue;
       }
+      restartExpiries.delete(script.scriptName);
       update({ restarting: withoutMember(state.restarting, script.scriptName) });
       void runStart(script.scriptName);
     }
@@ -260,6 +283,7 @@ export function createScriptOperations(
       if (isDisposed) {
         return;
       }
+      restartExpiries.set(script.scriptName, Date.now() + PENDING_RESTART_TTL_MS);
       update({ restarting: withMember(state.restarting, script.scriptName) });
       void runStop(script);
     },
@@ -299,6 +323,7 @@ export function createScriptOperations(
     dispose() {
       isDisposed = true;
       observer.clear();
+      restartExpiries.clear();
       if (state.restarting.size > 0) {
         update({ restarting: new Set() });
       }

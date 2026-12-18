@@ -92,6 +92,19 @@ export function createWorkspaceScriptsService(deps: {
     assertAutomationAllowed,
   } = deps;
 
+  // One in-flight launch per (workspaceId, scriptName). The claim is taken
+  // synchronously at launchProcess entry, before any await, so a concurrent
+  // launch cannot race past the runtime check inside the spawner and create a
+  // second terminal whose terminalId then overwrites the first in the store.
+  // The map value settles when the launch finishes (success or failure) so a
+  // stop that arrives mid-launch can wait for the registration and then kill
+  // the terminal instead of leaving an orphan the store cannot reach.
+  const launchingScripts = new Map<string, Promise<void>>();
+
+  function launchKey(workspaceId: string, scriptName: string): string {
+    return `${workspaceId}\0${scriptName}`;
+  }
+
   function resolveCurrentBranch(workspace: PersistedWorkspaceRecord): string | null {
     const snapshot = workspaceRuntimeStore.get(workspace.cwd);
     return snapshot?.git.currentBranch ?? workspace.branch ?? null;
@@ -157,27 +170,41 @@ export function createWorkspaceScriptsService(deps: {
   }
 
   async function launchProcess(input: { workspaceId: string; scriptName: string }) {
-    const available = requireAvailable();
-    const globalServicePorts = await getGlobalServicePorts();
-    const workspace = await getWorkspace(input.workspaceId);
-    await assertAutomationAllowed(workspace.workspaceId);
-    const result = await spawnWorkspaceScript({
-      repoRoot: workspace.cwd,
-      workspaceId: workspace.workspaceId,
-      branchName: resolveCurrentBranch(workspace),
-      scriptName: input.scriptName,
-      daemonListenHost: getDaemonTcpHost?.() ?? null,
-      runtimeStore: available.runtimeStore,
-      terminalManager: available.terminalManager,
-      tunnelManager,
-      projectConfigStore,
-      globalServicePorts,
-      logger,
-      onLifecycleChanged: () => {
-        void emitStatusUpdate(workspace.workspaceId, workspace.cwd);
-      },
+    const key = launchKey(input.workspaceId, input.scriptName);
+    if (launchingScripts.has(key)) {
+      throw new Error(`Script '${input.scriptName}' is already running`);
+    }
+    let settleLaunch!: () => void;
+    const launchSettled = new Promise<void>((resolve) => {
+      settleLaunch = resolve;
     });
-    return { workspace, terminalId: result.terminalId };
+    launchingScripts.set(key, launchSettled);
+    try {
+      const available = requireAvailable();
+      const globalServicePorts = await getGlobalServicePorts();
+      const workspace = await getWorkspace(input.workspaceId);
+      await assertAutomationAllowed(workspace.workspaceId);
+      const result = await spawnWorkspaceScript({
+        repoRoot: workspace.cwd,
+        workspaceId: workspace.workspaceId,
+        branchName: resolveCurrentBranch(workspace),
+        scriptName: input.scriptName,
+        daemonListenHost: getDaemonTcpHost?.() ?? null,
+        runtimeStore: available.runtimeStore,
+        terminalManager: available.terminalManager,
+        tunnelManager,
+        projectConfigStore,
+        globalServicePorts,
+        logger,
+        onLifecycleChanged: () => {
+          void emitStatusUpdate(workspace.workspaceId, workspace.cwd);
+        },
+      });
+      return { workspace, terminalId: result.terminalId };
+    } finally {
+      launchingScripts.delete(key);
+      settleLaunch();
+    }
   }
 
   async function launch(input: {
@@ -196,6 +223,16 @@ export function createWorkspaceScriptsService(deps: {
   }): Promise<WorkspaceScriptPayload> {
     const available = requireAvailable();
     const workspace = await getWorkspace(input.workspaceId);
+    // A stop that lands while this script is still launching waits for the
+    // launch to register its terminal, then kills it below. Without this the
+    // runtime check would report "not running" and the launch would finish
+    // afterwards as a process no stop had reached.
+    const key = launchKey(input.workspaceId, input.scriptName);
+    let pendingLaunch = launchingScripts.get(key);
+    while (pendingLaunch) {
+      await pendingLaunch;
+      pendingLaunch = launchingScripts.get(key);
+    }
     const runtime = available.runtimeStore.get(input);
     if (!runtime || runtime.lifecycle !== "running") {
       throw new Error(`Script '${input.scriptName}' is not running`);
