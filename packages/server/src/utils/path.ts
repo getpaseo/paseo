@@ -65,11 +65,11 @@ export function createRealpathAwarePathMatcher(target: string): (candidate: stri
 
 export interface AsyncPathVariantResolver {
   matches(left: string, right: string): Promise<boolean>;
-  filterMatching<T>(
-    items: readonly T[],
-    target: string,
-    select: (item: T) => string | Promise<string>,
-  ): Promise<T[]>;
+  filterMatching<T>(input: {
+    items: readonly T[];
+    target: string;
+    select: (item: T) => string | Promise<string>;
+  }): Promise<T[]>;
   /** Archive protects both lexical descendants and resolved aliases, including links leading outside the root. */
   isInsideRoot(root: string, candidate: string): Promise<boolean>;
   normalizeIdentity(value: string): Promise<string>;
@@ -147,11 +147,11 @@ export function createAsyncPathVariantResolver(options?: {
     return pathIdentity(value, []);
   };
 
-  const filterMatching: AsyncPathVariantResolver["filterMatching"] = async (
+  const filterMatching: AsyncPathVariantResolver["filterMatching"] = async ({
     items,
     target,
     select,
-  ) => {
+  }) => {
     const matched = await Promise.all(
       items.map(async (item) => matches(target, await select(item))),
     );

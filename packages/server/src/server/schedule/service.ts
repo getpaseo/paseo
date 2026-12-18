@@ -1182,7 +1182,13 @@ export class ScheduleService {
     const firstAgentContext = { prompt };
     switch (config.isolation ?? "local") {
       case "local":
-        return this.createDirectoryWorkspace({ cwd: config.cwd, firstAgentContext });
+        try {
+          return await this.createDirectoryWorkspace({ cwd: config.cwd, firstAgentContext });
+        } catch (error) {
+          // Archive can remove the directory while registration waits for the checkout.
+          await this.assertNewAgentCwdDirectory(config.cwd);
+          throw error;
+        }
       case "worktree":
         return (await this.createPaseoWorktreeWorkspace({ cwd: config.cwd, firstAgentContext }))
           .workspace;

@@ -74,9 +74,12 @@ export async function clearWorkspaceAutomationBlock(
   const checkoutPath = options?.checkoutPath ?? target.worktreeRoot ?? target.cwd;
   const resolver = createAsyncPathVariantResolver();
   const blocked = allWorkspaces.filter((record) => record.untrustedSource);
-  const affected = await resolver.filterMatching(blocked, checkoutPath, (record) =>
-    record.workspaceId === workspaceId ? checkoutPath : (record.worktreeRoot ?? record.cwd),
-  );
+  const affected = await resolver.filterMatching({
+    items: blocked,
+    target: checkoutPath,
+    select: (record) =>
+      record.workspaceId === workspaceId ? checkoutPath : (record.worktreeRoot ?? record.cwd),
+  });
   // Finish all reads before clearing either source of approval state.
   let cleared = await setPaseoWorktreeUntrustedSource(checkoutPath, null);
   const timestamp = new Date().toISOString();

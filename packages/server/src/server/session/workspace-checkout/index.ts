@@ -4,15 +4,16 @@ import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../../workspac
 
 /** Validate after waiting. An archive ahead of this registration may have removed the folder. */
 export function createDirectoryCheckout(input: {
-  operations: Pick<WorkspaceArchiveOperations, "withCheckout">;
+  operations: Pick<WorkspaceArchiveOperations, "withBacking">;
   isDirectory: (cwd: string) => Promise<boolean>;
   resolveCheckoutPath?: (cwd: string) => Promise<string>;
   notFound?: (cwd: string) => Error;
 }) {
   return async <T>(cwd: string, run: () => Promise<T>): Promise<T> => {
     const checkout = input.resolveCheckoutPath ? await input.resolveCheckoutPath(cwd) : cwd;
-    return input.operations.withCheckout(checkout, async () => {
-      if (!(await input.isDirectory(cwd).catch(() => false))) {
+    const key = await createAsyncPathVariantResolver().normalizeIdentity(checkout);
+    return input.operations.withBacking(key, async () => {
+      if (!(await input.isDirectory(cwd))) {
         throw input.notFound?.(cwd) ?? new Error(`Directory not found: ${cwd}`);
       }
       return run();

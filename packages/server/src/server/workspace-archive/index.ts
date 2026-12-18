@@ -356,7 +356,8 @@ export function createWorkspaceArchive(
             signal,
             checkpoint,
           }).catch((error: unknown) => {
-            if (error instanceof WorkspaceArchiveCanceledError) throw error;
+            if (archivedWorkspaceIds.length === 0 || error instanceof WorkspaceArchiveCanceledError)
+              throw error;
             checkpoint();
             dependencies.sessionLogger?.warn(
               { err: error, requestId: request.requestId },
@@ -598,9 +599,13 @@ async function listActiveWorkspacesOnBacking({
   dependencies: Pick<ArchiveDependencies, "paseoHome" | "paseoWorktreesBaseRoot">;
   resolver?: AsyncPathVariantResolver;
 }): Promise<ActiveWorkspaceRef[]> {
-  return resolver.filterMatching(activeWorkspaces, backingPath, async (workspace) => {
-    const descriptor = await resolveWorkspaceBackingDescriptor(workspace, dependencies);
-    return descriptor.path;
+  return resolver.filterMatching({
+    items: activeWorkspaces,
+    target: backingPath,
+    select: async (workspace) => {
+      const descriptor = await resolveWorkspaceBackingDescriptor(workspace, dependencies);
+      return descriptor.path;
+    },
   });
 }
 

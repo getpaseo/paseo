@@ -581,6 +581,21 @@ describe("archiveByScope", () => {
       };
     }
 
+    test("a failed trust scan rejects worktree removal with no active records", async () => {
+      const fixture = await createTeardownWorktree("trust-retry");
+      const deps = createArchiveDeps({ paseoHome: fixture.paseoHome, activeWorkspaces: [] });
+      deps.isCheckoutUntrusted = async () => {
+        throw new Error("Cannot read trust");
+      };
+      await expect(
+        archiveByScope(deps, {
+          scope: { kind: "worktree", targetPath: fixture.worktreePath },
+          requestId: "trust-retry",
+        }),
+      ).rejects.toThrow("Cannot read trust");
+      expect(existsSync(fixture.worktreePath)).toBe(true);
+    });
+
     test("a failed trust scan retains the checkout and reports the committed archive", async () => {
       const fixture = await createTeardownWorktree("trust-error");
       const workspaceId = "trust-error";

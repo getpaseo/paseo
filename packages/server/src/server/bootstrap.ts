@@ -1118,7 +1118,13 @@ async function assemblePaseoDaemon({
     }
   });
   const isWorkspaceDirectory = async (target: string) =>
-    (await stat(target).catch(() => null))?.isDirectory() ?? false;
+    stat(target).then(
+      (info) => info.isDirectory(),
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
+        throw error;
+      },
+    );
   const workspaceProvisioning = createWorkspaceProvisioningService({
     withDirectoryCheckout: createDirectoryCheckout({
       operations: workspaceArchiveOperations,

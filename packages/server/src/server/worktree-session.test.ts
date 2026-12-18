@@ -1563,7 +1563,7 @@ describe("runWorktreeSetupInBackground", () => {
     });
   });
 
-  test("run setup clears the block and starts the existing setup runtime once", async () => {
+  function setupRunFixture() {
     const tempDir = mkdtempSync(path.join(tmpdir(), "workspace-setup-run-"));
     cleanupPaths.push(tempDir);
     execFileSync("git", ["init", "-b", "fork-branch"], { cwd: tempDir, stdio: "ignore" });
@@ -1594,16 +1594,9 @@ describe("runWorktreeSetupInBackground", () => {
       mainRepoRoot: tempDir,
       archivedAt: null,
     } as PersistedWorkspaceRecord;
-    const badPath = path.join(tempDir, "x".repeat(5000));
-    const inaccessible = {
-      ...workspace,
-      workspaceId: "other",
-      cwd: badPath,
-      worktreeRoot: badPath,
-    };
-    let includeInaccessible = process.platform !== "win32";
+    const others: PersistedWorkspaceRecord[] = [];
     const registry: Pick<WorkspaceRegistry, "listAll" | "update"> = {
-      listAll: async () => (includeInaccessible ? [workspace, inaccessible] : [workspace]),
+      listAll: async () => [workspace, ...others],
       update: async (id, apply) => {
         if (id !== workspace.workspaceId) return null;
         workspace = apply(workspace);
@@ -1630,7 +1623,23 @@ describe("runWorktreeSetupInBackground", () => {
       onScriptsChanged: null,
     };
 
-    if (includeInaccessible) {
+    return {
+      dependencies,
+      operations,
+      emitted,
+      terminalManager,
+      setupMarker,
+      others,
+      current: () => workspace,
+    };
+  }
+
+  test.skipIf(process.platform === "win32")(
+    "failed checkout scan leaves setup available for retry",
+    async () => {
+      const { dependencies, operations, emitted, others, current } = setupRunFixture();
+      const badPath = path.join(current().cwd, "x".repeat(5000));
+      others.push({ ...current(), workspaceId: "other", cwd: badPath, worktreeRoot: badPath });
       await handleWorkspaceSetupRunRequest(dependencies, {
         type: "workspace.setup.run.request",
         workspaceId: "ws-fork",
@@ -1641,8 +1650,20 @@ describe("runWorktreeSetupInBackground", () => {
         payload: { started: false, error: expect.stringContaining("ENAMETOOLONG") },
       });
       expect(operations).toHaveLength(0);
-      includeInaccessible = false;
-    }
+      expect(current().untrustedSource).toBeDefined();
+      others.pop();
+      await handleWorkspaceSetupRunRequest(dependencies, {
+        type: "workspace.setup.run.request",
+        workspaceId: "ws-fork",
+        requestId: "req-retry",
+      });
+      expect(operations).toHaveLength(1);
+      expect(current().untrustedSource).toBeUndefined();
+    },
+  );
+
+  test("run setup clears the block and starts the existing setup runtime once", async () => {
+    const { dependencies, operations, emitted, terminalManager, setupMarker } = setupRunFixture();
     await handleWorkspaceSetupRunRequest(dependencies, {
       type: "workspace.setup.run.request",
       workspaceId: "ws-fork",

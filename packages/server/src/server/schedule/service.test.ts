@@ -3717,6 +3717,45 @@ describe("ScheduleService", () => {
     expect(inspected.runs[0]?.error).toContain("no longer exists");
   });
 
+  test("completes the schedule when a new-agent run's cwd disappears during registration", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      createDirectoryWorkspace: async () => {
+        await rm(deletedWorktree, { recursive: true });
+        throw new Error("Directory not found");
+      },
+    });
+
+    const deletedWorktree = join(tempDir, "deleted-worktree");
+    await mkdir(deletedWorktree, { recursive: true });
+    const created = await service.create({
+      prompt: "spawn in a deleted dir",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: {
+        type: "new-agent",
+        config: {
+          provider: "claude",
+          cwd: deletedWorktree,
+          providerOptions: { allowedTools: ["Read"] },
+        },
+      },
+    });
+
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+
+    const inspected = await service.inspect(created.id);
+    expect(inspected.status).toBe("completed");
+    expect(inspected.nextRunAt).toBeNull();
+    expect(inspected.runs[0]?.status).toBe("failed");
+    expect(inspected.runs[0]?.error).toContain("no longer exists");
+  });
+
   test("keeps the schedule active when a real run fails for a non-gone reason", async () => {
     // No providers registered: the agent exists and is live, but loading it fails
     // with a plain error (not ScheduleTargetGoneError), so the schedule must retry.
