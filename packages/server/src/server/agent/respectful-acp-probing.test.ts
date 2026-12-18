@@ -138,6 +138,46 @@ function disabledBuiltinsOverrides() {
 }
 
 describe("respectful ACP probing", () => {
+  test.each(["first read", "refresh"])(
+    "a deleted workspace cannot break the global ACP catalog on %s",
+    async (operation) => {
+      const dir = await createTempDir("paseo-acp-deleted-");
+      const cwd = path.join(dir, "workspace");
+      await mkdir(cwd);
+      await rm(cwd, { recursive: true });
+      const provider = "echo-acp";
+      const fixture = path.resolve(import.meta.dirname, "../daemon-e2e/acp-echo-fixture.cjs");
+      const manager = new ProviderSnapshotManager({
+        logger: createTestLogger(),
+        providerOverrides: disabledBuiltinsOverrides(),
+      });
+      try {
+        manager.replacePluginProviders([
+          runAcpProvider({
+            id: provider,
+            label: "Echo ACP",
+            command: [process.execPath, fixture, path.join(dir, "pids")],
+          }),
+        ]);
+        manager.settlePluginProviders();
+        const globalEntry = () => manager.getProvider({ provider, wait: true });
+        if (operation === "refresh") {
+          expect(await globalEntry()).toMatchObject({ status: "ready" });
+          await manager.refreshSnapshotForCwd({ cwd, providers: [provider] });
+        } else {
+          await manager.getProvider({ provider, cwd, wait: true });
+        }
+        expect(await globalEntry()).toMatchObject({ status: "ready" });
+        await mkdir(cwd);
+        expect(await manager.getProvider({ provider, cwd, wait: true })).toMatchObject({
+          status: "ready",
+        });
+      } finally {
+        await manager.shutdown();
+      }
+    },
+  );
+
   test("plugin ACP on_demand coalesces across 3 workspaces (1 spawn), hydrates from disk on restart (0 spawns), and re-discovers when binary changes", async () => {
     const dir = await createTempDir("paseo-acp-ondemand-");
     const logFile = path.join(dir, "trace.ndjson");
@@ -171,6 +211,7 @@ describe("respectful ACP probing", () => {
       await expect
         .poll(async () => acpSpawns(await readEvents(logFile)), { timeout: 10_000 })
         .toHaveLength(1);
+      await Promise.all(["ws-1", "ws-2", "ws-3"].map((name) => mkdir(path.join(dir, name))));
       await Promise.all([
         globalRead,
         manager1.getProvider({ provider: "fake-acp", cwd: path.join(dir, "ws-1"), wait: true }),
