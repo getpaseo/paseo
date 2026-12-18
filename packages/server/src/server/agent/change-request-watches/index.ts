@@ -202,6 +202,18 @@ function describeActivityUpdates(group: WatchGroup, activities: ChangeRequestSna
   return { changes, seenActivity: [...seen], activityUpdatedAt };
 }
 
+function collectActivityRevisions(
+  activities: ChangeRequestSnapshot["activity"],
+): Record<string, string> {
+  const revisions: Record<string, string> = {};
+  for (const item of activities) {
+    if (item.updatedAt !== undefined) {
+      revisions[item.id] = item.updatedAt;
+    }
+  }
+  return revisions;
+}
+
 function describeUpdate(group: WatchGroup, next: ChangeRequestSnapshot) {
   const checkChanges = describeCheckUpdates(group.snapshot, next);
   const activity = describeActivityUpdates(group, next.activity);
@@ -715,20 +727,16 @@ export function createChangeRequestWatches(deps: Dependencies) {
         const snapshot = group?.snapshot ?? initialStatus;
         const subscribed = snapshot.state === "open";
         if (subscribed && !group?.watchers.some((watcher) => watcher.agentId === agentId)) {
+          const seenActivity = group?.seenActivity ?? activity.map(({ id }) => id);
+          const activityUpdatedAt = group?.activityUpdatedAt ?? collectActivityRevisions(activity);
           await commit({
             updates: [
               {
                 forge: group?.forge ?? forge,
                 url,
                 snapshot,
-                seenActivity: group?.seenActivity ?? activity.map(({ id }) => id),
-                activityUpdatedAt:
-                  group?.activityUpdatedAt ??
-                  Object.fromEntries(
-                    activity
-                      .filter((item) => item.updatedAt !== undefined)
-                      .map((item) => [item.id, item.updatedAt!]),
-                  ),
+                seenActivity,
+                activityUpdatedAt,
                 watchers: [
                   ...(group?.watchers ?? []),
                   { agentId, startedAt: new Date().toISOString() },
