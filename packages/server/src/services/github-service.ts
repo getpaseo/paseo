@@ -762,6 +762,7 @@ const BatchCheckRunContextSchema = z.object({
 type BatchPollPrNode = z.infer<typeof BatchPollPrNodeSchema>;
 type BatchPollRepository = z.infer<typeof BatchPollRepositorySchema>;
 
+const MERGE_QUEUE_FIELDS = "isMergeQueueEnabled isInMergeQueue";
 const BATCH_PR_STATUS_FRAGMENT = `
 fragment PaseoPollPullRequest on PullRequest {
   number
@@ -791,8 +792,7 @@ fragment PaseoPollPullRequest on PullRequest {
   viewerCanDisableAutoMerge
   viewerCanMergeAsAdmin
   viewerCanUpdateBranch
-  isMergeQueueEnabled
-  isInMergeQueue
+  ${MERGE_QUEUE_FIELDS}
 }`;
 
 function batchAlias(index: number): string {
@@ -1198,9 +1198,11 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   >();
   const pollTargets = new Map<string, GitHubPollTarget>();
   const checkLogTailCache = new Map<string, { logTail: string; logTruncated: boolean }>();
-  // Rollup nodes for merged/closed PRs keyed by host:repo#number@headOid: their
-  // checks can no longer change, so each is fetched at most once per daemon run.
-  const frozenPullRequestChecksCache = new Map<string, unknown[]>();
+  // Reruns can change a terminal result without changing the commit.
+  const frozenPullRequestChecksCache = new LRUCache<
+    string,
+    { rollup: unknown[]; expiresAt: number }
+  >({ max: FROZEN_PR_CHECKS_CACHE_MAX_ENTRIES });
   const pollRepositoryRedirects = new LRUCache<
     string,
     { owner: string; name: string; headRepositoryOwner: string }
@@ -1387,6 +1389,16 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       : { settled: false, value: null };
   }
 
+  async function selectedRepository(cwd: string, origin: string): Promise<string> {
+    try {
+      const selected = await run(["repo", "set-default", "--view"], { cwd });
+      return parseGitHubRemoteIdentity(selected)?.repo ?? origin;
+    } catch (error) {
+      if (!(error instanceof GitHubCommandError)) throw error;
+      return origin;
+    }
+  }
+
   async function resolveRepoSlugInternal(
     cwd: string,
   ): Promise<{ slug: string | null; authoritative: boolean }> {
@@ -1398,8 +1410,12 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     if (!remoteUrl) {
       return { slug: null, authoritative: false };
     }
-    const location = parseGitRemoteLocation(remoteUrl);
-    const slug = location ? (parseGitHubRemoteIdentity(location.path)?.repo ?? null) : null;
+    const slug = parseOriginRepositoryFromRemoteUrl(remoteUrl);
+    if (slug && (await resolveRepoHostCached(cwd))) {
+      // A configured default may point outside the origin's fork network.
+      const selected = await selectedRepository(cwd, slug);
+      if (selected.toLowerCase() !== slug.toLowerCase()) return { slug: null, authoritative: true };
+    }
     return { slug, authoritative: true };
   }
 
@@ -2273,10 +2289,24 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       "-f",
       `query=${renderGitHubPollQuery(document.name, selections, document.fragments)}`,
     ];
-    const response = await read(document).catch((error) => {
-      reportGitHubBatchError(addressedEntries, error);
-      return undefined;
-    });
+    const response = await read(document)
+      .catch((error: unknown) => {
+        if (
+          error instanceof GitHubCommandError &&
+          /(?:isMergeQueueEnabled|isInMergeQueue)/.test(error.stderr) &&
+          /doesn't exist|cannot query field|undefinedField/i.test(error.stderr)
+        ) {
+          return read({
+            ...document,
+            fragments: BATCH_PR_STATUS_FRAGMENT.replace(MERGE_QUEUE_FIELDS, ""),
+          });
+        }
+        throw error;
+      })
+      .catch((error) => {
+        reportGitHubBatchError(addressedEntries, error);
+        return undefined;
+      });
     if (!response) return;
     if (response.paused && response.rateLimit) {
       reportGitHubBatchError(
@@ -2382,13 +2412,12 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
           ? `${entry.host}\n${entry.owner}/${entry.name}#${node.number}@${node.headRefOid}`
           : null;
       const cachedRollup = frozenKey ? frozenPullRequestChecksCache.get(frozenKey) : undefined;
-      if (frozenKey && cachedRollup) {
-        rememberFrozenPullRequestChecks(frozenKey, cachedRollup);
+      if (cachedRollup && cachedRollup.expiresAt > deps.now()) {
         finalizeBatchPollTarget({
           entry,
           node,
           repository: repository.data,
-          rollup: cachedRollup,
+          rollup: cachedRollup.rollup,
           startedAt: input.startedAt,
         });
       } else {
@@ -2539,7 +2568,10 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       (check) => check.status === "pending",
     );
     if (item.cacheKey && !hasPendingChecks) {
-      rememberFrozenPullRequestChecks(item.cacheKey, rollup);
+      frozenPullRequestChecksCache.set(item.cacheKey, {
+        rollup,
+        expiresAt: item.entry.host === "github.com" ? Infinity : deps.now() + 10 * 60_000,
+      });
     }
     finalizeBatchPollTarget({
       entry: item.entry,
@@ -2548,18 +2580,6 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       rollup,
       startedAt,
     });
-  }
-
-  function rememberFrozenPullRequestChecks(key: string, rollup: unknown[]): void {
-    frozenPullRequestChecksCache.delete(key);
-    frozenPullRequestChecksCache.set(key, rollup);
-    while (frozenPullRequestChecksCache.size > FROZEN_PR_CHECKS_CACHE_MAX_ENTRIES) {
-      const oldestKey = frozenPullRequestChecksCache.keys().next().value;
-      if (!oldestKey) {
-        break;
-      }
-      frozenPullRequestChecksCache.delete(oldestKey);
-    }
   }
 
   function finalizeBatchPollTarget(input: {
@@ -3150,12 +3170,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       if (origin) {
         // Only a configured default overrides origin. gh repo view also
         // selects remotes by name, even when the user has set no default.
-        try {
-          const selected = await run(["repo", "set-default", "--view"], { cwd: input.cwd });
-          slug = parseGitHubRemoteIdentity(selected)?.repo ?? origin;
-        } catch (error) {
-          if (!(error instanceof GitHubCommandError)) throw error;
-        }
+        slug = await selectedRepository(input.cwd, origin);
       } else {
         const repo = await getGitHubRepoView({ cwd: input.cwd, run });
         slug = repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : null;
