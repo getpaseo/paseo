@@ -504,3 +504,52 @@ export default function contribute(server) {
     await rm(root, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("enabling an already-running required plugin preserves config, process, and fail-closed shutdown", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "paseo-req-reenable-"));
+  const fatalIntents: DaemonLifecycleIntent[] = [];
+  const daemon = await createTestPaseoDaemon({
+    daemonVersion: "0.21.6",
+    pluginsEnabled: true,
+    onLifecycleIntent: (intent) => {
+      fatalIntents.push(intent);
+    },
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.21.6",
+  });
+  try {
+    const guardDir = await writePlugin(root, "guard", HEALTHY_RPC_PLUGIN);
+    await client.connect();
+    await client.installDirectoryPlugin(guardDir);
+    await client.setPluginRequired("guard", true);
+
+    const enabled = await client.enablePlugin("guard");
+    expect(enabled).toMatchObject({
+      id: "guard",
+      enabled: true,
+      required: true,
+      status: "running",
+    });
+    expect(enabled.error).toBeUndefined();
+
+    const configOnDisk = JSON.parse(
+      await readFile(path.join(daemon.paseoHome, "config.json"), "utf8"),
+    ) as { plugins?: Record<string, { enabled?: boolean; required?: boolean }> };
+    expect(configOnDisk.plugins?.guard).toMatchObject({ enabled: true, required: true });
+    await expect(client.invokePluginRpc("guard", "ping", {})).resolves.toEqual({ ok: true });
+
+    await client.invokePluginRpc("guard", "crash", {});
+    await expect.poll(() => fatalIntents.length, { timeout: 10_000 }).toBe(1);
+    expect(fatalIntents[0]).toMatchObject({
+      type: "fatal",
+      keepTerminals: false,
+      reason: expect.stringContaining('Required plugin "guard" stopped unexpectedly'),
+    });
+  } finally {
+    await client.close();
+    await daemon.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60_000);
