@@ -224,6 +224,7 @@ it.each([
   ["//localhost/C$/Repo/Example.txt", undefined, "Example.txt"],
   ["//LOCALHOST/c$/repo/Example.txt", undefined, "Example.txt"],
   ["file://localhost/C$/Repo/Example.txt", undefined, "Example.txt"],
+  ["file://localhost/C$/Repo/Report%281%29", undefined, "Report(1)"],
   ["file://localhost/C$/Repo/My%20File.txt#L12", undefined, "My File.txt"],
   ["file://localhost/C$/repo/Example.txt", "\\\\localhost\\C$\\repo\\Example.txt", "Example.txt"],
   ["file://localhost/C$/Repo/100%25.txt", "\\\\localhost\\C$\\Repo\\100%25.txt", "100%25.txt"],
@@ -251,6 +252,7 @@ it.each([
 );
 
 it.each([
+  "file://localhost/C$/Repo/..:12",
   "//other/C$/Repo/Example.txt",
   "//localhost/D$/Repo/Example.txt",
   "//localhost/C$/Repo-other/Example.txt",

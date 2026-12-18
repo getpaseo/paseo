@@ -293,11 +293,12 @@ function parseWorkspaceUncLink(
     .replace(/^file:/i, "");
   if (!/^\/\/[^/]/.test(token)) return undefined;
   const fragment = token.indexOf("#");
-  const rawPath = fragment < 0 ? token : token.slice(0, fragment);
-  const path =
-    options.decodeHref || /^file:/i.test(value.trim())
-      ? safeDecodeURIComponent(rawPath.split("?")[0] ?? "").replace(/\\/g, "/")
-      : rawPath;
+  const beforeHash = fragment < 0 ? token : token.slice(0, fragment);
+  const decode = options.decodeHref || /^file:/i.test(value.trim());
+  const rawPath = decode ? (beforeHash.split("?")[0] ?? "") : beforeHash;
+  const inline = fragment < 0 ? parseInlinePathToken(rawPath) : null;
+  const filename = inline?.path ?? rawPath;
+  const path = decode ? safeDecodeURIComponent(filename).replace(/\\/g, "/") : filename;
   const prefix = path.slice(0, root.length);
   if (
     prefix.toLowerCase() !== root.toLowerCase() ||
@@ -308,10 +309,7 @@ function parseWorkspaceUncLink(
   }
 
   const canonical = root + path.slice(root.length);
-  if (fragment < 0) {
-    const inline = parseInlinePathToken(canonical);
-    if (inline) return { ...inline, raw: value };
-  }
+  if (inline) return { ...inline, raw: value, path: canonical };
   const lines = parseLineFragment(fragment < 0 ? "" : token.slice(fragment));
   return lines ? { raw: value, path: canonical, ...lines } : null;
 }
