@@ -14,7 +14,6 @@ import { withUnistyles } from "react-native-unistyles";
 import { useAgentCommandHints } from "@/agent-commands";
 import { createElementClipboardContent } from "@/assistant-selection-copy/content.web";
 import {
-  MARKDOWN_COPY_LINK_DESTINATION_ATTRIBUTE,
   markdownCopyImageAttributes,
   TRAILING_CODE_LINE_BREAKS,
 } from "@/assistant-selection-copy/markup";
@@ -29,6 +28,7 @@ import {
   type MarkdownCodeSpan,
   type MarkdownEditorProps,
   type MarkdownImage,
+  type MarkdownPoint,
 } from "@/rich-text";
 import { MARKDOWN_BLOCK_GAP } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
@@ -171,14 +171,17 @@ function renderImage(image: MarkdownImage): ReactElement {
   return <EditorImage image={image} />;
 }
 
-/**
- * A link draws the `href` the read-only preview draws, so the browser follows only what it would. A
- * copied quote names the destination as the file does.
- */
+/** A link draws the `href` the read-only preview draws, so the browser follows only what it would. */
 function linkAttributes(destination: string): Record<string, string> {
   const href = resolveWebAnchorHref(destination);
-  const copied = { [MARKDOWN_COPY_LINK_DESTINATION_ATTRIBUTE]: destination };
-  return href === undefined ? copied : { ...copied, href };
+  if (href === undefined) return {};
+  return { href };
+}
+
+/** The editor's images are an occurrence of their own beside the read-only preview's. */
+function editorOccurrence(occurrenceKey: string | undefined): string | undefined {
+  if (occurrenceKey === undefined) return undefined;
+  return `${occurrenceKey}:editor`;
 }
 
 /** The copy control of a code block or a quote, as the read-only preview shows it. */
@@ -255,7 +258,7 @@ function EditableMarkdownBody({
     openLink({ url: href, sourceType: "markdown" });
   });
   const handleLinkContextMenu = useStableEvent(
-    (href: string, point: { x: number; y: number }) =>
+    (href: string, point: MarkdownPoint) =>
       openLinkMenu?.({ url: href, sourceType: "markdown" }, point) ?? false,
   );
   const { occurrenceKey } = useMarkdownOccurrenceContext();
@@ -264,7 +267,7 @@ function EditableMarkdownBody({
   const images = useMemo<EditorImages>(
     () => ({
       context: { filePath, workspaceRoot, client: client ?? undefined, serverId },
-      occurrence: occurrenceKey === undefined ? undefined : `${occurrenceKey}:editor`,
+      occurrence: editorOccurrence(occurrenceKey),
       open: openImage,
     }),
     [client, filePath, occurrenceKey, openImage, serverId, workspaceRoot],

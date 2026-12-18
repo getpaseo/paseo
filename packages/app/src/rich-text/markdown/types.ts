@@ -16,6 +16,18 @@ export type MarkdownReadOnlyReason =
 
 export type MarkdownLineSeparator = "\n" | "\r\n" | "\r";
 
+/**
+ * Every link the editor draws names its destination, as the file does, in this attribute, whatever
+ * `href` the caller gives it. A link copied within the editor keeps its destination through it.
+ */
+export const MARKDOWN_LINK_DESTINATION_ATTRIBUTE = "data-markdown-link-destination";
+
+/** A point in page coordinates. */
+export interface MarkdownPoint {
+  x: number;
+  y: number;
+}
+
 export interface MarkdownImage {
   src: string;
   alt: string;
@@ -53,6 +65,65 @@ export interface MarkdownTextAppearance {
  * Everything the editor draws with, in px and CSS colors. Built from the same values the read-only
  * preview draws with, so the two lay out alike.
  */
+/** Room kept clear at a block's top and end corner. */
+export interface MarkdownBlockCopyRoom {
+  top: number;
+  end: number;
+}
+
+export interface MarkdownInlineCodeAppearance {
+  /** Relative to the surrounding text. */
+  fontScale: number;
+  color: string;
+  backgroundColor: string;
+  borderColor: string;
+}
+
+export interface MarkdownCodeBlockAppearance extends MarkdownTextAppearance {
+  backgroundColor: string;
+  borderRadius: number;
+  padding: number;
+}
+
+export interface MarkdownBlockquoteAppearance extends MarkdownTextAppearance {
+  backgroundColor: string;
+  borderColor: string;
+  borderWidth: number;
+  padding: number;
+  /** Space between the border and the text, on top of the padding. */
+  gap: number;
+}
+
+export interface MarkdownListAppearance {
+  /** Start of an item's text from the list's edge. */
+  indent: number;
+  itemSpacing: number;
+}
+
+export interface MarkdownTaskListAppearance {
+  checkboxSize: number;
+  checkboxRadius: number;
+  checkedColor: string;
+  checkedTextColor: string;
+}
+
+export interface MarkdownTableAppearance {
+  borderColor: string;
+  borderWidth: number;
+  borderRadius: number;
+  cellPaddingVertical: number;
+  cellPaddingHorizontal: number;
+  headerBackgroundColor: string;
+  headerColor: string;
+  evenRowBackgroundColor: string;
+  oddRowBackgroundColor: string;
+}
+
+export interface MarkdownThematicBreakAppearance {
+  color: string;
+  height: number;
+}
+
 export interface MarkdownEditorAppearance {
   fontFamily: string;
   monoFontFamily: string;
@@ -70,50 +141,14 @@ export interface MarkdownEditorAppearance {
    * Least top and end padding of code blocks and quotes, where the read-only preview shows their
    * copy control. Zero keeps the block's own padding.
    */
-  blockCopyRoom: { top: number; end: number };
-  inlineCode: {
-    /** Relative to the surrounding text. */
-    fontScale: number;
-    color: string;
-    backgroundColor: string;
-    borderColor: string;
-  };
-  codeBlock: MarkdownTextAppearance & {
-    backgroundColor: string;
-    borderRadius: number;
-    padding: number;
-  };
-  blockquote: MarkdownTextAppearance & {
-    backgroundColor: string;
-    borderColor: string;
-    borderWidth: number;
-    padding: number;
-    /** Space between the border and the text, on top of the padding. */
-    gap: number;
-  };
-  list: {
-    /** Start of an item's text from the list's edge. */
-    indent: number;
-    itemSpacing: number;
-  };
-  taskList: {
-    checkboxSize: number;
-    checkboxRadius: number;
-    checkedColor: string;
-    checkedTextColor: string;
-  };
-  table: {
-    borderColor: string;
-    borderWidth: number;
-    borderRadius: number;
-    cellPaddingVertical: number;
-    cellPaddingHorizontal: number;
-    headerBackgroundColor: string;
-    headerColor: string;
-    evenRowBackgroundColor: string;
-    oddRowBackgroundColor: string;
-  };
-  thematicBreak: { color: string; height: number };
+  blockCopyRoom: MarkdownBlockCopyRoom;
+  inlineCode: MarkdownInlineCodeAppearance;
+  codeBlock: MarkdownCodeBlockAppearance;
+  blockquote: MarkdownBlockquoteAppearance;
+  list: MarkdownListAppearance;
+  taskList: MarkdownTaskListAppearance;
+  table: MarkdownTableAppearance;
+  thematicBreak: MarkdownThematicBreakAppearance;
 }
 
 export interface MarkdownEditorProps {
@@ -137,7 +172,9 @@ export interface MarkdownEditorProps {
   highlightCode?(code: string, language: string | null): readonly MarkdownCodeSpan[];
   /**
    * Attributes of the `<a>` drawn for a link to `destination`, as the document holds it. The
-   * browser follows its `href` on its own, as on a middle click; without one the link is inert.
+   * browser follows its `href` on its own, as on a middle click, and other apps take it from the
+   * clipboard; without one the link is inert. The destination itself is always drawn in
+   * `MARKDOWN_LINK_DESTINATION_ATTRIBUTE`.
    */
   linkAttributes(destination: string): Readonly<Record<string, string>>;
   /** Cmd/Ctrl+click on a link. */
@@ -146,7 +183,7 @@ export interface MarkdownEditorProps {
    * Right click on a link, at a point in page coordinates. True when the caller shows its own
    * menu, so the browser's stays closed.
    */
-  onLinkContextMenu(href: string, point: { x: number; y: number }): boolean;
+  onLinkContextMenu(href: string, point: MarkdownPoint): boolean;
   appearance: MarkdownEditorAppearance;
   testID?: string;
 }

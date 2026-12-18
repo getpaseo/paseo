@@ -1099,8 +1099,8 @@ describe("quote copy", () => {
   it("copies an editor's links as the file names them, and as drawn into rich text", () => {
     const quote = document.body.appendChild(document.createElement("blockquote"));
     quote.innerHTML =
-      '<p>Open <a href="/settings/appearance" data-paseo-markdown-link-destination="paseo://settings/appearance">settings</a>' +
-      ' or <a data-paseo-markdown-link-destination="javascript:alert(1)">script</a>.</p>';
+      '<p>Open <a href="/settings/appearance" data-markdown-link-destination="paseo://settings/appearance">settings</a>' +
+      ' or <a data-markdown-link-destination="javascript:alert(1)">script</a>.</p>';
     try {
       const content = createElementClipboardContent(quote);
       expect(content?.plainText).toBe(

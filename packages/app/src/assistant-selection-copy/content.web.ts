@@ -1,5 +1,6 @@
 import TurndownService from "turndown";
 import { gfm } from "turndown-plugin-gfm";
+import { MARKDOWN_LINK_DESTINATION_ATTRIBUTE } from "@/rich-text";
 import {
   createCodeClipboardContent,
   createSelectionClipboardContent,
@@ -17,7 +18,6 @@ import {
   MARKDOWN_COPY_LANGUAGE_ATTRIBUTE,
   MARKDOWN_COPY_LIST_MARKER_ATTRIBUTE,
   MARKDOWN_COPY_LIST_START_ATTRIBUTE,
-  MARKDOWN_COPY_LINK_DESTINATION_ATTRIBUTE,
   MARKDOWN_COPY_LINK_TITLE_ATTRIBUTE,
   MARKDOWN_COPY_SRC_ATTRIBUTE,
   MARKDOWN_COPY_TAG_ATTRIBUTE,
@@ -208,6 +208,7 @@ export function createElementClipboardContent(element: Element): MarkdownClipboa
   return clipboardContentFromMarkup(container);
 }
 
+/** Takes a container the caller built to copy: its links name their destination once it returns. */
 function clipboardContentFromMarkup(container: HTMLElement): MarkdownClipboardContent | null {
   const markdown = markdownTurndown.turndown(container).trim();
   if (!markdown) {
@@ -217,7 +218,8 @@ function clipboardContentFromMarkup(container: HTMLElement): MarkdownClipboardCo
   // text/html is rendered from escaped Markdown, so literal Markdown characters stay
   // literal in a rich target. Only text/plain names a link's destination as the file does: a
   // rich target gets the link the browser may follow, or its label.
-  const plainText = plainTurndown.turndown(withAuthoredLinkDestinations(container)).trim();
+  restoreLinkDestinations(container);
+  const plainText = plainTurndown.turndown(container).trim();
   const content = createSelectionClipboardContent(markdown, plainText);
   return { ...content, html: flattenClipboardListMarkup(content.html) };
 }
@@ -752,21 +754,11 @@ function restoreLinkTitles(container: HTMLElement): void {
   }
 }
 
-/**
- * A copy of `container` whose links name their destination as the Markdown does, where an editor
- * draws another `href` or none for the browser.
- */
-function withAuthoredLinkDestinations(container: HTMLElement): HTMLElement {
-  const authored = document.createElement("div");
-  authored.append(...Array.from(container.childNodes, (child) => child.cloneNode(true)));
-  restoreLinkDestinations(authored);
-  return authored;
-}
-
+/** Links an editor drew name their destination as the Markdown does, not the `href` it drew. */
 function restoreLinkDestinations(container: HTMLElement): void {
-  for (const link of container.querySelectorAll(`a[${MARKDOWN_COPY_LINK_DESTINATION_ATTRIBUTE}]`)) {
-    const destination = link.getAttribute(MARKDOWN_COPY_LINK_DESTINATION_ATTRIBUTE) ?? "";
-    link.removeAttribute(MARKDOWN_COPY_LINK_DESTINATION_ATTRIBUTE);
+  for (const link of container.querySelectorAll(`a[${MARKDOWN_LINK_DESTINATION_ATTRIBUTE}]`)) {
+    const destination = link.getAttribute(MARKDOWN_LINK_DESTINATION_ATTRIBUTE) ?? "";
+    link.removeAttribute(MARKDOWN_LINK_DESTINATION_ATTRIBUTE);
     link.setAttribute("href", destination);
   }
 }

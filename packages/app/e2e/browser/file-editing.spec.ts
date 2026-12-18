@@ -1157,7 +1157,7 @@ test.describe("CodeMirror workspace file editing", () => {
     const workspace = await withWorkspace({ prefix: "file-md-link-move-" });
     await writeFile(
       path.join(workspace.repoPath, "move.md"),
-      "See [Appearance](paseo://settings/appearance).\n\nTarget\n",
+      "See [Appearance](paseo://settings/appearance) or [script](javascript:x).\n\nTarget\n",
       "utf8",
     );
     await workspace.navigateTo();
@@ -1171,10 +1171,10 @@ test.describe("CodeMirror workspace file editing", () => {
     await page.keyboard.press("End");
     await page.keyboard.press("ControlOrMeta+v");
 
-    // The anchor Preview draws carries the browser's route; the file keeps the link to the app.
+    // Preview draws one link with the browser's route and the other with none; the file keeps both.
     await selectFileView(page, "Source");
     await expect(editor(page)).toContainText(
-      "TargetSee [Appearance](paseo://settings/appearance).",
+      "TargetSee [Appearance](paseo://settings/appearance) or [script](javascript:x).",
     );
   });
 

@@ -18,6 +18,7 @@ export type {
   PromptTokenizer,
   PromptTokenKind,
 } from "./prompt/types";
+export { MARKDOWN_LINK_DESTINATION_ATTRIBUTE } from "./markdown/types";
 export type {
   MarkdownBlockCorner,
   MarkdownCodeSpan,
@@ -25,6 +26,7 @@ export type {
   MarkdownEditorProps,
   MarkdownImage,
   MarkdownLineSeparator,
+  MarkdownPoint,
   MarkdownReadOnlyReason,
   MarkdownTextAppearance,
 } from "./markdown/types";

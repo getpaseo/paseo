@@ -14,6 +14,7 @@ import {
   type MarkdownTextAppearance,
 } from "@/rich-text";
 import { MAX_EDITABLE_MARKDOWN_LENGTH } from "./eligibility";
+import { MARKDOWN_LINK_DESTINATION_ATTRIBUTE } from "./types";
 
 // The web Markdown editor, mounted with a caller that keeps the text, as the file panel does.
 
@@ -179,9 +180,9 @@ async function openEditor(
       caller.saves += 1;
     },
     onReadOnlyChange: (reason) => caller.reasons.push(reason),
-    // The caller lets the browser follow web links only, and keeps every destination for copy.
+    // The caller lets the browser follow web links only.
     linkAttributes: (destination) => {
-      const attributes: Record<string, string> = { "data-destination": destination };
+      const attributes: Record<string, string> = {};
       if (destination.startsWith("https:")) attributes.href = destination;
       return attributes;
     },
@@ -244,6 +245,18 @@ function blockWithText(caller: Caller, text: string): HTMLElement {
 }
 
 /** Puts the caret at the end of the block that shows `text`. */
+interface DrawnLink {
+  href: string | null;
+  destination: string | null;
+}
+
+function linksIn(container: Element): DrawnLink[] {
+  return Array.from(container.querySelectorAll("a"), (link) => ({
+    href: link.getAttribute("href"),
+    destination: link.getAttribute(MARKDOWN_LINK_DESTINATION_ATTRIBUTE),
+  }));
+}
+
 async function caretAtEndOf(caller: Caller, text: string) {
   await userEvent.click(blockWithText(caller, text));
   await userEvent.keyboard("{End}");
@@ -353,20 +366,38 @@ describe("MarkdownEditor on the web", () => {
     expect(caller.links).toEqual(["paseo://agent/abc", "file:///repo/notes.md"]);
   });
 
-  it("draws each link with the attributes the caller gives its destination", async () => {
+  it("draws each link with the attributes the caller gives, and names its destination", async () => {
     const caller = await openEditor(
       "[a](paseo://agent/abc) [b](./docs/guide.md) [c](https://example.com) [d](javascript:alert(1))\n",
     );
-    const links = Array.from(caller.editor().querySelectorAll("a")).map((link) => ({
-      href: link.getAttribute("href"),
-      destination: link.getAttribute("data-destination"),
-    }));
-    expect(links).toEqual([
+    expect(linksIn(caller.editor())).toEqual([
       { href: null, destination: "paseo://agent/abc" },
       { href: null, destination: "./docs/guide.md" },
       { href: "https://example.com", destination: "https://example.com" },
       { href: null, destination: "javascript:alert(1)" },
     ]);
+  });
+
+  it("copies links as the caller draws them, and pastes them back as the file names them", async () => {
+    const caller = await openEditor("[a](paseo://agent/abc) [c](https://example.com) [d](javascript:x)\n");
+    await caretAtEndOf(caller, "a c d");
+    await userEvent.keyboard("{Control>}a{/Control}");
+    const clipboard = new DataTransfer();
+    caller.editor().dispatchEvent(new ClipboardEvent("copy", { clipboardData: clipboard, bubbles: true }));
+    const copied = document.createElement("div");
+    copied.innerHTML = clipboard.getData("text/html");
+    expect(linksIn(copied)).toEqual([
+      { href: null, destination: "paseo://agent/abc" },
+      { href: "https://example.com", destination: "https://example.com" },
+      { href: null, destination: "javascript:x" },
+    ]);
+
+    await caretAtEndOf(caller, "a c d");
+    caller.editor().dispatchEvent(new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true }));
+    expect(caller.text()).toBe(
+      "[a](paseo://agent/abc) [c](https://example.com) [d](javascript:x)\n\n" +
+        "[a](paseo://agent/abc) [c](https://example.com) [d](javascript:x)\n",
+    );
   });
 
   it("keeps the browser from following a link with no destination", async () => {

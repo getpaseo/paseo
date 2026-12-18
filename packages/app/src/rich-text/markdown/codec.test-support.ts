@@ -74,6 +74,7 @@ function canonicalizeTableRow(line: string): string {
     .split("|")
     .map((cell) => cell.trim());
   const isDelimiterRow = cells.every((cell) => /^:?-+:?$/.test(cell));
-  const written = isDelimiterRow ? cells.map(() => "---") : cells;
+  let written = cells;
+  if (isDelimiterRow) written = cells.map(() => "---");
   return `| ${written.join(" | ")} |`;
 }
