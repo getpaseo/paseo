@@ -11,7 +11,7 @@ import {
   mkdirSync,
   statSync,
 } from "fs";
-import { join } from "path";
+import { join, resolve as resolvePath } from "path";
 import { win32 } from "node:path";
 import { tmpdir } from "os";
 import pino from "pino";
@@ -4597,6 +4597,125 @@ const x = 1;
     await expect(mergeToBase(repoDir, { baseRef: "main", mode: "squash" })).rejects.toThrow(
       "failed to sign the data",
     );
+  });
+
+  function mergeGit(cwd: string, ...args: string[]) {
+    return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  }
+
+  function mergeMarker(name: string) {
+    return resolvePath(repoDir, mergeGit(repoDir, "rev-parse", "--git-path", name));
+  }
+
+  function expectRecoveredCheckout(marker: string, status = "") {
+    expect(existsSync(mergeMarker(marker))).toBe(false);
+    expect(mergeGit(repoDir, "status", "--porcelain", "-uall")).toBe(status);
+  }
+
+  function prepareFeature(linked: boolean) {
+    mergeGit(repoDir, "config", "core.autocrlf", "false");
+    writeFileSync(join(repoDir, "conflict.txt"), "base\n");
+    mergeGit(repoDir, "add", "conflict.txt");
+    mergeGit(repoDir, "-c", "commit.gpgsign=false", "commit", "-m", "base");
+    const feature = linked ? join(tempDir, "feature") : repoDir;
+    if (linked) mergeGit(repoDir, "worktree", "add", "-b", "feature", feature, "main");
+    else mergeGit(repoDir, "checkout", "-b", "feature");
+    writeFileSync(join(feature, "conflict.txt"), "feature change\n");
+    writeFileSync(join(feature, "added.txt"), "added on feature\n");
+    mergeGit(feature, "add", "conflict.txt", "added.txt");
+    mergeGit(feature, "-c", "commit.gpgsign=false", "commit", "-m", "feature");
+    return feature;
+  }
+
+  function failSigning() {
+    mergeGit(repoDir, "config", "commit.gpgsign", "true");
+    mergeGit(repoDir, "config", "gpg.format", "openpgp");
+    mergeGit(repoDir, "config", "gpg.program", process.execPath);
+  }
+
+  it.each(["conflict.txt", "unrelated.txt"])(
+    "preserves staged %s on a linked base during squash",
+    async (file) => {
+      const feature = prepareFeature(true);
+      failSigning();
+      writeFileSync(join(repoDir, file), "mine\n");
+      mergeGit(repoDir, "add", file);
+      const before = mergeGit(repoDir, "write-tree");
+      await expect(mergeToBase(feature, { baseRef: "main", mode: "squash" })).rejects.toThrow(
+        "staged changes",
+      );
+      expect(mergeGit(repoDir, "write-tree")).toBe(before);
+      expect(readFileSync(join(repoDir, file), "utf8")).toBe("mine\n");
+    },
+  );
+
+  it("preserves work staged by post-checkout before a squash", async () => {
+    const feature = prepareFeature(true);
+    const hooks = join(tempDir, "hooks");
+    mkdirSync(hooks);
+    mergeGit(repoDir, "config", "core.hooksPath", hooks);
+    writeFileSync(
+      join(hooks, "post-checkout"),
+      "#!/bin/sh\necho mine > generated\ngit add generated\n",
+      { mode: 0o755 },
+    );
+    const before = mergeGit(repoDir, "rev-parse", "HEAD");
+    await expect(mergeToBase(feature, { baseRef: "main", mode: "squash" })).rejects.toThrow(
+      "staged changes",
+    );
+    expect(mergeGit(repoDir, "rev-parse", "HEAD")).toBe(before);
+    expect(mergeGit(repoDir, "show", ":generated")).toBe("mine");
+    expectRecoveredCheckout("SQUASH_MSG", "A  generated");
+  });
+
+  it("reports failed squash recovery and retains the message after a hook edits staged content", async () => {
+    const feature = prepareFeature(true);
+    const hooks = join(tempDir, "hooks");
+    mkdirSync(hooks);
+    mergeGit(repoDir, "config", "core.hooksPath", hooks);
+    writeFileSync(
+      join(hooks, "pre-commit"),
+      "#!/bin/sh\necho formatted >> added.txt\necho hook-failure >&2\nexit 1\n",
+      { mode: 0o755 },
+    );
+    const result = mergeToBase(feature, { baseRef: "main", mode: "squash" });
+    await expect(result).rejects.toThrow(/hook-failure/);
+    expect(existsSync(mergeMarker("SQUASH_MSG"))).toBe(true);
+    await expect(result).rejects.toThrow(mergeGit(repoDir, "rev-parse", "--show-toplevel"));
+    await expect(result).rejects.toThrow(/not uptodate/);
+  });
+
+  it.each([true, false])(
+    "restores the checkout after a squash conflict (linked %s)",
+    async (linked) => {
+      const feature = prepareFeature(linked);
+      if (!linked) mergeGit(repoDir, "checkout", "main");
+      const file = join(repoDir, "conflict.txt");
+      writeFileSync(file, "main change\n");
+      mergeGit(repoDir, "-c", "commit.gpgsign=false", "commit", "-am", "main");
+      if (!linked) mergeGit(repoDir, "checkout", "feature");
+      writeFileSync(join(repoDir, "note.txt"), "keep untracked\n");
+      await expect(
+        mergeToBase(feature, { baseRef: "main", mode: "squash" }),
+      ).rejects.toBeInstanceOf(MergeConflictError);
+      expectRecoveredCheckout("SQUASH_MSG", "?? note.txt");
+      expect(await getCurrentBranch(repoDir)).toBe(linked ? "main" : "feature");
+      expect(readFileSync(file, "utf8")).toBe(linked ? "main change\n" : "feature change\n");
+      expect(existsSync(join(repoDir, "added.txt"))).toBe(!linked);
+    },
+  );
+
+  it("cleans up staged changes on the base worktree when squash or merge commit fails", async () => {
+    const feature = prepareFeature(true);
+    mergeGit(repoDir, "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "diverge");
+    failSigning();
+    for (const mode of ["squash", "merge"] as const) {
+      await expect(mergeToBase(feature, { baseRef: "main", mode })).rejects.toThrow(
+        "failed to sign the data",
+      );
+      expectRecoveredCheckout(mode === "merge" ? "MERGE_HEAD" : "SQUASH_MSG");
+      expect(existsSync(join(repoDir, "added.txt"))).toBe(false);
+    }
   });
 
   it("uses stored baseRefName for Paseo worktrees (no heuristics)", async () => {

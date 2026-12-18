@@ -5025,17 +5025,37 @@ export async function discardChanges(
   }
 }
 
-interface DetectMergeToBaseConflictInput {
-  operationCwd: string;
-  error: unknown;
-  baseRef: string;
-  currentBranch: string;
+async function hasMergeMarker(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
+    throw error;
+  }
 }
 
-async function detectAndThrowMergeToBaseConflict(
-  input: DetectMergeToBaseConflictInput,
-): Promise<void> {
-  const { operationCwd, error, baseRef, currentBranch } = input;
+async function checkMergeTarget(cwd: string, mode: "squash" | "merge"): Promise<string> {
+  const marker = mode === "squash" ? "SQUASH_MSG" : "MERGE_HEAD";
+  const { stdout } = await runGitCommand(["rev-parse", "--git-path", marker], { cwd });
+  const path = resolveGitRevParsePath(cwd, stdout);
+  if (!path) throw new Error(`Cannot locate ${marker} in ${cwd}`);
+  if (await hasMergeMarker(path)) throw new Error(`Unfinished merge in ${cwd} (${marker})`);
+  // A fast-forward squash can include unrelated staged work in the commit or rollback.
+  const staged = await runGitCommand(["diff", "--cached", "--name-only", "-z", "HEAD"], { cwd });
+  if (staged.stdout) throw new Error(`Cannot merge with staged changes in ${cwd}`);
+  return path;
+}
+
+interface MergeToBaseConflictSummary {
+  conflictDetected: boolean;
+  conflicts: string[];
+}
+
+async function readMergeToBaseConflicts(
+  operationCwd: string,
+  error: unknown,
+): Promise<MergeToBaseConflictSummary> {
   const errorDetails =
     error instanceof Error
       ? `${error.message}\n${getErrorStderr(error)}\n${getErrorStdout(error)}`
@@ -5066,23 +5086,12 @@ async function detectAndThrowMergeToBaseConflict(
     ].filter(Boolean);
     const conflictDetected =
       conflicts.length > 0 || /CONFLICT|Automatic merge failed/i.test(errorDetails);
-    if (conflictDetected) {
-      try {
-        await runGitCommand(["merge", "--abort"], { cwd: operationCwd, timeout: 120_000 });
-      } catch {
-        // ignore
-      }
-      throw new MergeConflictError({
-        baseRef,
-        currentBranch,
-        conflictFiles: conflicts.length > 0 ? conflicts : [],
-      });
-    }
-  } catch (innerError) {
-    if (innerError instanceof MergeConflictError) {
-      throw innerError;
-    }
-    // ignore detection failures
+    return { conflictDetected, conflicts };
+  } catch {
+    return {
+      conflictDetected: /CONFLICT|Automatic merge failed/i.test(errorDetails),
+      conflicts: [],
+    };
   }
 }
 
@@ -5116,33 +5125,50 @@ export async function mergeToBase(
   const isSameCheckout = resolve(operationCwd) === resolve(currentWorktreeRoot);
   const originalBranch = await getCurrentBranch(operationCwd);
   const mode = options.mode ?? "merge";
+  await checkMergeTarget(operationCwd, mode);
   try {
     await runGitCommand(["checkout", normalizedBaseRef], {
       cwd: operationCwd,
       timeout: 120_000,
     });
-    if (mode === "squash") {
-      await runGitCommand(["merge", "--squash", currentBranch], {
-        cwd: operationCwd,
-        timeout: 120_000,
-      });
-      const message =
-        options.commitMessage ?? `Squash merge ${currentBranch} into ${normalizedBaseRef}`;
-      await runGitCommand(["commit", "-m", message], {
-        cwd: operationCwd,
-        timeout: 120_000,
-      });
-    } else {
-      await runGitCommand(["merge", currentBranch], { cwd: operationCwd, timeout: 120_000 });
+    // A post-checkout hook can stage unrelated work even on the current branch.
+    const marker = await checkMergeTarget(operationCwd, mode);
+    try {
+      if (mode === "squash") {
+        await runGitCommand(["merge", "--squash", currentBranch], {
+          cwd: operationCwd,
+          timeout: 120_000,
+        });
+        const message =
+          options.commitMessage ?? `Squash merge ${currentBranch} into ${normalizedBaseRef}`;
+        await runGitCommand(["commit", "-m", message], {
+          cwd: operationCwd,
+          timeout: 120_000,
+        });
+      } else {
+        await runGitCommand(["merge", currentBranch], { cwd: operationCwd, timeout: 120_000 });
+      }
+    } catch (error) {
+      const { conflictDetected, conflicts } = await readMergeToBaseConflicts(operationCwd, error);
+      try {
+        // Only Git state can authorize rollback. A refusal may just name conflict.txt.
+        if (conflicts.length || (await hasMergeMarker(marker))) {
+          const rollback = mode === "squash" ? ["reset", "--merge", "HEAD"] : ["merge", "--abort"];
+          await runGitCommand(rollback, { cwd: operationCwd, timeout: 120_000 });
+        }
+      } catch (cleanupError) {
+        throw new Error(`${error}\nMerge recovery failed in ${operationCwd}: ${cleanupError}`, {
+          cause: cleanupError,
+        });
+      }
+      if (conflictDetected)
+        throw new MergeConflictError({
+          baseRef: normalizedBaseRef,
+          currentBranch,
+          conflictFiles: conflicts,
+        });
+      throw error;
     }
-  } catch (error) {
-    await detectAndThrowMergeToBaseConflict({
-      operationCwd,
-      error,
-      baseRef: normalizedBaseRef,
-      currentBranch,
-    });
-    throw error;
   } finally {
     if (isSameCheckout && originalBranch && originalBranch !== normalizedBaseRef) {
       try {
