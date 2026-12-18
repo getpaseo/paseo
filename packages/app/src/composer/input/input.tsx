@@ -1635,6 +1635,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         const autoSend = sendAfterTranscriptRef.current;
         sendAfterTranscriptRef.current = false;
         applyDictationTranscript(text, {
+          isSubmitDisabled,
           value: valueRef.current,
           defaultSendBehavior,
           isAgentRunning,
@@ -1646,7 +1647,16 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           autoSend,
         });
       },
-      [replaceText, onSubmit, onQueue, attachments, cwd, isAgentRunning, defaultSendBehavior],
+      [
+        replaceText,
+        onSubmit,
+        onQueue,
+        attachments,
+        cwd,
+        isAgentRunning,
+        defaultSendBehavior,
+        isSubmitDisabled,
+      ],
     );
 
     const handleDictationError = useCallback(

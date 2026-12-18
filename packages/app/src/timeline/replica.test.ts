@@ -24,9 +24,9 @@ import {
   selectAgentTimelineTurnPresentation,
   selectAgentTurnPresentation,
   useSessionStore,
-  type Agent,
 } from "@/stores/session-store";
 import { useCreateFlowStore, type PendingCreateAttempt } from "@/stores/create-flow-store";
+import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import type { StreamItem } from "@/types/stream";
 import type { AgentStreamReducerEvent } from "./session-stream-reducers";
 import type { ProjectedTimelineForwardFetchPlan } from "./timeline-sync-plan";
@@ -42,6 +42,41 @@ import {
 
 const SERVER_ID = "timeline-replica-host";
 const AGENT_ID = "agent-1";
+
+const WORKSPACE = "workspace";
+
+function agentPayload(
+  id: string,
+  archivedAt?: string,
+  workspaceId: string = WORKSPACE,
+): AgentSnapshotPayload {
+  return {
+    id,
+    workspaceId,
+    provider: "codex",
+    cwd: "/repo",
+    model: null,
+    createdAt: "2026-07-17T00:00:00.000Z",
+    updatedAt: "2026-07-17T00:01:00.000Z",
+    lastUserMessageAt: null,
+    status: "idle",
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+    },
+    currentModeId: null,
+    availableModes: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: id,
+    labels: {},
+    ...(archivedAt ? { archivedAt } : {}),
+  };
+}
 
 function item(id: string, text: string, seq: number): StreamItem {
   return {
@@ -1162,11 +1197,7 @@ describe("the turn footer changes together with its messages", () => {
   function setTurn(transition: TurnLivenessTransition): void {
     useSessionStore.getState().setAgents(SERVER_ID, (agents) => {
       const agent =
-        agents.get(AGENT_ID) ??
-        ({
-          id: AGENT_ID,
-          turn: { phase: "idle", cancellationRequestId: null },
-        } as Agent);
+        agents.get(AGENT_ID) ?? normalizeAgentSnapshot(agentPayload(AGENT_ID), SERVER_ID);
       const next = new Map(agents);
       next.set(AGENT_ID, { ...agent, turn: reduceTurnLiveness(agent.turn, transition) });
       return next;
@@ -1302,6 +1333,44 @@ describe("the turn footer changes together with its messages", () => {
       ),
     ).toEqual([]);
     owner.dispose();
+  });
+
+  it("keeps caught-up reasoning settled when a permission request precedes the agent snapshot", async ({
+    onTestFinished,
+  }) => {
+    const owner = createChat(null);
+    onTestFinished(() => owner.dispose());
+    agentIsRunning();
+    await connectAndCatchUp(owner);
+    const request = {
+      id: "read",
+      provider: "codex",
+      kind: "tool",
+      name: "Read",
+      title: "Read file",
+    } as const;
+    useSessionStore
+      .getState()
+      .setPendingPermissions(
+        SERVER_ID,
+        new Map([["read", { key: "read", agentId: AGENT_ID, request }]]),
+      );
+    const page = catchUpPage({ replyThroughSeq: 5, reply: "Thinking" });
+    owner.applyTimelineResponse({
+      ...page,
+      entries: [
+        {
+          ...page.entries[0],
+          turnId: OPEN_TURN.turnId,
+          item: { type: "reasoning", text: "Thinking" },
+        },
+      ],
+    });
+    const session = useSessionStore.getState().sessions[SERVER_ID];
+    expect(session.agentStreamTail.get(AGENT_ID)).toMatchObject([
+      { kind: "thought", status: "ready", text: "Thinking" },
+    ]);
+    expect(footer()).toBe("running");
   });
 
   it("messages before snapshot: running stays until the idle snapshot, then completes", async () => {
@@ -2368,45 +2437,11 @@ describe("archived timeline lifetime", () => {
   const ARCHIVED = "archived-agent";
   /** An agent whose row never got its archive timestamp, in a workspace that was archived. */
   const IN_ARCHIVED_WORKSPACE = "agent-in-archived-workspace";
-  const WORKSPACE = "workspace";
   const ARCHIVED_WORKSPACE = "archived-workspace";
   const openOwners: ViewedTimelineOwner[] = [];
   afterEach(() => {
     for (const owner of openOwners.splice(0)) owner.dispose();
   });
-
-  function agentPayload(
-    id: string,
-    archivedAt?: string,
-    workspaceId: string = WORKSPACE,
-  ): AgentSnapshotPayload {
-    return {
-      id,
-      workspaceId,
-      provider: "codex",
-      cwd: "/repo",
-      model: null,
-      createdAt: "2026-07-17T00:00:00.000Z",
-      updatedAt: "2026-07-17T00:01:00.000Z",
-      lastUserMessageAt: null,
-      status: "idle",
-      capabilities: {
-        supportsStreaming: true,
-        supportsSessionPersistence: true,
-        supportsDynamicModes: true,
-        supportsMcpServers: true,
-        supportsReasoningStream: true,
-        supportsToolInvocations: true,
-      },
-      currentModeId: null,
-      availableModes: [],
-      pendingPermissions: [],
-      persistence: null,
-      title: id,
-      labels: {},
-      ...(archivedAt ? { archivedAt } : {}),
-    };
-  }
 
   function directoryEntry(id: string): FetchAgentsEntry {
     return {

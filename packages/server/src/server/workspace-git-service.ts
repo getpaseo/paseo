@@ -3,6 +3,7 @@ import { stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { LRUCache } from "lru-cache";
 import { CheckoutDiffCache } from "./checkout-diff-cache.js";
+import { readWorktreeAdminStamp, worktreeListCacheKey } from "./worktree-admin-stamp.js";
 import pLimit from "p-limit";
 import type pino from "pino";
 import type { ForgeWeb, ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
@@ -1664,8 +1665,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     options?: WorkspaceGitReadOptions,
   ): Promise<WorkspaceGitWorktreeInfo[]> {
     this.assertNotDisposed();
-    const repoRoot = await this.resolveRepoRoot(cwdOrRepoRoot, options);
-    const key = JSON.stringify(["worktrees", repoRoot]);
+    const { repoRoot, gitCommonDir } = await this.readRepository(cwdOrRepoRoot, options);
+    const stamp = gitCommonDir ? await readWorktreeAdminStamp(gitCommonDir) : null;
+    const key = worktreeListCacheKey(repoRoot, stamp);
     return this.readAuxiliaryCache(this.worktreeListCache, key, options, () =>
       this.deps.listPaseoWorktrees({
         cwd: repoRoot,
@@ -1692,6 +1694,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           git.isGit
             ? {
                 isGit: true,
+                gitCommonDir: target.latestFacts?.isGit ? target.latestFacts.gitCommonDir : null,
                 repoRoot: git.repoRoot ?? normalizedCwd,
                 mainRepoRoot: git.mainRepoRoot ?? null,
                 currentBranch: git.currentBranch,
@@ -1714,14 +1717,19 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   async resolveRepoRoot(cwd: string, options?: WorkspaceGitReadOptions): Promise<string> {
+    return (await this.readRepository(cwd, options)).repoRoot;
+  }
+
+  private async readRepository(cwd: string, options?: WorkspaceGitReadOptions) {
     const identity = await this.readCheckoutIdentity(cwd, options);
     if (!identity.isGit) {
       throw new Error("Create worktree requires a git repository");
     }
 
-    return identity.isPaseoOwnedWorktree
+    const repoRoot = identity.isPaseoOwnedWorktree
       ? (identity.mainRepoRoot ?? identity.repoRoot)
       : identity.repoRoot;
+    return { repoRoot, gitCommonDir: identity.gitCommonDir };
   }
 
   invalidateWorktrees(): void {

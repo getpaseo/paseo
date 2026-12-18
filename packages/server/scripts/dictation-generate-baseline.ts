@@ -3,6 +3,7 @@ import { writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { OpenAI } from "openai";
+import { readTranscriptionPromptOverride } from "../src/server/dictation/transcription-prompt.js";
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -33,9 +34,7 @@ async function main(): Promise<void> {
 
   const apiKey = requireEnv("OPENAI_API_KEY");
   const transcriptionModel = process.env.STT_MODEL ?? "gpt-4o-transcribe";
-  const prompt =
-    process.env.PASEO_DICTATION_TRANSCRIPTION_PROMPT ??
-    "Transcribe only what the speaker says. Do not add words. Preserve punctuation and casing. If the audio is silence or non-speech noise, return an empty transcript.";
+  const prompt = readTranscriptionPromptOverride(process.env);
 
   const openai = new OpenAI({ apiKey });
 
@@ -43,7 +42,7 @@ async function main(): Promise<void> {
     file: await import("node:fs").then((fs) => fs.createReadStream(audioPath)),
     language: "en",
     model: transcriptionModel,
-    prompt,
+    ...(prompt ? { prompt } : {}),
     response_format: "json",
     // Aim for determinism.
     temperature: 0,

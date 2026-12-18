@@ -2464,6 +2464,7 @@ export const zhCN: TranslationResources = {
       both: "回退对话和文件",
     },
     errors: {
+      missingImages: "部分图片无法恢复。",
       failed: "回退 agent 失败",
     },
   },
@@ -2759,6 +2760,7 @@ export const zhCN: TranslationResources = {
   settings: {
     title: "设置",
     loading: "正在加载设置...",
+    loadFailed: "无法加载设置",
     groups: {
       app: "此设备",
       host: "主机",
@@ -3546,8 +3548,10 @@ export const zhCN: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "连接到这个 Host 以管理 Workspace",
       },
+      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",
         sectionTitle: "Terminal profiles",

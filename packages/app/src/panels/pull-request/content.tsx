@@ -11,14 +11,7 @@ import {
   PullRequestPaneSkeleton,
 } from "@/git/pull-request-panel";
 import type { UsePrPaneDataResult } from "@/git/pull-request-panel/use-data";
-
 import { resolvePullRequestContentState } from "./state";
-export {
-  useWorkspacePullRequestDiscovery,
-  useHasPullRequest,
-  usePullRequestAutoAdd,
-} from "./discovery";
-export { usePullRequestData } from "./data";
 
 export function PullRequestContent(input: {
   serverId: string;
