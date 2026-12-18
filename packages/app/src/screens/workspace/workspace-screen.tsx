@@ -73,6 +73,7 @@ import { useNavigateToImportedAgent } from "@/hooks/use-import-session";
 import { useToast } from "@/contexts/toast-context";
 import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
 import { selectIsAgentListOpen, usePanelStore } from "@/stores/panel-store";
+import { getOrCreateClientId } from "@/utils/client-id";
 import { toggleDesktopSidebarsWithCheckoutIntent } from "@/utils/desktop-sidebar-toggle";
 import {
   isExplorerSidebarOpen,
@@ -1467,12 +1468,16 @@ function WorkspaceScreenContent({
     () => (workspaceLayout ? collectAllTabs(workspaceLayout.root) : EMPTY_UI_TABS),
     [workspaceLayout],
   );
+  const closingTabIds = useClosingWorkspaceTabIds(workspaceKey);
   useOpenAgentTabLabels({
+    closingTabIds,
     client,
     serverId: normalizedServerId,
     workspaceId: normalizedWorkspaceId,
     tabs: uiTabs,
     enabled: hasHydratedWorkspaceLayoutStore,
+    isConnected,
+    getClientId: getOrCreateClientId,
   });
   useSyncWorkspaceActiveBrowser({
     workspaceLayout,
@@ -1499,7 +1504,6 @@ function WorkspaceScreenContent({
     (state) => state.hiddenAgentIdsByWorkspace[workspaceKey] ?? EMPTY_SET,
   );
   const pendingByDraftId = useCreateFlowStore((state) => state.pendingByDraftId);
-  const closingTabIds = useClosingWorkspaceTabIds(workspaceKey);
 
   const focusedPaneTabState = useMemo(
     () =>

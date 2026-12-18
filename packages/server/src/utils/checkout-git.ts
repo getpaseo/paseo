@@ -4995,7 +4995,15 @@ export async function discardChanges(
   // (clean). Classify from porcelain so each path gets the command that
   // actually applies to it.
   const status = await runGit(
-    ["--literal-pathspecs", "status", "--porcelain=v1", "-z", "--", ...pathspecs],
+    [
+      "--literal-pathspecs",
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=normal",
+      "--",
+      ...pathspecs,
+    ],
     {
       cwd: worktreeRoot,
       timeout: DISCARD_CHANGES_TIMEOUT_MS,

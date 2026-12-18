@@ -2,8 +2,13 @@ import type { Page } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { seedWorkspace } from "../support/helpers/seed-client";
-import { openHostSection, openSettingsSection } from "../support/helpers/settings";
+import {
+  clickSettingsBackToWorkspace,
+  openHostSection,
+  openSettingsSection,
+} from "../support/helpers/settings";
 import { getServerId } from "../support/helpers/server-id";
+import { runCommandCenterItem } from "../support/helpers/command-center";
 
 test("Settings language selector switches General labels", async ({ page }) => {
   test.setTimeout(120_000);
@@ -37,6 +42,12 @@ test("Settings language selector switches to Korean", async ({ page }) => {
 
   await expect(page.getByText("언어", { exact: true }).first()).toBeVisible();
 
+  await clickSettingsBackToWorkspace(page);
+  await expect(page.getByRole("button", { name: "예약", exact: true })).toBeVisible();
+  await runCommandCenterItem(page, "예약");
+  await expect(page).toHaveURL(/\/schedules/);
+
+  await openSettings(page);
   await page.getByRole("button", { name: "한국어", exact: true }).click();
   await page.getByRole("menuitem", { name: "English - 영어", exact: true }).click();
 

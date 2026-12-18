@@ -6,7 +6,7 @@ import {
   useHighlightEngine,
   type HighlightEngine,
 } from "@/utils/highlight-cache";
-import type { DiffLine } from "@/utils/tool-call-parsers";
+import type { DiffLine, DiffSegment } from "@/utils/tool-call-parsers";
 
 // The leading diff marker glyph for a line. The code on the line is the content
 // with this prefix removed; we render the glyph separately so token colors
@@ -113,6 +113,42 @@ function tokenizeSide({
   return { tokensByLine, indices };
 }
 
+function mergeDiffTokensAndSegments(
+  tokens: HighlightToken[],
+  segments: DiffSegment[] | undefined,
+): NonNullable<DiffLine["tokens"]> {
+  if (!segments?.length) return tokens;
+
+  const merged: NonNullable<DiffLine["tokens"]> = [];
+  let segmentIndex = 0;
+  let segmentOffset = 0;
+  for (const token of tokens) {
+    let tokenOffset = 0;
+    while (tokenOffset < token.text.length) {
+      const segment = segments[segmentIndex];
+      if (!segment) {
+        merged.push({ ...token, text: token.text.slice(tokenOffset) });
+        break;
+      }
+      const length = Math.min(token.text.length - tokenOffset, segment.text.length - segmentOffset);
+      if (length > 0) {
+        merged.push({
+          ...token,
+          text: token.text.slice(tokenOffset, tokenOffset + length),
+          changed: segment.changed,
+        });
+      }
+      tokenOffset += length;
+      segmentOffset += length;
+      if (segmentOffset === segment.text.length) {
+        segmentIndex += 1;
+        segmentOffset = 0;
+      }
+    }
+  }
+  return merged;
+}
+
 // Attach syntax-highlight tokens to each diff line. Each qualifying side is reconstructed using
 // the shared per-side membership rule and highlighted as a whole so the parser keeps cross-line context.
 function applyDiffHighlight({
@@ -148,7 +184,8 @@ function applyDiffHighlight({
     if (!side || side.indices[index] < 0) {
       return line;
     }
-    return { ...line, tokens: side.tokensByLine[side.indices[index]] };
+    const tokens = side.tokensByLine[side.indices[index]];
+    return tokens ? { ...line, tokens: mergeDiffTokensAndSegments(tokens, line.segments) } : line;
   });
 }
 

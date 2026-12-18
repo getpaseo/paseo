@@ -149,4 +149,29 @@ describe("ToolCallDetailsContent diff highlighting", () => {
     expectKeywordTokens("const", 1, keywordColor);
     expect(findLeafTokenElements(host, "true")).toHaveLength(1);
   });
+  it("keeps string colors and inline change backgrounds on both sides of an Edit", async () => {
+    renderEditDetail({
+      type: "edit",
+      filePath: "settings.ts",
+      oldString: 'const route = "PBH (M_i=352)";',
+      newString: 'const route = "PBH (M_i=353)";',
+    });
+    const color = toCssColor(host, UnistylesRuntime.getTheme().colors.syntax.string);
+    await vi.waitFor(
+      () => {
+        expectKeywordTokens(
+          "const",
+          2,
+          toCssColor(host, UnistylesRuntime.getTheme().colors.syntax.keyword),
+        );
+      },
+      { timeout: 10_000 },
+    );
+    const [removed] = findLeafTokenElements(host, "352");
+    const [added] = findLeafTokenElements(host, "353");
+    expect(getComputedStyle(removed).color).toBe(color);
+    expect(getComputedStyle(added).color).toBe(color);
+    expect(getComputedStyle(removed).backgroundColor).toBe("rgba(248, 81, 73, 0.35)");
+    expect(getComputedStyle(added).backgroundColor).toBe("rgba(46, 160, 67, 0.4)");
+  });
 });

@@ -1,7 +1,7 @@
 import { BuiltinPluginLoader } from "../plugins/builtin/index.js";
-import os from "node:os";
 import path from "node:path";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 
 import pino from "pino";
 import {
@@ -179,13 +179,11 @@ interface PreparedTestDaemonConfig {
 }
 
 async function removeDirs(dirs: string[]): Promise<void> {
-  await Promise.all(
-    dirs.map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })),
-  );
+  await Promise.all(dirs.map((dir) => removeTempDir(dir)));
 }
 
-async function createTempDir(prefix: string, createdDirs: string[]): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+async function createTrackedTempDir(prefix: string, createdDirs: string[]): Promise<string> {
+  const dir = await createTempDir(prefix, { cleanup: "manual" });
   createdDirs.push(dir);
   return dir;
 }
@@ -194,10 +192,11 @@ async function prepareTestDaemonConfig(
   options: TestPaseoDaemonOptions,
 ): Promise<PreparedTestDaemonConfig> {
   const createdDirs: string[] = [];
-  const paseoHomeRoot = options.paseoHomeRoot ?? (await createTempDir("paseo-home-", createdDirs));
+  const paseoHomeRoot =
+    options.paseoHomeRoot ?? (await createTrackedTempDir("paseo-home-", createdDirs));
   const paseoHome = path.join(paseoHomeRoot, ".paseo");
   await mkdir(paseoHome, { recursive: true });
-  const workDir = options.workDir ?? (await createTempDir("paseo-work-", createdDirs));
+  const workDir = options.workDir ?? (await createTrackedTempDir("paseo-work-", createdDirs));
   const listenHost = options.listen ?? "127.0.0.1";
   const listenPort = options.listenPort ?? 0;
   const config: PaseoDaemonConfig = {

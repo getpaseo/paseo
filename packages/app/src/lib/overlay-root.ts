@@ -1,3 +1,4 @@
+import { WEB_SURFACE_PLANE } from "./web-surface-plane";
 import { createContext, createElement, useContext, useState, type ReactNode } from "react";
 import { getTopOverlayLayer } from "@/keyboard";
 
@@ -28,11 +29,6 @@ export function getOverlayRoot(): HTMLElement {
   el.style.zIndex = String(WEB_SURFACE_PLANE.overlay);
   return el;
 }
-
-export const WEB_SURFACE_PLANE = {
-  browser: 0,
-  overlay: 1,
-} as const;
 
 export const OVERLAY_Z = {
   floating: 10,
