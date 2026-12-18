@@ -33,6 +33,7 @@ import {
 } from "electron";
 import { registerDaemonManager } from "./daemon/daemon-manager.js";
 import { createDesktopAttachmentManager } from "./features/attachments.js";
+import { getBundledCliShimPath } from "./integrations/cli-install/index.js";
 import { parsePassthroughCliArgsFromArgv, runPassthroughCli } from "./daemon/cli/passthrough.js";
 import { closeAllTransportSessions, registerTransportWindow } from "./daemon/local-transport.js";
 import {
@@ -1169,6 +1170,9 @@ async function runCliPassthroughIfRequested(): Promise<boolean> {
   }
 
   try {
+    if (app.isPackaged && process.platform === "linux") {
+      process.env.PASEO_CLI = getBundledCliShimPath();
+    }
     const exitCode = await runPassthroughCli(cliArgs);
     app.exit(exitCode);
   } catch (error) {

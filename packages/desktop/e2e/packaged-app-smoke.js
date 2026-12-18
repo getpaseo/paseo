@@ -1104,6 +1104,9 @@ async function smokeColdCliDaemonStart({ appPath, executablePath, launchArgs = [
     if (!pidInfo || typeof pidInfo.pid !== "number") {
       throw new Error(`Cold CLI daemon wrote invalid pid file: ${JSON.stringify(pidInfo)}`);
     }
+    if (executablePath && !launchArgs.includes("--appimage-extract-and-run")) {
+      await smokeCliTerminal({ appPath, env: { ...env, PASEO_HOME: home, PASEO_LISTEN: listen } });
+    }
 
     if (process.platform === "darwin") {
       assertDarwinProcessUsesPluginHelper({
@@ -1192,7 +1195,7 @@ async function smokeCliTerminal({ appPath, env }) {
         label: "Bundled CLI shim terminal capture",
       });
       const lines = Array.isArray(capture?.lines) ? capture.lines : [];
-      if (lines.join("\n").includes(marker)) {
+      if (lines.some((line) => line.trim() === marker)) {
         console.log("Packaged desktop smoke: terminal hook command completed");
         return;
       }
