@@ -636,7 +636,7 @@ export function loadPersistedConfig(paseoHome: string, logger?: LoggerLike): Per
     });
   }
 
-  const config = parseConfigFile(configPath, raw, log);
+  const config = parsePersistedConfigFile(configPath, raw, log);
   log?.info(`Loaded from ${configPath}`);
   return config;
 }
@@ -670,7 +670,7 @@ export async function loadPersistedConfigAsync(
       );
     }
   }
-  const config = parseConfigFile(configPath, raw, log);
+  const config = parsePersistedConfigFile(configPath, raw, log);
   log?.info(`Loaded from ${configPath}`);
   return config;
 }
@@ -689,10 +689,14 @@ export function readPersistedConfig(
       return options.defaultsIfMissing ? structuredClone(DEFAULT_PERSISTED_CONFIG) : {};
     throw error;
   }
-  return parseConfigFile(configPath, raw);
+  return parsePersistedConfigFile(configPath, raw);
 }
 
-function parseConfigFile(configPath: string, raw: string, logger?: LoggerLike): PersistedConfig {
+export function parsePersistedConfigFile(
+  configPath: string,
+  raw: string,
+  logger?: LoggerLike,
+): PersistedConfig {
   let parsed: unknown;
   try {
     parsed = parseConfigText(raw);

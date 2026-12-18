@@ -1,4 +1,7 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createCli, createCliForArgv } from "./cli.js";
 
 describe("canonical CLI surface", () => {
@@ -160,16 +163,56 @@ describe("canonical CLI surface", () => {
     ).toContain("--id <id>");
   });
 
-  it("hydrates daemon status when global value options or -- appear before the subcommand", async () => {
-    for (const argv of [
-      ["daemon", "--home", "/tmp/paseo", "status", "--json"],
-      ["daemon", "-o", "json", "status"],
-      ["daemon", "--", "status"],
-    ]) {
-      const cli = await createCliForArgv(argv);
-      const daemon = cli.commands.find((command) => command.name() === "daemon");
-      const status = daemon?.commands.find((command) => command.name() === "status");
-      expect(status?.options.some((opt) => opt.long === "--json")).toBe(true);
+  it("hydrates and dispatches daemon status across global options, combined short flags, and --", async () => {
+    const tempHome = mkdtempSync(join(tmpdir(), "paseo-cli-dispatch-"));
+    try {
+      for (const argv of [
+        ["daemon", "--home", tempHome, "status", "--json"],
+        ["daemon", `--home=${tempHome}`, "status", "--json"],
+        ["daemon", "-o", "json", "status", "--home", tempHome],
+        ["daemon", "-qo", "json", "status", "--home", tempHome],
+        ["-qo", "json", "daemon", "status", "--home", tempHome],
+        ["daemon", "--home", tempHome, "-o", "json", "--", "status"],
+      ]) {
+        const cli = await createCliForArgv(argv);
+        const daemon = cli.commands.find((command) => command.name() === "daemon");
+        const status = daemon?.commands.find((command) => command.name() === "status");
+        expect(status?.options.some((opt) => opt.long === "--json")).toBe(true);
+
+        const stdoutChunks: string[] = [];
+        const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(((
+          chunk: unknown,
+        ) => {
+          stdoutChunks.push(String(chunk));
+          return true;
+        }) as typeof process.stdout.write);
+        let actionInvoked = false;
+        let isJson = false;
+        let isQuiet = false;
+        status?.hook("preAction", (_thisCommand, actionCommand) => {
+          actionInvoked = true;
+          const opts = actionCommand.optsWithGlobals();
+          isJson = opts.json === true || opts.format === "json";
+          isQuiet = opts.quiet === true;
+        });
+
+        try {
+          await cli.parseAsync(["node", "paseo", ...argv]);
+        } finally {
+          stdoutSpy.mockRestore();
+        }
+
+        expect(actionInvoked).toBe(true);
+        expect(isJson).toBe(true);
+        const output = stdoutChunks.join("").trim();
+        if (isQuiet) {
+          expect(output).toBe("daemon");
+        } else {
+          expect(() => JSON.parse(output)).not.toThrow();
+        }
+      }
+    } finally {
+      rmSync(tempHome, { recursive: true, force: true });
     }
   });
 

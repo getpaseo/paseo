@@ -1234,6 +1234,21 @@ async function bootstrap(): Promise<void> {
     });
   });
 
+  startupProfilePrune = profileCatalog
+    .list()
+    .then((profiles) =>
+      pruneOrphanedBrowserProfilePartitions(
+        app.getPath("userData"),
+        new Set(profiles.map((entry) => entry.slug)),
+      ),
+    )
+    .then(
+      () => undefined,
+      (error) => {
+        log.warn("[browser-profile] failed to prune orphaned profile partitions on startup", error);
+      },
+    );
+
   // The first window of the session restores and persists saved geometry.
   const initialInternalNavigation = pendingInternalNavigation;
   pendingInternalNavigation = null;
@@ -1253,20 +1268,6 @@ async function bootstrap(): Promise<void> {
   void import("./features/auto-updater.js")
     .then(({ startAppUpdatePacing }) => startAppUpdatePacing())
     .catch((error) => log.warn("[auto-updater] failed to start update pacing", error));
-  startupProfilePrune = profileCatalog
-    .list()
-    .then((profiles) =>
-      pruneOrphanedBrowserProfilePartitions(
-        app.getPath("userData"),
-        new Set(profiles.map((entry) => entry.slug)),
-      ),
-    )
-    .then(
-      () => undefined,
-      (error) => {
-        log.warn("[browser-profile] failed to prune orphaned profile partitions on startup", error);
-      },
-    );
 
   if (pendingInternalNavigation) {
     const target = pendingInternalNavigation;

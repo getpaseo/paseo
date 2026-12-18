@@ -1,4 +1,4 @@
-import type { Command } from "commander";
+import { Command, type Option } from "commander";
 import { selectDaemonTarget } from "./daemon-target.js";
 
 const JSON_OPTION_DESCRIPTION = "Output in JSON format";
@@ -13,7 +13,114 @@ export function addLocalDaemonOptions<T extends Command>(command: T): T {
   return command;
 }
 
-export const CLI_VALUE_OPTIONS = new Set(["-o", "--format", "--host", "--home"]);
+export interface ResolvedLeadingCommand {
+  name: string;
+  restArgv: readonly string[];
+}
+
+export function addGlobalCliOptions<T extends Command>(program: T): T {
+  program
+    .option("-o, --format <format>", "output format: table, json, yaml", "table")
+    .option("--json", "output in JSON format (alias for --format json)")
+    .option("-q, --quiet", "minimal output (IDs only)")
+    .option("--no-headers", "omit table headers")
+    .option("--no-color", "disable colored output");
+  return addDaemonHostOption(program);
+}
+
+let cachedGlobalCliOptions: readonly Option[] | undefined;
+
+export function getGlobalCliOptions(): readonly Option[] {
+  if (!cachedGlobalCliOptions) {
+    cachedGlobalCliOptions = addGlobalCliOptions(new Command()).options;
+  }
+  return cachedGlobalCliOptions;
+}
+
+function takesNextTokenValue(
+  option: Option | undefined,
+  hasInlineValue: boolean,
+  nextToken: string | undefined,
+): boolean {
+  if (!option || hasInlineValue) return false;
+  if (option.required) return true;
+  return Boolean(option.optional && nextToken !== undefined && !nextToken.startsWith("-"));
+}
+
+function advanceLongOption(
+  token: string,
+  index: number,
+  argv: readonly string[],
+  longOptions: ReadonlyMap<string, Option>,
+  stopFlags: ReadonlySet<string>,
+): number | null {
+  const eqIndex = token.indexOf("=");
+  const flag = eqIndex === -1 ? token : token.slice(0, eqIndex);
+  if (stopFlags.has(flag)) return null;
+  const option = longOptions.get(flag);
+  return takesNextTokenValue(option, eqIndex !== -1, argv[index + 1]) ? index + 1 : index;
+}
+
+function advanceShortCluster(
+  token: string,
+  index: number,
+  argv: readonly string[],
+  shortOptions: ReadonlyMap<string, Option>,
+  stopFlags: ReadonlySet<string>,
+): number | null {
+  for (let pos = 1; pos < token.length; pos += 1) {
+    const flag = `-${token[pos]}`;
+    if (stopFlags.has(flag)) return null;
+    const option = shortOptions.get(flag);
+    if (!option?.required && !option?.optional) continue;
+    const hasInlineValue = pos + 1 < token.length;
+    return takesNextTokenValue(option, hasInlineValue, argv[index + 1]) ? index + 1 : index;
+  }
+  return index;
+}
+
+/**
+ * Resolve the first command operand from argv using Commander's option metadata,
+ * skipping long value options and combined short clusters such as `-qo json`.
+ */
+export function resolveLeadingSubcommand(
+  argv: readonly string[],
+  options: readonly Option[],
+  knownCommands: ReadonlySet<string>,
+  stopFlags: ReadonlySet<string>,
+): ResolvedLeadingCommand | null {
+  const longOptions = new Map<string, Option>();
+  const shortOptions = new Map<string, Option>();
+  for (const option of options) {
+    if (option.long) longOptions.set(option.long, option);
+    if (option.short) shortOptions.set(option.short, option);
+  }
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === undefined) return null;
+    if (token === "--" || token === "help") {
+      const next = argv[index + 1];
+      return next && knownCommands.has(next)
+        ? { name: next, restArgv: argv.slice(index + 2) }
+        : null;
+    }
+    if (token.startsWith("--")) {
+      const nextIndex = advanceLongOption(token, index, argv, longOptions, stopFlags);
+      if (nextIndex === null) return null;
+      index = nextIndex;
+      continue;
+    }
+    if (token.startsWith("-") && token.length > 1) {
+      const nextIndex = advanceShortCluster(token, index, argv, shortOptions, stopFlags);
+      if (nextIndex === null) return null;
+      index = nextIndex;
+      continue;
+    }
+    return knownCommands.has(token) ? { name: token, restArgv: argv.slice(index + 1) } : null;
+  }
+  return null;
+}
 
 export function collectMultiple(value: string, previous: string[]): string[] {
   return previous.concat([value]);

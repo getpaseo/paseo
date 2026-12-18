@@ -40,65 +40,49 @@ export function parseConfigText(raw: string): unknown {
   return JSON.parse(raw.replace(/^\uFEFF/, ""));
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+function getConfigPath(home: string): string {
+  return path.join(home, "config.json");
 }
 
-function resolveLogPathFromConfigText(home: string, text: string): string {
-  const raw = parseConfigText(text);
-  if (!isRecord(raw) || (raw.version !== undefined && raw.version !== 1)) {
-    return path.join(home, "daemon.log");
-  }
-  const log = isRecord(raw.log) ? raw.log : undefined;
-  const file = log && isRecord(log.file) ? log.file : undefined;
-  const configured = file?.path;
-  if (typeof configured === "string" && configured.length > 0) {
-    return path.resolve(home, configured);
-  }
-  return path.join(home, "daemon.log");
-}
-
-export async function readDaemonConfiguredListen(home: string): Promise<string> {
-  const configPath = path.join(home, "config.json");
-  let rawText: string;
+async function readExistingConfigText(home: string): Promise<{
+  configPath: string;
+  rawText: string;
+} | null> {
+  const configPath = getConfigPath(home);
   try {
-    rawText = await readFile(configPath, "utf8");
+    return { configPath, rawText: await readFile(configPath, "utf8") };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return DEFAULT_DAEMON_LISTEN;
+      return null;
     }
     throw error;
   }
+}
 
-  let raw: unknown;
-  try {
-    raw = parseConfigText(rawText);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`[Config] Invalid JSON in ${configPath}: ${message}`, { cause: error });
+export async function readDaemonConfiguredListen(home: string): Promise<string> {
+  const existing = await readExistingConfigText(home);
+  if (!existing) {
+    return DEFAULT_DAEMON_LISTEN;
   }
-
-  if (!isRecord(raw) || (raw.version !== undefined && raw.version !== 1)) {
-    throw new Error(`[Config] Invalid config in ${configPath}: expected a v1 config object`);
-  }
-  if (raw.daemon !== undefined && !isRecord(raw.daemon)) {
-    throw new Error(`[Config] Invalid config in ${configPath}: daemon must be an object`);
-  }
-  const listen = isRecord(raw.daemon) ? raw.daemon.listen : undefined;
-  if (listen !== undefined && typeof listen !== "string") {
-    throw new Error(`[Config] Invalid config in ${configPath}: daemon.listen must be a string`);
-  }
-  return typeof listen === "string" ? getMainListenAddress(listen) : DEFAULT_DAEMON_LISTEN;
+  const { parsePersistedConfigFile } = await import("./persisted-config.js");
+  const config = parsePersistedConfigFile(existing.configPath, existing.rawText);
+  const listen = config.daemon?.listen;
+  return listen !== undefined ? getMainListenAddress(listen) : DEFAULT_DAEMON_LISTEN;
 }
 
 export async function daemonLogPath(home: string): Promise<string> {
   try {
-    return resolveLogPathFromConfigText(
-      home,
-      await readFile(path.join(home, "config.json"), "utf8"),
-    );
+    const existing = await readExistingConfigText(home);
+    if (existing) {
+      const { parsePersistedConfigFile } = await import("./persisted-config.js");
+      const config = parsePersistedConfigFile(existing.configPath, existing.rawText);
+      const configured = config.log?.file?.path;
+      if (typeof configured === "string" && configured.length > 0) {
+        return path.resolve(home, configured);
+      }
+    }
   } catch {
-    // Missing or unreadable config falls back to the default daemon log path.
+    // Missing, unreadable, or invalid config falls back to the default daemon log path.
   }
   return path.join(home, "daemon.log");
 }

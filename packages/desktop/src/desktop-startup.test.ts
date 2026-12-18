@@ -1,33 +1,11 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { build, type Metafile } from "esbuild";
+import { build } from "esbuild";
 import { describe, expect, it, vi } from "vitest";
+import { collectStaticImportGraph } from "../../../scripts/test-support/static-import-graph.mts";
 import { runDesktopStartup } from "./desktop-startup";
 
 const desktopSrcDir = path.dirname(fileURLToPath(import.meta.url));
-
-function collectStaticInputs(metafile: Metafile, outputKey: string): string[] {
-  const visited = new Set<string>();
-  const collected = new Set<string>();
-  const queue = [outputKey];
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    if (visited.has(current)) continue;
-    visited.add(current);
-    const output = metafile.outputs[current];
-    if (!output) continue;
-    for (const input of Object.keys(output.inputs)) collected.add(input);
-    for (const imp of output.imports) {
-      if (imp.kind === "dynamic-import") continue;
-      if (imp.external) {
-        collected.add(imp.path);
-        continue;
-      }
-      queue.push(imp.path);
-    }
-  }
-  return [...collected];
-}
 
 describe("desktop startup", () => {
   it("runs CLI passthrough before GUI login-shell env inheritance", async () => {
@@ -90,24 +68,19 @@ describe("desktop startup", () => {
       format: "esm",
       platform: "node",
       target: "node22",
+      conditions: ["source"],
       write: false,
       metafile: true,
-      external: [
-        "electron",
-        "bufferutil",
-        "utf-8-validate",
-        "@getpaseo/server/*",
-        "@getpaseo/client/*",
-      ],
+      external: ["electron", "bufferutil", "utf-8-validate"],
       logLevel: "silent",
     });
     const entryOutputKey = Object.keys(result.metafile.outputs).find((key) =>
       key.endsWith("/main.js"),
     );
     expect(entryOutputKey).toBeDefined();
-    const staticInputs = collectStaticInputs(result.metafile, entryOutputKey!);
-    const forbidden = staticInputs.filter((input) =>
-      /(?:node_modules\/zod\/|node_modules\/electron-updater\/|@getpaseo\/server\/daemon-control|@getpaseo\/client\/|packages\/protocol\/.*\/messages|tunnel-transport)/.test(
+    const graph = collectStaticImportGraph(result.metafile, entryOutputKey!);
+    const forbidden = [...graph.inputs, ...graph.externals].filter((input) =>
+      /(?:^zod(?:\/|$)|node_modules\/zod\/|node_modules\/electron-updater\/|persisted-config\.[jt]s$|daemon-control\.[jt]s$|@getpaseo\/server\/daemon-control|@getpaseo\/client\/|packages\/protocol\/.*\/messages\.[jt]s$|tunnel-transport\.[jt]s$)/.test(
         input,
       ),
     );

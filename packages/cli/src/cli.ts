@@ -2,8 +2,10 @@ import { Command, Option } from "commander";
 import { withOutput } from "./output/with-output.js";
 import {
   addDaemonHostOption,
+  addGlobalCliOptions,
   addJsonAndDaemonHostOptions,
-  CLI_VALUE_OPTIONS,
+  getGlobalCliOptions,
+  resolveLeadingSubcommand,
   withGlobalOptions,
 } from "./utils/command-options.js";
 import { resolveCliVersion } from "./version.js";
@@ -322,15 +324,8 @@ function createRootProgram(): Command {
   program
     .name("paseo")
     .description("Paseo CLI - control your AI coding agents from the command line")
-    .version(VERSION, "-v, --version", "output the version number")
-    // Global output options
-    .option("-o, --format <format>", "output format: table, json, yaml", "table")
-    .option("--json", "output in JSON format (alias for --format json)")
-    .option("-q, --quiet", "minimal output (IDs only)")
-    .option("--no-headers", "omit table headers")
-    .option("--no-color", "disable colored output");
-  addDaemonHostOption(program);
-  return program;
+    .version(VERSION, "-v, --version", "output the version number");
+  return addGlobalCliOptions(program);
 }
 
 function createStubCommand(entry: CommandManifestEntry): Command {
@@ -377,39 +372,16 @@ function finalizeProgram(program: Command): Command {
   return program;
 }
 
-interface ResolvedTargetCommand {
-  name: string;
-  subArgv: readonly string[];
-}
-
-function resolveTargetCommand(cliArgv: readonly string[]): ResolvedTargetCommand | null {
-  for (let index = 0; index < cliArgv.length; index += 1) {
-    const token = cliArgv[index];
-    if (token === undefined) return null;
-    if (token === "--") {
-      const next = cliArgv[index + 1];
-      return next && KNOWN_CLI_COMMANDS.has(next)
-        ? { name: next, subArgv: cliArgv.slice(index + 2) }
-        : null;
-    }
-    if (ROOT_STOP_FLAGS.has(token)) return null;
-    if (CLI_VALUE_OPTIONS.has(token)) {
-      index += 1;
-      continue;
-    }
-    if (token.startsWith("-")) continue;
-
-    if (token === "help") {
-      const next = cliArgv[index + 1];
-      return next && KNOWN_CLI_COMMANDS.has(next)
-        ? { name: next, subArgv: cliArgv.slice(index + 2) }
-        : null;
-    }
-    return KNOWN_CLI_COMMANDS.has(token)
-      ? { name: token, subArgv: cliArgv.slice(index + 1) }
-      : null;
-  }
-  return null;
+function resolveTargetCommand(
+  cliArgv: readonly string[],
+): { name: string; subArgv: readonly string[] } | null {
+  const resolved = resolveLeadingSubcommand(
+    cliArgv,
+    getGlobalCliOptions(),
+    KNOWN_CLI_COMMANDS,
+    ROOT_STOP_FLAGS,
+  );
+  return resolved ? { name: resolved.name, subArgv: resolved.restArgv } : null;
 }
 
 /**

@@ -10,19 +10,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function readOptionalTrimmedString(value: unknown, field: string): string | undefined {
-  if (value === undefined) return undefined;
+function readRequiredTrimmedString(value: unknown, field: string): string {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new Error(`Invalid editor target ${field}`);
   }
   return value.trim();
 }
 
-function readRequiredTrimmedString(value: unknown, field: string): string {
-  if (typeof value !== "string" || value.trim().length === 0) {
-    throw new Error(`Invalid editor target ${field}`);
-  }
-  return value.trim();
+function readOptionalTrimmedString(value: unknown, field: string): string | undefined {
+  if (value === undefined) return undefined;
+  return readRequiredTrimmedString(value, field);
 }
 
 function readOptionalPositiveInt(value: unknown, field: string): number | undefined {

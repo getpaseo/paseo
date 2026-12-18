@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { collectStaticImportGraph } from "../../../../scripts/test-support/static-import-graph.mts";
 
 test("keeps daemon-client APIs out of the server public entry", async () => {
   const serverExports = await import("./exports.js");
@@ -31,13 +32,26 @@ test.each([
   expect(inputs.filter((file) => /\/(?:bootstrap|messages)\.[jt]s$/.test(file))).toEqual([]);
 });
 
-test("daemon-files stays zero-Zod and excludes persisted-config schemas", async () => {
-  const inputs = await runtimeDependencies("@getpaseo/server/daemon-files");
-  expect(inputs.filter((file) => /(?:persisted-config|tree-kill|\/zod\/)/.test(file))).toEqual([]);
-  const result = await runtimeImports("@getpaseo/server/daemon-files");
-  expect(result.filter((specifier) => specifier === "zod" || specifier.startsWith("zod/"))).toEqual(
-    [],
-  );
+test("daemon-files stays zero-Zod at startup and excludes runtime internals", async () => {
+  const staticGraph = await runtimeGraph("@getpaseo/server/daemon-files", {
+    staticOnly: true,
+  });
+  expect(
+    staticGraph.inputs.filter((file) => /(?:persisted-config|tree-kill|\/zod\/)/.test(file)),
+  ).toEqual([]);
+  expect(
+    staticGraph.externals.filter(
+      (specifier) =>
+        specifier === "zod" || specifier.startsWith("zod/") || specifier === "tree-kill",
+    ),
+  ).toEqual([]);
+
+  const runtimeInputs = await runtimeDependencies("@getpaseo/server/daemon-files");
+  expect(
+    runtimeInputs.filter((file) =>
+      /\/(?:bootstrap|messages|terminal-worker-reaper)\.ts$/.test(file),
+    ),
+  ).toEqual([]);
 });
 
 test("daemon-control stays zero-Zod and excludes persisted-config and terminal-worker-reaper", async () => {
@@ -106,28 +120,11 @@ async function runtimeGraph(
     const entryOutKey = Object.keys(result.metafile.outputs).find((key) =>
       key.endsWith("stdin.js"),
     );
-    const inputs = new Set<string>();
-    const staticExternals = new Set<string>();
-    const visited = new Set<string>();
-    const queue = entryOutKey ? [entryOutKey] : [];
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      if (visited.has(current)) continue;
-      visited.add(current);
-      const output = result.metafile.outputs[current];
-      if (!output) continue;
-      for (const input of Object.keys(output.inputs)) inputs.add(input);
-      for (const imp of output.imports) {
-        if (imp.kind === "dynamic-import") continue;
-        if (imp.external) {
-          staticExternals.add(imp.path);
-        } else {
-          queue.push(imp.path);
-        }
-      }
-    }
-    expect(inputs.size).toBeGreaterThan(1);
-    return { inputs: [...inputs], externals: [...staticExternals] };
+    const graph = entryOutKey
+      ? collectStaticImportGraph(result.metafile, entryOutKey)
+      : { inputs: [], externals: [] };
+    expect(graph.inputs.length).toBeGreaterThan(1);
+    return graph;
   }
   const inputs = Object.keys(result.metafile.inputs);
   expect(inputs.length).toBeGreaterThan(1);
@@ -136,8 +133,4 @@ async function runtimeGraph(
 
 async function runtimeDependencies(entry: string): Promise<string[]> {
   return (await runtimeGraph(entry)).inputs;
-}
-
-async function runtimeImports(entry: string): Promise<string[]> {
-  return (await runtimeGraph(entry)).externals;
 }

@@ -73,4 +73,18 @@ describe("daemon-files config readers", () => {
     await expect(daemonLogPath(home)).resolves.toBe(path.join(home, "daemon.log"));
     await expect(readDaemonConfiguredListen(home)).rejects.toThrow(/Invalid config/);
   });
+
+  it("rejects schema-invalid configs consistently across listen and log path readers", async () => {
+    const home = createTempHome();
+    writeFileSync(
+      path.join(home, "config.json"),
+      JSON.stringify({
+        daemon: { litsen: "localhost:7654" },
+        log: { file: { path: "custom.log" } },
+      }),
+    );
+
+    await expect(readDaemonConfiguredListen(home)).rejects.toThrow(/Invalid config/);
+    await expect(daemonLogPath(home)).resolves.toBe(path.join(home, "daemon.log"));
+  });
 });
