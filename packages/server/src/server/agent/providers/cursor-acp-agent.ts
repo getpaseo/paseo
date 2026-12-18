@@ -103,8 +103,8 @@ export class CursorACPAgentClient extends GenericACPAgentClient {
     });
   }
 
-  async listCommands({ provider, cwd }: AgentSessionConfig) {
+  async listCommands(config: AgentSessionConfig) {
     // Cursor persists model switches even for a throwaway command probe.
-    return listCommandsInTemporarySession(this, { provider, cwd }, this.logger);
+    return listCommandsInTemporarySession(this, { ...config, model: undefined }, this.logger);
   }
 }

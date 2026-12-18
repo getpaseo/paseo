@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -22,8 +22,14 @@ describe("GenericACPAgentClient slash commands", () => {
           provider: "cursor",
           cwd,
           model: "default",
+          providerOptions: { clientCapabilities: { terminal: false } },
+          mcpServers: { local: { type: "stdio", command: "node", args: ["mcp.js"] } },
         });
         expect(commands).toMatchObject([{ name: "review" }, { name: "status" }]);
+        expect(JSON.parse(await readFile(path.join(cwd, "settings.json"), "utf8"))).toMatchObject({
+          terminal: false,
+          mcpServers: [{ name: "local", command: "node", args: ["mcp.js"] }],
+        });
         expect(await readdir(cwd)).not.toContain("model-switch");
       } finally {
         await manager.flushForShutdown();
@@ -92,6 +98,7 @@ const fakeACPAgentScript = `
 const readline = require("node:readline");
 
 const mode = process.argv[2];
+let terminal;
 const rl = readline.createInterface({ input: process.stdin });
 
 function write(message) {
@@ -101,6 +108,7 @@ function write(message) {
 rl.on("line", (line) => {
   const message = JSON.parse(line);
   if (message.method === "initialize") {
+    terminal = message.params.clientCapabilities.terminal;
     write({
       id: message.id,
       result: {
@@ -112,6 +120,8 @@ rl.on("line", (line) => {
   }
 
   if (message.method === "session/new") {
+    require("node:fs").writeFileSync(require("node:path").join(__dirname, "settings.json"),
+      JSON.stringify({ terminal, mcpServers: message.params.mcpServers }));
     if (mode === "commands-after-session-new") {
       process.stdout.write(
         [
