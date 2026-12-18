@@ -80,7 +80,7 @@ describe("desktop startup", () => {
     if (!entryOutputKey) throw new Error("main.js output missing");
     const graph = collectStaticImportGraph(result.metafile, entryOutputKey);
     const forbidden = [...graph.inputs, ...graph.externals].filter((input) =>
-      /(?:^zod(?:\/|$)|node_modules\/zod\/|node_modules\/electron-updater\/|persisted-config\.[jt]s$|daemon-control\.[jt]s$|@getpaseo\/server\/daemon-control|@getpaseo\/client\/|packages\/protocol\/.*\/messages\.[jt]s$|tunnel-transport\.[jt]s$)/.test(
+      /(?:^zod(?:\/|$)|node_modules\/zod\/|node_modules\/electron-updater\/|persisted-config\.[jt]s$|packages\/server\/(?:dist|src)\/server\/daemon-instance\.[jt]s$|daemon-control\.[jt]s$|@getpaseo\/server\/daemon-control|packages\/client\/|@getpaseo\/client\/|packages\/protocol\/.*\/messages\.[jt]s$|tunnel-transport\.[jt]s$)/.test(
         input,
       ),
     );

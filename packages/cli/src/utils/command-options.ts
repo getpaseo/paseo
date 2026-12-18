@@ -37,138 +37,89 @@ export function getGlobalCliOptions(): readonly Option[] {
   return cachedGlobalCliOptions;
 }
 
-interface TokenAdvanceInput {
-  token: string;
-  index: number;
+export interface SubcommandSelectionQuery {
   argv: readonly string[];
-  optionMap: ReadonlyMap<string, Option>;
-  stopFlags: ReadonlySet<string>;
-}
-
-interface NextTokenCheck {
-  option: Option | undefined;
-  hasInlineValue: boolean;
-  nextToken: string | undefined;
-}
-
-export interface LeadingSubcommandQuery {
-  argv: readonly string[];
+  parentName: string;
   options: readonly Option[];
-  knownCommands: ReadonlySet<string>;
-  stopFlags: ReadonlySet<string>;
+  subcommandNames: readonly string[];
+  version?: string;
+  enablePositional?: boolean;
   allowDoubleDash?: boolean;
 }
 
-function takesNextTokenValue({ option, hasInlineValue, nextToken }: NextTokenCheck): boolean {
-  if (!option || hasInlineValue) return false;
-  if (option.required) return true;
-  return Boolean(option.optional && nextToken !== undefined && !nextToken.startsWith("-"));
-}
+function runDrySubcommandParse(
+  argv: readonly string[],
+  query: Omit<SubcommandSelectionQuery, "argv" | "allowDoubleDash">,
+): ResolvedLeadingCommand | null {
+  const silent = { writeOut: () => {}, writeErr: () => {} };
+  let picked: string | null = null;
+  let restArgv: readonly string[] = [];
 
-function advanceLongOption({
-  token,
-  index,
-  argv,
-  optionMap,
-  stopFlags,
-}: TokenAdvanceInput): number | null {
-  const eqIndex = token.indexOf("=");
-  const flag = eqIndex === -1 ? token : token.slice(0, eqIndex);
-  if (stopFlags.has(flag)) return null;
-  const option = optionMap.get(flag);
-  return takesNextTokenValue({
-    option,
-    hasInlineValue: eqIndex !== -1,
-    nextToken: argv[index + 1],
-  })
-    ? index + 1
-    : index;
-}
+  const dryParent = new Command(query.parentName)
+    .allowUnknownOption(true)
+    .exitOverride()
+    .configureOutput(silent)
+    .configureHelp({ formatHelp: () => "" });
 
-function advanceShortCluster({
-  token,
-  index,
-  argv,
-  optionMap,
-  stopFlags,
-}: TokenAdvanceInput): number | null {
-  for (let pos = 1; pos < token.length; pos += 1) {
-    const flag = `-${token[pos]}`;
-    if (stopFlags.has(flag)) return null;
-    const option = optionMap.get(flag);
-    if (!option?.required && !option?.optional) continue;
-    return takesNextTokenValue({
-      option,
-      hasInlineValue: pos + 1 < token.length,
-      nextToken: argv[index + 1],
-    })
-      ? index + 1
-      : index;
+  if (query.enablePositional) {
+    dryParent.enablePositionalOptions();
   }
-  return index;
+  if (query.version) {
+    dryParent.version(query.version, "-v, --version");
+  }
+  for (const option of query.options) {
+    if (option.long !== "--version") {
+      dryParent.addOption(option);
+    }
+  }
+
+  for (const name of query.subcommandNames) {
+    const stub = new Command(name)
+      .allowUnknownOption(true)
+      .allowExcessArguments(true)
+      .exitOverride()
+      .configureOutput(silent)
+      .configureHelp({
+        formatHelp: (cmd) => {
+          picked = cmd.name();
+          restArgv = [];
+          return "";
+        },
+      })
+      .argument("[rest...]")
+      .action((args: string[], _opts, cmd: Command) => {
+        picked = cmd.name();
+        restArgv = args;
+      });
+    if (query.enablePositional) {
+      stub.passThroughOptions();
+    }
+    dryParent.addCommand(stub);
+  }
+
+  try {
+    dryParent.parse(["node", query.parentName, ...argv]);
+  } catch {
+    // Commander exits via help/version/unknown-option exitOverride during dry selection.
+  }
+
+  return picked ? { name: picked, restArgv } : null;
 }
 
 /**
- * Resolve the first command operand from argv using Commander's option metadata,
- * skipping long value options and combined short clusters such as `-qo json`.
+ * Use Commander itself on lightweight stubs to resolve which subcommand will be dispatched,
+ * matching Commander's exact option, cluster, `--`, and `help` parsing behavior.
  */
-export function resolveLeadingSubcommand({
+export function selectSubcommandWithCommander({
   argv,
-  options,
-  knownCommands,
-  stopFlags,
   allowDoubleDash = false,
-}: LeadingSubcommandQuery): ResolvedLeadingCommand | null {
-  const longOptions = new Map<string, Option>();
-  const shortOptions = new Map<string, Option>();
-  for (const option of options) {
-    if (option.long) longOptions.set(option.long, option);
-    if (option.short) shortOptions.set(option.short, option);
+  ...restQuery
+}: SubcommandSelectionQuery): ResolvedLeadingCommand | null {
+  if (!allowDoubleDash && argv.includes("--")) {
+    const beforeDash = runDrySubcommandParse(argv.slice(0, argv.indexOf("--")), restQuery);
+    if (!beforeDash) return null;
   }
-
-  for (let index = 0; index < argv.length; index += 1) {
-    const token = argv[index];
-    if (token === undefined) return null;
-    if (token === "--") {
-      if (!allowDoubleDash) return null;
-      const next = argv[index + 1];
-      return next && knownCommands.has(next)
-        ? { name: next, restArgv: argv.slice(index + 2) }
-        : null;
-    }
-    if (token === "help") {
-      const next = argv[index + 1];
-      return next && knownCommands.has(next)
-        ? { name: next, restArgv: argv.slice(index + 2) }
-        : null;
-    }
-    if (token.startsWith("--")) {
-      const nextIndex = advanceLongOption({
-        token,
-        index,
-        argv,
-        optionMap: longOptions,
-        stopFlags,
-      });
-      if (nextIndex === null) return null;
-      index = nextIndex;
-      continue;
-    }
-    if (token.startsWith("-") && token.length > 1) {
-      const nextIndex = advanceShortCluster({
-        token,
-        index,
-        argv,
-        optionMap: shortOptions,
-        stopFlags,
-      });
-      if (nextIndex === null) return null;
-      index = nextIndex;
-      continue;
-    }
-    return knownCommands.has(token) ? { name: token, restArgv: argv.slice(index + 1) } : null;
-  }
-  return null;
+  return runDrySubcommandParse(argv, restQuery);
 }
 
 export function collectMultiple(value: string, previous: string[]): string[] {

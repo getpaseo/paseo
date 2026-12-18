@@ -1,6 +1,11 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import {
+  DEFAULT_DAEMON_LISTEN,
+  getDaemonConfigPath,
+  getDefaultDaemonLogPath,
+} from "./daemon-config-layout.js";
 import { getMainListenAddress } from "./listeners.js";
 import {
   getPidLockInfo,
@@ -32,59 +37,54 @@ export async function readDaemonInstance(home: string): Promise<PidLockInfo | nu
   return lock && isPidLockOwnerRunning(lock) ? lock : null;
 }
 
-/** Default local daemon listen address when config.json omits `daemon.listen`. */
-export const DEFAULT_DAEMON_LISTEN = "127.0.0.1:6767";
-
-/** Editors such as Windows Notepad save UTF-8 with a byte order mark, which JSON.parse rejects. */
-export function parseConfigText(raw: string): unknown {
-  return JSON.parse(raw.replace(/^\uFEFF/, ""));
+export interface DaemonConfigSummary {
+  configuredListen: string;
+  logPath: string;
 }
 
-function getConfigPath(home: string): string {
-  return path.join(home, "config.json");
-}
-
-async function readExistingConfigText(home: string): Promise<{
-  configPath: string;
-  rawText: string;
-} | null> {
-  const configPath = getConfigPath(home);
+/**
+ * Validate config.json once and return both `configuredListen` and `logPath`,
+ * keeping missing-config calls fast and zero-Zod.
+ */
+export async function readDaemonConfigSummary(home: string): Promise<DaemonConfigSummary> {
+  const configPath = getDaemonConfigPath(home);
+  let rawText: string;
   try {
-    return { configPath, rawText: await readFile(configPath, "utf8") };
+    rawText = await readFile(configPath, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return null;
+      return {
+        configuredListen: DEFAULT_DAEMON_LISTEN,
+        logPath: getDefaultDaemonLogPath(home),
+      };
     }
     throw error;
   }
+
+  const { parsePersistedConfigFile } = await import("./persisted-config.js");
+  const config = parsePersistedConfigFile(configPath, rawText);
+  const listen = config.daemon?.listen;
+  const configuredLog = config.log?.file?.path;
+  return {
+    configuredListen: listen !== undefined ? getMainListenAddress(listen) : DEFAULT_DAEMON_LISTEN,
+    logPath:
+      typeof configuredLog === "string" && configuredLog.length > 0
+        ? path.resolve(home, configuredLog)
+        : getDefaultDaemonLogPath(home),
+  };
 }
 
 export async function readDaemonConfiguredListen(home: string): Promise<string> {
-  const existing = await readExistingConfigText(home);
-  if (!existing) {
-    return DEFAULT_DAEMON_LISTEN;
-  }
-  const { parsePersistedConfigFile } = await import("./persisted-config.js");
-  const config = parsePersistedConfigFile(existing.configPath, existing.rawText);
-  const listen = config.daemon?.listen;
-  return listen !== undefined ? getMainListenAddress(listen) : DEFAULT_DAEMON_LISTEN;
+  return (await readDaemonConfigSummary(home)).configuredListen;
 }
 
 export async function daemonLogPath(home: string): Promise<string> {
   try {
-    const existing = await readExistingConfigText(home);
-    if (existing) {
-      const { parsePersistedConfigFile } = await import("./persisted-config.js");
-      const config = parsePersistedConfigFile(existing.configPath, existing.rawText);
-      const configured = config.log?.file?.path;
-      if (typeof configured === "string" && configured.length > 0) {
-        return path.resolve(home, configured);
-      }
-    }
+    return (await readDaemonConfigSummary(home)).logPath;
   } catch {
     // Missing, unreadable, or invalid config falls back to the default daemon log path.
   }
-  return path.join(home, "daemon.log");
+  return getDefaultDaemonLogPath(home);
 }
 
 // Keep legacy export name available on @getpaseo/server/daemon-files.

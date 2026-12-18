@@ -2,8 +2,7 @@ import { Command } from "commander";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client-core";
 import {
   readDaemonInstance,
-  readDaemonConfiguredListen,
-  daemonLogPath,
+  readDaemonConfigSummary,
   isSameDaemonInstance,
   DaemonInstanceError,
 } from "@getpaseo/server/daemon-control";
@@ -127,6 +126,7 @@ async function probeDaemonStatus(
 async function localStatus(home: string, instance: Awaited<ReturnType<typeof readDaemonInstance>>) {
   let localDaemon = "stopped";
   if (instance) localDaemon = instance.listen ? "running" : "not_ready";
+  const { configuredListen, logPath } = await readDaemonConfigSummary(home);
   return {
     home,
     pid: instance?.pid ?? null,
@@ -135,9 +135,9 @@ async function localStatus(home: string, instance: Awaited<ReturnType<typeof rea
     ownerEndpoint: instance?.ownerEndpoint,
     serverId: instance?.serverId ?? undefined,
     hostname: instance?.hostname ?? null,
-    configuredListen: await readDaemonConfiguredListen(home),
+    configuredListen,
     localDaemon,
     desktopManaged: instance?.desktopManaged === true,
-    logPath: await daemonLogPath(home),
+    logPath,
   };
 }

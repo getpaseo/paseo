@@ -1,5 +1,6 @@
 import { Command } from "commander";
-import { getGlobalCliOptions, resolveLeadingSubcommand } from "../../utils/command-options.js";
+import { getGlobalCliOptions, selectSubcommandWithCommander } from "../../utils/command-options.js";
+import { resolveCliVersion } from "../../version.js";
 
 interface DaemonSubcommandManifestEntry {
   readonly name: string;
@@ -79,17 +80,18 @@ const DAEMON_SUBCOMMAND_MANIFEST: readonly DaemonSubcommandManifestEntry[] = [
   },
 ];
 
-const KNOWN_DAEMON_SUBCOMMANDS = new Set(DAEMON_SUBCOMMAND_MANIFEST.map((entry) => entry.name));
-
-const DAEMON_STOP_FLAGS = new Set(["-v", "--version", "-h", "--help"]);
+const KNOWN_DAEMON_SUBCOMMANDS = DAEMON_SUBCOMMAND_MANIFEST.map((entry) => entry.name);
+const VERSION = resolveCliVersion();
 
 function resolveTargetSubcommand(subArgv: readonly string[]): string | null {
   return (
-    resolveLeadingSubcommand({
+    selectSubcommandWithCommander({
       argv: subArgv,
+      parentName: "daemon",
       options: getGlobalCliOptions(),
-      knownCommands: KNOWN_DAEMON_SUBCOMMANDS,
-      stopFlags: DAEMON_STOP_FLAGS,
+      subcommandNames: KNOWN_DAEMON_SUBCOMMANDS,
+      version: VERSION,
+      enablePositional: false,
       allowDoubleDash: true,
     })?.name ?? null
   );

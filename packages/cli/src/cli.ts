@@ -5,7 +5,7 @@ import {
   addGlobalCliOptions,
   addJsonAndDaemonHostOptions,
   getGlobalCliOptions,
-  resolveLeadingSubcommand,
+  selectSubcommandWithCommander,
   withGlobalOptions,
 } from "./utils/command-options.js";
 import { resolveCliVersion } from "./version.js";
@@ -19,8 +19,6 @@ interface CommandManifestEntry {
   readonly hidden?: boolean;
   readonly load: (subArgv?: readonly string[]) => Promise<Command>;
 }
-
-const ROOT_STOP_FLAGS = new Set(["-v", "--version", "-h", "--help"]);
 
 const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
   {
@@ -375,11 +373,14 @@ function finalizeProgram(program: Command): Command {
 function resolveTargetCommand(
   cliArgv: readonly string[],
 ): { name: string; subArgv: readonly string[] } | null {
-  const resolved = resolveLeadingSubcommand({
+  const resolved = selectSubcommandWithCommander({
     argv: cliArgv,
+    parentName: "paseo",
     options: getGlobalCliOptions(),
-    knownCommands: KNOWN_CLI_COMMANDS,
-    stopFlags: ROOT_STOP_FLAGS,
+    subcommandNames: [...KNOWN_CLI_COMMANDS],
+    version: VERSION,
+    enablePositional: true,
+    allowDoubleDash: false,
   });
   return resolved ? { name: resolved.name, subArgv: resolved.restArgv } : null;
 }

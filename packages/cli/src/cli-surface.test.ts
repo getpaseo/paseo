@@ -221,25 +221,18 @@ describe("canonical CLI surface", () => {
     }
   });
 
-  it("does not dispatch actions after a leading -- and rejects excess flags after daemon --", async () => {
-    const applySilentOverrides = (cmd: Awaited<ReturnType<typeof createCliForArgv>>) => {
-      const silent = { writeOut: () => {}, writeErr: () => {} };
-      cmd.exitOverride().configureOutput(silent);
-      for (const child of cmd.commands) applySilentOverrides(child);
-    };
-
-    for (const argv of [
-      ["--", "daemon", "config", "set", "daemon.listen", "localhost:9999", "--home", "/tmp/other"],
-      ["--", "restart", "--home", "/tmp/other"],
-    ]) {
-      const cli = await createCliForArgv(argv);
-      const target = cli.commands.find((command) => command.name() === argv[1]);
-      expect(target?.commands).toEqual([]);
-      let actionInvoked = false;
-      cli.hook("preAction", () => {
-        actionInvoked = true;
-      });
-      applySilentOverrides(cli);
+  it("renders identical help for daemon help options and daemon -- help subcommands", async () => {
+    const captureHelp = async (cli: Awaited<ReturnType<typeof createCli>>, argv: string[]) => {
+      const output: string[] = [];
+      const silent = {
+        writeOut: (chunk: string) => output.push(chunk),
+        writeErr: (chunk: string) => output.push(chunk),
+      };
+      const applyOverrides = (cmd: typeof cli) => {
+        cmd.exitOverride().configureOutput(silent);
+        for (const child of cmd.commands) applyOverrides(child);
+      };
+      applyOverrides(cli);
       try {
         await cli.parseAsync(["node", "paseo", ...argv]);
       } catch (error) {
@@ -248,18 +241,90 @@ describe("canonical CLI surface", () => {
           throw error;
         }
       }
-      expect(actionInvoked).toBe(false);
-    }
+      return output.join("");
+    };
 
+    const fullCli = await createCli();
     for (const argv of [
-      ["daemon", "--", "stop", "--home", "/tmp/other", "--keep-terminals"],
-      ["daemon", "--", "config", "set", "daemon.listen", "localhost:9999", "--home", "/tmp/other"],
+      ["daemon", "help", "status"],
+      ["daemon", "help", "--json", "status"],
+      ["daemon", "--", "help", "status"],
     ]) {
-      const cli = await createCliForArgv(argv);
-      applySilentOverrides(cli);
-      await expect(cli.parseAsync(["node", "paseo", ...argv])).rejects.toThrow(
-        /too many arguments/i,
-      );
+      const lazyHelp = await captureHelp(await createCliForArgv(argv), argv);
+      const fullHelp = await captureHelp(fullCli, argv);
+      expect(lazyHelp).toBe(fullHelp);
+      expect(lazyHelp).toContain("--json");
+    }
+  });
+
+  it("does not dispatch actions after a leading -- and rejects excess flags after daemon --", async () => {
+    const defaultHome = mkdtempSync(join(tmpdir(), "paseo-cli-default-home-"));
+    const selectedHome = mkdtempSync(join(tmpdir(), "paseo-cli-selected-home-"));
+    const originalPaseoHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = defaultHome;
+
+    const applySafeOverrides = (cmd: Awaited<ReturnType<typeof createCliForArgv>>) => {
+      const silent = { writeOut: () => {}, writeErr: () => {} };
+      cmd.exitOverride().configureOutput(silent);
+      cmd.hook("preAction", () => {
+        throw new Error("unexpected action dispatch");
+      });
+      for (const child of cmd.commands) applySafeOverrides(child);
+    };
+
+    try {
+      for (const argv of [
+        [
+          "--",
+          "daemon",
+          "config",
+          "set",
+          "daemon.listen",
+          "localhost:9999",
+          "--home",
+          selectedHome,
+        ],
+        ["--", "restart", "--home", selectedHome],
+      ]) {
+        const cli = await createCliForArgv(argv);
+        applySafeOverrides(cli);
+        try {
+          await cli.parseAsync(["node", "paseo", ...argv]);
+        } catch (error) {
+          const code = (error as { code?: string } | null)?.code;
+          if (code !== "commander.helpDisplayed" && code !== "commander.help") {
+            throw error;
+          }
+        }
+      }
+
+      for (const argv of [
+        ["daemon", "--", "stop", "--home", selectedHome, "--keep-terminals"],
+        [
+          "daemon",
+          "--",
+          "config",
+          "set",
+          "daemon.listen",
+          "localhost:9999",
+          "--home",
+          selectedHome,
+        ],
+      ]) {
+        const cli = await createCliForArgv(argv);
+        applySafeOverrides(cli);
+        await expect(cli.parseAsync(["node", "paseo", ...argv])).rejects.toThrow(
+          /too many arguments/i,
+        );
+      }
+    } finally {
+      if (originalPaseoHome === undefined) {
+        delete process.env.PASEO_HOME;
+      } else {
+        process.env.PASEO_HOME = originalPaseoHome;
+      }
+      rmSync(defaultHome, { recursive: true, force: true });
+      rmSync(selectedHome, { recursive: true, force: true });
     }
   });
 });

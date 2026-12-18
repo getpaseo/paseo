@@ -11,7 +11,8 @@ export function collectStaticImportGraph(
   const queue = [entryOutputKey];
 
   while (queue.length > 0) {
-    const current = queue.shift()!;
+    const current = queue.shift();
+    if (current === undefined) break;
     if (visitedOutputs.has(current)) continue;
     visitedOutputs.add(current);
     const output = metafile.outputs[current];

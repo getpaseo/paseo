@@ -2,7 +2,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { daemonLogPath, readDaemonConfiguredListen } from "./daemon-files.js";
+import {
+  daemonLogPath,
+  readDaemonConfigSummary,
+  readDaemonConfiguredListen,
+} from "./daemon-files.js";
 
 const tempHomes: string[] = [];
 
@@ -86,5 +90,27 @@ describe("daemon-files config readers", () => {
 
     await expect(readDaemonConfiguredListen(home)).rejects.toThrow(/Invalid config/);
     await expect(daemonLogPath(home)).resolves.toBe(path.join(home, "daemon.log"));
+  });
+
+  it("reads configured listen and log path together in a single validated pass", async () => {
+    const home = createTempHome();
+    await expect(readDaemonConfigSummary(home)).resolves.toEqual({
+      configuredListen: "127.0.0.1:6767",
+      logPath: path.join(home, "daemon.log"),
+    });
+
+    writeFileSync(
+      path.join(home, "config.json"),
+      JSON.stringify({
+        version: 1,
+        daemon: { listen: "127.0.0.1:9090" },
+        log: { file: { path: "logs/daemon.out.log" } },
+      }),
+    );
+
+    await expect(readDaemonConfigSummary(home)).resolves.toEqual({
+      configuredListen: "127.0.0.1:9090",
+      logPath: path.join(home, "logs/daemon.out.log"),
+    });
   });
 });

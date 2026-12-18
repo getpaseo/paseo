@@ -37,10 +37,12 @@ export {
   daemonLogPath,
   ensurePrivateDirectory,
   isSameDaemonInstance,
+  readDaemonConfigSummary,
   readDaemonConfiguredListen,
   readDaemonInstance,
   resolvePaseoHome,
   waitForDaemonReady,
+  type DaemonConfigSummary,
   type DaemonInstance,
 } from "./daemon-files.js";
 export { daemonLaunchEnvironment } from "./config-environment.js";
