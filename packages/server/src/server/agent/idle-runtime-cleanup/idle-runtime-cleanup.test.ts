@@ -174,8 +174,10 @@ test("a child's failed probe retains its family only until safety is established
   const child = new Runtime("child");
   child.parentAgentId = s.runtime.id;
   const error = new Error("Child probe failed");
+  let attempts = 0;
   child.probe = async () => {
-    throw error;
+    if (++attempts === 1) throw error;
+    return true;
   };
   s.runtimes.push(child);
   expect(await s.sweep(61)).toEqual({
@@ -203,7 +205,8 @@ test("a child veto restarts the family idle hour even when the parent probe fail
   s.runtime.probe = async () => {
     throw error;
   };
-  child.probe = async () => false;
+  let attempts = 0;
+  child.probe = async () => ++attempts > 1;
   expect(await s.sweep(61)).toEqual({
     collected: [],
     failures: [{ agentId: "agent", error }],

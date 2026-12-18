@@ -54,25 +54,34 @@ export function createIdleRuntimeCleanup(options: Options) {
   function baselineAllows(family: readonly RuntimeCleanupCandidate[]) {
     return family.every((runtime) => runtime.isEligible() && !isProtected(runtime.agentId));
   }
+  type ProbeBlock = "veto" | { error: unknown };
   async function checkProviders(
     family: readonly RuntimeCleanupCandidate[],
     isCurrent: () => boolean,
+    blocks: Map<object, ProbeBlock>,
   ) {
     let failure: { error: unknown } | undefined;
     for (const runtime of family) {
       if (!isCurrent()) break;
       if (!runtime.canStopRuntime) continue;
-      try {
-        const allowed = await withTimeout(
-          runtime.canStopRuntime(),
-          10_000,
-          `Runtime safety probe timed out for ${runtime.agentId}`,
-        );
-        if (allowed !== true) return { veto: true, failure };
-      } catch (error) {
-        // A later descendant may still veto cleanup and restart the family idle hour.
-        failure ??= { error };
+      let block = blocks.get(runtime.identity);
+      if (!block) {
+        try {
+          const allowed = await withTimeout(
+            runtime.canStopRuntime(),
+            10_000,
+            `Runtime safety probe timed out for ${runtime.agentId}`,
+          );
+          if (allowed === true) continue;
+          block = "veto";
+        } catch (error) {
+          block = { error };
+        }
+        blocks.set(runtime.identity, block);
       }
+      if (block === "veto") return { veto: true, failure };
+      // A later descendant may still veto cleanup and restart the family idle hour.
+      failure ??= block;
     }
     return { veto: false, failure };
   }
@@ -83,13 +92,14 @@ export function createIdleRuntimeCleanup(options: Options) {
     if (!isCurrent()) return result;
     const timestamp = now();
     const runtimes = options.runtimes();
+    const blocks = new Map<object, ProbeBlock>();
     for (const runtime of runtimes) {
       if (!isCurrent()) break;
       if (!runtime.sessionId) continue;
       const family = familyOf(runtime, runtimes);
       try {
         const { veto, failure } = baselineAllows(family)
-          ? await checkProviders(family, isCurrent)
+          ? await checkProviders(family, isCurrent, blocks)
           : { veto: true, failure: undefined };
         if (!isCurrent()) break;
         if (veto) {
