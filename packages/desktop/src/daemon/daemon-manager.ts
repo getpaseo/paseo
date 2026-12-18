@@ -206,6 +206,8 @@ function statusFromDaemonProbe(
   let status: DesktopDaemonState = "stopped";
   if (local === "not_ready") status = "starting";
   if (local === "running") status = "running";
+  const pid = processAlive && typeof payload.pid === "number" ? payload.pid : null;
+  const startedAt = typeof payload.startedAt === "string" ? payload.startedAt : null;
   return {
     serverId: typeof payload.serverId === "string" ? payload.serverId : "",
     status,
@@ -213,16 +215,15 @@ function statusFromDaemonProbe(
     ownerEndpoint: typeof payload.ownerEndpoint === "string" ? payload.ownerEndpoint : undefined,
     hostname:
       status === "running" && typeof payload.hostname === "string" ? payload.hostname : null,
-    pid: processAlive && typeof payload.pid === "number" ? payload.pid : null,
+    pid,
     home,
     version: typeof payload.daemonVersion === "string" ? payload.daemonVersion : null,
     desktopManaged: payload.desktopManaged === true,
-    startedAt: typeof payload.startedAt === "string" ? payload.startedAt : null,
+    startedAt,
     ownedByDesktop: Boolean(
       ownedLaunch &&
       ownedLaunch.home === home &&
-      payload.pid === ownedLaunch.instance.pid &&
-      payload.startedAt === ownedLaunch.instance.startedAt,
+      isSameDaemonIdentity({ pid, startedAt }, ownedLaunch.instance),
     ),
     error: null,
   };
@@ -390,6 +391,17 @@ interface DesktopDaemonStopSelection {
   launchedThisSession: boolean;
 }
 
+function isSameDaemonIdentity(
+  observed: { pid: number | null; startedAt: string | null },
+  expected: DaemonInstance,
+): boolean {
+  if (observed.pid === null || observed.startedAt === null) return false;
+  return isSameDaemonInstance(
+    { ...expected, pid: observed.pid, startedAt: observed.startedAt },
+    expected,
+  );
+}
+
 /**
  * Captures the running daemon this stop owns. Returns null when there is nothing to stop, or
  * when the caller neither owns the instance nor may replace it.
@@ -406,15 +418,14 @@ async function selectDesktopDaemonStop(
     instance &&
     ownedLaunch &&
     ownedLaunch.home === home &&
-    isSameDaemonInstance(instance, ownedLaunch.instance),
+    isSameDaemonIdentity(instance, ownedLaunch.instance),
   );
   const owned = launchedThisSession || (await replacesDesktopDaemon(reason, instance, runtime));
   const explicit =
     reason === "manual_ipc" &&
     confirmedInstance &&
     instance &&
-    instance.pid === confirmedInstance.pid &&
-    instance.startedAt === confirmedInstance.startedAt;
+    isSameDaemonIdentity(confirmedInstance, instance);
   if (confirmedInstance && !explicit)
     throw new Error(
       "Daemon changed since confirmation; inspect its current home and PID before stopping it.",
@@ -577,8 +588,7 @@ async function restartDaemonAfterFailedUpdate(
   try {
     const current = await resolveDesktopDaemonStatus(runtime);
     if (current.status === "running" || current.status === "starting") {
-      const isSelected =
-        current.pid === selectedInstance.pid && current.startedAt === selectedInstance.startedAt;
+      const isSelected = isSameDaemonIdentity(current, selectedInstance);
       if (isSelected) {
         recoveryStatus = current.status;
         if (current.status === "starting") {
@@ -593,7 +603,7 @@ async function restartDaemonAfterFailedUpdate(
         );
         return result;
       }
-    } else {
+    } else if (current.status === "stopped") {
       assertBuiltInDaemonManagementEnabled(await runtime.getSettings());
       const status = await launchDaemon(runtime);
       recoveryStatus = status.status;
@@ -609,6 +619,9 @@ async function restartDaemonAfterFailedUpdate(
         recoveryError =
           status.error ?? `Desktop daemon did not become ready (status: ${status.status})`;
       }
+    } else {
+      recoveryStatus = current.status;
+      recoveryError = `Could not confirm daemon status before recovery: ${current.error ?? `status was ${current.status}`}`;
     }
   } catch (error) {
     recoveryError = error instanceof Error ? error.message : String(error);

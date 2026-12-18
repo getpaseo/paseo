@@ -160,6 +160,7 @@ describe("daemon-manager commands", () => {
     startOutcome?: FakeStartOutcome;
     startError?: Error;
     stopOutcome?: FakeStopOutcome;
+    failStatusProbes?: number;
   }
 
   class FakeDaemonRuntime implements DesktopDaemonRuntime {
@@ -180,6 +181,7 @@ describe("daemon-manager commands", () => {
     private readonly platformName: NodeJS.Platform;
     private startedAtSequence = 1;
     private statusVersionOverride: string | null = null;
+    private statusProbeFailuresRemaining: number;
 
     constructor(options: FakeDaemonRuntimeOptions) {
       this.homePath = options.home;
@@ -190,6 +192,7 @@ describe("daemon-manager commands", () => {
       this.startOutcome = options.startOutcome ?? "running";
       this.startError = options.startError;
       this.stopOutcome = options.stopOutcome ?? "stopped";
+      this.statusProbeFailuresRemaining = options.failStatusProbes ?? 0;
       if (options.initialPhase === "running") {
         this.state = { phase: "running", instance: this.createInstance("running") };
       } else {
@@ -292,7 +295,13 @@ describe("daemon-manager commands", () => {
 
     async probeJson(args: string[]): Promise<Record<string, unknown>> {
       this.probeJsonCalls.push(args);
-      if (args[0] === "daemon" && args[1] === "status") return this.statusPayload();
+      if (args[0] === "daemon" && args[1] === "status") {
+        if (this.statusProbeFailuresRemaining > 0) {
+          this.statusProbeFailuresRemaining -= 1;
+          throw new Error("status probe failed");
+        }
+        return this.statusPayload();
+      }
       return { action: "ok" };
     }
 
@@ -788,6 +797,34 @@ describe("daemon-manager commands", () => {
       status: "running",
       pid: original?.pid,
     });
+  });
+
+  it("does not launch when the recovery status probe fails", async () => {
+    const fake = new FakeDaemonRuntime({
+      home: mocks.paseoHome,
+      initialPhase: "running",
+      stopOutcome: "stop-unconfirmed",
+      failStatusProbes: 1,
+    });
+    const original = fake.state.instance;
+    const handlers = createDaemonCommandHandlers({
+      daemonRuntime: fake,
+      updater: createInstallerFake("fails"),
+    });
+
+    const result = await installAppUpdate(handlers);
+
+    expect(fake.startCalls).toHaveLength(0);
+    expect(fake.stopCalls).toHaveLength(1);
+    expect(fake.state.instance).toEqual(original);
+    expect(result.installed).toBe(false);
+    expect(result.message).toContain("Update failed: Timed out waiting for supervisor to exit");
+    expect(result.message).toContain(
+      "Could not confirm daemon status before recovery: status probe failed",
+    );
+    expect(result.errorMessage).toContain("status probe failed");
+    expect(result.message).not.toContain("restarted daemon after failed app update");
+    expect(result.message).not.toContain("still running");
   });
 
   it("keeps the update failure visible when the daemon cannot be restarted", async () => {
