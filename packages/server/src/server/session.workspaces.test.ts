@@ -40,7 +40,11 @@ import { getProjectIcon } from "../utils/project-icon.js";
 import { readFile } from "node:fs/promises";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import type { AgentUpdatesService } from "./session/agent-updates/agent-updates-service.js";
-import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import type {
+  AgentSnapshotPayload,
+  SessionInboundMessage,
+  SessionOutboundMessage,
+} from "@getpaseo/protocol/messages";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import { createTerminalManager } from "../terminal/terminal-manager.js";
 import { AgentManager, type AgentManagerEvent, type ManagedAgent } from "./agent/agent-manager.js";
@@ -5098,14 +5102,7 @@ test("workspace updates stay scoped to the matching cwd", async () => {
   expect(archivedWorkspaceIds).toEqual([]);
 });
 
-test.each([
-  { type: "open_project_request", requestId: "open", cwd: REPO_CWD },
-  {
-    type: "workspace.recovery.restore.request",
-    requestId: "restore",
-    workspaceId: "ws-archived",
-  },
-] as const)("$type queues behind removal of the same checkout", async (message) => {
+async function runBehindCheckoutRemoval(message: SessionInboundMessage) {
   const queued = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   let entered = false;
@@ -5178,15 +5175,36 @@ test.each([
     await Promise.all([removal, request]);
   }
   expect(entered).toBe(true);
-  if (message.type === "workspace.recovery.restore.request") {
-    expect((await workspaceRegistry.get(message.workspaceId))?.archivedAt).toBeNull();
-    expect(findByType(emitted, "workspace.recovery.restore.response")?.payload).toMatchObject({
-      accepted: true,
-      error: null,
-    });
-  } else {
-    expect(findByType(emitted, "open_project_response")?.payload.error).toBeNull();
-  }
+  return { emitted, workspaceRegistry };
+}
+
+test("Open Project queues behind removal of the same checkout", async () => {
+  const { emitted } = await runBehindCheckoutRemoval({
+    type: "open_project_request",
+    requestId: "open",
+    cwd: REPO_CWD,
+  });
+  expect(findByType(emitted, "open_project_response")?.payload).toMatchObject({
+    requestId: "open",
+    error: null,
+    workspace: { workspaceDirectory: REPO_CWD },
+  });
+});
+
+test("Restore queues behind removal of the same checkout", async () => {
+  const workspaceId = "ws-archived";
+  const { emitted, workspaceRegistry } = await runBehindCheckoutRemoval({
+    type: "workspace.recovery.restore.request",
+    requestId: "restore",
+    workspaceId,
+  });
+  expect(findByType(emitted, "workspace.recovery.restore.response")?.payload).toMatchObject({
+    requestId: "restore",
+    workspaceId,
+    accepted: true,
+    error: null,
+  });
+  expect((await workspaceRegistry.get(workspaceId))?.archivedAt).toBeNull();
 });
 
 test("open_project_request registers a workspace before any agent exists", async () => {
