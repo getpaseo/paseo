@@ -1,4 +1,8 @@
+import { resolveSidebarJumpProject, useSidebarJump } from "./sidebar-jump";
 import { describe, expect, test } from "vitest";
+import type { ProjectSummary } from "@/utils/projects";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { revealSidebarProject, reconcileSidebarProjectFilters } from "./project-reveal";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { filterWorkspacesByProjects, resolveActiveProjectFilters } from "./sidebar-project-filter";
 
@@ -84,4 +88,73 @@ describe("filterWorkspacesByProjects", () => {
   test("keeps nothing for a project with no workspaces", () => {
     expect(filtered(["gamma"])).toEqual([]);
   });
+});
+
+test("a jump only extends an allowlist that is active after selecting the project's host", () => {
+  function project(viewKey: string, serverId: string): ProjectSummary {
+    return {
+      viewKey,
+      projectName: viewKey,
+      hostCount: 1,
+      onlineHostCount: 1,
+      totalWorkspaceCount: 0,
+      hosts: [
+        {
+          serverId,
+          projectId: viewKey,
+          projectName: viewKey,
+          projectCustomName: null,
+          serverName: serverId,
+          isOnline: true,
+          repoRoot: "/" + viewKey,
+          workspaceCount: 0,
+          workspaces: [],
+        },
+      ],
+    };
+  }
+  const b = project("b", "host-b");
+  const c = project("c", "host-b");
+  const catalog = [b, c].map(({ viewKey, hosts }) => ({ viewKey, hosts, workspaces: [] }));
+  // Cmd-K's globally allocated key can differ from the filtered sidebar's key.
+  const selected = { ...b, viewKey: "b:collision" };
+  const previous = useSidebarViewStore.getState();
+  try {
+    useSidebarViewStore.setState({ hostFilters: ["host-b"], projectFilters: ["a"] });
+    revealSidebarProject(selected, { isCompact: false, docked: true });
+    const pending = useSidebarJump.getState().pending;
+    if (pending?.kind !== "project") throw new Error("Expected a project jump");
+    const target = resolveSidebarJumpProject(pending, catalog);
+    expect(target?.viewKey).toBe("b");
+    reconcileSidebarProjectFilters(target!.viewKey, catalog, new Map());
+    expect(useSidebarViewStore.getState().projectFilters).toEqual(["a"]);
+    useSidebarViewStore.setState({ hostFilters: ["host-a"], projectFilters: ["c"] });
+    revealSidebarProject(selected, { isCompact: false, docked: true });
+    reconcileSidebarProjectFilters(b.viewKey, catalog.slice(1), new Map());
+    expect(useSidebarViewStore.getState().projectFilters).toEqual(["c"]);
+    reconcileSidebarProjectFilters(b.viewKey, catalog, new Map());
+    expect(useSidebarViewStore.getState().hostFilters).toContain("host-b");
+    expect(useSidebarViewStore.getState().projectFilters).toEqual(["c", "b"]);
+  } finally {
+    useSidebarViewStore.setState(previous);
+    useSidebarJump.setState({ pending: null });
+  }
+});
+
+test("a late directory entry reconciles only the filters that still hide the heading", () => {
+  const row = { ...workspace("one", "beta"), labels: ["urgent"], background: true };
+  const catalog = [{ viewKey: "beta", workspaces: [row] }];
+  const previous = useSidebarViewStore.getState();
+  try {
+    const labelFilter = { ...previous.labelFilter, labels: ["urgent"] };
+    useSidebarViewStore.setState({ showBackground: false, labelFilter });
+    reconcileSidebarProjectFilters("beta", catalog, new Map());
+    expect(useSidebarViewStore.getState().showBackground).toBe(false);
+    expect(useSidebarViewStore.getState().labelFilter).toEqual(labelFilter);
+    reconcileSidebarProjectFilters("beta", catalog, new Map([[row.workspaceKey, row]]));
+    expect(useSidebarViewStore.getState().showBackground).toBe(true);
+    expect(useSidebarViewStore.getState().labelFilter).toEqual(labelFilter);
+  } finally {
+    useSidebarViewStore.setState(previous);
+  }
 });

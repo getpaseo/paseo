@@ -453,6 +453,7 @@ function DraggableRowsBlock({
 
   return (
     <SidebarDragSequence
+      kind="workspace"
       items={items}
       keyExtractor={rowKeyExtractor}
       renderItem={renderRow}
@@ -500,6 +501,7 @@ function DraggableSectionsBlock({
 
   return (
     <SidebarDragSequence
+      kind="project"
       items={items}
       keyExtractor={sectionKeyExtractor}
       renderItem={renderSection}

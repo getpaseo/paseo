@@ -24,6 +24,7 @@ import {
   sidebarGroupStyles,
 } from "@/components/sidebar/sidebar-group-header";
 import { sectionActionSlot } from "@/components/sidebar/sidebar-metrics";
+import { useSidebarRevealRow } from "@/components/sidebar/sidebar-list-scroll";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
 import { SidebarSectionHeader } from "@/components/sidebar/sidebar-section-header";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
@@ -277,6 +278,10 @@ function GroupHeaderWithMenu({
   isDragging: boolean;
   dragHandleProps?: DraggableListDragHandleProps;
 }) {
+  const revealRow = useSidebarRevealRow(
+    `project:${menu.viewKey}`,
+    dragHandleProps?.setActivatorNodeRef,
+  );
   const [isHovered, setIsHovered] = useState(false);
   const [isHighlighted, setIsHighlighted] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
@@ -345,7 +350,7 @@ function GroupHeaderWithMenu({
       <View
         {...dragAttributes}
         {...dragHandleProps?.listeners}
-        ref={dragHandleProps?.setActivatorNodeRef as unknown as Ref<View>}
+        {...revealRow}
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
       >

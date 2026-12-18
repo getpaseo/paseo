@@ -64,14 +64,22 @@ test("Switch model and Search files sub-lists keep top-level search clean and qu
     const panel = await openCommandCenter(page);
     const searchInput = panel.getByRole("textbox");
 
-    await test.step("top-level Cmd+K lists All, Workspaces, Archived, Actions and never mixes models or files", async () => {
+    await test.step("top-level Cmd+K lists All, Workspaces, Projects, Archived, Actions and never mixes models or files", async () => {
       await expectCommandCenterTab(panel, "All");
-      await expectCommandCenterTabs(panel, ["All", "Workspaces", "Archived", "Actions"]);
+      await expectCommandCenterTabs(panel, [
+        "All",
+        "Workspaces",
+        "Projects",
+        "Archived",
+        "Actions",
+      ]);
       await expect(panel.getByRole("button", { name: /^Search files/ })).toBeVisible();
       await expect(panel.getByRole("button", { name: /^Switch model/ })).toBeVisible();
 
       await searchInput.fill("spec");
-      await expect(panel.getByRole("button", { name: /lean-spec/ })).toBeVisible({
+      await expect(
+        panel.getByTestId(`command-center-workspace-${getServerId()}:${leanSpec.workspaceId}`),
+      ).toBeVisible({
         timeout: 15_000,
       });
       await expect(panel.locator('[data-testid^="command-center-model-"]')).toHaveCount(0);

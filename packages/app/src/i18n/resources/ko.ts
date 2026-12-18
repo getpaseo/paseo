@@ -163,6 +163,9 @@ export const ko: TranslationResources = {
       modelPlaceholder: "모델 검색...",
       profilePlaceholder: "프로필 검색...",
       themePlaceholder: "테마 검색...",
+      projectPlaceholder: "프로젝트 검색...",
+      hostScope: "호스트",
+      allHosts: "모든 호스트",
       workspacePlaceholder: "워크스페이스 검색...",
       actionPlaceholder: "작업 검색...",
       searchingFiles: "파일 검색 중...",
@@ -185,6 +188,7 @@ export const ko: TranslationResources = {
       tabs: {
         all: "전체",
         workspaces: "워크스페이스",
+        projects: "프로젝트",
         archived: "보관됨",
         actions: "작업",
       },

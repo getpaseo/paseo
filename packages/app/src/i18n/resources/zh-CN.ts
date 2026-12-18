@@ -163,6 +163,9 @@ export const zhCN: TranslationResources = {
       modelPlaceholder: "搜索模型...",
       profilePlaceholder: "搜索配置文件...",
       themePlaceholder: "搜索主题...",
+      projectPlaceholder: "搜索项目...",
+      hostScope: "主机",
+      allHosts: "所有主机",
       workspacePlaceholder: "搜索工作区...",
       actionPlaceholder: "搜索操作...",
       searchingFiles: "正在搜索文件...",
@@ -185,6 +188,7 @@ export const zhCN: TranslationResources = {
       tabs: {
         all: "全部",
         workspaces: "工作区",
+        projects: "项目",
         archived: "已归档",
         actions: "操作",
       },

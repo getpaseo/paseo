@@ -1,5 +1,4 @@
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
-import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { SIDEBAR_UNLABELLED_LABEL_KEY, type SidebarLabelFilter } from "@/stores/sidebar-view-store";
 
 /**
@@ -9,9 +8,9 @@ import { SIDEBAR_UNLABELLED_LABEL_KEY, type SidebarLabelFilter } from "@/stores/
  * beside it; the only thing that makes it special is what the key asks of a workspace.
  * Selecting several labels includes workspaces carrying any of them.
  */
-export function filterWorkspacesByLabels(
-  input: { workspaces: readonly SidebarWorkspaceEntry[] } & SidebarLabelFilter,
-): SidebarWorkspaceEntry[] {
+export function filterWorkspacesByLabels<T extends { labels?: readonly string[] }>(
+  input: { workspaces: readonly T[] } & SidebarLabelFilter,
+): T[] {
   const { workspaces, labels } = input;
   if (labels.length === 0) return [...workspaces];
   return workspaces.filter((workspace) => {

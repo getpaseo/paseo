@@ -14,6 +14,8 @@ import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
 import { usePathname } from "expo-router";
 import { useTranslation } from "react-i18next";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
+import { reconcileSidebarProjectFilters } from "@/components/sidebar/project-reveal";
+import { resolveSidebarJumpProject, useSidebarJump } from "@/components/sidebar/sidebar-jump";
 import { filterWorkspacesByLabels } from "@/components/sidebar/sidebar-labels";
 import {
   filterWorkspacesByProjects,
@@ -62,6 +64,7 @@ import {
   resolveEffectiveSidebarSelection,
 } from "./projection";
 import type { HostSidebarCapabilities, SidebarProjection, WorkspaceRef } from "./types";
+import { expandSidebarFold } from "./actions";
 
 const EMPTY_WORKSPACE_ENTRIES: ReadonlyMap<string, SidebarWorkspaceEntry> = new Map();
 const EMPTY_PLACEMENTS: SidebarWorkspacePlacement[] = [];
@@ -588,6 +591,7 @@ function useSidebarFilteredData(options: {
     pinnedCollapsed,
     workspacesCollapsed,
     pinnedWorkspaceOrder,
+    workspaceEntriesByKey,
     filteredWorkspaceEntriesByKey,
     filteredProjects,
     filteredUnownedWorkspaces,
@@ -618,6 +622,21 @@ function SidebarVisualProducer({
     demandEnabled,
     initialPreviousEntries: stores.entriesStore.getSnapshot(),
   });
+  const { list, filteredProjects, workspaceEntriesByKey } = data;
+  const projectJump = useSidebarJump((state) =>
+    state.pending?.kind === "project" ? state.pending : null,
+  );
+  useEffect(() => {
+    if (!projectJump || useSidebarJump.getState().pending !== projectJump) return;
+    const project = resolveSidebarJumpProject(projectJump, list.projects);
+    if (!project) return;
+    if (!filteredProjects.some((item) => item.viewKey === project.viewKey)) {
+      reconcileSidebarProjectFilters(project.viewKey, list.projects, workspaceEntriesByKey);
+      return;
+    }
+    expandSidebarFold({ kind: "workspaces" });
+    expandSidebarFold({ kind: "project", viewKey: project.viewKey });
+  }, [filteredProjects, list.projects, projectJump, workspaceEntriesByKey]);
   const shouldShowHostLabels = shouldShowSidebarHostLabels({
     projects: data.filteredProjects,
     unownedWorkspaces: data.filteredUnownedWorkspaces,

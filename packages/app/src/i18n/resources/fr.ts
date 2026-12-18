@@ -164,6 +164,9 @@ export const fr: TranslationResources = {
       modelPlaceholder: "Rechercher des modèles…",
       profilePlaceholder: "Rechercher des profils…",
       themePlaceholder: "Rechercher des thèmes…",
+      projectPlaceholder: "Rechercher des projets…",
+      hostScope: "Hôte",
+      allHosts: "Tous les hôtes",
       workspacePlaceholder: "Rechercher des espaces de travail…",
       actionPlaceholder: "Rechercher des actions…",
       searchingFiles: "Recherche de fichiers…",
@@ -186,6 +189,7 @@ export const fr: TranslationResources = {
       tabs: {
         all: "Tout",
         workspaces: "Espaces de travail",
+        projects: "Projets",
         archived: "Archivés",
         actions: "Actions",
       },
