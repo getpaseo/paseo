@@ -117,7 +117,7 @@ export async function waitForProcessExit(
     }
   }
 
-  throw new Error(formatTimeoutError(target, timeoutMs, outcome.detail));
+  throw new Error(formatTimeoutError({ target, timeoutMs, detail: outcome.detail }));
 }
 
 function createProbe(
@@ -127,14 +127,14 @@ function createProbe(
     case "terminal-worker": {
       const inspector = target.inspector ?? createTerminalWorkerProcessInspector();
       return (remainingMs) =>
-        runWithRemainingBudget(
-          async () => {
+        runWithRemainingBudget({
+          work: async () => {
             const ownership = await identifyTerminalWorker(target.record, { inspector });
             return outcomeFromWorkerOwnership(ownership, target.record);
           },
           remainingMs,
-          `ownership=unknown (worker probe timed out, pid=${target.record.pid})`,
-        );
+          timeoutDetail: `ownership=unknown (worker probe timed out, pid=${target.record.pid})`,
+        });
     }
     case "socket":
       return (remainingMs) => probeEndpoint({ path: target.socketPath }, remainingMs);
@@ -145,27 +145,35 @@ function createProbe(
     case "process-identity": {
       const inspector = target.inspector ?? createTerminalWorkerProcessInspector();
       return (remainingMs) =>
-        runWithRemainingBudget(
-          async () => {
+        runWithRemainingBudget({
+          work: async () => {
             const inspection = await inspector.inspect(target.pid);
             const ownership = classifyTerminalProgramProcess(
               { startedAt: target.startedAt },
               inspection,
             );
-            return outcomeFromProcessOwnership(ownership, target.pid, target.startedAt);
+            return outcomeFromProcessOwnership({
+              ownership,
+              pid: target.pid,
+              startedAt: target.startedAt,
+            });
           },
           remainingMs,
-          `ownership=unknown (process inspection timed out, pid=${target.pid})`,
-        );
+          timeoutDetail: `ownership=unknown (process inspection timed out, pid=${target.pid})`,
+        });
     }
   }
 }
 
-async function runWithRemainingBudget(
-  work: () => Promise<ProbeOutcome>,
-  remainingMs: number,
-  timeoutDetail: string,
-): Promise<ProbeOutcome> {
+async function runWithRemainingBudget({
+  work,
+  remainingMs,
+  timeoutDetail,
+}: {
+  work: () => Promise<ProbeOutcome>;
+  remainingMs: number;
+  timeoutDetail: string;
+}): Promise<ProbeOutcome> {
   const budgetMs = Math.max(50, remainingMs);
   const timeout = new AbortController();
   try {
@@ -212,11 +220,15 @@ function outcomeFromWorkerOwnership(
   }
 }
 
-function outcomeFromProcessOwnership(
-  ownership: ProcessOwnership,
-  pid: number,
-  startedAt: string,
-): ProbeOutcome {
+function outcomeFromProcessOwnership({
+  ownership,
+  pid,
+  startedAt,
+}: {
+  ownership: ProcessOwnership;
+  pid: number;
+  startedAt: string;
+}): ProbeOutcome {
   if (ownership.status === "gone" || ownership.status === "unrelated") {
     return { exited: true };
   }
@@ -292,11 +304,11 @@ async function waitForChildProcessHandle(child: ChildProcess, timeoutMs: number)
   const boundedTimeoutMs = Math.max(0, timeoutMs);
   if (boundedTimeoutMs === 0) {
     throw new Error(
-      formatTimeoutError(
-        { kind: "child-process", child },
+      formatTimeoutError({
+        target: { kind: "child-process", child },
         timeoutMs,
-        "child process still running (exitCode=null, signalCode=null)",
-      ),
+        detail: "child process still running (exitCode=null, signalCode=null)",
+      }),
     );
   }
 
@@ -336,11 +348,11 @@ async function waitForChildProcessHandle(child: ChildProcess, timeoutMs: number)
       cleanup();
       reject(
         new Error(
-          formatTimeoutError(
-            { kind: "child-process", child },
+          formatTimeoutError({
+            target: { kind: "child-process", child },
             timeoutMs,
-            "child process still running (exitCode=null, signalCode=null)",
-          ),
+            detail: "child process still running (exitCode=null, signalCode=null)",
+          }),
         ),
       );
     }, boundedTimeoutMs);
@@ -355,7 +367,15 @@ async function waitForChildProcessHandle(child: ChildProcess, timeoutMs: number)
   });
 }
 
-function formatTimeoutError(target: ProcessExitTarget, timeoutMs: number, detail: string): string {
+function formatTimeoutError({
+  target,
+  timeoutMs,
+  detail,
+}: {
+  target: ProcessExitTarget;
+  timeoutMs: number;
+  detail: string;
+}): string {
   return `Timed out after ${timeoutMs}ms waiting for ${describeTarget(target)} to exit; last observed state: ${detail}`;
 }
 
