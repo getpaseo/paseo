@@ -830,7 +830,13 @@ export default function contribute(server) {
         pluginId === "user-usage"
           ? [
               { id: "custom-codex", label: "Custom Codex", provider: "codex" },
-              { id: "custom-omp", label: "Custom OMP", provider: "omp", providers: ["omp"] },
+              {
+                id: "custom-omp",
+                label: "Custom OMP",
+                provider: "omp",
+                providers: ["omp"],
+                locatorEnvKeys: ["OMP_PROFILE"],
+              },
             ]
           : [],
       discoverUsage: async (_pluginId, sourceId, scope) => {
@@ -854,7 +860,7 @@ export default function contribute(server) {
               OMP_AUTH_BROKER_TOKEN: "global-secret-token",
             },
           }),
-          providerEnvironments: () => [
+          providerEnvironments: async () => [
             {
               provider: "omp",
               label: "OMP (Broker)",
@@ -888,6 +894,94 @@ export default function contribute(server) {
     expect(seenScopes).toContainEqual({
       sourceId: "custom-omp",
       scope: { kind: "session", provider: "omp", env: { OMP_PROFILE: "broker" } },
+    });
+    await service.stopAllPlugins();
+  });
+
+  it("attaches resolved global launch for built-in and self-registered usage sources declaring provider", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
+    roots.push(home);
+    const seenScopes: Array<{ sourceId: string; scope: unknown }> = [];
+    const gated = createGatedRuntime();
+    const cursorLaunch = {
+      command: "cursor-agent",
+      args: ["acp"],
+      env: { XDG_CONFIG_HOME: "/tmp/cursor-cfg" },
+    };
+    const pluginLaunch = {
+      command: "/opt/acme/acme-cli",
+      args: ["--acp"],
+      env: { ACME_HOME: "/tmp/acme" },
+    };
+    const runtime: TestPluginRuntime = {
+      ...gated.runtime,
+      startBuiltinPlugin: async () => undefined,
+      getProviderRegistrations: (pluginId) =>
+        pluginId === "acme-plugin"
+          ? [{ id: "acme", label: "Acme", command: ["/opt/acme/acme-cli", "--acp"] }]
+          : [],
+      getUsageSourceRegistrations: (pluginId) => {
+        if (pluginId === "cursor-usage-source") {
+          return [
+            {
+              id: "cursor",
+              label: "Cursor",
+              provider: "cursor",
+              providers: ["cursor"],
+              locatorEnvKeys: ["AGENT_CLI_CREDENTIAL_STORE"],
+            },
+          ];
+        }
+        if (pluginId === "acme-plugin") {
+          return [
+            {
+              id: "acme-usage",
+              label: "Acme Usage",
+              provider: "acme",
+              providers: ["acme"],
+              locatorEnvKeys: ["ACME_HOME"],
+            },
+          ];
+        }
+        return [];
+      },
+      discoverUsage: async (_pluginId, sourceId, scope) => {
+        seenScopes.push({ sourceId, scope });
+        return [];
+      },
+    };
+    const service = createService(
+      home,
+      { "acme-plugin": { source: "directory", path: "/plugins/acme-plugin" } },
+      {
+        runtime,
+        builtinPlugins: new BuiltinPluginLoader("/builtin", ["cursor-usage-source"]),
+        usageAgents: {
+          hasAgent: () => false,
+          usageSession: () => null,
+          resolveLaunch: async (provider) => {
+            if (provider === "cursor") return cursorLaunch;
+            if (provider === "acme") return pluginLaunch;
+            return undefined;
+          },
+          providerEnvironments: async () => [],
+        },
+      },
+    );
+    const starting = service.start();
+    await expect.poll(() => gated.begun).toEqual(["acme-plugin"]);
+    gated.finish("acme-plugin");
+    await starting;
+
+    await service.listUsageReports();
+
+    expect(seenScopes).toContainEqual({
+      sourceId: "cursor",
+      scope: { kind: "global", launch: cursorLaunch },
+    });
+    expect(seenScopes).toContainEqual({
+      sourceId: "acme-usage",
+      scope: { kind: "global", launch: pluginLaunch },
     });
     await service.stopAllPlugins();
   });

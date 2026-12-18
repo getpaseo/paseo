@@ -8,10 +8,7 @@ import {
   type BrowserProxyStatusSnapshot,
 } from "./internal/proxy-manager.js";
 import { parseBrowserProxyTarget } from "./internal/target.js";
-import {
-  openTunnelWireConnection,
-  type LocalCredentialReader,
-} from "./internal/tunnel-transport.js";
+import { openTunnelWireConnection } from "./internal/tunnel-transport.js";
 
 export {
   createBrowserProxyManager,
@@ -39,10 +36,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function createElectronBrowserProxyController(deps: {
-  /** Authenticates routed tunnels whose origin is the desktop-managed local daemon. */
-  readLocalCredential: LocalCredentialReader;
-}): {
+export function createElectronBrowserProxyController(): {
   manager: BrowserProxyManager;
   registerIpc: () => void;
   dispose: () => Promise<void>;
@@ -98,8 +92,7 @@ export function createElectronBrowserProxyController(deps: {
 
   const manager = createBrowserProxyManager({
     requestTicket: requestTicketFromRenderer,
-    openTunnelWire: (input) =>
-      openTunnelWireConnection({ ...input, localCredential: deps.readLocalCredential }),
+    openTunnelWire: (input) => openTunnelWireConnection(input),
     getSessionForPartition: (partition) => electronSession.fromPartition(partition),
     onStatusChange: broadcastStatus,
     log: {

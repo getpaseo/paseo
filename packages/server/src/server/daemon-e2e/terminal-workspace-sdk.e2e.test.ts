@@ -439,7 +439,7 @@ async function observeWorkspaceScriptNames(
 test("editing paseo.json refreshes every subscribed client for each workspace sharing a directory", async () => {
   const first = await createWorkspace("First workspace");
   const second = await createWorkspace("Second workspace");
-  const registry = path.join(daemon.paseoHome, "projects", "workspaces.json");
+  const registry = path.join(daemon.paseoHome, "projects", "workspaces.v2.json");
   const originalRegistry = await readFile(registry, "utf8");
   const observer = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   await observer.connect();

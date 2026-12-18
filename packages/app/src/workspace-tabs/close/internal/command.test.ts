@@ -14,11 +14,13 @@ import {
 import { seedSessionHosts } from "@/test/seed-session";
 import type { ConfirmDialogInput } from "@/utils/confirm-dialog";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+import { workspaceRef } from "@/workspace/ref";
 import { createWorkspaceTabClose } from "./command";
 
 const SERVER_ID = "server-close";
 const WORKSPACE_ID = "workspace-1";
-const WORKSPACE_KEY = `${SERVER_ID}:${WORKSPACE_ID}`;
+const WORKSPACE = workspaceRef(SERVER_ID, WORKSPACE_ID);
+const WORKSPACE_KEY = WORKSPACE.key;
 const TERMINALS_KEY = buildTerminalsQueryKey(SERVER_ID, "/repo", WORKSPACE_ID);
 
 /** An in-memory daemon that records the requests a close makes. */
@@ -182,7 +184,7 @@ function seedAgent(id: string, overrides: Partial<Agent> = {}): void {
 
 function setModified(tabId: string, suspendPendingSave?: () => () => void): void {
   setPanelInstanceAttributes(
-    { serverId: SERVER_ID, workspaceId: WORKSPACE_ID, tabId },
+    { workspace: WORKSPACE, tabId },
     { modified: true, suspendPendingSave },
   );
 }
@@ -204,10 +206,7 @@ beforeEach(() => {
 afterEach(() => {
   const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE_KEY];
   for (const tab of layout ? collectAllTabs(layout.root) : []) {
-    setPanelInstanceAttributes(
-      { serverId: SERVER_ID, workspaceId: WORKSPACE_ID, tabId: tab.tabId },
-      { modified: false },
-    );
+    setPanelInstanceAttributes({ workspace: WORKSPACE, tabId: tab.tabId }, { modified: false });
   }
   seedSessionHosts([]);
   useDraftStore.setState({ drafts: {} });

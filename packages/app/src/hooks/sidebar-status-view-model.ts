@@ -113,7 +113,8 @@ function buildProjectRankMap(
     }
   } else {
     for (let i = 0; i < workspaces.length; i += 1) {
-      const name = projectNamesByViewKey.get(workspaces[i]!.projectViewKey);
+      const viewKey = workspaces[i]!.projectViewKey;
+      const name = viewKey === null ? undefined : projectNamesByViewKey.get(viewKey);
       if (name !== undefined) {
         uniqueNames.add(name);
       }
@@ -148,7 +149,7 @@ function buildProjectRankMap(
   } else {
     for (let i = 0; i < workspaces.length; i += 1) {
       const viewKey = workspaces[i]!.projectViewKey;
-      if (!rankByViewKey.has(viewKey)) {
+      if (viewKey !== null && !rankByViewKey.has(viewKey)) {
         const name = projectNamesByViewKey.get(viewKey);
         rankByViewKey.set(viewKey, name !== undefined ? rankByName.get(name)! : emptyRank);
       }
@@ -166,7 +167,9 @@ function buildProjectRanks(
   const len = rows.length;
   const projectRanks = new Int32Array(len);
   for (let k = 0; k < len; k += 1) {
-    projectRanks[k] = projectRankByViewKey.get(rows[k]!.projectViewKey) ?? emptyProjectRank;
+    const viewKey = rows[k]!.projectViewKey;
+    projectRanks[k] =
+      viewKey === null ? emptyProjectRank : (projectRankByViewKey.get(viewKey) ?? emptyProjectRank);
   }
   return projectRanks;
 }
@@ -443,8 +446,10 @@ export function compareStatusRows(
     return 1;
   }
 
-  const aProject = projectNamesByViewKey.get(a.projectViewKey) ?? "";
-  const bProject = projectNamesByViewKey.get(b.projectViewKey) ?? "";
+  const aProject =
+    a.projectViewKey === null ? "" : (projectNamesByViewKey.get(a.projectViewKey) ?? "");
+  const bProject =
+    b.projectViewKey === null ? "" : (projectNamesByViewKey.get(b.projectViewKey) ?? "");
   if (aProject !== bProject) {
     const projectCmp = compareLocaleStrings(aProject, bProject);
     if (projectCmp !== 0) return projectCmp;

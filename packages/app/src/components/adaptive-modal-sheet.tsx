@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { Keyboard, Text, View } from "react-native";
+import { Keyboard, Platform, Text, View } from "react-native";
 import type { DimensionValue, StyleProp, TextInputProps, ViewProps, ViewStyle } from "react-native";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -630,6 +630,12 @@ interface AdaptiveModalSheetBaseProps {
    * from `onKeyDown` to claim the key. Escape closes the sheet unless the body lists it and claims it.
    */
   keyboard?: SheetKeyboard;
+  /**
+   * Pass `container` for a sheet that opens without the user asking, such as a prompt from another
+   * device. The desktop card then takes focus itself instead of its first button, so keys typed
+   * for the screen beneath cannot press Close.
+   */
+  initialFocus?: "first-control" | "container";
 }
 
 type AdaptiveModalSheetScrollProps =
@@ -727,6 +733,21 @@ function CompactSheetBody({
   );
 }
 
+const MAX_LIFTABLE_SNAP_PERCENT = 50;
+
+// A single short snap point cannot extend above the Android keyboard, so lift the sheet by the
+// keyboard inset instead. Tall sheets would reach the window top and put the handle under the
+// status bar, so they keep `extend`.
+export function getCompactSheetKeyboardBehavior(
+  snapPoints: readonly string[],
+  platform: typeof Platform.OS = Platform.OS,
+) {
+  if (platform !== "android" || snapPoints.length !== 1) return "extend";
+  const percent = /^(\d+(?:\.\d+)?)%$/.exec(snapPoints[0]);
+  const isShort = percent !== null && Number(percent[1]) <= MAX_LIFTABLE_SNAP_PERCENT;
+  return isShort ? "interactive" : "extend";
+}
+
 export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
   const panelActive = useRetainedPanelActive();
   const { visible, onClose, onDismiss } = props;
@@ -797,6 +818,7 @@ function AdaptiveModalSheetPresentation({
   bodyStyle,
   contextBridge = null,
   keyboard,
+  initialFocus,
 }: AdaptiveModalSheetProps) {
   const { t } = useTranslation();
   const isMobile = useIsCompactFormFactor();
@@ -888,6 +910,7 @@ function AdaptiveModalSheetPresentation({
     active: visible,
     layer: modalLayer,
     onKeyDown: handleOverlayKeyDown,
+    initialFocus,
   });
 
   useEffect(() => {
@@ -931,7 +954,7 @@ function AdaptiveModalSheetPresentation({
         enablePanDownToClose
         backgroundComponent={SheetBackground}
         handleComponent={SheetHandle}
-        keyboardBehavior="extend"
+        keyboardBehavior={getCompactSheetKeyboardBehavior(resolvedSnapPoints)}
         keyboardBlurBehavior="restore"
         accessible={false}
         presentation={presentation}

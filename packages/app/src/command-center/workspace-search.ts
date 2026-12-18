@@ -31,6 +31,38 @@ function parseChangeRequestQuery(query: string): number | null {
 const OWN_MATCH = 0;
 const AGENT_MATCH = 1;
 
+/**
+ * The workspaces this device visited, most recent first. A workspace outside it
+ * is unvisited as far as ranking knows, and orders by its status recency after every visited one.
+ */
+export type WorkspaceVisitOrder = readonly { serverId: string; workspaceId: string }[];
+
+const NO_VISITS: WorkspaceVisitOrder = [];
+
+/** Position in the visit order; a workspace outside it comes after every visited one. */
+type VisitRanks = ReadonlyMap<string, number>;
+
+function visitKey(workspace: { serverId: string; workspaceId: string }): string {
+  return `${workspace.serverId}:${workspace.workspaceId}`;
+}
+
+/** Visited workspaces come first, most recently visited first; two unvisited workspaces tie. */
+function visitComparator(visits: VisitRanks) {
+  return (left: CommandCenterWorkspaceResult, right: CommandCenterWorkspaceResult): number => {
+    const leftRank = visits.get(visitKey(left)) ?? Number.POSITIVE_INFINITY;
+    const rightRank = visits.get(visitKey(right)) ?? Number.POSITIVE_INFINITY;
+    // Infinity - Infinity is NaN, so equal ranks are decided here.
+    return leftRank === rightRank ? 0 : leftRank - rightRank;
+  };
+}
+
+/** Visit order first, then status recency for workspaces the visit order does not separate. */
+function visitThenRecencyComparator(visits: VisitRanks) {
+  const compareByVisit = visitComparator(visits);
+  return (left: CommandCenterWorkspaceResult, right: CommandCenterWorkspaceResult): number =>
+    compareByVisit(left, right) || compareByRecency(left, right);
+}
+
 /** How a row matched: its class decides first, its score within the class. */
 interface Candidate {
   matchClass: MatchClass;
@@ -76,7 +108,14 @@ function compareCandidates(left: Candidate, right: Candidate): number {
  * ahead of an agent, and recency. Positional sub-tiers inside a match class are deliberately
  * omitted so workspaces do not flip mid-word as a prefix finishes a word or title.
  */
-function compareScoredWorkspaces(left: ScoredWorkspace, right: ScoredWorkspace): number {
+function compareScoredWorkspaces(
+  compareByVisitThenRecency: (
+    left: CommandCenterWorkspaceResult,
+    right: CommandCenterWorkspaceResult,
+  ) => number,
+  left: ScoredWorkspace,
+  right: ScoredWorkspace,
+): number {
   if (left.changeRequestHit !== right.changeRequestHit) {
     return left.changeRequestHit ? -1 : 1;
   }
@@ -85,7 +124,7 @@ function compareScoredWorkspaces(left: ScoredWorkspace, right: ScoredWorkspace):
     if (classDelta !== 0) return classDelta;
   }
   if (left.via !== right.via) return left.via - right.via;
-  return compareByRecency(left.workspace, right.workspace);
+  return compareByVisitThenRecency(left.workspace, right.workspace);
 }
 
 interface AgentMatch extends Candidate {
@@ -108,10 +147,11 @@ function agentMatch(workspace: CommandCenterWorkspaceResult, query: string): Age
   return best;
 }
 
-export type WorkspaceRanker = (
-  workspaces: readonly CommandCenterWorkspaceResult[],
-  query: string,
-) => readonly CommandCenterWorkspaceResult[];
+export type WorkspaceRanker = (input: {
+  workspaces: readonly CommandCenterWorkspaceResult[];
+  query: string;
+  visitOrder?: WorkspaceVisitOrder;
+}) => readonly CommandCenterWorkspaceResult[];
 
 /**
  * Rank workspaces for a query, best match first. A workspace matches on its own title, project,
@@ -120,7 +160,9 @@ export type WorkspaceRanker = (
  * (see `MatchClass`), never on a change-request hit; such a match comes back naming that agent,
  * and opens it. Each row ranks by the match it shows.
  *
- * An empty query lists every workspace, most recent first.
+ * An empty query lists every workspace: those this device visited first, most recently visited
+ * first, then the rest by status recency. A query keeps its relevance order and uses the visit
+ * order only to separate workspaces that match equally well.
  *
  * The ranker remembers the row it made for each workspace and agent, so a row matched through
  * the same agent is the same object on every keystroke and its list row does not re-render.
@@ -153,22 +195,31 @@ export function createWorkspaceRanker(): WorkspaceRanker {
 
   const rankings = new WeakMap<
     readonly CommandCenterWorkspaceResult[],
-    { query: string; ranked: readonly CommandCenterWorkspaceResult[] }
+    {
+      query: string;
+      visitOrder: WorkspaceVisitOrder;
+      ranked: readonly CommandCenterWorkspaceResult[];
+    }
   >();
 
-  return (workspaces, query) => {
+  return ({ workspaces, query, visitOrder = NO_VISITS }) => {
     const last = rankings.get(workspaces);
-    if (last?.query === query) return last.ranked;
-    const ranked = rank(workspaces, query);
-    rankings.set(workspaces, { query, ranked });
+    if (last?.query === query && last.visitOrder === visitOrder) return last.ranked;
+    const ranked = rank(workspaces, query, visitOrder);
+    rankings.set(workspaces, { query, visitOrder, ranked });
     return ranked;
   };
 
   function rank(
     workspaces: readonly CommandCenterWorkspaceResult[],
     query: string,
+    visitOrder: WorkspaceVisitOrder,
   ): CommandCenterWorkspaceResult[] {
-    if (!query.trim()) return [...workspaces].sort(compareByRecency);
+    const visits: VisitRanks = new Map(
+      visitOrder.map((visit, position) => [visitKey(visit), position]),
+    );
+    const compareByVisitThenRecency = visitThenRecencyComparator(visits);
+    if (!query.trim()) return [...workspaces].sort(compareByVisitThenRecency);
 
     const changeRequestNumber = parseChangeRequestQuery(query);
     const matches: ScoredWorkspace[] = [];
@@ -194,7 +245,7 @@ export function createWorkspaceRanker(): WorkspaceRanker {
         matches.push({ workspace, via: OWN_MATCH, candidate: own, agent: null, changeRequestHit });
       }
     }
-    matches.sort(compareScoredWorkspaces);
+    matches.sort((left, right) => compareScoredWorkspaces(compareByVisitThenRecency, left, right));
     return matches.map((match) =>
       match.agent ? matchedThrough(match.workspace, match.agent) : match.workspace,
     );

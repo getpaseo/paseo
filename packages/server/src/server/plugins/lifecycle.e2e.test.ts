@@ -1439,7 +1439,7 @@ test.each([false, true])(
       const cwd = created.workspace!.workspaceDirectory;
       expect(created.workspace!.gitRuntime?.currentBranch).toBe("plugin-branch");
       const persisted = JSON.parse(
-        await readFile(path.join(daemon.paseoHome, "projects", "workspaces.json"), "utf8"),
+        await readFile(path.join(daemon.paseoHome, "projects", "workspaces.v2.json"), "utf8"),
       );
       expect(persisted).toContainEqual(
         expect.objectContaining({

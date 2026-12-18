@@ -120,6 +120,31 @@ platform :ios do
       expected_version: ENV["EXPECTED_VERSION"],
     )
   end
+
+  desc "Check 0.999.0 TestFlight Nightly beta review state and optionally expire stuck WAITING_FOR_REVIEW builds"
+  lane :check_nightly_review do
+    client, app = connect_ios_review_client
+    IosReview.check_nightly_review(
+      client: client,
+      app: app,
+      ui: UI,
+      replace_pending_review: IosReview.parse_bool(ENV["REPLACE_PENDING_REVIEW"]),
+      target_build_number: ENV["TARGET_BUILD_NUMBER"],
+      output_path: ENV["OUTPUT_PATH"],
+    )
+  end
+
+  desc "Verify whether the submitted 0.999.0 Nightly TestFlight build is available or pending Beta App Review"
+  lane :verify_nightly_beta_state do
+    client, app = connect_ios_review_client
+    IosReview.verify_nightly_beta_state(
+      client: client,
+      app: app,
+      ui: UI,
+      build_number: ENV["APP_BUILD_VERSION"],
+      output_path: ENV["OUTPUT_PATH"],
+    )
+  end
 end
 
 platform :android do

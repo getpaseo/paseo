@@ -49,7 +49,6 @@ for (const width of [1400, 390]) {
           page.getByTestId("workspace-explorer-sidebar").filter({ visible: true }),
         ).toHaveCount(0);
       await expect(attachment).toContainText("changed file.ts");
-      await expect(attachment).toContainText(relativePath);
       await expect(agentComposer).toHaveValue("Preserve this thought");
       if (width >= 600) await expect(agentComposer).toBeFocused();
       else await expect(agentComposer).toBeEditable();

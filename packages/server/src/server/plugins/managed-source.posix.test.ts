@@ -983,3 +983,159 @@ it("installs a registry npm pin through the configured npm mirror", async () => 
     else process.env.npm_config_userconfig = previous;
   }
 }, 30_000);
+
+it("reports installed-newer for direct git ancestor HEAD, update for explicit ref, diverged HEAD, and forward updates", async () => {
+  const repository = await createRepository();
+  const home = await mkdtemp(path.join(tmpdir(), "paseo-direct-git-outcomes-"));
+  roots.push(home);
+  const remote = pathToFileURL(repository).href;
+  const c1 = (await runGitCommand(["rev-parse", "HEAD"], { cwd: repository })).stdout.trim();
+  await writeFile(path.join(repository, "revision.txt"), "c2");
+  const c2 = await commitAll(repository, "c2");
+  const sources = new ManagedPluginSources(home);
+
+  const forward = await sources.place(
+    "forward",
+    await sources.prepareInstall({ source: remote, ref: c1 }),
+  );
+  sources.commit("forward", forward.record);
+  const forwardPreview = await sources.preview("forward", forward.directory);
+  expect(forwardPreview.outcome).toBe("update");
+  expect(forwardPreview.proposal).toBeDefined();
+
+  const installed = await sources.place(
+    "direct",
+    await sources.prepareInstall({ source: remote, ref: c2 }),
+  );
+  sources.commit("direct", installed.record);
+
+  await runGitCommand(["reset", "--hard", c1], { cwd: repository });
+  const ancestorPreview = await sources.preview("direct", installed.directory);
+  expect(ancestorPreview.outcome).toBe("installed-newer");
+  expect(ancestorPreview.proposal).toBeUndefined();
+
+  const explicitPreview = await sources.preview("direct", installed.directory, {
+    kind: "git",
+    ref: c1,
+  });
+  expect(explicitPreview.outcome).toBe("update");
+  expect(explicitPreview.proposal).toBeDefined();
+
+  await writeFile(path.join(repository, "revision.txt"), "diverged");
+  await commitAll(repository, "diverged");
+  const divergedPreview = await sources.preview("direct", installed.directory);
+  expect(divergedPreview.outcome).toBe("update");
+  expect(divergedPreview.proposal).toBeDefined();
+}, 30_000);
+
+it("reports installed-newer when a registry git pin is an ancestor of installed, and update for forward", async () => {
+  const repository = await createRepository();
+  const home = await mkdtemp(path.join(tmpdir(), "paseo-registry-git-outcomes-"));
+  roots.push(home);
+  const remote = pathToFileURL(repository).href;
+  const c1 = (await runGitCommand(["rev-parse", "HEAD"], { cwd: repository })).stdout.trim();
+  await writeFile(path.join(repository, "revision.txt"), "c2");
+  const c2 = await commitAll(repository, "c2");
+
+  let pinnedCommit = c1;
+  const server = createServer((_request, response) => {
+    response.end(
+      JSON.stringify({
+        id: "acme/example",
+        artifact: { kind: "git", remote, commit: pinnedCommit },
+      }),
+    );
+  });
+  try {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing registry address");
+    const sources = new ManagedPluginSources(home, {
+      defaultUrl: `http://127.0.0.1:${address.port}`,
+    });
+
+    const atC1 = await sources.place(
+      "git-forward",
+      await sources.prepareInstall({ source: "acme/example" }),
+    );
+    sources.commit("git-forward", atC1.record);
+    pinnedCommit = c2;
+    const forwardPreview = await sources.preview("git-forward", atC1.directory);
+    expect(forwardPreview.outcome).toBe("update");
+    expect(forwardPreview.proposal).toBeDefined();
+
+    const atC2 = await sources.place(
+      "git-newer",
+      await sources.prepareInstall({ source: "acme/example" }),
+    );
+    sources.commit("git-newer", atC2.record);
+    pinnedCommit = c1;
+    const newerPreview = await sources.preview("git-newer", atC2.directory);
+    expect(newerPreview.outcome).toBe("installed-newer");
+    expect(newerPreview.proposal).toBeUndefined();
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}, 30_000);
+
+it("reports installed-newer when a registry npm pin is older than installed, and update for forward", async () => {
+  const { startNpmRegistry, npmPluginPackages } =
+    await import("../../../../../scripts/test-support/npm-registry.mjs");
+  const { resolveNpm } = await import("./managed-source/npm.js");
+  const packages = npmPluginPackages();
+  packages.push({ ...packages[1]!, version: "2.0.0", tags: ["future"] });
+  const npm = await startNpmRegistry(packages);
+  const previous = process.env.npm_config_userconfig;
+  process.env.npm_config_userconfig = npm.userconfig;
+
+  let currentPin = { version: "1.0.0", resolved: "", integrity: "" };
+  const server = createServer((_request, response) => {
+    response.end(
+      JSON.stringify({
+        id: "acme/example",
+        artifact: { kind: "npm", package: "paseo-fixture-plugin", ...currentPin },
+      }),
+    );
+  });
+  try {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-registry-npm-outcomes-"));
+    roots.push(home);
+    const v1 = await resolveNpm("paseo-fixture-plugin", "1.0.0", home);
+    const v2 = await resolveNpm("paseo-fixture-plugin", "2.0.0", home);
+    currentPin = v1;
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing registry address");
+    const sources = new ManagedPluginSources(home, {
+      defaultUrl: `http://127.0.0.1:${address.port}`,
+    });
+
+    const atV1 = await sources.place(
+      "npm-forward",
+      await sources.prepareInstall({ source: "acme/example" }),
+    );
+    sources.commit("npm-forward", atV1.record);
+    currentPin = v2;
+    const forwardPreview = await sources.preview("npm-forward", atV1.directory);
+    expect(forwardPreview.outcome).toBe("update");
+    expect(forwardPreview.proposal).toBeDefined();
+
+    const atV2 = await sources.place(
+      "npm-newer",
+      await sources.prepareInstall({ source: "acme/example" }),
+    );
+    sources.commit("npm-newer", atV2.record);
+    currentPin = v1;
+    const newerPreview = await sources.preview("npm-newer", atV2.directory);
+    expect(newerPreview.outcome).toBe("installed-newer");
+    expect(newerPreview.proposal).toBeUndefined();
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await npm.close();
+    if (previous === undefined) delete process.env.npm_config_userconfig;
+    else process.env.npm_config_userconfig = previous;
+  }
+}, 30_000);
