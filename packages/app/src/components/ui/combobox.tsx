@@ -293,6 +293,7 @@ export interface ComboboxItemProps {
   /** Muted text before the label, such as a pull request number. */
   labelPrefix?: string;
   description?: string;
+  descriptionLayout?: ComboboxOption["descriptionLayout"];
   kind?: "directory" | "file";
   leadingSlot?: ReactNode;
   trailingSlot?: ReactNode;
@@ -305,6 +306,8 @@ export interface ComboboxItemProps {
   active?: boolean;
   disabled?: boolean;
   accessibilityLabel?: string;
+  accessibilityDescribedBy?: string;
+  accessibilityHint?: string;
   /** When true, bumps hover/pressed colors up one surface level (for items on elevated backgrounds). */
   elevated?: boolean;
   onPress: () => void;
@@ -333,6 +336,7 @@ export function ComboboxItem({
   label,
   labelPrefix,
   description,
+  descriptionLayout,
   kind,
   leadingSlot,
   trailingSlot,
@@ -341,6 +345,8 @@ export function ComboboxItem({
   active,
   disabled,
   accessibilityLabel,
+  accessibilityDescribedBy,
+  accessibilityHint,
   elevated,
   onPress,
   testID,
@@ -377,9 +383,10 @@ export function ComboboxItem({
   const itemContentStyle = useMemo(
     () => [
       styles.comboboxItemContent,
-      (description || labelPrefix) && styles.comboboxItemContentInline,
+      (labelPrefix || (description && descriptionLayout !== "stacked")) &&
+        styles.comboboxItemContentInline,
     ],
-    [description, labelPrefix],
+    [description, descriptionLayout, labelPrefix],
   );
   const labelStyle = useMemo(
     () => [styles.comboboxItemLabel, labelPrefix && styles.comboboxItemLabelAfterPrefix],
@@ -446,6 +453,8 @@ export function ComboboxItem({
         style={itemPressableStyle}
         accessibilityRole={rowAccessibility ? undefined : "button"}
         accessibilityLabel={accessibilityLabel ?? label}
+        aria-describedby={IS_WEB ? accessibilityDescribedBy : undefined}
+        accessibilityHint={IS_WEB ? undefined : accessibilityHint}
       >
         {content}
       </Pressable>
@@ -462,6 +471,8 @@ export function ComboboxItem({
         style={splitPressableStyle}
         accessibilityRole={rowAccessibility ? undefined : "button"}
         accessibilityLabel={accessibilityLabel ?? label}
+        aria-describedby={IS_WEB ? accessibilityDescribedBy : undefined}
+        accessibilityHint={IS_WEB ? undefined : accessibilityHint}
       >
         {content}
       </Pressable>
@@ -520,6 +531,7 @@ function OptionRow({
       <ComboboxItem
         label={option.label}
         description={option.description}
+        descriptionLayout={option.descriptionLayout}
         kind={option.kind}
         selected={selected}
         active={active}

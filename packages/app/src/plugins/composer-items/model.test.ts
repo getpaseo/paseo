@@ -351,6 +351,30 @@ describe("toPluginComposer", () => {
     expect(state.attachments).toEqual([other]);
   });
 
+  it("keeps a remote snapshot with matching IDs outside the destination plugin's SDK", () => {
+    const { agent } = fakeAgent("draft");
+    const remote = {
+      kind: "plugin_resource" as const,
+      pluginId: "review",
+      sourceId: "issues",
+      sourceTitle: "Issues · Secondary",
+      sourceIcon: "Bug",
+      sourceServerId: "host-2",
+      item: { ...issue, text: "Remote snapshot" },
+    };
+    const { input, state } = fakeInput([remote]);
+    expect(compose(agent, input).attachments).toEqual([]);
+
+    compose(agent, input).addAttachment({ sourceId: "issues", item: issue });
+    const composer = compose(agent, input);
+    expect(composer.attachments).toEqual([{ sourceId: "issues", item: issue }]);
+    expect(state.attachments).toHaveLength(2);
+
+    composer.removeAttachment({ sourceId: "issues", itemId: issue.id });
+    expect(state.attachments).toEqual([remote]);
+    expect(compose(agent, input).attachments).toEqual([]);
+  });
+
   it("rejects an attachment from a source the plugin did not register", () => {
     const { agent } = fakeAgent("agent");
     const { input } = fakeInput();

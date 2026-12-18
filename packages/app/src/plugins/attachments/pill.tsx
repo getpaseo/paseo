@@ -23,9 +23,11 @@ export function getPluginResourcePillContent(
   const source = plugin?.attachmentSources.find(
     (candidate) => candidate.id === attachment.sourceId,
   );
-  // Keep the saved label when the source is no longer installed.
+  // Remote labels retain their source host even if that plugin is also installed here.
   const sourceTitle =
-    plugin && source ? plugin.i18n.resolve(source.title, plugin.locale) : attachment.sourceTitle;
+    !attachment.sourceServerId && plugin && source
+      ? plugin.i18n.resolve(source.title, plugin.locale)
+      : attachment.sourceTitle;
   return {
     sourceTitle,
     icon: <ThemedResourceIcon icon={attachment.sourceIcon} uniProps={iconColorMapping} />,
