@@ -870,6 +870,11 @@ export class ScheduleService {
     now: Date,
     options?: { manual?: boolean },
   ): Promise<{ schedule: StoredSchedule; runId: string } | null> {
+    // Check and reserve in one synchronous block; callers await a schedule lookup first,
+    // so a separate check in requireDispatchableSchedule can be passed concurrently.
+    if (this.runningScheduleIds.has(schedule.id)) {
+      throw new ScheduleStateConflictError(`Schedule ${schedule.id} is already running`);
+    }
     // Reserve before store I/O; persisted history cannot prove a run is still alive.
     this.runningScheduleIds.add(schedule.id);
     try {
