@@ -1597,7 +1597,17 @@ async function assemblePaseoDaemon({
         agentStorage,
         createAgent,
         interruptAgent: (agentId) =>
-          cancelAgentRunCommand({ agentManager, agentStorage, logger }, agentId),
+          cancelAgentRunCommand(
+            {
+              agentManager,
+              agentStorage,
+              cancelPendingDispatch: (id) =>
+                Boolean(wsServer?.agentMessages.cancelPending(id)) ||
+                restartRecovery.cancelPending(id),
+              logger,
+            },
+            agentId,
+          ),
         archiveWorkspace: archiveWorkspaceByIdExternal,
         cleanupFailedCreate: (input) =>
           hubAgentLifecycle.cleanupCreatedWorktreeAfterFailedAgentCreate(input),
@@ -2352,6 +2362,7 @@ async function assemblePaseoDaemon({
             await wsServer.agentMessages.start({
               waitForResume: (agentId) =>
                 restartRecovery.waitForResume(agentId, new AbortController().signal),
+              cancelResume: (agentId) => restartRecovery.cancelPending(agentId),
             });
             restartRecovery.resumePending();
             // Restore PR watches before subscriptions evaluate whether targets have settled.

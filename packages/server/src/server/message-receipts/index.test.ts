@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
+import { AgentPromptCanceledError } from "../agent/agent-run-state.js";
 import { fingerprintRequest, MessageReceipts } from "./index.js";
 
 const directories: string[] = [];
@@ -103,4 +104,58 @@ test("a send that defers to the queue does not write a completed receipt until c
   });
   await new MessageReceipts(directory).send(input);
   expect(attempts).toBe(2);
+});
+
+test("AgentPromptCanceledError after beforeDispatch clears the pending receipt so retries succeed", async () => {
+  const { requests, directory } = await fixture();
+  let deliveries = 0;
+  await expect(
+    requests.send({
+      agentId: "agent",
+      messageId: "canceled-after-pending",
+      request: { text: "first" },
+      send: async (beforeDispatch) => {
+        await beforeDispatch();
+        throw new AgentPromptCanceledError("agent");
+      },
+    }),
+  ).rejects.toBeInstanceOf(AgentPromptCanceledError);
+
+  // Reusing the same messageId with different text succeeds because the pending receipt was removed.
+  await new MessageReceipts(directory).send({
+    agentId: "agent",
+    messageId: "canceled-after-pending",
+    request: { text: "replacement" },
+    send: async (beforeDispatch) => {
+      await beforeDispatch();
+      deliveries++;
+    },
+  });
+  expect(deliveries).toBe(1);
+
+  // Wrapped pre-delivery cancellations (for example AgentProviderSwitchStartError) also clear pending.
+  await expect(
+    requests.send({
+      agentId: "agent",
+      messageId: "wrapped-canceled-after-pending",
+      request: { text: "switch" },
+      send: async (beforeDispatch) => {
+        await beforeDispatch();
+        throw new Error("wrapped switch failure", {
+          cause: new AgentPromptCanceledError("agent"),
+        });
+      },
+    }),
+  ).rejects.toThrow("wrapped switch failure");
+
+  await new MessageReceipts(directory).send({
+    agentId: "agent",
+    messageId: "wrapped-canceled-after-pending",
+    request: { text: "switch-retry" },
+    send: async (beforeDispatch) => {
+      await beforeDispatch();
+      deliveries++;
+    },
+  });
+  expect(deliveries).toBe(2);
 });

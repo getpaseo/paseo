@@ -19,6 +19,7 @@ import {
   waitForAgentRunStartWithTimeout,
   waitForQueuedRunStart,
 } from "./agent/agent-prompt.js";
+import { resolveCreateAgentTitles } from "./agent/create-agent-title.js";
 import { runQueuedProviderSwitch } from "./agent/provider-switch-turn.js";
 import { loadAgentHistory } from "./agent/agent-loading.js";
 import { createToolHosts } from "./agent/host-operations/index.js";
@@ -1050,6 +1051,7 @@ export class VoiceAssistantWebSocketServer {
           activeTurnBehavior: batch.activeTurnBehavior,
           idleOnly: batch.idleOnly,
           admit: batch.admit,
+          isCanceled: batch.isCanceled,
           clearPendingPermissions: batch.clearPendingPermissions,
           unarchive: batch.unarchive,
           logger: this.logger,
@@ -1064,6 +1066,21 @@ export class VoiceAssistantWebSocketServer {
               ...send,
               replaceRunning: batch.replaceRunning,
               sessionMode: batch.sessionMode,
+              ...(batch.firstHumanText
+                ? {
+                    beforeDispatch: async () => {
+                      const stored = await agentStorage.get(batch.recipientId);
+                      if (stored && !stored.title && !stored.lastUserMessageAt) {
+                        const { provisionalTitle } = resolveCreateAgentTitles({
+                          initialPrompt: batch.firstHumanText!,
+                        });
+                        if (provisionalTitle) {
+                          await agentManager.setTitle(batch.recipientId, provisionalTitle);
+                        }
+                      }
+                    },
+                  }
+                : {}),
               runOptions: { clientMessageId: batch.messageIds[0] },
             });
         if (dispatch.disposition === "turn_started")

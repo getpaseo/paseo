@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { AgentPromptCanceledError } from "../agent/agent-run-state.js";
 import { writeJsonFileAtomic } from "../atomic-file.js";
 
 const ReceiptSchema = z.object({
@@ -33,6 +34,15 @@ interface AcceptMessageInput {
 /** The identity `send` and `accept` compare a retried request against. */
 export function fingerprintRequest(request: unknown): string {
   return digest(request);
+}
+
+function isPromptCanceledBeforeDelivery(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current instanceof Error; depth++) {
+    if (current instanceof AgentPromptCanceledError) return true;
+    current = current.cause;
+  }
+  return false;
 }
 
 /** Owns message delivery receipts; creation is owned by CreationService. */
@@ -96,11 +106,30 @@ export class MessageReceipts {
     const fingerprint = digest(input.request);
     if (await this.isDelivered(key, fingerprint)) return;
     const receipt = { fingerprint, agentId: input.agentId };
-    let pending: Promise<void> | null = null;
-    const outcome = await input.send(() => {
-      pending ??= writeJsonFileAtomic(file, { ...receipt, state: "pending" });
-      return pending;
-    });
+    const pendingState: { write: Promise<void> | null } = { write: null };
+    let outcome: "queued" | void;
+    try {
+      outcome = await input.send(() => {
+        pendingState.write ??= writeJsonFileAtomic(file, { ...receipt, state: "pending" });
+        return pendingState.write;
+      });
+    } catch (error) {
+      if (pendingState.write && isPromptCanceledBeforeDelivery(error)) {
+        await pendingState.write.catch(() => undefined);
+        await unlink(file).catch((unlinkError: unknown) => {
+          if (
+            !(
+              unlinkError instanceof Error &&
+              "code" in unlinkError &&
+              unlinkError.code === "ENOENT"
+            )
+          ) {
+            throw unlinkError;
+          }
+        });
+      }
+      throw error;
+    }
     if (outcome !== "queued") {
       await writeJsonFileAtomic(file, { ...receipt, state: "completed" });
     }

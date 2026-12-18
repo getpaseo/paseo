@@ -201,6 +201,39 @@ describe("agent lifecycle commands", () => {
     expect(storage.upserts).toEqual([]);
   });
 
+  test("cancels a pending pre-load or pre-turn dispatch without requiring an in-flight run", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    const manager = new FakeLifecycleAgentManager(storage);
+    storage.records.set("agent-unloaded", {
+      ...storedAgent("agent-unloaded"),
+      lastStatus: "closed",
+    });
+    manager.liveAgents.set("agent-loaded-idle", managedAgent("agent-loaded-idle", "idle"));
+
+    const canceledPending: string[] = [];
+    const cancelPendingDispatch = (agentId: string) => {
+      canceledPending.push(agentId);
+      return agentId === "agent-unloaded" || agentId === "agent-loaded-idle";
+    };
+
+    await expect(
+      cancelAgentRunCommand(
+        { agentManager: manager, agentStorage: storage, cancelPendingDispatch, logger },
+        "agent-unloaded",
+      ),
+    ).resolves.toEqual({ cancelled: true });
+    await expect(
+      cancelAgentRunCommand(
+        { agentManager: manager, agentStorage: storage, cancelPendingDispatch, logger },
+        "agent-loaded-idle",
+      ),
+    ).resolves.toEqual({ cancelled: true });
+
+    expect(canceledPending).toEqual(["agent-unloaded", "agent-loaded-idle"]);
+    expect(manager.cancelledAgentIds).toEqual([]);
+    expect(storage.upserts).toEqual([]);
+  });
+
   test("returns the stored record after archiving an agent", async () => {
     const storage = new FakeLifecycleAgentStorage();
     const manager = new FakeLifecycleAgentManager(storage);

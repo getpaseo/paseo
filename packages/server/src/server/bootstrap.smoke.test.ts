@@ -1734,6 +1734,211 @@ test("disabled recovery closes stale active records without resuming sessions", 
   }
 }, 30_000);
 
+test("Stop cancels a pending manual send while a saved agent is resuming", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-stop-pending-send-"));
+  const logger = pino({ level: "silent" });
+  const storage = new AgentStorage(path.join(root, ".paseo", "agents"), logger);
+  const agentId = randomUUID();
+  const record: StoredAgentRecord = {
+    id: agentId,
+    provider: "codex",
+    cwd: root,
+    createdAt: "2025-01-01T00:00:00.000Z",
+    updatedAt: "2025-01-02T00:00:00.000Z",
+    lastActivityAt: "2025-01-02T00:00:00.000Z",
+    lastStatus: "closed",
+    title: "Saved agent",
+    labels: {},
+    metadata: {},
+    persistence: { provider: "codex", sessionId: "session-saved-manual" },
+    config: { modeId: "full-access" },
+    archivedAt: null,
+  };
+  await storage.upsert(record);
+
+  let resumeEntered!: () => void;
+  const resumeStarted = new Promise<void>((resolve) => {
+    resumeEntered = resolve;
+  });
+  let releaseResume!: () => void;
+  const resumeGate = new Promise<void>((resolve) => {
+    releaseResume = resolve;
+  });
+  const startedPrompts: unknown[] = [];
+
+  const handle = await createTestPaseoDaemon({
+    paseoHomeRoot: root,
+    resumeOnStartup: false,
+    agentClients: createTestAgentClients({
+      beforeResumeSession: async () => {
+        resumeEntered();
+        await resumeGate;
+      },
+      onStartTurn: (prompt) => {
+        startedPrompts.push(prompt);
+      },
+    }),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${handle.port}/ws` });
+  try {
+    await client.connect();
+    const pendingSend = client.sendMessage(agentId, "Cancel before resume finishes", {
+      messageId: "msg-stop-loading",
+    });
+    const duplicateSend = client.sendMessage(agentId, "Cancel before resume finishes", {
+      messageId: "msg-stop-loading",
+    });
+    const pendingSendOutcome = pendingSend.then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    const duplicateSendOutcome = duplicateSend.then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    await resumeStarted;
+    await expect(client.cancelAgent(agentId)).resolves.toBeUndefined();
+    releaseResume();
+
+    const [outcome, duplicateOutcome] = await Promise.all([
+      pendingSendOutcome,
+      duplicateSendOutcome,
+    ]);
+    expect(outcome.ok).toBe(false);
+    expect(duplicateOutcome.ok).toBe(false);
+    expect(startedPrompts).toEqual([]);
+    expect(handle.daemon.agentManager.getAgent(agentId)?.lifecycle).toBe("idle");
+
+    // Reusing the same messageId after a canceled send must not be blocked by a stale receipt.
+    await client.sendMessage(agentId, "Run after stop", {
+      messageId: "msg-stop-loading",
+    });
+    expect(startedPrompts).toEqual(["Run after stop"]);
+  } finally {
+    releaseResume();
+    await client.close();
+    await handle.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("first queued human message to an unloaded untitled saved agent still sets its provisional title", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-queued-provisional-title-"));
+  const logger = pino({ level: "silent" });
+  const storage = new AgentStorage(path.join(root, ".paseo", "agents"), logger);
+  const agentId = randomUUID();
+  const record: StoredAgentRecord = {
+    id: agentId,
+    provider: "codex",
+    cwd: root,
+    createdAt: "2025-01-01T00:00:00.000Z",
+    updatedAt: "2025-01-02T00:00:00.000Z",
+    lastActivityAt: "2025-01-02T00:00:00.000Z",
+    lastStatus: "closed",
+    title: null,
+    lastUserMessageAt: null,
+    labels: {},
+    metadata: {},
+    persistence: { provider: "codex", sessionId: "session-untitled-queued" },
+    config: { modeId: "full-access" },
+    archivedAt: null,
+  };
+  await storage.upsert(record);
+
+  const startedPrompts: unknown[] = [];
+  const handle = await createTestPaseoDaemon({
+    paseoHomeRoot: root,
+    resumeOnStartup: false,
+    agentClients: createTestAgentClients({
+      onStartTurn: (prompt) => {
+        startedPrompts.push(prompt);
+      },
+    }),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${handle.port}/ws` });
+  try {
+    await client.connect();
+    await client.sendMessage(agentId, "Investigate startup queue title", {
+      activeTurnBehavior: "queue",
+    });
+    await expect.poll(() => startedPrompts.length).toBe(1);
+    expect((await handle.daemon.agentStorage.get(agentId))?.title).toBe(
+      "Investigate startup queue title",
+    );
+  } finally {
+    await client.close();
+    await handle.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("Stop cancels automatic restart recovery while a saved agent is resuming", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-stop-restart-recovery-"));
+  const logger = pino({ level: "silent" });
+  const storage = new AgentStorage(path.join(root, ".paseo", "agents"), logger);
+  const agentId = randomUUID();
+  const record: StoredAgentRecord = {
+    id: agentId,
+    provider: "codex",
+    cwd: root,
+    createdAt: "2025-01-01T00:00:00.000Z",
+    updatedAt: "2025-01-02T00:00:00.000Z",
+    lastActivityAt: "2025-01-02T00:00:00.000Z",
+    lastStatus: "running",
+    title: "Recovered agent",
+    labels: {},
+    metadata: {},
+    persistence: { provider: "codex", sessionId: "session-saved-recovery" },
+    config: { modeId: "full-access" },
+    archivedAt: null,
+  };
+  await storage.upsert(record);
+
+  let resumeEntered!: () => void;
+  const resumeStarted = new Promise<void>((resolve) => {
+    resumeEntered = resolve;
+  });
+  let releaseResume!: () => void;
+  const resumeGate = new Promise<void>((resolve) => {
+    releaseResume = resolve;
+  });
+  const startedPrompts: unknown[] = [];
+
+  const handle = await createTestPaseoDaemon({
+    paseoHomeRoot: root,
+    resumeOnStartup: true,
+    resumePrompt: "Resume working.",
+    agentClients: createTestAgentClients({
+      beforeResumeSession: async () => {
+        resumeEntered();
+        await resumeGate;
+      },
+      onStartTurn: (prompt) => {
+        startedPrompts.push(prompt);
+      },
+    }),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${handle.port}/ws` });
+  try {
+    await resumeStarted;
+    await client.connect();
+    await expect(client.cancelAgent(agentId)).resolves.toBeUndefined();
+    releaseResume();
+
+    await expect.poll(() => handle.daemon.agentManager.getAgent(agentId)?.lifecycle).toBe("idle");
+    expect(startedPrompts).toEqual([]);
+    expect((await handle.daemon.agentStorage.get(agentId))?.resumeOnStartup).toBe(false);
+
+    await client.sendMessage(agentId, "Fresh prompt after stopped recovery");
+    expect(startedPrompts).toEqual(["Fresh prompt after stopped recovery"]);
+  } finally {
+    releaseResume();
+    await client.close();
+    await handle.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
 test.each(["reject", "stall"] as const)(
   "shutdown closes Claude and its process despite a %s peer and stalled SDK handshake",
   async (failure) => {

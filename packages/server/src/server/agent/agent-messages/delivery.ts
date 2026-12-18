@@ -1,5 +1,6 @@
 import {
   AgentModeUnavailableError,
+  AgentPromptCanceledError,
   AgentTurnBusyError,
   AgentTurnChangedError,
   type PromptDispatchDisposition,
@@ -131,6 +132,10 @@ interface DispatchRequest {
    * the recipient first invalidates it.
    */
   admit(): boolean;
+  /** Read-only check for whether Stop invalidated this batch before admission. */
+  isCanceled(): boolean;
+  /** First non-agent message text in this batch, used to derive a provisional title on first send. */
+  firstHumanText?: string;
   sessionMode?: string;
   /** Set when the batch is the one message that carries it. */
   providerSwitch?: QueuedProviderSwitch;
@@ -155,6 +160,8 @@ interface DirectPrompt {
   fingerprint?: string;
   unarchive?: boolean;
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
+  /** Optional external cancellation predicate (for example, pre-reserved before async prep). */
+  isCanceled?: () => boolean;
   /** It continues the turn the queue is waiting on, so it takes nothing queued with it. */
   resumesTurn?: boolean;
 }
@@ -165,6 +172,10 @@ interface JoinedPrompt {
   messageId?: string;
   sessionMode?: string;
   unarchive: boolean;
+  /** Claims this prompt at provider admission; returns false if Stop canceled it first. */
+  admit: () => boolean;
+  /** Read-only check for whether Stop canceled this direct send before admission. */
+  isCanceled: () => boolean;
 }
 /** The messages an error concerns. */
 type ErrorContext = Pick<DispatchRequest, "recipientId" | "messageIds">;
@@ -223,6 +234,12 @@ export class AgentMessageWithdrawnError extends DOMException {
   }
 }
 
+export interface PendingDirectSendHandle {
+  bind(recipientId: string): void;
+  isCanceled(): boolean;
+  release(): void;
+}
+
 export interface AgentMessageDelivery {
   /**
    * Restore the queues saved before the daemon stopped. Call before finish subscriptions,
@@ -231,7 +248,20 @@ export interface AgentMessageDelivery {
   start(options?: {
     /** Resolves once the recipient's restart resume was sent or abandoned. */
     waitForResume?: (recipientId: string) => Promise<void>;
+    /** Cancels a startup recovery still waiting to dispatch for `recipientId`. */
+    cancelResume?: (recipientId: string) => boolean;
   }): Promise<void>;
+  /**
+   * Reserve direct-send cancellation ownership before async identifier resolution, prompt
+   * preparation, or receipt locking begins. Call `bind(recipientId)` once the canonical agent ID
+   * is known and `release()` in a `finally` block once dispatch settles.
+   */
+  reserveDirectSend(rawRecipientId?: string): PendingDirectSendHandle;
+  /**
+   * Cancel any pending pre-admission direct send, restart recovery, or active queued dispatch for
+   * `recipientId` and hold its queue. Returns true when pending work was canceled or held.
+   */
+  cancelPending(recipientId: string): boolean;
   /**
    * Admit a message and resolve once it is saved. A queued one waits for the running turn to
    * end; a steer or an interrupt releases at once, and human or promoted ones take queued items
@@ -524,6 +554,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   const inboxes = new Map<string, Inbox>();
   const unclearedIds = new Map<string, Set<string>>();
   const releasing = new Map<string, Promise<void>>();
+  const pendingDirectSends = new Map<string, Set<{ cancelled: boolean }>>();
+  let stopSequence = 0;
+  let unresolvedDirectSends = 0;
+  const stopsDuringResolution = new Map<string, number>();
+  let cancelResumeForRecipient: ((recipientId: string) => boolean) | undefined;
   /** Store writes that no caller awaits. Shutdown waits for them. */
   const writes = new Set<Promise<void>>();
   const changeListeners = new Set<(recipientId: string) => void>();
@@ -626,6 +661,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const resolvedBehavior =
       activeTurnBehavior ??
       (messages.some((message) => message.urgency === "interrupt") ? "interrupt" : "steer");
+    const firstHumanText = messages.find((message) => message.source === null)?.text;
     return {
       recipientId,
       idleOnly,
@@ -634,6 +670,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         for (const message of messages) message.state = "claimed";
         return true;
       },
+      isCanceled: stopped,
+      ...(firstHumanText ? { firstHumanText } : {}),
       messageIds: idsOf(messages),
       prompt: formatBatch(batch),
       uploadedImages: uploadedImagesOf(batch),
@@ -1256,7 +1294,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     }
   }
 
-  function prepareDirectPrompt(direct: DirectPrompt): JoinedPrompt {
+  function prepareDirectPrompt(
+    direct: DirectPrompt,
+    controls: Pick<JoinedPrompt, "admit" | "isCanceled">,
+  ): JoinedPrompt {
     const own = prepareAgentMessage(direct.prompt, direct.source, direct.messageId);
     return {
       prompt: own.prompt,
@@ -1264,7 +1305,52 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       messageId: own.messageId,
       sessionMode: direct.sessionMode,
       unarchive: direct.unarchive !== false,
+      ...controls,
     };
+  }
+
+  function addPendingDirectSend(recipientId: string): { cancelled: boolean } {
+    const entry = { cancelled: false };
+    let activeDirectSends = pendingDirectSends.get(recipientId);
+    if (!activeDirectSends) {
+      activeDirectSends = new Set();
+      pendingDirectSends.set(recipientId, activeDirectSends);
+    }
+    activeDirectSends.add(entry);
+    return entry;
+  }
+
+  function removePendingDirectSend(recipientId: string, entry: { cancelled: boolean }): void {
+    const entries = pendingDirectSends.get(recipientId);
+    if (!entries) return;
+    entries.delete(entry);
+    if (!entries.size) pendingDirectSends.delete(recipientId);
+  }
+
+  function cancelPendingForRecipient(recipientId: string): boolean {
+    let cancelled = false;
+    stopSequence++;
+    if (unresolvedDirectSends > 0) {
+      stopsDuringResolution.set(recipientId, stopSequence);
+    }
+    const directSends = pendingDirectSends.get(recipientId);
+    if (directSends) {
+      for (const pending of directSends) {
+        if (!pending.cancelled) {
+          pending.cancelled = true;
+          cancelled = true;
+        }
+      }
+    }
+    const inbox = inboxes.get(recipientId);
+    if (inbox && releasing.has(recipientId)) {
+      // Only hold an inbox here when a dispatch is actively in flight (for example loading a
+      // saved agent before turn start). A quiet collecting window with no running or starting
+      // turn must remain untouched until a real turn Stop fires `onStop`.
+      hold(recipientId, inbox);
+      cancelled = true;
+    }
+    return cancelled;
   }
 
   /**
@@ -1466,7 +1552,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   }
 
   return {
-    async start({ waitForResume } = {}) {
+    async start({ waitForResume, cancelResume } = {}) {
+      cancelResumeForRecipient = cancelResume;
       const queues = new Map<string, PersistedQueuedMessage[]>();
       for (const record of await store.listAll()) {
         const queue = queues.get(record.recipientId) ?? [];
@@ -1509,6 +1596,63 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         );
       }
     },
+    reserveDirectSend(rawRecipientId) {
+      const startedAtStopSeq = stopSequence;
+      let awaitingBind = true;
+      unresolvedDirectSends++;
+      const preBoundId = rawRecipientId;
+      const preBoundEntry = preBoundId ? addPendingDirectSend(preBoundId) : null;
+      let boundId: string | null = null;
+      let boundEntry: { cancelled: boolean } | null = null;
+      let canceledOnBind = false;
+      let released = false;
+
+      const finishResolution = (): void => {
+        if (!awaitingBind) return;
+        awaitingBind = false;
+        unresolvedDirectSends = Math.max(0, unresolvedDirectSends - 1);
+        if (unresolvedDirectSends === 0) {
+          stopsDuringResolution.clear();
+        }
+      };
+
+      return {
+        bind(recipientId) {
+          if (released || !awaitingBind) return;
+          if ((stopsDuringResolution.get(recipientId) ?? 0) > startedAtStopSeq) {
+            canceledOnBind = true;
+          }
+          if (recipientId !== preBoundId) {
+            boundId = recipientId;
+            boundEntry = addPendingDirectSend(recipientId);
+            if (canceledOnBind) boundEntry.cancelled = true;
+          } else if (canceledOnBind && preBoundEntry) {
+            preBoundEntry.cancelled = true;
+          }
+          finishResolution();
+        },
+        isCanceled: () =>
+          canceledOnBind || Boolean(preBoundEntry?.cancelled) || Boolean(boundEntry?.cancelled),
+        release() {
+          if (released) return;
+          released = true;
+          finishResolution();
+          if (boundId && boundEntry) removePendingDirectSend(boundId, boundEntry);
+          if (preBoundId && preBoundEntry) removePendingDirectSend(preBoundId, preBoundEntry);
+        },
+      };
+    },
+    cancelPending(recipientId) {
+      const cancelledDelivery = cancelPendingForRecipient(recipientId);
+      const cancelledResume = cancelResumeForRecipient?.(recipientId) ?? false;
+      if (cancelledResume) {
+        const inbox = inboxes.get(recipientId);
+        if (inbox && inbox.phase !== "held") {
+          hold(recipientId, inbox);
+        }
+      }
+      return cancelledDelivery || cancelledResume;
+    },
     enqueue(message) {
       return enqueueMessage(message);
     },
@@ -1550,12 +1694,25 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         return { disposition: "queued", receipt };
       }
 
+      if (direct.isCanceled?.()) {
+        throw new AgentPromptCanceledError(recipientId);
+      }
+
+      const pending = addPendingDirectSend(recipientId);
+      const isDirectCanceled = () => pending.cancelled || Boolean(direct.isCanceled?.());
+
       return new Promise<DirectSendResult<Result>>((resolve, reject) => {
         run(recipientId, async () => {
+          if (isDirectCanceled()) {
+            removePendingDirectSend(recipientId, pending);
+            reject(new AgentPromptCanceledError(recipientId));
+            return;
+          }
           let result: Result;
           try {
             const deferredBoundary = queuedBehindCurrentProvider();
             if (deferredBoundary) {
+              removePendingDirectSend(recipientId, pending);
               const receipt = await enqueueDirect({
                 direct,
                 insertBeforeId: deferredBoundary.insertBeforeId,
@@ -1563,10 +1720,21 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
               resolve({ disposition: "queued", receipt });
               return;
             }
-            result = await send(prepareDirectPrompt(direct));
+            const joined = prepareDirectPrompt(direct, {
+              isCanceled: isDirectCanceled,
+              admit: () => !isDirectCanceled(),
+            });
+            result = await send(joined);
           } catch (error) {
+            removePendingDirectSend(recipientId, pending);
             reject(error);
             return;
+          }
+          if (result.disposition === "turn_started") {
+            const cleanup = () => removePendingDirectSend(recipientId, pending);
+            void result.started.then(cleanup, cleanup);
+          } else {
+            removePendingDirectSend(recipientId, pending);
           }
           resolve(result);
           const mayReopenHeld = !direct.resumesTurn && !isCommand(direct.prompt);
@@ -1786,6 +1954,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       closed = true;
       unsubscribe?.();
       unsubscribeStop?.();
+      pendingDirectSends.clear();
+      unresolvedDirectSends = 0;
+      stopsDuringResolution.clear();
       for (const [recipientId, inbox] of inboxes) {
         inbox.cancelTimer();
         clearCap(inbox);

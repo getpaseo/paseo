@@ -8,9 +8,12 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
 import {
   AgentModeUnavailableError,
+  AgentPromptCanceledError,
   sendPreparedPromptToAgent,
+  startAgentRun,
   waitForAgentRunStartWithTimeout,
 } from "./agent-prompt.js";
+import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import { AgentStorage } from "./agent-storage.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import type {
@@ -305,4 +308,123 @@ test("a provider's refusal of an unlisted session mode reaches delivery as Agent
     await agentManager.closeAgent(snapshot.id);
     rmSync(workdir, { recursive: true, force: true });
   }
+});
+
+test("steerOrReplaceActiveTurn aborts before steerActiveTurn when admission is canceled", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-prompt-steer-cancel-"));
+  const logger = createTestLogger();
+  let steerCalls = 0;
+
+  class SteerableSession extends SlowStartAgentSession {
+    constructor() {
+      super(0);
+    }
+
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "turn-steer-target";
+      setTimeout(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+      }, 0);
+      return { turnId };
+    }
+
+    async steerActiveTurn() {
+      steerCalls++;
+      return { status: "accepted" as const };
+    }
+  }
+
+  class SteerableClient extends SlowStartAgentClient {
+    constructor() {
+      super(0);
+    }
+
+    override async createSession(): Promise<AgentSession> {
+      const session = new SteerableSession();
+      this.sessions.push(session);
+      return session;
+    }
+  }
+
+  const agentManager = new AgentManager({
+    clients: { codex: new SteerableClient() },
+    logger,
+  });
+  const snapshot = await agentManager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    const firstRun = startAgentRun(agentManager, snapshot.id, "initial turn", logger);
+    const first = await firstRun;
+    if (first.disposition === "turn_started") {
+      await waitForAgentRunStartWithTimeout(agentManager, snapshot.id, first.started);
+    }
+
+    let canceled = false;
+    const promptStart = new ForegroundPromptStart(snapshot.id, () => !canceled);
+    canceled = true;
+    await expect(
+      agentManager.steerOrReplaceActiveTurn(snapshot.id, "canceled steer", undefined, promptStart),
+    ).rejects.toBeInstanceOf(AgentPromptCanceledError);
+    expect(steerCalls).toBe(0);
+  } finally {
+    await agentManager.closeAgent(snapshot.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("startAgentRun stops stale-session retry when canceled during reloadAgentSession", async () => {
+  const logger = createTestLogger();
+  let canceled = false;
+  let streamCalls = 0;
+  let reloadCalls = 0;
+
+  const controller = {
+    getAgent: () => ({
+      id: "agent-stale",
+      provider: "codex" as const,
+      persistence: null,
+      activeForegroundTurnId: null,
+    }),
+    tryRunOutOfBand: async () => false,
+    hasInFlightRun: () => false,
+    reloadStalePluginSession: async () => {},
+    replaceAgentRun: async () => {
+      throw new Error("unexpected replaceAgentRun");
+    },
+    steerOrReplaceActiveTurn: async () => ({ status: "inactive" as const }),
+    reloadAgentSession: async () => {
+      reloadCalls++;
+      canceled = true;
+    },
+    streamAgent: () => {
+      streamCalls++;
+      const failingStaleStream: AsyncGenerator<AgentStreamEvent> = {
+        async next() {
+          throw new StaleProviderSessionError("retired runtime");
+        },
+        async return() {
+          return { value: undefined, done: true as const };
+        },
+        async throw(error) {
+          throw error;
+        },
+        [Symbol.asyncIterator]() {
+          return this;
+        },
+      };
+      return failingStaleStream;
+    },
+  };
+
+  const result = await startAgentRun(controller as never, "agent-stale", "hello", logger, {
+    admit: () => !canceled,
+    isCanceled: () => canceled,
+  });
+  expect(result.disposition).toBe("turn_started");
+  if (result.disposition === "turn_started") {
+    await expect(result.started).rejects.toBeInstanceOf(AgentPromptCanceledError);
+  }
+  expect(reloadCalls).toBe(1);
+  expect(streamCalls).toBe(1);
 });
