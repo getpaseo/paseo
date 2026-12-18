@@ -120,9 +120,8 @@ async function runtimeGraph(
     const entryOutKey = Object.keys(result.metafile.outputs).find((key) =>
       key.endsWith("stdin.js"),
     );
-    const graph = entryOutKey
-      ? collectStaticImportGraph(result.metafile, entryOutKey)
-      : { inputs: [], externals: [] };
+    if (!entryOutKey) throw new Error("stdin.js output missing");
+    const graph = collectStaticImportGraph(result.metafile, entryOutKey);
     expect(graph.inputs.length).toBeGreaterThan(1);
     return graph;
   }

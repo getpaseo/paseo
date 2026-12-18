@@ -18,7 +18,9 @@ import { describeDaemonTarget, type DaemonTarget } from "../../utils/daemon-targ
 export function daemonStatusCommand(): Command {
   return addJsonAndDaemonHostOptions(
     new Command("status").description("Observe the selected daemon and its published endpoint"),
-  ).action(withOutput(runStatusCommand));
+  )
+    .allowExcessArguments(false)
+    .action(withOutput(runStatusCommand));
 }
 
 export async function runStatusCommand(options: CommandOptions, _command: Command) {

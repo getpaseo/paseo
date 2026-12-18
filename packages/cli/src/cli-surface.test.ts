@@ -284,6 +284,14 @@ describe("canonical CLI surface", () => {
       }
 
       for (const argv of [
+        ["start", "--", "--home", selectedHome],
+        ["daemon", "start", "--", "--home", selectedHome],
+        ["status", "--", "--home", selectedHome],
+        ["daemon", "status", "--", "--home", selectedHome],
+        ["reload", "--", "--home", selectedHome],
+        ["daemon", "reload", "--", "--home", selectedHome],
+        ["pair", "--", "--home", selectedHome],
+        ["daemon", "pair", "--", "--home", selectedHome],
         ["restart", "--", "--home", selectedHome],
         ["daemon", "restart", "--", "--home", selectedHome],
         ["daemon", "--", "stop", "--home", selectedHome, "--keep-terminals"],

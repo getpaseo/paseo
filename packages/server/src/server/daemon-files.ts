@@ -1,10 +1,10 @@
 import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   DEFAULT_DAEMON_LISTEN,
   getDaemonConfigPath,
   getDefaultDaemonLogPath,
+  resolveDaemonLogPath,
 } from "./daemon-config-layout.js";
 import { getMainListenAddress } from "./listeners.js";
 import {
@@ -64,13 +64,9 @@ export async function readDaemonConfigSummary(home: string): Promise<DaemonConfi
   const { parsePersistedConfigFile } = await import("./persisted-config.js");
   const config = parsePersistedConfigFile(configPath, rawText);
   const listen = config.daemon?.listen;
-  const configuredLog = config.log?.file?.path;
   return {
     configuredListen: listen !== undefined ? getMainListenAddress(listen) : DEFAULT_DAEMON_LISTEN,
-    logPath:
-      typeof configuredLog === "string" && configuredLog.length > 0
-        ? path.resolve(home, configuredLog)
-        : getDefaultDaemonLogPath(home),
+    logPath: resolveDaemonLogPath(home, config.log?.file?.path),
   };
 }
 

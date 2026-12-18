@@ -20,7 +20,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { mkdtemp, readFile, rm, writeFile } from "fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import YAML from "yaml";
@@ -199,7 +199,10 @@ try {
         dashHomeParent,
       );
       assert.strictEqual(dashHomeStatus.exitCode, 0, dashHomeStatus.stderr);
-      assert.strictEqual(JSON.parse(dashHomeStatus.stdout).home, join(dashHomeParent, "--"));
+      assert.strictEqual(
+        JSON.parse(dashHomeStatus.stdout).home,
+        join(await realpath(dashHomeParent), "--"),
+      );
     } finally {
       await rm(dashHomeParent, { recursive: true, force: true });
     }

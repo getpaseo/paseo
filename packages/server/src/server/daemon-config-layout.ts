@@ -15,6 +15,16 @@ export function getDefaultDaemonLogPath(paseoHome: string): string {
   return path.join(paseoHome, DEFAULT_DAEMON_LOG_FILENAME);
 }
 
+/** Resolve the daemon log path from config.log.file.path, defaulting to `<home>/daemon.log`. */
+export function resolveDaemonLogPath(paseoHome: string, configuredPath?: string | null): string {
+  if (typeof configuredPath === "string" && configuredPath.length > 0) {
+    return path.isAbsolute(configuredPath)
+      ? configuredPath
+      : path.resolve(paseoHome, configuredPath);
+  }
+  return getDefaultDaemonLogPath(paseoHome);
+}
+
 /** Editors such as Windows Notepad save UTF-8 with a byte order mark, which JSON.parse rejects. */
 export function parseConfigText(raw: string): unknown {
   return JSON.parse(raw.replace(/^\uFEFF/, ""));

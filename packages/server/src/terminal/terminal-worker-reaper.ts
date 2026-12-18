@@ -30,7 +30,6 @@ import {
 
 import {
   TerminalCleanupNotConfirmedError,
-  type UnconfirmedTerminalProcess,
   type UnreadableTerminalWorkerRecord,
 } from "./terminal-cleanup-error.js";
 
@@ -68,12 +67,6 @@ const POLL_INTERVAL_MS = 100;
 export interface UnresolvedTerminalProcess extends TerminalCleanupUnresolved {
   recordPath: string;
 }
-
-export {
-  TerminalCleanupNotConfirmedError,
-  type UnconfirmedTerminalProcess,
-  type UnreadableTerminalWorkerRecord,
-};
 
 /**
  * Retries the cleanup an earlier kill could not confirm (records marked closing), leaving any

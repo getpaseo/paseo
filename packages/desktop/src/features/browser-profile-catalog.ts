@@ -29,7 +29,22 @@ function parseName(value: unknown): string | null {
   return trimmed.length >= 1 && trimmed.length <= 80 ? trimmed : null;
 }
 
-function parseCreateInput(input: unknown): { name: string; color?: BrowserProfileColor } | null {
+export interface BrowserProfileCreateInput {
+  name: string;
+  color?: BrowserProfileColor;
+}
+
+export interface BrowserProfileRenameInput {
+  slug: string;
+  name: string;
+  color: BrowserProfileColor;
+}
+
+export interface BrowserProfileRemoveInput {
+  slug: string;
+}
+
+function parseCreateInput(input: unknown): BrowserProfileCreateInput | null {
   if (!isRecord(input) || !hasOnlyAllowedKeys(input, ["name", "color"])) return null;
   const name = parseName(input.name);
   if (!name) return null;
@@ -38,9 +53,7 @@ function parseCreateInput(input: unknown): { name: string; color?: BrowserProfil
   return color ? { name, color } : null;
 }
 
-function parseRenameInput(
-  input: unknown,
-): { slug: string; name: string; color: BrowserProfileColor } | null {
+function parseRenameInput(input: unknown): BrowserProfileRenameInput | null {
   if (!isRecord(input) || !hasOnlyAllowedKeys(input, ["slug", "name", "color"])) return null;
   if (typeof input.slug !== "string" || input.slug.length === 0) return null;
   const name = parseName(input.name);
@@ -48,7 +61,7 @@ function parseRenameInput(
   return name && color ? { slug: input.slug, name, color } : null;
 }
 
-function parseRemoveInput(input: unknown): { slug: string } | null {
+function parseRemoveInput(input: unknown): BrowserProfileRemoveInput | null {
   if (!isRecord(input) || !hasOnlyAllowedKeys(input, ["slug"])) return null;
   return typeof input.slug === "string" && input.slug.length > 0 ? { slug: input.slug } : null;
 }

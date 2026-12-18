@@ -13,7 +13,7 @@ describe("browser automation IPC registration", () => {
         },
       },
     });
-    expect(handler).not.toBeNull();
+    if (!handler) throw new Error("handler not registered");
     const host = { id: 99, once: () => {} };
     const request = {
       type: "browser.automation.execute.request",
@@ -31,7 +31,7 @@ describe("browser automation IPC registration", () => {
       { serverId: "server-a" },
       { serverId: "server-a", uploadRoot: "" },
     ]) {
-      const response = await handler!({ sender: host }, request, invalidContext);
+      const response = await handler({ sender: host }, request, invalidContext);
       expect(response).toEqual({
         requestId: "req-ipc-ctx",
         ok: false,
