@@ -5530,16 +5530,20 @@ describe("exact GitHub pull request observations", () => {
     });
   }
 
-  async function runExactObservation<T>(input: {
+  interface ObservationContext {
+    runner: ReturnType<typeof createRunner>;
+    snapshots: ChangeRequestSnapshot[];
+    errors: unknown[];
+  }
+
+  interface ObservationInput<T> {
     responses: string[];
     url?: string;
     knownActivityRevisions?: () => Record<string, string> | undefined;
-    run: (ctx: {
-      runner: ReturnType<typeof createRunner>;
-      snapshots: ChangeRequestSnapshot[];
-      errors: unknown[];
-    }) => Promise<T>;
-  }): Promise<T> {
+    run: (ctx: ObservationContext) => Promise<T>;
+  }
+
+  async function runExactObservation<T>(input: ObservationInput<T>): Promise<T> {
     vi.useFakeTimers();
     const runner = createRunner(input.responses);
     const service = createGitHubService({ runner: runner.runner, resolveGhPath: async () => "gh" });
