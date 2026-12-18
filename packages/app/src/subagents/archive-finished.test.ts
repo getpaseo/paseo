@@ -2,6 +2,13 @@ import { describe, expect, it } from "vitest";
 import { createArchiveFinishedSubagents, type ManagedSubagentSnapshot } from "./archive-finished";
 import type { PaseoSubagentRow, ProviderSubagentRow } from "./select";
 
+interface ProviderResult {
+  archivedIds: string[];
+  skippedIds: string[];
+  dismissedIds: string[];
+  failures: Array<{ id: string; error: unknown }>;
+}
+
 function paseo(id: string, status: PaseoSubagentRow["status"] = "idle"): PaseoSubagentRow {
   return {
     kind: "paseo",
@@ -506,6 +513,139 @@ describe("createArchiveFinishedSubagents", () => {
       eligibleCount: 2,
       status: { kind: "failed", failedCount: 1, totalCount: 1 },
     });
+  });
+
+  it("does not let a stale run overwrite the state of a newer run", async () => {
+    const batches: Array<{ ids: string[]; result: ReturnType<typeof deferred<ProviderResult>> }> =
+      [];
+    const errors: unknown[] = [];
+    const archive = createArchiveFinishedSubagents([provider("p1")], {
+      parentAgentId: "parent",
+      getManagedSubagent: () => undefined,
+      archiveManagedSubagentsBatch: () => undefined,
+      whenManagedSubagentSettled: async () => undefined,
+      archiveProviderSubagents: (ids) => {
+        const result = deferred<ProviderResult>();
+        batches.push({ ids: [...ids], result });
+        return result.promise;
+      },
+      reportError: (error) => errors.push(error),
+    });
+
+    const staleRun = archive.archiveFinished();
+    archive.setRows([provider("p1"), provider("p2")]);
+    const freshRun = archive.archiveFinished();
+    expect(batches.map((batch) => batch.ids)).toEqual([["p1"], ["p1", "p2"]]);
+
+    // The newer run settles first and succeeds.
+    batches[1]?.result.resolve({
+      archivedIds: ["p1", "p2"],
+      skippedIds: [],
+      dismissedIds: [],
+      failures: [],
+    });
+    await expect(freshRun).resolves.toMatchObject({ archivedProviderIds: ["p1", "p2"] });
+    expect(archive.getState()).toEqual({ eligibleCount: 2, status: { kind: "idle" } });
+
+    // The stale run settles last with a failure: its caller still sees the failure,
+    // but it must not publish failed state over the newer run.
+    const staleError = new Error("stale archive failed");
+    batches[0]?.result.resolve({
+      archivedIds: [],
+      skippedIds: [],
+      dismissedIds: [],
+      failures: [{ id: "p1", error: staleError }],
+    });
+    await expect(staleRun).resolves.toMatchObject({
+      failures: [{ id: "p1", error: staleError }],
+    });
+    expect(archive.getState()).toEqual({ eligibleCount: 2, status: { kind: "idle" } });
+    expect(errors).toEqual([]);
+
+    // Archiving again still dispatches the current rows.
+    const retryRun = archive.archiveFinished();
+    expect(batches.map((batch) => batch.ids)).toEqual([["p1"], ["p1", "p2"], ["p1", "p2"]]);
+    batches[2]?.result.resolve({
+      archivedIds: ["p1", "p2"],
+      skippedIds: [],
+      dismissedIds: [],
+      failures: [],
+    });
+    await expect(retryRun).resolves.toMatchObject({ archivedProviderIds: ["p1", "p2"] });
+    expect(archive.getState()).toEqual({ eligibleCount: 2, status: { kind: "idle" } });
+  });
+
+  it("clears failed state instead of leaving a dead retry when nothing is eligible", async () => {
+    const result = deferred<ProviderResult>();
+    const archive = createArchiveFinishedSubagents([provider("p1")], {
+      parentAgentId: "parent",
+      getManagedSubagent: () => undefined,
+      archiveManagedSubagentsBatch: () => undefined,
+      whenManagedSubagentSettled: async () => undefined,
+      archiveProviderSubagents: () => result.promise,
+    });
+
+    const operation = archive.archiveFinished();
+    archive.setRows([]);
+    const error = new Error("archive failed");
+    result.resolve({
+      archivedIds: [],
+      skippedIds: [],
+      dismissedIds: [],
+      failures: [{ id: "p1", error }],
+    });
+    await expect(operation).resolves.toMatchObject({ failures: [{ id: "p1", error }] });
+    expect(archive.getState()).toEqual({
+      eligibleCount: 0,
+      status: { kind: "failed", failedCount: 1, totalCount: 1 },
+    });
+
+    await expect(archive.archiveFinished()).resolves.toEqual({
+      archivedPaseoIds: [],
+      archivedProviderIds: [],
+      dismissedProviderIds: [],
+      skippedPaseoIds: [],
+      skippedProviderIds: [],
+      failures: [],
+    });
+    expect(archive.getState()).toEqual({ eligibleCount: 0, status: { kind: "idle" } });
+  });
+
+  it("ignores a late-settling run after an empty archiveFinished invalidates it", async () => {
+    const result = deferred<ProviderResult>();
+    const errors: unknown[] = [];
+    const archive = createArchiveFinishedSubagents([provider("p1")], {
+      parentAgentId: "parent",
+      getManagedSubagent: () => undefined,
+      archiveManagedSubagentsBatch: () => undefined,
+      whenManagedSubagentSettled: async () => undefined,
+      archiveProviderSubagents: () => result.promise,
+      reportError: (error) => errors.push(error),
+    });
+
+    const operation = archive.archiveFinished();
+    archive.setRows([]);
+    await expect(archive.archiveFinished()).resolves.toEqual({
+      archivedPaseoIds: [],
+      archivedProviderIds: [],
+      dismissedProviderIds: [],
+      skippedPaseoIds: [],
+      skippedProviderIds: [],
+      failures: [],
+    });
+    expect(archive.getState()).toEqual({ eligibleCount: 0, status: { kind: "idle" } });
+
+    const error = new Error("late archive failed");
+    result.resolve({
+      archivedIds: [],
+      skippedIds: [],
+      dismissedIds: [],
+      failures: [{ id: "p1", error }],
+    });
+    await expect(operation).resolves.toMatchObject({ failures: [{ id: "p1", error }] });
+
+    expect(archive.getState()).toEqual({ eligibleCount: 0, status: { kind: "idle" } });
+    expect(errors).toEqual([]);
   });
 
   it("supports legacy local dismissal on older daemons without providerSubagentArchive", async () => {

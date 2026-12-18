@@ -820,6 +820,129 @@ describe("projected child history", () => {
       stop();
     }
   });
+  test("retries a first disconnected load with backoff until it succeeds without a stream event", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const errors: unknown[] = [];
+      const stop = observeProviderSubagentTimeline({
+        client: {
+          async fetchProviderSubagentTimeline() {
+            calls++;
+            if (calls === 1) throw new DaemonConnectionError("Connection lost");
+            return response("A", 1, 1);
+          },
+        },
+        serverId: SERVER_ID,
+        parentAgentId: PARENT_ID,
+        subagentId: SUBAGENT_ID,
+        limit: 100,
+        reportError: (error) => {
+          errors.push(error);
+        },
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(calls).toBe(1);
+        expect(useProviderSubagentStore.getState().timelines.has(key)).toBe(false);
+
+        // The first retry fires exactly at the 1s backoff boundary, not before.
+        await vi.advanceTimersByTimeAsync(999);
+        expect(calls).toBe(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(calls).toBe(2);
+        expect(text()).toBe("A");
+        expect(errors).toEqual([]);
+      } finally {
+        stop();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  test("bounds disconnected retries and cancels them on unsubscribe", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const errors: unknown[] = [];
+      const stop = observeProviderSubagentTimeline({
+        client: {
+          async fetchProviderSubagentTimeline() {
+            calls++;
+            throw new DaemonConnectionError("Connection lost");
+          },
+        },
+        serverId: SERVER_ID,
+        parentAgentId: PARENT_ID,
+        subagentId: SUBAGENT_ID,
+        limit: 100,
+        reportError: (error) => {
+          errors.push(error);
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toBe(1);
+      stop();
+
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(calls).toBe(1);
+      expect(errors).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  test("exhausts disconnected retries after exactly 5 attempts at 1, 2, 4, 8 and 16s", async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const errors: unknown[] = [];
+      const stop = observeProviderSubagentTimeline({
+        client: {
+          async fetchProviderSubagentTimeline() {
+            calls++;
+            throw new DaemonConnectionError("Connection lost");
+          },
+        },
+        serverId: SERVER_ID,
+        parentAgentId: PARENT_ID,
+        subagentId: SUBAGENT_ID,
+        limit: 100,
+        reportError: (error) => {
+          errors.push(error);
+        },
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(calls).toBe(1);
+
+        const steps: Array<[advanceMs: number, expectedCalls: number]> = [
+          [999, 1],
+          [1, 2],
+          [1_999, 2],
+          [1, 3],
+          [3_999, 3],
+          [1, 4],
+          [7_999, 4],
+          [1, 5],
+          [15_999, 5],
+          [1, 6],
+        ];
+        for (const [advanceMs, expectedCalls] of steps) {
+          await vi.advanceTimersByTimeAsync(advanceMs);
+          expect(calls).toBe(expectedCalls);
+        }
+
+        // Bounded: 1 initial attempt + 5 retries, then no further calls.
+        await vi.advanceTimersByTimeAsync(600_000);
+        expect(calls).toBe(6);
+        expect(errors).toEqual([]);
+      } finally {
+        stop();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   test("reports unexpected child history failures", async () => {
     const failure = new TypeError("Invalid child timeline response");
     const errors: unknown[] = [];
