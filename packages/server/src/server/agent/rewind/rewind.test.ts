@@ -775,6 +775,46 @@ describe("AgentManager rewind run ownership", () => {
     expect(manager.hasInFlightRun(agentId)).toBe(false);
   });
 
+  test("a replacement interrupts a cancellable rewind and starts after it settles", async () => {
+    const started = Promise.withResolvers<void>();
+    const interrupted = Promise.withResolvers<void>();
+    class CancellableSession extends FakeRewindSession {
+      override async revertConversation(): Promise<never> {
+        started.resolve();
+        await interrupted.promise;
+        throw new RewindNotAppliedError("Rewind stopped");
+      }
+      override async interrupt() {
+        interrupted.resolve();
+      }
+    }
+    const { manager, agentId, prompt, activeTexts } = await createConversationHarness({
+      session: new CancellableSession(),
+      interruptSessionMs: 100,
+    });
+    await prompt("first");
+    const rewind = expect(manager.rewind(agentId, "first", "conversation")).rejects.toThrow(
+      "Rewind stopped",
+    );
+    await started.promise;
+    try {
+      const replacement = await manager.replaceAgentRun(agentId, "replacement", {
+        clientMessageId: "replacement",
+      });
+      await Array.fromAsync(replacement);
+    } finally {
+      interrupted.resolve();
+      await rewind;
+    }
+    await manager.flush();
+    expect(await activeTexts()).toEqual([
+      "first",
+      "reply to first",
+      "replacement",
+      "reply to replacement",
+    ]);
+  });
+
   test("a refused replacement leaves the agent available after rewind commits", async () => {
     const { manager, agentId, prompt, commit } = await startPublishingRewind();
     try {

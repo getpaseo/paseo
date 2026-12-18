@@ -6160,12 +6160,13 @@ export class AgentManager {
             iterator: this.streamAgent(agent.id, prompt, options, promptStart),
           };
         }
-        // A rewind owns the run until it settles. A replacement cannot claim it.
-        if (starting?.holdsRewind) throw new AgentRunCancellationError(agent.id, "replace");
-        agent.pendingTurnClaim = "replacement";
-        agent.lifecycle = "running";
-        this.touchUpdatedAt(agent);
-        this.emitState(agent);
+        // A rewind owns its lock until settlement. Interrupt it without claiming a turn.
+        if (!starting?.holdsRewind) {
+          agent.pendingTurnClaim = "replacement";
+          agent.lifecycle = "running";
+          this.touchUpdatedAt(agent);
+          this.emitState(agent);
+        }
         try {
           const result = await this.cancelAgentRunNow({ agentId: agent.id, cause: "replace" });
           if (result.status === "refused") {
@@ -6176,7 +6177,7 @@ export class AgentManager {
             iterator: this.streamAgent(agent.id, prompt, options, promptStart),
           };
         } catch (error) {
-          agent.pendingTurnClaim = null;
+          if (!starting?.holdsRewind) agent.pendingTurnClaim = null;
           throw error;
         }
       });

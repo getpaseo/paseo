@@ -34,7 +34,9 @@ try {
   });
   port.postMessage({ kind: "forked", sessionId: fork.sessionId } satisfies ClaudeForkReply);
 } catch (cause) {
-  const error = cause instanceof Error ? cause : new Error(String(cause));
+  let error: Error;
+  if (cause instanceof Error) error = cause;
+  else error = new Error(String(cause));
   const failure = {
     kind: "failed",
     name: error.name,

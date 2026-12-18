@@ -35,7 +35,8 @@ export function createClaudeRewindSdk(writeFork: typeof runForkWorker): ClaudeRe
   return {
     async forkSession(sessionId, { signal: stop, ...options }) {
       const deadline = AbortSignal.timeout(5 * 60_000);
-      const signal = stop ? AbortSignal.any([stop, deadline]) : deadline;
+      let signal = deadline;
+      if (stop) signal = AbortSignal.any([stop, deadline]);
       signal.throwIfAborted();
       let abort!: () => void;
       const canceled = new Promise<never>((_, reject) => {
@@ -198,7 +199,9 @@ export async function revertClaudeConversation(input: {
 }
 
 function rewindCleanupFailure(error: unknown, cleanupError: unknown) {
-  const reason = error instanceof Error ? error.message : String(error);
+  let reason: string;
+  if (error instanceof Error) reason = error.message;
+  else reason = String(error);
   return new AggregateError(
     [error, cleanupError],
     reason + " The unused Claude fork could not be removed.",
