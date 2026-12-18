@@ -105,14 +105,12 @@ class ObservationControls implements FileObserverDependencies {
 
 function createOneShotReadGate() {
   let armed = false;
-  let reached = Promise.withResolvers<void>();
-  let released = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
 
   return {
     arm(): void {
       armed = true;
-      reached = Promise.withResolvers<void>();
-      released = Promise.withResolvers<void>();
     },
     get reached(): Promise<void> {
       return reached.promise;
