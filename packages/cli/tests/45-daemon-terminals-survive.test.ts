@@ -145,13 +145,23 @@ async function expectClosed(pid: number, trigger: string) {
 // A zombie: a real process with a birth time that SIGKILL cannot remove while its parent (an
 // exec'd `sleep` that never waits) lives. Cleanup can only report it as still alive.
 async function startZombie(): Promise<{ zombiePid: number; parentPid: number }> {
-  const parent = spawn("/bin/sh", ["-c", "sleep 0 & echo $!; exec sleep 600"], {
-    stdio: ["ignore", "pipe", "ignore"],
+  const parent = spawn("/bin/sh", ["-c", "cat <&3 >/dev/null & echo $!; exec sleep 600 3<&-"], {
+    stdio: ["ignore", "pipe", "ignore", "pipe"],
   });
+  trackedPids.push(parent.pid!);
   const zombiePid = await new Promise<number>((resolve) => {
     parent.stdout!.once("data", (chunk: Buffer) => resolve(Number(chunk.toString().trim())));
   });
   parent.unref();
+  // Keep the child reading until the shell can no longer reap it after echo.
+  try {
+    await waitFor(
+      async () => /(^|\/)sleep$/.test(await psField(parent.pid!, "comm")),
+      "zombie parent never became sleep",
+    );
+  } finally {
+    parent.stdio[3]!.destroy();
+  }
   await waitFor(
     async () => (await psField(zombiePid, "stat")).startsWith("Z"),
     `process ${zombiePid} never became a zombie`,
@@ -159,7 +169,7 @@ async function startZombie(): Promise<{ zombiePid: number; parentPid: number }> 
   return { zombiePid, parentPid: parent.pid! };
 }
 
-async function psField(pid: number, field: "stat" | "lstart"): Promise<string> {
+async function psField(pid: number, field: "stat" | "lstart" | "comm"): Promise<string> {
   const child = spawn("ps", ["-o", `${field}=`, "-p", String(pid)], {
     env: { ...process.env, LC_ALL: "C" },
     stdio: ["ignore", "pipe", "ignore"],
@@ -279,7 +289,6 @@ try {
 
   console.log("Test 8: restart --host --kill-terminals reports a process cleanup could not end");
   const zombie = await startZombie();
-  trackedPids.push(zombie.parentPid);
   await plantRecordNaming(zombie.zombiePid);
   const unconfirmed = await paseo(
     ["daemon", "restart", "--host", endpoint, "--kill-terminals"],
