@@ -19,6 +19,7 @@ import {
 } from "./github-service.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { CheckoutPrStatusResponseSchema } from "@getpaseo/protocol/messages";
+import type { ChangeRequestSnapshot } from "./change-request-source.js";
 
 const EXPECTED_GITHUB_FAST_POLL_MS = 20_000;
 const EXPECTED_GITHUB_SLOW_POLL_MS = 120_000;
@@ -5457,13 +5458,15 @@ describe("exact GitHub pull request observations", () => {
   });
   const emptyConnection = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
 
-  function commentNode(input: {
+  interface CommentNodeInput {
     id: string;
     url: string;
     createdAt: string;
     updatedAt?: string;
     lastEditedAt?: string | null;
-  }) {
+  }
+
+  function commentNode(input: CommentNodeInput) {
     return {
       id: input.id,
       url: input.url,
@@ -5525,28 +5528,20 @@ describe("exact GitHub pull request observations", () => {
     knownActivityRevisions?: () => Record<string, string> | undefined;
     run: (ctx: {
       runner: ReturnType<typeof createRunner>;
-      snapshots: Array<{
-        activity: Array<{ id: string; url: string; updatedAt?: string; kind: string }>;
-      }>;
+      snapshots: ChangeRequestSnapshot[];
       errors: unknown[];
     }) => Promise<T>;
   }): Promise<T> {
     vi.useFakeTimers();
     const runner = createRunner(input.responses);
     const service = createGitHubService({ runner: runner.runner, resolveGhPath: async () => "gh" });
-    const snapshots: Array<{
-      activity: Array<{ id: string; url: string; updatedAt?: string; kind: string }>;
-    }> = [];
+    const snapshots: ChangeRequestSnapshot[] = [];
     const errors: unknown[] = [];
     try {
       service.changeRequests.observe(input.url ?? "https://github.com/acme/widgets/pull/41", {
         knownActivityRevisions: input.knownActivityRevisions,
         async snapshot(value) {
-          snapshots.push(
-            value as {
-              activity: Array<{ id: string; url: string; updatedAt?: string; kind: string }>;
-            },
-          );
+          snapshots.push(value);
         },
         error(error) {
           errors.push(error);
@@ -5564,10 +5559,16 @@ describe("exact GitHub pull request observations", () => {
     expectedFields: readonly string[],
   ) {
     const match = graphql?.match(/comments\(([^)]*)\)\s*\{[\s\S]*?nodes\s*\{([^}]*)\}/);
-    expect(match).not.toBeNull();
-    const args = match![1]!;
-    expect(args).toMatch(/orderBy:\s*\{\s*field:\s*UPDATED_AT,\s*direction:\s*ASC\s*\}/);
-    const selectedFields = new Set(match![2]!.trim().split(/\s+/));
+    if (!match?.[1] || !match[2]) {
+      throw new Error(`Expected comments connection selection in GraphQL query: ${graphql ?? ""}`);
+    }
+    const orderByMatch = match[1].match(/orderBy\s*:\s*\{([^}]*)\}/);
+    if (!orderByMatch?.[1]) {
+      throw new Error(`Expected orderBy argument on comments connection: ${match[1]}`);
+    }
+    expect(orderByMatch[1]).toMatch(/field\s*:\s*UPDATED_AT/);
+    expect(orderByMatch[1]).toMatch(/direction\s*:\s*ASC/);
+    const selectedFields = new Set(match[2].trim().split(/\s+/));
     for (const field of expectedFields) {
       expect(selectedFields).toContain(field);
     }
@@ -5950,11 +5951,12 @@ describe("exact GitHub pull request observations", () => {
   it("ignores non-edit updatedAt bumps on PR conversation comments until lastEditedAt advances", async () => {
     const address = "https://github.com/owner/repo/pull/42";
     const createdAt = "2026-11-27T09:00:00Z";
-    const responses = [
+    const polls: ReadonlyArray<readonly [string, string | null]> = [
       [createdAt, null],
       ["2026-11-27T09:30:00Z", null],
       ["2026-11-27T11:00:00Z", "2026-11-27T11:00:00Z"],
-    ].map(([updatedAt, lastEditedAt]) =>
+    ];
+    const responses = polls.map(([updatedAt, lastEditedAt]) =>
       pullRequestEnvelope({
         comments: {
           ...emptyConnection,
@@ -5963,7 +5965,7 @@ describe("exact GitHub pull request observations", () => {
               id: "comment-1",
               url: `${address}#issuecomment-1`,
               createdAt,
-              updatedAt: updatedAt!,
+              updatedAt,
               lastEditedAt,
             }),
           ],
