@@ -206,10 +206,12 @@ export function createWorkspaceProvisioningService(deps: {
       }
       const projects = await projectRegistry.list();
       const workspace = input.newWorkspace
-        ? await registerDirectory(cwd, null, existing?.projectId ?? undefined, {
-            inheritWorktreeProject: true,
+        ? await registerDirectory({
+            normalizedCwd: cwd,
+            projectId: existing?.projectId ?? undefined,
+            context: { inheritWorktreeProject: true },
           })
-        : await registerDirectory(cwd);
+        : await registerDirectory({ normalizedCwd: cwd });
       const previousProject =
         projects.find((project) => project.projectId === workspace.projectId) ?? null;
       return { workspace, createdWorkspace: workspace, previousProject };
@@ -431,16 +433,21 @@ export function createWorkspaceProvisioningService(deps: {
   ): Promise<PersistedWorkspaceRecord> {
     const normalizedCwd = resolve(cwd);
     return deps.withDirectoryCheckout(normalizedCwd, () =>
-      registerDirectory(normalizedCwd, title, projectId, context),
+      registerDirectory({ normalizedCwd, title, projectId, context }),
     );
   }
 
-  async function registerDirectory(
-    normalizedCwd: string,
-    title?: string | null,
-    projectId?: string,
-    context?: CreateDirectoryWorkspaceContext,
-  ): Promise<PersistedWorkspaceRecord> {
+  async function registerDirectory({
+    normalizedCwd,
+    title,
+    projectId,
+    context,
+  }: {
+    normalizedCwd: string;
+    title?: string | null;
+    projectId?: string;
+    context?: CreateDirectoryWorkspaceContext;
+  }): Promise<PersistedWorkspaceRecord> {
     const managedScope = resolveManagedWorkspaceScope(normalizedCwd, deps.paseoHome);
     const checkout = await workspaceGitService.getCheckout(normalizedCwd);
     const isManagedProjectless = !projectId && managedScope !== null;
@@ -669,7 +676,7 @@ export function createWorkspaceProvisioningService(deps: {
     const normalizedCwd = resolve(cwd);
     return deps.withDirectoryCheckout(normalizedCwd, async () => {
       const existing = await findWorkspaceForDirectory(normalizedCwd);
-      return existing ? reopenDirectory(existing) : registerDirectory(normalizedCwd);
+      return existing ? reopenDirectory(existing) : registerDirectory({ normalizedCwd });
     });
   }
 

@@ -1,4 +1,6 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createDirectoryCheckout } from "../session/workspace-checkout/index.js";
+import { WorkspaceArchiveOperations } from "../workspace-archive-operations.js";
+import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
@@ -3717,7 +3719,13 @@ describe("ScheduleService", () => {
     expect(inspected.runs[0]?.error).toContain("no longer exists");
   });
 
-  test("completes the schedule when a new-agent run's cwd disappears during registration", async () => {
+  test("completes the schedule when a new-agent run's cwd parent becomes a file during registration", async () => {
+    const parent = join(tempDir, "parent");
+    const deletedWorktree = join(parent, "deleted-worktree");
+    const checkout = createDirectoryCheckout({
+      operations: new WorkspaceArchiveOperations(),
+      isDirectory: async (cwd) => (await stat(cwd).catch(() => null))?.isDirectory() ?? false,
+    });
     const service = createScheduleService({
       paseoHome: tempDir,
       logger: createTestLogger(),
@@ -3726,12 +3734,14 @@ describe("ScheduleService", () => {
       providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
       now: () => now,
       createDirectoryWorkspace: async () => {
-        await rm(deletedWorktree, { recursive: true });
-        throw new Error("Directory not found");
+        await rm(parent, { recursive: true });
+        await writeFile(parent, "file");
+        return checkout(deletedWorktree, async () => {
+          throw new Error("unexpected registration");
+        });
       },
     });
 
-    const deletedWorktree = join(tempDir, "deleted-worktree");
     await mkdir(deletedWorktree, { recursive: true });
     const created = await service.create({
       prompt: "spawn in a deleted dir",

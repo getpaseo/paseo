@@ -2,6 +2,12 @@ import { createAsyncPathVariantResolver } from "../../../utils/path.js";
 import type { WorkspaceArchiveOperations } from "../../workspace-archive-operations.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../../workspace-registry.js";
 
+export class CheckoutDirectoryMissingError extends Error {
+  constructor(readonly cwd: string) {
+    super(`Directory not found: ${cwd}`);
+  }
+}
+
 /** Validate after waiting. An archive ahead of this registration may have removed the folder. */
 export function createDirectoryCheckout(input: {
   operations: Pick<WorkspaceArchiveOperations, "withBacking">;
@@ -14,7 +20,7 @@ export function createDirectoryCheckout(input: {
     const key = await createAsyncPathVariantResolver().normalizeIdentity(checkout);
     return input.operations.withBacking(key, async () => {
       if (!(await input.isDirectory(cwd))) {
-        throw input.notFound?.(cwd) ?? new Error(`Directory not found: ${cwd}`);
+        throw input.notFound?.(cwd) ?? new CheckoutDirectoryMissingError(cwd);
       }
       return run();
     });

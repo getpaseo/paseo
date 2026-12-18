@@ -1,3 +1,4 @@
+import { CheckoutDirectoryMissingError } from "../session/workspace-checkout/index.js";
 import { formatSystemNotificationPrompt } from "../agent/agent-messages/index.js";
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
@@ -1186,7 +1187,9 @@ export class ScheduleService {
           return await this.createDirectoryWorkspace({ cwd: config.cwd, firstAgentContext });
         } catch (error) {
           // Archive can remove the directory while registration waits for the checkout.
-          await this.assertNewAgentCwdDirectory(config.cwd);
+          if (error instanceof CheckoutDirectoryMissingError) {
+            throw new ScheduleTargetGoneError(`Working directory ${error.cwd} no longer exists`);
+          }
           throw error;
         }
       case "worktree":
@@ -1202,7 +1205,8 @@ export class ScheduleService {
         throw new ScheduleTargetGoneError(`Working directory ${cwd} is not a directory`);
       }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") {
         throw new ScheduleTargetGoneError(`Working directory ${cwd} no longer exists`);
       }
       throw error;
