@@ -2637,6 +2637,20 @@ export const ptBR: TranslationResources = {
         reload: "Recarregar",
         reloadTitle: "Recarregar do disco?",
         reloadMessage: "Suas alterações locais serão perdidas.",
+        readOnly: "Somente leitura",
+        readOnlyReason: {
+          tooLarge:
+            "Este arquivo é grande demais para editar na visualização. Edite no código-fonte.",
+          html: "Este arquivo contém HTML, que a visualização não consegue editar. Edite no código-fonte.",
+          footnotes:
+            "Este arquivo usa notas de rodapé, que a visualização não consegue editar. Edite no código-fonte.",
+          referenceLinks:
+            "Este arquivo usa links de referência, que a visualização não consegue editar. Edite no código-fonte.",
+          embeds:
+            "Este arquivo contém fórmulas, diagramas ou avisos, que a visualização não consegue editar. Edite no código-fonte.",
+          unstable:
+            "A visualização não consegue editar este arquivo sem mudar a formatação. Edite no código-fonte.",
+        },
       },
     },
     files: {

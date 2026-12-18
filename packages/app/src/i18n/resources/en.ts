@@ -2626,6 +2626,17 @@ export const en = {
         reload: "Reload",
         reloadTitle: "Reload from disk?",
         reloadMessage: "Your local changes will be lost.",
+        readOnly: "Read-only",
+        readOnlyReason: {
+          tooLarge: "This file is too large to edit in Preview. Edit in Source.",
+          html: "This file contains HTML, which Preview can't edit. Edit in Source.",
+          footnotes: "This file uses footnotes, which Preview can't edit. Edit in Source.",
+          referenceLinks:
+            "This file uses reference links, which Preview can't edit. Edit in Source.",
+          embeds:
+            "This file contains math, diagrams or callouts, which Preview can't edit. Edit in Source.",
+          unstable: "Preview can't edit this file without changing its formatting. Edit in Source.",
+        },
       },
     },
     files: {

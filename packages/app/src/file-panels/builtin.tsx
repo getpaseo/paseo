@@ -1,13 +1,15 @@
 import { useWorkspace, useFileUrl } from "@getpaseo/plugin/client";
 import type { BuiltinFilePanelProps } from "./panels";
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import type { MarkdownReadOnlyReason } from "@/rich-text";
 import { ScrollView, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { ZoomableImage } from "@/components/zoomable-viewport/image";
 import { useSessionStore } from "@/stores/session-store";
 import { FileHtmlPreview } from "./html-preview";
 import { FilePanelLoading } from "./loading";
-import { FileMarkdownPreview } from "./markdown-preview";
+import { FileMarkdownPreview, type FileMarkdownEdit } from "./markdown-preview";
 import { TextFilePanel, type TextFilePreviewProps } from "./source/panel";
 import type { RenderingFilePanel, SourceFilePanel } from "./catalog";
 
@@ -26,10 +28,34 @@ function HtmlPanel(props: BuiltinFilePanelProps) {
   return <TextFilePanel {...props} preview={HtmlPreview} />;
 }
 
-/** Shows Loading until the rendered Markdown has laid out once; later edits keep the content. */
-function MarkdownPreview({ text, params, workspaceId, host }: TextFilePreviewProps) {
+const READ_ONLY_REASON_KEYS = {
+  "too-large": "panels.file.editor.readOnlyReason.tooLarge",
+  html: "panels.file.editor.readOnlyReason.html",
+  footnotes: "panels.file.editor.readOnlyReason.footnotes",
+  "reference-links": "panels.file.editor.readOnlyReason.referenceLinks",
+  embeds: "panels.file.editor.readOnlyReason.embeds",
+  unstable: "panels.file.editor.readOnlyReason.unstable",
+} as const satisfies Record<MarkdownReadOnlyReason, string>;
+
+/**
+ * Shows Loading until the rendered Markdown has laid out once; later edits keep the content. While
+ * the file can be edited, the rendered Markdown edits it in place.
+ */
+function MarkdownPreview({ text, params, workspaceId, host, edit }: TextFilePreviewProps) {
+  const { t } = useTranslation();
   const client = useSessionStore((state) => state.sessions[host.id]?.client ?? null);
   const workspaceRoot = useWorkspace(workspaceId, (workspace) => workspace.directory);
+  const markdownEdit = useMemo<FileMarkdownEdit | undefined>(
+    () =>
+      edit && {
+        lineSeparator: edit.lineSeparator,
+        apply: edit.apply,
+        save: edit.save,
+        onReadOnlyChange: (reason) =>
+          edit.onReadOnlyChange(reason ? t(READ_ONLY_REASON_KEYS[reason]) : null),
+      },
+    [edit, t],
+  );
   const [rendered, setRendered] = useState(false);
   const handleLayout = useCallback(() => setRendered(true), []);
   return (
@@ -42,6 +68,7 @@ function MarkdownPreview({ text, params, workspaceId, host }: TextFilePreviewPro
             workspaceRoot={workspaceRoot ?? ""}
             client={client}
             serverId={host.id}
+            edit={markdownEdit}
           />
         </View>
       </ScrollView>

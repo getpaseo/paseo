@@ -2670,6 +2670,20 @@ export const fr: TranslationResources = {
         reload: "Recharger",
         reloadTitle: "Recharger depuis le disque ?",
         reloadMessage: "Vos modifications locales seront perdues.",
+        readOnly: "Lecture seule",
+        readOnlyReason: {
+          tooLarge:
+            "Ce fichier est trop volumineux pour être modifié dans l'aperçu. Modifiez-le dans la source.",
+          html: "Ce fichier contient du HTML, que l'aperçu ne peut pas modifier. Modifiez-le dans la source.",
+          footnotes:
+            "Ce fichier utilise des notes de bas de page, que l'aperçu ne peut pas modifier. Modifiez-le dans la source.",
+          referenceLinks:
+            "Ce fichier utilise des liens de référence, que l'aperçu ne peut pas modifier. Modifiez-le dans la source.",
+          embeds:
+            "Ce fichier contient des formules, des diagrammes ou des encadrés, que l'aperçu ne peut pas modifier. Modifiez-le dans la source.",
+          unstable:
+            "L'aperçu ne peut pas modifier ce fichier sans changer sa mise en forme. Modifiez-le dans la source.",
+        },
       },
     },
     files: {

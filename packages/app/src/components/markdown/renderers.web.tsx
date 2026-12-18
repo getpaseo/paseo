@@ -37,13 +37,19 @@ import { MarkdownStreamingContext } from "./streaming-context";
 import { WebBlockquote } from "./quote-block.web";
 
 const ThemedCodeBlock = withUnistyles(HighlightedCodeBlock);
+// The font size goes in `textStyle`, where the code block derives its line height from it, as the
+// native preview and the Markdown editor draw code.
 const codeStyle = (theme: Theme) => ({
   inheritedStyles: {
     color: theme.colors.foreground,
     fontFamily: theme.fontFamily.mono,
-    fontSize: theme.fontSize.code,
   },
-  textStyle: { backgroundColor: theme.colors.surface2, padding: 12, borderRadius: 8 },
+  textStyle: {
+    fontSize: theme.fontSize.code,
+    backgroundColor: theme.colors.surface2,
+    padding: 12,
+    borderRadius: 8,
+  },
 });
 function WebCodeBlock({ code, language }: CodeBlockRendererProps) {
   if (language?.toLowerCase() === "mermaid") return <MermaidFence code={code} />;

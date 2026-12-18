@@ -85,8 +85,8 @@ ${ROOT} pre {
   position: relative;
   margin-top: 0;
   padding: var(--md-code-padding);
-  padding-top: calc(var(--md-code-padding) + var(--md-copy-room-top));
-  padding-right: calc(var(--md-code-padding) + var(--md-copy-room-end));
+  padding-top: max(var(--md-code-padding), var(--md-copy-room-top));
+  padding-right: max(var(--md-code-padding), var(--md-copy-room-end));
   border-radius: var(--md-code-radius);
   background-color: var(--md-code-background);
   font-family: var(--md-mono);
@@ -112,8 +112,8 @@ ${ROOT} blockquote {
   margin-top: 0;
   padding: var(--md-quote-padding);
   padding-inline-start: calc(var(--md-quote-gap) + var(--md-quote-padding));
-  padding-top: calc(var(--md-quote-padding) + var(--md-copy-room-top));
-  padding-right: calc(var(--md-quote-padding) + var(--md-copy-room-end));
+  padding-top: max(var(--md-quote-padding), var(--md-copy-room-top));
+  padding-right: max(var(--md-quote-padding), var(--md-copy-room-end));
   border-inline-start: var(--md-quote-border-width) solid var(--md-quote-border);
   background-color: var(--md-quote-background);
   font-size: var(--md-quote-size);
@@ -164,7 +164,9 @@ ${ROOT} li[data-checked] > label {
 ${ROOT} li[data-checked] > label > input {
   width: var(--md-task-size);
   height: var(--md-task-size);
+  /* The browser's own start margin, which the read-only preview keeps. */
   margin: 0;
+  margin-inline-start: 4px;
   border-radius: var(--md-task-radius);
   accent-color: var(--md-task-checked);
 }
@@ -172,6 +174,10 @@ ${ROOT} li[data-checked] > label > input {
 ${ROOT} li[data-checked] > div {
   flex: 1;
   min-width: 0;
+}
+
+${ROOT} li[data-checked] > div > p {
+  margin: 0;
 }
 
 ${ROOT} li[data-checked="true"] > div {

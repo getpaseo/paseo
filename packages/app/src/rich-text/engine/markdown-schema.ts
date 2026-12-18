@@ -55,7 +55,11 @@ function codeText(node: JSONContent): string {
   return (node.content ?? []).map((child) => child.text ?? "").join("");
 }
 
-const MarkdownCodeBlock = CodeBlock.extend({
+// The app sets its interface font on every element that is not marked as a code surface with
+// `data-pmono`; code keeps its monospace font only when marked.
+const CODE_SURFACE = { "data-pmono": "" };
+
+const MarkdownCodeBlock = CodeBlock.configure({ HTMLAttributes: CODE_SURFACE }).extend({
   renderMarkdown(node) {
     const code = codeText(node);
     const fence = fenceFor(code);
@@ -66,7 +70,7 @@ const MarkdownCodeBlock = CodeBlock.extend({
 
 // Markdown writes code inside bold, italic and links (`**run `npm i`**`), which the upstream mark
 // forbids. Allowing the overlap keeps those files editable.
-const MarkdownCode = Code.extend({ excludes: "" });
+const MarkdownCode = Code.configure({ HTMLAttributes: CODE_SURFACE }).extend({ excludes: "" });
 
 // The upstream ordered-list tokenizer strips one column too few from continuation lines (it leaves
 // out the `.` of `1. `), so indented text and code inside a numbered item gain a leading space on

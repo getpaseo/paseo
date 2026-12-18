@@ -2655,6 +2655,20 @@ export const es: TranslationResources = {
         reload: "Recargar",
         reloadTitle: "¿Recargar desde el disco?",
         reloadMessage: "Se perderán tus cambios locales.",
+        readOnly: "Solo lectura",
+        readOnlyReason: {
+          tooLarge:
+            "Este archivo es demasiado grande para editarlo en la vista previa. Edítalo en el código fuente.",
+          html: "Este archivo contiene HTML, que la vista previa no puede editar. Edítalo en el código fuente.",
+          footnotes:
+            "Este archivo usa notas al pie, que la vista previa no puede editar. Edítalo en el código fuente.",
+          referenceLinks:
+            "Este archivo usa enlaces de referencia, que la vista previa no puede editar. Edítalo en el código fuente.",
+          embeds:
+            "Este archivo contiene fórmulas, diagramas o avisos, que la vista previa no puede editar. Edítalo en el código fuente.",
+          unstable:
+            "La vista previa no puede editar este archivo sin cambiar su formato. Edítalo en el código fuente.",
+        },
       },
     },
     files: {

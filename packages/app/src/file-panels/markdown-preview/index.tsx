@@ -7,10 +7,22 @@ import {
 } from "@/assistant-file-links";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useMemo } from "react";
+import { EditableMarkdown, type MarkdownEdit } from "@/components/markdown/editable";
+import { useStableEvent } from "@/hooks/use-stable-event";
+import type { MarkdownLineSeparator, MarkdownReadOnlyReason } from "@/rich-text";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { parseMarkdownPreviewDocument } from "./document";
+
+/** How the preview edits its file. Front matter stays as it is; the body is edited in place. */
+export interface FileMarkdownEdit {
+  lineSeparator: MarkdownLineSeparator;
+  /** Replaces the file's whole source. */
+  apply(source: string): void;
+  save(): void;
+  onReadOnlyChange(reason: MarkdownReadOnlyReason | null): void;
+}
 
 export function FileMarkdownPreview({
   source,
@@ -18,12 +30,14 @@ export function FileMarkdownPreview({
   workspaceRoot,
   client,
   serverId,
+  edit,
 }: {
   source: string;
   filePath: string;
   workspaceRoot?: string;
   client?: DaemonClient | null;
   serverId?: string;
+  edit?: FileMarkdownEdit;
 }) {
   const isCompact = useIsCompactFormFactor();
   const document = useMemo(() => parseMarkdownPreviewDocument(source), [source]);
@@ -35,6 +49,31 @@ export function FileMarkdownPreview({
       ephemeral: true,
     }),
     [filePath, serverId, workspaceRoot],
+  );
+  const applyBody = useStableEvent((body: string) => edit?.apply(document.prefix + body));
+  const bodyEdit = useMemo<MarkdownEdit | null>(
+    () =>
+      edit
+        ? {
+            lineSeparator: edit.lineSeparator,
+            onChange: applyBody,
+            onSave: edit.save,
+            onReadOnlyChange: edit.onReadOnlyChange,
+          }
+        : null,
+    [applyBody, edit],
+  );
+  const readOnly = useMemo(
+    () => (
+      <MarkdownRenderer
+        text={document.body}
+        filePath={filePath}
+        workspaceRoot={workspaceRoot}
+        client={client}
+        serverId={serverId}
+      />
+    ),
+    [client, document.body, filePath, serverId, workspaceRoot],
   );
 
   return (
@@ -68,13 +107,19 @@ export function FileMarkdownPreview({
           relativePathBase={relativePathBase ?? undefined}
         >
           <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
-            <MarkdownRenderer
-              text={document.body}
-              filePath={filePath}
-              workspaceRoot={workspaceRoot}
-              client={client}
-              serverId={serverId}
-            />
+            {bodyEdit ? (
+              <EditableMarkdown
+                text={document.body}
+                edit={bodyEdit}
+                readOnly={readOnly}
+                filePath={filePath}
+                workspaceRoot={workspaceRoot}
+                client={client}
+                serverId={serverId}
+              />
+            ) : (
+              readOnly
+            )}
           </MarkdownOccurrenceContext.Provider>
         </AssistantFileLinkResolverProvider>
       </View>

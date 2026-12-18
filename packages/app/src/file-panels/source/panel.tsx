@@ -22,7 +22,7 @@ import { formatFileSize } from "@/utils/format-file-size";
 import type { Theme } from "@/styles/theme";
 import { FilePanelLoading } from "../loading";
 import type { FileConflictAlertState } from "./conflict-alert";
-import { FileEditorModel, getFileConflictCallout } from "./editor/model";
+import { FileEditorModel, getFileConflictCallout, type FileLineSeparator } from "./editor/model";
 import { FileEditorView } from "./editor/view";
 import { selectSourcePresentation } from "./readonly/presentation";
 import { FileSourceView } from "./readonly/view";
@@ -56,6 +56,19 @@ export interface TextFilePreviewProps {
   params: BuiltinFilePanelProps["params"];
   workspaceId: string;
   host: BuiltinFilePanelProps["host"];
+  /** Present while the file can be edited. A Preview that edits writes into Source's buffer. */
+  edit?: TextFilePreviewEdit;
+}
+
+/** How a Preview edits the file. Its edits are saved and reconciled as Source's are. */
+export interface TextFilePreviewEdit {
+  /** Replaces the buffer with the whole text of the file. */
+  apply(text: string): void;
+  save(): void;
+  /** The file's line ending, for the text the Preview writes. */
+  lineSeparator: FileLineSeparator;
+  /** Why the Preview shows the file read-only, as the toolbar tells the user; null once it edits. */
+  onReadOnlyChange(reason: string | null): void;
 }
 
 type TextFilePanelProps = BuiltinFilePanelProps & {
@@ -179,6 +192,16 @@ function EditableTextFile({
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
   const [vimMode, setVimMode] = useState<string | null>(settings.vimKeybindings ? "NORMAL" : null);
   const snapshot = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
+  const [previewReadOnlyReason, setPreviewReadOnlyReason] = useState<string | null>(null);
+  const previewEdit = useMemo<TextFilePreviewEdit>(
+    () => ({
+      apply: (text) => model.edit(text),
+      save: () => void model.save(),
+      lineSeparator: snapshot.lineSeparator,
+      onReadOnlyChange: setPreviewReadOnlyReason,
+    }),
+    [model, snapshot.lineSeparator],
+  );
 
   useEffect(() => {
     model.open();
@@ -244,6 +267,7 @@ function EditableTextFile({
         editorStatus={snapshot.status}
         cursor={showPreview ? undefined : cursor}
         vimMode={showPreview ? null : vimMode}
+        readOnlyReason={showPreview ? previewReadOnlyReason : null}
         conflict={conflict}
       />
       {Preview ? (
@@ -254,6 +278,7 @@ function EditableTextFile({
           params={params}
           workspaceId={workspaceId}
           host={host}
+          edit={previewEdit}
         />
       ) : null}
       <RetainedView active={!showPreview}>
@@ -297,13 +322,22 @@ function RetainedPreview({
   params,
   workspaceId,
   host,
+  edit,
 }: TextFilePreviewProps & { active: boolean; preview: ComponentType<TextFilePreviewProps> }) {
   const [shownText, setShownText] = useState(text);
   if (active && shownText !== text) setShownText(text);
   const previewText = active ? text : shownText;
   const preview = useMemo(
-    () => <Preview text={previewText} params={params} workspaceId={workspaceId} host={host} />,
-    [Preview, previewText, params, workspaceId, host],
+    () => (
+      <Preview
+        text={previewText}
+        params={params}
+        workspaceId={workspaceId}
+        host={host}
+        edit={edit}
+      />
+    ),
+    [Preview, previewText, params, workspaceId, host, edit],
   );
   return <RetainedView active={active}>{preview}</RetainedView>;
 }

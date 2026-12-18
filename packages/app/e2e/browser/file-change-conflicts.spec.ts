@@ -95,6 +95,30 @@ async function restoreFileAfterWatcherObservedTemporaryAbsence(input: {
   input.gate.releaseHeldFileRead();
 }
 
+/** Opens a Markdown file, types in Preview, and changes the file on disk before it saves. */
+async function editInPreviewThenChangeOnDisk(
+  page: Page,
+  withWorkspace: WithWorkspace,
+): Promise<string> {
+  const filePath = await openTrackedFile(page, withWorkspace, {
+    prefix: "file-preview-conflict-",
+    relativePath: "notes.md",
+    content: "# Notes\n\nBefore\n",
+  });
+  const preview = page.getByTestId("markdown-editor").filter({ visible: true });
+  await preview.getByText("Before", { exact: true }).click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" local");
+  await writeFile(filePath, "# Notes\n\nExternal\n", "utf8");
+  await expectOnlyFileCallout(page, "Changed on disk");
+  return filePath;
+}
+
+async function reloadDiscardingEdits(page: Page): Promise<void> {
+  page.once("dialog", (dialog) => dialog.accept());
+  await fileCallout(page).getByRole("button", { name: "Reload" }).click();
+}
+
 test.describe("Workspace file change conflicts", () => {
   test("a temporary write gap never renders a disk-change callout", async ({
     page,
@@ -244,5 +268,21 @@ test.describe("Workspace file change conflicts", () => {
     await replaceEditorText(page, "const local = true;\n");
     await writeFile(filePath, "const external = true;\n", "utf8");
     await expectDirtyConflictCanReload(page);
+  });
+
+  test("Reload after a Preview edit shows the file on disk", async ({ page, withWorkspace }) => {
+    const filePath = await editInPreviewThenChangeOnDisk(page, withWorkspace);
+    await reloadDiscardingEdits(page);
+    await expect(filePane(page).getByText("External", { exact: true })).toBeVisible();
+    await expect(fileCallout(page)).toHaveCount(0);
+    expect(await readFile(filePath, "utf8")).toBe("# Notes\n\nExternal\n");
+  });
+
+  test("Overwrite after a Preview edit writes the edit", async ({ page, withWorkspace }) => {
+    const filePath = await editInPreviewThenChangeOnDisk(page, withWorkspace);
+    await fileCallout(page).getByRole("button", { name: "Overwrite" }).click();
+    await expect.poll(() => readFile(filePath, "utf8")).toBe("# Notes\n\nBefore local\n");
+    await expect(fileCallout(page)).toHaveCount(0);
+    await expect(filePane(page).getByText("Before local", { exact: true })).toBeVisible();
   });
 });

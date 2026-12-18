@@ -83,6 +83,17 @@ async function expectPageHandlesFragment(
   expect(await preview.document.locator("body").evaluate(() => window.scrollY)).toBe(0);
 }
 
+function markdownEditor(page: Page) {
+  return page.getByTestId("markdown-editor").filter({ visible: true });
+}
+
+/** Types at the end of the Preview block that shows `text`, as a person editing it would. */
+async function typeAtEndOfPreviewBlock(page: Page, text: string, typed: string): Promise<void> {
+  await markdownEditor(page).getByText(text, { exact: true }).click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(typed);
+}
+
 async function selectFileView(page: Page, view: "Preview" | "Source"): Promise<void> {
   const option = page.getByTestId("file-panel-bar").getByRole("button", {
     name: view,
@@ -875,6 +886,92 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect(imageCanvas).toBeVisible();
     await expect(image).toBeVisible();
     await expect(image).toHaveJSProperty("naturalWidth", 240);
+  });
+
+  test("edits Markdown in Preview and keeps the bytes it did not touch", async ({
+    page,
+    withWorkspace,
+  }) => {
+    test.setTimeout(90_000);
+    const workspace = await withWorkspace({ prefix: "file-editing-preview-edit-" });
+    const markdownPath = path.join(workspace.repoPath, "notes.md");
+    const frontMatter = "---\ntitle: Notes\n---\n";
+    const untouched = "Title\n=====\n\n* one\n* two\n\n_Keep_ __this__.\n\n";
+    await writeFile(markdownPath, `${frontMatter}${untouched}Edit me\n`, "utf8");
+    await workspace.navigateTo();
+    await openWorkspaceFile(page, "notes.md");
+    const toolbar = page.getByTestId("file-panel-bar").filter({ visible: true });
+    const modified = page.getByTestId("workspace-tab-modified-file_notes.md");
+    await expect(markdownEditor(page).getByRole("heading", { name: "Title" })).toBeVisible();
+    await expect(toolbar.getByTestId("file-read-only")).toHaveCount(0);
+
+    // Autosaves an edit with the rest of the file unchanged.
+    await typeAtEndOfPreviewBlock(page, "Edit me", " now");
+    await expect(modified).toBeVisible();
+    await expect(page.getByLabel("Editor status dirty")).toBeVisible();
+    await expect(modified).not.toBeVisible({ timeout: 5_000 });
+    expect(await readFile(markdownPath, "utf8")).toBe(`${frontMatter}${untouched}Edit me now\n`);
+
+    // Saves immediately on Ctrl/Cmd+S.
+    await typeAtEndOfPreviewBlock(page, "Edit me now", "!");
+    await page.keyboard.press("ControlOrMeta+s");
+    await expect
+      .poll(() => readFile(markdownPath, "utf8"))
+      .toBe(`${frontMatter}${untouched}Edit me now!\n`);
+
+    // Shows a change on disk while clean.
+    await writeFile(markdownPath, `${frontMatter}${untouched}From disk\n`, "utf8");
+    await expect(markdownEditor(page).getByText("From disk", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("file-conflict-alert")).toHaveCount(0);
+
+    // Shares one buffer with Source, which Find searches.
+    await typeAtEndOfPreviewBlock(page, "From disk", " in Preview");
+    await selectFileView(page, "Source");
+    await expect(editor(page)).toContainText("From disk in Preview");
+    await editor(page).click();
+    await editor(page).press("ControlOrMeta+f");
+    await page.getByRole("textbox", { name: "Find" }).fill("in Preview");
+    await expect(page.getByText("1 of 1", { exact: true })).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await editor(page).press("ControlOrMeta+End");
+    await page.keyboard.type("\nTyped in Source\n");
+    await selectFileView(page, "Preview");
+    await expect(markdownEditor(page).getByText("Typed in Source", { exact: true })).toBeVisible();
+    await expect
+      .poll(() => readFile(markdownPath, "utf8"))
+      .toBe(`${frontMatter}${untouched}From disk in Preview\n\nTyped in Source\n`);
+  });
+
+  test("explains why Preview is read-only for Markdown it cannot edit safely", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "file-editing-preview-read-only-" });
+    await writeFile(
+      path.join(workspace.repoPath, "page.md"),
+      "# Page\n\n<div>Logo</div>\n",
+      "utf8",
+    );
+    await workspace.navigateTo();
+    await openWorkspaceFile(page, "page.md");
+    const toolbar = page.getByTestId("file-panel-bar").filter({ visible: true });
+    const label = toolbar.getByTestId("file-read-only");
+    await expect(
+      page
+        .getByTestId("workspace-file-pane")
+        .filter({ visible: true })
+        .getByText("Page", { exact: true }),
+    ).toBeVisible();
+    await expect(markdownEditor(page)).toHaveCount(0);
+    await expect(label).toHaveText("Read-only");
+
+    await label.hover();
+    await expect(page.getByTestId("file-read-only-reason")).toHaveText(
+      "This file contains HTML, which Preview can't edit. Edit in Source.",
+    );
+    await selectFileView(page, "Source");
+    await expect(toolbar.getByTestId("file-read-only")).toHaveCount(0);
   });
 
   test("renders local relative images inside Markdown preview", async ({ page, withWorkspace }) => {

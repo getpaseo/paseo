@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { PaneContentToolbar } from "@/components/ui/pane-content-toolbar";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Theme } from "@/styles/theme";
 import { formatFileSize } from "@/utils/format-file-size";
 import { FileConflictAlert, type FileConflictAlertState } from "./conflict-alert";
@@ -26,6 +27,7 @@ export function TextFileToolbar({
   editorStatus,
   cursor,
   vimMode,
+  readOnlyReason,
   conflict,
 }: {
   size: number;
@@ -35,6 +37,8 @@ export function TextFileToolbar({
   editorStatus?: FileEditorStatus;
   cursor?: { line: number; column: number };
   vimMode?: string | null;
+  /** Why the shown view cannot edit the file; the toolbar labels it read-only. */
+  readOnlyReason?: string | null;
   conflict?: FileConflictAlertState | null;
 }) {
   const { t } = useTranslation();
@@ -89,6 +93,7 @@ export function TextFileToolbar({
             {editorStatus === "error" ? (
               <Text style={styles.error}>{t("panels.file.editor.saveFailed")}</Text>
             ) : null}
+            {readOnlyReason ? <ReadOnlyLabel reason={readOnlyReason} /> : null}
             {vimMode ? (
               <Text
                 style={styles.vim}
@@ -122,6 +127,22 @@ export function TextFileToolbar({
   );
 }
 
+function ReadOnlyLabel({ reason }: { reason: string }) {
+  const { t } = useTranslation();
+  return (
+    <Tooltip delayDuration={0}>
+      <TooltipTrigger asChild>
+        <Text style={styles.secondary} accessibilityHint={reason} testID="file-read-only">
+          {t("panels.file.editor.readOnly")}
+        </Text>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" align="end" offset={8} testID="file-read-only-reason">
+        <Text style={styles.tooltipText}>{reason}</Text>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
   chrome: {
     flexShrink: 0,
@@ -147,6 +168,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   secondary: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  tooltipText: { color: theme.colors.popoverForeground, fontSize: theme.fontSize.base },
   whisper: { color: theme.colors.foregroundExtraMuted, fontSize: theme.fontSize.sm },
   error: { color: theme.colors.palette.red[300], fontSize: theme.fontSize.sm },
   dirtyDot: {

@@ -2566,6 +2566,15 @@ export const zhCN: TranslationResources = {
         reload: "重新加载",
         reloadTitle: "从磁盘重新加载？",
         reloadMessage: "本地更改将丢失。",
+        readOnly: "只读",
+        readOnlyReason: {
+          tooLarge: "此文件太大，无法在预览中编辑。请在源代码中编辑。",
+          html: "此文件包含预览无法编辑的 HTML。请在源代码中编辑。",
+          footnotes: "此文件使用了预览无法编辑的脚注。请在源代码中编辑。",
+          referenceLinks: "此文件使用了预览无法编辑的引用链接。请在源代码中编辑。",
+          embeds: "此文件包含预览无法编辑的公式、图表或提示块。请在源代码中编辑。",
+          unstable: "预览无法在不改变格式的情况下编辑此文件。请在源代码中编辑。",
+        },
       },
     },
     files: {

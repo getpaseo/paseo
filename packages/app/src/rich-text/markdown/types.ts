@@ -50,7 +50,10 @@ export interface MarkdownEditorAppearance {
   strikethroughColor: string;
   caretColor: string;
   selectionColor: string;
-  /** Room code blocks and quotes keep free where the read-only preview shows their copy control. */
+  /**
+   * Least top and end padding of code blocks and quotes, where the read-only preview shows their
+   * copy control. Zero keeps the block's own padding.
+   */
   blockCopyRoom: { top: number; end: number };
   inlineCode: {
     /** Relative to the surrounding text. */
