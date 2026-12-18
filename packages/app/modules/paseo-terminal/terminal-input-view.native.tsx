@@ -1,7 +1,8 @@
 import { requireNativeView } from "expo";
 import { forwardRef, useCallback, type Ref } from "react";
-import type { ViewProps } from "react-native";
+import { Platform, type ViewProps } from "react-native";
 import type {
+  PaseoTerminalInputEdit,
   PaseoTerminalInputKeyEvent,
   PaseoTerminalInputViewHandle,
   PaseoTerminalInputViewProps,
@@ -15,6 +16,7 @@ export type {
 
 interface NativePaseoTerminalInputViewProps extends ViewProps {
   ref?: Ref<PaseoTerminalInputViewHandle>;
+  onTerminalEdit?: (event: { nativeEvent: PaseoTerminalInputEdit }) => void;
   onTerminalInput?: (event: { nativeEvent: { data: string } }) => void;
   onTerminalKey?: (event: { nativeEvent: PaseoTerminalInputKeyEvent }) => void;
   onFocusChange?: (event: { nativeEvent: { focused: boolean } }) => void;
@@ -29,9 +31,13 @@ export const PaseoTerminalInputView = forwardRef<
   PaseoTerminalInputViewHandle,
   PaseoTerminalInputViewProps
 >(function PaseoTerminalInputView(
-  { onTerminalInput, onTerminalKey, onFocusChange, ...props },
+  { onTerminalEdit, onTerminalInput, onTerminalKey, onFocusChange, ...props },
   ref,
 ) {
+  const handleEdit = useCallback(
+    (event: { nativeEvent: PaseoTerminalInputEdit }) => onTerminalEdit?.(event.nativeEvent),
+    [onTerminalEdit],
+  );
   const handleTerminalInput = useCallback(
     (event: { nativeEvent: { data: string } }) => onTerminalInput?.(event.nativeEvent.data),
     [onTerminalInput],
@@ -45,12 +51,14 @@ export const PaseoTerminalInputView = forwardRef<
     [onFocusChange],
   );
 
+  const iosEvents = { onTerminalEdit: handleEdit };
+  const androidEvents = { onTerminalInput: handleTerminalInput, onTerminalKey: handleTerminalKey };
+  const events = Platform.OS === "ios" ? iosEvents : androidEvents;
   return (
     <NativePaseoTerminalInputView
       {...props}
       ref={ref}
-      onTerminalInput={handleTerminalInput}
-      onTerminalKey={handleTerminalKey}
+      {...events}
       onFocusChange={handleFocusChange}
     />
   );
