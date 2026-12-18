@@ -14620,6 +14620,62 @@ test("explicit close cancels running provider subagents before resume", async ()
   }
 });
 
+test("provider subagent activity preserves parent registration order", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-provider-activity-order-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const client = new SessionRecordingAgentClient();
+  class ActivityBackend extends DeferredTimelineBackend {
+    readonly scans: string[] = [];
+    override children(id: string) {
+      this.scans.push(id);
+      return super.children(id);
+    }
+  }
+  const backend = new ActivityBackend();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+    timeline: new AgentTimeline(backend),
+  });
+
+  try {
+    const first = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const second = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    let childNumber = 0;
+    for (const index of [1, 0, 0]) {
+      client.sessions[index]!.pushEvent({
+        type: "provider_subagent",
+        provider: "codex",
+        event: {
+          type: "upsert",
+          id: `child-${index}-${childNumber++}`,
+          title: "Child",
+          status: "running",
+        },
+      });
+      await manager.flush();
+    }
+
+    backend.scans.length = 0;
+    expect(
+      (await manager.listProviderSubagentActivity()).map((child) => child.parentAgentId),
+    ).toEqual([first.id, first.id, second.id]);
+    expect(backend.scans).toEqual([]);
+  } finally {
+    await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("a child an earlier runtime reported running is live activity only once the provider reports it again", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-restarted-provider-child-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -21093,5 +21149,84 @@ test("direct streamAgent publishes canonical user_message before turn_started an
     unsubscribe();
     await manager.closeAgent(agent.id);
     rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("activity reads wait for a running child being persisted", async () => {
+  const writing = deferred<void>();
+  class WritingBackend extends DeferredTimelineBackend {
+    override setChild(...args: Parameters<DeferredTimelineBackend["setChild"]>) {
+      writing.resolve();
+      return super.setChild(...args);
+    }
+  }
+  const client = new SessionRecordingAgentClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger,
+    timeline: new AgentTimeline(new WritingBackend()),
+  });
+  const parent = await manager.createAgent({ provider: "codex", cwd: process.cwd() }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    client.sessions[0]!.pushEvent({
+      type: "provider_subagent",
+      provider: "codex",
+      event: { type: "upsert", id: "child", title: "Child", status: "running" },
+    });
+    await writing.promise;
+    expect(await manager.listProviderSubagentActivity()).toMatchObject([
+      { id: "child", parentAgentId: parent.id },
+    ]);
+  } finally {
+    await manager.closeAgent(parent.id);
+  }
+});
+
+test("activity reads drop a closed parent while a later batch is pending", async () => {
+  const reading = deferred<void>();
+  const resume = deferred<void>();
+  class ReadingBackend extends DeferredTimelineBackend {
+    override async child(scope: Parameters<DeferredTimelineBackend["child"]>[0]) {
+      if (scope.subagentId === "child-128" && paused) {
+        reading.resolve();
+        await resume.promise;
+      }
+      return super.child(scope);
+    }
+  }
+  let paused = false;
+  const client = new SessionRecordingAgentClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger,
+    timeline: new AgentTimeline(new ReadingBackend()),
+  });
+  try {
+    const parents: string[] = [];
+    for (let i = 0; i < 129; i++) {
+      const parent = await manager.createAgent(
+        { provider: "codex", cwd: process.cwd() },
+        undefined,
+        { workspaceId: undefined },
+      );
+      parents.push(parent.id);
+      client.sessions[i]!.pushEvent({
+        type: "provider_subagent",
+        provider: "codex",
+        event: { type: "upsert", id: "child-" + i, title: "Child", status: "running" },
+      });
+    }
+    await manager.flush();
+    paused = true;
+    const activity = manager.listProviderSubagentActivity();
+    await reading.promise;
+    await manager.closeAgent(parents[0]!);
+    resume.resolve();
+    expect((await activity).map((child) => child.parentAgentId)).toEqual(parents.slice(1));
+  } finally {
+    resume.resolve();
+    await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
   }
 });
