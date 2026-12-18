@@ -646,6 +646,13 @@ function collectPreExistingTargetAssets(existingAssets, targetNameSet) {
   return { existingTargets, preExistingIds };
 }
 
+function isIncompleteAttemptPartial(asset, { targetNameSet, preExistingIds, createdIds }) {
+  const isTargetAsset = targetNameSet.has(asset?.name);
+  const isTrackedAsset = preExistingIds.has(asset?.id) || createdIds.has(asset?.id);
+  const isIncomplete = asset?.state !== "uploaded";
+  return isTargetAsset && !isTrackedAsset && isIncomplete;
+}
+
 function rollbackCreatedAssets({
   runGh,
   repo,
@@ -667,10 +674,7 @@ function rollbackCreatedAssets({
     repo,
     releaseId,
     shouldDelete: (asset) =>
-      targetNameSet.has(asset?.name) &&
-      !preExistingIds.has(asset?.id) &&
-      !createdIds.has(asset?.id) &&
-      asset.state !== "uploaded",
+      isIncompleteAttemptPartial(asset, { targetNameSet, preExistingIds, createdIds }),
     warn,
     failureContext: "Failed while cleaning up partial GPUI assets",
   });
@@ -697,11 +701,16 @@ function uploadSingleReleaseAsset({ runGh, uploadBaseUrl, file, fileName }) {
   ]);
 }
 
+function isNameConflictUpload(result) {
+  return /\b422\b|already[_\s]+exists/i.test(`${result.stdout}\n${result.stderr}`);
+}
+
 async function reconcileFailedUploadAttempt({
   runGh,
   repo,
   releaseId,
   fileName,
+  uploadResult,
   preExistingIds,
   createdIds,
   localHash,
@@ -714,11 +723,13 @@ async function reconcileFailedUploadAttempt({
     currentAssets = listReleaseAssets({ runGh, repo, releaseId });
   } catch (cleanupError) {
     warn(`::warning::Failed while inspecting partial asset ${fileName}: ${cleanupError.message}`);
-    return { matchedRemoteId: null };
+    return { matchedRemoteId: null, ownedByAttempt: false };
   }
 
   for (const asset of currentAssets) {
-    if (asset?.name !== fileName || preExistingIds.has(asset.id) || createdIds.has(asset.id)) {
+    const matchesFile = asset?.name === fileName;
+    const isTrackedAsset = preExistingIds.has(asset?.id) || createdIds.has(asset?.id);
+    if (!matchesFile || isTrackedAsset) {
       continue;
     }
     if (asset.state !== "uploaded") {
@@ -741,10 +752,15 @@ async function reconcileFailedUploadAttempt({
       runGh,
       hashRemoteAsset,
     });
-    return { matchedRemoteId: asset.id };
+    // HTTP 422 indicates another writer created it first; non-422 errors after upload imply a
+    // dropped response on our own saved asset so rollback must own cleanup if siblings fail.
+    return {
+      matchedRemoteId: asset.id,
+      ownedByAttempt: !isNameConflictUpload(uploadResult),
+    };
   }
 
-  return { matchedRemoteId: null };
+  return { matchedRemoteId: null, ownedByAttempt: false };
 }
 
 async function uploadAndVerifyTargets({
@@ -794,6 +810,7 @@ async function uploadAndVerifyTargets({
             repo: targetRepo,
             releaseId,
             fileName,
+            uploadResult: result,
             preExistingIds,
             createdIds,
             localHash: staged.hashes[fileName],
@@ -802,7 +819,9 @@ async function uploadAndVerifyTargets({
             warn,
           });
           if (reconciled.matchedRemoteId !== null) {
-            // Keep reconciled assets out of createdIds: ownership is unknown after HTTP 422 / dropped responses.
+            if (reconciled.ownedByAttempt) {
+              createdIds.add(reconciled.matchedRemoteId);
+            }
             return 0;
           }
           return result.status;
@@ -845,11 +864,9 @@ async function uploadAndVerifyTargets({
 
 function findStaleUploadReason({ state, existingAssets, normalizedVersion, normalizedCommit }) {
   const newest = state?.nightlies?.find(hasStandardNightlyPlatform);
-  if (
-    !newest ||
-    newest.version !== normalizedVersion ||
-    String(newest.commit ?? "").toLowerCase() !== normalizedCommit
-  ) {
+  const hasMatchingVersion = newest?.version === normalizedVersion;
+  const hasMatchingCommit = String(newest?.commit ?? "").toLowerCase() === normalizedCommit;
+  if (!newest || !hasMatchingVersion || !hasMatchingCommit) {
     return `Skipping GPUI upload for ${normalizedVersion}: nightly.json newest published entry is ${newest?.version ?? "missing"} (${newest?.commit ?? "none"}).`;
   }
   const newerAsset = existingAssets.find((asset) => {

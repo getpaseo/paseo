@@ -499,7 +499,7 @@ function isRegularFileTraversalError(error) {
   return error?.code === "ENOTDIR";
 }
 
-function buildMockAssetDigest(content, omitDigest) {
+function buildMockAssetDigest({ content, omitDigest }) {
   if (omitDigest || !content) {
     return null;
   }
@@ -538,7 +538,7 @@ function createReleaseHarness({
   const assets = initialAssets.map((asset) => ({
     state: "uploaded",
     size: asset.content?.length ?? 10,
-    digest: buildMockAssetDigest(asset.content, omitDigest),
+    digest: buildMockAssetDigest({ content: asset.content, omitDigest }),
     ...asset,
   }));
   let nextId = 5000;
@@ -567,7 +567,7 @@ function createReleaseHarness({
         name,
         size: bytes.length,
         state: "uploaded",
-        digest: buildMockAssetDigest(bytes, omitDigest),
+        digest: buildMockAssetDigest({ content: bytes, omitDigest }),
         content: bytes,
       });
       actions.push(`concurrent:${concurrentId}:${name}`);
@@ -588,7 +588,7 @@ function createReleaseHarness({
       name,
       size: bytes.length,
       state: "uploaded",
-      digest: buildMockAssetDigest(bytes, omitDigest),
+      digest: buildMockAssetDigest({ content: bytes, omitDigest }),
       content: bytes,
     };
     assets.push(created);
@@ -1120,6 +1120,7 @@ test("publishGpuiNightly leaves unexpected completed concurrent assets intact on
         /conflict/i,
       );
       assert.deepEqual(harness.actions, [`concurrent:5001:${names.dmg}`]);
+      assert.equal(harness.uploadAttemptsByName.get(names.tarGz), undefined);
       assert.equal(
         harness.assets.some((asset) => asset.id === 5001 && asset.name === names.dmg),
         true,
@@ -1157,6 +1158,7 @@ test("publishGpuiNightly leaves unexpected completed concurrent assets intact on
         /Failed to upload/,
       );
       assert.deepEqual(harness.actions, [`concurrent:5001:${names.dmg}`]);
+      assert.equal(harness.uploadAttemptsByName.get(names.tarGz), 1);
       assert.equal(
         harness.assets.some((asset) => asset.id === 5001 && asset.name === names.dmg),
         true,
@@ -1209,37 +1211,76 @@ test("publishGpuiNightly rolls back uploaded IDs even when subsequent asset list
 test("publishGpuiNightly reconciles matching asset saved before dropped connection instead of retrying into conflict", async () => {
   const fixture = createFakeArtifacts();
   const names = gpuiNightlyAssetNames(VERSION);
-  const harness = createReleaseHarness({
-    droppedResponseUploadName: names.dmg,
-  });
-
   try {
-    const res = await publishGpuiNightly(
-      {
-        repo: REPO,
-        version: VERSION,
-        commit: COMMIT,
-        macosDir: fixture.macosDir,
-        linuxDir: fixture.linuxDir,
-        stagedDir: fixture.stagedDir,
-      },
-      {
-        runGh: harness.runGh,
-        hashRemoteAsset: harness.hashRemoteAsset,
-        sleep: async () => {},
-        log: () => {},
-        warn: () => {},
-        uploadAttempts: 2,
-        uploadBackoffMs: 0,
-      },
-    );
-    assert.equal(res.status, "uploaded");
-    assert.equal(harness.uploadAttemptsByName.get(names.dmg), 1);
-    assert.deepEqual(harness.actions, [
-      `dropped-save:5001:${names.dmg}`,
-      `upload:5002:${names.tarGz}`,
-      `upload:5003:${names.checksums}`,
-    ]);
+    // 1. Reconciles matching asset saved before dropped connection and completes publish cleanly.
+    {
+      const harness = createReleaseHarness({
+        droppedResponseUploadName: names.dmg,
+      });
+      const res = await publishGpuiNightly(
+        {
+          repo: REPO,
+          version: VERSION,
+          commit: COMMIT,
+          macosDir: fixture.macosDir,
+          linuxDir: fixture.linuxDir,
+          stagedDir: fixture.stagedDir,
+        },
+        {
+          runGh: harness.runGh,
+          hashRemoteAsset: harness.hashRemoteAsset,
+          sleep: async () => {},
+          log: () => {},
+          warn: () => {},
+          uploadAttempts: 2,
+          uploadBackoffMs: 0,
+        },
+      );
+      assert.equal(res.status, "uploaded");
+      assert.equal(harness.uploadAttemptsByName.get(names.dmg), 1);
+      assert.deepEqual(harness.actions, [
+        `dropped-save:5001:${names.dmg}`,
+        `upload:5002:${names.tarGz}`,
+        `upload:5003:${names.checksums}`,
+      ]);
+    }
+
+    // 2. Rolls back dropped-response DMG if a subsequent sibling upload fails permanently.
+    {
+      const harness = createReleaseHarness({
+        droppedResponseUploadName: names.dmg,
+        failUploadName: names.tarGz,
+      });
+      await assert.rejects(
+        () =>
+          publishGpuiNightly(
+            {
+              repo: REPO,
+              version: VERSION,
+              commit: COMMIT,
+              macosDir: fixture.macosDir,
+              linuxDir: fixture.linuxDir,
+              stagedDir: fixture.stagedDir,
+            },
+            {
+              runGh: harness.runGh,
+              hashRemoteAsset: harness.hashRemoteAsset,
+              sleep: async () => {},
+              log: () => {},
+              warn: () => {},
+              uploadAttempts: 1,
+              uploadBackoffMs: 0,
+            },
+          ),
+        /Failed to upload/,
+      );
+      assert.equal(harness.uploadAttemptsByName.get(names.tarGz), 1);
+      assert.deepEqual(harness.actions, [
+        `dropped-save:5001:${names.dmg}`,
+        `delete:5001:${names.dmg}`,
+      ]);
+      assert.equal(harness.assets.length, 0);
+    }
   } finally {
     fixture.cleanup();
   }
