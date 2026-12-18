@@ -1016,14 +1016,14 @@ export default function contribute(server) {
   }
 }, 60_000);
 
-async function withPausedCliArchive(
-  check: (fixture: {
-    client: DaemonClient;
-    workspaceId: string;
-    worktreePath: string;
-    releaseWhilePending: (request: Promise<unknown>) => Promise<void>;
-  }) => Promise<void>,
-) {
+interface PausedCliArchiveFixture {
+  client: DaemonClient;
+  workspaceId: string;
+  worktreePath: string;
+  releaseRemoval: () => Promise<void>;
+}
+
+async function withPausedCliArchive(check: (fixture: PausedCliArchiveFixture) => Promise<void>) {
   const root = await mkdtemp(path.join(tmpdir(), "paseo-worktree-cli-archive-race-"));
   const repository = await createRepo(path.join(root, "repo"));
   const removeStartedMarker = path.join(root, "remove-started");
@@ -1105,19 +1105,11 @@ export default function contribute(server) {
       )
       .toBe(true);
 
-    async function releaseWhilePending(request: Promise<unknown>) {
-      const settled = await Promise.race([
-        request.then(
-          () => true,
-          () => true,
-        ),
-        new Promise<false>((resolve) => setTimeout(() => resolve(false), 150)),
-      ]);
+    async function releaseRemoval() {
       await writeFile(releaseRemoveMarker, "go");
       expect((await cliArchive).success).toBe(true);
-      expect(settled).toBe(false);
     }
-    await check({ client: client2, workspaceId, worktreePath, releaseWhilePending });
+    await check({ client: client2, workspaceId, worktreePath, releaseRemoval });
   } finally {
     await client1.close();
     await client2.close();
@@ -1129,17 +1121,17 @@ export default function contribute(server) {
 // Open and restore can reach the checkout lock in either order. A restore that wins
 // would recreate the directory before open can observe its removal.
 test("open reports the missing directory after CLI worktree removal", async () => {
-  await withPausedCliArchive(async ({ client, worktreePath, releaseWhilePending }) => {
+  await withPausedCliArchive(async ({ client, worktreePath, releaseRemoval }) => {
     const open = client.openProject(worktreePath);
-    await releaseWhilePending(open);
+    await releaseRemoval();
     expect(await open).toMatchObject({ workspace: null, errorCode: "directory_not_found" });
   });
 }, 60_000);
 
 test("restore recreates the branch after CLI worktree removal", async () => {
-  await withPausedCliArchive(async ({ client, workspaceId, worktreePath, releaseWhilePending }) => {
+  await withPausedCliArchive(async ({ client, workspaceId, worktreePath, releaseRemoval }) => {
     const restore = client.restoreWorkspace(workspaceId);
-    await releaseWhilePending(restore);
+    await releaseRemoval();
     await restore;
     expect((await stat(worktreePath)).isDirectory()).toBe(true);
     expect(git(worktreePath, ["branch", "--show-current"])).toBe("cli-race-branch");

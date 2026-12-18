@@ -1,3 +1,5 @@
+import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
+import { normalizePathForIdentity } from "../utils/path.js";
 import { AgentDirectory } from "./agent/directory.js";
 import { buildStoredAgentPayload } from "./agent/agent-projections.js";
 import {
@@ -585,6 +587,7 @@ function createSessionForWorkspaceTests(
     onMessage?: (message: SessionOutboundMessage) => void;
     onMessageToSource?: SessionOptions["onMessageToSource"];
     onWorkspaceRecovered?: SessionOptions["onWorkspaceRecovered"];
+    workspaceArchiveOperations?: WorkspaceArchiveOperations;
     workspaceRuntimeStore?: WorkspaceRuntimeStore;
     workspaceGitService?: ReturnType<typeof createNoopWorkspaceGitService>;
     terminalManager?: TerminalManager | null;
@@ -671,6 +674,7 @@ function createSessionForWorkspaceTests(
 
   const session = asTestSession(
     new Session({
+      workspaceArchiveOperations: options.workspaceArchiveOperations,
       workspaceRuntimeStore: options.workspaceRuntimeStore ?? createWorkspaceRuntimeStore(),
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
@@ -5092,6 +5096,46 @@ test("workspace updates stay scoped to the matching cwd", async () => {
     },
   ]);
   expect(archivedWorkspaceIds).toEqual([]);
+});
+
+test.each([
+  { type: "open_project_request", requestId: "open", cwd: REPO_CWD },
+  {
+    type: "workspace.recovery.restore.request",
+    requestId: "restore",
+    workspaceId: "ws-repo-running",
+  },
+] as const)("$type queues behind removal of the same checkout", async (message) => {
+  const queued = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let entered = false;
+
+  class ObservedArchiveOperations extends WorkspaceArchiveOperations {
+    override withCheckout<T>(checkoutPath: string, run: () => Promise<T>): Promise<T> {
+      const result = super.withCheckout(checkoutPath, () => {
+        entered = true;
+        return run();
+      });
+      queued.resolve();
+      return result;
+    }
+  }
+
+  const operations = new ObservedArchiveOperations();
+  const removal = operations.withBacking(normalizePathForIdentity(REPO_CWD), () => release.promise);
+  const session = createSessionForWorkspaceTests({ workspaceArchiveOperations: operations });
+  const request = session.handleMessage(message);
+  try {
+    expect(
+      await Promise.race([queued.promise.then(() => "queued"), request.then(() => "finished")]),
+    ).toBe("queued");
+    expect(entered).toBe(false);
+  } finally {
+    release.resolve();
+    await Promise.all([removal, request]);
+    await session.cleanup();
+  }
+  expect(entered).toBe(true);
 });
 
 test("open_project_request registers a workspace before any agent exists", async () => {
