@@ -3263,6 +3263,13 @@ export const ja: TranslationResources = {
         description: "プロンプト間を移動するためのアウトラインを表示します",
       },
       sidebar: {
+        workspaces: {
+          title: "ワークスペース",
+          sortLabel: "ワークスペースの並び順",
+          manualHint:
+            "「手動」を選ぶと、プロジェクト内でワークスペースをドラッグして並べ替えられます。",
+          statusHint: "ステータスでグループ化すると、ワークスペースの並び順は固定されます。",
+        },
         view: {
           title: "サイドバーのビュー",
           label: "ビュー",

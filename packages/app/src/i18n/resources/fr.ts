@@ -3365,6 +3365,13 @@ export const fr: TranslationResources = {
         description: "Afficher un plan pour naviguer entre les prompts",
       },
       sidebar: {
+        workspaces: {
+          title: "Espaces de travail",
+          sortLabel: "Tri des espaces de travail",
+          manualHint:
+            "Choisissez Manuel pour réorganiser les espaces de travail par glisser-déposer dans chaque projet.",
+          statusHint: "L’ordre des espaces de travail est fixe avec le regroupement par statut.",
+        },
         view: {
           title: "Vue de la barre latérale",
           label: "Vue",

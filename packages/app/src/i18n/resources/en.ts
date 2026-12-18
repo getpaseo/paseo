@@ -3395,6 +3395,12 @@ export const en = {
         description: "Show an outline for jumping between prompts",
       },
       sidebar: {
+        workspaces: {
+          title: "Workspaces",
+          sortLabel: "Workspace sort",
+          manualHint: "Choose Manual to drag workspaces into a custom order within each project.",
+          statusHint: "Workspace order is fixed when grouped by status.",
+        },
         view: {
           title: "Sidebar view",
           label: "View",

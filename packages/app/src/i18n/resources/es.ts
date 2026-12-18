@@ -3302,6 +3302,13 @@ export const es: TranslationResources = {
         description: "Muestra un esquema para saltar entre instrucciones",
       },
       sidebar: {
+        workspaces: {
+          title: "Espacios de trabajo",
+          sortLabel: "Orden de los espacios de trabajo",
+          manualHint:
+            "Elige Manual para arrastrar y reordenar los espacios de trabajo dentro de cada proyecto.",
+          statusHint: "El orden de los espacios de trabajo es fijo al agrupar por estado.",
+        },
         view: {
           title: "Vista de la barra lateral",
           label: "Vista",

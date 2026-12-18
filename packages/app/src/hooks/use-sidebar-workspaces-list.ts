@@ -64,21 +64,12 @@ export interface SidebarWorkspacesListResult {
   refreshAll: () => void;
 }
 
-export function useSidebarWorkspacesList(options?: {
-  hostFilters?: readonly string[];
-  enabled?: boolean;
-  demandEnabled?: boolean;
-}): SidebarWorkspacesListResult {
-  const runtime = getHostRuntimeStore();
+function useSidebarWorkspaceScope(hostFilterOverride?: readonly string[]) {
   const allHosts = useHosts();
   const hostRegistryLoaded = useHostRegistryLoaded();
   const allServerIds = useMemo(() => allHosts.map((h) => h.serverId), [allHosts]);
-
   const storeHostFilters = useSidebarViewStore((state) => state.hostFilters);
-  const hostFilters = options?.hostFilters ?? storeHostFilters;
-  const reconcileHostFilters = useSidebarViewStore((state) => state.reconcileHostFilters);
-  const isActive = options?.enabled !== false;
-  const isDemandActive = options?.demandEnabled ?? isActive;
+  const hostFilters = hostFilterOverride ?? storeHostFilters;
 
   const serverIds = useMemo(() => {
     if (hostFilters.length === 0) {
@@ -93,6 +84,28 @@ export function useSidebarWorkspacesList(options?: {
     }
     return matched;
   }, [allServerIds, hostFilters, hostRegistryLoaded]);
+  return { allHosts, allServerIds, hostRegistryLoaded, serverIds };
+}
+
+export function useSidebarSettingsWorkspaceSortSupported() {
+  const { serverIds } = useSidebarWorkspaceScope();
+  // Offline hosts can restore cached workspaces before any handshake is available.
+  const sortSupport = useHostFeatureAvailabilityMap(serverIds, "workspaceSortTimes");
+  return ![...sortSupport.values()].includes(false);
+}
+
+export function useSidebarWorkspacesList(options?: {
+  hostFilters?: readonly string[];
+  enabled?: boolean;
+  demandEnabled?: boolean;
+}): SidebarWorkspacesListResult {
+  const runtime = getHostRuntimeStore();
+  const { allHosts, allServerIds, hostRegistryLoaded, serverIds } = useSidebarWorkspaceScope(
+    options?.hostFilters,
+  );
+  const reconcileHostFilters = useSidebarViewStore((state) => state.reconcileHostFilters);
+  const isActive = options?.enabled !== false;
+  const isDemandActive = options?.demandEnabled ?? isActive;
   useEffect(() => {
     if (!isDemandActive) return;
     const releases = serverIds.map((serverId) => runtime.acquireDirectoryDemand(serverId));

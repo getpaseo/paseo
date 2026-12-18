@@ -3284,6 +3284,13 @@ export const ptBR: TranslationResources = {
         description: "Mostrar uma estrutura para navegar entre prompts",
       },
       sidebar: {
+        workspaces: {
+          title: "Espaços de trabalho",
+          sortLabel: "Ordenação dos espaços de trabalho",
+          manualHint:
+            "Escolha Manual para arrastar e reordenar os espaços de trabalho dentro de cada projeto.",
+          statusHint: "A ordem dos espaços de trabalho é fixa ao agrupar por status.",
+        },
         view: {
           title: "Visualização da barra lateral",
           label: "Visualização",
