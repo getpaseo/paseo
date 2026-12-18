@@ -207,11 +207,13 @@ async function tryConnectLiveClient(
       target,
       instance,
       timeout: 2_000,
-      preferLocalCredential: true,
     });
     return {
       client,
-      connectedPassword: instance.listen ? resolveDaemonPassword(instance.listen) : undefined,
+      connectedPassword:
+        !instance.ownerEndpoint && instance.listen
+          ? resolveDaemonPassword(instance.listen)
+          : undefined,
     };
   }
   const client = await connectToDaemon({

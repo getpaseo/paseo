@@ -781,6 +781,14 @@ early update, read it from `context.previous`, the call as Paseo last presented 
 [Hermes terminal transformer](https://github.com/getpaseo/paseo/blob/main/plugins/hermes-provider/server/terminal-command.ts)
 keeps the command from Hermes's first update this way.
 
+Use `toolCallTimeline` when an agent represents a non-tool timeline concept, such as a task
+checklist, as an ACP tool call. It runs after all `toolCall` rewrites, and the first transformer
+that returns a non-`undefined` result wins (including `{ items: [] }`). Return `{ items }` with
+canonical `ProviderTimelineItem` entries to replace the tool row, `{ items: [] }` to suppress an
+intermediate update without emitting anything, or `undefined` to keep the standard tool card. The
+[Antigravity tool transformer](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/tool-calls.ts)
+maps `update_steps` calls into `todo` items this way.
+
 Use `sessionOpen` when an ACP agent needs extension metadata on `session/new` or `session/load`.
 The hook receives the system prompt and the agent capabilities' `_meta` from `initialize`.
 Return `metadata` to add fields to the session request's `_meta`.
@@ -843,6 +851,14 @@ the existing count if the turn is canceled, fails, or ends without consuming sum
 it clears `contextWindowUsedTokens` (until a later turn reports fresh usage) only when `/compact`
 succeeds with no visible output (assistant reply, thought, tool call, or plan) and confirmed
 summarization token usage, while keeping normal reply usage intact.
+
+Use `createSessionObserver` on an `AcpTransformer` to publish provider subsessions (`session.subsession`)
+or companion timeline updates alongside an ACP session. Paseo advertises `session.subsession` when a
+transformer implements this hook, passes the Paseo session ID, native ACP session ID, launch and
+wrap configuration, history mode (`replay` only when an existing native session was loaded), and
+`emit`, and calls `onToolCall`, `onTurnEnd`, `onReady` (awaited after any history replay settles
+and before `session.ready`), and `onClose`. Observer hook errors are isolated and logged so they
+never affect the parent session.
 
 ## Test and publish
 

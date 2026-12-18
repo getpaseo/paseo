@@ -24,6 +24,7 @@ import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.
 import type { DaemonDatabase, ReadSql, SchemaModule, WriteSql } from "../../../database/index.js";
 import type {
   AgentTimelineBackend,
+  ChildUpdatePlan,
   RetiredChildSelector,
   TimelineBackendAppendResult,
   TimelineBackendCommitProviderSwitchResult,
@@ -414,6 +415,26 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     });
   }
 
+  updateChildren<T>(
+    agentId: string,
+    update: (children: readonly TimelineChild[]) => ChildUpdatePlan<T>,
+  ): T {
+    return this.database.write((sql) => {
+      const { updates, result } = update(
+        listChildren(sql, agentId).filter((child) => !child.retired),
+      );
+      for (const entry of updates) {
+        sql.run(
+          "UPDATE timeline_scopes SET descriptor = ? WHERE agent_id = ? AND subagent_id = ? AND child_retired = 0",
+          JSON.stringify(entry.descriptor),
+          agentId,
+          entry.subagentId,
+        );
+      }
+      return result;
+    });
+  }
+
   attachProviderMessageId(
     scope: TimelineScope,
     clientMessageId: string,
@@ -694,14 +715,14 @@ function foldSourceRow(sql: WriteSql, record: ScopeRecord, row: AgentTimelineRow
     coverSourceSeq(sql, record, row.seq, fold.row);
     return;
   }
-  const steeredAssistant =
+  const continuingAssistant =
     fold.row.item.type === "assistant_message" && fold.row.item.messageId !== undefined
-      ? findSteeredAssistantRow(sql, record.id, fold.row)
+      ? findContinuingAssistantRow(sql, record.id, fold.row)
       : undefined;
-  if (steeredAssistant) {
-    const merged = mergeAssistantEntries(steeredAssistant, fold.row);
+  if (continuingAssistant) {
+    const merged = mergeAssistantEntries(continuingAssistant, fold.row);
     const updated: ProjectedTimelineRow = { ...merged, seq: merged.seqEnd };
-    // `steeredAssistant` has no text, so `updated` carries only the new chunk.
+    // `continuingAssistant` has no text, so `updated` carries only the new chunk.
     insertText(sql, record.id, updated.seqStart, row.seq, updated);
     saveRow(sql, record.id, updated);
     sql.run(
@@ -937,18 +958,21 @@ function lastActiveTextRow(sql: ReadSql, scopeId: number): ProjectedTimelineRow 
 }
 
 /**
- * Finds an active assistant message immediately preceding a trailing run of `user_message` rows
- * recorded mid-stream (as a steer is), mirroring `assistantContinuationIndex` in
- * `TimelineProjection`.
+ * Finds an active assistant message immediately preceding a trailing run of `notification`
+ * or `plugin` rows recorded mid-stream (never crossing a `user_message`), mirroring
+ * `assistantContinuationIndex` in `TimelineProjection`.
  */
-function findSteeredAssistantRow(
+function findContinuingAssistantRow(
   sql: ReadSql,
   scopeId: number,
   entry: ProjectedTimelineRow,
 ): ProjectedTimelineRow | undefined {
+  if (entry.item.type !== "assistant_message" || entry.item.messageId === undefined) {
+    return undefined;
+  }
   const candidate = sql.get<{ seq_start: number; item_type: string; row: string }>(
     "SELECT seq_start, item_type, row " +
-      `FROM timeline_rows WHERE ${ACTIVE} AND item_type != 'user_message' ` +
+      `FROM timeline_rows WHERE ${ACTIVE} AND item_type NOT IN ('notification', 'plugin') ` +
       "ORDER BY seq_start DESC LIMIT 1",
     scopeId,
   );
@@ -960,7 +984,14 @@ function findSteeredAssistantRow(
   );
   if (!coverage || coverage.max_end + 1 !== entry.seqStart) return undefined;
   const previous = parseRow({ row: candidate.row });
-  return continuesAssistantMessage(previous, entry) ? previous : undefined;
+  if (!continuesAssistantMessage(previous, entry)) return undefined;
+  if (
+    previous.item.type !== "assistant_message" ||
+    previous.item.messageId !== entry.item.messageId
+  ) {
+    return undefined;
+  }
+  return previous;
 }
 
 function findIdentityRow(sql: ReadSql, scopeId: number, identity: string): RowRecord | undefined {
@@ -972,18 +1003,17 @@ function findIdentityRow(sql: ReadSql, scopeId: number, identity: string): RowRe
   );
 }
 
+export const FIND_SUBMITTED_PROMPT_RECORD_SQL =
+  "SELECT seq_start, item_type, row FROM timeline_rows INDEXED BY timeline_rows_client_message " +
+  "WHERE scope_id = ? AND client_message_id = ? AND retired_by IS NULL " +
+  "ORDER BY seq_start LIMIT 1";
+
 function findSubmittedPromptRecord(
   sql: ReadSql,
   scopeId: number,
   clientMessageId: string,
 ): RowRecord | undefined {
-  return sql.get<RowRecord>(
-    "SELECT seq_start, item_type, row FROM timeline_rows " +
-      "WHERE scope_id = ? AND client_message_id = ? AND retired_by IS NULL " +
-      "ORDER BY seq_start LIMIT 1",
-    scopeId,
-    clientMessageId,
-  );
+  return sql.get<RowRecord>(FIND_SUBMITTED_PROMPT_RECORD_SQL, scopeId, clientMessageId);
 }
 
 function hasActiveTurn(

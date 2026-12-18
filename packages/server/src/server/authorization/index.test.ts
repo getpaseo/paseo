@@ -8,7 +8,9 @@ import {
 import {
   DAEMON_PERMISSIONS,
   OWNER_PERMISSIONS,
+  PermissionCeilingError,
   SessionAuthorization,
+  assertPermissionsWithinCeiling,
   permissionsForLegacyHubScopes,
   parseDaemonPermissions,
 } from "./index.js";
@@ -84,6 +86,7 @@ describe("SessionAuthorization", () => {
       "agent.timeline.set_subscription.request",
       "send_agent_message_request",
       "workspace.recovery.inspect.request",
+      "workspace.archive.inspect.request",
       "workspace.recovery.restore.request",
       "archive_workspace_request",
       "cancel_agent_request",
@@ -102,6 +105,7 @@ describe("SessionAuthorization", () => {
       "agent.timeline.set_subscription.response",
       "send_agent_message_response",
       "workspace.recovery.inspect.response",
+      "workspace.archive.inspect.response",
       "workspace.recovery.restore.response",
       "archive_workspace_response",
       "cancel_agent_response",
@@ -193,5 +197,29 @@ describe("SessionAuthorization", () => {
     const both = new SessionAuthorization(["daemon.manage", "access.manage"]);
     expect(both.allowsInbound(inboundMessage("daemon.auth.password.set.request"))).toBe(true);
     expect(both.allowsOutbound(outboundMessage("daemon.auth.password.set.response"))).toBe(true);
+  });
+
+  test("assertPermissionsWithinCeiling permits subsets and rejects permissions outside the ceiling", () => {
+    expect(() =>
+      assertPermissionsWithinCeiling(["workspace.read"], ["access.manage", "workspace.read"]),
+    ).not.toThrow();
+    expect(() =>
+      assertPermissionsWithinCeiling(OWNER_PERMISSIONS, OWNER_PERMISSIONS),
+    ).not.toThrow();
+
+    let caught: unknown;
+    try {
+      assertPermissionsWithinCeiling(
+        ["workspace.read", "hub.execute", "workspace.write", "hub.execute"],
+        ["access.manage", "workspace.read"],
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(PermissionCeilingError);
+    expect((caught as PermissionCeilingError).missingPermissions).toEqual([
+      "hub.execute",
+      "workspace.write",
+    ]);
   });
 });

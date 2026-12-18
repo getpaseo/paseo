@@ -1,6 +1,7 @@
 import { Path } from "react-native-svg";
 import { withUnistyles } from "react-native-unistyles";
-import { PIE_CIRCLE_STROKE_WIDTH, PieCircleIcon } from "@/components/icons/pie-circle-icon";
+import { PieCircleIcon } from "@/components/icons/pie-circle-icon";
+import { useIconStrokeWidth } from "@/components/ui/icon-stroke";
 import type { Theme } from "@/styles/theme";
 import { toFilledQuarters, type CheckSummary } from "./check-summary";
 
@@ -22,6 +23,7 @@ function CheckIndicatorSvg({
   size: number;
   color: string;
 }) {
+  const strokeWidth = useIconStrokeWidth();
   if (summary.state === "running") {
     return <PieCircleIcon size={size} color={color} fraction={toFilledQuarters(summary)} />;
   }
@@ -30,7 +32,7 @@ function CheckIndicatorSvg({
       <Path
         d={summary.state === "passed" ? CHECK_PATH : CROSS_PATH}
         stroke={color}
-        strokeWidth={PIE_CIRCLE_STROKE_WIDTH}
+        strokeWidth={strokeWidth}
         strokeLinecap="round"
         strokeLinejoin="round"
         fill="none"

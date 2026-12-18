@@ -47,8 +47,8 @@ jobs:
         with:
           nix_path: nixpkgs=channel:nixos-unstable
 
-      - name: Build Nix package
-        run: nix build .#default -o result
+      - name: Build Nix packages
+        run: nix build --max-jobs 2 -o result .#default .#desktop
 
       - name: Smoke Nix daemon
         run: |
@@ -118,9 +118,6 @@ jobs:
           echo "::endgroup::"
 
           exit 1
-
-      - name: Build Nix desktop package
-        run: nix build .#desktop -o result-desktop
 
   build-desktop-darwin:
     if: ${{ github.event_name != 'pull_request' }}

@@ -34,6 +34,9 @@ export const CLIENT_CAPS = {
   // COMPAT(providerSubagents): added in v0.1.107. The daemon emits provider-owned
   // child descriptors and timelines only to clients that understand the new messages.
   providerSubagents: "provider_subagents",
+  // COMPAT(providerSubagentArchive): added in v0.23.0, remove after 2027-06-16 once client floor >= v0.23.0.
+  // Capable clients accept archivedAt on upserts; legacy clients receive remove when a provider child is archived.
+  providerSubagentArchive: "provider_subagent_archive",
   // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain wire capability.
   projectedSubagentTimeline: "projected_subagent_timeline",
   // COMPAT(projectUpdates): added in v0.1.109, remove gate after 2027-01-15.
@@ -77,6 +80,15 @@ export const CLIENT_CAPS = {
   // Older clients validate workspace `status` against a closed enum and drop a workspace carrying
   // "waiting"; the daemon sends them "running", which is what they showed for this state before.
   workspaceWaitingStatus: "workspace_waiting_status",
+  // COMPAT(projectlessWorkspaces): added in v0.22.0, remove after 2027-06-10 once client floor >= v0.22.0.
+  // Older clients require non-null project fields on workspace/archive/agent-directory payloads;
+  // the daemon omits projectless workspaces (and their agents) unless the client advertises this.
+  projectlessWorkspaces: "projectless_workspaces",
+  // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15 once client floor >= v0.22.0.
+  // Clients advertising this handle a blocked archive (archivedAt null plus warnings) and re-send with force.
+  // Clients without it keep the previous behavior: built-in checks are skipped and non-forced disposal refuses
+  // to destroy dirty state (reporting directoryLeftBehind).
+  workspaceArchiveWarnings: "workspace_archive_warnings",
 } as const;
 
 export type ClientCapability = (typeof CLIENT_CAPS)[keyof typeof CLIENT_CAPS];

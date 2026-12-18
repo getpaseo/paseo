@@ -24,6 +24,16 @@ export const NO_RAW_TEXT_INPUT_MESSAGE =
   "FormTextInput (@/components/ui/form-field) for forms and textareas, or SearchField " +
   "(@/components/ui/search-field) for search inputs. See docs/forms.md and docs/design.md §2.";
 
+const SETTINGS_STYLES_SOURCE_RE = /(?:^|\/)styles\/settings(?:\.ts)?$/;
+const RAW_SETTINGS_ROW_PROPS = new Set(["row", "rowContent", "rowTitle", "rowHint"]);
+const SETTINGS_SCREEN_RE = /\/packages\/app\/src\/screens\/(?:settings\/|settings-screen\.tsx$)/;
+const CONTROL_GEOMETRY_SOURCE_RE = /(?:^|\/)components\/ui\/control-geometry(?:\.ts)?$/;
+
+export const NO_RAW_SETTINGS_ROW_MESSAGE =
+  "Raw settings row styles bypass adaptive wrapping and alignment rails. Use SettingsRow, " +
+  "SettingsSwitch, SettingsSelect, SettingsInput, SettingsAction, or SettingsDetailRow from " +
+  "@/components/settings instead.";
+
 const noRawTextInput = {
   create(context) {
     return {
@@ -185,10 +195,120 @@ const noSyncIo = {
   },
 };
 
+function isSettingsStylesBinding(node, sourceCode, seen = new Set()) {
+  if (!node || seen.has(node)) return false;
+  seen.add(node);
+  if (node.type !== "Identifier") return false;
+  const definition = findDefinition(node, sourceCode);
+  if (
+    definition?.type === "ImportBinding" &&
+    definition.node.type === "ImportSpecifier" &&
+    propertyName(definition.node.imported) === "settingsStyles" &&
+    SETTINGS_STYLES_SOURCE_RE.test(definition.parent.source.value)
+  ) {
+    return true;
+  }
+  return (
+    definition?.type === "Variable" &&
+    definition.parent.kind === "const" &&
+    definition.node.id.type === "Identifier" &&
+    isSettingsStylesBinding(definition.node.init, sourceCode, seen)
+  );
+}
+
+function isHandRolledSettingsRowStyle(node) {
+  let hasRowDirection = false;
+  let hasSpaceBetween = false;
+  for (const property of node.properties) {
+    if (property.type !== "Property" || property.computed) continue;
+    const key = propertyName(property.key);
+    if (
+      key === "flexDirection" &&
+      property.value.type === "Literal" &&
+      property.value.value === "row"
+    ) {
+      hasRowDirection = true;
+    } else if (
+      key === "justifyContent" &&
+      property.value.type === "Literal" &&
+      property.value.value === "space-between"
+    ) {
+      hasSpaceBetween = true;
+    }
+  }
+  return hasRowDirection && hasSpaceBetween;
+}
+
+const noRawSettingsRow = {
+  create(context) {
+    const filename = context.filename.replaceAll("\\", "/");
+    const isSettingsStylesFile = filename.endsWith("/packages/app/src/styles/settings.ts");
+    const isSettingsScreen =
+      SETTINGS_SCREEN_RE.test(filename) && !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(filename);
+    return {
+      ImportDeclaration(node) {
+        if (
+          !isSettingsScreen ||
+          node.importKind === "type" ||
+          !CONTROL_GEOMETRY_SOURCE_RE.test(node.source.value)
+        ) {
+          return;
+        }
+        for (const specifier of node.specifiers) {
+          if (
+            specifier.type === "ImportSpecifier" &&
+            specifier.importKind !== "type" &&
+            propertyName(specifier.imported) === "createCardRowGeometry"
+          ) {
+            context.report({ node: specifier, message: NO_RAW_SETTINGS_ROW_MESSAGE });
+          }
+        }
+      },
+      MemberExpression(node) {
+        if (node.computed && node.property.type !== "Literal") return;
+        const name = propertyName(node.property);
+        if (typeof name !== "string" || !RAW_SETTINGS_ROW_PROPS.has(name)) return;
+        if (isSettingsStylesBinding(node.object, context.sourceCode)) {
+          context.report({ node: node.property, message: NO_RAW_SETTINGS_ROW_MESSAGE });
+        }
+      },
+      VariableDeclarator(node) {
+        if (
+          node.id.type !== "ObjectPattern" ||
+          !isSettingsStylesBinding(node.init, context.sourceCode)
+        ) {
+          return;
+        }
+        for (const property of node.id.properties) {
+          if (
+            property.type === "Property" &&
+            RAW_SETTINGS_ROW_PROPS.has(propertyName(property.key))
+          ) {
+            context.report({ node: property, message: NO_RAW_SETTINGS_ROW_MESSAGE });
+          }
+        }
+      },
+      ObjectExpression(node) {
+        if (isSettingsScreen && isHandRolledSettingsRowStyle(node)) {
+          context.report({ node, message: NO_RAW_SETTINGS_ROW_MESSAGE });
+        }
+      },
+      Property(node) {
+        if (!isSettingsStylesFile || node.computed) return;
+        const name = propertyName(node.key);
+        if (typeof name === "string" && RAW_SETTINGS_ROW_PROPS.has(name)) {
+          context.report({ node: node.key, message: NO_RAW_SETTINGS_ROW_MESSAGE });
+        }
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "paseo" },
   rules: {
     "no-raw-pressable": noRawPressable,
+    "no-raw-settings-row": noRawSettingsRow,
     "no-raw-text-input": noRawTextInput,
     "no-sync-io": noSyncIo,
   },

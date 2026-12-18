@@ -6,6 +6,7 @@ import {
 } from "@/screens/workspace/post-unarchive-reveal-holds";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
 import type { ViewedTimelineStatus } from "@/timeline/viewed-timeline-sync";
 
@@ -161,9 +162,7 @@ export function resolvePostUnarchiveDisplayedRouteState(input: {
  * timelines catch up, so the UI cuts in one frame from `Unarchiving...` to the settled workspace.
  */
 export function usePostUnarchiveWorkspaceRouteState(input: {
-  serverId: string;
-  workspaceId: string;
-  persistenceKey: string | null;
+  workspace: WorkspaceRef;
   hasActiveWorkspace: boolean;
   hasHydratedWorkspaceLayoutStore: boolean;
   hasHydratedAgents: boolean;
@@ -182,9 +181,7 @@ export function usePostUnarchiveWorkspaceRouteState(input: {
   effectivePaneFocusSuspended: boolean;
 } {
   const {
-    serverId,
-    workspaceId,
-    persistenceKey,
+    workspace,
     hasActiveWorkspace,
     hasHydratedWorkspaceLayoutStore,
     hasHydratedAgents,
@@ -197,13 +194,17 @@ export function usePostUnarchiveWorkspaceRouteState(input: {
     paneFocusSuspended,
   } = input;
 
-  const scopeKey = `${serverId}:${workspaceId}`;
+  const { serverId, key: workspaceKey } = workspace;
   const [handoff, setHandoff] = useState<PostUnarchiveHandoffState | null>(null);
   const [mountedHandoff, setMountedHandoff] = useState<PostUnarchiveHandoffState | null>(null);
   const [revealHolds] = useState(createPostUnarchiveRevealHolds);
   const isRevealHeld = usePostUnarchiveRevealHeld(revealHolds);
 
-  const reconciledHandoff = nextPostUnarchiveHandoff({ current: handoff, scopeKey, routeState });
+  const reconciledHandoff = nextPostUnarchiveHandoff({
+    current: handoff,
+    scopeKey: workspaceKey,
+    routeState,
+  });
   if (reconciledHandoff !== handoff) {
     setHandoff(reconciledHandoff);
   }
@@ -211,8 +212,8 @@ export function usePostUnarchiveWorkspaceRouteState(input: {
     setMountedHandoff(null);
   }
 
-  const workspaceSheets = useWorkspaceLayoutStore((state) =>
-    persistenceKey ? (state.sheetsByWorkspace[persistenceKey] ?? EMPTY_SHEETS) : EMPTY_SHEETS,
+  const workspaceSheets = useWorkspaceLayoutStore(
+    (state) => state.sheetsByWorkspace[workspaceKey] ?? EMPTY_SHEETS,
   );
   const openAgentIds = new Set<string>();
   for (const tab of uiTabs) {
@@ -273,7 +274,7 @@ export function usePostUnarchiveWorkspaceRouteState(input: {
     isHandoffReadyToRelease,
   } = resolvePostUnarchiveDisplayedRouteState({
     handoff: reconciledHandoff,
-    scopeKey,
+    scopeKey: workspaceKey,
     hasActiveWorkspace,
     hasHydratedWorkspaceLayoutStore,
     hasHydratedAgents,
