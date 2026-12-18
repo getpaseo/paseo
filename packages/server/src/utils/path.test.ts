@@ -211,10 +211,14 @@ describe("async path variant resolver", () => {
       },
     });
 
+    const results = await Promise.all([
+      resolver.matches("/alias/root", "/real/root"),
+      resolver.matches("/alias/root", "/missing/one"),
+      resolver.isInsideRoot("/alias/root", "/real/root/sub"),
+      resolver.isInsideRoot("/missing/two", "/real/root/sub"),
+    ]);
+    expect(results).toEqual([true, false, true, false]);
     await expect(resolver.matches("/alias/root", "/real/root")).resolves.toBe(true);
-    await expect(resolver.matches("/alias/root", "/missing/one")).resolves.toBe(false);
-    await expect(resolver.isInsideRoot("/alias/root", "/real/root/sub")).resolves.toBe(true);
-    await expect(resolver.isInsideRoot("/missing/two", "/real/root/sub")).resolves.toBe(false);
 
     expect(calls.get("/alias/root")).toBe(1);
     expect(calls.get("/real/root")).toBe(1);
