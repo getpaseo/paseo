@@ -261,4 +261,81 @@ describe("network-tunnel binary codec", () => {
       }
     }
   });
+
+  it("round-trips high-bit uint32 streamId/window/credit and uint16 flags without sign corruption", () => {
+    const highFrames: NetworkTunnelFrame[] = [
+      {
+        type: "opened",
+        streamId: 0xffffffff,
+        initialWindowBytes: 0x80000001,
+        flags: 0xffff,
+      },
+      {
+        type: "window_update",
+        streamId: 0x80000000,
+        creditBytes: 0xffffffff,
+        flags: 0x8001,
+      },
+      {
+        type: "data",
+        streamId: 0xdeadbeef,
+        data: new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
+        flags: 0x1234,
+      },
+      {
+        type: "close",
+        streamId: 0xabcdef01,
+        reason: NetworkTunnelCloseReason.Reset,
+        message: "",
+        flags: 0xabcd,
+      },
+    ];
+
+    for (const frame of highFrames) {
+      const encoded = encodeNetworkTunnelFrame(frame);
+      const decoded = decodeNetworkTunnelFrame(encoded);
+      if (frame.type === "close" && frame.message === "") {
+        expect(decoded).toEqual({
+          type: "close",
+          streamId: frame.streamId,
+          reason: frame.reason,
+          flags: frame.flags,
+        });
+      } else {
+        expect(decoded).toEqual(frame);
+      }
+    }
+  });
+
+  it("reports exact error codes for malformed headers and invalid integer bounds", () => {
+    const assertCode = (fn: () => unknown, code: string) => {
+      try {
+        fn();
+        expect.unreachable(`Expected NetworkTunnelCodecError(${code})`);
+      } catch (error) {
+        expect(error).toBeInstanceOf(NetworkTunnelCodecError);
+        expect((error as NetworkTunnelCodecError).code).toBe(code);
+      }
+    };
+
+    assertCode(() => decodeNetworkTunnelFrame(new Uint8Array(15)), "truncated_header");
+    assertCode(() => encodeNetworkTunnelFrame({ type: "ping", flags: -1 }), "invalid_flags");
+    assertCode(() => encodeNetworkTunnelFrame({ type: "ping", flags: 0x10000 }), "invalid_flags");
+    assertCode(
+      () => encodeNetworkTunnelFrame({ type: "half_close", streamId: -1 }),
+      "invalid_stream_id",
+    );
+    assertCode(
+      () => encodeNetworkTunnelFrame({ type: "half_close", streamId: 0x1_0000_0000 }),
+      "invalid_stream_id",
+    );
+    assertCode(
+      () => encodeNetworkTunnelFrame({ type: "opened", streamId: 1, initialWindowBytes: 1.5 }),
+      "invalid_payload",
+    );
+
+    const reservedNonZero = encodeNetworkTunnelFrame({ type: "ping" });
+    reservedNonZero[15] = 1;
+    assertCode(() => decodeNetworkTunnelFrame(reservedNonZero), "invalid_reserved");
+  });
 });

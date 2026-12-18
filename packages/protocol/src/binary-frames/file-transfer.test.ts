@@ -162,4 +162,55 @@ describe("file transfer binary frames", () => {
     ]);
     expect(decodeFileTransferFrame(encoded)).toBeNull();
   });
+
+  it("encodes big-endian u16 metadata length >= 256 bytes and decodes non-zero byteOffset views", () => {
+    const metadata = {
+      mime: "application/octet-stream",
+      size: 1024,
+      encoding: "binary" as const,
+      modifiedAt: "2026-05-02T00:00:00.000Z",
+      fileName: "f".repeat(300),
+    };
+    const encoded = encodeFileTransferFrame({
+      opcode: FileTransferOpcode.FileBegin,
+      requestId: "req-wide",
+      metadata,
+    });
+    const reqLen = encoded[1]!;
+    const metaBytes = encoder.encode(JSON.stringify(metadata));
+    expect(metaBytes.byteLength).toBeGreaterThan(256);
+    expect(encoded[2 + reqLen]).toBe((metaBytes.byteLength >>> 8) & 0xff);
+    expect(encoded[3 + reqLen]).toBe(metaBytes.byteLength & 0xff);
+
+    const padded = new Uint8Array(encoded.byteLength + 9);
+    padded.set(encoded, 4);
+    const decoded = decodeFileTransferFrame(padded.subarray(4, 4 + encoded.byteLength));
+    expect(decoded).toEqual({
+      opcode: FileTransferOpcode.FileBegin,
+      requestId: "req-wide",
+      metadata,
+      payload: new Uint8Array(0),
+    });
+  });
+
+  it("validates empty and multi-byte UTF-8 requestId length limits", () => {
+    expect(() =>
+      encodeFileTransferFrame({ opcode: FileTransferOpcode.FileEnd, requestId: "" }),
+    ).toThrow(new RangeError("File transfer requestId is required"));
+    // 86 * 3 = 258 UTF-8 bytes > 255
+    expect(() =>
+      encodeFileTransferFrame({ opcode: FileTransferOpcode.FileEnd, requestId: "界".repeat(86) }),
+    ).toThrow(new RangeError("File transfer requestId is too long"));
+    // 85 * 3 = 255 UTF-8 bytes === 255 (valid)
+    const maxUtf8Id = "界".repeat(85);
+    const encoded = encodeFileTransferFrame({
+      opcode: FileTransferOpcode.FileEnd,
+      requestId: maxUtf8Id,
+    });
+    expect(decodeFileTransferFrame(encoded)).toEqual({
+      opcode: FileTransferOpcode.FileEnd,
+      requestId: maxUtf8Id,
+      payload: new Uint8Array(0),
+    });
+  });
 });

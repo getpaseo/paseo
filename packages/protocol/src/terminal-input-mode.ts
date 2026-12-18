@@ -17,40 +17,115 @@ export const DEFAULT_TERMINAL_INPUT_MODE_STATE: TerminalInputModeState = {
   bracketedPaste: false,
 };
 
-const ESC = String.fromCharCode(0x1b);
+const CSI_PREFIX = "\x1b[";
 const APPLICATION_CURSOR_KEYS_MODE = 1;
 const WIN32_INPUT_MODE = 9001;
 const BRACKETED_PASTE_MODE = 2004;
-const CSI_INPUT_MODE_SEQUENCE = new RegExp(
-  `${ESC}\\[(?:([<>=?]?)([0-9;]*)u|\\?([0-9;]*)([hl]))`,
-  "g",
-);
-const INCOMPLETE_CSI_INPUT_MODE_SEQUENCE = new RegExp(`${ESC}\\[[<>=?]?[0-9;]*$`);
 
-function parseFirstParam(params: string): number | null {
-  const first = params.split(";")[0];
-  if (!first || !/^\d+$/.test(first)) {
-    return null;
+const CHAR_ESC = 0x1b;
+const CHAR_LBRACKET = 0x5b; // '['
+const CHAR_0 = 48; // '0'
+const CHAR_9 = 57; // '9'
+const CHAR_SEMICOLON = 59; // ';'
+const CHAR_LT = 60; // '<'
+const CHAR_EQ = 61; // '='
+const CHAR_GT = 62; // '>'
+const CHAR_QUESTION = 63; // '?'
+const CHAR_H = 104; // 'h'
+const CHAR_L = 108; // 'l'
+const CHAR_U = 117; // 'u'
+
+function parseFirstParam(text: string, start: number, end: number): number {
+  let i = start;
+  let value = 0;
+  while (i < end) {
+    const code = text.charCodeAt(i);
+    if (code === CHAR_SEMICOLON) {
+      break;
+    }
+    value = value * 10 + (code - CHAR_0);
+    i += 1;
   }
-  return Number(first);
+  return i === start ? -1 : value;
 }
 
-function parseSecondParam(params: string): number | null {
-  const second = params.split(";")[1];
-  if (!second || !/^\d+$/.test(second)) {
-    return null;
+function parseSecondParam(text: string, start: number, end: number): number {
+  let i = start;
+  while (i < end && text.charCodeAt(i) !== CHAR_SEMICOLON) {
+    i += 1;
   }
-  return Number(second);
+  if (i >= end) {
+    return -1;
+  }
+  i += 1;
+  const paramStart = i;
+  let value = 0;
+  while (i < end) {
+    const code = text.charCodeAt(i);
+    if (code === CHAR_SEMICOLON) {
+      break;
+    }
+    value = value * 10 + (code - CHAR_0);
+    i += 1;
+  }
+  return i === paramStart ? -1 : value;
 }
 
-function parsePrivateModeParams(params: string): Set<number> {
-  const modes = new Set<number>();
-  for (const param of params.split(";")) {
-    if (/^\d+$/.test(param)) {
-      modes.add(Number(param));
+function endsWithCsiPrefix(text: string): boolean {
+  const len = text.length;
+  return (
+    len >= 2 && text.charCodeAt(len - 2) === CHAR_ESC && text.charCodeAt(len - 1) === CHAR_LBRACKET
+  );
+}
+
+function indexOfCsiWithPrefix(text: string, prefixChar: string, fromIndex: number): number {
+  let pos = fromIndex + 2;
+  for (;;) {
+    const idx = text.indexOf(prefixChar, pos);
+    if (idx === -1) {
+      return -1;
+    }
+    if (text.charCodeAt(idx - 1) === CHAR_LBRACKET && text.charCodeAt(idx - 2) === CHAR_ESC) {
+      return idx - 2;
+    }
+    pos = idx + 1;
+  }
+}
+
+function scanParamEnd(text: string, start: number, len: number): number {
+  let i = start;
+  while (i < len) {
+    const code = text.charCodeAt(i);
+    if ((code >= CHAR_0 && code <= CHAR_9) || code === CHAR_SEMICOLON) {
+      i += 1;
+    } else {
+      break;
     }
   }
-  return modes;
+  return i;
+}
+
+function findNextPrefix(
+  len: number,
+  nextQ: number,
+  nextGt: number,
+  nextEq: number,
+  nextLt: number,
+): number {
+  let min = len;
+  if (nextQ !== -1 && nextQ < min) {
+    min = nextQ;
+  }
+  if (nextGt !== -1 && nextGt < min) {
+    min = nextGt;
+  }
+  if (nextEq !== -1 && nextEq < min) {
+    min = nextEq;
+  }
+  if (nextLt !== -1 && nextLt < min) {
+    min = nextLt;
+  }
+  return min;
 }
 
 export function terminalInputModeSupportsModifiedEnter(state: TerminalInputModeState): boolean {
@@ -82,41 +157,94 @@ export class TerminalInputModeTracker {
       return { changed: false, responses: [] };
     }
 
-    const text = `${this.pending}${data}`;
-    this.pending = "";
+    let text: string;
+    if (this.pending.length === 0) {
+      text = data;
+    } else {
+      text = `${this.pending}${data}`;
+      this.pending = "";
+    }
+
+    const firstCsi = text.indexOf(CSI_PREFIX);
+    if (firstCsi === -1) {
+      return { changed: false, responses: [] };
+    }
+
+    return this.scanInputModeSequences(text, firstCsi);
+  }
+
+  private scanInputModeSequences(text: string, firstCsi: number): TerminalInputModeFeedResult {
+    // Only CSI sequences with prefix '?', '>', '=', or '<' can change input mode
+    // or emit responses. Searching for the 1-byte prefix characters lets V8 use
+    // SIMD memchr without stopping at every '\x1b[' in dense SGR output.
+    let nextQ = indexOfCsiWithPrefix(text, "?", firstCsi);
+    let nextGt = indexOfCsiWithPrefix(text, ">", firstCsi);
+    let nextEq = indexOfCsiWithPrefix(text, "=", firstCsi);
+    let nextLt = indexOfCsiWithPrefix(text, "<", firstCsi);
+
+    const len = text.length;
+    if (nextQ === -1 && nextGt === -1 && nextEq === -1 && nextLt === -1) {
+      if (endsWithCsiPrefix(text)) {
+        this.pending = CSI_PREFIX;
+      }
+      return { changed: false, responses: [] };
+    }
 
     let changed = false;
     const responses: string[] = [];
-    let consumedUntil = 0;
 
-    CSI_INPUT_MODE_SEQUENCE.lastIndex = 0;
     for (;;) {
-      const match = CSI_INPUT_MODE_SEQUENCE.exec(text);
-      if (!match) {
+      const csiStart = findNextPrefix(len, nextQ, nextGt, nextEq, nextLt);
+      if (csiStart === len) {
         break;
       }
-      consumedUntil = CSI_INPUT_MODE_SEQUENCE.lastIndex;
 
-      if (match[4]) {
-        changed = this.applyPrivateModeSequence(match[3] ?? "", match[4]) || changed;
-        continue;
+      const prefixCode = text.charCodeAt(csiStart + 2);
+      const paramStart = csiStart + 3;
+      const paramEnd = scanParamEnd(text, paramStart, len);
+
+      if (paramEnd === len) {
+        this.pending = text.slice(csiStart);
+        return { changed, responses };
       }
 
-      const result = this.applyKittyKeyboardSequence(match[1] ?? "", match[2] ?? "");
-      changed = changed || result.changed;
-      responses.push(...result.responses);
+      if (this.applySequenceAt(prefixCode, text, paramStart, paramEnd, responses)) {
+        changed = true;
+      }
+
+      if (prefixCode === CHAR_QUESTION) {
+        nextQ = indexOfCsiWithPrefix(text, "?", paramEnd);
+      } else if (prefixCode === CHAR_GT) {
+        nextGt = indexOfCsiWithPrefix(text, ">", paramEnd);
+      } else if (prefixCode === CHAR_EQ) {
+        nextEq = indexOfCsiWithPrefix(text, "=", paramEnd);
+      } else {
+        nextLt = indexOfCsiWithPrefix(text, "<", paramEnd);
+      }
     }
 
-    const tail = text.slice(consumedUntil);
-    const pendingStart = tail.lastIndexOf(`${ESC}[`);
-    if (pendingStart >= 0) {
-      const pending = tail.slice(pendingStart);
-      if (INCOMPLETE_CSI_INPUT_MODE_SEQUENCE.test(pending)) {
-        this.pending = pending;
-      }
+    if (endsWithCsiPrefix(text)) {
+      this.pending = CSI_PREFIX;
     }
 
     return { changed, responses };
+  }
+
+  private applySequenceAt(
+    prefixCode: number,
+    text: string,
+    paramStart: number,
+    paramEnd: number,
+    responses: string[],
+  ): boolean {
+    const finalCode = text.charCodeAt(paramEnd);
+    if (finalCode === CHAR_U) {
+      return this.applyKittyKeyboardSequence(prefixCode, text, paramStart, paramEnd, responses);
+    }
+    if (prefixCode === CHAR_QUESTION && (finalCode === CHAR_H || finalCode === CHAR_L)) {
+      return this.applyPrivateModeSequence(text, paramStart, paramEnd, finalCode === CHAR_H);
+    }
+    return false;
   }
 
   reset(): void {
@@ -142,7 +270,7 @@ export class TerminalInputModeTracker {
   }
 
   supportsModifiedEnter(): boolean {
-    return terminalInputModeSupportsModifiedEnter(this.getState());
+    return this.kittyKeyboardFlags > 0 || this.win32InputMode;
   }
 
   getPreamble(): string {
@@ -163,64 +291,98 @@ export class TerminalInputModeTracker {
   }
 
   private applyKittyKeyboardSequence(
-    prefix: string,
-    params: string,
-  ): { changed: boolean; responses: string[] } {
+    prefixCode: number,
+    text: string,
+    paramStart: number,
+    paramEnd: number,
+    responses: string[],
+  ): boolean {
     const previousFlags = this.kittyKeyboardFlags;
 
-    switch (prefix) {
-      case ">": {
-        this.kittyKeyboardStack.push(this.kittyKeyboardFlags);
-        this.kittyKeyboardFlags = parseFirstParam(params) ?? 1;
+    switch (prefixCode) {
+      case CHAR_GT: {
+        this.kittyKeyboardStack.push(previousFlags);
+        const first = parseFirstParam(text, paramStart, paramEnd);
+        this.kittyKeyboardFlags = first >= 0 ? first : 1;
         break;
       }
-      case "=": {
-        const mode = parseSecondParam(params) ?? 1;
-        this.kittyKeyboardFlags = mode === 0 ? 0 : (parseFirstParam(params) ?? 0);
-        break;
-      }
-      case "<": {
-        const count = Math.max(1, parseFirstParam(params) ?? 1);
-        for (let index = 0; index < count; index += 1) {
-          this.kittyKeyboardFlags = this.kittyKeyboardStack.pop() ?? 0;
+      case CHAR_EQ: {
+        const mode = parseSecondParam(text, paramStart, paramEnd);
+        if (mode === 0) {
+          this.kittyKeyboardFlags = 0;
+        } else {
+          const first = parseFirstParam(text, paramStart, paramEnd);
+          this.kittyKeyboardFlags = first >= 0 ? first : 0;
         }
         break;
       }
-      case "?":
-        return {
-          changed: false,
-          responses: [`\x1b[?${this.kittyKeyboardFlags}u`],
-        };
+      case CHAR_LT: {
+        const first = parseFirstParam(text, paramStart, paramEnd);
+        const count = first > 1 ? first : 1;
+        if (count > this.kittyKeyboardStack.length) {
+          this.kittyKeyboardStack.length = 0;
+          this.kittyKeyboardFlags = 0;
+        } else {
+          const newLen = this.kittyKeyboardStack.length - count;
+          this.kittyKeyboardFlags = this.kittyKeyboardStack[newLen] ?? 0;
+          this.kittyKeyboardStack.length = newLen;
+        }
+        break;
+      }
+      case CHAR_QUESTION:
+        responses.push(`\x1b[?${this.kittyKeyboardFlags}u`);
+        return false;
       default:
-        return { changed: false, responses: [] };
+        return false;
     }
 
-    return {
-      changed: this.kittyKeyboardFlags !== previousFlags,
-      responses: [],
-    };
+    return this.kittyKeyboardFlags !== previousFlags;
   }
 
-  private applyPrivateModeSequence(params: string, final: string): boolean {
-    const modes = parsePrivateModeParams(params);
+  private applyPrivateModeSequence(
+    text: string,
+    paramStart: number,
+    paramEnd: number,
+    enable: boolean,
+  ): boolean {
     let changed = false;
+    let i = paramStart;
 
-    if (modes.has(WIN32_INPUT_MODE)) {
-      const previous = this.win32InputMode;
-      this.win32InputMode = final === "h";
-      changed = this.win32InputMode !== previous || changed;
-    }
+    while (i < paramEnd) {
+      let code = text.charCodeAt(i);
+      if (code === CHAR_SEMICOLON) {
+        i += 1;
+        continue;
+      }
 
-    if (modes.has(APPLICATION_CURSOR_KEYS_MODE)) {
-      const previous = this.applicationCursorKeys;
-      this.applicationCursorKeys = final === "h";
-      changed = this.applicationCursorKeys !== previous || changed;
-    }
+      let mode = code - CHAR_0;
+      i += 1;
+      while (i < paramEnd) {
+        code = text.charCodeAt(i);
+        if (code === CHAR_SEMICOLON) {
+          i += 1;
+          break;
+        }
+        mode = mode * 10 + (code - CHAR_0);
+        i += 1;
+      }
 
-    if (modes.has(BRACKETED_PASTE_MODE)) {
-      const previous = this.bracketedPaste;
-      this.bracketedPaste = final === "h";
-      changed = this.bracketedPaste !== previous || changed;
+      if (mode === WIN32_INPUT_MODE) {
+        if (this.win32InputMode !== enable) {
+          this.win32InputMode = enable;
+          changed = true;
+        }
+      } else if (mode === APPLICATION_CURSOR_KEYS_MODE) {
+        if (this.applicationCursorKeys !== enable) {
+          this.applicationCursorKeys = enable;
+          changed = true;
+        }
+      } else if (mode === BRACKETED_PASTE_MODE) {
+        if (this.bracketedPaste !== enable) {
+          this.bracketedPaste = enable;
+          changed = true;
+        }
+      }
     }
 
     return changed;
