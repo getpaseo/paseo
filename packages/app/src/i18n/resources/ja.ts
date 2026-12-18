@@ -3447,7 +3447,16 @@ export const ja: TranslationResources = {
           accessibilityLabel: "アイコン、{{value}}",
           auto: "自動",
           autoDetected: "自動 ({{icon}})",
+          groups: {
+            mac: "Mac",
+            general: "一般",
+          },
           options: {
+            macbook: "MacBook",
+            imac: "iMac",
+            "mac-mini": "Mac mini",
+            "mac-studio": "Mac Studio",
+            "mac-pro": "Mac Pro",
             server: "サーバー",
             laptop: "ノート PC",
             desktop: "デスクトップ",

@@ -3574,7 +3574,16 @@ export const en = {
           accessibilityLabel: "Icon, {{value}}",
           auto: "Auto",
           autoDetected: "Auto ({{icon}})",
+          groups: {
+            mac: "Mac",
+            general: "General",
+          },
           options: {
+            macbook: "MacBook",
+            imac: "iMac",
+            "mac-mini": "Mac mini",
+            "mac-studio": "Mac Studio",
+            "mac-pro": "Mac Pro",
             server: "Server",
             laptop: "Laptop",
             desktop: "Desktop",

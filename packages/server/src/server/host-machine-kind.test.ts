@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   classifyLinuxMachine,
   classifyMacModel,
+  classifyMacModelKind,
+  detectHostMachine,
   detectHostMachineKind,
   parseMacIoregProductName,
   type LinuxMachineProbeInput,
@@ -42,6 +44,24 @@ describe("classifyMacModel", () => {
       "product-name" = <"MacBook Pro">
     `;
     expect(classifyMacModel(parseMacIoregProductName(ioreg))).toBe("laptop");
+    expect(classifyMacModelKind(parseMacIoregProductName(ioreg))).toBe("macbook");
+  });
+
+  it.each([
+    ["MacBookPro18,3", "macbook"],
+    ["MacBookAir10,1", "macbook"],
+    ["Macmini9,1", "mac-mini"],
+    ["Mac mini (2024)", "mac-mini"],
+    ["iMac21,1", "imac"],
+    ["MacStudio1,1", "mac-studio"],
+    ["Mac Studio", "mac-studio"],
+    ["MacPro7,1", "mac-pro"],
+    ["Mac Pro", "mac-pro"],
+    ["Mac15,6", null],
+    ["", null],
+    [null, null],
+  ] as const)("maps %s to specific model kind %s", (model, expected) => {
+    expect(classifyMacModelKind(model)).toBe(expected);
   });
 });
 
@@ -130,6 +150,27 @@ describe("Apple Silicon host icon (issue #10997)", () => {
     expect(await detectHostMachineKind({ platform: "darwin", runMacProbe: probe.run })).toBe(
       "laptop",
     );
+    expect(await detectHostMachine({ platform: "darwin", runMacProbe: probe.run })).toEqual({
+      kind: "laptop",
+      modelKind: "macbook",
+    });
+  });
+
+  it("distinguishes Mac Studio and Mac Pro model kinds while preserving workstation fallback", async () => {
+    const studioProbe = macProbe(
+      new Map([[expertCommand, `"model" = <"Mac14,13">\n"product-name" = <"Mac Studio">`]]),
+    );
+    const proProbe = macProbe(
+      new Map([[expertCommand, `"model" = <"Mac14,8">\n"product-name" = <"Mac Pro">`]]),
+    );
+    expect(await detectHostMachine({ platform: "darwin", runMacProbe: studioProbe.run })).toEqual({
+      kind: "workstation",
+      modelKind: "mac-studio",
+    });
+    expect(await detectHostMachine({ platform: "darwin", runMacProbe: proProbe.run })).toEqual({
+      kind: "workstation",
+      modelKind: "mac-pro",
+    });
   });
 
   it("stops probing when the expert node identifies the Mac", async () => {

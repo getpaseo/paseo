@@ -3467,7 +3467,16 @@ export const ptBR: TranslationResources = {
           accessibilityLabel: "Ícone, {{value}}",
           auto: "Automático",
           autoDetected: "Automático ({{icon}})",
+          groups: {
+            mac: "Mac",
+            general: "Geral",
+          },
           options: {
+            macbook: "MacBook",
+            imac: "iMac",
+            "mac-mini": "Mac mini",
+            "mac-studio": "Mac Studio",
+            "mac-pro": "Mac Pro",
             server: "Servidor",
             laptop: "Notebook",
             desktop: "Desktop",

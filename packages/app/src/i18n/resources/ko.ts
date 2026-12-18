@@ -3494,7 +3494,16 @@ export const ko: TranslationResources = {
           accessibilityLabel: "아이콘, {{value}}",
           auto: "자동",
           autoDetected: "자동 ({{icon}})",
+          groups: {
+            mac: "Mac",
+            general: "일반",
+          },
           options: {
+            macbook: "MacBook",
+            imac: "iMac",
+            "mac-mini": "Mac mini",
+            "mac-studio": "Mac Studio",
+            "mac-pro": "Mac Pro",
             server: "서버",
             laptop: "노트북",
             desktop: "데스크톱",

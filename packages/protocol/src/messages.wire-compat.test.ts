@@ -339,11 +339,23 @@ describe("wire schema compatibility", () => {
       hostname: "mbp.local",
       version: "0.9.5",
       machineKind: "laptop",
+      machineModelKind: "macbook",
     };
 
     expect(ServerInfoStatusPayloadSchema.parse(withKind).machineKind).toBe("laptop");
+    expect(ServerInfoStatusPayloadSchema.parse(withKind).machineModelKind).toBe("macbook");
     expect(
-      ServerInfoStatusPayloadSchema.parse({ ...withKind, machineKind: null }).machineKind,
+      ServerInfoStatusPayloadSchema.parse({
+        ...withKind,
+        machineKind: null,
+        machineModelKind: null,
+      }).machineKind,
+    ).toBeNull();
+    expect(
+      ServerInfoStatusPayloadSchema.parse({
+        ...withKind,
+        machineModelKind: null,
+      }).machineModelKind,
     ).toBeNull();
     expect(
       ServerInfoStatusPayloadSchema.parse({
@@ -351,7 +363,14 @@ describe("wire schema compatibility", () => {
         serverId: "older-server",
       }).machineKind,
     ).toBeUndefined();
+    expect(
+      ServerInfoStatusPayloadSchema.parse({
+        status: "server_info",
+        serverId: "older-server",
+      }).machineModelKind,
+    ).toBeUndefined();
     expect(legacyServerInfo.parse(withKind)).not.toHaveProperty("machineKind");
+    expect(legacyServerInfo.parse(withKind)).not.toHaveProperty("machineModelKind");
   });
 
   test("assistant timeline message ids are optional on the wire", () => {

@@ -11,7 +11,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { HostStatusDot } from "@/components/host-status-dot";
 import { isWeb } from "@/constants/platform";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
-import { resolveHostIcon } from "@/hosts/appearance";
+import { resolveHostIcon, selectDetectedMachineIcon } from "@/hosts/appearance";
 import { HostConnectionLine, HostIconGlyph, HostLatencyLabel } from "@/hosts/host-icon";
 import { OverlayLayerProvider, useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
@@ -112,8 +112,8 @@ function HostChooserRow({
   active: boolean;
   onChooseHost: (serverId: string) => void;
 }) {
-  const detectedMachineKind = useSessionStore(
-    (state) => state.sessions[host.serverId]?.serverInfo?.machineKind ?? null,
+  const detectedMachineKind = useSessionStore((state) =>
+    selectDetectedMachineIcon(state.sessions[host.serverId]?.serverInfo),
   );
   const resolvedIcon = resolveHostIcon({ appearance: host.appearance, detectedMachineKind });
   const [hovered, setHovered] = useState(false);

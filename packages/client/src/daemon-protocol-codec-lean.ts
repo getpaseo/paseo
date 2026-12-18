@@ -92,6 +92,10 @@ function validateOutbound(input: unknown): OutboundValidationResult {
   return { success: false, error: { message: `Unknown envelope type: ${input.type}` } };
 }
 
+function isOptionalNullableString(value: unknown): boolean {
+  return value === undefined || value === null || typeof value === "string";
+}
+
 function parseServerInfo(payload: unknown): ServerInfoStatusPayload | null {
   if (!isRecord(payload) || payload.status !== "server_info") return null;
   if (typeof payload.serverId !== "string") return null;
@@ -104,9 +108,8 @@ function parseServerInfo(payload: unknown): ServerInfoStatusPayload | null {
     return null;
   }
   if (
-    payload.machineKind !== undefined &&
-    payload.machineKind !== null &&
-    typeof payload.machineKind !== "string"
+    !isOptionalNullableString(payload.machineKind) ||
+    !isOptionalNullableString(payload.machineModelKind)
   ) {
     return null;
   }
