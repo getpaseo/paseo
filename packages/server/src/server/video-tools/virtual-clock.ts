@@ -148,7 +148,9 @@ export function createVirtualClockScript(options: VirtualClockOptions): string {
       });
     }
     await document.fonts.ready;
-    await Promise.all(document.images.map((image) => image.decode().catch(() => undefined)));
+    await Promise.all(
+      Array.from(document.images).map((image) => image.decode().catch(() => undefined)),
+    );
   }
 
   async function seek(targetMs) {

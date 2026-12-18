@@ -45,7 +45,7 @@ interface VirtualClockHarness {
  * Runs the generated init script with `globalThis` bound to a sandbox object, so the page's
  * timer, Date, performance, and Math overrides never leak into the test process.
  */
-function createHarness(): VirtualClockHarness {
+function createHarness(images?: ArrayLike<{ decode(): Promise<void> }>): VirtualClockHarness {
   const sandbox = {} as SandboxWindow;
   sandbox.setTimeout = globalThis.setTimeout;
   sandbox.setInterval = globalThis.setInterval;
@@ -70,7 +70,8 @@ function createHarness(): VirtualClockHarness {
   const documentStub = {
     readyState: "complete",
     fonts: { ready: Promise.resolve() },
-    images: [] as unknown[],
+    // Match real DOM HTMLCollection (array-like without .map) to catch NodeList/HTMLCollection regressions.
+    images: images ?? ({ length: 0 } as ArrayLike<{ decode(): Promise<void> }>),
     getAnimations: () => [],
     addEventListener: () => undefined,
   };
@@ -224,5 +225,21 @@ describe("createVirtualClockScript", () => {
     harness.window.__PASEO_TIMELINE__ = { seek: (targetMs: number) => calls.push(targetMs) };
     await harness.window.__PASEO_VIDEO__.seek(500);
     expect(calls).toEqual([500]);
+  });
+
+  test("decodes array-like document.images collections without calling .map directly", async () => {
+    let decoded = false;
+    const htmlCollectionLike = {
+      0: {
+        decode: () => {
+          decoded = true;
+          return Promise.resolve();
+        },
+      },
+      length: 1,
+    };
+    const harness = createHarness(htmlCollectionLike);
+    await harness.window.__PASEO_VIDEO__.seek(100);
+    expect(decoded).toBe(true);
   });
 });
