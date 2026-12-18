@@ -268,6 +268,28 @@ describe("file explorer", () => {
     },
   );
 
+  test("workspace suggestions find a tracked file 12 directories deep by name and by path", async () => {
+    const fixture = await createGitFixture();
+    const cwd = fixture.dir;
+    const segments = Array.from({ length: 12 }, (_, index) => `level-${index + 1}`);
+    const relativePath = [...segments, "deep-mention-target.ts"].join("/");
+    mkdirSync(path.join(cwd, ...segments), { recursive: true });
+    writeFileSync(path.join(cwd, relativePath), "export {};\n");
+    await fixture.git(["add", "."]);
+
+    for (const query of ["deep-mention-target.ts", relativePath]) {
+      const response = await ctx.client.getDirectorySuggestions({
+        cwd,
+        query,
+        limit: 20,
+        includeFiles: true,
+        includeDirectories: true,
+      });
+      expect(response.error).toBeNull();
+      expect(response.entries).toContainEqual({ path: relativePath, kind: "file" });
+    }
+  });
+
   test.each(["..", "..."])("supports file operations on names starting with %s", async (prefix) => {
     const cwd = tmpCwd();
     const fileName = `${prefix}notes.txt`;
