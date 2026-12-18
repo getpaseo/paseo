@@ -14624,11 +14624,19 @@ test("provider subagent activity preserves parent registration order", async () 
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-provider-activity-order-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const client = new SessionRecordingAgentClient();
+  class ActivityBackend extends DeferredTimelineBackend {
+    readonly scans: string[] = [];
+    override children(id: string) {
+      this.scans.push(id);
+      return super.children(id);
+    }
+  }
+  const backend = new ActivityBackend();
   const manager = new AgentManager({
     clients: { codex: client },
     registry: storage,
     logger,
-    timeline: new AgentTimeline(new DeferredTimelineBackend()),
+    timeline: new AgentTimeline(backend),
   });
 
   try {
@@ -14638,18 +14646,29 @@ test("provider subagent activity preserves parent registration order", async () 
     const second = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
-    for (const index of [1, 0]) {
+    await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    let childNumber = 0;
+    for (const index of [1, 0, 0]) {
       client.sessions[index]!.pushEvent({
         type: "provider_subagent",
         provider: "codex",
-        event: { type: "upsert", id: `child-${index}`, title: "Child", status: "running" },
+        event: {
+          type: "upsert",
+          id: `child-${index}-${childNumber++}`,
+          title: "Child",
+          status: "running",
+        },
       });
       await manager.flush();
     }
 
+    backend.scans.length = 0;
     expect(
       (await manager.listProviderSubagentActivity()).map((child) => child.parentAgentId),
-    ).toEqual([first.id, second.id]);
+    ).toEqual([first.id, first.id, second.id]);
+    expect(backend.scans).toEqual([]);
   } finally {
     await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
     await storage.flush();

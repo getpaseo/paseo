@@ -287,12 +287,20 @@ export class AgentTimeline {
   }
 
   /** The agent's provider children, retired ones included. */
-  listChildren(agentId: string): Promise<TimelineChild[]> {
+  listChildren(agentId: string, ids?: ReadonlySet<string>): Promise<TimelineChild[]> {
+    if (ids) {
+      const requested = [...ids];
+      return this.run({ agentId }, async () => {
+        const backend = this.backendFor({ agentId });
+        const children: TimelineChild[] = [];
+        for (const subagentId of requested) {
+          const child = await backend.child({ agentId, subagentId });
+          if (child) children.push(child);
+        }
+        return children;
+      });
+    }
     return this.run({ agentId }, () => this.backendFor({ agentId }).children(agentId));
-  }
-
-  getChild(scope: TimelineScope): Promise<TimelineChild | null> {
-    return this.run(scope, () => this.backendFor(scope).child(scope));
   }
 
   /**
