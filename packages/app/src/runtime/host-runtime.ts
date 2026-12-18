@@ -2172,7 +2172,8 @@ export class HostRuntimeStore {
   }) {
     this.deps = input?.deps ?? createDefaultDeps((serverId) => this.getClient(serverId));
     this.storage = input?.storage ?? AsyncStorage;
-    this.credentialStorage = input?.credentialStorage ?? credentialStorage;
+    // An injected storage also holds the saved hosts unless credential storage is injected too.
+    this.credentialStorage = input?.credentialStorage ?? input?.storage ?? credentialStorage;
     this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore());
     this.revokePushNotifications = input?.revokePushNotifications ?? revokePushNotifications;
     this.onHostTrustReset =

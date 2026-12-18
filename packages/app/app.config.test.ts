@@ -84,7 +84,7 @@ describe("Android app config", () => {
 
   // Auto Backup would upload app storage, including AsyncStorage, to the user's cloud backup.
   it("opts out of Android Auto Backup", async () => {
-    const manifest = await resolveAndroidManifest();
+    const manifest = (await resolveAndroidMods()).manifest.manifest;
     expect(manifest.application[0].$["android:allowBackup"]).toBe("false");
   }, 30_000);
 
