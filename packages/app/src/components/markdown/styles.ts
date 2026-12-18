@@ -12,15 +12,18 @@ export function createMarkdownStyles(
     compact = false,
     muted = false,
     blockGap,
-  }: { compact?: boolean; muted?: boolean; blockGap: number },
+    surface = "surface0",
+  }: { compact?: boolean; muted?: boolean; blockGap: number; surface?: "surface0" | "surface1" },
 ): { markdownStyle: MarkdownStyle; selectionColor: string; containerStyle?: typeof WEB_CONTAINER } {
-  const { syntax, surface0, surface2, foreground } = theme.colors;
-  const background = paintHexOver(surface0, surface2);
+  const { syntax, surface0, surface1, surface2, foreground, palette } = theme.colors;
+  const host = surface === "surface1" ? paintHexOver(surface0, surface1) : surface0;
+  const background = paintHexOver(host, surface2);
   const text = paintHexOver(background, foreground);
   const minimumContrast = 4.5;
   let target = text;
   if (contrastRatio(text, background) < minimumContrast) {
-    target = contrastRatio("#000000", background) >= minimumContrast ? "#000000" : "#ffffff";
+    target =
+      contrastRatio(palette.black, background) >= minimumContrast ? palette.black : palette.white;
   }
 
   function tokenColor(color: string) {

@@ -102,7 +102,7 @@ function PlanCardContent({
         <View style={styles.body}>
           {description ? <Text style={styles.description}>{description}</Text> : null}
           <MarkdownOccurrenceContext.Provider value={occurrenceValue}>
-            <MarkdownRenderer text={text} />
+            <MarkdownRenderer text={text} surface="surface1" />
           </MarkdownOccurrenceContext.Provider>
         </View>
       ) : null}

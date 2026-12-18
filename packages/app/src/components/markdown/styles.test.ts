@@ -62,3 +62,26 @@ it("keeps strings readable when the theme foreground has insufficient contrast",
     contrastRatio(String(codeBlock?.syntaxColors?.string), theme.colors.surface2),
   ).toBeGreaterThanOrEqual(4.5);
 });
+
+it("checks translucent code blocks against the raised plan card", () => {
+  const syntax = resolveSyntaxColors("github", "dark");
+  const theme = {
+    ...darkTheme,
+    colors: {
+      ...darkTheme.colors,
+      syntax,
+      surface0: "#161616",
+      surface1: "#515151",
+      surface2: "#ffffff18",
+      foreground: "#eeeeee",
+    },
+  };
+  const { codeBlock } = createMarkdownStyles(theme, {
+    blockGap: 16,
+    surface: "surface1",
+  }).markdownStyle;
+  expect(codeBlock?.backgroundColor).toBe("#ffffff18");
+  expect(contrastRatio(String(codeBlock?.syntaxColors?.keyword), "#616161")).toBeGreaterThanOrEqual(
+    4.5,
+  );
+});
