@@ -199,6 +199,7 @@ test("a constrained caller creates Antigravity agents in any mode the harness al
       ),
     );
     expect(availableModes?.find((mode) => mode.id === "auto")?.colorTier).toBeUndefined();
+    expect(availableModes?.some((mode) => "permissionTier" in mode)).toBe(false);
   } finally {
     await mcp?.close();
     await ctx.cleanup();
