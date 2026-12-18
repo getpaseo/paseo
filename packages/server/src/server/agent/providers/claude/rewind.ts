@@ -24,7 +24,7 @@ function rewindEntrypoint(): string | URL {
   const tsxUrl = pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm/api")).href;
   return `import(${JSON.stringify(tsxUrl)}).then(({ register }) => { register(); return import(${JSON.stringify(workerUrl.href)}); });`;
 }
-export function createClaudeRewindSdk(fork: typeof forkInWorker): ClaudeRewindSdk {
+export function createClaudeRewindSdk(writeFork: typeof runForkWorker): ClaudeRewindSdk {
   const forks = pLimit(1);
   return {
     async forkSession(sessionId, { signal: stop, ...options }) {
@@ -39,7 +39,7 @@ export function createClaudeRewindSdk(fork: typeof forkInWorker): ClaudeRewindSd
       try {
         const queued = forks(() => {
           signal.throwIfAborted();
-          return Promise.race([fork({ ...options, sessionId }, signal), canceled]);
+          return Promise.race([stageFork({ ...options, sessionId }, signal, writeFork), canceled]);
         });
         // A stopped caller must also settle while another fork holds the slot.
         return await Promise.race([queued, canceled]);
@@ -50,16 +50,17 @@ export function createClaudeRewindSdk(fork: typeof forkInWorker): ClaudeRewindSd
   };
 }
 
-export const realClaudeRewindSdk = createClaudeRewindSdk(forkInWorker);
+export const realClaudeRewindSdk = createClaudeRewindSdk(runForkWorker);
 
-async function forkInWorker(
+async function stageFork(
   request: ClaudeForkRequest,
   signal: AbortSignal,
+  writeFork: typeof runForkWorker,
 ): Promise<{ sessionId: string }> {
   const folder = path.dirname(request.transcriptPath);
   const stagingPath = path.join(folder, randomUUID() + ".tmp");
   try {
-    const fork = await runForkWorker({ ...request, stagingPath }, signal);
+    const fork = await writeFork({ ...request, stagingPath }, signal);
     signal.throwIfAborted();
     const destination = path.join(folder, fork.sessionId + ".jsonl");
     await rename(stagingPath, destination);
@@ -185,21 +186,4 @@ export async function revertClaudeFiles(input: {
   if (!result.canRewind) {
     throw new Error(result.error ?? `No file checkpoint found for message ${messageId}`);
   }
-}
-
-export async function revertClaudeConversationAndFiles(input: {
-  sdk: ClaudeRewindSdk;
-  query: Query;
-  sessionId: string | null;
-  transcriptPath: string | null;
-  messageId: string;
-  resolveMessageId?: (messageId: string) => string | Promise<string>;
-  setSessionId: (sessionId: string) => void | Promise<void>;
-}): Promise<void> {
-  await revertClaudeFiles({
-    query: input.query,
-    messageId: input.messageId,
-    resolveMessageId: input.resolveMessageId,
-  });
-  await revertClaudeConversation(input);
 }

@@ -3781,7 +3781,7 @@ class ClaudeAgentSession implements AgentSession {
       signal.throwIfAborted();
       if (!restoreFiles) return;
       try {
-        await this.revertFiles({ messageId: targetId });
+        await this.restoreFiles(targetId, signal);
       } catch (error) {
         throw RewindNotAppliedError.from(error);
       }
@@ -3827,12 +3827,15 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async revertFiles(input: { messageId: string }): Promise<void> {
+    return this.restoreFiles(input.messageId);
+  }
+
+  private async restoreFiles(targetId: string, signal?: AbortSignal): Promise<void> {
     await this.ensureHistoryReady();
-    const messageId = await this.resolveClaudeMessageId(input.messageId);
-    await revertClaudeFiles({
-      query: await this.ensureQuery(),
-      messageId,
-    });
+    const messageId = await this.resolveClaudeMessageId(targetId);
+    const query = await this.ensureQuery();
+    signal?.throwIfAborted();
+    await revertClaudeFiles({ query, messageId });
   }
 
   private resolveSlashCommandInvocation(prompt: AgentPromptInput): SlashCommandInvocation | null {

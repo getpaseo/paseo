@@ -12,19 +12,6 @@ describe("Claude project folder session store", () => {
     root = null;
   });
 
-  test("a later serialization failure leaves no partial transcript", async () => {
-    root = createTempDirSync("claude-rewind-store-");
-    const store = projectFolderSessionStore(root, path.join(root, "fork.tmp"));
-    const key = { projectKey: "-repo", sessionId: randomUUID() };
-    await expect(
-      store.append(key, [
-        { type: "user", text: "x".repeat(1 << 20) },
-        { type: "assistant", value: 1n },
-      ]),
-    ).rejects.toThrow();
-    expect(await store.load(key)).toBeNull();
-  });
-
   test("appends staged entries byte for byte and leaves the source untouched", async () => {
     root = createTempDirSync("claude-rewind-store-");
     const store = projectFolderSessionStore(root, path.join(root, "fork.tmp"));

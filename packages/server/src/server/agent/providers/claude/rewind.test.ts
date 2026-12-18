@@ -4,7 +4,6 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
-  watch,
   readlinkSync,
   rmSync,
   writeFileSync,
@@ -19,7 +18,6 @@ import {
   createClaudeRewindSdk,
   findSteeredMessageParent,
   revertClaudeConversation,
-  revertClaudeConversationAndFiles,
   revertClaudeFiles,
   realClaudeRewindSdk,
 } from "./rewind.js";
@@ -85,27 +83,6 @@ describe("Claude rewind", () => {
     });
 
     expect(claude.recordedFileRewinds).toEqual([{ userMessageId: "claude-jsonl-message-1" }]);
-  });
-
-  test("rebinds the Claude session before composed rewind returns for rehydrate", async () => {
-    const claude = new FakeClaudeSdk();
-    claude.setNextSessionId("forked-before-rehydrate");
-    let sessionId = "original-session";
-
-    await revertClaudeConversationAndFiles({
-      sdk: claude,
-      query: claude.createQuery() as Query,
-      sessionId,
-      transcriptPath: "/claude/projects/repo/original-session.jsonl",
-      messageId: "user-message-1",
-      setSessionId: (nextSessionId) => {
-        sessionId = nextSessionId;
-      },
-    });
-
-    expect(claude.recordedFileRewinds).toEqual([{ userMessageId: "user-message-1" }]);
-    expect(claude.recordedForks).toEqual([{ upToMessageId: "user-message-1" }]);
-    expect(sessionId).toBe("forked-before-rehydrate");
   });
 });
 
@@ -357,13 +334,16 @@ describe("Claude rewind against the Claude SDK", () => {
     const sessionId = randomUUID();
     const user = randomUUID();
     const transcriptPath = path.join(tempRoot, sessionId + ".jsonl");
+    const first = randomUUID();
     const nested = "[".repeat(30000) + "0" + "]".repeat(30000);
     writeTranscript(transcriptPath, sessionId, [
-      `{"type":"user","uuid":"${user}","parentUuid":null,"sessionId":"${sessionId}","message":{"role":"user","content":"first"},"extra":${nested}}`,
+      { type: "user", uuid: first, parentUuid: null, text: "x".repeat(1 << 20) },
+      `{"type":"user","uuid":"${user}","parentUuid":"${first}","sessionId":"${sessionId}","message":{"role":"user","content":"first"},"extra":${nested}}`,
     ]);
     await expect(
       realClaudeRewindSdk.forkSession(sessionId, { upToMessageId: user, transcriptPath }),
     ).rejects.toMatchObject({ name: "RangeError" });
+    expect(readdirSync(tempRoot)).toEqual([sessionId + ".jsonl"]);
   });
 
   test("keeps a filesystem error's code when the fork fails in the worker", async () => {
@@ -403,15 +383,17 @@ describe("Claude rewind against the Claude SDK", () => {
   test("canceling queued and stalled forks releases callers and admits the next fork", async () => {
     const started = Promise.withResolvers<void>();
     const seen: string[] = [];
-    const sdk = createClaudeRewindSdk(async ({ sessionId }) => {
+    tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-queue-"));
+    const sdk = createClaudeRewindSdk(async ({ sessionId, stagingPath }) => {
       seen.push(sessionId);
       if (sessionId === "stalled") {
         started.resolve();
         return new Promise<never>(() => {});
       }
+      writeFileSync(stagingPath, "{}");
       return { sessionId };
     });
-    const options = { upToMessageId: "turn", transcriptPath: "session.jsonl" };
+    const options = { upToMessageId: "turn", transcriptPath: path.join(tempRoot, "session.jsonl") };
     const stop = new AbortController();
     const stalled = sdk.forkSession("stalled", { ...options, signal: stop.signal });
     await started.promise;
@@ -430,15 +412,17 @@ describe("Claude rewind against the Claude SDK", () => {
     const release = Promise.withResolvers<void>();
     let active = 0;
     let peak = 0;
-    const sdk = createClaudeRewindSdk(async ({ sessionId }) => {
+    tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-queue-"));
+    const sdk = createClaudeRewindSdk(async ({ sessionId, stagingPath }) => {
       active++;
       peak = Math.max(peak, active);
       started.resolve();
       await release.promise;
       active--;
+      writeFileSync(stagingPath, "{}");
       return { sessionId };
     });
-    const options = { upToMessageId: "turn", transcriptPath: "session.jsonl" };
+    const options = { upToMessageId: "turn", transcriptPath: path.join(tempRoot, "session.jsonl") };
     const first = sdk.forkSession("first", options);
     const second = sdk.forkSession("second", options);
     await started.promise;
@@ -450,34 +434,31 @@ describe("Claude rewind against the Claude SDK", () => {
     expect(peak).toBe(1);
   });
 
-  test.runIf(process.platform === "linux")(
-    "interrupting a transcript write leaves only the original session",
-    async () => {
-      tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-stop-"));
-      const folder = tempRoot;
-      const sessionId = randomUUID();
-      const transcriptPath = path.join(folder, sessionId + ".jsonl");
-      const upToMessageId = writeLongTranscript(transcriptPath, sessionId, 20000);
-      const stop = new AbortController();
-      const watcher = watch(folder, (_, name) => {
-        if (name?.endsWith(".tmp")) stop.abort();
-      });
-      try {
-        await expect(
-          realClaudeRewindSdk.forkSession(sessionId, {
-            upToMessageId,
-            transcriptPath,
-            signal: stop.signal,
-          }),
-        ).rejects.toMatchObject({ name: "AbortError" });
-        await expect
-          .poll(() => readdirSync(folder), { timeout: 10000 })
-          .toEqual([sessionId + ".jsonl"]);
-      } finally {
-        watcher.close();
-      }
-    },
-  );
+  test("interrupting a staged write discards the unpublished fork", async () => {
+    tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-stop-"));
+    const folder = tempRoot;
+    const transcriptPath = path.join(folder, "original.jsonl");
+    writeFileSync(transcriptPath, "{}");
+    const staged = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const sdk = createClaudeRewindSdk(async ({ stagingPath }) => {
+      writeFileSync(stagingPath, "partial");
+      staged.resolve();
+      await finish.promise;
+      return { sessionId: "fork" };
+    });
+    const stop = new AbortController();
+    const pending = sdk.forkSession("original", {
+      upToMessageId: "turn",
+      transcriptPath,
+      signal: stop.signal,
+    });
+    await staged.promise;
+    stop.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    finish.resolve();
+    await expect.poll(() => readdirSync(folder), { timeout: 10000 }).toEqual(["original.jsonl"]);
+  });
 
   test.runIf(typeof Reflect.get(process, "threadCpuUsage") === "function")(
     "forks a long transcript without blocking the daemon's event loop",

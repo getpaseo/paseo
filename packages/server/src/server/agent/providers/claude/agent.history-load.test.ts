@@ -44,6 +44,7 @@ describe("ClaudeAgentSession persisted history load", () => {
   async function resume(
     queryFactory?: ClaudeQueryFactory,
     rewindSdk?: ClaudeRewindSdk,
+    resolveBinary = async () => process.execPath,
   ): Promise<AgentSession> {
     const client = new ClaudeAgentClient({
       logger: pino({ level: "info" }, { write: (line: string) => records.push(JSON.parse(line)) }),
@@ -52,7 +53,7 @@ describe("ClaudeAgentSession persisted history load", () => {
         (() => {
           throw new Error("history load must not start a query");
         }),
-      resolveBinary: async () => process.execPath,
+      resolveBinary,
       resolveVersion: async () => "2.1.220",
       rewindSdk,
     });
@@ -307,6 +308,68 @@ describe("ClaudeAgentSession persisted history load", () => {
       await daemon.close();
     }
   }, 60_000);
+
+  test.each(["stop", "complete"] as const)(
+    "combined rewind during query setup: %s",
+    async (action) => {
+      const entries = [
+        { type: "user", uuid: "u1", message: { content: "first" } },
+        { type: "assistant", uuid: "a1", message: { content: "reply" } },
+        { type: "user", uuid: "u2", message: { content: "second" } },
+      ];
+      mkdirSync(path.dirname(transcriptPath()), { recursive: true });
+      writeFileSync(transcriptPath(), entries.map((entry) => JSON.stringify(entry)).join("\n"));
+      const launching = Promise.withResolvers<void>();
+      const binary = Promise.withResolvers<string>();
+      const changes: string[] = [];
+      const session = await resume(
+        (input) =>
+          Object.assign(replyFactory("live")(input), {
+            async rewindFiles(id: string) {
+              changes.push("restore " + id);
+              return { canRewind: true };
+            },
+          }),
+        {
+          async forkSession() {
+            changes.push("fork");
+            writeFileSync(
+              path.join(path.dirname(transcriptPath()), "combined.jsonl"),
+              entries
+                .slice(0, 2)
+                .map((entry) => JSON.stringify(entry))
+                .join("\n"),
+            );
+            return { sessionId: "combined" };
+          },
+        },
+        async () => {
+          launching.resolve();
+          return binary.promise;
+        },
+      );
+      try {
+        await Array.fromAsync(session.streamHistory());
+        const rewind = session.revertBoth!({ messageId: "u2" });
+        await launching.promise;
+        if (action === "stop") await session.interrupt();
+        binary.resolve(process.execPath);
+        if (action === "stop") {
+          await expect(rewind).rejects.toThrow(/abort/i);
+          expect(changes).toEqual(["fork"]);
+          expect(session.id).toBe(SESSION_ID);
+        } else {
+          await rewind;
+          expect(changes).toEqual(["fork", "restore u2"]);
+          expect(session.id).toBe("combined");
+        }
+      } finally {
+        binary.resolve(process.execPath);
+        await session.close();
+      }
+    },
+    10000,
+  );
 
   test.each(["conversation", "both"] as const)(
     "interrupt prevents a late %s rewind from changing files or sessions",
