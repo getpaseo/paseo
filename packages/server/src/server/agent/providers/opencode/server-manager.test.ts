@@ -1,41 +1,31 @@
 import pino from "pino";
-import { beforeEach, expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import type {
   ManagedProcessRecord,
   ManagedProcessRegistry,
 } from "../../../managed-processes/managed-processes.js";
 
-function createCapturingLogger() {
-  const lines: string[] = [];
-  const logger = pino(
-    { level: "debug" },
-    {
-      write(chunk: string) {
-        lines.push(chunk);
+test("clients with identical settings keep independent OpenCode server dependencies", async () => {
+  const { OpenCodeAgentClient } = await import("../opencode-agent.js");
+  const logger = pino({ level: "silent" });
+  const client = (name: string) =>
+    new OpenCodeAgentClient(logger, undefined, {
+      resolveHomeDir: () => {
+        throw new Error(name);
       },
-    },
-  );
-  return { logger, lines };
-}
-
-beforeEach(() => {
-  // Give each test an empty provider registry.
-  vi.resetModules();
-});
-
-test("shares legacy servers only for equivalent provider settings", async () => {
-  const { OpenCodeServerManager } = await import("./server-manager.js");
-  const { logger } = createCapturingLogger();
-  const first = OpenCodeServerManager.getInstance(logger, { env: { PATH: "first", HOME: "home" } });
-  const second = OpenCodeServerManager.getInstance(logger, {
-    env: { PATH: "second", HOME: "home" },
-  });
-  expect(second).not.toBe(first);
-  expect(OpenCodeServerManager.getInstance(logger, { env: { HOME: "home", PATH: "first" } })).toBe(
-    first,
-  );
-  await first.shutdown();
-  await second.shutdown();
+    });
+  const first = client("first home");
+  const second = client("second home");
+  const config = { provider: "opencode", cwd: process.cwd() };
+  try {
+    await expect(first.listCommands(config)).rejects.toThrow("first home");
+    await expect(second.listCommands(config)).rejects.toThrow("second home");
+    await first.shutdown();
+    await expect(second.listCommands(config)).rejects.toThrow("second home");
+  } finally {
+    await first.shutdown();
+    await second.shutdown();
+  }
 });
 
 test.runIf(process.platform === "linux")(
@@ -44,7 +34,7 @@ test.runIf(process.platform === "linux")(
     const { setProcessSpawnBackend } = await import("@getpaseo/plugin/internal/process-backend");
     const { createProcessLauncher } = await import("../../../../process-launcher/index.js");
     const { OpenCodeServerManager } = await import("./server-manager.js");
-    const { logger } = createCapturingLogger();
+    const logger = pino({ level: "silent" });
 
     const recorded: ManagedProcessRecord[] = [];
     const removed: string[] = [];

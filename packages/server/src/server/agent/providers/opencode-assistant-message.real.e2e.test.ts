@@ -1,10 +1,9 @@
-import { afterAll, beforeAll, beforeEach, describe, test, expect } from "vitest";
+import { onTestFinished, beforeAll, beforeEach, describe, test, expect } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
 
-import { OpenCodeServerManager } from "./opencode/server-manager.js";
 import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import {
   canRunRealProvider,
@@ -28,13 +27,10 @@ describe("OpenCode assistant message", () => {
     }
   });
 
-  afterAll(async () => {
-    await OpenCodeServerManager.getInstance(logger).shutdown();
-  });
-
   test("assistant_message appears in live stream", async () => {
     const cwd = mkdtempSync(path.join(tmpdir(), "opencode-msg-"));
     const client = createRealProviderClient("opencode", logger);
+    onTestFinished(() => client.shutdown?.());
 
     try {
       const session = await client.createSession({
@@ -57,6 +53,7 @@ describe("OpenCode assistant message", () => {
   test("streamHistory returns assistant_message after a completed turn", async () => {
     const cwd = mkdtempSync(path.join(tmpdir(), "opencode-history-"));
     const client = createRealProviderClient("opencode", logger);
+    onTestFinished(() => client.shutdown?.());
 
     try {
       const session = await client.createSession({

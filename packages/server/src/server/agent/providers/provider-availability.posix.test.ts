@@ -66,28 +66,49 @@ describe.skipIf(isPlatform("win32"))("provider-availability POSIX-only", () => {
     };
   }
 
+  function deniedSession(command: string) {
+    const fixture = sessionPaths(command);
+    const wrapper = fixture.binary + ".deny";
+    writeFileSync(
+      wrapper,
+      String.raw`#!${process.execPath}
+require("node:fs").appendFileSync(__filename+".log",JSON.stringify(process.argv.slice(2))+"\n");
+process.exit(1);
+`,
+      { mode: 0o755 },
+    );
+    return {
+      ...fixture,
+      launch: { ...fixture.launch, wrap: [wrapper] as const },
+      calls: () =>
+        readFileSync(wrapper + ".log", "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line)),
+    };
+  }
+
   test("a denied ACP launch never executes the session binary", async () => {
-    const { binary, runtimeSettings, launch, config } = sessionPaths("acp");
+    const { binary, runtimeSettings, launch, config, calls } = deniedSession("acp");
     const client = new GenericACPAgentClient({
       logger: createTestLogger(),
       command: ["acp"],
       env: runtimeSettings.env,
     });
-    await expect(
-      client.createSession(config, { ...launch, wrap: ["/bin/false"] }),
-    ).rejects.toThrow();
+    await expect(client.createSession(config, launch)).rejects.toThrow();
+    expect(calls()).toEqual([["acp"]]);
     expect(existsSync(binary + ".calls")).toBe(false);
   });
   test("a denied Codex launch never executes the session binary", async () => {
-    const { binary, runtimeSettings, launch, config } = sessionPaths("codex");
+    const { binary, runtimeSettings, launch, config, calls } = deniedSession("codex");
     const client = new CodexAppServerAgentClient(createTestLogger(), runtimeSettings);
-    await expect(
-      client.createSession(config, { ...launch, wrap: ["/bin/false"] }),
-    ).rejects.toThrow();
+    await expect(client.createSession(config, launch)).rejects.toThrow();
+    expect(calls()).toContainEqual([binary, "--version"]);
+    expect(calls()).toContainEqual([binary, "app-server"]);
     expect(existsSync(binary + ".calls")).toBe(false);
   });
   test("a wrapped Claude lookup never runs the session binary on the host", async () => {
-    const { binary, runtimeSettings, launch, config } = sessionPaths("claude");
+    const { binary, runtimeSettings, launch, config, calls } = deniedSession("claude");
     const client = new ClaudeAgentClient({
       logger: createTestLogger(),
       runtimeSettings,
@@ -95,9 +116,13 @@ describe.skipIf(isPlatform("win32"))("provider-availability POSIX-only", () => {
         throw new Error("SDK launch");
       },
     });
-    const session = await client.createSession(config, { ...launch, wrap: ["/bin/false"] });
+    const session = await client.createSession(
+      { ...config, mcpServers: { docs: { type: "stdio", command: "docs-mcp" } } },
+      launch,
+    );
     try {
       await expect(session.run("test")).rejects.toThrow("SDK launch");
+      expect(calls()).toEqual([[binary, "--version"]]);
       expect(existsSync(binary + ".calls")).toBe(false);
     } finally {
       await session.close();

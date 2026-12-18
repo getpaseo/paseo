@@ -1452,12 +1452,7 @@ export class OpenCodeAgentClient implements AgentClient {
   readonly resolveCreateConfig = resolveOpenCodeCreateConfig;
   readonly isCreateConfigUnattended = isOpenCodeCreateConfigUnattended;
 
-  private readonly getServerManager: () => OpenCodeServerManagerLike;
-  private activeManager?: OpenCodeServerManagerLike;
-
-  private get serverManager(): OpenCodeServerManagerLike {
-    return (this.activeManager ??= this.getServerManager());
-  }
+  private readonly serverManager: OpenCodeServerManagerLike;
   private readonly createOpenCodeClient: OpenCodeClientFactory;
   private readonly resolveHomeDir: () => string;
   private readonly logger: Logger;
@@ -1478,9 +1473,11 @@ export class OpenCodeAgentClient implements AgentClient {
     };
     this.runtimeSettings = runtimeSettings;
     this.createOpenCodeClient = deps.createClient ?? createSdkOpenCodeClient;
-    this.activeManager = deps.serverManager;
-    this.getServerManager = () =>
-      OpenCodeServerManager.getInstance(this.logger, runtimeSettings, {
+    this.serverManager =
+      deps.serverManager ??
+      new OpenCodeServerManager({
+        logger: this.logger,
+        runtimeSettings,
         managedProcesses: deps.managedProcesses,
         resolveHomeDir: deps.resolveHomeDir,
         createEventSource: ({ serverUrl, processExit, listening, logger: eventLogger }) =>
@@ -1872,9 +1869,7 @@ export class OpenCodeAgentClient implements AgentClient {
   }
 
   async shutdown(): Promise<void> {
-    const manager = this.activeManager;
-    this.activeManager = undefined;
-    await manager?.shutdown();
+    await this.serverManager.shutdown();
   }
 
   async getDiagnostic(): Promise<{ diagnostic: string }> {

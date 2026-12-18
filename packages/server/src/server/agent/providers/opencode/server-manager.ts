@@ -1,5 +1,4 @@
 import type { ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import net from "node:net";
@@ -94,28 +93,8 @@ export interface OpenCodeServerManagerOptions {
   decorateServerEnv?: (env: Record<string, string>) => Record<string, string>;
 }
 
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) {
-    return `[${value.map(canonicalJson).join(",")}]`;
-  }
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, entry]) => entry !== undefined)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`);
-    return `{${entries.join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "null";
-}
-
-function settingsKey(settings?: ProviderRuntimeSettings) {
-  return createHash("sha256")
-    .update(canonicalJson(settings ?? {}))
-    .digest("hex");
-}
-
 export class OpenCodeServerManager implements OpenCodeServerManagerLike {
-  private static readonly instances = new Map<string, OpenCodeServerManager>();
+  private static readonly activeManagers = new Set<OpenCodeServerManager>();
   private static exitHandlerRegistered = false;
   private currentServer: OpenCodeServerGeneration | null = null;
   private retiredServers = new Set<OpenCodeServerGeneration>();
@@ -132,7 +111,6 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   private readonly logger: Logger;
   private readonly baseEnv?: SpawnProcessOptions["baseEnv"];
   private readonly runtimeSettings?: ProviderRuntimeSettings;
-  private readonly runtimeSettingsKey: string;
   private readonly managedProcesses?: ManagedProcessRegistry;
   private readonly terminateProcess: ProcessTerminator;
   private readonly portAllocator: OpenCodePortAllocator;
@@ -146,7 +124,6 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     this.logger = options.logger;
     this.baseEnv = options.baseEnv;
     this.runtimeSettings = options.runtimeSettings;
-    this.runtimeSettingsKey = settingsKey(this.runtimeSettings);
     this.managedProcesses = options.managedProcesses;
     this.terminateProcess = options.terminateProcess ?? terminateWithTreeKill;
     this.portAllocator = options.portAllocator ?? findAvailablePort;
@@ -172,20 +149,6 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     this.decorateServerEnv = options.decorateServerEnv;
   }
 
-  static getInstance(
-    logger: Logger,
-    runtimeSettings?: ProviderRuntimeSettings,
-    options: Omit<OpenCodeServerManagerOptions, "logger" | "runtimeSettings"> = {},
-  ): OpenCodeServerManager {
-    const key = settingsKey(runtimeSettings);
-    const existing = this.instances.get(key);
-    if (existing) return existing;
-    const manager = new OpenCodeServerManager({ logger, runtimeSettings, ...options });
-    this.instances.set(key, manager);
-    this.registerExitHandler();
-    return manager;
-  }
-
   private static registerExitHandler(): void {
     if (OpenCodeServerManager.exitHandlerRegistered) {
       return;
@@ -193,7 +156,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     OpenCodeServerManager.exitHandlerRegistered = true;
 
     const cleanup = () => {
-      for (const manager of OpenCodeServerManager.instances.values()) void manager.shutdown();
+      for (const manager of OpenCodeServerManager.activeManagers) void manager.shutdown();
     };
 
     process.on("exit", cleanup);
@@ -414,6 +377,8 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       wrap: options.launch?.wrap,
       envMode: "internal",
     });
+    OpenCodeServerManager.registerExitHandler();
+    OpenCodeServerManager.activeManagers.add(this);
     const managedProcessRecord = this.recordManagedServerProcess({
       process: serverProcess,
       command: launchPrefix.command,
@@ -556,8 +521,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   }
 
   async shutdown(): Promise<void> {
-    if (OpenCodeServerManager.instances.get(this.runtimeSettingsKey) === this)
-      OpenCodeServerManager.instances.delete(this.runtimeSettingsKey);
+    OpenCodeServerManager.activeManagers.delete(this);
     this.epoch += 1;
     // Startups begun before this point either refuse to spawn or have spawned; collect them.
     const started = await Promise.allSettled(this.pendingStarts);
