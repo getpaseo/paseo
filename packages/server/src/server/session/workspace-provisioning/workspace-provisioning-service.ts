@@ -1,10 +1,9 @@
-import type { createDirectoryCheckout } from "../workspace-checkout/index.js";
 import type { WorkspaceArchiveRestoreRequest } from "../../workspace-archive-service.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
 import { describeHookWorkspace } from "../../plugins/lifecycle/index.js";
-import { mkdir, rm, realpath } from "node:fs/promises";
-import { basename, resolve, sep } from "node:path";
+import { mkdir, rm } from "node:fs/promises";
+import { basename, resolve } from "node:path";
 import type { ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
 import type { Logger } from "pino";
 import {
@@ -27,7 +26,7 @@ import {
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
 import { deriveProjectKey } from "../../project-key.js";
-import { areEquivalentPaths, createAsyncPathVariantResolver } from "../../../utils/path.js";
+import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../../../utils/path.js";
 import type { UntrustedWorkspaceSource } from "../../workspace-automation-gate.js";
 import { readPaseoWorktreeMetadata } from "../../../utils/worktree-metadata.js";
 
@@ -145,7 +144,6 @@ export function createWorkspaceProvisioningService(deps: {
   isDirectory: (path: string) => Promise<boolean>;
   logger: Logger;
   lifecycle?: PluginLifecycle;
-  withDirectoryCheckout: ReturnType<typeof createDirectoryCheckout>;
   withCheckoutLock?: <T>(root: string, operation: () => Promise<T>) => Promise<T>;
 }): WorkspaceProvisioningService {
   const { serverId, workspaceRegistry, projectRegistry, workspaceGitService, logger } = deps;
@@ -172,82 +170,66 @@ export function createWorkspaceProvisioningService(deps: {
       resolveTitle?: (value: T) => Promise<string | null> | string | null;
     },
   ): Promise<ImportWorkspaceResult<T>> {
-    // POSIX traverses a symlink before interpreting a following "..".
-    const cwd =
-      sep === "/" && input.cwd.split(sep).includes("..")
-        ? await realpath(input.cwd)
-        : resolve(input.cwd);
-    const registration = await deps.withDirectoryCheckout(cwd, async (checkout) => {
-      const placement = await registerImport();
-      const { workspace, createdWorkspace, previousProject } = placement;
-      const runImport = checkout.reserveImport(
-        workspace.workspaceId,
-        createdWorkspace
-          ? () => rollbackFailedImportWorkspace(createdWorkspace, previousProject)
-          : undefined,
-      );
-      return { workspace, createdWorkspace, runImport };
-    });
-    const value = await registration.runImport(() => operation(registration.workspace));
+    if (input.requestedWorkspaceId) {
+      const workspace = await workspaceRegistry.get(input.requestedWorkspaceId);
+      if (!workspace || workspace.archivedAt) {
+        throw new Error(`Workspace not found: ${input.requestedWorkspaceId}`);
+      }
+      const project = workspace.projectId ? await projectRegistry.get(workspace.projectId) : null;
+      if (workspace.projectId && (!project || project.archivedAt)) {
+        throw new Error(`Project not found: ${workspace.projectId}`);
+      }
+      if (!createRealpathAwarePathMatcher(workspace.cwd)(input.cwd)) {
+        throw new Error(`Import cwd does not match workspace: ${workspace.workspaceId}`);
+      }
+      return {
+        value: await operation(workspace),
+        createdWorkspace: null,
+      };
+    }
+
+    const [projectsBeforeImport, workspacesBeforeImport] = await Promise.all([
+      projectRegistry.list(),
+      // Import rollback must distinguish restored records from newly allocated workspaces.
+      workspaceRegistry.listAll(),
+    ]);
+    const workspace = input.newWorkspace
+      ? await createWorkspaceBesideDirectory(input.cwd)
+      : await findOrCreateWorkspaceForDirectory(input.cwd);
+    const createdWorkspace = workspacesBeforeImport.some(
+      (candidate) => candidate.workspaceId === workspace.workspaceId,
+    )
+      ? null
+      : workspace;
+    const previousProject =
+      projectsBeforeImport.find((project) => project.projectId === workspace.projectId) ?? null;
+
+    let value: T;
+    try {
+      value = await operation(workspace);
+    } catch (error) {
+      if (createdWorkspace) {
+        await rollbackFailedImportWorkspace(createdWorkspace, previousProject);
+      }
+      throw error;
+    }
 
     // The imported agent already references this workspace. A missing title is recoverable.
     try {
       return {
         value,
         createdWorkspace: await seedCreatedImportWorkspaceTitle(
-          registration.createdWorkspace,
+          createdWorkspace,
           value,
           options?.resolveTitle,
         ),
       };
     } catch (error) {
       logger.warn(
-        { err: error, workspaceId: registration.workspace.workspaceId },
+        { err: error, workspaceId: workspace.workspaceId },
         "Failed to set workspace title after provider import",
       );
-      return { value, createdWorkspace: registration.createdWorkspace };
-    }
-
-    async function registerImport() {
-      if (input.requestedWorkspaceId) {
-        const workspace = await workspaceRegistry.get(input.requestedWorkspaceId);
-        if (!workspace || workspace.archivedAt) {
-          throw new Error(`Workspace not found: ${input.requestedWorkspaceId}`);
-        }
-        const project = workspace.projectId ? await projectRegistry.get(workspace.projectId) : null;
-        if (workspace.projectId && (!project || project.archivedAt)) {
-          throw new Error(`Project not found: ${workspace.projectId}`);
-        }
-        if (!(await createAsyncPathVariantResolver().matches(workspace.cwd, cwd))) {
-          throw new Error(`Import cwd does not match workspace: ${workspace.workspaceId}`);
-        }
-        return {
-          workspace,
-          previousProject: null,
-          createdWorkspace: null,
-        };
-      }
-
-      // Only a workspace allocated by this import belongs to its rollback.
-      const existing = await findWorkspaceForDirectory(cwd);
-      if (existing && !input.newWorkspace) {
-        return {
-          workspace: await reopenDirectory(existing),
-          createdWorkspace: null,
-          previousProject: null,
-        };
-      }
-      const projects = await projectRegistry.list();
-      const workspace = input.newWorkspace
-        ? await registerDirectory({
-            normalizedCwd: cwd,
-            projectId: existing?.projectId ?? undefined,
-            context: { inheritWorktreeProject: true },
-          })
-        : await registerDirectory({ normalizedCwd: cwd });
-      const previousProject =
-        projects.find((project) => project.projectId === workspace.projectId) ?? null;
-      return { workspace, createdWorkspace: workspace, previousProject };
+      return { value, createdWorkspace };
     }
   }
 
@@ -377,11 +359,10 @@ export function createWorkspaceProvisioningService(deps: {
       input.checkout.isGit && input.checkout.isPaseoOwnedWorktree
         ? await readPaseoWorktreeMetadata(checkoutRoot)
         : null;
-    const { untrustedSource } = await resolveCheckoutUntrustedSource({
+    const { untrustedSource } = await resolveCheckoutUntrustedSource(
       checkoutRoot,
-      knownMetadataUntrustedSource: baseMetadata?.untrustedSource,
-      needsApprovalEvidence: false,
-    });
+      baseMetadata?.untrustedSource,
+    );
     return {
       placementCheckout: input.checkout,
       baseBranch: baseMetadata?.baseRef ?? baseMetadata?.baseRefName ?? null,
@@ -392,15 +373,20 @@ export function createWorkspaceProvisioningService(deps: {
 
   async function buildDirectoryWorkspaceRecord(input: {
     normalizedCwd: string;
-    defaults: Awaited<ReturnType<typeof resolveDirectoryWorkspaceDefaults>>;
+    checkout: ProjectCheckoutLitePayload;
     project: PersistedProjectRecord | null;
     managedScope: ReturnType<typeof resolveManagedWorkspaceScope>;
     title?: string | null;
     context?: CreateDirectoryWorkspaceContext;
   }): Promise<PersistedWorkspaceRecord> {
-    const { normalizedCwd, defaults, project, managedScope, title, context } = input;
+    const { normalizedCwd, checkout, project, managedScope, title, context } = input;
     const isManagedProjectless = project === null && managedScope !== null;
     const isExactManagedRoot = isManagedProjectless && managedScope.isExactManagedRoot;
+    const defaults = await resolveDirectoryWorkspaceDefaults({
+      normalizedCwd,
+      checkout,
+      isManagedProjectless,
+    });
     const placement = initialWorkspacePlacement({
       source: "checkout",
       cwd: normalizedCwd,
@@ -436,56 +422,35 @@ export function createWorkspaceProvisioningService(deps: {
     context?: CreateDirectoryWorkspaceContext,
   ): Promise<PersistedWorkspaceRecord> {
     const normalizedCwd = resolve(cwd);
-    return deps.withDirectoryCheckout(normalizedCwd, () =>
-      registerDirectory({ normalizedCwd, title, projectId, context }),
-    );
-  }
-
-  async function registerDirectory({
-    normalizedCwd,
-    title,
-    projectId,
-    context,
-  }: {
-    normalizedCwd: string;
-    title?: string | null;
-    projectId?: string;
-    context?: CreateDirectoryWorkspaceContext;
-  }): Promise<PersistedWorkspaceRecord> {
     const managedScope = resolveManagedWorkspaceScope(normalizedCwd, deps.paseoHome);
     const checkout = await workspaceGitService.getCheckout(normalizedCwd);
-    const isManagedProjectless = !projectId && managedScope !== null;
-    const create = async () => {
-      const defaults = await resolveDirectoryWorkspaceDefaults({
+    let project: PersistedProjectRecord | null = null;
+    if (projectId) {
+      project = await refreshProjectKind(
+        await requireActiveProject(projectId),
         normalizedCwd,
         checkout,
-        isManagedProjectless,
+      );
+    } else if (managedScope) {
+      project = null;
+    } else if (
+      context?.inheritWorktreeProject &&
+      checkout.isPaseoOwnedWorktree &&
+      checkout.mainRepoRoot
+    ) {
+      project = await resolveSourceProjectForWorktree({
+        sourceCwd: normalizedCwd,
+        repoRoot: checkout.mainRepoRoot,
       });
-      let project: PersistedProjectRecord | null = null;
-      if (projectId) {
-        project = await refreshProjectKind(
-          await requireActiveProject(projectId),
-          normalizedCwd,
-          checkout,
-        );
-      } else if (managedScope) {
-        project = null;
-      } else if (
-        context?.inheritWorktreeProject &&
-        checkout.isPaseoOwnedWorktree &&
-        checkout.mainRepoRoot
-      ) {
-        project = await resolveSourceProjectForWorktree({
-          sourceCwd: normalizedCwd,
-          repoRoot: checkout.mainRepoRoot,
-        });
-      } else {
-        // COMPAT(workspaceCreateMissingProjectId): added in v0.1.107, remove after 2027-01-15.
-        project = await findOrCreateProjectForDirectory(normalizedCwd);
-      }
+    } else {
+      // COMPAT(workspaceCreateMissingProjectId): added in v0.1.107, remove after 2027-01-15.
+      project = await findOrCreateProjectForDirectory(normalizedCwd);
+    }
+    const isManagedProjectless = project === null && managedScope !== null;
+    const create = async () => {
       const workspace = await buildDirectoryWorkspaceRecord({
         normalizedCwd,
-        defaults,
+        checkout,
         project,
         managedScope,
         title,
@@ -678,19 +643,21 @@ export function createWorkspaceProvisioningService(deps: {
 
   async function findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord> {
     const normalizedCwd = resolve(cwd);
-    return deps.withDirectoryCheckout(normalizedCwd, async (checkout) => {
-      const existing = await findWorkspaceForDirectory(normalizedCwd);
-      if (!existing) return registerDirectory({ normalizedCwd });
-      const opened = await reopenDirectory(existing);
-      checkout.keepWorkspace(opened.workspaceId);
-      return opened;
-    });
-  }
-
-  function reopenDirectory(existing: PersistedWorkspaceRecord) {
+    const existing = await findWorkspaceForDirectory(normalizedCwd);
+    if (!existing) return createWorkspaceForDirectory(normalizedCwd);
+    // Opening a directory explicitly recovers an archived workspace at that path.
     return existing.archivedAt
       ? ensureWorkspaceRecordUnarchived(existing)
       : refreshWorkspaceRecord(existing);
+  }
+
+  /** A fresh workspace at `cwd`, in the project of the workspace already there when one exists. */
+  async function createWorkspaceBesideDirectory(cwd: string): Promise<PersistedWorkspaceRecord> {
+    const normalizedCwd = resolve(cwd);
+    const existing = await findWorkspaceForDirectory(normalizedCwd);
+    return createWorkspaceForDirectory(normalizedCwd, null, existing?.projectId ?? undefined, {
+      inheritWorktreeProject: true,
+    });
   }
 
   async function resolveOrCreateWorkspaceIdForCreateAgent(
@@ -698,39 +665,29 @@ export function createWorkspaceProvisioningService(deps: {
   ): Promise<string> {
     if (input.createdWorktree) return input.createdWorktree.workspace.workspaceId;
     if (input.requestedWorkspaceId) return input.requestedWorkspaceId;
-    const workspace = await createWorkspaceForDirectory(input.cwd, input.initialTitle, undefined, {
-      expectsInitialAgent: true,
-      background: input.background,
-      callerWorkspaceId: input.callerWorkspaceId,
-    });
-    return workspace.workspaceId;
+    return (
+      await createWorkspaceForDirectory(input.cwd, input.initialTitle, undefined, {
+        expectsInitialAgent: true,
+        background: input.background,
+        callerWorkspaceId: input.callerWorkspaceId,
+      })
+    ).workspaceId;
   }
 
-  async function resolveCheckoutUntrustedSource({
-    checkoutRoot,
-    knownMetadataUntrustedSource,
-    needsApprovalEvidence,
-  }: {
-    checkoutRoot: string;
-    knownMetadataUntrustedSource?: UntrustedWorkspaceSource;
-    needsApprovalEvidence: boolean;
-  }): Promise<{ hasEvidence: boolean; untrustedSource: UntrustedWorkspaceSource | undefined }> {
+  async function resolveCheckoutUntrustedSource(
+    checkoutRoot: string,
+    knownMetadataUntrustedSource?: UntrustedWorkspaceSource,
+  ): Promise<{ hasEvidence: boolean; untrustedSource: UntrustedWorkspaceSource | undefined }> {
     const metadataUntrustedSource =
       knownMetadataUntrustedSource ??
       (await readPaseoWorktreeMetadata(checkoutRoot).catch(() => null))?.untrustedSource;
     if (metadataUntrustedSource) {
       return { hasEvidence: true, untrustedSource: metadataUntrustedSource };
     }
-    const resolver = createAsyncPathVariantResolver();
-    const activeWorkspaces = await workspaceRegistry.listActive();
-    // Only a previously blocked workspace needs evidence of approval from an unblocked sibling.
-    const active = await resolver.filterMatching({
-      items: needsApprovalEvidence
-        ? activeWorkspaces
-        : activeWorkspaces.filter((record) => record.untrustedSource),
-      target: checkoutRoot,
-      select: (candidate) => candidate.worktreeRoot ?? candidate.cwd,
-    });
+    const matchesCheckout = createRealpathAwarePathMatcher(checkoutRoot);
+    const active = (await workspaceRegistry.listActive()).filter((candidate) =>
+      matchesCheckout(candidate.worktreeRoot ?? candidate.cwd),
+    );
     if (active.length === 0) {
       return { hasEvidence: false, untrustedSource: undefined };
     }
@@ -744,10 +701,7 @@ export function createWorkspaceProvisioningService(deps: {
   async function syncUnarchivedCheckoutUntrustedSource(
     workspace: PersistedWorkspaceRecord,
   ): Promise<PersistedWorkspaceRecord> {
-    const resolved = await resolveCheckoutUntrustedSource({
-      checkoutRoot: workspace.worktreeRoot ?? workspace.cwd,
-      needsApprovalEvidence: Boolean(workspace.untrustedSource),
-    });
+    const resolved = await resolveCheckoutUntrustedSource(workspace.worktreeRoot ?? workspace.cwd);
     if (!resolved.hasEvidence) {
       return workspace;
     }

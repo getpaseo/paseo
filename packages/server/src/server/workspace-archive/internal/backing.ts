@@ -11,7 +11,7 @@ import {
 import {
   createRealpathAwarePathMatcher,
   getRelativePathInsideRoot,
-  createAsyncPathVariantResolver,
+  isRealpathInsideRoot,
   normalizePathForIdentity,
 } from "../../../utils/path.js";
 import {
@@ -542,15 +542,16 @@ export async function isBackingUnreferenced(
   excludedWorkspaceIds: ReadonlySet<string>,
   dependencies: Pick<ArchiveDependencies, "paseoHome" | "paseoWorktreesBaseRoot">,
 ): Promise<boolean> {
-  const resolver = createAsyncPathVariantResolver();
+  const matchesTarget = createRealpathAwarePathMatcher(targetPath);
   for (const workspace of activeWorkspaces) {
     if (excludedWorkspaceIds.has(workspace.workspaceId)) {
       continue;
     }
     const descriptor = await resolveWorkspaceBackingDescriptor(workspace, dependencies);
     if (
-      (await resolver.isInsideRoot(targetPath, descriptor.path)) ||
-      (await resolver.isInsideRoot(targetPath, workspace.cwd))
+      matchesTarget(descriptor.path) ||
+      isRealpathInsideRoot(targetPath, descriptor.path) ||
+      isRealpathInsideRoot(targetPath, workspace.cwd)
     ) {
       return false;
     }

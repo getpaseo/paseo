@@ -2,7 +2,7 @@ import type { Logger } from "pino";
 
 import type { ForgeService } from "../services/forge-service.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
-import { createAsyncPathVariantResolver } from "../utils/path.js";
+import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { readWorktreeHeadReference } from "../utils/worktree.js";
 import type { AgentManager } from "./agent/agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
@@ -107,12 +107,12 @@ export async function resolveWorkspaceIdAtPath(
   dependencies: Pick<ArchiveDependencies, "findWorkspaceIdForCwd" | "listActiveWorkspaces">,
   targetPath: string,
 ): Promise<string | null> {
-  const resolver = createAsyncPathVariantResolver();
+  const matchesTarget = createRealpathAwarePathMatcher(targetPath);
   const activeWorkspaces = await dependencies.listActiveWorkspaces();
-  for (const workspace of activeWorkspaces) {
-    if (workspace.kind === "worktree" && (await resolver.matches(targetPath, workspace.cwd))) {
-      return workspace.workspaceId;
-    }
+  const exactMatches = activeWorkspaces.filter((workspace) => matchesTarget(workspace.cwd));
+  const worktreeMatch = exactMatches.find((workspace) => workspace.kind === "worktree");
+  if (worktreeMatch) {
+    return worktreeMatch.workspaceId;
   }
   return dependencies.findWorkspaceIdForCwd(targetPath);
 }

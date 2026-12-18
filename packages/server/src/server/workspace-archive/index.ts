@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 
 import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 
-import { type AsyncPathVariantResolver, createAsyncPathVariantResolver } from "../../utils/path.js";
+import { createRealpathAwarePathMatcher } from "../../utils/path.js";
 import { runWithGitCommandPriority } from "../../utils/run-git-command.js";
 import {
   archiveWorkspaceContents,
@@ -19,7 +19,6 @@ import {
   resolveBackingDescriptorByPath,
   resolveKnownWorkspaceBackingPath,
   resolveWorkspaceBackingDescriptor,
-  type BackingDescriptor,
   type WorkspaceBacking,
   type WorkspaceBackingDisposeOptions,
   type WorkspaceBackingDisposeResult,
@@ -345,9 +344,8 @@ export function createWorkspaceArchive(
         checkpoint();
 
         if (target.backing !== null) {
-          const backing = target.backing;
           const removal = await disposeBackingAfterRecordArchive({
-            backing,
+            backing: target.backing,
             dependencies,
             teardownTargets: target.teardownTargets,
             checkoutWorkspaceIds: target.checkoutWorkspaceIds,
@@ -356,21 +354,6 @@ export function createWorkspaceArchive(
             force: request.force ?? false,
             signal,
             checkpoint,
-          }).catch((error: unknown) => {
-            if (archivedWorkspaceIds.length === 0 || error instanceof WorkspaceArchiveCanceledError)
-              throw error;
-            checkpoint();
-            dependencies.sessionLogger?.warn(
-              { err: error, requestId: request.requestId },
-              "Could not finish checkout disposal after archive",
-            );
-            return {
-              removedDirectory: false,
-              directoryLeftBehind: {
-                path: backing.path,
-                reason: "Could not verify or remove the checkout after archiving.",
-              },
-            };
           });
           removedDirectory = removal.removedDirectory;
           directoryLeftBehind = removal.directoryLeftBehind;
@@ -589,25 +572,20 @@ async function resolveScopeBackingKey(
   return backingKeyForPath(descriptor.path);
 }
 
-async function listActiveWorkspacesOnBacking({
-  activeWorkspaces,
-  backingPath,
-  dependencies,
-  resolver = createAsyncPathVariantResolver(),
-}: {
-  activeWorkspaces: readonly ActiveWorkspaceRef[];
-  backingPath: string;
-  dependencies: Pick<ArchiveDependencies, "paseoHome" | "paseoWorktreesBaseRoot">;
-  resolver?: AsyncPathVariantResolver;
-}): Promise<ActiveWorkspaceRef[]> {
-  return resolver.filterMatching({
-    items: activeWorkspaces,
-    target: backingPath,
-    select: async (workspace) => {
-      const descriptor = await resolveWorkspaceBackingDescriptor(workspace, dependencies);
-      return descriptor.path;
-    },
-  });
+async function listActiveWorkspacesOnBacking(
+  activeWorkspaces: readonly ActiveWorkspaceRef[],
+  backingPath: string,
+  dependencies: Pick<ArchiveDependencies, "paseoHome" | "paseoWorktreesBaseRoot">,
+): Promise<ActiveWorkspaceRef[]> {
+  const matchesBackingDirectory = createRealpathAwarePathMatcher(backingPath);
+  return (
+    await Promise.all(
+      activeWorkspaces.map(async (workspace) => {
+        const descriptor = await resolveWorkspaceBackingDescriptor(workspace, dependencies);
+        return matchesBackingDirectory(descriptor.path) ? workspace : null;
+      }),
+    )
+  ).filter((workspace): workspace is ActiveWorkspaceRef => workspace !== null);
 }
 
 function firstUntrustedSource(
@@ -619,10 +597,6 @@ function firstUntrustedSource(
     workspaces.find((workspace) => Boolean(workspace.untrustedSource))?.untrustedSource ??
     null
   );
-}
-
-function needsSiblingTrust(descriptor: BackingDescriptor) {
-  return descriptor.isPaseoOwnedWorktree || descriptor.isPaseoOwnedDirectory;
 }
 
 async function resolveArchiveTarget(
@@ -652,14 +626,11 @@ async function resolveArchiveTarget(
     }
     const isArchived = "archivedAt" in record && Boolean(record.archivedAt);
     const descriptor = await resolveWorkspaceBackingDescriptor(record, dependencies);
-    // External directories have no teardown or disposal that needs sibling trust.
-    const activeOnCheckout = needsSiblingTrust(descriptor)
-      ? await listActiveWorkspacesOnBacking({
-          activeWorkspaces,
-          backingPath: descriptor.path,
-          dependencies,
-        })
-      : [];
+    const activeOnCheckout = await listActiveWorkspacesOnBacking(
+      activeWorkspaces,
+      descriptor.path,
+      dependencies,
+    );
     const checkoutWorkspaceIds = Array.from(
       new Set([
         ...(isArchived ? [] : [workspaceId]),
@@ -687,18 +658,17 @@ async function resolveArchiveTarget(
   }
 
   const descriptor = await resolveBackingDescriptorByPath(scope.targetPath, dependencies);
-  const resolver = createAsyncPathVariantResolver();
-  const targetWorkspaces = await listActiveWorkspacesOnBacking({
+  const matchesBackingDirectory = createRealpathAwarePathMatcher(descriptor.path);
+  const targetWorkspaces = await listActiveWorkspacesOnBacking(
     activeWorkspaces,
-    backingPath: descriptor.path,
+    descriptor.path,
     dependencies,
-    resolver,
-  });
+  );
   const recordedId = await dependencies.findWorkspaceIdForCwd(descriptor.path);
   const recorded = recordedId ? await dependencies.getWorkspace?.(recordedId) : null;
   const record =
     targetWorkspaces.find((workspace) => workspace.kind === "worktree") ??
-    (recorded && (await resolver.matches(descriptor.path, recorded.worktreeRoot ?? recorded.cwd))
+    (recorded && matchesBackingDirectory(recorded.worktreeRoot ?? recorded.cwd)
       ? recorded
       : null) ??
     targetWorkspaces[0];

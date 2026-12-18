@@ -64,45 +64,6 @@ export class WorkspaceArchiveOperations {
   // Project removal can overlap a checkout-scoped archive of the same workspace.
   private readonly archiving = new Map<string, { startedAt: string; count: number }>();
 
-  // Provider calls can re-enter this checkout through lifecycle hooks. Only registration
-  // and final rollback need the backing gate. The first successful user keeps the record.
-  private readonly pendingImports = new Map<
-    string,
-    { users: number; rollback: () => Promise<void> }
-  >();
-
-  importsForCheckout(key: string) {
-    return {
-      reserveImport: (workspaceId: string, rollback?: () => Promise<void>) =>
-        this.reserveImport(key, workspaceId, rollback),
-      keepWorkspace: (workspaceId: string) => this.pendingImports.delete(workspaceId),
-    };
-  }
-
-  private reserveImport(key: string, workspaceId: string, rollback?: () => Promise<void>) {
-    if (rollback) this.pendingImports.set(workspaceId, { users: 0, rollback });
-    const pending = this.pendingImports.get(workspaceId);
-    if (pending) pending.users++;
-
-    return async <T>(run: () => Promise<T>): Promise<T> => {
-      if (!pending) return run();
-      try {
-        const value = await run();
-        this.pendingImports.delete(workspaceId);
-        return value;
-      } catch (error) {
-        await this.withBacking(key, async () => {
-          if (this.pendingImports.get(workspaceId) !== pending) return;
-          pending.users--;
-          if (pending.users > 0) return;
-          this.pendingImports.delete(workspaceId);
-          await pending.rollback();
-        });
-        throw error;
-      }
-    };
-  }
-
   getArchivingAt(workspaceId: string): string | null {
     return this.archiving.get(workspaceId)?.startedAt ?? null;
   }

@@ -1,4 +1,3 @@
-import { createTestWorkspaceProvisioningService } from "../test-utils/workspace-provisioning.js";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { AgentRunState, ForegroundPromptStart } from "./agent-run-state.js";
 import {
@@ -74,6 +73,7 @@ import {
   createPaseoWorktreeWorkflow,
   type CreatePaseoWorktreeWorkflowFn,
 } from "../worktree-session.js";
+import { createWorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
 import { createTestRegistries } from "../test-fixtures/reconciliation-registries.js";
 import { WorkspaceGitServiceImpl } from "../workspace-git-service.js";
 import { createTestProjectConfigStore } from "../../test-utils/project-config-store.js";
@@ -848,7 +848,7 @@ function createPaseoWorktreeForMcpTest(options: {
       workspaces.delete(workspaceId);
     },
   };
-  const workspaceProvisioning = createTestWorkspaceProvisioningService({
+  const workspaceProvisioning = createWorkspaceProvisioningService({
     unarchiveWorkspaceAgents: async () => {},
     projectRegistry,
     workspaceRegistry,
@@ -3477,7 +3477,7 @@ describe("create_agent MCP tool", () => {
     try {
       const { agentManager, agentStorage } = createTestDeps();
       const { projects, projectRegistry, workspaceRegistry } = createTestRegistries();
-      const provisioning = createTestWorkspaceProvisioningService({
+      const provisioning = createWorkspaceProvisioningService({
         paseoHome: tempHome,
         unarchiveWorkspaceAgents: async () => {},
         workspaceRegistry,

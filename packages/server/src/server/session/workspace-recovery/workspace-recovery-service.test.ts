@@ -1,4 +1,3 @@
-import { createTestWorkspaceProvisioningService } from "../../test-utils/workspace-provisioning.js";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -33,6 +32,7 @@ import {
   type PersistedProjectRecord,
   type PersistedWorkspaceRecord,
 } from "../../workspace-registry.js";
+import { createWorkspaceProvisioningService } from "../workspace-provisioning/workspace-provisioning-service.js";
 import { createWorkspaceRecoveryService } from "./workspace-recovery-service.js";
 
 const NOW = "2026-07-11T10:12:30.752Z";
@@ -386,7 +386,7 @@ describe("recreating an archived projectless managed workspace", () => {
       join(paseoHome, "projects.json"),
       pino({ level: "silent" }),
     );
-    const provisioning = createTestWorkspaceProvisioningService({
+    const provisioning = createWorkspaceProvisioningService({
       paseoHome,
       unarchiveWorkspaceAgents: async () => {},
       workspaceRegistry,
@@ -937,7 +937,7 @@ describe("recovery approval ownership for shared archived history", () => {
       join(paseoHome, "projects.json"),
       pino({ level: "silent" }),
     );
-    const provisioning = createTestWorkspaceProvisioningService({
+    const provisioning = createWorkspaceProvisioningService({
       unarchiveWorkspaceAgents: async () => {},
       workspaceRegistry,
       projectRegistry,

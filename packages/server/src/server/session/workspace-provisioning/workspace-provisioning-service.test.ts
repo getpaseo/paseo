@@ -1,7 +1,3 @@
-import { createTestWorkspaceProvisioningService } from "../../test-utils/workspace-provisioning.js";
-import { createDirectoryCheckout } from "../workspace-checkout/index.js";
-import { WorkspaceArchiveOperations } from "../../workspace-archive-operations.js";
-import { clearWorkspaceAutomationBlock } from "../../workspace-automation-gate.js";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -9,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from "node:fs";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
+import { getCheckoutStatus } from "../../../utils/checkout-git.js";
 import {
   setPaseoWorktreeBaseRef,
   writePaseoWorktreeMetadata,
@@ -28,9 +25,10 @@ import {
   createPersistedWorkspaceRecord,
   type WorkspaceRegistry,
 } from "../../workspace-registry.js";
+import { checkoutLiteFromGitSnapshot } from "../../workspace-registry-model.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
 import {
-  createWorkspaceProvisioningService as buildProvisioningService,
+  createWorkspaceProvisioningService,
   WorkspaceProvisioningError,
   type WorkspaceProvisioningService,
 } from "./workspace-provisioning-service.js";
@@ -122,7 +120,7 @@ beforeEach(async () => {
   );
   await workspaceRegistry.initialize();
   await projectRegistry.initialize();
-  provisioning = createTestWorkspaceProvisioningService({
+  provisioning = createWorkspaceProvisioningService({
     unarchiveWorkspaceAgents: async () => {},
     workspaceRegistry,
     projectRegistry,
@@ -174,7 +172,7 @@ test("a workspace created during a base change records the new base", async () =
     await setPaseoWorktreeBaseRef({ worktreeRoot: cwd, baseRef: "refs/heads/release" });
   });
   await locked;
-  const creator = createTestWorkspaceProvisioningService({
+  const creator = createWorkspaceProvisioningService({
     unarchiveWorkspaceAgents: async () => {},
     workspaceRegistry,
     projectRegistry,
@@ -193,14 +191,8 @@ test("a workspace created during a base change records the new base", async () =
   expect((await created).baseBranch).toBe("refs/heads/release");
 });
 
-function testDirectory(name: string) {
-  const cwd = path.join(tmpDir, name);
-  mkdirSync(cwd, { recursive: true });
-  return cwd;
-}
-
 test("fresh git repo creates a workspace at the canonical worktree root", async () => {
-  const repo = testDirectory("repo");
+  const repo = path.join(tmpDir, "repo");
   gitRoots.add(repo);
 
   const workspace = await provisioning.findOrCreateWorkspaceForDirectory(repo);
@@ -211,7 +203,7 @@ test("fresh git repo creates a workspace at the canonical worktree root", async 
 });
 
 test("fresh non-git directory creates a directory workspace at the exact path", async () => {
-  const dir = testDirectory("plain");
+  const dir = path.join(tmpDir, "plain");
 
   const workspace = await provisioning.findOrCreateWorkspaceForDirectory(dir);
 
@@ -219,13 +211,13 @@ test("fresh non-git directory creates a directory workspace at the exact path", 
 });
 
 test("a managed worktree without a source workspace can inherit its repository project", async () => {
-  const repo = testDirectory("repo");
+  const repo = path.join(tmpDir, "repo");
   const cwd = path.join(tmpDir, "worktree");
   mkdirSync(path.join(cwd, ".git"), { recursive: true });
   gitRoots.add(repo);
   gitRoots.add(cwd);
   const git = gitService();
-  const service = createTestWorkspaceProvisioningService({
+  const service = createWorkspaceProvisioningService({
     unarchiveWorkspaceAgents: async () => {},
     workspaceRegistry,
     projectRegistry,
@@ -251,14 +243,14 @@ test("a managed worktree without a source workspace can inherit its repository p
 });
 
 test("workspace parentage survives reload and parent archive without changing placement", async () => {
-  const cwd = testDirectory("plain");
+  const cwd = path.join(tmpDir, "plain");
   const parent = await provisioning.createWorkspaceForDirectory(cwd);
   const child = await provisioning.createWorkspaceForDirectory(cwd, null, undefined, {
     callerWorkspaceId: parent.workspaceId,
     background: false,
   });
   const grandchild = await provisioning.createWorkspaceForDirectory(
-    testDirectory("other"),
+    path.join(tmpDir, "other"),
     null,
     undefined,
     {
@@ -285,9 +277,9 @@ test("workspace parentage survives reload and parent archive without changing pl
 });
 
 test("worktree workspace creation records its caller independently of its source project", async () => {
-  const sourceCwd = testDirectory("repo");
+  const sourceCwd = path.join(tmpDir, "repo");
   gitRoots.add(sourceCwd);
-  const parent = await provisioning.createWorkspaceForDirectory(testDirectory("other"));
+  const parent = await provisioning.createWorkspaceForDirectory(path.join(tmpDir, "other"));
   const child = await provisioning.createWorkspaceForWorktree({
     sourceCwd,
     repoRoot: sourceCwd,
@@ -307,7 +299,7 @@ test("worktree workspace creation records its caller independently of its source
 
 test("workspace creation rejects an unknown caller even with explicit visibility", async () => {
   await expect(
-    provisioning.createWorkspaceForDirectory(testDirectory("plain"), null, undefined, {
+    provisioning.createWorkspaceForDirectory(path.join(tmpDir, "plain"), null, undefined, {
       callerWorkspaceId: "missing",
       background: false,
     }),
@@ -315,7 +307,7 @@ test("workspace creation rejects an unknown caller even with explicit visibility
 });
 
 test("workspace creation cannot overwrite its caller with a self relationship", async () => {
-  const cwd = testDirectory("plain");
+  const cwd = path.join(tmpDir, "plain");
   const parent = await provisioning.createWorkspaceForDirectory(cwd);
   await expect(
     provisioning.createWorkspaceForDirectory(cwd, null, undefined, {
@@ -327,9 +319,9 @@ test("workspace creation cannot overwrite its caller with a self relationship", 
 });
 
 test("background workspace creation preserves hooks, inheritance and durable visibility", async () => {
-  const dir = testDirectory("plain");
+  const dir = path.join(tmpDir, "plain");
   const events: string[] = [];
-  provisioning = createTestWorkspaceProvisioningService({
+  provisioning = createWorkspaceProvisioningService({
     unarchiveWorkspaceAgents: async () => {},
     workspaceRegistry,
     projectRegistry,
@@ -368,7 +360,7 @@ test("background workspace creation preserves hooks, inheritance and durable vis
 });
 
 test("re-opening an active workspace by exact path returns the same record without duplicating", async () => {
-  const repo = testDirectory("repo");
+  const repo = path.join(tmpDir, "repo");
   gitRoots.add(repo);
 
   const first = await provisioning.findOrCreateWorkspaceForDirectory(repo);
@@ -379,7 +371,7 @@ test("re-opening an active workspace by exact path returns the same record witho
 });
 
 test("re-opening Windows-equivalent workspace cwd spellings reuses the active and archived record", async () => {
-  const cwd = testDirectory("workspace");
+  const cwd = path.join(tmpDir, "workspace");
   const created = await provisioning.findOrCreateWorkspaceForDirectory(cwd);
   await workspaceRegistry.upsert({ ...created, cwd: `${cwd}${path.sep}` });
 
@@ -394,7 +386,8 @@ test("re-opening Windows-equivalent workspace cwd spellings reuses the active an
 });
 
 test("re-opening refreshes mutable checkout metadata without renaming the workspace", async () => {
-  const repo = testDirectory("repo");
+  const repo = path.join(tmpDir, "repo");
+  mkdirSync(repo, { recursive: true });
   const first = await provisioning.findOrCreateWorkspaceForDirectory(repo);
   await workspaceRegistry.upsert({ ...first, title: "Pinned work" });
   gitRoots.add(repo);
@@ -416,9 +409,9 @@ test("re-opening refreshes mutable checkout metadata without renaming the worksp
 });
 
 test("persists manual worktree ownership separately from its workspace kind", async () => {
-  const cwd = testDirectory("manual-worktree");
+  const cwd = path.join(tmpDir, "manual-worktree");
   const mainRepoRoot = path.join(tmpDir, "main-repo");
-  const manualWorktreeProvisioning = createTestWorkspaceProvisioningService({
+  const manualWorktreeProvisioning = createWorkspaceProvisioningService({
     unarchiveWorkspaceAgents: async () => {},
     workspaceRegistry,
     projectRegistry,
@@ -446,7 +439,7 @@ test("persists manual worktree ownership separately from its workspace kind", as
 });
 
 test("re-opening an archived workspace by its exact path unarchives it and keeps the id", async () => {
-  const repo = testDirectory("repo");
+  const repo = path.join(tmpDir, "repo");
   gitRoots.add(repo);
   const created = await provisioning.findOrCreateWorkspaceForDirectory(repo);
   await workspaceRegistry.archive(created.workspaceId, ARCHIVED_AT);
@@ -458,7 +451,8 @@ test("re-opening an archived workspace by its exact path unarchives it and keeps
 });
 
 test("default directory open skips archived background workspaces while explicit recovery preserves their visibility", async () => {
-  const cwd = testDirectory("repo");
+  const cwd = path.join(tmpDir, "repo");
+  mkdirSync(cwd, { recursive: true });
   const background = await provisioning.createWorkspaceForDirectory(cwd, undefined, undefined, {
     background: true,
   });
@@ -481,7 +475,8 @@ test("default directory open skips archived background workspaces while explicit
 });
 
 test("reopening archived exact-root records restores the fresh Git project", async () => {
-  const cwd = testDirectory("repo");
+  const cwd = path.join(tmpDir, "repo");
+  mkdirSync(cwd, { recursive: true });
   const project = await projectRegistry.getOrCreateActiveByRoot({
     rootPath: cwd,
     kind: "non_git",
@@ -504,7 +499,7 @@ test("reopening archived exact-root records restores the fresh Git project", asy
   });
   await workspaceRegistry.upsert(workspace);
   await projectRegistry.archive(project.projectId, ARCHIVED_AT);
-  const archivedProvisioning = createTestWorkspaceProvisioningService({
+  const archivedProvisioning = createWorkspaceProvisioningService({
     unarchiveWorkspaceAgents: async () => {},
     workspaceRegistry,
     projectRegistry,
@@ -537,7 +532,8 @@ test("reopening archived exact-root records restores the fresh Git project", asy
 });
 
 test("uses one workspace snapshot when reopening an archived workspace", async () => {
-  const repo = testDirectory("repo");
+  const repo = path.join(tmpDir, "repo");
+  mkdirSync(repo, { recursive: true });
   gitRoots.add(repo);
   const created = await provisioning.findOrCreateWorkspaceForDirectory(repo);
   await workspaceRegistry.archive(created.workspaceId, ARCHIVED_AT);
@@ -556,7 +552,7 @@ test("uses one workspace snapshot when reopening an archived workspace", async (
     archive: (workspaceId, archivedAt) => workspaceRegistry.archive(workspaceId, archivedAt),
     remove: (workspaceId) => workspaceRegistry.remove(workspaceId),
   };
-  const snapshotProvisioning = createTestWorkspaceProvisioningService({
+  const snapshotProvisioning = createWorkspaceProvisioningService({
     unarchiveWorkspaceAgents: async () => {},
     workspaceRegistry: snapshotRegistry,
     projectRegistry,
@@ -571,7 +567,8 @@ test("uses one workspace snapshot when reopening an archived workspace", async (
 });
 
 test("reopening an archived workspace refreshes placement without renaming it", async () => {
-  const repo = testDirectory("repo");
+  const repo = path.join(tmpDir, "repo");
+  mkdirSync(repo, { recursive: true });
   gitRoots.add(repo);
   const created = await provisioning.findOrCreateWorkspaceForDirectory(repo);
   await workspaceRegistry.upsert({ ...created, title: "Pinned archived work" });
@@ -594,11 +591,11 @@ test("reopening an archived workspace refreshes placement without renaming it", 
 });
 
 test("opening a subpath of an archived git workspace mints a fresh workspace at the exact subpath", async () => {
-  const repo = testDirectory("repo");
+  const repo = path.join(tmpDir, "repo");
   gitRoots.add(repo);
   const canonical = await provisioning.findOrCreateWorkspaceForDirectory(repo);
   await workspaceRegistry.archive(canonical.workspaceId, ARCHIVED_AT);
-  const sub = testDirectory("repo/packages/app");
+  const sub = path.join(repo, "packages", "app");
 
   const fresh = await provisioning.findOrCreateWorkspaceForDirectory(sub);
 
@@ -608,7 +605,7 @@ test("opening a subpath of an archived git workspace mints a fresh workspace at 
 });
 
 test("ensureWorkspaceRecordUnarchived restores the owning archived project with the workspace", async () => {
-  const repo = testDirectory("repo");
+  const repo = path.join(tmpDir, "repo");
   gitRoots.add(repo);
   const created = await provisioning.findOrCreateWorkspaceForDirectory(repo);
   await projectRegistry.archive(created.projectId, ARCHIVED_AT);
@@ -624,7 +621,7 @@ test("ensureWorkspaceRecordUnarchived restores the owning archived project with 
 });
 
 test("ensureWorkspaceRecordUnarchived preserves the consumed auto-archive change request", async () => {
-  const repo = testDirectory("repo");
+  const repo = path.join(tmpDir, "repo");
   const changeRequestUrl = "https://github.com/getpaseo/paseo/pull/2714";
   gitRoots.add(repo);
   const created = await provisioning.findOrCreateWorkspaceForDirectory(repo);
@@ -646,7 +643,7 @@ test("ensureWorkspaceRecordUnarchived preserves the consumed auto-archive change
 });
 
 test("ensureWorkspaceRecordUnarchived acknowledges a merged change request for a legacy archive", async () => {
-  const repo = testDirectory("repo");
+  const repo = path.join(tmpDir, "repo");
   const changeRequestUrl = "https://github.com/getpaseo/paseo/pull/2714";
   gitRoots.add(repo);
   const created = await provisioning.findOrCreateWorkspaceForDirectory(repo);
@@ -667,7 +664,7 @@ test("ensureWorkspaceRecordUnarchived acknowledges a merged change request for a
 });
 
 test("ensureWorkspaceRecordUnarchived refreshes the latch for a different merged change request", async () => {
-  const repo = testDirectory("repo");
+  const repo = path.join(tmpDir, "repo");
   const previousChangeRequestUrl = "https://github.com/getpaseo/paseo/pull/2713";
   const currentChangeRequestUrl = "https://github.com/getpaseo/paseo/pull/2714";
   gitRoots.add(repo);
@@ -691,7 +688,8 @@ test("ensureWorkspaceRecordUnarchived refreshes the latch for a different merged
 });
 
 test("does not unarchive either record when checkout refresh fails", async () => {
-  const repo = testDirectory("repo");
+  const repo = path.join(tmpDir, "repo");
+  mkdirSync(repo, { recursive: true });
   gitRoots.add(repo);
   const created = await provisioning.findOrCreateWorkspaceForDirectory(repo);
   await projectRegistry.archive(created.projectId, ARCHIVED_AT);
@@ -737,7 +735,7 @@ test("resolveOrCreateWorkspaceIdForCreateAgent honors an explicitly requested wo
 });
 
 test("resolveOrCreateWorkspaceIdForCreateAgent creates a titled workspace when nothing is provided", async () => {
-  const dir = testDirectory("plain");
+  const dir = path.join(tmpDir, "plain");
 
   const id = await provisioning.resolveOrCreateWorkspaceIdForCreateAgent({
     createdWorktree: null,
@@ -751,7 +749,7 @@ test("resolveOrCreateWorkspaceIdForCreateAgent creates a titled workspace when n
 });
 
 test("createWorkspaceForDirectory always mints a fresh workspace even when one already occupies the cwd", async () => {
-  const repo = testDirectory("repo");
+  const repo = path.join(tmpDir, "repo");
   gitRoots.add(repo);
 
   const first = await provisioning.createWorkspaceForDirectory(repo);
@@ -762,7 +760,7 @@ test("createWorkspaceForDirectory always mints a fresh workspace even when one a
 });
 
 test("directory creation persists the live branch and a trimmed title", async () => {
-  const repo = testDirectory("repo");
+  const repo = path.join(tmpDir, "repo");
   gitRoots.add(repo);
   const workspace = await provisioning.createWorkspaceForDirectory(repo, "  Focused work  ");
   expect(workspace).toMatchObject({ branch: "main", title: "Focused work" });
@@ -776,7 +774,7 @@ test("createWorkspaceForDirectory honors an explicit active project without cwd 
     timestamp: "2026-03-01T00:00:00.000Z",
   });
   const workspace = await provisioning.createWorkspaceForDirectory(
-    testDirectory("directory"),
+    path.join(tmpDir, "directory"),
     null,
     project.projectId,
   );
@@ -784,7 +782,7 @@ test("createWorkspaceForDirectory honors an explicit active project without cwd 
 });
 
 test("createWorkspaceForDirectory refreshes an explicit project's stale Git kind", async () => {
-  const rootPath = testDirectory("repo");
+  const rootPath = path.join(tmpDir, "repo");
   gitRoots.add(rootPath);
   const project = await projectRegistry.getOrCreateActiveByRoot({
     rootPath,
@@ -812,7 +810,7 @@ test("createWorkspaceForDirectory refreshes an explicit project's stale Git kind
 
 test("createWorkspaceForDirectory classifies unknown and archived explicit projects", async () => {
   await expect(
-    provisioning.createWorkspaceForDirectory(testDirectory("directory"), null, "missing"),
+    provisioning.createWorkspaceForDirectory(path.join(tmpDir, "directory"), null, "missing"),
   ).rejects.toMatchObject({
     code: "unknown_project",
   } satisfies Partial<WorkspaceProvisioningError>);
@@ -824,7 +822,11 @@ test("createWorkspaceForDirectory classifies unknown and archived explicit proje
   });
   await projectRegistry.archive(project.projectId, "2026-03-02T00:00:00.000Z");
   await expect(
-    provisioning.createWorkspaceForDirectory(testDirectory("directory"), null, project.projectId),
+    provisioning.createWorkspaceForDirectory(
+      path.join(tmpDir, "directory"),
+      null,
+      project.projectId,
+    ),
   ).rejects.toMatchObject({
     code: "archived_project",
   } satisfies Partial<WorkspaceProvisioningError>);
@@ -983,7 +985,7 @@ test("runInImportWorkspace puts a new workspace for a managed worktree in its re
   gitRoots.add(repo);
   gitRoots.add(cwd);
   const git = gitService();
-  const service = createTestWorkspaceProvisioningService({
+  const service = createWorkspaceProvisioningService({
     unarchiveWorkspaceAgents: async () => {},
     workspaceRegistry,
     projectRegistry,
@@ -1155,6 +1157,8 @@ test.each(["missing", "archived"] as const)(
 );
 
 test("a failed import keeps an archived worktree's placement when its directory is gone", async () => {
+  // The git port here is the production read: getCheckoutStatus against the real
+  // filesystem, so "the worktree directory is gone" is observed, not modelled.
   const mainRepoRoot = path.join(tmpDir, "main-repo");
   mkdirSync(mainRepoRoot, { recursive: true });
   const worktreeCwd = path.join(tmpDir, "worktrees", "feature-example");
@@ -1180,11 +1184,44 @@ test("a failed import keeps an archived worktree's placement when its directory 
     archivedAt: ARCHIVED_AT,
   });
   await workspaceRegistry.upsert(archived);
-  await expect(
-    provisioning.runInImportWorkspace({ cwd: worktreeCwd }, async () => {
-      throw new Error("unexpected import");
+  const realCheckoutProvisioning = createWorkspaceProvisioningService({
+    unarchiveWorkspaceAgents: async () => {},
+    workspaceRegistry,
+    projectRegistry,
+    logger,
+    isDirectory,
+    workspaceGitService: createNoopWorkspaceGitService({
+      getCheckout: async (cwd: string) => {
+        const status = await getCheckoutStatus(cwd, { logger });
+        return checkoutLiteFromGitSnapshot(
+          cwd,
+          status.isGit
+            ? {
+                isGit: true,
+                currentBranch: status.currentBranch,
+                remoteUrl: status.remoteUrl,
+                repoRoot: status.repoRoot,
+                isPaseoOwnedWorktree: status.isPaseoOwnedWorktree,
+                mainRepoRoot: status.mainRepoRoot,
+              }
+            : {
+                isGit: false,
+                currentBranch: null,
+                remoteUrl: null,
+                repoRoot: null,
+                isPaseoOwnedWorktree: false,
+                mainRepoRoot: null,
+              },
+        );
+      },
     }),
-  ).rejects.toThrow("Directory not found");
+  });
+
+  await expect(
+    realCheckoutProvisioning.runInImportWorkspace({ cwd: worktreeCwd }, async () => {
+      throw new Error("provider resume failed");
+    }),
+  ).rejects.toThrow("provider resume failed");
 
   expect(await workspaceRegistry.get(archived.workspaceId)).toMatchObject({
     kind: "worktree",
@@ -1205,10 +1242,9 @@ test("re-opening an active worktree workspace keeps its placement while the dire
   rmSync(repo, { recursive: true, force: true });
   gitRoots.delete(repo);
 
-  await expect(provisioning.findOrCreateWorkspaceForDirectory(repo)).rejects.toThrow(
-    "Directory not found",
-  );
-  expect(await workspaceRegistry.get(created.workspaceId)).toMatchObject({
+  const reopened = await provisioning.findOrCreateWorkspaceForDirectory(repo);
+
+  expect(reopened).toMatchObject({
     workspaceId: created.workspaceId,
     kind: "local_checkout",
     branch: "feature/away",
@@ -1222,7 +1258,7 @@ test("a directory that goes away while the git read is in flight keeps its place
   gitBranches.set(repo, "feature/vanishing");
   const created = await provisioning.findOrCreateWorkspaceForDirectory(repo);
   expect(created).toMatchObject({ kind: "local_checkout", branch: "feature/vanishing" });
-  const vanishingProvisioning = createTestWorkspaceProvisioningService({
+  const vanishingProvisioning = createWorkspaceProvisioningService({
     unarchiveWorkspaceAgents: async () => {},
     workspaceRegistry,
     projectRegistry,
@@ -1276,7 +1312,7 @@ test("a failed workspace unarchive write keeps agents archived and permits retry
   );
   await registry.initialize();
   let agentArchived = true;
-  const recovery = createTestWorkspaceProvisioningService({
+  const recovery = createWorkspaceProvisioningService({
     workspaceRegistry: registry,
     projectRegistry,
     workspaceGitService: gitService(),
@@ -1319,7 +1355,7 @@ test("ensureWorkspaceRecordUnarchived defers workspace publication until agents 
   let publishedCountDuringAgents = -1;
   let persistedArchivedAtDuringAgents: string | null | undefined;
   try {
-    const recovery = createTestWorkspaceProvisioningService({
+    const recovery = createWorkspaceProvisioningService({
       workspaceRegistry,
       projectRegistry,
       workspaceGitService: gitService(),
@@ -1525,7 +1561,7 @@ describe("checkout approval state on open and unarchive", () => {
     const dirs = createCheckoutDirs("canceled-undo-defer");
     const active = await addWorktreeRecord(dirs, "feature/canceled-undo");
     const observedStates: Array<{ publicationDeferred: boolean; broadcastDeferred: boolean }> = [];
-    const customProvisioning = createTestWorkspaceProvisioningService({
+    const customProvisioning = createWorkspaceProvisioningService({
       serverId: "srv_test",
       workspaceRegistry,
       projectRegistry,
@@ -1556,7 +1592,7 @@ describe("checkout approval state on open and unarchive", () => {
     const unsub = workspaceRegistry.subscribeToMutations((mutation) => {
       if (mutation.kind === "upsert") publishedIds.push(mutation.workspaceId);
     });
-    const failingProvisioning = createTestWorkspaceProvisioningService({
+    const failingProvisioning = createWorkspaceProvisioningService({
       serverId: "srv_test",
       workspaceRegistry,
       projectRegistry,
@@ -1578,7 +1614,7 @@ describe("checkout approval state on open and unarchive", () => {
   });
 
   test("createWorkspaceForManagedDirectory allocates isolated $PASEO_HOME/workspaces directories in parallel without a project", async () => {
-    const managedProvisioning = createTestWorkspaceProvisioningService({
+    const managedProvisioning = createWorkspaceProvisioningService({
       paseoHome: tmpDir,
       unarchiveWorkspaceAgents: async () => {},
       workspaceRegistry,
@@ -1627,7 +1663,7 @@ describe("checkout approval state on open and unarchive", () => {
       unarchive: (id) => workspaceRegistry.unarchive(id),
       subscribeToMutations: (cb) => workspaceRegistry.subscribeToMutations(cb),
     };
-    const failingProvisioning = createTestWorkspaceProvisioningService({
+    const failingProvisioning = createWorkspaceProvisioningService({
       paseoHome: tmpDir,
       unarchiveWorkspaceAgents: async () => {},
       workspaceRegistry: failingRegistry,
@@ -1645,7 +1681,7 @@ describe("checkout approval state on open and unarchive", () => {
   });
 
   test("ensureWorkspaceRecordUnarchived restores a projectless workspace without touching projects", async () => {
-    const managedProvisioning = createTestWorkspaceProvisioningService({
+    const managedProvisioning = createWorkspaceProvisioningService({
       paseoHome: tmpDir,
       unarchiveWorkspaceAgents: async () => {},
       workspaceRegistry,
@@ -1672,7 +1708,7 @@ describe("checkout approval state on open and unarchive", () => {
   });
 
   test("createWorkspaceForManagedDirectory rejects invalid workspaceId formats", async () => {
-    const managedProvisioning = createTestWorkspaceProvisioningService({
+    const managedProvisioning = createWorkspaceProvisioningService({
       paseoHome: tmpDir,
       unarchiveWorkspaceAgents: async () => {},
       workspaceRegistry,
@@ -1691,7 +1727,7 @@ describe("checkout approval state on open and unarchive", () => {
   });
 
   test("createWorkspaceForDirectory and createWorkspaceBesideDirectory keep managed directories projectless without creating a project", async () => {
-    const managedProvisioning = createTestWorkspaceProvisioningService({
+    const managedProvisioning = createWorkspaceProvisioningService({
       paseoHome: tmpDir,
       unarchiveWorkspaceAgents: async () => {},
       workspaceRegistry,
@@ -1766,296 +1802,4 @@ describe("checkout approval state on open and unarchive", () => {
     ).rejects.toThrow("Cannot create a worktree from a projectless managed workspace directory");
     expect(await projectRegistry.list()).toEqual([]);
   });
-});
-
-function registrationFixture(operations = new WorkspaceArchiveOperations()) {
-  const queued = Promise.withResolvers<void>();
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const creator = buildProvisioningService({
-    withDirectoryCheckout: createDirectoryCheckout({
-      operations: {
-        importsForCheckout: operations.importsForCheckout.bind(operations),
-        withBacking(key, run) {
-          const result = operations.withBacking(key, run);
-          queued.resolve();
-          return result;
-        },
-      },
-      resolveCheckoutPath: async (cwd) => cwd,
-      isDirectory: async (cwd) => {
-        entered.resolve();
-        await release.promise;
-        return isDirectory(cwd);
-      },
-    }),
-    unarchiveWorkspaceAgents: async () => {},
-    workspaceRegistry,
-    projectRegistry,
-    workspaceGitService: gitService(),
-    isDirectory,
-    logger,
-  });
-  return {
-    creator,
-    operations,
-    queued: queued.promise,
-    entered: entered.promise,
-    release: release.resolve,
-  };
-}
-
-async function verifyApprovalAfterRegistration(
-  register: (service: WorkspaceProvisioningService, cwd: string) => Promise<string>,
-) {
-  const cwd = path.join(tmpDir, "checkout");
-  mkdirSync(cwd);
-  const sibling = await provisioning.createWorkspaceForDirectory(cwd);
-  await workspaceRegistry.upsert({
-    ...sibling,
-    untrustedSource: {
-      kind: "change_request",
-      forge: "github",
-      number: 42,
-      headRepository: "fork/repo",
-    },
-  });
-  const fixture = registrationFixture();
-  const creating = register(fixture.creator, cwd);
-  await fixture.entered;
-  const approval = fixture.operations.withCheckout(cwd, async () => {
-    const snapshot = await workspaceRegistry.listActive();
-    await clearWorkspaceAutomationBlock(workspaceRegistry, sibling.workspaceId);
-    return snapshot;
-  });
-  fixture.release();
-  const id = await creating;
-  expect(
-    (await approval).find((record) => record.workspaceId === id)?.untrustedSource,
-  ).toMatchObject({ number: 42 });
-  expect((await workspaceRegistry.get(id))?.untrustedSource).toBeUndefined();
-}
-
-test("setup approval sees the newly registered schedule workspace", () =>
-  verifyApprovalAfterRegistration(
-    async (service, cwd) =>
-      (
-        await service.createWorkspaceForDirectory(cwd, null, undefined, {
-          inheritWorktreeProject: true,
-        })
-      ).workspaceId,
-  ));
-
-test("setup approval sees the newly registered agent workspace", () =>
-  verifyApprovalAfterRegistration((service, cwd) =>
-    service.resolveOrCreateWorkspaceIdForCreateAgent({
-      createdWorktree: null,
-      cwd,
-      initialTitle: null,
-    }),
-  ));
-
-test("a waiting import cannot roll back a concurrent registration", async () => {
-  const first = registrationFixture();
-  const second = registrationFixture(first.operations);
-  const cwd = path.join(tmpDir, "import");
-  mkdirSync(cwd);
-  const registering = first.creator.createWorkspaceForDirectory(cwd);
-  await first.entered;
-  second.release();
-  const importing = second.creator.runInImportWorkspace({ cwd }, async () => {
-    throw new Error("provider failed");
-  });
-  await second.queued;
-  first.release();
-  const original = await registering;
-  await expect(importing).rejects.toThrow("provider failed");
-  expect(await workspaceRegistry.get(original.workspaceId)).toMatchObject({ cwd });
-  if (!original.projectId) throw new Error("Missing import project");
-  expect(await projectRegistry.get(original.projectId)).toMatchObject({
-    rootPath: cwd,
-    archivedAt: null,
-  });
-});
-
-test.skipIf(process.platform === "win32")(
-  "registration validates the normalized path after a symlink",
-  async () => {
-    const fixture = registrationFixture();
-    fixture.release();
-    mkdirSync(path.join(tmpDir, "nested", "target"), { recursive: true });
-    mkdirSync(path.join(tmpDir, "nested", "missing"));
-    symlinkSync(path.join(tmpDir, "nested", "target"), path.join(tmpDir, "link"));
-    await expect(
-      fixture.creator.createWorkspaceForDirectory(tmpDir + "/link/../missing"),
-    ).rejects.toThrow("Directory not found");
-    expect(await workspaceRegistry.listAll()).toEqual([]);
-  },
-);
-
-test.skipIf(process.platform === "win32")(
-  "fresh registration ignores unreadable unblocked records but checks blocked records",
-  async () => {
-    const cwd = path.join(tmpDir, "new-project");
-    mkdirSync(cwd);
-    const other = createPersistedWorkspaceRecord({
-      workspaceId: "other",
-      projectId: null,
-      cwd: path.join(tmpDir, "x".repeat(5000)),
-      kind: "directory",
-      displayName: "other",
-      createdAt: ARCHIVED_AT,
-      updatedAt: ARCHIVED_AT,
-    });
-    await workspaceRegistry.upsert(other);
-    await workspaceRegistry.upsert({
-      ...other,
-      untrustedSource: {
-        kind: "change_request",
-        forge: "github",
-        number: 42,
-        headRepository: "fork/repo",
-      },
-    });
-    await expect(provisioning.createWorkspaceForDirectory(cwd)).rejects.toMatchObject({
-      code: "ENAMETOOLONG",
-    });
-    expect(await projectRegistry.list()).toEqual([]);
-    await workspaceRegistry.upsert(other);
-    const created = await provisioning.createWorkspaceForDirectory(cwd);
-    await workspaceRegistry.archive(created.workspaceId, ARCHIVED_AT);
-    expect(await provisioning.findOrCreateWorkspaceForDirectory(cwd)).toMatchObject({
-      workspaceId: created.workspaceId,
-      archivedAt: null,
-    });
-  },
-);
-
-test("registration waiting behind archive cannot publish a deleted directory", async () => {
-  const cwd = path.join(tmpDir, "removed");
-  mkdirSync(cwd);
-  const fixture = registrationFixture();
-  const removing = fixture.operations.withCheckout(cwd, async () => {
-    await fixture.queued;
-    rmSync(cwd, { recursive: true });
-  });
-  const creating = fixture.creator.resolveOrCreateWorkspaceIdForCreateAgent({
-    createdWorktree: null,
-    cwd,
-    initialTitle: null,
-  });
-  await removing;
-  fixture.release();
-  await expect(creating).rejects.toThrow("Directory not found");
-  expect(await workspaceRegistry.listAll()).toEqual([]);
-  expect(await projectRegistry.list()).toEqual([]);
-});
-
-async function startFailingImport() {
-  const fixture = registrationFixture();
-  fixture.release();
-  const cwd = testDirectory("two-imports");
-  const started = Promise.withResolvers<string>();
-  const finish = Promise.withResolvers<void>();
-  const first = fixture.creator.runInImportWorkspace({ cwd }, async (workspace) => {
-    started.resolve(workspace.workspaceId);
-    await finish.promise;
-    throw new Error("provider failed");
-  });
-  const workspaceId = await started.promise;
-  const waiter = registrationFixture(fixture.operations);
-  waiter.release();
-  return {
-    cwd,
-    workspaceId,
-    service: waiter.creator,
-    async fail() {
-      finish.resolve();
-      await expect(first).rejects.toThrow("provider failed");
-    },
-  };
-}
-
-async function expectImportPlacement(workspaceId: string, cwd: string) {
-  const saved = await workspaceRegistry.get(workspaceId);
-  expect(saved).toMatchObject({ cwd });
-  if (!saved?.projectId) throw new Error("Missing import project");
-  expect(await projectRegistry.get(saved.projectId)).toMatchObject({
-    rootPath: cwd,
-    archivedAt: null,
-  });
-}
-
-test("a second provider can import by path before the first fails", async () => {
-  const { cwd, workspaceId, service, fail } = await startFailingImport();
-  const second = await service.runInImportWorkspace(
-    { cwd },
-    async (workspace) => workspace.workspaceId,
-  );
-  await fail();
-  expect(second.value).toBe(workspaceId);
-  await expectImportPlacement(workspaceId, cwd);
-});
-
-test("an explicit import keeps the adopted workspace after the first fails", async () => {
-  const { cwd, workspaceId, service, fail } = await startFailingImport();
-  const second = await service.runInImportWorkspace(
-    { cwd, requestedWorkspaceId: workspaceId },
-    async (workspace) => workspace.workspaceId,
-  );
-  await fail();
-  expect(second.value).toBe(workspaceId);
-  await expectImportPlacement(workspaceId, cwd);
-});
-
-test("opening a project during import keeps its workspace after rollback", async () => {
-  const { cwd, workspaceId, service, fail } = await startFailingImport();
-  const opened = await service.findOrCreateWorkspaceForDirectory(cwd);
-  await fail();
-  expect(opened.workspaceId).toBe(workspaceId);
-  await expectImportPlacement(workspaceId, cwd);
-});
-
-test.skipIf(process.platform === "win32")(
-  "explicit imports follow symlinks before parent segments",
-  async () => {
-    const cwd = testDirectory("nested/app");
-    testDirectory("app");
-    symlinkSync(testDirectory("nested/target"), path.join(tmpDir, "link"));
-    const workspace = await provisioning.createWorkspaceForDirectory(cwd);
-    const result = await provisioning.runInImportWorkspace(
-      {
-        cwd: tmpDir + "/link/../app",
-        requestedWorkspaceId: workspace.workspaceId,
-      },
-      async (record) => record.cwd,
-    );
-    expect(result.value).toBe(cwd);
-  },
-);
-
-test("two failed providers remove the provisional workspace and project", async () => {
-  const { cwd, service, fail } = await startFailingImport();
-  await expect(
-    service.runInImportWorkspace({ cwd }, async () => {
-      await fail();
-      throw new Error("second failure");
-    }),
-  ).rejects.toThrow("second failure");
-  expect(await workspaceRegistry.listAll()).toEqual([]);
-  expect(await projectRegistry.list()).toEqual([]);
-});
-
-test("open queued behind checkout removal observes the deleted directory", async () => {
-  const cwd = testDirectory("removing");
-  const fixture = registrationFixture();
-  fixture.release();
-  const removal = fixture.operations.withCheckout(cwd, async () => {
-    await fixture.queued;
-    rmSync(cwd, { recursive: true });
-  });
-  const open = fixture.creator.findOrCreateWorkspaceForDirectory(cwd);
-  await expect(open).rejects.toThrow("Directory not found");
-  await removal;
-  expect(await workspaceRegistry.listAll()).toEqual([]);
 });

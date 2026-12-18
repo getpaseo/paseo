@@ -1,4 +1,3 @@
-import { createAsyncPathVariantResolver } from "../utils/path.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +12,6 @@ import {
   WorkspaceAutomationBlockedError,
   assertWorkspaceAutomationAllowed,
   clearWorkspaceAutomationBlock,
-  isCheckoutUntrusted,
   formatWorkspaceAutomationBlockedMessage,
 } from "./workspace-automation-gate.js";
 import type { PersistedWorkspaceRecord } from "./workspace-registry.js";
@@ -124,45 +122,6 @@ describe("workspace automation gate", () => {
     };
     return { worktreeDir, source, records, registry };
   }
-
-  it("skips unrelated paths when the checkout is explicitly blocked", async () => {
-    const { worktreeDir, registry, records } = await createUntrustedWorktreeFixture(42);
-    const [first] = records.values();
-    const other = path.join(worktreeDir, "other");
-    records.set("other", { ...first, workspaceId: "other", cwd: other, worktreeRoot: other });
-    const reads: string[] = [];
-    const resolver = createAsyncPathVariantResolver({
-      resolveRealpath: async (value) => {
-        reads.push(value);
-        return value;
-      },
-    });
-    expect(await isCheckoutUntrusted({ registry, checkoutPath: worktreeDir, resolver })).toBe(true);
-    expect(reads).toEqual([]);
-  });
-
-  it.skipIf(process.platform === "win32")(
-    "a failed path scan leaves setup approval retryable",
-    async () => {
-      const { worktreeDir, registry, records, source } = await createUntrustedWorktreeFixture(44);
-      const [target] = records.values();
-      const inaccessible = path.join(worktreeDir, "x".repeat(5000));
-      records.set("other", {
-        ...target,
-        workspaceId: "other",
-        cwd: inaccessible,
-        worktreeRoot: inaccessible,
-      });
-      await expect(clearWorkspaceAutomationBlock(registry, "ws-1")).rejects.toMatchObject({
-        code: "ENAMETOOLONG",
-      });
-      expect(records.get("ws-1")?.untrustedSource).toEqual(source);
-      expect((await readPaseoWorktreeMetadata(worktreeDir))?.untrustedSource).toEqual(source);
-      records.delete("other");
-      expect(await clearWorkspaceAutomationBlock(registry, "ws-1")).toBe(true);
-      expect(await clearWorkspaceAutomationBlock(registry, "ws-1")).toBe(false);
-    },
-  );
 
   it("clears untrustedSource from both workspace records and worktree metadata", async () => {
     const { worktreeDir, records, registry } = await createUntrustedWorktreeFixture(42);

@@ -1,4 +1,3 @@
-import { createTestWorkspaceProvisioningService } from "./test-utils/workspace-provisioning.js";
 import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
@@ -48,11 +47,11 @@ import {
 import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import { isPlatform } from "../test-utils/platform.js";
+import { createWorkspaceProvisioningService } from "./session/workspace-provisioning/workspace-provisioning-service.js";
 import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { deletePaseoWorktree } from "../utils/worktree.js";
 import {
   assertWorkspaceAutomationAllowedForWorkspace,
-  clearWorkspaceAutomationBlock,
   WorkspaceAutomationBlockedError,
 } from "./workspace-automation-gate.js";
 
@@ -359,7 +358,7 @@ function createPaseoWorktreeForTest(options: {
       workspaces.delete(workspaceId);
     },
   };
-  const workspaceProvisioning = createTestWorkspaceProvisioningService({
+  const workspaceProvisioning = createWorkspaceProvisioningService({
     unarchiveWorkspaceAgents: async () => {},
     projectRegistry,
     workspaceRegistry,
@@ -603,7 +602,7 @@ describe("create-agent worktree setup boundary", () => {
       archive: async () => {},
       remove: async () => {},
     };
-    const workspaceProvisioning = createTestWorkspaceProvisioningService({
+    const workspaceProvisioning = createWorkspaceProvisioningService({
       unarchiveWorkspaceAgents: async () => {},
       projectRegistry,
       workspaceRegistry,
@@ -1561,7 +1560,7 @@ describe("runWorktreeSetupInBackground", () => {
     });
   });
 
-  function setupRunFixture() {
+  test("run setup clears the block and starts the existing setup runtime once", async () => {
     const tempDir = mkdtempSync(path.join(tmpdir(), "workspace-setup-run-"));
     cleanupPaths.push(tempDir);
     execFileSync("git", ["init", "-b", "fork-branch"], { cwd: tempDir, stdio: "ignore" });
@@ -1576,15 +1575,9 @@ describe("runWorktreeSetupInBackground", () => {
       }),
     );
     const emitted: SessionOutboundMessage[] = [];
-
+    let blocked = true;
     const operations: Array<(signal: AbortSignal) => Promise<void>> = [];
-    let workspace = {
-      untrustedSource: {
-        kind: "change_request",
-        forge: "github",
-        number: 42,
-        headRepository: "fork/repo",
-      },
+    const workspace = {
       workspaceId: "ws-fork",
       cwd: tempDir,
       worktreeRoot: tempDir,
@@ -1592,19 +1585,14 @@ describe("runWorktreeSetupInBackground", () => {
       mainRepoRoot: tempDir,
       archivedAt: null,
     } as PersistedWorkspaceRecord;
-    const others: PersistedWorkspaceRecord[] = [];
-    const registry: Pick<WorkspaceRegistry, "listAll" | "update"> = {
-      listAll: async () => [workspace, ...others],
-      update: async (id, apply) => {
-        if (id !== workspace.workspaceId) return null;
-        workspace = apply(workspace);
-        return workspace;
-      },
-    };
     const terminalManager = createTerminalManagerStub();
     const dependencies = {
       getWorkspace: async () => workspace,
-      clearAutomationBlock: (id: string) => clearWorkspaceAutomationBlock(registry, id),
+      clearAutomationBlock: async () => {
+        if (!blocked) return false;
+        blocked = false;
+        return true;
+      },
       startWorkspaceSetup: (
         _workspaceId: string,
         operation: (signal: AbortSignal) => Promise<void>,
@@ -1621,47 +1609,6 @@ describe("runWorktreeSetupInBackground", () => {
       onScriptsChanged: null,
     };
 
-    return {
-      dependencies,
-      operations,
-      emitted,
-      terminalManager,
-      setupMarker,
-      others,
-      current: () => workspace,
-    };
-  }
-
-  test.skipIf(process.platform === "win32")(
-    "failed checkout scan leaves setup available for retry",
-    async () => {
-      const { dependencies, operations, emitted, others, current } = setupRunFixture();
-      const badPath = path.join(current().cwd, "x".repeat(5000));
-      others.push({ ...current(), workspaceId: "other", cwd: badPath, worktreeRoot: badPath });
-      await handleWorkspaceSetupRunRequest(dependencies, {
-        type: "workspace.setup.run.request",
-        workspaceId: "ws-fork",
-        requestId: "req-failed-scan",
-      });
-      expect(emitted.pop()).toMatchObject({
-        type: "workspace.setup.run.response",
-        payload: { started: false, error: expect.stringContaining("ENAMETOOLONG") },
-      });
-      expect(operations).toHaveLength(0);
-      expect(current().untrustedSource).toBeDefined();
-      others.pop();
-      await handleWorkspaceSetupRunRequest(dependencies, {
-        type: "workspace.setup.run.request",
-        workspaceId: "ws-fork",
-        requestId: "req-retry",
-      });
-      expect(operations).toHaveLength(1);
-      expect(current().untrustedSource).toBeUndefined();
-    },
-  );
-
-  test("run setup clears the block and starts the existing setup runtime once", async () => {
-    const { dependencies, operations, emitted, terminalManager, setupMarker } = setupRunFixture();
     await handleWorkspaceSetupRunRequest(dependencies, {
       type: "workspace.setup.run.request",
       workspaceId: "ws-fork",

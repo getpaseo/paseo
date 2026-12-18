@@ -404,27 +404,6 @@ describe("WorkspaceArchiveOperations", () => {
     expect(undoCalls).toBe(0);
   });
 
-  test("restore enters the checkout only after a queued removal finishes", async () => {
-    const operations = new WorkspaceArchiveOperations();
-    const queued = deferred();
-    const order: string[] = [];
-    const cwd = "/tmp/paseo-restore";
-    const removal = operations.withCheckout(cwd, async () => {
-      await queued.promise;
-      order.push("removed");
-    });
-    async function restoreCheckout() {
-      order.push("restored");
-    }
-    const restore = operations.restore("ws", () => {
-      const result = operations.withCheckout(cwd, restoreCheckout);
-      queued.resolve();
-      return result;
-    });
-    await Promise.all([removal, restore]);
-    expect(order).toEqual(["removed", "restored"]);
-  });
-
   test("withCheckout serializes operations on the same checkout path while allowing independent checkouts in parallel", async () => {
     const operations = new WorkspaceArchiveOperations();
     const firstGate = deferred();

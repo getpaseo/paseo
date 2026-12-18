@@ -1,82 +1,91 @@
+import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
 import { expect, test } from "vitest";
 
-import { findCheckoutMatchingWorkspace, syncCheckoutWorktreeManager } from "./index.js";
-import {
-  createPersistedWorkspaceRecord,
-  type WorkspaceRegistry,
-} from "../../workspace-registry.js";
+import { findCheckoutMatchingWorkspace } from "./index.js";
 
-function workspace(id: string) {
-  const timestamp = "2026-03-01T12:00:00.000Z";
-  return createPersistedWorkspaceRecord({
-    workspaceId: id,
-    projectId: "project",
-    cwd: join(tmpdir(), id),
-    kind: "worktree",
-    displayName: id,
-    worktreeManagerPluginId: "previous",
-    createdAt: timestamp,
-    updatedAt: timestamp,
-    archivedAt: timestamp,
-  });
-}
-
-const first = workspace("first");
-test.skipIf(process.platform === "win32")(
-  "an inaccessible archived path does not hide a later checkout or prevent manager sync",
-  async () => {
-    const inaccessible = workspace("x".repeat(5000));
-    const records = [inaccessible, first];
+test("the first matching directory wins, even through a symlink and ahead of a literal match", async () => {
+  const root = await mkdtemp(join(tmpdir(), "checkout-"));
+  try {
+    const cwd = join(root, "project");
+    const alias = join(root, "alias");
+    await mkdir(cwd);
+    await symlink(cwd, alias, "junction");
+    const enclosing = { cwd: root, worktreeRoot: root };
+    const first = { cwd: alias, worktreeRoot: null };
+    const literal = { cwd, worktreeRoot: cwd };
     expect(
-      await findCheckoutMatchingWorkspace({ workspaces: records, normalizedCwd: first.cwd }),
+      await findCheckoutMatchingWorkspace({
+        workspaces: [enclosing, first, literal],
+        normalizedCwd: cwd,
+      }),
     ).toBe(first);
-    let current = first;
-    await syncCheckoutWorktreeManager(
-      {
-        listAll: async () => records,
-        update: async (_, apply) => (current = apply(current)),
-      },
-      { worktreeRoot: first.cwd, worktreeManagerPluginId: null, excludeWorkspaceId: "restored" },
-    );
-    expect(current.worktreeManagerPluginId).toBeUndefined();
-  },
-);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
-test("an exact checkout skips later archived paths", async () => {
+test("a scan yields to pending callbacks and selects the deepest enclosing checkout", async () => {
+  const root = join(tmpdir(), "checkout");
+  const nested = join(root, "nested");
+  const deepest = { cwd: nested, worktreeRoot: nested };
+  const workspaces = Array.from({ length: 100 }, (_, i) => ({
+    cwd: join(root, String(i)),
+    worktreeRoot: root,
+  }));
+  let yielded = false;
+  setImmediate(() => {
+    yielded = true;
+  });
+  const result = await findCheckoutMatchingWorkspace({
+    workspaces: [...workspaces, deepest],
+    normalizedCwd: join(nested, "app"),
+  });
+  expect(result).toBe(deepest);
+  expect(yielded).toBe(true);
+});
+
+test("repeated directories and checkout roots share one lookup per scan", async () => {
+  const root = join(tmpdir(), "shared");
+  const cwd = join(root, "other");
+  const normalizedCwd = join(root, "app");
+  const first = { cwd, worktreeRoot: root };
   const reads: string[] = [];
   const found = await findCheckoutMatchingWorkspace({
-    workspaces: [first, workspace("other")],
-    normalizedCwd: first.cwd,
-    resolveRealpath: async (path) => {
+    normalizedCwd,
+    workspaces: [first, { ...first }, { cwd: root, worktreeRoot: root }],
+    async resolveRealpath(path) {
       reads.push(path);
       return path;
     },
   });
   expect(found).toBe(first);
-  expect(reads).toEqual([]);
+  expect(reads.sort()).toEqual([root, cwd, normalizedCwd].sort());
 });
 
-test("restoring a checkout preserves a sibling edit made after listing", async () => {
-  let current = first;
-  const registry: Pick<WorkspaceRegistry, "listAll" | "update"> = {
-    async listAll() {
-      const snapshot = current;
-      current = { ...current, metadata: { note: "edited" } };
-      return [snapshot];
-    },
-    async update(_id, patch) {
-      current = patch(current);
-      return current;
-    },
-  };
-  await syncCheckoutWorktreeManager(registry, {
-    worktreeRoot: first.cwd,
-    worktreeManagerPluginId: null,
-    excludeWorkspaceId: "restored",
-  });
-  expect(current.worktreeManagerPluginId).toBeUndefined();
-  expect(current.metadata).toEqual({ note: "edited" });
-});
+test.skipIf(process.platform !== "linux")(
+  "a saved alias beyond the native symlink limit still wins",
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "checkout-"));
+    try {
+      let direct = root;
+      let alias = root;
+      for (let i = 0; i < 41; i++) {
+        await mkdir(join(direct, "dir"));
+        await symlink("dir", join(direct, "link"));
+        direct = join(direct, "dir");
+        alias = join(alias, "link");
+      }
+      const first = { cwd: alias, worktreeRoot: null };
+      expect(
+        await findCheckoutMatchingWorkspace({
+          workspaces: [first, { cwd: direct, worktreeRoot: null }],
+          normalizedCwd: direct,
+        }),
+      ).toBe(first);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);

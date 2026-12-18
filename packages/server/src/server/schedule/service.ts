@@ -1,8 +1,7 @@
-import { CheckoutDirectoryMissingError } from "../session/workspace-checkout/index.js";
 import { formatSystemNotificationPrompt } from "../agent/agent-messages/index.js";
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
-import { join, resolve as resolvePath } from "node:path";
+import { join } from "node:path";
 import type { Logger } from "pino";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentSessionConfig } from "../agent/agent-sdk-types.js";
@@ -1091,7 +1090,7 @@ export class ScheduleService {
     if (!config) {
       throw new Error(`Schedule ${schedule.id} target changed during execution`);
     }
-    await this.assertNewAgentCwdDirectory(config);
+    await this.assertNewAgentCwdDirectory(config.cwd);
     let workspace: PersistedWorkspaceRecord | null = null;
     let agentId: string | null = null;
     try {
@@ -1183,33 +1182,21 @@ export class ScheduleService {
     const firstAgentContext = { prompt };
     switch (config.isolation ?? "local") {
       case "local":
-        try {
-          return await this.createDirectoryWorkspace({ cwd: config.cwd, firstAgentContext });
-        } catch (error) {
-          // Archive can remove the directory while registration waits for the checkout.
-          if (error instanceof CheckoutDirectoryMissingError) {
-            throw new ScheduleTargetGoneError(`Working directory ${error.cwd} no longer exists`);
-          }
-          throw error;
-        }
+        return this.createDirectoryWorkspace({ cwd: config.cwd, firstAgentContext });
       case "worktree":
         return (await this.createPaseoWorktreeWorkspace({ cwd: config.cwd, firstAgentContext }))
           .workspace;
     }
   }
 
-  private async assertNewAgentCwdDirectory(
-    config: Extract<ScheduleTarget, { type: "new-agent" }>["config"],
-  ): Promise<void> {
-    const cwd = config.isolation === "worktree" ? config.cwd : resolvePath(config.cwd);
+  private async assertNewAgentCwdDirectory(cwd: string): Promise<void> {
     try {
       const stats = await stat(cwd);
       if (!stats.isDirectory()) {
         throw new ScheduleTargetGoneError(`Working directory ${cwd} is not a directory`);
       }
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ENOENT" || code === "ENOTDIR") {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         throw new ScheduleTargetGoneError(`Working directory ${cwd} no longer exists`);
       }
       throw error;
