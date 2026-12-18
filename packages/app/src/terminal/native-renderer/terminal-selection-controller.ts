@@ -18,12 +18,14 @@ interface Geometry {
   metrics: TerminalGridCellMetrics;
 }
 
+interface WheelTarget {
+  scrollMode: TerminalScrollMode;
+  encodeWheel: NativeHeadlessTerminalInputModeState["encodeWheel"];
+  send(data: string): void;
+}
+
 interface Ports {
-  getWheelTarget(): {
-    scrollMode: TerminalScrollMode;
-    encodeWheel: NativeHeadlessTerminalInputModeState["encodeWheel"];
-    send(data: string): void;
-  } | null;
+  getWheelTarget(): WheelTarget | null;
   getGeometry(): Geometry | null;
   onBeginHandle(endpoint: Endpoint, cols: number): void;
   onMoveHandle(coordinate: TerminalBufferCoordinate): void;
@@ -86,6 +88,7 @@ export function createTerminalSelectionController(ports: Ports) {
     moved: boolean;
     long: boolean;
     scrolling: boolean;
+    localScroll: boolean;
     remainder: number;
   } | null = null;
   let timer: number | null = null;
@@ -127,8 +130,9 @@ export function createTerminalSelectionController(ports: Ports) {
     if (!rows) return;
     press.remainder -= rows * geometry.metrics.cellHeight;
     const direction = rows > 0 ? "up" : "down";
-    const target = ports.getWheelTarget();
+    const target = press.localScroll ? null : ports.getWheelTarget();
     if (target?.scrollMode !== "following" || !target.encodeWheel) {
+      press.localScroll = true;
       ports.onScroll(direction, Math.abs(rows));
       return;
     }
@@ -183,6 +187,7 @@ export function createTerminalSelectionController(ports: Ports) {
         moved: false,
         long: false,
         scrolling: false,
+        localScroll: ports.getWheelTarget()?.scrollMode !== "following",
         remainder: 0,
       };
       if (handle && geometry) {

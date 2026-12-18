@@ -1,3 +1,5 @@
+import type { TerminalGridCellMetrics } from "./terminal-grid-metrics";
+import type { TerminalSelectionPoint, TerminalSelectionViewport } from "./terminal-selection";
 import { UnicodeGraphemesAddon } from "@xterm/addon-unicode-graphemes";
 import type { TerminalCharacterWidths } from "../character-widths";
 import {
@@ -34,17 +36,17 @@ export interface NativeHeadlessTerminal {
   dispose(): void;
 }
 
+interface WheelInput {
+  direction: "up" | "down";
+  point: TerminalSelectionPoint;
+  metrics: TerminalGridCellMetrics;
+  viewport: Pick<TerminalSelectionViewport, "cols" | "rows">;
+}
+
 export interface NativeHeadlessTerminalInputModeState {
   applicationCursorKeys: boolean;
   bracketedPaste: boolean;
-  encodeWheel:
-    | ((input: {
-        direction: "up" | "down";
-        point: { x: number; y: number };
-        metrics: { cellWidth: number; cellHeight: number };
-        viewport: { cols: number; rows: number };
-      }) => string)
-    | null;
+  encodeWheel: ((input: WheelInput) => string) | null;
 }
 
 export interface TerminalBufferWindowInput {

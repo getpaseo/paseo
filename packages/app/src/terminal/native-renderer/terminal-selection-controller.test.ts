@@ -480,3 +480,38 @@ it("routes swipes using the live xterm mouse mode and keeps taps local", async (
     "down:2",
   ]);
 });
+
+it("keeps a swipe in history when its first move reaches the live screen", () => {
+  const actions: string[] = [];
+  let scrollMode: "scrolled" | "following" = "scrolled";
+  const controller = createTerminalSelectionController({
+    getGeometry: () => ({
+      range: null,
+      viewport: { firstRow: 0, rows: 10, cols: 10 },
+      metrics: { cellWidth: 10, cellHeight: 16 },
+    }),
+    getWheelTarget: () => ({
+      scrollMode,
+      encodeWheel: () => "wheel",
+      send: (data) => actions.push(data),
+    }),
+    onBeginHandle: () => {},
+    onMoveHandle: () => {},
+    onLongPress: () => {},
+    onTap: () => {},
+    onScroll: (direction, rows) => {
+      actions.push(`${direction}:${rows}`);
+      scrollMode = "following";
+    },
+    schedule: () => 1,
+    cancel: () => {},
+  });
+  controller.press({ x: 25, y: 80 });
+  controller.move({ x: 25, y: 64 });
+  controller.move({ x: 25, y: 48 });
+  controller.release();
+  controller.press({ x: 25, y: 80 });
+  controller.move({ x: 25, y: 64 });
+  controller.release();
+  expect(actions).toEqual(["down:1", "down:1", "wheel"]);
+});
