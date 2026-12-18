@@ -1,22 +1,66 @@
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { DaemonConnectionError, type DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { getOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
-import { useSessionStore } from "@/stores/session-store";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useSessionStore, type Agent } from "@/stores/session-store";
+import {
+  createDesiredStateReconciler,
+  type DesiredStateReconciler,
+} from "@/sync/desired-state-reconciler";
 import { getOrCreateClientId } from "@/utils/client-id";
+import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
-import { getAgentTabsNeedingOpenLabel, selectOpenTabAgents } from "./open-tab-labels";
+import { isSameWorkspaceSubagent, selectOpenTabAgents } from "./open-tab-labels";
 
-function increment(value: number): number {
-  return value + 1;
+export type OpenAgentTabLabelState = "open" | "closed";
+
+export interface OpenAgentTabLabelReconcilerPorts {
+  label: string;
+  getAgent: (agentId: string) => Agent | null | undefined;
+  getClient: () => Pick<DaemonClient, "updateAgent"> | null;
+  isConnected: () => boolean;
+  onError?: (agentId: string, desired: OpenAgentTabLabelState, error: unknown) => void;
+}
+
+export function createOpenAgentTabLabelReconciler(
+  ports: OpenAgentTabLabelReconcilerPorts,
+): DesiredStateReconciler<OpenAgentTabLabelState> {
+  return createDesiredStateReconciler<OpenAgentTabLabelState>({
+    getObserved: (agentId) => {
+      const agent = ports.getAgent(agentId);
+      if (!isSameWorkspaceSubagent(agent, ports.getAgent)) {
+        return "closed";
+      }
+      return agent.labels[ports.label] === "true" ? "open" : "closed";
+    },
+    shouldHoldOnError: (error) =>
+      error instanceof DaemonConnectionError ||
+      (error instanceof Error && error.name === "DaemonConnectionError"),
+    apply: async (agentId, target) => {
+      const client = ports.getClient();
+      if (!client || !ports.isConnected()) {
+        throw new DaemonConnectionError("Host is disconnected", "DAEMON_CONNECTION_LOST");
+      }
+      await client.updateAgent(agentId, {
+        labels: { [ports.label]: target === "open" ? "true" : "false" },
+      });
+    },
+    onError: (agentId, desired, error) => {
+      ports.onError?.(agentId, desired, error);
+    },
+  });
 }
 
 export function useOpenAgentTabLabels(input: {
   client: DaemonClient | null;
   serverId: string;
+  workspaceId?: string | null;
   tabs: WorkspaceTab[];
   enabled: boolean;
 }): void {
+  const isConnected = useHostRuntimeIsConnected(input.serverId);
+  const [label, setLabel] = useState<string | null>(null);
   const openAgentIds = useMemo(
     () => input.tabs.flatMap((tab) => (tab.target.kind === "agent" ? [tab.target.agentId] : [])),
     [input.tabs],
@@ -28,65 +72,131 @@ export function useOpenAgentTabLabels(input: {
       selectOpenTabAgents(state, { serverId: input.serverId, agentIds: openAgentIds }),
     ),
   );
-  const pendingAgentIdsRef = useRef(new Set<string>());
-  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [retryVersion, setRetryVersion] = useState(0);
 
-  useEffect(
-    () => () => {
-      if (retryTimerRef.current) {
-        clearTimeout(retryTimerRef.current);
-      }
-    },
-    [],
-  );
+  const clientRef = useRef(input.client);
+  clientRef.current = input.client;
+  const isConnectedRef = useRef(isConnected);
+  isConnectedRef.current = isConnected;
+  const serverIdRef = useRef(input.serverId);
+  serverIdRef.current = input.serverId;
+  const trackedSubagentIdsRef = useRef(new Set<string>());
+  const reconcilerRef = useRef<{
+    label: string;
+    reconciler: DesiredStateReconciler<OpenAgentTabLabelState>;
+  } | null>(null);
 
   useEffect(() => {
-    const client = input.client;
-    if (!client || !input.enabled) {
-      return;
-    }
-
-    const agentsById = new Map(openAgentIds.map((agentId, index) => [agentId, openAgents[index]]));
-    for (const agentId of pendingAgentIdsRef.current) {
-      if (!agentsById.has(agentId)) {
-        pendingAgentIdsRef.current.delete(agentId);
-      }
-    }
-    if (agentsById.size === 0) {
-      return;
-    }
-
+    let cancelled = false;
     void (async () => {
       try {
         const clientId = await getOrCreateClientId();
-        const label = getOpenAgentTabLabel(clientId);
-        const agentIds = getAgentTabsNeedingOpenLabel({
-          tabs: input.tabs,
-          getAgent: (agentId) => agentsById.get(agentId),
-          label,
-          pendingAgentIds: pendingAgentIdsRef.current,
-        });
-        for (const agentId of agentIds) {
-          pendingAgentIdsRef.current.add(agentId);
-          try {
-            await client.updateAgent(agentId, { labels: { [label]: "true" } });
-          } catch (error) {
-            console.warn("[OpenAgentTabLabels] Failed to mark open subagent tab", {
-              error,
-              agentId,
-            });
-            retryTimerRef.current ??= setTimeout(() => {
-              retryTimerRef.current = null;
-              setRetryVersion(increment);
-            }, 2_000);
-          } finally {
-            pendingAgentIdsRef.current.delete(agentId);
-          }
+        if (!cancelled) {
+          setLabel(getOpenAgentTabLabel(clientId));
         }
       } catch (error) {
         console.warn("[OpenAgentTabLabels] Failed to resolve client ID", { error });
       }
     })();
-  }, [input.client, input.enabled, input.tabs, openAgentIds, openAgents, retryVersion]);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!label) {
+      reconcilerRef.current = null;
+      trackedSubagentIdsRef.current.clear();
+      return;
+    }
+
+    const reconciler = createOpenAgentTabLabelReconciler({
+      label,
+      getAgent: (agentId) => {
+        const session = useSessionStore.getState().sessions[serverIdRef.current];
+        return session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+      },
+      getClient: () => clientRef.current,
+      isConnected: () => isConnectedRef.current,
+      onError: (agentId, desired, error) => {
+        console.warn("[OpenAgentTabLabels] Failed to sync open subagent tab", {
+          error,
+          agentId,
+          desired,
+        });
+      },
+    });
+    const trackedSubagentIds = trackedSubagentIdsRef.current;
+    reconcilerRef.current = { label, reconciler };
+
+    return () => {
+      reconciler.flush();
+      reconciler.dispose();
+      if (reconcilerRef.current?.reconciler === reconciler) {
+        reconcilerRef.current = null;
+      }
+      trackedSubagentIds.clear();
+    };
+  }, [input.serverId, label]);
+
+  useEffect(() => {
+    const active = reconcilerRef.current;
+    if (!active || !input.enabled || !label) {
+      return;
+    }
+    const { reconciler } = active;
+    const session = useSessionStore.getState().sessions[input.serverId];
+    const openById = new Map(openAgentIds.map((agentId, index) => [agentId, openAgents[index]]));
+    const lookupAgent = (agentId: string): Agent | null | undefined =>
+      openById.get(agentId) ?? session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+
+    const openSameWorkspaceSubagents = new Set<string>();
+    for (const agentId of openAgentIds) {
+      reconciler.onObservedChange(agentId);
+      const agent = lookupAgent(agentId);
+      if (isSameWorkspaceSubagent(agent, lookupAgent)) {
+        openSameWorkspaceSubagents.add(agentId);
+        trackedSubagentIdsRef.current.add(agentId);
+        reconciler.setDesired(agentId, "open");
+      } else if (trackedSubagentIdsRef.current.has(agentId)) {
+        reconciler.setDesired(agentId, "closed");
+        trackedSubagentIdsRef.current.delete(agentId);
+      }
+    }
+
+    for (const trackedId of Array.from(trackedSubagentIdsRef.current)) {
+      if (openSameWorkspaceSubagents.has(trackedId)) continue;
+      reconciler.onObservedChange(trackedId);
+      reconciler.setDesired(trackedId, "closed");
+      if (!reconciler.getEntry(trackedId)) {
+        trackedSubagentIdsRef.current.delete(trackedId);
+      }
+    }
+
+    const normalizedWorkspaceId = normalizeWorkspaceOpaqueId(input.workspaceId);
+    if (normalizedWorkspaceId && session) {
+      for (const agent of session.agents.values()) {
+        if (
+          agent.labels[label] === "true" &&
+          !openSameWorkspaceSubagents.has(agent.id) &&
+          normalizeWorkspaceOpaqueId(agent.workspaceId) === normalizedWorkspaceId &&
+          isSameWorkspaceSubagent(agent, lookupAgent)
+        ) {
+          reconciler.setDesired(agent.id, "closed");
+        }
+      }
+    }
+
+    if (input.client && isConnected) {
+      reconciler.flush();
+    }
+  }, [
+    input.client,
+    input.enabled,
+    input.serverId,
+    input.workspaceId,
+    isConnected,
+    label,
+    openAgentIds,
+    openAgents,
+  ]);
 }

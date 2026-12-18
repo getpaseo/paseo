@@ -1048,6 +1048,10 @@ export type ProviderSubagentListPayload = Extract<
   SessionOutboundMessage,
   { type: "agent.provider_subagents.list.response" }
 >["payload"];
+export type ProviderSubagentsArchivePayload = Extract<
+  SessionOutboundMessage,
+  { type: "agent.provider_subagents.archive.response" }
+>["payload"];
 export type ProviderSubagentTimelinePayload = Extract<
   SessionOutboundMessage,
   { type: "agent.provider_subagents.timeline.get.response" }
@@ -4217,6 +4221,27 @@ export class DaemonClientCore {
     return { archivedAt: result.archivedAt };
   }
 
+  async unarchiveAgent(
+    agentId: string,
+    options: { requestId?: string; timeout?: number } = {},
+  ): Promise<void> {
+    // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
+    if (this.lastServerInfoMessage?.features?.unarchiveAgent !== true) {
+      throw new Error("Update the host to unarchive an agent without reloading.");
+    }
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.unarchive.response">({
+      requestId: options.requestId,
+      timeout: options.timeout,
+      message: {
+        type: "agent.unarchive.request",
+        agentId,
+      },
+    });
+    if (payload.error) {
+      throw new Error(payload.error);
+    }
+  }
+
   async detachAgent(agentId: string): Promise<void> {
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.detach.response">({
       message: {
@@ -4692,13 +4717,16 @@ export class DaemonClientCore {
 
   async listProviderSubagents(
     parentAgentId: string,
-    options: { requestId?: string; timeout?: number } = {},
+    options: { includeArchived?: boolean; requestId?: string; timeout?: number } = {},
   ): Promise<ProviderSubagentListPayload> {
     const requestId = this.createRequestId(options.requestId);
     const message = this.codec.parseInbound({
       type: "agent.provider_subagents.list.request",
       parentAgentId,
       requestId,
+      ...(options.includeArchived !== undefined
+        ? { includeArchived: options.includeArchived }
+        : {}),
     });
     const payload = await this.sendRequest({
       requestId,
@@ -4711,6 +4739,40 @@ export class DaemonClientCore {
           ? response.payload
           : null,
     });
+    if (payload.error) {
+      throw new Error(payload.error);
+    }
+    return payload;
+  }
+
+  async archiveProviderSubagents(
+    parentAgentId: string,
+    options: {
+      subagentIds?: string[];
+      parentSubagentId?: string | null;
+      requestId?: string;
+      timeout?: number;
+    } = {},
+  ): Promise<ProviderSubagentsArchivePayload> {
+    // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
+    if (this.lastServerInfoMessage?.features?.providerSubagentArchive !== true) {
+      throw new Error("Update the host to archive provider subagents.");
+    }
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.provider_subagents.archive.response">(
+        {
+          requestId: options.requestId,
+          timeout: options.timeout,
+          message: {
+            type: "agent.provider_subagents.archive.request",
+            parentAgentId,
+            ...(options.subagentIds !== undefined ? { subagentIds: options.subagentIds } : {}),
+            ...(options.parentSubagentId !== undefined
+              ? { parentSubagentId: options.parentSubagentId }
+              : {}),
+          },
+        },
+      );
     if (payload.error) {
       throw new Error(payload.error);
     }
@@ -8408,18 +8470,24 @@ export class DaemonClientCore {
   async closeItems(
     input: { agentIds?: string[]; terminalIds?: string[] },
     requestId?: string,
+    options?: { timeout?: number },
   ): Promise<CloseItemsPayload> {
+    const agentIds = input.agentIds ?? [];
+    const terminalIds = input.terminalIds ?? [];
     const resolvedRequestId = this.createRequestId(requestId);
     const message = this.codec.parseInbound({
       type: "close_items_request",
-      agentIds: input.agentIds ?? [],
-      terminalIds: input.terminalIds ?? [],
+      agentIds,
+      terminalIds,
       requestId: resolvedRequestId,
     });
+    const count = agentIds.length + terminalIds.length;
+    const timeout = options?.timeout ?? Math.min(300_000, Math.max(60_000, 15_000 + count * 5_000));
     return this.sendCorrelatedRequest({
       requestId: resolvedRequestId,
       message,
       responseType: "close_items_response",
+      timeout,
       options: { skipQueue: true },
     });
   }

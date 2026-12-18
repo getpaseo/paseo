@@ -1983,7 +1983,6 @@ function PaneAgentComposer(props: AgentComposerProps) {
   const openInSidePane = useSettings((settings) => settings.openInSidePane);
   const { archiveAgent } = useArchiveAgent();
   const closeWorkspaceTab = useWorkspaceLayoutStore((state) => state.closeTab);
-  const hideWorkspaceAgent = useWorkspaceLayoutStore((state) => state.hideAgent);
   const unpinWorkspaceAgent = useWorkspaceLayoutStore((state) => state.unpinAgent);
   const workspaceAttachmentScopeKey = useWorkspaceAttachmentScopeKey({
     serverId,
@@ -2016,7 +2015,6 @@ function PaneAgentComposer(props: AgentComposerProps) {
       }
 
       unpinWorkspaceAgent(workspace.key, agentId);
-      hideWorkspaceAgent(workspace.key, agentId);
 
       if (command.kind === "replace-agent-with-draft") {
         retargetCurrentTab({
@@ -2034,7 +2032,6 @@ function PaneAgentComposer(props: AgentComposerProps) {
       agentId,
       archiveAgent,
       closeWorkspaceTab,
-      hideWorkspaceAgent,
       retargetCurrentTab,
       serverId,
       tabId,

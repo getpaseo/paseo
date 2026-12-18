@@ -13,6 +13,7 @@ import type {
 import {
   DaemonAuthenticationError,
   DaemonClient,
+  DaemonConnectionError,
   DaemonHelloRejectedError,
   type DaemonHelloRejection,
 } from "@getpaseo/client/internal/daemon-client";
@@ -24,7 +25,6 @@ import type { HostConnection, HostProfile } from "@/types/host-connection";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
-import { isAgentArchiving, setAgentArchiving } from "@/hooks/use-archive-agent";
 import { queryClient } from "@/data/query-client";
 import { checkoutStatusQueryKey } from "@/git/query-keys";
 import { upsertDesktopDaemonConnection } from "./daemon-start-service";
@@ -4763,7 +4763,10 @@ describe("HostRuntimeStore", () => {
       .initializeSession(host.serverId, fakeClient as unknown as DaemonClient, 1);
     store.syncHosts([host]);
     await waitForHostOnline(store, host.serverId);
-    await store.refreshAgentDirectory({ serverId: host.serverId, subscribe: {} });
+    const releaseDemand = store.acquireDirectoryDemand(host.serverId);
+    await vi.waitFor(() => {
+      expect(store.getSnapshot(host.serverId)?.agentDirectoryStatus).toBe("ready");
+    });
     const olderPage = new Deferred<Awaited<ReturnType<DaemonClient["fetchAgents"]>>>();
     fakeClient.fetchAgentsResponses.push(olderPage.promise);
     const olderRefresh = store.refreshAgentDirectory({ serverId: host.serverId });
@@ -4803,6 +4806,7 @@ describe("HostRuntimeStore", () => {
       ),
     ).toEqual([["newer", "after cleanup"]]);
 
+    releaseDemand();
     store.syncHosts([]);
     useSessionStore.getState().clearSession(host.serverId);
   });
@@ -4831,7 +4835,10 @@ describe("HostRuntimeStore", () => {
       .initializeSession(host.serverId, fakeClient as unknown as DaemonClient, 1);
     store.syncHosts([host]);
     await waitForHostOnline(store, host.serverId);
-    await store.refreshAgentDirectory({ serverId: host.serverId, subscribe: {} });
+    const releaseDemand = store.acquireDirectoryDemand(host.serverId);
+    await vi.waitFor(() => {
+      expect(store.getSnapshot(host.serverId)?.agentDirectoryStatus).toBe("ready");
+    });
 
     const olderPage = new Deferred<Awaited<ReturnType<DaemonClient["fetchAgents"]>>>();
     fakeClient.fetchAgentsResponses.push(olderPage.promise);
@@ -4858,6 +4865,7 @@ describe("HostRuntimeStore", () => {
 
     olderPage.resolve(makeFetchAgentsPayload({ entries: [] }));
     await expect(olderRefresh).rejects.toThrow();
+    releaseDemand();
     store.syncHosts([]);
     useSessionStore.getState().clearSession(host.serverId);
   });
@@ -4970,14 +4978,9 @@ describe("HostRuntimeStore", () => {
     );
     sessionStore.setAgentLastActivity(pageAgent.id, new Date("2026-07-12T12:00:00.000Z"));
     sessionStore.flushAgentLastActivity();
-    setAgentArchiving({
-      queryClient,
-      serverId: host.serverId,
-      agentId: pageAgent.id,
-      isArchiving: true,
-    });
     store.syncHosts([host]);
     await waitForHostOnline(store, host.serverId);
+    store.setAgentArchiveDesired(host.serverId, pageAgent.id, "archived");
     const load = store.refreshAgentDirectory({ serverId: host.serverId, subscribe: {} });
     await fakeClient.waitForFetches(2);
     fakeClient.agentUpdate({
@@ -5006,11 +5009,7 @@ describe("HostRuntimeStore", () => {
       permissions: Array.from(state.sessions[host.serverId]?.pendingPermissions.values() ?? []).map(
         ({ request }) => request.id,
       ),
-      archivePending: isAgentArchiving({
-        queryClient,
-        serverId: host.serverId,
-        agentId: pageAgent.id,
-      }),
+      archivePending: store.isAgentArchiving(host.serverId, pageAgent.id),
       activity: state.agentLastActivity.get(pageAgent.id)?.toISOString(),
       sentMessages: fakeClient.sentAgentMessages.length,
     }).toEqual({
@@ -5023,6 +5022,7 @@ describe("HostRuntimeStore", () => {
       sentMessages: 0,
     });
 
+    store.dispose();
     store.syncHosts([]);
     useSessionStore.getState().clearSession(host.serverId);
   });
@@ -7511,5 +7511,406 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     expect(store.getSnapshot("srv_local_cred_fallback")?.connectionStatus).toBe("online");
     expect(store.getSnapshot("srv_local_cred_fallback")?.helloRejection).toBeNull();
     store.syncHosts([]);
+  });
+
+  it("chunks >15 closeItems per host, commits confirmed observed outcomes, holds on transport timeout, and reconciles on reconnect", async () => {
+    const host = makeHost({
+      serverId: "srv_archive_reconcile",
+      connections: [{ id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" }],
+    });
+    const fakeClient = new FakeDaemonClient();
+    fakeClient.setConnectionState({ status: "connected" });
+
+    const closeItemsCalls: Array<{ agentIds: string[]; terminalIds: string[] }> = [];
+    const archiveCalls: string[] = [];
+    const unarchiveCalls: string[] = [];
+    const refreshCalls: string[] = [];
+    let unarchiveFeature = true;
+    let failSecondChunkTransient = true;
+
+    const entries = Array.from({ length: 18 }, (_, index) =>
+      makeFetchAgentsEntry({
+        id: `agent-${index + 1}`,
+        cwd: "/repo",
+        archivedAt: null,
+        updatedAt: "2026-10-01T00:00:00.000Z",
+      }),
+    );
+    fakeClient.fetchAgentsResponses.push(makeFetchAgentsPayload({ entries }));
+
+    Object.assign(fakeClient, {
+      getLastServerInfoMessage: () => ({
+        status: "server_info",
+        serverId: host.serverId,
+        hostname: "test",
+        version: "0.23.0",
+        features: { ownedSubscriptions: true, unarchiveAgent: unarchiveFeature },
+      }),
+      archiveAgent: async (agentId: string) => {
+        archiveCalls.push(agentId);
+        return { archivedAt: "2026-10-01T00:00:00.000Z" };
+      },
+      unarchiveAgent: async (agentId: string) => {
+        unarchiveCalls.push(agentId);
+        const entry = entries.find((candidate) => candidate.agent.id === agentId);
+        if (entry) {
+          fakeClient.agentUpdate({
+            kind: "upsert",
+            ...entry,
+            agent: { ...entry.agent, archivedAt: null },
+          });
+        }
+      },
+      refreshAgent: async (agentId: string) => {
+        refreshCalls.push(agentId);
+        const entry = entries.find((candidate) => candidate.agent.id === agentId);
+        if (entry) {
+          fakeClient.agentUpdate({
+            kind: "upsert",
+            ...entry,
+            agent: { ...entry.agent, archivedAt: null },
+          });
+        }
+        return { historyDiverged: false };
+      },
+      closeItems: async (input: { agentIds?: string[]; terminalIds?: string[] }) => {
+        const agentIds = input.agentIds ?? [];
+        const terminalIds = input.terminalIds ?? [];
+        closeItemsCalls.push({ agentIds, terminalIds });
+        if (failSecondChunkTransient && agentIds.length === 3) {
+          throw new DaemonConnectionError("Connection lost", "DAEMON_CONNECTION_LOST");
+        }
+        return {
+          agents: agentIds.map((agentId) => ({
+            agentId,
+            archivedAt: "2026-10-01T00:00:00.000Z",
+          })),
+          terminals: [],
+          requestId: "close-chunk",
+        };
+      },
+    });
+
+    const store = new HostRuntimeStore({
+      deps: {
+        createClient: () => fakeClient as unknown as DaemonClient,
+        connectToDaemon: async ({ host: profile }) => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: profile.serverId,
+          hostname: null,
+        }),
+        getClientId: async () => "cid_archive_reconcile",
+      },
+    });
+
+    store.syncHosts([host]);
+    await waitForHostOnline(store, host.serverId);
+    const releaseDemand = store.acquireDirectoryDemand(host.serverId);
+    await vi.waitFor(() => {
+      expect(store.getSnapshot(host.serverId)?.agentDirectoryStatus).toBe("ready");
+    });
+
+    // Batch 18 agents -> chunked into 15 + 3; chunk 1 commits to observed, chunk 2 times out & holds.
+    store.setAgentArchiveDesiredBatch(
+      entries.map((entry) => ({
+        serverId: host.serverId,
+        agentId: entry.agent.id,
+        desired: "archived" as const,
+      })),
+      { immediate: true },
+    );
+
+    await store.whenAgentArchiveSettled(host.serverId, "agent-1");
+    expect(closeItemsCalls.map((c) => c.agentIds.length)).toEqual([15, 3]);
+    expect(store.isAgentArchiving(host.serverId, "agent-1")).toBe(false);
+    expect(store.isAgentArchiving(host.serverId, "agent-16")).toBe(true);
+    expect(
+      useSessionStore.getState().sessions[host.serverId]?.agents.get("agent-16")?.archivedAt,
+    ).not.toBeNull();
+
+    // Reconnect: daemon reports agent-16 already archived, while agent-17 & agent-18 are still active.
+    failSecondChunkTransient = false;
+    const reconnectPayload = makeFetchAgentsPayload({
+      entries: entries.slice(16), // agent-17, agent-18 active; agent-1..16 archived (absent)
+    });
+    fakeClient.fetchAgentsResponses.push(reconnectPayload, reconnectPayload);
+    fakeClient.setConnectionState({ status: "disconnected", reason: "transport closed" });
+    fakeClient.setConnectionState({ status: "connected" });
+    await waitForHostOnline(store, host.serverId);
+
+    await Promise.all([
+      store.whenAgentArchiveSettled(host.serverId, "agent-16"),
+      store.whenAgentArchiveSettled(host.serverId, "agent-17"),
+      store.whenAgentArchiveSettled(host.serverId, "agent-18"),
+    ]);
+
+    // agent-16 converged with 0 extra RPCs; agent-17 & agent-18 retried and archived.
+    expect(closeItemsCalls.at(-1)?.agentIds).toEqual(["agent-17", "agent-18"]);
+
+    // Unarchive uses unarchiveAgent when feature flag is enabled, and falls back to refreshAgent otherwise.
+    store.setAgentArchiveDesired(host.serverId, "agent-1", "active", {
+      immediate: true,
+      optimisticProjection: true,
+    });
+    await store.whenAgentArchiveSettled(host.serverId, "agent-1");
+    expect(unarchiveCalls).toEqual(["agent-1"]);
+    expect(refreshCalls).toEqual([]);
+
+    unarchiveFeature = false;
+    useSessionStore.getState().updateSessionServerInfo(host.serverId, {
+      serverId: host.serverId,
+      hostname: "test",
+      version: "0.22.0",
+      features: { ownedSubscriptions: true, unarchiveAgent: false },
+    });
+    store.setAgentArchiveDesired(host.serverId, "agent-2", "active", {
+      immediate: true,
+      optimisticProjection: true,
+    });
+    await store.whenAgentArchiveSettled(host.serverId, "agent-2");
+    expect(refreshCalls).toEqual(["agent-2"]);
+
+    releaseDemand();
+    store.dispose();
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession(host.serverId);
+  });
+
+  it("resyncs directory and settles without deadlocking when DAEMON_REQUEST_TIMEOUT happens while online", async () => {
+    const host = makeHost({
+      serverId: "srv_online_timeout",
+      connections: [{ id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" }],
+    });
+    const fakeClient = new FakeDaemonClient();
+    fakeClient.setConnectionState({ status: "connected" });
+
+    const entry1 = makeFetchAgentsEntry({
+      id: "agent-timeout-1",
+      cwd: "/repo",
+      archivedAt: null,
+      updatedAt: "2026-10-01T00:00:00.000Z",
+    });
+    const entry2 = makeFetchAgentsEntry({
+      id: "agent-timeout-2",
+      cwd: "/repo",
+      archivedAt: null,
+      updatedAt: "2026-10-01T00:00:00.000Z",
+    });
+    fakeClient.fetchAgentsResponses.push(makeFetchAgentsPayload({ entries: [entry1, entry2] }));
+
+    let unarchiveAttempts = 0;
+    let persistentTimeoutError: unknown = null;
+    const unarchiveCalls: string[] = [];
+
+    Object.assign(fakeClient, {
+      getLastServerInfoMessage: () => ({
+        status: "server_info",
+        serverId: host.serverId,
+        hostname: "test",
+        version: "0.23.0",
+        features: { ownedSubscriptions: true, unarchiveAgent: true },
+      }),
+      unarchiveAgent: async (agentId: string) => {
+        unarchiveCalls.push(agentId);
+        unarchiveAttempts += 1;
+        throw new DaemonConnectionError("Request timed out", "DAEMON_REQUEST_TIMEOUT");
+      },
+      archiveAgent: async (agentId: string) => {
+        if (agentId === "agent-timeout-1") {
+          throw new DaemonConnectionError("Request timed out", "DAEMON_REQUEST_TIMEOUT");
+        }
+        return { archivedAt: "2026-10-01T00:00:00.000Z" };
+      },
+    });
+
+    const store = new HostRuntimeStore({
+      deps: {
+        createClient: () => fakeClient as unknown as DaemonClient,
+        connectToDaemon: async ({ host: profile }) => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: profile.serverId,
+          hostname: null,
+        }),
+        getClientId: async () => "cid_online_timeout",
+      },
+    });
+
+    store.syncHosts([host]);
+    await waitForHostOnline(store, host.serverId);
+    const releaseDemand = store.acquireDirectoryDemand(host.serverId);
+    await vi.waitFor(() => {
+      expect(store.getSnapshot(host.serverId)?.agentDirectoryStatus).toBe("ready");
+    });
+
+    // 1. Archive times out while WebSocket stays online, but daemon already archived agent-timeout-1.
+    //    Directory resync observes agent-timeout-1 absent and converges without hanging.
+    fakeClient.fetchAgentsResponses.push(makeFetchAgentsPayload({ entries: [entry2] }));
+    store.setAgentArchiveDesired(host.serverId, "agent-timeout-1", "archived", {
+      immediate: true,
+      confirmedRunning: true,
+    });
+    await store.whenAgentArchiveSettled(host.serverId, "agent-timeout-1");
+    expect(store.isAgentArchiving(host.serverId, "agent-timeout-1")).toBe(false);
+
+    // 2. Unarchive keeps timing out while WebSocket stays online: resync + single retry -> clears with onError cleanly.
+    fakeClient.fetchAgentsResponses.push(makeFetchAgentsPayload({ entries: [entry2] }));
+    store.setAgentArchiveDesired(host.serverId, "agent-timeout-1", "active", {
+      immediate: true,
+      optimisticProjection: true,
+      onError: (error) => {
+        persistentTimeoutError = error;
+      },
+    });
+    await store.whenAgentArchiveSettled(host.serverId, "agent-timeout-1");
+
+    expect(unarchiveAttempts).toBe(2);
+    expect(unarchiveCalls).toEqual(["agent-timeout-1", "agent-timeout-1"]);
+    expect(persistentTimeoutError).toBeInstanceOf(DaemonConnectionError);
+    expect(store.isAgentUnarchiving(host.serverId, "agent-timeout-1")).toBe(false);
+
+    // 3. Batch closeItems DAEMON_REQUEST_TIMEOUT while online: single refreshDirectory converges applied item
+    //    (agent-timeout-1) and batch-retries the remaining active items (agent-timeout-2, agent-timeout-3).
+    const entry3 = makeFetchAgentsEntry({
+      id: "agent-timeout-3",
+      cwd: "/repo",
+      archivedAt: null,
+      updatedAt: "2026-10-01T00:00:00.000Z",
+    });
+    const closeItemsCalls: Array<string[]> = [];
+    let failBatchFirstAttempt = true;
+    Object.assign(fakeClient, {
+      closeItems: async (input: { agentIds?: string[] }) => {
+        const agentIds = input.agentIds ?? [];
+        closeItemsCalls.push(agentIds);
+        if (failBatchFirstAttempt) {
+          failBatchFirstAttempt = false;
+          throw new DaemonConnectionError("Request timed out", "DAEMON_REQUEST_TIMEOUT");
+        }
+        return {
+          agents: agentIds.map((agentId) => ({
+            agentId,
+            archivedAt: "2026-10-01T00:00:00.000Z",
+          })),
+          terminals: [],
+          requestId: "close-batch-retry",
+        };
+      },
+    });
+    store.restoreAgentSnapshot(
+      host.serverId,
+      entry1.agent.id,
+      normalizeAgentSnapshot(entry1.agent, host.serverId),
+    );
+    store.restoreAgentSnapshot(
+      host.serverId,
+      entry3.agent.id,
+      normalizeAgentSnapshot(entry3.agent, host.serverId),
+    );
+    const fetchCountBeforeBatch = fakeClient.fetchAgentsCalls.length;
+    fakeClient.fetchAgentsResponses.push(makeFetchAgentsPayload({ entries: [entry2, entry3] }));
+
+    store.setAgentArchiveDesiredBatch(
+      [
+        { serverId: host.serverId, agentId: "agent-timeout-1", desired: "archived" },
+        { serverId: host.serverId, agentId: "agent-timeout-2", desired: "archived" },
+        { serverId: host.serverId, agentId: "agent-timeout-3", desired: "archived" },
+      ],
+      { immediate: true },
+    );
+    await Promise.all([
+      store.whenAgentArchiveSettled(host.serverId, "agent-timeout-1"),
+      store.whenAgentArchiveSettled(host.serverId, "agent-timeout-2"),
+      store.whenAgentArchiveSettled(host.serverId, "agent-timeout-3"),
+    ]);
+
+    expect(fakeClient.fetchAgentsCalls.length - fetchCountBeforeBatch).toBe(1);
+    expect(closeItemsCalls).toEqual([
+      ["agent-timeout-1", "agent-timeout-2", "agent-timeout-3"],
+      ["agent-timeout-2", "agent-timeout-3"],
+    ]);
+
+    releaseDemand();
+    store.dispose();
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession(host.serverId);
+  });
+
+  it("archiveProviderSubagents resolves active client and feature support per host", async () => {
+    const fakeClient = makeConnectedProbeClient(5);
+    const archiveCalls: Array<{
+      parentId: string;
+      options: { subagentIds: readonly string[]; parentSubagentId?: string | null };
+    }> = [];
+    Object.assign(fakeClient, {
+      archiveProviderSubagents: async (
+        parentId: string,
+        options: { subagentIds: readonly string[]; parentSubagentId?: string | null },
+      ) => {
+        archiveCalls.push({ parentId, options });
+        return {
+          requestId: "req-1",
+          parentAgentId: parentId,
+          archived: options.subagentIds.map((subagentId) => ({
+            subagentId,
+            archivedAt: "2026-12-16T10:00:00.000Z",
+          })),
+          skippedIds: [],
+          error: null,
+        };
+      },
+    });
+    const host = makeHost({ preferredConnectionId: "direct:lan:6767" });
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async () => ({
+          client: fakeClient as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: null,
+        }),
+        getClientId: async () => "cid_test_provider_archive",
+      },
+    });
+    store.syncHosts([host]);
+    await waitForHostOnline(store, host.serverId);
+    const releaseDemand = store.acquireDirectoryDemand(host.serverId);
+
+    useSessionStore.setState((state) => ({
+      sessions: {
+        ...state.sessions,
+        [host.serverId]: {
+          ...state.sessions[host.serverId]!,
+          serverInfo: {
+            serverId: host.serverId,
+            hostname: "test",
+            version: "0.23.0",
+            features: { providerSubagentArchive: true },
+          },
+        },
+      },
+    }));
+
+    const result = await store.archiveProviderSubagents(host.serverId, "parent-1", ["child-1"], {
+      parentSubagentId: "nested-1",
+    });
+
+    expect(archiveCalls).toEqual([
+      {
+        parentId: "parent-1",
+        options: { subagentIds: ["child-1"], parentSubagentId: "nested-1" },
+      },
+    ]);
+    expect(result).toEqual({
+      archivedIds: ["child-1"],
+      skippedIds: [],
+      dismissedIds: [],
+      failures: [],
+    });
+
+    releaseDemand();
+    store.dispose();
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession(host.serverId);
   });
 });

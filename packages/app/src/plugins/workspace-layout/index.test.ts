@@ -19,7 +19,11 @@ import {
   selectExplorerSidebarPaneId,
   useWorkspaceLayoutStore,
 } from "@/stores/workspace-layout-store";
-import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
+import {
+  seedSessionHostClient,
+  seedSessionHosts,
+  seedSessionWorkspaces,
+} from "@/test/seed-session";
 import { workspaceRef } from "@/workspace/ref";
 import { createPluginAgentActionContext, createPluginWorkspaceActionContext } from "../actions";
 import { createPluginClientStateSource } from "../client-state/source";
@@ -52,6 +56,22 @@ function createFakeDaemon() {
   return {
     archived,
     client: {
+      clientId: "layout-test-client",
+      helloRejection: null,
+      authFailureReason: null,
+      lastError: null,
+      getConnectionState: () => ({ status: "connected" }),
+      getLastLivenessRttMs: () => 1,
+      measureLatency: async () => 1,
+      setReconnectEnabled: () => undefined,
+      close: async () => undefined,
+      subscribeConnectionStatus: (listener: (state: { status: "connected" }) => void) => {
+        listener({ status: "connected" });
+        return () => undefined;
+      },
+      getLastServerInfoMessage: () => null,
+      subscribeRawMessages: () => () => undefined,
+      on: () => () => undefined,
       observeEvents: () => ({
         ready: Promise.resolve({ subscriptionId: "events" }),
         subscribe: () => () => undefined,
@@ -263,7 +283,7 @@ beforeEach(async () => {
   await vi.waitFor(() =>
     expect(useSessionStore.getState().sessions[SERVER_ID]?.hasRestoredCachedDirectory).toBe(true),
   );
-  useSessionStore.getState().updateSessionClient(SERVER_ID, daemon.client);
+  await seedSessionHostClient(SERVER_ID, daemon.client);
   seedSessionWorkspaces(SERVER_ID, new Map([[WORKSPACE_ID, descriptor()]]));
   install();
   showScreen(WORKSPACE_ID);
