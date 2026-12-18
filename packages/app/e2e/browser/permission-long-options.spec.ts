@@ -15,7 +15,7 @@ async function actionEdges(page: Page) {
       const box = await button.boundingBox();
       const icon = await button.locator("svg").first().boundingBox();
       if (!box || !icon) throw new Error("Permission action is not visible");
-      return { right: box.x + box.width, height: box.height, iconWidth: icon.width };
+      return { right: box.x + box.width, iconWidth: icon.width };
     }),
   );
   return { cardRight: cardBox.x + cardBox.width, edges };
@@ -40,8 +40,31 @@ test("long permission options wrap inside the card on desktop", async ({ page })
       expect(edge.right).toBeLessThanOrEqual(cardRight);
       expect(edge.iconWidth).toBe(14);
     }
-    // The longest option takes more than one line instead of running past the card.
-    expect(edges[0]!.height).toBeGreaterThan(edges[3]!.height);
+    const choice = page.getByRole("button", { name: LONG_OPTION });
+    const label = choice.getByText(LONG_OPTION, { exact: false });
+    await expect(label).toContainText("seconds are possible on macOS 14.");
+    const button = await choice.boundingBox();
+    if (!button) throw new Error("Long option is not visible");
+    const fits = await label.evaluate((element, box) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const bounds = element.getBoundingClientRect();
+      return (
+        bounds.left >= box.x &&
+        bounds.right <= box.x + box.width &&
+        bounds.top >= box.y &&
+        bounds.bottom <= box.y + box.height &&
+        element.scrollHeight <= element.clientHeight &&
+        Array.from(range.getClientRects()).every(
+          (rect) =>
+            rect.left >= bounds.left - 1 &&
+            rect.right <= bounds.right + 1 &&
+            rect.top >= bounds.top - 1 &&
+            rect.bottom <= bounds.bottom + 1,
+        )
+      );
+    }, button);
+    expect(fits).toBe(true);
 
     await choosePermissionAction(page, LONG_OPTION);
     await expect(page.getByTestId("permission-request-question")).toHaveCount(0, {
