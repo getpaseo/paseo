@@ -30,6 +30,10 @@ function findLine(lines: DiffLine[], type: DiffLine["type"]): DiffLine | undefin
   return lines.find((line) => line.type === type);
 }
 
+function hasKeywordToken(line: DiffLine | undefined): boolean {
+  return Boolean(line?.tokens?.some((token) => token.style === "keyword"));
+}
+
 function renderDiffHook(diff: DiffLine[], filePath: string | null | undefined): () => DiffLine[] {
   let latest: DiffLine[] = diff;
   function Probe() {
@@ -43,9 +47,13 @@ function renderDiffHook(diff: DiffLine[], filePath: string | null | undefined): 
 }
 
 describe("useHighlightedDiffLines", () => {
-  it("highlights lazily on first load and attaches tokens to add/remove/context lines", async () => {
+  it("renders plain diffs before the real engine resolves, then highlights add/remove/context lines", async () => {
     const diff = buildLineDiff("const a = 1;\nconst b = 2;", "const a = 1;\nconst b = 3;");
     const getResult = renderDiffHook(diff, "/repo/src/index.ts");
+
+    expect(host.querySelector("[data-highlighted]")?.getAttribute("data-highlighted")).toBe(
+      "false",
+    );
 
     await vi.waitFor(() => {
       expect(host.querySelector("[data-highlighted]")?.getAttribute("data-highlighted")).toBe(
@@ -96,7 +104,14 @@ describe("useHighlightedDiffLines", () => {
     expect(findLine(result, "header")?.tokens).toBeUndefined();
   });
 
-  it("returns lines unchanged for unsupported, missing-path, and oversized diffs", async () => {
+  it("returns lines unchanged for unsupported, missing-path, and oversized diffs, while highlighting a qualifying side", async () => {
+    // Wait until the real engine is loaded so unsupported checks actually run `isLanguageSupported`.
+    const warmDiff = buildLineDiff("const ready = 1;", "const ready = 2;");
+    const getWarm = renderDiffHook(warmDiff, "/repo/warm.ts");
+    await vi.waitFor(() => {
+      expect(findLine(getWarm(), "add")?.tokens).toBeDefined();
+    });
+
     const unsupported = buildLineDiff("a", "b");
     const getUnsupported = renderDiffHook(unsupported, "/repo/notes.unknownext");
     await act(async () => {});
@@ -110,5 +125,11 @@ describe("useHighlightedDiffLines", () => {
     const oversized = buildLineDiff(hugeLine, `${hugeLine}y`);
     const getOversized = renderDiffHook(oversized, "/repo/huge.ts");
     expect(getOversized()).toBe(oversized);
+
+    // One oversized old side must not prevent the smaller new side from highlighting.
+    const partial = buildLineDiff(hugeLine, "const ok = true;");
+    const getPartial = renderDiffHook(partial, "/repo/partial.ts");
+    expect(findLine(getPartial(), "remove")?.tokens).toBeUndefined();
+    expect(hasKeywordToken(findLine(getPartial(), "add"))).toBe(true);
   });
 });

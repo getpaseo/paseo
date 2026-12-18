@@ -28,7 +28,6 @@ export interface HighlightEngine {
 export interface HighlightEngineLoader {
   isReady: () => boolean;
   getEngine: () => HighlightEngine | null;
-  isLanguageSupported: (filename: string) => boolean;
   ensureLoaded: () => Promise<HighlightEngine | null>;
   subscribe: (listener: () => void) => () => void;
   tokenizeToLines: (code: string, filename: string | null) => HighlightToken[][] | null;
@@ -97,9 +96,6 @@ export function createHighlightEngineLoader(
 
   const getEngine = (): HighlightEngine | null => engine;
 
-  const isLanguageSupported = (filename: string): boolean =>
-    engine ? engine.isLanguageSupported(filename) : false;
-
   const subscribe = (listener: () => void): (() => void) => {
     listeners.add(listener);
     return () => {
@@ -155,7 +151,6 @@ export function createHighlightEngineLoader(
   return {
     isReady,
     getEngine,
-    isLanguageSupported,
     ensureLoaded,
     subscribe,
     tokenizeToLines,

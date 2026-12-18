@@ -35,41 +35,74 @@ function diffLineCode(line: DiffLine): string {
   return content;
 }
 
-// Allocation-free eligibility check so huge diffs or unsupported mounts skip joining lines until
-// the engine confirms grammar support for `filePath`.
-function canHighlightDiff(diffLines: DiffLine[], filePath: string | null | undefined): boolean {
-  if (!filePath || diffLines.length === 0) return false;
-  let oldLength = 0;
-  let oldCount = 0;
-  let newLength = 0;
-  let newCount = 0;
-  for (const line of diffLines) {
-    const len = diffLineCode(line).length;
-    if (line.type === "context" || line.type === "remove") {
-      oldLength += len + (oldCount > 0 ? 1 : 0);
-      oldCount += 1;
-    }
-    if (line.type === "context" || line.type === "add") {
-      newLength += len + (newCount > 0 ? 1 : 0);
-      newCount += 1;
-    }
-    if (oldLength > MAX_HIGHLIGHT_CHARS && newLength > MAX_HIGHLIGHT_CHARS) {
-      return false;
-    }
-  }
-  return (
-    (oldLength > 0 && oldLength <= MAX_HIGHLIGHT_CHARS) ||
-    (newLength > 0 && newLength <= MAX_HIGHLIGHT_CHARS)
-  );
+type DiffSide = "old" | "new";
+
+function lineContributesToSide(type: DiffLine["type"], side: DiffSide): boolean {
+  if (type === "context") return true;
+  return side === "old" ? type === "remove" : type === "add";
 }
 
-// Attach syntax-highlight tokens to each diff line. We reconstruct the old and new document text by
-// position — counting context/remove into "old" and context/add into "new" — so this works
-// regardless of whether the source diff carried real `@@ -n,m +n,m @@` line ranges (Codex emits
-// bare `@@`). Each document is highlighted as a whole so the parser keeps cross-line context.
+function sideFitsBudget(diffLines: DiffLine[], side: DiffSide): boolean {
+  let length = 0;
+  let count = 0;
+  for (const line of diffLines) {
+    if (!lineContributesToSide(line.type, side)) continue;
+    length += diffLineCode(line).length + (count > 0 ? 1 : 0);
+    count += 1;
+    if (length > MAX_HIGHLIGHT_CHARS) return false;
+  }
+  return count > 0;
+}
+
+interface DiffHighlightBudget {
+  old: boolean;
+  new: boolean;
+}
+
+// Allocation-free eligibility check so huge diffs or unsupported mounts skip joining lines until
+// the engine confirms grammar support for `filePath`, and oversized sides are never built.
+function resolveDiffHighlightBudget(
+  diffLines: DiffLine[],
+  filePath: string | null | undefined,
+): DiffHighlightBudget | null {
+  if (!filePath || diffLines.length === 0) return null;
+  const old = sideFitsBudget(diffLines, "old");
+  const next = sideFitsBudget(diffLines, "new");
+  return old || next ? { old, new: next } : null;
+}
+
+interface TokenizedDiffSide {
+  tokensByLine: HighlightToken[][];
+  indices: number[];
+}
+
+function tokenizeSide(
+  diffLines: DiffLine[],
+  filePath: string,
+  side: DiffSide,
+  eligible: boolean,
+): TokenizedDiffSide | null {
+  if (!eligible) return null;
+  const code: string[] = [];
+  const indices: number[] = [];
+  for (const line of diffLines) {
+    if (!lineContributesToSide(line.type, side)) {
+      indices.push(-1);
+      continue;
+    }
+    indices.push(code.length);
+    code.push(diffLineCode(line));
+  }
+  const tokensByLine = code.length > 0 ? tokenizeToLines(code.join("\n"), filePath) : null;
+  return tokensByLine ? { tokensByLine, indices } : null;
+}
+
+// Attach syntax-highlight tokens to each diff line. Each document is reconstructed using the same
+// per-side membership rule and highlighted as a whole so the parser keeps cross-line context.
 function applyDiffHighlight(
   diffLines: DiffLine[],
   filePath: string,
+  budget: DiffHighlightBudget,
   engine: HighlightEngine,
 ): DiffLine[] {
   // Gate on real grammar support BEFORE reconstructing documents so unsupported files allocate nothing.
@@ -77,44 +110,18 @@ function applyDiffHighlight(
     return diffLines;
   }
 
-  const oldCode: string[] = [];
-  const newCode: string[] = [];
-  const positions = diffLines.map((line) => {
-    const code = diffLineCode(line);
-    if (line.type === "context") {
-      const position = { oldIndex: oldCode.length, newIndex: newCode.length };
-      oldCode.push(code);
-      newCode.push(code);
-      return position;
-    }
-    if (line.type === "remove") {
-      const position = { oldIndex: oldCode.length, newIndex: -1 };
-      oldCode.push(code);
-      return position;
-    }
-    if (line.type === "add") {
-      const position = { oldIndex: -1, newIndex: newCode.length };
-      newCode.push(code);
-      return position;
-    }
-    return { oldIndex: -1, newIndex: -1 };
-  });
-
-  const oldJoined = oldCode.length > 0 ? oldCode.join("\n") : null;
-  const newJoined = newCode.length > 0 ? newCode.join("\n") : null;
-  const oldTokens = oldJoined ? tokenizeToLines(oldJoined, filePath) : null;
-  const newTokens = newJoined ? tokenizeToLines(newJoined, filePath) : null;
-  if (!oldTokens && !newTokens) {
+  const oldSide = tokenizeSide(diffLines, filePath, "old", budget.old);
+  const newSide = tokenizeSide(diffLines, filePath, "new", budget.new);
+  if (!oldSide && !newSide) {
     return diffLines;
   }
 
   return diffLines.map((line, index) => {
-    const { oldIndex, newIndex } = positions[index];
     let tokens: HighlightToken[] | undefined;
-    if ((line.type === "add" || line.type === "context") && newTokens) {
-      tokens = newTokens[newIndex];
-    } else if (line.type === "remove" && oldTokens) {
-      tokens = oldTokens[oldIndex];
+    if ((line.type === "add" || line.type === "context") && newSide) {
+      tokens = newSide.tokensByLine[newSide.indices[index]];
+    } else if (line.type === "remove" && oldSide) {
+      tokens = oldSide.tokensByLine[oldSide.indices[index]];
     }
     return tokens ? { ...line, tokens } : line;
   });
@@ -124,13 +131,16 @@ export function useHighlightedDiffLines(
   diffLines: DiffLine[],
   filePath: string | null | undefined,
 ): DiffLine[] {
-  const eligible = useMemo(() => canHighlightDiff(diffLines, filePath), [diffLines, filePath]);
-  const highlightEngine = useHighlightEngine(eligible);
+  const budget = useMemo(
+    () => resolveDiffHighlightBudget(diffLines, filePath),
+    [diffLines, filePath],
+  );
+  const highlightEngine = useHighlightEngine(budget !== null);
   return useMemo(
     () =>
-      highlightEngine && eligible && filePath
-        ? applyDiffHighlight(diffLines, filePath, highlightEngine)
+      highlightEngine && budget && filePath
+        ? applyDiffHighlight(diffLines, filePath, budget, highlightEngine)
         : diffLines,
-    [diffLines, eligible, filePath, highlightEngine],
+    [budget, diffLines, filePath, highlightEngine],
   );
 }
