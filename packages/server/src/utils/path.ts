@@ -130,25 +130,11 @@ export function createAsyncPathVariantResolver(options?: {
   };
 
   const normalizeIdentity = async (value: string): Promise<string> => {
-    if (process.platform !== "win32" && looksLikeDefiniteWindowsPath(value)) {
-      return normalizePathForComparison(value, true);
+    for (const { path, tail } of identityAncestors(value)) {
+      const resolved = await resolveCanonical(path);
+      if (resolved) return pathIdentity(resolved, tail);
     }
-    const tail: string[] = [];
-    let current = value;
-    while (true) {
-      const resolved = await resolveCanonical(current);
-      if (resolved) {
-        const canonical =
-          tail.length === 0 ? resolved : nodePath.join(resolved, ...tail.toReversed());
-        return normalizePathForComparison(canonical, looksLikeDefiniteWindowsPath(canonical));
-      }
-      const parent = nodePath.dirname(current);
-      if (parent === current) {
-        return normalizePathForComparison(value, looksLikeDefiniteWindowsPath(value));
-      }
-      tail.push(nodePath.basename(current));
-      current = parent;
-    }
+    return pathIdentity(value, []);
   };
 
   return { matches, isInsideRoot, normalizeIdentity };
@@ -230,8 +216,11 @@ export function isPathInsideRoot(root: string, candidate: string): boolean {
 }
 
 export function normalizePathForIdentity(value: string): string {
-  const canonicalPath = resolveNearestExistingAncestorRealpath(value);
-  return normalizePathForComparison(canonicalPath, looksLikeDefiniteWindowsPath(canonicalPath));
+  for (const { path, tail } of identityAncestors(value)) {
+    const resolved = resolveRealpathVariants(path)[0];
+    if (resolved) return pathIdentity(resolved, tail);
+  }
+  return pathIdentity(value, []);
 }
 
 /**
@@ -354,24 +343,22 @@ function resolveRealpathVariants(value: string): string[] {
   return variants;
 }
 
-function resolveNearestExistingAncestorRealpath(value: string): string {
-  if (process.platform !== "win32" && looksLikeDefiniteWindowsPath(value)) {
-    return value;
-  }
+function* identityAncestors(value: string) {
+  if (process.platform !== "win32" && looksLikeDefiniteWindowsPath(value)) return;
   const tail: string[] = [];
-  let current = value;
+  let path = value;
   while (true) {
-    const resolved = resolveRealpathVariants(current)[0];
-    if (resolved) {
-      return tail.length === 0 ? resolved : nodePath.join(resolved, ...tail.toReversed());
-    }
-    const parent = nodePath.dirname(current);
-    if (parent === current) {
-      return value;
-    }
-    tail.push(nodePath.basename(current));
-    current = parent;
+    yield { path, tail };
+    const parent = nodePath.dirname(path);
+    if (parent === path) return;
+    tail.push(nodePath.basename(path));
+    path = parent;
   }
+}
+
+function pathIdentity(root: string, tail: readonly string[]): string {
+  const canonical = tail.length === 0 ? root : nodePath.join(root, ...tail.toReversed());
+  return normalizePathForComparison(canonical, looksLikeDefiniteWindowsPath(canonical));
 }
 
 function shouldCompareAsWindows(left: string, right: string): boolean {

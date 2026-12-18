@@ -11,6 +11,7 @@ import {
   getRealpathAwareRelativePath,
   getRealpathAwareRelativePathAsync,
   isPathInsideRoot,
+  normalizePathForIdentity,
 } from "./path.js";
 
 describe("path equivalence", () => {
@@ -186,6 +187,13 @@ describe("indexed path containment", () => {
 });
 
 describe("async path variant resolver", () => {
+  test("uses the checkout lock identity for Windows paths", async () => {
+    const path = "C:/Projects/Repo/missing";
+    expect(await createAsyncPathVariantResolver().normalizeIdentity(path)).toBe(
+      normalizePathForIdentity(path),
+    );
+  });
+
   test("short-circuits lexical matches without invoking realpath", async () => {
     let realpathCalls = 0;
     const resolver = createAsyncPathVariantResolver({
@@ -239,6 +247,10 @@ describe("async path variant resolver", () => {
         const resolver = createAsyncPathVariantResolver();
         await expect(resolver.matches(aliasRoot, realRoot)).resolves.toBe(true);
         await expect(resolver.isInsideRoot(aliasRoot, nestedPath)).resolves.toBe(true);
+        const missing = join(aliasRoot, "missing", "child");
+        expect(await resolver.normalizeIdentity(missing)).toBe(
+          normalizePathForIdentity(join(realRoot, "missing", "child")),
+        );
         await expect(resolver.normalizeIdentity(aliasRoot)).resolves.toBe(
           await resolver.normalizeIdentity(realRoot),
         );
@@ -249,7 +261,7 @@ describe("async path variant resolver", () => {
   );
 
   test.skipIf(process.platform === "win32")(
-    "handles circular symlinks (ELOOP) without failing or falling back synchronously",
+    "keeps the unresolved link name when symlinks form a loop",
     async () => {
       const tempDir = mkdtempSync(join(tmpdir(), "paseo-async-eloop-"));
       try {
@@ -261,7 +273,9 @@ describe("async path variant resolver", () => {
         const resolver = createAsyncPathVariantResolver();
         await expect(resolver.matches(linkA, linkB)).resolves.toBe(false);
         await expect(resolver.isInsideRoot(linkA, join(tempDir, "other"))).resolves.toBe(false);
-        await expect(resolver.normalizeIdentity(linkA)).resolves.toEqual(expect.any(String));
+        expect(await resolver.normalizeIdentity(linkA)).toBe(
+          join(normalizePathForIdentity(tempDir), "loop-a"),
+        );
       } finally {
         rmSync(tempDir, { recursive: true, force: true });
       }

@@ -1,4 +1,4 @@
-import { createAsyncPathVariantResolver } from "../utils/path.js";
+import { createAsyncPathVariantResolver, createPathEquivalenceMatcher } from "../utils/path.js";
 import { setPaseoWorktreeUntrustedSource } from "../utils/worktree-metadata.js";
 import type { WorkspaceRegistry } from "./workspace-registry.js";
 
@@ -40,16 +40,19 @@ export async function isCheckoutUntrusted(
   registry: Pick<WorkspaceRegistry, "listAll">,
   checkoutPath: string,
 ): Promise<boolean> {
+  const paths = new Set<string>();
+  const matches = createPathEquivalenceMatcher(checkoutPath);
+  for (const workspace of await registry.listAll()) {
+    if (!workspace.untrustedSource) continue;
+    const path = workspace.worktreeRoot ?? workspace.cwd;
+    if (matches(path)) return true;
+    paths.add(path);
+  }
   const resolver = createAsyncPathVariantResolver();
-  const workspaces = await registry.listAll();
-  const untrusted = workspaces.filter((workspace) => Boolean(workspace.untrustedSource));
-  if (untrusted.length === 0) return false;
-  const results = await Promise.all(
-    untrusted.map((workspace) =>
-      resolver.matches(checkoutPath, workspace.worktreeRoot ?? workspace.cwd),
-    ),
-  );
-  return results.some(Boolean);
+  for (const path of paths) {
+    if (await resolver.matches(checkoutPath, path)) return true;
+  }
+  return false;
 }
 
 export async function clearWorkspaceAutomationBlock(
