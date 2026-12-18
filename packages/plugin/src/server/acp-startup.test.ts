@@ -52,7 +52,7 @@ describe("ACP startup early-exit diagnostics", () => {
     );
   });
 
-  it("surfaces termination signal when the subprocess is killed before initialize", async () => {
+  it("surfaces termination status when the subprocess is killed before initialize", async () => {
     const script = await writeScript(`
       process.stderr.write("shutting down\\n");
       process.kill(process.pid, "SIGTERM");
