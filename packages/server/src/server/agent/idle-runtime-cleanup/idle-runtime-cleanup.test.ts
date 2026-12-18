@@ -189,7 +189,6 @@ test("a child's failed probe retains its family only until safety is established
   });
   expect(s.runtime.closed).toBe(false);
   expect(child.closed).toBe(false);
-  child.probe = async () => true;
   expect((await s.sweep(62)).collected).toEqual([
     { agentId: "agent", provider: "test", sessionId: "agent" },
     { agentId: "child", provider: "test", sessionId: "child" },
@@ -212,7 +211,6 @@ test("a child veto restarts the family idle hour even when the parent probe fail
     failures: [{ agentId: "agent", error }],
   });
   s.runtime.probe = async () => true;
-  child.probe = async () => true;
   expect((await s.sweep(62)).collected).toEqual([]);
   expect((await s.sweep(121)).collected).toEqual([]);
   expect((await s.sweep(122)).collected).toHaveLength(2);

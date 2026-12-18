@@ -55,11 +55,15 @@ export function createIdleRuntimeCleanup(options: Options) {
     return family.every((runtime) => runtime.isEligible() && !isProtected(runtime.agentId));
   }
   type ProbeBlock = "veto" | { error: unknown };
-  async function checkProviders(
-    family: readonly RuntimeCleanupCandidate[],
-    isCurrent: () => boolean,
-    blocks: Map<object, ProbeBlock>,
-  ) {
+  async function checkProviders({
+    family,
+    isCurrent,
+    blocks,
+  }: {
+    family: readonly RuntimeCleanupCandidate[];
+    isCurrent: () => boolean;
+    blocks: Map<object, ProbeBlock>;
+  }) {
     let failure: { error: unknown } | undefined;
     for (const runtime of family) {
       if (!isCurrent()) break;
@@ -99,7 +103,7 @@ export function createIdleRuntimeCleanup(options: Options) {
       const family = familyOf(runtime, runtimes);
       try {
         const { veto, failure } = baselineAllows(family)
-          ? await checkProviders(family, isCurrent, blocks)
+          ? await checkProviders({ family, isCurrent, blocks })
           : { veto: true, failure: undefined };
         if (!isCurrent()) break;
         if (veto) {
