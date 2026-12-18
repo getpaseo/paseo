@@ -466,6 +466,48 @@ const SourceSchema = z.object({
       message: { payload: { agent: { capabilities: { supportsRewindConversation: false } } } },
     });
   });
+
+  it("strips unknown keys on plain object schemas to match Zod while preserving passthrough fields", () => {
+    const withPassthrough = {
+      type: "session",
+      extraEnvelopeKey: "drop-me",
+      message: {
+        type: "set_daemon_config_response",
+        extraMessageKey: "drop-me-too",
+        payload: {
+          requestId: "req-config",
+          config: {
+            mcp: { injectIntoAgents: false, extraMcpField: "keep-via-passthrough" },
+            extraConfigField: "keep-via-passthrough",
+          },
+          extraPayloadField: "keep-via-passthrough",
+        },
+      },
+    };
+    const withPlainPayload = {
+      type: "session",
+      extraEnvelopeKey: "drop-me",
+      message: {
+        type: "project.remove.response",
+        extraMessageKey: "drop-me-too",
+        payload: {
+          requestId: "req-remove",
+          projectId: "proj-1",
+          accepted: true,
+          error: null,
+          extraPayloadField: "drop-me-too",
+        },
+      },
+    };
+
+    for (const input of [withPassthrough, withPlainPayload]) {
+      const result = validateWSOutboundMessage(input);
+      const expected = WSOutboundMessageSchema.safeParse(input);
+
+      expect(expected.success).toBe(true);
+      expect(result).toEqual({ ...expected, skipped: [] });
+    }
+  });
 });
 
 it("accepts omitted RPC output so the receiving client can apply schema defaults", () => {
