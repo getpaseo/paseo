@@ -1295,15 +1295,20 @@ export function finalizeActiveThoughts(state: StreamItem[], active?: StreamItem)
   return next;
 }
 
+// Stream items are replaced, never mutated, so an item's identity never changes. Looking an item
+// up scans every earlier row; without the cache each scan rebuilt every row's identity string.
+const streamItemIdentities = new WeakMap<StreamItem, string>();
+
 export function streamTimelineItemIdentity(item: StreamItem): string | null {
-  if (isAgentToolCallItem(item)) {
-    return agentToolCallIdentity({
-      callId: item.payload.data.callId,
-      turnId: item.turnId,
-    });
-  }
-  if (item.kind === "plugin") return `${item.pluginId}/${item.pluginItemId}`;
-  return null;
+  if (item.kind !== "plugin" && !isAgentToolCallItem(item)) return null;
+  const cached = streamItemIdentities.get(item);
+  if (cached !== undefined) return cached;
+  const identity =
+    item.kind === "plugin"
+      ? `${item.pluginId}/${item.pluginItemId}`
+      : agentToolCallIdentity({ callId: item.payload.data.callId, turnId: item.turnId });
+  streamItemIdentities.set(item, identity);
+  return identity;
 }
 
 interface AgentToolCallIdentityInput {
@@ -1997,10 +2002,12 @@ function applyTimelineTurnId(
   if (!event.turnId || items === previous) return items;
   // Assign membership only to rows written by this event, before finalizing
   // unrelated reasoning rows. Late lifecycle updates can replace an earlier row.
+  const needsTurnId = (item: StreamItem, index: number) =>
+    item !== previous[index] && item.turnId !== event.turnId;
+  // Rows written by this event usually carry the turn already; then there is nothing to copy.
+  if (!items.some(needsTurnId)) return items;
   return items.map((item, index) =>
-    item === previous[index] || item.turnId === event.turnId
-      ? item
-      : ({ ...item, turnId: event.turnId } as StreamItem),
+    needsTurnId(item, index) ? ({ ...item, turnId: event.turnId } as StreamItem) : item,
   );
 }
 
