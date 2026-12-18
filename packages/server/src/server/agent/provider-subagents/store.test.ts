@@ -198,7 +198,7 @@ describe("ProviderSubagentStore", () => {
       await subagents.applyHistory(
         "parent-a",
         [running("child-1", "2026-12-03T15:04:26.000Z"), line("child-1", "Looking.")],
-        { ownedLive: notOwned },
+        { settleHeld: true, ownedLive: notOwned },
       );
     }
 
@@ -213,7 +213,7 @@ describe("ProviderSubagentStore", () => {
           line("child-1", "Looking."),
           ended("child-1", "failed", "2026-12-03T15:11:04.509Z"),
         ],
-        { ownedLive: notOwned },
+        { settleHeld: true, ownedLive: notOwned },
       );
 
       expect(updates).toEqual([
@@ -242,7 +242,7 @@ describe("ProviderSubagentStore", () => {
         await subagents.applyHistory(
           "parent-a",
           [running("child-1", "2026-12-03T15:20:00.000Z"), line("child-1", "More.")],
-          { ownedLive: notOwned },
+          { settleHeld: true, ownedLive: notOwned },
         ),
       ).toEqual([]);
       expect(await subagents.get("parent-a", "child-1")).toMatchObject({
@@ -260,7 +260,7 @@ describe("ProviderSubagentStore", () => {
         await subagents.applyHistory(
           "parent-a",
           [ended("child-1", "failed", "2026-12-03T15:11:04.509Z")],
-          { ownedLive: ownsChildOne },
+          { settleHeld: true, ownedLive: ownsChildOne },
         ),
       ).toEqual([]);
       expect((await subagents.get("parent-a", "child-1"))?.status).toBe("running");
@@ -280,11 +280,12 @@ describe("ProviderSubagentStore", () => {
         await subagents.applyHistory(
           "parent-a",
           [ended("child-1", "failed", "2026-12-03T15:11:04.509Z")],
-          { ownedLive: notOwned },
+          { settleHeld: true, ownedLive: notOwned },
         ),
       ).toEqual([]);
       expect(
         await subagents.applyHistory("parent-a", [running("child-1", "2026-12-03T15:20:00.000Z")], {
+          settleHeld: true,
           ownedLive: notOwned,
         }),
       ).toEqual([]);
@@ -305,7 +306,7 @@ describe("ProviderSubagentStore", () => {
             ended("child-1", "completed", "2026-12-03T15:05:00.000Z"),
             running("child-1", "2026-12-03T15:06:00.000Z"),
           ],
-          { ownedLive: notOwned },
+          { settleHeld: true, ownedLive: notOwned },
         ),
       ).toEqual([]);
       expect((await subagents.get("parent-a", "child-1"))?.status).toBe("running");
@@ -323,7 +324,7 @@ describe("ProviderSubagentStore", () => {
           ended("child-2", "completed", "2026-12-03T15:31:00.000Z"),
           running("child-3", "2026-12-03T15:32:00.000Z"),
         ],
-        { ownedLive: notOwned },
+        { settleHeld: true, ownedLive: notOwned },
       );
 
       expect(await childStatuses(subagents)).toEqual([

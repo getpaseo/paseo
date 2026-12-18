@@ -14761,11 +14761,11 @@ describe("a child left running by a runtime that stopped without reporting its e
       yield* this.history();
     }
 
-    async readProviderSubagentHistory(): Promise<
+    readProviderSubagentHistory?: AgentSession["readProviderSubagentHistory"] = async (): Promise<
       Extract<AgentStreamEvent, { type: "provider_subagent" }>[]
-    > {
+    > => {
       return this.history().flatMap((event) => (event.type === "provider_subagent" ? [event] : []));
-    }
+    };
   }
 
   async function withStrandedChild(
@@ -14991,6 +14991,18 @@ describe("a child left running by a runtime that stopped without reporting its e
         "running",
       );
       expect(childUpserts(events)).toEqual([]);
+    });
+  });
+
+  test("Reload agent keeps held children running without provider recovery support", async () => {
+    await withStrandedChild(async ({ manager, parentId, providerHistory, sessions, load }) => {
+      await load();
+      sessions.at(-1)!.readProviderSubagentHistory = undefined;
+      providerHistory.push(childReport("completed"));
+      await manager.reconcileProviderHistory(parentId);
+      expect((await manager.getProviderSubagent(parentId, "provider-child"))?.status).toBe(
+        "running",
+      );
     });
   });
 

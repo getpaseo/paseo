@@ -3721,7 +3721,9 @@ export class AgentManager {
         return result;
       }
       if (result.kind === "unchanged") {
-        await this.settleHeldProviderSubagents(agentId, history.subagents);
+        if (agent.session.readProviderSubagentHistory) {
+          await this.settleHeldProviderSubagents(agentId, history.subagents);
+        }
         if (history.sessionMetrics !== undefined) {
           agent.sessionMetrics = history.sessionMetrics;
           this.emitState(agent);
@@ -3731,7 +3733,9 @@ export class AgentManager {
       if (result.kind === "unpublished") {
         this.logger.error({ err: result.error, agentId }, "Failed to publish provider history");
       }
-      await this.applyProviderSubagentHistory(agentId, history.subagents, { dispatch: true });
+      await this.applyProviderSubagentHistory(agentId, agent.session, history.subagents, {
+        dispatch: true,
+      });
       if (history.sessionMetrics !== undefined) {
         agent.sessionMetrics = history.sessionMetrics;
       }
@@ -7337,7 +7341,7 @@ export class AgentManager {
         },
   ): Promise<void> {
     if (timelineInit.kind === "imported" && timelineInit.subagents.length > 0) {
-      await this.applyProviderSubagentHistory(managed.id, timelineInit.subagents, {
+      await this.applyProviderSubagentHistory(managed.id, session, timelineInit.subagents, {
         dispatch: false,
       });
     }
@@ -7519,10 +7523,12 @@ export class AgentManager {
 
   private async applyProviderSubagentHistory(
     agentId: string,
+    session: AgentSession,
     events: readonly ProviderSubagentStreamEvent[],
     options: { dispatch: boolean },
   ): Promise<void> {
     await this.providerSubagents.applyHistory(agentId, events, {
+      settleHeld: Boolean(session.readProviderSubagentHistory),
       ownedLive: this.ownsLiveProviderSubagent(agentId),
       publish: options.dispatch
         ? (update) => this.dispatch({ type: "provider_subagent", event: update })

@@ -878,7 +878,7 @@ export interface AgentSession {
   streamHistory(): AsyncGenerator<AgentStreamEvent>;
   /**
    * The provider child events of the history `streamHistory` replays, read without consuming that
-   * replay. Paseo uses it to end children a stopped runtime left running. Leave it out when the
+   * replay. Paseo uses it to end children a stopped runtime left running. Only implement this when replayed child outcomes are authoritative. Leave it out when the
    * history cannot be read again cheaply.
    */
   readProviderSubagentHistory?(): Promise<

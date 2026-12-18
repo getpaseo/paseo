@@ -141,27 +141,31 @@ export class ProviderSubagentStore {
       return commits ? toUpdate(commits) : null;
     }
 
-    const subagent = await this.timeline.recordChild(scope, (previous) => {
-      const timestamp = event.timestamp ?? new Date().toISOString();
-      const status = event.status ?? previous?.status ?? "running";
-      // Resuming a child clears archivedAt; late or terminal upserts preserve it.
-      const archivedAt = event.status === "running" ? null : (previous?.archivedAt ?? null);
-      return {
-        id: event.id,
-        parentAgentId,
-        provider,
-        title: stickyField(event.title, previous?.title),
-        description: stickyField(event.description, previous?.description),
-        status,
-        createdAt: previous?.createdAt ?? timestamp,
-        updatedAt: timestamp,
-        toolCallId: stickyField(event.toolCallId, previous?.toolCallId),
-        cwd: stickyField(event.cwd, previous?.cwd),
-        subtitle: stickyField(event.subtitle, previous?.subtitle),
-        parentSubagentId: stickyField(event.parentSubagentId, previous?.parentSubagentId),
-        archivedAt,
-      };
-    }, upsertPublisher(publish));
+    const subagent = await this.timeline.recordChild(
+      scope,
+      (previous) => {
+        const timestamp = event.timestamp ?? new Date().toISOString();
+        const status = event.status ?? previous?.status ?? "running";
+        // Resuming a child clears archivedAt; late or terminal upserts preserve it.
+        const archivedAt = event.status === "running" ? null : (previous?.archivedAt ?? null);
+        return {
+          id: event.id,
+          parentAgentId,
+          provider,
+          title: stickyField(event.title, previous?.title),
+          description: stickyField(event.description, previous?.description),
+          status,
+          createdAt: previous?.createdAt ?? timestamp,
+          updatedAt: timestamp,
+          toolCallId: stickyField(event.toolCallId, previous?.toolCallId),
+          cwd: stickyField(event.cwd, previous?.cwd),
+          subtitle: stickyField(event.subtitle, previous?.subtitle),
+          parentSubagentId: stickyField(event.parentSubagentId, previous?.parentSubagentId),
+          archivedAt,
+        };
+      },
+      upsertPublisher(publish),
+    );
     return subagent ? { type: "upsert", subagent } : null;
   }
 
@@ -178,14 +182,15 @@ export class ProviderSubagentStore {
   ): Promise<ProviderSubagentStoreEvent[]> {
     if (items.length === 0) return [];
     const scope = childScope(parentAgentId, subagentId);
-    const toUpdates = (commits: TimelineCommit[]) => commits.map(({ row, epoch }) => ({
-      type: "timeline" as const,
-      parentAgentId,
-      subagentId,
-      provider,
-      row,
-      epoch,
-    }));
+    const toUpdates = (commits: TimelineCommit[]) =>
+      commits.map(({ row, epoch }) => ({
+        type: "timeline" as const,
+        parentAgentId,
+        subagentId,
+        provider,
+        row,
+        epoch,
+      }));
     const commits = await this.timeline.recordChildEntries(
       scope,
       items.map((entry) => ({ item: entry.item, provider, timestamp: entry.timestamp })),
@@ -221,7 +226,13 @@ export class ProviderSubagentStore {
           items.push({ item: candidate.event.item, timestamp: candidate.event.timestamp });
           index += 1;
         }
-        const committed = await this.applyTimelineBatch(parentAgentId, provider, subagentId, items, publish);
+        const committed = await this.applyTimelineBatch(
+          parentAgentId,
+          provider,
+          subagentId,
+          items,
+          publish,
+        );
         updates.push(...committed);
         continue;
       }
@@ -240,13 +251,14 @@ export class ProviderSubagentStore {
   async applyHistory(
     parentAgentId: string,
     events: readonly ProviderSubagentHistoryEvent[],
-    options: ProviderSubagentHistoryOptions,
+    options: ProviderSubagentHistoryOptions & { settleHeld: boolean },
   ): Promise<ProviderSubagentStoreEvent[]> {
     const held = new Set(
       (await this.timeline.listChildren(parentAgentId)).map((child) => child.subagentId),
     );
     const filtered = events.filter(({ event }) => !held.has(event.id));
     const updates = await this.applyBatch(parentAgentId, filtered, options.publish);
+    if (!options.settleHeld) return updates;
     updates.push(
       ...(await this.settleHeld(
         parentAgentId,
