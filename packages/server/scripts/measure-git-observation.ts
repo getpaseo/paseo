@@ -10,11 +10,14 @@ import {
   getCheckoutWorktreeState,
 } from "../src/utils/checkout-git.js";
 import {
+  getGitCommandMetrics,
   startGitCommandMetrics,
   stopGitCommandMetrics,
   waitForGitCommandMetricsIdle,
   type GitCommandMetricsSnapshot,
 } from "../src/utils/run-git-command.js";
+import { createWorkspaceRuntimeStore } from "../src/server/workspace-runtime-store/index.js";
+import { GitObservationPaths } from "../src/server/git-observation-paths.js";
 import { CheckoutDiffManager } from "../src/server/checkout-diff-manager.js";
 import { createFileObserver } from "../src/server/file-observer/index.js";
 import {
@@ -93,11 +96,13 @@ function snapshotCounts(counts: ProducerCounts): ProducerCounts {
   return { ...counts };
 }
 
-function createTrackedSubscriber(failWorktreeRoot: string | null) {
+function createTrackedSubscriber(failWorktreeRoot: GitObservationPaths | null) {
   const observer = createFileObserver();
   const subscriptions = new Set<FileObserverSubscription>();
+  let rootRejected = false;
   const subscribe: SubscribeToFileChanges = async (...args) => {
-    if (failWorktreeRoot && path.resolve(args[0]) === failWorktreeRoot) {
+    if (failWorktreeRoot?.matches(args[0])) {
+      rootRejected = true;
       throw new Error("measurement watcher setup failure");
     }
     const subscription = await observer.subscribe(...args);
@@ -110,16 +115,22 @@ function createTrackedSubscriber(failWorktreeRoot: string | null) {
       },
     };
   };
-  return { observer, subscribe, subscriptions };
+  return {
+    observer,
+    subscribe,
+    subscriptions,
+    get rootRejected() {
+      return rootRejected;
+    },
+  };
 }
 
 function createMeasuredService(input: {
-  repoDir: string;
   paseoHome: string;
-  failWorktreeWatch?: boolean;
+  failWorktreeWatch?: GitObservationPaths;
 }) {
   const counts: ProducerCounts = { structural: 0, worktree: 0, detailedDiff: 0 };
-  const watcher = createTrackedSubscriber(input.failWorktreeWatch ? input.repoDir : null);
+  const watcher = createTrackedSubscriber(input.failWorktreeWatch ?? null);
   const service = new WorkspaceGitServiceImpl({
     logger: createLogger(),
     paseoHome: input.paseoHome,
@@ -220,7 +231,7 @@ async function main(): Promise<void> {
   let diffManager: CheckoutDiffManager | null = null;
 
   try {
-    healthy = createMeasuredService({ repoDir, paseoHome });
+    healthy = createMeasuredService({ paseoHome });
     let latestSummary: WorkspaceGitRuntimeSnapshot | null = null;
     let latestDiffAdditions = 0;
 
@@ -230,10 +241,13 @@ async function main(): Promise<void> {
     summarySubscription = healthy.service.registerWorkspace({ cwd: repoDir }, (snapshot) => {
       latestSummary = snapshot;
     });
+    const workspaceRuntimeStore = createWorkspaceRuntimeStore();
+    healthy.service.onSnapshotUpdated((snapshot) => workspaceRuntimeStore.set(snapshot));
     diffManager = new CheckoutDiffManager({
       logger: createLogger(),
       paseoHome,
       workspaceGitService: healthy.service,
+      workspaceRuntimeStore,
     });
     const openedDiff = await diffManager.subscribe(
       { cwd: repoDir, compare: { mode: "uncommitted" } },
@@ -244,7 +258,8 @@ async function main(): Promise<void> {
     diffSubscription = openedDiff;
     await waitFor(
       () =>
-        healthy?.service.peekSnapshot(repoDir) !== null &&
+        latestSummary !== null &&
+        healthy !== null &&
         healthy.service.getMetrics().workspaceObservationSetupInFlightCount === 0 &&
         healthy.watcher.subscriptions.size === 2,
       "healthy bootstrap",
@@ -355,14 +370,21 @@ async function main(): Promise<void> {
     });
     healthy = null;
 
-    degraded = createMeasuredService({ repoDir, paseoHome, failWorktreeWatch: true });
+    degraded = createMeasuredService({
+      paseoHome,
+      failWorktreeWatch: await GitObservationPaths.create(repoDir),
+    });
     startGitCommandMetrics();
     const degradedBootstrapStartedAtMs = Date.now();
     const degradedBootstrapCounts = snapshotCounts(degraded.counts);
-    summarySubscription = degraded.service.registerWorkspace({ cwd: repoDir }, () => {});
+    let degradedReady = false;
+    summarySubscription = degraded.service.registerWorkspace({ cwd: repoDir }, () => {
+      degradedReady = true;
+    });
     await waitFor(
       () =>
-        degraded?.service.peekSnapshot(repoDir) !== null &&
+        degradedReady &&
+        degraded !== null &&
         degraded.service.getMetrics().workspaceObservationSetupInFlightCount === 0,
       "degraded bootstrap",
     );
@@ -384,22 +406,33 @@ async function main(): Promise<void> {
       },
     };
 
+    const rootRejected = degraded.watcher.rootRejected;
+    if (!rootRejected) {
+      throw new Error("Degraded fixture did not reject the worktree watcher");
+    }
+    const pollSubmitted = () =>
+      getGitCommandMetrics().submissions.some(
+        ({ provenance }) => provenance === "workspace-refresh:working-tree-watch-fallback",
+      );
+    let pollingStarted = false;
     phases.degradedWatcher = await measurePhase({
       service: degraded.service,
       counts: degraded.counts,
       action: async () => {
         const refreshCount = degraded?.counts.worktree ?? 0;
         await waitFor(
-          () => (degraded?.counts.worktree ?? 0) > refreshCount,
+          () => pollSubmitted() && (degraded?.counts.worktree ?? 0) > refreshCount,
           "degraded watcher poll",
-          8_000,
+          20_000,
         );
+        pollingStarted = pollSubmitted();
       },
     });
 
     const report = {
       generatedAt: new Date().toISOString(),
       phases,
+      degradedWatcher: { rootRejected, pollingStarted },
     };
     const outputPath = process.env.PASEO_GIT_OBSERVATION_REPORT?.trim();
     if (outputPath) {
