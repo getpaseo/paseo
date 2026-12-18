@@ -1,3 +1,4 @@
+import { TerminalRenameUnsupportedError } from "./terminal-manager.js";
 import type { TerminalReplaySink, TerminalReplayMetadata } from "./terminal-replay.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";
@@ -51,7 +52,6 @@ import type {
 } from "./terminal-manager.js";
 import {
   classifyTerminalWorkerProtocol,
-  TERMINAL_WORKER_PROTOCOL_VERSION,
   type TerminalWorkerProtocolFit,
 } from "./terminal-worker-protocol.js";
 import type {
@@ -64,17 +64,6 @@ import type {
 } from "./terminal-worker-protocol.js";
 
 const REQUEST_TIMEOUT_MS = 10000;
-
-export class TerminalWorkerRenameUnsupportedError extends Error {
-  readonly code = "terminal_worker_rename_unsupported";
-  readonly protocolVersion: number;
-
-  constructor(protocolVersion: number) {
-    super("This terminal was started by an older Paseo worker. Open a new terminal to rename it.");
-    this.name = "TerminalWorkerRenameUnsupportedError";
-    this.protocolVersion = protocolVersion;
-  }
-}
 
 type RequiredWorkerTerminalInfo = WorkerTerminalInfo & { workspaceId: string };
 
@@ -386,11 +375,6 @@ export function createWorkerTerminalManager(
       },
       getTitle(): string | undefined {
         return record.info.title;
-      },
-      setTitle(nextTitle: string): void {
-        void setTerminalTitle(record.info.id, nextTitle).catch(() => {
-          // The synchronous session method is best-effort; RPC callers await the manager method.
-        });
       },
       getExitInfo(): TerminalExitInfo | null {
         return record.exitInfo;
@@ -742,9 +726,10 @@ export function createWorkerTerminalManager(
     if (!manualTitle) return true;
     // COMPAT(terminal-worker-title): added in protocol 8; remove once protocol 7 no longer drains.
     // A v7 worker cannot retain manual titles or answer this request. Its other operations stay usable.
-    const protocolVersion = worker.protocolVersion ?? TERMINAL_WORKER_PROTOCOL_VERSION;
-    if (protocolVersion < 8) {
-      throw new TerminalWorkerRenameUnsupportedError(protocolVersion);
+    if (worker.protocolVersion < 8) {
+      throw new TerminalRenameUnsupportedError(
+        "This terminal was started by an older Paseo worker. Open a new terminal to rename it.",
+      );
     }
     const renamed = await sendRequest({ type: "setTitle", terminalId: id, title: manualTitle });
     return renamed === true;

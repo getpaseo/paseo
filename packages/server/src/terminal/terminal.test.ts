@@ -1350,7 +1350,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     await waitForScheduledTimers(1);
 
     session.setTitle("User terminal");
-    await vi.advanceTimersByTimeAsync(250);
+    await vi.runOnlyPendingTimersAsync();
     vi.useRealTimers();
 
     expect(seenTitles).toEqual(["Build Log", "User terminal"]);
@@ -1379,8 +1379,19 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     await waitForTitle(session, (title) => title === "Build Log");
 
     session.setTitle("User terminal");
-    session.send({ type: "input", data: "printf '\\033]0;Later Shell Title\\007'\r" });
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    vi.useFakeTimers();
+    try {
+      session.send({
+        type: "input",
+        data: "printf '\\033]0;Later Shell Title\\007processed\\n'\r",
+      });
+      await vi.waitFor(async () => {
+        expect(getLines(await readTerminalState(session))).toContain("processed");
+      });
+      await vi.runOnlyPendingTimersAsync();
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(seenTitles).toEqual(["Build Log", "User terminal"]);
     expect(session.getTitle()).toBe("User terminal");

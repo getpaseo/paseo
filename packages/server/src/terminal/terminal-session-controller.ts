@@ -35,14 +35,17 @@ import {
 } from "./terminal-restore.js";
 import type { TerminalReplayMetadata } from "./terminal-replay.js";
 import type { TerminalSession } from "./terminal.js";
-import type { TerminalManager, TerminalsChangedEvent } from "./terminal-manager.js";
+import {
+  TerminalRenameUnsupportedError,
+  type TerminalManager,
+  type TerminalsChangedEvent,
+} from "./terminal-manager.js";
 import { applyTerminalSize } from "./terminal-size-ownership.js";
 import {
   applyTerminalPalette,
   claimInitialTerminalPaletteOwner,
 } from "./terminal-palette-ownership.js";
 import { TerminalWorkerIncompatibleError } from "./terminal-worker-pool.js";
-import { TerminalWorkerRenameUnsupportedError } from "./worker-terminal-manager.js";
 import { terminalSubscriptionKey } from "@getpaseo/protocol/terminal-subscription-key";
 
 const MAX_TERMINAL_STREAM_SLOTS = 256;
@@ -709,7 +712,7 @@ export class TerminalSessionController {
       );
       respond(
         false,
-        error instanceof TerminalWorkerRenameUnsupportedError
+        error instanceof TerminalRenameUnsupportedError
           ? error.message
           : "Unable to rename terminal",
       );

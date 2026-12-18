@@ -856,8 +856,7 @@ it.skipIf(isPlatform("win32"))("keeps a manual title when bash sets a title afte
         .some((line) => line.trim() === "prompt:/")
     );
   }, 10000);
-  // The worker debounces OSC title changes after parsing the shell output.
-  await new Promise((resolve) => setTimeout(resolve, 750));
+  await manager.adoptTerminals();
   expect(session.getTitle()).toBe("ci");
 });
 

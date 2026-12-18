@@ -65,6 +65,8 @@ export interface TerminalOrigin {
   input?: string;
 }
 
+export class TerminalRenameUnsupportedError extends Error {}
+
 export interface TerminalManager {
   /**
    * Set when this host's terminals cannot be served at all (a worker from a newer Paseo holds
@@ -99,7 +101,7 @@ export interface TerminalManager {
     options: TerminalReplayOptions | undefined,
     sink: TerminalReplaySink,
   ): Promise<TerminalReplayMetadata | null>;
-  setTerminalTitle(id: string, title: string): boolean | Promise<boolean>;
+  setTerminalTitle(id: string, title: string): Promise<boolean>;
   setTerminalActivity(id: string, state: TerminalActivityState): Promise<boolean>;
   clearTerminalAttention(id: string): Promise<boolean>;
   killTerminal(id: string): void;
@@ -446,7 +448,7 @@ export function createTerminalManager(
       return session ? replayTerminal(session, options, sink) : null;
     },
 
-    setTerminalTitle(id: string, title: string): boolean {
+    async setTerminalTitle(id: string, title: string): Promise<boolean> {
       const session = terminalsById.get(id);
       if (!session) {
         return false;
