@@ -1795,6 +1795,15 @@ export class AgentManager {
       persistError = error;
     }
     this.emitClosedAgent(closedAgent, { persist: false });
+    // The snapshot is persisted and the runtime is gone, so the retained
+    // in-memory timeline, provider subagent state, and tool policy are no
+    // longer reachable through a live agent. Release them here instead of
+    // letting closed agents accumulate until daemon shutdown. Reopening the
+    // agent re-primes this state from provider history. This must not live in
+    // prepareAgentForClosure: reload shares that helper and keeps the state.
+    // discardRetainedAgentState is idempotent, so the archive and delete
+    // paths that call it again after close stay safe.
+    this.discardRetainedAgentState(agentId);
     this.logger.trace(
       {
         agentId,

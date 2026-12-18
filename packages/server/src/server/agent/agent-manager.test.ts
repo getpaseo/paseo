@@ -10007,6 +10007,60 @@ test("closeAgent persists one final closed snapshot", async () => {
   }
 });
 
+test("closeAgent releases retained timeline and provider subagent state", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-close-releases-timeline-"));
+  const timelineStore = new InMemoryAgentTimelineStore();
+  let activeSession: TestAgentSession | null = null;
+  class ProviderChildClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      activeSession = new TestAgentSession(config);
+      return activeSession;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new ProviderChildClient() },
+    logger,
+    timelineStore,
+    idFactory: () => "00000000-0000-4000-8000-000000000218",
+  });
+
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.appendTimelineItem(agent.id, {
+      type: "assistant_message",
+      text: "retained until close",
+    });
+    activeSession?.pushEvent({
+      type: "provider_subagent",
+      provider: "codex",
+      event: { type: "upsert", id: "close-child", title: "Close child", status: "completed" },
+    });
+    await vi.waitFor(() => expect(manager.listProviderSubagents(agent.id)).toHaveLength(1));
+    expect(timelineStore.has(agent.id)).toBe(true);
+
+    const events: AgentManagerEvent[] = [];
+    manager.subscribe((event) => events.push(event), { replayState: false });
+
+    await manager.closeAgent(agent.id);
+
+    expect(timelineStore.has(agent.id)).toBe(false);
+    const internals = manager as unknown as {
+      providerSubagents: { list: (parentAgentId: string) => unknown[] };
+      paseoToolPolicies: Map<string, unknown>;
+    };
+    expect(internals.providerSubagents.list(agent.id)).toEqual([]);
+    expect(internals.paseoToolPolicies.has(agent.id)).toBe(false);
+    expect(events).toContainEqual({
+      type: "provider_subagent",
+      event: { type: "remove", parentAgentId: agent.id, subagentId: "close-child" },
+    });
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("idle agents remain resident until an explicit lifecycle action closes them", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-idle-residency-"));
   let closeCount = 0;
@@ -10284,7 +10338,7 @@ test("a shared agent load upgrades provider history hydration to broadcast", asy
   }
 });
 
-test("explicit close cancels running provider subagents before resume", async () => {
+test("explicit close cancels and releases provider subagents; resume restores only provider history", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-closed-provider-child-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const client = new SessionRecordingAgentClient();
@@ -10325,19 +10379,32 @@ test("explicit close cancels running provider subagents before resume", async ()
         status: "completed",
       },
     });
+    const events: AgentManagerEvent[] = [];
+    manager.subscribe((event) => events.push(event), { replayState: false });
+
     await manager.closeAgent(parent.id);
+
+    // Close still terminalizes running children for subscribers before the
+    // retained provider subagent state is released.
+    expect(events).toContainEqual({
+      type: "provider_subagent",
+      event: {
+        type: "upsert",
+        subagent: expect.objectContaining({ id: "provider-child-running", status: "canceled" }),
+      },
+    });
+
     await ensureAgentLoaded(parent.id, {
       agentManager: manager,
       agentStorage: storage,
       logger,
     });
 
-    expect(manager.getProviderSubagent(parent.id, "provider-child-running")?.status).toBe(
-      "canceled",
-    );
-    expect(manager.getProviderSubagent(parent.id, "provider-child-finishing")?.status).toBe(
-      "completed",
-    );
+    // The test provider replays no subagent history, so nothing is restored.
+    // Providers whose history contains subagent events rebuild them on the
+    // re-prime that follows a close.
+    expect(manager.getProviderSubagent(parent.id, "provider-child-running")).toBeNull();
+    expect(manager.getProviderSubagent(parent.id, "provider-child-finishing")).toBeNull();
   } finally {
     await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id))).catch(
       () => undefined,
