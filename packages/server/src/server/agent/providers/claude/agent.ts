@@ -5574,9 +5574,7 @@ class ClaudeAgentSession implements AgentSession {
       return false;
     }
 
-    const rawConfigDir = claudeConfigDir(this.harnessEnvironment);
-    const configDir =
-      typeof rawConfigDir === "string" && rawConfigDir.length > 0 ? rawConfigDir : null;
+    const configDir = claudeConfigDir(this.harnessEnvironment);
     const configDirSuffix = configDir ? ` (Claude config dir: ${configDir})` : "";
 
     this.logger.warn(
