@@ -168,20 +168,17 @@ async function measurePhase(input: {
   const countsBefore = snapshotCounts(input.counts);
   const startedAtMs = Date.now();
   startGitCommandMetrics();
-  let metrics: GitCommandMetricsSnapshot;
-  try {
-    await input.action();
-    await waitFor(() => {
-      const serviceMetrics = input.service.getMetrics();
-      return (
-        serviceMetrics.workspaceRefreshInFlightCount === 0 &&
-        serviceMetrics.workspaceRefreshQueuedCount === 0
-      );
-    }, "observation queue to drain");
-    await waitForPhaseIdle();
-  } finally {
-    metrics = stopGitCommandMetrics();
-  }
+
+  await input.action();
+  await waitFor(() => {
+    const serviceMetrics = input.service.getMetrics();
+    return (
+      serviceMetrics.workspaceRefreshInFlightCount === 0 &&
+      serviceMetrics.workspaceRefreshQueuedCount === 0
+    );
+  }, "observation queue to drain");
+  await waitForPhaseIdle();
+  const metrics = stopGitCommandMetrics();
   const serviceMetrics = input.service.getMetrics();
   return {
     elapsedMs: Date.now() - startedAtMs,
@@ -442,7 +439,6 @@ async function main(): Promise<void> {
     }
     process.stdout.write(`GIT_OBSERVATION_MEASUREMENT ${JSON.stringify(report)}\n`);
   } finally {
-    stopGitCommandMetrics();
     diffSubscription?.unsubscribe();
     summarySubscription?.unsubscribe();
     diffManager?.dispose();
@@ -460,7 +456,12 @@ async function main(): Promise<void> {
         subscriptions: degraded.watcher.subscriptions,
       }).catch(() => {});
     }
-    rmSync(tempDir, { recursive: true, force: true });
+    // A failed phase can still have admitted commands. Preserve its error while
+    // allowing those commands to release the fixture before removal.
+    if (getGitCommandMetrics().submitted > 0) {
+      await waitForGitCommandMetricsIdle({ quietMs: 0, timeoutMs: 8_000 }).catch(() => {});
+    }
+    rmSync(tempDir, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 

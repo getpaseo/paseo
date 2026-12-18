@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { createIsolatedGitEnv } from "../utils/git-test-env.js";
 import { flushGitCommandTrace } from "../utils/git-command-trace.js";
 import {
   runWithGitCommandPriority,
@@ -2227,6 +2229,12 @@ test("Git observation measurement separates startup from idle and reaches its de
   const savedReport = path.join(root, "saved.json");
   writeFileSync(savedReport, "saved");
   vi.stubEnv("PASEO_GIT_OBSERVATION_REPORT", savedReport);
+  const gitConfig = path.join(root, "gitconfig");
+  writeFileSync(
+    gitConfig,
+    "[commit]\n  gpgsign = true\n[gpg]\n  program = missing-fixture-signer\n",
+  );
+  vi.stubEnv("GIT_CONFIG_GLOBAL", gitConfig);
   cleanup.push(async () => {
     vi.unstubAllEnvs();
   });
@@ -2235,7 +2243,7 @@ test("Git observation measurement separates startup from idle and reaches its de
   cleanup.push(() => removeTempDir(root));
   const { stdout } = await promisify(execFile)(process.execPath, ["--import", "tsx", script], {
     env: {
-      ...process.env,
+      ...createIsolatedGitEnv(),
       PASEO_GIT_OBSERVATION_REPORT: "",
       TMPDIR: aliasedTemp,
       TMP: aliasedTemp,
@@ -2248,20 +2256,29 @@ test("Git observation measurement separates startup from idle and reaches its de
   const summary = stdout
     .split("\n")
     .find((line) => line.startsWith("GIT_OBSERVATION_MEASUREMENT "));
-  expect(summary).toBeTypeOf("string");
-  const report = JSON.parse(summary!.slice("GIT_OBSERVATION_MEASUREMENT ".length));
-  expect(new Set(Object.keys(report.phases))).toEqual(
-    new Set([
-      "bootstrap",
-      "legacyFullRefreshReference",
-      "idle",
-      "activeDiff",
-      "editBurst",
-      "ignoredStorm",
-      "degradedBootstrap",
-      "degradedWatcher",
-    ]),
-  );
+  if (!summary) throw new Error("Missing Git observation summary");
+  const phase = z.object({
+    gitCommands: z.number(),
+    producers: z.object({ structural: z.number(), worktree: z.number() }),
+    queueAfter: z.object({ inFlight: z.number(), queued: z.number() }),
+  });
+  const report = z
+    .object({
+      degradedWatcher: z.object({ rootRejected: z.boolean(), pollingStarted: z.boolean() }),
+      phases: z
+        .object({
+          bootstrap: phase,
+          legacyFullRefreshReference: phase,
+          idle: phase,
+          activeDiff: phase,
+          editBurst: phase,
+          ignoredStorm: phase,
+          degradedBootstrap: phase,
+          degradedWatcher: phase,
+        })
+        .strict(),
+    })
+    .parse(JSON.parse(summary.slice("GIT_OBSERVATION_MEASUREMENT ".length)));
   expect(report.phases.idle.gitCommands).toBe(0);
   expect(report.phases.ignoredStorm.gitCommands).toBe(0);
   expect(report.phases.bootstrap.producers.structural).toBeGreaterThanOrEqual(1);
@@ -2269,7 +2286,7 @@ test("Git observation measurement separates startup from idle and reaches its de
   expect(report.phases.editBurst.producers.worktree).toBeLessThanOrEqual(2);
   expect(report.degradedWatcher).toEqual({ rootRejected: true, pollingStarted: true });
   expect(report.phases.degradedWatcher.producers.worktree).toBeGreaterThanOrEqual(1);
-  for (const phase of Object.values(report.phases) as Array<{ queueAfter: unknown }>) {
-    expect(phase.queueAfter).toEqual({ inFlight: 0, queued: 0 });
+  for (const result of Object.values(report.phases)) {
+    expect(result.queueAfter).toEqual({ inFlight: 0, queued: 0 });
   }
 }, 65_000);
