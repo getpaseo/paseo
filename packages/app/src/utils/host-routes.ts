@@ -45,12 +45,16 @@ function encodeSegment(value: string): string {
   return encodeURIComponent(value);
 }
 
-function decodeSegment(value: string): string {
+export function decodeHostRouteSegment(value: string): string {
   try {
     return decodeURIComponent(value);
   } catch {
     return value;
   }
+}
+
+function decodeSegment(value: string): string {
+  return decodeHostRouteSegment(value);
 }
 
 function toBase64UrlNoPad(input: string): string {

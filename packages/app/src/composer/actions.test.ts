@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { createAgentQueueModel } from "@/agent-queue/model";
 import { createLocalFileAttachmentStore } from "@/attachments/local-file-attachment-store";
+import { queuedItem, startAgentQueueDaemon } from "@/test/agent-queue-daemon";
 import { garbageCollectAttachments, persistAttachmentFromBytes } from "@/attachments/service";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
@@ -30,7 +32,6 @@ import {
   cancelComposerAgent,
   dispatchComposerAgentMessage,
   enqueueComposerAgentMessage,
-  resolveOptimisticSteerTurnId,
   findForgeItemByOption,
   isAttachmentSelectedForForgeItem,
   openComposerAttachment,
@@ -445,6 +446,43 @@ describe("pickAndPersistImages", () => {
 });
 
 describe("dispatchComposerAgentMessage", () => {
+  it("awaits waitForAgentArchiveSettled before calling sendAgentMessage", async () => {
+    const events: string[] = [];
+    const baseClient = createFakeSendClient();
+    const client: typeof baseClient = {
+      ...baseClient,
+      sendAgentMessage: async (...args) => {
+        events.push("send");
+        return baseClient.sendAgentMessage(...args);
+      },
+    };
+    const stream = createFakeStream();
+    let resolveSettled!: () => void;
+    const settledPromise = new Promise<void>((resolve) => {
+      resolveSettled = resolve;
+    });
+
+    const dispatchPromise = dispatchComposerAgentMessage({
+      client,
+      agentId: "agent-reopened",
+      text: "follow up after reopen",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: stream,
+      waitForAgentArchiveSettled: () => settledPromise,
+    });
+
+    setTimeout(() => {
+      events.push("settled");
+      resolveSettled();
+    }, 0);
+
+    await dispatchPromise;
+    expect(events).toEqual(["settled", "send"]);
+    expect(client.calls).toHaveLength(1);
+    expect(client.calls[0]?.agentId).toBe("agent-reopened");
+  });
+
   it("forwards the configured active-turn intent without provider capability checks", async () => {
     const client = createFakeSendClient();
     const stream = createFakeStream();
@@ -462,49 +500,20 @@ describe("dispatchComposerAgentMessage", () => {
     expect(client.calls[0]?.options.activeTurnBehavior).toBe("steer");
   });
 
-  it("stamps only a steer optimistic row with the daemon active turn ID", async () => {
-    const client = createFakeSendClient();
-    const stream = createFakeStream();
+  it("never stamps a client-guessed turnId on optimistic user messages", async () => {
+    const steerClient = createFakeSendClient();
+    const steerStream = createFakeStream();
     await dispatchComposerAgentMessage({
-      client,
+      client: steerClient,
       agentId: "agent",
       text: "hello",
       attachments: [],
       uploadImages: async () => [],
-      submission: stream,
-      activeTurnBehavior: "steer",
-      activeTurnId: "turn-1",
-    });
-    expect(stream.tail.get("agent")?.[0]).toMatchObject({ turnId: "turn-1" });
-    const legacy = createFakeStream();
-    await dispatchComposerAgentMessage({
-      client,
-      agentId: "legacy",
-      text: "hello",
-      attachments: [],
-      uploadImages: async () => [],
-      submission: legacy,
+      submission: steerStream,
       activeTurnBehavior: "steer",
     });
-    expect(legacy.tail.get("legacy")?.[0]?.turnId).toBeUndefined();
-  });
-
-  it("omits optimistic turnId when the provider does not support active-turn steering, on slash commands, or on interrupt", async () => {
-    const nonSteeringClient = createFakeSendClient();
-    const nonSteeringStream = createFakeStream();
-    await dispatchComposerAgentMessage({
-      client: nonSteeringClient,
-      agentId: "acp-agent",
-      text: "follow up",
-      attachments: [],
-      uploadImages: async () => [],
-      submission: nonSteeringStream,
-      activeTurnBehavior: "steer",
-      activeTurnId: "turn-1",
-      supportsActiveTurnSteering: false,
-    });
-    expect(nonSteeringStream.tail.get("acp-agent")?.[0]?.turnId).toBeUndefined();
-    expect(nonSteeringClient.calls[0]?.options.activeTurnBehavior).toBe("steer");
+    expect(steerStream.tail.get("agent")?.[0]?.turnId).toBeUndefined();
+    expect(steerClient.calls[0]?.options.activeTurnBehavior).toBe("steer");
 
     const slashStream = createFakeStream();
     await dispatchComposerAgentMessage({
@@ -515,54 +524,8 @@ describe("dispatchComposerAgentMessage", () => {
       uploadImages: async () => [],
       submission: slashStream,
       activeTurnBehavior: "steer",
-      activeTurnId: "turn-1",
-      supportsActiveTurnSteering: true,
     });
     expect(slashStream.tail.get("claude-agent")?.[0]?.turnId).toBeUndefined();
-
-    const pathStream = createFakeStream();
-    await dispatchComposerAgentMessage({
-      client: createFakeSendClient(),
-      agentId: "claude-agent",
-      text: "/tmp/build.log inspect this",
-      attachments: [],
-      uploadImages: async () => [],
-      submission: pathStream,
-      activeTurnBehavior: "steer",
-      activeTurnId: "turn-1",
-      supportsActiveTurnSteering: true,
-    });
-    expect(pathStream.tail.get("claude-agent")?.[0]).toMatchObject({ turnId: "turn-1" });
-
-    const steerableStream = createFakeStream();
-    await dispatchComposerAgentMessage({
-      client: createFakeSendClient(),
-      agentId: "codex-agent",
-      text: "steer this turn",
-      attachments: [],
-      uploadImages: async () => [],
-      submission: steerableStream,
-      activeTurnBehavior: "steer",
-      activeTurnId: "turn-1",
-      supportsActiveTurnSteering: true,
-    });
-    expect(steerableStream.tail.get("codex-agent")?.[0]).toMatchObject({ turnId: "turn-1" });
-
-    const olderDaemonStream = createFakeStream();
-    await dispatchComposerAgentMessage({
-      client: createFakeSendClient(),
-      agentId: "legacy-daemon-agent",
-      text: "steer on older daemon",
-      attachments: [],
-      uploadImages: async () => [],
-      submission: olderDaemonStream,
-      activeTurnBehavior: "steer",
-      activeTurnId: "turn-1",
-      supportsActiveTurnSteering: undefined,
-    });
-    expect(olderDaemonStream.tail.get("legacy-daemon-agent")?.[0]).toMatchObject({
-      turnId: "turn-1",
-    });
 
     const interruptStream = createFakeStream();
     await dispatchComposerAgentMessage({
@@ -573,56 +536,12 @@ describe("dispatchComposerAgentMessage", () => {
       uploadImages: async () => [],
       submission: interruptStream,
       activeTurnBehavior: "interrupt",
-      activeTurnId: "turn-1",
-      supportsActiveTurnSteering: true,
     });
     expect(interruptStream.tail.get("codex-agent")?.[0]?.turnId).toBeUndefined();
   });
 
-  it("resolves optimistic steer turnId across staged provider switch and capability combinations", () => {
-    expect(
-      resolveOptimisticSteerTurnId({
-        activeTurnBehavior: "steer",
-        activeTurnId: "turn-1",
-        supportsActiveTurnSteering: true,
-        stagedProviderSwitch: {
-          provider: "claude",
-          model: "claude-opus-4-6",
-          modeId: null,
-          thinkingOptionId: null,
-          providerOptions: {},
-        },
-        text: "switch provider",
-      }),
-    ).toBeUndefined();
-    expect(
-      resolveOptimisticSteerTurnId({
-        activeTurnBehavior: "steer",
-        activeTurnId: "turn-1",
-        supportsActiveTurnSteering: true,
-        text: "/review now",
-      }),
-    ).toBeUndefined();
-    expect(
-      resolveOptimisticSteerTurnId({
-        activeTurnBehavior: "steer",
-        activeTurnId: "turn-1",
-        supportsActiveTurnSteering: false,
-        text: "follow up",
-      }),
-    ).toBeUndefined();
-    expect(
-      resolveOptimisticSteerTurnId({
-        activeTurnBehavior: "steer",
-        activeTurnId: "turn-1",
-        supportsActiveTurnSteering: true,
-        text: "follow up",
-      }),
-    ).toBe("turn-1");
-  });
-
-  it("rolls back optimistic non-steering steer message cleanly on host rejection", async () => {
-    const rejection = new Error("Non-steering host rejected prompt");
+  it("rolls back optimistic steer message cleanly on host rejection", async () => {
+    const rejection = new Error("Host rejected mid-turn prompt");
     const stream = createFakeStream();
     await expect(
       dispatchComposerAgentMessage({
@@ -633,8 +552,6 @@ describe("dispatchComposerAgentMessage", () => {
         uploadImages: async () => [],
         submission: stream,
         activeTurnBehavior: "steer",
-        activeTurnId: "turn-1",
-        supportsActiveTurnSteering: false,
       }),
     ).rejects.toBe(rejection);
     expect(stream.head.get("acp-agent")).toEqual([]);
@@ -894,6 +811,40 @@ describe("dispatchComposerAgentMessage", () => {
 });
 
 describe("enqueueComposerAgentMessage", () => {
+  it("awaits archive settlement before sending a queued message", async () => {
+    const events: string[] = [];
+    const baseClient = createFakeSendClient();
+    const client: typeof baseClient = {
+      ...baseClient,
+      sendAgentMessage: async (...args) => {
+        events.push("send");
+        return baseClient.sendAgentMessage(...args);
+      },
+    };
+    let resolveSettled!: () => void;
+    const settledPromise = new Promise<void>((resolve) => {
+      resolveSettled = resolve;
+    });
+
+    const enqueuePromise = enqueueComposerAgentMessage({
+      client,
+      agentId: "agent-reopened",
+      text: "follow up after reopen",
+      attachments: [],
+      waitForAgentArchiveSettled: () => settledPromise,
+    });
+
+    setTimeout(() => {
+      events.push("settled");
+      resolveSettled();
+    }, 0);
+
+    await enqueuePromise;
+    expect(events).toEqual(["settled", "send"]);
+    expect(client.calls).toHaveLength(1);
+    expect(client.calls[0]?.agentId).toBe("agent-reopened");
+  });
+
   it("keeps all queued images available when garbage collection runs during upload", async () => {
     const fileSystem = createTestAttachmentFileSystem();
     const store = createLocalFileAttachmentStore({
@@ -1049,8 +1000,6 @@ describe("enqueueComposerAgentMessage", () => {
   });
 
   it("shows an optimistic row immediately during upload and send, disables it while pending, and reconciles or rolls back cleanly", async () => {
-    const { createAgentQueueModel } = await import("@/agent-queue/model");
-    const { queuedItem, startAgentQueueDaemon } = await import("@/test/agent-queue-daemon");
     const daemon = await startAgentQueueDaemon();
     try {
       await daemon.publish("agent", {

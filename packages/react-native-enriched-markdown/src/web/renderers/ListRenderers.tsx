@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { Children, useState, useEffect } from 'react';
 import { extractNodeText } from '../utils';
 import type { RendererProps, RendererMap, ASTNode, NodeType } from '../types';
 import { listItemStyle, checkedTaskTextStyle } from '../styles';
@@ -81,19 +81,16 @@ function ListItemRenderer({
     });
   };
 
-  const hasNestedList = node.children?.some(isNestedList);
   const checkedStyle =
     isTask && isChecked ? checkedTaskTextStyle(style) : undefined;
 
-  const inlineNode: ASTNode = hasNestedList
-    ? {
-        ...node,
-        children: node.children?.filter((child) => !isNestedList(child)),
-      }
-    : node;
-  const nestedNode: ASTNode | null = hasNestedList
-    ? { ...node, children: node.children?.filter(isNestedList) }
-    : null;
+  // A leading paragraph shares the marker's line. Everything after it, including a paragraph
+  // written below a nested list, follows in the order it was written.
+  const startsWithNestedList =
+    node.children?.[0] !== undefined && isNestedList(node.children[0]);
+  const [lead, ...rest] = Children.toArray(renderChildren(node));
+  const marked = startsWithNestedList ? undefined : lead;
+  const below = startsWithNestedList ? [lead, ...rest] : rest;
 
   return (
     <li style={listItemStyle(style, isTask, (index ?? 0) === 0)}>
@@ -115,9 +112,9 @@ function ListItemRenderer({
             aria-label={`Task: ${taskText}`}
           />
         )}
-        {renderChildren(inlineNode)}
+        {marked}
       </span>
-      {nestedNode && renderChildren(nestedNode)}
+      {below}
     </li>
   );
 }

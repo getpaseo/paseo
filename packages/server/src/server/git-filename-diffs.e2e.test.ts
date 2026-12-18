@@ -1,9 +1,69 @@
-import { test, expect } from "vitest";
+import { test, expect, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createTestPaseoDaemon, DaemonClient } from "./test-utils/index.js";
+import {
+  createDaemonTestContext,
+  createTestPaseoDaemon,
+  DaemonClient,
+} from "./test-utils/index.js";
+
+test("inherited literal pathspecs preserve checkout, streamed and commit patches", async () => {
+  const { daemon, client, cleanup } = await createDaemonTestContext({ agentClients: {} });
+  const cwd = daemon.workDir;
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  const name = "v[1].txt";
+  const edit = {
+    path: name,
+    hunks: [
+      {
+        lines: expect.arrayContaining([
+          expect.objectContaining({ type: "remove", content: "before" }),
+          expect.objectContaining({ type: "add", content: "after" }),
+        ]),
+      },
+    ],
+  };
+  try {
+    vi.stubEnv("GIT_LITERAL_PATHSPECS", "1");
+    git("init", "-b", "main");
+    git("config", "user.name", "Test");
+    git("config", "user.email", "test@example.com");
+    writeFileSync(join(cwd, name), "before\n");
+    writeFileSync(join(cwd, "v1.txt"), "sibling\n");
+    git("add", ".");
+    git("-c", "commit.gpgsign=false", "commit", "-m", "initial");
+
+    writeFileSync(join(cwd, name), "after\n");
+    expect((await client.getCheckoutDiff(cwd, { mode: "uncommitted" })).files).toMatchObject([
+      edit,
+    ]);
+    writeFileSync(join(cwd, "v1.txt"), "other\n");
+    const batch = await client.getCheckoutDiff(cwd, { mode: "uncommitted" });
+    expect(batch.files.find((file) => file.path === name)).toMatchObject(edit);
+
+    // The streamed worktree comparison needs to restore this path in its private index.
+    git("rm", "--cached", "--", name);
+    const streamed = await client.readDiff({
+      cwd,
+      base: { kind: "rev", rev: "HEAD" },
+      head: { kind: "worktree" },
+    });
+    if (streamed.phase !== "ready") throw new Error(`Unexpected diff phase: ${streamed.phase}`);
+    expect(streamed.files.find((file) => file.path === name)).toMatchObject(edit);
+    expect(git("diff", "--cached", "--name-status")).toBe(`D\t${name}`);
+
+    git("add", ".");
+    git("-c", "commit.gpgsign=false", "commit", "-m", "edit");
+    expect(
+      (await client.getCommitFileDiff(cwd, git("rev-parse", "HEAD"), name)).file,
+    ).toMatchObject(edit);
+  } finally {
+    vi.unstubAllEnvs();
+    await cleanup();
+  }
+});
 
 test("a rename-only commit returns zero added or deleted lines through the client", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "commit-rename-diff-"));

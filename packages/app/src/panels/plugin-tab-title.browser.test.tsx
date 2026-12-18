@@ -29,6 +29,7 @@ import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
+import { workspaceRef } from "@/workspace/ref";
 
 void i18n;
 registerPanel(pluginPanelRegistration);
@@ -357,7 +358,7 @@ function installTestPlugin(client: DaemonClient, versionLabel = "v1") {
 
 function PresentationProbe({ tab }: { tab: WorkspaceTabDescriptor }) {
   return (
-    <WorkspaceTabPresentationResolver tab={tab} serverId={SERVER_ID} workspaceId={WORKSPACE_ID}>
+    <WorkspaceTabPresentationResolver tab={tab} workspace={workspaceRef(SERVER_ID, WORKSPACE_ID)}>
       {(presentation: WorkspaceTabPresentation) => (
         <View>
           <Text testID="probe-label">{presentation.label}</Text>
@@ -371,8 +372,7 @@ function PresentationProbe({ tab }: { tab: WorkspaceTabDescriptor }) {
 
 function makePaneContext(tab: WorkspaceTabDescriptor): PaneContextValue {
   return {
-    serverId: SERVER_ID,
-    workspaceId: WORKSPACE_ID,
+    workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
     host: "main",
     tabId: tab.tabId,
     target: tab.target,
@@ -483,6 +483,34 @@ describe("PluginTab.setTitle browser integration", () => {
       .toHaveTextContent("This plugin panel is unavailable");
   });
 
+  it("labels a declined plugin panel as blocked in its tab", async () => {
+    const PluginPanel = pluginPanelRegistration.component;
+    const paneContext = makePaneContext(WORKSPACE_TAB);
+    root.render(
+      <PortalProvider>
+        <PresentationProbe tab={WORKSPACE_TAB} />
+        <CoreRegistriesProvider>
+          <PaneProvider value={paneContext}>
+            <PaneFocusProvider value={FOCUS_VALUE}>
+              <PluginPanel />
+            </PaneFocusProvider>
+          </PaneProvider>
+        </CoreRegistriesProvider>
+      </PortalProvider>,
+    );
+    await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Overview");
+
+    pluginExecutionApprovals.setDecision(SERVER_ID, PLUGIN_ID, "declined");
+    pluginRegistry.pruneDisallowed(SERVER_ID);
+
+    await expect
+      .element(page.getByTestId("probe-label"))
+      .toHaveTextContent("Blocked on this device");
+    await expect
+      .element(page.getByTestId("probe-tooltip"))
+      .toHaveTextContent("App code for this plugin is blocked on this device.");
+  });
+
   it("updates, resets, and clears agent panel title when agent disappears or panel unmounts", async () => {
     const PluginPanel = pluginPanelRegistration.component;
     const paneContext = makePaneContext(AGENT_TAB);
@@ -546,8 +574,7 @@ describe("PluginTab.setTitle browser integration", () => {
     await expect.element(page.getByTestId("probe-tooltip")).toHaveTextContent("docs/notes.txt");
     await expect.element(page.getByText("Open .txt files with")).toBeVisible();
     getFilePanelChoice({
-      serverId: SERVER_ID,
-      workspaceId: WORKSPACE_ID,
+      workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
       tabId: FILE_TAB.tabId,
     })?.dismissPicker();
 
@@ -579,8 +606,7 @@ describe("PluginTab.setTitle browser integration", () => {
     await page.getByRole("button", { name: "Set file title", exact: true }).click();
     await expect.element(page.getByTestId("probe-label")).toHaveTextContent("file Override");
     getFilePanelChoice({
-      serverId: SERVER_ID,
-      workspaceId: WORKSPACE_ID,
+      workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
       tabId: FILE_TAB.tabId,
     })?.openWith("builtin:source");
     await expect.element(page.getByTestId("probe-label")).toHaveTextContent("notes.txt");

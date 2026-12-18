@@ -5,7 +5,7 @@ import {
 } from "@/desktop/host";
 import { useBrowserStore, type BrowserViewport } from "@/desktop/browser/store";
 import { i18n } from "@/i18n/i18next";
-import { WEB_SURFACE_PLANE } from "@/lib/overlay-root";
+import { WEB_SURFACE_PLANE } from "@/lib/web-surface-plane";
 
 const RESIDENT_BROWSER_HOST_ID = "paseo-browser-resident-webviews";
 const BROWSER_ID_ATTRIBUTE = "data-paseo-browser-id";

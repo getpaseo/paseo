@@ -757,7 +757,19 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       return false;
     }
 
+    // A watch can outlive a rename. Refresh snapshot titles only for local targets.
+    async function watchTitle(
+      snapshotTitle: string | null | undefined,
+      info?: LocalTargetInfo | null,
+    ) {
+      if (watch.record.targetServerId === null && info === undefined) {
+        info = await deps.getLocalTargetInfo(watch.record.targetAgentId);
+      }
+      return info?.title ?? snapshotTitle ?? watch.record.targetAgentId;
+    }
+
     async function handleSettledIdle(input: {
+      localInfo?: LocalTargetInfo | null;
       snapshot: AgentSnapshotPayload | null;
       lastMessage: string | null;
       turnId: string | undefined;
@@ -791,8 +803,10 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         return;
       }
 
-      const title =
-        input.snapshot?.title ?? watch.latestSnapshot?.title ?? watch.record.targetAgentId;
+      const title = await watchTitle(
+        input.snapshot?.title ?? watch.latestSnapshot?.title,
+        input.localInfo,
+      );
       const lastMessage = input.lastMessage ?? watch.latestMessage;
       const deliveryToken = token ?? `settled:${Date.now()}`;
       await deliverNotification({
@@ -827,7 +841,6 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       const reason: SubscriptionNotificationReason = deleted ? "was deleted" : "was archived";
       const wasActiveBeforeClose =
         watch.wasActive || watch.remoteActive || watch.awaitingInitialRun;
-      const title = snapshot?.title ?? watch.remoteSnapshot?.title ?? watch.record.targetAgentId;
 
       if (wasActiveBeforeClose && (await deps.callerIsActive(watch.record.subscriberAgentId))) {
         await deliverNotification({
@@ -835,7 +848,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
           subscriberAgentId: watch.record.subscriberAgentId,
           targetAgentId: watch.record.targetAgentId,
           targetServerId: watch.record.targetServerId,
-          title,
+          title: await watchTitle(snapshot?.title ?? watch.remoteSnapshot?.title),
           reason,
           lastAssistantMessage: null,
           messageId: `${watch.record.id}:closed:${reason}`,
@@ -866,6 +879,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         return;
       }
       await handleSettledIdle({
+        localInfo: info,
         snapshot: input.snapshot,
         lastMessage: input.lastMessage,
         turnId: info?.lastSettledTurnId ?? watch.latestTurnId ?? undefined,
@@ -941,7 +955,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
           subscriberAgentId: watch.record.subscriberAgentId,
           targetAgentId: watch.record.targetAgentId,
           targetServerId: watch.record.targetServerId,
-          title: event.snapshot.title ?? watch.record.targetAgentId,
+          title: await watchTitle(event.snapshot.title),
           reason: "needs permission",
           lastAssistantMessage: event.lastMessage,
           permissionRequest: request,
@@ -988,7 +1002,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         subscriberAgentId: watch.record.subscriberAgentId,
         targetAgentId: watch.record.targetAgentId,
         targetServerId: watch.record.targetServerId,
-        title: event.final?.title ?? watch.record.targetAgentId,
+        title: await watchTitle(event.final?.title),
         reason,
         lastAssistantMessage: event.lastMessage,
         error: errorDetail,

@@ -31,6 +31,7 @@ import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-stor
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
 import { CommandCenter } from "./command-center";
+import { getCommandCenterListMetrics } from "./list-metrics";
 import { CommandCenterPhoneResults } from "./phone-results";
 import { CommandCenterProvider } from "./provider";
 import { type CommandCenterListRow, projectCommandCenterRows } from "./results";
@@ -67,6 +68,11 @@ const LEGACY_ROW_STYLE = {
   paddingHorizontal: 16,
   backgroundColor: "#e9e9e9",
 };
+// The live CommandCenter scales its list metrics from the test theme's base
+// size (pinned at 16 in the unistyles stub), so the centre-distance expectation
+// below derives from the same metrics function instead of the baseline-size
+// constants. LIST_METRICS stays the hand-fed legacy metrics for the fake list.
+const LIVE_METRICS = getCommandCenterListMetrics(16, true);
 const LIST_METRICS = {
   singleLineRow: 44,
   twoLineRow: 58,
@@ -413,6 +419,7 @@ describe("CommandCenterFullscreen layout and inverted search", () => {
         <CommandCenterPhoneResults
           listRef={NOOP}
           rows={sampleRows}
+          listMetrics={LIST_METRICS}
           renderRow={renderLegacyRow}
           empty={null}
           frame={LEGACY_FRAME}
@@ -475,7 +482,7 @@ describe("CommandCenterFullscreen layout and inverted search", () => {
     // the active row's on the content centered in it.
     await waitFor(() => {
       expect(centerOf(activeRow) - centerOf(warmRow)).toBe(
-        LIST_METRICS.twoLineRow + LIST_METRICS.sectionTitle + LIST_METRICS.sectionDivider,
+        LIVE_METRICS.twoLineRow + LIVE_METRICS.sectionTitle + LIVE_METRICS.sectionDivider,
       );
       expect(footer.getBoundingClientRect().top).toBeLessThan(warmRow.getBoundingClientRect().top);
     });

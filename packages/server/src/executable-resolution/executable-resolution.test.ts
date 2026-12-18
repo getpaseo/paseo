@@ -11,9 +11,16 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { executableExists, findExecutable } from "./executable-resolution.js";
+import { readFileSync } from "node:fs";
+import {
+  executableExists,
+  findExecutable,
+  invalidateExecutableCache,
+} from "./executable-resolution.js";
+import { getCachedOrInFlightExecutable } from "./cache.js";
 import { windowsExecutableResolution } from "./windows.js";
 import { isPlatform } from "../test-utils/platform.js";
+import { execCommand } from "../utils/spawn.js";
 
 const originalEnv = {
   PATH: process.env.PATH,
@@ -53,6 +60,8 @@ function expectWindowsPathsEqual(actual: string | null, expected: string): void 
 }
 
 afterEach(() => {
+  vi.useRealTimers();
+  invalidateExecutableCache();
   process.env.PATH = originalEnv.PATH;
   process.env.PATHEXT = originalEnv.PATHEXT;
   for (const dir of tempDirs.splice(0)) {
@@ -61,14 +70,137 @@ afterEach(() => {
 });
 
 describe("findExecutable", () => {
-  test.runIf(isPlatform("linux"))(
-    "propagates a failed lookup process instead of reporting a missing executable",
-    async () => {
-      await expect(findExecutable("x".repeat(1024 * 1024))).rejects.toMatchObject({
-        code: "E2BIG",
-      });
-    },
-  );
+  describe.skipIf(isPlatform("win32"))("caching, deduplication, and invalidation", () => {
+    test("caches positive resolutions within TTL, deduplicates concurrent calls, and invalidates explicitly", async () => {
+      const dir = makeTempDir();
+      const countFile = path.join(dir, "probe-count.txt");
+      const cmdPath = writeExecutable(
+        path.join(dir, "cached-cmd"),
+        `#!/bin/sh\necho x >> ${JSON.stringify(countFile)}\nexit 0\n`,
+      );
+      const env = { PATH: dir };
+
+      // Concurrent calls coalesce onto a single `--version` probe.
+      const concurrent = await Promise.all([
+        findExecutable("cached-cmd", { env }),
+        findExecutable("cached-cmd", { env }),
+        findExecutable("cached-cmd", { env }),
+      ]);
+      expect(concurrent).toEqual([cmdPath, cmdPath, cmdPath]);
+      expect(readFileSync(countFile, "utf8").trim().split("\n")).toHaveLength(1);
+
+      // Subsequent call within TTL hits the cache with zero additional probes.
+      await expect(findExecutable("cached-cmd", { env })).resolves.toBe(cmdPath);
+      expect(readFileSync(countFile, "utf8").trim().split("\n")).toHaveLength(1);
+
+      // Explicit invalidation forces a fresh probe.
+      invalidateExecutableCache(cmdPath);
+      await expect(findExecutable("cached-cmd", { env })).resolves.toBe(cmdPath);
+      expect(readFileSync(countFile, "utf8").trim().split("\n")).toHaveLength(2);
+    });
+
+    test("caches negative misses briefly and discovers newly installed binaries after TTL expiry or invalidation", async () => {
+      const dir = makeTempDir();
+      const env = { PATH: dir };
+      const binPath = path.join(dir, "late-installed-cmd");
+
+      vi.useFakeTimers({ shouldAdvanceTime: false });
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+
+      await expect(findExecutable("late-installed-cmd", { env, probe: false })).resolves.toBeNull();
+
+      // Install the executable right after the negative lookup.
+      writeExecutable(binPath, "#!/bin/sh\nexit 0\n");
+
+      // Within the 15s negative TTL, the miss remains cached.
+      vi.advanceTimersByTime(10_000);
+      await expect(findExecutable("late-installed-cmd", { env, probe: false })).resolves.toBeNull();
+
+      // After the 15s negative TTL expires, the new binary is discovered.
+      vi.advanceTimersByTime(6_000);
+      await expect(findExecutable("late-installed-cmd", { env, probe: false })).resolves.toBe(
+        binPath,
+      );
+    });
+
+    test("keys cache entries by PATH and probe mode so distinct lookups do not collide", async () => {
+      const dirA = makeTempDir();
+      const dirB = makeTempDir();
+      const binA = writeExecutable(path.join(dirA, "dual-cmd"), "#!/bin/sh\nexit 0\n");
+      const binB = writeExecutable(path.join(dirB, "dual-cmd"), "#!/bin/sh\nexit 0\n");
+
+      await expect(findExecutable("dual-cmd", { env: { PATH: dirA }, probe: false })).resolves.toBe(
+        binA,
+      );
+      await expect(findExecutable("dual-cmd", { env: { PATH: dirB }, probe: false })).resolves.toBe(
+        binB,
+      );
+    });
+
+    test("evicts a cached positive hit immediately when the binary is deleted from disk", async () => {
+      const dir = makeTempDir();
+      const binPath = writeExecutable(path.join(dir, "ephemeral-cmd"), "#!/bin/sh\nexit 0\n");
+      const env = { PATH: dir };
+
+      await expect(findExecutable("ephemeral-cmd", { env })).resolves.toBe(binPath);
+
+      rmSync(binPath);
+
+      await expect(findExecutable("ephemeral-cmd", { env })).resolves.toBeNull();
+    });
+
+    test("invalidates cached resolution when execCommand fails with ENOENT", async () => {
+      const dir = makeTempDir();
+      const binPath = writeExecutable(path.join(dir, "launch-fail-cmd"), "#!/bin/sh\nexit 0\n");
+      const env = { PATH: dir };
+
+      await expect(findExecutable("launch-fail-cmd", { env })).resolves.toBe(binPath);
+      rmSync(binPath);
+      await expect(execCommand(binPath, ["--version"])).rejects.toMatchObject({ code: "ENOENT" });
+
+      // Recreating the binary after ENOENT invalidation discovers it without waiting for TTL.
+      writeExecutable(binPath, "#!/bin/sh\nexit 0\n");
+      await expect(findExecutable("launch-fail-cmd", { env })).resolves.toBe(binPath);
+    });
+
+    test("never caches lookup rejections as negative misses", async () => {
+      let attempts = 0;
+      const key = JSON.stringify(["test-error-no-cache"]);
+      async function rejectLookup(): Promise<string | null> {
+        attempts += 1;
+        throw Object.assign(new Error("EACCES reading PATH"), { code: "EACCES" });
+      }
+      async function resolveLookup(): Promise<string | null> {
+        attempts += 1;
+        return "/usr/bin/recovered-cmd";
+      }
+
+      await expect(getCachedOrInFlightExecutable(key, "failing-cmd", rejectLookup)).rejects.toThrow(
+        "EACCES reading PATH",
+      );
+      await expect(getCachedOrInFlightExecutable(key, "failing-cmd", resolveLookup)).resolves.toBe(
+        "/usr/bin/recovered-cmd",
+      );
+      expect(attempts).toBe(2);
+    });
+  });
+
+  test("Windows resolution accepts async exists checks and skips WinGet scan when PATH matches", async () => {
+    const probeExecutable = vi.fn(async () => true);
+    const exists = vi.fn(async (candidate: string) => candidate === "C:\\tools\\codex.exe");
+
+    await expect(
+      windowsExecutableResolution.find("codex", {
+        enumeratePathCandidates: async () => ["C:\\tools\\codex.exe"],
+        probeExecutable,
+        exists,
+        localAppData: "C:\\nonexistent-winget-root",
+        probeTimeoutMs: 100,
+      }),
+    ).resolves.toBe("C:\\tools\\codex.exe");
+    expect(probeExecutable).toHaveBeenCalledTimes(1);
+    expect(exists).toHaveBeenCalledTimes(1);
+  });
 
   describe.skipIf(isPlatform("win32"))("POSIX", () => {
     test("finds an extensionless executable and skips an earlier non-executable candidate", async () => {

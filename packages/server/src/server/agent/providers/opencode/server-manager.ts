@@ -9,7 +9,11 @@ import type { Logger } from "pino";
 
 import { findExecutable } from "../../../../executable-resolution/executable-resolution.js";
 import type { LaunchWrap } from "../../../../utils/launch-wrap.js";
-import { spawnProcess, type SpawnProcessOptions } from "../../../../utils/spawn.js";
+import {
+  spawnProcess,
+  waitForSpawnedPid,
+  type SpawnProcessOptions,
+} from "../../../../utils/spawn.js";
 import { terminateWithTreeKill, type ProcessTerminator } from "../../../../utils/tree-kill.js";
 import type { ManagedProcessRegistry } from "../../../managed-processes/managed-processes.js";
 import {
@@ -643,8 +647,11 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     args: string[];
     port: number;
   }): Promise<{ id: string } | null> {
-    const pid = options.process.pid;
-    if (!this.managedProcesses || typeof pid !== "number" || pid <= 0) {
+    if (!this.managedProcesses) {
+      return null;
+    }
+    const pid = await waitForSpawnedPid(options.process);
+    if (pid === null || pid <= 0) {
       return null;
     }
 
