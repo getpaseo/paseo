@@ -19,6 +19,8 @@ The worker retains a fixed 10,000 history rows plus the screen in its existing x
 
 Which triggers keep terminals and which close them is owned by the stop reason (`keepTerminals`) that flows from the request through the supervisor to `stop()`. The kill side always ends in the reaper (`terminal-worker-reaper.ts`), the only path that signals terminal processes outside a connected daemon.
 
+Opted-in scripts, services, and launches keep port-block ownership in typed worker metadata, separate from launch identity and terminal names. Each service terminal records its selected port because the current config may differ from the one that started the process. Bootstrap restores these leases before exposing workspace commands; ports need not be listening to remain reserved. Teardown releases them only after their workers confirm the owners stopped. New launch leases read the current global policy; policy edits do not move issued leases. Completed launch output remains readable without contributing terminal activity to the workspace. An incompatible worker disables terminal operations without preventing workspace descriptors from loading.
+
 ## Record, socket and secret
 
 The worker writes `$PASEO_HOME/terminal-worker/<pid>.json` (owner-only) with its pid, protocol version, socket path, random secret, runtime copy and terminal programs. One daemon holds the home's pid lock. Its records and sockets belong to that home.
@@ -48,7 +50,7 @@ Never more than two workers run. A new worker launches only when none is current
 
 **The frozen envelope never changes across versions:** the frame format (4-byte length + `v8.serialize`), `hello`/`helloAck`, the `listTerminals` info fields and `shutdown`. That is what lets any daemon close any worker: a kill stop sends `shutdown` to a newer worker it cannot otherwise drive. Protocol 5 hard cuts unreleased protocols 1 through 4, including the acknowledgement-based replay contract: those workers are obsolete and close. For future versions, keep a previous-version adapter so the draining worker can still be driven, and drop the adapter for the version before that.
 
-Protocol 8 moves manual title changes into the worker and acknowledges them after it applies them. Protocol 7 workers keep serving their existing terminals, but renaming one returns an error asking you to open a new terminal: those workers have no title-mutation request. Protocol 6 workers are now two versions old and close during startup.
+Protocol 8 moves manual title changes into the worker and acknowledges them after it applies them. Protocol 9 adds workspace command and port ownership metadata. Protocol 8 workers serve their existing terminals while they drain. Protocol 7 workers close during startup.
 
 Tests stand up other versions with `PASEO_TERMINAL_WORKER_PROTOCOL_OVERRIDE`, read by the worker. It is test-only.
 
@@ -60,7 +62,7 @@ ConPTY renders a console rather than forwarding every program escape sequence un
 
 The worker paces replay writes on its local socket; the daemon synchronously queues each event into the application's bounded transport. App network delivery does not extend the worker's request deadline. There is no per-chunk acknowledgement or second replay delivery queue in the daemon. The physical application transport owns its 64 MiB high-water close, so a backed-up app cannot hold worker capture open. Each daemon viewer still holds at most 4 MiB of live output during capture, then drops revisions already present in the worker replay. Capture failure and tail overflow affect only that viewer; PTYs and healthy viewers keep running.
 
-Live traffic that fills the shared worker socket beyond 4 MiB disconnects the stalled controller. Reconnection adopts the surviving sessions and requests fresh replay for existing streams. Readiness does not require a revision: adoption announces readiness without one, while the replay capture supplies the revision used for deduplication.
+Live traffic that fills the shared worker socket beyond 4 MiB disconnects the stalled controller. Reconnection adopts the surviving sessions and requests fresh replay for existing streams. It also retries outstanding closes: a missing terminal in the worker's listing does not acknowledge its close. Readiness does not require a revision: adoption announces readiness without one, while the replay capture supplies the revision used for deduplication.
 
 The SDK advertises `terminal_chunked_replay` only because it decodes begin/data/end. Capable clients receive these events directly; the daemon collects one Restore frame only for older ANSI clients. The SDK normalizes an older host's single Restore into the same lifecycle. Capture stays a worker request; bootstrap readiness uses `hasOutput`, not a transported grid.
 

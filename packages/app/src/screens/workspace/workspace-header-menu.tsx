@@ -43,6 +43,11 @@ import {
   useWorkspaceScriptsMenuPages,
   type UseWorkspaceScriptsMenuPagesInput,
 } from "@/screens/workspace/scripts";
+import {
+  useWorkspaceLaunchErrors,
+  WorkspaceLaunchesSection,
+  type WorkspaceLaunchesSectionProps,
+} from "@/screens/workspace/workspace-launches-button";
 import { usePluginWorkspaceMenu } from "@/plugins";
 
 const ThemedEllipsis = withUnistyles(Ellipsis);
@@ -248,10 +253,16 @@ function HeaderMenuProfileItem({
   );
 }
 
+export type WorkspaceHeaderLaunchesInput = Omit<
+  WorkspaceLaunchesSectionProps,
+  "serverId" | "workspaceId" | "launchErrors" | "onLaunchError" | "onClearLaunchError"
+>;
+
 export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspaceActions {
   pane?: WorkspaceCompactHeaderActions["pane"];
   onExitFocusMode?: () => void;
   workspace: WorkspaceRef;
+  launches: WorkspaceHeaderLaunchesInput;
   scripts: UseWorkspaceScriptsMenuPagesInput;
   showCreateBrowserTab: boolean;
   createTerminalDisabled: boolean;
@@ -271,6 +282,7 @@ export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspace
  */
 export function WorkspaceHeaderMenuMobile({
   workspace,
+  launches,
   scripts,
   showCreateBrowserTab,
   createTerminalDisabled,
@@ -309,6 +321,8 @@ export function WorkspaceHeaderMenuMobile({
     archive();
   }, [archive]);
   const scriptsMenu = useWorkspaceScriptsMenuPages(scripts);
+  const { launchErrors, onLaunchError, onClearLaunchError } = useWorkspaceLaunchErrors(workspaceId);
+  const hasLaunches = launches.launches.length > 0;
   const pluginMenu = usePluginWorkspaceMenu(serverId, workspaceId);
   const archivedAgents = useArchivedAgentsMenu(workspace);
   const reopenShortcutKeys = useShortcutKeys("paseo/workspace.tab.reopen-closed");
@@ -361,6 +375,17 @@ export function WorkspaceHeaderMenuMobile({
         pages={pages}
         sheetTitle={t("workspace.header.actions.workspaceActions")}
       >
+        {hasLaunches ? (
+          <WorkspaceLaunchesSection
+            {...launches}
+            serverId={serverId}
+            workspaceId={workspaceId}
+            launchErrors={launchErrors}
+            onLaunchError={onLaunchError}
+            onClearLaunchError={onClearLaunchError}
+          />
+        ) : null}
+        {hasLaunches && scriptsMenu.trigger ? <DropdownMenuSeparator /> : null}
         {onExitFocusMode ? (
           <DropdownMenuItem onSelect={onExitFocusMode}>
             {t("workspace.tabs.actions.exitFocusMode")}

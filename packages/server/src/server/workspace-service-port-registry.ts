@@ -1,3 +1,5 @@
+import { runWithWorkspacePortAllocationLock } from "./workspace-port-allocation-lock.js";
+
 interface WorkspaceServicePortDeclaration {
   scriptName: string;
   port?: number;
@@ -12,12 +14,16 @@ interface EnsureWorkspaceServicePortPlanOptions {
   workspaceId: string;
   services: readonly WorkspaceServicePortDeclaration[];
   allocatePort: (request: WorkspaceServicePortAllocationRequest) => Promise<number>;
+  /** Daemon-wide runtime leases, read while the shared allocation lock is held. */
+  getReservedPorts?: () => ReadonlySet<number>;
 }
 
 interface RefreshWorkspaceServicePortOptions {
   workspaceId: string;
   service: WorkspaceServicePortDeclaration;
   allocatePort: (request: WorkspaceServicePortAllocationRequest) => Promise<number>;
+  /** Daemon-wide runtime leases, read while the shared allocation lock is held. */
+  getReservedPorts?: () => ReadonlySet<number>;
 }
 
 interface PendingWorkspaceServicePortPlanToken {
@@ -48,9 +54,10 @@ const pendingWorkspaceServicePortPlanTokens = new Map<
   string,
   PendingWorkspaceServicePortPlanToken
 >();
-const dynamicPortOwners = new Map<number, string>();
-const dynamicPortsByWorkspace = new Map<string, Map<string, number>>();
+const servicePortOwners = new Map<number, Set<string>>();
+const reservedPortsByWorkspace = new Map<string, Map<string, number>>();
 const MAX_DYNAMIC_PORT_ALLOCATION_ATTEMPTS = 10;
+const EMPTY_RESERVED_PORTS: ReadonlySet<number> = new Set();
 
 export async function ensureWorkspaceServicePortPlan(
   options: EnsureWorkspaceServicePortPlanOptions,
@@ -67,7 +74,7 @@ export async function ensureWorkspaceServicePortPlan(
     return new Map(existingPlan);
   }
 
-  return new Map(await startWorkspaceServicePortPlanUpdate({ ...options, existingPlan }));
+  return new Map(await startWorkspaceServicePortPlanUpdate(options));
 }
 
 export function requirePlannedWorkspaceServicePort(
@@ -81,21 +88,83 @@ export function requirePlannedWorkspaceServicePort(
   return port;
 }
 
+/** Returns every dynamic or configured service port already leased by the daemon. */
+export function getAllReservedWorkspaceServicePorts(): ReadonlySet<number> {
+  const ports = new Set<number>();
+  for (const plan of workspaceServicePortPlans.values()) {
+    for (const port of plan.values()) {
+      ports.add(port);
+    }
+  }
+  for (const port of servicePortOwners.keys()) {
+    ports.add(port);
+  }
+  return ports;
+}
+
+/** Restore the selected port of a service whose worker survived daemon restart. */
+export async function adoptWorkspaceServicePort(options: {
+  workspaceId: string;
+  scriptName: string;
+  port: number;
+}): Promise<void> {
+  if (!Number.isSafeInteger(options.port) || options.port < 1 || options.port > 65_535) {
+    throw new Error(`Invalid recovered service port ${options.port}`);
+  }
+  await runWithWorkspacePortAllocationLock(async () => {
+    const plan = workspaceServicePortPlans.get(options.workspaceId) ?? new Map<string, number>();
+    const previous = plan.get(options.scriptName);
+    if (previous !== undefined && previous !== options.port) {
+      throw new Error(`Service '${options.scriptName}' already owns a different port`);
+    }
+    // Workspaces may explicitly share a port. Keep each surviving owner's claim.
+    reserveServicePort(options);
+    plan.set(options.scriptName, options.port);
+    workspaceServicePortPlans.set(options.workspaceId, plan);
+  });
+}
+
 export function releaseWorkspaceServicePortPlan(workspaceId: string): void {
   const pendingToken = pendingWorkspaceServicePortPlanTokens.get(workspaceId);
   if (pendingToken) pendingToken.isReleased = true;
   workspaceServicePortPlans.delete(workspaceId);
-  const dynamicPorts = dynamicPortsByWorkspace.get(workspaceId);
-  if (!dynamicPorts) return;
+  const reservedPorts = reservedPortsByWorkspace.get(workspaceId);
+  if (!reservedPorts) return;
 
-  for (const [scriptName, port] of dynamicPorts) {
-    releaseDynamicPort({ workspaceId, scriptName, port });
+  for (const [scriptName, port] of reservedPorts) {
+    releaseServicePortReservation({ workspaceId, scriptName, port });
   }
-  dynamicPortsByWorkspace.delete(workspaceId);
+  reservedPortsByWorkspace.delete(workspaceId);
+}
+
+/** Releases one service lease when another runtime takes over its name. */
+export async function releaseWorkspaceServicePort(
+  workspaceId: string,
+  scriptName: string,
+): Promise<void> {
+  await releaseWorkspaceServicePorts(workspaceId, [scriptName]);
+}
+
+/** Releases a set of service leases atomically when project launches suppress idle services. */
+export async function releaseWorkspaceServicePorts(
+  workspaceId: string,
+  scriptNames: readonly string[],
+): Promise<void> {
+  if (scriptNames.length === 0) return;
+  await runWithWorkspacePortAllocationLock(async () => {
+    const plan = workspaceServicePortPlans.get(workspaceId);
+    if (!plan) return;
+    for (const scriptName of new Set(scriptNames)) {
+      const port = plan.get(scriptName);
+      if (port === undefined) continue;
+      plan.delete(scriptName);
+      releaseServicePortReservation({ workspaceId, scriptName, port });
+    }
+    if (plan?.size === 0) workspaceServicePortPlans.delete(workspaceId);
+  });
 }
 
 interface WorkspaceServicePortPlanUpdateOptions extends EnsureWorkspaceServicePortPlanOptions {
-  existingPlan: ReadonlyMap<string, number>;
   refreshScriptName?: string;
 }
 
@@ -103,7 +172,9 @@ function startWorkspaceServicePortPlanUpdate(
   options: WorkspaceServicePortPlanUpdateOptions,
 ): Promise<Map<string, number>> {
   const token: PendingWorkspaceServicePortPlanToken = { isReleased: false };
-  const plan = createPendingWorkspaceServicePortPlan({ ...options, token });
+  const plan = runWithWorkspacePortAllocationLock(() =>
+    createPendingWorkspaceServicePortPlan({ ...options, token }),
+  );
   pendingWorkspaceServicePortPlans.set(options.workspaceId, plan);
   pendingWorkspaceServicePortPlanTokens.set(options.workspaceId, token);
   return plan;
@@ -112,40 +183,45 @@ function startWorkspaceServicePortPlanUpdate(
 async function createPendingWorkspaceServicePortPlan(
   options: WorkspaceServicePortPlanUpdateOptions & { token: PendingWorkspaceServicePortPlanToken },
 ): Promise<Map<string, number>> {
-  const previousDynamicPorts = new Map(dynamicPortsByWorkspace.get(options.workspaceId));
-  const retainedPlan = new Map(options.existingPlan);
+  // Read under the allocation lock: a queued release may have removed an entry
+  // since this update was requested.
+  const existingPlan =
+    workspaceServicePortPlans.get(options.workspaceId) ?? new Map<string, number>();
+  const previousReservedPorts = new Map(reservedPortsByWorkspace.get(options.workspaceId));
+  const retainedPlan = new Map(existingPlan);
   if (options.refreshScriptName !== undefined) retainedPlan.delete(options.refreshScriptName);
   try {
     const updatedPlan = await buildWorkspaceServicePortPlan({
       workspaceId: options.workspaceId,
       services: options.services,
       allocatePort: options.allocatePort,
+      getReservedPorts: options.getReservedPorts,
       existingPlan: retainedPlan,
     });
-    const plan = new Map(options.existingPlan);
+    const plan = new Map(existingPlan);
     for (const [scriptName, port] of updatedPlan) plan.set(scriptName, port);
     if (options.token.isReleased) {
       throw new WorkspaceServicePortPlanReleasedError(options.workspaceId);
     }
-    for (const [scriptName, port] of previousDynamicPorts) {
+    for (const [scriptName, port] of previousReservedPorts) {
       if (plan.get(scriptName) !== port) {
-        releaseDynamicPort({ workspaceId: options.workspaceId, scriptName, port });
+        releaseServicePortReservation({ workspaceId: options.workspaceId, scriptName, port });
       }
     }
     workspaceServicePortPlans.set(options.workspaceId, plan);
     return plan;
   } catch (error) {
-    const dynamicPorts = dynamicPortsByWorkspace.get(options.workspaceId);
-    if (dynamicPorts) {
-      for (const [scriptName, port] of dynamicPorts) {
-        if (options.token.isReleased || previousDynamicPorts.get(scriptName) !== port) {
-          releaseDynamicPort({ workspaceId: options.workspaceId, scriptName, port });
+    const reservedPorts = reservedPortsByWorkspace.get(options.workspaceId);
+    if (reservedPorts) {
+      for (const [scriptName, port] of reservedPorts) {
+        if (options.token.isReleased || previousReservedPorts.get(scriptName) !== port) {
+          releaseServicePortReservation({ workspaceId: options.workspaceId, scriptName, port });
         }
       }
     }
     if (!options.token.isReleased) {
-      for (const [scriptName, port] of previousDynamicPorts) {
-        reserveDynamicPort({ workspaceId: options.workspaceId, scriptName, port });
+      for (const [scriptName, port] of previousReservedPorts) {
+        reserveServicePort({ workspaceId: options.workspaceId, scriptName, port });
       }
     }
     if (options.token.isReleased)
@@ -162,13 +238,16 @@ async function buildWorkspaceServicePortPlan(options: {
   workspaceId: string;
   services: readonly WorkspaceServicePortDeclaration[];
   allocatePort: (request: WorkspaceServicePortAllocationRequest) => Promise<number>;
+  getReservedPorts: (() => ReadonlySet<number>) | undefined;
 }): Promise<Map<string, number>> {
+  const runtimeReservedPorts = options.getReservedPorts?.() ?? EMPTY_RESERVED_PORTS;
   const explicitPortOwners = new Map<number, string>(
     Array.from(options.existingPlan, ([scriptName, port]) => [port, scriptName]),
   );
   for (const service of options.services) {
     if (options.existingPlan.has(service.scriptName)) continue;
     if (service.port === undefined) continue;
+    assertPortIsNotReservedByRuntimeBlock(service, runtimeReservedPorts);
     if (explicitPortOwners.has(service.port)) {
       throw new Error(`Service '${service.scriptName}' has a duplicate port ${service.port}`);
     }
@@ -182,7 +261,11 @@ async function buildWorkspaceServicePortPlan(options: {
       plan.set(service.scriptName, service.port);
       continue;
     }
-    const reservedPorts = new Set([...explicitPortOwners.keys(), ...plan.values()]);
+    const reservedPorts = new Set([
+      ...runtimeReservedPorts,
+      ...explicitPortOwners.keys(),
+      ...plan.values(),
+    ]);
     plan.set(
       service.scriptName,
       await resolveServicePort({
@@ -210,7 +293,7 @@ export async function refreshWorkspaceServicePort(
     workspaceId: options.workspaceId,
     services: [options.service],
     allocatePort: options.allocatePort,
-    existingPlan: workspaceServicePortPlans.get(options.workspaceId) ?? new Map<string, number>(),
+    getReservedPorts: options.getReservedPorts,
     refreshScriptName: options.service.scriptName,
   });
   return requirePlannedWorkspaceServicePort(plan, options.service.scriptName);
@@ -230,20 +313,20 @@ async function resolveServicePort(options: {
     return service.port;
   }
 
+  const serviceOwner = toServiceOwner(workspaceId, service.scriptName);
   for (let attempt = 0; attempt < MAX_DYNAMIC_PORT_ALLOCATION_ATTEMPTS; attempt += 1) {
     const unavailablePorts = new Set(reservedPorts);
-    const serviceOwner = toServiceOwner(workspaceId, service.scriptName);
-    for (const [port, owner] of dynamicPortOwners) {
-      if (owner !== serviceOwner) unavailablePorts.add(port);
+    for (const [port, owners] of servicePortOwners) {
+      if (owners.size > 1 || !owners.has(serviceOwner)) unavailablePorts.add(port);
     }
     const port = await allocatePort({
       scriptName: service.scriptName,
       reservedPorts: unavailablePorts,
     });
     if (reservedPorts.has(port)) continue;
-    const owner = dynamicPortOwners.get(port);
-    if (owner !== undefined && owner !== serviceOwner) continue;
-    reserveDynamicPort({ workspaceId, scriptName: service.scriptName, port });
+    const owners = servicePortOwners.get(port);
+    if (owners && (owners.size > 1 || !owners.has(serviceOwner))) continue;
+    reserveServicePort({ workspaceId, scriptName: service.scriptName, port });
     return port;
   }
   throw new Error(
@@ -251,35 +334,46 @@ async function resolveServicePort(options: {
   );
 }
 
-function reserveDynamicPort(options: {
+function reserveServicePort(options: {
   workspaceId: string;
   scriptName: string;
   port: number;
 }): void {
-  dynamicPortOwners.set(options.port, toServiceOwner(options.workspaceId, options.scriptName));
-  const workspacePorts = dynamicPortsByWorkspace.get(options.workspaceId) ?? new Map();
+  const owners = servicePortOwners.get(options.port) ?? new Set<string>();
+  owners.add(toServiceOwner(options.workspaceId, options.scriptName));
+  servicePortOwners.set(options.port, owners);
+  const workspacePorts = reservedPortsByWorkspace.get(options.workspaceId) ?? new Map();
   workspacePorts.set(options.scriptName, options.port);
-  dynamicPortsByWorkspace.set(options.workspaceId, workspacePorts);
+  reservedPortsByWorkspace.set(options.workspaceId, workspacePorts);
 }
 
-function releaseDynamicPort(options: {
+function releaseServicePortReservation(options: {
   workspaceId: string;
   scriptName: string;
   port: number;
 }): void {
-  const owner = toServiceOwner(options.workspaceId, options.scriptName);
-  if (dynamicPortOwners.get(options.port) === owner) {
-    dynamicPortOwners.delete(options.port);
-  }
-  const workspacePorts = dynamicPortsByWorkspace.get(options.workspaceId);
+  const owners = servicePortOwners.get(options.port);
+  owners?.delete(toServiceOwner(options.workspaceId, options.scriptName));
+  if (owners?.size === 0) servicePortOwners.delete(options.port);
+  const workspacePorts = reservedPortsByWorkspace.get(options.workspaceId);
   if (workspacePorts?.get(options.scriptName) === options.port) {
     workspacePorts.delete(options.scriptName);
     if (workspacePorts.size === 0) {
-      dynamicPortsByWorkspace.delete(options.workspaceId);
+      reservedPortsByWorkspace.delete(options.workspaceId);
     }
   }
 }
 
 function toServiceOwner(workspaceId: string, scriptName: string): string {
   return `${workspaceId}\0${scriptName}`;
+}
+
+function assertPortIsNotReservedByRuntimeBlock(
+  service: WorkspaceServicePortDeclaration,
+  runtimeReservedPorts: ReadonlySet<number>,
+): void {
+  if (service.port === undefined || !runtimeReservedPorts.has(service.port)) return;
+  throw new Error(
+    `Service '${service.scriptName}' has a port reserved by a workspace runtime block: ${service.port}`,
+  );
 }

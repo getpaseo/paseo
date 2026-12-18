@@ -42,6 +42,7 @@ const NOOP = () => {};
 const NOOP_FALSE = () => false;
 const NOOP_NULL = () => null;
 const NOOP_EMPTY_STRING = () => "";
+const NOOP_LAUNCHES = { launches: [] };
 const NOOP_SCRIPTS: UseWorkspaceScriptsMenuPagesInput = {
   actions: {
     start: NOOP,
@@ -535,6 +536,7 @@ describe("useWorkspaceArchive running-agent confirmations", () => {
             <OverlayTestProviders>
               <WorkspaceHeaderMenuMobile
                 workspace={TARGET_WORKSPACE_REF}
+                launches={NOOP_LAUNCHES}
                 scripts={NOOP_SCRIPTS}
                 showCreateBrowserTab={false}
                 createTerminalDisabled={false}

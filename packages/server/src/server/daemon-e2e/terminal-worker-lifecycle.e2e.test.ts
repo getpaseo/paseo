@@ -10,6 +10,7 @@ import { DaemonClient } from "../test-utils/daemon-client.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import { readDaemonInstance, stopDaemonInstance } from "../daemon-instance.js";
 import { currentBootId } from "../pid-lock.js";
+import { findFreePort } from "../workspace-service-port-allocator.js";
 import { resolveTerminalWorkerSocketPath } from "../../terminal/terminal-worker-socket-path.js";
 import { connectTerminalWorker } from "../../terminal/terminal-worker-client.js";
 import { identifyTerminalWorker } from "../../terminal/terminal-worker-ownership.js";
@@ -439,6 +440,103 @@ describe("terminals across daemon restarts", { timeout: 240_000 }, () => {
       (await liveRecords(harness.home)).every((record) => record.pid !== workerRecord.pid),
     ).toBe(true);
     await client.close();
+  });
+
+  test("a keep-terminals restart preserves explicit service leases until all owners are archived", async () => {
+    const harness = await startSupervisor();
+    const port = await findFreePort();
+    let client = await connect(harness);
+    const createConfiguredWorkspace = async (
+      name: string,
+      config: Record<string, unknown>,
+    ): Promise<string> => {
+      const directory = path.join(harness.workDir, name);
+      mkdirSync(directory);
+      writeFileSync(path.join(directory, "paseo.json"), JSON.stringify(config));
+      const result = await client.createWorkspace({
+        source: { kind: "directory", path: directory },
+      });
+      if (!result.workspace) throw new Error(result.error ?? "workspace creation failed");
+      return result.workspace.id;
+    };
+
+    try {
+      const serviceConfig = {
+        scripts: {
+          api: {
+            type: "service",
+            port,
+            // Keep the service alive without listening so only the lease excludes this port.
+            command:
+              "node -e \"console.log('Explicit service port: ' + process.env.PASEO_PORT); setInterval(() => {}, 60000)\"",
+          },
+        },
+      };
+      const startOwner = async (name: string) => {
+        const workspaceId = await createConfiguredWorkspace(name, serviceConfig);
+        const started = await client.startWorkspaceScriptWithStatus(workspaceId, "api");
+        expect(started.error).toBeNull();
+        expect(started.script).toMatchObject({ lifecycle: "running", port });
+        const terminalId = started.script?.terminalId;
+        if (!terminalId) throw new Error("service has no terminal");
+        await waitForScreen(client, terminalId, `Explicit service port: ${port}`);
+        return { workspaceId, terminalId };
+      };
+      const first = await startOwner("service-one");
+      const second = await startOwner("service-two");
+      const launchWorkspace = await createConfiguredWorkspace("launch", {
+        worktree: { servicePorts: { range: `${port}-${port}`, blockSize: 1 } },
+        launches: { dev: { command: 'node -e "setInterval(() => {}, 60000)"' } },
+      });
+      const unavailable = {
+        error: `No available workspace port block in configured range ${port}-${port}`,
+      };
+      const startLaunch = () => client.startWorkspaceLaunch(launchWorkspace, "dev");
+      await expect(startLaunch()).resolves.toMatchObject(unavailable);
+
+      const workerPid = (await currentWorkerRecord(harness.home)).pid;
+      const daemonPid = await daemonWorkerPid(client);
+      await client.restartServer("settings_update");
+      await client.close();
+      client = await waitForReplacement(harness, daemonPid);
+      expect((await currentWorkerRecord(harness.home)).pid).toBe(workerPid);
+      await expect(startLaunch()).resolves.toMatchObject(unavailable);
+
+      for (const { workspaceId, terminalId } of [first, second]) {
+        await expect(client.listWorkspaceScripts(workspaceId)).resolves.toMatchObject({
+          error: null,
+          scripts: [{ scriptName: "api", lifecycle: "running", terminalId, port }],
+        });
+      }
+      await expect(
+        client.startWorkspaceScriptWithStatus(first.workspaceId, "api"),
+      ).resolves.toMatchObject({
+        error: "Script 'api' is already running",
+      });
+      await expect(client.archiveWorkspace(first.workspaceId)).resolves.toMatchObject({
+        error: null,
+      });
+      await expect(
+        client.listTerminals(undefined, undefined, { workspaceId: first.workspaceId }),
+      ).resolves.toMatchObject({
+        terminals: [],
+      });
+      await expect(startLaunch()).resolves.toMatchObject(unavailable);
+      await expect(client.archiveWorkspace(second.workspaceId)).resolves.toMatchObject({
+        error: null,
+      });
+      await expect(
+        client.listTerminals(undefined, undefined, { workspaceId: second.workspaceId }),
+      ).resolves.toMatchObject({
+        terminals: [],
+      });
+      await expect(startLaunch()).resolves.toMatchObject({
+        error: null,
+        launch: { lifecycle: "running", portBase: port, portEnd: port },
+      });
+    } finally {
+      await client.close();
+    }
   });
 
   test("a daemon crash keeps the terminal; the restarted daemon lists it", async () => {
