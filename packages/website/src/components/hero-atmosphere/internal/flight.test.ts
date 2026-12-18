@@ -6,6 +6,7 @@ import {
   type Pose,
   type Zone,
   createButterfly,
+  fitToLayout,
   stepButterfly,
   zoneDistance,
 } from "./flight";
@@ -18,10 +19,20 @@ const LEAVES: { perch: Perch; at: Vec }[] = [
   { perch: { id: "b", heading: -30 }, at: vec(120, 420) },
   { perch: { id: "c", heading: 60 }, at: vec(230, 520) },
 ];
-const PERCHES: Perches = {
-  list: LEAVES.map((leaf) => leaf.perch),
-  positionOf: (perch) => LEAVES.find((leaf) => leaf.perch === perch)?.at ?? vec(0, 0),
-};
+/** The test leaves, moved by `offset` as if the page were laid out again. */
+function perchesAt(offset: Vec = vec(0, 0)): Perches {
+  return {
+    list: LEAVES.map((leaf) => leaf.perch),
+    positionOf: (id) => {
+      const leaf = LEAVES.find((l) => l.perch.id === id);
+      if (!leaf) {
+        throw new Error(`No leaf ${id}`);
+      }
+      return vec(leaf.at.x + offset.x, leaf.at.y + offset.y);
+    },
+  };
+}
+const PERCHES = perchesAt();
 
 function perchedButterfly(): Butterfly {
   const [first] = LEAVES;
@@ -45,7 +56,7 @@ function run(
   b: Butterfly,
   seconds: number,
   cursorAt: (time: number, b: Butterfly) => Vec | null,
-  start = 0,
+  { start = 0, zone = ZONE }: { start?: number; zone?: Zone } = {},
 ): Frame[] {
   const frames: Frame[] = [];
   let previous: Vec | null = null;
@@ -56,13 +67,16 @@ function run(
         ? vec((cursor.x - previous.x) / FRAME, (cursor.y - previous.y) / FRAME)
         : vec(0, 0);
     previous = cursor;
-    const world = { dt: FRAME, time, cursor, cursorVelocity, zone: ZONE, perches: PERCHES };
+    const world = { dt: FRAME, time, cursor, cursorVelocity, zone, perches: PERCHES };
     frames.push({ time, pose: stepButterfly(b, world) });
   }
   return frames;
 }
 
 const awayFromPage = () => null;
+
+/** A cursor that touches the butterfly on its leaf and is then gone. */
+const startledThenLeftAlone = (time: number) => (time < 0.1 ? vec(150, 230) : null);
 
 /** A cursor circling just behind the butterfly, the way a visitor chases it. */
 const chasing = (time: number, b: Butterfly) =>
@@ -120,9 +134,48 @@ describe("a butterfly", () => {
     expect(Math.min(...wingbeat)).toBeLessThan(0);
     expect(Math.max(...wingbeat)).toBeGreaterThan(55);
 
-    const settling = run(b, 6, awayFromPage, 20);
+    const settling = run(b, 6, awayFromPage, { start: 20 });
     expect(settling.every(isInsideZone)).toBe(true);
     const last = settling[settling.length - 1].pose;
     expect(LEAVES.some(({ at }) => distance(last, at) < 1)).toBe(true);
+  });
+
+  test("moves with its leaf when the page is laid out again", () => {
+    const b = createButterfly({
+      perch: LEAVES[0].perch,
+      position: vec(153, 198),
+      seat: vec(3, -2),
+      heading: 0,
+      phase: 0,
+      seed: 1.7,
+    });
+    const shift = vec(40, 10);
+    expect(fitToLayout(b, ZONE, perchesAt(shift))).toBe(true);
+    expect(b.perch).toBe(LEAVES[0].perch);
+    expect(b.position).toEqual(vec(193, 208));
+  });
+
+  test("moves to the nearest leaf in its zone when its own leaf leaves it", () => {
+    const b = perchedButterfly();
+    // The zone shrinks to the bottom half, leaving the first leaf outside.
+    const lower = { ...ZONE, y0: 320 };
+    expect(fitToLayout(b, lower, PERCHES)).toBe(true);
+    expect(b.perch).toBe(LEAVES[1].perch);
+    expect(b.position).toEqual(LEAVES[1].at);
+  });
+
+  test("lands inside a zone that shrank while it was landing", () => {
+    const b = perchedButterfly();
+    run(b, 1.2, startledThenLeftAlone);
+    expect(b.mode).toBe("land");
+    expect(b.perch).toBe(LEAVES[0].perch);
+
+    // The page narrows mid-landing and its leaf falls outside the zone.
+    const lower = { ...ZONE, y0: 320 };
+    expect(fitToLayout(b, lower, PERCHES)).toBe(true);
+    expect(b.perch).toBe(LEAVES[1].perch);
+    const landing = run(b, 6, awayFromPage, { start: 1.2, zone: lower });
+    expect(b.mode).toBe("perch");
+    expect(distance(landing[landing.length - 1].pose, LEAVES[1].at)).toBeLessThan(1);
   });
 });

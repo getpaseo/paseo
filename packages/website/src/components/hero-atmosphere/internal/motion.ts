@@ -9,10 +9,8 @@ import {
   type Pose,
   type Zone,
   createButterfly,
-  isPerchInZone,
-  nearestPerch,
+  fitToLayout,
   restingPose,
-  seatOn,
   stepButterfly,
 } from "./flight";
 import { type Vec, clamp, vec } from "./geometry";
@@ -59,6 +57,7 @@ export function startUnderstory(
     document.fonts.removeEventListener("loadingdone", onFontsLoaded);
     resizeObserver.disconnect();
     stopAnimation();
+    stage.release();
   };
 }
 
@@ -190,6 +189,13 @@ class Stage {
     }
   }
 
+  /** Lets go of the elements: a spray stopped mid-swing returns to its resting tilt. */
+  release(): void {
+    for (const spray of this.sprays) {
+      spray.element.style.transform = "";
+    }
+  }
+
   step(dt: number, time: number, client: Vec | null, cursorVelocity: Vec): void {
     this.hostRect = this.host.getBoundingClientRect();
     const cursor = client ? this.cursorInFoliage(client) : null;
@@ -269,16 +275,8 @@ class Stage {
 
   private reseat(flyer: Flyer): void {
     const zone = this.zones[flyer.side];
-    const perches = this.perches[flyer.side];
-    const nearest = zone ? nearestPerch(perches, zone, flyer.model.position) : null;
-    flyer.isGrounded = !nearest;
+    flyer.isGrounded = !zone || !fitToLayout(flyer.model, zone, this.perches[flyer.side]);
     flyer.element.toggleAttribute(UNDERSTORY_ATTR.visible, !flyer.isGrounded);
-    if (!zone || !nearest || flyer.model.mode !== "perch") {
-      return;
-    }
-    if (!isPerchInZone(zone, perches.positionOf(flyer.model.perch))) {
-      seatOn(flyer.model, nearest, perches.positionOf(nearest));
-    }
   }
 
   private draw(flyer: Flyer, pose: Pose): void {
@@ -317,9 +315,17 @@ class Stage {
   }
 
   private perchesOn(side: Side, perches: PerchElement[]): Perches {
+    const list = perches.filter((p) => p.side === side);
+    const elements = new Map(list.map((p) => [p.id, p.element]));
     return {
-      list: perches.filter((p) => p.side === side),
-      positionOf: (perch) => this.relative((perch as PerchElement).element),
+      list,
+      positionOf: (id) => {
+        const element = elements.get(id);
+        if (!element) {
+          throw new Error(`No ${side} perch with id ${id}`);
+        }
+        return this.relative(element);
+      },
     };
   }
 

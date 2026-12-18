@@ -40,12 +40,18 @@
   }
 }
 
-/* The foliage frames the edges: it fades out around the headline and toward the mockup. */
+/* The foliage frames the edges: it fades out around the headline and toward the mockup. The
+   clearing's size comes from the scene, which keeps perches out of it. */
 .understory-foliage {
   position: absolute;
   inset: 0;
   mask-image:
-    radial-gradient(ellipse 560px 350px at 50% 325px, transparent 0, transparent 66%, #000 100%),
+    radial-gradient(
+      ellipse var(--clearing-rx) var(--clearing-ry) at 50% var(--clearing-cy),
+      transparent 0,
+      transparent 66%,
+      #000 100%
+    ),
     linear-gradient(to bottom, #000 0, #000 66%, transparent 96%);
   mask-composite: intersect;
 }

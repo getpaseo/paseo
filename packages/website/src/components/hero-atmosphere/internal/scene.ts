@@ -58,8 +58,17 @@ export interface Scene {
 /** A butterfly's home range on its side, measured inward from that side's edge of the hero. */
 export const BUTTERFLY_RANGE = { edgeMin: 16, edgeMax: 300, top: 108, bottom: 604 } as const;
 
-/** The clearing the foliage fades out around: the headline, as laid out at 1440px wide. */
-const CLEARING = { centerX: 720, centerY: 325, radiusX: 560, radiusY: 350 } as const;
+/**
+ * The clearing the foliage fades out around the headline: an ellipse centred across the hero,
+ * `centerY` from its top. The view draws it as the foliage mask; the planner keeps perches out of it.
+ */
+export const CLEARING = { centerY: 325, radiusX: 560, radiusY: 350 } as const;
+
+/**
+ * Perches are chosen once, for a hero this wide. At other widths the clearing keeps its size, so
+ * the live zones decide which of them a butterfly may use.
+ */
+const REFERENCE_WIDTH = 1440;
 
 const SEED = 20260114;
 const LIGHT = vec(-0.5, 0.85);
@@ -389,7 +398,7 @@ class PerchPlanner {
     }
     // Leaves fading into the clearing around the headline are out.
     const clearing = Math.hypot(
-      (CLEARING.centerX - at.x) / CLEARING.radiusX,
+      (REFERENCE_WIDTH / 2 - at.x) / CLEARING.radiusX,
       (at.y - CLEARING.centerY) / CLEARING.radiusY,
     );
     if (clearing < 0.93) {

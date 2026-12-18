@@ -22,7 +22,8 @@ export interface Perch {
 /** The perches on this butterfly's side and where each one is right now. */
 export interface Perches {
   list: readonly Perch[];
-  positionOf(perch: Perch): Vec;
+  /** Where the perch with this id is now. Every perch in `list` has a position. */
+  positionOf(id: string): Vec;
 }
 
 export interface Surroundings {
@@ -115,7 +116,7 @@ function pullInside(z: Zone, x: number, y: number, inset: number): Vec {
 }
 
 /** Whether a butterfly may sit on a perch at this position. */
-export function isPerchInZone(zone: Zone, at: Vec): boolean {
+function isPerchInZone(zone: Zone, at: Vec): boolean {
   return zoneDistance(zone, at.x, at.y) <= -9;
 }
 
@@ -165,20 +166,44 @@ export function restingPose(b: Butterfly): Pose {
   };
 }
 
-/** Puts the butterfly straight onto a perch, as after the page is laid out again. */
-export function seatOn(b: Butterfly, perch: Perch, at: Vec): void {
-  b.perch = perch;
-  b.position = { ...at };
-  b.seat = vec(0, 0);
-  b.mode = "perch";
+/**
+ * Fits the butterfly to a new page layout. A sitting butterfly moves with its leaf, or to the
+ * nearest leaf when its own has left the zone. A landing butterfly whose leaf left the zone heads
+ * for the nearest one instead. A flying one needs nothing: its zone keeps it inside. Returns false
+ * when no leaf is left in the zone.
+ */
+export function fitToLayout(b: Butterfly, zone: Zone, perches: Perches): boolean {
+  const nearest = nearestPerch(perches, zone, b.position);
+  if (!nearest) {
+    return false;
+  }
+  const keepsLeaf = isPerchInZone(zone, perches.positionOf(b.perch.id));
+  if (b.mode === "perch") {
+    sitOn(b, keepsLeaf ? b.perch : nearest, perches);
+  } else if (b.mode === "land" && !keepsLeaf) {
+    b.perch = nearest;
+    b.seat = vec(0, 0);
+    b.restHeading = null;
+  }
+  return true;
+}
+
+/** Puts the butterfly straight onto a perch, keeping its seat when the perch is its own. */
+function sitOn(b: Butterfly, perch: Perch, perches: Perches): void {
+  if (perch.id !== b.perch.id) {
+    b.perch = perch;
+    b.seat = vec(0, 0);
+  }
+  const at = perches.positionOf(perch.id);
+  b.position = vec(at.x + b.seat.x, at.y + b.seat.y);
   b.velocity = vec(0, 0);
 }
 
-export function nearestPerch(perches: Perches, zone: Zone, at: Vec): Perch | null {
+function nearestPerch(perches: Perches, zone: Zone, at: Vec): Perch | null {
   let best: Perch | null = null;
   let bestDistance = Infinity;
   for (const perch of perches.list) {
-    const q = perches.positionOf(perch);
+    const q = perches.positionOf(perch.id);
     if (!isPerchInZone(zone, q)) {
       continue;
     }
@@ -197,7 +222,7 @@ function choosePerch(b: Butterfly, world: Surroundings): Perch {
   let best = b.perch;
   let bestScore = Infinity;
   for (const perch of perches.list) {
-    const q = perches.positionOf(perch);
+    const q = perches.positionOf(perch.id);
     if (!isPerchInZone(zone, q)) {
       continue;
     }
@@ -325,7 +350,7 @@ function flee(b: Butterfly, world: Surroundings): number {
 function approach(b: Butterfly, world: Surroundings): { distance: number; frequency: number } {
   const { cursor, dt, time } = world;
   b.swerve = 0;
-  const q = world.perches.positionOf(b.perch);
+  const q = world.perches.positionOf(b.perch.id);
   const distance = Math.hypot(q.x - b.position.x, q.y - b.position.y) || 0.001;
   let dx = (q.x - b.position.x) / distance;
   let dy = (q.y - b.position.y) / distance;
@@ -395,7 +420,7 @@ interface Steering {
 }
 
 function sit(b: Butterfly, world: Surroundings): Steering {
-  const q = world.perches.positionOf(b.perch);
+  const q = world.perches.positionOf(b.perch.id);
   const k = Math.min(1, world.dt * 18);
   b.position = vec(
     b.position.x + (q.x + b.seat.x - b.position.x) * k,

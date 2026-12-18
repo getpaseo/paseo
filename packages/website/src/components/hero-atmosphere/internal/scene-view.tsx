@@ -1,6 +1,6 @@
 import { type CSSProperties, type RefObject, useEffect, useRef } from "react";
 import { type KeepClear, UNDERSTORY_ATTR, startUnderstory } from "./motion";
-import { type Layer, type SceneSpray, understoryScene } from "./scene";
+import { CLEARING, type Layer, type SceneSpray, understoryScene } from "./scene";
 import {
   BODY_PATHS,
   BUTTERFLY_VIEWBOX,
@@ -14,6 +14,11 @@ import {
 // The scene is generated once, when this chunk loads in the browser.
 const SCENE = understoryScene();
 const LAYERS: Layer[] = ["far", "mid", "near"];
+const FOLIAGE_STYLE = {
+  "--clearing-rx": `${CLEARING.radiusX}px`,
+  "--clearing-ry": `${CLEARING.radiusY}px`,
+  "--clearing-cy": `${CLEARING.centerY}px`,
+} as CSSProperties;
 
 interface SprayView {
   index: number;
@@ -87,7 +92,7 @@ export default function UnderstoryScene({ headlineRef, mockupRef, animate }: Und
 
   return (
     <div ref={hostRef} className="understory" aria-hidden="true" data-testid="hero-atmosphere">
-      <div className="understory-foliage">
+      <div className="understory-foliage" style={FOLIAGE_STYLE}>
         {LAYERS.map((layer) => (
           <div key={layer} className={`understory-layer understory-${layer}`}>
             {SPRAYS_BY_LAYER.get(layer)?.map((view) => (
