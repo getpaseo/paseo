@@ -8,9 +8,16 @@ const ELECTRON_ARG_PREFIXES = [
   "--remote-debugging-port=",
 ];
 const ELECTRON_ARGS = new Set(["--allow-file-access-from-files", "--disable-gpu", "--no-sandbox"]);
+// electron-updater runs the Windows installer with `--updated`, and the installer starts the app
+// with it again once the update is in place.
+const INSTALLER_ARGS = new Set(["--updated"]);
 
-function isElectronSwitch(arg: string): boolean {
-  return ELECTRON_ARGS.has(arg) || ELECTRON_ARG_PREFIXES.some((prefix) => arg.startsWith(prefix));
+function isLauncherSwitch(arg: string): boolean {
+  return (
+    ELECTRON_ARGS.has(arg) ||
+    INSTALLER_ARGS.has(arg) ||
+    ELECTRON_ARG_PREFIXES.some((prefix) => arg.startsWith(prefix))
+  );
 }
 
 // Everything after the executable (and, for the development app, its entrypoint).
@@ -26,11 +33,11 @@ export function getRawLaunchArgs(input: { argv: string[]; isDefaultApp: boolean 
   return entrypoint === -1 ? [] : input.argv.slice(entrypoint + 1);
 }
 
-// Launch arguments with the switches Electron or its wrappers add removed. Wrappers can place them
-// anywhere, so everything after `--` is kept as the CLI's own operands.
+// Launch arguments with the switches Electron, its wrappers or the installer add removed. Wrappers
+// can place them anywhere, so everything after `--` is kept as the CLI's own operands.
 export function getDesktopLaunchArgs(input: { argv: string[]; isDefaultApp: boolean }): string[] {
   const args = getRawLaunchArgs(input);
   const terminator = args.indexOf("--");
   const end = terminator === -1 ? args.length : terminator;
-  return [...args.slice(0, end).filter((arg) => !isElectronSwitch(arg)), ...args.slice(end)];
+  return [...args.slice(0, end).filter((arg) => !isLauncherSwitch(arg)), ...args.slice(end)];
 }
