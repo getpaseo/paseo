@@ -2980,15 +2980,16 @@ Global items appear on the installation's selected host. Workspace items appear 
 
 Every callback receives:
 
-| Field                  | Context             | Meaning                                                                                 |
-| ---------------------- | ------------------- | --------------------------------------------------------------------------------------- |
-| `context`              | All                 | Matching discriminator.                                                                 |
-| `paseo`                | All                 | Selected host's existing `PaseoApi`.                                                    |
-| `rpc(contract, input)` | All                 | Typed call to this installation's daemon-side plugin handler.                           |
-| `openScreen(input)`    | All                 | Opens one of this plugin's registered screens: `{ screenId, params? }`.                 |
-| `workspace`            | Workspace and agent | Synchronous workspace snapshot.                                                         |
-| `agent`                | Agent               | Synchronous matching agent snapshot.                                                    |
-| `workspaceLayout`      | Workspace and agent | The [panes and tabs](#workspace-layout) of `workspace`. Requires Paseo 0.19.0 or later. |
+| Field                  | Context             | Meaning                                                                                  |
+| ---------------------- | ------------------- | ---------------------------------------------------------------------------------------- |
+| `context`              | All                 | Matching discriminator.                                                                  |
+| `paseo`                | All                 | Selected host's existing `PaseoApi`.                                                     |
+| `rpc(contract, input)` | All                 | Typed call to this installation's daemon-side plugin handler.                            |
+| `hosts()`              | All                 | Hosts with this plugin installed; see [another host](#call-this-plugin-on-another-host). |
+| `openScreen(input)`    | All                 | Opens one of this plugin's registered screens: `{ screenId, params? }`.                  |
+| `workspace`            | Workspace and agent | Synchronous workspace snapshot.                                                          |
+| `agent`                | Agent               | Synchronous matching agent snapshot.                                                     |
+| `workspaceLayout`      | Workspace and agent | The [panes and tabs](#workspace-layout) of `workspace`. Requires Paseo 0.19.0 or later.  |
 
 Unknown screen and panel IDs fail visibly. Use `paseo` for normal workspace, agent, provider, and daemon-config operations. Use `rpc` for plugin-specific filesystem, credential, vendor, or daemon-local work.
 
@@ -3842,6 +3843,35 @@ on the target daemon. Acquire the API when performing an action to use the curre
 | Surface host selection changes                                                           | `usePaseo()` follows the selected host. An explicitly acquired API keeps its original target.                                                                   |
 
 You can also release individual subscriptions through the normal SDK API.
+
+### Call this plugin on another host
+
+Use `client.hosts()` and `client.rpc(contract, input, { host })` when the same plugin is installed
+on more than one host and work belongs on a specific one. For example, a plugin can run
+speech-to-text on the daemon built into the desktop app while the workspace lives on a remote host.
+Requires Paseo 0.22.0 or later.
+
+```ts
+const local = client.hosts().find((host) => host.isThisDevice && host.connected);
+const { text } = await client.rpc(transcribe, { audio }, { host: local?.id });
+```
+
+`hosts(): readonly PluginInstallationHost[]` lists the hosts the app knows where this plugin id runs
+in the app, the installation's own host included. It reads the current state; call it when you
+need it.
+
+| Field          | Type      | Meaning                                                                                |
+| -------------- | --------- | -------------------------------------------------------------------------------------- |
+| `id`           | `string`  | Host ID to pass as `{ host }`.                                                         |
+| `label`        | `string`  | Host's display name.                                                                   |
+| `connected`    | `boolean` | The app is connected to the host now.                                                  |
+| `isThisDevice` | `boolean` | The host is the desktop app's built-in daemon. Always `false` outside the desktop app. |
+
+Without `host`, or with the installation's own host, `rpc` behaves as before. With another host,
+the call runs that host's server handler for the same plugin id, so both hosts should run
+compatible plugin versions. A host where the plugin is not installed, or not approved to run in this
+app, rejects with `Plugin <id> is not installed on Paseo host: <host>`. A disconnected host rejects
+with `Paseo host is disconnected: <host>`. Neither falls through to another host.
 
 Plugins are trusted app code; cross-host access is intentional. Summaries contain no connection
 URLs or credentials, and borrowed APIs provide no connection lifecycle controls. See the

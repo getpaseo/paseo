@@ -151,7 +151,8 @@ function harness() {
     createRuntime(installation) {
       evaluations++;
       return {
-        hosts: createPluginHosts(
+        hosts: () => [],
+        appHosts: createPluginHosts(
           {
             getHosts: () => [],
             getSnapshot: () => null,
@@ -705,7 +706,8 @@ function approvalHarness(initial?: Record<string, Record<string, "approved" | "d
     createRuntime(installation) {
       executed.push(`${installation.serverId}/${installation.id}`);
       return {
-        hosts: createPluginHosts(
+        hosts: () => [],
+        appHosts: createPluginHosts(
           {
             getHosts: () => [],
             getSnapshot: () => null,

@@ -576,12 +576,35 @@ export interface PluginTimelineRendererContribution<Schema extends ZodType = Zod
   Component: ComponentType<PluginTimelineItemProps<ZodOutput<Schema>>>;
 }
 
+/** A host the app is connected to where this plugin is installed. */
+export interface PluginInstallationHost {
+  /** Host ID to pass as `rpc(..., { host })`. */
+  readonly id: string;
+  readonly label: string;
+  /** The app is connected to the host now. RPCs to a disconnected host reject. */
+  readonly connected: boolean;
+  /** The host is the daemon built into this desktop app. False on other clients. */
+  readonly isThisDevice: boolean;
+}
+
+export interface PluginRpcOptions {
+  /**
+   * Runs the RPC on the same plugin installed on another host, by ID from `hosts()`. Defaults to
+   * this installation's host. Rejects when the plugin is not installed there or the host is
+   * disconnected.
+   */
+  host?: string;
+}
+
 export interface PluginCommandCapabilities {
   paseo: PluginPaseoApi;
   rpc<InputSchema extends ZodType, OutputSchema extends ZodType>(
     contract: PluginRpcContract<InputSchema, OutputSchema>,
     input: PluginWireInput<ZodInput<InputSchema>>,
+    options?: PluginRpcOptions,
   ): Promise<ZodOutput<OutputSchema>>;
+  /** Hosts with this plugin installed, this installation's host included. Read it when needed. */
+  hosts(): readonly PluginInstallationHost[];
   openScreen(input: PluginOpenScreenInput): void;
   /** The composers `selector` names, whether or not their tabs are open; see `useComposers`. */
   composers(selector: PluginComposerSelector): readonly PluginComposer[];

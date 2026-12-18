@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { queryClient } from "@/data/query-client";
 import { getDesktopDaemonStatus, shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 
 const DESKTOP_DAEMON_SERVER_ID_QUERY_KEY = ["desktop-daemon-server-id"] as const;
@@ -13,6 +14,25 @@ async function loadDesktopDaemonServerId(): Promise<DesktopDaemonServerIdResult>
   return {
     serverId: serverId.length > 0 ? serverId : null,
   };
+}
+
+/**
+ * The desktop daemon's server ID outside React, from the cache the hooks share. Starts loading it
+ * on first read; returns null until it resolves, and always on non-desktop clients.
+ */
+export function readLocalDaemonServerId(): string | null {
+  if (!shouldUseDesktopDaemon()) return null;
+  const cached = queryClient.getQueryData<DesktopDaemonServerIdResult>(
+    DESKTOP_DAEMON_SERVER_ID_QUERY_KEY,
+  );
+  if (cached?.serverId) return cached.serverId;
+  void queryClient
+    .fetchQuery({
+      queryKey: DESKTOP_DAEMON_SERVER_ID_QUERY_KEY,
+      queryFn: loadDesktopDaemonServerId,
+    })
+    .catch(() => undefined);
+  return null;
 }
 
 function useLocalDaemonServerIdQuery() {

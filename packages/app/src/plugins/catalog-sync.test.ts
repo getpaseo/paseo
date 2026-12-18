@@ -254,7 +254,8 @@ function createHarness(initialApprovals?: Record<string, Record<string, "approve
     createRuntime(installation) {
       evaluations += 1;
       return {
-        hosts: createPluginHosts(hosts, installation.lifetime.signal),
+        hosts: () => [],
+        appHosts: createPluginHosts(hosts, installation.lifetime.signal),
         paseo: getPluginClientApi(installation).paseo,
         i18n: installation.i18n,
         rpc: async () => {

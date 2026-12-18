@@ -53,7 +53,8 @@ function registry(
     createRuntime: (installation) => {
       setupClients.set(installation.id, installation.paseo);
       return {
-        hosts: createPluginHosts(
+        hosts: () => [],
+        appHosts: createPluginHosts(
           {
             getHosts: () => [],
             getSnapshot: () => null,

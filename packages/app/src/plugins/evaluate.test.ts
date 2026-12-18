@@ -1281,7 +1281,7 @@ it("binds imported getters to each originating installation across delayed callb
   const calls: string[] = [];
   const hostRuntime = (installation: string): PluginClientRuntime => ({
     ...runtime,
-    hosts: {
+    appHosts: {
       getSnapshot: () => [],
       subscribe: () => () => {},
       getPaseoClient(serverId) {

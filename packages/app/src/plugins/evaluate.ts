@@ -144,6 +144,7 @@ export type PluginClientRuntime = Pick<
   | "playAudio"
   | "paseo"
   | "rpc"
+  | "hosts"
   | "openSettings"
   | "openScreen"
   | "openSurface"
@@ -154,7 +155,7 @@ export type PluginClientRuntime = Pick<
   | "addComposerPill"
   | "addHeaderButton"
 > & {
-  hosts: ReturnType<typeof createPluginHosts>;
+  appHosts: ReturnType<typeof createPluginHosts>;
   sidebarViewStore?: SidebarViewSelectionStore;
   lifetimeSignal?: AbortSignal;
 };
@@ -985,12 +986,12 @@ export function runPluginClientBundle(
         useActionScope: shortcutRuntime.useActionScope,
         useActionHandler: shortcutRuntime.useActionHandler,
         openExternalUrl,
-        getPaseoClient: (serverId: string) => runtime.hosts.getPaseoClient(serverId),
+        getPaseoClient: (serverId: string) => runtime.appHosts.getPaseoClient(serverId),
         useHosts: () =>
           React.useSyncExternalStore(
-            runtime.hosts.subscribe,
-            runtime.hosts.getSnapshot,
-            runtime.hosts.getSnapshot,
+            runtime.appHosts.subscribe,
+            runtime.appHosts.getSnapshot,
+            runtime.appHosts.getSnapshot,
           ),
       };
     if (name === "@tanstack/react-query") return ReactQuery;

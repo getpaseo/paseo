@@ -2449,6 +2449,7 @@ client.addCommandCenterItem({
 | `context`              | 全部           | 对应的判别字段。                                                                |
 | `paseo`                | 全部           | 所选主机现有的 `PaseoApi`。                                                     |
 | `rpc(contract, input)` | 全部           | 对此安装的 daemon 端插件处理函数的带类型调用。                                  |
+| `hosts()`              | 全部           | 安装了此插件的主机；参见[另一台主机](#call-this-plugin-on-another-host)。       |
 | `openScreen(input)`    | 全部           | 打开此插件注册的某个界面：`{ screenId, params? }`。                             |
 | `workspace`            | 工作区和 Agent | 同步的工作区快照。                                                              |
 | `agent`                | Agent          | 同步的、与之匹配的 Agent 快照。                                                 |
@@ -3192,6 +3193,32 @@ export function HostAgents({ theme }: Pick<PluginSurfaceProps, "theme">): ReactE
 | 界面的主机选择发生变化 | `usePaseo()` 跟随所选的主机。显式获取的 API 保持其原来的目标。 |
 
 你也可以通过普通的 SDK API 释放单个订阅。
+
+### 在另一台主机上调用此插件 {#call-this-plugin-on-another-host}
+
+当同一个插件安装在多台主机上，而某项工作应在特定主机上运行时，使用 `client.hosts()` 和
+`client.rpc(contract, input, { host })`。例如，工作区位于远程主机时，插件可以在桌面应用内置的
+daemon 上运行语音转文字。需要 Paseo 0.22.0 或更高版本。
+
+```ts
+const local = client.hosts().find((host) => host.isThisDevice && host.connected);
+const { text } = await client.rpc(transcribe, { audio }, { host: local?.id });
+```
+
+`hosts(): readonly PluginInstallationHost[]` 列出应用已知、且此插件 ID 在应用中运行的主机，包括此安装
+自身的主机。它读取当前状态；需要时再调用。
+
+| 字段           | 类型      | 含义                                                          |
+| -------------- | --------- | ------------------------------------------------------------- |
+| `id`           | `string`  | 作为 `{ host }` 传入的主机 ID。                               |
+| `label`        | `string`  | 主机的显示名称。                                              |
+| `connected`    | `boolean` | 应用当前已连接到该主机。                                      |
+| `isThisDevice` | `boolean` | 该主机是桌面应用内置的 daemon。在桌面应用之外始终为 `false`。 |
+
+不传 `host`，或传入此安装自身的主机时，`rpc` 的行为与之前相同。传入其他主机时，调用会运行该主机上
+同一插件 ID 的服务端处理函数，因此两台主机应运行兼容的插件版本。插件未安装或未获准在此应用中运行的
+主机会以 `Plugin <id> is not installed on Paseo host: <host>` 拒绝。已断开连接的主机会以
+`Paseo host is disconnected: <host>` 拒绝。两者都不会转到其他主机。
 
 插件是受信任的应用代码；跨主机访问是有意设计的。摘要中不包含连接 URL 或凭据，借用的 API 也不提供连接
 生命周期控制。请参阅[主机 Agent 示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/hosts)。

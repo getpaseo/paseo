@@ -47,6 +47,8 @@ export type {
   PluginTimelineItemProps,
   PluginTimelineRendererContribution,
   PluginCommandCapabilities,
+  PluginInstallationHost,
+  PluginRpcOptions,
   PluginGlobalCommandContext,
   PluginWorkspaceCommandContext,
   PluginAgentCommandContext,

@@ -1,4 +1,5 @@
 import { pluginComposersSource } from "./composer-items/source";
+import { getPluginHostRouting } from "./host-rpc";
 import { getPluginClientApi } from "./client-state/api";
 import { callPluginRpc } from "@getpaseo/plugin/client/host";
 import type {
@@ -79,9 +80,12 @@ export function createPluginCapabilities(
     const { screenId, params } = parsePluginOpenScreenInput(plugin, input);
     navigation.openSurface(plugin.id, screenId, params);
   }
+  const hosts = getPluginHostRouting(plugin);
   return {
     paseo: getPluginClientApi(plugin).paseo,
-    rpc: (contract, input) => callPluginRpc(contract, plugin.invoke, input),
+    rpc: async (contract, input, options) =>
+      callPluginRpc(contract, hosts.resolveInvoke(options?.host), input),
+    hosts: hosts.hosts,
     openSettings(screenId) {
       if (!plugin.settingsScreens.some((screen) => screen.id === screenId))
         throw new Error(`Plugin settings screen is unavailable: ${screenId}`);
