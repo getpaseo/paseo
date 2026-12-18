@@ -1,5 +1,10 @@
 import type { AgentTimelineItem, ToolCallTimelineItem } from "@getpaseo/protocol/agent-types";
-import type { AgentToolCallData, PluginTimelineStreamItem, StreamItem } from "@/types/stream";
+import {
+  toUploadedImages,
+  type AgentToolCallData,
+  type PluginTimelineStreamItem,
+  type StreamItem,
+} from "@/types/stream";
 import { cloneAndFreeze } from "../freeze";
 import type { TimelineItemTransform } from "./model";
 
@@ -33,13 +38,16 @@ function sourceToolCallTimelineItem(data: AgentToolCallData): ToolCallTimelineIt
 
 function sourceTimelineItem(item: StreamItem): AgentTimelineItem | null {
   switch (item.kind) {
-    case "user_message":
+    case "user_message": {
+      const images = toUploadedImages(item.images);
       return {
         type: "user_message",
         text: item.text,
+        ...(images ? { images } : {}),
         ...(item.messageId ? { messageId: item.messageId } : {}),
         ...(item.clientMessageId ? { clientMessageId: item.clientMessageId } : {}),
       };
+    }
     case "assistant_message":
       return {
         type: "assistant_message",

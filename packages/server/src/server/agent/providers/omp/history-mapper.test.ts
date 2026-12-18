@@ -184,7 +184,32 @@ describe("OMP history mapper", () => {
     ]);
   });
 
-  test("replays a browser screenshot stored in the OMP blob directory", async () => {
+  test("reports an unavailable OMP image without dropping the user prompt or later rows", async () => {
+    const events = await collectHistory(
+      [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Inspect" },
+            { type: "image", mimeType: "image/png", data: `blob:sha256:${"0".repeat(64)}` },
+            { type: "image", mimeType: "image/png", data: "aGVsbG8=" },
+          ],
+        },
+        { role: "user", content: "Continue" },
+      ],
+      [
+        { id: "first", text: "Inspect" },
+        { id: "second", text: "Continue" },
+      ],
+    );
+    expect(events.map((event) => event.item)).toMatchObject([
+      { type: "user_message", messageId: "first", text: "Inspect", images: [{ size: 5 }] },
+      { type: "notification", level: "warning", message: expect.stringContaining("image") },
+      { type: "user_message", messageId: "second", text: "Continue" },
+    ]);
+  });
+
+  test("replays user images and browser screenshots stored in the OMP blob directory", async () => {
     const directory = await mkdtemp(join(tmpdir(), "omp-screenshot-history-"));
     const sessionFile = join(directory, "session.jsonl");
     const png = Buffer.from(
@@ -200,8 +225,17 @@ describe("OMP history mapper", () => {
           { type: "session", id: "session-1" },
           {
             type: "message",
-            id: "capture",
+            id: "prompt",
             parentId: null,
+            message: {
+              role: "user",
+              content: [{ type: "image", data: `blob:sha256:${hash}`, mimeType: "image/png" }],
+            },
+          },
+          {
+            type: "message",
+            id: "capture",
+            parentId: "prompt",
             message: {
               role: "toolResult",
               toolCallId: "shot-1",
@@ -225,10 +259,20 @@ describe("OMP history mapper", () => {
         events.push(event);
       }
       expect(events.map((event) => event.item)).toMatchObject([
+        {
+          type: "user_message",
+          messageId: "prompt",
+          text: "",
+          images: [{ fileName: `${hash}.png`, size: png.length }],
+        },
         { type: "tool_call", status: "completed" },
         { type: "assistant_message", text: expect.stringContaining(`${hash}.png`) },
       ]);
-      const item = events[1]?.item;
+      const prompt = events[0]?.item;
+      if (prompt?.type !== "user_message" || !prompt.images?.[0])
+        throw new Error("Missing user image");
+      expect(await readFile(prompt.images[0].path)).toEqual(png);
+      const item = events[2]?.item;
       if (item?.type !== "assistant_message") throw new Error("Missing screenshot");
       const imagePath = item.text.match(/\(([^()]+)\)/)?.[1];
       if (!imagePath) throw new Error("Missing screenshot URL");
@@ -1542,6 +1586,44 @@ describe("OMP history mapper", () => {
         expect.objectContaining({ id: "NestedChild", status: "completed" }),
       ]),
     );
+  });
+
+  test("replays image-only and text-plus-image user messages as materialized uploaded images", async () => {
+    const tinyPng =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+    const events = await collectHistory(
+      [
+        {
+          role: "user",
+          content: [{ type: "image", data: tinyPng, mimeType: "image/png" }],
+        },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "What is this?" },
+            { type: "image", data: tinyPng, mimeType: "image/png" },
+          ],
+        },
+      ],
+      [
+        { id: "entry-1", text: "" },
+        { id: "entry-2", text: "What is this?" },
+      ],
+    );
+    expect(events.map((event) => event.item)).toMatchObject([
+      {
+        type: "user_message",
+        text: "",
+        messageId: "entry-1",
+        images: [{ mimeType: "image/png", size: Buffer.from(tinyPng, "base64").byteLength }],
+      },
+      {
+        type: "user_message",
+        text: "What is this?",
+        messageId: "entry-2",
+        images: [{ mimeType: "image/png", size: Buffer.from(tinyPng, "base64").byteLength }],
+      },
+    ]);
   });
 });
 
