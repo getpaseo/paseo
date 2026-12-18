@@ -4722,7 +4722,9 @@ The track above the composer shows pills alongside Tasks and Subagents and keeps
 
 ### Declarative composer pills {#declarative-composer-pills}
 
-`client.addComposerPillItem({ id, title, Component })` mounts `Component` for each visible agent tab on the plugin's host and returns a cleanup function. Use it when a pill derives from reactive plugin state or per-agent queries without registering per agent ahead of time.
+`client.addComposerPillItem({ id, title, order?, Component })` mounts `Component` for each visible agent tab on the plugin's host and returns a cleanup function. Use it when a pill derives from reactive plugin state or per-agent queries without registering per agent ahead of time.
+
+Optional `order` (a finite number, defaulting to `0`) controls where the pill sits in the track across every platform: negative values render before Paseo's built-in pills, `0` renders in the default plugin slot before the workspace diff stat pill, and positive values render after it. Pills in the same slot sort ascending by `order`, preserving registration order on ties. Older apps ignore `order`.
 
 `Component` receives `PluginComposerPillItemProps`:
 
@@ -4787,9 +4789,9 @@ export default function contribute(client: PluginClientContext) {
 
 ### Imperative composer pills {#imperative-composer-pills}
 
-`client.addComposerPill({ id, workspaceId, agentId, button })` uses the [button descriptor](#button-descriptor)
+`client.addComposerPill({ id, workspaceId, agentId, order?, button })` uses the [button descriptor](#button-descriptor)
 and returns `{ update, remove }`. It targets one agent's composer track alongside Tasks and
-Subagents. Composer pills always show the icon and `label` (or `title` when `label` is omitted).
+Subagents, using the same optional `order` placement as `addComposerPillItem`. Composer pills always show the icon and `label` (or `title` when `label` is omitted).
 Menus and popovers add an upward chevron on every layout, because their surface opens above the
 pill; actions show none, so a pill that runs on tap reads differently from one that opens something.
 

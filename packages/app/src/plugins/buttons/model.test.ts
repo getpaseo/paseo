@@ -523,3 +523,45 @@ it("opens only the control that was pressed when one button renders in two place
   buttons.setOpen(key, "visible-pill", false);
   expect(buttons.getSnapshot()[0].openIn).toBeNull();
 });
+
+it("stores valid composer pill order and rejects non-finite values", () => {
+  const buttons = store();
+  const plugin = installation();
+  buttons.addComposerPill(plugin, {
+    id: "leading",
+    workspaceId: "workspace",
+    agentId: "agent",
+    order: -2,
+    button: button(),
+  });
+  buttons.addComposerPill(plugin, {
+    id: "default",
+    workspaceId: "workspace",
+    agentId: "agent",
+    button: button(),
+  });
+  buttons.addComposerPill(plugin, {
+    id: "trailing",
+    workspaceId: "workspace",
+    agentId: "agent",
+    order: 10,
+    button: button(),
+  });
+  expect(buttons.getSnapshot().map(({ id, order }) => ({ id, order }))).toEqual([
+    { id: "leading", order: -2 },
+    { id: "default", order: undefined },
+    { id: "trailing", order: 10 },
+  ]);
+  for (const invalid of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, "10"]) {
+    expect(() =>
+      buttons.addComposerPill(plugin, {
+        id: "bad-order",
+        workspaceId: "workspace",
+        agentId: "agent",
+        order: invalid as number,
+        button: button(),
+      }),
+    ).toThrow("Composer pill bad-order order must be a finite number");
+  }
+  plugin.i18n.dispose();
+});

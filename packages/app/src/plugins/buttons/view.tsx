@@ -3,6 +3,11 @@ import {
   type ResolvedPluginButtonBehavior as PluginButtonBehavior,
   type ResolvedPluginButtonMenuEntry as PluginButtonMenuEntry,
 } from "./validation";
+import {
+  matchesComposerPillSlot,
+  sortByComposerPillOrder,
+  type ComposerPillOrderSlot,
+} from "../composer-pill-order";
 import type { PluginButtonIcon, PluginHostProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import {
@@ -510,7 +515,7 @@ function PluginButtonHost({
   );
 }
 
-const ThemedPluginButton = withUnistyles(PluginButtonHost);
+export const ThemedPluginButton = withUnistyles(PluginButtonHost);
 
 /**
  * Each row and page of a shared menu resolves its own installation's runtime: one menu can hold
@@ -629,29 +634,21 @@ function useButtons(serverId: string, workspaceId: string, agentId: string | nul
   );
 }
 
-export function PluginComposerPills({
-  serverId,
-  workspaceId,
-  agentId,
-  compact,
-}: {
-  serverId: string;
-  workspaceId: string;
-  agentId: string;
-  compact: boolean;
-}) {
+export function usePluginComposerPillButtons(
+  serverId: string,
+  workspaceId: string,
+  agentId: string,
+  slot?: ComposerPillOrderSlot,
+): readonly RegisteredPluginButton[] {
   const entries = useButtons(serverId, workspaceId, agentId);
-  const hosts = useHosts();
-  const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
-  return entries.map((entry) => (
-    <ThemedPluginButton
-      key={entry.key}
-      entry={entry}
-      compact={compact}
-      hostLabel={hostLabel}
-      uniProps={pluginThemeMapping}
-    />
-  ));
+  return useMemo(
+    () =>
+      sortByComposerPillOrder(
+        entries.filter((entry) => matchesComposerPillSlot(entry.order, slot)),
+        (entry) => entry.order,
+      ),
+    [entries, slot],
+  );
 }
 
 /**
