@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pino from "pino";
 import { afterEach, expect, test, vi } from "vitest";
-import { readWorktreeAdminStamp, worktreeListCacheKey } from "./worktree-admin-stamp.js";
+import { readWorktreeAdminStamp } from "./worktree-admin-stamp.js";
 import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
 
 const roots: string[] = [];
@@ -49,9 +49,6 @@ test("a file blocking the metadata directory yields null", async () => {
   mkdirSync(join(root, "worktrees", "x"), { recursive: true });
   writeFileSync(join(root, "worktrees", "x", "paseo"), "file");
   expect(await readWorktreeAdminStamp(root)).toBeNull();
-});
-test("a null stamp preserves the old cache key", () => {
-  expect(worktreeListCacheKey("repo", null)).toBe(JSON.stringify(["worktrees", "repo"]));
 });
 test("listWorktrees falls back to the 15 second cache when the stamp cannot be read", async () => {
   const root = temp();

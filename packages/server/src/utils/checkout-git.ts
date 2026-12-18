@@ -3024,7 +3024,7 @@ export type CheckoutIdentity =
   | { isGit: false }
   | {
       isGit: true;
-      gitCommonDir?: string | null;
+      gitCommonDir: string | null;
       repoRoot: string;
       mainRepoRoot: string | null;
       currentBranch: string | null;
