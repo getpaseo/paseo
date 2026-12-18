@@ -252,6 +252,8 @@ const ignoredPackageDirs = new Set([
 
 const pinnedReleaseTarballUrl =
   /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/[^/#?\s]+\/[^/#?\s]+\.tgz$/;
+const approvedZodAotTarballUrl =
+  "https://github.com/getpaseo/zod-aot/releases/download/v0.21.9-paseo.1/zod-aot-0.21.9-paseo.1.tgz";
 
 function findPackageManifests(dir, results = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -294,14 +296,17 @@ function isAllowedDependencySpec({
     }
   }
 
-  // packages/app/gpui consumes exact immutable release tarballs for react-native-gpui/reanimated forks,
-  // and packages/protocol consumes a pinned zod-aot fork devDependency until upstream PRs #330-#332 ship.
+  // packages/app/gpui consumes exact immutable release tarballs for react-native-gpui/reanimated forks.
+  if (relativePath === "packages/app/gpui/package.json" && pinnedReleaseTarballUrl.test(version)) {
+    return true;
+  }
+
+  // Temporary fork pin for zod-aot devDependency until upstream PRs #330-#332 ship.
   if (
-    pinnedReleaseTarballUrl.test(version) &&
-    (relativePath === "packages/app/gpui/package.json" ||
-      (relativePath === "packages/protocol/package.json" &&
-        section === "devDependencies" &&
-        name === "zod-aot"))
+    relativePath === "packages/protocol/package.json" &&
+    section === "devDependencies" &&
+    name === "zod-aot" &&
+    version === approvedZodAotTarballUrl
   ) {
     return true;
   }
