@@ -315,6 +315,8 @@ for (const source of [
   'import { rmSync } from "node:fs"; rmSync("/tmp/a", { force: true, recursive: true });',
   'import fs from "node:fs"; fs.rmSync("/tmp/a", { recursive: true });',
   'import * as fsPromises from "fs/promises"; const retry = { recursive: true, force: true }; await fsPromises.rm("/tmp/a", retry);',
+  'import { rm } from "node:fs/promises"; await rm("/tmp/a", { recursive: true } as const);',
+  'import { rmSync } from "node:fs"; const retry = { recursive: true, force: true } as const; rmSync("/tmp/a", retry);',
   'const fs = require("node:fs"); fs.mkdtempSync("/tmp/a-");',
   'await (await import("node:fs/promises")).mkdtemp("/tmp/a-");',
 ]) {
@@ -403,7 +405,7 @@ for (const source of [
   "await expect.poll(() => !isAlive(pid), { timeout: 5_000 }).toBe(true);",
   "await expect.poll(() => { return isProcessAlive(pid); }, { timeout: 5_000 }).toBe(false);",
   "expect(() => process.kill(pid, 0)).toThrow();",
-  "expect(() => process.kill(pid, 0)).not.toThrow();",
+  "await expect((async () => process.kill(pid, 0))()).rejects.toThrow();",
   "await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }, { timeout: 3_000 }).toBe(false);",
 ]) {
   test(`raw PID liveness exit assertion/poll is reported: ${source}`, () => {
@@ -421,6 +423,9 @@ test("waitForProcessExit, positive liveness checks, and non-zero signals are all
       "function isAlive(pid: number) { try { process.kill(pid, 0); return true; } catch { return false; } }\n" +
       "expect(isAlive(123)).toBe(true);\n" +
       "expect(isProcessAlive(123)).toBe(true);\n" +
+      "expect(() => process.kill(123, 0)).not.toThrow();\n" +
+      "await expect.poll(() => isAlive(123), { timeout: 5_000 }).toBe(true);\n" +
+      "await expect.poll(() => !isAlive(123), { timeout: 5_000 }).toBe(false);\n" +
       'expect(() => process.kill(123, "SIGKILL")).not.toThrow();\n' +
       'await expect.poll(() => "ready", { timeout: 5_000 }).toBe("ready");\n' +
       'await waitForProcessExit({ kind: "process-identity", pid: 123, startedAt: "now" });\n',
@@ -465,6 +470,7 @@ for (const source of [
   "await expect.poll(checkReady, undefined).toBe(true);",
   "await expect.poll(() => ready, {}).toBe(true);",
   "await expect.poll(() => ready, { interval: 50 }).toBe(true);",
+  "await expect.poll(() => ready, { interval: 50 } as const).toBe(true);",
 ]) {
   test(`expect.poll without explicit timeout is reported: ${source}`, () => {
     const result = lint(source, "paseo/require-poll-timeout", undefined, "probe.test.ts");
@@ -482,6 +488,8 @@ test("expect.poll with explicit timeout or shared options identifier is allowed 
       "await expect.poll(() => true, { timeout: 10_000 }).toBe(true);\n" +
       "await expect.poll(() => true, { timeout }).toBe(true);\n" +
       "await expect.poll(() => true, { interval: 50, timeout: 5_000 }).toBe(true);\n" +
+      "await expect.poll(() => true, { timeout: 5_000 } as const).toBe(true);\n" +
+      "await expect.poll(() => true, { ...POLL_OPTIONS }).toBe(true);\n" +
       "await expect.poll(() => true, POLL_OPTIONS).toBe(true);\n" +
       "expect(true).toBe(true);\n",
     "paseo/require-poll-timeout",

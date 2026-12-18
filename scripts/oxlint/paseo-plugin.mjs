@@ -355,10 +355,11 @@ function resolveFsCallName(callee, sourceCode, seen = new Set()) {
 }
 
 function hasRecursiveTrueOption(arg, sourceCode, seen = new Set()) {
-  if (!arg || seen.has(arg)) return false;
-  seen.add(arg);
-  if (arg.type === "Identifier") {
-    const definition = findDefinition(arg, sourceCode);
+  const expr = unwrapExpression(arg);
+  if (!expr || seen.has(expr)) return false;
+  seen.add(expr);
+  if (expr.type === "Identifier") {
+    const definition = findDefinition(expr, sourceCode);
     if (
       definition?.type === "Variable" &&
       definition.parent.kind === "const" &&
@@ -368,9 +369,9 @@ function hasRecursiveTrueOption(arg, sourceCode, seen = new Set()) {
     }
     return false;
   }
-  if (arg.type !== "ObjectExpression") return false;
+  if (expr.type !== "ObjectExpression") return false;
   let recursive = false;
-  for (const property of arg.properties) {
+  for (const property of expr.properties) {
     if (property.type === "SpreadElement") {
       if (hasRecursiveTrueOption(property.argument, sourceCode, seen)) recursive = true;
     } else if (
@@ -378,7 +379,8 @@ function hasRecursiveTrueOption(arg, sourceCode, seen = new Set()) {
       !property.computed &&
       propertyName(property.key) === "recursive"
     ) {
-      recursive = property.value.type === "Literal" && property.value.value === true;
+      const value = unwrapExpression(property.value);
+      recursive = value?.type === "Literal" && value.value === true;
     }
   }
   return recursive;
@@ -419,6 +421,7 @@ function unwrapExpression(node) {
       current.type === "TSAsExpression" ||
       current.type === "TSTypeAssertion" ||
       current.type === "TSNonNullExpression" ||
+      current.type === "TSSatisfiesExpression" ||
       current.type === "ParenthesizedExpression")
   ) {
     current = current.type === "AwaitExpression" ? current.argument : current.expression;
@@ -471,7 +474,7 @@ function unwrapExpectModifiers(expectCall) {
     if (property === "not") {
       hasNot = !hasNot;
       current = current.parent;
-    } else if (property === "resolves") {
+    } else if (property === "resolves" || property === "rejects") {
       current = current.parent;
     } else {
       break;
@@ -480,14 +483,20 @@ function unwrapExpectModifiers(expectCall) {
   return { chainEnd: current, hasNot };
 }
 
-function isPidExitAssertionMatcher(expectCall, targetNegated) {
+function getExpectMatcher(expectCall) {
   const { chainEnd, hasNot } = unwrapExpectModifiers(expectCall);
   const member = chainEnd.parent;
-  if (member?.type !== "MemberExpression" || member.object !== chainEnd) return false;
+  if (member?.type !== "MemberExpression" || member.object !== chainEnd) return null;
   const matcherCall = member.parent;
-  if (matcherCall?.type !== "CallExpression" || matcherCall.callee !== member) return false;
+  if (matcherCall?.type !== "CallExpression" || matcherCall.callee !== member) return null;
   const matcher = staticMemberName(member);
-  if (!matcher) return false;
+  return matcher ? { matcher, matcherCall, hasNot } : null;
+}
+
+function isPidExitAssertionMatcher(expectCall, targetNegated) {
+  const info = getExpectMatcher(expectCall);
+  if (!info) return false;
+  const { matcher, matcherCall, hasNot } = info;
   const expectTruthy = targetNegated ? !hasNot : hasNot;
   if (matcher === (expectTruthy ? "toBeTruthy" : "toBeFalsy")) return true;
   return (
@@ -497,40 +506,48 @@ function isPidExitAssertionMatcher(expectCall, targetNegated) {
   );
 }
 
-function statementReturnsPidLiveness(node) {
-  if (!node || typeof node !== "object") return false;
+function findReturnedPidLivenessTarget(node) {
+  if (!node || typeof node !== "object") return null;
   if (
     node.type === "ArrowFunctionExpression" ||
     node.type === "FunctionExpression" ||
     node.type === "FunctionDeclaration"
   ) {
-    return false;
+    return null;
   }
   if (node.type === "ReturnStatement") {
-    return Boolean(node.argument && extractPidLivenessTarget(node.argument));
+    return node.argument ? extractPidLivenessTarget(node.argument) : null;
   }
   for (const [key, value] of Object.entries(node)) {
     if (key === "parent" || !value) continue;
     if (Array.isArray(value)) {
-      if (value.some((item) => statementReturnsPidLiveness(item))) return true;
-    } else if (typeof value === "object" && statementReturnsPidLiveness(value)) {
-      return true;
+      for (const item of value) {
+        const hit = findReturnedPidLivenessTarget(item);
+        if (hit) return hit;
+      }
+    } else if (typeof value === "object") {
+      const hit = findReturnedPidLivenessTarget(value);
+      if (hit) return hit;
     }
   }
-  return false;
+  return null;
 }
 
-function pollCallbackReturnsPidLiveness(fnNode) {
+function extractPollPidLivenessTarget(fnNode) {
   if (
     !fnNode ||
     (fnNode.type !== "ArrowFunctionExpression" && fnNode.type !== "FunctionExpression")
   ) {
-    return false;
+    return null;
   }
   if (fnNode.body.type !== "BlockStatement") {
-    return extractPidLivenessTarget(fnNode.body) !== null;
+    return extractPidLivenessTarget(fnNode.body);
   }
-  return fnNode.body.body.some((statement) => statementReturnsPidLiveness(statement));
+  for (const statement of fnNode.body.body) {
+    const hit = findReturnedPidLivenessTarget(statement);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 function isProcessKillZero(node) {
@@ -546,15 +563,24 @@ function isProcessKillZero(node) {
   );
 }
 
-function isInsideExpectFirstArg(node, sourceCode) {
+function getEnclosingExpectCall(node, sourceCode) {
   const ancestors = sourceCode.getAncestors(node);
   for (let i = ancestors.length - 1; i >= 0; i -= 1) {
     const ancestor = ancestors[i];
     if (!isExpectCall(ancestor) && !isExpectPollCall(ancestor)) continue;
     const child = i === ancestors.length - 1 ? node : ancestors[i + 1];
-    if (child === ancestor.arguments[0]) return true;
+    if (child === ancestor.arguments[0]) return ancestor;
   }
-  return false;
+  return null;
+}
+
+function isProcessKillZeroExitAssertion(expectCall) {
+  const info = getExpectMatcher(expectCall);
+  if (!info) return false;
+  if (info.matcher === "toThrow" || info.matcher === "toThrowError") {
+    return !info.hasNot;
+  }
+  return isExpectPollCall(expectCall) && isPidExitAssertionMatcher(expectCall, false);
 }
 
 const noRawPidLivenessAssert = {
@@ -578,13 +604,17 @@ const noRawPidLivenessAssert = {
           return;
         }
         if (isExpectPollCall(node)) {
-          if (pollCallbackReturnsPidLiveness(node.arguments[0])) {
+          const target = extractPollPidLivenessTarget(node.arguments[0]);
+          if (target && isPidExitAssertionMatcher(node, target.negated)) {
             report(node);
           }
           return;
         }
-        if (isProcessKillZero(node) && isInsideExpectFirstArg(node, context.sourceCode)) {
-          report(node);
+        if (isProcessKillZero(node)) {
+          const expectCall = getEnclosingExpectCall(node, context.sourceCode);
+          if (expectCall && isProcessKillZeroExitAssertion(expectCall)) {
+            report(node);
+          }
         }
       },
     };
@@ -593,7 +623,7 @@ const noRawPidLivenessAssert = {
 
 function hasExplicitPollTimeout(args) {
   if (args.length < 2) return false;
-  const options = args[1];
+  const options = unwrapExpression(args[1]);
   if (!options) return false;
   if (options.type === "Identifier" && options.name === "undefined") return false;
   if (options.type === "UnaryExpression" && options.operator === "void") return false;
@@ -601,9 +631,10 @@ function hasExplicitPollTimeout(args) {
   if (options.type === "ObjectExpression") {
     return options.properties.some(
       (property) =>
-        property.type === "Property" &&
-        !property.computed &&
-        propertyName(property.key) === "timeout",
+        property.type === "SpreadElement" ||
+        (property.type === "Property" &&
+          !property.computed &&
+          propertyName(property.key) === "timeout"),
     );
   }
   return true;
