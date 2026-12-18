@@ -140,9 +140,12 @@ jobs:
 
       # Pass nightly.json via workflow artifact so least-privilege downstream jobs
       # (contents: read) never need to read an unpublished draft release.
+      # Scoped to iOS builds with continue-on-error so an artifact upload outage
+      # only fails the iOS job and never blocks Electron, Android, GPUI, or npm.
       - name: Upload Nightly state artifact
         id: upload_state
-        if: steps.mode.outputs.publish == 'true' && steps.plan.outputs.action == 'build'
+        if: steps.mode.outputs.publish == 'true' && steps.plan.outputs.action == 'build' && contains(format(' {0} ', steps.plan.outputs.platforms), ' ios ')
+        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nightly-state-${{ github.run_id }}-${{ github.run_attempt }}

@@ -286,7 +286,7 @@ test("nightly-ios.yml is workflow_dispatch-only and distributes to the Paseo Bet
   ]);
 
   // Fresh build path runs build_ios -> distribute_ios -> verify_beta_state (skipping distribute_existing_ios).
-  const freshCheck = { should_build: "true", should_distribute_existing: "false" };
+  const freshCheck = { status: "ready", target_build_number: "2026121801" };
   assert.deepEqual(
     runningJobs(path, {
       inputs: { check_only: false },
@@ -303,8 +303,7 @@ test("nightly-ios.yml is workflow_dispatch-only and distributes to the Paseo Bet
 
   // Idempotent retry when build already exists on ASC skips build_ios/distribute_ios and runs distribute_existing_ios -> verify_beta_state.
   const resumeCheck = {
-    should_build: "false",
-    should_distribute_existing: "true",
+    status: "ready_to_distribute",
     target_build_number: "2026121801",
   };
   assert.deepEqual(

@@ -578,11 +578,7 @@ function isSkippedPendingReviewCheck(checkResult) {
   if (checkResult.status === "skipped_pending_review") {
     return true;
   }
-  return (
-    checkResult.should_build === false &&
-    checkResult.should_distribute_existing !== true &&
-    checkResult.status !== "ready_to_distribute"
-  );
+  return checkResult.status === undefined && checkResult.should_build === false;
 }
 
 function isReadyCheck(checkResult) {

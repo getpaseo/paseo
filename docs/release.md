@@ -391,7 +391,10 @@ which build is newest, what to delete); the workflow only moves files.
   - If a retry targets a build number already uploaded to App Store Connect as `PROCESSING` or
     `VALID` (not yet submitted), `nightly-ios.yml` skips rebuilding, waits for processing (up to
     60 minutes), and distributes that existing build to `Paseo Beta` instead of hitting
-    `ITMS-90189`.
+    `ITMS-90189`. Because `retry_version` checks out the Nightly's recorded commit, builds uploaded
+    from commits predating `distribute_existing_nightly_build` still run the old preflight and
+    should recover by planning a new Nightly (or running `distribute_existing_nightly_build` from
+    `main`).
   - Builds approved immediately are recorded under `platforms.ios`.
   - Builds queued for Beta App Review are recorded under `pendingPlatforms.ios`, which counts as
     zero exposure on the website, notes, and retries until a later run backfills approval (or clears

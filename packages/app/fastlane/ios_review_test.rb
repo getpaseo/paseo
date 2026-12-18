@@ -770,7 +770,6 @@ class IosReviewTest < Minitest::Test
     assert_equal "ready", result[:status]
     assert_equal "0.999.0", result[:app_version]
     assert_equal true, result[:should_build]
-    assert_equal false, result[:should_distribute_existing]
     assert_equal false, result[:review_in_flight]
     assert_equal %w[2026121401 2026121301], result[:approved_builds]
     assert_equal %w[2026121201], result[:terminal_builds]
@@ -861,7 +860,6 @@ class IosReviewTest < Minitest::Test
     assert_equal "available", approved[:status]
     assert_equal "2026121501", approved[:build_number]
     assert_equal false, approved[:should_build]
-    assert_equal false, approved[:should_distribute_existing]
     assert_equal %w[2026121501], approved[:approved_builds]
 
     pending_client = FakeClient.new(
@@ -879,7 +877,6 @@ class IosReviewTest < Minitest::Test
     assert_equal "pending_review", pending[:status]
     assert_equal "2026121501", pending[:build_number]
     assert_equal false, pending[:should_build]
-    assert_equal false, pending[:should_distribute_existing]
   end
 
   def test_check_nightly_review_resumes_existing_processing_or_valid_target_build_without_rebuilding
@@ -900,7 +897,6 @@ class IosReviewTest < Minitest::Test
     assert_equal "2026121702", processing[:build_number]
     assert_equal "PROCESSING", processing[:processing_state]
     assert_equal false, processing[:should_build]
-    assert_equal true, processing[:should_distribute_existing]
     assert_equal false, processing[:review_in_flight]
     assert_equal %w[2026121601], processing[:approved_builds]
 
@@ -920,7 +916,6 @@ class IosReviewTest < Minitest::Test
     assert_equal "2026121702", valid[:build_number]
     assert_equal "VALID", valid[:processing_state]
     assert_equal false, valid[:should_build]
-    assert_equal true, valid[:should_distribute_existing]
     assert_equal false, valid[:review_in_flight]
 
     blocked_client = FakeClient.new(
@@ -938,7 +933,6 @@ class IosReviewTest < Minitest::Test
     )
     assert_equal "skipped_pending_review", blocked[:status]
     assert_equal false, blocked[:should_build]
-    assert_equal false, blocked[:should_distribute_existing]
     assert_equal true, blocked[:review_in_flight]
 
     replace_client = FakeClient.new(
@@ -956,7 +950,6 @@ class IosReviewTest < Minitest::Test
     )
     assert_equal "ready_to_distribute", replaced[:status]
     assert_equal false, replaced[:should_build]
-    assert_equal true, replaced[:should_distribute_existing]
     assert_equal %w[2026121701], replace_client.expired_build_numbers
   end
 
@@ -1223,6 +1216,13 @@ class IosReviewTest < Minitest::Test
 
     ready_submission = make_build("0.999.0", "2026121502", external_build_state: "READY_FOR_BETA_SUBMISSION")
     assert_equal :processing, IosReview.classify_nightly_beta_build(ready_submission)[:state]
+
+    %w[INVALID FAILED].each do |state|
+      failed = make_build("0.999.0", "2026121503", processing_state: state)
+      classified = IosReview.classify_nightly_beta_build(failed)
+      assert_equal :invalid_processing, classified[:state]
+      assert_equal state, classified[:processing_state]
+    end
   end
 
   class FakeConnectApiResponse
@@ -1354,5 +1354,20 @@ class IosReviewTest < Minitest::Test
       )
     end
     assert_match(/not found/i, missing_error.message)
+
+    invalid_client = FakeClient.new(
+      builds: [make_build("0.999.0", "2026121501", processing_state: "FAILED")],
+    )
+    invalid_error = assert_raises(FakeUserError) do
+      IosReview.verify_nightly_beta_state(
+        client: invalid_client,
+        app: @app,
+        ui: @ui,
+        build_number: "2026121501",
+        sleep_fn: @sleep_fn,
+        clock: @clock,
+      )
+    end
+    assert_match(/failed App Store Connect processing/i, invalid_error.message)
   end
 end

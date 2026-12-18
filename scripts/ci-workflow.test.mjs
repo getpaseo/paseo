@@ -27,6 +27,22 @@ const filtersPath = new URL(".github/ci-paths.yml", repoRoot);
 const serverTsconfigPath = new URL("packages/server/tsconfig.server.json", repoRoot);
 const desktopPackagePath = new URL("packages/desktop/package.json", repoRoot);
 
+function loadWorkflowYaml(relativeWorkflowPath) {
+  return JSON.parse(
+    execFileSync(
+      "ruby",
+      [
+        "-ryaml",
+        "-rjson",
+        "-e",
+        "puts JSON.generate(YAML.safe_load_file(ARGV[0], aliases: true))",
+        relativeWorkflowPath,
+      ],
+      { cwd: repoRoot, encoding: "utf8" },
+    ),
+  );
+}
+
 const gatedCiJobs = new Map([
   ["quality", { name: "quality", contracts: ["format", "quality", "relay", "sdk", "nix_hash"] }],
   ["sdk-tests-windows", { name: "sdk-tests (windows-latest)", contract: "sdk" }],
@@ -609,21 +625,19 @@ test("iOS App Store review queue EAS workflows and Fastlane lanes stay wired and
 
   // Validate all EAS workflow YAML files with Ruby's built-in Psych YAML parser,
   // check Ruby syntax on Fastlane files, and run the Ruby unit test suite.
-  const yamlCheck = spawnSync(
-    "ruby",
-    [
-      "-ryaml",
-      "-e",
-      'ARGV.each { |p| data = YAML.safe_load_file(p); raise "Invalid YAML: #{p}" unless data.is_a?(Hash) && data["jobs"].is_a?(Hash) }',
-      "packages/app/.eas/workflows/release-mobile.yml",
-      "packages/app/.eas/workflows/nightly-ios.yml",
-      "packages/app/.eas/workflows/resubmit-ios-review.yml",
-      "packages/app/.eas/workflows/ios-review-status.yml",
-      "packages/app/.eas/workflows/cancel-ios-review.yml",
-    ],
-    { cwd: repoRoot, encoding: "utf8" },
-  );
-  assert.equal(yamlCheck.status, 0, yamlCheck.stderr || yamlCheck.stdout);
+  for (const easWorkflowPath of [
+    "packages/app/.eas/workflows/release-mobile.yml",
+    "packages/app/.eas/workflows/nightly-ios.yml",
+    "packages/app/.eas/workflows/resubmit-ios-review.yml",
+    "packages/app/.eas/workflows/ios-review-status.yml",
+    "packages/app/.eas/workflows/cancel-ios-review.yml",
+  ]) {
+    const parsed = loadWorkflowYaml(easWorkflowPath);
+    assert.ok(
+      parsed && typeof parsed === "object" && parsed.jobs && typeof parsed.jobs === "object",
+      `Invalid YAML: ${easWorkflowPath}`,
+    );
+  }
 
   for (const rubyFile of [
     "packages/app/fastlane/Fastfile",
@@ -1501,18 +1515,7 @@ test("update-nix.sh --check reports the exact expected hash when stale without m
 
 test("nightly workflow builds signed GPUI macOS and Linux x64 in parallel with Electron", () => {
   const workflowSource = readFileSync(new URL(".github/workflows/nightly.yml", repoRoot), "utf8");
-  const parsed = JSON.parse(
-    execFileSync(
-      "ruby",
-      [
-        "-ryaml",
-        "-rjson",
-        "-e",
-        'data = YAML.safe_load_file(".github/workflows/nightly.yml"); puts JSON.generate(data)',
-      ],
-      { cwd: repoRoot, encoding: "utf8" },
-    ),
-  );
+  const parsed = loadWorkflowYaml(".github/workflows/nightly.yml");
   assert.equal(parsed.name, "Nightly");
   assert.deepEqual(parsed.permissions, { contents: "read" });
   assert.equal(parsed.concurrency["cancel-in-progress"], false);
@@ -1595,18 +1598,7 @@ test("nightly workflow builds signed GPUI macOS and Linux x64 in parallel with E
 });
 
 test("Nightly iOS passes nightly.json via workflow artifact under least-privilege permissions and gives ASC processing a 60-minute budget", () => {
-  const nightlyParsed = JSON.parse(
-    execFileSync(
-      "ruby",
-      [
-        "-ryaml",
-        "-rjson",
-        "-e",
-        'data = YAML.safe_load_file(".github/workflows/nightly.yml"); puts JSON.generate(data)',
-      ],
-      { cwd: repoRoot, encoding: "utf8" },
-    ),
-  );
+  const nightlyParsed = loadWorkflowYaml(".github/workflows/nightly.yml");
 
   const planJob = nightlyParsed.jobs.plan;
   const uploadStateStep = planJob.steps.find((step) =>
@@ -1614,8 +1606,10 @@ test("Nightly iOS passes nightly.json via workflow artifact under least-privileg
   );
   assert.ok(uploadStateStep, "plan uploads nightly.json as a workflow artifact");
   assert.equal(uploadStateStep.with.path, "nightly/nightly.json");
+  assert.equal(uploadStateStep["continue-on-error"], true);
   assert.match(uploadStateStep.if, /steps\.mode\.outputs\.publish == 'true'/);
   assert.match(uploadStateStep.if, /steps\.plan\.outputs\.action == 'build'/);
+  assert.match(uploadStateStep.if, /' ios '/);
   assert.ok(planJob.outputs.state_artifact_name, "plan exposes state_artifact_name output");
   assert.equal(planJob.outputs.release_lookup, undefined);
 
@@ -1639,21 +1633,12 @@ test("Nightly iOS passes nightly.json via workflow artifact under least-privileg
     }
   }
 
-  const easNightlyParsed = JSON.parse(
-    execFileSync(
-      "ruby",
-      [
-        "-ryaml",
-        "-rjson",
-        "-e",
-        'data = YAML.safe_load_file("packages/app/.eas/workflows/nightly-ios.yml"); puts JSON.generate(data)',
-      ],
-      { cwd: repoRoot, encoding: "utf8" },
-    ),
-  );
+  const easNightlyParsed = loadWorkflowYaml("packages/app/.eas/workflows/nightly-ios.yml");
   assert.equal(easNightlyParsed.jobs.distribute_ios.params.wait_processing_timeout_seconds, 3600);
-  assert.ok(easNightlyParsed.jobs.check_review.outputs.should_distribute_existing);
+  assert.ok(easNightlyParsed.jobs.check_review.outputs.status);
   assert.ok(easNightlyParsed.jobs.check_review.outputs.target_build_number);
+  assert.equal(easNightlyParsed.jobs.check_review.outputs.should_build, undefined);
+  assert.equal(easNightlyParsed.jobs.check_review.outputs.should_distribute_existing, undefined);
 
   const distributeExisting = easNightlyParsed.jobs.distribute_existing_ios;
   assert.ok(distributeExisting, "nightly-ios.yml defines distribute_existing_ios recovery job");
