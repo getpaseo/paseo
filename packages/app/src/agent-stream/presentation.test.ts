@@ -654,13 +654,13 @@ it.each([
       isTurnActive: false,
     };
     const original = present({ ...input, transform: undefined });
-    expect(original.tail.map((item) => item.id)).toEqual([
-      "first-prompt",
-      "turn-summary:first-prompt",
-      "first-reply",
-      secondPrompt.id,
-      `turn-summary:${secondPrompt.id}`,
-      "second-reply",
+    expect(original.tail).toMatchObject([
+      { id: "first-prompt" },
+      { kind: "turn_summary", hostId: "first-prompt" },
+      { id: "first-reply" },
+      { id: secondPrompt.id },
+      { kind: "turn_summary", hostId: secondPrompt.id },
+      { id: "second-reply" },
     ]);
 
     const transformed = present({

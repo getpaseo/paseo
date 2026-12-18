@@ -1,5 +1,5 @@
 import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
-import { isAgentToolCallItem, type StreamItem } from "@/types/stream";
+import { getIncomingAgentMessage, isAgentToolCallItem, type StreamItem } from "@/types/stream";
 
 /**
  * Runtime turn membership shared with daemon pagination and turnMetrics stamping.
@@ -27,7 +27,7 @@ export function continuesTurn(previous: StreamItem | null, next: StreamItem | nu
   const source = turnSource(next);
   if (
     source.kind === "user_message" ||
-    (isAgentToolCallItem(source) && source.payload.data.agentMessage?.event === "message")
+    (next.kind === "plugin" && getIncomingAgentMessage(source))
   ) {
     return continuesProjectedTrigger(previous, next);
   }
