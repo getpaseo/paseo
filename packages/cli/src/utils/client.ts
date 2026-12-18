@@ -257,46 +257,20 @@ const FULL_AGENT_UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
  * Returns the full agent ID if found, null otherwise.
  */
 export function resolveAgentId(idOrName: string, agents: AgentLike[]): string | null {
-  if (!idOrName || agents.length === 0) {
-    return null;
-  }
+  const matches = matchAgents(idOrName, agents);
+  return matches.length === 1 ? matches[0]!.id : null;
+}
 
+export function matchAgents<T extends AgentLike>(idOrName: string, agents: T[]): T[] {
+  if (!idOrName) return [];
   const query = idOrName.toLowerCase();
+  const exact = agents.filter((agent) => agent.id.toLowerCase() === query);
+  if (exact.length || FULL_AGENT_UUID_PATTERN.test(query)) return exact;
 
-  // A complete agent UUID is an exact identity, never a name search fallback.
-  if (FULL_AGENT_UUID_PATTERN.test(idOrName)) {
-    return agents.find((a) => a.id.toLowerCase() === query)?.id ?? null;
-  }
+  const prefixes = agents.filter((agent) => agent.id.toLowerCase().startsWith(query));
+  if (prefixes.length) return prefixes;
 
-  // Try exact ID match first
-  const exactMatch = agents.find((a) => a.id === idOrName);
-  if (exactMatch) {
-    return exactMatch.id;
-  }
-
-  // Try ID prefix match
-  const prefixMatches = agents.filter((a) => a.id.toLowerCase().startsWith(query));
-  if (prefixMatches.length === 1 && prefixMatches[0]) {
-    return prefixMatches[0].id;
-  }
-
-  // Try title/name match (case-insensitive)
-  const titleMatches = agents.filter((a) => a.title?.toLowerCase() === query);
-  if (titleMatches.length === 1 && titleMatches[0]) {
-    return titleMatches[0].id;
-  }
-
-  // Try partial title match
-  const partialTitleMatches = agents.filter((a) => a.title?.toLowerCase().includes(query));
-  if (partialTitleMatches.length === 1 && partialTitleMatches[0]) {
-    return partialTitleMatches[0].id;
-  }
-
-  // If we have multiple prefix matches and no unique title match, return first prefix match
-  const firstPrefixMatch = prefixMatches[0];
-  if (firstPrefixMatch) {
-    return firstPrefixMatch.id;
-  }
-
-  return null;
+  const titles = agents.filter((agent) => agent.title?.toLowerCase() === query);
+  if (titles.length) return titles;
+  return agents.filter((agent) => agent.title?.toLowerCase().includes(query));
 }
