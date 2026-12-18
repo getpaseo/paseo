@@ -148,7 +148,7 @@ function markerStyle(type: RowType) {
 // inline styles for live-while-typing feedback on the code font.
 export function AppearancePreview({ overrides }: AppearancePreviewProps) {
   const { t } = useTranslation();
-  const highlightLoaded = useHighlightEngine(true) !== null;
+  const highlightLoaded = useHighlightEngine() !== null;
   const rows = useMemo(() => buildUnifiedRows({ highlightLoaded }), [highlightLoaded]);
   const contentOverride = useMemo(() => buildContentOverride(overrides), [overrides]);
   const codeOverride = useMemo(() => buildCodeOverride(overrides), [overrides]);

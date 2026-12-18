@@ -169,7 +169,9 @@ const defaultHighlightLoader = createHighlightEngineLoader(async () => {
   };
 });
 
-export function useHighlightEngine(enabled = true): HighlightEngine | null {
+export function useHighlightEngine({
+  enabled = true,
+}: { enabled?: boolean } = {}): HighlightEngine | null {
   const subscribe =
     enabled && !defaultHighlightLoader.isReady() ? defaultHighlightLoader.subscribe : noopSubscribe;
   const getSnapshot = enabled ? defaultHighlightLoader.getEngine : returnNull;
@@ -189,7 +191,7 @@ export function useKeyedHighlightedLines(
   filename: string | null | undefined,
 ): KeyedLine[] | null {
   const eligible = canHighlightText(code, filename);
-  const engine = useHighlightEngine(eligible);
+  const engine = useHighlightEngine({ enabled: eligible });
   return useMemo(
     () =>
       engine && eligible ? defaultHighlightLoader.highlightToKeyedLines(code, filename) : null,

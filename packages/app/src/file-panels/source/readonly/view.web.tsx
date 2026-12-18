@@ -34,7 +34,7 @@ export function FileSourceView({
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const [ready, setReady] = useState(false);
-  const highlightEngine = useHighlightEngine(presentation === "highlighted");
+  const highlightEngine = useHighlightEngine({ enabled: presentation === "highlighted" });
   const initial = useRef({ content, filename, presentation, theme, highlightEngine });
 
   useEffect(() => {

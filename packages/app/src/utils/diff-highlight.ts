@@ -153,7 +153,7 @@ export function useHighlightedDiffLines(
     () => resolveDiffHighlightBudget(diffLines, filePath),
     [diffLines, filePath],
   );
-  const highlightEngine = useHighlightEngine(budget !== null);
+  const highlightEngine = useHighlightEngine({ enabled: budget !== null });
   return useMemo(
     () =>
       highlightEngine && budget && filePath
