@@ -6,6 +6,8 @@ import android.content.Intent
 import android.graphics.Canvas
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.MotionEvent.PointerCoords
+import android.view.MotionEvent.PointerProperties
 import android.view.View
 import android.widget.FrameLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -22,6 +24,7 @@ import com.facebook.react.views.view.ReactViewGroup
 import com.facebook.soloader.SoLoader
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -96,6 +99,30 @@ class VisibleContentPositionClampTest {
     assertEquals("Offset after the mount", dragged, timeline.scrollY())
     assertEquals("Offset in the first frame drawn after the mount", dragged, timeline.firstDrawnScrollY())
     timeline.endDrag()
+  }
+
+  // Some devices deliver a pointer-up for a pointer the view never saw go down. Android's ScrollView
+  // reads a coordinate at an index that does not exist and throws out of onTouchEvent.
+  @Test fun aPointerUpForAPointerThatNeverWentDownDoesNotThrow() {
+    val timeline = openTimeline(anchor = Anchor.END)
+    timeline.beginDrag()
+
+    val handled = timeline.pointerUpWithoutPointerDown()
+
+    assertFalse("The malformed event is not handled", handled)
+    timeline.endDrag()
+  }
+
+  // The drag ends with the malformed event, so the end pin follows growth again.
+  @Test fun aMalformedTouchStreamEndsTheDrag() {
+    val timeline = openTimeline(anchor = Anchor.END)
+    timeline.beginDrag()
+    val dragged = timeline.scrollY()
+    timeline.pointerUpWithoutPointerDown()
+
+    timeline.growInOneMount()
+
+    assertEquals("Offset after the mount", dragged + GROWTH, timeline.scrollY())
   }
 
   private enum class Anchor {
@@ -183,6 +210,29 @@ class VisibleContentPositionClampTest {
     fun layoutContent(height: Int) {
       content.layout(0, 0, WIDTH, height)
       endPin.layout(0, height, 0, height)
+    }
+
+    /** A pointer-up for pointer id 7, while the drag in progress holds pointer id 0. */
+    fun pointerUpWithoutPointerDown(): Boolean {
+      var handled = true
+      var thrown: Throwable? = null
+      instrumentation.runOnMainSync {
+        val properties = arrayOf(PointerProperties().apply { id = 7 })
+        val coords = arrayOf(PointerCoords().apply { x = WIDTH / 2f; y = dragY })
+        val event =
+          MotionEvent.obtain(
+            downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_POINTER_UP, 1, properties, coords,
+            0, 0, 1f, 1f, 0, 0, 0, 0,
+          )
+        try {
+          handled = scroll.onTouchEvent(event)
+        } catch (t: Throwable) {
+          thrown = t
+        }
+        event.recycle()
+      }
+      thrown?.let { throw AssertionError("onTouchEvent threw: $it", it) }
+      return handled
     }
 
     private fun touch(action: Int) {

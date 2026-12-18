@@ -3,8 +3,9 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act, useMemo } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Text } from "react-native";
+import { Text, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SidebarListBottomInsetsProvider } from "@/components/sidebar/sidebar-list-scroll";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ToastProvider } from "@/contexts/toast-context";
 import { defaultHostAppearance } from "@/hosts/appearance";
@@ -17,12 +18,14 @@ import type { HostProfile } from "@/types/host-connection";
 import { pluginExecutionApprovals } from "../execution-approval";
 import { pluginRegistry } from "../registry";
 import { SidebarViewSlot } from "./index";
+import { defaultSidebarViewSelectionStore } from "./selection";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 beforeEach(() => vi.stubGlobal("React", React));
 
 const HOST_ID = "sidebar-view-cold-start-host";
 const PLUGIN_ID = "sidebar-view-cold-start-plugin";
+const SLOT_BOUNDS = { flex: 1, width: 320, height: 400 } as const;
 const noop = () => {};
 
 let root: Root | null = null;
@@ -286,5 +289,97 @@ describe("SidebarViewSlot cold-start skeleton", () => {
       .poll(() => container?.querySelector('[data-testid="default-sidebar"]'))
       .not.toBeNull();
     expect(defaultRenders).toBe(1);
+  });
+});
+
+describe("SidebarViewSlot bottom inset", () => {
+  it("applies paddingBottom from SidebarListBottomInsetsProvider on phone and keeps paddingBottom 0 on desktop", async () => {
+    seedConfiguredHosts([HOST_ID]);
+    const client = createFakeClient();
+    setHostRuntimeSnapshot(HOST_ID, { client, connectionStatus: "online" });
+    pluginExecutionApprovals.setDecision(HOST_ID, PLUGIN_ID, "approved");
+    pluginRegistry.installCatalog(
+      HOST_ID,
+      [
+        {
+          id: PLUGIN_ID,
+          requirements: { paseo: ">=0.8.0" },
+          clientBundle: `(function(require) {
+            const React = require("react");
+            const { Text, View } = require("react-native");
+            return { default: function(client) {
+              client.addSidebarView({
+                id: "pinned",
+                title: "Pinned View",
+                Component: function PinnedView() {
+                  return React.createElement(
+                    React.Fragment,
+                    null,
+                    React.createElement(
+                      View,
+                      {
+                        testID: "plugin-absolute-footer",
+                        style: { position: "absolute", left: 0, right: 0, bottom: 0, height: 40 },
+                      },
+                      React.createElement(Text, null, "Archive"),
+                    ),
+                  );
+                },
+              });
+              return function() {};
+            }};
+          })`,
+        },
+      ],
+      { client, audio: { play: async () => 0 } },
+    );
+    pluginRegistry.setCatalogStatus(HOST_ID, "ready");
+    await defaultSidebarViewSelectionStore.setSelection(`${PLUGIN_ID}/pinned`);
+
+    container = document.createElement("div");
+    container.style.cssText =
+      "width:320px;height:400px;position:relative;display:flex;flex-direction:column";
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const renderWithInsets = async (insets: { list: number; toasts: number }) => {
+      await act(async () => {
+        root?.render(
+          <QueryClientProvider client={queryClient}>
+            <CoreRegistriesProvider>
+              <ToastProvider>
+                <View style={SLOT_BOUNDS}>
+                  <SidebarListBottomInsetsProvider insets={insets}>
+                    <SidebarHarness />
+                  </SidebarListBottomInsetsProvider>
+                </View>
+              </ToastProvider>
+            </CoreRegistriesProvider>
+          </QueryClientProvider>,
+        );
+      });
+    };
+
+    await renderWithInsets({ list: 108, toasts: 60 });
+    await expect
+      .poll(() => container?.querySelector('[data-testid="plugin-sidebar-view"]'))
+      .not.toBeNull();
+
+    const phoneSlot = container.querySelector<HTMLElement>('[data-testid="plugin-sidebar-view"]')!;
+    const phoneFooter = container.querySelector<HTMLElement>(
+      '[data-testid="plugin-absolute-footer"]',
+    )!;
+    const phoneSlotRect = phoneSlot.getBoundingClientRect();
+    const phoneFooterRect = phoneFooter.getBoundingClientRect();
+    expect(parseFloat(getComputedStyle(phoneSlot).paddingBottom)).toBe(60);
+    expect(phoneFooterRect.bottom).toBeLessThanOrEqual(phoneSlotRect.bottom - 60 + 0.5);
+
+    await renderWithInsets({ list: 0, toasts: 0 });
+    await expect.poll(() => parseFloat(getComputedStyle(phoneSlot).paddingBottom)).toBe(0);
+    const desktopSlotRect = phoneSlot.getBoundingClientRect();
+    const desktopFooterRect = phoneFooter.getBoundingClientRect();
+    expect(desktopFooterRect.bottom).toBeCloseTo(desktopSlotRect.bottom, 0.5);
+
+    await defaultSidebarViewSelectionStore.setSelection("default");
   });
 });
