@@ -142,6 +142,7 @@ const BATCH_PR_CANDIDATE_LIMIT = 10;
 // carrying the checkout's head commit is read whichever attempt it belongs to.
 const FORK_PR_VIEW_LIMIT = 3;
 const FORK_PR_PAGE_SIZE = 100;
+const ENTERPRISE_FROZEN_PR_CHECKS_TTL_MS = 10 * 60_000;
 const FROZEN_PR_CHECKS_CACHE_MAX_ENTRIES = 512;
 const GITHUB_CACHE_MAX_ENTRIES = 1024;
 const GITHUB_REPO_VIEW_CACHE_MAX_ENTRIES = 512;
@@ -761,6 +762,14 @@ const BatchCheckRunContextSchema = z.object({
 
 type BatchPollPrNode = z.infer<typeof BatchPollPrNodeSchema>;
 type BatchPollRepository = z.infer<typeof BatchPollRepositorySchema>;
+
+function isUnsupportedMergeQueueField(error: unknown): boolean {
+  return (
+    error instanceof GitHubCommandError &&
+    /isMergeQueueEnabled|isInMergeQueue/.test(error.stderr) &&
+    /doesn't exist|cannot query field|undefinedField/i.test(error.stderr)
+  );
+}
 
 const MERGE_QUEUE_FIELDS = "isMergeQueueEnabled isInMergeQueue";
 const BATCH_PR_STATUS_FRAGMENT = `
@@ -1390,13 +1399,8 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   }
 
   async function selectedRepository(cwd: string, origin: string): Promise<string> {
-    try {
-      const selected = await run(["repo", "set-default", "--view"], { cwd });
-      return parseGitHubRemoteIdentity(selected)?.repo ?? origin;
-    } catch (error) {
-      if (!(error instanceof GitHubCommandError)) throw error;
-      return origin;
-    }
+    const selected = await run(["repo", "set-default", "--view"], { cwd });
+    return parseGitHubRemoteIdentity(selected)?.repo ?? origin;
   }
 
   async function resolveRepoSlugInternal(
@@ -1414,7 +1418,11 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     if (slug && (await resolveRepoHostCached(cwd))) {
       // A configured default may point outside the origin's fork network.
       const selected = await selectedRepository(cwd, slug);
-      if (selected.toLowerCase() !== slug.toLowerCase()) return { slug: null, authoritative: true };
+      // The selected remote can change without an origin URL change.
+      return {
+        slug: selected.toLowerCase() === slug.toLowerCase() ? slug : null,
+        authoritative: false,
+      };
     }
     return { slug, authoritative: true };
   }
@@ -1424,10 +1432,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     if (cachedSlug && (cachedSlug.expiresAt === null || deps.now() < cachedSlug.expiresAt)) {
       return cachedSlug.promise;
     }
-    // A non-authoritative null slug expires: reading git config can fail transiently
-    // (lock contention, timeout), and a permanent null would silently pin this cwd
-    // to the legacy per-target poll path. The `resolved` marker survives the refresh
-    // so batching keeps the last known slug meanwhile.
+    // A failed lookup or mutable default must be checked again before batching.
     const entry: CachedCwdResolution = {
       promise: resolveRepoSlugInternal(cwd)
         .then(({ slug, authoritative }) => {
@@ -1447,7 +1452,6 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
           return null;
         }),
       expiresAt: null,
-      ...(cachedSlug?.resolved ? { resolved: cachedSlug.resolved } : {}),
     };
     repoSlugByCwd.set(cwd, entry);
     return entry.promise;
@@ -1471,9 +1475,10 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
 
   function peekRepoSlug(cwd: string): { settled: boolean; value: string | null } {
     const entry = repoSlugByCwd.get(cwd);
-    if (!entry) {
+    if (!entry || (entry.expiresAt !== null && entry.expiresAt <= deps.now())) {
       void resolveRepoSlugCached(cwd);
-      return { settled: false, value: null };
+      // Individual reads remain safe during refresh. Never batch with an expired slug.
+      return { settled: entry?.resolved?.value === null, value: null };
     }
     return entry.resolved
       ? { settled: true, value: entry.resolved.value }
@@ -2032,8 +2037,15 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
               current.length === 1 ? current[0]!.query.name : "PaseoMixedPullRequestPoll";
             const selections = current.flatMap((item) => item.selections);
             const fragments = current.flatMap(({ query }) => query.fragments ?? []).join("\n");
-            const graphql = renderGitHubPollQuery(name, selections, fragments);
-            return run(["api", "graphql", "-f", `query=${graphql}`], { cwd }, host);
+            const send = (fields: string) => {
+              const graphql = renderGitHubPollQuery(name, selections, fields);
+              return run(["api", "graphql", "-f", `query=${graphql}`], { cwd }, host);
+            };
+            return send(fragments).catch((error: unknown) => {
+              if (!fragments.includes(MERGE_QUEUE_FIELDS) || !isUnsupportedMergeQueueField(error))
+                throw error;
+              return send(fragments.replace(MERGE_QUEUE_FIELDS, ""));
+            });
           },
           () => run(["api", "rate_limit"], { cwd }, host),
         );
@@ -2289,24 +2301,10 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       "-f",
       `query=${renderGitHubPollQuery(document.name, selections, document.fragments)}`,
     ];
-    const response = await read(document)
-      .catch((error: unknown) => {
-        if (
-          error instanceof GitHubCommandError &&
-          /(?:isMergeQueueEnabled|isInMergeQueue)/.test(error.stderr) &&
-          /doesn't exist|cannot query field|undefinedField/i.test(error.stderr)
-        ) {
-          return read({
-            ...document,
-            fragments: BATCH_PR_STATUS_FRAGMENT.replace(MERGE_QUEUE_FIELDS, ""),
-          });
-        }
-        throw error;
-      })
-      .catch((error) => {
-        reportGitHubBatchError(addressedEntries, error);
-        return undefined;
-      });
+    const response = await read(document).catch((error) => {
+      reportGitHubBatchError(addressedEntries, error);
+      return undefined;
+    });
     if (!response) return;
     if (response.paused && response.rateLimit) {
       reportGitHubBatchError(
@@ -2568,10 +2566,11 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       (check) => check.status === "pending",
     );
     if (item.cacheKey && !hasPendingChecks) {
-      frozenPullRequestChecksCache.set(item.cacheKey, {
-        rollup,
-        expiresAt: item.entry.host === "github.com" ? Infinity : deps.now() + 10 * 60_000,
-      });
+      const expiresAt =
+        item.entry.host === "github.com"
+          ? Infinity
+          : deps.now() + ENTERPRISE_FROZEN_PR_CHECKS_TTL_MS;
+      frozenPullRequestChecksCache.set(item.cacheKey, { rollup, expiresAt });
     }
     finalizeBatchPollTarget({
       entry: item.entry,
@@ -3170,7 +3169,11 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       if (origin) {
         // Only a configured default overrides origin. gh repo view also
         // selects remotes by name, even when the user has set no default.
-        slug = await selectedRepository(input.cwd, origin);
+        try {
+          slug = await selectedRepository(input.cwd, origin);
+        } catch (error) {
+          if (!(error instanceof GitHubCommandError)) throw error;
+        }
       } else {
         const repo = await getGitHubRepoView({ cwd: input.cwd, run });
         slug = repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : null;
