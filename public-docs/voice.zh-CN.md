@@ -129,7 +129,7 @@ Paseo 在配置的 OpenAI base URL 下使用以下路径：
 
 对于 OpenAI 口述，可以设置 `PASEO_DICTATION_TRANSCRIPTION_PROMPT` 来显式发送提示词，例如提示项目术语。空值或仅含空白字符的值表示不发送提示词。本地 Provider 会忽略此设置，语音模式也不会发送提示词。
 
-导出提示词后，在同一个终端会话中启动 Paseo 守护进程。
+导出提示词后，在同一个终端会话中启动 Paseo daemon。
 
 ```bash
 export PASEO_DICTATION_TRANSCRIPTION_PROMPT="Vocabulary: Paseo, TypeScript."
