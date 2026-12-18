@@ -15,6 +15,7 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFileDeviceKeyStore, createLeanHostClient } from "@getpaseo/client/node/lean";
+import { connectToDaemon } from "../src/utils/client.js";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
 import { createTempDirs, startTestDaemon } from "./helpers/test-daemon.ts";
 
@@ -277,6 +278,84 @@ try {
     assert.ok(!afterRestart.accounts.some((account) => account.label === "Bob"));
     await rm(bobHome, { recursive: true, force: true });
     console.log("✓ offline status/protect/invite/ls/revoke\n");
+  }
+
+  {
+    console.log("Test 10: password-only remote CLI does not enroll an owner device key");
+    const passwordCliHome = await mkdtemp(join(tmpdir(), "paseo-access-pw-cli-"));
+    const ownerClient = await connectToDaemon({
+      target: { kind: "instance", home: daemon.paseoHome },
+    });
+    try {
+      assert.strictEqual(parseJson<PolicyView>(await owner("protect", "--json")).mode, "protected");
+      const initialPassword = "owner pw initial";
+      const rotatedPassword = "owner pw rotated";
+      await ownerClient.setDaemonPassword({ password: initialPassword });
+      const initialDevices = parseJson<ListView>(await owner("ls", "--json")).accounts.find(
+        (account) => account.id === "owner",
+      )?.devices;
+
+      const envPasswordRun = await runLocalPaseo(["ls", "--host", tcp, "--json"], {
+        PASEO_HOME: passwordCliHome,
+        PASEO_PASSWORD: initialPassword,
+      });
+      assert.strictEqual(envPasswordRun.exitCode, 0, envPasswordRun.stderr);
+
+      const queryPasswordRun = await runLocalPaseo(
+        ["ls", "--host", `${tcp}?password=${encodeURIComponent(initialPassword)}`, "--json"],
+        { PASEO_HOME: passwordCliHome },
+      );
+      assert.strictEqual(queryPasswordRun.exitCode, 0, queryPasswordRun.stderr);
+
+      await assert.rejects(stat(join(passwordCliHome, "client-keypair.json")));
+      const devicesAfterPasswordCli = parseJson<ListView>(
+        await owner("ls", "--json"),
+      ).accounts.find((account) => account.id === "owner")?.devices;
+      assert.deepStrictEqual(
+        devicesAfterPasswordCli,
+        initialDevices,
+        "password-only remote CLI must not enroll a lasting owner device key",
+      );
+
+      await ownerClient.setDaemonPassword({ password: rotatedPassword });
+
+      const withoutPasswordAfterRotate = await remote(passwordCliHome, tcp, "ls", "--json");
+      assert.notStrictEqual(
+        withoutPasswordAfterRotate.exitCode,
+        0,
+        "CLI must not silently authenticate with an enrolled device key after password-only use",
+      );
+      const stalePasswordAfterRotate = await runLocalPaseo(["ls", "--host", tcp, "--json"], {
+        PASEO_HOME: passwordCliHome,
+        PASEO_PASSWORD: initialPassword,
+      });
+      assert.strictEqual(parseError(stalePasswordAfterRotate).code, "AUTH_FAILED");
+
+      // Invite pairing from a separate CLI home DOES enroll a key and reconnects without the invite.
+      const ownerInvite = parseJson<InviteView>(
+        await owner("invite", "--add-device", "owner", "--json"),
+      );
+      const invitedCliHome = await mkdtemp(join(tmpdir(), "paseo-access-invited-cli-"));
+      try {
+        const invitePair = await remote(
+          invitedCliHome,
+          `${tcp}?invite=${ownerInvite.token}`,
+          "ls",
+          "--json",
+        );
+        assert.strictEqual(invitePair.exitCode, 0, invitePair.stderr);
+        const reconnect = await remote(invitedCliHome, tcp, "access", "status", "--json");
+        assert.strictEqual(reconnect.exitCode, 0, reconnect.stderr);
+      } finally {
+        await rm(invitedCliHome, { recursive: true, force: true });
+      }
+    } finally {
+      await ownerClient.setDaemonPassword({ password: null });
+      await owner("protect", "--off", "--json");
+      await ownerClient.close();
+      await rm(passwordCliHome, { recursive: true, force: true });
+    }
+    console.log("✓ password-only remote CLI stays stateless while invite pairing enrolls\n");
   }
 } finally {
   await restartedDaemon?.stop();

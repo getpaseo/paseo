@@ -12,6 +12,7 @@ import type { HostConnection } from "@/types/host-connection";
 import { createAppFrameCodecs } from "@/runtime/frame-codecs";
 import { createAppWebSocketFactory } from "@/runtime/websocket-factory";
 import { createHostLogger } from "@/runtime/host-logger";
+import { isLocalIpcConnection } from "@/utils/connection-selection";
 import { getAppDeviceKeyStore } from "@/devices/device-key-store";
 import { getOrCreateClientId } from "./client-id";
 import { resolveAppVersion } from "./app-version";
@@ -245,7 +246,7 @@ export async function buildClientConfig(
   const desktopTransportFactory = deps.createDesktopTransportFactory();
   const base = buildBaseClientConfig({
     clientId,
-    deviceKeyStore: deps.getDeviceKeyStore?.(),
+    deviceKeyStore: isLocalIpcConnection(connection) ? undefined : deps.getDeviceKeyStore?.(),
     appIdentity: (deps.resolveClientIdentity ?? resolveAppClientIdentity)(),
     appVersion: deps.resolveAppVersion(),
     connection,

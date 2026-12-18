@@ -55,7 +55,22 @@ export function openDirectConnection(): DirectConnectionForm {
   return { mode: "form", host: "", port: DEFAULT_PORT, useTls: false, password: "" };
 }
 
-/** Converts the input to the other mode. A pairing link stays a URI; see `canSwitchToForm`. */
+function isInvitedDirectUri(input: string): boolean {
+  const trimmed = input.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed) || !/^tcp:\/\//i.test(trimmed)) return false;
+  const hashIndex = trimmed.indexOf("#");
+  const beforeHash = hashIndex === -1 ? trimmed : trimmed.slice(0, hashIndex);
+  const queryIndex = beforeHash.indexOf("?");
+  if (queryIndex === -1) return false;
+  const query = new URLSearchParams(beforeHash.slice(queryIndex + 1));
+  return query.getAll("invite").some((value) => value.length > 0);
+}
+
+function isUriOnlyConnection(input: string): boolean {
+  return isPairingLink(input) || isInvitedDirectUri(input);
+}
+
+/** Converts the input to the other mode. A pairing or invited link stays a URI; see `canSwitchToForm`. */
 export function switchMode(
   input: DirectConnectionInput,
   mode: DirectConnectionMode,
@@ -67,7 +82,7 @@ export function switchMode(
 }
 
 export function canSwitchToForm(input: DirectConnectionInput): boolean {
-  return input.mode === "form" || !isPairingLink(input.uri);
+  return input.mode === "form" || !isUriOnlyConnection(input.uri);
 }
 
 /**
@@ -101,7 +116,7 @@ export function pasteDirectConnection(
   text: string,
 ): DirectConnectionInput | null {
   if (input.mode !== "form") return null;
-  if (isPairingLink(text)) return { mode: "uri", uri: text.trim(), prompt: null };
+  if (isUriOnlyConnection(text)) return { mode: "uri", uri: text.trim(), prompt: null };
   const parsed = parseDirectConnectionPaste(text);
   if (!parsed) return null;
   return {
@@ -213,7 +228,7 @@ function resolveTcpUri(uri: string, passwordOverride?: string): ResolvedDirectCo
 }
 
 function hasAddressDelimiter(text: string): boolean {
-  return isPairingLink(text) || /[:[\]/]/.test(text);
+  return isUriOnlyConnection(text) || /[:[\]/]/.test(text);
 }
 
 function matchesSelectionEdit(previous: string, next: string, selection: TextSelection): boolean {
@@ -260,7 +275,7 @@ function isWholeFieldPasteChange(
   const inserted = next.slice(prefix, next.length - suffix);
   if (inserted.length < 2) return false;
   if (prefix > 0 && suffix > 0) return false;
-  return isPairingLink(next) || /[:[\]/]/.test(inserted);
+  return isUriOnlyConnection(next) || /[:[\]/]/.test(inserted);
 }
 
 // Built as text, not through the strict serializer, so an invalid port carries over and Connect

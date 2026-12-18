@@ -30,6 +30,7 @@ import { checkoutStatusQueryKey } from "@/git/query-keys";
 import { upsertDesktopDaemonConnection } from "./daemon-start-service";
 import {
   buildRoutedProbeClientConfig,
+  buildRuntimeClientConfig,
   HostRuntimeController,
   HostRuntimeStore,
   readInitialDaemonConnectionHint,
@@ -7958,5 +7959,196 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     store.dispose();
     store.syncHosts([]);
     useSessionStore.getState().clearSession("srv_invited");
+  });
+
+  it("redeems invited deep links via openProject before reporting connected and propagates rejections", async () => {
+    const storage = createMemoryHostRuntimeStorage();
+    const capturedProbes: Array<{ serverId: string; invite: string | undefined }> = [];
+    let nextProbeError: Error | null = null;
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host, invite }) => {
+          capturedProbes.push({ serverId: host.serverId, invite });
+          if (nextProbeError) throw nextProbeError;
+          return {
+            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            serverId: host.serverId,
+            hostname: "invited-deep-host",
+          };
+        },
+        getClientId: async () => "cid_open_project_invite",
+      },
+    });
+    answerHostConfirmations(store, true);
+
+    const invitedOfferUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_deep_invite" }),
+      invite: "inv_deep_offer_123",
+    });
+    await expect(store.importConnectionLink(invitedOfferUrl, "openProject")).resolves.toEqual({
+      status: "connected",
+      serverId: "srv_deep_invite",
+    });
+    expect(capturedProbes).toContainEqual({
+      serverId: "srv_deep_invite",
+      invite: "inv_deep_offer_123",
+    });
+
+    const invitedConnectUrl =
+      "https://app.paseo.sh/#connect=" +
+      encodeURIComponent(
+        "relay://relay.paseo.sh:443/srv_deep_connect?key=pk_connect&ssl=true&invite=inv_deep_connect_456",
+      );
+    await expect(store.importConnectionLink(invitedConnectUrl, "openProject")).resolves.toEqual({
+      status: "connected",
+      serverId: "srv_deep_connect",
+    });
+    expect(capturedProbes).toContainEqual({
+      serverId: "srv_deep_connect",
+      invite: "inv_deep_connect_456",
+    });
+
+    nextProbeError = new DaemonHelloRejectedError({
+      reason: "invalid_invite",
+      accepts: ["invite"],
+      message: "Invalid invite",
+    });
+    const rejectedUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_deep_rejected" }),
+      invite: "inv_bad_999",
+    });
+    await expect(store.importConnectionLink(rejectedUrl, "openProject")).rejects.toThrow(
+      "Invalid invite",
+    );
+    expect(store.getHosts().some((host) => host.serverId === "srv_deep_rejected")).toBe(false);
+
+    store.dispose();
+    store.syncHosts([]);
+  });
+
+  it("omits deviceKeyStore from runtime clients for owner local IPC socket and pipe", async () => {
+    const { createMemoryDeviceKeyStore } = await import("@getpaseo/client");
+    const keyStore = createMemoryDeviceKeyStore();
+    const getDeviceKeyStore = vi.fn(() => keyStore);
+    const throwingKeyStore = vi.fn(() => {
+      throw new Error("AsyncStorage unavailable");
+    });
+    const host = makeHost({ serverId: "srv_owner_ipc", label: "Owner" });
+    const socketConfig = buildRuntimeClientConfig({
+      host,
+      connection: { id: "socket:/tmp/owner.sock", type: "directSocket", path: "/tmp/owner.sock" },
+      clientId: "cid_owner_ipc",
+      runtimeGeneration: 1,
+      getDeviceKeyStore: throwingKeyStore,
+    });
+    const pipeConfig = buildRuntimeClientConfig({
+      host,
+      connection: {
+        id: "pipe:\\\\.\\pipe\\paseo-owner-123",
+        type: "directPipe",
+        path: "\\\\.\\pipe\\paseo-owner-123",
+      },
+      clientId: "cid_owner_ipc",
+      runtimeGeneration: 1,
+      getDeviceKeyStore: throwingKeyStore,
+    });
+    const tcpConfig = buildRuntimeClientConfig({
+      host,
+      connection: { id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" },
+      clientId: "cid_owner_ipc",
+      runtimeGeneration: 1,
+      getDeviceKeyStore,
+    });
+
+    expect(socketConfig.deviceKeyStore).toBeUndefined();
+    expect(pipeConfig.deviceKeyStore).toBeUndefined();
+    expect(throwingKeyStore).not.toHaveBeenCalled();
+    expect(tcpConfig.deviceKeyStore).toBe(keyStore);
+    expect(getDeviceKeyStore).toHaveBeenCalledTimes(1);
+  });
+
+  it("omits stale saved password during invite pairing and clears it after enrollment succeeds", async () => {
+    const savedRelay: HostConnection = {
+      id: "relay:relay.paseo.sh:443",
+      type: "relay",
+      relayEndpoint: "relay.paseo.sh:443",
+      useTls: false,
+      daemonPublicKeyB64: "pk_test_offer",
+    };
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([
+        makeHost({
+          serverId: "srv_offer",
+          label: "Saved Host",
+          password: "stale-saved-password",
+          connections: [savedRelay],
+          preferredConnectionId: savedRelay.id,
+        }),
+      ]),
+      "@paseo:e2e": "1",
+    });
+    const probeAttempts: Array<{ password: string | undefined; invite: string | undefined }> = [];
+    const reconnectPasswords: Array<string | undefined> = [];
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: ({ host }) => {
+          reconnectPasswords.push(host.password);
+          return makeConnectedProbeClient(0) as unknown as DaemonClient;
+        },
+        connectToDaemon: async ({ host, invite }) => {
+          probeAttempts.push({ password: host.password, invite });
+          if (host.password === "stale-saved-password" && !invite) {
+            throw new DaemonHelloRejectedError({
+              reason: "incorrect_password",
+              accepts: ["invite"],
+              message: "Incorrect password",
+            });
+          }
+          return {
+            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            serverId: host.serverId || "srv_offer",
+            hostname: "Saved Host",
+          };
+        },
+        getClientId: async () => "cid_stale_pw_invite",
+      },
+    });
+
+    store.boot();
+    await onceHostSnapshotMatches(
+      store,
+      "srv_offer",
+      (snapshot) => snapshot?.helloRejection?.reason === "incorrect_password",
+    );
+
+    const invitedUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_offer", daemonPublicKeyB64: "pk_test_offer" }),
+      invite: "inv_fresh_owner_device",
+    });
+    await expect(store.beginLinkPairing().submit(invitedUrl)).resolves.toMatchObject({
+      status: "connected",
+      serverId: "srv_offer",
+    });
+
+    expect(probeAttempts).toContainEqual({
+      password: undefined,
+      invite: "inv_fresh_owner_device",
+    });
+    expect(probeAttempts).not.toContainEqual({
+      password: "stale-saved-password",
+      invite: "inv_fresh_owner_device",
+    });
+
+    await waitForHostOnline(store, "srv_offer");
+    expect(store.getHosts()[0]?.password).toBeUndefined();
+    const persisted = JSON.parse((await storage.getItem("@paseo:daemon-registry")) ?? "[]");
+    expect(persisted[0]?.password).toBeUndefined();
+    expect(reconnectPasswords.at(-1)).toBeUndefined();
+
+    store.dispose();
+    store.syncHosts([]);
   });
 });

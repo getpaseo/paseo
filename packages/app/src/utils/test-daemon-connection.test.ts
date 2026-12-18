@@ -464,4 +464,32 @@ describe("test-daemon-connection connectToDaemon", () => {
     expect(config.serverId).toBe("srv_probe_test");
     expect(config.invite).toBe("inv_one_time_123");
   });
+
+  it("omits deviceKeyStore for owner local IPC socket and pipe probe configs", async () => {
+    const { buildClientConfig } = await import("./test-daemon-connection");
+    const getDeviceKeyStore = vi.fn(() => {
+      throw new Error("AsyncStorage unavailable");
+    });
+
+    const socketConfig = await buildClientConfig(
+      { id: "socket:/tmp/owner.sock", type: "directSocket", path: "/tmp/owner.sock" },
+      "srv_owner",
+      {},
+      { ...probe.deps, getDeviceKeyStore },
+    );
+    const pipeConfig = await buildClientConfig(
+      {
+        id: "pipe:\\\\.\\pipe\\paseo-owner-123",
+        type: "directPipe",
+        path: "\\\\.\\pipe\\paseo-owner-123",
+      },
+      "srv_owner",
+      {},
+      { ...probe.deps, getDeviceKeyStore },
+    );
+
+    expect(socketConfig.deviceKeyStore).toBeUndefined();
+    expect(pipeConfig.deviceKeyStore).toBeUndefined();
+    expect(getDeviceKeyStore).not.toHaveBeenCalled();
+  });
 });

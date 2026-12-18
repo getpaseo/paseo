@@ -29,6 +29,7 @@ import {
   normalizeHelloRejection,
   type DaemonClientConfig,
   type DaemonHelloRejection,
+  type DeviceKeyStore,
   type ConnectionState,
   type FetchAgentsEntry,
   type FetchAgentsOptions,
@@ -655,6 +656,123 @@ export async function buildRoutedProbeClientConfig(params: {
   };
 }
 
+function buildRuntimeClientTransportConfig(input: {
+  host: HostProfile;
+  connection: HostConnection;
+  clientId: string;
+  base: Omit<DaemonClientConfig, "url">;
+  getConnectedOrigin: (serverId: string) => DaemonClient;
+}): DaemonClientConfig {
+  const { host, connection, clientId, base, getConnectedOrigin } = input;
+  const desktopTransportFactory = createDesktopDaemonTransportFactory();
+  const webSocketConfig = { webSocketFactory: createAppWebSocketFactory() };
+
+  if (connection.type === "routed") {
+    return {
+      ...base,
+      url: "ws://routed-host/ws",
+      transportFactory: createRoutedTransportFactory(
+        () => getConnectedOrigin(connection.originServerId),
+        host.serverId,
+        clientId,
+      ),
+    };
+  }
+  if (connection.type === "directSocket" || connection.type === "directPipe") {
+    return {
+      ...base,
+      ...(desktopTransportFactory ? { transportFactory: desktopTransportFactory } : {}),
+      url: buildDesktopDaemonTransportUrl({
+        transportType: connection.type === "directSocket" ? "socket" : "pipe",
+        transportPath: connection.path,
+        ...(host.serverId ? { serverId: host.serverId } : {}),
+      }),
+    };
+  }
+  if (connection.type === "remoteSsh") {
+    if (!desktopTransportFactory) {
+      throw new Error("Remote SSH is only available in the desktop app.");
+    }
+    return {
+      ...base,
+      transportFactory: desktopTransportFactory,
+      url: buildDesktopDaemonTransportUrl({
+        transportType: "ssh",
+        host: connection.host,
+        ...(connection.sshPort !== undefined ? { sshPort: connection.sshPort } : {}),
+        ...(connection.daemonPort !== undefined ? { daemonPort: connection.daemonPort } : {}),
+      }),
+    };
+  }
+  if (connection.type === "directTcp") {
+    return {
+      ...base,
+      ...webSocketConfig,
+      url: buildDaemonWebSocketUrl(connection.endpoint, {
+        useTls: connection.useTls ?? false,
+      }),
+    };
+  }
+  return {
+    ...base,
+    ...webSocketConfig,
+    url: buildRelayWebSocketUrl({
+      endpoint: connection.relayEndpoint,
+      useTls: connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
+      serverId: host.serverId,
+      ...(connection.routeId ? { routeId: connection.routeId } : {}),
+    }),
+    e2ee: {
+      enabled: true,
+      daemonPublicKeyB64: connection.daemonPublicKeyB64,
+      ...(connection.minimumSecurityMode ? { minimumMode: connection.minimumSecurityMode } : {}),
+    },
+  };
+}
+
+export function buildRuntimeClientConfig(input: {
+  host: HostProfile;
+  connection: HostConnection;
+  clientId: string;
+  runtimeGeneration: number;
+  capabilities?: DaemonClientConfig["capabilities"];
+  getConnectedOrigin?: (serverId: string) => DaemonClient;
+  getDeviceKeyStore?: () => DeviceKeyStore;
+}): DaemonClientConfig {
+  const { host, connection, clientId, runtimeGeneration } = input;
+  const appIdentity = resolveAppClientIdentity();
+  const base = {
+    suppressSendErrors: true,
+    clientId,
+    clientType: appIdentity.clientType,
+    clientInfo: appIdentity.clientInfo,
+    appVersion: resolveAppVersion() ?? undefined,
+    runtimeGeneration,
+    ...(input.capabilities ? { capabilities: input.capabilities } : {}),
+    frameCodecs: createAppFrameCodecs(),
+    trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
+    logger: createHostLogger(() => host.serverId),
+    providerSnapshots: "wire",
+    createPluginClientBundleStore: createHostPluginClientBundleStore,
+    ...(isLocalIpcConnection(connection)
+      ? {}
+      : { deviceKeyStore: (input.getDeviceKeyStore ?? getAppDeviceKeyStore)() }),
+    ...(host.serverId && !isPlaceholderServerId(host.serverId) ? { serverId: host.serverId } : {}),
+    ...(host.password ? { password: host.password } : {}),
+  } satisfies Omit<DaemonClientConfig, "url">;
+  return buildRuntimeClientTransportConfig({
+    host,
+    connection,
+    clientId,
+    base,
+    getConnectedOrigin:
+      input.getConnectedOrigin ??
+      ((serverId) => {
+        throw new Error(`Origin host ${serverId} is unavailable`);
+      }),
+  });
+}
+
 function createDefaultDeps(
   resolveOrigin: (serverId: string) => DaemonClient | null = () => null,
 ): HostRuntimeControllerDeps {
@@ -677,93 +795,17 @@ function createDefaultDeps(
   };
 
   return {
-    createClient: ({ host, connection, clientId, runtimeGeneration }) => {
-      const desktopTransportFactory = createDesktopDaemonTransportFactory();
-      const webSocketConfig = { webSocketFactory: createAppWebSocketFactory() };
-      const appIdentity = resolveAppClientIdentity();
-      const base = {
-        suppressSendErrors: true,
-        clientId,
-        clientType: appIdentity.clientType,
-        clientInfo: appIdentity.clientInfo,
-        appVersion: resolveAppVersion() ?? undefined,
-        runtimeGeneration,
-        capabilities: appCapabilities,
-        frameCodecs: createAppFrameCodecs(),
-        trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
-        logger: createHostLogger(() => host.serverId),
-        providerSnapshots: "wire",
-        createPluginClientBundleStore: createHostPluginClientBundleStore,
-        deviceKeyStore: getAppDeviceKeyStore(),
-        ...(host.serverId && !isPlaceholderServerId(host.serverId)
-          ? { serverId: host.serverId }
-          : {}),
-        ...(host.password ? { password: host.password } : {}),
-      } satisfies Omit<DaemonClientConfig, "url">;
-      if (connection.type === "routed") {
-        return new DaemonClient({
-          ...base,
-          url: "ws://routed-host/ws",
-          transportFactory: createRoutedTransportFactory(
-            () => getConnectedOrigin(connection.originServerId),
-            host.serverId,
-            clientId,
-          ),
-        });
-      }
-      if (connection.type === "directSocket" || connection.type === "directPipe") {
-        return new DaemonClient({
-          ...base,
-          ...(desktopTransportFactory ? { transportFactory: desktopTransportFactory } : {}),
-          url: buildDesktopDaemonTransportUrl({
-            transportType: connection.type === "directSocket" ? "socket" : "pipe",
-            transportPath: connection.path,
-            ...(host.serverId ? { serverId: host.serverId } : {}),
-          }),
-        });
-      }
-      if (connection.type === "remoteSsh") {
-        if (!desktopTransportFactory) {
-          throw new Error("Remote SSH is only available in the desktop app.");
-        }
-        return new DaemonClient({
-          ...base,
-          transportFactory: desktopTransportFactory,
-          url: buildDesktopDaemonTransportUrl({
-            transportType: "ssh",
-            host: connection.host,
-            ...(connection.sshPort !== undefined ? { sshPort: connection.sshPort } : {}),
-            ...(connection.daemonPort !== undefined ? { daemonPort: connection.daemonPort } : {}),
-          }),
-        });
-      }
-      if (connection.type === "directTcp") {
-        return new DaemonClient({
-          ...base,
-          ...webSocketConfig,
-          url: buildDaemonWebSocketUrl(connection.endpoint, {
-            useTls: connection.useTls ?? false,
-          }),
-        });
-      }
-      return new DaemonClient({
-        ...base,
-        ...webSocketConfig,
-        url: buildRelayWebSocketUrl({
-          endpoint: connection.relayEndpoint,
-          useTls: connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
-          serverId: host.serverId,
-          ...(connection.routeId ? { routeId: connection.routeId } : {}),
+    createClient: ({ host, connection, clientId, runtimeGeneration }) =>
+      new DaemonClient(
+        buildRuntimeClientConfig({
+          host,
+          connection,
+          clientId,
+          runtimeGeneration,
+          capabilities: appCapabilities,
+          getConnectedOrigin,
         }),
-        e2ee: {
-          enabled: true,
-          daemonPublicKeyB64: connection.daemonPublicKeyB64,
-          ...(connection.minimumSecurityMode
-            ? { minimumMode: connection.minimumSecurityMode }
-            : {}),
-        },
-      });
-    },
+      ),
     connectToDaemon: async ({ host, connection, timeoutMs, invite }) => {
       if (connection.type === "routed") {
         const client = new DaemonClient(
@@ -2558,6 +2600,7 @@ export class HostRuntimeStore {
       serverId,
       label: input.label ?? hostname ?? undefined,
       password: input.password,
+      clearPassword: Boolean(input.invite && !input.password),
       connection: input.connection,
       existingClient: client,
     });
@@ -2649,6 +2692,10 @@ export class HostRuntimeStore {
     if (target === "openProject") {
       const { offer, password } = parseOfferConnectionUrl(url);
       if (!(await this.confirmLink(offer))) return { status: "cancelled" };
+      if (offer.invite) {
+        const result = await this.probeAndUpsertOffer(offer, password);
+        return { status: "connected", serverId: result.serverId };
+      }
       const profile = await this.upsertConnectionFromOffer(offer, undefined, password);
       return { status: "connected", serverId: profile.serverId };
     }
@@ -2668,6 +2715,7 @@ export class HostRuntimeStore {
     offer: ConnectionOffer,
     label?: string,
     password?: string,
+    options?: { clearPassword?: boolean },
   ): Promise<HostProfile> {
     const connection = relayConnectionFromOffer(offer);
     if (!connection.daemonPublicKeyB64) {
@@ -2676,6 +2724,7 @@ export class HostRuntimeStore {
     const profile = await this.upsertHostConnection({
       serverId: offer.serverId,
       label,
+      clearPassword: options?.clearPassword,
       connection,
     });
     if (password) {
@@ -2706,7 +2755,11 @@ export class HostRuntimeStore {
       pinnedProtected && baseConnection.minimumSecurityMode !== "protected"
         ? { ...baseConnection, minimumSecurityMode: "protected" as const }
         : baseConnection;
-    const probePassword = password ?? (hasMatchingRelayKey ? savedHost?.password : undefined);
+    // Never send a stale saved password when redeeming an invite, and clear it once enrolled so
+    // subsequent reconnects authenticate cleanly via the enrolled device key.
+    const probePassword = offer.invite
+      ? password
+      : (password ?? (hasMatchingRelayKey ? savedHost?.password : undefined));
     const probeHost: HostProfile = {
       serverId: offer.serverId,
       ...(probePassword ? { password: probePassword } : {}),
@@ -2724,7 +2777,9 @@ export class HostRuntimeStore {
       ...(offer.invite ? { invite: offer.invite } : {}),
     });
     await client.close().catch(() => undefined);
-    const profile = await this.upsertConnectionFromOffer(offer, hostname ?? undefined, password);
+    const profile = await this.upsertConnectionFromOffer(offer, hostname ?? undefined, password, {
+      clearPassword: Boolean(offer.invite && !password),
+    });
     return { profile, serverId: offer.serverId, hostname };
   }
 
@@ -2912,6 +2967,7 @@ export class HostRuntimeStore {
     serverId: string;
     label?: string;
     password?: string;
+    clearPassword?: boolean;
     connection: HostConnection;
     preferConnection?: boolean;
     existingClient?: DaemonClient;
@@ -2924,6 +2980,7 @@ export class HostRuntimeStore {
       connection: input.connection,
       preferConnection: input.preferConnection,
       password: input.password,
+      clearPassword: input.clearPassword,
       now,
     });
     if (identityReplaced) {
