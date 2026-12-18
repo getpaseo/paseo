@@ -21,6 +21,7 @@ interface PlanCardProps {
   outcome?: PlanOutcome;
   footer?: ReactNode;
   disableOuterSpacing?: boolean;
+  embedded?: boolean;
   testID?: string;
   occurrenceKey?: string;
   itemTimestampMs?: number;
@@ -41,6 +42,7 @@ function PlanCardContent({
   outcome,
   footer,
   disableOuterSpacing = false,
+  embedded = false,
   testID,
   occurrenceKey,
   itemTimestampMs,
@@ -75,8 +77,11 @@ function PlanCardContent({
   const hold = useDisclosureHold();
   const toggleExpanded = useCallback(() => hold(() => setExpanded((value) => !value)), [hold]);
   const containerStyle = useMemo(
-    () => [styles.container, disableOuterSpacing && styles.containerCompact],
-    [disableOuterSpacing],
+    () =>
+      embedded
+        ? styles.containerEmbedded
+        : [styles.container, disableOuterSpacing && styles.containerCompact],
+    [disableOuterSpacing, embedded],
   );
   const chevronStyle = useMemo(
     () => [styles.chevron, expanded && styles.chevronExpanded],
@@ -123,6 +128,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   containerCompact: {
     marginVertical: 0,
+  },
+  containerEmbedded: {
+    paddingTop: theme.spacing[2],
+    borderTopWidth: theme.borderWidth[1],
+    borderTopColor: theme.colors.border,
+    gap: theme.spacing[2],
   },
   header: {
     flexDirection: "row",

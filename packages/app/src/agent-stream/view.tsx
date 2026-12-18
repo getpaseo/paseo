@@ -1840,7 +1840,7 @@ function PermissionRequestCard({
             title={t("agentStream.permission.proposedPlan")}
             text={planMarkdown}
             testID="permission-plan-card"
-            disableOuterSpacing
+            embedded
           />
         ) : null}
 

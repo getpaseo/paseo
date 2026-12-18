@@ -21,6 +21,7 @@ import {
   type ToolCallItem,
   type UserMessageItem,
 } from "@/types/stream";
+import type { PendingPermission } from "@/types/shared";
 import {
   dispatchComposerAgentMessage,
   type ComposerSendClient,
@@ -1281,5 +1282,109 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
     } finally {
       useSessionStore.getState().clearSession("host-a");
     }
+  });
+});
+
+describe("PermissionRequestCard embedded plan card", () => {
+  it("embeds PlanCard without nested card borders inside a non-plan permission request", async () => {
+    const agentId = "agent-embedded-plan-permission";
+    const permission: PendingPermission = {
+      key: "perm-tool-with-plan",
+      agentId,
+      request: {
+        id: "perm-tool-with-plan",
+        provider: "claude",
+        name: "deploy_release",
+        kind: "tool",
+        title: "Approve release deployment",
+        description: "Review the rollout plan before executing.",
+        input: {
+          plan: "1. Build release bundle\n2. Roll out canary",
+          target: "production",
+        },
+      },
+    };
+
+    mountStream(
+      <AgentStreamView
+        {...baseProps(agentId, [userPrompt("u1", "Deploy release")], [], true)}
+        pendingPermissions={new Map([[permission.key, permission]])}
+      />,
+    );
+
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-testid="permission-plan-card"]')).not.toBeNull();
+    });
+
+    const planNode = container.querySelector('[data-testid="permission-plan-card"]') as HTMLElement;
+    const outerCard = planNode.parentElement as HTMLElement;
+    const outerStyle = getComputedStyle(outerCard);
+    const planStyle = getComputedStyle(planNode);
+
+    expect([
+      outerStyle.borderTopWidth,
+      outerStyle.borderRightWidth,
+      outerStyle.borderBottomWidth,
+      outerStyle.borderLeftWidth,
+    ]).toEqual(["1px", "1px", "1px", "1px"]);
+    expect(parseFloat(outerStyle.borderTopLeftRadius)).toBeGreaterThan(0);
+
+    expect(planStyle.borderTopWidth).toBe("1px");
+    expect([
+      planStyle.borderRightWidth,
+      planStyle.borderBottomWidth,
+      planStyle.borderLeftWidth,
+    ]).toEqual(["0px", "0px", "0px"]);
+    expect(planStyle.borderTopLeftRadius).toBe("0px");
+    expect(planStyle.borderBottomLeftRadius).toBe("0px");
+    expect(planStyle.paddingLeft).toBe("0px");
+    expect(planStyle.paddingRight).toBe("0px");
+
+    const toggle = planNode.querySelector('[role="button"]') as HTMLElement;
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await page.elementLocator(toggle).click();
+    await vi.waitFor(() => {
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    });
+  });
+
+  it("keeps the standalone card frame on a kind=plan permission request", async () => {
+    const agentId = "agent-standalone-plan-permission";
+    const permission: PendingPermission = {
+      key: "perm-plan-only",
+      agentId,
+      request: {
+        id: "perm-plan-only",
+        provider: "claude",
+        name: "ExitPlanMode",
+        kind: "plan",
+        description: "Confirm implementation steps.",
+        metadata: {
+          planText: "1. Tighten timeout\n2. Add tests",
+        },
+      },
+    };
+
+    mountStream(
+      <AgentStreamView
+        {...baseProps(agentId, [userPrompt("u1", "Write a plan")], [], true)}
+        pendingPermissions={new Map([[permission.key, permission]])}
+      />,
+    );
+
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-testid="permission-plan-card"]')).not.toBeNull();
+    });
+
+    const planNode = container.querySelector('[data-testid="permission-plan-card"]') as HTMLElement;
+    const planStyle = getComputedStyle(planNode);
+    expect([
+      planStyle.borderTopWidth,
+      planStyle.borderRightWidth,
+      planStyle.borderBottomWidth,
+      planStyle.borderLeftWidth,
+    ]).toEqual(["1px", "1px", "1px", "1px"]);
+    expect(parseFloat(planStyle.borderTopLeftRadius)).toBeGreaterThan(0);
+    expect(parseFloat(planStyle.paddingLeft)).toBeGreaterThan(0);
   });
 });
