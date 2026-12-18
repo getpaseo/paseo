@@ -16,7 +16,7 @@ import {
 } from "@/panels/tab-labels";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
-import { resolvePluginWorkspacePanel } from "@/plugins/workspace-panels/resolution";
+import { resolvePluginPanelPresentation } from "@/plugins/workspace-panels/resolution";
 import { buildTerminalsQueryKey } from "@/screens/workspace/terminals/state";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useSessionStore } from "@/stores/session-store";
@@ -132,15 +132,11 @@ function readPullRequestTitle(serverId: string, workspaceId: string): string {
 }
 
 function readPluginPanelTitle(serverId: string, target: PluginWorkspaceTabTarget): string {
-  if (pluginExecutionApprovals.getEffectiveDecision(serverId, target.pluginId) === "declined") {
-    return i18n.t("settings.plugins.clientExecution.blockedTitle");
-  }
   const plugin =
     pluginRegistry
       .getSnapshot()
       .find((candidate) => candidate.serverId === serverId && candidate.id === target.pluginId) ??
     null;
-  const panel = resolvePluginWorkspacePanel(plugin, target);
-  if (!plugin || !panel) return "Plugin unavailable";
-  return plugin.i18n.resolve(panel.title, plugin.locale);
+  const decision = pluginExecutionApprovals.getEffectiveDecision(serverId, target.pluginId);
+  return resolvePluginPanelPresentation(plugin, target, decision, i18n.t).label;
 }

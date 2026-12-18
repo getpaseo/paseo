@@ -37,6 +37,7 @@ import type { EvaluatedPluginWorkspacePanelContribution } from "../types";
 import {
   parseRegisteredPluginPanelParams,
   resolvePluginWorkspacePanel,
+  resolvePluginPanelPresentation,
   type ParsedPluginPanelParams,
 } from "./resolution";
 import { resolvePluginPlatform } from "../platform";
@@ -261,35 +262,13 @@ function usePluginPanelDescriptor(
   const { t } = useTranslation();
   const plugin = useInstalledPlugin(context.serverId, target.pluginId);
   const decision = usePluginExecutionDecision(context.serverId, target.pluginId);
-  if (decision === "declined") {
-    return {
-      label: t("settings.plugins.clientExecution.blockedTitle"),
-      subtitle: target.pluginId,
-      tooltip: t("settings.plugins.clientExecution.surfaceBlocked"),
-      titleState: "ready",
-      icon: CircleAlert,
-      statusBucket: null,
-    };
-  }
-  const panel = plugin?.workspacePanels.find(
-    (contribution) => contribution.id === target.panelId && contribution.context === target.context,
-  );
-  if (!panel) {
-    return {
-      label: "Plugin unavailable",
-      subtitle: target.pluginId,
-      tooltip: "This plugin panel is unavailable",
-      titleState: "ready",
-      icon: CircleAlert,
-      statusBucket: null,
-    };
-  }
+  const { label, tooltip, panel } = resolvePluginPanelPresentation(plugin, target, decision, t);
   return {
-    label: plugin!.i18n.resolve(panel.title, plugin!.locale),
+    label,
     subtitle: target.pluginId,
-    tooltip: plugin!.i18n.resolve(panel.title, plugin!.locale),
+    tooltip,
     titleState: "ready",
-    icon: pluginIconComponent(panel.icon),
+    icon: panel ? pluginIconComponent(panel.icon) : CircleAlert,
     statusBucket: null,
   };
 }

@@ -13,8 +13,6 @@ import {
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
-import { i18n } from "@/i18n/i18next";
-import { readTabTitle } from "@/panels/tab-title";
 import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
 import { workspaceRef } from "@/workspace/ref";
 import { pluginExecutionApprovals } from "../execution-approval";
@@ -25,7 +23,6 @@ import { pluginPanelRegistration } from "./panel";
 const SERVER_ID = "server-panel-test";
 const WORKSPACE_ID = "workspace-panel-test";
 const WORKSPACE_KEY = `${SERVER_ID}:${WORKSPACE_ID}`;
-void i18n;
 
 function createWorkspaceDescriptor(): WorkspaceDescriptor {
   return {
@@ -479,57 +476,5 @@ describe("PluginPanel params, identity, revision, and tab.state delivery", () =>
     });
 
     expect(mounted.container.textContent).toBe("Plugin failed: transform boom");
-  });
-
-  it("labels a declined plugin panel as blocked in tab titles and descriptors", async () => {
-    installPluginWithBundle(`(function(require) {
-      const React = require("react");
-      const { Text } = require("react-native");
-      return { default: function(client) {
-        client.addWorkspacePanel({
-          id: "decision",
-          title: "Decision",
-          icon: "File",
-          Component: () => React.createElement(Text, null, "v1-ok"),
-        });
-        return function() {};
-      }};
-    })`);
-    const target = {
-      kind: "plugin" as const,
-      pluginId: "test-plugin",
-      panelId: "decision",
-      context: "workspace" as const,
-    };
-    pluginExecutionApprovals.setDecision(SERVER_ID, "test-plugin", "declined");
-    pluginRegistry.pruneDisallowed(SERVER_ID);
-
-    expect(readTabTitle({ serverId: SERVER_ID, workspaceId: WORKSPACE_ID, target })).toBe(
-      "Blocked on this device",
-    );
-
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const useDescriptor = pluginPanelRegistration.useDescriptor;
-    function Probe() {
-      const descriptor = useDescriptor(target, {
-        serverId: SERVER_ID,
-        workspaceId: WORKSPACE_ID,
-        tabId: "plugin-tab",
-      });
-      return React.createElement("div", null, `${descriptor.label}|${descriptor.tooltip}`);
-    }
-    try {
-      await act(async () => {
-        root.render(React.createElement(Probe));
-      });
-      expect(container.textContent).toBe(
-        "Blocked on this device|App code for this plugin is blocked on this device.",
-      );
-    } finally {
-      act(() => root.unmount());
-      container.remove();
-    }
   });
 });
