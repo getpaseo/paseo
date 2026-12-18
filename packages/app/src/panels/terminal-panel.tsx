@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { useRetainedPanelActive } from "@/components/retained-panel";
+import { useCallback, useLayoutEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import Terminal from "lucide-react-native/icons/terminal";
@@ -85,6 +86,7 @@ function TerminalPanel() {
   const { workspace, target, openFileInWorkspace } = usePaneContext();
   const { serverId, workspaceId } = workspace;
   const { isWorkspaceFocused, isPaneFocused } = usePaneFocus();
+  const active = useRetainedPanelActive() && isWorkspaceFocused;
   const workspaceFields = useWorkspaceFields(serverId, workspaceId, (w) => ({
     workspaceDirectory: w.workspaceDirectory,
   }));
@@ -106,6 +108,8 @@ function TerminalPanel() {
   const pathOpener = useMemo(
     () =>
       createInlinePathOpener({
+        preserveResolvedFilePath: true,
+        pendingOpens: "all",
         workspaceRoot: workspaceDirectory ?? "",
         client,
         openFile: (location, disposition) => openFileInWorkspace({ location, disposition }),
@@ -114,14 +118,14 @@ function TerminalPanel() {
       }),
     [client, openDirectory, openFileInWorkspace, openOutsideDirectory, workspaceDirectory],
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => pathOpener.cancel();
-  }, [pathOpener, isWorkspaceFocused]);
+  }, [pathOpener, active]);
   const handleOpenPath = useCallback(
     (linkTarget: TerminalLocalFileLinkTarget, disposition: OpenFileDisposition) => {
-      if (isWorkspaceFocused) void pathOpener.open(linkTarget, disposition);
+      if (active) void pathOpener.open(linkTarget, disposition);
     },
-    [isWorkspaceFocused, pathOpener],
+    [active, pathOpener],
   );
   const handleOpenFileExplorer = useCallback(() => {
     if (!workspaceDirectory) {
