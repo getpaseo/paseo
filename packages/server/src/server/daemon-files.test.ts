@@ -1,8 +1,11 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { daemonLogPath, readDaemonConfigSummary } from "./daemon-files.js";
+import { daemonLogPath, readDaemonConfigSummary, readDaemonInstance } from "./daemon-files.js";
+import { currentBootId } from "./pid-lock.js";
+import { publishWorkerOwnerEndpoint } from "./worker-owner-endpoint.js";
 
 const tempHomes: string[] = [];
 
@@ -96,5 +99,102 @@ describe("daemon-files config readers", () => {
 
     await expect(readDaemonConfigSummary(home)).rejects.toThrow(/Invalid config/);
     await expect(daemonLogPath(home)).resolves.toBe(path.join(home, "daemon.log"));
+  });
+});
+
+// COMPAT(legacySupervisorOwnerEndpoint): added in v0.22.0, remove after 2027-06-15.
+describe("readDaemonInstance under a supervisor that does not publish ownerEndpoint", () => {
+  const ownerEndpoint = "/run/user/1000/paseo/owner-0123456789abcdef.sock";
+
+  function writeSupervisorLock(home: string, fields: Record<string, unknown> = {}) {
+    const bootId = currentBootId();
+    writeFileSync(
+      path.join(home, "paseo.pid"),
+      JSON.stringify({
+        pid: process.pid,
+        startedAt: new Date().toISOString(),
+        hostname: "test",
+        uid: 0,
+        listen: "127.0.0.1:6767",
+        serverId: "srv_a",
+        ...(bootId ? { bootId } : {}),
+        ...fields,
+      }),
+    );
+  }
+
+  function writeWorkerRecord(home: string, fields: Record<string, unknown>) {
+    writeFileSync(
+      path.join(home, "worker-owner-endpoint.json"),
+      JSON.stringify({
+        pid: process.pid,
+        supervisorPid: process.pid,
+        serverId: "srv_a",
+        ownerEndpoint,
+        startedAt: new Date().toISOString(),
+        ...fields,
+      }),
+    );
+  }
+
+  it("uses the owner endpoint the running worker of this supervisor published", async () => {
+    const home = createTempHome();
+    writeSupervisorLock(home);
+    const withdraw = await publishWorkerOwnerEndpoint(home, {
+      ownerEndpoint,
+      serverId: "srv_a",
+      supervisorPid: process.pid,
+    });
+    if (process.platform !== "win32") {
+      expect(statSync(path.join(home, "worker-owner-endpoint.json")).mode & 0o777).toBe(0o600);
+    }
+
+    await expect(readDaemonInstance(home)).resolves.toMatchObject({ ownerEndpoint });
+
+    await withdraw();
+    expect(existsSync(path.join(home, "worker-owner-endpoint.json"))).toBe(false);
+    expect((await readDaemonInstance(home))?.ownerEndpoint).toBeUndefined();
+  });
+
+  it("ignores a record from an exited worker, another server, or another supervisor", async () => {
+    const home = createTempHome();
+    writeSupervisorLock(home);
+    const exitedPid = spawnSync(process.execPath, ["-e", ""]).pid;
+
+    for (const stale of [
+      { pid: exitedPid },
+      { serverId: "srv_b" },
+      { supervisorPid: exitedPid },
+      { startedAt: new Date(0).toISOString(), bootId: "previous-boot" },
+    ]) {
+      writeWorkerRecord(home, stale);
+      expect((await readDaemonInstance(home))?.ownerEndpoint).toBeUndefined();
+    }
+  });
+
+  it("keeps the supervisor's own owner endpoint and ignores the worker record", async () => {
+    const home = createTempHome();
+    writeSupervisorLock(home, { ownerEndpoint: "/run/user/1000/paseo/owner-supervisor.sock" });
+    writeWorkerRecord(home, {});
+
+    await expect(readDaemonInstance(home)).resolves.toMatchObject({
+      ownerEndpoint: "/run/user/1000/paseo/owner-supervisor.sock",
+    });
+  });
+
+  it("leaves a record published by a later worker when an earlier worker withdraws", async () => {
+    const home = createTempHome();
+    writeSupervisorLock(home);
+    const withdrawEarlier = await publishWorkerOwnerEndpoint(home, {
+      ownerEndpoint: "/run/user/1000/paseo/owner-earlier.sock",
+      serverId: "srv_a",
+      supervisorPid: process.pid,
+    });
+    // The parent test runner stands in for the running replacement worker.
+    writeWorkerRecord(home, { pid: process.ppid });
+
+    await withdrawEarlier();
+
+    await expect(readDaemonInstance(home)).resolves.toMatchObject({ ownerEndpoint });
   });
 });
