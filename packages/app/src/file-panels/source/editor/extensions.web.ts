@@ -47,6 +47,10 @@ export function editorBaseExtensions(onSave: () => void) {
 }
 
 export function editorTheme(theme: EditorVisualTheme, highlightEngine: HighlightEngine | null) {
+  let highlightStyle = defaultHighlightStyle;
+  if (highlightEngine) {
+    highlightStyle = highlightEngine.createCodeMirrorHighlightStyle(theme.syntax);
+  }
   return [
     EditorView.theme(
       {
@@ -88,10 +92,6 @@ export function editorTheme(theme: EditorVisualTheme, highlightEngine: Highlight
       },
       { dark: theme.colorScheme === "dark" },
     ),
-    syntaxHighlighting(
-      highlightEngine
-        ? highlightEngine.createCodeMirrorHighlightStyle(theme.syntax)
-        : defaultHighlightStyle,
-    ),
+    syntaxHighlighting(highlightStyle),
   ];
 }

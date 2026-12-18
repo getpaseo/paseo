@@ -26,12 +26,16 @@ export function diffLinePrefix(line: DiffLine): string {
 
 function diffLineCodeStart(line: DiffLine): number {
   const prefix = diffLinePrefix(line);
-  return prefix !== "" && line.content.startsWith(prefix) ? prefix.length : 0;
+  if (prefix !== "" && line.content.startsWith(prefix)) {
+    return prefix.length;
+  }
+  return 0;
 }
 
 function diffLineCode(line: DiffLine): string {
   const start = diffLineCodeStart(line);
-  return start === 0 ? line.content : line.content.slice(start);
+  if (start === 0) return line.content;
+  return line.content.slice(start);
 }
 
 function diffLineCodeLength(line: DiffLine): number {
@@ -42,7 +46,8 @@ type DiffSide = "old" | "new";
 
 function lineContributesToSide(type: DiffLine["type"], side: DiffSide): boolean {
   if (type === "context") return true;
-  return side === "old" ? type === "remove" : type === "add";
+  if (side === "old") return type === "remove";
+  return type === "add";
 }
 
 function sideFitsBudget(diffLines: DiffLine[], side: DiffSide): boolean {
@@ -50,7 +55,10 @@ function sideFitsBudget(diffLines: DiffLine[], side: DiffSide): boolean {
   let count = 0;
   for (const line of diffLines) {
     if (!lineContributesToSide(line.type, side)) continue;
-    length += diffLineCodeLength(line) + (count > 0 ? 1 : 0);
+    if (count > 0) {
+      length += 1;
+    }
+    length += diffLineCodeLength(line);
     count += 1;
     if (length > MAX_HIGHLIGHT_CHARS) return false;
   }
@@ -71,7 +79,8 @@ function resolveDiffHighlightBudget(
   if (!filePath || diffLines.length === 0) return null;
   const old = sideFitsBudget(diffLines, "old");
   const next = sideFitsBudget(diffLines, "new");
-  return old || next ? { old, new: next } : null;
+  if (!old && !next) return null;
+  return { old, new: next };
 }
 
 interface TokenizedDiffSide {
