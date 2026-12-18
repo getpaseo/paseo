@@ -726,6 +726,62 @@ describe("WorkspaceGitServiceImpl", () => {
     }
   });
 
+  test("a fresh unobserved read bypasses the retained workspace snapshot", async () => {
+    let remoteUrl = "https://github.com/acme/original.git";
+    const service = createService({
+      getCheckoutStatus: async (cwd) => createCheckoutStatus(cwd, { remoteUrl }),
+    });
+    try {
+      const subscription = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+      await expect(service.getGitSnapshot(REPO_CWD)).resolves.toMatchObject({
+        git: { remoteUrl },
+      });
+      await waitForObservationToSettle(service, 1);
+      subscription.unsubscribe();
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+
+      remoteUrl = "https://github.com/acme/renamed.git";
+      await expect(
+        service.getGitSnapshot(REPO_CWD, { force: true, reason: "checkout-status-catchup" }),
+      ).resolves.toMatchObject({ git: { remoteUrl } });
+    } finally {
+      await service.dispose();
+    }
+  });
+
+  test("a local status read resolves a cold SSH alias without observing the checkout or running forge CLI lookups", async () => {
+    const remoteUrl = "git@github-work:acme/repo.git";
+    const resolveSshHostname = vi.fn(async () => "github.com");
+    const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+    const getReferenceRepository = vi.fn(async () => null);
+    const service = createService({
+      getCheckoutStatus: async (cwd) => createCheckoutStatus(cwd, { remoteUrl }),
+      resolveSshHostname,
+      getPullRequestStatus,
+      forgeOverrides: { github: { ...createGitHubServiceStub(), getReferenceRepository } },
+    });
+    try {
+      expect(await service.getGitSnapshot(REPO_CWD)).not.toHaveProperty("forgeWeb");
+      expect(resolveSshHostname).not.toHaveBeenCalled();
+
+      const options = { resolveSshForgeWeb: true };
+      await expect(service.getGitSnapshot(REPO_CWD, options)).resolves.toMatchObject({
+        git: { remoteUrl },
+        forgeWeb: { host: "github.com" },
+      });
+      await expect(service.getGitSnapshot(REPO_CWD, options)).resolves.toMatchObject({
+        forgeWeb: { host: "github.com" },
+      });
+      expect(resolveSshHostname).toHaveBeenCalledExactlyOnceWith("github-work");
+      expect(service.getMetrics().workspaceListenerCount).toBe(0);
+      expect(getPullRequestStatus).not.toHaveBeenCalled();
+      expect(getReferenceRepository).not.toHaveBeenCalled();
+    } finally {
+      await service.dispose();
+    }
+  });
+
   test("reconnecting past the 90s release grace stays quiet on unchanged revalidation and emits when Git changed", async () => {
     let branch = "main";
     const getCheckoutStatus = vi.fn(async (cwd: string) =>

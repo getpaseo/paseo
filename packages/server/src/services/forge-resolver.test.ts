@@ -369,7 +369,7 @@ describe("createForgeResolver", () => {
     expect(probeForge).toHaveBeenCalledTimes(1);
   });
 
-  it("lets the synchronous resolveFromRemoteUrl reuse a probed forge", async () => {
+  it("lets local-only resolution reuse a probed forge without starting a probe", async () => {
     const url = "git@git.acme.internal:team/repo.git";
     const probeForge = vi.fn(async () => "gitlab");
     const resolver = createForgeResolver({
@@ -378,8 +378,14 @@ describe("createForgeResolver", () => {
       resolveSshHostname: resolveSshHostnameAsLiteralHost,
     });
     expect(resolver.resolveFromRemoteUrl(url)).toBeNull();
+    await expect(resolver.resolveFromRemoteUrlAsync(url, { probe: false })).resolves.toBeNull();
+    expect(probeForge).not.toHaveBeenCalled();
     await resolver.resolve("/repo");
     expect(resolver.resolveFromRemoteUrl(url)).toMatchObject({
+      forge: "gitlab",
+      host: "git.acme.internal",
+    });
+    await expect(resolver.resolveFromRemoteUrlAsync(url, { probe: false })).resolves.toMatchObject({
       forge: "gitlab",
       host: "git.acme.internal",
     });

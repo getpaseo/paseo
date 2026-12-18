@@ -314,7 +314,10 @@ describe("CheckoutSession", () => {
       });
       expect(demandCalls).toEqual([{ cwd: "/repo", ensureObserved: true }]);
       expect(snapshotCalls).toEqual([
-        { cwd: "/repo", options: { force: true, reason: "checkout-status-catchup" } },
+        {
+          cwd: "/repo",
+          options: { force: true, reason: "checkout-status-catchup", resolveSshForgeWeb: true },
+        },
       ]);
 
       await checkout.handleStatusRequest({
@@ -327,8 +330,11 @@ describe("CheckoutSession", () => {
         { cwd: "/repo", ensureObserved: false },
       ]);
       expect(snapshotCalls).toEqual([
-        { cwd: "/repo", options: { force: true, reason: "checkout-status-catchup" } },
-        { cwd: "/repo", options: undefined },
+        {
+          cwd: "/repo",
+          options: { force: true, reason: "checkout-status-catchup", resolveSshForgeWeb: true },
+        },
+        { cwd: "/repo", options: { resolveSshForgeWeb: true } },
       ]);
     });
   });

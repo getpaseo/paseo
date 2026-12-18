@@ -268,12 +268,12 @@ export class CheckoutSession {
     try {
       const wasLiveObserved = this.host.isWorkspaceObserved(resolvedCwd);
       await this.host.noteWorkspaceDemand(resolvedCwd, { ensureObserved: !wasLiveObserved });
-      const snapshot = wasLiveObserved
-        ? await this.workspaceGitService.getGitSnapshot(resolvedCwd)
-        : await this.workspaceGitService.getGitSnapshot(resolvedCwd, {
-            force: true,
-            reason: "checkout-status-catchup",
-          });
+      const snapshot = await this.workspaceGitService.getGitSnapshot(
+        resolvedCwd,
+        wasLiveObserved
+          ? { resolveSshForgeWeb: true }
+          : { force: true, reason: "checkout-status-catchup", resolveSshForgeWeb: true },
+      );
       this.host.emit({
         type: "checkout_status_response",
         payload: buildCheckoutStatusPayloadFromSnapshot({
