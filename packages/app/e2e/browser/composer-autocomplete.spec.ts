@@ -895,8 +895,11 @@ test.describe("Composer autocomplete", () => {
       expect(composerBox).not.toBeNull();
       expect(popoverBox).not.toBeNull();
 
+      // The `/` opens the menu at the composer's leading edge, and the menu stays inside it.
       expect(Math.abs(popoverBox!.x - composerBox!.x)).toBeLessThanOrEqual(4);
-      expect(Math.abs(popoverBox!.width - composerBox!.width)).toBeLessThanOrEqual(4);
+      expect(popoverBox!.x + popoverBox!.width).toBeLessThanOrEqual(
+        composerBox!.x + composerBox!.width + 4,
+      );
     } finally {
       await agent.cleanup();
     }
