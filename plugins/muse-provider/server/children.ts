@@ -44,15 +44,16 @@ export class Children {
       return;
     if (!this.canProjectChild()) return;
     const id = item.childSessionId;
-    if (!this.children.has(id)) await this.open(id, item);
+    const child = this.children.get(id) ?? (await this.open(id, item));
+    if (!child) return;
     await this.read(id);
-    this.end(id, item);
+    this.end(id, child, item);
   }
   // A child's transcript is a projection: Muse 1.4.7 can refuse to read a subagent's view right
   // after creating it, and that must not fail the parent. A child whose session/read fails still
   // opens, without its title and workspace, so a later item update or refresh() can read it: the
   // item may be the child's last revision, which a replay would not deliver again.
-  private async open(id: string, item: WireItem): Promise<void> {
+  private async open(id: string, item: WireItem): Promise<Child | undefined> {
     let session;
     try {
       ({ session } = await this.host.request(
@@ -74,13 +75,15 @@ export class Children {
       cwd: session?.workspaceRoot ?? this.cwd,
       title: session?.title,
     });
-    this.children.set(id, {
+    const child: Child = {
       timeline: new Timeline(this.host, id, id, this.emit),
       cursor: undefined,
       ended: false,
       reading: undefined,
       retry: undefined,
-    });
+    };
+    this.children.set(id, child);
+    return child;
   }
   // A failed final read must recover even after the parent finishes and stops its silence timer.
   // Each update reads fresh history after any older read, with serialized cursor advancement.
@@ -111,8 +114,7 @@ export class Children {
   }
   // Muse sends no turn events for a child, so the parent's item is the only record that it finished.
   // A subagent_* tool call completes when the spawn is accepted, so only subagent and workflow items count.
-  private end(id: string, item: WireItem): void {
-    const child = this.children.get(id)!;
+  private end(id: string, child: Child, item: WireItem): void {
     const outcome =
       item.kind === "subagent" || item.kind === "workflow" ? subagentOutcome(item) : undefined;
     if (!outcome || child.ended) return;

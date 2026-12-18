@@ -634,8 +634,7 @@ register(${JSON.stringify(guardUrl)});`;
         .poll(() => readFile(requests, "utf8"), { timeout: 5000 })
         .toContain('"method":"session/read"');
 
-      // send() resolves after the runtime has accepted the close and removed
-      // the parent from its session table, while the child read is still pending.
+      // The parent stays registered until session.closed. Release the read while close drains notifications.
       await connection.send({
         type: "session.close",
         requestId: "close-parent",
@@ -653,6 +652,9 @@ register(${JSON.stringify(guardUrl)});`;
         ),
       ).toEqual([]);
       expect(events).toContainEqual({ type: "request.completed", requestId: "close-parent" });
+      expect(events).not.toContainEqual(
+        expect.objectContaining({ type: "session.opened", parentSessionId: "closing" }),
+      );
       await connection.send({ type: "session.prompt", sessionId: "sibling", prompt });
       await expect
         .poll(() => events, { timeout: 5000 })

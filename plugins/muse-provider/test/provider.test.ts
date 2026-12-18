@@ -1,3 +1,6 @@
+import { Children } from "../server/children.js";
+import { MspConnection } from "../server/connection.js";
+import { itemSchema } from "../server/wire.js";
 import { execFile } from "node:child_process";
 import { UsageSourceRegistry } from "../../../packages/server/src/server/plugins/usage-sources/index.js";
 import { Usage as MuseUsage } from "../server/usage.js";
@@ -2277,4 +2280,41 @@ test("native process exit stops child history retry timers", async () => {
   process.kill(host.pid, "SIGKILL");
   await h.wait((e) => e.type === "session.runtime_failed");
   expect(vi.getTimerCount()).toBe(0);
+});
+
+test("canceling a completed workflow during its first child read settles without emitting", async () => {
+  const host = new MspConnection({
+    launch: {
+      command: process.execPath,
+      args: [fileURLToPath(new URL("./fake-muse.mjs", import.meta.url))],
+      env: { MUSE_TEST_SCENARIO: "subagent" },
+    },
+  });
+  try {
+    await host.initialize();
+    let closing = false;
+    const events: ProviderEvent[] = [];
+    const children = new Children(
+      host,
+      "parent",
+      process.cwd(),
+      (event) => events.push(event),
+      () => !closing,
+    );
+    const update = children.update(
+      itemSchema.parse({
+        itemId: "workflow",
+        revision: 1,
+        childSessionId: "fixture-child",
+        kind: "workflow",
+        status: "completed",
+      }),
+    );
+    closing = true;
+    children.stop();
+    await update;
+    expect(events).toEqual([]);
+  } finally {
+    await host.close();
+  }
 });
