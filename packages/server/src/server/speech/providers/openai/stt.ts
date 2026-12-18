@@ -15,10 +15,17 @@ import type {
 
 export type { LogprobToken, TranscriptionResult };
 
+const DEFAULT_STT_MODEL = "gpt-transcribe";
+
 export interface STTConfig {
   apiKey: string;
   baseUrl?: string;
-  model?: "whisper-1" | "gpt-4o-transcribe" | "gpt-4o-mini-transcribe" | (string & {});
+  model?:
+    | "gpt-transcribe"
+    | "whisper-1"
+    | "gpt-4o-transcribe"
+    | "gpt-4o-mini-transcribe"
+    | (string & {});
   confidenceThreshold?: number; // Default: -3.0
 }
 
@@ -46,6 +53,22 @@ function isLogprobTokenArray(value: unknown): value is LogprobToken[] {
   return Array.isArray(value) && value.every((entry) => isLogprobToken(entry));
 }
 
+// gpt-transcribe reports `languages: [{ code }]`; legacy models report a `language` string.
+function readResponseLanguage(response: unknown): string | undefined {
+  if (!isObject(response)) return undefined;
+  if (typeof response.language === "string") return response.language;
+  const first = Array.isArray(response.languages) ? response.languages[0] : undefined;
+  return isObject(first) && typeof first.code === "string" ? first.code : undefined;
+}
+
+// gpt-transcribe takes `languages` instead of `language`; the bundled SDK types lack it.
+function languageFieldFor(model: string, language: string | undefined) {
+  if (!language) return {};
+  return model === "gpt-transcribe"
+    ? ({ languages: [language] } as { languages: string[] })
+    : { language };
+}
+
 export class OpenAISTT implements SpeechToTextProvider {
   private readonly openaiClient: OpenAI;
   private readonly config: STTConfig;
@@ -59,7 +82,7 @@ export class OpenAISTT implements SpeechToTextProvider {
       apiKey: sttConfig.apiKey,
       ...(sttConfig.baseUrl ? { baseURL: sttConfig.baseUrl } : {}),
     });
-    this.logger.info({ model: sttConfig.model || "whisper-1" }, "STT (OpenAI Whisper) initialized");
+    this.logger.info({ model: sttConfig.model || DEFAULT_STT_MODEL }, "STT (OpenAI) initialized");
   }
 
   public createSession(params: {
@@ -198,14 +221,17 @@ export class OpenAISTT implements SpeechToTextProvider {
 
       logger.debug({ tempFilePath, bytes: audioBuffer.length }, "Transcribing audio file");
 
-      const modelToUse = this.config.model ?? "whisper-1";
+      const modelToUse = this.config.model ?? DEFAULT_STT_MODEL;
       const supportsLogprobs =
-        modelToUse === "gpt-4o-transcribe" || modelToUse === "gpt-4o-mini-transcribe";
+        modelToUse === "gpt-transcribe" ||
+        modelToUse === "gpt-4o-transcribe" ||
+        modelToUse === "gpt-4o-mini-transcribe";
       const includeLogprobs: ["logprobs"] = ["logprobs"];
+      const languageField = languageFieldFor(modelToUse, language);
 
       const response = await this.openaiClient.audio.transcriptions.create({
         file: await import("fs").then((fs) => fs.createReadStream(tempFilePath!)),
-        ...(language ? { language } : {}),
+        ...languageField,
         model: modelToUse,
         ...(prompt ? { prompt } : {}),
         ...(supportsLogprobs ? { include: includeLogprobs } : {}),
@@ -248,10 +274,7 @@ export class OpenAISTT implements SpeechToTextProvider {
         logprobs: logprobs,
         avgLogprob: avgLogprob,
         isLowConfidence: isLowConfidence,
-        language:
-          isObject(response) && typeof response.language === "string"
-            ? response.language
-            : undefined,
+        language: readResponseLanguage(response),
       };
     } catch (error) {
       logger.error({ err: error }, "Transcription error");

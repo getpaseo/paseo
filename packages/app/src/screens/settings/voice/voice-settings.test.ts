@@ -6,6 +6,7 @@ import {
   formatLanguages,
   formatModelSize,
   getLocalModelState,
+  resolveOpenAiModel,
   summarizeSpeechSite,
 } from "./voice-settings";
 
@@ -92,6 +93,15 @@ describe("voice settings", () => {
       value: "my-whisper",
       label: "my-whisper",
     });
+  });
+
+  it("offers gpt-transcribe in the OpenAI speech-to-text model list", () => {
+    const values = buildOpenAiModelOptions("stt", "whisper-1").map((option) => option.value);
+    expect(values).toContain("gpt-transcribe");
+  });
+
+  it("defaults OpenAI speech-to-text to gpt-transcribe", () => {
+    expect(resolveOpenAiModel("stt", undefined)).toBe("gpt-transcribe");
   });
 
   it("reports download progress as a percentage", () => {
