@@ -114,7 +114,10 @@ export function smoothPath(points: Vec[], closed = false, tension = 0.5): string
     return points[clamp(i, 0, n - 1)];
   };
   let d = `M${point(points[0])}`;
-  const last = closed ? n : n - 1;
+  let last = n - 1;
+  if (closed) {
+    last = n;
+  }
   for (let i = 0; i < last; i++) {
     const p0 = at(i - 1);
     const p1 = at(i);
@@ -124,7 +127,10 @@ export function smoothPath(points: Vec[], closed = false, tension = 0.5): string
     const c2 = sub(p2, mul(sub(p3, p1), tension / 3));
     d += `C${point(c1)} ${point(c2)} ${point(p2)}`;
   }
-  return closed ? `${d}Z` : d;
+  if (closed) {
+    d += "Z";
+  }
+  return d;
 }
 
 /** A quadratic SVG segment from a to b that passes through m halfway. */

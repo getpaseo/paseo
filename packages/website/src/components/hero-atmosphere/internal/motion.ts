@@ -96,7 +96,10 @@ function animate(host: HTMLElement, stage: Stage): () => void {
       cursorVelocity.x *= 1 - k;
       cursorVelocity.y *= 1 - k;
     }
-    previous = client ? { ...client } : null;
+    previous = null;
+    if (client) {
+      previous = { ...client };
+    }
     stage.step(dt, now / 1000, client, cursorVelocity);
     frame = requestAnimationFrame(tick);
   };
@@ -212,7 +215,7 @@ class Stage {
 
   step(dt: number, time: number, client: Vec | null, cursorVelocity: Vec): void {
     this.hostRect = this.host.getBoundingClientRect();
-    const cursor = client ? this.cursorInFoliage(client) : null;
+    const cursor = this.cursorInFoliage(client);
     if (cursor && Math.abs(cursorVelocity.x) + Math.abs(cursorVelocity.y) > 4) {
       brushSprays(
         this.sprays.map((s) => s.model),
@@ -227,7 +230,11 @@ class Stage {
     );
     for (const spray of this.sprays) {
       const { angle, isMoving } = spray.model;
-      spray.element.style.transform = isMoving ? `rotate(${angle.toFixed(3)}deg)` : "";
+      let transform = "";
+      if (isMoving) {
+        transform = `rotate(${angle.toFixed(3)}deg)`;
+      }
+      spray.element.style.transform = transform;
     }
     for (const flyer of this.flyers) {
       const zone = this.zones[flyer.side];
@@ -239,8 +246,14 @@ class Stage {
     }
   }
 
-  /** The cursor in host coordinates, or null when it is over the header or the page's content. */
-  private cursorInFoliage(client: Vec): Vec | null {
+  /**
+   * The cursor in host coordinates, or null when it is away or over the header or the page's
+   * content.
+   */
+  private cursorInFoliage(client: Vec | null): Vec | null {
+    if (!client) {
+      return null;
+    }
     const x = client.x - this.hostRect.left;
     const y = client.y - this.hostRect.top;
     if (y < CALM.header) {
@@ -256,7 +269,10 @@ class Stage {
       client.y > mockup.top - gap &&
       client.x > mockup.left - gap &&
       client.x < mockup.right + gap;
-    return isOverMockup ? null : vec(x, y);
+    if (isOverMockup) {
+      return null;
+    }
+    return vec(x, y);
   }
 
   /** The headline's text extent and each side's zone, which ends short of the headline and the mockup. */
@@ -324,7 +340,10 @@ class Stage {
     const byId = new Map(scene.sprays.flatMap((s) => s.perches).map((p) => [p.id, p]));
     return this.elements(UNDERSTORY_ATTR.perch).flatMap((element) => {
       const perch = byId.get(element.getAttribute(UNDERSTORY_ATTR.perch) ?? "");
-      return perch ? [{ id: perch.id, heading: perch.heading, side: perch.side, element }] : [];
+      if (!perch) {
+        return [];
+      }
+      return [{ id: perch.id, heading: perch.heading, side: perch.side, element }];
     });
   }
 
@@ -346,7 +365,10 @@ class Stage {
   private collectSprays(scene: Scene): SprayElement[] {
     return this.elements(UNDERSTORY_ATTR.spray).flatMap((element) => {
       const hit = scene.sprays[Number(element.getAttribute(UNDERSTORY_ATTR.spray))]?.hit;
-      return hit ? [{ model: createSwayingSpray(hit), element }] : [];
+      if (!hit) {
+        return [];
+      }
+      return [{ model: createSwayingSpray(hit), element }];
     });
   }
 

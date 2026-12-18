@@ -236,7 +236,10 @@ export function spray(origin: Vec, o: SprayOptions, random: Random, depth = 0): 
   let leafSvg = "";
   for (let i = 0; i < o.leaves; i++) {
     const terminal = i === o.leaves - 1;
-    const t = terminal ? 1 : lerp(start, 0.94, i / (o.leaves - 1)) + random.range(-0.015, 0.015);
+    let t = 1;
+    if (!terminal) {
+      t = lerp(start, 0.94, i / (o.leaves - 1)) + random.range(-0.015, 0.015);
+    }
     const s = stemAt(t);
     const side = i % 2 === 0 ? 1 : -1;
     const crowdsFork = forks.some((k) => k.side === side && t > k.t - 0.05 && t < k.t + 0.2);
@@ -255,7 +258,10 @@ export function spray(origin: Vec, o: SprayOptions, random: Random, depth = 0): 
       const spread = lerp(SPREAD_DEGREES, SPREAD_DEGREES * 0.6, t) + random.range(-7, 7);
       angle = stemAngle + side * radians(spread);
     }
-    const petiole = terminal ? 0 : length * 0.07;
+    let petiole = 0;
+    if (!terminal) {
+      petiole = length * 0.07;
+    }
     const base = add(s.p, polar(angle, petiole));
     const grown = leaf(
       base,
@@ -275,7 +281,10 @@ export function spray(origin: Vec, o: SprayOptions, random: Random, depth = 0): 
     );
     tips.push(vec(lerp(grown.mid.x, grown.tip.x, 0.62), lerp(grown.mid.y, grown.tip.y, 0.62)));
     leaves.push({ mid: grown.mid, tip: grown.tip });
-    const stalk = petiole ? `<path d="${linePath(s.p, base)}" fill="none" stroke-width="1"/>` : "";
+    let stalk = "";
+    if (petiole) {
+      stalk = `<path d="${linePath(s.p, base)}" fill="none" stroke-width="1"/>`;
+    }
     leafSvg += `<g>${stalk}${grown.svg}</g>`;
   }
 

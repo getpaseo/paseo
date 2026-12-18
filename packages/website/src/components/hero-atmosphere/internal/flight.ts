@@ -369,7 +369,12 @@ function approach(b: Butterfly, world: Surroundings): Approach {
   if (distance < 30 && b.restHeading === null) {
     const jitter = Math.sin(time * 7.1 + b.seed) * 16;
     const along = b.perch.heading;
-    b.restHeading = Math.abs(turnTo(b.heading, along)) < 90 ? along + jitter : along + 180 + jitter;
+    // Sit facing whichever way along the leaf takes the smaller turn.
+    let facing = along + 180;
+    if (Math.abs(turnTo(b.heading, along)) < 90) {
+      facing = along;
+    }
+    b.restHeading = facing + jitter;
   }
   const gain = 7;
   let ax = (dx * speed - b.velocity.x) * gain;
@@ -406,7 +411,10 @@ function cushion(b: Butterfly, zone: Zone): void {
       ty = n.x;
       tm = 1;
     }
-    const along = b.mode === "flee" ? Math.sqrt(Math.max(0, was * was - cap * cap)) : tm;
+    let along = tm;
+    if (b.mode === "flee") {
+      along = Math.sqrt(Math.max(0, was * was - cap * cap));
+    }
     b.velocity = vec(n.x * cap + (tx / tm) * along, n.y * cap + (ty / tm) * along);
   }
   if (s > -WALL) {
@@ -454,7 +462,11 @@ function updateMode(b: Butterfly, world: Surroundings): void {
   const { cursor } = world;
   const d = cursorDistance(b, cursor);
   if (b.mode === "flee") {
-    b.calm = d > SAFE ? b.calm + world.dt : 0;
+    if (d > SAFE) {
+      b.calm += world.dt;
+    } else {
+      b.calm = 0;
+    }
     if (b.calm > 0.42) {
       b.perch = choosePerch(b, world);
       b.seat = vec(0, 0);
@@ -519,7 +531,10 @@ export function stepButterfly(b: Butterfly, world: Surroundings): Pose {
   const steering = steer(b, world);
 
   const rate = steering.headingRate;
-  const pull = steering.heading !== null ? rate * rate * turnTo(b.heading, steering.heading) : 0;
+  let pull = 0;
+  if (steering.heading !== null) {
+    pull = rate * rate * turnTo(b.heading, steering.heading);
+  }
   b.headingRate = clamp(b.headingRate + (pull - 2 * rate * b.headingRate) * dt, -640, 640);
   b.heading += b.headingRate * dt;
   b.turn += (b.headingRate - b.turn) * Math.min(1, dt * 6);

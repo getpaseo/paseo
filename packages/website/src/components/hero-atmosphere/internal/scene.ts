@@ -185,7 +185,8 @@ class PerchPlanner {
       return [];
     }
     const side = spec.anchor;
-    const fromEdge = (p: Vec) => vec(side === "left" ? spec.x + p.x : spec.x - p.x, spec.y + p.y);
+    const inward = side === "left" ? 1 : -1;
+    const fromEdge = (p: Vec) => vec(spec.x + inward * p.x, spec.y + p.y);
     const perch = (index: number, id: string): ScenePerch => {
       const tip = grown.tips[index];
       return {

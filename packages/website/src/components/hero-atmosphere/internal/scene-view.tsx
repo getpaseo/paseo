@@ -34,19 +34,20 @@ interface SprayView {
 const SPRAYS_BY_LAYER = new Map<Layer, SprayView[]>(
   LAYERS.map((layer) => [
     layer,
-    SCENE.sprays.flatMap((spray, index) =>
-      spray.layer === layer
-        ? [
-            {
-              index,
-              spray,
-              style: sprayStyle(spray),
-              svg: { __html: spray.svg },
-              perchStyles: new Map(spray.perches.map((p) => [p.id, { left: p.x, top: p.y }])),
-            },
-          ]
-        : [],
-    ),
+    SCENE.sprays.flatMap((spray, index) => {
+      if (spray.layer !== layer) {
+        return [];
+      }
+      return [
+        {
+          index,
+          spray,
+          style: sprayStyle(spray),
+          svg: { __html: spray.svg },
+          perchStyles: new Map(spray.perches.map((p) => [p.id, { left: p.x, top: p.y }])),
+        },
+      ];
+    }),
   ]),
 );
 
