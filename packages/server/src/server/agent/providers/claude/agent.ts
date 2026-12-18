@@ -4955,11 +4955,20 @@ class ClaudeAgentSession implements AgentSession {
     const normalized = normalizeClaudeSdkErrorMessage(errorMessage).trim() || "Claude run failed";
     const exitCodeMatch = normalized.match(/\bcode\s+(\d+)\b/i);
     const code = exitCodeMatch ? exitCodeMatch[1] : undefined;
-    const diagnostic = this.getRecentStderrDiagnostic();
+    let diagnostic = this.getRecentStderrDiagnostic();
+    const isMissingResumedConversation =
+      this.matchesMissingResumedConversation(normalized) ||
+      (diagnostic ? this.matchesMissingResumedConversation(diagnostic) : false);
+    if (isMissingResumedConversation && diagnostic && normalized.includes(diagnostic)) {
+      diagnostic = undefined;
+    }
+    const error = isMissingResumedConversation
+      ? `${normalized}${this.formatMissingResumedConversationSuffix()}`
+      : normalized;
     return {
       type: "turn_failed",
       provider: "claude",
-      error: normalized,
+      error,
       ...(code ? { code } : {}),
       ...(diagnostic ? { diagnostic } : {}),
     };
@@ -5139,11 +5148,8 @@ class ClaudeAgentSession implements AgentSession {
     this.syncTurnState("autonomous turn completed");
   }
 
-  private failActiveTurns(errorMessage: string, errorSuffix?: string): void {
+  private failActiveTurns(errorMessage: string): void {
     const failure = this.buildTurnFailedEvent(errorMessage);
-    if (errorSuffix) {
-      failure.error = `${failure.error}${errorSuffix}`;
-    }
     this.flushPendingToolCalls();
     if (this.activeForegroundTurnId) {
       this.finishForegroundTurn(failure);
@@ -5574,17 +5580,16 @@ class ClaudeAgentSession implements AgentSession {
       return false;
     }
 
-    const configDir = claudeConfigDir(this.harnessEnvironment);
-    const configDirSuffix = configDir ? ` (Claude config dir: ${configDir})` : "";
+    const errorSuffix = this.formatMissingResumedConversationSuffix();
 
     this.logger.warn(
       {
-        error: `${staleResumeError}${configDirSuffix}`,
+        error: `${staleResumeError}${errorSuffix}`,
       },
       "Claude resumed session no longer exists; invalidating persisted session",
     );
 
-    this.failActiveTurns(staleResumeError, configDirSuffix);
+    this.failActiveTurns(staleResumeError);
     // Ending the input retires the process on purpose. Detach first so its exit
     // is not reported as a crash.
     const retiredChild = this.childProcess;
@@ -6424,6 +6429,19 @@ class ClaudeAgentSession implements AgentSession {
     return changed;
   }
 
+  private matchesMissingResumedConversation(text: string): boolean {
+    if (!this.claudeSessionId) {
+      return false;
+    }
+    const match = text.match(/(?:^|:\s*|\n)No conversation found with session ID:\s*([^\r\n;]+)/);
+    return match?.[1]?.trim() === this.claudeSessionId;
+  }
+
+  private formatMissingResumedConversationSuffix(): string {
+    const configDir = claudeConfigDir(this.harnessEnvironment);
+    return configDir ? ` (Claude config dir: ${configDir})` : "";
+  }
+
   private readMissingResumedConversationError(message: SDKMessage): string | null {
     if (message.type !== "result" || message.subtype !== "error_during_execution") {
       return null;
@@ -6436,11 +6454,10 @@ class ClaudeAgentSession implements AgentSession {
       if (typeof entry !== "string") {
         continue;
       }
-      const match = entry.match(/^No conversation found with session ID:\s*(.+)$/);
-      if (!match) {
-        continue;
-      }
-      if (match[1]?.trim() === this.claudeSessionId) {
+      if (
+        /^No conversation found with session ID:\s*(.+)$/.test(entry) &&
+        this.matchesMissingResumedConversation(entry)
+      ) {
         return entry.trim();
       }
     }
