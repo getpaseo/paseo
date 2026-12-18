@@ -1,5 +1,5 @@
-import { mkdir, readdir, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { unlink } from "node:fs/promises";
+import { resolve, sep } from "node:path";
 import type { Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -447,16 +447,18 @@ test.describe("Rewind sheet", () => {
     });
     try {
       const prompt = "Review the missing image.";
-      const uploads = join(process.env.E2E_PASEO_HOME!, "uploads");
-      await mkdir(uploads, { recursive: true });
-      const before = new Set(await readdir(uploads));
       await session.client.sendAgentMessage(session.agentId, prompt, {
         images: [{ data: COMPOSER_TEST_IMAGE_BASE64, mimeType: "image/png" }],
       });
       await session.client.waitForFinish(session.agentId);
-      const added = (await readdir(uploads)).filter((id) => !before.has(id));
-      expect(added).toHaveLength(1);
-      await unlink(join(uploads, added[0]!, "image.png"));
+      const timeline = await session.client.fetchAgentTimeline(session.agentId);
+      const message = timeline.entries.find(
+        ({ item }) => item.type === "user_message" && item.text === prompt,
+      )?.item;
+      const image = message?.type === "user_message" ? message.images?.[0] : undefined;
+      if (!image) throw new Error("Expected the sent message to include an uploaded image");
+      expect(resolve(image.path).startsWith(resolve(process.env.E2E_PASEO_HOME!) + sep)).toBe(true);
+      await unlink(image.path);
       await openAgentRoute(page, session);
       await expectComposerVisible(page);
       await userMessage(page, prompt)
