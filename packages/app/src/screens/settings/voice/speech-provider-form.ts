@@ -19,6 +19,7 @@ export interface SpeechProviderFormSnapshot {
   siteId: SpeechSiteId;
   site: Extract<SpeechSite, { provider: SpeechProvider }>;
   envOverrides: Record<string, string>;
+  supportsGptTranscribe?: boolean;
 }
 
 export type SpeechProviderField =
@@ -87,12 +88,12 @@ interface OpenAiValues {
 export function openSpeechProviderForm(
   snapshot: SpeechProviderFormSnapshot,
 ): SpeechProviderFormModel {
-  const { siteId, site, envOverrides } = snapshot;
+  const { siteId, site, envOverrides, supportsGptTranscribe } = snapshot;
   const kind = SPEECH_SITE_KIND[siteId];
   const savedOpenAi = site.provider === "openai" ? site : undefined;
   const initialOpenAi: OpenAiValues = {
     baseUrl: savedOpenAi?.baseUrl ?? "",
-    openAiModel: resolveOpenAiModel(kind, savedOpenAi?.model),
+    openAiModel: resolveOpenAiModel(kind, savedOpenAi?.model, supportsGptTranscribe),
     voice: resolveOpenAiVoice(savedOpenAi?.voice),
   };
   const initialLanguage = site.language ?? "";

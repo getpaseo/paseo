@@ -4601,6 +4601,8 @@ export const ServerInfoStatusPayloadSchema = z
         daemonPasswordManagement: z.boolean().optional(),
         // COMPAT(speechSettings): added in v0.12.0, remove gate after 2027-04-18.
         speechSettings: z.boolean().optional(),
+        // COMPAT(openaiGptTranscribe): added in v0.21.6, remove gate after 2027-06-18.
+        openaiGptTranscribe: z.boolean().optional(),
         // COMPAT(relayConfig): added in v0.2.6, remove gate after 2027-01-31.
         relayConfig: z.boolean().optional(),
         // COMPAT(pushTokenRevocation): added in v0.3.2, remove gate after 2027-02-10.
