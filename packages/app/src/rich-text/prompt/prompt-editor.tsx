@@ -73,10 +73,10 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
 
   const replaceText = useCallback(
     (text: string, selection?: PromptSelection, options?: PromptReplaceOptions) => {
-      const resolved = selection ?? endOf(text);
-      selectionRef.current = resolved;
+      selectionRef.current = selection ?? endOf(text);
       setMeasuredText(text);
-      inputRef.current?.replaceText(text, resolved, options);
+      // Without a requested selection the native input keeps its own caret, as it did before the seam.
+      inputRef.current?.replaceText(text, selection, options);
     },
     [],
   );
