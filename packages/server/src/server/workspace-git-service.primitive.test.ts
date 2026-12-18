@@ -17,6 +17,7 @@ import {
   resolveAbsoluteGitDir as resolveAbsoluteGitDirReal,
   type CheckoutDiffCompare,
   type CheckoutDiffResult,
+  type CheckoutIdentity,
   type CheckoutSnapshotFacts,
   type CheckoutStatusGit,
   type PullRequestStatusResult,
@@ -323,6 +324,7 @@ function createGitHubServiceStub(): ForgeService {
 }
 
 interface CreateServiceOptions {
+  getCheckoutIdentity?: typeof getCheckoutIdentityUncached;
   subscribe?: ReturnType<typeof vi.fn>;
   getCheckoutSnapshotFacts?: ReturnType<typeof vi.fn>;
   getCheckoutStatus?: ReturnType<typeof vi.fn>;
@@ -354,14 +356,17 @@ function buildDefaultServiceDeps() {
       upstreamStatus: facts.upstreamStatus,
     })),
     getCheckoutStatus: vi.fn(async (cwd: string) => createCheckoutStatus(cwd)),
-    getCheckoutIdentity: vi.fn(async (cwd: string) => ({
-      isGit: true as const,
-      repoRoot: cwd,
-      mainRepoRoot: null,
-      currentBranch: "main",
-      remoteUrl: "https://github.com/acme/repo.git",
-      isPaseoOwnedWorktree: false,
-    })),
+    getCheckoutIdentity: vi.fn(
+      async (cwd: string): Promise<CheckoutIdentity> => ({
+        isGit: true as const,
+        gitCommonDir: null,
+        repoRoot: cwd,
+        mainRepoRoot: null,
+        currentBranch: "main",
+        remoteUrl: "https://github.com/acme/repo.git",
+        isPaseoOwnedWorktree: false,
+      }),
+    ),
     readCheckoutCoverageState: vi.fn(async () => ({
       headOid: null,
       branchHead: "main",
@@ -449,7 +454,7 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
 
   test("getCheckout surfaces an unexpected Git read failure", async () => {
     const service = createService({
-      getCheckoutIdentity: vi.fn(async () => {
+      getCheckoutIdentity: vi.fn(async (): Promise<CheckoutIdentity> => {
         throw new Error("Git read failed");
       }),
     });
@@ -2189,7 +2194,7 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     ];
     const listPaseoWorktrees = vi.fn(async () => worktrees);
     const service = createService({
-      getCheckoutIdentity: getCheckoutIdentityUncached as never,
+      getCheckoutIdentity: getCheckoutIdentityUncached,
       getCheckoutSnapshotFacts: getCheckoutSnapshotFactsUncached as never,
       getCheckoutStatus: getCheckoutStatusUncached as never,
       listPaseoWorktrees,
@@ -2214,20 +2219,14 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
 
   test("resolveRepoRoot cold-loads via getCheckoutIdentity, warms, forces, coalesces, and uses warm snapshot without shelling out", async () => {
     let nowMs = 0;
-    const identityDeferred = createDeferred<{
-      isGit: true;
-      repoRoot: string;
-      mainRepoRoot: string | null;
-      currentBranch: string | null;
-      remoteUrl: string | null;
-      isPaseoOwnedWorktree: boolean;
-    }>();
+    const identityDeferred = createDeferred<CheckoutIdentity>();
     const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));
     const getCheckoutIdentity = vi
-      .fn()
+      .fn<typeof getCheckoutIdentityUncached>()
       .mockImplementationOnce(async () => identityDeferred.promise)
       .mockResolvedValue({
         isGit: true as const,
+        gitCommonDir: null,
         repoRoot: REPO_CWD,
         mainRepoRoot: null,
         currentBranch: "main",
@@ -2250,6 +2249,7 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     expect(getCheckoutStatus).not.toHaveBeenCalled();
     identityDeferred.resolve({
       isGit: true,
+      gitCommonDir: null,
       repoRoot: REPO_CWD,
       mainRepoRoot: null,
       currentBranch: "main",
@@ -2278,14 +2278,17 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
   test("resolveRepoRemoteUrl reads remote URL via getCheckoutIdentity and caches cold reads", async () => {
     let nowMs = 0;
     const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));
-    const getCheckoutIdentity = vi.fn(async (cwd: string) => ({
-      isGit: true as const,
-      repoRoot: cwd,
-      mainRepoRoot: null,
-      currentBranch: "main",
-      remoteUrl: "https://github.com/getpaseo/paseo.git",
-      isPaseoOwnedWorktree: false,
-    }));
+    const getCheckoutIdentity = vi.fn(
+      async (cwd: string): Promise<CheckoutIdentity> => ({
+        isGit: true as const,
+        gitCommonDir: null,
+        repoRoot: cwd,
+        mainRepoRoot: null,
+        currentBranch: "main",
+        remoteUrl: "https://github.com/getpaseo/paseo.git",
+        isPaseoOwnedWorktree: false,
+      }),
+    );
     const service = createService({
       getCheckoutStatus,
       getCheckoutIdentity,
@@ -2309,14 +2312,17 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
   test("getProjectSlug derives the slug via getCheckoutIdentity and caches cold reads", async () => {
     let nowMs = 0;
     const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));
-    const getCheckoutIdentity = vi.fn(async () => ({
-      isGit: true as const,
-      repoRoot: REPO_CWD,
-      mainRepoRoot: null,
-      currentBranch: "feature/service-metadata",
-      remoteUrl: "https://github.com/getpaseo/paseo.git",
-      isPaseoOwnedWorktree: false,
-    }));
+    const getCheckoutIdentity = vi.fn(
+      async (): Promise<CheckoutIdentity> => ({
+        isGit: true as const,
+        gitCommonDir: null,
+        repoRoot: REPO_CWD,
+        mainRepoRoot: null,
+        currentBranch: "feature/service-metadata",
+        remoteUrl: "https://github.com/getpaseo/paseo.git",
+        isPaseoOwnedWorktree: false,
+      }),
+    );
     const service = createService({
       getCheckoutStatus,
       getCheckoutIdentity,
