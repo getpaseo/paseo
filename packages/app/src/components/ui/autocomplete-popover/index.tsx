@@ -31,6 +31,11 @@ interface AutocompletePopoverProps {
   selectedIndex: number;
   onSelect: (option: AutocompleteOption) => void;
   status?: AutocompleteStatus | null;
+  /**
+   * Window x the rows' content lines up with, such as the character that opened the menu. The menu
+   * then keeps a fixed width inside the anchor. Omit to span the anchor's width.
+   */
+  alignToX?: number;
 }
 
 export function AutocompletePopover({
@@ -41,6 +46,7 @@ export function AutocompletePopover({
   selectedIndex,
   onSelect,
   status,
+  alignToX,
 }: AutocompletePopoverProps): ReactElement | null {
   "use no memo";
   // React Compiler memoizes effect captures by reading SharedValue.value during render.
@@ -81,6 +87,7 @@ export function AutocompletePopover({
         y: anchorRect.y - hostRect.y,
         width: anchorRect.width,
         height: anchorRect.height,
+        hostX: hostRect.x,
         hostHeight: hostRect.height,
       });
       return undefined;
@@ -129,6 +136,7 @@ export function AutocompletePopover({
             <PopoverFrame
               anchorRef={anchorRef}
               anchorAtRest={anchorAtRest}
+              alignToX={alignToX}
               reservedLift={anchor.reservedLift}
             >
               <Autocomplete

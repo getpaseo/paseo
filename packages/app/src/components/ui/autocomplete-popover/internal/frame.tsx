@@ -6,7 +6,7 @@ import Animated, {
   useSharedValue,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { placeAboveAnchor, type PopoverFrameProps } from "./placement";
+import { placeAboveAnchor, placeAlongAnchor, type PopoverFrameProps } from "./placement";
 
 /**
  * The composer grows upward from a fixed bottom edge as its text wraps. Its height is read on the
@@ -20,6 +20,7 @@ import { placeAboveAnchor, type PopoverFrameProps } from "./placement";
 export function PopoverFrame({
   anchorRef,
   anchorAtRest,
+  alignToX,
   reservedLift,
   children,
 }: PopoverFrameProps): ReactElement {
@@ -52,8 +53,12 @@ export function PopoverFrame({
     const liveHeight = anchorLost.value ? anchorAtRest.height : anchorHeight.value;
     return {
       position: "absolute",
-      left: anchorAtRest.x,
-      width: anchorAtRest.width,
+      ...placeAlongAnchor({
+        anchorX: anchorAtRest.x,
+        anchorWidth: anchorAtRest.width,
+        hostX: anchorAtRest.hostX,
+        alignToX,
+      }),
       ...placeAboveAnchor({
         anchorTop: anchorBottom - liveHeight,
         hostHeight: anchorAtRest.hostHeight,
@@ -61,7 +66,7 @@ export function PopoverFrame({
         topInset,
       }),
     };
-  }, [anchorAtRest, anchorHeight, anchorLost, reservedLift, topInset]);
+  }, [alignToX, anchorAtRest, anchorHeight, anchorLost, reservedLift, topInset]);
 
   return (
     <Animated.View testID="composer-autocomplete-popover" style={style}>

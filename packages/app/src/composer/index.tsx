@@ -123,7 +123,11 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { useShortcutKeys } from "@/keyboard";
 import { AutocompletePopover } from "@/components/ui/autocomplete-popover";
 import type { AutocompleteOption } from "@/components/ui/autocomplete";
-import { useAgentAutocomplete } from "@/hooks/use-agent-autocomplete";
+import {
+  hasCommandCandidate,
+  useAgentAutocomplete,
+  usePromptTokenizer,
+} from "@/hooks/use-agent-autocomplete";
 import {
   type PluginClientSlashCommand,
   usePluginClientSlashCommands,
@@ -640,6 +644,7 @@ function ComposerAutocompleteBinding({
   children,
   anchorStyle,
   show,
+  alignToTrigger,
   ref,
 }: {
   text: ComposerTextSource;
@@ -653,6 +658,8 @@ function ComposerAutocompleteBinding({
   children: React.ReactNode;
   anchorStyle: React.ComponentProps<typeof View>["style"];
   show: boolean;
+  /** Lines the menu up with the `/` or `@` that opened it, instead of spanning the composer. */
+  alignToTrigger: boolean;
   ref: React.Ref<ComposerAutocompleteHandle>;
 }) {
   const userInput = useSyncExternalStore(text.subscribe, text.getSnapshot, text.getSnapshot);
@@ -665,6 +672,12 @@ function ComposerAutocompleteBinding({
   });
   // A recalled message is sent as is; its leading `/command` must not open the picker.
   const isShown = show && !recall.isShowing(userInput);
+  const { triggerOffset } = autocomplete;
+  // The trigger stays where it is while the user types after it, so it is measured once per menu.
+  const alignToX = useMemo(() => {
+    if (!alignToTrigger || triggerOffset === null) return undefined;
+    return inputRef.current?.getOffsetRect(triggerOffset)?.x;
+  }, [alignToTrigger, triggerOffset, inputRef]);
   const handleKeyPress = autocomplete.onKeyPress;
   useImperativeHandle(ref, () => ({ onKeyPress: (event) => isShown && handleKeyPress(event) }), [
     isShown,
@@ -689,6 +702,7 @@ function ComposerAutocompleteBinding({
       selectedIndex={autocomplete.selectedIndex}
       onSelect={onSelect}
       status={autocomplete.status}
+      alignToX={alignToX}
     >
       {children}
     </ComposerAutocomplete>
@@ -1113,6 +1127,21 @@ function ComposerContentImpl({
     ? installedPluginClientSlashCommands
     : NO_PLUGIN_CLIENT_SLASH_COMMANDS;
   const isComposerLocked = resolveIsComposerLocked(submitBehavior, isSubmitLoading);
+  // Re-renders only when the draft gains or loses a `/` that could be a command.
+  const draftHasCommandCandidate = useSyncExternalStore(
+    textSource.subscribe,
+    () => hasCommandCandidate(textSource.getSnapshot()),
+    () => hasCommandCandidate(textSource.getSnapshot()),
+  );
+  const promptTokenizer = usePromptTokenizer({
+    serverId,
+    agentId,
+    draft: commandDraft,
+    pluginClientSlashCommands,
+    listCommands: mode.showAutocomplete && draftHasCommandCandidate,
+  });
+  // Pills are part of the same affordance as the menu: a prompt sent as written shows none.
+  const tokenize = mode.showAutocomplete ? promptTokenizer : undefined;
 
   const replaceUserInput = useCallback(
     (text: string, selection?: PromptSelection) => {
@@ -2327,6 +2356,7 @@ function ComposerContentImpl({
         readOnly={readOnly}
         textReplacement={textReplacement}
         submitLabel={submitLabel}
+        tokenize={tokenize}
       />
     </RenderProfile>
   );
@@ -2387,6 +2417,7 @@ function ComposerContentImpl({
                 inputRef={messageInputRef}
                 anchorStyle={messageInputContainerStyle}
                 show={mode.showAutocomplete && !isFullscreen && !isComposerLocked}
+                alignToTrigger={!isCompactLayout}
                 ref={autocompleteRef}
                 configuration={autocompleteConfiguration}
               >

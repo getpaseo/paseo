@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  applyFileMentionReplacement,
-  findActiveFileMention,
-  formatQuotedFileMentionPath,
-} from "./file-mention-autocomplete";
+import { findActiveFileMention } from "./file-mention-autocomplete";
 
 describe("findActiveFileMention", () => {
   it("detects mentions at the start of input", () => {
@@ -115,35 +111,5 @@ describe("findActiveFileMention", () => {
       end: text.length,
       query: "file",
     });
-  });
-});
-
-describe("formatQuotedFileMentionPath", () => {
-  it("quotes workspace-relative paths using file mention escaping", () => {
-    expect(formatQuotedFileMentionPath('src/changed "file".ts')).toBe(
-      '"src/changed \\"file\\".ts"',
-    );
-  });
-});
-
-describe("applyFileMentionReplacement", () => {
-  it("replaces only the active @query segment with a quoted relative path", () => {
-    const text = "open @src/com next";
-    const next = applyFileMentionReplacement({
-      text,
-      mention: { start: 5, end: 13, query: "src/com" },
-      relativePath: "src/components/chat.tsx",
-    });
-    expect(next).toBe('open "src/components/chat.tsx" next');
-  });
-
-  it("escapes double quotes in replacement path", () => {
-    const text = "@foo";
-    const next = applyFileMentionReplacement({
-      text,
-      mention: { start: 0, end: 4, query: "foo" },
-      relativePath: 'src/"quoted".ts',
-    });
-    expect(next).toBe('"src/\\"quoted\\".ts"');
   });
 });

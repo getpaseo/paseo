@@ -9,12 +9,6 @@ interface FindActiveFileMentionInput {
   cursorIndex: number;
 }
 
-interface ApplyFileMentionReplacementInput {
-  text: string;
-  mention: FileMentionRange;
-  relativePath: string;
-}
-
 const INVALID_MENTION_QUERY_CHARS = /[\s\n\r\t"'<>]/;
 
 export function findActiveFileMention(input: FindActiveFileMentionInput): FileMentionRange | null {
@@ -43,15 +37,4 @@ export function findActiveFileMention(input: FindActiveFileMentionInput): FileMe
   }
 
   return null;
-}
-
-export function formatQuotedFileMentionPath(relativePath: string): string {
-  const safePath = relativePath.replace(/"/g, '\\"');
-  return `"${safePath}"`;
-}
-
-export function applyFileMentionReplacement(input: ApplyFileMentionReplacementInput): string {
-  const before = input.text.slice(0, input.mention.start);
-  const after = input.text.slice(input.mention.end);
-  return `${before}${formatQuotedFileMentionPath(input.relativePath)}${after}`;
 }

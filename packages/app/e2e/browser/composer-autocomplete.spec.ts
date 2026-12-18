@@ -108,6 +108,12 @@ const TEST_COMMANDS = [
     description: "Inspect host connection metadata",
     argumentHint: "",
   },
+  {
+    name: "review",
+    description: "Review the current change",
+    argumentHint: "",
+    kind: "skill",
+  },
 ] as const;
 
 interface PopoverFrame {
@@ -127,7 +133,7 @@ interface PopoverFrameRecorderWindow extends Window {
 }
 
 interface ListCommandsReply {
-  commands: readonly { name: string; description: string; argumentHint: string }[];
+  commands: readonly { name: string; description: string; argumentHint: string; kind?: string }[];
   error: string | null;
 }
 
@@ -438,7 +444,92 @@ function expectPopoverDoesNotDisappearAfterFirstVisible(frames: PopoverFrame[]):
   ).toBeUndefined();
 }
 
+function autocompletePopover(page: Page) {
+  return page.getByTestId("composer-autocomplete-popover").filter({ visible: true });
+}
+
+/** Opens the menu with `typed` and picks the suggestion named `name` with Tab. */
+async function pickSuggestion(page: Page, typed: string, name: string): Promise<void> {
+  await page.keyboard.type(typed, { delay: 40 });
+  await expect(autocompletePopover(page).getByText(name, { exact: true }).first()).toBeVisible({
+    timeout: 30_000,
+  });
+  await page.keyboard.press("Tab");
+}
+
+function composerPill(page: Page, label: string) {
+  return composerLocator(page).getByTestId("composer-token-pill").filter({ hasText: label });
+}
+
+/** The left edges of the open menu and of the composer, to tell an aligned menu from a full-width one. */
+async function menuAndComposerLeft(page: Page): Promise<{ menu: number; composer: number }> {
+  const menu = await autocompletePopover(page).boundingBox();
+  const composer = await composerLocator(page).boundingBox();
+  if (!menu || !composer) throw new Error("expected the menu and the composer to be laid out");
+  return { menu: menu.x, composer: composer.x };
+}
+
 test.describe("Composer autocomplete", () => {
+  test("leaves a pill for a picked file and skill and sends their source text", async ({
+    page,
+  }) => {
+    await installListCommandsStub(page);
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "composer-pills-",
+      title: "Composer pills",
+      repo: { files: [{ path: "docs/release notes.md", content: "# Notes\n" }] },
+    });
+    try {
+      await openAgentRoute(page, session);
+      await expect(composerLocator(page)).toBeEditable({ timeout: 30_000 });
+      await composerLocator(page).click();
+
+      await test.step("a picked file becomes a pill that reads as its quoted path", async () => {
+        await pickSuggestion(page, "Read @release", "docs/release notes.md");
+        await expectComposerText(page, 'Read @"docs/release notes.md" ');
+        await expect(composerPill(page, "release notes.md")).toBeVisible();
+      });
+
+      await test.step("one Backspace removes the whole pill", async () => {
+        await page.keyboard.press("Backspace");
+        await expectComposerText(page, 'Read @"docs/release notes.md"');
+        await page.keyboard.press("Backspace");
+        await expectComposerText(page, "Read ");
+        await expect(composerLocator(page).getByTestId("composer-token-pill")).toHaveCount(0);
+        await pickSuggestion(page, "@release", "docs/release notes.md");
+        await expectComposerText(page, 'Read @"docs/release notes.md" ');
+      });
+
+      await test.step("the menu opens at the slash on a wide layout", async () => {
+        await page.keyboard.type("then /rev", { delay: 40 });
+        await expect(autocompletePopover(page).getByText("/review", { exact: true })).toBeVisible({
+          timeout: 30_000,
+        });
+        const left = await menuAndComposerLeft(page);
+        expect(left.menu).toBeGreaterThan(left.composer + 100);
+        await page.keyboard.press("Tab");
+      });
+
+      await test.step("a picked skill becomes a pill", async () => {
+        await expectComposerText(page, 'Read @"docs/release notes.md" then /review ');
+        await expect(composerPill(page, "/review")).toBeVisible();
+      });
+
+      await test.step("the agent receives the source text", async () => {
+        await page.keyboard.type("it");
+        await page.keyboard.press("Enter");
+        await expect(
+          page
+            .getByTestId("user-message")
+            .filter({ hasText: 'Read @"docs/release notes.md" then /review it' }),
+        ).toBeVisible({ timeout: 30_000 });
+        await expectComposerText(page, "");
+      });
+    } finally {
+      await session.cleanup();
+    }
+  });
+
   test("inserts suggested commands from assistant messages without sending", async ({ page }) => {
     const requests = recordCommandRequestsByAgentId(page);
     const session = await seedMockAgentWorkspace({

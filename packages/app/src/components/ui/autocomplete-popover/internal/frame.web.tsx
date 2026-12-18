@@ -3,7 +3,12 @@ import { flushSync } from "react-dom";
 import { View } from "react-native";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { placeAboveAnchor, type AnchorAtRest, type PopoverFrameProps } from "./placement";
+import {
+  placeAboveAnchor,
+  placeAlongAnchor,
+  type AnchorAtRest,
+  type PopoverFrameProps,
+} from "./placement";
 
 type AnchorRect = Omit<AnchorAtRest, "height">;
 
@@ -14,6 +19,7 @@ function rectWithin(anchor: HTMLElement, host: HTMLElement): AnchorRect {
     x: anchorRect.x - hostRect.x,
     y: anchorRect.y - hostRect.y,
     width: anchorRect.width,
+    hostX: hostRect.x,
     hostHeight: hostRect.height,
   };
 }
@@ -28,6 +34,7 @@ function rectWithin(anchor: HTMLElement, host: HTMLElement): AnchorRect {
 export function PopoverFrame({
   anchorRef,
   anchorAtRest,
+  alignToX,
   reservedLift,
   children,
 }: PopoverFrameProps): ReactElement {
@@ -61,8 +68,12 @@ export function PopoverFrame({
 
   const style = inlineUnistylesStyle({
     position: "absolute" as const,
-    left: anchor.x,
-    width: anchor.width,
+    ...placeAlongAnchor({
+      anchorX: anchor.x,
+      anchorWidth: anchor.width,
+      hostX: anchor.hostX,
+      alignToX,
+    }),
     ...placeAboveAnchor({
       anchorTop: anchor.y,
       hostHeight: anchor.hostHeight,
