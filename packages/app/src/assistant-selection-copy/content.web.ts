@@ -215,8 +215,9 @@ function clipboardContentFromMarkup(container: HTMLElement): MarkdownClipboardCo
   }
   // text/plain carries unescaped Markdown: a plain target shows backslashes literally.
   // text/html is rendered from escaped Markdown, so literal Markdown characters stay
-  // literal in a rich target.
-  const plainText = plainTurndown.turndown(container).trim();
+  // literal in a rich target. Only text/plain names a link's destination as the file does: a
+  // rich target gets the link the browser may follow, or its label.
+  const plainText = plainTurndown.turndown(withAuthoredLinkDestinations(container)).trim();
   const content = createSelectionClipboardContent(markdown, plainText);
   return { ...content, html: flattenClipboardListMarkup(content.html) };
 }
@@ -751,6 +752,17 @@ function restoreLinkTitles(container: HTMLElement): void {
   }
 }
 
+/**
+ * A copy of `container` whose links name their destination as the Markdown does, where an editor
+ * draws another `href` or none for the browser.
+ */
+function withAuthoredLinkDestinations(container: HTMLElement): HTMLElement {
+  const authored = document.createElement("div");
+  authored.append(...Array.from(container.childNodes, (child) => child.cloneNode(true)));
+  restoreLinkDestinations(authored);
+  return authored;
+}
+
 function restoreLinkDestinations(container: HTMLElement): void {
   for (const link of container.querySelectorAll(`a[${MARKDOWN_COPY_LINK_DESTINATION_ATTRIBUTE}]`)) {
     const destination = link.getAttribute(MARKDOWN_COPY_LINK_DESTINATION_ATTRIBUTE) ?? "";
@@ -814,7 +826,6 @@ function restoreMarkdownElements(container: HTMLElement): void {
 
   restoreMathSources(container);
   restoreLinkTitles(container);
-  restoreLinkDestinations(container);
 
   freeTaskCheckboxes(container);
   const presentational = Array.from(
