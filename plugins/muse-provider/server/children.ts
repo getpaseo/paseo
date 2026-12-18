@@ -28,7 +28,7 @@ export class Children {
     private readonly parentId: string,
     private readonly cwd: string,
     private readonly emit: (event: ProviderEvent) => void,
-    private readonly canProjectChild: () => boolean,
+    private readonly subsessionsEnabled: boolean,
   ) {}
 
   async update(item: WireItem): Promise<void> {
@@ -42,7 +42,7 @@ export class Children {
       )
     )
       return;
-    if (!this.canProjectChild()) return;
+    if (this.stopped || !this.subsessionsEnabled) return;
     const id = item.childSessionId;
     const child = this.children.get(id) ?? (await this.open(id, item));
     if (!child) return;
@@ -64,7 +64,7 @@ export class Children {
     } catch (error) {
       this.readFailed(id, error);
     }
-    if (!this.canProjectChild()) return;
+    if (this.stopped || !this.subsessionsEnabled) return;
     this.emit({
       type: "session.opened",
       sessionId: id,

@@ -49,8 +49,20 @@ async function harness(
   scenario = "text-reasoning",
   env: Record<string, string> = {},
   providerOptions?: Record<string, unknown>,
-  connectCapabilities: readonly string[] = PROVIDER_CAPABILITIES,
 ) {
+  return connectHarness({ scenario, env, providerOptions });
+}
+async function connectHarness({
+  scenario,
+  env,
+  providerOptions,
+  connectCapabilities = PROVIDER_CAPABILITIES,
+}: {
+  scenario: string;
+  env: Record<string, string>;
+  providerOptions?: Record<string, unknown>;
+  connectCapabilities?: readonly string[];
+}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "muse-provider-test-"));
   roots.push(root);
   const requests = path.join(root, "requests.ndjson");
@@ -1494,12 +1506,13 @@ test("a child whose session/read always fails still opens, shows its transcript,
 });
 
 test("subagent children are not projected when session.subsession is not negotiated", async () => {
-  const h = await harness(
-    "subagent",
-    { MUSE_TEST_CHILD: "tool" },
-    undefined,
-    PROVIDER_CAPABILITIES.filter((capability) => capability !== "session.subsession"),
-  );
+  const h = await connectHarness({
+    scenario: "subagent",
+    env: { MUSE_TEST_CHILD: "tool" },
+    connectCapabilities: PROVIDER_CAPABILITIES.filter(
+      (capability) => capability !== "session.subsession",
+    ),
+  });
   await h.open();
   await h.prompt();
   await h.wait((e) => e.type === "session.turn" && e.state === "completed");
@@ -2282,7 +2295,7 @@ test("native process exit stops child history retry timers", async () => {
   expect(vi.getTimerCount()).toBe(0);
 });
 
-test("canceling a completed workflow during its first child read settles without emitting", async () => {
+test("stopping a completed workflow during its first child read settles without emitting", async () => {
   const host = new MspConnection({
     launch: {
       command: process.execPath,
@@ -2292,14 +2305,14 @@ test("canceling a completed workflow during its first child read settles without
   });
   try {
     await host.initialize();
-    let closing = false;
+
     const events: ProviderEvent[] = [];
     const children = new Children(
       host,
       "parent",
       process.cwd(),
       (event) => events.push(event),
-      () => !closing,
+      true,
     );
     const update = children.update(
       itemSchema.parse({
@@ -2310,7 +2323,7 @@ test("canceling a completed workflow during its first child read settles without
         status: "completed",
       }),
     );
-    closing = true;
+
     children.stop();
     await update;
     expect(events).toEqual([]);

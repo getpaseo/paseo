@@ -640,6 +640,9 @@ register(${JSON.stringify(guardUrl)});`;
         requestId: "close-parent",
         sessionId: "closing",
       });
+      await expect
+        .poll(() => readFile(requests, "utf8"), { timeout: 5000 })
+        .toContain('"event":"hostClosed"');
       await writeFile(release, "");
 
       const closeSettled = (event: ProviderEvent) =>
@@ -671,20 +674,22 @@ register(${JSON.stringify(guardUrl)});`;
     }
   });
 
-  it("closes a Muse agent when the host exits without answering a child read", async () => {
+  it("closes a Muse agent when the host exits without answering a gap backfill", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-muse-close-"));
     temporaryDirectories.push(directory);
     const requests = path.join(directory, "requests.ndjson");
     const { runtime, adapters, client } = await startMuseClient({
-      MUSE_TEST_HANG: "session/read",
+      MUSE_TEST_SCENARIO: "text-reasoning",
+      MUSE_TEST_GAP: "1",
+      MUSE_TEST_HANG: "view/page",
       MUSE_TEST_REQUESTS: requests,
     });
     try {
       const session = await client.createSession({ provider: "muse", cwd: process.cwd() });
-      await session.startTurn("spawn a child", { clientMessageId: "close-with-pending-read" });
+      await session.startTurn("trigger a gap", { clientMessageId: "close-with-pending-read" });
       await expect
         .poll(() => readFile(requests, "utf8"), { timeout: 5000 })
-        .toContain('"method":"session/read"');
+        .toContain('"method":"view/page"');
 
       await expect(session.close()).resolves.toBeUndefined();
     } finally {

@@ -159,7 +159,7 @@ export class Session {
         this.options.id,
         this.config.cwd,
         this.options.emit,
-        () => !this.closing && this.options.capabilities.includes("session.subsession"),
+        this.options.capabilities.includes("session.subsession"),
       ),
       timeline: new Timeline(
         this.host,
