@@ -563,24 +563,47 @@ async function restartDaemon(
 async function restartDaemonAfterFailedUpdate(
   result: AppUpdateInstallResult,
   runtime: DesktopDaemonRuntime = defaultDaemonRuntime,
+  selectedInstance: DaemonInstance | null = null,
 ): Promise<AppUpdateInstallResult> {
   let recoveryError: string | null = null;
   let recoveryWarning: string | null = null;
   let recoveryStatus: DesktopDaemonState | "errored" = "errored";
   try {
-    const status = await startDaemon(runtime);
-    recoveryStatus = status.status;
-    if (status.status === "running") {
-      runtime.logLifecycle("restarted daemon after failed app update", {
-        status: status.status,
-      });
+    const currentInstance = await runtime.readInstance(runtime.home());
+    if (
+      currentInstance &&
+      selectedInstance &&
+      !isSameDaemonInstance(currentInstance, selectedInstance)
+    ) {
+      runtime.logLifecycle(
+        "skipping daemon recovery after failed app update because another supervisor owns the home",
+        { stoppedPid: selectedInstance.pid, currentPid: currentInstance.pid },
+      );
       return result;
     }
-    if (status.status === "starting") {
-      recoveryWarning = "Desktop daemon is still waiting for a listener.";
+    if (
+      currentInstance &&
+      selectedInstance &&
+      isSameDaemonInstance(currentInstance, selectedInstance)
+    ) {
+      const status = await resolveDesktopDaemonStatus(runtime);
+      recoveryStatus = status.status;
+      recoveryError = "The supervisor selected for the update stop is still running.";
     } else {
-      recoveryError =
-        status.error ?? `Desktop daemon did not become ready (status: ${status.status})`;
+      const status = await startDaemon(runtime);
+      recoveryStatus = status.status;
+      if (status.status === "running") {
+        runtime.logLifecycle("restarted daemon after failed app update", {
+          status: status.status,
+        });
+        return result;
+      }
+      if (status.status === "starting") {
+        recoveryWarning = "Desktop daemon is still waiting for a listener.";
+      } else {
+        recoveryError =
+          status.error ?? `Desktop daemon did not become ready (status: ${status.status})`;
+      }
     }
   } catch (error) {
     recoveryError = error instanceof Error ? error.message : String(error);
@@ -727,6 +750,7 @@ export function createDaemonCommandHandlers(options?: {
       const currentVersion = daemonRuntime.resolveAppVersion();
       let stoppedDaemonForUpdate = false;
       let daemonReplacedDuringUpdate = false;
+      let selectedDaemonForUpdate: DaemonInstance | null = null;
       const result = await updater.downloadAndInstallUpdate(
         {
           currentVersion,
@@ -736,6 +760,7 @@ export function createDaemonCommandHandlers(options?: {
           try {
             const selection = await selectDesktopDaemonStop("app_update", undefined, daemonRuntime);
             if (!selection) return;
+            selectedDaemonForUpdate = selection.instance;
             stoppedDaemonForUpdate = true;
             await stopSelectedDesktopDaemon(selection, "app_update", daemonRuntime);
           } catch (error) {
@@ -756,7 +781,7 @@ export function createDaemonCommandHandlers(options?: {
         }
         return result;
       }
-      return restartDaemonAfterFailedUpdate(result, daemonRuntime);
+      return restartDaemonAfterFailedUpdate(result, daemonRuntime, selectedDaemonForUpdate);
     },
     get_local_daemon_version: () => getLocalDaemonVersion(daemonRuntime),
     install_cli: () => installCli(),

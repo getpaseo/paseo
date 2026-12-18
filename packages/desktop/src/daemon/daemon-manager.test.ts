@@ -148,7 +148,7 @@ describe("daemon-manager commands", () => {
 
   type FakeDaemonPhase = "stopped" | "running" | "starting";
   type FakeStartOutcome = "running" | "starting" | "error";
-  type FakeStopOutcome = "stopped" | "stop-failed" | "replaced";
+  type FakeStopOutcome = "stopped" | "stop-failed" | "replaced" | "stop-unconfirmed";
 
   interface FakeDaemonRuntimeOptions {
     home: string;
@@ -179,6 +179,7 @@ describe("daemon-manager commands", () => {
     private readonly homePath: string;
     private readonly platformName: NodeJS.Platform;
     private startedAtSequence = 1;
+    private statusVersionOverride: string | null = null;
 
     constructor(options: FakeDaemonRuntimeOptions) {
       this.homePath = options.home;
@@ -251,6 +252,12 @@ describe("daemon-manager commands", () => {
       if (!current) {
         return { action: "not_running", pid: null, forced: false, usedLifecycleRpc: false };
       }
+      if (this.stopOutcome === "stop-unconfirmed") {
+        throw new DaemonInstanceError(
+          "STOP_NOT_CONFIRMED",
+          "Timed out waiting for supervisor to exit",
+        );
+      }
       if (this.stopOutcome === "replaced") {
         const replacement = this.createInstance("running", { pid: current.pid + 1 });
         this.state.phase = "running";
@@ -271,6 +278,16 @@ describe("daemon-manager commands", () => {
         forced: false,
         usedLifecycleRpc: true,
       };
+    }
+
+    simulateExternalSupervisor(version = "0.9.0"): DaemonInstance {
+      const replacement = this.createInstance("running", {
+        pid: (this.state.instance?.pid ?? process.pid) + 1,
+      });
+      this.state.phase = "running";
+      this.state.instance = replacement;
+      this.statusVersionOverride = version;
+      return replacement;
     }
 
     async probeJson(args: string[]): Promise<Record<string, unknown>> {
@@ -348,7 +365,8 @@ describe("daemon-manager commands", () => {
         startedAt: instance.startedAt,
         listen: instance.listen,
         hostname: instance.hostname,
-        daemonVersion: this.stopOutcome === "replaced" ? "0.9.0" : this.version,
+        daemonVersion:
+          this.statusVersionOverride ?? (this.stopOutcome === "replaced" ? "0.9.0" : this.version),
         desktopManaged: this.desktopManaged,
         serverId: "srv_restarted",
       };
@@ -706,6 +724,75 @@ describe("daemon-manager commands", () => {
       version: "1.2.3",
       message: "Update failed: stop not confirmed",
       errorMessage: "stop not confirmed",
+    });
+  });
+
+  it("does not stop a different supervisor that acquires the home while the installer runs", async () => {
+    const fake = new FakeDaemonRuntime({ home: mocks.paseoHome, initialPhase: "running" });
+    let foreignInstance: DaemonInstance | null = null;
+    const updater: DesktopAppUpdater = {
+      checkForAppUpdate: async () => {
+        throw new Error("checkForAppUpdate is not expected in installer handoff tests");
+      },
+      downloadAndInstallUpdate: async (_input, onBeforeQuit) => {
+        await onBeforeQuit?.();
+        foreignInstance = fake.simulateExternalSupervisor("0.9.0");
+        return {
+          installed: false,
+          version: "1.2.3",
+          message: "Update failed: Update installer did not start.",
+          errorMessage: "Update installer did not start.",
+        };
+      },
+    };
+    const handlers = createDaemonCommandHandlers({ daemonRuntime: fake, updater });
+
+    const result = await installAppUpdate(handlers);
+
+    expect(foreignInstance).not.toBeNull();
+    expect(fake.stopCalls).toHaveLength(1);
+    expect(fake.startCalls).toHaveLength(0);
+    expect(fake.state.instance).toEqual(foreignInstance);
+    await expect(daemonStatus(handlers)).resolves.toMatchObject({
+      status: "running",
+      pid: foreignInstance?.pid,
+      version: "0.9.0",
+      ownedByDesktop: false,
+    });
+    expect(result).toEqual({
+      installed: false,
+      version: "1.2.3",
+      message: "Update failed: Update installer did not start.",
+      errorMessage: "Update installer did not start.",
+    });
+  });
+
+  it("does not report recovery success when the selected supervisor is still running", async () => {
+    const fake = new FakeDaemonRuntime({
+      home: mocks.paseoHome,
+      initialPhase: "running",
+      stopOutcome: "stop-unconfirmed",
+    });
+    const original = fake.state.instance;
+    const handlers = createDaemonCommandHandlers({
+      daemonRuntime: fake,
+      updater: createInstallerFake("fails"),
+    });
+
+    const result = await installAppUpdate(handlers);
+
+    expect(fake.startCalls).toHaveLength(0);
+    expect(fake.stopCalls).toHaveLength(1);
+    expect(fake.state.instance).toEqual(original);
+    expect(result.installed).toBe(false);
+    expect(result.message).toContain("Update failed: Timed out waiting for supervisor to exit");
+    expect(result.message).toContain(
+      "Desktop daemon could not be restarted: The supervisor selected for the update stop is still running.",
+    );
+    expect(result.errorMessage).toContain("still running");
+    await expect(daemonStatus(handlers)).resolves.toMatchObject({
+      status: "running",
+      pid: original?.pid,
     });
   });
 
