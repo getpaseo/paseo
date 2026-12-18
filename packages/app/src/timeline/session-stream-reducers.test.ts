@@ -5091,7 +5091,7 @@ describe("turn metrics", () => {
       { kind: "assistant_message", turnMetrics: [{ label: "Model", value: "first" }] },
       { kind: "user_message", turnMetrics: undefined },
       { kind: "tool_call", turnMetrics: undefined },
-      { kind: "thought", turnMetrics: undefined },
+      { kind: "thought", turnMetrics: metrics },
     ]);
   });
 

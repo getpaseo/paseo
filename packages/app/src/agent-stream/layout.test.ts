@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { TurnTiming } from "@/timeline/turn-time";
+import { prepareGroupedHistory } from "@/tool-calls/detail-level/grouping";
+import { stampCompletedTurnMetrics, stampTimelineTurnMetrics } from "@/timeline/turn-metrics";
+import { resolveAssistantTurnForkBoundary } from "./turn-boundary";
+import { deriveStreamTurnTiming, type TurnTiming } from "@/timeline/turn-time";
 import type { TimelineItemTransform } from "@/plugins/timeline";
 import { projectPluginTimelineItems } from "@/plugins/timeline/projection";
 import type { StreamItem } from "@/types/stream";
@@ -150,6 +153,85 @@ function findLayoutItem(layout: StreamLayout, id: string): StreamLayoutItem {
 }
 
 describe("layoutStream", () => {
+  it.each(["grouped", "ungrouped", "plugin"])(
+    "keeps timing, metrics and Fork above the next prompt for %s work",
+    (mode) => {
+      const metrics = [{ label: "Tokens", value: "42" }];
+      const last: StreamItem =
+        mode === "plugin"
+          ? {
+              kind: "plugin",
+              id: "card",
+              timestamp: timestamp(8),
+              pluginId: "test",
+              pluginItemId: "card",
+              itemKind: "status",
+              version: 1,
+              data: {},
+            }
+          : thought("after", 8);
+      const rows = [userMessage("one", 1), thought("before", 2), toolCall("read", 3), last];
+      for (const [index, item] of rows.entries()) {
+        item.turnId = "first";
+        item.timelineCursor = { epoch: "e", seq: index + 1, anchorSeq: index + 1 };
+      }
+      const next = { ...userMessage("two", 9), turnId: "second" };
+      for (const work of [
+        stampCompletedTurnMetrics(rows, metrics, "first"),
+        stampTimelineTurnMetrics(rows, "e", [{ seqEnd: 4, turnMetrics: metrics }]),
+      ]) {
+        const tail =
+          mode === "grouped"
+            ? prepareGroupedHistory({ tail: work, buildGroup: (run) => run }).tail
+            : work;
+        const head = [next];
+        const timing = deriveStreamTurnTiming({
+          tail,
+          head,
+          isTurnActive: true,
+          activeTurnStartedAt: next.timestamp,
+        });
+        const layout = layoutStream({
+          strategy: strategyFor("web"),
+          history: tail,
+          liveHead: head,
+          isTurnActive: true,
+          timingByItemId: timing.byItemId,
+        });
+        const host = findLayoutItem(
+          layout,
+          mode === "grouped" ? "before" : last.id,
+        ).completedFooter;
+        expect(host).toMatchObject({ timing: { durationMs: 7000 }, turnMetrics: metrics });
+        if (!host) throw new Error("Missing footer");
+        expect(resolveAssistantTurnForkBoundary({ ...host, supportsTimelineCursor: true })).toEqual(
+          { boundaryCursor: { epoch: "e", seq: 4 } },
+        );
+        expect(
+          resolveAssistantTurnForkBoundary({ ...host, supportsTimelineCursor: false }),
+        ).toBeUndefined();
+      }
+    },
+  );
+
+  it("keeps the reply as the bottom source when the final thought is in the live head", () => {
+    const layout = layoutFor({
+      platform: "web",
+      tail: [userMessage("one", 1), assistantMessage("answer", 2)],
+      head: [thought("after", 3)],
+      timingIds: ["answer"],
+    });
+    expect(footerOwners(layout)).toEqual(["answer"]);
+  });
+
+  it("leaves consecutive prompts without footers", () => {
+    expect(
+      footerOwners(
+        layoutFor({ platform: "web", tail: [userMessage("one", 1), userMessage("two", 2)] }),
+      ),
+    ).toEqual([]);
+  });
+
   it("keeps separate footers for an assistant turn and an adjacent tool-only turn", () => {
     const priorAssistant = assistantMessage("prior", 1, undefined, "turn-1");
     const nextTool = toolCall("next-tool", 2, "turn-2");

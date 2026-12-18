@@ -859,16 +859,16 @@ export class TimelineProjection {
     return { ...this.rows[index] };
   }
 
-  // Mirrors the app's footer anchor: the turn's last assistant message, else its
-  // last row when that row is a tool call.
   private turnFooterRowIndex(turnId: string | undefined): number | null {
     const last = this.lastRowIndexOfTurn(turnId);
     if (last === null) return null;
+    let fallback: number | null = null;
     for (let index = last; index >= 0; index--) {
       if (index < last && !continuesProjectedTurn(this.rows[index], this.rows[index + 1])) break;
       if (this.rows[index].item.type === "assistant_message") return index;
+      if (fallback === null && !isTimelineTurnTrigger(this.rows[index].item)) fallback = index;
     }
-    return this.rows[last].item.type === "tool_call" ? last : null;
+    return fallback;
   }
 
   private lastRowIndexOfTurn(turnId: string | undefined): number | null {

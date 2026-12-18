@@ -1,14 +1,8 @@
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
-import { continuesRuntimeTurn } from "@/agent-stream/turn-membership";
+import { continuesRuntimeTurn, isTurnTrigger } from "@/agent-stream/turn-membership";
 import type { StreamItem, TimelinePosition } from "@/types/stream";
 
-type TurnFooterAnchor = Extract<StreamItem, { kind: "assistant_message" | "tool_call" }>;
-
-/**
- * Puts a completed turn's metrics on the row its footer hangs on: the turn's last assistant
- * message, else its last row when that row is a tool call. The daemon stamps the same row, so a
- * later timeline fetch agrees with what the live event showed.
- */
+/** Runtime metrics prefer the last reply, then the last non-trigger row. */
 export function stampCompletedTurnMetrics(
   items: StreamItem[],
   metrics: AgentMetric[] | undefined,
@@ -39,9 +33,7 @@ export function stampTimelineTurnMetrics(
 
   let next = items;
   items.forEach((item, index) => {
-    const metrics = isTurnFooterAnchor(item)
-      ? metricsBySeq.get(cursorSeqIn(item.timelineCursor, epoch) ?? -1)
-      : undefined;
+    const metrics = metricsBySeq.get(cursorSeqIn(item.timelineCursor, epoch) ?? -1);
     if (metrics) next = replaceAt(next, index, metrics);
   });
   return next;
@@ -50,13 +42,15 @@ export function stampTimelineTurnMetrics(
 function findTurnFooterAnchorIndex(items: StreamItem[], turnId: string | undefined): number | null {
   const last = lastIndexOfTurn(items, turnId);
   if (last === null) return null;
+  let fallback: number | null = null;
   for (let index = last; index >= 0; index--) {
     // Mirror the daemon's runtime continuesTimelineTurn walk so live stamping and
     // SQLite reload agree on which row owns turnMetrics on steered turns.
     if (index < last && !continuesRuntimeTurn(items[index], items[index + 1])) break;
     if (items[index].kind === "assistant_message") return index;
+    if (fallback === null && !isTurnTrigger(items[index])) fallback = index;
   }
-  return items[last].kind === "tool_call" ? last : null;
+  return fallback;
 }
 
 function lastIndexOfTurn(items: StreamItem[], turnId: string | undefined): number | null {
@@ -70,10 +64,6 @@ function lastIndexOfTurn(items: StreamItem[], turnId: string | undefined): numbe
   return items[tail].turnId === undefined ? tail : null;
 }
 
-function isTurnFooterAnchor(item: StreamItem): item is TurnFooterAnchor {
-  return item.kind === "assistant_message" || item.kind === "tool_call";
-}
-
 function cursorSeqIn(cursor: TimelinePosition | undefined, epoch: string): number | null {
   return cursor?.epoch === epoch ? cursor.seq : null;
 }
@@ -81,7 +71,7 @@ function cursorSeqIn(cursor: TimelinePosition | undefined, epoch: string): numbe
 /** Returns `items` itself when the row already shows these metrics, so unchanged rows keep identity. */
 function replaceAt(items: StreamItem[], index: number, metrics: AgentMetric[]): StreamItem[] {
   const item = items[index];
-  if (!item || !isTurnFooterAnchor(item) || areMetricsEqual(item.turnMetrics, metrics)) {
+  if (!item || areMetricsEqual(item.turnMetrics, metrics)) {
     return items;
   }
   const next = [...items];

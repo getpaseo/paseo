@@ -15,15 +15,14 @@ export function resolveAssistantTurnForkBoundary(input: {
   startIndex: number;
   supportsTimelineCursor: boolean;
 }): AssistantTurnForkBoundary | undefined {
-  const reply = getAssistantReply(input.items[input.startIndex]);
-  if (!reply) {
-    return undefined;
-  }
-  if (input.supportsTimelineCursor && reply.timelineCursor) {
+  const item = input.items[input.startIndex];
+  const messageId = getAssistantReply(item)?.messageId;
+  const cursor = item?.timelineCursor;
+  if (input.supportsTimelineCursor && cursor) {
     return {
-      boundaryCursor: { epoch: reply.timelineCursor.epoch, seq: reply.timelineCursor.seq },
-      ...(reply.messageId ? { boundaryMessageId: reply.messageId } : {}),
+      boundaryCursor: { epoch: cursor.epoch, seq: cursor.seq },
+      ...(messageId ? { boundaryMessageId: messageId } : {}),
     };
   }
-  return reply.messageId ? { boundaryMessageId: reply.messageId } : undefined;
+  return messageId ? { boundaryMessageId: messageId } : undefined;
 }

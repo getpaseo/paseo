@@ -1039,10 +1039,6 @@ function continuesShape(previous: RowShape, next: RowShape): boolean {
   );
 }
 
-/**
- * The row a completed turn's metrics go on: the turn's last assistant message, else its last row
- * when that row is a tool call. Mirrors `TimelineProjection.stampTurnMetrics`.
- */
 function turnFooterSeq(
   sql: ReadSql,
   scopeId: number,
@@ -1066,6 +1062,7 @@ function turnFooterSeq(
       ) ?? (tail.seq_start > activeSegmentStartSeq && tail.turn_id === null ? tail : undefined);
   }
   if (!last) return null;
+  let fallback: number | null = null;
   let next: RowShape | undefined;
   for (const row of sql.iterate<RowShape>(
     `SELECT ${SHAPE_COLUMNS} FROM timeline_rows WHERE ${ACTIVE} AND seq_start <= ? ` +
@@ -1075,9 +1072,10 @@ function turnFooterSeq(
   )) {
     if (next && !continuesShape(row, next)) break;
     if (row.item_type === "assistant_message") return row.seq_start;
+    if (fallback === null && !row.turn_trigger) fallback = row.seq_start;
     next = row;
   }
-  return last.item_type === "tool_call" ? last.seq_start : null;
+  return fallback;
 }
 
 /**

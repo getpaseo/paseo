@@ -14,6 +14,7 @@ export interface StreamTurnTiming {
 interface OpenTurn {
   userAt: Date | null;
   lastItemAt: Date | null;
+  lastWorkId: string | null;
   assistantIds: readonly string[];
   previousItem: StreamItem | null;
 }
@@ -32,6 +33,7 @@ interface TailTurnTiming {
 const EMPTY_OPEN_TURN: OpenTurn = {
   userAt: null,
   lastItemAt: null,
+  lastWorkId: null,
   assistantIds: [],
   previousItem: null,
 };
@@ -45,8 +47,8 @@ function closeTurn(turn: OpenTurn, into: Map<string, TurnTiming>): void {
     durationMs: turn.userAt ? Math.max(0, turn.lastItemAt.getTime() - turn.userAt.getTime()) : null,
   };
   let footerIds = turn.assistantIds;
-  if (footerIds.length === 0 && turn.previousItem?.kind === "tool_call") {
-    footerIds = [turn.previousItem.id];
+  if (footerIds.length === 0 && turn.lastWorkId !== null) {
+    footerIds = [turn.lastWorkId];
   }
   for (const id of footerIds) {
     into.set(id, timing);
@@ -61,21 +63,24 @@ function walkTurns(
   let userAt = from.userAt;
   let lastItemAt = from.lastItemAt;
   let assistantIds = [...from.assistantIds];
+  let lastWorkId = from.lastWorkId;
   let previousItem = from.previousItem;
   for (const item of items) {
     if (startsNewTurn(item, previousItem)) {
-      closeTurn({ userAt, lastItemAt, assistantIds, previousItem }, into);
+      closeTurn({ userAt, lastItemAt, assistantIds, lastWorkId, previousItem }, into);
       userAt = isTurnTrigger(item) ? item.timestamp : null;
       lastItemAt = null;
       assistantIds = [];
+      lastWorkId = null;
     }
+    if (!isTurnTrigger(item)) lastWorkId = item.id;
     lastItemAt = item.timestamp;
     if (getAssistantReply(item)) {
       assistantIds.push(item.id);
     }
     previousItem = item;
   }
-  return { userAt, lastItemAt, assistantIds, previousItem };
+  return { userAt, lastItemAt, assistantIds, lastWorkId, previousItem };
 }
 
 function areTimingsEqual(a: Map<string, TurnTiming>, b: Map<string, TurnTiming>): boolean {

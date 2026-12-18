@@ -93,7 +93,7 @@ describe("resolveAssistantTurnForkBoundary", () => {
     ).toBeUndefined();
   });
 
-  it("requires the selected item to be an assistant message", () => {
+  it("cannot use a user message as a legacy boundary", () => {
     expect(
       resolveAssistantTurnForkBoundary({
         items: [userMessage("user-1", 1), assistantMessage("assistant-1", 2, "msg-assistant-1")],
@@ -150,7 +150,7 @@ describe("resolveAssistantTurnForkBoundary", () => {
     ).toEqual({ boundaryMessageId: "msg-assistant-1" });
   });
 
-  it("ignores plugin cards that did not replace a reply", () => {
+  it("forks from an appended plugin card by cursor", () => {
     const appended: StreamItem = {
       kind: "plugin",
       id: "plugin/card-1",
@@ -169,6 +169,6 @@ describe("resolveAssistantTurnForkBoundary", () => {
         startIndex: 1,
         supportsTimelineCursor: true,
       }),
-    ).toBeUndefined();
+    ).toEqual({ boundaryCursor: { epoch: "timeline-1", seq: 42 } });
   });
 });

@@ -1813,6 +1813,20 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
     expect(await turnMetricsByRow(timeline)).toEqual([null, null, metrics]);
   });
 
+  it("stamps trailing reasoning before a newer prompt", async () => {
+    const timeline = new AgentTimeline(create());
+    await timeline.create(scope, { epoch: "e" });
+    await timeline.append(scope, [
+      { item: { type: "user_message", text: "go" }, turnId: "one" },
+      { item: { type: "reasoning", text: "before" }, turnId: "one" },
+      { item: { ...tool, status: "completed" }, turnId: "one" },
+      { item: { type: "reasoning", text: "after" }, turnId: "one" },
+      { item: { type: "user_message", text: "next" }, turnId: "two" },
+    ]);
+    await timeline.stampTurnMetrics(scope, metrics, { turnId: "one" });
+    expect(await turnMetricsByRow(timeline)).toEqual([null, null, null, metrics, null]);
+  });
+
   it("leaves the previous turn alone when the completed turn has no footer row", async () => {
     const timeline = new AgentTimeline(create());
     await timeline.create(scope, { epoch: "e" });
@@ -1820,11 +1834,10 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
       { item: { type: "user_message", text: "one" } },
       { item: { type: "assistant_message", text: "Answer one" } },
       { item: { type: "user_message", text: "two" } },
-      { item: { type: "reasoning", text: "thinking" } },
     ]);
 
     expect(await timeline.stampTurnMetrics(scope, metrics)).toBeNull();
-    expect(await turnMetricsByRow(timeline)).toEqual([null, null, null, null]);
+    expect(await turnMetricsByRow(timeline)).toEqual([null, null, null]);
   });
 
   it("finds the completed turn by id when a newer turn already has rows", async () => {

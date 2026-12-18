@@ -238,7 +238,13 @@ it("times a heartbeat that ends with tools and no assistant text", () => {
       },
     },
   };
-  const tool: StreamItem = { ...trigger, id: "last", timestamp: new Date("2026-05-15T00:00:05Z") };
+  if (trigger.payload.source !== "agent") throw new Error("Expected an agent delivery");
+  const tool: StreamItem = {
+    ...trigger,
+    id: "last",
+    payload: { source: "agent", data: { ...trigger.payload.data, name: "read", callId: "last" } },
+    timestamp: new Date("2026-05-15T00:00:05Z"),
+  };
   const timing = deriveStreamTurnTiming({
     tail: [trigger, tool],
     head: [],

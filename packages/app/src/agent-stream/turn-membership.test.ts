@@ -102,6 +102,25 @@ describe("canonical turn membership", () => {
     expect(continuesTurn(previous, trigger)).toBe(false);
   });
 
+  it("waits for work after a heartbeat and keeps its footer above a steer", () => {
+    const trigger = runningTool("delivery", 1, "same");
+    if (trigger.kind !== "tool_call" || trigger.payload.source !== "agent")
+      throw new Error("Expected agent tool");
+    trigger.payload.data.name = "heartbeat";
+    expect(completedFooterIds(layoutFor([trigger], false).layout)).toEqual([]);
+    const thought: StreamItem = {
+      kind: "thought",
+      id: "work",
+      text: "done",
+      status: "ready",
+      timestamp: at(5),
+      turnId: "same",
+    };
+    const { layout, model } = layoutFor([trigger, thought, user("steer", 6, "same")], true);
+    expect(completedFooterIds(layout)).toEqual(["work"]);
+    expect(model.turnTiming.byItemId.get("work")?.durationMs).toBe(4000);
+  });
+
   it("stops tagged traversal at every mismatching turn ID", () => {
     expect(continuesTurn(assistant("first", 1, "turn-1"), runningTool("next", 2, "turn-2"))).toBe(
       false,
