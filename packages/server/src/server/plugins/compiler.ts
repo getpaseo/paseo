@@ -1,6 +1,4 @@
 import { type ChildProcess, fork } from "node:child_process";
-import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
 import pLimit from "p-limit";
 import { ZodError } from "zod";
 import type * as build from "./compiler-build.js";
@@ -36,7 +34,17 @@ const workerUrl = new URL(
   import.meta.url,
 );
 const workerExecArgv = source
-  ? ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href]
+  ? [
+      "--experimental-strip-types",
+      "--import",
+      `data:text/javascript,${encodeURIComponent(
+        [
+          'import { register } from "node:module";',
+          'import { pathToFileURL } from "node:url";',
+          `register(${JSON.stringify(new URL("../../terminal/terminal-ts-loader.mjs", import.meta.url).href)}, pathToFileURL("./"));`,
+        ].join(" "),
+      )}`,
+    ]
   : [];
 
 interface CompilerProcess {
@@ -47,11 +55,13 @@ interface CompilerProcess {
 // Reuse the process during a build batch, then release TypeScript's heap.
 // esbuild starts a native child. Terminating a worker thread closes its libuv
 // loop before it can reap that child, leaving a zombie under the daemon PID.
-class PluginCompiler {
+export class PluginCompiler {
   private readonly queue = pLimit(1);
   private worker: CompilerProcess | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private stopping: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly forkWorker: typeof fork = fork) {}
 
   run<T extends CompilerTask>(
     task: T,
@@ -80,10 +90,11 @@ class PluginCompiler {
   }
 
   private startWorker(): CompilerProcess {
-    const child = fork(workerUrl, [], {
+    const child = this.forkWorker(workerUrl, [], {
       execArgv: workerExecArgv,
       serialization: "advanced",
       stdio: ["ignore", "inherit", "inherit", "ipc"],
+      windowsHide: true,
     });
     const exited = new Promise<void>((resolve) => {
       child.once("exit", () => resolve());

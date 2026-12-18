@@ -131,6 +131,7 @@ interface ToolbarFrame {
 declare global {
   interface Window {
     __pluginToolbarFrames?: ToolbarFrame[];
+    __densityFrames: boolean[];
   }
 }
 
@@ -172,7 +173,7 @@ interface ToolbarPluginComposer {
   expectToggleInOverflow(): Promise<void>;
   closeOverflowSheet(): Promise<void>;
   startRecordingDensity(): Promise<void>;
-  expectAtMostOneDensityChange(): Promise<void>;
+  expectOneDensityChange(): Promise<void>;
   openInlinePicker(): Promise<void>;
   expectPickerClosed(): Promise<void>;
 }
@@ -259,25 +260,33 @@ async function withToolbarPlugin(
           await expect(page.getByTestId("agent-features-sheet")).toHaveCount(0);
         }),
       startRecordingDensity: () =>
-        test.step("record which density each frame paints", () =>
-          page.evaluate(() => {
-            const frames: boolean[] = [];
+        test.step("start recording from the narrow toolbar in overflow", async () => {
+          await expect(agentFeaturesButton(page)).toBeVisible();
+          await page.evaluate(async () => {
+            window.__densityFrames = [];
             const paint = () => {
-              frames.push(
+              window.__densityFrames.push(
                 document.querySelector('[data-testid="agent-controls-features"]') !== null,
               );
               window.requestAnimationFrame(paint);
             };
-            window.requestAnimationFrame(paint);
-            Object.assign(window, { __densityFrames: frames });
-          })),
-      expectAtMostOneDensityChange: () =>
-        test.step("the density changed once at most", async () => {
-          const changes = await page.evaluate(() => {
-            const frames = (window as unknown as { __densityFrames: boolean[] }).__densityFrames;
-            return frames.filter((frame, index) => index > 0 && frame !== frames[index - 1]).length;
+            await new Promise<void>((resolve) =>
+              window.requestAnimationFrame(() => {
+                paint();
+                resolve();
+              }),
+            );
           });
-          expect(changes).toBeLessThanOrEqual(1);
+        }),
+      expectOneDensityChange: () =>
+        test.step("the toolbar changed from overflow to inline exactly once", async () => {
+          const densities = await page.evaluate(async () => {
+            await new Promise<number>((resolve) => window.requestAnimationFrame(resolve));
+            return window.__densityFrames.filter(
+              (frame, index, frames) => index === 0 || frame !== frames[index - 1],
+            );
+          });
+          expect(densities).toEqual([true, false]);
         }),
       openInlinePicker: () =>
         test.step("open the plugin picker from the toolbar", async () => {

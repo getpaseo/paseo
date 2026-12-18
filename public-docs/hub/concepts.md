@@ -3,7 +3,7 @@ title: How Hub works
 description: How events, schedules, and webhooks match a trigger and start an agent on your Paseo daemon.
 nav: How it works
 order: 62
-category: Hub
+category: Getting started
 ---
 
 # How Hub works

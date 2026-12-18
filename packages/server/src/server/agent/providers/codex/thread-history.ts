@@ -18,6 +18,11 @@ export interface CodexHistoryRow {
   /** The item's times on a paginated thread; its turn's on a legacy thread. */
   startedAt: unknown;
   completedAt: unknown;
+  /**
+   * Codex has not finished the item. A legacy turn has no per-item completion time, so its
+   * last item is in flight while the turn is; an earlier item is done once a later one exists.
+   */
+  inFlight: boolean;
 }
 
 interface CodexThreadHistoryRead {
@@ -185,8 +190,14 @@ function* readLegacyRows(
   turns: z.infer<typeof CodexLegacyTurnSchema>[],
 ): Generator<CodexHistoryRow> {
   for (const turn of turns) {
-    for (const item of turn.items) {
-      yield { item, turnId: turn.id, startedAt: turn.startedAt, completedAt: turn.completedAt };
+    for (const [index, item] of turn.items.entries()) {
+      yield {
+        item,
+        turnId: turn.id,
+        startedAt: turn.startedAt,
+        completedAt: turn.completedAt,
+        inFlight: turn.completedAt == null && index === turn.items.length - 1,
+      };
     }
   }
 }
@@ -225,6 +236,7 @@ async function* readPaginatedHistory(
         turnId: row.turnId,
         startedAt: row.startedAtMs,
         completedAt: row.completedAtMs,
+        inFlight: row.completedAtMs == null,
       };
     }
     if (page.nextCursor == null) return;

@@ -1,10 +1,11 @@
 import type { TFunction } from "i18next";
 import { i18n } from "@/i18n/i18next";
 import { usageCopy } from "./copy";
-import { formatDeferredRetryLabel, formatRetryLabel } from "./format";
+import { formatAmount, formatDeferredRetryLabel, formatRetryLabel } from "./format";
 import type { UsageDisplayAs } from "./preferences";
 import type {
   AvailableUsageReport,
+  UsageBalance,
   UsageReport,
   UsageReportEntry,
   UsageView,
@@ -26,17 +27,72 @@ export function displayPercent(window: UsageWindow, displayAs: UsageDisplayAs): 
 }
 
 /**
- * A window row's accessible label: what pinning it pins, then what the row shows. The row is a
+ * A pinnable row's accessible label: what pinning it pins, then what the row shows. The row is a
  * checkbox, so its checked state says whether it is pinned: "Pin Claude Session, 31% · resets in
  * 2h", checked.
  */
-export function usageWindowRowLabel(input: {
+export function usagePinRowLabel(input: {
   pinLabel: string;
   value: string;
   trailing: string | null | undefined;
 }): string {
   const summary = input.trailing ? `${input.value} · ${input.trailing}` : input.value;
   return `${input.pinLabel}, ${summary}`;
+}
+
+export interface ResolvedBalance {
+  /** What the balance card row shows: "$14.00 / $50.00", "420 left", "$3.20". */
+  amountText: string;
+  /** The share of the limit used, when the balance has a limit. */
+  usedPct: number | null;
+}
+
+/**
+ * Which amounts a balance reads as: used of its limit, else what is left, else what was used. The
+ * card row and the sidebar each format these, so they always agree on what a balance shows.
+ */
+export type BalanceAmount =
+  | { kind: "ofLimit"; used: number | null; limit: number }
+  | { kind: "remaining"; remaining: number }
+  | { kind: "used"; used: number };
+
+export function resolveBalanceAmount(balance: UsageBalance): BalanceAmount | null {
+  const { used, remaining, limit } = balance;
+  if (limit != null && limit > 0) {
+    const usedAmount = used ?? (remaining != null ? limit - remaining : null);
+    return { kind: "ofLimit", used: usedAmount, limit };
+  }
+  if (remaining != null) return { kind: "remaining", remaining };
+  if (used != null) return { kind: "used", used };
+  return null;
+}
+
+/** A balance as its card row reads it. */
+export function resolveBalance(
+  balance: UsageBalance,
+  t: TFunction = i18n.t,
+  locale?: string,
+): ResolvedBalance {
+  const amount = resolveBalanceAmount(balance);
+  const format = (value: number) => formatAmount(value, balance.unit, locale);
+  switch (amount?.kind) {
+    case "ofLimit": {
+      const usedText = amount.used != null ? format(amount.used) : "—";
+      return {
+        amountText: `${usedText} / ${format(amount.limit)}`,
+        usedPct: amount.used != null ? (amount.used / amount.limit) * 100 : null,
+      };
+    }
+    case "remaining":
+      return {
+        amountText: t("providerUsage.values.remaining", { amount: format(amount.remaining) }),
+        usedPct: null,
+      };
+    case "used":
+      return { amountText: format(amount.used), usedPct: null };
+    case undefined:
+      return { amountText: "—", usedPct: null };
+  }
 }
 
 /** The outcome of a user-requested usage refresh. */
@@ -270,6 +326,9 @@ export interface UsageHost {
   serverId: string;
   label: string;
   isConnected: boolean;
+  /** On its first connection attempt, or connected and not yet told what it supports. A host
+   * retrying after that attempt ended is not connecting: it has no usage until it is back. */
+  isConnecting: boolean;
   supportsUsage: boolean;
 }
 
@@ -290,6 +349,11 @@ export function resolveUsageHostId(choice: UsageHostChoice): string | null {
   return (
     (find(choice.pickedServerId) ?? find(choice.activeServerId) ?? reporting[0])?.serverId ?? null
   );
+}
+
+/** Whether the sidebar Usage row has no host yet only because a host is still connecting. */
+export function isUsageHostPending(choice: UsageHostChoice): boolean {
+  return resolveUsageHostId(choice) === null && choice.hosts.some((host) => host.isConnecting);
 }
 
 /**

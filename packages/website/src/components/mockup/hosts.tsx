@@ -133,7 +133,7 @@ function HostRow({ host, highlighted }: { host: ConnectedHost; highlighted?: boo
 export function HostsModal() {
   const { t } = useTranslation();
   return (
-    <div className="w-[348px] overflow-hidden rounded-[10px] border border-mock-border-accent bg-mock-surface1 py-[4px] shadow-[0_24px_64px_rgba(0,0,0,0.55)]">
+    <div className="w-[348px] overflow-hidden rounded-[10px] border border-mock-border-accent bg-mock-surface1 py-[4px] shadow-[0_24px_64px_var(--color-popover-shadow)]">
       <div className="px-[12px] pt-[4px] pb-[2px] text-[11.5px] font-medium text-mock-fg-muted">
         {t("landing.mockup.app.hosts")}
       </div>

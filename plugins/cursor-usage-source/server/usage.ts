@@ -261,6 +261,8 @@ export async function fetchUsage(
     balances.push({
       id: "plan_usage",
       label: "Plan usage",
+      // The dollar amounts already say what the balance is.
+      shortLabel: "",
       used: totalSpend,
       remaining,
       limit,
@@ -404,9 +406,10 @@ export async function discoverSession(
   readKeychain: CursorKeychainReader = readCursorAgentKeychainToken,
 ): Promise<UsageAccount[]> {
   if (scope.provider !== "cursor") return [];
-  const input = cursorAgentLogin(scope.env, platform);
+  const cursorEnv = scope.launch ? { ...scope.env, ...scope.launch.env } : scope.env;
+  const input = cursorAgentLogin(cursorEnv, platform);
   if (!input) return [];
-  const token = await readToken(input, { platform, env: scope.env, readKeychain });
+  const token = await readToken(input, { platform, env: cursorEnv, readKeychain });
   return token ? [cursorAccount(token, input)] : [];
 }
 

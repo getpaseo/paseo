@@ -12,7 +12,7 @@ const SIZE_CLASS = {
 
 export function AuthorAvatar({ author, size }: { author: Author; size: keyof typeof SIZE_CLASS }) {
   const url = authorAvatarUrl(author);
-  const className = `flex flex-shrink-0 items-center justify-center overflow-hidden rounded-full border border-white/10 bg-white/[0.06] font-medium text-white/60 ${SIZE_CLASS[size]}`;
+  const className = `flex flex-shrink-0 items-center justify-center overflow-hidden rounded-full border border-hairline bg-surface-hover font-medium text-muted-foreground ${SIZE_CLASS[size]}`;
   if (url) {
     return (
       <span className={className}>

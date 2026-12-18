@@ -95,15 +95,15 @@ function applyDeclarativeFallback(
   deps: Pick<PluginNotificationOpenDependencies, "openAgent" | "openWorkspace" | "openRoute">,
 ): void {
   const open = target.open;
-  if (open?.type === "agent") {
+  if (open?.type === "agent" && "agentId" in open) {
     deps.openAgent({ serverId: target.serverId, agentId: open.agentId });
     return;
   }
-  if (open?.type === "workspace") {
+  if (open?.type === "workspace" && "workspaceId" in open) {
     deps.openWorkspace({ serverId: target.serverId, workspaceId: open.workspaceId });
     return;
   }
-  if (open?.type === "screen") {
+  if (open?.type === "screen" && "screenId" in open) {
     try {
       const params = parsePluginScreenParams(open.params);
       deps.openRoute(
