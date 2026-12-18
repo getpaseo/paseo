@@ -1009,6 +1009,18 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
         }).replace(TOOL_USE_ID, "toolu_resume");
         const history = [...backgroundLaunch(), stopped, ...resume("toolu_resume"), completion];
 
+        writeSession({
+          parentLines: [...history, ...resume("toolu_resume_again")],
+          sidechainLines: [
+            sidechainEntry({ stopReason: "end_turn" }),
+            sidechainEntry({ stopReason: "tool_use" }),
+          ],
+        });
+        expect(upserts(await replayDescriptors()).at(-1)).toMatchObject({
+          id: TOOL_USE_ID,
+          status: "running",
+        });
+
         for (const [later, status] of [
           [[], "completed"],
           [[stopped], "completed"],

@@ -178,7 +178,7 @@ export class ProviderSubagentStore {
     provider: AgentProvider,
     subagentId: string,
     items: readonly { item: AgentTimelineItem; timestamp?: string }[],
-    publish?: ProviderSubagentPublish,
+    { publish }: { publish?: ProviderSubagentPublish } = {},
   ): Promise<ProviderSubagentStoreEvent[]> {
     if (items.length === 0) return [];
     const scope = childScope(parentAgentId, subagentId);
@@ -206,7 +206,7 @@ export class ProviderSubagentStore {
   async applyBatch(
     parentAgentId: string,
     events: readonly { provider: AgentProvider; event: ProviderSubagentInputEvent }[],
-    publish?: ProviderSubagentPublish,
+    { publish }: { publish?: ProviderSubagentPublish } = {},
   ): Promise<ProviderSubagentStoreEvent[]> {
     const updates: ProviderSubagentStoreEvent[] = [];
     for (let index = 0; index < events.length; ) {
@@ -231,7 +231,7 @@ export class ProviderSubagentStore {
           provider,
           subagentId,
           items,
-          publish,
+          { publish },
         );
         updates.push(...committed);
         continue;
@@ -257,7 +257,7 @@ export class ProviderSubagentStore {
       (await this.timeline.listChildren(parentAgentId)).map((child) => child.subagentId),
     );
     const filtered = events.filter(({ event }) => !held.has(event.id));
-    const updates = await this.applyBatch(parentAgentId, filtered, options.publish);
+    const updates = await this.applyBatch(parentAgentId, filtered, { publish: options.publish });
     if (!options.settleHeld) return updates;
     updates.push(
       ...(await this.settleHeld(

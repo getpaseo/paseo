@@ -14776,6 +14776,7 @@ describe("a child left running by a runtime that stopped without reporting its e
       sessions: HistorySession[];
       events: AgentManagerEvent[];
       backend: GatedChildBackend;
+      reportRunning: (id: string) => Promise<void>;
       load: () => Promise<unknown>;
     }) => Promise<void>,
     strandedIds: readonly string[] = ["provider-child"],
@@ -14811,11 +14812,20 @@ describe("a child left running by a runtime that stopped without reporting its e
       logger,
       timeline: new AgentTimeline(backend),
     });
+    const queued = deferred<void>();
+    let expectedChild: string | undefined;
+    class RestartTimeline extends AgentTimeline {
+      override recordChild(...args: Parameters<AgentTimeline["recordChild"]>) {
+        const write = super.recordChild(...args);
+        if (expectedChild === args[0].subagentId) queued.resolve();
+        return write;
+      }
+    }
     const next = new AgentManager({
       clients: { codex: new HistoryClient() },
       registry: storage,
       logger,
-      timeline: new AgentTimeline(backend),
+      timeline: new RestartTimeline(backend),
     });
     try {
       const parent = await first.createAgent({ provider: "codex", cwd: workdir }, undefined, {
@@ -14836,6 +14846,11 @@ describe("a child left running by a runtime that stopped without reporting its e
         sessions,
         events,
         backend,
+        reportRunning: (id) => {
+          expectedChild = id;
+          sessions.at(-1)!.pushEvent(childReport("running", undefined, id));
+          return queued.promise;
+        },
         load: () =>
           ensureAgentLoaded(parent.id, { agentManager: next, agentStorage: storage, logger }),
       });
@@ -14856,11 +14871,6 @@ describe("a child left running by a runtime that stopped without reporting its e
         ? [event.event.subagent.status]
         : [],
     );
-  }
-
-  /** Lets a pushed live event reach the manager's session queue without waiting for its write. */
-  async function deliverLiveEvent(): Promise<void> {
-    await new Promise<void>((resolve) => setImmediate(resolve));
   }
 
   test("a running report the store fails to record does not make the child live", async () => {
@@ -14885,7 +14895,7 @@ describe("a child left running by a runtime that stopped without reporting its e
   test("a child the live runtime reports running while later children settle is published running last", async () => {
     const ids = ["child-a", "child-b", "child-c"];
     await withStrandedChild(
-      async ({ manager, parentId, providerHistory, sessions, events, backend, load }) => {
+      async ({ manager, parentId, providerHistory, reportRunning, events, backend, load }) => {
         await load();
         for (const id of ids) {
           providerHistory.push(childReport("failed", "2026-12-03T15:11:04.509Z", id));
@@ -14896,8 +14906,7 @@ describe("a child left running by a runtime that stopped without reporting its e
         // child-a is settled; child-b's write is waiting on storage when the live runtime reports
         // child-a running again.
         await held.reached;
-        sessions.at(-1)!.pushEvent(childReport("running", undefined, "child-a"));
-        await deliverLiveEvent();
+        await reportRunning("child-a");
         held.release();
         expect(await reconcile).toEqual({ kind: "unchanged" });
         await manager.flush();
@@ -14915,7 +14924,7 @@ describe("a child left running by a runtime that stopped without reporting its e
 
   test("a child Reload agent imports that the live runtime reports running meanwhile is published running last", async () => {
     await withStrandedChild(
-      async ({ manager, parentId, providerHistory, sessions, events, backend, load }) => {
+      async ({ manager, parentId, providerHistory, reportRunning, events, backend, load }) => {
         await load();
         // The conversation was continued outside Paseo, with new children in the new turn.
         providerHistory.push(
@@ -14932,8 +14941,7 @@ describe("a child left running by a runtime that stopped without reporting its e
 
         const reconcile = manager.reconcileProviderHistory(parentId);
         await held.reached;
-        sessions.at(-1)!.pushEvent(childReport("running", undefined, "child-x"));
-        await deliverLiveEvent();
+        await reportRunning("child-x");
         held.release();
         expect(await reconcile).toEqual({ kind: "appended" });
         await manager.flush();

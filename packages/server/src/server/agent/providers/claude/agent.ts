@@ -7807,6 +7807,16 @@ async function readClaudeReplayParentFacts(
       : linksByAgentId.get(taskId)?.toolCallId;
   };
 
+  function recordResume(taskId: string, resumeId: string): void {
+    resumeTargetsByToolCallId.set(resumeId, taskId);
+    latestResumeByTaskId.set(taskId, resumeId);
+    // A successful SendMessage starts a new run under the same launch ID.
+    const launchId = resolveLaunchToolCallId(taskId);
+    if (launchId && outcomes.get(launchId)?.resumeToolCallId !== resumeId) {
+      outcomes.delete(launchId);
+    }
+  }
+
   for await (const entry of entries) {
     const notificationOutcomes = readClaudeReplayNotificationOutcomes(
       entry,
@@ -7838,8 +7848,7 @@ async function readClaudeReplayParentFacts(
       const result = toObjectRecord(entry.toolUseResult);
       const resumedTaskId = readClaudeReplayResumedTaskId(block, result);
       if (resumedTaskId && resumeTargetsByToolCallId.has(block.tool_use_id)) {
-        resumeTargetsByToolCallId.set(block.tool_use_id, resumedTaskId);
-        latestResumeByTaskId.set(resumedTaskId, block.tool_use_id);
+        recordResume(resumedTaskId, block.tool_use_id);
       }
       if (result?.status !== "async_launched")
         outcomes.set(block.tool_use_id, {
