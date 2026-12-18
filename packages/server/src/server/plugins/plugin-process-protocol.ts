@@ -1,6 +1,7 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type {
   PluginHookAgent,
+  PluginAgentWork,
   PluginNotificationSendResult,
   TunnelEvent,
   TunnelProviderStatus,
@@ -261,6 +262,7 @@ export type PluginProcessMessage =
     }
   | { type: "provider.event"; connectionId: string; event: ProviderEvent }
   | { type: "provider.closed"; connectionId: string; error?: string }
+  | { type: "agent_work.changed"; workId: string; work: PluginAgentWork | null }
   | { type: "notification.send"; requestId: string; input: unknown }
   | { type: "paseo_frame"; data: string | Uint8Array; isBinary: boolean }
   | { type: "paseo_close" };
@@ -653,6 +655,16 @@ export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.dis
         type: z.literal("provider.closed"),
         connectionId: z.string().min(1),
         error: z.string().optional(),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("agent_work.changed"),
+        workId: z.string().min(1),
+        work: z
+          .object({ agentId: z.string().min(1), state: z.enum(["pending", "needs_input"]) })
+          .strict()
+          .nullable(),
       })
       .strict(),
     z

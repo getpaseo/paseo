@@ -5,6 +5,7 @@ import type {
   SessionOpenWireRequest,
 } from "../plugins/agent-tools.js";
 import { LaunchWrapUnsupportedError, ProviderOptionsValidationError } from "./provider-options.js";
+import { PluginWork } from "../plugins/agent-work.js";
 import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
 import { AgentNotFoundError, ensureAgentLoaded } from "./agent-loading.js";
@@ -1389,6 +1390,7 @@ export class AgentManager {
   private readonly runningProviderSubagents = new Map<string, Set<string>>();
   private readonly backgroundWork = new AgentBackgroundWorkStore();
   private awaitedAgents?: AwaitedAgents;
+  readonly pluginWork = new PluginWork((agentId) => this.dispatch({ type: "waiting_on", agentId }));
   private readonly agentsAwaitingInitialSnapshotPersist = new Set<string>();
   private readonly sessionEventTails = new Map<string, Promise<void>>();
   private readonly sessionEventQueues = new Map<string, SessionEventQueueItem[]>();
@@ -2460,11 +2462,12 @@ export class AgentManager {
 
   /**
    * Whatever the agent started and still waits to hear from: its counted background work plus the
-   * agents it awaits a finish notification from. Clients read this one number.
+   * agents it awaits a finish notification from and pending plugin work. Clients read this one number.
    */
   getAgentWaitingOn(agentId: string): number {
     return (
       countedBackgroundWork(this.backgroundWork.summary(agentId)) +
+      this.pluginWork.pending(agentId) +
       (this.awaitedAgents?.awaitedCount(agentId) ?? 0)
     );
   }
@@ -2477,6 +2480,7 @@ export class AgentManager {
   getAgentLocalWaitingOn(agentId: string): number {
     return (
       countedBackgroundWork(this.backgroundWork.summary(agentId)) +
+      this.pluginWork.pending(agentId) +
       (this.awaitedAgents?.localAwaitedCount?.(agentId) ??
         this.awaitedAgents?.awaitedCount(agentId) ??
         0)
@@ -9139,7 +9143,12 @@ export class AgentManager {
     // A handoff and the final reply can share one unread timestamp. Save the
     // notification for the reply, without changing unread state or worker delivery.
     // Independent background tasks and PR watches stay outside #13128 suppression.
-    if (reason === "finished" && (this.awaitedAgents?.awaitedCount(agent.id) ?? 0) > 0) {
+    if (
+      reason === "finished" &&
+      !this.pluginWork.needsInput(agent.id) &&
+      (this.pluginWork.pending(agent.id) > 0 ||
+        (this.awaitedAgents?.awaitedCount(agent.id) ?? 0) > 0)
+    ) {
       return;
     }
 

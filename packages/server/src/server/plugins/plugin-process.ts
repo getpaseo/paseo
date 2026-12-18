@@ -621,6 +621,9 @@ export function createPluginWorker(options: {
       registerWorktreeManager,
       registerTunnelProvider,
       registerSettings,
+      setAgentWork(workId, work) {
+        if (!stopping) send({ type: "agent_work.changed", workId, work });
+      },
       notifications,
       addHook: hooks.addHook,
       on: hooks.on,

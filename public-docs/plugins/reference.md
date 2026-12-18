@@ -1052,6 +1052,22 @@ export default function contribute(client: PluginClientContext) {
 
 Cleanup can be async. Release timers, watchers, sockets, and other resources created by the plugin. Reload, disable, and removal dispose the affected installation. Stopping a server plugin also closes its daemon session and stops its subprocess. Client installations follow [Hosts and lifecycle](#hosts-and-lifecycle), including retention during a temporary disconnect.
 
+## Agent work across turns
+
+When an agent hands work to your plugin and will receive another turn automatically, call `server.setAgentWork` before ending the handoff. Use one stable ID per task within your plugin process. On older hosts the optional method is absent.
+
+```ts
+server.setAgentWork?.(job.id, { agentId: job.owner, state: "pending" });
+// A decision is needed, even if other jobs are still running.
+server.setAgentWork?.(job.id, { agentId: job.owner, state: "needs_input" });
+// Release before the final reply, on cancellation, or when work stops.
+server.setAgentWork?.(job.id, null);
+```
+
+Pending work contributes to the agent's waiting count and suppresses ordinary finish alerts. A `needs_input` registration lets the next finish through the waiting check, including while awaiting other agents. Focus, unread deduplication and user preferences still apply. Permission requests and errors are unaffected. Updating a registration never sends a notification by itself.
+
+Each call replaces the previous registration for that ID. The host drops all registrations when the plugin stops. Restore active work on startup and clear stale entries promptly.
+
 ## Notifications {#notifications}
 
 **Requires Paseo 0.18.** Call `server.notifications.send()` from a server hook, RPC handler, or background watcher—or `notifications.send()` from an [agent tool](/docs/plugins/hooks#attach-tools-to-agents) via `AgentToolContext`—to notify the user on their active desktop/web client or via mobile push when away.

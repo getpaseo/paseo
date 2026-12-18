@@ -1,3 +1,4 @@
+import { PluginWork } from "./agent-work.js";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { fork, type ForkOptions } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -2146,6 +2147,29 @@ export default function contribute(plugin: any) {
 
     expect(runtime.catalog()).toEqual([]);
     expect(events).toEqual(["start:blocked", "shutdown:blocked", "exit:blocked"]);
+  });
+
+  it("releases work registered at startup on stop and unexpected process exit", async () => {
+    const work = new PluginWork(() => {});
+    const runtime = createTestRuntime({ openAgentWork: () => work.open() });
+    try {
+      for (const id of ["stopping", "exiting"]) {
+        const directory = await createPlugin(
+          id,
+          `export default function contribute(server) {
+          server.setAgentWork("job", { agentId: "manager", state: "pending" });
+          ${id === "exiting" ? "setTimeout(() => process.exit(17), 250);" : ""}
+          return () => undefined;
+        }`,
+        );
+        await runtime.startPlugin(id, directory);
+        expect(work.pending("manager")).toBe(1);
+        if (id === "stopping") await runtime.stopPluginById(id);
+        await vi.waitFor(() => expect(work.pending("manager")).toBe(0));
+      }
+    } finally {
+      await runtime.stopAll();
+    }
   });
 
   it("reports an unexpected subprocess crash and removes its catalog entry", async () => {

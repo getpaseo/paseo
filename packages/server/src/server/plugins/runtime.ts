@@ -1,3 +1,4 @@
+import type { AgentWorkScope } from "./agent-work.js";
 import { validateWorktreePath } from "../../utils/worktree-path.js";
 import type { PluginHookPayload } from "@getpaseo/plugin/server";
 import type { PluginLifecycleBeforeName, PluginWireBeforeRequests } from "./lifecycle/index.js";
@@ -151,6 +152,7 @@ interface PluginRequestOptions {
 }
 
 interface LoadedPlugin {
+  agentWork?: AgentWorkScope;
   id: string;
   /** The manifest name, or the id when the manifest has none. */
   name: string;
@@ -223,6 +225,7 @@ interface RemoteTunnelExposure {
 }
 
 interface PluginRuntimeDependencies {
+  openAgentWork?: () => AgentWorkScope;
   settingsDirectory?: string;
   onSettingsChanged?: (pluginId: string, settingsId: string) => void;
   onTunnelProvidersChanged?: (pluginId: string) => void;
@@ -1334,6 +1337,7 @@ export class PluginRuntime {
         terminatePluginChild(child);
         throw error;
       });
+    const agentWork = this.dependencies.openAgentWork?.();
     let loaded: LoadedPlugin | null = null;
     let ready: Extract<PluginProcessMessage, { type: "ready" }>;
     try {
@@ -1361,7 +1365,9 @@ export class PluginRuntime {
               return;
             }
             const message = parsed.data;
-            if (message.type === "paseo_frame") {
+            if (message.type === "agent_work.changed") {
+              agentWork?.set(message.workId, message.work);
+            } else if (message.type === "paseo_frame") {
               this.routePluginFrame({
                 session,
                 pluginId,
@@ -1404,12 +1410,14 @@ export class PluginRuntime {
         },
       );
     } catch (error) {
+      agentWork?.close();
       session.socket.close();
       await sessionAttachment.closed;
       terminatePluginChild(child);
       throw error;
     }
     loaded = {
+      agentWork,
       id: pluginId,
       name: input.name,
       instanceId: randomUUID(),
@@ -1500,7 +1508,10 @@ export class PluginRuntime {
     );
   }
 
-  private handleChildMessage(loaded: LoadedPlugin, message: PluginProcessMessage): void {
+  private handleChildMessage(
+    loaded: LoadedPlugin,
+    message: Exclude<PluginProcessMessage, { type: "agent_work.changed" }>,
+  ): void {
     if (message.type === "hooks.changed") {
       loaded.hooks = message.hooks;
       return;
@@ -1882,6 +1893,7 @@ export class PluginRuntime {
   }
 
   private async handleChildClose(loaded: LoadedPlugin): Promise<void> {
+    loaded.agentWork?.close();
     loaded.sessionSocket?.peerClosed();
     const wasPublished = this.plugins.get(loaded.id) === loaded;
     if (wasPublished) {
@@ -1911,6 +1923,7 @@ export class PluginRuntime {
   }
 
   private async stopPlugin(loaded: LoadedPlugin): Promise<void> {
+    loaded.agentWork?.close();
     this.appendLog(loaded.id, "stdout", "[paseo] Stopping plugin");
     for (const [connectionId, state] of loaded.providerConnections) {
       if (state.connected) continue;
