@@ -6816,6 +6816,16 @@ export class AgentManager {
         "Failed to publish committed rewind",
       );
     }
+    if (agent.session.onTimelineRewound) {
+      try {
+        agent.session.onTimelineRewound(await this.getTimeline(agent.id));
+      } catch (error) {
+        this.logger.warn(
+          { err: error, agentId: agent.id },
+          "Failed to refresh provider after rewind",
+        );
+      }
+    }
   }
 
   private async persistRewoundSession(agent: ActiveManagedAgent): Promise<void> {

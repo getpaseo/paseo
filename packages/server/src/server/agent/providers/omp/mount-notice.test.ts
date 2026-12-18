@@ -453,6 +453,28 @@ describe("OMP mount notices in the daemon timeline", () => {
     expect(await daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
   });
 
+  test("rewinding a later prompt keeps the mount state before the cut", async () => {
+    const daemon = new DaemonTimelineHarness(AGENT_ID);
+    const handle = persistenceHandle(await writeSessionFile());
+    await daemon.load(handle);
+    await daemon.announce(BROWSER_AND_LINEAR);
+    await daemon.manager.appendTimelineItem(AGENT_ID, {
+      type: "user_message",
+      text: "later prompt",
+      messageId: "u2",
+    });
+    await daemon.announce("xd://: unmounted browser");
+    await daemon.manager.rewind(AGENT_ID, "u2", "conversation");
+    expect(await daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
+
+    await daemon.manager.closeAgent(AGENT_ID);
+    await daemon.load(handle);
+    const before = daemon.live.length;
+    await daemon.announce(BROWSER_AND_LINEAR);
+    expect(await daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
+    expect(notifications(daemon.live.slice(before).map((row) => row.item))).toEqual([]);
+  });
+
   test("a notice discarded during rewind does not hide the next announcement", async () => {
     const daemon = new DaemonTimelineHarness(AGENT_ID);
     const handle = persistenceHandle(await writeSessionFile());

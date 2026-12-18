@@ -937,6 +937,8 @@ export interface AgentSession {
    * replays once the session is resumed.
    */
   revertConversation?(input: { messageId: string }): Promise<ConversationRewindResult | void>;
+  /** Rebuild provider state derived from active timeline items after a committed rewind. */
+  onTimelineRewound?(items: readonly AgentTimelineItem[]): void;
   revertFiles?(input: { messageId: string }): Promise<void>;
   /** `revertConversation` plus file changes, with the same outcome contract. */
   revertBoth?(input: { messageId: string }): Promise<ConversationRewindResult | void>;

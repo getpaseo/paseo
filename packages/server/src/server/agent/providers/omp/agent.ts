@@ -1191,6 +1191,7 @@ export class OmpAgentSession implements AgentSession {
    * A notice no subscriber can receive is not recorded, so it cannot hide a later one.
    */
   private isRedundantMountNotice(event: OmpRuntimeEvent): boolean {
+    if (event.type !== "notice") return false;
     const notice = parseOmpMountNotice(event);
     if (!notice || this.subscribers.size === 0 || this.isRewinding?.()) return false;
     const ledger = this.mountNoticeLedger();
@@ -1461,6 +1462,16 @@ export class OmpAgentSession implements AgentSession {
     if (this.agentId) this.mountNotices.forget(this.agentId);
     else this.sessionMountNotices.clear();
     return { kind: "at_target" };
+  }
+
+  onTimelineRewound(items: readonly AgentTimelineItem[]): void {
+    const ledger = this.mountNoticeLedger();
+    ledger.clear();
+    for (const item of items) {
+      if (item.type !== "notification") continue;
+      const notice = parseOmpMountNotice({ ...item, type: "notice" });
+      if (notice) ledger.recordDelivered(notice);
+    }
   }
 
   async canStopRuntime(): Promise<boolean> {
