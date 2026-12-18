@@ -33,6 +33,7 @@ interface PresentationInput {
   unfoldedTurnHostIds?: ReadonlySet<string>;
   isTurnActive: boolean;
   activeTurnId?: string | null;
+  hasPendingPermission?: boolean;
 }
 
 export interface StreamPresentation extends ToolCallDetailProjection {
@@ -81,6 +82,14 @@ function isLatestTurnOpenInStream(
   return isTurnActive && (last?.turnId === undefined || activeTurnId === last.turnId);
 }
 
+// A catch-up snapshot can arrive before idle or permission state. Derive
+// activity from the current turn so either change settles it immediately.
+function activeHistoryThought(input: PresentationInput) {
+  if (!input.isTurnActive || input.hasPendingPermission || input.head.length > 0) return;
+  const last = input.tail.at(-1);
+  if (last?.kind === "thought" && last.turnId === input.activeTurnId) return last;
+}
+
 /** Source messages reach plugins before display projection. */
 export function createStreamPresentation() {
   const userMessageCache = new WeakMap<UserMessageItem, UserMessageItem>();
@@ -114,6 +123,7 @@ export function createStreamPresentation() {
     return presented;
   }
 
+  let activeThought: StreamItem | undefined;
   let historySource: StreamItem[] | undefined;
   let historyTransform: TimelineItemTransform | undefined;
   let historyRows: StreamItem[] = [];
@@ -203,11 +213,20 @@ export function createStreamPresentation() {
 
   return (input: PresentationInput): StreamPresentation => {
     const level: ToolCallDetailLevel = input.display === "full" ? "detailed" : "overview";
+    const thinking = activeHistoryThought(input);
     // Retained history is not reprojected or regrouped on each live text update.
-    if (historySource !== input.tail || historyTransform !== input.transform) {
+    if (
+      historySource !== input.tail ||
+      historyTransform !== input.transform ||
+      activeThought !== thinking
+    ) {
       historyRows = projectPluginTimelineItems(input.tail, input.transform).flatMap<StreamItem>(
         (item) => presentRows(item),
       );
+      activeThought = thinking;
+      if (thinking && historyRows.at(-1) === thinking) {
+        historyRows[historyRows.length - 1] = { ...thinking, status: "loading" };
+      }
       historySource = input.tail;
       historyTransform = input.transform;
     }

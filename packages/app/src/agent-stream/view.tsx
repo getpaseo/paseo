@@ -604,6 +604,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       toolCallExpansion,
     });
     const { expandedTurnHostIds, unfoldedTurnHostIds } = turnCollapse;
+    const pendingPermissionItems = useMemo(
+      () => Array.from(pendingPermissions.values()).filter((perm) => perm.agentId === agentId),
+      [pendingPermissions, agentId],
+    );
+
     const presentStream = useMemo(() => createStreamPresentation(), []);
     const presentation = useMemo(
       () =>
@@ -617,9 +622,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           unfoldedTurnHostIds,
           isTurnActive,
           activeTurnId: effectiveTurnPresentation.turnId,
+          hasPendingPermission: pendingPermissionItems.length > 0,
         }),
       [
         presentStream,
+        pendingPermissionItems.length,
         effectiveStreamItems,
         effectiveStreamHead,
         transformTimelineItem,
@@ -1083,11 +1090,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         streamRenderStrategy,
         supportsAgentForkContextCursor,
       ],
-    );
-
-    const pendingPermissionItems = useMemo(
-      () => Array.from(pendingPermissions.values()).filter((perm) => perm.agentId === agentId),
-      [pendingPermissions, agentId],
     );
 
     const pendingPermissionsNode = useMemo(

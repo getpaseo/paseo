@@ -979,6 +979,38 @@ it("keeps the previous turn folded while a sent prompt waits for its turn to ope
   expect(result.tail.map((item) => item.id)).toEqual(["prompt", "turn-summary:prompt", "reply"]);
 });
 
+it("settles a recovered thought on approval or idle without a new timeline row", () => {
+  const present = createStreamPresentation();
+  const tail: StreamItem[] = [
+    {
+      kind: "thought",
+      id: "thought",
+      text: "Thinking",
+      status: "ready",
+      timestamp: new Date(1),
+      turnId: "active",
+      timelineCursor: { epoch: "e", anchorSeq: 1, seq: 2 },
+    },
+  ];
+  const open = {
+    ...presentationOptions,
+    display: "full" as const,
+    transform: undefined,
+    tail,
+    head: [],
+    activeTurnId: "active",
+  };
+  expect(present(open).tail).toMatchObject([{ status: "loading" }]);
+  expect(present({ ...open, hasPendingPermission: true }).tail).toMatchObject([
+    { status: "ready" },
+  ]);
+  expect(present(open).tail).toMatchObject([{ status: "loading" }]);
+  expect(present({ ...open, isTurnActive: false, activeTurnId: null }).tail).toMatchObject([
+    { status: "ready" },
+  ]);
+  expect(tail).toMatchObject([{ status: "ready" }]);
+});
+
 it("groups reasoning with tools unless Expand thinking is enabled, including setting changes", () => {
   const present = createStreamPresentation();
   const timestamp = new Date();

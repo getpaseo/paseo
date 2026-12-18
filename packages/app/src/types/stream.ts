@@ -2107,7 +2107,8 @@ function getActiveAssistantHeadIndex(head: StreamItem[]): number {
   return -1;
 }
 
-function getTailAssistantResumeIndex(params: {
+function getTailResumeIndex(params: {
+  timelineCursor?: TimelinePosition;
   incomingKind: StreamItem["kind"] | null;
   event: AgentStreamEventPayload;
   nextHead: StreamItem[];
@@ -2115,7 +2116,15 @@ function getTailAssistantResumeIndex(params: {
   source: StreamUpdateSource;
 }): number {
   const { incomingKind, event, nextHead, tail, source } = params;
-  if (incomingKind !== "assistant_message" || nextHead.length !== 0) return -1;
+  if (nextHead.length !== 0) return -1;
+  if (incomingKind === "thought" && event.type === "timeline") {
+    const previous = tail.at(-1);
+    if (!previous?.timelineCursor || !params.timelineCursor) return -1;
+    return continuesThoughtChunk(previous, event.turnId, params.timelineCursor)
+      ? tail.length - 1
+      : -1;
+  }
+  if (incomingKind !== "assistant_message") return -1;
 
   const messageId = getIncomingAssistantMessageId(event);
   const last = tail.at(-1);
@@ -2376,7 +2385,8 @@ export function applyStreamEvent(params: {
     flushHead();
   }
 
-  const resumeIndex = getTailAssistantResumeIndex({
+  const resumeIndex = getTailResumeIndex({
+    timelineCursor: params.timelineCursor,
     incomingKind,
     event,
     nextHead,

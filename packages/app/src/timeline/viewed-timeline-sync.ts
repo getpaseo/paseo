@@ -340,7 +340,6 @@ function applyAuthoritativeTimelineResponse(input: {
     timeline.status === "synced" ? (timeline.range ?? undefined) : input.cachedCursor;
   const result = processTimelineResponse({
     payload,
-    turn: session?.agents.get(agentId)?.turn ?? session?.agentDetails.get(agentId)?.turn,
     currentTail: timeline.status === "cold" ? [] : timeline.items,
     currentHead: session?.agentStreamHead.get(agentId) ?? [],
     currentCursor,

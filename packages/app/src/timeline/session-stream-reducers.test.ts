@@ -2179,12 +2179,6 @@ describe("processTimelineResponse", () => {
       currentTail: partial.tail,
       currentHead: partial.head,
       currentCursor: partial.cursor ?? undefined,
-      turn: {
-        phase: "open",
-        turnId: "active",
-        startedAt: new Date(1000),
-        cancellationRequestId: null,
-      },
       payload: {
         ...baseTimelineInput.payload,
         window: { minSeq: 1, maxSeq: 2, nextSeq: 3 },
@@ -2194,8 +2188,51 @@ describe("processTimelineResponse", () => {
       },
     });
     expect(result.tail).toMatchObject([
-      { kind: "thought", text: "Thinking", status: "loading", timelineCursor: { seq: 2 } },
+      { kind: "thought", text: "Thinking", status: "ready", timelineCursor: { seq: 2 } },
     ]);
+    const continued = processAgentStreamEvents({
+      events: [
+        makeStreamReducerEvent(
+          {
+            type: "timeline",
+            provider: "claude",
+            turnId: "active",
+            item: { type: "reasoning", text: " more" },
+          },
+          3,
+        ),
+      ],
+      currentTail: result.tail,
+      currentHead: result.head,
+      currentCursor: result.cursor ?? undefined,
+    });
+    expect(continued.tail).toEqual([]);
+    expect(continued.head).toMatchObject([
+      {
+        kind: "thought",
+        text: "Thinking more",
+        status: "loading",
+        timelineCursor: { anchorSeq: 1, seq: 3 },
+      },
+    ]);
+    const reply = processAgentStreamEvents({
+      events: [
+        makeStreamReducerEvent(
+          {
+            type: "timeline",
+            provider: "claude",
+            turnId: "active",
+            item: { type: "assistant_message", text: "answer" },
+          },
+          4,
+        ),
+      ],
+      currentTail: continued.tail,
+      currentHead: continued.head,
+      currentCursor: continued.cursor ?? undefined,
+    });
+    expect(reply.tail).toMatchObject([{ kind: "thought", text: "Thinking more", status: "ready" }]);
+    expect(reply.head).toMatchObject([{ kind: "assistant_message", text: "answer" }]);
   });
 
   it("keeps completed reasoning ready when the final chunk arrives in catch-up", () => {

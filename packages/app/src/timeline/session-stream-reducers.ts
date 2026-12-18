@@ -8,7 +8,7 @@ import {
   type TimelinePosition,
   type TodoEntry,
 } from "@/types/stream";
-import type { TurnLiveness, TurnLivenessTransition } from "@/timeline/turn-liveness";
+import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
 import { stampTimelineTurnMetrics, type TimelineMetricsEntry } from "@/timeline/turn-metrics";
 import {
   applyStreamEvent,
@@ -204,7 +204,6 @@ interface TimelineResponseEntry extends TimelineMetricsEntry {
 }
 
 export interface ProcessTimelineResponseInput {
-  turn?: TurnLiveness;
   payload: {
     agentId: string;
     direction: TimelineDirection;
@@ -246,7 +245,6 @@ export interface ProcessTimelineResponseOutput {
 }
 
 interface TimelineUnit {
-  isOpenTurnEnd: boolean;
   seq: number;
   seqEnd: number;
   sourceSeqRanges: TimelineSeqRange[];
@@ -997,9 +995,6 @@ function reconcileOverlappingProjectedReasoning(params: {
   const target = first ?? params.head.findLast(legacy) ?? params.tail.findLast(legacy);
   if (!target || target.kind !== "thought")
     return { tail: params.tail, head: params.head, reconciled: false };
-  const latest = params.head.findLast(covered) ?? params.tail.findLast(covered);
-  // Hydration finalizes partial thoughts too. Only the open turn's leading edge resumes.
-  const previousStatus = latest?.kind === "thought" ? latest.status : target.status;
   const replaceIn = (items: StreamItem[]) => {
     if (!items.some((item) => item === target || covered(item))) return items;
     return items.flatMap((item): StreamItem[] => {
@@ -1010,7 +1005,7 @@ function reconcileOverlappingProjectedReasoning(params: {
           text: projectedText,
           timelineCursor: { epoch: params.epoch, seq: unit.seqEnd, anchorSeq: unit.seq },
           timestamp: unit.timestamp,
-          status: unit.isOpenTurnEnd ? "loading" : previousStatus,
+          status: items === params.tail ? "ready" : target.status,
         },
       ];
     });
@@ -1447,10 +1442,6 @@ export function processTimelineResponse(
   // ------------------------------------------------------------------
   const pageEntries = selectEntriesOwnedByTimelinePage(payload);
   const timelineUnits = pageEntries.map((entry) => ({
-    isOpenTurnEnd:
-      input.turn?.phase === "open" &&
-      input.turn.turnId === (entry.turnId ?? null) &&
-      entry.seqEnd === payload.window.maxSeq,
     seq: entry.seqStart,
     seqEnd: entry.seqEnd,
     sourceSeqRanges:
