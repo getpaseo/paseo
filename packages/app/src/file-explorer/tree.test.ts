@@ -273,7 +273,10 @@ describe("refreshExplorerDirectories", () => {
 });
 
 describe("revealing a file in the tree", () => {
-  function createTree(listings: Record<string, string[]>, cached: Record<string, string[]> = {}) {
+  function createTree(
+    listings: Record<string, string[]>,
+    cached: Record<string, ExplorerEntry[]> = {},
+  ) {
     const listed: string[] = [];
     const expanded: string[] = [];
     let hiddenFilesShown = false;
@@ -289,7 +292,7 @@ describe("revealing a file in the tree", () => {
         return directory(path, children);
       },
       getCachedDirectory: (path: string) =>
-        cached[path] ? directory(path, cached[path]) : undefined,
+        cached[path] ? { path, entries: cached[path] } : undefined,
       expandPaths: (paths: string[]) => expanded.push(...paths),
       showHiddenFiles: () => {
         hiddenFilesShown = true;
@@ -330,13 +333,27 @@ describe("revealing a file in the tree", () => {
   it("reuses an ancestor only when its cached listing connects to the next folder", async () => {
     const tree = createTree(
       { src: ["src/data"], "src/data": ["src/data/report.csv"] },
-      { ".": ["src"], src: [], "src/data": ["src/data/old.csv"] },
+      {
+        ".": [makeDirectoryEntry("src", "src")],
+        src: [],
+        "src/data": [{ ...makeDirectoryEntry("old.csv", "src/data/old.csv"), kind: "file" }],
+      },
     );
 
     await expect(tree.reveal("src/data/report.csv")).resolves.toBe(true);
     expect(tree.listed).toEqual(["src", "src/data"]);
     expect(tree.expanded).toEqual([".", "src", "src/data"]);
     await expect(tree.reveal("src/data/old.csv")).resolves.toBe(false);
+  });
+
+  it("refreshes an ancestor when the cached path matches a file", async () => {
+    const tree = createTree(
+      { ".": ["src"], src: ["src/report.csv"] },
+      { ".": [{ ...makeDirectoryEntry("src", "src"), kind: "file" }] },
+    );
+
+    await expect(tree.reveal("src/report.csv")).resolves.toBe(true);
+    expect(tree.listed).toEqual([".", "src"]);
   });
 
   it("lists a directory and its ancestors once each, and says whether it is there", async () => {
