@@ -492,13 +492,22 @@ interface UsageAccount {
 }
 
 type UsageScope =
-  | { kind: "global" }
-  | { kind: "session"; provider: string; model?: string; env: Record<string, string> };
+  | { kind: "global"; launch?: ProviderLaunch }
+  | {
+      kind: "session";
+      provider: string;
+      model?: string;
+      env: Record<string, string>;
+      launch?: ProviderLaunch;
+    };
 
 interface UsageSourceRegistration {
   id: string;
   label: string;
   icon?: string;
+  provider?: string;
+  providers?: readonly string[];
+  locatorEnvKeys?: readonly string[];
   input: ZodType;
   refresh?: "automatic" | "manual";
   discover(scope: UsageScope): Promise<UsageAccount[]>;
@@ -525,6 +534,8 @@ type UsageProblem =
 会话发现只返回该 Agent 运行时使用的那个登录。Agent 弹出框只使用这些输入；它从不尝试来自全局发现或其他 Agent 的登录。对于其他任何 Provider，返回 `[]`。全局发现会列出每个账号，包括已过期的登录。
 
 从会话的启动环境中解析会话账号。没有登录时返回 `[]`。不要在会话发现中扫描默认存储，也不要在全局发现中扫描 Agent。发现是一种查询，没有 Agent 生命周期钩子。已关闭的 Agent 在恢复之前没有会话范围。
+
+主机的 Usage 列表还会为每个已启用且配置了目录或凭据定位环境变量的 Provider 运行一次会话发现，使自定义 Provider 的登录在运行任何 Agent 之前就能显示。daemon 只会将该范围分发给声明了 `providers` 且包含该 Provider 基础 ID（若未继承则为其自身 ID）的用量来源，此时不带 `model`，且 `env` 会过滤为仅保留标准 OS/XDG 定位变量（`HOME`、`USERPROFILE`、`USER`、`APPDATA`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_STATE_HOME`）加上来源自己声明的 `locatorEnvKeys`。未声明的 Provider 环境变量（例如认证 token、API 密钥和任意配置变量）默认会被剥离；只有声明了 `provider` 的来源（同一所属插件或内置插件内）还会收到该 Provider 解析后的 `launch`（命令、参数及完整环境变量）。
 
 输入指定凭据存储的位置；不要把凭据放进输入或报告中。Paseo 在调用 `fetch()` 之前会按你的 schema 校验每个输入。在任何范围内，相同的键就是同一份报告；只有当有序的登录输入一致时，获取才会共享五分钟的缓存。每次登录获取有 20 秒的截止时间。
 
@@ -870,6 +881,30 @@ export default function contribute(client: PluginClientContext) {
 
 `addSidebarView({ id, title, description?, Component })` 注册可替换侧边栏内容区域的视图，并返回清理函数。用户在设置的侧边栏页面中选择视图；注册不会激活它。视图属性、基于引用的查询与操作、设备状态和主题令牌见[构建侧边栏视图](sidebar-views.md)。
 
+`client.sidebarView`（`PluginSidebarViewController`）允许插件检查并切换自己已注册的侧边栏视图以及 `"default"`：
+
+- `isActive(viewId)`：当该视图（或 `"default"`）当前处于激活状态时返回 `true`；不属于当前插件安装的视图 ID 始终返回 `false`。
+- `select(viewId)`：切换到当前插件已注册的 `viewId`（或 `"default"`）。传入未归属当前插件的视图 ID 会拒绝并保持当前视图不变。
+- `selectDefault()`：恢复为 `"default"`。
+- `toggle(viewId)`：若 `viewId` 未激活则激活它，若已激活则切回 `"default"`。
+- `subscribe(listener)`：在激活的侧边栏视图选择变化时通知回调并返回清理函数；插件停止时 Paseo 也会自动清理订阅。
+
+```ts
+const stop = client.addSidebarView({
+  id: "agents",
+  title: "Agents",
+  Component: AgentsView,
+});
+
+const unsub = client.sidebarView.subscribe(() => {
+  if (client.sidebarView.isActive("agents")) {
+    // 响应视图激活。
+  }
+});
+
+await client.sidebarView.toggle("agents");
+```
+
 ## 界面和侧边栏项 {#screens-and-sidebar-items}
 
 界面是一整页的插件 UI。侧边栏项是 Paseo 在侧边栏顶部或底部渲染的组件；按下它时做什么由它决定。先注册界面，再注册一个打开它的项：
@@ -931,7 +966,7 @@ export default function contribute(client: PluginClientContext) {
 
 | 字段         | 含义                                                                                                                                                                                                                                                                                   |
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `theme`      | 当前 Paseo 主题的带类型 `PluginTheme` 颜色令牌。                                                                                                                                                                                                                                       |
+| `theme`      | 当前 Paseo 主题的带类型 `PluginTheme` 颜色和字体大小令牌。                                                                                                                                                                                                                             |
 | `host`       | 所选主机的 `id` 和显示用的 `label`。                                                                                                                                                                                                                                                   |
 | `layout`     | `compact` 以及 `ios`、`android` 或 `web` 平台。                                                                                                                                                                                                                                        |
 | `params`     | 打开界面时传入的参数，键和值都是字符串。没有参数时为 `{}`。                                                                                                                                                                                                                            |
@@ -1437,6 +1472,19 @@ client.addWorkspacePanel({ id: "review", title: "Review", icon: { svg: reviewIco
 
 未知的 Provider 会渲染 Paseo 的标准 Provider 回退图标。
 
+`ProjectIcon` 用于渲染项目配置的图标或其确定性首字母占位符。请与 `ProviderIcon` 一同从 `@getpaseo/plugin/client/ui` 导入。
+
+```tsx
+<ProjectIcon project={project} size={18} />
+```
+
+| 属性          | 类型         | 是否必填 | 行为                                                           |
+| ------------- | ------------ | -------- | -------------------------------------------------------------- |
+| `project`     | `ProjectRef` | 是       | 目标项目引用（包含 `hostId` 与 `id`，从 Paseo 宿主状态解析）。 |
+| `size`        | `number`     | 否       | 图标的宽度和高度（单位 px）。默认为 16。                       |
+| `displayName` | `string`     | 否       | 首字母占位符的回退名称。默认使用宿主上的项目名称。             |
+| `testID`      | `string`     | 否       | 透传给图标容器的可选测试标识符。                               |
+
 ## 聊天底部栏项 {#chat-footer-items}
 
 `client.addChatFooterItem({ id, Component })` 会在插件所在主机上每个可交互的滚动聊天底部注册一个按 Agent 渲染的组件，并返回一个清理函数。适用于随对话一起滚动、而不是固定悬停在 Composer 上方的实时 Agent 状态、后续提示或操作卡片。
@@ -1592,7 +1640,7 @@ daemon 会根据发起调用的插件会话写入 `pluginId`，并拒绝来自�
 
 插件 UI 运行在桌面、浏览器、iOS 和 Android 上，适用于每一个 Paseo 主题。`theme` 是由当前宿主主题映射而来的带类型 `PluginTheme`。颜色和间距必须来自这些属性。写死的颜色和没有样式的 `Text` 会在宿主主题变化时出问题。
 
-当 `theme` 或 `layout.compact` 变化时，请重新创建样式。
+当 `theme` 或 `layout.compact` 变化时，请重新创建样式。`theme.fontSize` 提供 `PluginFontSizes` 令牌（`sm`、`base`、`lg`、`xl`、`"2xl"`、`"3xl"`、`"4xl"`、`content` 与 `code`），会随 设置 > 外观 中的界面、内容与代码字号设置响应式缩放。由于在较旧的 Paseo 应用中 `theme.fontSize` 为可选字段，请提供数值回退（例如 `theme.fontSize?.base ?? 14`）。
 
 | 键                              | 必须用于           | 用于                            |
 | ------------------------------- | ------------------ | ------------------------------- |
@@ -1607,6 +1655,15 @@ daemon 会根据发起调用的插件会话写入 `pluginId`，并拒绝来自�
 | `theme.colors.statusSuccess`    | 成功反馈           | 成功消息和指示器                |
 | `theme.colors.statusWarning`    | 警告反馈           | 警告消息和指示器                |
 | `theme.colors.statusDanger`     | 失败文字           | 错误消息和破坏性操作的文字      |
+| `theme.fontSize?.sm`            | 小号标签           | 说明文字与紧凑元数据            |
+| `theme.fontSize?.base`          | 正文字号           | 默认标签、列表项与按钮          |
+| `theme.fontSize?.lg`            | 子标题             | 分区标题                        |
+| `theme.fontSize?.xl`            | 界面标题           | 面板与界面标题                  |
+| `theme.fontSize?.["2xl"]`       | 大号标题           | 大号分区标题                    |
+| `theme.fontSize?.["3xl"]`       | 醒目标题           | 超大号标题                      |
+| `theme.fontSize?.["4xl"]`       | 主视觉数值         | 大号指标或主视觉标题            |
+| `theme.fontSize?.content`       | 阅读正文           | 随“内容”字号设置缩放            |
+| `theme.fontSize?.code`          | 等宽代码块         | 随“代码”字号设置缩放            |
 | `layout.compact`                | 内边距和堆叠       | 在移动端和较窄的窗口中为 `true` |
 | `layout.platform`               | 特定于平台的行为   | `ios`、`android` 或 `web`       |
 
@@ -1925,11 +1982,11 @@ const [state, setState] = useTabState(tab, schema, { view: "preview" });
 | 字段                 | 类型                                                                           |
 | -------------------- | ------------------------------------------------------------------------------ |
 | `id`                 | `string`                                                                       |
-| `projectId`          | `string`                                                                       |
-| `projectDisplayName` | `string`                                                                       |
-| `projectRootPath`    | `string`                                                                       |
+| `projectId`          | `string \| null`                                                               |
+| `projectDisplayName` | `string \| null`                                                               |
+| `projectRootPath`    | `string \| null`                                                               |
 | `directory`          | `string`                                                                       |
-| `projectKind`        | `"git" \| "non_git" \| "directory"`                                            |
+| `projectKind`        | `"git" \| "non_git" \| "directory" \| null`                                    |
 | `kind`               | `"directory" \| "local_checkout" \| "checkout" \| "worktree"`                  |
 | `name`               | `string`                                                                       |
 | `title`              | `string \| null`                                                               |
@@ -1939,6 +1996,8 @@ const [state, setState] = useTabState(tab, schema, { view: "preview" });
 | `diffStat`           | `{ additions: number; deletions: number } \| null`                             |
 | `parentWorkspace`    | `WorkspaceRef \| null`                                                         |
 | `metadata`           | `Readonly<Record<string, JsonValue>>`                                          |
+
+工作区可以不属于任何项目。此时它的 `project` 引用和 `project*` 字段为 `null`。
 
 Agent 快照字段：
 

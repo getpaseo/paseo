@@ -322,6 +322,25 @@ function parseMockQuestionPrompt(prompt: AgentPromptInput): MockQuestionPromptRe
     return null;
   }
 
+  if (/with\s+long\s+previews/i.test(text)) {
+    return {
+      questions: [
+        {
+          question: "Which layout should the settings page use?",
+          header: "layout",
+          options: ["Tabs", "Sidebar", "Accordion", "Single page"].map((label) => ({
+            label,
+            description: `${label} layout`,
+            preview: Array.from({ length: 20 }, (_, i) => `${label} preview line ${i + 1}`).join(
+              "\n",
+            ),
+          })),
+          multiSelect: false,
+        },
+      ],
+    };
+  }
+
   if (/with\s+links/i.test(text)) {
     return {
       questions: [

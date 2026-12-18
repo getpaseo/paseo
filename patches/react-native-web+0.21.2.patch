@@ -1,0 +1,24 @@
+diff --git a/node_modules/react-native-web/dist/cjs/modules/useHover/index.js b/node_modules/react-native-web/dist/cjs/modules/useHover/index.js
+--- a/node_modules/react-native-web/dist/cjs/modules/useHover/index.js
++++ b/node_modules/react-native-web/dist/cjs/modules/useHover/index.js
+@@ -89,5 +89,8 @@
+             dispatchCustomEvent(target, unlockEventType);
+           }
+           hoverEnd(e);
++          // Only a real leave ends the gesture. A nested hover lock still needs its unlock.
++          addLockListener(target, null);
++          addUnlockListener(target, null);
+         }
+       };
+diff --git a/node_modules/react-native-web/dist/modules/useHover/index.js b/node_modules/react-native-web/dist/modules/useHover/index.js
+--- a/node_modules/react-native-web/dist/modules/useHover/index.js
++++ b/node_modules/react-native-web/dist/modules/useHover/index.js
+@@ -85,5 +85,8 @@
+             dispatchCustomEvent(target, unlockEventType);
+           }
+           hoverEnd(e);
++          // Only a real leave ends the gesture. A nested hover lock still needs its unlock.
++          addLockListener(target, null);
++          addUnlockListener(target, null);
+         }
+       };

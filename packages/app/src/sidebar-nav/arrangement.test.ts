@@ -71,24 +71,13 @@ function apply(
 }
 
 describe("arrangeSidebarItems on compact", () => {
-  it("lists only Usage on a stock phone", () => {
+  it("lists no configurable places on a stock phone", () => {
     const stock = sources({});
     const arrangement = arrangeSidebarItems("compact", stock);
 
-    expect(listed("compact", stock)).toEqual([
-      { place: "listTop", rows: [{ key: "usage", move: null }] },
-    ]);
-    expect(shownKeys(arrangement.listTop)).toEqual(["usage"]);
-  });
-
-  it("keeps Usage listed under Top of list when the user switches it off", () => {
-    const off = sources({ footer: [{ key: "usage", visible: false }] });
-    const arrangement = arrangeSidebarItems("compact", off);
-
-    expect(listed("compact", off)).toEqual([
-      { place: "listTop", rows: [{ key: "usage", move: null }] },
-    ]);
-    expect(shownKeys(arrangement.listTop)).toEqual([]);
+    expect(listed("compact", stock)).toEqual([]);
+    expect(shownKeys(arrangement.plugins)).toEqual([]);
+    expect(shownKeys(arrangement.more)).toEqual([]);
   });
 
   it("lists header plugins under Plugins and footer plugins under More, ordered among themselves", () => {
@@ -104,7 +93,6 @@ describe("arrangeSidebarItems on compact", () => {
     const arrangement = arrangeSidebarItems("compact", from);
 
     expect(listed("compact", from)).toEqual([
-      { place: "listTop", rows: [{ key: "usage", move: null }] },
       {
         place: "plugins",
         rows: [
@@ -122,7 +110,6 @@ describe("arrangeSidebarItems on compact", () => {
     const from = sources({ headerPlugins: [inbox], footerPlugins: [linear] });
 
     expect(listed("compact", from)).toEqual([
-      { place: "listTop", rows: [{ key: "usage", move: null }] },
       { place: "plugins", rows: [{ key: inboxKey, move: null }] },
       { place: "more", rows: [{ key: linearKey, move: null }] },
     ]);
@@ -134,7 +121,6 @@ describe("arrangeSidebarItems on compact", () => {
   it("types each place by what it holds", () => {
     const arrangement = arrangeSidebarItems("compact", sources({}));
 
-    expectTypeOf(shownSidebarItems(arrangement.listTop)[0]!.id).toEqualTypeOf<"usage">();
     expectTypeOf(shownSidebarItems(arrangement.plugins)).toEqualTypeOf<PluginSidebarNavItem[]>();
     expectTypeOf(shownSidebarItems(arrangement.more)).toEqualTypeOf<PluginSidebarNavItem[]>();
   });
@@ -173,9 +159,9 @@ describe("moveSidebarItem", () => {
 
     expect(
       moveSidebarItem({
-        layout: "compact",
+        layout: "wide",
         sources: from,
-        placeId: "listTop",
+        placeId: "footer",
         key: "usage",
         direction: "down",
       }),
@@ -217,15 +203,14 @@ describe("setSidebarItemVisible", () => {
     const from = sources({ footerPlugins: [linear] });
 
     const change = setSidebarItemVisible({
-      layout: "compact",
+      layout: "wide",
       sources: from,
-      placeId: "listTop",
+      placeId: "footer",
       key: "usage",
       visible: false,
     });
 
     expect(change.header).toBeUndefined();
-    expect(shownKeys(arrangeSidebarItems("compact", apply(from, change)).listTop)).toEqual([]);
     expect(shownKeys(arrangeSidebarItems("wide", apply(from, change)).footer)).toEqual([linearKey]);
   });
 });

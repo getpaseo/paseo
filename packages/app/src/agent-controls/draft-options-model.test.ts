@@ -155,6 +155,33 @@ describe("draft options model", () => {
     expect(ownDraftOptions(model.getState())).toEqual({ web_search: true });
   });
 
+  it.each([
+    ["codex", "plan_mode"],
+    ["claude", "fast_mode"],
+    ["opencode", "auto_accept"],
+  ])("omits stale %s preferences while keeping explicit options", (provider, key) => {
+    const model = openDraftOptions({ provider });
+    const control: AgentOptionControl = { type: "toggle", key, label: key };
+    model.applyResolved(answer(provider, "k", {}, [control]));
+    model.setRemembered({ [key]: "false", sandbox_mode: "full-access" });
+    expect(ownDraftOptions(model.getState())).toBeUndefined();
+    model.setRemembered({ [key]: null, sandbox_mode: null });
+    expect(ownDraftOptions(model.getState())).toBeUndefined();
+    model.setRemembered({ [key]: false });
+    expect(ownDraftOptions(model.getState())).toEqual({ [key]: false });
+    model.setOption(key, true);
+    expect(ownDraftOptions(model.getState())).toEqual({ [key]: true });
+  });
+
+  it("ignores malformed remembered selections", () => {
+    const model = openDraftOptions({ provider: "codex" });
+    model.applyResolved(answer("codex", "k1", {}));
+    for (const service_tier of ["", false, 1, null]) {
+      model.setRemembered({ service_tier });
+      expect(ownDraftOptions(model.getState())).toBeUndefined();
+    }
+  });
+
   it("sends a remembered value to the daemon, and draws only what comes back", () => {
     const model = openDraftOptions({ provider: "codex" });
     model.setRemembered({ service_tier: "fast", retired: true });

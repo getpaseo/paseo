@@ -28,6 +28,7 @@ import { useKeyboardShiftStyle } from "@/keyboard/shift";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import {
+  type TerminalDataInput,
   hasPendingTerminalModifiers,
   resolvePendingModifierDataInput,
 } from "@/utils/terminal-keys";
@@ -80,7 +81,7 @@ import {
   type TerminalStreamControllerStatus,
 } from "@/terminal/runtime/terminal-stream-controller";
 import { resolveTerminalRestoreOptions } from "@/terminal/runtime/terminal-restore-options";
-import { usePanelStore } from "@/stores/panel-store";
+import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import { useBlockMobilePanelOpenGestures } from "@/mobile-panels/provider";
 import { useSessionStore } from "@/stores/session-store";
 import { toXtermTheme } from "@/utils/to-xterm-theme";
@@ -315,7 +316,7 @@ export function TerminalPane({
     isCompact: isMobile,
     availableWidth: keyBarWidth,
   });
-  const mobileView = usePanelStore((state) => state.mobilePanel.target);
+  const mobileView = usePanelStore(selectPresentedMobilePanel);
   const showMobileAgentList = usePanelStore((state) => state.showMobileAgentList);
   const swipeGesturesEnabled = isMobile;
   const { shift: keyboardShift, style: keyboardPaddingStyle } = useKeyboardShiftStyle({
@@ -874,7 +875,8 @@ export function TerminalPane({
   );
 
   const handleTerminalData = useCallback(
-    async (data: string) => {
+    async (input: TerminalDataInput) => {
+      const { data } = input;
       if (data.length === 0) {
         return;
       }
@@ -885,7 +887,7 @@ export function TerminalPane({
 
       if (hasPendingTerminalModifiers(modifiers)) {
         const pendingResolution = resolvePendingModifierDataInput({
-          data,
+          ...input,
           pendingModifiers: modifiers,
         });
         if (pendingResolution.mode === "key") {

@@ -8,6 +8,7 @@ import {
   type ManagedImportableProviderSession,
 } from "./agent-manager.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
+import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { createStoredAgentTimeline } from "./timeline/index.js";
 import { openTestTimelineDatabase } from "./timeline/testing.js";
 import type { FetchRecentProviderSessionsRequestMessage } from "@getpaseo/protocol/messages";
@@ -22,8 +23,17 @@ import type {
   AgentStreamEvent,
   AgentTimelineItem,
 } from "./agent-sdk-types.js";
-import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
-import type { WorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
+import {
+  createPersistedWorkspaceRecord,
+  FileBackedProjectRegistry,
+  FileBackedWorkspaceRegistry,
+  resolveWorkspaceDisplayName,
+} from "../workspace-registry.js";
+import {
+  createWorkspaceProvisioningService,
+  type WorkspaceProvisioningService,
+} from "../session/workspace-provisioning/workspace-provisioning-service.js";
+import { createNoopWorkspaceGitService } from "../test-utils/workspace-git-service-stub.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
   type ImportSessionAgentManager,
@@ -1593,4 +1603,482 @@ test("importProviderSession imports history once for an archived agent without s
     { type: "user_message", text: "Pre-existing turn", messageId: "disk-user-1" },
     { type: "assistant_message", text: "Pre-existing reply", messageId: "disk-assistant-1" },
   ]);
+});
+
+async function codexProfiles() {
+  const logger = createTestLogger();
+  const { storage } = await ProviderImportHarness.create();
+  const cwd = mkdtempSync(path.join(tmpdir(), "codex-profiles-"));
+  importTestDirectories.push(cwd);
+  const providers = new ProviderSnapshotManager({
+    logger,
+    providerOverrides: {
+      codex: { env: { CODEX_HOME: cwd } },
+      work: { label: "Work", extends: "codex", env: { CODEX_HOME: cwd } },
+      other: { label: "Other", extends: "codex", env: { CODEX_HOME: path.join(cwd, "other") } },
+    },
+  });
+  onTestFinished(() => providers.destroy());
+  const state = providers.getAgentManagerProviderState();
+  const manager = new AgentManager({
+    ...state,
+    logger,
+    registry: storage,
+    paseoToolsEnabled: false,
+  });
+  const owner = makeStoredProviderSession({
+    id: "owner",
+    sessionId: "thread",
+    cwd,
+    archivedAt: null,
+  });
+  await storage.upsert(owner);
+  return { manager, providers, storage, clients: state.clients, owner, cwd, logger };
+}
+
+test("Codex profiles filter imports only within the same home", async () => {
+  const { manager, providers, storage, cwd } = await codexProfiles();
+  const list = async (provider: string) => {
+    vi.spyOn(manager, "listImportableSessions").mockResolvedValue(
+      makeImportableSessionsResult([
+        makeImportableSession({
+          provider,
+          sessionId: "thread",
+          cwd,
+          lastActivityAt: "2026-04-30T10:00:00Z",
+        }),
+      ]),
+    );
+    return listImportableProviderSessions({
+      request: makeRequest({ providers: [provider] }),
+      agentManager: manager,
+      agentStorage: storage,
+      providerSnapshotManager: providers,
+    });
+  };
+  expect((await list("other")).entries).toHaveLength(1);
+  expect((await list("work")).filteredAlreadyImportedCount).toBe(1);
+});
+
+test("Codex profiles reject a stale import selection from the same home", async () => {
+  const { manager, storage, cwd, logger } = await codexProfiles();
+  vi.spyOn(manager, "importProviderSession").mockRejectedValue(new Error("unexpected import"));
+  await expect(
+    importProviderSession({
+      request: { requestId: "request", provider: "work", providerHandleId: "thread", cwd },
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+      workspaceProvisioning: createImportWorkspace("ws"),
+    }),
+  ).rejects.toThrow("Provider session is already imported");
+});
+
+test("Codex profiles archive the native thread only for the last owner in its home", async () => {
+  const { manager, storage, clients, owner } = await codexProfiles();
+  const archive = vi.fn(async () => {});
+  for (const provider of ["work", "other", "codex"]) {
+    vi.spyOn(clients[provider]!, "archiveNativeSession").mockImplementation(archive);
+    if (provider === "codex") continue;
+    await storage.upsert({
+      ...owner,
+      id: provider,
+      provider,
+      config: { provider, cwd: owner.cwd },
+      persistence: { provider, sessionId: "thread" },
+    });
+  }
+  const now = new Date().toISOString();
+  await manager.archiveSnapshot("work", now);
+  expect(archive).not.toHaveBeenCalled();
+  await manager.archiveSnapshot("other", now);
+  expect(archive).toHaveBeenCalledOnce();
+  await manager.archiveSnapshot(owner.id, now);
+  expect(archive).toHaveBeenCalledTimes(2);
+});
+
+test.each(["disabled", "symlink"] as const)(
+  "Codex store ownership survives a %s profile",
+  async (scenario) => {
+    const { manager, providers, storage, owner, cwd, logger } = await codexProfiles();
+    const linked = path.join(cwd, "alias");
+    if (scenario === "symlink") symlinkSync(cwd, linked, directorySymlinkType);
+    const next = providers.prepareMutableProviderConfig(
+      {
+        codex: { enabled: scenario !== "disabled", env: { CODEX_HOME: cwd } },
+        work: {
+          label: "Work",
+          extends: "codex",
+          env: { CODEX_HOME: scenario === "symlink" ? linked : cwd },
+        },
+        other: { label: "Other", extends: "codex", env: { CODEX_HOME: path.join(cwd, "other") } },
+      },
+      { replace: true },
+    );
+    next.commit();
+    manager.updateProviderRegistry(next.agentManagerState);
+    if (scenario === "disabled") expect(next.agentManagerState.clients.codex).toBeUndefined();
+    expect(manager.getSessionStoreProviders("other")).toEqual(["other"]);
+    vi.spyOn(manager, "listImportableSessions").mockResolvedValue(
+      makeImportableSessionsResult([
+        makeImportableSession({
+          provider: "work",
+          sessionId: "thread",
+          cwd,
+          lastActivityAt: "2026-04-30T10:00:00Z",
+        }),
+      ]),
+    );
+    const result = await listImportableProviderSessions({
+      request: makeRequest({ providers: ["work"] }),
+      agentManager: manager,
+      agentStorage: storage,
+      providerSnapshotManager: providers,
+    });
+    expect(result.filteredAlreadyImportedCount).toBe(1);
+    vi.spyOn(manager, "importProviderSession").mockRejectedValue(new Error("unexpected import"));
+    await expect(
+      importProviderSession({
+        request: { requestId: "request", provider: "work", providerHandleId: "thread", cwd },
+        agentManager: manager,
+        agentStorage: storage,
+        logger,
+        workspaceProvisioning: createImportWorkspace("ws"),
+      }),
+    ).rejects.toThrow("Provider session is already imported");
+    const archive = vi
+      .spyOn(next.agentManagerState.clients.work!, "archiveNativeSession")
+      .mockResolvedValue(undefined);
+    await storage.upsert({
+      ...owner,
+      id: "duplicate",
+      provider: "work",
+      config: { provider: "work", cwd },
+      persistence: { provider: "work", sessionId: "thread" },
+    });
+    await manager.archiveSnapshot("duplicate", new Date().toISOString());
+    expect(archive).not.toHaveBeenCalled();
+  },
+);
+
+async function createRealWorkspaceImportEnv(
+  sessions: Record<string, { title?: string; firstUserMessage?: string }>,
+) {
+  const root = mkdtempSync(path.join(tmpdir(), "paseo-import-workspace-title-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = path.join(root, "shared-project");
+  mkdirSync(cwd, { recursive: true });
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const workspaceRegistry = new FileBackedWorkspaceRegistry(
+    path.join(root, "projects", "workspaces.json"),
+    logger,
+  );
+  const projectRegistry = new FileBackedProjectRegistry(
+    path.join(root, "projects", "projects.json"),
+    logger,
+  );
+  await workspaceRegistry.initialize();
+  await projectRegistry.initialize();
+  const workspaceProvisioning = createWorkspaceProvisioningService({
+    unarchiveWorkspaceAgents: async () => {},
+    workspaceRegistry,
+    projectRegistry,
+    workspaceGitService: createNoopWorkspaceGitService(),
+    isDirectory: async () => true,
+    logger,
+  });
+
+  const client: AgentClient = {
+    provider: "codex",
+    capabilities: TEST_CAPABILITIES,
+    isAvailable: async () => true,
+    createSession: async () => {
+      throw new Error("not used");
+    },
+    resumeSession: async (handle, overrides) => ({
+      provider: "codex",
+      capabilities: TEST_CAPABILITIES,
+      run: async () => ({ finalText: "" }),
+      stream: async function* () {},
+      streamHistory: async function* () {},
+      subscribe: () => () => {},
+      interrupt: async () => {},
+      close: async () => {},
+      getRuntimeInfo: async () => ({
+        provider: "codex",
+        sessionId: handle.sessionId,
+        model: "gpt-5.4",
+        modeId: null,
+      }),
+      getAvailableModes: async () => [],
+      getCurrentMode: async () => null,
+      setMode: async () => {},
+      getPendingPermissions: () => [],
+      respondToPermission: async () => {},
+      describePersistence: () => ({
+        provider: "codex",
+        sessionId: handle.sessionId,
+        nativeHandle: handle.sessionId,
+        metadata: { provider: "codex", cwd: overrides?.cwd ?? cwd },
+      }),
+    }),
+    importSession: async (input, context) => {
+      const spec = sessions[input.providerHandleId] ?? {};
+      const session = await client.resumeSession(
+        { provider: "codex", sessionId: input.providerHandleId },
+        context.config,
+      );
+      const timeline = spec.firstUserMessage
+        ? [
+            {
+              item: { type: "user_message" as const, text: spec.firstUserMessage },
+              timestamp: "2026-12-16T00:00:00.000Z",
+            },
+          ]
+        : [];
+      return {
+        session,
+        config: {
+          ...context.storedConfig,
+          ...(spec.title ? { title: spec.title } : {}),
+        },
+        persistence: {
+          provider: "codex",
+          sessionId: input.providerHandleId,
+          nativeHandle: input.providerHandleId,
+        },
+        timeline,
+      };
+    },
+  };
+
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+  });
+  onTestFinished(async () => {
+    for (const agent of manager.listAgents()) {
+      await manager.closeAgent(agent.id).catch(() => undefined);
+    }
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+  });
+
+  return { root, cwd, logger, manager, storage, workspaceRegistry, workspaceProvisioning };
+}
+
+test.each(["read", "write"])(
+  "keeps the imported workspace when the title %s fails",
+  async (failure) => {
+    const env = await createRealWorkspaceImportEnv({ thread: { title: "Release audit" } });
+    const error = new Error("Title storage unavailable");
+    // Only fail the importer's title lookup, not the manager's own storage reads.
+    const storage: AgentStorage = Object.create(env.storage);
+    const fault =
+      failure === "read"
+        ? vi.spyOn(storage, "get").mockRejectedValueOnce(error)
+        : vi.spyOn(env.workspaceRegistry, "update").mockRejectedValueOnce(error);
+    const run = () =>
+      importProviderSession({
+        request: {
+          requestId: "title-failure",
+          provider: "codex",
+          providerHandleId: "thread",
+          cwd: env.cwd,
+          newWorkspace: true,
+        },
+        workspaceProvisioning: env.workspaceProvisioning,
+        agentManager: env.manager,
+        agentStorage: storage,
+        logger: env.logger,
+      });
+    const result = await run();
+    expect(fault).toHaveBeenCalled();
+    fault.mockRestore();
+    await env.storage.flush();
+    const reopened = new AgentStorage(path.join(env.root, "agents"), env.logger);
+    await reopened.initialize();
+    const [agent] = await reopened.listByProviderSession("codex", "thread");
+    expect(agent.workspaceId).toBe(result.createdWorkspace?.workspaceId);
+    expect(await env.workspaceRegistry.get(agent.workspaceId!)).toMatchObject({ title: null });
+    await expect(run()).rejects.toThrow("already imported");
+  },
+);
+
+test("importProviderSession seeds titles for auto-created workspaces from the same directory", async () => {
+  const env = await createRealWorkspaceImportEnv({
+    "thread-a": { title: "Compare two projects", firstUserMessage: "Compare A and B" },
+    "thread-b": { firstUserMessage: "Upgrade multi-agent workflow" },
+  });
+
+  const first = await importProviderSession({
+    request: {
+      requestId: "import-a",
+      provider: "codex",
+      providerHandleId: "thread-a",
+      cwd: env.cwd,
+      newWorkspace: true,
+    },
+    workspaceProvisioning: env.workspaceProvisioning,
+    agentManager: env.manager,
+    agentStorage: env.storage,
+    logger: env.logger,
+  });
+  const second = await importProviderSession({
+    request: {
+      requestId: "import-b",
+      provider: "codex",
+      providerHandleId: "thread-b",
+      cwd: env.cwd,
+      newWorkspace: true,
+    },
+    workspaceProvisioning: env.workspaceProvisioning,
+    agentManager: env.manager,
+    agentStorage: env.storage,
+    logger: env.logger,
+  });
+
+  expect(first.createdWorkspace?.title).toBe("Compare two projects");
+  expect(second.createdWorkspace?.title).toBe("Upgrade multi-agent workflow");
+  expect(resolveWorkspaceDisplayName(first.createdWorkspace!)).toBe("Compare two projects");
+  expect(resolveWorkspaceDisplayName(second.createdWorkspace!)).toBe(
+    "Upgrade multi-agent workflow",
+  );
+
+  const persistedFirst = await env.workspaceRegistry.get(first.createdWorkspace!.workspaceId);
+  const persistedSecond = await env.workspaceRegistry.get(second.createdWorkspace!.workspaceId);
+  expect(persistedFirst?.title).toBe("Compare two projects");
+  expect(persistedSecond?.title).toBe("Upgrade multi-agent workflow");
+});
+
+test("importProviderSession preserves existing workspace titles when targeting or reusing a workspace", async () => {
+  const env = await createRealWorkspaceImportEnv({
+    "thread-1": { title: "Initial untargeted import" },
+    "thread-2": { title: "Should not overwrite reused workspace" },
+    "thread-3": { title: "Should not overwrite untitled existing workspace" },
+  });
+
+  const created = await importProviderSession({
+    request: {
+      requestId: "import-1",
+      provider: "codex",
+      providerHandleId: "thread-1",
+      cwd: env.cwd,
+    },
+    workspaceProvisioning: env.workspaceProvisioning,
+    agentManager: env.manager,
+    agentStorage: env.storage,
+    logger: env.logger,
+  });
+  expect(created.createdWorkspace?.title).toBe("Initial untargeted import");
+
+  const workspaceId = created.createdWorkspace!.workspaceId;
+  await env.workspaceRegistry.update(workspaceId, (existing) => ({
+    ...existing,
+    title: "User custom workspace",
+    updatedAt: "2026-12-16T01:00:00.000Z",
+  }));
+
+  const reused = await importProviderSession({
+    request: {
+      requestId: "import-2",
+      provider: "codex",
+      providerHandleId: "thread-2",
+      cwd: env.cwd,
+      workspaceId,
+    },
+    workspaceProvisioning: env.workspaceProvisioning,
+    agentManager: env.manager,
+    agentStorage: env.storage,
+    logger: env.logger,
+  });
+  expect(reused.createdWorkspace).toBeNull();
+  expect((await env.workspaceRegistry.get(workspaceId))?.title).toBe("User custom workspace");
+
+  await env.workspaceRegistry.update(workspaceId, (existing) => ({
+    ...existing,
+    title: null,
+    updatedAt: "2026-12-16T01:05:00.000Z",
+  }));
+
+  const reusedUntitled = await importProviderSession({
+    request: {
+      requestId: "import-3",
+      provider: "codex",
+      providerHandleId: "thread-3",
+      cwd: env.cwd,
+    },
+    workspaceProvisioning: env.workspaceProvisioning,
+    agentManager: env.manager,
+    agentStorage: env.storage,
+    logger: env.logger,
+  });
+  expect(reusedUntitled.createdWorkspace).toBeNull();
+  expect((await env.workspaceRegistry.get(workspaceId))?.title).toBeNull();
+});
+
+test("importProviderSession leaves auto-created workspace title null when imported session has no title", async () => {
+  const env = await createRealWorkspaceImportEnv({
+    "empty-thread": {},
+  });
+
+  const imported = await importProviderSession({
+    request: {
+      requestId: "import-empty",
+      provider: "codex",
+      providerHandleId: "empty-thread",
+      cwd: env.cwd,
+      newWorkspace: true,
+    },
+    workspaceProvisioning: env.workspaceProvisioning,
+    agentManager: env.manager,
+    agentStorage: env.storage,
+    logger: env.logger,
+  });
+
+  expect(imported.createdWorkspace?.title).toBeNull();
+  expect(resolveWorkspaceDisplayName(imported.createdWorkspace!)).toBe("shared-project");
+});
+
+test("importProviderSession seeds the new workspace title when re-importing an archived agent", async () => {
+  const env = await createRealWorkspaceImportEnv({
+    "archived-thread": { title: "Initial title", firstUserMessage: "Turn 1" },
+  });
+
+  const initial = await importProviderSession({
+    request: {
+      requestId: "import-initial",
+      provider: "codex",
+      providerHandleId: "archived-thread",
+      cwd: env.cwd,
+      newWorkspace: true,
+    },
+    workspaceProvisioning: env.workspaceProvisioning,
+    agentManager: env.manager,
+    agentStorage: env.storage,
+    logger: env.logger,
+  });
+  await env.manager.setTitle(initial.snapshot.id, "Paseo Renamed Title");
+  await env.manager.archiveAgent(initial.snapshot.id);
+
+  const reimported = await importProviderSession({
+    request: {
+      requestId: "reimport-archived",
+      provider: "codex",
+      providerHandleId: "archived-thread",
+      cwd: env.cwd,
+      newWorkspace: true,
+    },
+    workspaceProvisioning: env.workspaceProvisioning,
+    agentManager: env.manager,
+    agentStorage: env.storage,
+    logger: env.logger,
+  });
+
+  expect(reimported.createdWorkspace?.title).toBe("Paseo Renamed Title");
+  expect((await env.workspaceRegistry.get(reimported.createdWorkspace!.workspaceId))?.title).toBe(
+    "Paseo Renamed Title",
+  );
 });

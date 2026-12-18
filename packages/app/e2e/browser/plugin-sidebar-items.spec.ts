@@ -208,7 +208,7 @@ test.describe("Plugin sidebar items", () => {
     await cleanup();
   });
 
-  test("a phone's list reads Usage, Plugins, Pinned, then Workspaces, and Plugins folds", async ({
+  test("a phone's list reads Plugins, Pinned, then Workspaces, and Plugins folds", async ({
     page,
   }) => {
     await gotoAppShell(page);
@@ -218,7 +218,6 @@ test.describe("Plugin sidebar items", () => {
     await openMobileAgentSidebar(page);
 
     await expectPhoneListOrder(page, [
-      "sidebar-usage",
       "sidebar-plugins-header",
       "sidebar-plugins",
       "sidebar-pinned-section-header",
@@ -229,7 +228,6 @@ test.describe("Plugin sidebar items", () => {
       await togglePhonePlugins(page);
       await expectPhonePluginsFolded(page, true);
       await expectPhoneListOrder(page, [
-        "sidebar-usage",
         "sidebar-plugins-header",
         "sidebar-pinned-section-header",
         "sidebar-workspaces-section-header",
@@ -256,8 +254,8 @@ test.describe("Plugin sidebar items", () => {
     await openMobileAgentSidebar(page);
     await expect(botRow(page, "status")).toBeAttached();
     const workspace = visibleTestId(page, `sidebar-workspace-row-${getServerId()}:${workspaceId}`);
-    // Usage leads the phone list; New workspace floats over it.
-    const firstNavRow = visibleTestId(page, "sidebar-usage");
+    // Plugins leads the phone list; New workspace floats over it.
+    const firstNavRow = visibleTestId(page, "sidebar-plugins-header");
 
     async function scrollFromNavRowsToWorkspaces() {
       await expect(firstNavRow).toBeInViewport({ ratio: 1 });

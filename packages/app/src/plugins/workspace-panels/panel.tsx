@@ -11,6 +11,7 @@ import { useMemo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import invariant from "tiny-invariant";
+import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
@@ -21,6 +22,8 @@ import { useWorkspaceExists } from "@/stores/session-store-hooks";
 import type { Theme } from "@/styles/theme";
 import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
 import type { PluginWorkspaceTabTarget } from "@/workspace-tabs/model";
+import { BlockedPluginState } from "../blocked-plugin-state";
+import { usePluginExecutionDecision } from "../execution-approval";
 import { usePluginHostNavigation } from "../host-navigation";
 import { usePluginOpenScreen } from "../navigation";
 import { toPluginTheme } from "../theme";
@@ -160,7 +163,8 @@ function ValidatedPluginPanel({
 }
 
 function PluginPanelBody({ theme }: { theme: PluginTheme }) {
-  const { serverId, workspaceId, target, panelRevision } = usePaneContext();
+  const { workspace, target, panelRevision } = usePaneContext();
+  const { serverId, workspaceId } = workspace;
   const { isInteractive } = usePaneFocus();
   invariant(target.kind === "plugin", "PluginPanel requires plugin target");
   const plugin = useInstalledPlugin(serverId, target.pluginId);
@@ -182,11 +186,23 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
   const navigation = usePluginHostNavigation(serverId);
   const openScreen = usePluginOpenScreen(plugin);
+  const decision = usePluginExecutionDecision(serverId, target.pluginId);
+  const targetIdentity = target.context === "agent" ? target.agentId : workspaceId;
+  const occurrenceContext = useMemo(
+    () => ({
+      occurrenceKey: `plugin-panel:${serverId}:${target.pluginId}:${target.panelId}:${target.context}:${targetIdentity}`,
+      ephemeral: true,
+    }),
+    [serverId, target.context, target.panelId, target.pluginId, targetIdentity],
+  );
 
-  if (!plugin || !contribution || !workspaceExists) {
+  if (!workspaceExists || (target.context === "agent" && !agentExists)) {
     return <PluginPanelUnavailable />;
   }
-  if (contribution.context === "agent" && !agentExists) {
+  if (decision === "declined") {
+    return <BlockedPluginState serverId={serverId} pluginId={target.pluginId} />;
+  }
+  if (!plugin || !contribution) {
     return <PluginPanelUnavailable />;
   }
 
@@ -198,19 +214,21 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
         key={`${serverId}/${target.pluginId}/${target.panelId}/${target.context}`}
       >
         <PluginInstallationProvider plugin={plugin}>
-          <PluginSurfaceScope active={isInteractive}>
-            <ValidatedPluginPanel
-              contribution={contribution}
-              target={target}
-              theme={theme}
-              host={host}
-              layout={layout}
-              navigation={navigation}
-              openScreen={openScreen}
-              workspaceId={workspaceId}
-              revision={panelRevision ?? 0}
-            />
-          </PluginSurfaceScope>
+          <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+            <PluginSurfaceScope active={isInteractive}>
+              <ValidatedPluginPanel
+                contribution={contribution}
+                target={target}
+                theme={theme}
+                host={host}
+                layout={layout}
+                navigation={navigation}
+                openScreen={openScreen}
+                workspaceId={workspaceId}
+                revision={panelRevision ?? 0}
+              />
+            </PluginSurfaceScope>
+          </MarkdownOccurrenceContext.Provider>
         </PluginInstallationProvider>
       </SurfaceErrorBoundary>
     </BottomSafeAreaInset>
