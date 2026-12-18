@@ -7,17 +7,14 @@ build remains Electron. The native app connects to a separately running daemon.
 
 ## Nightly experimental downloads
 
-When `GPUI_NIGHTLY_UPLOAD` is enabled, `.github/workflows/gpui-nightly.yml` attaches paired
-tester builds to the [Nightly release](https://github.com/getpaseo/paseo/releases/tag/0.0.0-nightly)
-after `Nightly` publishes:
+Experimental GPUI tester builds (`Paseo-GPUI-NATIVE-EXPERIMENTAL-*`) are published alongside
+[Paseo Nightly](https://github.com/getpaseo/paseo/releases/tag/0.0.0-nightly); see the
+[Nightly release notes](../../../docs/release.md#nightly) for workflow gating and asset names.
 
-- `Paseo-GPUI-NATIVE-EXPERIMENTAL-macOS-arm64-<version>.dmg` (signed and notarized, Apple silicon, macOS 15+)
-- `Paseo-GPUI-NATIVE-EXPERIMENTAL-Linux-x64-<version>.tar.gz` (Ubuntu 24.04 x64 target; extract and run `./paseo-gpui-linux-x64/paseo-gpui`; requires a graphical desktop and Vulkan)
-- `Paseo-GPUI-NATIVE-EXPERIMENTAL-SHA256SUMS-<version>.txt`
-
-Both require a separately running Paseo daemon. Use Direct connection or paste a pairing link (QR
-scanning is unavailable), and download updates manually. Electron remains the default desktop
-download and auto-update channel.
+Both macOS (15+, Apple silicon) and Linux (x64, graphical desktop with Vulkan) builds require a
+separately running Paseo daemon. Use Direct connection or paste a pairing link (QR scanning is
+unavailable), and download updates manually. Electron remains the default desktop download and
+auto-update channel.
 
 ## Run it
 

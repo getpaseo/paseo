@@ -580,7 +580,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      artifact_id: ${{ steps.upload_linux.outputs.artifact-id }}
+      artifact_id: ${{ steps.upload_staged.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -622,6 +622,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload staged GPUI Nightly assets
+        id: upload_staged
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: gpui-nightly-staged-${{ github.run_id }}-${{ github.run_attempt }}
@@ -647,18 +648,11 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Download macOS GPUI Nightly artifact
+      - name: Download staged GPUI Nightly artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          artifact-ids: ${{ needs.build-macos.outputs.artifact_id }}
-          path: ${{ runner.temp }}/gpui-nightly-inputs/macos
-          merge-multiple: true
-
-      - name: Download Linux GPUI Nightly artifact
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          artifact-ids: ${{ needs.build-linux.outputs.artifact_id }}
-          path: ${{ runner.temp }}/gpui-nightly-inputs/linux
+          artifact-ids: ${{ needs.stage-nightly.outputs.artifact_id }}
+          path: ${{ runner.temp }}/gpui-nightly-staged
           merge-multiple: true
 
       - name: Publish GPUI NATIVE-EXPERIMENTAL assets to 0.0.0-nightly
@@ -673,6 +667,4 @@ jobs:
             --tag "0.0.0-nightly" \
             --version "$NIGHTLY_VERSION" \
             --commit "$NIGHTLY_COMMIT" \
-            --macos-dir "${RUNNER_TEMP}/gpui-nightly-inputs/macos" \
-            --linux-dir "${RUNNER_TEMP}/gpui-nightly-inputs/linux" \
             --staged-dir "${RUNNER_TEMP}/gpui-nightly-staged"

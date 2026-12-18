@@ -864,20 +864,14 @@ test("publishGpuiNightly skips identical complete set, fails closed on conflict,
 
 test("defaultHashRemoteAsset streams payloads larger than spawnSync maxBuffer without ENOBUFS", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "paseo-gpui-stream-"));
-  const fakeGh = path.join(dir, "gh");
+  const fakeGhScript = path.join(dir, "fake-gh.mjs");
   const payload = Buffer.alloc(2 * 1024 * 1024 + 137, 0x61);
   try {
-    writeFileSync(
-      fakeGh,
-      `#!/usr/bin/env node
-process.stdout.write(Buffer.alloc(${payload.length}, 0x61));
-`,
-      { mode: 0o755 },
-    );
+    writeFileSync(fakeGhScript, `process.stdout.write(Buffer.alloc(${payload.length}, 0x61));\n`);
     const result = await defaultHashRemoteAsset(
       REPO,
       { id: 777, name: "large.dmg" },
-      { command: fakeGh },
+      { command: process.execPath, prefixArgs: [fakeGhScript] },
     );
     assert.deepEqual(result, {
       hash: sha256Hex(payload),
@@ -885,6 +879,56 @@ process.stdout.write(Buffer.alloc(${payload.length}, 0x61));
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("publishGpuiNightly verifies and uploads a pre-staged directory without re-staging", async () => {
+  const fixture = createFakeArtifacts();
+  try {
+    await stageGpuiNightlyAssets({
+      macosDir: fixture.macosDir,
+      linuxDir: fixture.linuxDir,
+      stagedDir: fixture.stagedDir,
+      version: VERSION,
+    });
+
+    const harness = createReleaseHarness();
+    const res = await publishGpuiNightly(
+      {
+        repo: REPO,
+        version: VERSION,
+        commit: COMMIT,
+        stagedDir: fixture.stagedDir,
+      },
+      {
+        runGh: harness.runGh,
+        downloadAssetBytes: harness.downloadAssetBytes,
+        sleep: async () => {},
+        log: () => {},
+        warn: () => {},
+        uploadAttempts: 1,
+        uploadBackoffMs: 0,
+      },
+    );
+    assert.equal(res.status, "uploaded");
+
+    // Rejects unexpected extra files in stagedDir before touching the release.
+    writeFileSync(path.join(fixture.stagedDir, "extra.zip"), "bad");
+    await assert.rejects(
+      () =>
+        publishGpuiNightly(
+          {
+            repo: REPO,
+            version: VERSION,
+            commit: COMMIT,
+            stagedDir: fixture.stagedDir,
+          },
+          { runGh: harness.runGh },
+        ),
+      /unexpected files/i,
+    );
+  } finally {
+    fixture.cleanup();
   }
 });
 

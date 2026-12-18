@@ -1586,24 +1586,35 @@ test("gpui-experimental supports manual prereleases and isolated automatic Night
   const stageJob = parsed.jobs["stage-nightly"];
   assert.deepEqual(stageJob.permissions, { contents: "read" });
   assert.deepEqual(stageJob.needs, ["eligibility", "build-macos", "build-linux"]);
+  assert.equal(stageJob.outputs.artifact_id, "${{ steps.upload_staged.outputs.artifact-id }}");
   assert.match(stageJob.if, /needs\.build-macos\.outputs\.signed_notarized == 'true'/);
   assert.doesNotMatch(stageJob.if, /GPUI_NIGHTLY_UPLOAD/);
-  for (const job of [stageJob, parsed.jobs["publish-nightly"]]) {
-    const downloads = job.steps.filter((step) =>
-      step.uses?.startsWith("actions/download-artifact@"),
-    );
-    assert.deepEqual(
-      downloads.map((step) => step.with["artifact-ids"]),
-      [
-        "${{ needs.build-macos.outputs.artifact_id }}",
-        "${{ needs.build-linux.outputs.artifact_id }}",
-      ],
-    );
-    assert.deepEqual(
-      downloads.map((step) => step.with["merge-multiple"]),
-      [true, true],
-    );
-  }
+  const stageDownloads = stageJob.steps.filter((step) =>
+    step.uses?.startsWith("actions/download-artifact@"),
+  );
+  assert.deepEqual(
+    stageDownloads.map((step) => step.with["artifact-ids"]),
+    [
+      "${{ needs.build-macos.outputs.artifact_id }}",
+      "${{ needs.build-linux.outputs.artifact_id }}",
+    ],
+  );
+  assert.deepEqual(
+    stageDownloads.map((step) => step.with["merge-multiple"]),
+    [true, true],
+  );
+
+  const publishDownloads = parsed.jobs["publish-nightly"].steps.filter((step) =>
+    step.uses?.startsWith("actions/download-artifact@"),
+  );
+  assert.deepEqual(
+    publishDownloads.map((step) => step.with["artifact-ids"]),
+    ["${{ needs.stage-nightly.outputs.artifact_id }}"],
+  );
+  assert.deepEqual(
+    publishDownloads.map((step) => step.with["merge-multiple"]),
+    [true],
+  );
 
   const publishNightlyJob = parsed.jobs["publish-nightly"];
   assert.deepEqual(publishNightlyJob.permissions, { contents: "write" });

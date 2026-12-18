@@ -437,8 +437,14 @@ function parseChecksumsFile(sumsPath, requiredFileName) {
   return entries;
 }
 
-async function verifyArtifactChecksums(dir, sumsFileName, requiredAssetName) {
-  const entries = parseChecksumsFile(path.join(dir, sumsFileName), requiredAssetName);
+async function verifyArtifactChecksums(dir, sumsFileName, requiredAssetNames) {
+  const required = Array.isArray(requiredAssetNames) ? requiredAssetNames : [requiredAssetNames];
+  const entries = parseChecksumsFile(path.join(dir, sumsFileName), required[0]);
+  for (const name of required) {
+    if (!entries.has(name)) {
+      throw new Error(`Checksum file ${sumsFileName} is missing entry for ${name}`);
+    }
+  }
   for (const [fileName, expectedHash] of entries) {
     const filePath = path.join(dir, fileName);
     assertRegularFile(filePath);
@@ -449,6 +455,49 @@ async function verifyArtifactChecksums(dir, sumsFileName, requiredAssetName) {
       );
     }
   }
+  return entries;
+}
+
+/**
+ * Verifies an already-staged directory contains only the exact three regular
+ * `Paseo-GPUI-NATIVE-EXPERIMENTAL-*` files and that `SHA256SUMS` matches both archives.
+ */
+export async function verifyStagedGpuiNightlyAssets({ stagedDir, version }) {
+  const normalizedVersion = assertNightlyVersion(version);
+  const names = gpuiNightlyAssetNames(normalizedVersion);
+  const stagedEntries = readdirSync(stagedDir).sort();
+  const expectedEntries = [names.dmg, names.tarGz, names.checksums].sort();
+  if (
+    stagedEntries.length !== expectedEntries.length ||
+    stagedEntries.some((entry, idx) => entry !== expectedEntries[idx])
+  ) {
+    throw new Error(
+      `Staged directory contains unexpected files: ${stagedEntries.join(", ")} (expected ${expectedEntries.join(", ")})`,
+    );
+  }
+
+  const verifiedSums = await verifyArtifactChecksums(stagedDir, names.checksums, [
+    names.dmg,
+    names.tarGz,
+  ]);
+  if (verifiedSums.size !== 2) {
+    throw new Error(`Staged checksum file ${names.checksums} has unexpected entries.`);
+  }
+
+  const files = {
+    dmg: path.join(stagedDir, names.dmg),
+    tarGz: path.join(stagedDir, names.tarGz),
+    checksums: path.join(stagedDir, names.checksums),
+  };
+  const hashes = {};
+  const sizes = {};
+  for (const name of expectedEntries) {
+    const filePath = path.join(stagedDir, name);
+    sizes[name] = assertRegularFile(filePath);
+    hashes[name] = await sha256File(filePath);
+  }
+
+  return { stagedDir, names, files, hashes, sizes };
 }
 
 /**
@@ -470,49 +519,27 @@ export async function stageGpuiNightlyAssets({ macosDir, linuxDir, stagedDir, ve
   rmSync(stagedDir, { recursive: true, force: true });
   mkdirSync(stagedDir, { recursive: true });
 
-  const stagedDmg = path.join(stagedDir, names.dmg);
-  const stagedTar = path.join(stagedDir, names.tarGz);
-  const stagedSums = path.join(stagedDir, names.checksums);
-  copyFileSync(rawMacDmg, stagedDmg);
-  copyFileSync(rawLinuxTar, stagedTar);
+  copyFileSync(rawMacDmg, path.join(stagedDir, names.dmg));
+  copyFileSync(rawLinuxTar, path.join(stagedDir, names.tarGz));
   await writeChecksums(stagedDir, names.checksums);
 
-  const stagedEntries = readdirSync(stagedDir).sort();
-  const expectedEntries = [names.dmg, names.tarGz, names.checksums].sort();
-  if (
-    stagedEntries.length !== expectedEntries.length ||
-    stagedEntries.some((entry, idx) => entry !== expectedEntries[idx])
-  ) {
-    throw new Error(
-      `Staged directory contains unexpected files: ${stagedEntries.join(", ")} (expected ${expectedEntries.join(", ")})`,
-    );
-  }
-
-  const files = { dmg: stagedDmg, tarGz: stagedTar, checksums: stagedSums };
-  const hashes = {};
-  const sizes = {};
-  for (const name of expectedEntries) {
-    const filePath = path.join(stagedDir, name);
-    sizes[name] = assertRegularFile(filePath);
-    hashes[name] = await sha256File(filePath);
-  }
-
-  return { stagedDir, names, files, hashes, sizes };
+  return verifyStagedGpuiNightlyAssets({ stagedDir, version: normalizedVersion });
 }
 
 /** Streams remote release asset bytes through SHA-256 without buffering in memory. */
-export async function defaultHashRemoteAsset(repo, asset, { command } = {}) {
+export async function defaultHashRemoteAsset(repo, asset, { command, prefixArgs = [] } = {}) {
   const ghCommand = command ?? (process.platform === "win32" ? "gh.exe" : "gh");
   return new Promise((resolve, reject) => {
     const child = spawn(
       ghCommand,
       [
+        ...prefixArgs,
         "api",
         `repos/${repo}/releases/assets/${asset.id}`,
         "-H",
         "Accept: application/octet-stream",
       ],
-      { shell: process.platform === "win32", stdio: ["ignore", "pipe", "pipe"] },
+      { shell: !command && process.platform === "win32", stdio: ["ignore", "pipe", "pipe"] },
     );
     const hash = createHash("sha256");
     let size = 0;
@@ -783,12 +810,20 @@ export async function publishGpuiNightly(options, deps = {}) {
   }
   const normalizedCommit = commit.toLowerCase();
 
-  const staged = await stageGpuiNightlyAssets({
-    macosDir,
-    linuxDir,
-    stagedDir,
-    version: normalizedVersion,
-  });
+  if (Boolean(macosDir) !== Boolean(linuxDir)) {
+    throw new Error("Provide both macosDir and linuxDir, or only stagedDir.");
+  }
+  const staged = macosDir
+    ? await stageGpuiNightlyAssets({
+        macosDir,
+        linuxDir,
+        stagedDir,
+        version: normalizedVersion,
+      })
+    : await verifyStagedGpuiNightlyAssets({
+        stagedDir,
+        version: normalizedVersion,
+      });
   const orderedUploadNames = [staged.names.dmg, staged.names.tarGz, staged.names.checksums];
 
   const release = ghApiJson(runGh, `repos/${repo}/releases/tags/${tag}`);
@@ -928,8 +963,8 @@ async function runCommand(command, options) {
         tag: options.tag || NIGHTLY_RELEASE_TAG,
         version: requireOption(options, "version"),
         commit: requireOption(options, "commit"),
-        macosDir: requireOption(options, "macos-dir"),
-        linuxDir: requireOption(options, "linux-dir"),
+        macosDir: options["macos-dir"],
+        linuxDir: options["linux-dir"],
         stagedDir: requireOption(options, "staged-dir"),
       });
       return;
