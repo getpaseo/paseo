@@ -556,12 +556,14 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
 
   it("emits one final transcript when synchronous STT events re-enter finalization", async () => {
     const session = new SyncFinalSession();
+    const idle = Promise.withResolvers<void>();
     const emitted: Array<{ type: string; payload: unknown }> = [];
     const manager = new DictationStreamManager({
       logger: pino({ level: "silent" }),
       emit: (msg) => emitted.push(msg),
       sessionId: "s1",
       stt: new FakeSttProvider(session),
+      onIdle: idle.resolve,
       autoCommitSeconds: 0,
     });
 
@@ -574,7 +576,7 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
     });
 
     await manager.handleFinish("d-sync-final", 0);
-    await tick();
+    await idle.promise;
 
     const finals = emitted.filter((msg) => msg.type === "dictation_stream_final");
     expect(finals).toHaveLength(1);

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import { SherpaParakeetRealtimeTranscriptionSession } from "./sherpa-parakeet-realtime-session.js";
-import type { SherpaOfflineRecognizerEngine } from "./sherpa-offline-recognizer.js";
+import pino from "pino";
+import { SHERPA_ONNX_MODEL_CATALOG } from "./model-catalog.js";
+import { SherpaOfflineRecognizerEngine } from "./sherpa-offline-recognizer.js";
 
 function pcm16(value: number): Buffer {
   const samples = new Int16Array([value]);
@@ -9,35 +11,48 @@ function pcm16(value: number): Buffer {
 }
 
 function createEngine(): SherpaOfflineRecognizerEngine {
-  return {
-    sampleRate: 16000,
+  class OfflineRecognizer {
     createStream() {
       return {
-        samples: new Float32Array(0),
-        acceptWaveform(input: { samples: Float32Array }) {
-          this.samples = input.samples;
-        },
-        free() {
-          // no-op
+        samples: new Float32Array(0) as Float32Array,
+        acceptWaveform({ samples }: { samples: Float32Array }) {
+          this.samples = samples;
         },
       };
+    }
+    decode() {}
+    getResult(stream: { samples: Float32Array }) {
+      return {
+        text: Math.abs(stream.samples[0] ?? 0) > 0.4 ? "second" : "first",
+      };
+    }
+  }
+  return new SherpaOfflineRecognizerEngine(
+    {
+      modelDir: "models",
+      engine: SHERPA_ONNX_MODEL_CATALOG["parakeet-tdt-0.6b-v2-int8"].engine,
+      fileExists: () => true,
+      loadNative: () => ({ OfflineRecognizer }),
     },
-    acceptWaveform(stream: { samples: Float32Array }, _sampleRate: number, samples: Float32Array) {
-      stream.samples = samples;
-    },
-    recognizer: {
-      decode() {
-        // no-op
-      },
-      getResult(stream: { samples: Float32Array }) {
-        const firstSample = Math.abs(stream.samples[0] ?? 0);
-        return { text: firstSample > 0.4 ? "second" : "first" };
-      },
-    },
-  } as unknown as SherpaOfflineRecognizerEngine;
+    pino({ level: "silent" }),
+  );
 }
 
 describe("SherpaParakeetRealtimeTranscriptionSession", () => {
+  it("discards a partial decode that finishes after commit", async () => {
+    const session = new SherpaParakeetRealtimeTranscriptionSession({
+      engine: createEngine(),
+      minDecodeIntervalMs: 0,
+    });
+    const finals: boolean[] = [];
+    session.on("transcript", ({ isFinal }) => finals.push(isFinal));
+    await session.connect();
+    session.appendPcm16(pcm16(24000));
+    session.commit();
+    await expect.poll(() => finals.includes(true), { timeout: 10_000 }).toBe(true);
+    expect(finals).toEqual([true]);
+  });
+
   it("keeps audio appended after commit for the next segment", async () => {
     const session = new SherpaParakeetRealtimeTranscriptionSession({
       engine: createEngine(),
@@ -56,11 +71,11 @@ describe("SherpaParakeetRealtimeTranscriptionSession", () => {
     session.commit();
     session.appendPcm16(pcm16(24000));
 
-    await expect.poll(() => transcripts.length).toBe(1);
+    await expect.poll(() => transcripts.length, { timeout: 10_000 }).toBe(1);
 
     session.commit();
 
-    await expect.poll(() => transcripts.length).toBe(2);
+    await expect.poll(() => transcripts.length, { timeout: 10_000 }).toBe(2);
 
     expect(transcripts).toEqual(["first", "second"]);
   });

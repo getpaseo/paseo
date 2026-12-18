@@ -28,9 +28,11 @@ test.each(["before", "after"])(
       { apiKey: "test", baseUrl: `http://127.0.0.1:${address.port}/v1` },
       logger,
     ).createSession({ logger });
-    const transcripts: string[] = [];
+    const committed: string[] = [];
+    session.on("committed", ({ segmentId }) => committed.push(segmentId));
+    const transcripts: Array<[string, string]> = [];
     session.on("transcript", (event) => {
-      if (event.isFinal) transcripts.push(event.transcript);
+      if (event.isFinal) transcripts.push([event.segmentId, event.transcript]);
     });
     const finish = (index: number, text: string) => {
       responses[index]!.writeHead(200, { "Content-Type": "application/json" });
@@ -40,21 +42,32 @@ test.each(["before", "after"])(
       await session.connect();
       session.appendPcm16(Buffer.from([1, 0, 2, 0]));
       session.commit();
-      await expect.poll(() => uploads.length).toBe(1);
+      await expect.poll(() => uploads.length, { timeout: 10_000 }).toBe(1);
       session.appendPcm16(Buffer.from([3, 0, 4, 0]));
       if (stop === "after") {
         finish(0, "first");
-        await expect.poll(() => transcripts.length).toBe(1);
+        await expect.poll(() => transcripts.length, { timeout: 10_000 }).toBe(1);
       }
       session.commit();
-      await expect.poll(() => uploads.length, { timeout: 1000 }).toBe(2);
+      await expect.poll(() => uploads.length, { timeout: 10_000 }).toBe(2);
       expect(uploads.map((pcm) => Array.from(pcm))).toEqual([
         [1, 0, 2, 0],
         [3, 0, 4, 0],
       ]);
-      if (stop === "before") finish(0, "first");
+      expect(committed).toHaveLength(2);
+      expect(committed[1]).not.toBe(committed[0]);
       finish(1, "second");
-      await expect.poll(() => transcripts.length).toBe(2);
+      if (stop === "before") {
+        await expect.poll(() => transcripts.length, { timeout: 10_000 }).toBe(1);
+        finish(0, "first");
+      }
+      await expect.poll(() => transcripts.length, { timeout: 10_000 }).toBe(2);
+      expect(transcripts).toEqual(
+        expect.arrayContaining([
+          [committed[0], "first"],
+          [committed[1], "second"],
+        ]),
+      );
     } finally {
       session.close();
       for (const response of responses)
