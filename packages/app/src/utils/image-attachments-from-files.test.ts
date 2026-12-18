@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   collectImageFilesFromClipboardData,
+  collectNonImageFilesFromClipboardData,
   filesToImageAttachments,
 } from "./image-attachments-from-files";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
@@ -118,6 +119,127 @@ describe("collectImageFilesFromClipboardData", () => {
 
   it("returns an empty array when clipboard data is missing", () => {
     expect(collectImageFilesFromClipboardData(undefined)).toEqual([]);
+  });
+});
+
+describe("collectNonImageFilesFromClipboardData", () => {
+  it("returns non-image files from clipboard items while excluding raster images and strings", () => {
+    const xlsxFile = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], "report.xlsx", {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const textFile = new File(["notes"], "notes.txt", {
+      type: "text/plain",
+    });
+    const pngFile = new File([new Uint8Array([0, 1, 2, 3])], "chart.png", {
+      type: "image/png",
+    });
+
+    const files = collectNonImageFilesFromClipboardData({
+      items: [
+        createClipboardItem({ kind: "string", type: "text/plain" }),
+        createClipboardItem({ kind: "file", type: "image/png", file: pngFile }),
+        createClipboardItem({
+          kind: "file",
+          type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          file: xlsxFile,
+        }),
+        createClipboardItem({ kind: "file", type: "text/plain", file: textFile }),
+        createClipboardItem({ kind: "file", type: "application/pdf", file: null }),
+      ],
+    });
+
+    expect(files).toEqual([xlsxFile, textFile]);
+  });
+
+  it("skips directory entries while keeping sibling regular files", () => {
+    const folderPlaceholder = new File([], "folder", { type: "" });
+    const xlsxFile = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], "report.xlsx", {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+
+    const files = collectNonImageFilesFromClipboardData({
+      items: [
+        {
+          kind: "file",
+          type: "",
+          getAsFile: () => folderPlaceholder,
+          webkitGetAsEntry: () => ({ isDirectory: true }),
+        },
+        {
+          kind: "file",
+          type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          getAsFile: () => xlsxFile,
+          webkitGetAsEntry: () => ({ isDirectory: false }),
+        },
+      ],
+      files: [folderPlaceholder, xlsxFile],
+    });
+
+    expect(files).toEqual([xlsxFile]);
+  });
+
+  it("excludes raster image clipboard items even when getAsFile returns a typeless extensionless file", () => {
+    const clipboardImage = new File([new Uint8Array([0, 1, 2, 3])], "clipboard-image", {
+      type: "",
+    });
+
+    const files = collectNonImageFilesFromClipboardData({
+      items: [
+        createClipboardItem({
+          kind: "file",
+          type: "image/png",
+          file: clipboardImage,
+        }),
+      ],
+    });
+
+    expect(files).toEqual([]);
+  });
+
+  it("returns an empty array for directory-only items without falling back to files", () => {
+    const folderPlaceholder = new File([], "folder", { type: "" });
+    const fallbackFile = new File(["notes"], "notes.txt", { type: "text/plain" });
+
+    const files = collectNonImageFilesFromClipboardData({
+      items: [
+        {
+          kind: "file",
+          type: "",
+          getAsFile: () => folderPlaceholder,
+          webkitGetAsEntry: () => ({ isDirectory: true }),
+        },
+      ],
+      files: [fallbackFile],
+    });
+
+    expect(files).toEqual([]);
+  });
+
+  it("falls back to clipboard files when items is absent or empty", () => {
+    const xlsxFile = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], "report.xlsx", {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const pngFile = new File([new Uint8Array([0, 1, 2, 3])], "chart.png", {
+      type: "image/png",
+    });
+
+    expect(
+      collectNonImageFilesFromClipboardData({
+        files: [xlsxFile, pngFile],
+      }),
+    ).toEqual([xlsxFile]);
+
+    expect(
+      collectNonImageFilesFromClipboardData({
+        items: [],
+        files: [xlsxFile, pngFile],
+      }),
+    ).toEqual([xlsxFile]);
+  });
+
+  it("returns an empty array when clipboard data is undefined or null", () => {
+    expect(collectNonImageFilesFromClipboardData(undefined)).toEqual([]);
+    expect(collectNonImageFilesFromClipboardData(null)).toEqual([]);
   });
 });
 

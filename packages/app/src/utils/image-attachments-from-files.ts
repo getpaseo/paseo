@@ -1,6 +1,6 @@
 import type { AttachmentMetadata } from "@/attachments/types";
 import { persistAttachmentFromBlob } from "@/attachments/service";
-import { resolveRasterImageMimeType } from "@/attachments/file-types";
+import { isRasterImageFile, resolveRasterImageMimeType } from "@/attachments/file-types";
 
 export interface ClipboardItemLike {
   kind?: string;
@@ -8,8 +8,17 @@ export interface ClipboardItemLike {
   getAsFile?: () => File | null;
 }
 
+export interface ClipboardFileItemLike extends ClipboardItemLike {
+  webkitGetAsEntry?: () => { isDirectory?: boolean } | null;
+}
+
 export interface ClipboardDataLike {
   items?: ArrayLike<ClipboardItemLike> | null;
+}
+
+export interface ClipboardFilesDataLike {
+  items?: ArrayLike<ClipboardFileItemLike> | null;
+  files?: ArrayLike<File> | null;
 }
 
 export type ImageAttachmentFromFile = AttachmentMetadata;
@@ -43,6 +52,37 @@ export function collectImageFilesFromClipboardData(
   }
 
   return files;
+}
+
+export function collectNonImageFilesFromClipboardData(
+  clipboardData?: ClipboardFilesDataLike | null,
+): File[] {
+  if (!clipboardData) {
+    return [];
+  }
+
+  if (clipboardData.items && clipboardData.items.length > 0) {
+    const files: File[] = [];
+    for (const item of Array.from(clipboardData.items)) {
+      if (item?.kind !== "file") {
+        continue;
+      }
+      if (resolveRasterImageMimeType({ mimeType: item.type }) !== null) {
+        continue;
+      }
+      if (item.webkitGetAsEntry?.()?.isDirectory) {
+        continue;
+      }
+      const file = item.getAsFile?.();
+      if (!file || isRasterImageFile(file)) {
+        continue;
+      }
+      files.push(file);
+    }
+    return files;
+  }
+
+  return Array.from(clipboardData.files ?? []).filter((file) => !isRasterImageFile(file));
 }
 
 export async function filesToImageAttachments(
