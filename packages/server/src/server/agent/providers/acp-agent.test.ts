@@ -7386,3 +7386,242 @@ rl.on("line", (line) => {
     }
   });
 });
+
+describe("ACPAgentSession model-dependent thought_level overrides", () => {
+  async function writeModelDependentThinkingAcpScript(dir: string): Promise<string> {
+    const scriptPath = path.join(dir, "fake-model-thinking-acp.mjs");
+    const script = `import { createInterface } from "node:readline";
+
+const MODELS = {
+  "reasoning-default": { levels: ["low", "medium", "high", "max"], defaultLevel: "max" },
+  "non-reasoning": { levels: [], defaultLevel: null },
+  "narrow-reasoning": { levels: ["low", "high"], defaultLevel: "high" },
+};
+
+let currentModel = "reasoning-default";
+let currentLevel = MODELS[currentModel].defaultLevel;
+
+function buildConfigOptions() {
+  const options = [
+    {
+      type: "select",
+      id: "model",
+      name: "Model",
+      category: "model",
+      currentValue: currentModel,
+      options: Object.keys(MODELS).map((id) => ({ value: id, name: id })),
+    },
+  ];
+  const spec = MODELS[currentModel];
+  if (spec.levels.length > 0 && currentLevel) {
+    options.push({
+      type: "select",
+      id: "effort",
+      name: "Reasoning",
+      category: "thought_level",
+      currentValue: currentLevel,
+      options: spec.levels.map((level) => ({ value: level, name: level })),
+    });
+  }
+  return options;
+}
+
+const send = (payload) => process.stdout.write(JSON.stringify(payload) + "\\n");
+const rl = createInterface({ input: process.stdin });
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    return;
+  }
+  if (msg.method === "session/new") {
+    currentModel = "reasoning-default";
+    currentLevel = MODELS[currentModel].defaultLevel;
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { sessionId: "session-thinking-1", configOptions: buildConfigOptions() },
+    });
+    return;
+  }
+  if (msg.method === "session/set_config_option") {
+    const { configId, value } = msg.params ?? {};
+    if (configId === "model" && Object.prototype.hasOwnProperty.call(MODELS, value)) {
+      currentModel = value;
+      currentLevel = MODELS[currentModel].defaultLevel;
+      send({ jsonrpc: "2.0", id: msg.id, result: { configOptions: buildConfigOptions() } });
+      return;
+    }
+    if (configId === "effort") {
+      const spec = MODELS[currentModel];
+      if (!spec.levels.includes(value)) {
+        send({
+          jsonrpc: "2.0",
+          id: msg.id,
+          error: { code: -32602, message: "Invalid params" },
+        });
+        return;
+      }
+      currentLevel = value;
+      send({ jsonrpc: "2.0", id: msg.id, result: { configOptions: buildConfigOptions() } });
+      return;
+    }
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      error: { code: -32602, message: "Invalid params" },
+    });
+    return;
+  }
+  if (msg.id !== undefined) {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  }
+});
+`;
+    await writeFile(scriptPath, script, "utf8");
+    return scriptPath;
+  }
+
+  function createModelThinkingClient(scriptPath: string, logger = createTestLogger()) {
+    return new ACPAgentClient({
+      provider: "acp",
+      logger,
+      defaultCommand: [process.execPath, scriptPath],
+      capabilities: {
+        supportsStreaming: true,
+        supportsSessionPersistence: false,
+        supportsDynamicModes: false,
+        supportsMcpServers: false,
+        supportsReasoningStream: false,
+        supportsToolInvocations: false,
+      },
+    });
+  }
+
+  test("creates a session when switching to a model that omits thought_level even if thinkingOptionId is configured", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-model-thinking-"));
+    const scriptPath = await writeModelDependentThinkingAcpScript(dir);
+    const client = createModelThinkingClient(scriptPath);
+    let session: AgentSession | null = null;
+    try {
+      session = await client.createSession({
+        provider: "acp",
+        cwd: dir,
+        model: "non-reasoning",
+        thinkingOptionId: "low",
+      });
+      await expect(session.getRuntimeInfo()).resolves.toMatchObject({
+        model: "non-reasoning",
+        thinkingOptionId: null,
+      });
+    } finally {
+      await session?.close();
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  test("clears startup thinkingOptionId when switching to a non-reasoning model even if requested matches startup default", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-model-thinking-same-"));
+    const scriptPath = await writeModelDependentThinkingAcpScript(dir);
+    const client = createModelThinkingClient(scriptPath);
+    let session: AgentSession | null = null;
+    try {
+      session = await client.createSession({
+        provider: "acp",
+        cwd: dir,
+        model: "non-reasoning",
+        thinkingOptionId: "max",
+      });
+      await expect(session.getRuntimeInfo()).resolves.toMatchObject({
+        model: "non-reasoning",
+        thinkingOptionId: null,
+      });
+    } finally {
+      await session?.close();
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  test.each(["medium", "max"])(
+    "keeps the target model's thinking level when carried-over thinkingOptionId '%s' is rejected after switching models",
+    async (requestedThinking) => {
+      const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-model-thinking-narrow-"));
+      const scriptPath = await writeModelDependentThinkingAcpScript(dir);
+      const client = createModelThinkingClient(scriptPath);
+      let session: AgentSession | null = null;
+      try {
+        session = await client.createSession({
+          provider: "acp",
+          cwd: dir,
+          model: "narrow-reasoning",
+          thinkingOptionId: requestedThinking,
+        });
+        await expect(session.getRuntimeInfo()).resolves.toMatchObject({
+          model: "narrow-reasoning",
+          thinkingOptionId: "high",
+        });
+      } finally {
+        await session?.close();
+        await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      }
+    },
+  );
+
+  test("still rejects an invalid thinkingOptionId when no model switch occurred on a reasoning-capable startup model", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-model-thinking-invalid-"));
+    const scriptPath = await writeModelDependentThinkingAcpScript(dir);
+    const client = createModelThinkingClient(scriptPath);
+    try {
+      await expect(
+        client.createSession({
+          provider: "acp",
+          cwd: dir,
+          model: "reasoning-default",
+          thinkingOptionId: "bogus",
+        }),
+      ).rejects.toThrow(/Invalid params/i);
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  test("clears thinkingOptionId on mid-session model switch to a non-reasoning model and still rejects direct setThinkingOption", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-model-thinking-switch-"));
+    const scriptPath = await writeModelDependentThinkingAcpScript(dir);
+    const client = createModelThinkingClient(scriptPath);
+    let session: AgentSession | null = null;
+    try {
+      session = await client.createSession({
+        provider: "acp",
+        cwd: dir,
+      });
+      await expect(session.getRuntimeInfo()).resolves.toMatchObject({
+        model: "reasoning-default",
+        thinkingOptionId: "max",
+      });
+
+      const events: AgentStreamEvent[] = [];
+      const unsubscribe = session.subscribe((event) => events.push(event));
+      await session.setModel?.("non-reasoning");
+      unsubscribe();
+
+      await expect(session.getRuntimeInfo()).resolves.toMatchObject({
+        model: "non-reasoning",
+        thinkingOptionId: null,
+      });
+      expect(events).toContainEqual({
+        type: "thinking_option_changed",
+        provider: "acp",
+        thinkingOptionId: null,
+      });
+      await expect(session.setThinkingOption?.("low")).rejects.toThrow(
+        "acp does not expose ACP thought-level selection",
+      );
+    } finally {
+      await session?.close();
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+});
