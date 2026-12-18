@@ -1,12 +1,16 @@
 import { expect, test, type Page } from "../support/fixtures";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import { choosePermissionAction, waitForPermissionPrompt } from "../support/helpers/permissions";
+import {
+  permissionCard,
+  choosePermissionAction,
+  waitForPermissionPrompt,
+} from "../support/helpers/permissions";
 
 const LONG_OPTION = "Use built-in relative date (recommended)";
 
 /** Each action button's right edge and icon width, against the right edge of its card. */
 async function actionEdges(page: Page) {
-  const card = page.getByTestId("permission-request-question").first().locator("..");
+  const card = permissionCard(page);
   const cardBox = await card.boundingBox();
   if (!cardBox) throw new Error("Permission card is not visible");
   const buttons = await card.getByRole("button").all();
@@ -24,7 +28,7 @@ async function actionEdges(page: Page) {
 }
 
 async function longOptionLayout(page: Page) {
-  const choice = page.getByRole("button", { name: LONG_OPTION });
+  const choice = permissionCard(page).getByRole("button", { name: LONG_OPTION });
   const label = choice.getByText(LONG_OPTION, { exact: false });
   await expect(label).toContainText("seconds are possible on macOS 14.");
   const button = await choice.boundingBox();
