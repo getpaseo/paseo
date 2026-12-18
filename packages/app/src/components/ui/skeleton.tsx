@@ -1,1 +1,1 @@
-export { SkeletonPulse, useSkeletonPulse } from "./skeleton.native";
+export { SkeletonPulse, SkeletonPulseHandle, useSkeletonPulse } from "./skeleton.native";

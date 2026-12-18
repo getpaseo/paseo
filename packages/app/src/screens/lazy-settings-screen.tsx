@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import { useCallback, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -26,23 +26,6 @@ function logSettingsRenderError(error: unknown, componentStack: string | null | 
 function handleSettingsRenderErrorBack(): void {
   // Exit Settings rather than navigating to a Settings parent or drawer that reveals the same failure.
   returnFromSettings({ kind: "root" });
-}
-
-function renderSettingsError(error: string, retry: () => void) {
-  return <SettingsRenderError error={error} onRetry={retry} />;
-}
-
-function renderRootSettingsError(error: string, retry: () => void) {
-  return <SettingsRenderErrorPresenter error={error} onRetry={retry} />;
-}
-
-function SettingsRenderErrorPresenter({ error, onRetry }: { error: string; onRetry: () => void }) {
-  const onContentLayout = useSettingsContentPresented(true);
-  return (
-    <View style={styles.container} onLayout={onContentLayout}>
-      <SettingsRenderError error={error} onRetry={onRetry} />
-    </View>
-  );
 }
 
 function SettingsRenderError({ error, onRetry }: { error: string; onRetry: () => void }) {
@@ -81,14 +64,26 @@ export function createLazySettingsScreen(
   );
 
   return function LazySettingsScreen(props: SettingsScreenProps) {
+    // Register native transition listeners + Android Back guard immediately when the route
+    // mounts; only the layout callback stays inside SettingsScreen / SettingsRenderError so the
+    // compact web drawer waits until real content (or Retry) mounts instead of revealing a spinner.
+    const onContentLayout = useSettingsContentPresented(props.view.kind === "root");
+    const renderError = useCallback(
+      (error: string, retry: () => void) => (
+        <View style={styles.container} onLayout={onContentLayout}>
+          <SettingsRenderError error={error} onRetry={retry} />
+        </View>
+      ),
+      [onContentLayout],
+    );
     return (
       <View style={styles.container}>
         <RenderErrorBoundary
           resetKeys={[JSON.stringify(props.view)]}
           onError={logSettingsRenderError}
-          renderError={props.view.kind === "root" ? renderRootSettingsError : renderSettingsError}
+          renderError={renderError}
         >
-          <LazySettingsBody {...props} />
+          <LazySettingsBody {...props} onContentLayout={onContentLayout} />
         </RenderErrorBoundary>
       </View>
     );

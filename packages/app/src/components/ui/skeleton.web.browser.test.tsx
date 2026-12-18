@@ -1,12 +1,17 @@
-import { act } from "react";
+import React, { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { View } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { SkeletonPulse, useSkeletonPulse } from "./skeleton.web";
+import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
 
 let root: Root | null = null;
+let commits = 0;
+
+function recordCommit() {
+  commits += 1;
+}
 
 beforeEach(() => {
+  commits = 0;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 });
 
@@ -32,40 +37,29 @@ function waitAnimationFrames(count: number): Promise<void> {
   });
 }
 
-const WIDE_SKELETON_STYLE = { width: 80, height: 12 };
-const NARROW_SKELETON_STYLE = { width: 40, height: 12 };
-
-it("drives skeleton pulse on the compositor with shared phase and zero extra React renders", async () => {
-  let renderCount = 0;
-
-  function SampleSkeleton() {
-    renderCount += 1;
-    const pulse = useSkeletonPulse();
-    return (
-      <View>
-        <SkeletonPulse pulse={pulse} style={WIDE_SKELETON_STYLE} />
-        <SkeletonPulse pulse={pulse} style={NARROW_SKELETON_STYLE} />
-      </View>
-    );
-  }
-
+it("drives production skeleton shapes on the compositor with zero extra React commits", async () => {
   const container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
   act(() => {
-    root!.render(<SampleSkeleton />);
+    root!.render(
+      <Profiler id="sidebar-skeleton" onRender={recordCommit}>
+        <SidebarAgentListSkeleton />
+      </Profiler>,
+    );
   });
 
-  const leaves = [...container.querySelectorAll("div")].filter(
-    (element) => element.childElementCount === 0,
+  const animations = [...container.querySelectorAll("div")].flatMap((element) =>
+    element.getAnimations(),
   );
-  expect(leaves).toHaveLength(2);
-  const animations = leaves.flatMap((element) => element.getAnimations());
-  expect(animations).toHaveLength(2);
-  expect(animations[0].startTime).toBe(animations[1].startTime);
-  expect(animations[0].playState).toBe("running");
+  expect(animations.length).toBeGreaterThan(0);
+  const firstStartTime = animations[0].startTime;
+  for (const animation of animations) {
+    expect(animation.startTime).toBe(firstStartTime);
+    expect(animation.playState).toBe("running");
+  }
 
-  const initialRenders = renderCount;
-  await waitAnimationFrames(5);
-  expect(renderCount).toBe(initialRenders);
+  const commitsAfterMount = commits;
+  await waitAnimationFrames(6);
+  expect(commits).toBe(commitsAfterMount);
 });

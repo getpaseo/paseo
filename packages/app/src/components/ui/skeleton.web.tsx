@@ -14,17 +14,41 @@ const SKELETON_PULSE_LOOP: IndicatorLoop = {
   phase: "shared",
 };
 
+/** Opaque handle shared by a skeleton's shapes so they animate in lockstep. */
+export class SkeletonPulseHandle {
+  readonly #moving: boolean;
+
+  constructor(moving: boolean) {
+    this.#moving = moving;
+  }
+
+  static isMoving(handle: SkeletonPulseHandle): boolean {
+    return handle.#moving;
+  }
+}
+
+const MOVING_HANDLE = new SkeletonPulseHandle(true);
+const STILL_HANDLE = new SkeletonPulseHandle(false);
+
 /**
  * Shared motion signal per skeleton so shapes move together on the compositor.
  * Matches `skeleton.native.tsx`'s hook/shape contract; Metro selects `.web.tsx` before `.tsx`.
  */
-export function useSkeletonPulse(): boolean {
-  return useIndicatorMotion() === "moving";
+export function useSkeletonPulse(): SkeletonPulseHandle {
+  return useIndicatorMotion() === "moving" ? MOVING_HANDLE : STILL_HANDLE;
 }
 
 /** A placeholder shape; `style` sets its size, radius and color. */
-export function SkeletonPulse({ pulse, style }: { pulse: boolean; style: StyleProp<ViewStyle> }) {
-  const targetRef = useIndicatorLoop(pulse ? SKELETON_PULSE_LOOP : null);
+export function SkeletonPulse({
+  pulse,
+  style,
+}: {
+  pulse: SkeletonPulseHandle;
+  style: StyleProp<ViewStyle>;
+}) {
+  const targetRef = useIndicatorLoop(
+    SkeletonPulseHandle.isMoving(pulse) ? SKELETON_PULSE_LOOP : null,
+  );
   const pulseStyle = useMemo(() => [style, RESTING_STYLE], [style]);
   return <View ref={targetRef} style={pulseStyle} />;
 }

@@ -151,13 +151,12 @@ function useDetailStyles(
 }
 
 function useEditDiffLines(detail: Extract<ToolCallDetail, { type: "edit" }>): DiffLine[] {
-  const baseDiffLines = useMemo(
-    () =>
-      detail.unifiedDiff
-        ? parseUnifiedDiff(detail.unifiedDiff)
-        : buildLineDiff(detail.oldString ?? "", detail.newString ?? ""),
-    [detail],
-  );
+  const baseDiffLines = useMemo(() => {
+    if (detail.unifiedDiff) {
+      return parseUnifiedDiff(detail.unifiedDiff);
+    }
+    return buildLineDiff(detail.oldString ?? "", detail.newString ?? "");
+  }, [detail]);
   return useHighlightedDiffLines(baseDiffLines, detail.filePath);
 }
 
