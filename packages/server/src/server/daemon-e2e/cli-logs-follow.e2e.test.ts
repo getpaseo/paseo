@@ -9,12 +9,71 @@ import { WebSocket, WebSocketServer } from "ws";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 
-test("logs preserves saved and live notifications in text and JSON", async () => {
-  const daemon = await createTestPaseoDaemon();
-  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-  let follow: ReturnType<typeof spawn> | undefined;
+function logsCommand(daemon: Awaited<ReturnType<typeof createTestPaseoDaemon>>, agentId: string) {
+  const cliArgs = [
+    "--conditions=source",
+    "--import",
+    "tsx",
+    fileURLToPath(new URL("../../../../cli/src/index.ts", import.meta.url)),
+    "--host",
+    `127.0.0.1:${daemon.port}`,
+    "logs",
+    agentId,
+  ];
+  const env = { ...process.env, PASEO_HOME: daemon.paseoHome };
+  return { cliArgs, env };
+}
+
+async function expectFollowTranscript(
+  { cliArgs, env }: ReturnType<typeof logsCommand>,
+  emit: () => Promise<string>,
+  options: string[] = [],
+) {
   let stdout = "";
   let stderr = "";
+  const follow = spawn(
+    process.execPath,
+    [...cliArgs, "--follow", "--tail", "0", "--no-color", ...options],
+    {
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  try {
+    const exited = once(follow, "close");
+    follow.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString();
+    });
+    follow.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    await expect
+      .poll(
+        () => {
+          if (follow.exitCode !== null)
+            throw new Error(`CLI exited before following logs: ${stderr}`);
+          return stdout;
+        },
+        { timeout: 20_000 },
+      )
+      .toContain("Following logs");
+    const expected = await emit();
+    await expect.poll(() => stdout, { timeout: 10_000 }).toContain(expected + "\n");
+    follow.kill("SIGINT");
+    await exited;
+    const separator = "---\n";
+    expect(stdout, stderr).toContain(separator);
+    expect(stdout.slice(stdout.indexOf(separator) + separator.length).trim(), stderr).toBe(
+      expected,
+    );
+  } finally {
+    follow.kill("SIGTERM");
+  }
+}
+
+test("logs preserves saved notifications in text and JSON and follows live text", async () => {
+  const daemon = await createTestPaseoDaemon();
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
     await client.connect();
     const agent = await client.createAgent({ provider: "claude", cwd: daemon.paseoHome });
@@ -28,17 +87,8 @@ test("logs preserves saved and live notifications in text and JSON", async () =>
       { type: "notification" as const, level: "info" as const, message: "Ready to retry." },
     ];
     for (const item of history) await daemon.daemon.agentManager.appendTimelineItem(agent.id, item);
-    const cliArgs = [
-      "--conditions=source",
-      "--import",
-      "tsx",
-      fileURLToPath(new URL("../../../../cli/src/index.ts", import.meta.url)),
-      "--host",
-      `127.0.0.1:${daemon.port}`,
-      "logs",
-      agent.id,
-    ];
-    const env = { ...process.env, PASEO_HOME: daemon.paseoHome };
+    const command = logsCommand(daemon, agent.id);
+    const { cliArgs, env } = command;
     const text = await promisify(execFile)(
       process.execPath,
       [...cliArgs, "--tail", "100", "--no-color"],
@@ -52,42 +102,15 @@ test("logs preserves saved and live notifications in text and JSON", async () =>
     const tail = await promisify(execFile)(process.execPath, [...cliArgs, "--tail", "1"], { env });
     expect(tail.stdout).toBe("[Info] Ready to retry.\n");
 
-    follow = spawn(process.execPath, [...cliArgs, "--follow", "--tail", "0", "--no-color"], {
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
+    await expectFollowTranscript(command, async () => {
+      await daemon.daemon.agentManager.appendTimelineItem(agent.id, {
+        type: "notification",
+        level: "error",
+        message: "Live rejection.\nTry again.",
+      });
+      return "[Error] Live rejection.\nTry again.";
     });
-    const exited = once(follow, "exit");
-    follow.stdout?.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString();
-    });
-    follow.stderr?.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString();
-    });
-    await expect
-      .poll(
-        () => {
-          if (follow?.exitCode !== null)
-            throw new Error(`CLI exited before following logs: ${stderr}`);
-          return stdout;
-        },
-        { timeout: 20_000 },
-      )
-      .toContain("Following logs");
-    await daemon.daemon.agentManager.appendTimelineItem(agent.id, {
-      type: "notification",
-      level: "error",
-      message: "Live rejection.\nTry again.",
-    });
-    await expect
-      .poll(() => stdout, { timeout: 10_000 })
-      .toContain("[Error] Live rejection.\nTry again.\n");
-    follow.kill("SIGINT");
-    await exited;
-    expect(stdout.slice(stdout.indexOf("---\n") + 4).trim(), stderr).toBe(
-      "[Error] Live rejection.\nTry again.",
-    );
   } finally {
-    follow?.kill("SIGTERM");
     await client.close();
     await daemon.close();
   }
@@ -98,9 +121,6 @@ test("logs preserves saved and live notifications in text and JSON", async () =>
 test("logs --follow preserves the same assistant text as one-shot logs", async () => {
   const daemon = await createTestPaseoDaemon();
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-  let follow: ReturnType<typeof spawn> | undefined;
-  let stdout = "";
-  let stderr = "";
   try {
     await client.connect();
     await client.fetchAgents({ subscribe: {} });
@@ -110,67 +130,26 @@ test("logs --follow preserves the same assistant text as one-shot logs", async (
       title: "Follow transcript regression",
       modeId: "bypassPermissions",
     });
-    follow = spawn(
-      process.execPath,
-      [
-        "--conditions=source",
-        "--import",
-        "tsx",
-        fileURLToPath(new URL("../../../../cli/src/index.ts", import.meta.url)),
-        "--host",
-        `127.0.0.1:${daemon.port}`,
-        "logs",
-        "--follow",
-        agent.id,
-        "--tail",
-        "0",
-        "--filter",
-        "assistant_message",
-      ],
-      {
-        env: { ...process.env, PASEO_HOME: daemon.paseoHome },
-        stdio: ["ignore", "pipe", "pipe"],
+    await expectFollowTranscript(
+      logsCommand(daemon, agent.id),
+      async () => {
+        await client.sendMessage(agent.id, "respond with exactly: paseo-pr-cycle 한국어 보고서");
+        await client.waitForAgentUpsert(agent.id, (snapshot) => snapshot.status === "idle", 20_000);
+        const transcript = await client.fetchAgentTimeline(agent.id, {
+          direction: "tail",
+          limit: 100,
+          projection: "projected",
+        });
+        const assistantText = transcript.entries
+          .filter((row) => row.item.type === "assistant_message")
+          .map((row) => (row.item.type === "assistant_message" ? row.item.text : ""))
+          .join("");
+        expect(assistantText).not.toBe("");
+        return assistantText.trim();
       },
+      ["--filter", "assistant_message"],
     );
-    const exited = once(follow, "exit");
-    follow.stdout?.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString();
-    });
-    follow.stderr?.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString();
-    });
-    await expect
-      .poll(
-        () => {
-          if (follow?.exitCode !== null) {
-            throw new Error(`CLI exited before following logs: ${stderr}`);
-          }
-          return stdout;
-        },
-        { timeout: 20_000 },
-      )
-      .toContain("Following logs");
-    await client.sendMessage(agent.id, "respond with exactly: paseo-pr-cycle 한국어 보고서");
-    await client.waitForAgentUpsert(agent.id, (snapshot) => snapshot.status === "idle", 20_000);
-    const transcript = await client.fetchAgentTimeline(agent.id, {
-      direction: "tail",
-      limit: 100,
-      projection: "projected",
-    });
-    const assistantText = transcript.entries
-      .filter((row) => row.item.type === "assistant_message")
-      .map((row) => (row.item.type === "assistant_message" ? row.item.text : ""))
-      .join("");
-    expect(assistantText).not.toBe("");
-    // Completion closes the message while follow mode is still running.
-    // Then stop through the CLI's normal signal path.
-    await expect.poll(() => stdout, { timeout: 10_000 }).toContain(`${assistantText.trim()}\n`);
-    follow.kill("SIGINT");
-    await exited;
-    const output = stdout.slice(stdout.indexOf("---\n") + 4).trim();
-    expect(output, stderr).toBe(assistantText.trim());
   } finally {
-    follow?.kill("SIGTERM");
     await client.close();
     await daemon.close();
   }
