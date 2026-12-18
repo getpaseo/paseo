@@ -8199,6 +8199,68 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     store.syncHosts([]);
   });
 
+  it("finishes pairing without waiting for the probes of the host's other routes", async () => {
+    const savedRelay: HostConnection = {
+      id: "relay:relay.paseo.sh:443",
+      type: "relay",
+      relayEndpoint: "relay.paseo.sh:443",
+      useTls: false,
+      daemonPublicKeyB64: "pk_test_offer",
+    };
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([
+        makeHost({
+          serverId: "srv_offer",
+          label: "Saved Host",
+          connections: [savedRelay],
+          preferredConnectionId: savedRelay.id,
+        }),
+      ]),
+      "@paseo:e2e": "1",
+    });
+    let enrolled = false;
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
+        connectToDaemon: async ({ host, invite }) => {
+          if (enrolled) return new Promise<never>(() => undefined);
+          if (!invite) {
+            throw new DaemonHelloRejectedError({
+              reason: "auth_required",
+              accepts: ["invite"],
+              message: "Daemon requires authentication",
+            });
+          }
+          enrolled = true;
+          return {
+            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            serverId: host.serverId || "srv_offer",
+            hostname: "Saved Host",
+          };
+        },
+        getClientId: async () => "cid_pairing_not_blocked",
+      },
+    });
+    store.boot();
+    await onceHostSnapshotMatches(
+      store,
+      "srv_offer",
+      (snapshot) => snapshot?.helloRejection?.reason === "auth_required",
+    );
+
+    const invitedUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_offer", daemonPublicKeyB64: "pk_test_offer" }),
+      invite: "inv_slow_routes",
+    });
+    await expect(store.beginLinkPairing().submit(invitedUrl)).resolves.toMatchObject({
+      status: "connected",
+    });
+
+    store.dispose();
+    store.syncHosts([]);
+  });
+
   it("tries a route again after an invitation enrolls the device that it refused", async () => {
     const savedRelay: HostConnection = {
       id: "relay:relay.paseo.sh:443",

@@ -2795,7 +2795,8 @@ export class HostRuntimeStore {
       clearPassword: Boolean(offer.invite && !password),
     });
     if (retriesRefusedRoutes) {
-      await this.runProbeCycleNow(offer.serverId, { clearRefusals: true });
+      // Pairing is done once the invitation is redeemed; the retry must not wait for every route.
+      void this.runProbeCycleNow(offer.serverId, { clearRefusals: true });
     }
     return { profile, serverId: offer.serverId, hostname };
   }

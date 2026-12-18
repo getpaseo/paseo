@@ -35,6 +35,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -713,7 +714,10 @@ function DesktopWindowControlsSync() {
 
 function OfferLinkListener() {
   const router = useRouter();
+  // The toast API changes with the language, and the pairing link must not be read again for that.
   const toast = useToast();
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
 
   useEffect(() => {
     let cancelled = false;
@@ -729,7 +733,9 @@ function OfferLinkListener() {
       } catch (error) {
         console.warn("[OfferLinkListener] Pairing link failed", error);
         if (!cancelled) {
-          toast.error(error instanceof Error ? error.message : "Could not open the pairing link");
+          toastRef.current.error(
+            error instanceof Error ? error.message : "Could not open the pairing link",
+          );
         }
       }
     };
@@ -746,7 +752,7 @@ function OfferLinkListener() {
       cancelled = true;
       subscription.remove();
     };
-  }, [router, toast]);
+  }, [router]);
 
   return null;
 }
