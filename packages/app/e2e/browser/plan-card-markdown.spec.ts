@@ -31,7 +31,7 @@ test.describe("Plan card markdown", () => {
   });
 });
 
-test("chat and file preview share the library renderer and resolve file links", async ({
+test("chat and file preview render the same Markdown and resolve file links", async ({
   page,
 }, testInfo) => {
   await withSharedMarkdownFiles(page, async () => {
@@ -46,8 +46,9 @@ test("chat and file preview share the library renderer and resolve file links", 
     await expect(message.getByRole("cell").nth(2)).toHaveText("42");
     await expect(message.locator("p div")).toHaveCount(0);
     await openSharedMarkdownFile(page, "README.md");
+    // Preview draws an editable file with the editor, not the chat's renderer.
     const preview = page.getByTestId("markdown-preview-frame");
-    await expect(preview.locator(".enrm-text")).toContainText("Second paragraph.");
+    await expect(preview).toContainText("Second paragraph.");
     await expect(preview.getByRole("table")).toContainText("42");
     await returnToSharedMarkdownChat(page);
     await expectFileLinkTooltip(
