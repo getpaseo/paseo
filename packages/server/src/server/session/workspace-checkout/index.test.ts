@@ -89,3 +89,77 @@ test.skipIf(process.platform !== "linux")(
     }
   },
 );
+
+test("distinct saved paths overlap without waiting for the whole registry", async () => {
+  const workspaces = Array.from({ length: 100 }, (_, i) => ({
+    cwd: join(tmpdir(), String(i)),
+    worktreeRoot: null,
+  }));
+  let active = 0;
+  let peak = 0;
+  await findCheckoutMatchingWorkspace({
+    workspaces,
+    normalizedCwd: join(tmpdir(), "target"),
+    async resolveRealpath(path) {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise<void>((done) => setImmediate(done));
+      active--;
+      return path;
+    },
+  });
+  expect(peak).toBeGreaterThan(1);
+  expect(peak).toBeLessThan(workspaces.length);
+});
+
+test.skipIf(process.platform === "win32")(
+  "ranking a saved Windows root never probes the local process directory",
+  async () => {
+    const workspace = { cwd: "C:/repo/other", worktreeRoot: "C:/repo" };
+    const reads: string[] = [];
+    const found = await findCheckoutMatchingWorkspace({
+      workspaces: [workspace],
+      normalizedCwd: "C:/repo/app",
+      async resolveRealpath(path) {
+        reads.push(path);
+        throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      },
+    });
+    expect(found).toBe(workspace);
+    expect(reads).not.toContain(".");
+  },
+);
+
+test("an unreadable archived directory does not block a later exact match", async () => {
+  const target = { cwd: join(tmpdir(), "available"), worktreeRoot: null };
+  const unreadable = { cwd: join(tmpdir(), "blocked"), worktreeRoot: null };
+  expect(
+    await findCheckoutMatchingWorkspace({
+      workspaces: [unreadable, target],
+      normalizedCwd: target.cwd,
+      async resolveRealpath(path) {
+        if (path === unreadable.cwd) {
+          throw Object.assign(new Error("denied"), { code: "EACCES" });
+        }
+        return path;
+      },
+    }),
+  ).toBe(target);
+});
+
+test("a literal directory match skips later archived mounts", async () => {
+  const first = { cwd: join(tmpdir(), "local"), worktreeRoot: null };
+  const later = { cwd: join(tmpdir(), "mount"), worktreeRoot: null };
+  const reads: string[] = [];
+  expect(
+    await findCheckoutMatchingWorkspace({
+      workspaces: [first, later],
+      normalizedCwd: first.cwd,
+      async resolveRealpath(path) {
+        reads.push(path);
+        return path;
+      },
+    }),
+  ).toBe(first);
+  expect(reads).not.toContain(later.cwd);
+});

@@ -1,13 +1,11 @@
 import { realpath as realpathCallback } from "node:fs";
 import { promisify } from "node:util";
 import { realpath } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
 
 import {
   areEquivalentPaths,
   isPathInsideRoot,
-  looksLikeDefiniteWindowsPath,
-  normalizePathForComparison,
+  normalizePathForIdentityAsync,
 } from "../../../utils/path.js";
 import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
 
@@ -39,16 +37,15 @@ export async function findCheckoutMatchingWorkspace<
   normalizedCwd,
   resolveRealpath = resolveSavedPath,
 }: CheckoutScan<T>): Promise<T | undefined> {
-  const paths = new Map<string, string | null>();
-  async function lookup(path: string): Promise<string | null> {
-    const cached = paths.get(path);
-    if (cached !== undefined) {
-      return cached;
+  const paths = new Map<string, Promise<string | null>>();
+  function lookup(path: string): Promise<string | null> {
+    let pending = paths.get(path);
+    if (!pending) {
+      // As on the synchronous path, an inaccessible archive can still match by spelling.
+      pending = resolveRealpath(path).catch(() => null);
+      paths.set(path, pending);
     }
-    // Archived directories may no longer exist. Keep the saved spelling for comparison.
-    const resolved = await resolveRealpath(path).catch(() => null);
-    paths.set(path, resolved);
-    return resolved;
+    return pending;
   }
 
   async function variants(path: string): Promise<string[]> {
@@ -56,37 +53,14 @@ export async function findCheckoutMatchingWorkspace<
     return resolved && resolved !== path ? [path, resolved] : [path];
   }
 
-  async function rootDepth(root: string): Promise<number> {
-    let current = root;
-    const tail: string[] = [];
-    let canonical = root;
-    while (true) {
-      const resolved = await lookup(current);
-      if (resolved) {
-        canonical = join(resolved, ...tail.toReversed());
-        break;
-      }
-      const parent = dirname(current);
-      if (parent === current) {
-        break;
-      }
-      tail.push(basename(current));
-      current = parent;
-    }
-    return normalizePathForComparison(canonical, looksLikeDefiniteWindowsPath(canonical)).length;
-  }
-
-  const targets = await variants(normalizedCwd);
+  const directories = new Map<string, T>();
   const roots = new Map<string, T>();
-  const seen = new Set<string>();
-  // An earlier alias takes precedence over a later literal match.
   for (const workspace of workspaces) {
-    if (!seen.has(workspace.cwd)) {
-      const candidates = await variants(workspace.cwd);
-      if (candidates.some((path) => targets.some((target) => areEquivalentPaths(path, target)))) {
-        return workspace;
-      }
-      seen.add(workspace.cwd);
+    if (!directories.has(workspace.cwd)) {
+      directories.set(workspace.cwd, workspace);
+    }
+    if (workspace.cwd === normalizedCwd) {
+      break;
     }
     const root = workspace.worktreeRoot;
     if (root !== null && !roots.has(root)) {
@@ -94,17 +68,37 @@ export async function findCheckoutMatchingWorkspace<
     }
   }
 
+  const targets = await variants(normalizedCwd);
+  // Start a bounded batch, but consume it in registry order. An earlier alias wins
+  // and a later slow mount cannot hold up a match already found.
+  function* scan(entries: Map<string, T>) {
+    const batchSize = 8;
+    const keys = [...entries.keys()];
+    for (let i = 0; i < keys.length; i += batchSize) {
+      yield* keys.slice(i, i + batchSize).map((path) => ({ path, candidates: variants(path) }));
+    }
+  }
+
+  for (const { path, candidates } of scan(directories)) {
+    if (
+      (await candidates).some((cwd) => targets.some((target) => areEquivalentPaths(cwd, target)))
+    ) {
+      return directories.get(path);
+    }
+  }
+
   let best: T | undefined;
   let bestDepth = -1;
-  for (const [root, workspace] of roots) {
-    const candidates = await variants(root);
-    if (!candidates.some((path) => targets.some((target) => isPathInsideRoot(path, target)))) {
+  for (const { path, candidates } of scan(roots)) {
+    if (
+      !(await candidates).some((root) => targets.some((target) => isPathInsideRoot(root, target)))
+    ) {
       continue;
     }
-    const depth = await rootDepth(root);
+    const depth = (await normalizePathForIdentityAsync({ value: path, lookup })).length;
     if (depth > bestDepth) {
       bestDepth = depth;
-      best = workspace;
+      best = roots.get(path);
     }
   }
   return best;
