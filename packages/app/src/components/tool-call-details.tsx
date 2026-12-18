@@ -96,11 +96,15 @@ function resolveShouldFill(
   return t === "shell" || t === "edit" || t === "write" || t === "read";
 }
 
-function useDetailStyles(
-  detail: ToolCallDetail | undefined,
-  fillAvailableHeight: boolean,
-  borderless: boolean,
-): DetailStyles {
+function useDetailStyles({
+  detail,
+  fillAvailableHeight,
+  borderless,
+}: {
+  detail: ToolCallDetail | undefined;
+  fillAvailableHeight: boolean;
+  borderless: boolean;
+}): DetailStyles {
   const isFullBleed = resolveIsFullBleed(detail);
   const shouldFill = resolveShouldFill(detail, fillAvailableHeight);
   const codeBlockStyle = isFullBleed ? styles.fullBleedBlock : styles.diffContainer;
@@ -576,7 +580,7 @@ export function ToolCallDetailsContent({
   const { t } = useTranslation();
   const resolvedMaxHeight = fillAvailableHeight ? undefined : (maxHeight ?? 300);
   // The allowance belongs to the whole disclosure, rather than each section.
-  const ds = useDetailStyles(detail, fillAvailableHeight, borderless);
+  const ds = useDetailStyles({ detail, fillAvailableHeight, borderless });
 
   const sections: ReactNode[] = buildDetailSections(toolName, mcp, detail, ds, t);
 
