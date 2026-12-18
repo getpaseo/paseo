@@ -46,6 +46,8 @@ function pillAppearance(theme: Theme): { appearance: PillAppearance } {
 }
 
 function pillStyle(appearance: PillAppearance, token: PillToken, selected: boolean): CSSProperties {
+  let outline = "none";
+  if (selected) outline = `1px solid ${appearance.selectedOutline}`;
   return {
     display: "inline-flex",
     alignItems: "center",
@@ -58,7 +60,7 @@ function pillStyle(appearance: PillAppearance, token: PillToken, selected: boole
     backgroundColor: appearance.background,
     color: token.kind === "file" ? appearance.fileColor : appearance.commandColor,
     // An outline draws over the pill without changing its size.
-    outline: selected ? `1px solid ${appearance.selectedOutline}` : "none",
+    outline,
     outlineOffset: -1,
     // A pill reads as one piece of the prompt, so its label is never selected on its own.
     userSelect: "none",

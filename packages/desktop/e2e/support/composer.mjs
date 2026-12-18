@@ -6,8 +6,12 @@ import { expect } from "@playwright/test";
  */
 export function readComposerText(composer) {
   return composer.evaluate((editor) => {
+    const tokenSourceOf = (node) => {
+      if (!(node instanceof Element)) return null;
+      return node.getAttribute("data-token-source");
+    };
     const textOf = (node) => {
-      const source = node instanceof Element ? node.getAttribute("data-token-source") : null;
+      const source = tokenSourceOf(node);
       if (source !== null) return source;
       if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
       return Array.from(node.childNodes, textOf).join("");

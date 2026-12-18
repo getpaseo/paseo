@@ -109,8 +109,10 @@ export async function exposeComposerToPage(page: Page): Promise<void> {
       element instanceof HTMLElement && element.matches("[data-prompt-editor]") ? element : null;
     const linesOf = (editor: HTMLElement) => Array.from(editor.children);
     // A pill reads as the exact source text it stands for, such as `@"src/app.ts"`.
-    const tokenSourceOf = (node: Node): string | null =>
-      node instanceof Element ? node.getAttribute("data-token-source") : null;
+    const tokenSourceOf = (node: Node): string | null => {
+      if (!(node instanceof Element)) return null;
+      return node.getAttribute("data-token-source");
+    };
     const textOf = (node: Node): string => {
       const source = tokenSourceOf(node);
       if (source !== null) return source;

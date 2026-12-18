@@ -146,28 +146,42 @@ describe("createPromptTokenizer: tokens", () => {
 
 describe("insertPickedToken", () => {
   it("puts the token and one space over the typed trigger, with the caret after the space", () => {
-    expect(insertPickedToken("open @ap", { start: 5, end: 8 }, '@"src/app.ts"')).toEqual({
+    expect(
+      insertPickedToken({ text: "open @ap", range: { start: 5, end: 8 }, token: '@"src/app.ts"' }),
+    ).toEqual({
       text: 'open @"src/app.ts" ',
       selection: { start: 19, end: 19 },
     });
   });
 
   it("keeps the whitespace that already follows the trigger", () => {
-    expect(insertPickedToken("use /tas before", { start: 4, end: 8 }, "/taste")).toEqual({
+    expect(
+      insertPickedToken({ text: "use /tas before", range: { start: 4, end: 8 }, token: "/taste" }),
+    ).toEqual({
       text: "use /taste before",
       selection: { start: 11, end: 11 },
     });
   });
 
   it("keeps the caret on the token's line when a line break follows the trigger", () => {
-    expect(insertPickedToken("open @rea\nThen", { start: 5, end: 9 }, '@"README.md"')).toEqual({
+    expect(
+      insertPickedToken({
+        text: "open @rea\nThen",
+        range: { start: 5, end: 9 },
+        token: '@"README.md"',
+      }),
+    ).toEqual({
       text: 'open @"README.md" \nThen',
       selection: { start: 18, end: 18 },
     });
   });
 
   it("completes the token so it reads as a pill", () => {
-    const { text } = insertPickedToken("/com", { start: 0, end: 4 }, "/compact");
+    const { text } = insertPickedToken({
+      text: "/com",
+      range: { start: 0, end: 4 },
+      token: "/compact",
+    });
     expect(sources(text)).toEqual(["/compact"]);
   });
 });

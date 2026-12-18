@@ -27,11 +27,12 @@ const PATH_SEPARATORS = /[/\\]+/;
  * complete. A space or tab already after the range serves instead. The caret lands after that
  * space, on the token's line.
  */
-export function insertPickedToken(
-  text: string,
-  range: PromptSelection,
-  token: string,
-): PromptSnapshot {
+export function insertPickedToken(input: {
+  text: string;
+  range: PromptSelection;
+  token: string;
+}): PromptSnapshot {
+  const { text, range, token } = input;
   const before = text.slice(0, range.start);
   const after = text.slice(range.end);
   const space = SAME_LINE_SPACE.test(after) ? "" : " ";

@@ -733,7 +733,11 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
           return;
         }
 
-        const next = insertPickedToken(current.text, current.slashCommand, command);
+        const next = insertPickedToken({
+          text: current.text,
+          range: current.slashCommand,
+          token: command,
+        });
         setUserInput(next.text, next.selection);
         onAutocompleteApplied?.();
         return;
@@ -741,7 +745,11 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
 
       if (!current.fileMention) return;
       const mention = formatFileMention(selected.entryPath);
-      const next = insertPickedToken(current.text, current.fileMention, mention);
+      const next = insertPickedToken({
+        text: current.text,
+        range: current.fileMention,
+        token: mention,
+      });
       setUserInput(next.text, next.selection);
       onAutocompleteApplied?.();
     },
@@ -868,9 +876,18 @@ export function usePromptTokenizer(input: {
       isDraftContext,
     });
   }
-  const commandsKey = JSON.stringify(promptCommands);
-  return useMemo(
-    () => createPromptTokenizer(JSON.parse(commandsKey) as PromptCommand[]),
-    [commandsKey],
-  );
+  return useTokenizerFor(promptCommands);
+}
+
+/**
+ * One tokenizer per distinct command list. The list is rebuilt on every render, so it is compared by
+ * value: a new tokenizer makes the editor read its pills again.
+ */
+function useTokenizerFor(commands: readonly PromptCommand[]): PromptTokenizer {
+  const key = JSON.stringify(commands);
+  const [built, setBuilt] = useState(() => ({ key, tokenizer: createPromptTokenizer(commands) }));
+  if (built.key === key) return built.tokenizer;
+  const next = { key, tokenizer: createPromptTokenizer(commands) };
+  setBuilt(next);
+  return next.tokenizer;
 }
