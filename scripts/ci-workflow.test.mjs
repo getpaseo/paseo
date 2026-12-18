@@ -1573,6 +1573,11 @@ test("gpui-experimental supports manual prereleases and isolated automatic Night
     macosJob.outputs.signed_notarized,
     /steps\.signing_secrets\.outputs\.enabled == 'true' && steps\.sign_notarize\.outcome == 'success'/,
   );
+  assert.equal(macosJob.outputs.artifact_id, "${{ steps.upload_macos.outputs.artifact-id }}");
+  assert.equal(
+    parsed.jobs["build-linux"].outputs.artifact_id,
+    "${{ steps.upload_linux.outputs.artifact-id }}",
+  );
   const forkFallbackStep = macosJob.steps.find(
     (step) => step.name === "Verify and package unsigned macOS DMG (fork fallback)",
   );
@@ -1583,6 +1588,22 @@ test("gpui-experimental supports manual prereleases and isolated automatic Night
   assert.deepEqual(stageJob.needs, ["eligibility", "build-macos", "build-linux"]);
   assert.match(stageJob.if, /needs\.build-macos\.outputs\.signed_notarized == 'true'/);
   assert.doesNotMatch(stageJob.if, /GPUI_NIGHTLY_UPLOAD/);
+  for (const job of [stageJob, parsed.jobs["publish-nightly"]]) {
+    const downloads = job.steps.filter((step) =>
+      step.uses?.startsWith("actions/download-artifact@"),
+    );
+    assert.deepEqual(
+      downloads.map((step) => step.with["artifact-ids"]),
+      [
+        "${{ needs.build-macos.outputs.artifact_id }}",
+        "${{ needs.build-linux.outputs.artifact_id }}",
+      ],
+    );
+    assert.deepEqual(
+      downloads.map((step) => step.with["merge-multiple"]),
+      [true, true],
+    );
+  }
 
   const publishNightlyJob = parsed.jobs["publish-nightly"];
   assert.deepEqual(publishNightlyJob.permissions, { contents: "write" });

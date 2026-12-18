@@ -15,6 +15,7 @@ import test from "node:test";
 
 import {
   checkGpuiNightlyEligibility,
+  defaultHashRemoteAsset,
   gpuiNightlyAssetNames,
   listPrunedGpuiAssets,
   parseGpuiNightlyAssetVersion,
@@ -247,6 +248,25 @@ test("eligibility accepts a newly published Nightly even if iOS failed overall",
     runGh: createEligibilityRunGh(),
   });
   assert.deepEqual(result, {
+    eligible: true,
+    version: VERSION,
+    commit: COMMIT,
+    releaseId: 999,
+  });
+
+  // Newer unpublished plan at nightlies[0] does not hide the published Nightly from this attempt.
+  const withNewerUnpublished = await checkGpuiNightlyEligibility(defaultEventInput(), {
+    runGh: createEligibilityRunGh({
+      state: makeNightlyState({
+        version: NEWER_VERSION,
+        commit: OTHER_COMMIT,
+        createdAt: "2026-12-17T23:00:00.000Z",
+        platforms: {},
+        extraEntries: makeNightlyState().nightlies,
+      }),
+    }),
+  });
+  assert.deepEqual(withNewerUnpublished, {
     eligible: true,
     version: VERSION,
     commit: COMMIT,
@@ -791,7 +811,39 @@ test("publishGpuiNightly skips identical complete set, fails closed on conflict,
       assert.deepEqual(harness.actions, []);
     }
 
-    // 5. Refuses non-0.0.0-nightly tag
+    // 5. Unpublished newer plan at nightlies[0] does not block uploading the live published Nightly
+    {
+      const harness = createReleaseHarness({
+        state: makeNightlyState({
+          version: NEWER_VERSION,
+          commit: OTHER_COMMIT,
+          platforms: {},
+          extraEntries: makeNightlyState().nightlies,
+        }),
+      });
+      const res = await publishGpuiNightly(
+        {
+          repo: REPO,
+          version: VERSION,
+          commit: COMMIT,
+          macosDir: fixture.macosDir,
+          linuxDir: fixture.linuxDir,
+          stagedDir: fixture.stagedDir,
+        },
+        {
+          runGh: harness.runGh,
+          downloadAssetBytes: harness.downloadAssetBytes,
+          sleep: async () => {},
+          log: () => {},
+          warn: () => {},
+          uploadAttempts: 1,
+          uploadBackoffMs: 0,
+        },
+      );
+      assert.equal(res.status, "uploaded");
+    }
+
+    // 6. Refuses non-0.0.0-nightly tag
     await assert.rejects(
       () =>
         publishGpuiNightly({
@@ -805,6 +857,137 @@ test("publishGpuiNightly skips identical complete set, fails closed on conflict,
         }),
       /Refusing/,
     );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("defaultHashRemoteAsset streams payloads larger than spawnSync maxBuffer without ENOBUFS", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "paseo-gpui-stream-"));
+  const fakeGh = path.join(dir, "gh");
+  const payload = Buffer.alloc(2 * 1024 * 1024 + 137, 0x61);
+  try {
+    writeFileSync(
+      fakeGh,
+      `#!/usr/bin/env node
+process.stdout.write(Buffer.alloc(${payload.length}, 0x61));
+`,
+      { mode: 0o755 },
+    );
+    const result = await defaultHashRemoteAsset(
+      REPO,
+      { id: 777, name: "large.dmg" },
+      { command: fakeGh },
+    );
+    assert.deepEqual(result, {
+      hash: sha256Hex(payload),
+      size: payload.length,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("publishGpuiNightly retries transient upload failures via uploadWithRetry and cleans up partial assets between attempts", async () => {
+  const fixture = createFakeArtifacts();
+  const names = gpuiNightlyAssetNames(VERSION);
+  const assets = [];
+  const actions = [];
+  let nextId = 8000;
+  let dmgAttempts = 0;
+
+  const runGh = (args) => {
+    if (args[0] === "api") {
+      const endpoint = args[1];
+      if (endpoint === `repos/${REPO}/releases/tags/${NIGHTLY_RELEASE_TAG}`) {
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            id: 999,
+            tag_name: NIGHTLY_RELEASE_TAG,
+            draft: false,
+            prerelease: true,
+          }),
+          stderr: "",
+        };
+      }
+      if (endpoint.startsWith(`repos/${REPO}/releases/999/assets`)) {
+        const page = Number(new URLSearchParams(endpoint.split("?")[1]).get("page") ?? "1");
+        return {
+          status: 0,
+          stdout: JSON.stringify(page === 1 ? assets : []),
+          stderr: "",
+        };
+      }
+      if (args.includes("-X") && args[args.indexOf("-X") + 1] === "DELETE") {
+        const id = Number(endpoint.split("/").pop());
+        const idx = assets.findIndex((a) => a.id === id);
+        const [removed] = assets.splice(idx, 1);
+        actions.push(`delete:${removed.id}:${removed.name}`);
+        return { status: 0, stdout: "", stderr: "" };
+      }
+    }
+    if (args[0] === "release" && args[1] === "download") {
+      const dir = args[args.indexOf("--dir") + 1];
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, "nightly.json"), JSON.stringify(makeNightlyState()));
+      return { status: 0, stdout: "", stderr: "" };
+    }
+    if (args[0] === "release" && args[1] === "upload") {
+      const filePath = args[3];
+      const name = path.basename(filePath);
+      if (name === names.dmg) {
+        dmgAttempts += 1;
+        if (dmgAttempts === 1) {
+          const partialId = ++nextId;
+          assets.push({ id: partialId, name, state: "starter", size: 0, digest: null });
+          actions.push(`partial:${partialId}:${name}`);
+          return { status: 1, stdout: "", stderr: "HTTP 502" };
+        }
+      }
+      const bytes = readFileSync(filePath);
+      const id = ++nextId;
+      assets.push({
+        id,
+        name,
+        state: "uploaded",
+        size: bytes.length,
+        digest: `sha256:${sha256Hex(bytes)}`,
+      });
+      actions.push(`upload:${id}:${name}`);
+      return { status: 0, stdout: "", stderr: "" };
+    }
+    throw new Error(`Unexpected gh invocation: ${args.join(" ")}`);
+  };
+
+  try {
+    const res = await publishGpuiNightly(
+      {
+        repo: REPO,
+        version: VERSION,
+        commit: COMMIT,
+        macosDir: fixture.macosDir,
+        linuxDir: fixture.linuxDir,
+        stagedDir: fixture.stagedDir,
+      },
+      {
+        runGh,
+        sleep: async () => {},
+        log: () => {},
+        warn: () => {},
+        uploadAttempts: 2,
+        uploadBackoffMs: 0,
+      },
+    );
+    assert.equal(res.status, "uploaded");
+    assert.equal(dmgAttempts, 2);
+    assert.deepEqual(actions, [
+      `partial:8001:${names.dmg}`,
+      `delete:8001:${names.dmg}`,
+      `upload:8002:${names.dmg}`,
+      `upload:8003:${names.tarGz}`,
+      `upload:8004:${names.checksums}`,
+    ]);
   } finally {
     fixture.cleanup();
   }

@@ -1,7 +1,7 @@
 // Eligibility verification, clean staging, atomic upload, and older-set
 // pruning for automatic GPUI NATIVE-EXPERIMENTAL builds attached to 0.0.0-nightly.
 // Leaves nightly.json, release notes, tags, and core Nightly assets untouched.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
@@ -24,6 +24,7 @@ import {
   NIGHTLY_VERSION_SOURCE,
   parseReleaseVersion,
 } from "./release-version-utils.mjs";
+import { uploadWithRetry } from "./upload-release-assets.mjs";
 
 export const GPUI_EXPERIMENTAL_PREFIX = "Paseo-GPUI-NATIVE-EXPERIMENTAL";
 const EXPECTED_REPO = "getpaseo/paseo";
@@ -80,24 +81,24 @@ export function listPrunedGpuiAssets(assets, currentVersion) {
   });
 }
 
-function defaultRunGh(args, { binary = false } = {}) {
+function defaultRunGh(args) {
   const command = process.platform === "win32" ? "gh.exe" : "gh";
   const result = spawnSync(command, args, {
-    encoding: binary ? null : "utf8",
+    encoding: "utf8",
     shell: process.platform === "win32",
     stdio: ["ignore", "pipe", "pipe"],
   });
   if (result.error) {
     return {
       status: 1,
-      stdout: binary ? Buffer.alloc(0) : "",
+      stdout: "",
       stderr: result.error.message,
     };
   }
   return {
     status: result.status ?? 1,
-    stdout: result.stdout ?? (binary ? Buffer.alloc(0) : ""),
-    stderr: binary ? (result.stderr?.toString("utf8") ?? "") : (result.stderr ?? ""),
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
   };
 }
 
@@ -264,14 +265,14 @@ function validateEligibleNightlyEntry(state, headSha, attemptWindow) {
   if (!state || state.nightlies.length === 0) {
     return { reason: "nightly.json is missing or empty." };
   }
-  const newest = state.nightlies[0];
+  const newest = state.nightlies.find(hasStandardNightlyPlatform);
+  if (!newest) {
+    return { reason: "No published Nightly with standard platforms found in nightly.json." };
+  }
   try {
     assertNightlyVersion(newest.version);
   } catch {
-    return { reason: `Newest nightly.json version "${newest?.version}" is invalid.` };
-  }
-  if (!hasStandardNightlyPlatform(newest)) {
-    return { reason: `Newest Nightly ${newest.version} published no standard platforms.` };
+    return { reason: `Newest published nightly.json version "${newest?.version}" is invalid.` };
   }
   if (
     !FULL_SHA_PATTERN.test(String(newest.commit ?? "")) ||
@@ -499,27 +500,67 @@ export async function stageGpuiNightlyAssets({ macosDir, linuxDir, stagedDir, ve
   return { stagedDir, names, files, hashes, sizes };
 }
 
-function defaultDownloadAssetBytes(runGh, repo, asset) {
-  const result = runGh(
-    ["api", `repos/${repo}/releases/assets/${asset.id}`, "-H", "Accept: application/octet-stream"],
-    { binary: true },
-  );
-  if (result.status !== 0) {
-    throw ghError(result, `Downloading asset ${asset.name} (${asset.id})`);
-  }
-  return Buffer.isBuffer(result.stdout) ? result.stdout : Buffer.from(result.stdout);
+/** Streams remote release asset bytes through SHA-256 without buffering in memory. */
+export async function defaultHashRemoteAsset(repo, asset, { command } = {}) {
+  const ghCommand = command ?? (process.platform === "win32" ? "gh.exe" : "gh");
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      ghCommand,
+      [
+        "api",
+        `repos/${repo}/releases/assets/${asset.id}`,
+        "-H",
+        "Accept: application/octet-stream",
+      ],
+      { shell: process.platform === "win32", stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const hash = createHash("sha256");
+    let size = 0;
+    const stderrChunks = [];
+    child.stdout.on("data", (chunk) => {
+      size += chunk.length;
+      hash.update(chunk);
+    });
+    child.stderr.on("data", (chunk) => {
+      stderrChunks.push(chunk);
+    });
+    child.on("error", (error) => {
+      reject(error);
+    });
+    child.on("close", (code) => {
+      if (code !== 0) {
+        const stderr = Buffer.concat(stderrChunks).toString("utf8").trim();
+        reject(
+          new Error(
+            `Downloading asset ${asset.name} (${asset.id}) failed (exit ${code})${stderr ? `: ${stderr}` : ""}`,
+          ),
+        );
+        return;
+      }
+      resolve({ hash: hash.digest("hex"), size });
+    });
+  });
 }
 
-async function resolveRemoteAssetDigest({ asset, repo, runGh, downloadAssetBytes }) {
+async function resolveRemoteAssetDigest({
+  asset,
+  repo,
+  runGh,
+  downloadAssetBytes,
+  hashRemoteAsset,
+}) {
   const match = String(asset.digest ?? "").match(REMOTE_DIGEST_PATTERN);
   if (match?.groups?.hash) {
     return { hash: match.groups.hash.toLowerCase(), size: asset.size };
   }
-  const bytes = await downloadAssetBytes(asset, { repo, runGh });
-  return {
-    hash: createHash("sha256").update(bytes).digest("hex"),
-    size: bytes.length,
-  };
+  if (downloadAssetBytes) {
+    const bytes = await downloadAssetBytes(asset, { repo, runGh });
+    return {
+      hash: createHash("sha256").update(bytes).digest("hex"),
+      size: bytes.length,
+    };
+  }
+  return hashRemoteAsset(asset, { repo, runGh });
 }
 
 async function assertRemoteAssetMatchesLocal({
@@ -529,6 +570,7 @@ async function assertRemoteAssetMatchesLocal({
   repo,
   runGh,
   downloadAssetBytes,
+  hashRemoteAsset,
 }) {
   if (asset.state && asset.state !== "uploaded") {
     throw new Error(
@@ -540,7 +582,13 @@ async function assertRemoteAssetMatchesLocal({
       `Remote asset conflict for ${asset.name}: size ${asset.size} != local ${localSize}.`,
     );
   }
-  const remote = await resolveRemoteAssetDigest({ asset, repo, runGh, downloadAssetBytes });
+  const remote = await resolveRemoteAssetDigest({
+    asset,
+    repo,
+    runGh,
+    downloadAssetBytes,
+    hashRemoteAsset,
+  });
   if (remote.size !== localSize || remote.hash !== localHash) {
     throw new Error(
       `Remote asset conflict for ${asset.name}: digest ${remote.hash} != local ${localHash}.`,
@@ -563,46 +611,16 @@ function deleteAssetById(runGh, repo, assetId, { ignoreNotFound = false } = {}) 
   return true;
 }
 
-async function uploadSingleFileWithoutClobber({
-  tag,
-  repo,
-  releaseId,
-  filePath,
-  preExistingIds,
-  runGh,
-  sleep,
-  attempts,
-  backoffMs,
-  warn,
-}) {
-  const fileName = path.basename(filePath);
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    const result = runGh(["release", "upload", tag, filePath, "--repo", repo]);
-    if (result.status === 0) {
-      return;
-    }
-
-    // Remove any partial/starter asset created by a failed upload attempt before retrying.
-    try {
-      const current = listReleaseAssets(runGh, repo, releaseId);
-      for (const asset of current) {
-        if (asset.name === fileName && !preExistingIds.has(asset.id)) {
-          deleteAssetById(runGh, repo, asset.id, { ignoreNotFound: true });
-        }
+function cleanupPartialAsset(runGh, repo, releaseId, fileName, preExistingIds) {
+  try {
+    const current = listReleaseAssets(runGh, repo, releaseId);
+    for (const asset of current) {
+      if (asset.name === fileName && !preExistingIds.has(asset.id)) {
+        deleteAssetById(runGh, repo, asset.id, { ignoreNotFound: true });
       }
-    } catch {
-      // Outer rollback also cleans up newly created assets.
     }
-
-    if (attempt < attempts) {
-      const delayMs = attempt * backoffMs;
-      warn(
-        `Uploading ${fileName} failed (exit ${result.status}); retrying in ${delayMs / 1000}s (${attempt + 1}/${attempts})`,
-      );
-      await sleep(delayMs);
-    } else {
-      throw ghError(result, `Failed to upload ${fileName} after ${attempts} attempts`);
-    }
+  } catch {
+    // Outer rollback also cleans up newly created assets.
   }
 }
 
@@ -648,25 +666,42 @@ async function uploadAndVerifyTargets({
   staged,
   deps,
 }) {
-  const { runGh, downloadAssetBytes, sleep, warn, uploadAttempts, uploadBackoffMs } = deps;
+  const {
+    runGh,
+    downloadAssetBytes,
+    hashRemoteAsset,
+    sleep,
+    warn,
+    uploadAttempts,
+    uploadBackoffMs,
+  } = deps;
   const targetNameSet = new Set(orderedUploadNames);
-  const uploaded = [];
 
   try {
-    for (const name of missingNames) {
-      await uploadSingleFileWithoutClobber({
-        tag,
+    const exitCode = await uploadWithRetry(
+      {
+        release: tag,
+        files: missingNames.map((name) => path.join(stagedDir, name)),
         repo,
-        releaseId,
-        filePath: path.join(stagedDir, name),
-        preExistingIds,
-        runGh,
+      },
+      {
+        ...(uploadAttempts !== undefined ? { attempts: uploadAttempts } : {}),
+        ...(uploadBackoffMs !== undefined ? { backoffMs: uploadBackoffMs } : {}),
         sleep,
-        attempts: uploadAttempts,
-        backoffMs: uploadBackoffMs,
-        warn,
-      });
-      uploaded.push(name);
+        upload: ({ release: targetTag, file, repo: targetRepo }) => {
+          const result = runGh(["release", "upload", targetTag, file, "--repo", targetRepo]);
+          if (result.status !== 0) {
+            if (result.stderr?.trim()) {
+              warn(`gh release upload ${path.basename(file)} failed: ${result.stderr.trim()}`);
+            }
+            cleanupPartialAsset(runGh, targetRepo, releaseId, path.basename(file), preExistingIds);
+          }
+          return result.status;
+        },
+      },
+    );
+    if (exitCode !== 0) {
+      throw new Error(`Failed to upload GPUI Nightly assets to ${tag} (exit ${exitCode}).`);
     }
 
     const postUploadAssets = listReleaseAssets(runGh, repo, releaseId);
@@ -682,9 +717,10 @@ async function uploadAndVerifyTargets({
         repo,
         runGh,
         downloadAssetBytes,
+        hashRemoteAsset,
       });
     }
-    return uploaded;
+    return [...missingNames];
   } catch (error) {
     rollbackCreatedAssets({ runGh, repo, releaseId, targetNameSet, preExistingIds, warn });
     throw error;
@@ -692,14 +728,13 @@ async function uploadAndVerifyTargets({
 }
 
 function findStaleUploadReason(state, existingAssets, normalizedVersion, normalizedCommit) {
-  const newest = state?.nightlies?.[0];
+  const newest = state?.nightlies?.find(hasStandardNightlyPlatform);
   if (
     !newest ||
     newest.version !== normalizedVersion ||
-    String(newest.commit ?? "").toLowerCase() !== normalizedCommit ||
-    !hasStandardNightlyPlatform(newest)
+    String(newest.commit ?? "").toLowerCase() !== normalizedCommit
   ) {
-    return `Skipping GPUI upload for ${normalizedVersion}: nightly.json newest entry is ${newest?.version ?? "missing"} (${newest?.commit ?? "none"}).`;
+    return `Skipping GPUI upload for ${normalizedVersion}: nightly.json newest published entry is ${newest?.version ?? "missing"} (${newest?.commit ?? "none"}).`;
   }
   const newerAsset = existingAssets.find((asset) => {
     const assetVersion = parseGpuiNightlyAssetVersion(asset?.name);
@@ -729,15 +764,13 @@ export async function publishGpuiNightly(options, deps = {}) {
   } = options;
   const resolvedDeps = {
     runGh: defaultRunGh,
-    downloadAssetBytes: (asset, ctx) => defaultDownloadAssetBytes(ctx.runGh, ctx.repo, asset),
+    hashRemoteAsset: (asset, ctx) => defaultHashRemoteAsset(ctx.repo, asset),
     sleep: defaultSleep,
     log: console.log,
     warn: console.warn,
-    uploadAttempts: 5,
-    uploadBackoffMs: 15_000,
     ...deps,
   };
-  const { runGh, downloadAssetBytes, log, warn } = resolvedDeps;
+  const { runGh, downloadAssetBytes, hashRemoteAsset, log, warn } = resolvedDeps;
 
   if (tag !== NIGHTLY_RELEASE_TAG) {
     throw new Error(
@@ -787,6 +820,7 @@ export async function publishGpuiNightly(options, deps = {}) {
       repo,
       runGh,
       downloadAssetBytes,
+      hashRemoteAsset,
     });
   }
 

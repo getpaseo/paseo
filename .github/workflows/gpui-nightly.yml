@@ -106,6 +106,7 @@ jobs:
       contents: read
     outputs:
       signed_notarized: ${{ steps.signing_secrets.outputs.enabled == 'true' && steps.sign_notarize.outcome == 'success' }}
+      artifact_id: ${{ steps.upload_macos.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -313,6 +314,7 @@ jobs:
         run: node scripts/release-checksums.mjs "${{ runner.temp }}/gpui-experimental-macos-arm64" "SHA256SUMS-gpui-experimental-macos-arm64.txt"
 
       - name: Upload macOS experimental artifact
+        id: upload_macos
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ github.event_name == 'workflow_run' && format('gpui-nightly-macos-arm64-{0}-{1}', github.run_id, github.run_attempt) || 'gpui-experimental-macos-arm64' }}
@@ -327,6 +329,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    outputs:
+      artifact_id: ${{ steps.upload_linux.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -420,6 +424,7 @@ jobs:
         run: node scripts/release-checksums.mjs "${{ runner.temp }}/gpui-experimental-linux-x64" "SHA256SUMS-gpui-experimental-linux-x64.txt"
 
       - name: Upload Linux experimental artifact
+        id: upload_linux
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ github.event_name == 'workflow_run' && format('gpui-nightly-linux-x64-{0}-{1}', github.run_id, github.run_attempt) || 'gpui-experimental-linux-x64' }}
@@ -574,6 +579,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      artifact_id: ${{ steps.upload_linux.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -586,14 +593,16 @@ jobs:
       - name: Download macOS GPUI Nightly artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: gpui-nightly-macos-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.build-macos.outputs.artifact_id }}
           path: ${{ runner.temp }}/gpui-nightly-inputs/macos
+          merge-multiple: true
 
       - name: Download Linux GPUI Nightly artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: gpui-nightly-linux-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.build-linux.outputs.artifact_id }}
           path: ${{ runner.temp }}/gpui-nightly-inputs/linux
+          merge-multiple: true
 
       - name: Stage and verify GPUI NATIVE-EXPERIMENTAL assets
         env:
@@ -641,14 +650,16 @@ jobs:
       - name: Download macOS GPUI Nightly artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: gpui-nightly-macos-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.build-macos.outputs.artifact_id }}
           path: ${{ runner.temp }}/gpui-nightly-inputs/macos
+          merge-multiple: true
 
       - name: Download Linux GPUI Nightly artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: gpui-nightly-linux-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.build-linux.outputs.artifact_id }}
           path: ${{ runner.temp }}/gpui-nightly-inputs/linux
+          merge-multiple: true
 
       - name: Publish GPUI NATIVE-EXPERIMENTAL assets to 0.0.0-nightly
         env:
