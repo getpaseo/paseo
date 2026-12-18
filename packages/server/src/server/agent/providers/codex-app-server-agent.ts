@@ -232,6 +232,7 @@ const CODEX_TOOL_THREAD_ITEM_TYPES = new Set([
   "collabAgentToolCall",
   "subAgentActivity",
 ]);
+const DEFAULT_HOOK_REJECTION = "Prompt rejected by a UserPromptSubmit hook.";
 const CODEX_CONTEXT_COMPACTION_TYPE = "contextCompaction";
 const CODEX_PLAN_IMPLEMENTATION_PROMPT_PREFIX =
   "The user approved the plan. Implement it now. Do not restate or revise the plan unless blocked.";
@@ -7660,9 +7661,12 @@ export class CodexAppServerAgentSession implements AgentSession {
       .map((entry) => entry.text.trim())
       .filter((text) => text.length > 0)
       .join("\n\n");
-    const message = feedback || "Prompt rejected by a UserPromptSubmit hook.";
-    if (this.turnPromptOutcome !== "accepted") {
-      this.turnPromptOutcome = { rejection: message };
+    const message = feedback || DEFAULT_HOOK_REJECTION;
+    if (
+      this.turnPromptOutcome === "unobserved" ||
+      (typeof this.turnPromptOutcome === "object" && !this.turnPromptOutcome.rejection)
+    ) {
+      this.turnPromptOutcome = { rejection: feedback };
     }
     this.emitEvent({
       type: "timeline",
@@ -7705,11 +7709,12 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.finishInterruptedTurn();
       return;
     } else if (typeof this.turnPromptOutcome === "object") {
-      this.settleStreamRetry({ status: "failed", error: this.turnPromptOutcome.rejection });
+      const error = this.turnPromptOutcome.rejection || DEFAULT_HOOK_REJECTION;
+      this.settleStreamRetry({ status: "failed", error });
       this.emitEvent({
         type: "turn_failed",
         provider: CODEX_PROVIDER,
-        error: this.turnPromptOutcome.rejection,
+        error,
       });
     } else {
       this.settleStreamRetry({ status: "completed" });

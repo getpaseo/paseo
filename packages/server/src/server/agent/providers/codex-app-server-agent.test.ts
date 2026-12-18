@@ -93,9 +93,41 @@ describe("Codex prompt hook rejection", () => {
     },
   );
 
-  test.each(["before", "after"])(
-    "keeps an accepted input successful when rejected input arrives %s it, even without a reply",
-    async (order) => {
+  test.each([
+    ["First reason", "", "First reason"],
+    ["", "Later reason", "Later reason"],
+    ["First reason", "Later reason", "First reason"],
+  ])(
+    "retains the first supplied rejection reason for %j then %j",
+    async (first, second, expected) => {
+      const appServer = createFakeCodexAppServer();
+      const { session } = await startPublicSteeringSession(appServer);
+      try {
+        for (const text of [first, second]) {
+          appServer.completesHook({
+            threadId: "thread-1",
+            turnId: "native-A",
+            eventName: "userPromptSubmit",
+            status: "stopped",
+            entries: [{ kind: "stop", text }],
+          });
+        }
+        const completion = waitForNextTurnCompletion(session);
+        appServer.completeTurn();
+        await expect(completion).resolves.toMatchObject({ type: "turn_failed", error: expected });
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test.each([
+    { order: "before", steps: ["reject", "accept"] },
+    { order: "after", steps: ["accept", "reject"] },
+  ] as const)(
+    "keeps an accepted input successful when rejected input arrives $order it, even without a reply",
+    async ({ steps }) => {
       const appServer = createFakeCodexAppServer();
       const { session } = await startPublicSteeringSession(appServer);
       try {
@@ -108,14 +140,16 @@ describe("Codex prompt hook rejection", () => {
             entries: [{ kind: "feedback", text: "Rejected follow-up" }],
           });
         }
-        if (order === "before") rejectInput();
-        appServer.acceptsUserMessage({
-          threadId: "thread-1",
-          turnId: "native-A",
-          itemId: "accepted-input",
-          text: "Accepted prompt",
-        });
-        if (order === "after") rejectInput();
+        function acceptInput(): void {
+          appServer.acceptsUserMessage({
+            threadId: "thread-1",
+            turnId: "native-A",
+            itemId: "accepted-input",
+            text: "Accepted prompt",
+          });
+        }
+        const actions = { accept: acceptInput, reject: rejectInput };
+        for (const step of steps) actions[step]();
         const completion = waitForNextTurnCompletion(session);
         appServer.completeTurn();
         await expect(completion).resolves.toMatchObject({ type: "turn_completed" });
@@ -179,42 +213,48 @@ describe("Codex prompt hook rejection", () => {
     }
   });
 
-  test.each(["compaction", "hook context"])(
-    "does not count pre-prompt %s as accepted task work",
-    async (housekeeping) => {
-      const appServer = createFakeCodexAppServer();
-      const { session } = await startPublicSteeringSession(appServer);
-      try {
-        if (housekeeping === "compaction") {
-          appServer.startsCompaction({ threadId: "thread-1", itemId: "pre-prompt-compaction" });
-          appServer.completesCompaction({ threadId: "thread-1", itemId: "pre-prompt-compaction" });
-        } else {
-          appServer.addsHookContext({
-            threadId: "thread-1",
-            turnId: "native-A",
-            itemId: "hook-context",
-            text: "Housekeeping context",
-          });
-        }
-        appServer.completesHook({
+  test.each([
+    {
+      housekeeping: "compaction",
+      setup(appServer: FakeCodexAppServer) {
+        appServer.startsCompaction({ threadId: "thread-1", itemId: "pre-prompt-compaction" });
+        appServer.completesCompaction({ threadId: "thread-1", itemId: "pre-prompt-compaction" });
+      },
+    },
+    {
+      housekeeping: "hook context",
+      setup(appServer: FakeCodexAppServer) {
+        appServer.addsHookContext({
           threadId: "thread-1",
           turnId: "native-A",
-          eventName: "userPromptSubmit",
-          status: "blocked",
-          entries: [{ kind: "feedback", text: "Rejected after compaction" }],
+          itemId: "hook-context",
+          text: "Housekeeping context",
         });
-        const completion = waitForNextTurnCompletion(session);
-        appServer.completeTurn();
-        await expect(completion).resolves.toMatchObject({
-          type: "turn_failed",
-          error: "Rejected after compaction",
-        });
-        appServer.assertNoErrors();
-      } finally {
-        await session.close();
-      }
+      },
     },
-  );
+  ])("does not count pre-prompt $housekeeping as accepted task work", async ({ setup }) => {
+    const appServer = createFakeCodexAppServer();
+    const { session } = await startPublicSteeringSession(appServer);
+    try {
+      setup(appServer);
+      appServer.completesHook({
+        threadId: "thread-1",
+        turnId: "native-A",
+        eventName: "userPromptSubmit",
+        status: "blocked",
+        entries: [{ kind: "feedback", text: "Rejected after compaction" }],
+      });
+      const completion = waitForNextTurnCompletion(session);
+      appServer.completeTurn();
+      await expect(completion).resolves.toMatchObject({
+        type: "turn_failed",
+        error: "Rejected after compaction",
+      });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
 
   test.each([
     { status: "blocked", entryKind: "feedback" },
