@@ -216,6 +216,7 @@ test("Pi import config preserves thinking before a later model in large sessions
   const importConfig = await readPiImportSessionConfig(sessionFile);
 
   expect(importConfig).toEqual({
+    title: "large session",
     model: "openrouter/google/gemini-2.5-pro",
     thinkingOptionId: "low",
   });
@@ -430,6 +431,7 @@ test("workspace filtering preserves large-session metadata and malformed-file ha
       lastActivityAt: new Date("2026-06-09T00:00:00Z"),
     });
     expect(await readPiImportSessionConfig(olderActivity)).toEqual({
+      title: "latest title",
       model: "test/latest",
       thinkingOptionId: "high",
     });

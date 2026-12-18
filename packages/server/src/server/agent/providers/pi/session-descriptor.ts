@@ -80,6 +80,7 @@ interface PiSessionDescriptorReadOptions {
 const sessionFileReader: PiSessionFileReader = { readHead: readHeadChunk, readTail };
 
 export interface PiImportSessionConfig {
+  title?: string;
   model?: string;
   thinkingOptionId?: string;
 }
@@ -174,7 +175,30 @@ async function readSessionFileStart(filePath: string, maxBytes: number): Promise
 export async function readPiImportSessionConfig(filePath: string): Promise<PiImportSessionConfig> {
   const descriptor = await readPiSessionDescriptor({ filePath });
   if (!descriptor) return {};
-  return toPiImportSessionConfig(descriptor);
+  const title = await readExplicitSessionName(filePath);
+  return {
+    ...(title ? { title } : {}),
+    ...(descriptor.model ? { model: descriptor.model } : {}),
+    ...(descriptor.thinkingOptionId ? { thinkingOptionId: descriptor.thinkingOptionId } : {}),
+  };
+}
+
+// The preview only samples the head and tail, and Pi's RPC omits autoTitle.
+async function readExplicitSessionName(filePath: string): Promise<string | null> {
+  const file = await open(filePath, "r");
+  let title: string | null = null;
+  try {
+    for await (const line of file.readLines()) {
+      if (!line.includes("session_info")) continue;
+      const entry = parseJsonRecord(line);
+      if (entry?.type === "session_info" && entry.autoTitle !== true) {
+        title = readNonEmptyString(entry.name) ?? title;
+      }
+    }
+    return title;
+  } finally {
+    await file.close();
+  }
 }
 
 async function resolvePiSessionsDir(options: PiSessionDescriptorOptions): Promise<string> {
@@ -339,13 +363,6 @@ async function readPiSessionDescriptor({
     lastActivityAt,
     model,
     thinkingOptionId,
-  };
-}
-
-function toPiImportSessionConfig(descriptor: PiSessionDescriptor): PiImportSessionConfig {
-  return {
-    ...(descriptor.model ? { model: descriptor.model } : {}),
-    ...(descriptor.thinkingOptionId ? { thinkingOptionId: descriptor.thinkingOptionId } : {}),
   };
 }
 

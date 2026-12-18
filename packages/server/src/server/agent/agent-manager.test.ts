@@ -7009,6 +7009,7 @@ test.each([
 test.each([
   { nativeName: "Named Pi session", expectedTitle: "Named Pi session" },
   { nativeName: undefined, expectedTitle: "First prompt fallback" },
+  { nativeName: "Generated", expectedTitle: "First prompt fallback" },
 ])(
   "imports a Pi title and retains local renames on reload: $nativeName",
   async ({ nativeName, expectedTitle }) => {
@@ -7016,7 +7017,13 @@ test.each([
     const sessionFile = join(workdir, "session.jsonl");
     writeFileSync(
       sessionFile,
-      `${JSON.stringify({ type: "session", version: 3, id: "named-pi-session", cwd: workdir })}\n`,
+      `${JSON.stringify({ type: "session", version: 3, id: "named-pi-session", cwd: workdir })}\n` +
+        JSON.stringify({
+          type: "session_info",
+          name: nativeName,
+          autoTitle: nativeName === "Generated",
+        }) +
+        "\n",
     );
     const storage = new AgentStorage(join(workdir, "agents"), logger);
     const runtime = new FakePi();

@@ -471,7 +471,7 @@ async function resolvePromptSource(
 ): Promise<AgentPromptSource | undefined> {
   if (!source || source.kind === "change-request-update" || source.title) return source;
   const title = (
-    manager.getAgent(source.agentId)?.config.title ?? (await storage.get(source.agentId))?.title
+    (await storage.get(source.agentId))?.title ?? manager.getAgent(source.agentId)?.config.title
   )?.trim();
   return title ? { ...source, title } : source;
 }

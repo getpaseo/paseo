@@ -279,7 +279,7 @@ export function createSubscriptionObservation(input: {
       if (!live && !stored) return null;
       const status = live ? live.lifecycle : (stored!.lastStatus ?? "closed");
       return {
-        title: live?.config.title ?? stored?.title ?? undefined,
+        title: stored?.title ?? live?.config.title ?? undefined,
         status,
         waitingOn: agentManager.getAgentWaitingOn(agentId),
         archived: Boolean(stored?.archivedAt),

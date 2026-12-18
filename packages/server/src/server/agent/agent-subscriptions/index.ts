@@ -537,13 +537,17 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     const serverId = input.targetServerId ?? deps.serverId;
     if (input.watch) input.watch.activeDeliveries += 1;
     try {
+      const title =
+        input.targetServerId === null
+          ? ((await deps.getLocalTargetInfo(input.targetAgentId))?.title ?? input.title)
+          : input.title;
       const receipt = await deps.messages().enqueue({
         recipientId: input.subscriberAgentId,
         messageId: input.messageId,
         text: formatSubscriptionNotificationBody({
           targetAgentId: input.targetAgentId,
           serverId,
-          title: input.title,
+          title,
           reason: input.reason,
           lastAssistantMessage: input.lastAssistantMessage,
           error: input.error,
@@ -554,7 +558,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
           kind: "agent-notification",
           agentId: input.targetAgentId,
           serverId,
-          title: input.title,
+          title,
           event: subscriptionNotificationEvents[input.reason],
         },
         activeTurnBehavior: "steer",

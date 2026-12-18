@@ -3695,10 +3695,11 @@ describe("PiRpcAgentClient", () => {
     const firstPrompt = "The first prompt is not the session name";
     const transcript = `${[
       { type: "session", version: 3, id: "named-session", cwd },
-      { type: "session_info", name: "An older name from the import preview" },
+      ...(name?.trim() ? [{ type: "session_info", name: "Older name" }] : []),
       { type: "message", message: { role: "user", content: firstPrompt } },
       { type: "custom", customType: "padding", data: "a".repeat(70 * 1024) },
-      { type: "session_info", name: "Final session name" },
+      { type: "session_info", name },
+      { type: "session_info", name: "Generated", autoTitle: true },
       { type: "custom", customType: "padding", data: "b".repeat(270 * 1024) },
     ]
       .map((entry) => JSON.stringify(entry))
@@ -3706,7 +3707,7 @@ describe("PiRpcAgentClient", () => {
     writeFileSync(sessionFile, transcript);
     const pi = new FakePi();
     pi.queueSessionSetup((session) => {
-      session.state.sessionName = name;
+      session.state.sessionName = "Generated";
       session.messages = [{ role: "user", content: firstPrompt }];
     });
     const client = new PiRpcAgentClient({ logger: pino({ level: "silent" }), runtime: pi });
