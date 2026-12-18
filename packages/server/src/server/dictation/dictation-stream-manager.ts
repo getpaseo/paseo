@@ -13,6 +13,7 @@ import type {
 } from "../speech/speech-provider.js";
 import { toResolver, type Resolvable } from "../speech/provider-resolver.js";
 import { parsePcmRateFromFormat, pcm16lePeakAbs } from "../speech/audio.js";
+import { readTranscriptionPromptOverride } from "./transcription-prompt.js";
 
 const PCM_CHANNELS = 1;
 const PCM_BITS_PER_SAMPLE = 16;
@@ -36,12 +37,6 @@ function parseNonNegativeNumber(value: string | undefined): number | null {
     return null;
   }
   return parsed;
-}
-
-/** Unset, empty, and whitespace-only overrides all mean "send no prompt". */
-function readTranscriptionPromptOverride(env: NodeJS.ProcessEnv): string | undefined {
-  const value = env.PASEO_DICTATION_TRANSCRIPTION_PROMPT?.trim();
-  return value ? value : undefined;
 }
 
 function convertPCMToWavBuffer(

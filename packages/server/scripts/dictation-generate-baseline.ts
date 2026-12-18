@@ -3,6 +3,7 @@ import { writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { OpenAI } from "openai";
+import { readTranscriptionPromptOverride } from "../src/server/dictation/transcription-prompt.js";
 
 function requireEnv(name: string): string {
   const value = process.env[name];
@@ -33,9 +34,7 @@ async function main(): Promise<void> {
 
   const apiKey = requireEnv("OPENAI_API_KEY");
   const transcriptionModel = process.env.STT_MODEL ?? "gpt-4o-transcribe";
-  // Mirrors the daemon: no built-in prompt, only an explicit override. Whisper
-  // treats `prompt` as preceding transcript, so a default would bias the baseline.
-  const prompt = process.env.PASEO_DICTATION_TRANSCRIPTION_PROMPT?.trim() || undefined;
+  const prompt = readTranscriptionPromptOverride(process.env);
 
   const openai = new OpenAI({ apiKey });
 
