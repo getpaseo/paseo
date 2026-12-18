@@ -178,6 +178,18 @@ describe("the engine codec", () => {
     expect(editable(output).blocks.map((block) => block.canonical)).toEqual(blocks);
   });
 
+  // The parser leaves text after a fence in a list item bare, which the schema refuses.
+  it.each([
+    "- ```\n  code\n  ```\n  after\n",
+    "- item\n  ```\n  code\n  ```\n  after\n",
+    "1. item\n   ```js\n   x\n   ```\n   tail text\n",
+  ])("keeps %j read-only, since the editor cannot hold it", (body) => {
+    expect(checkMarkdownEligibility({ body, codec: markdownCodec })).toEqual({
+      kind: "read-only",
+      reason: "unstable",
+    });
+  });
+
   it.each([
     "# not a heading",
     "- not a list",
