@@ -127,6 +127,30 @@ describe("relay websocket URL versioning", () => {
     expect(url.searchParams.get("connectionId")).toBe("conn_abc123");
   });
 
+  test("uses routeId in ?serverId= when provided and falls back to serverId", () => {
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const withRoute = new URL(
+      buildRelayWebSocketUrl({
+        endpoint: "relay.paseo.sh:443",
+        useTls: true,
+        serverId: "srv_test",
+        routeId,
+        role: "client",
+      }),
+    );
+    expect(withRoute.searchParams.get("serverId")).toBe(routeId);
+
+    const withoutRoute = new URL(
+      buildRelayWebSocketUrl({
+        endpoint: "relay.paseo.sh:443",
+        useTls: true,
+        serverId: "srv_test",
+        role: "client",
+      }),
+    );
+    expect(withoutRoute.searchParams.get("serverId")).toBe("srv_test");
+  });
+
   test("allows explicitly requesting v1 relay URLs", () => {
     const url = new URL(
       buildRelayWebSocketUrl({
@@ -267,5 +291,62 @@ describe("relay connection URI security mode", () => {
     expect(() =>
       parseRelayConnectionUri("relay://relay.example.com:443/srv_test?key=k&security=legacy"),
     ).toThrow("unsupported security mode");
+  });
+
+  test("round-trips v: 3 route= query parameter through relay:// and #connect= URIs", () => {
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const parts = {
+      offer: {
+        v: 3 as const,
+        serverId: "srv_test",
+        daemonPublicKeyB64: "abc+/=",
+        relay: { endpoint: "relay.paseo.sh:443", useTls: true, routeId },
+        minimumSecurityMode: "protected" as const,
+      },
+      password: "two words",
+    };
+
+    const uri = serializeRelayConnectionUri(parts);
+    const parsedUrl = new URL(uri);
+    expect(parsedUrl.pathname).toBe("/srv_test");
+    expect(parsedUrl.searchParams.get("route")).toBe(routeId);
+    expect(parseRelayConnectionUri(uri)).toEqual(parts);
+    expect(
+      parseRelayConnectionUri(`https://app.paseo.sh/#connect=${encodeURIComponent(uri)}`),
+    ).toEqual(parts);
+  });
+
+  test("applies port-443 TLS default when serializing v3 offers that omit useTls while preserving explicit false", () => {
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const omittedTlsUri = serializeRelayConnectionUri({
+      offer: {
+        v: 3,
+        serverId: "srv_test",
+        daemonPublicKeyB64: "abc",
+        relay: { endpoint: "relay.paseo.sh:443", routeId },
+      },
+    });
+    expect(new URL(omittedTlsUri).searchParams.get("ssl")).toBe("true");
+    expect(parseRelayConnectionUri(omittedTlsUri).offer.relay.useTls).toBe(true);
+
+    const explicitFalseUri = serializeRelayConnectionUri({
+      offer: {
+        v: 3,
+        serverId: "srv_test",
+        daemonPublicKeyB64: "abc",
+        relay: { endpoint: "relay.paseo.sh:443", useTls: false, routeId },
+      },
+    });
+    expect(new URL(explicitFalseUri).searchParams.has("ssl")).toBe(false);
+    expect(parseRelayConnectionUri(explicitFalseUri).offer.relay.useTls).toBe(false);
+  });
+
+  test.each([
+    "relay://relay.example.com:443/srv_test?key=k&route=",
+    "relay://relay.example.com:443/srv_test?key=k&route=srv_other",
+    "relay://relay.example.com:443/srv_test?key=k&route=rt-bad",
+    "relay://relay.example.com:443/srv_test?key=k&route=rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq&route=rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq",
+  ])("rejects invalid route parameter in %s", (badUri) => {
+    expect(() => parseRelayConnectionUri(badUri)).toThrow();
   });
 });

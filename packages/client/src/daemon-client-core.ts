@@ -24,6 +24,7 @@ import type {
   McpServerConfigureAuthPatch,
   McpServerCredential,
   McpServerStatus,
+  ProjectRemoveBlockedWorkspace,
 } from "@getpaseo/protocol/messages";
 import type { DaemonClientsSnapshot, HelloClientInfo } from "@getpaseo/protocol/daemon-clients";
 import type { PluginListingDetail, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
@@ -195,6 +196,7 @@ import type {
   MutableDaemonConfig,
   MutableDaemonConfigPatch,
 } from "@getpaseo/protocol/messages";
+import { isReservedRelayRouteId } from "@getpaseo/protocol/connection-offer-wire";
 import { isRelayClientWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
 import {
   asUint8Array,
@@ -1046,6 +1048,10 @@ export type ProviderSubagentListPayload = Extract<
   SessionOutboundMessage,
   { type: "agent.provider_subagents.list.response" }
 >["payload"];
+export type ProviderSubagentsArchivePayload = Extract<
+  SessionOutboundMessage,
+  { type: "agent.provider_subagents.archive.response" }
+>["payload"];
 export type ProviderSubagentTimelinePayload = Extract<
   SessionOutboundMessage,
   { type: "agent.provider_subagents.timeline.get.response" }
@@ -1409,6 +1415,32 @@ export class DaemonRpcError extends Error {
   }
 }
 
+export interface RemoveProjectOptions {
+  force?: boolean;
+  requestId?: string;
+}
+
+export class ProjectRemoveBlockedError extends Error {
+  readonly projectId: string;
+  readonly blocked: ProjectRemoveBlockedWorkspace[];
+  readonly removedWorkspaceIds: string[];
+
+  constructor(
+    message: string,
+    input: {
+      projectId: string;
+      blocked: ProjectRemoveBlockedWorkspace[];
+      removedWorkspaceIds: string[];
+    },
+  ) {
+    super(message);
+    this.name = "ProjectRemoveBlockedError";
+    this.projectId = input.projectId;
+    this.blocked = input.blocked;
+    this.removedWorkspaceIds = input.removedWorkspaceIds;
+  }
+}
+
 class DaemonProtocolError extends Error {
   readonly requestId: string;
   readonly responseType?: string;
@@ -1607,6 +1639,18 @@ function hashForLog(value: string): string {
     hash = (hash * 31 + value.charCodeAt(index)) | 0;
   }
   return `h_${Math.abs(hash).toString(16)}`;
+}
+
+function resolveLogServerId(url: string): string | null {
+  let parsedUrl: URL | null = null;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    return null;
+  }
+  const rawServerId = normalizeClientId(parsedUrl.searchParams.get("serverId"));
+  const serverId = rawServerId && isReservedRelayRouteId(rawServerId) ? null : rawServerId;
+  return serverId ?? (parsedUrl.host || null);
 }
 
 function toReasonCode(reason: string | null | undefined): string | null {
@@ -1868,14 +1912,7 @@ export class DaemonClientCore {
     this.logger = config.logger ?? consoleLogger;
     this.relaySecurityFloorValue = config.e2ee?.minimumMode;
     this.logConnectionPath = isRelayClientWebSocketUrl(this.config.url) ? "relay" : "direct";
-    let parsedUrlForLog: URL | null = null;
-    try {
-      parsedUrlForLog = new URL(this.config.url);
-    } catch {
-      parsedUrlForLog = null;
-    }
-    const parsedServerIdForLog = normalizeClientId(parsedUrlForLog?.searchParams.get("serverId"));
-    this.logServerId = parsedServerIdForLog ?? parsedUrlForLog?.host ?? null;
+    this.logServerId = resolveLogServerId(this.config.url);
     const resolvedClientId = normalizeClientId(this.config.clientId);
     if (!resolvedClientId) {
       throw new Error("Daemon client requires a non-empty clientId");
@@ -2178,6 +2215,19 @@ export class DaemonClientCore {
     this.disposeTransport(1000, "Client closed");
     this.providerSnapshotUpdates.clear();
     this.clearWaiters(new Error("Daemon client closed"));
+    this.lastServerInfoMessage = null;
+    if (this.runtimeMetricsInterval) {
+      clearInterval(this.runtimeMetricsInterval);
+      this.runtimeMetricsInterval = null;
+      this.runtimeMetrics?.flush({ final: true });
+      this.runtimeMetrics = null;
+    }
+    // Transition out of "connected" synchronously when the transport is dropped, before
+    // async teardown yields, so listeners/heartbeats never observe status="connected" with a null transport.
+    this.updateConnectionState(
+      { status: "disposed" },
+      { event: "DISPOSE", reason: "Client closed", reasonCode: "disposed" },
+    );
     await this.diffStreams.close();
     this.syncStores.clear();
     await this.owned.close();
@@ -2186,17 +2236,6 @@ export class DaemonClientCore {
     this.rejectPingProbe(new Error("Daemon client closed"));
     this.rejectPongWaiters(new Error("Daemon client closed"));
     this.terminalStreams.clearSlots();
-    this.lastServerInfoMessage = null;
-    if (this.runtimeMetricsInterval) {
-      clearInterval(this.runtimeMetricsInterval);
-      this.runtimeMetricsInterval = null;
-      this.runtimeMetrics?.flush({ final: true });
-      this.runtimeMetrics = null;
-    }
-    this.updateConnectionState(
-      { status: "disposed" },
-      { event: "DISPOSE", reason: "Client closed", reasonCode: "disposed" },
-    );
   }
 
   ensureConnected(options?: { verify?: boolean }): void {
@@ -3816,6 +3855,24 @@ export class DaemonClientCore {
     });
   }
 
+  async inspectWorkspaceArchive(
+    workspaceIds: readonly string[],
+    requestId?: string,
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "workspace.archive.inspect.response" }>["payload"]
+  > {
+    if (this.lastServerInfoMessage?.features?.workspaceArchiveWarnings !== true) {
+      throw new Error("Update the host to inspect workspace archive warnings");
+    }
+    return this.sendNamespacedCorrelatedSessionRequest<"workspace.archive.inspect.response">({
+      requestId,
+      message: {
+        type: "workspace.archive.inspect.request",
+        workspaceIds: [...workspaceIds],
+      },
+    });
+  }
+
   async archiveWorkspace(
     workspaceId: string,
     requestId?: string,
@@ -4164,6 +4221,27 @@ export class DaemonClientCore {
     return { archivedAt: result.archivedAt };
   }
 
+  async unarchiveAgent(
+    agentId: string,
+    options: { requestId?: string; timeout?: number } = {},
+  ): Promise<void> {
+    // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
+    if (this.lastServerInfoMessage?.features?.unarchiveAgent !== true) {
+      throw new Error("Update the host to unarchive an agent without reloading.");
+    }
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.unarchive.response">({
+      requestId: options.requestId,
+      timeout: options.timeout,
+      message: {
+        type: "agent.unarchive.request",
+        agentId,
+      },
+    });
+    if (payload.error) {
+      throw new Error(payload.error);
+    }
+  }
+
   async detachAgent(agentId: string): Promise<void> {
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.detach.response">({
       message: {
@@ -4243,16 +4321,31 @@ export class DaemonClientCore {
 
   async removeProject(
     projectId: string,
-    requestId?: string,
+    optionsOrRequestId?: string | RemoveProjectOptions,
   ): Promise<{ removedWorkspaceIds: string[] }> {
+    const options: RemoveProjectOptions =
+      typeof optionsOrRequestId === "string"
+        ? { requestId: optionsOrRequestId }
+        : (optionsOrRequestId ?? {});
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"project.remove.response">({
-      requestId,
+      requestId: options.requestId,
       message: {
         type: "project.remove.request",
         projectId,
+        ...(options.force === true ? { force: true } : {}),
       },
+      // Project removal archives each active workspace and may run teardown/manager disposal,
+      // each bounded on the daemon; wait for the terminal response or transport disconnect.
+      timeout: 0,
     });
     if (!payload.accepted) {
+      if (payload.blocked && payload.blocked.length > 0) {
+        throw new ProjectRemoveBlockedError(payload.error ?? "Project removal blocked", {
+          projectId: payload.projectId,
+          blocked: payload.blocked,
+          removedWorkspaceIds: payload.removedWorkspaceIds,
+        });
+      }
       throw new Error(payload.error ?? "removeProject rejected");
     }
     return { removedWorkspaceIds: payload.removedWorkspaceIds };
@@ -4624,13 +4717,16 @@ export class DaemonClientCore {
 
   async listProviderSubagents(
     parentAgentId: string,
-    options: { requestId?: string; timeout?: number } = {},
+    options: { includeArchived?: boolean; requestId?: string; timeout?: number } = {},
   ): Promise<ProviderSubagentListPayload> {
     const requestId = this.createRequestId(options.requestId);
     const message = this.codec.parseInbound({
       type: "agent.provider_subagents.list.request",
       parentAgentId,
       requestId,
+      ...(options.includeArchived !== undefined
+        ? { includeArchived: options.includeArchived }
+        : {}),
     });
     const payload = await this.sendRequest({
       requestId,
@@ -4643,6 +4739,40 @@ export class DaemonClientCore {
           ? response.payload
           : null,
     });
+    if (payload.error) {
+      throw new Error(payload.error);
+    }
+    return payload;
+  }
+
+  async archiveProviderSubagents(
+    parentAgentId: string,
+    options: {
+      subagentIds?: string[];
+      parentSubagentId?: string | null;
+      requestId?: string;
+      timeout?: number;
+    } = {},
+  ): Promise<ProviderSubagentsArchivePayload> {
+    // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
+    if (this.lastServerInfoMessage?.features?.providerSubagentArchive !== true) {
+      throw new Error("Update the host to archive provider subagents.");
+    }
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.provider_subagents.archive.response">(
+        {
+          requestId: options.requestId,
+          timeout: options.timeout,
+          message: {
+            type: "agent.provider_subagents.archive.request",
+            parentAgentId,
+            ...(options.subagentIds !== undefined ? { subagentIds: options.subagentIds } : {}),
+            ...(options.parentSubagentId !== undefined
+              ? { parentSubagentId: options.parentSubagentId }
+              : {}),
+          },
+        },
+      );
     if (payload.error) {
       throw new Error(payload.error);
     }
@@ -8344,18 +8474,24 @@ export class DaemonClientCore {
   async closeItems(
     input: { agentIds?: string[]; terminalIds?: string[] },
     requestId?: string,
+    options?: { timeout?: number },
   ): Promise<CloseItemsPayload> {
+    const agentIds = input.agentIds ?? [];
+    const terminalIds = input.terminalIds ?? [];
     const resolvedRequestId = this.createRequestId(requestId);
     const message = this.codec.parseInbound({
       type: "close_items_request",
-      agentIds: input.agentIds ?? [],
-      terminalIds: input.terminalIds ?? [],
+      agentIds,
+      terminalIds,
       requestId: resolvedRequestId,
     });
+    const count = agentIds.length + terminalIds.length;
+    const timeout = options?.timeout ?? Math.min(300_000, Math.max(60_000, 15_000 + count * 5_000));
     return this.sendCorrelatedRequest({
       requestId: resolvedRequestId,
       message,
       responseType: "close_items_response",
+      timeout,
       options: { skipQueue: true },
     });
   }

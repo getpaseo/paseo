@@ -1,6 +1,7 @@
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import {
   buildHostWorkspaceRoute,
+  decodeHostRouteSegment,
   decodeWorkspaceIdFromPathSegment,
   parseHostWorkspaceRouteFromPathname,
 } from "@/utils/host-routes";
@@ -60,7 +61,8 @@ function parseWorkspaceSelectionFromRouteParams(params: {
   serverId?: string | string[];
   workspaceId?: string | string[];
 }): ActiveWorkspaceSelection | null {
-  const serverId = getParamValue(params.serverId);
+  const serverValue = getParamValue(params.serverId);
+  const serverId = serverValue ? decodeHostRouteSegment(serverValue).trim() : "";
   const workspaceValue = getParamValue(params.workspaceId);
   const workspaceId = workspaceValue ? decodeWorkspaceIdFromPathSegment(workspaceValue) : null;
   if (!serverId || !workspaceId) {

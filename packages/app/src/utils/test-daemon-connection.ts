@@ -55,6 +55,31 @@ const defaultDaemonConnectionDependencies: DaemonConnectionDependencies<DaemonCl
   createClient: (config) => new DaemonClient(config),
 };
 
+function buildRelayClientConfig(input: {
+  connection: Extract<HostConnection, { type: "relay" }>;
+  serverId: string | undefined;
+  base: Omit<DaemonClientConfig, "url">;
+}): DaemonClientConfig {
+  if (!input.serverId) {
+    throw new Error("serverId is required to probe a relay connection");
+  }
+  const { connection, serverId, base } = input;
+  return {
+    ...base,
+    url: buildRelayWebSocketUrl({
+      endpoint: connection.relayEndpoint,
+      useTls: connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
+      serverId,
+      ...(connection.routeId ? { routeId: connection.routeId } : {}),
+    }),
+    e2ee: {
+      enabled: true,
+      daemonPublicKeyB64: connection.daemonPublicKeyB64,
+      ...(connection.minimumSecurityMode ? { minimumMode: connection.minimumSecurityMode } : {}),
+    },
+  };
+}
+
 function buildRemoteSshClientConfig(input: {
   connection: Extract<HostConnection, { type: "remoteSsh" }>;
   base: Omit<DaemonClientConfig, "url">;
@@ -219,23 +244,7 @@ export async function buildClientConfig(
     };
   }
 
-  if (!serverId) {
-    throw new Error("serverId is required to probe a relay connection");
-  }
-
-  return {
-    ...base,
-    url: buildRelayWebSocketUrl({
-      endpoint: connection.relayEndpoint,
-      useTls: connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
-      serverId,
-    }),
-    e2ee: {
-      enabled: true,
-      daemonPublicKeyB64: connection.daemonPublicKeyB64,
-      ...(connection.minimumSecurityMode ? { minimumMode: connection.minimumSecurityMode } : {}),
-    },
-  };
+  return buildRelayClientConfig({ connection, serverId, base });
 }
 
 export function connectAndProbe(

@@ -23,6 +23,7 @@ import { pluginRequirements } from "./plugin-fixture";
 
 const PLUGIN_ID = "button-showcase";
 const WIDE = { width: 1440, height: 900 };
+const STATUS_LABEL = "186 t/s · TTFT 17s";
 const COMPACT = { width: 390, height: 844 };
 
 function clientSource(workspaceId: string, agentId: string): string {
@@ -96,7 +97,7 @@ export default function contribute(client) {
   header("locked", { title: "Production locked", icon: "Lock", disabled: true, behavior: { kind: "action", onPress() {} } });
   const review = pill("review", { title: "Run review", icon: "Scan", label: "Review", behavior: { kind: "action", async onPress() { await new Promise((resolve) => { finishReview = resolve; }); review.update({ label: "Reviewed" }); } } });
   const pillMenu = pill("checks", { title: "Composer checks", icon: "ListChecks", label: "Checks", behavior: menu });
-  const usage = pill("usage", { title: "Composer status", icon: StatusIcon, label: "Status", behavior: { kind: "popover", Content: Details } });
+  const usage = pill("usage", { title: "Composer status", icon: StatusIcon, label: ${JSON.stringify(STATUS_LABEL)}, behavior: { kind: "popover", Content: Details } });
   const command = (id, title, onSelect) => client.addCommandCenterItem({ id, title, icon: "Settings", context: "workspace", onSelect });
   command("finish", "Finish deployment", () => finish());
   command("finish-review", "Finish review", () => finishReview());
@@ -165,6 +166,18 @@ async function installShowcase(workspaceId: string, agentId: string) {
 
 async function press(page: Page, title: string) {
   await page.getByRole("button", { name: title, exact: true }).click();
+}
+
+async function openHeaderPopoverFromTooltip(page: Page) {
+  const title = "Header status";
+  const button = page.getByRole("button", { name: title, exact: true });
+  const tooltip = page.getByRole("tooltip").filter({ hasText: title });
+  await button.hover();
+  await expect(tooltip).toBeVisible();
+  await button.click();
+  await expect(page.getByText("Deployment status", { exact: true })).toBeVisible();
+  expect(await tooltip.isVisible()).toBe(false);
+  await expectDetails(page);
 }
 
 async function openHeaderOverflow(page: Page) {
@@ -356,6 +369,7 @@ export async function withButtonShowcase(
     openCompactSheets(): Promise<void>;
     useCompactWorkspaceMenu(): Promise<void>;
     hideAndUnloadOpenButtons(): Promise<void>;
+    readComposerStatus(): Promise<void>;
     verifyObservationLifetime(): Promise<void>;
   }) => Promise<void>,
 ) {
@@ -390,6 +404,18 @@ export async function withButtonShowcase(
     await expect(page.getByRole("button", { name: "Run review", exact: true })).toBeVisible();
 
     await run({
+      readComposerStatus: () =>
+        test.step("read the full status label in a wide composer", async () => {
+          const label = page
+            .getByRole("button", { name: "Composer status", exact: true })
+            .getByText(STATUS_LABEL, { exact: true });
+          await expect(label).toBeVisible();
+          await expect
+            .poll(() => label.evaluate((element) => element.scrollWidth - element.clientWidth), {
+              message: "The complete status label should be readable",
+            })
+            .toBe(0);
+        }),
       verifyObservationLifetime: () =>
         test.step("closing and crashing content release its owner while sibling buttons and app remain live", async () => {
           const mountsBefore = await contentMounts(page);
@@ -475,8 +501,7 @@ export async function withButtonShowcase(
           await choose(page, "Open deployment logs");
           await expectDetails(page);
           await press(page, "Close deployment details");
-          await press(page, "Header status");
-          await expectDetails(page);
+          await openHeaderPopoverFromTooltip(page);
           await expectSurfaceVisible(
             page,
             page.getByRole("button", { name: "Close deployment details", exact: true }),

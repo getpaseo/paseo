@@ -204,3 +204,36 @@ export async function toggleDiagramSourceAndVerifyControls(page: Page): Promise<
   await viewport.getByRole("button", { name: "Reset view" }).click();
   await expect(viewport.getByRole("button", { name: "Reset view" })).toBeDisabled();
 }
+
+export async function expectReadableGanttDates(page: Page): Promise<void> {
+  const viewport = page.getByTestId("mermaid-viewport").last();
+  const svg = diagramSvg(page, "mermaid-viewport");
+  await expect(async () => {
+    const columnWidth = await viewport.evaluate((node) => node.getBoundingClientRect().width);
+    const chart = await svg.evaluate((node) => {
+      const dates = Array.from(node.querySelectorAll(".tick text"))
+        .filter(
+          (tick) =>
+            tick.textContent?.trim() &&
+            tick.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+        )
+        .map((tick) => tick.getBoundingClientRect())
+        .filter((rect) => rect.width > 0 && rect.height > 0)
+        .map(({ left, right }) => ({ left, right }));
+      return {
+        dates,
+        width: node.getBoundingClientRect().width,
+        layoutWidth: (node as SVGSVGElement).viewBox.baseVal.width,
+      };
+    });
+    expect(columnWidth).toBeGreaterThan(240);
+    expect(chart.layoutWidth).toBeGreaterThan(columnWidth * 0.9);
+    expect(chart.width).toBeGreaterThan(columnWidth * 0.9);
+    expect(chart.dates.length, "visible dates").toBeGreaterThanOrEqual(3);
+    for (let i = 1; i < chart.dates.length; i++) {
+      expect(chart.dates[i].left, "adjacent dates do not overlap").toBeGreaterThanOrEqual(
+        chart.dates[i - 1].right,
+      );
+    }
+  }).toPass({ timeout: 15000 });
+}

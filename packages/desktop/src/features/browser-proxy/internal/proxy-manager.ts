@@ -5,12 +5,10 @@ import type {
   WorkspacePortForwardEndpoint,
 } from "@getpaseo/protocol/workspace-port-forward";
 import net, { type AddressInfo, type Server, type Socket } from "node:net";
-import {
+import type {
   TunnelMuxClient,
-  startLocalForward,
-  type LocalForward,
-  createOsSocketOwnerVerifier,
-  type SocketOwnerVerifier,
+  LocalForward,
+  SocketOwnerVerifier,
 } from "@getpaseo/client/internal/node-network-tunnel";
 import {
   DEFAULT_BROWSER_PROFILE_SLUG,
@@ -26,7 +24,7 @@ import {
 } from "./socks5.js";
 import type { HostTransportSpec } from "@getpaseo/protocol/host-target";
 import { targetsEqual } from "./target.js";
-import { openTunnelWireConnection, type TunnelWireConnection } from "./tunnel-transport.js";
+import type { TunnelWireConnection } from "./tunnel-transport.js";
 
 export type BrowserProxyStatus = "idle" | "connecting" | "ready" | "reconnecting" | "error";
 
@@ -130,10 +128,21 @@ function isExpectedResolvedProxy(resolved: string, socksPort: number): boolean {
 }
 
 export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): BrowserProxyManager {
-  const verifySocketOwner = deps.verifySocketOwner ?? createOsSocketOwnerVerifier();
+  let socketOwnerVerifier: Promise<SocketOwnerVerifier> | undefined;
+  function getSocketOwnerVerifier(): Promise<SocketOwnerVerifier> {
+    socketOwnerVerifier ??= deps.verifySocketOwner
+      ? Promise.resolve(deps.verifySocketOwner)
+      : import("@getpaseo/client/internal/node-network-tunnel").then(
+          ({ createOsSocketOwnerVerifier }) => createOsSocketOwnerVerifier(),
+        );
+    return socketOwnerVerifier;
+  }
   const openTunnelWire =
     deps.openTunnelWire ??
-    ((input) => openTunnelWireConnection({ target: input.target, ticket: input.ticket }));
+    (async (input) => {
+      const { openTunnelWireConnection } = await import("./tunnel-transport.js");
+      return openTunnelWireConnection({ target: input.target, ticket: input.ticket });
+    });
 
   const entriesByServerId = new Map<string, HostProxyEntry>();
   const allowedPartitions = new Set<string>();
@@ -197,13 +206,14 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     if (forwards.size >= 32) throw new Error("Too many local forwards. Stop one to continue.");
     const host = getOrCreateEntry(serverId, request.target);
     // Starting the forward is an explicit opt-in, independent of any tab's routing preference.
-    const listener = ensureTunnelConnected(host).then((mux) =>
-      startLocalForward({
+    const listener = ensureTunnelConnected(host).then(async (mux) => {
+      const { startLocalForward } = await import("@getpaseo/client/internal/node-network-tunnel");
+      return startLocalForward({
         remotePort: port,
-        verifyOwner: verifySocketOwner,
+        verifyOwner: await getSocketOwnerVerifier(),
         mux,
-      }),
-    );
+      });
+    });
     const entry = { owner, serverId, workspaceId, terminalId, port, listener };
     forwards.set(key, entry);
     try {
@@ -401,7 +411,10 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     setEntryStatus(entry, nextStatus, null);
 
     const connectTask = (async () => {
-      const ticket = await deps.requestTicket(entry.serverId);
+      const [{ TunnelMuxClient }, ticket] = await Promise.all([
+        import("@getpaseo/client/internal/node-network-tunnel"),
+        deps.requestTicket(entry.serverId),
+      ]);
       if (entry.disposed) {
         throw new Error("Host browser proxy was disposed");
       }
@@ -470,6 +483,8 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
 
     let ownerAllowed = false;
     try {
+      const verifySocketOwner = await getSocketOwnerVerifier();
+      if (socket.destroyed || entry.disposed) return;
       ownerAllowed = await verifySocketOwner({
         clientPort,
         serverPort: entry.socksPort,
@@ -691,7 +706,8 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
   async function disposeAll(): Promise<void> {
     const entries = [...entriesByServerId.values()];
     await Promise.all(entries.map((entry) => disposeEntry(entry)));
-    verifySocketOwner.dispose?.();
+    const verifier = await socketOwnerVerifier?.catch(() => undefined);
+    (verifier ?? deps.verifySocketOwner)?.dispose?.();
   }
 
   return {

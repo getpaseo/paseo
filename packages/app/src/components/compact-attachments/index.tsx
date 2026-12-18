@@ -251,13 +251,6 @@ const styles = StyleSheet.create(() => {
     line: { ...line, alignSelf: "stretch" },
     lineHugs: { ...line, alignSelf: "flex-start" },
     clipped: { overflow: "hidden" },
-    summarySlot: {
-      position: "absolute",
-      top: 0,
-      bottom: 0,
-      left: 0,
-      right: 0,
-      flexDirection: "row",
-    },
+    summarySlot: { flexShrink: 1, minWidth: 0, flexDirection: "row" },
   };
 });

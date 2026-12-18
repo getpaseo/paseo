@@ -1,4 +1,3 @@
-import { workspacePortForwardRequestSchema } from "@getpaseo/protocol/workspace-port-forward";
 import { randomUUID } from "node:crypto";
 import { BrowserWindow, ipcMain, session as electronSession, type WebContents } from "electron";
 import log from "electron-log/main";
@@ -9,7 +8,6 @@ import {
   type BrowserProxyStatusSnapshot,
 } from "./internal/proxy-manager.js";
 import { isWorkspaceForwardTarget, parseBrowserProxyTarget } from "./internal/target.js";
-import { openTunnelWireConnection } from "./internal/tunnel-transport.js";
 
 export {
   createBrowserProxyManager,
@@ -43,7 +41,8 @@ export function createElectronBrowserProxyController(): {
   dispose: () => Promise<void>;
 } {
   const pendingTicketRequests = new Map<string, PendingTicketRequest>();
-  const forwardOwners = new Set<number>();
+  const forwardOwners = new Map<number, { revision: number }>();
+  let disposed = false;
 
   const requestTicketFromRenderer = (serverId: string): Promise<string> => {
     const windows = BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed());
@@ -94,7 +93,6 @@ export function createElectronBrowserProxyController(): {
 
   const manager = createBrowserProxyManager({
     requestTicket: requestTicketFromRenderer,
-    openTunnelWire: (input) => openTunnelWireConnection(input),
     getSessionForPartition: (partition) => electronSession.fromPartition(partition),
     onStatusChange: broadcastStatus,
     log: {
@@ -113,21 +111,31 @@ export function createElectronBrowserProxyController(): {
       ) {
         throw new Error("Only the Paseo window can manage workspace forwards");
       }
-      const request = workspacePortForwardRequestSchema.parse(raw);
       const owner = event.sender.id;
-      if (!forwardOwners.has(owner)) {
-        forwardOwners.add(owner);
-        event.sender.on("did-start-navigation", (_event, _url, isSameDocument, isMainFrame) => {
-          if (isMainFrame && !isSameDocument) void manager.closeWorkspaceForwardsForOwner(owner);
-        });
-        event.sender.on("render-process-gone", () => {
+      let lifetime = forwardOwners.get(owner);
+      if (!lifetime) {
+        const state = { revision: 0 };
+        forwardOwners.set(owner, state);
+        lifetime = state;
+        const closeForwards = () => {
+          state.revision += 1;
           void manager.closeWorkspaceForwardsForOwner(owner);
+        };
+        event.sender.on("did-start-navigation", (_event, _url, isSameDocument, isMainFrame) => {
+          if (isMainFrame && !isSameDocument) closeForwards();
         });
+        event.sender.on("render-process-gone", closeForwards);
         event.sender.once("destroyed", () => {
           forwardOwners.delete(owner);
-          void manager.closeWorkspaceForwardsForOwner(owner);
+          closeForwards();
         });
       }
+      const revision = lifetime.revision;
+      const { workspacePortForwardRequestSchema } =
+        await import("@getpaseo/protocol/workspace-port-forward");
+      if (disposed) throw new Error("Browser proxy shutting down");
+      if (lifetime.revision !== revision) throw new Error("The Paseo window navigated or closed");
+      const request = workspacePortForwardRequestSchema.parse(raw);
       if (request.action !== "start") return await manager.workspacePortForward(owner, request);
       const target = parseBrowserProxyTarget(request.target);
       if (!target || !isWorkspaceForwardTarget(request.serverId, target)) {
@@ -207,6 +215,7 @@ export function createElectronBrowserProxyController(): {
   };
 
   const dispose = async (): Promise<void> => {
+    disposed = true;
     for (const [requestId, pending] of pendingTicketRequests) {
       clearTimeout(pending.timer);
       pendingTicketRequests.delete(requestId);

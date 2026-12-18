@@ -5,6 +5,17 @@ a community starting point: the real workspace UI runs, but terminal/diff
 renderers and several native services still need porting. The normal desktop
 build remains Electron. The native app connects to a separately running daemon.
 
+## Nightly experimental downloads
+
+Experimental GPUI tester builds (`Paseo-GPUI-NATIVE-EXPERIMENTAL-*`) are published inside each
+[Paseo Nightly prerelease](https://github.com/getpaseo/paseo/releases); see the
+[Nightly release notes](../../../docs/release.md#nightly) for build details and asset names.
+
+Both macOS (15+, Apple silicon) and Linux (x64, graphical desktop with Vulkan) builds require a
+separately running Paseo daemon. Use Direct connection or paste a pairing link (QR scanning is
+unavailable), and download updates manually. Electron remains the default desktop download and
+auto-update channel.
+
 ## Run it
 
 Start from the repository's [development setup](../../../docs/development.md).

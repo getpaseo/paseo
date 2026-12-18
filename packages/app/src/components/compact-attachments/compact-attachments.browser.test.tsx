@@ -248,6 +248,52 @@ it("keeps individual chips while their widths and gap fit the row, down to exact
   await expect.poll(isCollapsed).toBe(false);
 });
 
+const SUMMARY_ROOM = 800;
+
+it("hugs its content in a draft instead of filling the row, with the chips collapsed", async () => {
+  mount(inRow(SUMMARY_ROOM, <CompactAttachments entries={sixFiles(noop)} />));
+  await collapsed();
+
+  const summary = find("attachment-summary").getBoundingClientRect();
+  expect(summary.width).toBeGreaterThan(0);
+  expect(summary.width).toBeLessThan(SUMMARY_ROOM / 2);
+});
+
+it("hugs its content in a sent message instead of filling the room it was given", async () => {
+  mount(
+    inRow(
+      SUMMARY_ROOM,
+      <CompactAttachments entries={sixFiles(null)} availableWidth={SUMMARY_ROOM} />,
+    ),
+  );
+  await collapsed();
+
+  const summary = find("attachment-summary").getBoundingClientRect();
+  expect(summary.width).toBeGreaterThan(0);
+  expect(summary.width).toBeLessThan(SUMMARY_ROOM / 2);
+});
+
+it("sizes a sent message's line to the summary, so its bubble hugs the summary too", async () => {
+  mount(
+    inRow(
+      SUMMARY_ROOM,
+      <CompactAttachments entries={sixFiles(null)} availableWidth={SUMMARY_ROOM} />,
+    ),
+  );
+  await collapsed();
+
+  const summary = find("attachment-summary").getBoundingClientRect();
+  const line = find("attachment-line").getBoundingClientRect();
+  expect(line.width).toBeLessThanOrEqual(summary.width + 1);
+});
+
+it("stays within a row too narrow for its content", async () => {
+  mount(inRow(NARROW, <CompactAttachments entries={sixFiles(noop)} />));
+  await collapsed();
+
+  expect(find("attachment-summary").getBoundingClientRect().width).toBeLessThanOrEqual(NARROW);
+});
+
 it("keeps the row one chip tall whichever way several attachments are shown", async () => {
   mount(inRow(800, <CompactAttachments entries={pair} />));
   await expect.poll(() => find("attachment-line").getBoundingClientRect().height).toBe(28);
