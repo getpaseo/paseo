@@ -1435,21 +1435,20 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     // A failed lookup or mutable default must be checked again before batching.
     const entry: CachedCwdResolution = {
       promise: resolveRepoSlugInternal(cwd)
+        .catch(() => ({ slug: null, authoritative: false }))
         .then(({ slug, authoritative }) => {
           if (repoSlugByCwd.get(cwd) === entry) {
+            // Individual reads share the batch response cache. Drop the old
+            // repository's status before a change of default can reuse it.
+            if (cachedSlug?.resolved && cachedSlug.resolved.value !== slug) {
+              clearCwdResponseCaches(cwd);
+            }
             entry.resolved = { value: slug };
             if (!authoritative) {
               entry.expiresAt = deps.now() + REPO_HOST_NULL_TTL_MS;
             }
           }
           return slug;
-        })
-        .catch(() => {
-          if (repoSlugByCwd.get(cwd) === entry) {
-            entry.resolved = { value: null };
-            entry.expiresAt = deps.now() + REPO_HOST_NULL_TTL_MS;
-          }
-          return null;
         }),
       expiresAt: null,
     };
@@ -1471,18 +1470,6 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     }
     const remoteUrl = await readOriginRemoteUrl({ cwd, force: true });
     return remoteUrl ? parseOriginRepositoryFromRemoteUrl(remoteUrl) : null;
-  }
-
-  function peekRepoSlug(cwd: string): { settled: boolean; value: string | null } {
-    const entry = repoSlugByCwd.get(cwd);
-    if (!entry || (entry.expiresAt !== null && entry.expiresAt <= deps.now())) {
-      void resolveRepoSlugCached(cwd);
-      // Individual reads remain safe during refresh. Never batch with an expired slug.
-      return { settled: entry?.resolved?.value === null, value: null };
-    }
-    return entry.resolved
-      ? { settled: true, value: entry.resolved.value }
-      : { settled: false, value: null };
   }
 
   async function run(
@@ -1922,35 +1909,17 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     const { due, exactGroups } = dequeueDuePollTargets(now);
     armGitHubPollTimer();
 
-    const legacyTargets: GitHubPollTarget[] = [];
-    const batchGroups = new Map<string, GitHubBatchPollEntry[]>();
+    const batchGroups = new Map<string, GitHubPollTarget[]>();
     for (const target of due) {
-      if (target.retainCount <= 0) {
-        continue;
-      }
+      if (target.retainCount <= 0) continue;
       const host = peekRepoHost(target.cwd);
-      const slug = peekRepoSlug(target.cwd);
-      if (!host.settled || !slug.settled) {
+      if (!host.settled || !repoSlugByCwd.get(target.cwd)?.resolved) {
         deferUnsettledPollTarget(target);
-        continue;
-      }
-      const [owner, name, extra] = slug.value?.split("/") ?? [];
-      // A cwd with no origin slug polls through the legacy per-target path;
-      // batch grouping needs a complete owner/name identity.
-      if (!owner || !name || extra !== undefined) {
-        legacyTargets.push(target);
         continue;
       }
       const key = host.value ?? "github.com";
       const group = batchGroups.get(key) ?? [];
-      group.push({
-        target,
-        host: key,
-        originOwner: owner,
-        originName: name,
-        owner,
-        name,
-      });
+      group.push(target);
       batchGroups.set(key, group);
     }
 
@@ -1958,9 +1927,8 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     for (const host of hosts) {
       activePollWaveHosts.add(host);
     }
-    await Promise.all([
-      ...legacyTargets.map((target) => runGitHubPoll(target)),
-      ...[...hosts].map((host) =>
+    await Promise.all(
+      [...hosts].map((host) =>
         runGitHubPollWave(
           host,
           batchGroups.get(host) ?? [],
@@ -1971,15 +1939,29 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
           armGitHubPollTimer();
         }),
       ),
-    ]);
+    );
   }
 
   async function runGitHubPollWave(
     host: string,
-    entries: GitHubBatchPollEntry[],
+    targets: GitHubPollTarget[],
     urls: string[],
     startedAt: number,
   ): Promise<void> {
+    // Refresh expired defaults together within this host's wave, without
+    // shifting individual workspaces to another polling tick.
+    const slugs = await Promise.all(targets.map((target) => resolveRepoSlugCached(target.cwd)));
+    const legacyTargets: GitHubPollTarget[] = [];
+    const entries: GitHubBatchPollEntry[] = [];
+    for (const [index, target] of targets.entries()) {
+      if (target.retainCount <= 0) continue;
+      const [owner, name, extra] = slugs[index]?.split("/") ?? [];
+      if (!owner || !name || extra !== undefined) {
+        legacyTargets.push(target);
+        continue;
+      }
+      entries.push({ target, host, originOwner: owner, originName: name, owner, name });
+    }
     const read = createCoDueGitHubPollReader(host);
     if (urls.length && host !== "github.com" && !authenticatedWatchHosts.has(host)) {
       const authenticating = urls.map((url) => [url, watchedRequests.get(url)] as const);
@@ -2009,6 +1991,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     );
     const exactSlots = GITHUB_POLL_BATCH_MAX - workspaceSlots;
     await Promise.all([
+      ...legacyTargets.map((target) => runGitHubPoll(target)),
       runGitHubPollGroup(entries, startedAt, read, workspaceSlots),
       runWatchedChangeRequests(host, urls, startedAt, read, exactSlots),
     ]);

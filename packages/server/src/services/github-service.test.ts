@@ -1400,10 +1400,11 @@ describe("ForgeService", () => {
         }),
       ]);
       const service = createGitHubService({
-        runner: async (args, options) =>
-          args[1] === "set-default"
-            ? { stdout: options.cwd === fixture.cwd ? "acme/widgets" : "acme/gadgets", stderr: "" }
-            : runner.runner(args, options),
+        runner: async (args, options) => {
+          if (args[1] !== "set-default") return runner.runner(args, options);
+          const repository = options.cwd === fixture.cwd ? "acme/widgets" : "acme/gadgets";
+          return { stdout: repository, stderr: "" };
+        },
         resolveGhPath: async () => "/usr/bin/gh",
       });
       const statusesA: Array<CurrentPullRequestStatus | null> = [];
@@ -1558,9 +1559,18 @@ describe("ForgeService", () => {
     }
   });
 
-  it.skipIf(isPlatform("win32")).each(["timeout", "origin"])(
-    "rechecks the Enterprise default after %s",
-    async (initial) => {
+  it.skipIf(isPlatform("win32")).each([
+    { initial: "timeout", ticks: [120000], expected: [77, 42], selected: "" },
+    { initial: "origin", ticks: [120000], expected: [42, 77], selected: "other/widgets" },
+    {
+      initial: "pending",
+      ticks: [20000, 40000, 60000],
+      expected: [42, 42, 42, 77],
+      selected: "other/widgets",
+    },
+  ])(
+    "rechecks the Enterprise default after $initial",
+    async ({ initial, ticks, expected, selected }) => {
       vi.useRealTimers();
       const fixture = createFakeGitHubCliFixture({
         remoteUrl: "https://code.acme.internal/acme/widgets.git",
@@ -1581,7 +1591,7 @@ describe("ForgeService", () => {
                 exitCode: null,
                 stderr: "timed out",
               });
-            return { stdout: lookups === 1 ? "" : "other/widgets", stderr: "" };
+            return { stdout: lookups === 1 ? "" : selected, stderr: "" };
           }
           let stdout = "";
           if (args[1] === "view")
@@ -1597,7 +1607,13 @@ describe("ForgeService", () => {
                 t0: batchPollRepositoryJson([batchPollPrNodeJson()]),
               });
             } else if (query.includes("t0:")) {
-              stdout = batchPollStatusJson({ t0: batchPollChecksAliasJson([]) });
+              stdout = batchPollStatusJson({
+                t0: batchPollChecksAliasJson(
+                  initial === "pending"
+                    ? [{ __typename: "StatusContext", context: "ci", state: "PENDING" }]
+                    : [],
+                ),
+              });
             } else {
               stdout = currentPullRequestGithubFactsJson();
             }
@@ -1617,13 +1633,13 @@ describe("ForgeService", () => {
           onStatus: (status) => statuses.push(status),
         });
         await vi.advanceTimersByTimeAsync(0);
-        expect(statuses[0]?.number).toBe(initial === "timeout" ? 77 : 42);
-        now = 120000;
-        await vi.advanceTimersByTimeAsync(120000);
-        now += 5000;
-        await vi.advanceTimersByTimeAsync(5000);
+        for (const tick of ticks) {
+          const elapsed = tick - now;
+          now = tick;
+          await vi.advanceTimersByTimeAsync(elapsed);
+        }
         expect(lookups).toBe(2);
-        expect(statuses[1]?.number).toBe(77);
+        expect(statuses.map((status) => status?.number)).toEqual(expected);
       } finally {
         service.dispose?.();
         fixture.dispose();
@@ -6523,9 +6539,12 @@ describe("exact GitHub pull request observations", () => {
   });
 });
 
-it.each([false, true])(
-  "batches co-due workspace discovery and exact PR reads with one check rollup (schema retry %s)",
-  async (retry) => {
+it.each([
+  { retry: false, calls: 1, queueFields: true },
+  { retry: true, calls: 2, queueFields: false },
+])(
+  "batches co-due workspace discovery and exact PR reads with one check rollup (schema retry $retry)",
+  async ({ retry, calls, queueFields }) => {
     vi.useFakeTimers();
     let now = 0;
     const pageInfo = { hasNextPage: false, endCursor: null };
@@ -6617,8 +6636,8 @@ it.each([false, true])(
       now = 25;
       await vi.advanceTimersByTimeAsync(25);
       expect(errors).toEqual([]);
-      expect(runner.calls).toHaveLength(retry ? 2 : 1);
-      if (retry) expect(runner.calls[1]?.args.at(-1)).not.toContain("isInMergeQueue");
+      expect(runner.calls).toHaveLength(calls);
+      expect(runner.calls.at(-1)?.args.at(-1)?.includes("isInMergeQueue")).toBe(queueFields);
       expect(runner.calls.at(-1)?.args.at(-1)).toMatch(/query PaseoMixedPullRequestPoll/);
       expect(runner.calls.at(-1)?.args.at(-1)).toContain('pullRequests(headRefName: "feature"');
       expect(runner.calls.at(-1)?.args.at(-1)).toContain("pullRequest(number: 41)");
