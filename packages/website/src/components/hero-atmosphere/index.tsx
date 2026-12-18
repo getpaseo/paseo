@@ -5,8 +5,11 @@ import "./hero-atmosphere.css";
 // The artwork and its motion load only in browsers wide enough to show them.
 const UnderstoryScene = lazy(() => sceneOrNothing(() => import("./internal/scene-view")));
 
-/** Below this width the foliage would crowd the hero copy, so the scene is not drawn at all. */
-const WIDE_QUERY = "(min-width: 1101px)";
+/**
+ * Where the scene can stay in the background. Below this width the foliage would crowd the hero
+ * copy, and forced colors redraw its faint ink at full contrast, so there it is not drawn at all.
+ */
+const BACKDROP_QUERY = "(min-width: 1101px) and (forced-colors: none)";
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 
 interface HeroAtmosphereProps {
@@ -23,9 +26,9 @@ interface HeroAtmosphereProps {
  * hydration never sees it.
  */
 export function HeroAtmosphere({ headlineRef, mockupRef }: HeroAtmosphereProps) {
-  const isWide = useMediaQuery(WIDE_QUERY);
+  const canBeBackdrop = useMediaQuery(BACKDROP_QUERY);
   const prefersReducedMotion = useMediaQuery(REDUCED_MOTION_QUERY);
-  if (!isWide) {
+  if (!canBeBackdrop) {
     return null;
   }
   return (
