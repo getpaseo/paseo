@@ -4681,7 +4681,7 @@ const x = 1;
     const result = mergeToBase(feature, { baseRef: "main", mode: "squash" });
     await expect(result).rejects.toThrow(/hook-failure/);
     expect(existsSync(mergeMarker("SQUASH_MSG"))).toBe(true);
-    await expect(result).rejects.toThrow(realpathSync(repoDir));
+    await expect(result).rejects.toThrow(mergeGit(repoDir, "rev-parse", "--show-toplevel"));
     await expect(result).rejects.toThrow(/not uptodate/);
   });
 
