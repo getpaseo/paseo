@@ -5,6 +5,7 @@ class MemoryStore {
   readonly values: Map<string, string>;
   refuseReads = false;
   refuseWrites = false;
+  refuseRemoves = false;
 
   constructor(entries: Record<string, string> = {}) {
     this.values = new Map(Object.entries(entries));
@@ -21,6 +22,7 @@ class MemoryStore {
   }
 
   async removeItem(key: string): Promise<void> {
+    if (this.refuseRemoves) throw new Error("storage unavailable");
     this.values.delete(key);
   }
 }
@@ -105,6 +107,42 @@ describe("credential storage", () => {
     vault.refuseReads = true;
 
     await expect(storage.getItem(KEY)).rejects.toThrow("vault unavailable");
+  });
+
+  it("reads the vault value while plain storage cannot be read", async () => {
+    const { plainStorage, storage } = setup({ vault: { [KEY]: "secret" } });
+    plainStorage.refuseReads = true;
+
+    expect(await storage.getItem(KEY)).toBe("secret");
+  });
+
+  it("fails a read when the vault has no value and plain storage cannot be read", async () => {
+    const { plainStorage, storage } = setup({ plain: { [KEY]: "legacy" } });
+    plainStorage.refuseReads = true;
+
+    await expect(storage.getItem(KEY)).rejects.toThrow("vault unavailable");
+  });
+
+  it("returns a moved value when plain storage fails to remove its copy", async () => {
+    const { vault, plainStorage, storage } = setup({ plain: { [KEY]: "legacy" } });
+    plainStorage.refuseRemoves = true;
+
+    expect(await storage.getItem(KEY)).toBe("legacy");
+    expect(vault.values.get(KEY)).toBe("legacy");
+  });
+
+  it("saves a write when plain storage fails to remove an older copy", async () => {
+    const { vault, plainStorage, storage } = setup({ plain: { [KEY]: "legacy" } });
+    plainStorage.refuseRemoves = true;
+
+    await storage.setItem(KEY, "fresh");
+
+    expect(vault.values.get(KEY)).toBe("fresh");
+    expect(await storage.getItem(KEY)).toBe("fresh");
+
+    plainStorage.refuseRemoves = false;
+    await storage.getItem(KEY);
+    expect(plainStorage.values.has(KEY)).toBe(false);
   });
 
   it("fails a write the vault refuses instead of writing to plain storage", async () => {
