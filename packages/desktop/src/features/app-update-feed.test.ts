@@ -468,11 +468,12 @@ async function startLoopbackNightlyFixture({
     res.end("Not Found");
   });
 
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
   const rootDir = await mkdtemp(path.join(os.tmpdir(), "paseo-nightly-download-"));
   const installedAppImage = path.join(rootDir, "installed-Paseo-x86_64.AppImage");
   await writeFile(installedAppImage, "previous-stable-appimage");
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
   const previousAppImageEnv = process.env.APPIMAGE;
   process.env.APPIMAGE = installedAppImage;
 

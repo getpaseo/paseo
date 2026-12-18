@@ -34,6 +34,7 @@ describe("getBlockingColdCache maxStaleMs", () => {
   });
 
   it("falls back to the stale entry when synchronous revalidation fails", async () => {
+    const writes: string[] = [];
     const cache = {
       async get() {
         return {
@@ -41,8 +42,8 @@ describe("getBlockingColdCache maxStaleMs", () => {
           value: "cached-fallback",
         };
       },
-      async put() {
-        throw new Error("should not write");
+      async put(key: string) {
+        writes.push(key);
       },
     } as unknown as KVNamespace;
 
@@ -57,6 +58,7 @@ describe("getBlockingColdCache maxStaleMs", () => {
     });
 
     expect(value).toBe("cached-fallback");
+    expect(writes).toEqual([]);
   });
 
   it("still returns fresh links if persisting to KV fails after revalidation", async () => {

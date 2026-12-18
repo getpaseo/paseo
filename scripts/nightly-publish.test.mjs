@@ -109,6 +109,14 @@ function applyPatchFields(args, targetRelease) {
   targetRelease.html_url = `https://github.com/${REPO}/releases/tag/${targetRelease.tag_name}`;
 }
 
+function buildTargetAssetRecords(targetAssets, starterAssetNames) {
+  return [...targetAssets.keys()].map((name, idx) => ({
+    id: idx + 1,
+    name,
+    state: starterAssetNames.has(name) ? "starter" : "uploaded",
+  }));
+}
+
 function handleFakeApiCall({
   args,
   targetRelease,
@@ -136,12 +144,10 @@ function handleFakeApiCall({
       : { status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
   }
   if (method === "GET" && endpoint === `repos/${REPO}/releases?per_page=100`) {
+    const targetAssetRecords = buildTargetAssetRecords(targetAssets, starterAssetNames);
     const projected = releases.map((release) => ({
       ...release,
-      assets:
-        release === targetRelease
-          ? [...targetAssets.keys()].map((name) => ({ name }))
-          : (release.assets ?? []),
+      assets: release === targetRelease ? targetAssetRecords : (release.assets ?? []),
     }));
     return { status: 0, stdout: JSON.stringify(projected), stderr: "" };
   }
@@ -152,12 +158,11 @@ function handleFakeApiCall({
     method === "GET" &&
     endpoint === `repos/${REPO}/releases/${targetRelease.id}/assets?per_page=100`
   ) {
-    const assets = [...targetAssets.keys()].map((name, idx) => ({
-      id: idx + 1,
-      name,
-      state: starterAssetNames.has(name) ? "starter" : "uploaded",
-    }));
-    return { status: 0, stdout: JSON.stringify(assets), stderr: "" };
+    return {
+      status: 0,
+      stdout: JSON.stringify(buildTargetAssetRecords(targetAssets, starterAssetNames)),
+      stderr: "",
+    };
   }
   if (method === "PATCH" && endpoint === `repos/${REPO}/releases/${targetRelease.id}`) {
     if (failPatch) {

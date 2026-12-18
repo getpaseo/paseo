@@ -134,6 +134,18 @@ function publishedNightlies(releases: NightlyGitHubRelease[]) {
     .map((release) => ({ release, version: stripLeadingV(release.tag_name) }));
 }
 
+function findNightlyWindowsRelease(
+  candidates: { release: NightlyGitHubRelease; version: string }[],
+) {
+  for (const { release, version } of candidates) {
+    const assets = pickNightlyWindowsAssets(release, version);
+    if (assets) {
+      return { version, assets };
+    }
+  }
+  return null;
+}
+
 /**
  * Resolves Nightly desktop and Android availability directly from published
  * per-Nightly GitHub prereleases (`v<version>`), enriched with `npm` and `ios`
@@ -151,13 +163,7 @@ export function selectNightlyRelease(
       ?.version ?? null;
 
   const macos = findFor((v) => [`Paseo-${v}-arm64.dmg`, `Paseo-${v}-x64.dmg`]);
-  const windowsMatch = candidates
-    .map(({ release, version }) => {
-      const assets = pickNightlyWindowsAssets(release, version);
-      if (!assets) return null;
-      return { version, assets };
-    })
-    .find((entry) => entry !== null);
+  const windowsMatch = findNightlyWindowsRelease(candidates);
   const windows = windowsMatch?.version ?? null;
   const linux = findFor((v) => [
     "Paseo-x86_64.AppImage",
@@ -171,21 +177,12 @@ export function selectNightlyRelease(
   const newest = macos ?? windows ?? linux ?? android ?? npm ?? ios;
   if (!newest) return null;
 
-  return {
-    newest,
-    macos,
-    windows,
-    linux,
-    npm,
-    android,
-    ios,
-    ...(windowsMatch
-      ? {
-          windowsX64Asset: windowsMatch.assets.x64,
-          windowsArm64Asset: windowsMatch.assets.arm64,
-        }
-      : {}),
-  };
+  const result: NightlyRelease = { newest, macos, windows, linux, npm, android, ios };
+  if (windowsMatch) {
+    result.windowsX64Asset = windowsMatch.assets.x64;
+    result.windowsArm64Asset = windowsMatch.assets.arm64;
+  }
+  return result;
 }
 
 export async function fetchNightlyRecordForVersion(

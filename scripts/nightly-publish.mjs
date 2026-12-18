@@ -912,15 +912,15 @@ async function persistStateAndNotes({
   runGh,
 }) {
   writeFileSync(statePath, serializeNightlyState(state));
-  if ((await uploadFiles([statePath])) !== 0) {
-    throw new Error(`Failed to upload ${NIGHTLY_STATE_ASSET} to ${tag}.`);
-  }
   if (stateReleaseLookup && stateReleaseLookup !== releaseLookup) {
     if ((await uploadStateToAuthoritative([statePath])) !== 0) {
       throw new Error(
         `Failed to sync ${NIGHTLY_STATE_ASSET} to authoritative Nightly ${stateReleaseLookup}.`,
       );
     }
+  }
+  if ((await uploadFiles([statePath])) !== 0) {
+    throw new Error(`Failed to upload ${NIGHTLY_STATE_ASSET} to ${tag}.`);
   }
   const notesPath = path.join(dirs.nightly, "notes.md");
   writeFileSync(notesPath, renderNightlyNotes(state, { repository: repo, version }));
