@@ -1,23 +1,12 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { beforeAll, describe, expect, it } from "vitest";
 import { createCli, createCliForArgv } from "./cli.js";
+import { runLocalPaseo } from "../tests/helpers/local-cli.js";
 
-async function runCliStdout(argv: readonly string[]): Promise<string> {
-  const cli = await createCliForArgv(argv);
-  const chunks: string[] = [];
-  const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(((chunk: unknown) => {
-    chunks.push(String(chunk));
-    return true;
-  }) as typeof process.stdout.write);
-  try {
-    await cli.parseAsync(["node", "paseo", ...argv]);
-  } finally {
-    stdoutSpy.mockRestore();
-  }
-  return chunks.join("").trim();
-}
+const cliDistEntry = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 
 describe("canonical CLI surface", () => {
   beforeAll(async () => {
@@ -178,50 +167,56 @@ describe("canonical CLI surface", () => {
     ).toContain("--id <id>");
   });
 
-  it("hydrates and dispatches JSON daemon status across global options and --", async () => {
-    const tempHome = mkdtempSync(join(tmpdir(), "paseo-cli-dispatch-"));
-    try {
-      for (const argv of [
-        ["daemon", "--home", tempHome, "status", "--json"],
-        ["daemon", `--home=${tempHome}`, "status", "--json"],
-        ["daemon", "-o", "json", "status", "--home", tempHome],
-        ["daemon", "--home", tempHome, "-o", "json", "--", "status"],
-      ]) {
-        const output = await runCliStdout(argv);
-        expect(JSON.parse(output)).toEqual({
-          home: tempHome,
-          pid: null,
-          startedAt: null,
-          listen: null,
-          hostname: null,
-          configuredListen: "127.0.0.1:6767",
-          localDaemon: "stopped",
-          desktopManaged: false,
-          logPath: join(tempHome, "daemon.log"),
-          connectedDaemon: "not_probed",
-        });
-      }
-    } finally {
-      rmSync(tempHome, { recursive: true, force: true });
-    }
-  });
+  it.skipIf(!existsSync(cliDistEntry))(
+    "hydrates and dispatches JSON and quiet daemon status across options, -qo, and --",
+    async () => {
+      const tempParent = mkdtempSync(join(tmpdir(), "paseo-cli-dispatch-"));
+      const tempHome = join(tempParent, "home");
+      const dashHome = join(tempParent, "--");
+      const helpNameHome = join(tempParent, "--help");
+      mkdirSync(tempHome);
+      mkdirSync(dashHome);
+      try {
+        for (const [argv, expectedHome] of [
+          [["daemon", "--home", tempHome, "status", "--json"], tempHome],
+          [["daemon", `--home=${tempHome}`, "status", "--json"], tempHome],
+          [["daemon", "-o", "json", "status", "--home", tempHome], tempHome],
+          [["daemon", "--home", tempHome, "-o", "json", "--", "status"], tempHome],
+          [["--home", "--", "daemon", "status", "--json"], dashHome],
+          [["daemon", "--home", "--help", "status", "--json"], helpNameHome],
+        ] as const) {
+          const result = await runLocalPaseo([...argv], {}, tempParent);
+          expect(result.exitCode, result.stderr).toBe(0);
+          expect(JSON.parse(result.stdout.trim())).toEqual({
+            home: expectedHome,
+            pid: null,
+            startedAt: null,
+            listen: null,
+            hostname: null,
+            configuredListen: "127.0.0.1:6767",
+            localDaemon: "stopped",
+            desktopManaged: false,
+            logPath: join(expectedHome, "daemon.log"),
+            connectedDaemon: "not_probed",
+          });
+        }
 
-  it("dispatches quiet daemon status across combined -qo short options", async () => {
-    const tempHome = mkdtempSync(join(tmpdir(), "paseo-cli-quiet-dispatch-"));
-    try {
-      for (const argv of [
-        ["daemon", "-qo", "json", "status", "--home", tempHome],
-        ["-qo", "json", "daemon", "status", "--home", tempHome],
-      ]) {
-        const output = await runCliStdout(argv);
-        expect(output).toBe("daemon");
+        for (const argv of [
+          ["daemon", "-qo", "json", "status", "--home", tempHome],
+          ["-qo", "json", "daemon", "status", "--home", tempHome],
+        ]) {
+          const result = await runLocalPaseo(argv, {}, tempParent);
+          expect(result.exitCode, result.stderr).toBe(0);
+          expect(result.stdout.trim()).toBe("daemon");
+        }
+      } finally {
+        rmSync(tempParent, { recursive: true, force: true });
       }
-    } finally {
-      rmSync(tempHome, { recursive: true, force: true });
-    }
-  });
+    },
+    30_000,
+  );
 
-  it("renders identical help for daemon help options and daemon -- help subcommands", async () => {
+  it("renders identical help for daemon help options, trailing --help, and daemon -- help subcommands", async () => {
     const captureHelp = async (cli: Awaited<ReturnType<typeof createCli>>, argv: string[]) => {
       const output: string[] = [];
       const silent = {
@@ -244,16 +239,17 @@ describe("canonical CLI surface", () => {
       return output.join("");
     };
 
-    const fullCli = await createCli();
-    for (const argv of [
-      ["daemon", "help", "status"],
-      ["daemon", "help", "--json", "status"],
-      ["daemon", "--", "help", "status"],
-    ]) {
-      const lazyHelp = await captureHelp(await createCliForArgv(argv), argv);
-      const fullHelp = await captureHelp(fullCli, argv);
+    for (const [argv, expectedOption] of [
+      [["daemon", "help", "status"], "--json"],
+      [["daemon", "help", "--json", "status"], "--json"],
+      [["daemon", "--", "help", "status"], "--json"],
+      [["daemon", "--home", "/tmp/paseo", "status", "--help"], "--json"],
+      [["daemon", "--home", "x", "config", "set", "--help"], "--string"],
+    ] as const) {
+      const lazyHelp = await captureHelp(await createCliForArgv([...argv]), [...argv]);
+      const fullHelp = await captureHelp(await createCli(), [...argv]);
       expect(lazyHelp).toBe(fullHelp);
-      expect(lazyHelp).toContain("--json");
+      expect(lazyHelp).toContain(expectedOption);
     }
   });
 

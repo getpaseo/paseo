@@ -2,11 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  daemonLogPath,
-  readDaemonConfigSummary,
-  readDaemonConfiguredListen,
-} from "./daemon-files.js";
+import { daemonLogPath, readDaemonConfigSummary } from "./daemon-files.js";
 
 const tempHomes: string[] = [];
 
@@ -18,7 +14,8 @@ function createTempHome(): string {
 
 afterEach(() => {
   while (tempHomes.length > 0) {
-    const dir = tempHomes.pop()!;
+    const dir = tempHomes.pop();
+    if (dir === undefined) break;
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -26,7 +23,10 @@ afterEach(() => {
 describe("daemon-files config readers", () => {
   it("defaults configured listen to 127.0.0.1:6767 only when config.json is missing", async () => {
     const home = createTempHome();
-    await expect(readDaemonConfiguredListen(home)).resolves.toBe("127.0.0.1:6767");
+    await expect(readDaemonConfigSummary(home)).resolves.toEqual({
+      configuredListen: "127.0.0.1:6767",
+      logPath: path.join(home, "daemon.log"),
+    });
     await expect(daemonLogPath(home)).resolves.toBe(path.join(home, "daemon.log"));
   });
 
@@ -41,7 +41,10 @@ describe("daemon-files config readers", () => {
       })}`,
     );
 
-    await expect(readDaemonConfiguredListen(home)).resolves.toBe("127.0.0.1:7777");
+    await expect(readDaemonConfigSummary(home)).resolves.toEqual({
+      configuredListen: "127.0.0.1:7777",
+      logPath: path.join(home, "logs/custom.log"),
+    });
     await expect(daemonLogPath(home)).resolves.toBe(path.join(home, "logs/custom.log"));
   });
 
@@ -49,19 +52,22 @@ describe("daemon-files config readers", () => {
     const home = createTempHome();
 
     writeFileSync(path.join(home, "config.json"), "{broken");
-    await expect(readDaemonConfiguredListen(home)).rejects.toThrow(/Invalid JSON/);
+    await expect(readDaemonConfigSummary(home)).rejects.toThrow(/Invalid JSON/);
 
     writeFileSync(
       path.join(home, "config.json"),
       JSON.stringify({ version: 1, daemon: { listen: 1234 } }),
     );
-    await expect(readDaemonConfiguredListen(home)).rejects.toThrow(/daemon\.listen/);
+    await expect(readDaemonConfigSummary(home)).rejects.toThrow(/daemon\.listen/);
 
     writeFileSync(
       path.join(home, "config.json"),
       JSON.stringify({ version: 1, daemon: { listen: "" } }),
     );
-    await expect(readDaemonConfiguredListen(home)).resolves.toBe("");
+    await expect(readDaemonConfigSummary(home)).resolves.toEqual({
+      configuredListen: "",
+      logPath: path.join(home, "daemon.log"),
+    });
   });
 
   it("ignores log.file.path on rejected non-v1 config versions", async () => {
@@ -75,10 +81,10 @@ describe("daemon-files config readers", () => {
     );
 
     await expect(daemonLogPath(home)).resolves.toBe(path.join(home, "daemon.log"));
-    await expect(readDaemonConfiguredListen(home)).rejects.toThrow(/Invalid config/);
+    await expect(readDaemonConfigSummary(home)).rejects.toThrow(/Invalid config/);
   });
 
-  it("rejects schema-invalid configs consistently across listen and log path readers", async () => {
+  it("rejects schema-invalid configs consistently across summary and log path readers", async () => {
     const home = createTempHome();
     writeFileSync(
       path.join(home, "config.json"),
@@ -88,29 +94,7 @@ describe("daemon-files config readers", () => {
       }),
     );
 
-    await expect(readDaemonConfiguredListen(home)).rejects.toThrow(/Invalid config/);
+    await expect(readDaemonConfigSummary(home)).rejects.toThrow(/Invalid config/);
     await expect(daemonLogPath(home)).resolves.toBe(path.join(home, "daemon.log"));
-  });
-
-  it("reads configured listen and log path together in a single validated pass", async () => {
-    const home = createTempHome();
-    await expect(readDaemonConfigSummary(home)).resolves.toEqual({
-      configuredListen: "127.0.0.1:6767",
-      logPath: path.join(home, "daemon.log"),
-    });
-
-    writeFileSync(
-      path.join(home, "config.json"),
-      JSON.stringify({
-        version: 1,
-        daemon: { listen: "127.0.0.1:9090" },
-        log: { file: { path: "logs/daemon.out.log" } },
-      }),
-    );
-
-    await expect(readDaemonConfigSummary(home)).resolves.toEqual({
-      configuredListen: "127.0.0.1:9090",
-      logPath: path.join(home, "logs/daemon.out.log"),
-    });
   });
 });

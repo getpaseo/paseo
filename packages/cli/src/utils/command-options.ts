@@ -1,4 +1,4 @@
-import { Command, type Option } from "commander";
+import { Command, CommanderError, type Option } from "commander";
 import { selectDaemonTarget } from "./daemon-target.js";
 
 const JSON_OPTION_DESCRIPTION = "Output in JSON format";
@@ -44,8 +44,11 @@ export interface SubcommandSelectionQuery {
   subcommandNames: readonly string[];
   version?: string;
   enablePositional?: boolean;
+  keepStubHelp?: boolean;
   allowDoubleDash?: boolean;
 }
+
+const DOUBLE_DASH_SENTINEL = "__PASEO_DOUBLE_DASH__";
 
 function runDrySubcommandParse(
   argv: readonly string[],
@@ -89,8 +92,11 @@ function runDrySubcommandParse(
       .argument("[rest...]")
       .action((args: string[], _opts, cmd: Command) => {
         picked = cmd.name();
-        restArgv = args;
+        restArgv = args.map((token) => (token === DOUBLE_DASH_SENTINEL ? "--" : token));
       });
+    if (!query.keepStubHelp) {
+      stub.helpOption(false);
+    }
     if (query.enablePositional) {
       stub.passThroughOptions();
     }
@@ -99,8 +105,10 @@ function runDrySubcommandParse(
 
   try {
     dryParent.parse(["node", query.parentName, ...argv]);
-  } catch {
-    // Commander exits via help/version/unknown-option exitOverride during dry selection.
+  } catch (error) {
+    if (!(error instanceof CommanderError)) {
+      throw error;
+    }
   }
 
   return picked ? { name: picked, restArgv } : null;
@@ -115,11 +123,10 @@ export function selectSubcommandWithCommander({
   allowDoubleDash = false,
   ...restQuery
 }: SubcommandSelectionQuery): ResolvedLeadingCommand | null {
-  if (!allowDoubleDash && argv.includes("--")) {
-    const beforeDash = runDrySubcommandParse(argv.slice(0, argv.indexOf("--")), restQuery);
-    if (!beforeDash) return null;
-  }
-  return runDrySubcommandParse(argv, restQuery);
+  const scanArgv = allowDoubleDash
+    ? argv
+    : argv.map((token) => (token === "--" ? DOUBLE_DASH_SENTINEL : token));
+  return runDrySubcommandParse(scanArgv, restQuery);
 }
 
 export function collectMultiple(value: string, previous: string[]): string[] {

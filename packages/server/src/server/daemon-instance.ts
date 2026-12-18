@@ -38,7 +38,6 @@ export {
   ensurePrivateDirectory,
   isSameDaemonInstance,
   readDaemonConfigSummary,
-  readDaemonConfiguredListen,
   readDaemonInstance,
   resolvePaseoHome,
   waitForDaemonReady,

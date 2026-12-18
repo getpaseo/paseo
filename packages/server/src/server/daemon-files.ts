@@ -74,10 +74,6 @@ export async function readDaemonConfigSummary(home: string): Promise<DaemonConfi
   };
 }
 
-export async function readDaemonConfiguredListen(home: string): Promise<string> {
-  return (await readDaemonConfigSummary(home)).configuredListen;
-}
-
 export async function daemonLogPath(home: string): Promise<string> {
   try {
     return (await readDaemonConfigSummary(home)).logPath;

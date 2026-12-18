@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createDesktopAttachmentManager } from "../features/attachments";
 import { DEFAULT_DESKTOP_SETTINGS } from "../settings/desktop-settings";
@@ -111,12 +111,17 @@ describe("daemon-manager commands", () => {
   let fixtureRoot: string;
   let originalPaseoHome: string | undefined;
 
+  beforeAll(async () => {
+    await import("../features/auto-updater.js");
+  }, 30_000);
+
   beforeEach(() => {
     fixtureRoot = mkdtempSync(path.join(tmpdir(), "paseo daemon manager "));
     originalPaseoHome = process.env.PASEO_HOME;
     mocks.paseoHome = path.join(fixtureRoot, "home");
     process.env.PASEO_HOME = mocks.paseoHome;
     mocks.appLogPath = path.join(fixtureRoot, "main.log");
+    mocks.settingsError = null;
     mocks.settings = DEFAULT_DESKTOP_SETTINGS;
     mocks.checkForAppUpdate.mockReset();
     mocks.downloadAndInstallUpdate.mockReset();

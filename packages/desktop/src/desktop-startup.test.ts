@@ -60,7 +60,9 @@ describe("desktop startup", () => {
   });
 
   it("main entry does not statically pull heavy updater, tunnel, protocol, or zod graphs", async () => {
+    const repoRoot = path.resolve(desktopSrcDir, "../../..");
     const result = await build({
+      absWorkingDir: repoRoot,
       entryPoints: { main: path.join(desktopSrcDir, "main.ts") },
       outdir: path.join(desktopSrcDir, "../.tmp-startup-boundary"),
       bundle: true,
@@ -75,15 +77,17 @@ describe("desktop startup", () => {
       logLevel: "silent",
     });
     const entryOutputKey = Object.keys(result.metafile.outputs).find((key) =>
-      key.endsWith("/main.js"),
+      key.replaceAll("\\", "/").endsWith("/main.js"),
     );
     if (!entryOutputKey) throw new Error("main.js output missing");
     const graph = collectStaticImportGraph(result.metafile, entryOutputKey);
-    const forbidden = [...graph.inputs, ...graph.externals].filter((input) =>
-      /(?:^zod(?:\/|$)|node_modules\/zod\/|node_modules\/electron-updater\/|persisted-config\.[jt]s$|packages\/server\/(?:dist|src)\/server\/daemon-instance\.[jt]s$|daemon-control\.[jt]s$|@getpaseo\/server\/daemon-control|packages\/client\/|@getpaseo\/client\/|packages\/protocol\/.*\/messages\.[jt]s$|tunnel-transport\.[jt]s$)/.test(
-        input,
-      ),
-    );
+    const forbidden = [...graph.inputs, ...graph.externals]
+      .map((entry) => entry.replaceAll("\\", "/"))
+      .filter((input) =>
+        /(?:^zod(?:\/|$)|node_modules\/zod\/|node_modules\/electron-updater\/|persisted-config\.[jt]s$|packages\/server\/(?:dist|src)\/server\/daemon-instance\.[jt]s$|daemon-control\.[jt]s$|@getpaseo\/server\/daemon-control|packages\/client\/|@getpaseo\/client\/|packages\/protocol\/.*\/messages\.[jt]s$|tunnel-transport\.[jt]s$)/.test(
+          input,
+        ),
+      );
     expect(forbidden).toEqual([]);
   }, 30_000);
 });

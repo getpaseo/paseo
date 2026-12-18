@@ -92,6 +92,7 @@ function resolveTargetSubcommand(subArgv: readonly string[]): string | null {
       subcommandNames: KNOWN_DAEMON_SUBCOMMANDS,
       version: VERSION,
       enablePositional: false,
+      keepStubHelp: true,
       allowDoubleDash: true,
     })?.name ?? null
   );

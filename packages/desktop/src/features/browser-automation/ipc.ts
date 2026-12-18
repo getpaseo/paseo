@@ -491,11 +491,15 @@ function parseAutomationExecutionContext(rawContext: unknown): AutomationExecuti
   };
 }
 
-export async function handleBrowserAutomationCommand(
-  event: unknown,
-  rawRequest: unknown,
-  rawContext: unknown,
-) {
+export async function handleBrowserAutomationCommand({
+  event,
+  rawRequest,
+  rawContext,
+}: {
+  event: unknown;
+  rawRequest: unknown;
+  rawContext: unknown;
+}) {
   const hostContents = (event as { sender?: FocusGuardHostWebContents }).sender;
   const hostWebContentsId = hostContents?.id;
   if (!hostContents || typeof hostWebContentsId !== "number") {

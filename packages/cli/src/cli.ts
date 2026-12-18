@@ -380,6 +380,7 @@ function resolveTargetCommand(
     subcommandNames: [...KNOWN_CLI_COMMANDS],
     version: VERSION,
     enablePositional: true,
+    keepStubHelp: false,
     allowDoubleDash: false,
   });
   return resolved ? { name: resolved.name, subArgv: resolved.restArgv } : null;
