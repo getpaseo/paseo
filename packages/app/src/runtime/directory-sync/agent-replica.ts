@@ -12,10 +12,11 @@ import type { DirectoryReplicaMutation } from "@/runtime/replica-cache";
 import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
 import { AgentStoreProjection } from "./internal/agent-store";
 
-// A member hydrated from its timeline or restored from the replica cache carries
-// no placement. Every other path in this flow derives one from the working
-// directory, so this one does too; returning nothing here would drop the member
-// from the merged directory and delete the conversation on the next catch-up.
+// A member hydrated from its timeline carries no placement yet. Every other path
+// in this flow derives one from the working directory, so this one does too;
+// returning nothing here would drop the member from the merged directory and
+// delete the conversation on the next catch-up. A member whose workspace belongs
+// to no project keeps its null placement.
 function projectAgentDirectoryEntry(agent: Agent): FetchAgentsEntry {
   return {
     agent: projectAgentSnapshot(agent),
@@ -94,6 +95,26 @@ export class AgentDirectoryReplica {
     }
     this.persist([this.agentUpsert(accepted)]);
     return true;
+  }
+
+  /** Takes an agent fetched by id: an active one joins the directory, an archived one is held for its history. */
+  acceptFetched(fetched: FetchAgentsEntry): Agent {
+    const agent = applyLegacyDaemonWorkspaceOwnership({
+      serverId: this.serverId,
+      agent: {
+        ...normalizeAgentSnapshot(fetched.agent, this.serverId),
+        projectPlacement: fetched.project,
+      },
+    });
+    // A null placement is a workspace with no project, which the directory holds like any other.
+    if (agent.archivedAt) {
+      this.storeProjection.holdDetail(agent);
+      this.storeProjection.replacePendingPermissions(agent);
+      return agent;
+    }
+    const accepted = this.accept(agent);
+    this.storeProjection.replacePendingPermissions(accepted);
+    return accepted;
   }
 
   applyDelta(delta: AgentDirectoryDelta): void {

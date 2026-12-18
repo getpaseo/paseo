@@ -11,8 +11,16 @@ export const SHOWCASE_PLUGIN_ID = "sidebar-showcase";
 export const LEGACY_PLUGIN_ID = "legacy-sidebar";
 export const BOTS_PLUGIN_ID = "sidebar-bots";
 
-export async function approveSidebarPluginsInUi(page: Page): Promise<void> {
-  await approveClientPluginsInUi(page, [SHOWCASE_PLUGIN_ID, LEGACY_PLUGIN_ID, BOTS_PLUGIN_ID]);
+export async function approveSidebarPluginsInUi(
+  page: Page,
+  extraPluginIds: readonly string[] = [],
+): Promise<void> {
+  await approveClientPluginsInUi(page, [
+    SHOWCASE_PLUGIN_ID,
+    LEGACY_PLUGIN_ID,
+    BOTS_PLUGIN_ID,
+    ...extraPluginIds,
+  ]);
 }
 export const WIDE = { width: 1440, height: 900 };
 export const COMPACT = { width: 390, height: 844 };
@@ -242,6 +250,42 @@ export async function installSidebarPlugins() {
       await Promise.all(
         directories.map((directory) => rm(directory, { recursive: true, force: true })),
       );
+    },
+  };
+}
+
+export async function installExtraHeaderPlugin(id = "extra-sidebar-nav") {
+  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
+  const directory = await mkdtemp(path.join(tmpdir(), `paseo-${id}-`));
+  const source = `import React from "react";
+import { SidebarRow } from "@getpaseo/plugin/client/ui";
+const EXTRA_ROWS = ["Extra 1", "Extra 2", "Extra 3", "Extra 4"];
+function ExtraItems() {
+  return (
+    <>
+      {EXTRA_ROWS.map((title, index) => (
+        <SidebarRow key={title} id={"extra-" + (index + 1)} icon="Blocks" label={title} onPress={() => {}} />
+      ))}
+    </>
+  );
+}
+export default function contribute(client) {
+  client.addSidebarHeaderItem({ id: "extra", title: "Extra nav", Component: ExtraItems });
+  return () => {};
+}
+`;
+  await writeFile(
+    path.join(directory, "paseo-plugin.json"),
+    JSON.stringify({ id, requirements: pluginRequirements }),
+  );
+  await writeFile(path.join(directory, "index.client.tsx"), source);
+  await client.installDirectoryPlugin(directory);
+  return {
+    id,
+    async cleanup() {
+      await client.removePlugin(id);
+      await client.close();
+      await rm(directory, { recursive: true, force: true });
     },
   };
 }

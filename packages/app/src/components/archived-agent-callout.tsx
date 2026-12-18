@@ -181,7 +181,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   callout: {
     backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.border,
     borderRadius: theme.borderRadius["2xl"],
   },
   calloutCompact: {

@@ -2,6 +2,7 @@ import path from "path";
 import type { Command } from "commander";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
+import { formatArchiveBlockedMessage } from "../workspace/archive.js";
 import { resolveRepositoryDirectory } from "./repository-directory.js";
 import type {
   CommandOptions,
@@ -89,6 +90,18 @@ export async function runArchiveCommandWithDeps(
       scope: "worktree",
       force: options.force,
     });
+
+    if (response.warnings && response.warnings.length > 0) {
+      const error: CommandError = {
+        code: "WORKTREE_ARCHIVE_BLOCKED",
+        message: formatArchiveBlockedMessage(response.warnings),
+        details: {
+          worktreePath,
+          warnings: response.warnings,
+        },
+      };
+      throw error;
+    }
 
     if (response.error) {
       const error: CommandError = {

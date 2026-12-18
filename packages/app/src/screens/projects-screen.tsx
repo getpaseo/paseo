@@ -1,14 +1,13 @@
 import { useCallback, useMemo } from "react";
-import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
-import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import ChevronRight from "lucide-react-native/icons/chevron-right";
+import { Text, View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { ProjectIconView } from "@/components/project-icon-view";
+import { SettingsCard, SettingsDetailRow } from "@/components/settings";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useProjects, type ProjectHostError } from "@/hooks/use-projects";
 import { useProjectIcons } from "@/projects/icons";
 import { createProjectIconTarget } from "@/projects/icon-target";
-import { settingsStyles } from "@/styles/settings";
 import { openProjectSettings } from "@/navigation/settings-navigation";
 import type { ProjectHostEntry, ProjectSummary } from "@/utils/projects";
 
@@ -68,17 +67,16 @@ export default function ProjectsScreen({ serverId }: ProjectsScreenProps) {
   return (
     <View testID="projects-list">
       {scopedErrors.length > 0 ? <HostErrorsBanner errors={scopedErrors} /> : null}
-      <View style={settingsStyles.card}>
-        {hostProjects.map(({ project, host }, index) => (
+      <SettingsCard>
+        {hostProjects.map(({ project, host }) => (
           <ProjectRow
             key={host.projectId}
             project={project}
             host={host}
-            isFirst={index === 0}
             iconDataUri={iconDataByProjectViewKey.get(project.viewKey) ?? null}
           />
         ))}
-      </View>
+      </SettingsCard>
     </View>
   );
 }
@@ -102,52 +100,38 @@ function HostErrorsBanner({ errors }: { errors: ProjectHostError[] }) {
 interface ProjectRowProps {
   project: ProjectSummary;
   host: ProjectHostEntry;
-  isFirst: boolean;
   iconDataUri: string | null;
 }
 
-function ProjectRow({ project, host, isFirst, iconDataUri }: ProjectRowProps) {
+function ProjectRow({ project, host, iconDataUri }: ProjectRowProps) {
   const { t } = useTranslation();
-  const { theme } = useUnistyles();
   const { viewKey } = project;
   const { projectName } = host;
   const handleNavigate = useCallback(() => {
     openProjectSettings(host.serverId, host.projectId);
   }, [host.projectId, host.serverId]);
 
-  const rowStyle = useCallback(
-    ({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
-      settingsStyles.row,
-      !isFirst && settingsStyles.rowBorder,
-      styles.row,
-      hovered && styles.rowHovered,
-      pressed && styles.rowPressed,
-    ],
-    [isFirst],
+  const leading = useMemo(
+    () => (
+      <View style={styles.leading}>
+        <ProjectRowIcon
+          iconDataUri={iconDataUri}
+          projectName={projectName}
+          projectViewKey={viewKey}
+        />
+      </View>
+    ),
+    [iconDataUri, projectName, viewKey],
   );
 
   return (
-    <Pressable
-      style={rowStyle}
+    <SettingsDetailRow
+      leading={leading}
+      label={projectName}
       onPress={handleNavigate}
-      accessibilityRole="button"
       accessibilityLabel={t("settings.projectList.editProject", { projectName })}
       testID={`project-row-${viewKey}`}
-    >
-      <View style={styles.rowMain}>
-        <View style={styles.leading}>
-          <ProjectRowIcon
-            iconDataUri={iconDataUri}
-            projectName={projectName}
-            projectViewKey={viewKey}
-          />
-        </View>
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-          {projectName}
-        </Text>
-      </View>
-      <ChevronRight size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
-    </Pressable>
+    />
   );
 }
 
@@ -194,22 +178,6 @@ const styles = StyleSheet.create((theme) => ({
   errorsBannerText: {
     color: theme.colors.palette.red[300],
     fontSize: theme.fontSize.sm,
-  },
-  row: {
-    gap: theme.spacing[3],
-  },
-  rowMain: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[3],
-  },
-  rowHovered: {
-    backgroundColor: theme.colors.surface2,
-  },
-  rowPressed: {
-    backgroundColor: theme.colors.surface3,
   },
   leading: {
     width: 16,

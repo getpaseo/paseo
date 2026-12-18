@@ -417,13 +417,30 @@ describe("cursor usage source", () => {
     });
 
     it.each([
-      ["another provider", cursorSession({}, "claude")],
-      ["a CURSOR_API_KEY session", cursorSession({ CURSOR_API_KEY: "key" })],
-      ["a CURSOR_AUTH_TOKEN session", cursorSession({ CURSOR_AUTH_TOKEN: "token" })],
-      ["an in-memory credential store", cursorSession({ AGENT_CLI_CREDENTIAL_STORE: "memory" })],
-    ])("returns no login for %s", async (_scenario, scope) => {
+      ["another provider", () => cursorSession({}, "claude")],
+      ["a CURSOR_API_KEY session", () => cursorSession({ CURSOR_API_KEY: "key" })],
+      ["a CURSOR_AUTH_TOKEN session", () => cursorSession({ CURSOR_AUTH_TOKEN: "token" })],
+      [
+        "a CURSOR_API_KEY launch env with sanitized scope.env",
+        () => ({
+          ...cursorSession({}),
+          launch: { command: "cursor-agent", args: ["acp"], env: { CURSOR_API_KEY: "key" } },
+        }),
+      ],
+      [
+        "a CURSOR_AUTH_TOKEN launch env with sanitized scope.env",
+        () => ({
+          ...cursorSession({}),
+          launch: { command: "cursor-agent", args: ["acp"], env: { CURSOR_AUTH_TOKEN: "token" } },
+        }),
+      ],
+      [
+        "an in-memory credential store",
+        () => cursorSession({ AGENT_CLI_CREDENTIAL_STORE: "memory" }),
+      ],
+    ])("returns no login for %s", async (_scenario, buildScope) => {
       writeCursorAuthJson(sessionHome, "session-token");
-      expect(await discoverSession(scope, "linux")).toEqual([]);
+      expect(await discoverSession(buildScope(), "linux")).toEqual([]);
     });
 
     it("never falls back to the daemon's default stores", async () => {

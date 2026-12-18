@@ -2,26 +2,24 @@ import type { ReactElement } from "react";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
 import { useWorkspaceFileActions, WorkspaceFileActionItems } from "@/workspace/file-actions";
+import type { WorkspaceRef } from "@/workspace/ref";
 
 /** The file rows of a file tab's menu, or null for every other kind of tab. */
 export function useFileTabMenu({
-  serverId,
-  workspaceId,
+  workspace,
   tab,
   testIDBase,
   onRevealInFiles,
 }: {
-  serverId: string;
-  workspaceId: string;
+  workspace: WorkspaceRef;
   tab: WorkspaceTabDescriptor;
   testIDBase: string;
   /** Close whatever covers the Explorer before it opens. */
   onRevealInFiles?: () => void;
 }): ReactElement | null {
-  const workspaceRoot = useWorkspaceDirectory(serverId, workspaceId) ?? "";
+  const workspaceRoot = useWorkspaceDirectory(workspace.serverId, workspace.workspaceId) ?? "";
   const fileActions = useWorkspaceFileActions({
-    serverId,
-    workspaceId,
+    workspace,
     workspaceRoot,
     onRevealInFiles,
   });

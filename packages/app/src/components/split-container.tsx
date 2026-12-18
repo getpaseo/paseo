@@ -46,6 +46,7 @@ import { SplitDropZone, type SplitDropZoneHover } from "@/components/split-drop-
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import type { WorkspacePaneContentModel } from "@/screens/workspace/workspace-pane-content";
 import { WorkspacePanelHost } from "@/screens/workspace/workspace-panel-host";
+import type { WorkspaceRef } from "@/workspace/ref";
 import {
   WorkspaceDesktopTabsRow,
   useWorkspaceNewTabKeyboardAction,
@@ -67,6 +68,7 @@ import type { WorkspaceTab } from "@/workspace-tabs/model";
 import { recordRenderProfileReasons, RenderProfile } from "@/utils/render-profiler";
 import { isNative } from "@/constants/platform";
 import { useCenterChromeLayout } from "@/shell-layout/provider";
+import { useWorkspaceScreenModel } from "@/workspace/context";
 
 interface SplitContainerProps {
   layout: WorkspaceLayout;
@@ -77,53 +79,28 @@ interface SplitContainerProps {
    * place of its tab rail; above a split it carries workspace controls only.
    */
   renderCompactHeader: (paneTabs: WorkspaceCompactHeaderTabs | null) => ReactNode;
-  workspaceKey: string;
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
+  workspace: WorkspaceRef;
   isWorkspaceFocused: boolean;
   uiTabs: WorkspaceTab[];
   hoveredCloseTabKey: string | null;
   setHoveredCloseTabKey: Dispatch<SetStateAction<string | null>>;
   closingTabIds: ReadonlySet<string>;
-  onNavigateTab: (tabId: string) => void;
-  onCloseTab: (tabId: string) => Promise<void> | void;
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
   onReloadAgent: (agentId: string) => Promise<void> | void;
   onRenameTab: (tab: WorkspaceTabDescriptor) => void;
-  onCloseTabsToLeft: (tabId: string, paneTabs: WorkspaceTabDescriptor[]) => Promise<void> | void;
-  onCloseTabsToRight: (tabId: string, paneTabs: WorkspaceTabDescriptor[]) => Promise<void> | void;
-  onCloseOtherTabs: (tabId: string, paneTabs: WorkspaceTabDescriptor[]) => Promise<void> | void;
-  onCreateNewTab: (input: { paneId?: string }) => void;
   buildPaneContentModel: (input: {
     paneId: string;
     tab: WorkspaceTabDescriptor;
   }) => WorkspacePaneContentModel;
-  onFocusPane: (paneId: string) => void;
-  onSplitPane: (input: {
-    tabId: string;
-    targetPaneId: string;
-    position: "left" | "right" | "top" | "bottom";
-  }) => void;
-  onSplitPaneEmpty: (input: {
-    targetPaneId: string;
-    position: "left" | "right" | "top" | "bottom";
-  }) => void;
-  onMoveTabToPane: (tabId: string, toPaneId: string) => void;
-  onSelectTabInPane: (paneId: string, tabId: string) => void;
-  onResizeSplit: (groupId: string, sizes: number[]) => void;
-  onReorderTabsInPane: (paneId: string, tabIds: string[]) => void;
   focusModeEnabled?: boolean;
   compact?: boolean;
   hideCompactHeader?: boolean;
   onExitFocusMode: () => void;
 }
 
-interface SplitNodeViewProps extends Omit<
-  SplitContainerProps,
-  "layout" | "onMoveTabToPane" | "onSelectTabInPane"
-> {
+interface SplitNodeViewProps extends Omit<SplitContainerProps, "layout"> {
   node: SplitNode;
   uiTabs: WorkspaceTab[];
   focusedPaneId: string | null;
@@ -147,12 +124,10 @@ interface SplitNodeViewProps extends Omit<
 interface SplitPaneViewProps extends Omit<
   SplitNodeViewProps,
   | "node"
-  | "workspaceKey"
   | "focusedPaneId"
   | "activeDragTabId"
   | "showDropZones"
   | "dropPreview"
-  | "onResizeSplit"
   | "windowChromeCorners"
 > {
   pane: SplitPane;
@@ -169,31 +144,18 @@ const EMPTY_SPLIT_SIZES: number[] = [];
 
 export function SplitContainer({
   layout,
-  workspaceKey,
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
   isWorkspaceFocused,
   uiTabs,
   hoveredCloseTabKey,
   setHoveredCloseTabKey,
   closingTabIds,
-  onNavigateTab,
-  onCloseTab,
   onCopyResumeCommand,
   onCopyAgentId,
   onCopyTerminalId,
   onReloadAgent,
   onRenameTab,
-  onCloseTabsToLeft,
-  onCloseTabsToRight,
-  onCloseOtherTabs,
-  onCreateNewTab,
   buildPaneContentModel,
-  onFocusPane,
-  onSplitPane,
-  onSplitPaneEmpty,
-  onResizeSplit,
-  onReorderTabsInPane,
   focusModeEnabled,
   compact = false,
   hideCompactHeader = false,
@@ -201,6 +163,7 @@ export function SplitContainer({
   renderMainHeader,
   renderCompactHeader,
 }: SplitContainerProps) {
+  const workspaceKey = workspace.key;
   const inheritedWindowChromeCorners = useWindowChromeCorners();
   const windowChromeCorners = inheritedWindowChromeCorners;
   const { activeDragTabId, dropPreview, tabDropPreview } = useWorkspaceTabDrag();
@@ -285,32 +248,19 @@ export function SplitContainer({
             {renderRoot ? (
               <SplitNodeView
                 node={renderRoot}
-                workspaceKey={workspaceKey}
+                workspace={workspace}
                 uiTabs={uiTabs}
                 focusedPaneId={layout.focusedPaneId}
-                normalizedServerId={normalizedServerId}
-                normalizedWorkspaceId={normalizedWorkspaceId}
                 isWorkspaceFocused={isWorkspaceFocused}
                 hoveredCloseTabKey={hoveredCloseTabKey}
                 setHoveredCloseTabKey={setHoveredCloseTabKey}
                 closingTabIds={closingTabIds}
-                onNavigateTab={onNavigateTab}
-                onCloseTab={onCloseTab}
                 onCopyResumeCommand={onCopyResumeCommand}
                 onCopyAgentId={onCopyAgentId}
                 onCopyTerminalId={onCopyTerminalId}
                 onReloadAgent={onReloadAgent}
                 onRenameTab={onRenameTab}
-                onCloseTabsToLeft={onCloseTabsToLeft}
-                onCloseTabsToRight={onCloseTabsToRight}
-                onCloseOtherTabs={onCloseOtherTabs}
-                onCreateNewTab={onCreateNewTab}
                 buildPaneContentModel={buildPaneContentModel}
-                onFocusPane={onFocusPane}
-                onSplitPane={onSplitPane}
-                onSplitPaneEmpty={onSplitPaneEmpty}
-                onResizeSplit={onResizeSplit}
-                onReorderTabsInPane={onReorderTabsInPane}
                 activeDragTabId={activeDragTabId}
                 showDropZones={activeDragTabId !== null}
                 dropPreview={dropPreview}
@@ -425,32 +375,19 @@ function isSplitNodeHidden(node: SplitNode): boolean {
 
 function SplitNodeView({
   node,
-  workspaceKey,
+  workspace,
   uiTabs,
   focusedPaneId,
-  normalizedServerId,
-  normalizedWorkspaceId,
   isWorkspaceFocused,
   hoveredCloseTabKey,
   setHoveredCloseTabKey,
   closingTabIds,
-  onNavigateTab,
-  onCloseTab,
   onCopyResumeCommand,
   onCopyAgentId,
   onCopyTerminalId,
   onReloadAgent,
   onRenameTab,
-  onCloseTabsToLeft,
-  onCloseTabsToRight,
-  onCloseOtherTabs,
-  onCreateNewTab,
   buildPaneContentModel,
-  onFocusPane,
-  onSplitPane,
-  onSplitPaneEmpty,
-  onResizeSplit,
-  onReorderTabsInPane,
   activeDragTabId,
   showDropZones,
   dropPreview,
@@ -468,7 +405,9 @@ function SplitNodeView({
   renderCompactHeader,
   availableWidth,
 }: SplitNodeViewProps) {
+  const { commands } = useWorkspaceScreenModel();
   const [groupContainerSize, setGroupContainerSize] = useState(0);
+  const workspaceKey = workspace.key;
   const groupId = node.kind === "group" ? node.group.id : null;
   const groupDirection = node.kind === "group" ? node.group.direction : null;
 
@@ -524,28 +463,17 @@ function SplitNodeView({
             pane={node.pane}
             uiTabs={uiTabs}
             isFocused={node.pane.id === focusedPaneId}
-            normalizedServerId={normalizedServerId}
-            normalizedWorkspaceId={normalizedWorkspaceId}
+            workspace={workspace}
             isWorkspaceFocused={isWorkspaceFocused}
             hoveredCloseTabKey={hoveredCloseTabKey}
             setHoveredCloseTabKey={setHoveredCloseTabKey}
             closingTabIds={closingTabIds}
-            onNavigateTab={onNavigateTab}
-            onCloseTab={onCloseTab}
             onCopyResumeCommand={onCopyResumeCommand}
             onCopyAgentId={onCopyAgentId}
             onCopyTerminalId={onCopyTerminalId}
             onReloadAgent={onReloadAgent}
             onRenameTab={onRenameTab}
-            onCloseTabsToLeft={onCloseTabsToLeft}
-            onCloseTabsToRight={onCloseTabsToRight}
-            onCloseOtherTabs={onCloseOtherTabs}
-            onCreateNewTab={onCreateNewTab}
             buildPaneContentModel={buildPaneContentModel}
-            onFocusPane={onFocusPane}
-            onSplitPane={onSplitPane}
-            onSplitPaneEmpty={onSplitPaneEmpty}
-            onReorderTabsInPane={onReorderTabsInPane}
             activeDragTabId={activeDragTabId}
             showDropZones={showDropZones}
             dropPreview={dropPreview}
@@ -590,32 +518,19 @@ function SplitNodeView({
             >
               <SplitNodeView
                 node={child}
-                workspaceKey={workspaceKey}
+                workspace={workspace}
                 uiTabs={uiTabs}
                 focusedPaneId={focusedPaneId}
-                normalizedServerId={normalizedServerId}
-                normalizedWorkspaceId={normalizedWorkspaceId}
                 isWorkspaceFocused={isWorkspaceFocused}
                 hoveredCloseTabKey={hoveredCloseTabKey}
                 setHoveredCloseTabKey={setHoveredCloseTabKey}
                 closingTabIds={closingTabIds}
-                onNavigateTab={onNavigateTab}
-                onCloseTab={onCloseTab}
                 onCopyResumeCommand={onCopyResumeCommand}
                 onCopyAgentId={onCopyAgentId}
                 onCopyTerminalId={onCopyTerminalId}
                 onReloadAgent={onReloadAgent}
                 onRenameTab={onRenameTab}
-                onCloseTabsToLeft={onCloseTabsToLeft}
-                onCloseTabsToRight={onCloseTabsToRight}
-                onCloseOtherTabs={onCloseOtherTabs}
-                onCreateNewTab={onCreateNewTab}
                 buildPaneContentModel={buildPaneContentModel}
-                onFocusPane={onFocusPane}
-                onSplitPane={onSplitPane}
-                onSplitPaneEmpty={onSplitPaneEmpty}
-                onResizeSplit={onResizeSplit}
-                onReorderTabsInPane={onReorderTabsInPane}
                 activeDragTabId={activeDragTabId}
                 showDropZones={showDropZones}
                 dropPreview={dropPreview}
@@ -656,7 +571,7 @@ function SplitNodeView({
                 sizes={groupSizes}
                 containerSize={groupContainerSize}
                 onPreviewResizeSplit={previewResizeSplit}
-                onResizeSplit={onResizeSplit}
+                onResizeSplit={commands.panes.resize}
               />
             ) : null}
           </Fragment>
@@ -670,28 +585,17 @@ const SplitPaneView = memo(function SplitPaneView({
   pane,
   uiTabs,
   isFocused,
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
   isWorkspaceFocused,
   hoveredCloseTabKey,
   setHoveredCloseTabKey,
   closingTabIds,
-  onNavigateTab,
-  onCloseTab,
   onCopyResumeCommand,
   onCopyAgentId,
   onCopyTerminalId,
   onReloadAgent,
   onRenameTab,
-  onCloseTabsToLeft,
-  onCloseTabsToRight,
-  onCloseOtherTabs,
-  onCreateNewTab,
   buildPaneContentModel,
-  onFocusPane,
-  onSplitPane: _onSplitPane,
-  onSplitPaneEmpty,
-  onReorderTabsInPane,
   activeDragTabId,
   showDropZones,
   dropPreview,
@@ -709,8 +613,9 @@ const SplitPaneView = memo(function SplitPaneView({
   availableWidth,
 }: SplitPaneViewProps) {
   recordRenderProfileReasons(`SplitPaneView:${pane.id}`, ["render"]);
+  const { commands } = useWorkspaceScreenModel();
   const paneRef = useRef<View | null>(null);
-  const stableOnFocusPane = useStableEvent(onFocusPane);
+  const stableOnFocusPane = useStableEvent(commands.panes.focus);
   const paneState = useMemo(
     () =>
       deriveWorkspacePaneState({
@@ -768,33 +673,33 @@ const SplitPaneView = memo(function SplitPaneView({
 
   const paneId = pane.id;
   const handleCloseTabsToLeft = useCallback(
-    (tabId: string) => onCloseTabsToLeft(tabId, paneTabs),
-    [onCloseTabsToLeft, paneTabs],
+    (tabId: string) => commands.tabs.closeToLeft(tabId, paneId),
+    [commands, paneId],
   );
   const handleCloseTabsToRight = useCallback(
-    (tabId: string) => onCloseTabsToRight(tabId, paneTabs),
-    [onCloseTabsToRight, paneTabs],
+    (tabId: string) => commands.tabs.closeToRight(tabId, paneId),
+    [commands, paneId],
   );
   const handleCloseOtherTabs = useCallback(
-    (tabId: string) => onCloseOtherTabs(tabId, paneTabs),
-    [onCloseOtherTabs, paneTabs],
+    (tabId: string) => commands.tabs.closeOthers(tabId, paneId),
+    [commands, paneId],
   );
   const handleReorderTabs = useCallback(
     (nextTabs: WorkspaceTabDescriptor[]) => {
-      onReorderTabsInPane(
+      commands.tabs.reorder(
         paneId,
         nextTabs.map((tab) => tab.tabId),
       );
     },
-    [onReorderTabsInPane, paneId],
+    [commands, paneId],
   );
   const handleSplitRight = useCallback(
-    () => onSplitPaneEmpty({ targetPaneId: paneId, position: "right" }),
-    [onSplitPaneEmpty, paneId],
+    () => commands.panes.splitEmpty({ targetPaneId: paneId, position: "right" }),
+    [commands, paneId],
   );
   const handleSplitDown = useCallback(
-    () => onSplitPaneEmpty({ targetPaneId: paneId, position: "bottom" }),
-    [onSplitPaneEmpty, paneId],
+    () => commands.panes.splitEmpty({ targetPaneId: paneId, position: "bottom" }),
+    [commands, paneId],
   );
   const handleTogglePaneMaximized = useCallback(
     () => onTogglePaneMaximized(paneId),
@@ -834,7 +739,9 @@ const SplitPaneView = memo(function SplitPaneView({
       handleCloseOtherTabs,
     ],
   );
-  const createNewTab = useCallback(() => onCreateNewTab({ paneId }), [onCreateNewTab, paneId]);
+  const createNewTab = useCallback(() => {
+    commands.tabs.openNewTab({ paneId });
+  }, [commands, paneId]);
   useWorkspaceNewTabKeyboardAction({
     ownsKeyboardShortcuts: isFocused && isWorkspaceFocused,
     createNewTab,
@@ -874,11 +781,10 @@ const SplitPaneView = memo(function SplitPaneView({
                     paneId={pane.id}
                     isFocused={isFocused && isWorkspaceFocused}
                     tabs={desktopTabRowItems}
-                    normalizedServerId={normalizedServerId}
-                    normalizedWorkspaceId={normalizedWorkspaceId}
+                    workspace={workspace}
                     setHoveredCloseTabKey={setHoveredCloseTabKey}
-                    onNavigateTab={onNavigateTab}
-                    onCloseTab={onCloseTab}
+                    onNavigateTab={commands.tabs.reveal}
+                    onCloseTab={commands.tabs.close}
                     onCopyResumeCommand={onCopyResumeCommand}
                     onCopyAgentId={onCopyAgentId}
                     onCopyTerminalId={onCopyTerminalId}
@@ -887,7 +793,7 @@ const SplitPaneView = memo(function SplitPaneView({
                     onCloseTabsToLeft={handleCloseTabsToLeft}
                     onCloseTabsToRight={handleCloseTabsToRight}
                     onCloseOtherTabs={handleCloseOtherTabs}
-                    onCreateNewTab={onCreateNewTab}
+                    onCreateNewTab={commands.tabs.openNewTab}
                     onReorderTabs={handleReorderTabs}
                     ownsKeyboardShortcuts={false}
                     externalDndContext
@@ -916,8 +822,7 @@ const SplitPaneView = memo(function SplitPaneView({
             paneId={pane.id}
             tabs={paneTabs}
             activeTabId={activeTabDescriptor?.tabId ?? null}
-            normalizedServerId={normalizedServerId}
-            normalizedWorkspaceId={normalizedWorkspaceId}
+            workspace={workspace}
             isWorkspaceFocused={isWorkspaceFocused}
             isPaneFocused={isFocused}
             onFocusPane={stableOnFocusPane}
