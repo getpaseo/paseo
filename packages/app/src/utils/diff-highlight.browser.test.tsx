@@ -1,9 +1,12 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ToolCallDetailsContent } from "@/components/tool-call-details";
+import { i18n as testI18n } from "@/i18n/i18next";
 import { MAX_HIGHLIGHT_CHARS } from "@/utils/highlight-cache";
-import { useHighlightedDiffLines } from "./diff-highlight";
-import { buildLineDiff, parseUnifiedDiff, type DiffLine } from "./tool-call-parsers";
+import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
+
+void testI18n;
 
 let root: Root;
 let host: HTMLDivElement;
@@ -22,87 +25,91 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function joinTokens(line: DiffLine): string {
-  return (line.tokens ?? []).map((token) => token.text).join("");
+function renderEditDetail(detail: Extract<ToolCallDetail, { type: "edit" }>) {
+  act(() => root.render(<ToolCallDetailsContent detail={detail} />));
 }
 
-function findLine(lines: DiffLine[], type: DiffLine["type"]): DiffLine | undefined {
-  return lines.find((line) => line.type === type);
-}
-
-function hasKeywordToken(line: DiffLine | undefined): boolean {
-  return Boolean(line?.tokens?.some((token) => token.style === "keyword"));
-}
-
-function renderDiffHook(diff: DiffLine[], filePath: string | null | undefined): () => DiffLine[] {
-  let latest: DiffLine[] = diff;
-  function Probe() {
-    latest = useHighlightedDiffLines(diff, filePath);
-    return (
-      <pre data-highlighted={latest.some((line) => line.tokens !== undefined) ? "true" : "false"} />
-    );
+function findLeafTokenElements(text: string): Element[] {
+  const matches: Element[] = [];
+  for (const el of host.querySelectorAll("*")) {
+    if (el.childElementCount === 0 && el.textContent === text) {
+      matches.push(el);
+    }
   }
-  act(() => root.render(<Probe />));
-  return () => latest;
+  return matches;
 }
 
-describe("useHighlightedDiffLines", () => {
-  it("starts plain while the shared engine loads, transitions to highlighted, and handles subsequent warm cases", async () => {
-    // 1. Cold first load renders plain diffs synchronously, then resolves highlighted tokens.
-    const tsDiff = buildLineDiff("const a = 1;\nconst b = 2;", "const a = 1;\nconst b = 3;");
-    const getTsResult = renderDiffHook(tsDiff, "/repo/src/index.ts");
+describe("ToolCallDetailsContent diff highlighting", () => {
+  it("renders plain edit diffs while loading, highlights once ready, and handles warm/edge diffs", async () => {
+    // 1. Cold first load renders context lines as a single text node without keyword token spans.
+    renderEditDetail({
+      type: "edit",
+      filePath: "/repo/src/index.ts",
+      oldString: "const a = 1;\nconst b = 2;",
+      newString: "const a = 1;\nconst b = 3;",
+    });
 
-    expect(host.querySelector("[data-highlighted]")?.getAttribute("data-highlighted")).toBe(
-      "false",
-    );
+    expect(findLeafTokenElements("const")).toHaveLength(0);
+    expect(host.textContent).toContain("const a = 1;");
 
     await vi.waitFor(() => {
-      expect(host.querySelector("[data-highlighted]")?.getAttribute("data-highlighted")).toBe(
-        "true",
-      );
+      expect(findLeafTokenElements("const").length).toBeGreaterThanOrEqual(3);
     });
 
-    const tsResult = getTsResult();
-    expect(joinTokens(findLine(tsResult, "context") as DiffLine)).toBe("const a = 1;");
-    expect(joinTokens(findLine(tsResult, "remove") as DiffLine)).toBe("const b = 2;");
-    expect(joinTokens(findLine(tsResult, "add") as DiffLine)).toBe("const b = 3;");
-    expect(hasKeywordToken(findLine(tsResult, "add"))).toBe(true);
-
-    // 2. Warm Dockerfile diff resolves synchronously using basename grammar lookup.
-    const dockerResult = renderDiffHook(
-      buildLineDiff("FROM alpine:3.21", "FROM alpine:3.22"),
-      "/repo/docker/Dockerfile",
-    )();
-    expect(findLine(dockerResult, "add")?.tokens).toContainEqual({
-      text: "FROM",
-      style: "keyword",
+    // 2. Warm Dockerfile edit resolves synchronously using basename grammar lookup.
+    renderEditDetail({
+      type: "edit",
+      filePath: "/repo/docker/Dockerfile",
+      oldString: "FROM alpine:3.21",
+      newString: "FROM alpine:3.22",
     });
+    expect(findLeafTokenElements("FROM").length).toBeGreaterThanOrEqual(2);
 
-    // 3. Codex-style unified diff with bare @@ headers highlights code and skips headers.
-    const unified = ["@@", "-const x = 1;", "+const x = 2;", " const y = 3;"].join("\n");
-    const codexResult = renderDiffHook(parseUnifiedDiff(unified), "/repo/a.ts")();
-    expect(joinTokens(findLine(codexResult, "remove") as DiffLine)).toBe("const x = 1;");
-    expect(joinTokens(findLine(codexResult, "add") as DiffLine)).toBe("const x = 2;");
-    expect(joinTokens(findLine(codexResult, "context") as DiffLine)).toBe("const y = 3;");
-    expect(findLine(codexResult, "header")?.tokens).toBeUndefined();
+    // 3. Codex-style unified diff with bare @@ headers highlights code tokens and skips headers.
+    renderEditDetail({
+      type: "edit",
+      filePath: "/repo/a.ts",
+      unifiedDiff: ["@@", "-const x = 1;", "+const x = 2;", " const y = 3;"].join("\n"),
+    });
+    expect(findLeafTokenElements("const").length).toBeGreaterThanOrEqual(3);
+    expect(findLeafTokenElements("@@")).toHaveLength(1);
 
-    // 4. Unsupported extensions, missing paths, and fully oversized diffs stay untouched (engine is warm).
-    const unsupported = buildLineDiff("a", "b");
-    expect(renderDiffHook(unsupported, "/repo/notes.unknownext")()).toBe(unsupported);
+    // 4. Unsupported extension keeps context line unsplit even with the engine warm.
+    renderEditDetail({
+      type: "edit",
+      filePath: "/repo/notes.unknownext",
+      oldString: "const keep = 1;\nconst oldVal = 2;",
+      newString: "const keep = 1;\nconst newVal = 3;",
+    });
+    expect(findLeafTokenElements("const")).toHaveLength(0);
 
-    const missingPath = buildLineDiff("a", "b");
-    expect(renderDiffHook(missingPath, undefined)()).toBe(missingPath);
+    // 5. Empty filePath stays plain.
+    renderEditDetail({
+      type: "edit",
+      filePath: "",
+      oldString: "const keep = 1;\nconst oldVal = 2;",
+      newString: "const keep = 1;\nconst newVal = 3;",
+    });
+    expect(findLeafTokenElements("const")).toHaveLength(0);
 
+    // 6. Both sides exceeding MAX_HIGHLIGHT_CHARS stay plain.
     const hugeLine = "x".repeat(MAX_HIGHLIGHT_CHARS + 1);
-    const oversized = buildLineDiff(hugeLine, `${hugeLine}y`);
-    expect(renderDiffHook(oversized, "/repo/huge.ts")()).toBe(oversized);
+    renderEditDetail({
+      type: "edit",
+      filePath: "/repo/huge.ts",
+      oldString: `const shared = 1;\n${hugeLine}`,
+      newString: `const shared = 1;\n${hugeLine}y`,
+    });
+    expect(findLeafTokenElements("const")).toHaveLength(0);
 
-    // 5. One oversized old side must not prevent the smaller new side from highlighting.
-    const partial = renderDiffHook(
-      buildLineDiff(hugeLine, "const ok = true;"),
-      "/repo/partial.ts",
-    )();
-    expect(findLine(partial, "remove")?.tokens).toBeUndefined();
-    expect(hasKeywordToken(findLine(partial, "add"))).toBe(true);
+    // 7. One oversized old side must not prevent the qualifying new side from highlighting.
+    renderEditDetail({
+      type: "edit",
+      filePath: "/repo/partial.ts",
+      oldString: `const removed = 1;\n${hugeLine}`,
+      newString: "const ok = true;",
+    });
+    expect(findLeafTokenElements("const")).toHaveLength(1);
+    expect(findLeafTokenElements("true")).toHaveLength(1);
   });
 });
