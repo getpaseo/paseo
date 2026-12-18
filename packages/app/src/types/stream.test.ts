@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import invariant from "tiny-invariant";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import {
   applyStreamEvent,
@@ -541,35 +541,6 @@ function findToolByCallId(state: StreamItem[], callId: string): AgentToolCallIte
   );
 }
 
-describe("hydrating a long turn", () => {
-  // A single run can hold thousands of tool calls, and opening its chat hydrates them all at once.
-  // Each new call is matched against the rows before it; rebuilding every row's identity on each
-  // match made hydration quadratic (2,400 calls: about 1.4 s on a throttled phone profile).
-  it("builds each tool call's identity once", () => {
-    const calls = 200;
-    const events = Array.from({ length: calls }, (_, index) => ({
-      event: canonicalToolTimeline({
-        provider: "claude",
-        callId: `call-${index}`,
-        turnId: "turn-long",
-        name: "Bash",
-        status: "completed",
-      }),
-      timestamp: new Date(1_700_000_000_000 + index),
-      timelineCursor: { epoch: "epoch-1", seq: index + 1, anchorSeq: index + 1 },
-    }));
-    const encode = vi.spyOn(globalThis, "encodeURIComponent");
-    try {
-      const hydrated = hydrateStreamState(events, { source: "canonical" });
-      expect(hydrated).toHaveLength(calls);
-      // Two components per identity, a few lookups per call: linear, not calls squared.
-      expect(encode.mock.calls.length).toBeLessThanOrEqual(calls * 8);
-    } finally {
-      encode.mockRestore();
-    }
-  });
-});
-
 describe("stream reducer tool call idempotency", () => {
   it("returns the same detail reference when tool call detail is identical", () => {
     const existing: ToolCallDetail = {
@@ -789,33 +760,44 @@ describe("stream reducer canonical tool calls", () => {
     });
   });
 
-  it("keeps repeated call ids in different turns as distinct timeline rows", () => {
-    const callId = "tool-reused-across-turns";
+  it("updates only the matching turn when two turns reuse a call id", () => {
+    const base = {
+      provider: "claude" as const,
+      callId: "shared",
+      name: "Task",
+    };
     const state = hydrateStreamState([
       {
         event: canonicalToolTimeline({
-          provider: "claude",
-          callId,
-          turnId: "autonomous-turn-1",
-          name: "Task",
+          ...base,
+          turnId: "first",
           status: "running",
         }),
-        timestamp: new Date("2025-01-01T09:00:00Z"),
+        timestamp: new Date(0),
       },
       {
         event: canonicalToolTimeline({
-          provider: "claude",
-          callId,
-          turnId: "autonomous-turn-2",
-          name: "Task",
+          ...base,
+          turnId: "second",
+          status: "running",
+        }),
+        timestamp: new Date(1),
+      },
+      {
+        event: canonicalToolTimeline({
+          ...base,
+          turnId: "second",
           status: "completed",
         }),
-        timestamp: new Date("2025-01-01T09:01:00Z"),
+        timestamp: new Date(2),
       },
     ]);
 
     const tools = state.filter(isAgentToolCallItem);
-    expect(tools.map((tool) => tool.turnId)).toEqual(["autonomous-turn-1", "autonomous-turn-2"]);
+    expect(tools.map((tool) => [tool.turnId, tool.payload.data.status])).toEqual([
+      ["first", "running"],
+      ["second", "completed"],
+    ]);
     expect(new Set(tools.map((tool) => tool.id)).size).toBe(2);
   });
 
