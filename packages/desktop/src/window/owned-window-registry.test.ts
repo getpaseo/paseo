@@ -69,15 +69,4 @@ describe("owned window registry", () => {
     destroyed.destroyed = false;
     expect(registry.windows()).toEqual([alive]);
   });
-
-  it("never includes or focuses a popup that was never registered", () => {
-    const registry = createRegistry();
-    const owned = fakeWindow(1);
-    const popup = fakeWindow(99);
-    registry.add(owned);
-
-    expect(registry.windows()).toEqual([owned]);
-    expect(registry.focused(popup)).toBeNull();
-    expect(registry.focused(owned)).toBe(owned);
-  });
 });

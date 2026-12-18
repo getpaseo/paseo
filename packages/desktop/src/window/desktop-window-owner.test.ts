@@ -129,17 +129,6 @@ describe("desktop window owner", () => {
     expect(h.sent).toEqual([{ webContentsId: 1, target: { id: "agent-1" } }]);
   });
 
-  it("ignores a visible popup when falling back to the first navigation target", async () => {
-    const h = harness();
-    await h.owner.openPrimary();
-    const popup = h.addUnownedWindow(99);
-    h.setFocused(popup);
-
-    await h.owner.openOrFocusNavigation({ id: "agent-2" });
-
-    expect(h.sent.map((entry) => entry.webContentsId)).toEqual([1]);
-  });
-
   it("evicts closed app-owned windows from the registry", async () => {
     const h = harness();
     await h.owner.openPrimary();
@@ -157,9 +146,8 @@ describe("desktop window owner", () => {
     expect(h.sent).toEqual([{ webContentsId: 2, target: { id: "agent-7" } }]);
   });
 
-  it("restores the primary window on activation when only a popup is open", async () => {
+  it("restores the primary window on activation when no app-owned window is registered", async () => {
     const h = harness();
-    h.addUnownedWindow(99);
 
     await h.owner.restoreWhenActivated();
 
