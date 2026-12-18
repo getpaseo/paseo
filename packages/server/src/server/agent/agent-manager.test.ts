@@ -4293,7 +4293,6 @@ test("createAgent passes daemon launch env through the provider launch context",
     model: "gpt-5.4",
   });
   expect(client.lastLaunchContext).toEqual({
-    isRewinding: expect.any(Function),
     agentId: snapshot.id,
     env: {
       PASEO_AGENT_ID: snapshot.id,
@@ -4372,13 +4371,11 @@ test.each([
         logger,
       });
       expect(client.lastLaunchContext).toEqual({
-        isRewinding: expect.any(Function),
         agentId: agent.id,
         env: { ...expectedEnv, PASEO_AGENT_ID: agent.id, PASEO_AGENT_CWD: workdir },
       });
       await manager.reloadAgentSession(agent.id);
       expect(client.lastLaunchContext).toEqual({
-        isRewinding: expect.any(Function),
         agentId: agent.id,
         env: { ...expectedEnv, PASEO_AGENT_ID: agent.id, PASEO_AGENT_CWD: workdir },
       });
@@ -6711,7 +6708,6 @@ test("resumeAgentFromPersistence keeps metadata config, applies overrides, and p
   });
   expect(client.lastResumeOverrides).not.toHaveProperty("modeId");
   expect(client.lastResumeLaunchContext).toEqual({
-    isRewinding: expect.any(Function),
     agentId: resumed.id,
     env: {
       PASEO_AGENT_ID: resumed.id,
@@ -6905,7 +6901,6 @@ test("importProviderSession imports the selected session without listing and pub
   expect(client.listCalls).toBe(0);
   expect(client.importInput).toEqual({ providerHandleId: "thread-selected", cwd: workdir });
   expect(client.importLaunchContext).toEqual({
-    isRewinding: expect.any(Function),
     agentId: imported.id,
     env: {
       PASEO_AGENT_ID: imported.id,
@@ -7071,7 +7066,6 @@ test("reloadAgentSession passes daemon launch env through the provider launch co
   );
 
   expect(client.lastCreateLaunchContext).toEqual({
-    isRewinding: expect.any(Function),
     agentId: snapshot.id,
     env: {
       PASEO_AGENT_ID: snapshot.id,
@@ -7084,7 +7078,6 @@ test("reloadAgentSession passes daemon launch env through the provider launch co
   });
 
   expect(client.lastResumeLaunchContext).toEqual({
-    isRewinding: expect.any(Function),
     agentId: snapshot.id,
     env: {
       PASEO_AGENT_ID: snapshot.id,

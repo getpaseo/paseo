@@ -269,7 +269,6 @@ interface OmpAgentSessionOptions {
   mountNotices: OmpMountNoticeLedgers;
   /** The Paseo agent whose projection this session feeds; absent for direct client use. */
   agentId?: string;
-  isRewinding?: () => boolean;
   /**
    * When false (resumed sessions), replayed session events are dropped until
    * the first prompt or agent_start so history is not re-emitted as live
@@ -749,7 +748,10 @@ export class OmpAgentSession implements AgentSession {
   readonly provider: AgentProvider = OMP_PROVIDER;
   readonly capabilities: AgentCapabilityFlags = withOmpCapabilities();
 
-  private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
+  private readonly subscribers = new Map<
+    (event: AgentStreamEvent) => void,
+    (record: () => void) => void
+  >();
   private pendingOutput: Promise<void> | null = null;
   private readonly activeToolCalls = new Map<string, OmpTrackedToolCall>();
   private readonly pendingExtensionUiRequests = new Map<string, AgentPermissionRequest>();
@@ -781,7 +783,6 @@ export class OmpAgentSession implements AgentSession {
   private readonly mountNotices: OmpMountNoticeLedgers;
   private readonly agentId: string | undefined;
   private readonly sessionMountNotices = new OmpMountNoticeLedger();
-  private readonly isRewinding?: () => boolean;
   private state: OmpSessionState;
   private currentModeId: string | null;
   private runtimeDead = false;
@@ -850,7 +851,6 @@ export class OmpAgentSession implements AgentSession {
     this.live = options.live ?? true;
     this.mountNotices = options.mountNotices;
     this.agentId = options.agentId;
-    this.isRewinding = options.isRewinding;
     this.providerIdleScheduler = options.providerIdleScheduler ?? createOmpProviderIdleScheduler();
     this.providerIdleDeadlineMs = options.providerIdleDeadlineMs ?? OMP_PROVIDER_IDLE_DEADLINE_MS;
     this.noTurnScheduler = options.noTurnScheduler ?? createOmpNoTurnScheduler();
@@ -1148,8 +1148,11 @@ export class OmpAgentSession implements AgentSession {
     return this.pendingClientMessages.shift();
   }
 
-  subscribe(callback: (event: AgentStreamEvent) => void): () => void {
-    this.subscribers.add(callback);
+  subscribe(
+    callback: (event: AgentStreamEvent) => void,
+    whenAccepted: (record: () => void) => void = (record) => record(),
+  ): () => void {
+    this.subscribers.set(callback, whenAccepted);
     return () => {
       this.subscribers.delete(callback);
     };
@@ -1193,10 +1196,12 @@ export class OmpAgentSession implements AgentSession {
   private isRedundantMountNotice(event: OmpRuntimeEvent): boolean {
     if (event.type !== "notice") return false;
     const notice = parseOmpMountNotice(event);
-    if (!notice || this.subscribers.size === 0 || this.isRewinding?.()) return false;
+    if (!notice || this.subscribers.size === 0) return false;
     const ledger = this.mountNoticeLedger();
     if (!ledger.announces(notice)) return true;
-    ledger.recordDelivered(notice);
+    for (const whenAccepted of this.subscribers.values()) {
+      whenAccepted(() => ledger.recordDelivered(notice));
+    }
     return false;
   }
 
@@ -1650,7 +1655,7 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private publish(event: AgentStreamEvent): void {
-    for (const subscriber of this.subscribers) {
+    for (const subscriber of this.subscribers.keys()) {
       subscriber(event);
     }
   }
@@ -2967,7 +2972,6 @@ export class OmpAgentClient implements AgentClient {
         providerIdleDeadlineMs: this.providerIdleDeadlineMs,
         mountNotices: this.mountNotices,
         agentId: launchContext?.agentId,
-        isRewinding: launchContext?.isRewinding,
       });
     } catch (error) {
       await hostTools?.close();
@@ -3047,7 +3051,6 @@ export class OmpAgentClient implements AgentClient {
         providerIdleDeadlineMs: this.providerIdleDeadlineMs,
         mountNotices: this.mountNotices,
         agentId: launchContext?.agentId,
-        isRewinding: launchContext?.isRewinding,
         live: false,
       });
     } catch (error) {

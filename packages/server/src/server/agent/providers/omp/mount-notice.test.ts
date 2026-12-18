@@ -453,6 +453,37 @@ describe("OMP mount notices in the daemon timeline", () => {
     expect(await daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
   });
 
+  test("an accepted prompt keeps the mount staged before its start", async () => {
+    const daemon = new DaemonTimelineHarness(AGENT_ID);
+    const handle = persistenceHandle(await writeSessionFile());
+    await daemon.load(handle);
+    const stream = daemon.manager.streamAgent(AGENT_ID, "pending");
+    await daemon.announce(BROWSER_AND_LINEAR);
+    expect(await daemon.fetchedNotifications()).toEqual([]);
+    await stream.next();
+    await daemon.manager.flush();
+    await stream.return(undefined);
+    expect(await daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
+    await daemon.manager.closeAgent(AGENT_ID);
+    await daemon.load(handle);
+    await daemon.announce(BROWSER_AND_LINEAR);
+    expect(await daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
+  });
+
+  test("closing before a pending prompt starts does not hide a staged mount", async () => {
+    const daemon = new DaemonTimelineHarness(AGENT_ID);
+    const handle = persistenceHandle(await writeSessionFile());
+    await daemon.load(handle);
+    const stream = daemon.manager.streamAgent(AGENT_ID, "pending");
+    await daemon.announce(BROWSER_AND_LINEAR);
+    expect(await daemon.fetchedNotifications()).toEqual([]);
+    await daemon.manager.closeAgent(AGENT_ID);
+    await stream.return(undefined);
+    await daemon.load(handle);
+    await daemon.announce(BROWSER_AND_LINEAR);
+    expect(await daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
+  });
+
   test("rewinding a later prompt keeps the mount state before the cut", async () => {
     const daemon = new DaemonTimelineHarness(AGENT_ID);
     const handle = persistenceHandle(await writeSessionFile());

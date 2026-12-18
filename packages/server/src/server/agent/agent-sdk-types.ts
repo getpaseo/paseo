@@ -777,8 +777,6 @@ export interface AgentSessionConfig {
 }
 
 export interface AgentLaunchContext {
-  /** True while the manager stages and discards ordinary events during rewind. */
-  isRewinding?: () => boolean;
   /** Launch-only instructions contributed by plugins. */
   appendSystemPrompt?: string[];
   /** Launch-only plugin MCP servers and their owners; never persisted. */
@@ -876,7 +874,11 @@ export interface AgentSession {
   /** Returns an ID unique across the agent lifetime, including resumed sessions and daemon restarts. */
   startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;
-  subscribe(callback: (event: AgentStreamEvent) => void): () => void;
+  subscribe(
+    callback: (event: AgentStreamEvent) => void,
+    /** Delay delivery bookkeeping until the subscriber accepts staged events. */
+    whenAccepted?: (record: () => void) => void,
+  ): () => void;
   streamHistory(): AsyncGenerator<AgentStreamEvent>;
   getRuntimeInfo(): Promise<AgentRuntimeInfo>;
   getAvailableModes(): Promise<AgentMode[]>;

@@ -7696,9 +7696,17 @@ export class AgentManager {
       return;
     }
     const agentId = agent.id;
-    const unsubscribe = agent.session.subscribe((event: AgentStreamEvent) => {
-      this.enqueueSessionEvent(agentId, event);
-    });
+    const unsubscribe = agent.session.subscribe(
+      (event) => this.enqueueSessionEvent(agentId, event),
+      (record) => {
+        const run = this.runs.getPendingRun(agentId);
+        if (run?.start.status === "pending") {
+          void run.turnStartedPromise.then(record);
+        } else {
+          record();
+        }
+      },
+    );
     agent.unsubscribeSession = unsubscribe;
   }
 
@@ -9548,7 +9556,6 @@ export class AgentManager {
     }
     const launchContext: AgentLaunchContext = {
       agentId,
-      isRewinding: () => this.runs.getPendingRun(agentId)?.holdsRewind === true,
       wrap,
       ...pluginPromptContext(appendSystemPrompt),
       mcpServers,
