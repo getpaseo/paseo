@@ -201,6 +201,7 @@ function renderStreamItemWithTurnFooter(input: {
       timing={footerHost.timing}
       startIndex={footerHost.startIndex}
       turnMetrics={footerHost.turnMetrics}
+      nextTurnCursor={input.layoutItem.belowItem?.timelineCursor}
       supportsTimelineCursor={input.supportsTimelineCursor}
       onForkAssistantTurn={input.onForkAssistantTurn}
     />

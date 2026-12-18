@@ -31,3 +31,26 @@ export function isTimelineTurnTrigger(item: { type: string; name?: string }): bo
       DELIVERED_PROMPT_TOOL_NAMES.has(item.name))
   );
 }
+
+interface TimelineTurnRow {
+  position: number;
+  turnId: string | undefined;
+  isTrigger: boolean;
+  type: string;
+}
+
+/**
+ * Scan newest first, stopping at the first reply or runtime turn boundary.
+ * Positions are local to the caller (an array index or a stored sequence).
+ */
+export function findTimelineTurnFooter(rows: Iterable<TimelineTurnRow>): number | null {
+  let next: TimelineTurnRow | undefined;
+  let fallback: number | null = null;
+  for (const row of rows) {
+    if (next && !continuesTimelineTurn(row.turnId, next.turnId, next.isTrigger)) break;
+    if (row.type === "assistant_message") return row.position;
+    if (!row.isTrigger) fallback ??= row.position;
+    next = row;
+  }
+  return fallback;
+}

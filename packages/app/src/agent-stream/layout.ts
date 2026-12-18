@@ -354,6 +354,13 @@ function layoutSegmentItem(
 // kind and id don't change when only its text grows.
 const historyLayoutCache = new WeakMap<StreamItem[], Map<string, StreamLayoutItem[]>>();
 
+// Fork depends on where the next turn starts. Its latest streaming seq can keep changing.
+function liveBoundaryKey(item: StreamItem | null): string {
+  if (!item) return "null";
+  const cursor = item.timelineCursor;
+  return JSON.stringify([item.id, item.kind, item.turnId, cursor?.epoch, cursor?.anchorSeq]);
+}
+
 export function layoutStream(input: StreamLayoutInput): StreamLayout {
   const auxiliaryTurnFooter = resolveAuxiliaryTurnFooter(input);
   const hasAuxiliaryFooter = input.isTurnActive || auxiliaryTurnFooter !== null;
@@ -372,9 +379,7 @@ export function layoutStream(input: StreamLayoutInput): StreamLayout {
     const historyCacheKey = [
       frameOrder,
       historyBoundaryIndex ?? "null",
-      liveHeadBoundaryItem?.id ?? "null",
-      liveHeadBoundaryItem?.kind ?? "null",
-      liveHeadBoundaryItem?.turnId ?? "null",
+      liveBoundaryKey(liveHeadBoundaryItem),
       auxiliaryTurnFooter?.itemId ?? "null",
       hasAuxiliaryFooter ? "footer" : "no-footer",
     ].join(":");

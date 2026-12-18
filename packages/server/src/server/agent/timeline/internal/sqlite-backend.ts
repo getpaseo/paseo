@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
-import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
+import {
+  continuesTimelineTurn,
+  findTimelineTurnFooter,
+  isTimelineTurnTrigger,
+} from "@getpaseo/protocol/timeline-turn";
 import type { AgentMetric, AgentTimelineItem } from "../../agent-sdk-types.js";
 import type {
   AgentTimelineFetchOptions,
@@ -1062,20 +1066,23 @@ function turnFooterSeq(
       ) ?? (tail.seq_start > activeSegmentStartSeq && tail.turn_id === null ? tail : undefined);
   }
   if (!last) return null;
-  let fallback: number | null = null;
-  let next: RowShape | undefined;
+  return findTimelineTurnFooter(rowsEndingAt(sql, scopeId, last.seq_start));
+}
+
+function* rowsEndingAt(sql: ReadSql, scopeId: number, last: number) {
   for (const row of sql.iterate<RowShape>(
     `SELECT ${SHAPE_COLUMNS} FROM timeline_rows WHERE ${ACTIVE} AND seq_start <= ? ` +
       "ORDER BY seq_start DESC",
     scopeId,
-    last.seq_start,
+    last,
   )) {
-    if (next && !continuesShape(row, next)) break;
-    if (row.item_type === "assistant_message") return row.seq_start;
-    if (fallback === null && !row.turn_trigger) fallback = row.seq_start;
-    next = row;
+    yield {
+      position: row.seq_start,
+      type: row.item_type,
+      turnId: row.turn_id ?? undefined,
+      isTrigger: row.turn_trigger === 1,
+    };
   }
-  return fallback;
 }
 
 /**

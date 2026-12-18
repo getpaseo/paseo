@@ -1,5 +1,6 @@
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
-import { continuesRuntimeTurn, isTurnTrigger } from "@/agent-stream/turn-membership";
+import { findTimelineTurnFooter } from "@getpaseo/protocol/timeline-turn";
+import { isTurnTrigger } from "@/agent-stream/turn-membership";
 import type { StreamItem, TimelinePosition } from "@/types/stream";
 
 /** Runtime metrics prefer the last reply, then the last non-trigger row. */
@@ -9,7 +10,9 @@ export function stampCompletedTurnMetrics(
   turnId: string | undefined,
 ): StreamItem[] {
   if (!metrics || metrics.length === 0) return items;
-  const index = findTurnFooterAnchorIndex(items, turnId);
+  const last = lastIndexOfTurn(items, turnId);
+  if (last === null) return items;
+  const index = findTimelineTurnFooter(rowsEndingAt(items, last));
   if (index === null) return items;
   return replaceAt(items, index, metrics);
 }
@@ -39,18 +42,11 @@ export function stampTimelineTurnMetrics(
   return next;
 }
 
-function findTurnFooterAnchorIndex(items: StreamItem[], turnId: string | undefined): number | null {
-  const last = lastIndexOfTurn(items, turnId);
-  if (last === null) return null;
-  let fallback: number | null = null;
-  for (let index = last; index >= 0; index--) {
-    // Mirror the daemon's runtime continuesTimelineTurn walk so live stamping and
-    // SQLite reload agree on which row owns turnMetrics on steered turns.
-    if (index < last && !continuesRuntimeTurn(items[index], items[index + 1])) break;
-    if (items[index].kind === "assistant_message") return index;
-    if (fallback === null && !isTurnTrigger(items[index])) fallback = index;
+function* rowsEndingAt(items: StreamItem[], last: number) {
+  for (let position = last; position >= 0; position--) {
+    const item = items[position];
+    yield { position, type: item.kind, turnId: item.turnId, isTrigger: isTurnTrigger(item) };
   }
-  return fallback;
 }
 
 function lastIndexOfTurn(items: StreamItem[], turnId: string | undefined): number | null {
