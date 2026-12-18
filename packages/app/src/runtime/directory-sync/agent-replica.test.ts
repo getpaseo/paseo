@@ -503,4 +503,77 @@ describe("AgentDirectoryReplica", () => {
     }
     store.clearSession(serverId);
   });
+
+  it("projects effective overlays over observed state without flashing Archived or persisting overlays", () => {
+    const serverId = "agent-replica-observed-effective";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null as unknown as DaemonClient);
+    const commits: DirectoryReplicaMutation[][] = [];
+    const observedChanges: string[][] = [];
+    const replica = new AgentDirectoryReplica(
+      serverId,
+      (mutations) => commits.push([...mutations]),
+      (agentIds) => observedChanges.push([...agentIds]),
+    );
+    replica.commitSnapshot([entry(payload("agent"))], []);
+    const activeSnapshot = replica.snapshot().get("agent")!;
+    commits.length = 0;
+    observedChanges.length = 0;
+
+    // 1. Apply optimistic "archived" overlay: effective becomes archived, observed stays active, 0 persists.
+    const optimisticDate = new Date("2026-10-01T00:00:00.000Z");
+    replica.setArchiveOverlay("agent", {
+      desired: "archived",
+      archivedAt: optimisticDate,
+      optimisticProjection: true,
+    });
+    expect(store.getSession(serverId)?.agents.get("agent")?.archivedAt).toEqual(optimisticDate);
+    expect(replica.snapshot().get("agent")?.archivedAt).toBeNull();
+    expect(commits).toEqual([]);
+
+    // Stale live active upsert only updates observed; effective stays archived.
+    replica.applyDelta({
+      kind: "upsert",
+      agent: { ...payload("stale active"), updatedAt: "2026-07-17T00:02:00.000Z" },
+      project: entry(payload("agent")).project,
+    });
+    expect(store.getSession(serverId)?.agents.get("agent")?.archivedAt).toEqual(optimisticDate);
+    expect(store.getSession(serverId)?.agents.get("agent")?.title).toBe("stale active");
+    expect(replica.snapshot().get("agent")?.archivedAt).toBeNull();
+    expect(observedChanges).toContainEqual(["agent"]);
+
+    // 2. Toggle to optimistic "active" overlay (reopen) with fallbackAgent; stale remove or archived upsert cannot collapse/flash.
+    replica.setArchiveOverlay("agent", {
+      desired: "active",
+      fallbackAgent: activeSnapshot,
+      optimisticProjection: true,
+    });
+    expect(store.getSession(serverId)?.agents.get("agent")?.archivedAt).toBeNull();
+
+    // Daemon emits archived upsert then remove while reopen is in flight.
+    replica.applyDelta({
+      kind: "upsert",
+      agent: {
+        ...payload("archived on daemon"),
+        archivedAt: "2026-10-01T00:00:01.000Z",
+        updatedAt: "2026-07-17T00:03:00.000Z",
+      },
+      project: entry(payload("agent")).project,
+    });
+    replica.applyDelta({ kind: "remove", agentId: "agent" });
+    replica.commitSnapshot([], []);
+
+    // Effective remains active in session.agents (zero Archived flash, zero tab collapse), while observed is absent.
+    expect(store.getSession(serverId)?.agents.get("agent")?.archivedAt).toBeNull();
+    expect(store.getSession(serverId)?.agentDetails.has("agent")).toBe(false);
+    expect(replica.snapshot().has("agent")).toBe(false);
+    expect(replica.getObservedArchiveState("agent")).toBe("archived");
+
+    // Once confirmed active and overlay clears, observed and effective both hold the active agent.
+    replica.commitObservedActive("agent", activeSnapshot);
+    replica.setArchiveOverlay("agent", null);
+    expect(replica.snapshot().get("agent")?.archivedAt).toBeNull();
+    expect(store.getSession(serverId)?.agents.get("agent")?.archivedAt).toBeNull();
+    store.clearSession(serverId);
+  });
 });

@@ -11,6 +11,7 @@ import {
   computeGithubNextInterval,
   createGitHubService,
   parseStatusCheckRollup,
+  probeGitHubHost,
   type GitHubCommandRunner,
   type GitHubCommandRunnerOptions,
   type CurrentPullRequestStatus,
@@ -18,6 +19,7 @@ import {
 } from "./github-service.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { CheckoutPrStatusResponseSchema } from "@getpaseo/protocol/messages";
+import type { ChangeRequestSnapshot } from "./change-request-source.js";
 
 const EXPECTED_GITHUB_FAST_POLL_MS = 20_000;
 const EXPECTED_GITHUB_SLOW_POLL_MS = 120_000;
@@ -118,6 +120,7 @@ function createFakeGitHubCliFixture(input: {
   remoteUrl: string;
   authStatusSucceeds?: boolean;
   authStatusMode?: "success" | "unauthenticated" | "transient-once";
+  hostLogin?: "yes" | "no" | "unsupported";
 }): FakeGitHubCliFixture {
   const previousPath = process.env.PATH;
   const previousLog = process.env.GH_TEST_LOG;
@@ -139,10 +142,25 @@ function createFakeGitHubCliFixture(input: {
     `#!/bin/sh
 AUTH_STATUS_MODE=${JSON.stringify(authStatusMode)}
 AUTH_STATUS_STATE=${JSON.stringify(authStatusStatePath)}
+HOST_LOGIN=${JSON.stringify(input.hostLogin ?? "yes")}
 printf '%s|%s\\n' "$*" "\${GH_HOST:-}" >> "$GH_TEST_LOG"
 if [ "$1" = "--version" ]; then
   echo "gh version test"
   exit 0
+fi
+if [ "$1" = "auth" ] && [ "$2" = "token" ]; then
+  case "$HOST_LOGIN" in
+    yes)
+      echo "gho_test"
+      exit 0
+      ;;
+    unsupported)
+      echo "unknown flag: --hostname" >&2
+      exit 1
+      ;;
+  esac
+  echo "no oauth token found for $4" >&2
+  exit 1
 fi
 if [ "$1" = "api" ] && [ "$2" = "--hostname" ] && [ "$5" = "user" ]; then
   case "$AUTH_STATUS_MODE" in
@@ -5183,8 +5201,46 @@ describe("ForgeService", () => {
         const log = readFakeGitHubCliLog(fixture.logPath);
         // Only the host probe ran. No repository command reached GitHub.
         expect(log.filter((line) => !line.startsWith("--version|"))).toEqual([
+          "auth token --hostname github.acme.internal|",
           "api --hostname github.acme.internal --silent user|",
         ]);
+      } finally {
+        fixture.dispose();
+      }
+    },
+  );
+
+  it.skipIf(isPlatform("win32"))(
+    "does not treat a host without a gh login as GitHub Enterprise",
+    async () => {
+      vi.useRealTimers();
+      // Some self-hosted servers answer 200 to any path, including an anonymous /api/v3/user.
+      const fixture = createFakeGitHubCliFixture({
+        remoteUrl: "https://git.example.test/team/demo.git",
+        authStatusSucceeds: true,
+        hostLogin: "no",
+      });
+      try {
+        await expect(probeGitHubHost("git.example.test")).resolves.toBe(false);
+        const log = readFakeGitHubCliLog(fixture.logPath);
+        expect(log.some((line) => line.startsWith("api --hostname "))).toBe(false);
+      } finally {
+        fixture.dispose();
+      }
+    },
+  );
+
+  it.skipIf(isPlatform("win32"))(
+    "keeps probing GitHub Enterprise with a gh that has no auth token command",
+    async () => {
+      vi.useRealTimers();
+      const fixture = createFakeGitHubCliFixture({
+        remoteUrl: "https://github.acme.internal/acme/repo.git",
+        authStatusSucceeds: true,
+        hostLogin: "unsupported",
+      });
+      try {
+        await expect(probeGitHubHost("github.acme.internal")).resolves.toBe(true);
       } finally {
         fixture.dispose();
       }
@@ -5334,7 +5390,11 @@ describe("exact GitHub pull request observations", () => {
         comments: { ...empty, pageInfo: { hasNextPage: true, endCursor: "page-2" } },
       },
     };
-    const comment = { id: "101", url: "https://github.com/owner/repo/pull/2#issuecomment-101" };
+    const comment = commentNode({
+      id: "101",
+      url: "https://github.com/owner/repo/pull/2#issuecomment-101",
+      createdAt: "2026-11-27T09:00:00Z",
+    });
     const runner = createRunner([
       JSON.stringify({ data: { rateLimit, request0: { pullRequest: pr }, request1: paged } }),
       JSON.stringify({ data: { rateLimit, request0: { pullRequest: null } } }),
@@ -5380,58 +5440,161 @@ describe("exact GitHub pull request observations", () => {
 
       await vi.advanceTimersByTimeAsync(20_000);
       expect(received).toHaveLength(3);
-      expect(received[2]).toMatchObject({ activity: [{ ...comment, kind: "comment" }] });
+      expect(received[2]).toMatchObject({
+        activity: [
+          {
+            id: comment.id,
+            url: comment.url,
+            updatedAt: comment.createdAt,
+            kind: "comment",
+          },
+        ],
+      });
       expect(errors).toHaveLength(1);
     } finally {
       service.dispose?.();
       vi.useRealTimers();
     }
   });
+  const emptyConnection = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
 
-  async function observePullRequest(fields: Record<string, unknown>) {
-    vi.useFakeTimers();
-    const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
-    const runner = createRunner([
-      JSON.stringify({
-        data: {
-          rateLimit: {
-            limit: 5000,
-            remaining: 4900,
-            resetAt: new Date(Date.now() + 100_000).toISOString(),
+  interface CommentNodeInput {
+    id: string;
+    url: string;
+    createdAt: string;
+    updatedAt?: string;
+    lastEditedAt?: string | null;
+  }
+
+  function commentNode(input: CommentNodeInput) {
+    return {
+      id: input.id,
+      url: input.url,
+      createdAt: input.createdAt,
+      updatedAt: input.updatedAt ?? input.createdAt,
+      lastEditedAt: input.lastEditedAt ?? null,
+    };
+  }
+
+  function pullRequestEnvelope(pullRequestFields: Record<string, unknown>) {
+    return JSON.stringify({
+      data: {
+        rateLimit: {
+          limit: 5000,
+          remaining: 4900,
+          resetAt: new Date(Date.now() + 100_000).toISOString(),
+        },
+        request0: {
+          pullRequest: {
+            state: "OPEN",
+            headRefOid: "abc",
+            reviewDecision: null,
+            statusCheckRollup: null,
+            comments: emptyConnection,
+            reviews: emptyConnection,
+            reviewThreads: emptyConnection,
+            timelineItems: { nodes: [] },
+            ...pullRequestFields,
           },
-          request0: {
-            pullRequest: {
-              state: "OPEN",
-              headRefOid: "abc",
-              reviewDecision: null,
-              statusCheckRollup: null,
-              comments: empty,
-              reviews: empty,
-              reviewThreads: empty,
-              timelineItems: { nodes: [] },
-              ...fields,
+        },
+      },
+    });
+  }
+
+  interface CommentsPageInput {
+    nodes: unknown[];
+    hasNextPage?: boolean;
+    endCursor?: string | null;
+  }
+
+  function commentsPageEnvelope(input: CommentsPageInput) {
+    return JSON.stringify({
+      data: {
+        rateLimit: {
+          limit: 5000,
+          remaining: 4900,
+          resetAt: new Date(Date.now() + 100_000).toISOString(),
+        },
+        request0: {
+          pullRequest: {
+            comments: {
+              nodes: input.nodes,
+              pageInfo: {
+                hasNextPage: input.hasNextPage ?? false,
+                endCursor: input.endCursor ?? null,
+              },
             },
           },
         },
-      }),
-    ]);
+      },
+    });
+  }
+
+  interface ObservationContext {
+    runner: ReturnType<typeof createRunner>;
+    snapshots: ChangeRequestSnapshot[];
+    errors: unknown[];
+  }
+
+  interface ObservationInput<T> {
+    responses: string[];
+    url?: string;
+    knownActivityRevisions?: () => Record<string, string> | undefined;
+    run: (ctx: ObservationContext) => Promise<T>;
+  }
+
+  async function runExactObservation<T>(input: ObservationInput<T>): Promise<T> {
+    vi.useFakeTimers();
+    const runner = createRunner(input.responses);
     const service = createGitHubService({ runner: runner.runner, resolveGhPath: async () => "gh" });
-    const snapshots: unknown[] = [];
+    const snapshots: ChangeRequestSnapshot[] = [];
+    const errors: unknown[] = [];
     try {
-      service.changeRequests.observe("https://github.com/acme/widgets/pull/41", {
+      service.changeRequests.observe(input.url ?? "https://github.com/acme/widgets/pull/41", {
+        knownActivityRevisions: input.knownActivityRevisions,
         async snapshot(value) {
           snapshots.push(value);
         },
         error(error) {
-          throw error;
+          errors.push(error);
         },
       });
-      await vi.advanceTimersByTimeAsync(25);
-      return snapshots;
+      return await input.run({ runner, snapshots, errors });
     } finally {
       service.dispose?.();
       vi.useRealTimers();
     }
+  }
+
+  function expectCommentsConnectionQuery(
+    graphql: string | undefined,
+    expectedFields: readonly string[],
+  ) {
+    const match = graphql?.match(/comments\(([^)]*)\)\s*\{[\s\S]*?nodes\s*\{([^}]*)\}/);
+    if (!match?.[1] || !match[2]) {
+      throw new Error(`Expected comments connection selection in GraphQL query: ${graphql ?? ""}`);
+    }
+    const orderByMatch = match[1].match(/orderBy\s*:\s*\{([^}]*)\}/);
+    if (!orderByMatch?.[1]) {
+      throw new Error(`Expected orderBy argument on comments connection: ${match[1]}`);
+    }
+    expect(orderByMatch[1]).toMatch(/\bfield\s*:\s*UPDATED_AT\b/);
+    expect(orderByMatch[1]).toMatch(/\bdirection\s*:\s*ASC\b/);
+    const selectedFields = new Set(match[2].trim().split(/\s+/));
+    for (const field of expectedFields) {
+      expect(selectedFields).toContain(field);
+    }
+  }
+
+  function observePullRequest(fields: Record<string, unknown>) {
+    return runExactObservation({
+      responses: [pullRequestEnvelope(fields)],
+      async run({ snapshots, errors }) {
+        await vi.advanceTimersByTimeAsync(25);
+        expect(errors).toEqual([]);
+        return snapshots;
+      },
+    });
   }
 
   function observeChecks(rollup: { state: string; contexts: unknown[] }) {
@@ -5521,6 +5684,353 @@ describe("exact GitHub pull request observations", () => {
         ],
       }),
     ]);
+  });
+
+  it("reads edits in update order and stops paging after the committed revision", async () => {
+    const url = "https://github.com/owner/repo/pull/42";
+    const edited = commentNode({
+      id: "edited",
+      url,
+      createdAt: "2026-11-27T09:00:00Z",
+      updatedAt: "2026-11-27T12:00:00Z",
+      lastEditedAt: "2026-11-27T12:00:00Z",
+    });
+    const known = commentNode({ id: "known", url, createdAt: "2026-11-27T11:00:00Z" });
+    const older = commentNode({ id: "older", url, createdAt: "2026-11-27T10:00:00Z" });
+
+    await runExactObservation({
+      url,
+      responses: [
+        pullRequestEnvelope({
+          comments: {
+            nodes: [older, known, edited],
+            pageInfo: { hasNextPage: true, endCursor: "older-comments" },
+          },
+        }),
+      ],
+      knownActivityRevisions: () => ({
+        edited: "2026-11-27T09:00:00Z",
+        known: known.updatedAt,
+        older: older.updatedAt,
+      }),
+      async run({ runner, snapshots, errors }) {
+        await vi.advanceTimersByTimeAsync(25);
+        expect(errors).toEqual([]);
+        expect(snapshots[0]).toMatchObject({
+          activity: expect.arrayContaining([
+            {
+              id: edited.id,
+              url,
+              updatedAt: "2026-11-27T12:00:00Z",
+              kind: "comment",
+            },
+          ]),
+        });
+        expect(runner.calls).toHaveLength(1);
+        expectCommentsConnectionQuery(runner.calls[0]?.args.at(-1), [
+          "id",
+          "url",
+          "createdAt",
+          "updatedAt",
+          "lastEditedAt",
+        ]);
+      },
+    });
+  });
+
+  it("observes revisions of known comments on older pages and edited review activity", async () => {
+    const address = "https://github.com/owner/repo/pull/42";
+    const submittedAt = "2026-11-27T09:00:00Z";
+    const revisions: Record<string, string> = {
+      evenOlder: "2026-11-27T07:00:00Z",
+      oldest: "2026-11-27T08:00:00Z",
+      old: "2026-11-27T09:00:00Z",
+      recent: "2026-11-27T10:00:00Z",
+      review: submittedAt,
+      inline: submittedAt,
+    };
+    const recentPage1 = commentNode({
+      id: "recent",
+      url: `${address}#issuecomment-4`,
+      createdAt: "2026-11-27T10:00:00Z",
+      updatedAt: "2026-11-27T12:00:00Z",
+      lastEditedAt: "2026-11-27T12:00:00Z",
+    });
+    const evenOlder = commentNode({
+      id: "evenOlder",
+      url: `${address}#issuecomment-1`,
+      createdAt: "2026-11-27T07:00:00Z",
+    });
+    const oldest = commentNode({
+      id: "oldest",
+      url: `${address}#issuecomment-2`,
+      createdAt: "2026-11-27T08:00:00Z",
+    });
+    const oldEdited = commentNode({
+      id: "old",
+      url: `${address}#issuecomment-3`,
+      createdAt: "2026-11-27T09:00:00Z",
+      updatedAt: "2026-11-27T11:00:00Z",
+      lastEditedAt: "2026-11-27T11:00:00Z",
+    });
+
+    const responses: string[] = [
+      // Poll 1: recent is uncommitted on page 1, forcing page 2 where old was edited before stopping at oldest.
+      pullRequestEnvelope({
+        comments: {
+          nodes: [recentPage1],
+          pageInfo: { hasNextPage: true, endCursor: "page-2" },
+        },
+        reviews: {
+          ...emptyConnection,
+          nodes: [
+            {
+              id: "review",
+              url: `${address}#pullrequestreview-1`,
+              submittedAt,
+              lastEditedAt: null,
+            },
+          ],
+        },
+        reviewThreads: {
+          ...emptyConnection,
+          nodes: [
+            {
+              id: "thread",
+              comments: {
+                ...emptyConnection,
+                nodes: [
+                  {
+                    id: "inline",
+                    url: `${address}#discussion_r1`,
+                    publishedAt: submittedAt,
+                    lastEditedAt: null,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      }),
+      commentsPageEnvelope({
+        nodes: [evenOlder, oldest, oldEdited],
+        hasNextPage: true,
+        endCursor: "page-3",
+      }),
+      // Poll 2: GitHub bumps publication updatedAt (no lastEditedAt); reviews/inline keep submittedAt.
+      pullRequestEnvelope({
+        comments: {
+          nodes: [oldEdited, recentPage1],
+          pageInfo: { hasNextPage: true, endCursor: "page-2" },
+        },
+        reviews: {
+          ...emptyConnection,
+          nodes: [
+            {
+              id: "review",
+              url: `${address}#pullrequestreview-1`,
+              submittedAt,
+              updatedAt: "2026-11-27T09:00:01Z",
+              lastEditedAt: null,
+            },
+          ],
+        },
+        reviewThreads: {
+          ...emptyConnection,
+          nodes: [
+            {
+              id: "thread",
+              comments: {
+                ...emptyConnection,
+                nodes: [
+                  {
+                    id: "inline",
+                    url: `${address}#discussion_r1`,
+                    publishedAt: submittedAt,
+                    updatedAt: "2026-11-27T09:00:01Z",
+                    lastEditedAt: null,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      }),
+      // Poll 3: real edit sets lastEditedAt on review and inline comment.
+      pullRequestEnvelope({
+        comments: {
+          nodes: [oldEdited, recentPage1],
+          pageInfo: { hasNextPage: true, endCursor: "page-2" },
+        },
+        reviews: {
+          ...emptyConnection,
+          nodes: [
+            {
+              id: "review",
+              url: `${address}#pullrequestreview-1`,
+              submittedAt,
+              lastEditedAt: "2026-11-27T13:00:00Z",
+            },
+          ],
+        },
+        reviewThreads: {
+          ...emptyConnection,
+          nodes: [
+            {
+              id: "thread",
+              comments: {
+                ...emptyConnection,
+                nodes: [
+                  {
+                    id: "inline",
+                    url: `${address}#discussion_r1`,
+                    publishedAt: submittedAt,
+                    lastEditedAt: "2026-11-27T13:00:00Z",
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      }),
+    ];
+
+    await runExactObservation({
+      url: address,
+      responses,
+      knownActivityRevisions: () => revisions,
+      async run({ runner, snapshots, errors }) {
+        await vi.advanceTimersByTimeAsync(25);
+        expect(errors).toEqual([]);
+        expect(runner.calls).toHaveLength(2);
+        expect(snapshots[0]?.activity).toEqual(
+          expect.arrayContaining([
+            {
+              id: "old",
+              url: oldEdited.url,
+              updatedAt: "2026-11-27T11:00:00Z",
+              kind: "comment",
+            },
+            {
+              id: "recent",
+              url: recentPage1.url,
+              updatedAt: "2026-11-27T12:00:00Z",
+              kind: "comment",
+            },
+          ]),
+        );
+
+        revisions.old = "2026-11-27T11:00:00Z";
+        revisions.recent = "2026-11-27T12:00:00Z";
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(errors).toEqual([]);
+        expect(runner.calls).toHaveLength(3);
+        expect(snapshots[1]?.activity).toEqual(
+          expect.arrayContaining([
+            {
+              id: "review",
+              url: `${address}#pullrequestreview-1`,
+              updatedAt: submittedAt,
+              kind: "review",
+            },
+            {
+              id: "inline",
+              url: `${address}#discussion_r1`,
+              updatedAt: submittedAt,
+              kind: "inline comment",
+            },
+          ]),
+        );
+
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(errors).toEqual([]);
+        expect(snapshots[2]?.activity).toEqual(
+          expect.arrayContaining([
+            {
+              id: "review",
+              url: `${address}#pullrequestreview-1`,
+              updatedAt: "2026-11-27T13:00:00Z",
+              kind: "review",
+            },
+            {
+              id: "inline",
+              url: `${address}#discussion_r1`,
+              updatedAt: "2026-11-27T13:00:00Z",
+              kind: "inline comment",
+            },
+          ]),
+        );
+      },
+    });
+  });
+
+  it("ignores non-edit updatedAt bumps on PR conversation comments until lastEditedAt advances", async () => {
+    const address = "https://github.com/owner/repo/pull/42";
+    const createdAt = "2026-11-27T09:00:00Z";
+    const polls: ReadonlyArray<readonly [string, string | null]> = [
+      [createdAt, null],
+      ["2026-11-27T09:30:00Z", null],
+      ["2026-11-27T11:00:00Z", "2026-11-27T11:00:00Z"],
+    ];
+    const responses = polls.map(([updatedAt, lastEditedAt]) =>
+      pullRequestEnvelope({
+        comments: {
+          ...emptyConnection,
+          nodes: [
+            commentNode({
+              id: "comment-1",
+              url: `${address}#issuecomment-1`,
+              createdAt,
+              updatedAt,
+              lastEditedAt,
+            }),
+          ],
+        },
+      }),
+    );
+
+    await runExactObservation({
+      url: address,
+      responses,
+      knownActivityRevisions: () => ({ "comment-1": createdAt }),
+      async run({ runner, snapshots, errors }) {
+        await vi.advanceTimersByTimeAsync(25);
+        expectCommentsConnectionQuery(runner.calls[0]?.args.at(-1), [
+          "id",
+          "url",
+          "createdAt",
+          "updatedAt",
+          "lastEditedAt",
+        ]);
+        expect(snapshots[0]?.activity).toEqual([
+          {
+            id: "comment-1",
+            url: `${address}#issuecomment-1`,
+            updatedAt: createdAt,
+            kind: "comment",
+          },
+        ]);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(snapshots[1]?.activity).toEqual([
+          {
+            id: "comment-1",
+            url: `${address}#issuecomment-1`,
+            updatedAt: createdAt,
+            kind: "comment",
+          },
+        ]);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(errors).toEqual([]);
+        expect(snapshots[2]?.activity).toEqual([
+          {
+            id: "comment-1",
+            url: `${address}#issuecomment-1`,
+            updatedAt: "2026-11-27T11:00:00Z",
+            kind: "comment",
+          },
+        ]);
+      },
+    });
   });
 });
 
@@ -6081,5 +6591,45 @@ describe("cold-start host auth, repo-view dedup, and active-wave batch coalescin
     await service.getReferenceRepository?.({ cwd: "/repo-1" });
     expect(repoViewCalls).toBe(CWD_CAP + 5);
     expect(slugCalls).toBe(0);
+  });
+
+  it("drops cached responses when remoteUrl changes on the same cwd", async () => {
+    const parentsByRepo: Record<string, { owner: { login: string }; name: string } | null> = {
+      "fork-a/widgets": { owner: { login: "upstream-a" }, name: "widgets" },
+      "fork-b/widgets": { owner: { login: "upstream-b" }, name: "widgets" },
+    };
+    const service = createGitHubService({
+      resolveGhPath: async () => "/usr/bin/gh",
+      runner: async (args) => {
+        if (args[0] === "repo" && args[1] === "view") {
+          const repo = args[2] ?? "";
+          const [owner = "", name = ""] = repo.split("/");
+          return {
+            stdout: JSON.stringify({
+              owner: { login: owner },
+              name,
+              parent: parentsByRepo[repo] ?? null,
+              defaultBranchRef: { name: "main" },
+            }),
+            stderr: "",
+          };
+        }
+        throw new Error(`unexpected gh call: ${args.join(" ")}`);
+      },
+    });
+
+    await expect(
+      service.getReferenceRepository?.({
+        cwd: "/repo",
+        remoteUrl: "https://github.com/fork-a/widgets.git",
+      }),
+    ).resolves.toBe("upstream-a/widgets");
+
+    await expect(
+      service.getReferenceRepository?.({
+        cwd: "/repo",
+        remoteUrl: "https://github.com/fork-b/widgets.git",
+      }),
+    ).resolves.toBe("upstream-b/widgets");
   });
 });

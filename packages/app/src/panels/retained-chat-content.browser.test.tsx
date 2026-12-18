@@ -1,3 +1,4 @@
+import { getOverlayRoot } from "@/lib/overlay-root";
 import React, {
   act,
   Profiler,
@@ -53,14 +54,20 @@ import {
   useSheetPaneBridge,
   type SheetPaneHost,
 } from "@/screens/workspace/sheet-pane";
+import {
+  useWorkspaceRef,
+  useWorkspaceScreenModel,
+  WorkspaceProvider,
+  WorkspaceScreenModelProvider,
+} from "@/workspace/context";
+import { workspaceRef } from "@/workspace/ref";
+import { createWorkspaceHostPort, createWorkspaceScreenModel } from "@/workspace/screen-model";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useAssistantFileLinkActions, type InlinePathTarget } from "@/assistant-file-links";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const WORKSPACE_REF = workspaceRef("host", "workspace");
 const SHEET_PANE_HOST: SheetPaneHost = {
-  workspaceKey: "host:workspace",
-  serverId: "host",
-  workspaceId: "workspace",
   isWorkspaceFocused: true,
   buildContent: () => {
     throw new Error("The environment probe builds no pane content");
@@ -166,8 +173,14 @@ describe("workspace sheet environment", () => {
     let mounts = 0;
     const queryClient = new QueryClient();
     const opened: Array<{ root: string; path: string }> = [];
+    const workspaceModel = createWorkspaceScreenModel(
+      WORKSPACE_REF,
+      createWorkspaceHostPort({ onUserAction: () => {} }),
+    );
     function useEnvironment() {
       return {
+        workspace: useWorkspaceRef(),
+        model: useWorkspaceScreenModel(),
         session: useComposerEditingSession("chat"),
         cache: useDiffDocumentWorkspaceCache(),
         files: useAssistantFileLinkEnvironment(),
@@ -192,9 +205,13 @@ describe("workspace sheet environment", () => {
     }
     function Capture() {
       return (
-        <SheetPaneHostProvider value={SHEET_PANE_HOST}>
-          <CaptureBridge />
-        </SheetPaneHostProvider>
+        <WorkspaceProvider workspace={WORKSPACE_REF}>
+          <WorkspaceScreenModelProvider model={workspaceModel}>
+            <SheetPaneHostProvider value={SHEET_PANE_HOST}>
+              <CaptureBridge />
+            </SheetPaneHostProvider>
+          </WorkspaceScreenModelProvider>
+        </WorkspaceProvider>
       );
     }
     function Source({ workspaceRoot, active }: { workspaceRoot: string; active: boolean }) {
@@ -236,6 +253,10 @@ describe("workspace sheet environment", () => {
       <QueryClientProvider client={queryClient}>{bridge(sheetContent)}</QueryClientProvider>,
     );
     const pane = observations.get("pane")!;
+    expect(observations.get("sheet")?.workspace).toBe(WORKSPACE_REF);
+    expect(observations.get("sheet")?.workspace).toBe(pane.workspace);
+    expect(observations.get("sheet")?.model).toBe(workspaceModel);
+    expect(observations.get("sheet")?.model).toBe(pane.model);
     expect(observations.get("sheet")?.session).toBe(pane.session);
     expect(observations.get("sheet")?.cache).toBe(pane.cache);
     expect(observations.get("sheet")?.files.workspaceRoot).toBe("/before");
@@ -256,6 +277,7 @@ describe("workspace sheet environment", () => {
     expect(mounts).toBe(1);
     sheet.unmount();
     source.unmount();
+    workspaceModel.dispose();
   });
 });
 
@@ -361,7 +383,7 @@ it("web removes an open hover card portal before passive effects flush and acros
       </HoverCard>,
     ),
   );
-  expect(container.querySelector('[role="dialog"]')).toBeNull();
+  expect(getOverlayRoot().querySelector('[role="dialog"]')).toBeNull();
 
   let deactivate!: () => void;
   let switchHost!: (next: string) => void;
@@ -424,23 +446,20 @@ it("web removes an open hover card portal before passive effects flush and acros
   act(() => root.render(<Harness />));
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
   try {
-    const hostA = container.querySelector('[data-testid="host-a"]')!;
-    const hostB = container.querySelector('[data-testid="host-b"]')!;
+    const overlay = getOverlayRoot();
 
     await page.getByRole("button", { name: "Context window" }).hover();
     await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
-    expect(hostA.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(overlay.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    // Switching workspace hosts must leave exactly one card in the shared overlay.
 
-    // Switch portal host while the card is open so key={portalHostName} remounts into host-b
-    // without leaving a fading card behind in host-a.
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     act(() => switchHost("host-b"));
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
     await new Promise<void>((resolve) => queueMicrotask(resolve));
-    expect(hostA.querySelector('[role="dialog"]')).toBeNull();
-    expect(hostB.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(overlay.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    const card = overlay.querySelector<HTMLElement>('[role="dialog"]')!;
 
-    const card = hostB.querySelector<HTMLElement>('[role="dialog"]')!;
     const fade = observeFadeOut(card, { pause: true });
     try {
       await userEvent.keyboard("{Escape}");
@@ -450,8 +469,7 @@ it("web removes an open hover card portal before passive effects flush and acros
       (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
       act(() => switchHost("host-a"));
       (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
-      expect(hostB.querySelector('[role="dialog"]')).toBeNull();
-      expect(hostA.querySelector('[role="dialog"]')).toBeNull();
+      expect(overlay.querySelector('[role="dialog"]')).toBeNull();
     } finally {
       fade.disconnect();
     }
@@ -459,7 +477,7 @@ it("web removes an open hover card portal before passive effects flush and acros
     await page.getByRole("button", { name: "Outside" }).hover();
     await page.getByRole("button", { name: "Context window" }).hover();
     await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
-    expect(hostA.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(overlay.querySelector('[role="dialog"]')).not.toBeNull();
 
     // Sample at the microtask checkpoint right after the non-discrete deactivation commit finishes
     // (after commitRoot + sync PortalHost flush, before React's queued MessageChannel passive flush).
@@ -468,7 +486,7 @@ it("web removes an open hover card portal before passive effects flush and acros
         onActiveTabCommitted = () => {
           resolve({
             activeTabMounted: container.querySelector('[data-testid="active-tab-probe"]') !== null,
-            dialogCount: container.querySelectorAll('[role="dialog"]').length,
+            dialogCount: getOverlayRoot().querySelectorAll('[role="dialog"]').length,
           });
         };
         setTimeout(() => deactivate(), 0);
@@ -534,7 +552,7 @@ it("web keeps a pointer-hovered card open across external focus shifts after re-
     buttons[1]!.blur();
     // Wait past both the close grace period and fade duration.
     await new Promise((resolve) => setTimeout(resolve, 250));
-    const openDialog = container.querySelector<HTMLElement>('[role="dialog"]');
+    const openDialog = getOverlayRoot().querySelector<HTMLElement>('[role="dialog"]');
     expect(openDialog).not.toBeNull();
     expect(openDialog?.inert).toBe(false);
   } finally {
@@ -605,7 +623,7 @@ it("web preserves the 80 ms fade-out on normal dismissal while removing the fadi
   act(() => root.render(<FadeHarness />));
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
   try {
-    const host = container.querySelector('[data-testid="portal-host"]')!;
+    const host = getOverlayRoot();
 
     // A normal pointer dismissal fades the same card and removes it when the fade ends.
     await page.getByRole("button", { name: "Sidebar workspace" }).hover();
@@ -734,7 +752,7 @@ it("web fades out a sibling hover card when switching triggers and removes both 
   act(() => root.render(<SiblingHarness />));
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
   try {
-    const host = container.querySelector('[data-testid="portal-host"]')!;
+    const host = getOverlayRoot();
     const triggerA = page.getByRole("button", { name: "Sibling A" });
     const triggerB = page.getByRole("button", { name: "Sibling B" });
 
@@ -806,7 +824,7 @@ it("web fades out a sibling hover card when switching triggers and removes both 
   }
 });
 
-it("web restores an open hover card after a Suspense boundary temporarily hides the portal host", async () => {
+it("web keeps the hover card visible while a Suspense boundary temporarily hides the portal host", async () => {
   let setSuspendedState!: (next: boolean) => void;
   let resumeSuspense: (() => void) | null = null;
   let suspensePromise: Promise<void> | null = null;
@@ -871,7 +889,7 @@ it("web restores an open hover card after a Suspense boundary temporarily hides 
   act(() => root.render(<SuspenseHarness />));
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
   try {
-    const host = container.querySelector('[data-testid="portal-host"]')!;
+    const host = getOverlayRoot();
     await page.getByRole("button", { name: "Context window" }).hover();
     await expect.element(page.getByRole("dialog", { name: "Context window" })).toBeVisible();
     expect(hookOpen).toBe(true);
@@ -880,7 +898,7 @@ it("web restores an open hover card after a Suspense boundary temporarily hides 
     act(() => setSuspendedState(true));
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
     await expect.element(page.getByText("loading")).toBeVisible();
-    expect(visibleDialogs(host)).toHaveLength(0);
+    expect(visibleDialogs(host).map((d) => d.textContent)).toEqual(["25% used"]);
     expect(hookOpen).toBe(true);
 
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -901,7 +919,7 @@ it("web restores an open hover card after a Suspense boundary temporarily hides 
       setSuspendedState(true);
     });
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
-    expect(visibleDialogs(host)).toHaveLength(0);
+    expect(visibleDialogs(host).map((d) => d.textContent)).toEqual(["25% used"]);
     expect(hookOpen).toBe(true);
 
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -917,4 +935,34 @@ it("web restores an open hover card after a Suspense boundary temporarily hides 
   } finally {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
   }
+});
+
+const chatStyle = { width: 240 };
+
+it("dismisses a hover card when a sidebar shifts its trigger without resizing the window", async () => {
+  act(() =>
+    root.render(
+      <div data-testid="chat" style={chatStyle}>
+        <HoverCard>
+          <HoverCardTrigger focusable accessibilityLabel="Turn stats">
+            <span>Stats</span>
+          </HoverCardTrigger>
+          <HoverCardContent
+            placement="top"
+            alignment="start"
+            role="dialog"
+            accessibilityLabel="Turn stats"
+          >
+            <span>Details</span>
+          </HoverCardContent>
+        </HoverCard>
+      </div>,
+    ),
+  );
+  await page.getByRole("button", { name: "Turn stats" }).hover();
+  await expect.element(page.getByRole("dialog", { name: "Turn stats" })).toBeVisible();
+  await page.getByRole("dialog", { name: "Turn stats" }).hover();
+  container.querySelector<HTMLElement>('[data-testid="chat"]')!.style.transform =
+    "translateX(80px)";
+  await expect.poll(() => getOverlayRoot().querySelector('[role="dialog"]')).toBeNull();
 });

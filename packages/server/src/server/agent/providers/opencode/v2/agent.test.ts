@@ -1471,12 +1471,16 @@ describe("OpenCode v2 session lifecycle", () => {
       // 2. Missed failed SSE event reads idle.error.message (OpenCode 2.1+).
       await session.startTurn("fail with idle error");
       await expect.poll(() => harness.prompts).toHaveLength(2);
-      harness.finishExecution("failed", false, { message: "provider rejected request" });
+      harness.finishExecution("failed", false, {
+        message: "provider rejected request",
+        status: 401,
+      });
       harness.push({ id: "reconnect-2", created: 20, type: "server.connected", data: {} });
       await expect.poll(() => terminalEvents(events)).toHaveLength(2);
       expect(terminalEvents(events)[1]).toMatchObject({
         type: "turn_failed",
         error: "provider rejected request",
+        code: "401",
       });
 
       // 3. OpenCode 2.0.10-2.0.x without idle.error falls back to latest assistant.error.message.
@@ -1497,6 +1501,7 @@ describe("OpenCode v2 session lifecycle", () => {
       expect(terminalEvents(events)[2]).toMatchObject({
         type: "turn_failed",
         error: "assistant step failed",
+        code: "provider",
       });
     } finally {
       await session.close();
@@ -3966,4 +3971,32 @@ describe("OpenCode v2 slash commands and skill mentions", () => {
       await session.close();
     }
   });
+});
+
+test.each([
+  [{ type: "provider.auth", message: "rejected", status: 401 }, "401"],
+  [{ type: "provider.content-filter", message: "filtered" }, "provider.content-filter"],
+] as const)("keeps the failure code on a live OpenCode turn (%#)", async (error, code) => {
+  const harness = new V2Harness();
+  harness.autoComplete = false;
+  const client = new OpenCodeV2AgentClient({
+    logger: createTestLogger(),
+    runtime: harness.runtime,
+  });
+  const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+  const events: AgentStreamEvent[] = [];
+  session.subscribe((event) => events.push(event));
+  try {
+    await session.startTurn("test");
+    await expect.poll(() => harness.prompts).toEqual(["test"]);
+    harness.finishExecution("failed", true, error);
+    await expect.poll(() => terminalEvents(events)).toHaveLength(1);
+    expect(terminalEvents(events)[0]).toMatchObject({
+      type: "turn_failed",
+      error: error.message,
+      code,
+    });
+  } finally {
+    await session.close();
+  }
 });
