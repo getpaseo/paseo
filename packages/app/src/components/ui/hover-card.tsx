@@ -274,6 +274,25 @@ function PointerHoverCard({
     };
   }, [clearGraceTimer, closeWithFade, enabled, isOpen, keyPressed, openNow, scheduleClose]);
 
+  // The fixed web overlay does not move with the workspace when a sidebar slides.
+  useLayoutEffect(() => {
+    if (!isWeb || !isOpen) return;
+    const trigger = triggerRef.current;
+    if (!(trigger instanceof HTMLElement)) return;
+    const { left, right } = trigger.getBoundingClientRect();
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry && Math.abs(entry.boundingClientRect.left - left) > 1) closeWithFade();
+      },
+      {
+        rootMargin: `0px ${Math.ceil(right) + 1 - window.innerWidth}px 0px ${1 - Math.floor(left)}px`,
+        threshold: 1,
+      },
+    );
+    observer.observe(trigger);
+    return () => observer.disconnect();
+  }, [closeWithFade, isOpen]);
+
   // While open, the safe zone covers trigger + content + the bridge between
   // them. Close only fires when the pointer leaves the safe zone; re-entering
   // it (including the bridge) cancels the pending close.

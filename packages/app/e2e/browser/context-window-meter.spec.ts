@@ -789,9 +789,10 @@ async function elementBox(element: Locator) {
 async function presentBrowsersAroundTrigger(page: Page, trigger: Locator) {
   await expect(trigger).toBeVisible();
   const bounds = await elementBox(trigger);
-  // A 200px chat pane between two full-height browser panes.
-  const right = Math.round(bounds.x + bounds.width + 24);
-  const left = right - 200;
+  // Keep the hover point exposed even for Turn stats, which aligns to the trigger's start.
+  const center = bounds.x + bounds.width / 2;
+  const left = Math.floor(center - 5);
+  const right = Math.ceil(center + 80);
   await presentBrowserSurfaces(page, [
     { left: 0, right: left },
     { left: right, right: DESKTOP.width },
@@ -806,7 +807,8 @@ async function expectCardAboveBrowsers(card: Locator, gap: { left: number; right
         const box = element.getBoundingClientRect();
         const y = box.top + box.height / 2;
         return (
-          box.width > bounds.right - bounds.left &&
+          box.left + 2 < bounds.left &&
+          box.right - 2 > bounds.right &&
           [box.left + 2, box.right - 2].every((x) =>
             element.contains(document.elementFromPoint(x, y)),
           )
