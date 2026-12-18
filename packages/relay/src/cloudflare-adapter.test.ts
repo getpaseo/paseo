@@ -230,6 +230,174 @@ describe("RelayDurableObject control nudge/reset behavior", () => {
   });
 });
 
+describe("RelayDurableObject frame buffering on send failure", () => {
+  const clientAttachment = (connectionId: string) => ({
+    version: "2",
+    role: "client",
+    connectionId,
+    serverId: "srv_test",
+    createdAt: Date.now(),
+  });
+
+  async function connectServerData(
+    relay: InstanceType<typeof RelayDurableObject>,
+    connectionId: string,
+    send: MockSocket["send"],
+  ): Promise<void> {
+    await withMockWebSocketPair(async ({ serverWs }) => {
+      serverWs.send = send;
+      const req = new Request(
+        `https://relay.test/ws?role=server&serverId=srv_test&connectionId=${connectionId}&v=2`,
+        { headers: { Upgrade: "websocket" } },
+      );
+      await relay.fetch(req).catch(swallow);
+    });
+  }
+
+  it("re-buffers the failed frame and every frame behind it, in order, when a flush send throws", async () => {
+    const connectionId = "clt_flush_fails";
+    const client = createMockSocket(clientAttachment(connectionId));
+    const { state, setTagSockets } = createMockState();
+    setTagSockets(`server:${connectionId}`, []);
+    setTagSockets("server-control", []);
+
+    const relay = new RelayDurableObject(state as unknown as DurableObjectStateArg);
+    for (const frame of ["f1", "f2", "f3"]) {
+      relay.webSocketMessage(client as unknown as WebSocket, frame);
+    }
+
+    const firstAttempt: string[] = [];
+    let calls = 0;
+    await connectServerData(
+      relay,
+      connectionId,
+      vi.fn((frame: unknown) => {
+        calls += 1;
+        if (calls === 2) throw new Error("send failed");
+        firstAttempt.push(String(frame));
+      }) as unknown as MockSocket["send"],
+    );
+    expect(firstAttempt).toEqual(["f1"]);
+
+    const secondAttempt: string[] = [];
+    await connectServerData(
+      relay,
+      connectionId,
+      vi.fn((frame: unknown) => {
+        secondAttempt.push(String(frame));
+      }) as unknown as MockSocket["send"],
+    );
+    expect(secondAttempt).toEqual(["f2", "f3"]);
+    expect([...firstAttempt, ...secondAttempt]).toEqual(["f1", "f2", "f3"]);
+  });
+
+  it("buffers a client frame whose forward to the server socket throws, and delivers it on reconnect", async () => {
+    const connectionId = "clt_forward_fails";
+    const client = createMockSocket(clientAttachment(connectionId));
+    const deadServer = createMockSocket();
+    deadServer.send = vi.fn(() => {
+      throw new Error("send failed");
+    });
+    const { state, setTagSockets } = createMockState();
+    setTagSockets(`server:${connectionId}`, [deadServer]);
+    setTagSockets("server-control", []);
+
+    const relay = new RelayDurableObject(state as unknown as DurableObjectStateArg);
+    relay.webSocketMessage(client as unknown as WebSocket, "forwarded-later");
+
+    setTagSockets(`server:${connectionId}`, []);
+    const delivered: string[] = [];
+    await connectServerData(
+      relay,
+      connectionId,
+      vi.fn((frame: unknown) => {
+        delivered.push(String(frame));
+      }) as unknown as MockSocket["send"],
+    );
+    expect(delivered).toEqual(["forwarded-later"]);
+  });
+
+  it("buffers behind unsent frames instead of letting a direct send overtake them", async () => {
+    const connectionId = "clt_buffer_aware";
+    const client = createMockSocket(clientAttachment(connectionId));
+    const deadServer = createMockSocket();
+    deadServer.send = vi.fn(() => {
+      throw new Error("send failed");
+    });
+    const { state, setTagSockets } = createMockState();
+    setTagSockets(`server:${connectionId}`, [deadServer]);
+    setTagSockets("server-control", []);
+
+    const relay = new RelayDurableObject(state as unknown as DurableObjectStateArg);
+    relay.webSocketMessage(client as unknown as WebSocket, "f1");
+
+    const healthyServer = createMockSocket();
+    setTagSockets(`server:${connectionId}`, [healthyServer]);
+    relay.webSocketMessage(client as unknown as WebSocket, "f2");
+    expect(healthyServer.send).not.toHaveBeenCalled();
+
+    setTagSockets(`server:${connectionId}`, []);
+    const delivered: string[] = [];
+    await connectServerData(
+      relay,
+      connectionId,
+      vi.fn((frame: unknown) => {
+        delivered.push(String(frame));
+      }) as unknown as MockSocket["send"],
+    );
+    expect(delivered).toEqual(["f1", "f2"]);
+  });
+
+  it("buffers a client frame only when no registered server socket delivers it", async () => {
+    const client = createMockSocket(clientAttachment("clt_multi_partial"));
+    const deadServer = createMockSocket();
+    deadServer.send = vi.fn(() => {
+      throw new Error("send failed");
+    });
+    const liveServer = createMockSocket();
+    const { state, setTagSockets } = createMockState();
+    setTagSockets("server-control", []);
+
+    const relay = new RelayDurableObject(state as unknown as DurableObjectStateArg);
+
+    // One of two registered sockets delivers: nothing is buffered, so a reconnect
+    // flush must not redeliver a duplicate.
+    setTagSockets("server:clt_multi_partial", [deadServer, liveServer]);
+    relay.webSocketMessage(client as unknown as WebSocket, "delivered-once");
+    expect(liveServer.send).toHaveBeenCalledWith("delivered-once");
+
+    setTagSockets("server:clt_multi_partial", []);
+    const redelivered: string[] = [];
+    await connectServerData(
+      relay,
+      "clt_multi_partial",
+      vi.fn((frame: unknown) => {
+        redelivered.push(String(frame));
+      }) as unknown as MockSocket["send"],
+    );
+    expect(redelivered).toEqual([]);
+
+    // No registered socket delivers: the frame is buffered exactly once.
+    const secondDead = createMockSocket();
+    secondDead.send = vi.fn(() => {
+      throw new Error("send failed");
+    });
+    setTagSockets("server:clt_multi_partial", [deadServer, secondDead]);
+    relay.webSocketMessage(client as unknown as WebSocket, "buffered-once");
+
+    setTagSockets("server:clt_multi_partial", []);
+    const bufferedDelivery: string[] = [];
+    await connectServerData(
+      relay,
+      "clt_multi_partial",
+      vi.fn((frame: unknown) => {
+        bufferedDelivery.push(String(frame));
+      }) as unknown as MockSocket["send"],
+    );
+    expect(bufferedDelivery).toEqual(["buffered-once"]);
+  });
+});
+
 describe("relay worker endpoint routing", () => {
   it("routes missing v to legacy v1 isolated DO ids", async () => {
     const fetch = vi.fn(
