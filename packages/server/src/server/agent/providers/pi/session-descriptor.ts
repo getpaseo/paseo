@@ -184,7 +184,10 @@ export async function readPiImportSessionConfig(filePath: string): Promise<PiImp
 
 // The preview only samples the head and tail, and Pi's RPC omits autoTitle.
 async function readExplicitSessionName(filePath: string): Promise<string | null> {
-  const file = await open(filePath, "r").catch(() => null);
+  const file = await open(filePath, "r").catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  });
   if (!file) return null;
   let title: string | null = null;
   try {

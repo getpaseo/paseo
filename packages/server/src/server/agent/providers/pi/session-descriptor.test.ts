@@ -528,3 +528,9 @@ test.each([0, 300000])(
     ).toMatchObject([{ title: "Prompt" }]);
   },
 );
+
+test("Pi import reports an invalid transcript path instead of silently dropping the name", async () => {
+  await expect(readPiImportSessionConfig("invalid\0session.jsonl")).rejects.toMatchObject({
+    code: "ERR_INVALID_ARG_VALUE",
+  });
+});
