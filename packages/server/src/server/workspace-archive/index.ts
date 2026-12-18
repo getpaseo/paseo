@@ -578,14 +578,10 @@ async function listActiveWorkspacesOnBacking(
   dependencies: Pick<ArchiveDependencies, "paseoHome" | "paseoWorktreesBaseRoot">,
   resolver = createAsyncPathVariantResolver(),
 ): Promise<ActiveWorkspaceRef[]> {
-  return (
-    await Promise.all(
-      activeWorkspaces.map(async (workspace) => {
-        const descriptor = await resolveWorkspaceBackingDescriptor(workspace, dependencies);
-        return (await resolver.matches(backingPath, descriptor.path)) ? workspace : null;
-      }),
-    )
-  ).filter((workspace): workspace is ActiveWorkspaceRef => workspace !== null);
+  return resolver.filterMatching(activeWorkspaces, backingPath, async (workspace) => {
+    const descriptor = await resolveWorkspaceBackingDescriptor(workspace, dependencies);
+    return descriptor.path;
+  });
 }
 
 function firstUntrustedSource(

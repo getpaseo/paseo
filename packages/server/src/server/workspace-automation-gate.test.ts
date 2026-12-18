@@ -1,3 +1,4 @@
+import { createAsyncPathVariantResolver } from "../utils/path.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +13,7 @@ import {
   WorkspaceAutomationBlockedError,
   assertWorkspaceAutomationAllowed,
   clearWorkspaceAutomationBlock,
+  isCheckoutUntrusted,
   formatWorkspaceAutomationBlockedMessage,
 } from "./workspace-automation-gate.js";
 import type { PersistedWorkspaceRecord } from "./workspace-registry.js";
@@ -122,6 +124,22 @@ describe("workspace automation gate", () => {
     };
     return { worktreeDir, source, records, registry };
   }
+
+  it("skips unrelated paths when the checkout is explicitly blocked", async () => {
+    const { worktreeDir, registry, records } = await createUntrustedWorktreeFixture(42);
+    const [first] = records.values();
+    const other = path.join(worktreeDir, "other");
+    records.set("other", { ...first, workspaceId: "other", cwd: other, worktreeRoot: other });
+    const reads: string[] = [];
+    const resolver = createAsyncPathVariantResolver({
+      resolveRealpath: async (value) => {
+        reads.push(value);
+        return value;
+      },
+    });
+    expect(await isCheckoutUntrusted(registry, worktreeDir, resolver)).toBe(true);
+    expect(reads).toEqual([]);
+  });
 
   it("clears untrustedSource from both workspace records and worktree metadata", async () => {
     const { worktreeDir, records, registry } = await createUntrustedWorktreeFixture(42);

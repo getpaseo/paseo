@@ -1321,11 +1321,13 @@ async function assemblePaseoDaemon({
     firstAgentContext?: FirstAgentContext,
     context?: { background?: boolean; callerWorkspaceId?: string },
   ): Promise<string> => {
-    const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
-      cwd,
-      resolveFirstAgentPromptTitle(firstAgentContext),
-      undefined,
-      context,
+    const workspace = await workspaceArchiveOperations.withCheckout(cwd, () =>
+      workspaceProvisioning.createWorkspaceForDirectory(
+        cwd,
+        resolveFirstAgentPromptTitle(firstAgentContext),
+        undefined,
+        context,
+      ),
     );
     if (firstAgentContext) {
       workspaceAutoName.scheduleForDirectory({

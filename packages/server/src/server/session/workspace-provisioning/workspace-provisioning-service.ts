@@ -1,3 +1,4 @@
+import { WorkspaceArchiveOperations } from "../../workspace-archive-operations.js";
 import type { WorkspaceArchiveRestoreRequest } from "../../workspace-archive-service.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
@@ -148,8 +149,10 @@ export function createWorkspaceProvisioningService(deps: {
   isDirectory: (path: string) => Promise<boolean>;
   logger: Logger;
   lifecycle?: PluginLifecycle;
+  workspaceArchiveOperations?: WorkspaceArchiveOperations;
   withCheckoutLock?: <T>(root: string, operation: () => Promise<T>) => Promise<T>;
 }): WorkspaceProvisioningService {
+  const archiveOperations = deps.workspaceArchiveOperations ?? new WorkspaceArchiveOperations();
   const { serverId, workspaceRegistry, projectRegistry, workspaceGitService, logger } = deps;
 
   /**
@@ -669,13 +672,19 @@ export function createWorkspaceProvisioningService(deps: {
   ): Promise<string> {
     if (input.createdWorktree) return input.createdWorktree.workspace.workspaceId;
     if (input.requestedWorkspaceId) return input.requestedWorkspaceId;
-    return (
-      await createWorkspaceForDirectory(input.cwd, input.initialTitle, undefined, {
-        expectsInitialAgent: true,
-        background: input.background,
-        callerWorkspaceId: input.callerWorkspaceId,
-      })
-    ).workspaceId;
+    return archiveOperations.withCheckout(input.cwd, async () => {
+      const workspace = await createWorkspaceForDirectory(
+        input.cwd,
+        input.initialTitle,
+        undefined,
+        {
+          expectsInitialAgent: true,
+          background: input.background,
+          callerWorkspaceId: input.callerWorkspaceId,
+        },
+      );
+      return workspace.workspaceId;
+    });
   }
 
   async function resolveCheckoutUntrustedSource(
@@ -690,15 +699,10 @@ export function createWorkspaceProvisioningService(deps: {
     }
     const resolver = createAsyncPathVariantResolver();
     const activeWorkspaces = await workspaceRegistry.listActive();
-    const matched = await Promise.all(
-      activeWorkspaces.map(async (candidate) =>
-        (await resolver.matches(checkoutRoot, candidate.worktreeRoot ?? candidate.cwd))
-          ? candidate
-          : null,
-      ),
-    );
-    const active = matched.filter(
-      (candidate): candidate is PersistedWorkspaceRecord => candidate !== null,
+    const active = await resolver.filterMatching(
+      activeWorkspaces,
+      checkoutRoot,
+      (candidate) => candidate.worktreeRoot ?? candidate.cwd,
     );
     if (active.length === 0) {
       return { hasEvidence: false, untrustedSource: undefined };

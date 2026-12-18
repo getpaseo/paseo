@@ -282,3 +282,34 @@ describe("async path variant resolver", () => {
     },
   );
 });
+
+test.skipIf(process.platform !== "linux")(
+  "matches a saved alias beyond the native symlink traversal limit",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "paseo-long-alias-"));
+    try {
+      let direct = root;
+      let alias = root;
+      for (let i = 0; i < 41; i++) {
+        mkdirSync(join(direct, "dir"));
+        symlinkSync("dir", join(direct, "link"));
+        direct = join(direct, "dir");
+        alias = join(alias, "link");
+      }
+      expect(normalizePathForIdentity(alias)).toBe(direct);
+      expect(await createAsyncPathVariantResolver().matches(alias, direct)).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test("does not mistake an I/O failure for a different checkout", async () => {
+  const failure = Object.assign(new Error("I/O failure"), { code: "EIO" });
+  const resolver = createAsyncPathVariantResolver({
+    resolveRealpath: async () => {
+      throw failure;
+    },
+  });
+  await expect(resolver.matches("/alias", "/real")).rejects.toBe(failure);
+});

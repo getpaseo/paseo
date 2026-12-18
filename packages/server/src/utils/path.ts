@@ -63,8 +63,14 @@ export function createRealpathAwarePathMatcher(target: string): (candidate: stri
   };
 }
 
-interface AsyncPathVariantResolver {
+export interface AsyncPathVariantResolver {
   matches(left: string, right: string): Promise<boolean>;
+  filterMatching<T>(
+    items: readonly T[],
+    target: string,
+    select: (item: T) => string | Promise<string>,
+  ): Promise<T[]>;
+  /** Archive protects both lexical descendants and resolved aliases, including links leading outside the root. */
   isInsideRoot(root: string, candidate: string): Promise<boolean>;
   normalizeIdentity(value: string): Promise<string>;
 }
@@ -84,7 +90,7 @@ export function createAsyncPathVariantResolver(options?: {
         return await realpath(value);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException | undefined)?.code;
-        if (code === "ENOSYS" || code === "EINVAL") {
+        if (code === "ENOSYS" || code === "EINVAL" || code === "ELOOP") {
           return realpathFallbackAsync(value);
         }
         throw error;
@@ -98,8 +104,10 @@ export function createAsyncPathVariantResolver(options?: {
       pending = limit(async () => {
         try {
           return await resolvePath(value);
-        } catch {
-          return null;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException | undefined)?.code;
+          if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") return null;
+          throw error;
         }
       });
       canonicalCache.set(value, pending);
@@ -137,7 +145,18 @@ export function createAsyncPathVariantResolver(options?: {
     return pathIdentity(value, []);
   };
 
-  return { matches, isInsideRoot, normalizeIdentity };
+  const filterMatching: AsyncPathVariantResolver["filterMatching"] = async (
+    items,
+    target,
+    select,
+  ) => {
+    const matched = await Promise.all(
+      items.map(async (item) => matches(target, await select(item))),
+    );
+    return items.filter((_, index) => matched[index]);
+  };
+
+  return { matches, filterMatching, isInsideRoot, normalizeIdentity };
 }
 
 let pathContainmentChecks: number | null = null;

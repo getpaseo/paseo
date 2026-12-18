@@ -1,3 +1,5 @@
+import { WorkspaceArchiveOperations } from "../../workspace-archive-operations.js";
+import { clearWorkspaceAutomationBlock } from "../../workspace-automation-gate.js";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -1802,4 +1804,44 @@ describe("checkout approval state on open and unarchive", () => {
     ).rejects.toThrow("Cannot create a worktree from a projectless managed workspace directory");
     expect(await projectRegistry.list()).toEqual([]);
   });
+});
+
+test("archive and setup approval see the newly registered agent workspace", async () => {
+  const cwd = path.join(tmpDir, "checkout");
+  mkdirSync(cwd);
+  const sibling = await provisioning.createWorkspaceForDirectory(cwd);
+  await workspaceRegistry.upsert({
+    ...sibling,
+    untrustedSource: {
+      kind: "change_request",
+      forge: "github",
+      number: 42,
+      headRepository: "fork/repo",
+    },
+  });
+  const operations = new WorkspaceArchiveOperations();
+  const creator = createWorkspaceProvisioningService({
+    unarchiveWorkspaceAgents: async () => {},
+    workspaceRegistry,
+    projectRegistry,
+    workspaceGitService: gitService(),
+    isDirectory,
+    logger,
+    workspaceArchiveOperations: operations,
+  });
+  const creating = creator.resolveOrCreateWorkspaceIdForCreateAgent({
+    createdWorktree: null,
+    cwd,
+    initialTitle: null,
+  });
+  const active = await operations.withCheckout(cwd, async () => {
+    const snapshot = await workspaceRegistry.listActive();
+    await clearWorkspaceAutomationBlock(workspaceRegistry, sibling.workspaceId);
+    return snapshot;
+  });
+  const id = await creating;
+  expect(active.find((record) => record.workspaceId === id)?.untrustedSource).toEqual(
+    expect.objectContaining({ number: 42 }),
+  );
+  expect((await workspaceRegistry.get(id))?.untrustedSource).toBeUndefined();
 });

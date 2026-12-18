@@ -311,7 +311,7 @@ import {
 import {
   findCheckoutMatchingWorkspace,
   syncCheckoutWorktreeManager,
-} from "./workspace-checkout.js";
+} from "./session/workspace-checkout/index.js";
 import { expandTilde, isPathInsideRoot } from "../utils/path.js";
 import {
   searchDirectoryEntries,
@@ -1236,7 +1236,9 @@ export class Session {
       },
     });
     this.workspaceAutoName = workspaceAutoName;
+    this.workspaceArchiveOperations = resolveWorkspaceArchiveOperations(workspaceArchiveOperations);
     this.workspaceProvisioning = createWorkspaceProvisioningService({
+      workspaceArchiveOperations: this.workspaceArchiveOperations,
       paseoHome: this.paseoHome,
       unarchiveWorkspaceAgents: (request) =>
         unarchiveWorkspaceAgents({
@@ -1602,7 +1604,6 @@ export class Session {
         ),
       logger: this.sessionLogger,
     });
-    this.workspaceArchiveOperations = resolveWorkspaceArchiveOperations(workspaceArchiveOperations);
     this.workspaceArchiveFactory = resolveWorkspaceArchiveFactory(workspaceArchiveFactory);
     this.createAgentLifecycleDispatch = new CreateAgentLifecycleDispatch({
       paseoHome: this.paseoHome,

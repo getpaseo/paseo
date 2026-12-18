@@ -1,11 +1,11 @@
-import { createAsyncPathVariantResolver } from "../utils/path.js";
-import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "./workspace-registry.js";
+import { createAsyncPathVariantResolver } from "../../../utils/path.js";
+import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../../workspace-registry.js";
 
 export async function findCheckoutMatchingWorkspace(
   workspaces: readonly PersistedWorkspaceRecord[],
   normalizedCwd: string,
+  resolver = createAsyncPathVariantResolver(),
 ): Promise<PersistedWorkspaceRecord | undefined> {
-  const resolver = createAsyncPathVariantResolver();
   // An earlier alias wins over a later literal match. Stop before probing unrelated mounts.
   const seen = new Set<string>();
   const byRoot = new Map<string, PersistedWorkspaceRecord>();

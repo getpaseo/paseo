@@ -39,6 +39,7 @@ export async function assertWorkspaceAutomationAllowedForWorkspace(
 export async function isCheckoutUntrusted(
   registry: Pick<WorkspaceRegistry, "listAll">,
   checkoutPath: string,
+  resolver = createAsyncPathVariantResolver(),
 ): Promise<boolean> {
   const paths = new Set<string>();
   const matches = createPathEquivalenceMatcher(checkoutPath);
@@ -48,7 +49,6 @@ export async function isCheckoutUntrusted(
     if (matches(path)) return true;
     paths.add(path);
   }
-  const resolver = createAsyncPathVariantResolver();
   for (const path of paths) {
     if (await resolver.matches(checkoutPath, path)) return true;
   }
