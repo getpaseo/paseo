@@ -64,7 +64,7 @@ import { resolveAppIconPath } from "./features/stamped-icon.js";
 import { setupApplicationMenu } from "./features/menu.js";
 import {
   BROWSER_NEW_TAB_REQUEST_EVENT,
-  buildBrowserPopupWebPreferences,
+  buildBrowserPopupWindowOptions,
   decideBrowserWindowOpenRequest,
   getPaseoBrowserIdForWebContents,
   getPaseoBrowserWebContentsForHostWindow,
@@ -277,12 +277,10 @@ function getBrowserPopupWindowOptions(
   mainWindow: BrowserWindow,
   openerSession: Electron.Session,
 ): Electron.BrowserWindowConstructorOptions {
-  return {
+  return buildBrowserPopupWindowOptions({
     parent: mainWindow,
-    show: true,
-    autoHideMenuBar: true,
-    webPreferences: buildBrowserPopupWebPreferences(openerSession),
-  };
+    openerSession,
+  });
 }
 function installBrowserWindowOpenHandler(input: {
   contents: Electron.WebContents;

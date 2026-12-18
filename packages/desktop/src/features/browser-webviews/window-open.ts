@@ -190,3 +190,31 @@ export function buildBrowserPopupWebPreferences<TSession>(openerSession: TSessio
     allowRunningInsecureContent: false,
   };
 }
+
+export function buildBrowserPopupWindowOptions<TParent, TSession>(input: {
+  parent: TParent;
+  openerSession: TSession;
+}): {
+  parent: TParent;
+  show: true;
+  fullscreen: false;
+  fullscreenable: false;
+  autoHideMenuBar: true;
+  webPreferences: ReturnType<typeof buildBrowserPopupWebPreferences<TSession>>;
+} {
+  // Keep browser popups out of macOS native full-screen Spaces. With default
+  // `fullscreenable: true`, macOS promotes a `parent`-owned popup opened from a
+  // full-screen window into its own full-screen Space, and closing the popup
+  // corrupts the parent's `NSFullScreenSpace` state (leaving it invisible /
+  // `onScreen=false`). Disabling full-screen makes the popup an auxiliary window
+  // that floats over the full-screen parent on the same display with standard
+  // window controls.
+  return {
+    parent: input.parent,
+    show: true,
+    fullscreen: false,
+    fullscreenable: false,
+    autoHideMenuBar: true,
+    webPreferences: buildBrowserPopupWebPreferences(input.openerSession),
+  };
+}
