@@ -54,6 +54,7 @@ export class Patches {
       ],
       {
         ...this.options,
+        envOverlay: { ...this.options.envOverlay, GIT_LITERAL_PATHSPECS: undefined },
         acceptExitCodes: [0, 1],
         maxOutputBytes: (files.length === 1 ? maxBytes : 8 * maxBytes) + 1,
       },

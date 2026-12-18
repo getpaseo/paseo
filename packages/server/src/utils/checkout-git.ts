@@ -104,6 +104,8 @@ const READ_ONLY_GIT_ENV = {
   GIT_OPTIONAL_LOCKS: "0",
   LC_ALL: "C",
 } as const;
+// Inherited literal mode would treat the :(literal) prefix as part of the filename.
+const LITERAL_PATHSPEC_ENV = { ...READ_ONLY_GIT_ENV, GIT_LITERAL_PATHSPECS: undefined };
 
 /**
  * Why a git mutation is forcing a workspace snapshot refresh. Shared between the
@@ -809,7 +811,7 @@ async function getTrackedDiffTextForPath(input: {
     }),
     {
       cwd: input.cwd,
-      envOverlay: { ...READ_ONLY_GIT_ENV, ...input.refsForDiff.indexEnv },
+      envOverlay: { ...LITERAL_PATHSPEC_ENV, ...input.refsForDiff.indexEnv },
       maxOutputBytes: PER_FILE_DIFF_MAX_BYTES,
     },
   );
@@ -854,7 +856,7 @@ async function getTrackedDiffTexts(input: {
     }),
     {
       cwd: input.cwd,
-      envOverlay: { ...READ_ONLY_GIT_ENV, ...input.refsForDiff.indexEnv },
+      envOverlay: { ...LITERAL_PATHSPEC_ENV, ...input.refsForDiff.indexEnv },
       maxOutputBytes: 8 * PER_FILE_DIFF_MAX_BYTES,
     },
   );
@@ -3681,7 +3683,7 @@ export async function getCommitFileDiff({
     ],
     {
       cwd: worktreeRoot,
-      envOverlay: READ_ONLY_GIT_ENV,
+      envOverlay: LITERAL_PATHSPEC_ENV,
     },
   );
 
@@ -4746,7 +4748,7 @@ export async function prepareAllChangesIndex(cwd: string, baseRef: string) {
         "--",
         ...paths.slice(start, start + TRACKED_DIFF_BATCH_SIZE).map((path) => `:(literal)${path}`),
       ],
-      { cwd, envOverlay: READ_ONLY_GIT_ENV },
+      { cwd, envOverlay: LITERAL_PATHSPEC_ENV },
     );
     entries += result.stdout;
   }
