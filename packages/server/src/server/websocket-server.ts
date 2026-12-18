@@ -1441,7 +1441,7 @@ export class VoiceAssistantWebSocketServer {
       if (upgradeResult === "rejected") {
         return;
       }
-      await this.attachSocket({ ws, request, admission: upgradeResult });
+      await this.attachSocket(ws, request, undefined, false, upgradeResult);
     } finally {
       ws.resume();
     }
@@ -1590,7 +1590,7 @@ export class VoiceAssistantWebSocketServer {
     if (metadata?.transport === "relay") {
       this.incrementRuntimeCounter("relayExternalSocketAttached");
     }
-    await this.attachSocket({ ws, metadata, admission, initialHello });
+    await this.attachSocket(ws, undefined, metadata, false, admission, initialHello);
   }
 
   public async attachPluginSocket(
@@ -1607,10 +1607,9 @@ export class VoiceAssistantWebSocketServer {
     this.pluginSocketIds.set(ws, pluginId);
     this.pluginSocketCleanup.set(ws, resolve);
     try {
-      await this.attachSocket({
-        ws,
-        allowDuringStartup: true,
-        admission: { ...OWNER_SESSION_ADMISSION, authMethod: "plugin" },
+      await this.attachSocket(ws, undefined, undefined, true, {
+        ...OWNER_SESSION_ADMISSION,
+        authMethod: "plugin",
       });
     } catch (error) {
       this.pluginSocketIds.delete(ws);
@@ -2027,16 +2026,14 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
-  private async attachSocket(input: {
-    ws: WebSocketLike;
-    request?: unknown;
-    metadata?: ExternalSocketMetadata;
-    allowDuringStartup?: boolean;
-    admission?: SessionAdmission | null;
-    initialHello?: WSHelloMessage;
-  }): Promise<void> {
-    const { ws, request, metadata, allowDuringStartup = false, initialHello } = input;
-    const admission = input.admission ?? null;
+  private async attachSocket(
+    ws: WebSocketLike,
+    request?: unknown,
+    metadata?: ExternalSocketMetadata,
+    allowDuringStartup = false,
+    admission: SessionAdmission | null = null,
+    initialHello?: WSHelloMessage,
+  ): Promise<void> {
     if (
       this.connectionLifecycle === "stopping" ||
       (this.connectionLifecycle === "starting" && !allowDuringStartup)
@@ -4271,13 +4268,10 @@ export class VoiceAssistantWebSocketServer {
         delivery: connection.session.delivery,
         admit: (socket, permissions) => {
           this.socketViaSessionIds.set(socket, connection.session.getSessionId());
-          return this.attachSocket({
-            ws: socket,
-            admission: {
-              principalId: connection.principalId,
-              permissions,
-              authMethod: connection.authMethod,
-            },
+          return this.attachSocket(socket, undefined, undefined, false, {
+            principalId: connection.principalId,
+            permissions,
+            authMethod: connection.authMethod,
           });
         },
         onChannelsChanged: () => this.connectedClientsNotifier.notify(),

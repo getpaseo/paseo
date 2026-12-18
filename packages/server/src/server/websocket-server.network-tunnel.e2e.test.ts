@@ -520,7 +520,10 @@ async function currentSessionId(client: DaemonClient): Promise<string> {
   return sessions.find((session) => session.isCurrentSession)!.sessionId;
 }
 
-/** Completes an HTTP request through the tunnel, which only a live tunnel can do. */
+/**
+ * Completes an HTTP request on stream 1 of the tunnel and checks the response, which only a live
+ * tunnel can serve.
+ */
 async function expectTunnelServes(
   tunnel: TunnelClientHandle,
   httpTargetPort: number,
@@ -537,6 +540,7 @@ async function expectTunnelServes(
   });
   const response = (await tunnel.collectStreamBytesUntilHalfClose(streamId)).toString("utf8");
   expect(response).toContain("HTTP/1.1 200 OK");
+  expect(response).toContain("hello from remote daemon target");
 }
 
 describe("WebSocketServer network tunnel E2E", () => {
@@ -723,23 +727,7 @@ describe("WebSocketServer network tunnel E2E", () => {
       });
 
       // Stream 1: real HTTP/1.1 request to local HTTP server
-      await tunnel.sendFrame({
-        type: "open",
-        streamId: 1,
-        host: "127.0.0.1",
-        port: httpTarget.port,
-      });
-      await tunnel.waitForFrame((f) => f.type === "opened" && f.streamId === 1);
-      await tunnel.sendFrame({
-        type: "data",
-        streamId: 1,
-        data: new TextEncoder().encode(
-          "GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        ),
-      });
-      const httpResponse = (await tunnel.collectStreamBytesUntilHalfClose(1)).toString("utf8");
-      expect(httpResponse).toContain("HTTP/1.1 200 OK");
-      expect(httpResponse).toContain("hello from remote daemon target");
+      await expectTunnelServes(tunnel, httpTarget.port);
 
       // Stream 2: streaming TCP + half-close
       await tunnel.sendFrame({
@@ -908,22 +896,7 @@ describe("WebSocketServer network tunnel E2E", () => {
       expect(tunnel.ready.maxFramePayloadBytes).toBe(64 * 1024);
 
       // HTTP over E2EE relay binary tunnel
-      await tunnel.sendFrame({
-        type: "open",
-        streamId: 1,
-        host: "127.0.0.1",
-        port: httpTarget.port,
-      });
-      await tunnel.waitForFrame((f) => f.type === "opened" && f.streamId === 1);
-      await tunnel.sendFrame({
-        type: "data",
-        streamId: 1,
-        data: new TextEncoder().encode(
-          "GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        ),
-      });
-      const httpResponse = (await tunnel.collectStreamBytesUntilHalfClose(1)).toString("utf8");
-      expect(httpResponse).toContain("hello from remote daemon target");
+      await expectTunnelServes(tunnel, httpTarget.port);
 
       // Streaming TCP + half-close over E2EE relay binary tunnel
       await tunnel.sendFrame({
