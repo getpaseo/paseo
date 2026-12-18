@@ -19,6 +19,7 @@ import {
   resolveBackingDescriptorByPath,
   resolveKnownWorkspaceBackingPath,
   resolveWorkspaceBackingDescriptor,
+  type BackingDescriptor,
   type WorkspaceBacking,
   type WorkspaceBackingDisposeOptions,
   type WorkspaceBackingDisposeResult,
@@ -620,6 +621,10 @@ function firstUntrustedSource(
   );
 }
 
+function needsSiblingTrust(descriptor: BackingDescriptor) {
+  return descriptor.isPaseoOwnedWorktree || descriptor.isPaseoOwnedDirectory;
+}
+
 async function resolveArchiveTarget(
   dependencies: ArchiveDependencies,
   scope: ArchiveScope,
@@ -647,11 +652,14 @@ async function resolveArchiveTarget(
     }
     const isArchived = "archivedAt" in record && Boolean(record.archivedAt);
     const descriptor = await resolveWorkspaceBackingDescriptor(record, dependencies);
-    const activeOnCheckout = await listActiveWorkspacesOnBacking({
-      activeWorkspaces,
-      backingPath: descriptor.path,
-      dependencies,
-    });
+    // External directories have no teardown or disposal that needs sibling trust.
+    const activeOnCheckout = needsSiblingTrust(descriptor)
+      ? await listActiveWorkspacesOnBacking({
+          activeWorkspaces,
+          backingPath: descriptor.path,
+          dependencies,
+        })
+      : [];
     const checkoutWorkspaceIds = Array.from(
       new Set([
         ...(isArchived ? [] : [workspaceId]),

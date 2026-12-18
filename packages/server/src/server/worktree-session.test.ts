@@ -1,3 +1,4 @@
+import { createTestWorkspaceProvisioningService } from "./test-utils/workspace-provisioning.js";
 import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
@@ -47,7 +48,6 @@ import {
 import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import { isPlatform } from "../test-utils/platform.js";
-import { createWorkspaceProvisioningService } from "./session/workspace-provisioning/workspace-provisioning-service.js";
 import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { deletePaseoWorktree } from "../utils/worktree.js";
 import {
@@ -359,8 +359,7 @@ function createPaseoWorktreeForTest(options: {
       workspaces.delete(workspaceId);
     },
   };
-  const workspaceProvisioning = createWorkspaceProvisioningService({
-    withDirectoryCheckout: (_cwd, run) => run(),
+  const workspaceProvisioning = createTestWorkspaceProvisioningService({
     unarchiveWorkspaceAgents: async () => {},
     projectRegistry,
     workspaceRegistry,
@@ -604,8 +603,7 @@ describe("create-agent worktree setup boundary", () => {
       archive: async () => {},
       remove: async () => {},
     };
-    const workspaceProvisioning = createWorkspaceProvisioningService({
-      withDirectoryCheckout: (_cwd, run) => run(),
+    const workspaceProvisioning = createTestWorkspaceProvisioningService({
       unarchiveWorkspaceAgents: async () => {},
       projectRegistry,
       workspaceRegistry,

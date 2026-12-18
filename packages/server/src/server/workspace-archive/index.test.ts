@@ -1197,6 +1197,33 @@ describe("WorkspaceArchive safety engine", () => {
     ]);
   });
 
+  test.skipIf(process.platform === "win32")(
+    "archiving an external directory skips inaccessible siblings",
+    async () => {
+      const { repoDir, paseoHome } = createGitRepo();
+      const workspace: ActiveWorkspaceRef = {
+        workspaceId: "external",
+        cwd: repoDir,
+        kind: "directory",
+        worktreeRoot: null,
+        isPaseoOwnedWorktree: false,
+        mainRepoRoot: null,
+      };
+      const other = {
+        ...workspace,
+        workspaceId: "other",
+        cwd: path.join(repoDir, "x".repeat(5000)),
+      };
+      const { deps } = createDeps({ paseoHome, activeWorkspaces: [workspace, other] });
+      expect(
+        await createWorkspaceArchive(deps).archive({
+          scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+          requestId: "external",
+        }),
+      ).toMatchObject({ status: "archived", removedDirectory: false });
+    },
+  );
+
   test("ExternalDirectoryBacking does not touch workspaceGitService when archiving", async () => {
     const { repoDir, paseoHome } = createGitRepo();
     const workspace: ActiveWorkspaceRef = {

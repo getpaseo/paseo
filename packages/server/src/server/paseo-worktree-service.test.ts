@@ -1,3 +1,4 @@
+import { createTestWorkspaceProvisioningService } from "./test-utils/workspace-provisioning.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +14,6 @@ import type {
   ProjectRegistry,
   WorkspaceRegistry,
 } from "./workspace-registry.js";
-import { createWorkspaceProvisioningService } from "./session/workspace-provisioning/workspace-provisioning-service.js";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import {
   attemptFirstAgentBranchAutoName,
@@ -1254,8 +1254,7 @@ function createDeps(options?: {
     },
   };
   const workspaceGitService = createWorkspaceGitServiceStub();
-  const workspaceProvisioning = createWorkspaceProvisioningService({
-    withDirectoryCheckout: (_cwd, run) => run(),
+  const workspaceProvisioning = createTestWorkspaceProvisioningService({
     unarchiveWorkspaceAgents: async () => {},
     projectRegistry,
     workspaceRegistry,

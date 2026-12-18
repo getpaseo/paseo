@@ -1,6 +1,16 @@
+import { stat } from "node:fs/promises";
 import { createAsyncPathVariantResolver } from "../../../utils/path.js";
 import type { WorkspaceArchiveOperations } from "../../workspace-archive-operations.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../../workspace-registry.js";
+
+export const isWorkspaceDirectory = async (target: string) =>
+  stat(target).then(
+    (info) => info.isDirectory(),
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
+      throw error;
+    },
+  );
 
 export class CheckoutDirectoryMissingError extends Error {
   constructor(readonly cwd: string) {

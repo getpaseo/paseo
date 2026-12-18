@@ -26,11 +26,7 @@ import {
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
 import { deriveProjectKey } from "../../project-key.js";
-import {
-  areEquivalentPaths,
-  createAsyncPathVariantResolver,
-  createRealpathAwarePathMatcher,
-} from "../../../utils/path.js";
+import { areEquivalentPaths, createAsyncPathVariantResolver } from "../../../utils/path.js";
 import type { UntrustedWorkspaceSource } from "../../workspace-automation-gate.js";
 import { readPaseoWorktreeMetadata } from "../../../utils/worktree-metadata.js";
 
@@ -175,26 +171,58 @@ export function createWorkspaceProvisioningService(deps: {
       resolveTitle?: (value: T) => Promise<string | null> | string | null;
     },
   ): Promise<ImportWorkspaceResult<T>> {
-    if (input.requestedWorkspaceId) {
-      const workspace = await workspaceRegistry.get(input.requestedWorkspaceId);
-      if (!workspace || workspace.archivedAt) {
-        throw new Error(`Workspace not found: ${input.requestedWorkspaceId}`);
-      }
-      const project = workspace.projectId ? await projectRegistry.get(workspace.projectId) : null;
-      if (workspace.projectId && (!project || project.archivedAt)) {
-        throw new Error(`Project not found: ${workspace.projectId}`);
-      }
-      if (!createRealpathAwarePathMatcher(workspace.cwd)(input.cwd)) {
-        throw new Error(`Import cwd does not match workspace: ${workspace.workspaceId}`);
-      }
-      return {
-        value: await operation(workspace),
-        createdWorkspace: null,
-      };
-    }
-
     const cwd = resolve(input.cwd);
-    const registration = await deps.withDirectoryCheckout(cwd, async () => {
+    return deps.withDirectoryCheckout(cwd, async () => {
+      const { workspace, createdWorkspace, previousProject } = await registerImport();
+      let value: T;
+      try {
+        value = await operation(workspace);
+      } catch (error) {
+        if (createdWorkspace) {
+          await rollbackFailedImportWorkspace(createdWorkspace, previousProject);
+        }
+        throw error;
+      }
+
+      // The imported agent already references this workspace. A missing title is recoverable.
+      try {
+        return {
+          value,
+          createdWorkspace: await seedCreatedImportWorkspaceTitle(
+            createdWorkspace,
+            value,
+            options?.resolveTitle,
+          ),
+        };
+      } catch (error) {
+        logger.warn(
+          { err: error, workspaceId: workspace.workspaceId },
+          "Failed to set workspace title after provider import",
+        );
+        return { value, createdWorkspace };
+      }
+    });
+
+    async function registerImport() {
+      if (input.requestedWorkspaceId) {
+        const workspace = await workspaceRegistry.get(input.requestedWorkspaceId);
+        if (!workspace || workspace.archivedAt) {
+          throw new Error(`Workspace not found: ${input.requestedWorkspaceId}`);
+        }
+        const project = workspace.projectId ? await projectRegistry.get(workspace.projectId) : null;
+        if (workspace.projectId && (!project || project.archivedAt)) {
+          throw new Error(`Project not found: ${workspace.projectId}`);
+        }
+        if (!(await createAsyncPathVariantResolver().matches(workspace.cwd, cwd))) {
+          throw new Error(`Import cwd does not match workspace: ${workspace.workspaceId}`);
+        }
+        return {
+          workspace,
+          previousProject: null,
+          createdWorkspace: null,
+        };
+      }
+
       // Only a workspace allocated by this import belongs to its rollback.
       const existing = await findWorkspaceForDirectory(cwd);
       if (existing && !input.newWorkspace) {
@@ -215,35 +243,6 @@ export function createWorkspaceProvisioningService(deps: {
       const previousProject =
         projects.find((project) => project.projectId === workspace.projectId) ?? null;
       return { workspace, createdWorkspace: workspace, previousProject };
-    });
-
-    const { workspace, createdWorkspace, previousProject } = registration;
-    let value: T;
-    try {
-      value = await operation(workspace);
-    } catch (error) {
-      if (createdWorkspace) {
-        await rollbackFailedImportWorkspace(createdWorkspace, previousProject);
-      }
-      throw error;
-    }
-
-    // The imported agent already references this workspace. A missing title is recoverable.
-    try {
-      return {
-        value,
-        createdWorkspace: await seedCreatedImportWorkspaceTitle(
-          createdWorkspace,
-          value,
-          options?.resolveTitle,
-        ),
-      };
-    } catch (error) {
-      logger.warn(
-        { err: error, workspaceId: workspace.workspaceId },
-        "Failed to set workspace title after provider import",
-      );
-      return { value, createdWorkspace };
     }
   }
 
@@ -376,7 +375,7 @@ export function createWorkspaceProvisioningService(deps: {
     const { untrustedSource } = await resolveCheckoutUntrustedSource({
       checkoutRoot,
       knownMetadataUntrustedSource: baseMetadata?.untrustedSource,
-      purpose: "register",
+      needsApprovalEvidence: false,
     });
     return {
       placementCheckout: input.checkout,
@@ -702,11 +701,11 @@ export function createWorkspaceProvisioningService(deps: {
   async function resolveCheckoutUntrustedSource({
     checkoutRoot,
     knownMetadataUntrustedSource,
-    purpose,
+    needsApprovalEvidence,
   }: {
     checkoutRoot: string;
     knownMetadataUntrustedSource?: UntrustedWorkspaceSource;
-    purpose: "register" | "restore";
+    needsApprovalEvidence: boolean;
   }): Promise<{ hasEvidence: boolean; untrustedSource: UntrustedWorkspaceSource | undefined }> {
     const metadataUntrustedSource =
       knownMetadataUntrustedSource ??
@@ -716,12 +715,11 @@ export function createWorkspaceProvisioningService(deps: {
     }
     const resolver = createAsyncPathVariantResolver();
     const activeWorkspaces = await workspaceRegistry.listActive();
-    // Only restoration needs evidence of approval from an unblocked sibling.
+    // Only a previously blocked workspace needs evidence of approval from an unblocked sibling.
     const active = await resolver.filterMatching({
-      items:
-        purpose === "restore"
-          ? activeWorkspaces
-          : activeWorkspaces.filter((record) => record.untrustedSource),
+      items: needsApprovalEvidence
+        ? activeWorkspaces
+        : activeWorkspaces.filter((record) => record.untrustedSource),
       target: checkoutRoot,
       select: (candidate) => candidate.worktreeRoot ?? candidate.cwd,
     });
@@ -740,7 +738,7 @@ export function createWorkspaceProvisioningService(deps: {
   ): Promise<PersistedWorkspaceRecord> {
     const resolved = await resolveCheckoutUntrustedSource({
       checkoutRoot: workspace.worktreeRoot ?? workspace.cwd,
-      purpose: "restore",
+      needsApprovalEvidence: Boolean(workspace.untrustedSource),
     });
     if (!resolved.hasEvidence) {
       return workspace;

@@ -2,7 +2,7 @@ import { CheckoutDirectoryMissingError } from "../session/workspace-checkout/ind
 import { formatSystemNotificationPrompt } from "../agent/agent-messages/index.js";
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
 import type { Logger } from "pino";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentSessionConfig } from "../agent/agent-sdk-types.js";
@@ -1091,7 +1091,7 @@ export class ScheduleService {
     if (!config) {
       throw new Error(`Schedule ${schedule.id} target changed during execution`);
     }
-    await this.assertNewAgentCwdDirectory(config.cwd);
+    await this.assertNewAgentCwdDirectory(config);
     let workspace: PersistedWorkspaceRecord | null = null;
     let agentId: string | null = null;
     try {
@@ -1198,7 +1198,10 @@ export class ScheduleService {
     }
   }
 
-  private async assertNewAgentCwdDirectory(cwd: string): Promise<void> {
+  private async assertNewAgentCwdDirectory(
+    config: Extract<ScheduleTarget, { type: "new-agent" }>["config"],
+  ): Promise<void> {
+    const cwd = config.isolation === "worktree" ? config.cwd : resolvePath(config.cwd);
     try {
       const stats = await stat(cwd);
       if (!stats.isDirectory()) {

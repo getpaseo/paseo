@@ -1,3 +1,4 @@
+import { createTestWorkspaceProvisioningService } from "../test-utils/workspace-provisioning.js";
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,10 +30,7 @@ import {
   FileBackedWorkspaceRegistry,
   resolveWorkspaceDisplayName,
 } from "../workspace-registry.js";
-import {
-  createWorkspaceProvisioningService,
-  type WorkspaceProvisioningService,
-} from "../session/workspace-provisioning/workspace-provisioning-service.js";
+import { type WorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
 import { createNoopWorkspaceGitService } from "../test-utils/workspace-git-service-stub.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
@@ -1780,8 +1778,7 @@ async function createRealWorkspaceImportEnv(
   );
   await workspaceRegistry.initialize();
   await projectRegistry.initialize();
-  const workspaceProvisioning = createWorkspaceProvisioningService({
-    withDirectoryCheckout: (_cwd, run) => run(),
+  const workspaceProvisioning = createTestWorkspaceProvisioningService({
     unarchiveWorkspaceAgents: async () => {},
     workspaceRegistry,
     projectRegistry,

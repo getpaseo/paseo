@@ -1,6 +1,10 @@
-import { createDirectoryCheckout } from "../session/workspace-checkout/index.js";
+import { createTestWorkspaceProvisioningService } from "../test-utils/workspace-provisioning.js";
+import {
+  createDirectoryCheckout,
+  isWorkspaceDirectory,
+} from "../session/workspace-checkout/index.js";
 import { WorkspaceArchiveOperations } from "../workspace-archive-operations.js";
-import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
@@ -26,7 +30,6 @@ import type {
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import type { ProviderSnapshotManager } from "../agent/provider-snapshot-manager.js";
-import { createWorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
 import { resolveWorkspaceIdForPath } from "../resolve-workspace-id-for-path.js";
 import { createNoopWorkspaceGitService } from "../test-utils/workspace-git-service-stub.js";
 import {
@@ -243,8 +246,7 @@ async function createRegistryBackedScheduleWorkspaceDeps(rootDir: string): Promi
   await workspaceRegistry.initialize();
   await projectRegistry.initialize();
   const workspaceGitService = createNoopWorkspaceGitService();
-  const workspaceProvisioning = createWorkspaceProvisioningService({
-    withDirectoryCheckout: (_cwd, run) => run(),
+  const workspaceProvisioning = createTestWorkspaceProvisioningService({
     unarchiveWorkspaceAgents: async () => {},
     projectRegistry,
     workspaceRegistry,
@@ -3719,12 +3721,47 @@ describe("ScheduleService", () => {
     expect(inspected.runs[0]?.error).toContain("no longer exists");
   });
 
+  test.skipIf(process.platform === "win32")(
+    "a file in a discarded path segment does not end a local schedule",
+    async () => {
+      await writeFile(join(tempDir, "old"), "file");
+      const service = createScheduleService({
+        paseoHome: tempDir,
+        logger: createTestLogger(),
+        agentManager: new AgentManager({ logger: createTestLogger() }),
+        agentStorage,
+        providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+        now: () => now,
+        createDirectoryWorkspace: async () => {
+          throw new Error("retry registration");
+        },
+      });
+      const created = await service.create({
+        prompt: "retry",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: {
+          type: "new-agent",
+          config: {
+            provider: "claude",
+            cwd: tempDir + "/old/..",
+            providerOptions: { allowedTools: ["Read"] },
+          },
+        },
+      });
+      now = new Date("2026-01-01T00:01:00.000Z");
+      await service.tick();
+      const inspected = await service.inspect(created.id);
+      expect(inspected.runs[0]?.error).toContain("retry registration");
+      expect(inspected.status).toBe("active");
+    },
+  );
+
   test("completes the schedule when a new-agent run's cwd parent becomes a file during registration", async () => {
     const parent = join(tempDir, "parent");
     const deletedWorktree = join(parent, "deleted-worktree");
     const checkout = createDirectoryCheckout({
       operations: new WorkspaceArchiveOperations(),
-      isDirectory: async (cwd) => (await stat(cwd).catch(() => null))?.isDirectory() ?? false,
+      isDirectory: isWorkspaceDirectory,
     });
     const service = createScheduleService({
       paseoHome: tempDir,

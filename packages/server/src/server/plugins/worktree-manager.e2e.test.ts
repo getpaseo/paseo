@@ -1016,21 +1016,23 @@ export default function contribute(server) {
   }
 }, 60_000);
 
-test("restore waits for an in-flight CLI worktree archive remove before recreating the checkout", async () => {
-  const root = await mkdtemp(path.join(tmpdir(), "paseo-worktree-cli-archive-race-"));
-  const repository = await createRepo(path.join(root, "repo"));
-  const removeStartedMarker = path.join(root, "remove-started");
-  const releaseRemoveMarker = path.join(root, "release-remove");
+test.each(["open", "restore"] as const)(
+  "%s waits for an in-flight CLI worktree archive remove",
+  async (action) => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-worktree-cli-archive-race-"));
+    const repository = await createRepo(path.join(root, "repo"));
+    const removeStartedMarker = path.join(root, "remove-started");
+    const releaseRemoveMarker = path.join(root, "release-remove");
 
-  const pluginDir = path.join(root, "slow-remove-manager");
-  await mkdir(pluginDir);
-  await writeFile(
-    path.join(pluginDir, "paseo-plugin.json"),
-    JSON.stringify({ id: "slow-remove-manager", requirements: { paseo: ">=0.17.0" } }),
-  );
-  await writeFile(
-    path.join(pluginDir, "index.server.ts"),
-    `import { execFileSync } from "node:child_process";
+    const pluginDir = path.join(root, "slow-remove-manager");
+    await mkdir(pluginDir);
+    await writeFile(
+      path.join(pluginDir, "paseo-plugin.json"),
+      JSON.stringify({ id: "slow-remove-manager", requirements: { paseo: ">=0.17.0" } }),
+    );
+    await writeFile(
+      path.join(pluginDir, "index.server.ts"),
+      `import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -1068,86 +1070,68 @@ export default function contribute(server) {
   });
 }
 `,
-  );
-
-  const daemon = await createTestPaseoDaemon();
-  const client1 = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-  const client2 = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-  try {
-    await Promise.all([client1.connect(), client2.connect()]);
-    await client1.patchDaemonConfig({ pluginsEnabled: true });
-    expect((await client1.installDirectoryPlugin(pluginDir)).status).toBe("running");
-
-    const created = await client1.createWorkspace({
-      source: { kind: "worktree", cwd: repository, branchName: "cli-race-branch" },
-    });
-    expect(created.error).toBeNull();
-    const workspaceId = created.workspace!.id;
-    const worktreePath = created.workspace!.workspaceDirectory;
-
-    // Client 1 starts a CLI worktree archive (scope: "worktree"); pause inside manager.remove after the record is archived.
-    const cliArchive = client1.archivePaseoWorktree({ worktreePath, scope: "worktree" });
-    await expect
-      .poll(
-        () =>
-          stat(removeStartedMarker).then(
-            () => true,
-            () => false,
-          ),
-        { timeout: 10_000 },
-      )
-      .toBe(true);
-
-    // Client 2 opens the project path while manager.remove holds the checkout: openProject must wait,
-    // then reject with directory_not_found instead of unarchiving a deleted checkout.
-    let openSettled = false;
-    const openPromise = client2.openProject(worktreePath);
-    void openPromise.then(
-      () => {
-        openSettled = true;
-        return undefined;
-      },
-      () => {
-        openSettled = true;
-        return undefined;
-      },
     );
 
-    // Client 2 also restores while manager.remove still holds the checkout: restore must wait, not unarchive early.
-    let restoreSettled = false;
-    const restorePromise = client2.restoreWorkspace(workspaceId);
-    void restorePromise.then(
-      () => {
-        restoreSettled = true;
-        return undefined;
-      },
-      () => {
-        restoreSettled = true;
-        return undefined;
-      },
-    );
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    expect(openSettled).toBe(false);
-    expect(restoreSettled).toBe(false);
+    const daemon = await createTestPaseoDaemon();
+    const client1 = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    const client2 = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    try {
+      await Promise.all([client1.connect(), client2.connect()]);
+      await client1.patchDaemonConfig({ pluginsEnabled: true });
+      expect((await client1.installDirectoryPlugin(pluginDir)).status).toBe("running");
 
-    // Release manager.remove to delete the checkout; openProject sees it gone, and restore recreates it cleanly.
-    await writeFile(releaseRemoveMarker, "go");
-    const archiveResult = await cliArchive;
-    expect(archiveResult.success).toBe(true);
-    const openResult = await openPromise;
-    expect(openResult.workspace).toBeNull();
-    expect(openResult.errorCode).toBe("directory_not_found");
-    await restorePromise;
+      const created = await client1.createWorkspace({
+        source: { kind: "worktree", cwd: repository, branchName: "cli-race-branch" },
+      });
+      expect(created.error).toBeNull();
+      const workspaceId = created.workspace!.id;
+      const worktreePath = created.workspace!.workspaceDirectory;
 
-    expect((await stat(worktreePath)).isDirectory()).toBe(true);
-    expect(git(worktreePath, ["branch", "--show-current"])).toBe("cli-race-branch");
-  } finally {
-    await client1.close();
-    await client2.close();
-    await daemon.close();
-    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  }
-}, 60_000);
+      // Client 1 starts a CLI worktree archive (scope: "worktree"); pause inside manager.remove after the record is archived.
+      const cliArchive = client1.archivePaseoWorktree({ worktreePath, scope: "worktree" });
+      await expect
+        .poll(
+          () =>
+            stat(removeStartedMarker).then(
+              () => true,
+              () => false,
+            ),
+          { timeout: 10_000 },
+        )
+        .toBe(true);
+
+      // Open and restore can acquire the checkout in either order. Exercise each against
+      // the paused removal so a restore cannot recreate the path before open checks it.
+      const request =
+        action === "open"
+          ? client2.openProject(worktreePath)
+          : client2.restoreWorkspace(workspaceId);
+      let settled = false;
+      const markSettled = () => {
+        settled = true;
+      };
+      void Promise.resolve(request).then(markSettled, markSettled);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(settled).toBe(false);
+
+      await writeFile(releaseRemoveMarker, "go");
+      expect((await cliArchive).success).toBe(true);
+      if (action === "open") {
+        expect(await request).toMatchObject({ workspace: null, errorCode: "directory_not_found" });
+        return;
+      }
+      await request;
+      expect((await stat(worktreePath)).isDirectory()).toBe(true);
+      expect(git(worktreePath, ["branch", "--show-current"])).toBe("cli-race-branch");
+    } finally {
+      await client1.close();
+      await client2.close();
+      await daemon.close();
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  },
+  60_000,
+);
 
 test("git fallback restore clears manager ownership across sibling workspaces sharing a checkout", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "paseo-worktree-sibling-owner-"));
