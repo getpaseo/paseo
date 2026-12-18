@@ -1,23 +1,10 @@
 import { expect } from "@playwright/test";
+import { installComposerTextReader } from "../../../app/e2e/support/composer-text.mjs";
 
-/**
- * The composer's text. The editor lays out one paragraph per line, and a pill reads as the source
- * text it stands for.
- */
-export function readComposerText(composer) {
-  return composer.evaluate((editor) => {
-    const tokenSourceOf = (node) => {
-      if (!(node instanceof Element)) return null;
-      return node.getAttribute("data-token-source");
-    };
-    const textOf = (node) => {
-      const source = tokenSourceOf(node);
-      if (source !== null) return source;
-      if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
-      return Array.from(node.childNodes, textOf).join("");
-    };
-    return Array.from(editor.children, textOf).join("\n");
-  });
+/** The composer's text, each pill as the source text it stands for. */
+export async function readComposerText(composer) {
+  await composer.page().evaluate(installComposerTextReader);
+  return composer.evaluate((editor) => window.__readComposerText(editor));
 }
 
 /** The composer holds exactly `text`. */

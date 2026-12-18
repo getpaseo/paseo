@@ -9,6 +9,7 @@ import { getServerId } from "./server-id";
 import { waitForTabBar } from "./launcher";
 import { waitForSettledPosition } from "./sheet-layout";
 import { installDaemonWebSocketGate } from "./daemon-websocket-gate";
+import { installComposerTextReader } from "../composer-text.mjs";
 
 export async function controlFileUploadCompletion(page: Page) {
   const gate = await installDaemonWebSocketGate(page);
@@ -87,6 +88,7 @@ export async function readComposerText(target: ComposerTarget): Promise<string> 
 
 declare global {
   interface Window {
+    __composerTextOf?: (node: Node) => string;
     __readComposerText?: (element: Element | null | undefined) => string | null;
     __readComposerSelection?: (element: Element | null | undefined) => ComposerSelection | null;
     __selectComposerRange?: (element: Element, selection: ComposerSelection) => void;
@@ -104,6 +106,7 @@ declare global {
  * runs.
  */
 export async function exposeComposerToPage(page: Page): Promise<void> {
+  await page.evaluate(installComposerTextReader);
   await page.evaluate(() => {
     const editorOf = (element: Element | null | undefined): HTMLElement | null =>
       element instanceof HTMLElement && element.matches("[data-prompt-editor]") ? element : null;
@@ -114,10 +117,8 @@ export async function exposeComposerToPage(page: Page): Promise<void> {
       return node.getAttribute("data-token-source");
     };
     const textOf = (node: Node): string => {
-      const source = tokenSourceOf(node);
-      if (source !== null) return source;
-      if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
-      return Array.from(node.childNodes, textOf).join("");
+      if (!window.__composerTextOf) throw new Error("The composer text reader is not installed");
+      return window.__composerTextOf(node);
     };
     const offsetOf = (editor: HTMLElement, node: Node, offset: number): number => {
       const lines = linesOf(editor);
@@ -188,11 +189,6 @@ export async function exposeComposerToPage(page: Page): Promise<void> {
       announceSelection();
     };
 
-    window.__readComposerText = (element) => {
-      const editor = editorOf(element);
-      if (!editor) return null;
-      return linesOf(editor).map(textOf).join("\n");
-    };
     window.__readComposerSelection = (element) => {
       const editor = editorOf(element);
       const selection = document.getSelection();

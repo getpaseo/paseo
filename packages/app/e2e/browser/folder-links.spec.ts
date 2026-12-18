@@ -20,12 +20,13 @@ async function openMarkdownPreview(page: Page) {
   await ensureWorkspaceAgentPaneVisible(page);
 }
 
+// Preview edits this file: a click places the caret, and Ctrl/Cmd+click follows the link.
 async function followPreviewLink(page: Page, name: string) {
   await page
     .getByTestId("workspace-file-pane")
     .filter({ visible: true })
     .getByRole("link", { name, exact: true })
-    .click();
+    .click({ modifiers: ["ControlOrMeta"] });
 }
 
 test("Markdown preview folder links reveal Files and file links still open a file", async ({

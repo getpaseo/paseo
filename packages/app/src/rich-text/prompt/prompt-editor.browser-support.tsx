@@ -1,7 +1,7 @@
 import React, { act, Suspense, use } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { cdp, userEvent } from "vitest/browser";
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 import {
   PromptEditor,
   type PromptEditorHandle,
@@ -106,8 +106,7 @@ export function mountEditor(
  * is on the way: React renders the editor, suspends, and finishes the screen once `loaded` settles.
  * `act()` would start that render over once the content loads, so this mount runs on React's own
  * scheduler, which finishes the render it began, as the app does. It resolves once the screen
- * shows its loading state and the engine has had time to discard what it built for the unfinished
- * render.
+ * shows its loading state and the engine has discarded what it built for the unfinished render.
  */
 export async function mountEditorWhileLoading(
   loaded: Promise<void>,
@@ -116,15 +115,26 @@ export async function mountEditorWhileLoading(
   setActEnvironment(false);
   onCleanup(() => setActEnvironment(true));
   const screen = createEditorScreen(initial);
+  // The engine discards an editor that never mounted on a timer it starts while rendering. Holding
+  // the page's timers lets the test run that timer itself, whatever its delay.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onCleanup(() => vi.useRealTimers());
   screen.renderWhileLoading(loaded);
-  await expect.poll(screen.showsLoading).toBe(true);
-  await outlastEngineTeardown();
+  // `expect.poll` would advance the held timers and discard the editor before the screen suspends.
+  await waitForCondition(screen.showsLoading);
+  expect(vi.getTimerCount()).toBeGreaterThan(0);
+  vi.runOnlyPendingTimers();
+  vi.useRealTimers();
   return screen.mounted;
 }
 
-/** The engine discards an editor that never mounted 1 ms after building it. */
-function outlastEngineTeardown(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 20));
+/** Waits frame by frame until `condition` holds, without running the page's timers. */
+async function waitForCondition(condition: () => boolean): Promise<void> {
+  for (let frame = 0; frame < 300; frame += 1) {
+    if (condition()) return;
+    await waitForFrames(1);
+  }
+  throw new Error("The condition did not hold within 300 frames");
 }
 
 function createEditorScreen(initial: EditorOptions, containerStyle?: Partial<CSSStyleDeclaration>) {

@@ -448,25 +448,60 @@ function autocompletePopover(page: Page) {
   return page.getByTestId("composer-autocomplete-popover").filter({ visible: true });
 }
 
-/** Opens the menu with `typed` and picks the suggestion named `name` with Tab. */
+/**
+ * Opens the menu with `typed` and clicks the suggestion named `name`. The menu keeps the previous
+ * query's rows until the new ones arrive, so Tab could pick a row from the shorter query.
+ */
 async function pickSuggestion(page: Page, typed: string, name: string): Promise<void> {
   await page.keyboard.type(typed, { delay: 40 });
-  await expect(autocompletePopover(page).getByText(name, { exact: true }).first()).toBeVisible({
-    timeout: 30_000,
-  });
-  await page.keyboard.press("Tab");
+  const suggestion = autocompletePopover(page).getByText(name, { exact: true }).first();
+  await expect(suggestion).toBeVisible({ timeout: 30_000 });
+  await suggestion.click();
 }
 
 function composerPill(page: Page, label: string) {
   return composerLocator(page).getByTestId("composer-token-pill").filter({ hasText: label });
 }
 
-/** The left edges of the open menu and of the composer, to tell an aligned menu from a full-width one. */
-async function menuAndComposerLeft(page: Page): Promise<{ menu: number; composer: number }> {
-  const menu = await autocompletePopover(page).boundingBox();
-  const composer = await composerLocator(page).boundingBox();
-  if (!menu || !composer) throw new Error("expected the menu and the composer to be laid out");
-  return { menu: menu.x, composer: composer.x };
+/** The window x of the last `/` typed in the composer, or null while it has no box. */
+async function lastSlashLeft(page: Page): Promise<number | null> {
+  return composerLocator(page).evaluate((composer) => {
+    const walker = document.createTreeWalker(composer, NodeFilter.SHOW_TEXT);
+    let slash: { node: Text; offset: number } | null = null;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const text = node.textContent ?? "";
+      const offset = text.lastIndexOf("/");
+      if (offset >= 0 && node instanceof Text) slash = { node, offset };
+    }
+    if (!slash) return null;
+    const range = document.createRange();
+    range.setStart(slash.node, slash.offset);
+    range.setEnd(slash.node, slash.offset + 1);
+    const box = range.getBoundingClientRect();
+    return box.width > 0 ? box.left : null;
+  });
+}
+
+/** The window x where the content of the menu row labelled `name` starts: its icon. */
+async function rowContentLeft(page: Page, name: string): Promise<number | null> {
+  return autocompletePopover(page)
+    .getByText(name, { exact: true })
+    .evaluate((label) => {
+      let row = label.parentElement;
+      while (row && !row.querySelector("svg")) row = row.parentElement;
+      return row?.querySelector("svg")?.getBoundingClientRect().left ?? null;
+    });
+}
+
+/**
+ * How far the content of the menu row `name` starts from the slash that opened the menu, or null
+ * while either has no box, so a poll retries through a layout change.
+ */
+async function rowDistanceFromSlash(page: Page, name: string): Promise<number | null> {
+  const row = await rowContentLeft(page, name);
+  const slash = await lastSlashLeft(page);
+  if (row === null || slash === null) return null;
+  return Math.abs(row - slash);
 }
 
 /**
@@ -478,6 +513,11 @@ async function menuOffsetFromComposer(page: Page): Promise<number | null> {
   const composer = await composerLocator(page).boundingBox();
   if (!menu || !composer) return null;
   return menu.x - composer.x;
+}
+
+/** Checks the content of the menu row `name` starts at the slash that opened the menu. */
+async function expectMenuAtSlash(page: Page, name: string): Promise<void> {
+  await expect.poll(() => rowDistanceFromSlash(page, name)).toBeLessThanOrEqual(2);
 }
 
 async function composerLeft(page: Page): Promise<number | null> {
@@ -521,8 +561,7 @@ test.describe("Composer autocomplete", () => {
         await expect(autocompletePopover(page).getByText("/review", { exact: true })).toBeVisible({
           timeout: 30_000,
         });
-        const left = await menuAndComposerLeft(page);
-        expect(left.menu).toBeGreaterThan(left.composer + 100);
+        await expectMenuAtSlash(page, "/review");
         await page.keyboard.press("Tab");
       });
 
@@ -953,6 +992,7 @@ test.describe("Composer autocomplete", () => {
       await expect
         .poll(() => menuOffsetFromComposer(page), { timeout: 5_000 })
         .toBeCloseTo(offsetBefore!, -1);
+      await expectMenuAtSlash(page, "/review");
     } finally {
       await agent.cleanup();
     }
