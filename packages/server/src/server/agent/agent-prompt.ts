@@ -1,10 +1,9 @@
 import {
-  prepareAgentMessage,
+  prepareAuthoredMessage,
   type AgentMessageDelivery,
   type AgentPromptSource,
 } from "./agent-messages/index.js";
 import type { DirectSendResult } from "./agent-messages/delivery.js";
-import { randomUUID } from "node:crypto";
 import type { Logger } from "pino";
 
 import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-types";
@@ -622,25 +621,21 @@ export async function startCreatedAgentInitialPrompt(
     return currentSnapshot;
   }
 
-  const delivery = prepareAgentMessage(
-    params.prompt,
-    await resolvePromptSource(params.source, params.agentManager, params.agentStorage),
-    params.runOptions?.clientMessageId,
-  );
-  // A plain-text create_agent carries no message id, yet a person's prompt is still recorded
-  // with the person who sent it, and only a prompt with an id is recorded as a message.
-  const messageId = delivery.messageId ?? (params.author ? randomUUID() : undefined);
+  const delivery = prepareAuthoredMessage({
+    prompt: params.prompt,
+    source: await resolvePromptSource(params.source, params.agentManager, params.agentStorage),
+    id: params.runOptions?.clientMessageId,
+    author: params.author,
+  });
   const dispatchResult = await startAgentRun(
     params.agentManager,
     params.agentId,
     delivery.prompt,
     params.logger,
     {
-      runOptions: { ...params.runOptions, clientMessageId: messageId },
+      runOptions: { ...params.runOptions, clientMessageId: delivery.messageId },
       uploadedImages: params.uploadedImages,
-      ...(params.author && messageId
-        ? { authorsByMessageId: new Map([[messageId, params.author]]) }
-        : {}),
+      authorsByMessageId: delivery.authorsByMessageId,
     },
   );
 

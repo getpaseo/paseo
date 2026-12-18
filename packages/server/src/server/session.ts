@@ -12279,17 +12279,17 @@ function createMcpServerSession(
 
 function createAccessSession(options: SessionOptions, session: Session): AccessSession | null {
   if (!options.accessService) return null;
-  return new AccessSession(
-    options.accessService,
-    session.delivery,
-    (message) => session.publish(message),
-    () => ({
+  return new AccessSession({
+    accessService: options.accessService,
+    delivery: session.delivery,
+    emit: (message) => session.publish(message),
+    caller: () => ({
       ...options.getAccessCallerContext?.(),
       permissions: session.getPermissions(),
     }),
-    options.logger,
-    options.onAccessPolicyApplied,
-  );
+    logger: options.logger,
+    onPolicyApplied: options.onAccessPolicyApplied,
+  });
 }
 
 function hostSource(options: SessionOptions): string {

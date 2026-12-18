@@ -15,10 +15,12 @@ export interface DeviceKeyStorage {
   removeItem(key: string): Promise<void>;
 }
 
-export function createAppDeviceKeyStore(deps: {
+export interface AppDeviceKeyStoreDeps {
   storage: DeviceKeyStorage;
   storageKey?: string;
-}): DeviceKeyStore {
+}
+
+export function createAppDeviceKeyStore(deps: AppDeviceKeyStoreDeps): DeviceKeyStore {
   const storageKey = deps.storageKey ?? DEVICE_KEYPAIR_STORAGE_KEY;
   let cached: DeviceKeypair | null = null;
   let inFlight: Promise<DeviceKeypair> | null = null;

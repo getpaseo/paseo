@@ -1441,7 +1441,7 @@ export class VoiceAssistantWebSocketServer {
       if (upgradeResult === "rejected") {
         return;
       }
-      await this.attachSocket(ws, request, undefined, false, upgradeResult);
+      await this.attachSocket({ ws, request, admission: upgradeResult });
     } finally {
       ws.resume();
     }
@@ -1590,7 +1590,7 @@ export class VoiceAssistantWebSocketServer {
     if (metadata?.transport === "relay") {
       this.incrementRuntimeCounter("relayExternalSocketAttached");
     }
-    await this.attachSocket(ws, undefined, metadata, false, admission, initialHello);
+    await this.attachSocket({ ws, metadata, admission, initialHello });
   }
 
   public async attachPluginSocket(
@@ -1607,9 +1607,10 @@ export class VoiceAssistantWebSocketServer {
     this.pluginSocketIds.set(ws, pluginId);
     this.pluginSocketCleanup.set(ws, resolve);
     try {
-      await this.attachSocket(ws, undefined, undefined, true, {
-        ...OWNER_SESSION_ADMISSION,
-        authMethod: "plugin",
+      await this.attachSocket({
+        ws,
+        allowDuringStartup: true,
+        admission: { ...OWNER_SESSION_ADMISSION, authMethod: "plugin" },
       });
     } catch (error) {
       this.pluginSocketIds.delete(ws);
@@ -2026,14 +2027,16 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
-  private async attachSocket(
-    ws: WebSocketLike,
-    request?: unknown,
-    metadata?: ExternalSocketMetadata,
-    allowDuringStartup = false,
-    admission: SessionAdmission | null = null,
-    initialHello?: WSHelloMessage,
-  ): Promise<void> {
+  private async attachSocket(input: {
+    ws: WebSocketLike;
+    request?: unknown;
+    metadata?: ExternalSocketMetadata;
+    allowDuringStartup?: boolean;
+    admission?: SessionAdmission | null;
+    initialHello?: WSHelloMessage;
+  }): Promise<void> {
+    const { ws, request, metadata, allowDuringStartup = false, initialHello } = input;
+    const admission = input.admission ?? null;
     if (
       this.connectionLifecycle === "stopping" ||
       (this.connectionLifecycle === "starting" && !allowDuringStartup)
@@ -2922,12 +2925,13 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
-  private syncResumedConnectionIdentity(
-    ws: WebSocketLike,
-    existing: ReconnectableSessionConnection,
-    message: WSHelloMessage,
-    pending: PendingConnection,
-  ): void {
+  private syncResumedConnectionIdentity(params: {
+    ws: WebSocketLike;
+    existing: ReconnectableSessionConnection;
+    message: WSHelloMessage;
+    pending: PendingConnection;
+  }): void {
+    const { ws, existing, message, pending } = params;
     const admission = pending.admission!;
     existing.permissionCeiling = message.sessionPermissions;
     existing.authMethod = admission.authMethod ?? existing.authMethod;
@@ -2935,6 +2939,8 @@ export class VoiceAssistantWebSocketServer {
     // carries the credential and the proof the session was created with. The account can change.
     existing.accountId = admission.accountId;
     existing.accountLabel = admission.accountLabel;
+    // The key is the same, but the device may have been renamed since the session started.
+    existing.provenDevice = admission.provenDevice;
     existing.clientType = message.clientType;
     if (message.clientInfo) existing.clientInfo = message.clientInfo;
     if (message.hostLink) existing.servesHostLink = true;
@@ -2982,7 +2988,7 @@ export class VoiceAssistantWebSocketServer {
       this.hostLinks.get(socket)?.close("permission_denied");
       this.hostLinks.delete(socket);
     }
-    this.syncResumedConnectionIdentity(ws, existing, message, pending);
+    this.syncResumedConnectionIdentity({ ws, existing, message, pending });
     const newAppVersion = message.appVersion ?? null;
     if (newAppVersion && newAppVersion !== existing.appVersion) {
       existing.appVersion = newAppVersion;
@@ -4265,10 +4271,13 @@ export class VoiceAssistantWebSocketServer {
         delivery: connection.session.delivery,
         admit: (socket, permissions) => {
           this.socketViaSessionIds.set(socket, connection.session.getSessionId());
-          return this.attachSocket(socket, undefined, undefined, false, {
-            principalId: connection.principalId,
-            permissions,
-            authMethod: connection.authMethod,
+          return this.attachSocket({
+            ws: socket,
+            admission: {
+              principalId: connection.principalId,
+              permissions,
+              authMethod: connection.authMethod,
+            },
           });
         },
         onChannelsChanged: () => this.connectedClientsNotifier.notify(),

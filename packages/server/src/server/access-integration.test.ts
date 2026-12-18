@@ -241,6 +241,11 @@ async function expectHelloRejected(options: {
   return { frames, close };
 }
 
+function ownerDeviceLabels(accounts: AccessAccountEntry[]): string[] {
+  const credentials = accounts.find((entry) => entry.id === "owner")?.credentials ?? [];
+  return credentials.map((credential) => credential.label);
+}
+
 describe("daemon accounts & admission integration", () => {
   const daemons: TestPaseoDaemon[] = [];
 
@@ -922,6 +927,7 @@ describe("daemon accounts & admission integration", () => {
     async function connectOpenModeSocket(
       daemon: TestPaseoDaemon,
       device?: ReturnType<typeof makeDeviceKeyPair>,
+      deviceLabel = "Open Mode Laptop",
     ) {
       return openRawWsSession({
         url: `ws://127.0.0.1:${daemon.port}/ws`,
@@ -936,7 +942,7 @@ describe("daemon accounts & admission integration", () => {
                 device: {
                   alg: "ed25519",
                   publicKeyB64: device.publicKeyB64,
-                  label: "Open Mode Laptop",
+                  label: deviceLabel,
                 },
               }
             : {}),
@@ -978,6 +984,22 @@ describe("daemon accounts & admission integration", () => {
       expect(policy.payload.enrolledCredentialId).toMatch(/^cred_/);
       expect((await unprovenClosed).code).toBe(4401);
       proven.ws.close();
+    });
+
+    test("a device renamed before protection is enabled is enrolled under its new name", async () => {
+      const daemon = await bootDaemon();
+      const device = makeDeviceKeyPair();
+      const original = await connectOpenModeSocket(daemon, device, "Old Name");
+      const renamed = await connectOpenModeSocket(daemon, device, "New Name");
+
+      await renamed.rpc({ type: "access.policy.set.request", mode: "protected" });
+
+      const directory = await renamed.rpc({ type: "access.accounts.list.request" });
+      expect(ownerDeviceLabels(directory.payload.accounts as AccessAccountEntry[])).toEqual([
+        "New Name",
+      ]);
+      original.ws.close();
+      renamed.ws.close();
     });
 
     test("revoking the enrolled credential closes every socket that proved the key, including a reconnect", async () => {

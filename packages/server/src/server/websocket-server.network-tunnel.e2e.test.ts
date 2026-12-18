@@ -244,33 +244,20 @@ async function connectDirectDaemonClient(
   return client;
 }
 
-async function openDirectTunnelSocket(
-  port: number,
-  ticket: string,
-): Promise<{ closed: Promise<number> }> {
-  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`);
-  openWebSockets.push(socket);
-  await new Promise<void>((resolve, reject) => {
-    socket.once("open", () => resolve());
-    socket.once("error", reject);
-  });
-  const closed = new Promise<number>((resolve) => {
-    socket.once("close", (code) => resolve(code));
-  });
-  const ready = new Promise<void>((resolve) => {
-    socket.once("message", () => resolve());
-  });
-  socket.send(JSON.stringify({ type: "tunnel_hello", ticket }));
-  await ready;
-  return { closed };
-}
+type DirectTunnelHandle = TunnelClientHandle & {
+  /** Resolves with the close code when the daemon or the client ends the tunnel. */
+  closed: Promise<number>;
+};
 
-async function openDirectTunnel(port: number, ticket: string): Promise<TunnelClientHandle> {
+async function openDirectTunnel(port: number, ticket: string): Promise<DirectTunnelHandle> {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
   openWebSockets.push(ws);
   await new Promise<void>((resolve, reject) => {
     ws.once("open", resolve);
     ws.once("error", reject);
+  });
+  const closed = new Promise<number>((resolve) => {
+    ws.once("close", (code) => resolve(code));
   });
 
   const frames: DecodedNetworkTunnelFrame[] = [];
@@ -318,7 +305,7 @@ async function openDirectTunnel(port: number, ticket: string): Promise<TunnelCli
     throw new Error(`Expected tunnel_ready, got ${handshake.type}: ${handshake.code}`);
   }
 
-  return createTunnelHandle({
+  const handle = createTunnelHandle({
     ready: handshake,
     frames,
     waiters,
@@ -336,6 +323,7 @@ async function openDirectTunnel(port: number, ticket: string): Promise<TunnelCli
     },
     close: () => ws.close(),
   });
+  return { ...handle, closed };
 }
 
 async function openRelayE2eeTunnel(params: {
@@ -532,6 +520,25 @@ async function currentSessionId(client: DaemonClient): Promise<string> {
   return sessions.find((session) => session.isCurrentSession)!.sessionId;
 }
 
+/** Completes an HTTP request through the tunnel, which only a live tunnel can do. */
+async function expectTunnelServes(
+  tunnel: TunnelClientHandle,
+  httpTargetPort: number,
+): Promise<void> {
+  const streamId = 1;
+  await tunnel.sendFrame({ type: "open", streamId, host: "127.0.0.1", port: httpTargetPort });
+  await tunnel.waitForFrame((frame) => frame.type === "opened" && frame.streamId === streamId);
+  await tunnel.sendFrame({
+    type: "data",
+    streamId,
+    data: new TextEncoder().encode(
+      "GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    ),
+  });
+  const response = (await tunnel.collectStreamBytesUntilHalfClose(streamId)).toString("utf8");
+  expect(response).toContain("HTTP/1.1 200 OK");
+}
+
 describe("WebSocketServer network tunnel E2E", () => {
   test(
     "turning protection on closes the tunnels opened without credentials after their control session is gone",
@@ -547,16 +554,15 @@ describe("WebSocketServer network tunnel E2E", () => {
       const openerSocket = openWebSockets[openWebSockets.length - 1]!;
       const openerSessionId = await currentSessionId(opener);
       const { ticket } = await opener.createNetworkTunnelTicket();
-      const tunnel = await openDirectTunnelSocket(daemon.port, ticket);
+      const httpTarget = await startLocalHttpTarget();
+      const tunnel = await openDirectTunnel(daemon.port, ticket);
 
       await expireDisconnectedSession({
         socket: openerSocket,
         observer: admin,
         sessionId: openerSessionId,
       });
-      expect(await Promise.race([tunnel.closed, pause(300).then(() => "open" as const)])).toBe(
-        "open",
-      );
+      await expectTunnelServes(tunnel, httpTarget.port);
 
       await admin.setAccessPolicy({ mode: "protected" });
 
@@ -590,7 +596,8 @@ describe("WebSocketServer network tunnel E2E", () => {
       const pairedSocket = openWebSockets[openWebSockets.length - 1]!;
       const { ticket } = await pairedDevice.createNetworkTunnelTicket();
 
-      const tunnel = await openDirectTunnelSocket(daemon.port, ticket);
+      const httpTarget = await startLocalHttpTarget();
+      const tunnel = await openDirectTunnel(daemon.port, ticket);
 
       const pairedSessionId = await currentSessionId(pairedDevice);
       await expireDisconnectedSession({
@@ -598,10 +605,8 @@ describe("WebSocketServer network tunnel E2E", () => {
         observer: owner,
         sessionId: pairedSessionId,
       });
-      // The session that issued the ticket is gone and the tunnel is still open.
-      expect(await Promise.race([tunnel.closed, pause(300).then(() => "open" as const)])).toBe(
-        "open",
-      );
+      // The session that issued the ticket is gone and the tunnel still carries traffic.
+      await expectTunnelServes(tunnel, httpTarget.port);
 
       const directory = await owner.listAccessAccounts();
       const credentials = directory.accounts.find((account) => account.id === "owner")?.credentials;
@@ -631,7 +636,8 @@ describe("WebSocketServer network tunnel E2E", () => {
       const deviceSessionId = await currentSessionId(device);
       // Opened under the open policy, so the tunnel is admitted without a credential.
       const { ticket } = await device.createNetworkTunnelTicket();
-      const tunnel = await openDirectTunnelSocket(daemon.port, ticket);
+      const httpTarget = await startLocalHttpTarget();
+      const tunnel = await openDirectTunnel(daemon.port, ticket);
 
       await device.setAccessPolicy({ mode: "protected" });
       const invitation = await device.createAccessInvitation({
@@ -650,9 +656,7 @@ describe("WebSocketServer network tunnel E2E", () => {
         observer: admin,
         sessionId: deviceSessionId,
       });
-      expect(await Promise.race([tunnel.closed, pause(300).then(() => "open" as const)])).toBe(
-        "open",
-      );
+      await expectTunnelServes(tunnel, httpTarget.port);
 
       const directory = await admin.listAccessAccounts();
       const enrolledCredential = directory.accounts

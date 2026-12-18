@@ -90,10 +90,6 @@ export const ACCESS_PERMISSION_PRESETS = {
 
 export type AccessPermissionPreset = keyof typeof ACCESS_PERMISSION_PRESETS;
 
-// ---------------------------------------------------------------------------
-// RPC Requests, Responses, and Observable Events
-// ---------------------------------------------------------------------------
-
 export const AccessStatusGetRequestSchema = z.object({
   type: z.literal("access.status.get.request"),
   requestId: z.string(),

@@ -44,10 +44,6 @@ function invalidOptions(message: string): CommandError {
   return accessCommandError("INVALID_OPTIONS", message);
 }
 
-// ---------------------------------------------------------------------------
-// status / protect
-// ---------------------------------------------------------------------------
-
 export interface AccessPolicyView {
   mode: AccessPolicy["mode"];
   relayRequiresAuth: boolean;
@@ -152,10 +148,6 @@ export async function runProtectCommand(
     );
   });
 }
-
-// ---------------------------------------------------------------------------
-// invite
-// ---------------------------------------------------------------------------
 
 export interface AccessInviteView {
   invitationId: string;
@@ -282,23 +274,30 @@ export async function runInviteCommand(
   });
 }
 
-// ---------------------------------------------------------------------------
-// ls
-// ---------------------------------------------------------------------------
+export interface AccessListDevice {
+  id: string;
+  label: string;
+  clientType: string;
+  lastUsedAt: string;
+}
+
+export interface AccessListAccount {
+  id: string;
+  label: string;
+  kind: AccessAccountEntry["kind"];
+  devices: AccessListDevice[];
+}
+
+export interface AccessListInvitation {
+  id: string;
+  kind: AccessInvitationSummary["targetKind"];
+  target: string;
+  expiresAt: string;
+}
 
 export interface AccessListView {
-  accounts: Array<{
-    id: string;
-    label: string;
-    kind: AccessAccountEntry["kind"];
-    devices: Array<{ id: string; label: string; clientType: string; lastUsedAt: string }>;
-  }>;
-  invitations: Array<{
-    id: string;
-    kind: AccessInvitationSummary["targetKind"];
-    target: string;
-    expiresAt: string;
-  }>;
+  accounts: AccessListAccount[];
+  invitations: AccessListInvitation[];
 }
 
 function toListView(snapshot: {
@@ -404,10 +403,6 @@ export async function runListCommand(
     single(toListView(await control.list()), listSchema),
   );
 }
-
-// ---------------------------------------------------------------------------
-// revoke
-// ---------------------------------------------------------------------------
 
 export interface AccessRevokeView {
   id: string;

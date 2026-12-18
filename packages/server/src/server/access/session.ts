@@ -34,17 +34,31 @@ export interface AccessPolicyAppliedEvent {
  * Adapts {@link AccessService} to an authenticated client session, forwarding
  * policy eviction counts and live directory subscriptions cleanly.
  */
+export interface AccessSessionOptions {
+  accessService: AccessService;
+  delivery: SessionDelivery;
+  emit: (message: SessionOutboundMessage) => void;
+  caller: () => AccessCallerContext;
+  logger: Logger;
+  onPolicyApplied?: (event: AccessPolicyAppliedEvent) => Promise<number> | number;
+}
+
 export class AccessSession {
-  constructor(
-    private readonly accessService: AccessService,
-    private readonly delivery: SessionDelivery,
-    private readonly emit: (message: SessionOutboundMessage) => void,
-    private readonly caller: () => AccessCallerContext,
-    private readonly logger: Logger,
-    private readonly onPolicyApplied?: (
-      event: AccessPolicyAppliedEvent,
-    ) => Promise<number> | number,
-  ) {}
+  private readonly accessService: AccessService;
+  private readonly delivery: SessionDelivery;
+  private readonly emit: AccessSessionOptions["emit"];
+  private readonly caller: AccessSessionOptions["caller"];
+  private readonly logger: Logger;
+  private readonly onPolicyApplied: AccessSessionOptions["onPolicyApplied"];
+
+  constructor(options: AccessSessionOptions) {
+    this.accessService = options.accessService;
+    this.delivery = options.delivery;
+    this.emit = options.emit;
+    this.caller = options.caller;
+    this.logger = options.logger;
+    this.onPolicyApplied = options.onPolicyApplied;
+  }
 
   /**
    * The account behind this connection as the author of a prompt it sends, read live so a

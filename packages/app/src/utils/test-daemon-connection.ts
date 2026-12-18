@@ -180,7 +180,15 @@ export function getConnectionAuthFailureReason(error: unknown): DaemonAuthFailur
   return getDaemonAuthFailureReason(error);
 }
 
-function buildBaseClientConfig(input: {
+interface ClientConfigOptions {
+  capabilities?: DaemonClientConfig["capabilities"];
+  trace?: DaemonClientConfig["trace"];
+  createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
+  password?: string;
+  invite?: string;
+}
+
+interface BaseClientConfigInput {
   clientId: string;
   deviceKeyStore: DeviceKeyStore | undefined;
   appIdentity: ReturnType<typeof resolveAppClientIdentity>;
@@ -188,14 +196,10 @@ function buildBaseClientConfig(input: {
   connection: HostConnection;
   desktopTransportFactory: DaemonClientConfig["transportFactory"] | null;
   serverId?: string;
-  options: {
-    capabilities?: DaemonClientConfig["capabilities"];
-    trace?: DaemonClientConfig["trace"];
-    createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
-    password?: string;
-    invite?: string;
-  };
-}): Omit<DaemonClientConfig, "url"> {
+  options: ClientConfigOptions;
+}
+
+function buildBaseClientConfig(input: BaseClientConfigInput): Omit<DaemonClientConfig, "url"> {
   const { options, connection, desktopTransportFactory } = input;
   const usesDesktopBridge = connection.type === "directSocket" || connection.type === "directPipe";
   return {
@@ -223,13 +227,7 @@ function buildBaseClientConfig(input: {
 export async function buildClientConfig(
   connection: HostConnection,
   serverId?: string,
-  options: {
-    capabilities?: DaemonClientConfig["capabilities"];
-    trace?: DaemonClientConfig["trace"];
-    createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
-    password?: string;
-    invite?: string;
-  } = {},
+  options: ClientConfigOptions = {},
   deps: Pick<
     DaemonConnectionDependencies<DaemonProbeClient>,
     | "getClientId"

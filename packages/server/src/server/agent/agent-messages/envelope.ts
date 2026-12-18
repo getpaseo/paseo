@@ -1,6 +1,7 @@
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
+import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type {
   AgentPromptContentBlock,
   AgentPromptInput,
@@ -281,6 +282,32 @@ export function prepareAgentMessage(
     if (!RESERVED_SYNTAX.test(submittedText)) return { prompt, messageId: id };
   }
   return envelopeMessage(prompt, source ?? null, id);
+}
+
+export interface AuthoredMessage {
+  prompt: AgentPromptInput;
+  messageId?: string;
+  authorsByMessageId: ReadonlyMap<string, UserMessageAuthor>;
+}
+
+/**
+ * {@link prepareAgentMessage} for a prompt that may come from a person. A person's prompt is
+ * recorded under an id of its own, so the author has a timeline row to stay on.
+ */
+export function prepareAuthoredMessage(input: {
+  prompt: AgentPromptInput;
+  source?: AgentPromptSource;
+  id?: string;
+  author?: UserMessageAuthor;
+}): AuthoredMessage {
+  const prepared = prepareAgentMessage(input.prompt, input.source, input.id);
+  const messageId = prepared.messageId ?? (input.author ? randomUUID() : undefined);
+  return {
+    prompt: prepared.prompt,
+    messageId,
+    authorsByMessageId:
+      input.author && messageId ? new Map([[messageId, input.author]]) : new Map(),
+  };
 }
 
 /**

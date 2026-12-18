@@ -18,7 +18,12 @@ import type {
   AgentTimelineItem,
 } from "../agent-sdk-types.js";
 import { resolveAgentPrompt, type ResolvedAgentPrompt } from "../prompt-attachments.js";
-import { envelopeMessage, prepareAgentMessage, type AgentPromptSource } from "./envelope.js";
+import {
+  envelopeMessage,
+  prepareAgentMessage,
+  prepareAuthoredMessage,
+  type AgentPromptSource,
+} from "./envelope.js";
 import { describeAgentMessage, type AgentMessageBehavior } from "./guidance.js";
 import { findSubmitted } from "./internal/submitted.js";
 import type {
@@ -1274,15 +1279,17 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   }
 
   function prepareDirectPrompt(direct: DirectPrompt): JoinedPrompt {
-    const own = prepareAgentMessage(direct.prompt, direct.source, direct.messageId);
-    // A person's prompt is recorded under an id of its own, so its author has a row to stay on.
-    const messageId = own.messageId ?? (direct.author ? randomUUID() : undefined);
+    const own = prepareAuthoredMessage({
+      prompt: direct.prompt,
+      source: direct.source,
+      id: direct.messageId,
+      author: direct.author,
+    });
     return {
       prompt: own.prompt,
       uploadedImages: direct.uploadedImages ?? [],
-      authorsByMessageId:
-        direct.author && messageId ? new Map([[messageId, direct.author]]) : new Map(),
-      messageId,
+      authorsByMessageId: own.authorsByMessageId,
+      messageId: own.messageId,
       sessionMode: direct.sessionMode,
       unarchive: direct.unarchive !== false,
     };

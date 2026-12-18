@@ -33,6 +33,21 @@ export interface AccessInvitationRequest {
   expiresInMs?: number;
 }
 
+export interface AccessStatus {
+  policy: AccessPolicy;
+  account: { id: string; label: string };
+}
+
+export interface AccessPolicyChange {
+  policy: AccessPolicy;
+  disconnectedSessionCount: number;
+}
+
+export interface CreatedInvitation {
+  invitation: AccessInvitationSummary;
+  token: string;
+}
+
 export interface DirectEndpoint {
   /** `host:port`, with IPv6 hosts bracketed. */
   hostPort: string;
@@ -51,14 +66,12 @@ export interface RevokeTarget {
 export interface AccessControl {
   /** True when the daemon is stopped and these operations edit `paseo.db` directly. */
   readonly offline: boolean;
-  getStatus(): Promise<{ policy: AccessPolicy; account: { id: string; label: string } }>;
+  getStatus(): Promise<AccessStatus>;
   setPolicy(input: {
     mode?: AccessPolicy["mode"];
     relayRequiresAuth?: boolean;
-  }): Promise<{ policy: AccessPolicy; disconnectedSessionCount: number }>;
-  createInvitation(
-    input: AccessInvitationRequest,
-  ): Promise<{ invitation: AccessInvitationSummary; token: string }>;
+  }): Promise<AccessPolicyChange>;
+  createInvitation(input: AccessInvitationRequest): Promise<CreatedInvitation>;
   list(): Promise<AccessSnapshot>;
   /** Resolves false when nothing matched the id. */
   revoke(target: RevokeTarget): Promise<boolean>;

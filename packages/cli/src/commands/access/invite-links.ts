@@ -9,6 +9,8 @@ import {
   serializeRelayConnectionUri,
 } from "@getpaseo/protocol/daemon-endpoints";
 
+import type { DirectEndpoint } from "./control.js";
+
 const OFFER_FRAGMENT = "#offer=";
 
 export interface InviteLinks {
@@ -29,7 +31,7 @@ export function composeInviteLinks(input: {
   /** The relay pairing URL the daemon offers, when relay is enabled. */
   relayPairingUrl: string | null;
   /** Where the daemon accepts a direct connection, as the teammate would dial it. */
-  directEndpoint: { hostPort: string; useTls: boolean } | null;
+  directEndpoint: DirectEndpoint | null;
 }): InviteLinks {
   return {
     ...composeRelayLinks(input.token, input.relayPairingUrl),
@@ -53,10 +55,7 @@ function composeRelayLinks(token: string, pairingUrl: string | null): InviteLink
   };
 }
 
-function composeDirectLink(
-  token: string,
-  endpoint: { hostPort: string; useTls: boolean } | null,
-): InviteLinks {
+function composeDirectLink(token: string, endpoint: DirectEndpoint | null): InviteLinks {
   if (!endpoint) {
     return {};
   }

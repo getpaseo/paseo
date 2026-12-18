@@ -82,6 +82,30 @@ export type AccessHelloResolution =
   | { kind: "admitted"; admission: AccessAdmission }
   | { kind: "rejected"; reason: KnownHelloRejectedReason | "throttled"; message: string };
 
+type PasswordAdmissionCheck =
+  | { ok: true }
+  | {
+      ok: false;
+      reason: "password_required" | "incorrect_password" | "throttled";
+      message: string;
+    };
+
+type AgentMcpBearerAdmission = { ok: true } | { ok: false; throttled: boolean };
+
+interface AccountAvatarRevision {
+  accountId: string;
+  avatarRevision: string | null;
+}
+
+interface AccountAvatarSnapshot extends AccountAvatarRevision {
+  avatar: AccessAvatarPayload | null;
+}
+
+interface AccountRevocation {
+  accountId: string;
+  revoked: boolean;
+}
+
 export interface AccessCallerContext {
   accountId?: string;
   permissions: readonly DaemonPermission[];
@@ -231,11 +255,12 @@ export class AccessService {
     });
   }
 
-  private buildOwnerAdmission(
-    authMethod: AccessAuthMethod,
-    credentialId: string | null = null,
-    provenDevice?: ProvenDeviceIdentity,
-  ): AccessAdmission {
+  private buildOwnerAdmission(input: {
+    authMethod: AccessAuthMethod;
+    credentialId?: string;
+    provenDevice?: ProvenDeviceIdentity;
+  }): AccessAdmission {
+    const { authMethod, credentialId = null, provenDevice } = input;
     const owner = this.store.getActiveAccountSummary("owner");
     return {
       principalId: "owner",
@@ -251,14 +276,7 @@ export class AccessService {
   private async verifyPasswordForAdmission(
     auth: WSHelloMessage["auth"],
     versionBefore: number,
-  ): Promise<
-    | { ok: true }
-    | {
-        ok: false;
-        reason: "password_required" | "incorrect_password" | "throttled";
-        message: string;
-      }
-  > {
+  ): Promise<PasswordAdmissionCheck> {
     const passwordStore = this.passwordStore;
     if (!passwordStore || !passwordStore.getPasswordHash()) {
       return { ok: true };
@@ -289,7 +307,7 @@ export class AccessService {
     if (input.localIpc) {
       return {
         kind: "admitted",
-        admission: this.buildOwnerAdmission("local_credential"),
+        admission: this.buildOwnerAdmission({ authMethod: "local_credential" }),
       };
     }
     if (input.bearerToken === null) {
@@ -331,7 +349,7 @@ export class AccessService {
 
     return {
       kind: "admitted",
-      admission: this.buildOwnerAdmission("header_bearer"),
+      admission: this.buildOwnerAdmission({ authMethod: "header_bearer" }),
     };
   }
 
@@ -370,7 +388,7 @@ export class AccessService {
     localIpc: boolean;
     bearerToken: string | null;
     hasAuthorizationHeader: boolean;
-  }): Promise<{ ok: true } | { ok: false; throttled: boolean }> {
+  }): Promise<AgentMcpBearerAdmission> {
     if (input.bearerToken === null) {
       return input.localIpc && !input.hasAuthorizationHeader
         ? { ok: true }
@@ -503,11 +521,11 @@ export class AccessService {
       };
     }
     if (input.passwordConfigured && input.hello.auth !== undefined) {
-      return this.resolvePasswordEnrollmentHello(
-        input.hello.auth,
-        input.versionBefore,
-        input.provenDevice,
-      );
+      return this.resolvePasswordEnrollmentHello({
+        auth: input.hello.auth,
+        versionBefore: input.versionBefore,
+        provenDevice: input.provenDevice,
+      });
     }
     return resolved.account.revokedAt !== null
       ? { kind: "rejected", reason: "account_revoked", message: "Account has been revoked" }
@@ -526,11 +544,11 @@ export class AccessService {
     authRequired: boolean;
   }): Promise<AccessHelloResolution> {
     if (input.passwordConfigured) {
-      return this.resolvePasswordEnrollmentHello(
-        input.hello.auth,
-        input.versionBefore,
-        input.provenDevice,
-      );
+      return this.resolvePasswordEnrollmentHello({
+        auth: input.hello.auth,
+        versionBefore: input.versionBefore,
+        provenDevice: input.provenDevice,
+      });
     }
     if (input.authRequired) {
       return {
@@ -541,15 +559,19 @@ export class AccessService {
     }
     return {
       kind: "admitted",
-      admission: this.buildOwnerAdmission("unprotected", null, input.provenDevice),
+      admission: this.buildOwnerAdmission({
+        authMethod: "unprotected",
+        provenDevice: input.provenDevice,
+      }),
     };
   }
 
-  private async resolvePasswordEnrollmentHello(
-    auth: WSHelloMessage["auth"],
-    versionBefore: number,
-    provenDevice?: ProvenDeviceIdentity,
-  ): Promise<AccessHelloResolution> {
+  private async resolvePasswordEnrollmentHello(input: {
+    auth: WSHelloMessage["auth"];
+    versionBefore: number;
+    provenDevice?: ProvenDeviceIdentity;
+  }): Promise<AccessHelloResolution> {
+    const { auth, versionBefore, provenDevice } = input;
     const passwordCheck = await this.verifyPasswordForAdmission(auth, versionBefore);
     if (!passwordCheck.ok) {
       return {
@@ -568,12 +590,16 @@ export class AccessService {
       this.emit({ kind: "accounts_changed" });
       return {
         kind: "admitted",
-        admission: this.buildOwnerAdmission("password", enrolled.credential.id, provenDevice),
+        admission: this.buildOwnerAdmission({
+          authMethod: "password",
+          credentialId: enrolled.credential.id,
+          provenDevice,
+        }),
       };
     }
     return {
       kind: "admitted",
-      admission: this.buildOwnerAdmission("password", null),
+      admission: this.buildOwnerAdmission({ authMethod: "password" }),
     };
   }
 
@@ -688,7 +714,7 @@ export class AccessService {
   async setAccountAvatar(
     caller: AccessCallerContext,
     input: { accountId?: string; source: AccessAvatarSource },
-  ): Promise<{ accountId: string; avatarRevision: string | null }> {
+  ): Promise<AccountAvatarRevision> {
     const targetAccountId = this.authorizeAccountEdit(caller, input.accountId);
 
     return this.avatars.serialize(targetAccountId, async () => {
@@ -728,11 +754,7 @@ export class AccessService {
   }
 
   // Read under the account's write lock, so the image and the revision come from one state.
-  getAccountAvatar(accountId: string): Promise<{
-    accountId: string;
-    avatarRevision: string | null;
-    avatar: AccessAvatarPayload | null;
-  }> {
+  getAccountAvatar(accountId: string): Promise<AccountAvatarSnapshot> {
     return this.avatars.serialize(accountId, async () => {
       const account = this.store.getAccount(accountId);
       if (!account) {
@@ -750,10 +772,7 @@ export class AccessService {
     });
   }
 
-  async revokeAccount(
-    caller: AccessCallerContext,
-    accountId: string,
-  ): Promise<{ accountId: string; revoked: boolean }> {
+  async revokeAccount(caller: AccessCallerContext, accountId: string): Promise<AccountRevocation> {
     this.requireManagePermission(caller);
     const revoked = this.store.revokeAccount(accountId);
     if (!revoked) {
