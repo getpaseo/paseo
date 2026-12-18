@@ -154,6 +154,12 @@ function createMeasuredService(input: {
   return { counts, service, watcher };
 }
 
+function waitForPhaseIdle() {
+  // Linux discovery can schedule a refresh one second after subscriptions are ready.
+  // Let that debounce expire before attributing commands to the next phase.
+  return waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 8_000 });
+}
+
 async function measurePhase(input: {
   service: WorkspaceGitServiceImpl;
   counts: ProducerCounts;
@@ -172,7 +178,7 @@ async function measurePhase(input: {
         serviceMetrics.workspaceRefreshQueuedCount === 0
       );
     }, "observation queue to drain");
-    await waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 8_000 });
+    await waitForPhaseIdle();
   } finally {
     metrics = stopGitCommandMetrics();
   }
@@ -264,9 +270,7 @@ async function main(): Promise<void> {
         healthy.watcher.subscriptions.size === 2,
       "healthy bootstrap",
     );
-    // Linux startup discovery schedules a one-second debounced refresh even
-    // after subscriptions are ready. Keep that work in the bootstrap phase.
-    await waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 8_000 });
+    await waitForPhaseIdle();
     const bootstrapMetrics = stopGitCommandMetrics();
     const bootstrapServiceMetrics = healthy.service.getMetrics();
     phases.bootstrap = {
@@ -388,9 +392,7 @@ async function main(): Promise<void> {
         degraded.service.getMetrics().workspaceObservationSetupInFlightCount === 0,
       "degraded bootstrap",
     );
-    // Linux startup discovery schedules a one-second debounced refresh even
-    // after subscriptions are ready. Keep that work in the bootstrap phase.
-    await waitForGitCommandMetricsIdle({ quietMs: 1_500, timeoutMs: 8_000 });
+    await waitForPhaseIdle();
     const degradedBootstrapMetrics = stopGitCommandMetrics();
     const degradedBootstrapServiceMetrics = degraded.service.getMetrics();
     phases.degradedBootstrap = {

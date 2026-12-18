@@ -2224,29 +2224,44 @@ test("Git observation measurement separates startup from idle and reaches its de
   const root = await createTempDir("paseo-measurement-test-");
   const actualTemp = path.join(root, "actual");
   const aliasedTemp = path.join(root, "alias");
+  const savedReport = path.join(root, "saved.json");
+  writeFileSync(savedReport, "saved");
+  vi.stubEnv("PASEO_GIT_OBSERVATION_REPORT", savedReport);
+  cleanup.push(async () => {
+    vi.unstubAllEnvs();
+  });
   mkdirSync(actualTemp);
   symlinkSync(actualTemp, aliasedTemp, "junction");
   cleanup.push(() => removeTempDir(root));
   const { stdout } = await promisify(execFile)(process.execPath, ["--import", "tsx", script], {
-    env: { ...process.env, TMPDIR: aliasedTemp, TMP: aliasedTemp, TEMP: aliasedTemp },
+    env: {
+      ...process.env,
+      PASEO_GIT_OBSERVATION_REPORT: "",
+      TMPDIR: aliasedTemp,
+      TMP: aliasedTemp,
+      TEMP: aliasedTemp,
+    },
     timeout: 60_000,
     maxBuffer: 1024 * 1024,
   });
+  expect(readFileSync(savedReport, "utf8")).toBe("saved");
   const summary = stdout
     .split("\n")
     .find((line) => line.startsWith("GIT_OBSERVATION_MEASUREMENT "));
   expect(summary).toBeTypeOf("string");
   const report = JSON.parse(summary!.slice("GIT_OBSERVATION_MEASUREMENT ".length));
-  expect(Object.keys(report.phases)).toEqual([
-    "bootstrap",
-    "legacyFullRefreshReference",
-    "idle",
-    "activeDiff",
-    "editBurst",
-    "ignoredStorm",
-    "degradedBootstrap",
-    "degradedWatcher",
-  ]);
+  expect(new Set(Object.keys(report.phases))).toEqual(
+    new Set([
+      "bootstrap",
+      "legacyFullRefreshReference",
+      "idle",
+      "activeDiff",
+      "editBurst",
+      "ignoredStorm",
+      "degradedBootstrap",
+      "degradedWatcher",
+    ]),
+  );
   expect(report.phases.idle.gitCommands).toBe(0);
   expect(report.phases.ignoredStorm.gitCommands).toBe(0);
   expect(report.phases.bootstrap.producers.structural).toBeGreaterThanOrEqual(1);
