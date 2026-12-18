@@ -28,10 +28,16 @@ describe("checkMarkdownEligibility", () => {
 
   it("works in LF whatever the file's line endings", () => {
     const eligibility = checkMarkdownEligibility({ body: "A\r\n\r\nB\rC\r\n", codec });
-    expect(eligibility.kind === "editable" && eligibility.parsed.blocks).toEqual([
-      { source: "A", separator: "\n\n", canonical: "A" },
-      { source: "B\nC", separator: "\n", canonical: "B\nC" },
-    ]);
+    expect(eligibility).toEqual({
+      kind: "editable",
+      parsed: {
+        leading: "",
+        blocks: [
+          { source: "A", separator: "\n\n", canonical: "A" },
+          { source: "B\nC", separator: "\n", canonical: "B\nC" },
+        ],
+      },
+    });
   });
 
   it("refuses a body over the size limit", () => {
@@ -53,11 +59,6 @@ describe("checkMarkdownEligibility", () => {
     ],
     "display math": ["$$\nx^2\n$$\n", "embeds"],
     "inline math": ["Euler: $e^{i\\pi} + 1 = 0$.\n", "embeds"],
-    "a mermaid fence": ["```mermaid\ngraph TD\n```\n", "embeds"],
-    "a math fence": ["~~~math\nx\n~~~\n", "embeds"],
-    "a mermaid fence in a quote": ["> ```mermaid\n> graph TD\n> ```\n", "embeds"],
-    "a mermaid fence in a list item": ["- Flow:\n\n  ```mermaid\n  graph TD\n  ```\n", "embeds"],
-    "a math fence in a numbered item": ["1. ~~~math\n   x\n   ~~~\n", "embeds"],
     "an admonition": ["> [!NOTE]\n> Read this.\n", "embeds"],
   };
 
@@ -71,9 +72,6 @@ describe("checkMarkdownEligibility", () => {
     "HTML inside a code fence": "```html\n<div>\n```\n",
     "HTML inside a code span": "Use `<div>` here.\n",
     "a fence holding a fence-like line": "````md\n```\n<b>\n```\n````\n",
-    "a quoted fence showing a mermaid fence": "> ````md\n> ```mermaid\n> graph TD\n> ```\n> ````\n",
-    "a listed fence showing a math fence":
-      "- Example:\n\n  ````md\n  ~~~math\n  x\n  ~~~\n  ````\n",
     "an autolink": "<https://example.com>\n",
     "dollar amounts": "It costs $5 and $10.\n",
     "a comparison": "When a < b and b > c.\n",
@@ -86,12 +84,20 @@ describe("checkMarkdownEligibility", () => {
     });
   }
 
+  it("keeps a body read-only when the codec finds a mermaid or math code block", () => {
+    for (const language of ["mermaid", "math"]) {
+      const finds: MarkdownCodec = { ...codec, codeLanguages: () => ["ts", language] };
+      expect(reasonFor("Text\n", finds)).toBe("embeds");
+    }
+  });
+
   it("is unstable when the codec cannot attribute the source", () => {
-    expect(reasonFor("Text\n", { parse: () => null })).toBe("unstable");
+    expect(reasonFor("Text\n", { ...codec, parse: () => null })).toBe("unstable");
   });
 
   it("is unstable when the blocks do not tile the source", () => {
     const dropsSeparators: MarkdownCodec = {
+      ...codec,
       parse: (source) => ({
         leading: "",
         blocks: [{ source: source.trim(), separator: "", canonical: source.trim() }],
@@ -102,6 +108,7 @@ describe("checkMarkdownEligibility", () => {
 
   it("is unstable when canonical text is not a fixed point", () => {
     const drifting: MarkdownCodec = {
+      ...codec,
       parse: (source) => ({
         leading: "",
         blocks: [{ source, separator: "", canonical: `${source}!` }],

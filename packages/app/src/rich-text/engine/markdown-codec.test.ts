@@ -202,3 +202,45 @@ describe("the engine codec", () => {
     },
   );
 });
+
+describe("code languages", () => {
+  const cases: Record<string, [string, readonly string[]]> = {
+    "a top-level fence": ["```Mermaid extra\ngraph TD\n```\n", ["mermaid"]],
+    "a tilde fence": ["~~~math\nx\n~~~\n", ["math"]],
+    "a fence without a language": ["```\ncode\n```\n", [""]],
+    "a fence in a quote": ["> ```mermaid\n> graph TD\n> ```\n", ["mermaid"]],
+    "a fence in a list item": ["- Flow:\n\n  ```mermaid\n  graph TD\n  ```\n", ["mermaid"]],
+    "a fence in a numbered item": ["1. ~~~math\n   x\n   ~~~\n", ["math"]],
+    "a fence shown inside a quoted fence": [
+      "> ````md\n> ```mermaid\n> graph TD\n> ```\n> ````\n",
+      ["md"],
+    ],
+    "a fence shown inside a listed fence": [
+      "- Example:\n\n  ````md\n  ~~~math\n  x\n  ~~~\n  ````\n",
+      ["md"],
+    ],
+    "two quotes, the first with a fence left open": [
+      "> ```text\n> example\n\nOutside\n\n> ```mermaid\n> graph TD\n> ```\n",
+      ["text", "mermaid"],
+    ],
+    "fence markers in indented code": ["    ```mermaid\n    graph TD\n    ```\n", []],
+  };
+
+  for (const [name, [body, languages]] of Object.entries(cases)) {
+    it(`reads ${name}`, () => {
+      expect(markdownCodec.codeLanguages(body)).toEqual(languages);
+    });
+  }
+
+  it("keeps a body with a mermaid fence in a later quote read-only", () => {
+    const body = "> ```text\n> example\n\nOutside\n\n> ```mermaid\n> graph TD\n> ```\n";
+    expect(checkMarkdownEligibility({ body, codec: markdownCodec })).toEqual({
+      kind: "read-only",
+      reason: "embeds",
+    });
+  });
+
+  it("opens indented code that shows a mermaid fence", () => {
+    expect(editable("Example:\n\n    ```mermaid\n    graph TD\n    ```\n").blocks).toHaveLength(2);
+  });
+});

@@ -3,12 +3,13 @@ import type { MarkdownBlock, MarkdownCodec, ParsedMarkdown } from "./codec";
 // A small codec for the pure core's tests. Blocks are runs of non-blank lines. Its canonical form
 // rewrites the formatting an editor normalizes, so tests can see the source formatting survive:
 // `*` and `+` bullets become `-`, `_emphasis_` becomes `*emphasis*`, setext headings become ATX,
-// table cells lose their padding, and trailing spaces go.
+// table cells lose their padding, and trailing spaces go. It finds no code blocks: tests of code
+// fences run on the engine codec.
 
 const BLANK_RUN = /\n(?:[ \t]*\n)+|\n?$/g;
 
 export function createLineCodec(): MarkdownCodec {
-  return { parse: parseLines };
+  return { parse: parseLines, codeLanguages: noCodeLanguages };
 }
 
 export interface CountingCodec extends MarkdownCodec {
@@ -24,6 +25,7 @@ export function createCountingCodec(): CountingCodec {
       parses += 1;
       return parseLines(source);
     },
+    codeLanguages: noCodeLanguages,
     get parses() {
       return parses;
     },
@@ -31,6 +33,10 @@ export function createCountingCodec(): CountingCodec {
       parses = 0;
     },
   };
+}
+
+function noCodeLanguages(): readonly string[] {
+  return [];
 }
 
 function parseLines(source: string): ParsedMarkdown {

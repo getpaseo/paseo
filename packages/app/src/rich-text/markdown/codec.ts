@@ -21,6 +21,11 @@ export interface ParsedMarkdown {
 export interface MarkdownCodec {
   /** LF input. Null when the source cannot be attributed block by block. Needs no DOM. */
   parse(source: string): ParsedMarkdown | null;
+  /**
+   * LF input. The info-string language of every fenced code block, in quotes and list items too,
+   * lowercased; empty for a fence without one. Indented code has no language and is not listed.
+   */
+  codeLanguages(source: string): readonly string[];
 }
 
 export interface MarkdownEngineViewProps extends Pick<

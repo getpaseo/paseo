@@ -22,13 +22,6 @@ const REFERENCE_DEFINITION = /^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*\S/m;
 const DISPLAY_MATH = /\$\$/;
 const INLINE_MATH = /(?<![\\$\w])\$(?=\S)(?:\\.|[^$\n\\])+?(?<=\S)\$(?![\w$])/;
 const ADMONITION = /^ {0,3}>[ \t]*\[![A-Za-z]+\]/m;
-/**
- * The quote markers, list markers and indentation that open a line inside a quote or a list item.
- * Fences at the top level are read while code is stripped; fences inside these containers are read
- * once the markers are gone, so a fence shown inside another fence stays code.
- */
-const CONTAINER_MARKERS = /^(?:[ \t>]|(?:[-+*]|\d{1,9}[.)])[ \t]+)*/;
-
 const STATIC_DETECTORS: readonly StaticDetector[] = [
   {
     reason: "html",
@@ -62,12 +55,12 @@ export function checkMarkdownEligibility({
 }: CheckMarkdownEligibilityInput): MarkdownEligibility {
   if (body.length > MAX_EDITABLE_MARKDOWN_LENGTH) return { kind: "read-only", reason: "too-large" };
   const source = toLineFeeds(body);
-  const { unfenced, prose, fenceLanguages } = stripCode(source);
-  const nested = stripCode(withoutContainerMarkers(unfenced));
-  const hasEmbedFence = [...fenceLanguages, ...nested.fenceLanguages].some((language) =>
-    EMBED_FENCE_LANGUAGES.has(language),
-  );
+  // The parser finds fences inside quotes and list items, and knows indented code from a fence.
+  const hasEmbedFence = codec
+    .codeLanguages(source)
+    .some((language) => EMBED_FENCE_LANGUAGES.has(language));
   if (hasEmbedFence) return { kind: "read-only", reason: "embeds" };
+  const prose = withoutCode(source);
   const detector = STATIC_DETECTORS.find((candidate) => candidate.matches(prose));
   if (detector) return { kind: "read-only", reason: detector.reason };
 
@@ -97,21 +90,12 @@ function hasStableCanonicals(parsed: ParsedMarkdown, codec: MarkdownCodec): bool
   });
 }
 
-interface StrippedSource {
-  /** The source without top-level fenced code. */
-  unfenced: string;
-  /** The source without fenced code and code spans. */
-  prose: string;
-  /** Info-string languages of the fences, lowercased. */
-  fenceLanguages: readonly string[];
-}
-
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)/;
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 const CODE_SPAN = /(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g;
 
-function stripCode(source: string): StrippedSource {
+/** The source without top-level fenced code and code spans, where the static detectors look. */
+function withoutCode(source: string): string {
   const prose: string[] = [];
-  const fenceLanguages: string[] = [];
   let fence: string | null = null;
   for (const line of source.split("\n")) {
     if (fence !== null) {
@@ -121,20 +105,11 @@ function stripCode(source: string): StrippedSource {
     const opening = FENCE_OPEN.exec(line);
     if (opening) {
       fence = opening[1];
-      fenceLanguages.push(opening[2].toLowerCase());
       continue;
     }
     prose.push(line);
   }
-  const unfenced = prose.join("\n");
-  return { unfenced, prose: unfenced.replace(CODE_SPAN, ""), fenceLanguages };
-}
-
-function withoutContainerMarkers(text: string): string {
-  return text
-    .split("\n")
-    .map((line) => line.replace(CONTAINER_MARKERS, ""))
-    .join("\n");
+  return prose.join("\n").replace(CODE_SPAN, "");
 }
 
 function isClosingFence(line: string, fence: string): boolean {

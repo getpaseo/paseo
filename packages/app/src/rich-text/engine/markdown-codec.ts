@@ -28,6 +28,7 @@ const schema = getSchema([...MARKDOWN_SCHEMA]);
 
 export const markdownCodec: MarkdownCodec = {
   parse: (source) => readMarkdown(source)?.parsed ?? null,
+  codeLanguages: (source) => fencedCodeLanguages(manager.instance.lexer(source)),
 };
 
 interface MarkdownRead {
@@ -117,4 +118,29 @@ function findBlockSpans(source: string): BlockSpan[] | null {
 
 function trimBlankLines(markdown: string): string {
   return markdown.replace(LEADING_BLANK_LINES, "").replace(TRAILING_BLANK_LINES, "");
+}
+
+/** A lexer token, read only for what holds code: code blocks and the tokens nested in containers. */
+interface LexedToken {
+  type: string;
+  lang?: string;
+  codeBlockStyle?: string;
+  tokens?: readonly LexedToken[];
+  items?: readonly LexedToken[];
+}
+
+const INFO_STRING_LANGUAGE = /^\S*/;
+
+function fencedCodeLanguages(tokens: readonly LexedToken[]): string[] {
+  const languages: string[] = [];
+  for (const token of tokens) {
+    if (token.type === "code" && token.codeBlockStyle !== "indented") {
+      languages.push(INFO_STRING_LANGUAGE.exec(token.lang ?? "")?.[0].toLowerCase() ?? "");
+    }
+    languages.push(
+      ...fencedCodeLanguages(token.tokens ?? []),
+      ...fencedCodeLanguages(token.items ?? []),
+    );
+  }
+  return languages;
 }
