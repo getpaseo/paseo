@@ -376,6 +376,16 @@ test("eligibility rejects dry runs, skipped publish, forks, wrong workflow/branc
     assert.equal(res.eligible, false);
   }
 
+  // Non-nightly or malformed newest entry version
+  {
+    const res = await checkGpuiNightlyEligibility(defaultEventInput(), {
+      runGh: createEligibilityRunGh({
+        state: makeNightlyState({ version: "0.21.6" }),
+      }),
+    });
+    assert.equal(res.eligible, false);
+  }
+
   // Ambiguous duplicate entries created within the same run attempt window
   {
     const res = await checkGpuiNightlyEligibility(defaultEventInput(), {

@@ -35,6 +35,7 @@ const RAW_MACOS_SUMS = "SHA256SUMS-gpui-experimental-macos-arm64.txt";
 const RAW_LINUX_TAR = "paseo-gpui-experimental-linux-x64.tar.gz";
 const RAW_LINUX_SUMS = "SHA256SUMS-gpui-experimental-linux-x64.txt";
 const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/i;
+const NIGHTLY_VERSION_EXACT_PATTERN = new RegExp(`^${NIGHTLY_VERSION_SOURCE}$`);
 const SUM_LINE_PATTERN = /^(?<hash>[0-9a-f]{64})  (?<file>[^\s/\\][^/\\]*)$/i;
 const REMOTE_DIGEST_PATTERN = /^sha256:(?<hash>[0-9a-f]{64})$/i;
 const GPUI_NIGHTLY_ASSET_PATTERN = new RegExp(
@@ -241,11 +242,10 @@ function validateEligibleNightlyEntry({ state, headSha, attemptWindow }) {
   if (!newest) {
     return { reason: "No published Nightly with standard platforms found in nightly.json." };
   }
-  try {
-    assertNightlyVersion(newest.version);
-  } catch {
-    return { reason: `Newest published nightly.json version "${newest?.version}" is invalid.` };
+  if (typeof newest.version !== "string" || !NIGHTLY_VERSION_EXACT_PATTERN.test(newest.version)) {
+    return { reason: `Newest published nightly.json version "${newest.version}" is invalid.` };
   }
+  assertNightlyVersion(newest.version);
   if (
     !FULL_SHA_PATTERN.test(String(newest.commit ?? "")) ||
     newest.commit.toLowerCase() !== headSha.toLowerCase()
