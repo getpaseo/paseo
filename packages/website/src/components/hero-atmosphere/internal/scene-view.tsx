@@ -99,7 +99,7 @@ export default function UnderstoryScene({ headlineRef, mockupRef, animate }: Und
   }, [animate, headlineRef, mockupRef]);
 
   return (
-    <div ref={hostRef} className="understory" aria-hidden="true" data-testid="hero-atmosphere">
+    <div ref={hostRef} className="understory" aria-hidden="true">
       <div className="understory-foliage" style={FOLIAGE_STYLE}>
         {LAYERS.map((layer) => (
           <div key={layer} className={`understory-layer understory-${layer}`}>
@@ -150,7 +150,7 @@ const REST_WINGS: Record<WingSide, string[]> = {
 function ButterflyElement({ index, size }: { index: number; size: number }) {
   const attributes = { [UNDERSTORY_ATTR.butterfly]: index };
   return (
-    <div {...attributes} className="understory-butterfly" data-testid="hero-butterfly">
+    <div {...attributes} className="understory-butterfly">
       <svg
         viewBox={VIEWBOX}
         width={size}
