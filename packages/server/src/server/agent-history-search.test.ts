@@ -86,7 +86,7 @@ describe("matchesAgentHistoryQuery", () => {
     expect(matchesAgentHistoryQuery("stripe rosetta", entry)).toBe(false);
   });
 
-  it("reuses placement matches while still checking each conversation title", () => {
+  it("checks each conversation title in the same placement", () => {
     const first = candidate({ workspaceName: "Stripe billing", title: "Retry invoice" });
     const matches = prepareAgentHistoryQuery("stripe invoice");
     expect(matches(first)).toBe(true);

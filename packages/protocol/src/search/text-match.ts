@@ -331,6 +331,21 @@ export interface TextFieldsOptions {
   subsequence?: boolean;
 }
 
+/** Prepare once when filtering many rows without ranking them. */
+export function prepareTextFieldsMatcher(query: string, options: TextFieldsOptions = {}) {
+  const tokens = tokenizeQuery(query).map((token) => ({
+    token,
+    matchOptions: {
+      fuzzy: options.typoTolerant ? fuzzyPolicyForToken(token) : null,
+      subsequence: options.subsequence,
+    },
+  }));
+  return (fields: string[]): boolean =>
+    tokens.every(({ token, matchOptions }) =>
+      fields.some((field) => scoreMatch(token, field, matchOptions) !== null),
+    );
+}
+
 /** Each token's best score across the fields, or null when some token matches none. */
 function scoreTokens(
   query: string,
