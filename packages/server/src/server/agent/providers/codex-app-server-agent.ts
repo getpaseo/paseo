@@ -7643,13 +7643,12 @@ export class CodexAppServerAgentSession implements AgentSession {
   private handleHookCompletedNotification(
     parsed: Extract<ParsedCodexNotification, { kind: "hook_completed" }>,
   ): void {
-    const rejectsCurrentPrompt =
-      parsed.eventName === "userPromptSubmit" &&
-      parsed.threadId === this.currentThreadId &&
-      (parsed.status === "blocked" || parsed.status === "stopped") &&
-      this.currentTurnId !== null &&
-      parsed.turnId === this.currentTurnId;
-    if (!rejectsCurrentPrompt) return;
+    const rejected = parsed.status === "blocked" || parsed.status === "stopped";
+    if (parsed.eventName !== "userPromptSubmit" || !rejected) return;
+
+    const targetsCurrentThread = parsed.threadId === this.currentThreadId;
+    const targetsCurrentTurn = this.currentTurnId !== null && parsed.turnId === this.currentTurnId;
+    if (!targetsCurrentThread || !targetsCurrentTurn) return;
 
     const feedback = parsed.entries
       .filter(
