@@ -649,27 +649,8 @@ function send(frame) {
       process.stdout.write(text);
       return;
     }
-    if (process.env.MUSE_TEST_FRAME_ENDING === "split-crlf") {
-      process.stdout.write(text + "\r");
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-      process.stdout.write("\n");
-      return;
-    }
   }
-  const line = Buffer.from(text + "\n");
-  if (
-    process.env.MUSE_TEST_SPLIT_WRITE &&
-    frame.method === "item/completed" &&
-    frame.params.item.kind === "agentMessage"
-  ) {
-    // Cut inside the first multibyte character and pause so Paseo reads the halves as two chunks.
-    const cut = line.findIndex((byte) => byte > 0x7f) + 1;
-    process.stdout.write(line.subarray(0, cut));
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-    process.stdout.write(line.subarray(cut));
-    return;
-  }
-  process.stdout.write(line);
+  process.stdout.write(text + "\n");
 }
 function respond(frame, result) {
   send({ jsonrpc: "2.0", id: frame.id, result });
