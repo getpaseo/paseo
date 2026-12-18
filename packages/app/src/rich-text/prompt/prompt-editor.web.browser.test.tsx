@@ -213,6 +213,15 @@ describe("PromptEditor IME composition on the web", () => {
 });
 
 describe("PromptEditor on a screen that freezes in the background", () => {
+  it("opens focused with the caret at the end of its draft", async () => {
+    const mounted = mountEditor({ initialText: "hello", autoFocus: true });
+    await expect.poll(() => mounted.handle().isFocused()).toBe(true);
+
+    await userEvent.keyboard("!");
+
+    await expectText(mounted, "hello!");
+  });
+
   it("keeps the caret where it was when the screen shows again", async () => {
     const mounted = mountEditor({ initialText: "hello world" });
     mounted.handle().setSelection({ start: 2, end: 5 });

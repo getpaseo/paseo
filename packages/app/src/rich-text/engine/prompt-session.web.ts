@@ -257,14 +257,18 @@ export class PromptSession {
     const { view } = editor;
     editor.on("transaction", this.handleTransaction);
     this.runHeld(view);
-    if (this.props.autoFocus || this.focusOnAttach) view.focus();
-    this.focusOnAttach = false;
-    // A screen shown again puts the caret back where the caller last saw it, scrolled into view
-    // when the editor has focus.
+    // A screen shown again puts the caret back where the caller last saw it. Focusing reports the
+    // engine's selection, so the caret is restored first.
     this.dispatchProgrammatic(
       view,
       view.state.tr.setSelection(selectionAt(view.state.doc, this.reported.selection)),
     );
+    if (this.props.autoFocus || this.focusOnAttach) {
+      view.focus();
+      // Focusing does not scroll, so a long draft is brought to its caret here.
+      this.dispatchProgrammatic(view, view.state.tr.scrollIntoView());
+    }
+    this.focusOnAttach = false;
     const resizeObserver = new ResizeObserver(([entry]) => {
       // Height follows the text; only a new width can rewrap it.
       if (entry.contentRect.width === this.renderedWidth) return;
