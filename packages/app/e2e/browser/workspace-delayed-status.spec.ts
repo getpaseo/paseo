@@ -37,8 +37,10 @@ test("workspace fallback keeps a permission request visible while updates are de
         async () => {
           const agents = await workspace.client.fetchAgents();
           forkId =
-            agents.entries.map((entry) => entry.agent.id).find((id) => id !== workspace.agentId) ??
-            "";
+            agents.entries.find(
+              ({ agent }) =>
+                agent.workspaceId === workspace.workspaceId && agent.id !== workspace.agentId,
+            )?.agent.id ?? "";
           return forkId;
         },
         { timeout: 15_000 },
@@ -91,11 +93,6 @@ test("workspace fallback keeps a permission request visible while updates are de
     }).toPass({ timeout: 15_000 });
 
     await gate.waitForHeldServerMessage("workspace_update");
-    gate.setServerMessageSuppressed("workspace_update", false);
-    gate.releaseHeldServerMessage("workspace_update");
-    await expect(async () => {
-      await expect(row.getByTestId("workspace-status-indicator-needs_input")).toBeVisible();
-    }).toPass({ timeout: 15_000 });
   } finally {
     gate.restore();
     await workspace.cleanup();

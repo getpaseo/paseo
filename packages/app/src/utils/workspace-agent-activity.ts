@@ -19,7 +19,6 @@ export function buildWorkspaceAgentActivityIndex(
   previous?: ReadonlyMap<string, WorkspaceAgentActivity>,
 ): Map<string, WorkspaceAgentActivity> {
   const activityByWorkspaceId = new Map<string, WorkspaceAgentActivity>();
-  const latestActivityAtByWorkspaceId = new Map<string, Date>();
 
   for (const agent of agents.values()) {
     const parentAgent = agent.parentAgentId ? agents.get(agent.parentAgentId) : undefined;
@@ -42,11 +41,9 @@ export function buildWorkspaceAgentActivityIndex(
       attentionReason: agent.attentionReason,
     });
     const current = activityByWorkspaceId.get(agent.workspaceId);
-    const latestActivityAt = latestActivityAtByWorkspaceId.get(agent.workspaceId);
-    if (!outranks(status, enteredAt, current, latestActivityAt)) {
+    if (!outranks(status, enteredAt, current)) {
       continue;
     }
-    latestActivityAtByWorkspaceId.set(agent.workspaceId, enteredAt);
     activityByWorkspaceId.set(agent.workspaceId, {
       agentId: agent.id,
       status,
@@ -82,12 +79,14 @@ function outranks(
   status: WorkspaceAgentActivity["status"],
   enteredAt: Date,
   current: WorkspaceAgentActivity | undefined,
-  currentActivityAt: Date | undefined,
 ): boolean {
-  if (!current || !currentActivityAt) return true;
+  if (!current) return true;
   const priorityDifference =
     getWorkspaceStateBucketPriority(status) - getWorkspaceStateBucketPriority(current.status);
-  return priorityDifference < 0 || (priorityDifference === 0 && enteredAt > currentActivityAt);
+  return (
+    priorityDifference < 0 ||
+    (priorityDifference === 0 && (!current.enteredAt || enteredAt > current.enteredAt))
+  );
 }
 
 function areWorkspaceAgentActivityIndexesIdentical(
