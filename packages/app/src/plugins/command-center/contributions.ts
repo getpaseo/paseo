@@ -1,8 +1,11 @@
 import type { PluginClientStateSource } from "@getpaseo/plugin/client/host";
-import type { CommandCenterContribution } from "@/command-center/contributions";
+import type {
+  CommandCenterActionPresentation,
+  CommandCenterContribution,
+} from "@/command-center/contributions";
 import { getCommandCenterIcon } from "@/command-center/icon";
 import { pluginIconComponent } from "../icons";
-import type { InstalledPlugin } from "../types";
+import type { InstalledPlugin, PluginActionEntry } from "../types";
 import {
   createPluginCapabilities,
   openPluginPanelFromLegacyCommand,
@@ -29,8 +32,54 @@ export interface PluginCommandCenterSource {
   dispatch(actionId: string): void;
 }
 
-function shortcutKeysOrNothing(keys: ShortcutKey[][] | null): { shortcutKeys?: ShortcutKey[][] } {
-  return keys ? { shortcutKeys: keys } : {};
+const actionsByIdCache = new WeakMap<
+  readonly PluginActionEntry[],
+  Map<string, PluginActionEntry>
+>();
+
+function getActionsById(actions: readonly PluginActionEntry[]): Map<string, PluginActionEntry> {
+  let byId = actionsByIdCache.get(actions);
+  if (byId) return byId;
+  byId = new Map<string, PluginActionEntry>();
+  for (let i = 0; i < actions.length; i++) {
+    const action = actions[i]!;
+    if (!byId.has(action.id)) {
+      byId.set(action.id, action);
+    }
+  }
+  actionsByIdCache.set(actions, byId);
+  return byId;
+}
+
+function isContextAvailable(
+  context: "global" | "workspace" | "agent",
+  source: PluginCommandCenterSource,
+): boolean {
+  if (context === "workspace") return Boolean(source.workspaceId);
+  if (context === "agent") return Boolean(source.workspaceId && source.agentId);
+  return true;
+}
+
+function buildActionPresentation(
+  plugin: InstalledPlugin,
+  action: PluginActionEntry,
+  actionId: string,
+  sectionTitle: string,
+  source: PluginCommandCenterSource,
+): CommandCenterActionPresentation {
+  const presentation: CommandCenterActionPresentation = {
+    kind: "action",
+    title: plugin.i18n.resolve(action.title, plugin.locale),
+    sectionTitle,
+  };
+  if (action.icon !== undefined) {
+    presentation.icon = getCommandCenterIcon(pluginIconComponent(action.icon));
+  }
+  const shortcutKeys = source.shortcutKeys(actionId);
+  if (shortcutKeys) {
+    presentation.shortcutKeys = shortcutKeys;
+  }
+  return presentation;
 }
 
 export function buildPluginCommandCenterContributions(
@@ -38,36 +87,34 @@ export function buildPluginCommandCenterContributions(
 ): CommandCenterContribution[] {
   const contributions: CommandCenterContribution[] = [];
   for (const plugin of source.plugins) {
-    for (const [rank, item] of plugin.commandCenterItems.entries()) {
+    const items = plugin.commandCenterItems;
+    if (items.length === 0) continue;
+    const group = `plugin:${plugin.id}`;
+    let actionsById: Map<string, PluginActionEntry> | undefined;
+    let sectionTitle: string | undefined;
+    for (let rank = 0; rank < items.length; rank++) {
+      const item = items[rank]!;
       if ("action" in item) {
-        const action = plugin.actions.find((candidate) => candidate.id === item.action);
-        if (!action) continue;
-        if (action.context === "workspace" && !source.workspaceId) continue;
-        if (action.context === "agent" && (!source.workspaceId || !source.agentId)) continue;
+        actionsById ??= getActionsById(plugin.actions);
+        const action = actionsById.get(item.action);
+        if (!action || !isContextAvailable(action.context, source)) continue;
         const actionId = pluginRegistryId(plugin.id, action.id);
         if (!source.canDispatch(actionId)) continue;
+        sectionTitle ??= source.pluginName(plugin.id);
         contributions.push({
           id: `${plugin.id}:${item.id}`,
-          group: `plugin:${plugin.id}`,
+          group,
           groupRank: 5,
           rank,
           keywords: item.keywords ?? [],
           visibility: "always",
-          presentation: {
-            kind: "action",
-            title: plugin.i18n.resolve(action.title, plugin.locale),
-            sectionTitle: source.pluginName(plugin.id),
-            ...(action.icon !== undefined
-              ? { icon: getCommandCenterIcon(pluginIconComponent(action.icon)) }
-              : {}),
-            ...shortcutKeysOrNothing(source.shortcutKeys(actionId)),
-          },
+          presentation: buildActionPresentation(plugin, action, actionId, sectionTitle, source),
           run: () => source.dispatch(actionId),
         });
         continue;
       }
-      if (item.context === "workspace" && !source.workspaceId) continue;
-      if (item.context === "agent" && (!source.workspaceId || !source.agentId)) continue;
+      if (!isContextAvailable(item.context, source)) continue;
+      sectionTitle ??= source.pluginName(plugin.id);
       const run = async () => {
         const common = createPluginCapabilities(plugin, source.navigation);
         try {
@@ -121,7 +168,7 @@ export function buildPluginCommandCenterContributions(
       };
       contributions.push({
         id: `${plugin.id}:${item.id}`,
-        group: `plugin:${plugin.id}`,
+        group,
         groupRank: 5,
         rank,
         keywords: item.keywords ?? [],
@@ -129,7 +176,7 @@ export function buildPluginCommandCenterContributions(
         presentation: {
           kind: "action",
           title: plugin.i18n.resolve(item.title, plugin.locale),
-          sectionTitle: source.pluginName(plugin.id),
+          sectionTitle,
           icon: getCommandCenterIcon(pluginIconComponent(item.icon)),
         },
         run,

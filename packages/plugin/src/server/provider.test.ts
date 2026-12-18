@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { findStrictObjectPaths } from "@getpaseo/protocol/validation/wire-schema-audit";
+import { jsonRecord, jsonValue } from "./acp-internal/connection.js";
 import {
   ProviderEventSchema,
   ProviderInputSchema,
+  isJsonValue,
   negotiateProviderCapabilities,
   parseProviderEvent,
   parseProviderInput,
+  parseStrictProviderEvent,
   requireProviderCapabilities,
   type ProviderEvent,
   type ProviderInput,
@@ -344,5 +348,569 @@ describe("Provider protocol evolvability", () => {
         },
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("Fast ProviderEvent and JSON validator equivalence", () => {
+  const sampleEvents: unknown[] = [
+    {
+      type: "catalog",
+      requestId: "req-1",
+      extraTop: true,
+      catalog: {
+        models: [
+          {
+            id: "m1",
+            label: "Model 1",
+            aliases: ["fast"],
+            isSelectable: true,
+            description: "desc",
+            isDefault: true,
+            metadata: { tier: 1, tags: ["a", "b"] },
+            contextWindowMaxTokens: 200000,
+            thinkingOptions: [{ id: "low", label: "Low", isDefault: true, extraOpt: 1 }],
+            defaultThinkingOptionId: "low",
+            extraModel: "strip-me",
+          },
+        ],
+        modes: [
+          {
+            id: "code",
+            label: "Code",
+            description: "Coding",
+            icon: "wrench",
+            colorTier: "safe",
+            permissionTier: "planning",
+            isUnattended: false,
+            extraMode: 9,
+          },
+        ],
+        thinkingOptions: [{ id: "high", label: "High", metadata: { budget: 1024 } }],
+        defaultModel: "m1",
+        defaultMode: "code",
+        defaultThinkingOption: "low",
+        extraCatalog: "strip",
+      },
+    },
+    {
+      type: "sessions",
+      requestId: "req-2",
+      sessions: [
+        {
+          persistence: { version: 1, data: { sessionId: "s-1" }, extraPersist: 1 },
+          cwd: "/workspace",
+          title: "Session",
+          description: "desc",
+          updatedAt: "2026-01-01T00:00:00Z",
+          extraSession: true,
+        },
+      ],
+    },
+    { type: "request.completed", requestId: "req-3", extra: 1 },
+    {
+      type: "request.failed",
+      requestId: "req-4",
+      error: { message: "boom", code: "E_FAIL", diagnostic: "stack", extraErr: true },
+    },
+    {
+      type: "session.opened",
+      requestId: "req-5",
+      sessionId: "s-1",
+      parentSessionId: "s-0",
+      toolCallId: "tc-0",
+      capabilities: ["prompt.message", "session.metrics"],
+      restoration: "parent",
+      persistence: { version: 0, data: null },
+      title: "Opened",
+      description: undefined,
+      cwd: "/workspace",
+      extra: "strip",
+    },
+    { type: "session.ready", sessionId: "s-1", requestId: undefined, extra: 1 },
+    { type: "session.can_stop_runtime", requestId: "req-6", sessionId: "s-1", canStop: true },
+    { type: "session.closed", sessionId: "s-1", error: { message: "closed" } },
+    { type: "session.runtime_failed", sessionId: "s-1", error: { message: "crash" } },
+    { type: "session.persistence", sessionId: "s-1", persistence: { version: 2, data: [1, 2] } },
+    {
+      type: "session.prompt_result",
+      sessionId: "s-1",
+      clientMessageId: "cm-1",
+      result: { type: "turn", turnId: "t-1", extra: 1 },
+    },
+    {
+      type: "session.prompt_result",
+      sessionId: "s-1",
+      clientMessageId: "cm-2",
+      result: { type: "steer", turnId: "t-2" },
+    },
+    {
+      type: "session.prompt_result",
+      sessionId: "s-1",
+      clientMessageId: "cm-3",
+      result: { type: "completed", extra: true },
+    },
+    {
+      type: "session.prompt_result",
+      sessionId: "s-1",
+      clientMessageId: "cm-4",
+      result: { type: "failed", error: { message: "no" } },
+    },
+    {
+      type: "session.turn",
+      sessionId: "s-1",
+      turnId: "t-1",
+      state: "completed",
+      metrics: [{ label: "Cost", value: "$0.01", tone: "ok", extraMetric: 1 }],
+    },
+    {
+      type: "session.usage",
+      sessionId: "s-1",
+      turnId: "t-1",
+      usage: {
+        inputTokens: 100,
+        cachedInputTokens: 20,
+        outputTokens: 50,
+        totalCostUsd: 0.002,
+        contextWindowMaxTokens: 200000,
+        contextWindowUsedTokens: 150,
+        extraUsage: 99,
+      },
+    },
+    {
+      type: "session.metrics",
+      sessionId: "s-1",
+      metrics: [{ label: "Model", value: "x" }],
+    },
+    {
+      type: "session.config",
+      sessionId: "s-1",
+      config: {
+        model: "m1",
+        mode: "code",
+        thinkingOption: "low",
+        models: [],
+        modes: [],
+        thinkingOptions: [],
+        controls: [
+          { type: "toggle", key: "k1", label: "K1", defaultValue: true, extra: 1 },
+          {
+            type: "select",
+            key: "k2",
+            label: "K2",
+            choices: [{ value: "a", label: "A", description: "d", extra: 1 }],
+          },
+        ],
+        providerOptions: { fast: true },
+        settings: [
+          { type: "toggle", id: "st1", label: "S1", value: false },
+          {
+            type: "select",
+            id: "st2",
+            label: "S2",
+            value: null,
+            options: [{ label: "O1", value: "o1", extra: 1 }],
+          },
+        ],
+      },
+    },
+    {
+      type: "session.commands",
+      sessionId: "s-1",
+      commands: [{ name: "review", description: "Review", argumentHint: "[ref]", kind: "command" }],
+    },
+    {
+      type: "session.permission",
+      sessionId: "s-1",
+      request: {
+        id: "perm-1",
+        name: "shell",
+        mcp: { server: "srv", tool: "run", extraMcp: 1 },
+        kind: "tool",
+        title: "Run command",
+        description: "desc",
+        input: { command: "ls" },
+        detail: { type: "shell", command: "ls", cwd: "/tmp", exitCode: 0, extraDetail: 1 },
+        suggestions: [{ allow: true }],
+        actions: [
+          {
+            id: "a1",
+            label: "Allow",
+            behavior: "allow",
+            variant: "primary",
+            intent: "implement",
+            extraAction: 1,
+          },
+        ],
+        metadata: { source: "acp" },
+        extraReq: true,
+      },
+    },
+    { type: "session.permission_resolved", sessionId: "s-1", permissionId: "perm-1" },
+    {
+      type: "session.notice",
+      sessionId: "s-1",
+      notice: { id: "n-1", severity: "warning", title: "Heads up", dismissed: false },
+    },
+    {
+      type: "timeline.item",
+      sessionId: "s-1",
+      timestamp: "2026-01-01T00:00:00Z",
+      item: {
+        id: "i-1",
+        type: "user_message",
+        text: "hi",
+        messageId: "m-1",
+        clientMessageId: "c-1",
+        revertToken: { rev: 1 },
+        extra: 1,
+      },
+    },
+    {
+      type: "timeline.item",
+      sessionId: "s-1",
+      item: { id: "i-2", type: "assistant_message", text: "hello", messageId: "m-2" },
+    },
+    {
+      type: "timeline.item",
+      sessionId: "s-1",
+      item: { id: "i-3", type: "reasoning", text: "thinking..." },
+    },
+    {
+      type: "timeline.item",
+      sessionId: "s-1",
+      item: {
+        id: "i-4",
+        type: "tool_call",
+        callId: "c-1",
+        name: "Read",
+        status: "completed",
+        error: null,
+        detail: { type: "read", filePath: "a.ts", content: "x", offset: 1, limit: 10 },
+        metadata: { bytes: 1 },
+      },
+    },
+    {
+      type: "timeline.item",
+      sessionId: "s-1",
+      item: {
+        id: "i-5",
+        type: "tool_call",
+        callId: "c-2",
+        name: "Edit",
+        status: "failed",
+        error: { message: "conflict" },
+        detail: { type: "edit", filePath: "a.ts", oldString: "a", newString: "b" },
+      },
+    },
+    {
+      type: "timeline.item",
+      sessionId: "s-1",
+      item: {
+        id: "i-6",
+        type: "tool_call",
+        callId: "c-3",
+        name: "Search",
+        status: "running",
+        error: null,
+        detail: {
+          type: "search",
+          query: "foo",
+          toolName: "grep",
+          filePaths: ["a.ts"],
+          webResults: [{ title: "T", url: "https://example.com", extra: 1 }],
+          annotations: ["ann"],
+          numFiles: 1,
+          numMatches: 2,
+          durationMs: 5,
+          durationSeconds: 0.005,
+          truncated: false,
+          mode: "content",
+        },
+      },
+    },
+    {
+      type: "timeline.item",
+      sessionId: "s-1",
+      item: {
+        id: "i-7",
+        type: "tool_call",
+        callId: "c-4",
+        name: "Fetch",
+        status: "canceled",
+        error: null,
+        detail: {
+          type: "fetch",
+          url: "https://example.com",
+          code: 200,
+          codeText: "OK",
+          bytes: 128,
+          durationMs: 12,
+        },
+      },
+    },
+    {
+      type: "timeline.item",
+      sessionId: "s-1",
+      item: {
+        id: "i-8",
+        type: "tool_call",
+        callId: "c-5",
+        name: "Setup",
+        status: "completed",
+        error: null,
+        detail: {
+          type: "worktree_setup",
+          worktreePath: "/wt",
+          branchName: "feat",
+          log: "ok",
+          commands: [
+            {
+              index: 1,
+              command: "npm i",
+              cwd: "/wt",
+              log: "done",
+              status: "completed",
+              exitCode: 0,
+              durationMs: 100,
+            },
+          ],
+          truncated: false,
+        },
+      },
+    },
+    {
+      type: "timeline.item",
+      sessionId: "s-1",
+      item: {
+        id: "i-9",
+        type: "tool_call",
+        callId: "c-6",
+        name: "Agent",
+        status: "completed",
+        error: null,
+        detail: {
+          type: "sub_agent",
+          subAgentType: "explore",
+          description: "search",
+          childSessionId: "child-1",
+          log: "ok",
+          actions: [{ index: 1, toolName: "Read", summary: "read file" }],
+        },
+      },
+    },
+    {
+      type: "timeline.item",
+      sessionId: "s-1",
+      item: {
+        id: "i-10",
+        type: "tool_call",
+        callId: "c-7",
+        name: "Plain",
+        status: "completed",
+        error: null,
+        detail: { type: "plain_text", label: "L", text: "T", icon: "sparkles" },
+      },
+    },
+    {
+      type: "timeline.item",
+      sessionId: "s-1",
+      item: {
+        id: "i-11",
+        type: "tool_call",
+        callId: "c-8",
+        name: "Plan",
+        status: "completed",
+        error: null,
+        detail: { type: "plan", text: "1. do thing" },
+      },
+    },
+    {
+      type: "timeline.item",
+      sessionId: "s-1",
+      item: {
+        id: "i-12",
+        type: "tool_call",
+        callId: "c-9",
+        name: "Write",
+        status: "completed",
+        error: null,
+        detail: { type: "write", filePath: "b.ts", content: "hi" },
+      },
+    },
+    {
+      type: "timeline.item",
+      sessionId: "s-1",
+      item: {
+        id: "i-13",
+        type: "todo",
+        items: [{ text: "task", completed: false, id: "td-1", status: "in_progress" }],
+      },
+    },
+    {
+      type: "timeline.item",
+      sessionId: "s-1",
+      item: { id: "i-14", type: "error", message: "err" },
+    },
+    {
+      type: "timeline.item",
+      sessionId: "s-1",
+      item: { id: "i-15", type: "notification", level: "info", message: "note" },
+    },
+    {
+      type: "timeline.item",
+      sessionId: "s-1",
+      item: {
+        id: "i-16",
+        type: "compaction",
+        status: "completed",
+        trigger: "auto",
+        preTokens: 120000,
+      },
+    },
+    {
+      type: "timeline.item",
+      sessionId: "s-1",
+      item: {
+        id: "i-17",
+        type: "plugin",
+        pluginId: "p-1",
+        kind: "card",
+        version: 1,
+        data: { a: 1 },
+      },
+    },
+  ];
+
+  it("matches ProviderEventSchema.parse across all event variants and strips unknown keys", () => {
+    for (const event of sampleEvents) {
+      const expected = ProviderEventSchema.parse(event);
+      const parsed = parseProviderEvent(event);
+      const strict = parseStrictProviderEvent(event);
+      expect(parsed).toEqual(expected);
+      expect(strict).toEqual(expected);
+      expect(Object.keys(parsed!).sort()).toEqual(Object.keys(expected).sort());
+    }
+  });
+
+  it("preserves exact ZodError issues on malformed events", () => {
+    const malformed: unknown[] = [
+      null,
+      42,
+      { type: "session.usage", sessionId: "s-1", usage: { totalCostUsd: Number.NaN } },
+      { type: "session.usage", sessionId: "", usage: {} },
+      {
+        type: "timeline.item",
+        sessionId: "s-1",
+        item: {
+          id: "i-1",
+          type: "tool_call",
+          callId: "c-1",
+          name: "Bash",
+          status: "completed",
+          error: "should-be-null",
+          detail: { type: "shell", command: "ls" },
+        },
+      },
+      {
+        type: "session.persistence",
+        sessionId: "s-1",
+        persistence: { version: -1, data: {} },
+      },
+    ];
+    for (const bad of malformed) {
+      const zodRes = ProviderEventSchema.safeParse(bad);
+      expect(zodRes.success).toBe(false);
+      let caught: unknown;
+      try {
+        parseStrictProviderEvent(bad);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(z.ZodError);
+      expect((caught as z.ZodError).issues).toEqual(zodRes.error!.issues);
+    }
+  });
+
+  it("matches z.json().safeParse across valid and invalid JSON values", () => {
+    const zodJson = z.json();
+    const validCases: unknown[] = [
+      "hello",
+      "",
+      0,
+      -0,
+      42.5,
+      true,
+      false,
+      null,
+      [],
+      [1, "a", null, true, { nested: [false] }],
+      {},
+      { a: 1, b: [null, { c: "d" }] },
+      Object.assign(Object.create(null), { nullProto: true }),
+    ];
+
+    for (const val of validCases) {
+      const zodRes = zodJson.safeParse(val);
+      expect(zodRes.success).toBe(true);
+      expect(isJsonValue(val)).toBe(true);
+      const out = jsonValue(val);
+      expect(out).toEqual(zodRes.data);
+      // Zero-clone check for objects and arrays
+      if (typeof val === "object" && val !== null) {
+        expect(out).toBe(val);
+      }
+    }
+
+    class CustomClass {
+      a = 1;
+    }
+    const sparseArray: unknown[] = [1];
+    sparseArray[2] = 3;
+    const invalidCases: unknown[] = [
+      undefined,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      () => {},
+      Symbol("s"),
+      1n,
+      new Date(),
+      /abc/,
+      new Map(),
+      new Set(),
+      new CustomClass(),
+      [undefined],
+      sparseArray,
+      { a: undefined },
+      { a: Number.NaN },
+      { a: () => {} },
+      { [Symbol("k")]: 1, a: 2 },
+    ];
+
+    for (const val of invalidCases) {
+      expect(zodJson.safeParse(val).success).toBe(false);
+      expect(isJsonValue(val)).toBe(false);
+      expect(() => jsonValue(val)).toThrow(z.ZodError);
+    }
+
+    // __proto__ own key falls back to Zod and matches exact stripped output
+    const protoObj = JSON.parse('{"__proto__": 1, "ok": true}') as unknown;
+    expect(jsonValue(protoObj)).toEqual(zodJson.parse(protoObj));
+
+    // Circular reference fails cleanly without hanging
+    const circular: Record<string, unknown> = { a: 1 };
+    circular.self = circular;
+    expect(isJsonValue(circular)).toBe(false);
+    expect(() => jsonValue(circular)).toThrow();
+
+    // jsonRecord semantics
+    const plainRec = { command: "ls", args: ["-la"] };
+    expect(jsonRecord(plainRec)).toBe(plainRec);
+    expect(jsonRecord(undefined)).toEqual({});
+    expect(jsonRecord(null)).toEqual({});
+    expect(jsonRecord([1, 2])).toEqual({});
+    expect(jsonRecord("str")).toEqual({});
+    expect(jsonRecord(42)).toEqual({});
+    expect(() => jsonRecord({ bad: undefined })).toThrow(z.ZodError);
   });
 });

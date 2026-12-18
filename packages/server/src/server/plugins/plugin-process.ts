@@ -3,7 +3,7 @@ import { PluginHookHandlers } from "./lifecycle/index.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
 import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
 import {
-  PluginProcessRequestSchema,
+  parsePluginProcessRequest,
   TunnelEventSchema,
   TunnelProviderStatusSchema,
   type PluginProcessMessage,
@@ -911,7 +911,7 @@ export function createPluginWorker(options: {
   }
 
   function handleMessage(rawMessage: unknown): void {
-    const parsed = PluginProcessRequestSchema.safeParse(rawMessage);
+    const parsed = parsePluginProcessRequest(rawMessage);
     if (!parsed.success) {
       const value = rawMessage as { connectionId?: unknown; acceptanceId?: unknown } | null;
       if (
@@ -1321,14 +1321,16 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     if (!closedByShutdown) process.exit(0);
   });
   process.on("message", (raw) => {
-    const parsed = PluginProcessRequestSchema.safeParse(raw);
-    if (!worker && parsed.success && parsed.data.type === "initialize") {
-      try {
-        initializeEnvironmentProxy();
-        worker = createPluginWorker({ channel, contribute: evaluateBundle(parsed.data.bundle) });
-      } catch (error) {
-        channel.send({ type: "fatal", error: describeError(error) });
-        return;
+    if (!worker) {
+      const parsed = parsePluginProcessRequest(raw);
+      if (parsed.success && parsed.data.type === "initialize") {
+        try {
+          initializeEnvironmentProxy();
+          worker = createPluginWorker({ channel, contribute: evaluateBundle(parsed.data.bundle) });
+        } catch (error) {
+          channel.send({ type: "fatal", error: describeError(error) });
+          return;
+        }
       }
     }
     if (worker) for (const handler of handlers) handler(raw as PluginProcessRequest);
