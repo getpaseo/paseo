@@ -77,10 +77,10 @@ describe("sidebar label filtering", () => {
     expect(filtered(["backend", SIDEBAR_UNLABELLED_LABEL_KEY])).toEqual(["one", "two", "three"]);
   });
 
-  test("an offline replica alone cannot keep hiding the remaining workspaces", () => {
+  test("a loaded label stays active through disconnect until its host is removed", () => {
     const projection = projectWorkspaceLabels({
-      removed: {
-        serverId: "removed",
+      other: {
+        serverId: "other",
         status: "offline",
         error: null,
         labels: [{ name: "X", color: "red" }],
@@ -88,7 +88,20 @@ describe("sidebar label filtering", () => {
     });
     const filter = { labels: ["x"] };
     const remaining = [workspace("remaining", [])];
-    const resolved = resolveActiveLabelFilter({ filter, projection, workspaces: remaining });
+    const hosts = [{ serverId: "host" }];
+    const disconnected = resolveActiveLabelFilter({
+      filter,
+      projection,
+      registeredHosts: [...hosts, { serverId: "other" }],
+      workspaces: remaining,
+    });
+    expect(filterWorkspacesByLabels({ workspaces: remaining, ...disconnected })).toEqual([]);
+    const resolved = resolveActiveLabelFilter({
+      filter,
+      projection,
+      registeredHosts: hosts,
+      workspaces: remaining,
+    });
     expect(filterWorkspacesByLabels({ workspaces: remaining, ...resolved })).toEqual(remaining);
     expect(filter.labels).toEqual(["x"]);
   });
@@ -100,6 +113,7 @@ describe("sidebar label filtering", () => {
 
     const firstHost = resolveActiveLabelFilter({
       filter,
+      registeredHosts: [{ serverId: "host" }],
       projection: catalog("Y"),
       workspaces: hostB,
     });
@@ -108,6 +122,7 @@ describe("sidebar label filtering", () => {
 
     const bothHosts = resolveActiveLabelFilter({
       filter,
+      registeredHosts: [{ serverId: "host" }],
       projection: catalog("Y", "X"),
       workspaces: [...hostB, ...hostA],
     });
@@ -122,6 +137,7 @@ describe("sidebar label filtering", () => {
   test("goes inert instead of matching nothing when nothing in view knows a saved label", () => {
     const resolved = resolveActiveLabelFilter({
       filter: { labels: ["gone"] },
+      registeredHosts: [{ serverId: "host" }],
       projection: catalog("Backend", "Urgent"),
       workspaces,
     });
@@ -132,6 +148,7 @@ describe("sidebar label filtering", () => {
     expect(
       resolveActiveLabelFilter({
         filter: { labels: ["gone"] },
+        registeredHosts: [{ serverId: "host" }],
         projection: catalog(),
         workspaces: [],
       }),
@@ -142,6 +159,7 @@ describe("sidebar label filtering", () => {
     expect(
       resolveActiveLabelFilter({
         filter: { labels: ["urgent"] },
+        registeredHosts: [{ serverId: "host" }],
         projection: catalog(),
         workspaces,
       }),
@@ -152,6 +170,7 @@ describe("sidebar label filtering", () => {
     expect(
       resolveActiveLabelFilter({
         filter: { labels: [SIDEBAR_UNLABELLED_LABEL_KEY, "empty", "gone"] },
+        registeredHosts: [{ serverId: "host" }],
         projection: catalog("Empty"),
         workspaces: [],
       }),
