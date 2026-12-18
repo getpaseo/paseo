@@ -5,11 +5,14 @@ import "./hero-atmosphere.css";
 // The artwork and its motion load only in browsers wide enough to show them.
 const UnderstoryScene = lazy(() => sceneOrNothing(() => import("./internal/scene-view")));
 
+/** Below this width the foliage would crowd the hero copy, so the scene is not drawn at all. */
+const WIDE_QUERY = "(min-width: 1101px)";
 /**
- * Where the scene can stay in the background. Below this width the foliage would crowd the hero
- * copy, and forced colors redraw its faint ink at full contrast, so there it is not drawn at all.
+ * Forced colors redraw the foliage's faint ink at full contrast, so there the scene is not drawn
+ * either. Asked this way round because a browser that does not know the feature matches neither
+ * of its values, and must still show the scene.
  */
-const BACKDROP_QUERY = "(min-width: 1101px) and (forced-colors: none)";
+const FORCED_COLORS_QUERY = "(forced-colors: active)";
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 
 interface HeroAtmosphereProps {
@@ -26,9 +29,10 @@ interface HeroAtmosphereProps {
  * hydration never sees it.
  */
 export function HeroAtmosphere({ headlineRef, mockupRef }: HeroAtmosphereProps) {
-  const canBeBackdrop = useMediaQuery(BACKDROP_QUERY);
+  const isWide = useMediaQuery(WIDE_QUERY);
+  const forcesColors = useMediaQuery(FORCED_COLORS_QUERY);
   const prefersReducedMotion = useMediaQuery(REDUCED_MOTION_QUERY);
-  if (!canBeBackdrop) {
+  if (!isWide || forcesColors) {
     return null;
   }
   return (
