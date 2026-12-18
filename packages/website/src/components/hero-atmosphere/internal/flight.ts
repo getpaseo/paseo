@@ -88,14 +88,19 @@ function passDistance(a: Vec, b: Vec, c: Vec): number {
   return Math.hypot(a.x + ex * t - c.x, a.y + ey * t - c.y);
 }
 
-export function createButterfly(options: {
+/** Where a butterfly starts: sitting on `perch`, offset from its tip by `seat`. */
+export interface ButterflyOptions {
   perch: Perch;
   position: Vec;
   seat: Vec;
   heading: number;
+  /** Offset into the breathing cycle, so two butterflies do not breathe in step. */
   phase: number;
+  /** Varies the flutter between butterflies. */
   seed: number;
-}): Butterfly {
+}
+
+export function createButterfly(options: ButterflyOptions): Butterfly {
   return {
     mode: "perch",
     perch: options.perch,
@@ -310,7 +315,13 @@ function flee(b: Butterfly, world: Surroundings): number {
 }
 
 /** Flying in to the chosen perch, still giving the cursor a wide berth. Returns the distance left. */
-function approach(b: Butterfly, world: Surroundings): { distance: number; frequency: number } {
+/** How far a landing butterfly is from its leaf, and how fast it beats its wings on the way. */
+interface Approach {
+  distance: number;
+  frequency: number;
+}
+
+function approach(b: Butterfly, world: Surroundings): Approach {
   const { cursor, dt, time } = world;
   b.swerve = 0;
   const q = world.perches.positionOf(b.perch.id);

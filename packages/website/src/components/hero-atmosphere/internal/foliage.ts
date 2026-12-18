@@ -179,7 +179,19 @@ export interface Spray {
   svg: string;
   /** A point near the tip of each leaf, where a butterfly could sit. */
   tips: Vec[];
-  leaves: { mid: Vec; tip: Vec }[];
+  leaves: LeafAxis[];
+}
+
+/** A leaf's midrib, from its middle to its tip. */
+export interface LeafAxis {
+  mid: Vec;
+  tip: Vec;
+}
+
+/** A side spray forking off the stem `t` of the way along it. */
+interface Fork {
+  t: number;
+  side: number;
 }
 
 const SPREAD_DEGREES = 52;
@@ -205,7 +217,7 @@ export function spray(origin: Vec, o: SprayOptions, random: Random, depth = 0): 
   }
 
   const start = depth ? 0.3 : 0.2;
-  const forks: { t: number; side: number }[] = [];
+  const forks: Fork[] = [];
   for (let b = 0; b < o.branches; b++) {
     forks.push({
       t: lerp(0.2, 0.46, (b + 0.5) / o.branches) + random.range(-0.03, 0.03),
@@ -214,7 +226,7 @@ export function spray(origin: Vec, o: SprayOptions, random: Random, depth = 0): 
   }
 
   const tips: Vec[] = [];
-  const leaves: Spray["leaves"] = [];
+  const leaves: LeafAxis[] = [];
   let leafSvg = "";
   for (let i = 0; i < o.leaves; i++) {
     const terminal = i === o.leaves - 1;

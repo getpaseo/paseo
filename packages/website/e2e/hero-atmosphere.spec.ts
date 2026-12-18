@@ -95,6 +95,12 @@ async function headlineTextBox(page: Page): Promise<Box> {
   });
 }
 
+/** The leaf tip closest to a butterfly's body, and how far away it is. */
+interface NearestLeaf {
+  leaf: Element | null;
+  gap: number;
+}
+
 /**
  * Waits until the butterfly has sat on one leaf tip for `frames` painted frames in a row: its body
  * within 2px of that tip, measured together with the tip on every frame. Resolves false on timeout.
@@ -116,7 +122,7 @@ async function settlesOnLeaf(
         const body = drawing.getBoundingClientRect();
         const x = body.left + body.width / 2;
         const y = body.top + body.height / 2;
-        let best = { leaf: null as Element | null, gap: Infinity };
+        let best: NearestLeaf = { leaf: null, gap: Infinity };
         for (const leaf of leaves) {
           const tip = leaf.getBoundingClientRect();
           const gap = Math.hypot(tip.left - x, tip.top - y);

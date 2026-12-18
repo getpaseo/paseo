@@ -1,7 +1,7 @@
 // The Understory scene: botanical sprays framing the hero edges in three depths, the leaf tips a
 // butterfly may land on, and where each butterfly starts. Generated from a fixed seed, so every
 // visit draws the same picture.
-import { type Spray, type SprayOptions, spray } from "./foliage";
+import { type LeafAxis, type Spray, type SprayOptions, spray } from "./foliage";
 import { type Vec, fmt, seededRandom, vec } from "./geometry";
 
 import {
@@ -38,13 +38,20 @@ export interface SprayHit {
   points: number[];
 }
 
+/** Idle sway: amplitude in degrees, cycle and offset in seconds. */
+export interface IdleSway {
+  degrees: number;
+  duration: number;
+  delay: number;
+  driftDuration: number;
+}
+
 export interface SceneSpray {
   layer: Layer;
   /** CSS `left` of the stem base within the hero. */
   left: string;
   top: number;
-  /** Idle sway: amplitude in degrees, cycle and offset in seconds. */
-  sway: { degrees: number; duration: number; delay: number; driftDuration: number };
+  sway: IdleSway;
   svg: string;
   perches: ScenePerch[];
   /** Absent for the out-of-focus foreground, which never reacts. */
@@ -144,7 +151,7 @@ function cssLeft(anchor: Anchor, x: number): string {
 }
 
 /** Heading, in degrees, of a butterfly sitting along the leaf. */
-function headingAlong(leaf: { mid: Vec; tip: Vec }): number {
+function headingAlong(leaf: LeafAxis): number {
   const degrees = (Math.atan2(leaf.tip.y - leaf.mid.y, leaf.tip.x - leaf.mid.x) * 180) / Math.PI;
   return Number(fmt(degrees + 90));
 }

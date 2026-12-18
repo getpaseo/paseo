@@ -14,11 +14,14 @@ import {
 // The scene is generated once, when this chunk loads in the browser.
 const SCENE = understoryScene();
 const LAYERS: Layer[] = ["far", "mid", "near"];
-const FOLIAGE_STYLE = {
+/** Inline style that also sets CSS custom properties, which `CSSProperties` does not list. */
+type StyleWithVariables = CSSProperties & Record<`--${string}`, string>;
+
+const FOLIAGE_STYLE: StyleWithVariables = {
   "--clearing-rx": `${CLEARING.radiusX}px`,
   "--clearing-ry": `${CLEARING.radiusY}px`,
   "--clearing-cy": `${CLEARING.centerY}px`,
-} as CSSProperties;
+};
 
 interface SprayView {
   index: number;
@@ -47,7 +50,7 @@ const SPRAYS_BY_LAYER = new Map<Layer, SprayView[]>(
   ]),
 );
 
-function sprayStyle(spray: SceneSpray): CSSProperties {
+function sprayStyle(spray: SceneSpray): StyleWithVariables {
   return {
     left: spray.left,
     top: spray.top,
@@ -55,7 +58,7 @@ function sprayStyle(spray: SceneSpray): CSSProperties {
     "--sway-duration": `${spray.sway.duration}s`,
     "--sway-delay": `${spray.sway.delay}s`,
     "--drift-duration": `${spray.sway.driftDuration}s`,
-  } as CSSProperties;
+  };
 }
 
 /** How one layer of the wing is painted. */

@@ -56,12 +56,18 @@ interface Frame {
   pose: Pose;
 }
 
+interface RunOptions {
+  /** The clock time of the first frame, in seconds. */
+  start?: number;
+  zone?: Zone;
+}
+
 /** Runs the butterfly for `seconds` at 60 fps, with the cursor wherever `cursorAt` puts it. */
 function run(
   b: Butterfly,
   seconds: number,
   cursorAt: (time: number, b: Butterfly) => Vec | null,
-  { start = 0, zone = ZONE }: { start?: number; zone?: Zone } = {},
+  { start = 0, zone = ZONE }: RunOptions = {},
 ): Frame[] {
   const frames: Frame[] = [];
   let previous: Vec | null = null;

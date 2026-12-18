@@ -262,12 +262,12 @@ class Stage {
     range.selectNodeContents(this.keepClear.headline);
     const lines = Array.from(range.getClientRects()).filter((r) => r.width > 1);
     const width = this.host.clientWidth;
-    this.headline = lines.length
-      ? {
-          left: Math.min(...lines.map((r) => r.left)) - this.hostRect.left,
-          right: Math.max(...lines.map((r) => r.right)) - this.hostRect.left,
-        }
-      : { left: width / 2, right: width / 2 };
+    this.headline = { left: width / 2, right: width / 2 };
+    if (lines.length > 0) {
+      const left = Math.min(...lines.map((r) => r.left));
+      const right = Math.max(...lines.map((r) => r.right));
+      this.headline = { left: left - this.hostRect.left, right: right - this.hostRect.left };
+    }
     this.zones = sideZones({ width, headline: this.headline, mockup: this.settledMockup() });
   }
 
