@@ -25,7 +25,13 @@ export type LeafShape = "ovate" | "lance";
 /** Classes the stylesheet paints; the generator only says which surface each path is. */
 export const FOLIAGE_CLASS = { ground: "leaf-ground" } as const;
 
-const SHAPES: Record<LeafShape, { a: number; b: number }> = {
+/** Exponents for the two halves of a leaf's outline: higher is fuller toward the tip. */
+interface LeafCurve {
+  a: number;
+  b: number;
+}
+
+const SHAPES: Record<LeafShape, LeafCurve> = {
   ovate: { a: 0.62, b: 1.08 },
   lance: { a: 0.85, b: 1.25 },
 };

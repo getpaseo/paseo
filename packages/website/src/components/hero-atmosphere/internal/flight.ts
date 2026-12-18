@@ -180,6 +180,22 @@ function nearestPerch(perches: Perches, zone: Zone, at: Vec): Perch | null {
   return best;
 }
 
+/**
+ * How much worse a leaf is for being near the cursor: a leaf close to it, or one whose way in passes
+ * close to it, is strongly avoided; otherwise, the further from the cursor the better.
+ */
+function cursorPenalty(fromCursor: number, passesCursor: number): number {
+  let near = 0;
+  if (fromCursor < 140) {
+    near = 900 - fromCursor * 3;
+  }
+  let inTheWay = 0;
+  if (passesCursor < 110) {
+    inTheWay = 260;
+  }
+  return near + inTheWay - Math.min(fromCursor, 300) * 0.25;
+}
+
 /** Somewhere to land: close by, and away from the cursor and from its path. */
 function choosePerch(b: Butterfly, world: Surroundings): Perch {
   const { cursor, perches, zone } = world;
@@ -194,7 +210,7 @@ function choosePerch(b: Butterfly, world: Surroundings): Perch {
     if (cursor) {
       const dc = Math.hypot(q.x - cursor.x, q.y - cursor.y);
       const pass = passDistance(b.position, q, cursor);
-      score += (dc < 140 ? 900 - dc * 3 : 0) + (pass < 110 ? 260 : 0) - Math.min(dc, 300) * 0.25;
+      score += cursorPenalty(dc, pass);
     }
     if (score < bestScore) {
       bestScore = score;
@@ -260,7 +276,11 @@ function escapeDirection(b: Butterfly, cursor: Vec, world: Surroundings): Escape
     }
   }
   const m = Math.hypot(sx, sy);
-  return m > 0.25 ? { x: sx / m, y: sy / m, urgency } : { x: best.x, y: best.y, urgency };
+  // Escape routes pulling opposite ways cancel out; then it takes the single best one.
+  if (m <= 0.25) {
+    return { x: best.x, y: best.y, urgency };
+  }
+  return { x: sx / m, y: sy / m, urgency };
 }
 
 /** Lean away from the zone's edge well before reaching it, so it banks off instead of bumping. */
@@ -314,13 +334,13 @@ function flee(b: Butterfly, world: Surroundings): number {
   return 2.2 + 1.4 * e.urgency;
 }
 
-/** Flying in to the chosen perch, still giving the cursor a wide berth. Returns the distance left. */
 /** How far a landing butterfly is from its leaf, and how fast it beats its wings on the way. */
 interface Approach {
   distance: number;
   frequency: number;
 }
 
+/** Flying in to the chosen perch, still giving the cursor a wide berth. */
 function approach(b: Butterfly, world: Surroundings): Approach {
   const { cursor, dt, time } = world;
   b.swerve = 0;
@@ -457,7 +477,11 @@ function fly(b: Butterfly, world: Surroundings): Steering {
   cushion(b, world.zone);
 
   const speed = Math.hypot(b.velocity.x, b.velocity.y);
-  const flight = clamp(speed / 150, 0, 1) * (b.mode === "land" ? clamp(distance / 36, 0, 1) : 1);
+  // Landing, it glides the last stretch in.
+  let flight = clamp(speed / 150, 0, 1);
+  if (b.mode === "land") {
+    flight *= clamp(distance / 36, 0, 1);
+  }
   const steering: Steering = { frequency, flight, heading: null, headingRate: 5 };
   if (b.mode === "land" && distance < 30 && b.restHeading !== null) {
     steering.heading = b.restHeading;

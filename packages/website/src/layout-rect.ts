@@ -16,6 +16,11 @@ export function layoutRect(element: HTMLElement): LayoutRect {
   for (let node: Element | null = element; node instanceof HTMLElement; node = node.offsetParent) {
     top += node.offsetTop;
     left += node.offsetLeft;
+    // Offsets are measured from inside the parent's border, so its border is added back.
+    if (node.offsetParent instanceof HTMLElement) {
+      top += node.offsetParent.clientTop;
+      left += node.offsetParent.clientLeft;
+    }
   }
   return { top, left, right: left + element.offsetWidth, bottom: top + element.offsetHeight };
 }

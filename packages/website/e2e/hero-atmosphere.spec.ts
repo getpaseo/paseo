@@ -161,15 +161,13 @@ async function settlesOnLeaf(
  * idle breeze uses the separate `rotate` property, so it does not count.
  */
 async function tiltedSprays(page: Page): Promise<number> {
-  return atmosphere(page)
-    .locator("[data-understory-spray]")
-    .evaluateAll(
-      (sprays) =>
-        sprays.filter((spray) => {
-          const drawn = new DOMMatrixReadOnly(getComputedStyle(spray).transform);
-          return Math.abs(Math.atan2(drawn.b, drawn.a)) > 0.0001;
-        }).length,
-    );
+  return sprays(page).evaluateAll(
+    (elements) =>
+      elements.filter((spray) => {
+        const drawn = new DOMMatrixReadOnly(getComputedStyle(spray).transform);
+        return Math.abs(Math.atan2(drawn.b, drawn.a)) > 0.0001;
+      }).length,
+  );
 }
 
 /** Sweeps the cursor quickly back and forth through the left foliage, brushing its sprays. */
@@ -180,19 +178,32 @@ async function brushLeftFoliage(page: Page) {
   }
 }
 
-/** Moves the cursor over the header, across the headline, down to the mockup and along its edges. */
-async function sweepAcrossPageChrome(page: Page) {
+function sprays(page: Page) {
+  return atmosphere(page).locator("[data-understory-spray]");
+}
+
+/** One leg of a cursor path: where it ends and how many moves it takes to get there. */
+interface Leg {
+  x: number;
+  y: number;
+  steps: number;
+}
+
+/** A cursor path over the header, across the headline, down to the mockup and along its edges. */
+async function pageChromeSweep(page: Page): Promise<Leg[]> {
   const headline = await headlineTextBox(page);
-  await page.mouse.move(DESKTOP.width / 2, 30);
-  await page.mouse.move(headline.x + 20, headline.y + headline.height / 2, { steps: 20 });
-  await page.mouse.move(headline.x + headline.width - 20, headline.y + 40, { steps: 20 });
-  await page.mouse.move(DESKTOP.width / 2, 760, { steps: 20 });
-  // Beside the foliage that runs behind the mockup.
   const mockup = await boxOf(page.getByRole("img", { name: MOCKUP_NAME, exact: true }));
-  await page.mouse.move(mockup.x + 6, mockup.y + 6, { steps: 10 });
-  await page.mouse.move(mockup.x + 6, mockup.y + 240, { steps: 20 });
-  await page.mouse.move(mockup.x + mockup.width - 6, mockup.y + 6, { steps: 20 });
-  await page.mouse.move(mockup.x + mockup.width - 6, mockup.y + 240, { steps: 20 });
+  return [
+    { x: DESKTOP.width / 2, y: 30, steps: 1 },
+    { x: headline.x + 20, y: headline.y + headline.height / 2, steps: 20 },
+    { x: headline.x + headline.width - 20, y: headline.y + 40, steps: 20 },
+    { x: DESKTOP.width / 2, y: 760, steps: 20 },
+    // Beside the foliage that runs behind the mockup.
+    { x: mockup.x + 6, y: mockup.y + 6, steps: 10 },
+    { x: mockup.x + 6, y: mockup.y + 240, steps: 20 },
+    { x: mockup.x + mockup.width - 6, y: mockup.y + 6, steps: 20 },
+    { x: mockup.x + mockup.width - 6, y: mockup.y + 240, steps: 20 },
+  ];
 }
 
 async function switchToLightTheme(page: Page) {
@@ -264,9 +275,11 @@ test("the hero foliage frames the page, and only a chased butterfly moves", asyn
   const perched = await bodyOf(left);
 
   await test.step("sweeping across the header, headline and mockup disturbs nothing", async () => {
-    await sweepAcrossPageChrome(page);
-    expect(distance(await bodyOf(left), perched)).toBeLessThan(3);
-    expect(await tiltedSprays(page)).toBe(0);
+    for (const leg of await pageChromeSweep(page)) {
+      await page.mouse.move(leg.x, leg.y, { steps: leg.steps });
+      expect(distance(await bodyOf(left), perched)).toBeLessThan(3);
+      expect(await tiltedSprays(page)).toBe(0);
+    }
   });
 
   await test.step("the page under the foliage still takes clicks", async () => {
@@ -290,10 +303,13 @@ test("the hero foliage frames the page, and only a chased butterfly moves", asyn
   });
 
   await test.step("turning on reduced motion mid-swing puts the leaves at rest for good", async () => {
+    const drawn = await sprays(page).count();
     await brushLeftFoliage(page);
     await expect.poll(() => tiltedSprays(page)).toBeGreaterThan(0);
     await page.emulateMedia({ reducedMotion: "reduce" });
     await expect.poll(() => tiltedSprays(page)).toBe(0);
+    await expect(sprays(page)).toHaveCount(drawn);
+    await expectButterfliesShown(page);
     await brushLeftFoliage(page);
     expect(await tiltedSprays(page)).toBe(0);
   });
@@ -330,7 +346,8 @@ test("an agent page frames its own headline the same way", async ({ page }) => {
 });
 
 test("the landing page stays usable when the artwork fails to download", async ({ page }) => {
-  const artwork = /\/assets\/scene-view-[^/]*\.js$/;
+  // The built site serves a hashed chunk; the dev server serves the module itself.
+  const artwork = /\/scene-view(-[^/]*\.js|\.tsx)(\?.*)?$/;
   await page.route(artwork, (route) => route.abort());
   const downloadFailed = page.waitForEvent("requestfailed", (request) =>
     artwork.test(request.url()),
