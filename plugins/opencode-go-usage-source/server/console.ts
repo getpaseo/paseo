@@ -21,19 +21,22 @@ const meterSchema = z.object({
   usedMicroCents: amount,
   resetsAt: z.iso.datetime(),
 });
-const statusSchema = z.object({
-  product: z.string().nullish(),
-  // An ended or refunded subscription keeps its product and sends no access.
-  access: z
-    .object({
-      meters: z.object({
-        fiveHour: z.unknown().optional(),
-        week: z.unknown().optional(),
-        month: z.unknown().optional(),
-      }),
-    })
-    .nullish(),
-});
+// A workspace that has never subscribed to Go sends null; an ended or refunded subscription
+// keeps its product and sends no access.
+const statusSchema = z
+  .object({
+    product: z.string().nullish(),
+    access: z
+      .object({
+        meters: z.object({
+          fiveHour: z.unknown().optional(),
+          week: z.unknown().optional(),
+          month: z.unknown().optional(),
+        }),
+      })
+      .nullish(),
+  })
+  .nullable();
 
 const METERS = [
   ["fiveHour", "rolling", "Rolling", ""],
@@ -64,7 +67,8 @@ export async function readConsoleGo(
     return unavailable({ kind: "rejected", status: response.status, refreshedBy: "opencode" });
   if (!response.ok) throw new Error(`OpenCode Console Go status returned ${response.status}`);
   const status = statusSchema.parse(await response.json());
-  if (!status.product || !GO_PRODUCTS.has(status.product) || !status.access) return NO_SUBSCRIPTION;
+  if (!status?.product || !GO_PRODUCTS.has(status.product) || !status.access)
+    return NO_SUBSCRIPTION;
   const windows = METERS.flatMap(([meter, id, label, shortLabel]): UsageWindow[] => {
     const parsed = meterSchema.safeParse(status.access?.meters[meter]);
     if (!parsed.success) return [];
