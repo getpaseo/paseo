@@ -44,7 +44,8 @@ export function stampTimelineTurnMetrics(
     // canonical order before resolving the visible footer of that run.
     for (let i = index + 1; i < items.length; i++) {
       const cursor = items[i].timelineCursor;
-      if (!cursor || cursor.epoch !== epoch || cursor.anchorSeq > stamp.seqStart) break;
+      const withinSnapshot = cursor?.epoch === epoch && cursor.anchorSeq <= stamp.seqStart;
+      if (!withinSnapshot) break;
       if (stamp.turnId === undefined || items[i].turnId === stamp.turnId) index = i;
     }
     next = stampRuntimeFooter(next, index, stamp.turnMetrics);

@@ -204,6 +204,8 @@ interface TimelineResponseEntry extends TimelineMetricsEntry {
 }
 
 export interface ProcessTimelineResponseInput {
+  /** Null identifies an open legacy run. Absent when no run is streaming. */
+  openTurnId?: string | null;
   payload: {
     agentId: string;
     direction: TimelineDirection;
@@ -245,6 +247,7 @@ export interface ProcessTimelineResponseOutput {
 }
 
 interface TimelineUnit {
+  isOpenTurnEnd: boolean;
   seq: number;
   seqEnd: number;
   sourceSeqRanges: TimelineSeqRange[];
@@ -494,12 +497,9 @@ function mergeTimelineWindow(args: {
   const reconciledEnds = new Set(Array.from(projected.reconciledUnits, (unit) => unit.seqEnd));
   const retainedTail = projected.tail.filter((item) => {
     const cursor = item.timelineCursor;
-    return (
-      cursor?.epoch !== payload.epoch ||
-      cursor.seq < startSeq ||
-      cursor.seq > endSeq ||
-      reconciledEnds.has(cursor.seq)
-    );
+    if (cursor?.epoch !== payload.epoch) return true;
+    const outsideWindow = cursor.seq < startSeq || cursor.seq > endSeq;
+    return outsideWindow || reconciledEnds.has(cursor.seq);
   });
   const retainedHead = projected.head;
   const reservedItemIds = new Set([...retainedTail, ...retainedHead].map((item) => item.id));
@@ -1010,7 +1010,21 @@ function reconcileOverlappingProjectedReasoning(params: {
       ];
     });
   };
-  return { tail: replaceIn(params.tail), head: replaceIn(params.head), reconciled: true };
+  const tail = replaceIn(params.tail);
+  const head = replaceIn(params.head);
+  // Only resume a snapshot at the actual timeline end. An invisible event
+  // can leave an older thought as the last visible row.
+  if (unit.isOpenTurnEnd && head.length === 0 && params.tail.at(-1) === target) {
+    const thought = tail.at(-1);
+    if (thought?.kind === "thought") {
+      return {
+        tail: tail.slice(0, -1),
+        head: [{ ...thought, status: "loading" }],
+        reconciled: true,
+      };
+    }
+  }
+  return { tail, head, reconciled: true };
 }
 
 function reconcileOverlappingProjectedStreamItems(params: {
@@ -1442,6 +1456,8 @@ export function processTimelineResponse(
   // ------------------------------------------------------------------
   const pageEntries = selectEntriesOwnedByTimelinePage(payload);
   const timelineUnits = pageEntries.map((entry) => ({
+    isOpenTurnEnd:
+      input.openTurnId === (entry.turnId ?? null) && entry.seqEnd === payload.window.maxSeq,
     seq: entry.seqStart,
     seqEnd: entry.seqEnd,
     sourceSeqRanges:

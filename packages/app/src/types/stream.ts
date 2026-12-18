@@ -1280,7 +1280,7 @@ function appendThought(
   return [...state, item];
 }
 
-function finalizeActiveThoughts(state: StreamItem[]): StreamItem[] {
+export function finalizeActiveThoughts(state: StreamItem[]): StreamItem[] {
   let mutated = false;
   const nextState = state.map((entry) => {
     if (entry.kind === "thought" && entry.status !== "ready") {
@@ -2056,25 +2056,14 @@ function getEventItemKind(event: AgentStreamEventPayload): StreamItem["kind"] | 
     return null;
   }
   switch (event.item.type) {
-    case "user_message":
-      return "user_message";
-    case "assistant_message":
-      return "assistant_message";
     case "reasoning":
       return "thought";
-    case "tool_call":
-      return "tool_call";
     case "todo":
       return "todo_list";
     case "error":
-    case "notification":
       return "notification";
-    case "plugin":
-      return "plugin";
-    case "provider_switch":
-      return "provider_switch";
     default:
-      return null;
+      return event.item.type;
   }
 }
 
@@ -2171,9 +2160,12 @@ function shouldFlushHead(input: {
     return false;
   }
 
-  // Non-timeline events don't trigger flush (except completion events handled separately)
+  // A permission decision ends reasoning without writing a timeline row.
   if (incomingKind === null) {
-    return false;
+    return (
+      head.at(-1)?.kind === "thought" &&
+      (event.type === "permission_requested" || event.type === "permission_resolved")
+    );
   }
 
   // If incoming is not streamable, flush current head

@@ -981,12 +981,12 @@ it("keeps the previous turn folded while a sent prompt waits for its turn to ope
 
 it("settles a recovered thought on approval or idle without a new timeline row", () => {
   const present = createStreamPresentation();
-  const tail: StreamItem[] = [
+  const head: StreamItem[] = [
     {
       kind: "thought",
       id: "thought",
       text: "Thinking",
-      status: "ready",
+      status: "loading",
       timestamp: new Date(1),
       turnId: "active",
       timelineCursor: { epoch: "e", anchorSeq: 1, seq: 2 },
@@ -996,19 +996,37 @@ it("settles a recovered thought on approval or idle without a new timeline row",
     ...presentationOptions,
     display: "full" as const,
     transform: undefined,
-    tail,
-    head: [],
+    tail: [],
+    head,
     activeTurnId: "active",
   };
-  expect(present(open).tail).toMatchObject([{ status: "loading" }]);
-  expect(present({ ...open, hasPendingPermission: true }).tail).toMatchObject([
+  expect(present(open).head).toMatchObject([{ status: "loading" }]);
+  expect(present({ ...open, hasPendingPermission: true }).head).toMatchObject([
     { status: "ready" },
   ]);
-  expect(present(open).tail).toMatchObject([{ status: "loading" }]);
-  expect(present({ ...open, isTurnActive: false, activeTurnId: null }).tail).toMatchObject([
+  expect(present(open).head).toMatchObject([{ status: "loading" }]);
+  expect(present({ ...open, isTurnActive: false, activeTurnId: null }).head).toMatchObject([
     { status: "ready" },
   ]);
-  expect(tail).toMatchObject([{ status: "ready" }]);
+  const transform = installedTransform(installProbe("reasoning"));
+  expect(pluginData(present({ ...open, transform }).head)).toEqual([
+    { text: "Thinking", phase: "streaming" },
+  ]);
+  expect(pluginData(present({ ...open, transform, isTurnActive: false }).head)).toEqual([
+    { text: "Thinking", phase: "complete" },
+  ]);
+  expect(head).toMatchObject([{ status: "loading" }]);
+  const settled: StreamItem[] = [
+    {
+      kind: "thought",
+      id: "past",
+      text: "done",
+      timestamp: new Date(1),
+      status: "ready",
+      turnId: "active",
+    },
+  ];
+  expect(present({ ...open, tail: settled, head: [] }).tail).toMatchObject([{ status: "ready" }]);
 });
 
 it("groups reasoning with tools unless Expand thinking is enabled, including setting changes", () => {

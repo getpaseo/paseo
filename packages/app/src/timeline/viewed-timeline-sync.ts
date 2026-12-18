@@ -338,7 +338,12 @@ function applyAuthoritativeTimelineResponse(input: {
   const activeInitDeferred = getInitDeferred(initKey);
   const currentCursor =
     timeline.status === "synced" ? (timeline.range ?? undefined) : input.cachedCursor;
+  const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
   const result = processTimelineResponse({
+    openTurnId:
+      agent?.turn.phase === "open" && !agent.pendingPermissions.length
+        ? agent.turn.turnId
+        : undefined,
     payload,
     currentTail: timeline.status === "cold" ? [] : timeline.items,
     currentHead: session?.agentStreamHead.get(agentId) ?? [],

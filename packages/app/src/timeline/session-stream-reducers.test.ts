@@ -2162,7 +2162,7 @@ describe("processTimelineResponse", () => {
     },
   );
 
-  it("resumes a hydrated thought when catch-up extends the open turn", () => {
+  function recoverThought(turnId: string | undefined, openTurnId: string | null | undefined) {
     const partial = processTimelineResponse({
       ...baseTimelineInput,
       payload: {
@@ -2171,10 +2171,11 @@ describe("processTimelineResponse", () => {
         window: { minSeq: 1, maxSeq: 1, nextSeq: 2 },
         startCursor: { seq: 1 },
         endCursor: { seq: 1 },
-        entries: [{ ...makeTimelineEntry(1, "Think", "reasoning"), turnId: "active" }],
+        entries: [{ ...makeTimelineEntry(1, "Think", "reasoning"), turnId }],
       },
     });
-    const result = processTimelineResponse({
+    return processTimelineResponse({
+      openTurnId,
       ...baseTimelineInput,
       currentTail: partial.tail,
       currentHead: partial.head,
@@ -2184,11 +2185,103 @@ describe("processTimelineResponse", () => {
         window: { minSeq: 1, maxSeq: 2, nextSeq: 3 },
         startCursor: { seq: 2 },
         endCursor: { seq: 2 },
-        entries: [{ ...makeTimelineEntry(1, "Thinking", "reasoning", 2), turnId: "active" }],
+        entries: [{ ...makeTimelineEntry(1, "Thinking", "reasoning", 2), turnId }],
       },
     });
+  }
+
+  it("resumes untagged reasoning only for a confirmed open legacy turn", () => {
+    expect(recoverThought(undefined, null).head).toMatchObject([
+      { kind: "thought", status: "loading" },
+    ]);
+    expect(recoverThought(undefined, undefined).head).toEqual([]);
+  });
+
+  it("keeps recovered reasoning settled after a permission decision", () => {
+    const recovered = recoverThought("active", "active");
+    const result = processAgentStreamEvents({
+      events: [
+        {
+          event: {
+            type: "permission_resolved",
+            provider: "claude",
+            requestId: "permission",
+            resolution: { behavior: "allow" },
+          },
+          timestamp: new Date(1003),
+          epoch: undefined,
+          seq: undefined,
+        },
+      ],
+      currentTail: recovered.tail,
+      currentHead: recovered.head,
+      currentCursor: recovered.cursor ?? undefined,
+    });
+    expect(result.head).toEqual([]);
+    expect(result.tail).toMatchObject([{ kind: "thought", status: "ready" }]);
+  });
+
+  it("does not resume reasoning before a hidden todo on the same page", () => {
+    const previous = recoverThought("active", undefined);
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      openTurnId: "active",
+      currentTail: previous.tail,
+      currentHead: previous.head,
+      currentCursor: previous.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        window: { minSeq: 1, maxSeq: 4, nextSeq: 5 },
+        startCursor: { seq: 3 },
+        endCursor: { seq: 4 },
+        entries: [
+          { ...makeTimelineEntry(1, "Thinking.", "reasoning", 3), turnId: "active" },
+          { ...makeTimelineEntry(4, ""), turnId: "active", item: { type: "todo", items: [] } },
+        ],
+      },
+    });
+    expect(result.head).toEqual([]);
+    expect(result.tail).toMatchObject([{ kind: "thought", text: "Thinking.", status: "ready" }]);
+  });
+
+  it("flushes resumed reasoning before compaction", () => {
+    const recovered = recoverThought("active", undefined);
+    const result = processAgentStreamEvents({
+      events: [
+        makeStreamReducerEvent(
+          {
+            type: "timeline",
+            provider: "claude",
+            turnId: "active",
+            item: { type: "reasoning", text: " more" },
+          },
+          3,
+        ),
+        makeStreamReducerEvent(
+          {
+            type: "timeline",
+            provider: "claude",
+            turnId: "active",
+            item: { type: "compaction", status: "loading", trigger: "auto" },
+          },
+          4,
+        ),
+      ],
+      currentTail: recovered.tail,
+      currentHead: recovered.head,
+      currentCursor: recovered.cursor ?? undefined,
+    });
     expect(result.tail).toMatchObject([
-      { kind: "thought", text: "Thinking", status: "ready", timelineCursor: { seq: 2 } },
+      { kind: "thought", status: "ready", timelineCursor: { seq: 3 } },
+      { kind: "compaction", timelineCursor: { seq: 4 } },
+    ]);
+    expect(result.head).toEqual([]);
+  });
+
+  it("resumes a hydrated thought when catch-up extends the open turn", () => {
+    const result = recoverThought("active", "active");
+    expect(result.head).toMatchObject([
+      { kind: "thought", text: "Thinking", status: "loading", timelineCursor: { seq: 2 } },
     ]);
     const continued = processAgentStreamEvents({
       events: [
