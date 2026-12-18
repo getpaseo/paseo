@@ -284,6 +284,7 @@ export function createSubscriptionObservation(input: {
         waitingOn: agentManager.getAgentWaitingOn(agentId),
         archived: Boolean(stored?.archivedAt),
         lastSettledTurnId: live?.lastSettledTurnId ?? stored?.lastSettledTurnId ?? null,
+        labels: live?.labels ?? stored?.labels ?? {},
       };
     },
 
