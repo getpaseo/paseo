@@ -193,7 +193,7 @@ async function runPaseoExtensionBeforeAgentStart(
   extensionPath: string,
   systemPrompt: string,
 ): Promise<{ forcedSystemPrompt: string | undefined; sections: Record<string, string> }> {
-  const listeners = await loadPaseoExtensionListeners(extensionPath);
+  const { listeners } = await loadPaseoExtensionListeners(extensionPath);
   const sections: Record<string, string> = { cwd: "<cwd>\n/workspace\n</cwd>" };
   const result = await listeners.get("before_agent_start")?.({
     systemPrompt,
@@ -3681,6 +3681,53 @@ describe("PiRpcAgentClient", () => {
     ]);
   });
 
+  test.each([
+    { name: "Final session name", expectedTitle: "Final session name" },
+    { name: "  重构登录模块  ", expectedTitle: "重构登录模块" },
+    { name: undefined, expectedTitle: undefined },
+    { name: "   ", expectedTitle: undefined },
+  ])("imports the native Pi session name: $name", async ({ name, expectedTitle }) => {
+    const root = mkdtempSync(path.join(tmpdir(), "paseo-pi-import-name-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const cwd = path.join(root, "workspace");
+    mkdirSync(cwd);
+    const sessionFile = path.join(root, "session.jsonl");
+    const firstPrompt = "The first prompt is not the session name";
+    const transcript = `${[
+      { type: "session", version: 3, id: "named-session", cwd },
+      ...(name?.trim() ? [{ type: "session_info", name: "Older name" }] : []),
+      { type: "message", message: { role: "user", content: firstPrompt } },
+      { type: "custom", customType: "padding", data: "a".repeat(70 * 1024) },
+      { type: "session_info", name },
+      { type: "session_info", name: "Generated", autoTitle: true },
+      { type: "custom", customType: "padding", data: "b".repeat(270 * 1024) },
+    ]
+      .map((entry) => JSON.stringify(entry))
+      .join("\n")}\n`;
+    writeFileSync(sessionFile, transcript);
+    const pi = new FakePi();
+    pi.queueSessionSetup((session) => {
+      session.state.sessionName = "Generated";
+      session.messages = [{ role: "user", content: firstPrompt }];
+    });
+    const client = new PiRpcAgentClient({ logger: pino({ level: "silent" }), runtime: pi });
+    const imported = await client.importSession(
+      { providerHandleId: sessionFile, cwd },
+      { config: createConfig({ cwd }), storedConfig: createConfig({ cwd }) },
+    );
+    onTestFinished(() => imported.session.close());
+
+    expect(imported.config.title).toBe(expectedTitle);
+    expect(imported.timeline).toEqual([
+      expect.objectContaining({
+        item: expect.objectContaining({ type: "user_message", text: firstPrompt }),
+      }),
+    ]);
+    expect(pi.recordedLaunches).toHaveLength(1);
+    expect(pi.latestSession().sessionNameRequests).toEqual([]);
+    expect(readFileSync(sessionFile, "utf8")).toBe(transcript);
+  });
+
   test("imports JSONL sessions with the recorded model and thinking level", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "paseo-pi-import-config-"));
     const cwd = path.join(root, "workspace");
@@ -4437,9 +4484,6 @@ describe("PiRpcAgentClient", () => {
       paseo: {
         url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
         headers: { Authorization: "Bearer token" },
-        // Pi keeps MCP tools out of the model's tool list by default, so Paseo's tools are only
-        // reachable from codemode scripts, and not at all when Pi runs without codemode.
-        exposure: "direct",
       },
       local: { command: "node", args: ["server.js"], env: { KEY: "`${x}`" } },
     });
@@ -4474,7 +4518,6 @@ describe("PiRpcAgentClient", () => {
     expect(await readRegisteredMcpServers(actualLaunch.extensionPaths[0]!)).toEqual({
       paseo: {
         url: "http://127.0.0.1:7777/_internal/mcp/agents?callerAgentId=agent-2",
-        exposure: "direct",
       },
     });
   });
@@ -4839,7 +4882,6 @@ describe("PiRpcAgentClient", () => {
     expect(await readRegisteredMcpServers(recoveredLaunch.extensionPaths![0]!)).toEqual({
       paseo: {
         url: "http://127.0.0.1:6767/mcp/agents",
-        exposure: "direct",
       },
     });
     expect(healed.capabilities.supportsMcpServers).toBe(true);
@@ -5510,4 +5552,157 @@ test("Pi image rendering preserves turn ownership across an interrupt and follow
   expect(imageEvent).toMatchObject({ turnId: first.turnId });
   native.finishTurn();
   await events.nextTurnCompletion();
+});
+
+describe("Pi native Paseo tools", () => {
+  test("advertises supportsNativePaseoTools and bridges native tools across create, resume, and close", async () => {
+    const pi = new FakePi();
+    const client = createClient(pi);
+    expect(client.capabilities.supportsNativePaseoTools).toBe(true);
+
+    const executed: Array<{ name: string; input: unknown }> = [];
+    const paseoTools = {
+      tools: new Map([
+        [
+          "list_agents",
+          {
+            name: "list_agents",
+            title: "List Agents",
+            description: "List running agents",
+            group: "agents" as const,
+            scope: "agent" as const,
+            permission: "agents:read" as const,
+            handler: async () => ({ content: [{ type: "text", text: "[]" }] }),
+          },
+        ],
+        [
+          "speak",
+          {
+            name: "speak",
+            description: "Speak to user",
+            group: "voice" as const,
+            scope: "agent" as const,
+            permission: "agents:read" as const,
+            handler: async () => ({ content: [{ type: "text", text: "spoken" }] }),
+          },
+        ],
+      ]),
+      getTool(name: string) {
+        return this.tools.get(name);
+      },
+      async executeTool(name: string, input: unknown) {
+        executed.push({ name, input });
+        return {
+          content: [{ type: "text", text: `ran:${name}` }],
+          structuredContent: { ok: true, name },
+        };
+      },
+    };
+
+    const session = await client.createSession(createConfig(), { paseoTools });
+    expect(session.capabilities.supportsNativePaseoTools).toBe(true);
+    const launch = pi.recordedLaunches[0]!;
+    const extensionPath = launch.extensionPaths[0]!;
+
+    // Load the generated paseo-integration.mjs and invoke registered native tools against the live bridge.
+    const registered: Array<{
+      name: string;
+      exposure?: string;
+      execute: (id: string, params: unknown) => Promise<Record<string, unknown>>;
+    }> = [];
+    const extMod = (await import(`${pathToFileURL(extensionPath).href}?t=${Date.now()}`)) as {
+      default: (api: Record<string, unknown>) => void;
+    };
+    extMod.default({
+      registerTool: (tool: (typeof registered)[number]) => registered.push(tool),
+      on: () => undefined,
+      events: { on: () => undefined },
+      registerCommand: () => undefined,
+      getAllTools: () => [],
+      getActiveTools: () => ["read", "bash"],
+      setActiveTools: () => undefined,
+    });
+
+    expect(registered.map((tool) => ({ name: tool.name, exposure: tool.exposure }))).toEqual([
+      { name: "list_agents", exposure: "deferred" },
+      { name: "speak", exposure: "direct" },
+    ]);
+
+    const result = await registered[0]!.execute("call-1", { includeArchived: true });
+    expect(result).toEqual({
+      content: [{ type: "text", text: "ran:list_agents" }],
+      details: { server: "paseo", tool: "list_agents" },
+      structuredContent: { ok: true, name: "list_agents" },
+    });
+    expect(executed).toEqual([{ name: "list_agents", input: { includeArchived: true } }]);
+
+    // Live tool_execution events attach Paseo MCP identity while keeping bare native tool names.
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const native = pi.latestSession();
+    native.emit({
+      type: "tool_execution_start",
+      toolCallId: "tc-paseo-1",
+      toolName: "list_agents",
+      args: {},
+    });
+    native.emit({
+      type: "tool_execution_end",
+      toolCallId: "tc-paseo-1",
+      toolName: "list_agents",
+      result,
+      isError: false,
+    });
+    const toolEvents = events.filter(
+      (event): event is Extract<AgentStreamEvent, { type: "timeline" }> =>
+        event.type === "timeline" && event.item.type === "tool_call",
+    );
+    expect(toolEvents).toHaveLength(2);
+    expect(toolEvents[0]!.item).toMatchObject({
+      type: "tool_call",
+      callId: "tc-paseo-1",
+      name: "list_agents",
+      mcp: { server: "paseo", tool: "list_agents" },
+      status: "running",
+    });
+    expect(toolEvents[1]!.item).toMatchObject({
+      type: "tool_call",
+      callId: "tc-paseo-1",
+      name: "list_agents",
+      mcp: { server: "paseo", tool: "list_agents" },
+      status: "completed",
+    });
+
+    // Closing the session tears down both the temp extension file and the localhost bridge.
+    const persistence = session.describePersistence()!;
+    await session.close();
+    expect(existsSync(extensionPath)).toBe(false);
+    await expect(registered[0]!.execute("call-2", {})).rejects.toThrow();
+
+    // Resuming the session spins up a fresh bridge and extension with the resumed catalog.
+    const resumed = await client.resumeSession(persistence, undefined, { paseoTools });
+    const resumedExtensionPath = pi.recordedLaunches[1]!.extensionPaths[0]!;
+    const resumedRegistered: typeof registered = [];
+    const resumedMod = (await import(
+      `${pathToFileURL(resumedExtensionPath).href}?t=${Date.now()}`
+    )) as { default: (api: Record<string, unknown>) => void };
+    resumedMod.default({
+      registerTool: (tool: (typeof registered)[number]) => resumedRegistered.push(tool),
+      on: () => undefined,
+      events: { on: () => undefined },
+      registerCommand: () => undefined,
+      getAllTools: () => [],
+      getActiveTools: () => ["read", "bash"],
+      setActiveTools: () => undefined,
+    });
+    const resumedResult = await resumedRegistered[0]!.execute("call-3", {});
+    expect(resumedResult).toEqual({
+      content: [{ type: "text", text: "ran:list_agents" }],
+      details: { server: "paseo", tool: "list_agents" },
+      structuredContent: { ok: true, name: "list_agents" },
+    });
+    await resumed.close();
+    expect(existsSync(resumedExtensionPath)).toBe(false);
+    await expect(resumedRegistered[0]!.execute("call-4", {})).rejects.toThrow();
+  });
 });

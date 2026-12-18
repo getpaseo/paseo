@@ -498,6 +498,21 @@ it("recognizes forge references in prose but not in code, links or paths", async
 });
 
 it.each([
+  ["변경한 src/코드.ts:24에서 확인하세요.", ["src/코드.ts:24"]],
+  ["docs/요약.md를 확인하세요.", ["docs/요약.md"]],
+  ["/tmp/한글/요약.md에 있습니다.", ["/tmp/한글/요약.md"]],
+  ["README.md와 src/main.ts:12-15를 참고하세요.", ["README.md", "src/main.ts:12-15"]],
+  ["src/코드.ts:12:3부터 확인", ["src/코드.ts:12:3"]],
+  ["docs/요약.md에디터.txt", ["docs/요약.md에디터.txt"]],
+  ["docs/구현.md에서/결과.md", ["docs/구현.md에서/결과.md"]],
+  ["docs/요약.md에는 내용이 있다", ["docs/요약.md"]],
+  ["src/a.ts에서는 확인", ["src/a.ts"]],
+  ["src/a.ts에서도", ["src/a.ts"]],
+  ["src/a.ts와의 차이", ["src/a.ts"]],
+  ["src/a.ts:12에는", ["src/a.ts:12"]],
+  ["src/a.ts입니다", ["src/a.ts"]],
+  ["src/a.ts이다", ["src/a.ts"]],
+  ["설명서.md를수정", []],
   ["见 src/app/main.ts，还有", ["src/app/main.ts"]],
   ["改了 src/a/b/c，然后", ["src/a/b/c"]],
   ["src/foo.ts、src/bar.ts", ["src/foo.ts", "src/bar.ts"]],
@@ -1050,6 +1065,191 @@ describe("GitHub comment HTML normalization", () => {
     );
   });
 
+  describe("table cell entity line breaks", () => {
+    const ENTITIES = ["&#10;", "&#x0A;", "&#xA;", "&#0010;", "&NewLine;", "&#13;", "&#x0D;"];
+    const PAIRS = [
+      "&#13;&#10;",
+      "&#xD;&#xA;",
+      "&#13;&NewLine;",
+      "&#xD;&#10;",
+      "&#0013;&#010;",
+      "&#0000013;&#0000010;",
+      "&#x00000D;&#x00000A;",
+    ];
+    const sourceFor = (cell: string) => `| A | B |\n| - | - |\n| ${cell} | z |\n| p | q |`;
+    const parse = (src: string) =>
+      parseMarkdown(prepareMarkdownSource(src).render(), {
+        hardSoftBreaks: true,
+        latexMath: false,
+      });
+    const textBreakText = (left: string, right: string): ASTNode[] => [
+      { type: "Text", content: left },
+      { type: "LineBreak" },
+      { type: "Text", content: right },
+    ];
+    async function tableOf(source: string, bodyCount = 2) {
+      const tree = await parse(source);
+      expect(
+        tree.children?.map((node) => node.type),
+        "an entity newline must not split a table row: top-level nodes",
+      ).toEqual(["Table"]);
+      const table = tree.children![0];
+      const head = table.children?.find((node) => node.type === "TableHead")?.children ?? [];
+      const body = table.children?.find((node) => node.type === "TableBody")?.children ?? [];
+      expect(head, "an entity newline must not split a table row: header rows").toHaveLength(1);
+      expect(body, "an entity newline must not split a table row: body rows").toHaveLength(
+        bodyCount,
+      );
+      for (const row of [...head, ...body]) {
+        expect(row.children, "an entity newline must not split a table row: cells").toHaveLength(2);
+      }
+      return { head, body };
+    }
+    for (const entity of ENTITIES) {
+      it(`case 1: ${entity} in a table cell becomes one LineBreak and keeps both body rows`, async () => {
+        const { body } = await tableOf(sourceFor(`x${entity}y`));
+        const cell = body[0].children![0];
+        expect(cell.children).toEqual(textBreakText("x", "y"));
+      });
+    }
+    it("case 2: &#10; in a table header cell becomes one LineBreak and keeps one header row", async () => {
+      const { head } = await tableOf("| H&#10;1 | B |\n| - | - |\n| x | z |\n| p | q |");
+      const cell = head[0].children![0];
+      expect(cell.children).toEqual(textBreakText("H", "1"));
+    });
+    it("case 3: &#10; inside strong text in a table cell keeps both body rows", async () => {
+      const { body } = await tableOf(sourceFor("**a&#10;b**"));
+      const cell = body[0].children![0];
+      expect(cell.children).toEqual([{ type: "Strong", children: textBreakText("a", "b") }]);
+    });
+    it("case 4: <br> and &#10; in two cells of one row keep one body row", async () => {
+      const { body } = await tableOf("| A | B |\n| - | - |\n| a<br>b | c&#10;d |", 1);
+      const cells = body[0].children!;
+      expect(cells[0].children).toEqual(textBreakText("a", "b"));
+      expect(cells[1].children).toEqual(textBreakText("c", "d"));
+    });
+    for (const pair of PAIRS) {
+      it(`case 5: ${pair} in a table cell becomes exactly one LineBreak`, async () => {
+        const { body } = await tableOf(sourceFor(`x${pair}y`));
+        const cell = body[0].children![0];
+        expect(cell.children).toEqual(textBreakText("x", "y"));
+      });
+    }
+    it("case 6: <br> followed by &#10; in one cell makes two LineBreaks", async () => {
+      const { body } = await tableOf(sourceFor("a<br>&#10;b"));
+      const cell = body[0].children![0];
+      expect(cell.children).toEqual([
+        { type: "Text", content: "a" },
+        { type: "LineBreak" },
+        { type: "LineBreak" },
+        { type: "Text", content: "b" },
+      ]);
+    });
+    it("case 6: &#10; followed by <br> in one cell makes two LineBreaks", async () => {
+      const { body } = await tableOf(sourceFor("a&#10;<br>b"));
+      const cell = body[0].children![0];
+      expect(cell.children).toEqual([
+        { type: "Text", content: "a" },
+        { type: "LineBreak" },
+        { type: "LineBreak" },
+        { type: "Text", content: "b" },
+      ]);
+    });
+    it("case 7: &#10; inside a link label in a table cell keeps both body rows", async () => {
+      const { body } = await tableOf(sourceFor("[a&#10;b](https://example.com)"));
+      const cell = body[0].children![0];
+      expect(cell.children).toEqual([
+        {
+          type: "Link",
+          attributes: { url: "https://example.com" },
+          children: textBreakText("a", "b"),
+        },
+      ]);
+    });
+    it("case 8: &#10; surrounded by spaces in a table cell keeps both body rows", async () => {
+      const { body } = await tableOf(sourceFor("a &#10; b"));
+      const cell = body[0].children![0];
+      expect(cell.children).toEqual(textBreakText("a ", " b"));
+    });
+    it("case 9: a paragraph still renders &#10; as one LineBreak", async () => {
+      const source = "a&#10;b";
+      expect(prepareMarkdownSource(source).render()).toBe("a\nb");
+      const tree = await parse(source);
+      expect(tree.children?.[0].children).toEqual(textBreakText("a", "b"));
+    });
+    it("case 10: a table after a paragraph does not change how the paragraph renders &#10;", async () => {
+      const paragraph = await parse("a&#10;b");
+      const tree = await parse("a&#10;b\n\n| A | B |\n| - | - |\n| x&#10;y | z |");
+      expect(tree.children?.[0].children).toEqual(paragraph.children?.[0].children);
+    });
+    it("case 11: other entities in a table cell and &#10; in inline code stay unchanged", async () => {
+      const source = "| A | B |\n| - | - |\n| &amp; &#124; &#35; | `&#10;` |";
+      expect(prepareMarkdownSource(source).render()).toBe(
+        "| A | B |\n| - | - |\n| \\& \\| \\# | `&#10;` |",
+      );
+      const { body } = await tableOf(source, 1);
+      expect(body[0].children![0].children).toEqual([{ type: "Text", content: "& | #" }]);
+      expect(body[0].children![1].children).toEqual([
+        { type: "Code", children: [{ type: "Text", content: "&#10;" }] },
+      ]);
+    });
+    it("case 12: a backslash-escaped &#10; stays literal in a paragraph and in a table cell", async () => {
+      const paragraph = "a\\&#10;b";
+      const table = "| A | B |\n| - | - |\n| x\\&#10;y | z |";
+      expect(prepareMarkdownSource(paragraph).render()).toBe(paragraph);
+      expect(prepareMarkdownSource(table).render()).toBe(table);
+      expect((await parse(paragraph)).children?.[0].children).toEqual([
+        { type: "Text", content: "a&#10;b" },
+      ]);
+      const { body } = await tableOf(table, 1);
+      expect(body[0].children![0].children).toEqual([{ type: "Text", content: "x&#10;y" }]);
+    });
+    it("case 13: &#x2028; in a table cell still makes one LineBreak", async () => {
+      const { body } = await tableOf("| A | B |\n| - | - |\n| a&#x2028;b | c |", 1);
+      const cell = body[0].children![0];
+      expect(cell.children).toEqual(textBreakText("a", "b"));
+    });
+    it("case 15: &#10; followed by &#13; in a table cell makes two LineBreaks", async () => {
+      const { body } = await tableOf(sourceFor("x&#10;&#13;y"));
+      const cell = body[0].children![0];
+      expect(cell.children).toEqual([
+        { type: "Text", content: "x" },
+        { type: "LineBreak" },
+        { type: "LineBreak" },
+        { type: "Text", content: "y" },
+      ]);
+    });
+    const longEntities = [
+      [
+        "a CR entity with eleven digits stays literal and the following &#10; makes one LineBreak",
+        "&#00000000013;",
+        "&#10;",
+      ],
+      [
+        "a hex CR entity with eight digits stays literal and the following &#xA; makes one LineBreak",
+        "&#x0000000D;",
+        "&#xA;",
+      ],
+      [
+        "a CR entity one digit over the limit (eight decimal digits) stays literal and the following &#10; makes one LineBreak",
+        "&#00000013;",
+        "&#10;",
+      ],
+      [
+        "a hex CR entity one digit over the limit (seven hex digits) stays literal and the following &#xA; makes one LineBreak",
+        "&#x000000D;",
+        "&#xA;",
+      ],
+    ];
+    for (const [title, cr, lf] of longEntities) {
+      it(`case 16: ${title}`, async () => {
+        const { body } = await tableOf(sourceFor(`x${cr}${lf}y`));
+        const cell = body[0].children![0];
+        expect(cell.children).toEqual(textBreakText(`x${cr}`, "y"));
+      });
+    }
+  });
+
   it("preserves emphasis and strong delimiters adjacent to <br> inside table cells", async () => {
     const source = [
       "| A | B |",
@@ -1545,22 +1745,62 @@ describe("strikethrough tildes", () => {
     return (node.children ?? []).flatMap(struckText);
   }
 
+  function plainText(node: ASTNode): string {
+    if (node.content !== undefined) return node.content;
+    return (node.children ?? []).map(plainText).join("");
+  }
+
   it.each([
+    "Add sponsors (~€1,100/mo) and `example.app` (~€400/mo), and core recurring revenue...",
+    "(~$500) and (~$400)",
+    "(~/dev/paseo) and (~/Downloads)",
+    "~/dev/paseo and ~/Downloads",
+    "~10ms to ~20ms",
     "Time window: `10:00` ~ `12:00` (UTC+8 `18:00` ~ `20:00`)",
     "Versions 1.2 ~ 1.4 and 2.0 ~ 2.1",
     "A ~ B ~~ C",
-  ])("keeps tildes with whitespace on both sides literal: %s", async (source) => {
+    "~gone~ stays",
+    "Prefix ~~~not struck~~~",
+  ])("keeps single tildes and whitespace-surrounded tildes literal: %s", async (source) => {
     const tree = await parseMarkdown(source, { latexMath: false });
     expect(struckText(tree)).toEqual([]);
+    expect(plainText(tree)).toBe(source.replace(/`/g, ""));
   });
 
   it.each([
+    ["~~deleted~~", ["deleted"]],
     ["~~gone~~ stays", ["gone"]],
-    ["~gone~ stays", ["gone"]],
     ["Keep `10:00` ~ `12:00` but ~~drop this~~.", ["drop this"]],
-    ["(~~a~~) and ~b~.", ["a", "b"]],
-  ])("strikes through tilde pairs that flank text: %s", async (source, expected) => {
+    ["(~~a~~) and ~b~.", ["a"]],
+    ["(~~€1,100/mo~~)", ["€1,100/mo"]],
+  ])("strikes through only double-tilde pairs that flank text: %s", async (source, expected) => {
     const tree = await parseMarkdown(source, { latexMath: false });
     expect(struckText(tree)).toEqual(expected);
+  });
+
+  it("keeps tildes inside inline code and fenced code blocks literal", async () => {
+    const inlineTree = await parseMarkdown("`~foo~` and `~~bar~~`", { latexMath: false });
+    expect(struckText(inlineTree)).toEqual([]);
+    expect(plainText(inlineTree)).toBe("~foo~ and ~~bar~~");
+
+    const backtickFence = await parseMarkdown("```md\n~~not struck~~ and ~approx~\n```", {
+      latexMath: false,
+    });
+    expect(struckText(backtickFence)).toEqual([]);
+
+    const tildeFence = await parseMarkdown("~~~md\n~~not struck~~ and ~approx~\n~~~", {
+      latexMath: false,
+    });
+    expect(struckText(tildeFence)).toEqual([]);
+  });
+
+  it("preserves single-tilde subscript when subscript flag is enabled", async () => {
+    const tree = await parseMarkdown("H~2~O and ~~deleted~~", {
+      latexMath: false,
+      subscript: true,
+    });
+    expect(struckText(tree)).toEqual(["deleted"]);
+    const collect = (node: ASTNode): ASTNode[] => [node, ...(node.children ?? []).flatMap(collect)];
+    expect(collect(tree).some((node) => node.type === "Subscript")).toBe(true);
   });
 });

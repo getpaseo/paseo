@@ -228,6 +228,27 @@ test.describe("CodeMirror workspace file editing", () => {
     }
   });
 
+  test("opens a file followed by a Korean particle in assistant prose", async ({ page }) => {
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "korean-prose-",
+      title: "Korean file link",
+      initialPrompt: "요약 파일을 알려 주세요.",
+      featureValues: { mockAssistantResponse: "결과는 docs/요약.md에 있습니다." },
+    });
+    try {
+      await mkdir(path.join(session.cwd, "docs"), { recursive: true });
+      await writeFile(path.join(session.cwd, "docs/요약.md"), "# 작업 요약\n");
+      await openAgentRoute(page, session);
+      const link = page.getByRole("link", { name: "docs/요약.md", exact: true });
+      await expect(link).toBeVisible();
+      await link.click();
+      await expectFileTabOpen(page, "docs/요약.md");
+      await expectPreviewText(page, "작업 요약");
+    } finally {
+      await session.cleanup();
+    }
+  });
+
   test("opens the non-ASCII file named by an assistant markdown link", async ({ page }) => {
     const session = await seedMockAgentWorkspace({
       repoPrefix: "encoded-markdown-link-",
@@ -1206,19 +1227,26 @@ window.addEventListener('contextmenu', modifiedClick);
     catch (error) { document.getElementById(id).textContent = label + " blocked"; }
   }
   report("parent", "Parent DOM", function () { return parent.document.body; });
-  report("storage", "Storage", function () { return localStorage.length; });
   report("cookie", "Cookies", function () { return document.cookie; });
+  // The page gets an in-memory stand-in: it must not see the app's storage, and its writes must not reach it.
+  var seen = localStorage.getItem("app-storage-probe");
+  localStorage.setItem("preview-storage-probe", "written");
+  document.getElementById("storage").textContent = seen === null ? "Storage isolated" : "Storage shared";
 </script>
 </body></html>`,
       "utf8",
     );
     await workspace.navigateTo();
+    await page.evaluate(() => window.localStorage.setItem("app-storage-probe", "app"));
     await openWorkspaceFile(page, "origin.html");
 
     const preview = htmlPreview(page);
     await expect(preview.document.getByText("Parent DOM blocked", { exact: true })).toBeVisible();
-    await expect(preview.document.getByText("Storage blocked", { exact: true })).toBeVisible();
+    await expect(preview.document.getByText("Storage isolated", { exact: true })).toBeVisible();
     await expect(preview.document.getByText("Cookies blocked", { exact: true })).toBeVisible();
+    expect(
+      await page.evaluate(() => window.localStorage.getItem("preview-storage-probe")),
+    ).toBeNull();
   });
 
   test("persists Vim keybindings and reports Vim mode with cursor position", async ({
