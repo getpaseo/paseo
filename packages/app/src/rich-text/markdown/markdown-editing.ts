@@ -1,5 +1,5 @@
 import type { MarkdownCodec, ParsedMarkdown } from "./codec";
-import { checkMarkdownEligibility } from "./eligibility";
+import { checkMarkdownEligibility, MAX_EDITABLE_MARKDOWN_LENGTH } from "./eligibility";
 import { inLineEndingsOf, toLineFeeds } from "./line-endings";
 import { reconcileMarkdown } from "./reconcile";
 import type { MarkdownEditorProps, MarkdownLineSeparator, MarkdownReadOnlyReason } from "./types";
@@ -21,6 +21,13 @@ export type MarkdownEditingProps = Pick<
 >;
 
 const CHECKING: MarkdownEditingState = { kind: "checking" };
+
+/**
+ * Earlier edits kept for undo, beyond the opened text, which is always kept: as many as undo can
+ * reach, and fewer for a large file.
+ */
+const HELD_EDITS = 100;
+const HELD_TEXT_BUDGET = 4 * MAX_EDITABLE_MARKDOWN_LENGTH;
 
 /** Text the caller holds, in its own line endings, and the blocks it attributes. */
 interface CallerText {
@@ -48,10 +55,12 @@ export class MarkdownEditing {
   /** The view reported the same blocks as `baseline`, so edits can be written. */
   private verified = false;
   /**
-   * The value as the view first showed it. Edits that come back to its blocks, as undo does,
-   * write its text, so the caller holds its bytes again.
+   * Each text the caller held since the view showed its value, oldest first: the value as the view
+   * first showed it, then each edit. An edit that comes back to one's blocks, as undo does, writes
+   * its text again, so the caller holds its bytes again. The canonical blocks alone would lose the
+   * spelling and the separators the reconcile could not see.
    */
-  private opened: CallerText | null = null;
+  private held: CallerText[] = [];
   private revision = 0;
   /** What the caller was last told through `onReadOnlyChange`; undefined before the first call. */
   private reportedReason: MarkdownReadOnlyReason | null | undefined = undefined;
@@ -83,7 +92,7 @@ export class MarkdownEditing {
       return;
     }
     this.verified = true;
-    if (this.text !== null) this.opened = { baseline: this.baseline, text: this.text };
+    if (this.text !== null) this.held = [{ baseline: this.baseline, text: this.text }];
     this.report(null);
   };
 
@@ -100,13 +109,23 @@ export class MarkdownEditing {
 
   /** The caller's text for the view's blocks, in the caller's line endings. */
   private write({ blocks, baseline, previous, lineSeparator }: EditWrite): CallerText {
-    const opened = this.opened;
-    if (opened && sameBlocks(canonicalsOf(opened.baseline), blocks)) return opened;
+    const held = this.held.findLast((text) => holdsBlocks(text.baseline, blocks));
+    if (held) return held;
     const write = reconcileMarkdown({ codec: this.codec, baseline, blocks });
-    return {
+    const text = {
       baseline: write.baseline,
       text: inLineEndingsOf({ previous, text: write.text, lineSeparator }),
     };
+    this.hold(text);
+    return text;
+  }
+
+  /** Keeps `text` for undo, letting go of the oldest edits beyond the limits. */
+  private hold(text: CallerText): void {
+    this.held.push(text);
+    while (this.held.length > 1 && exceedsHoldLimits(this.held.slice(1))) {
+      this.held.splice(1, 1);
+    }
   }
 
   private show(value: string): void {
@@ -117,7 +136,7 @@ export class MarkdownEditing {
     }
     this.baseline = eligibility.parsed;
     this.verified = false;
-    this.opened = null;
+    this.held = [];
     this.revision += 1;
     this.setState({ kind: "editable", source: toLineFeeds(value), revision: this.revision });
   }
@@ -125,7 +144,7 @@ export class MarkdownEditing {
   private becomeReadOnly(reason: MarkdownReadOnlyReason): void {
     this.baseline = null;
     this.verified = false;
-    this.opened = null;
+    this.held = [];
     this.setState({ kind: "read-only", reason });
     this.report(reason);
   }
@@ -144,6 +163,18 @@ export class MarkdownEditing {
 
 function canonicalsOf(parsed: ParsedMarkdown): string[] {
   return parsed.blocks.map((block) => block.canonical);
+}
+
+function exceedsHoldLimits(edits: readonly CallerText[]): boolean {
+  if (edits.length > HELD_EDITS) return true;
+  return edits.reduce((size, edit) => size + edit.text.length, 0) > HELD_TEXT_BUDGET;
+}
+
+function holdsBlocks(parsed: ParsedMarkdown, blocks: readonly string[]): boolean {
+  return (
+    parsed.blocks.length === blocks.length &&
+    parsed.blocks.every((block, index) => block.canonical === blocks[index])
+  );
 }
 
 function sameBlocks(a: readonly string[], b: readonly string[]): boolean {

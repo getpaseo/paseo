@@ -106,6 +106,27 @@ describe("MarkdownEditing", () => {
     expect(caller.changes).toEqual(["", "_word_\n"]);
   });
 
+  it("writes an edit's bytes again when undo comes back to it after a save", () => {
+    const caller = openEditor();
+    caller.render("A\n");
+    caller.editing.load(["A"]);
+    caller.editing.edit(["AB"]);
+    caller.render("AB\n");
+    caller.editing.edit([]);
+    caller.editing.edit(["AB"]);
+    expect(caller.changes).toEqual(["AB\n", "", "AB\n"]);
+  });
+
+  it("writes a block's spelling again when undo restores it after other edits", () => {
+    const caller = openEditor();
+    caller.render("_word_\n\nA\n");
+    caller.editing.load(["*word*", "A"]);
+    caller.editing.edit(["*word*", "AB"]);
+    caller.editing.edit(["AB"]);
+    caller.editing.edit(["*word*", "AB"]);
+    expect(caller.changes).toEqual(["_word_\n\nAB\n", "AB\n", "_word_\n\nAB\n"]);
+  });
+
   it("does not show its own edit again when the caller echoes it", () => {
     const caller = openEditor();
     caller.render("A\n");
