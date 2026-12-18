@@ -1,7 +1,7 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { tmpdir } from "node:os";
+import { createTempDir, removeTempDir } from "../../../../test-utils/temp-dir.js";
 import { join } from "node:path";
 import { setImmediate as waitForImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, test } from "vitest";
@@ -48,8 +48,8 @@ afterEach(async () => {
 });
 
 async function writeSessionFile(): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), "paseo-omp-mount-notice-"));
-  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  const directory = await createTempDir("paseo-omp-mount-notice-");
+  cleanups.push(() => removeTempDir(directory));
   const sessionFile = join(directory, "session.jsonl");
   const entries = [
     { type: "session", id: "root", parentId: null },
@@ -106,8 +106,7 @@ class MountNoticeHarness {
     await waitForImmediate();
   }
 
-  /** The current session seeds a fresh projection from provider history. */
-  async seedFromHistory(): Promise<void> {
+  async readHistory(): Promise<void> {
     if (!this.session) throw new Error("No OMP session");
     await drain(this.session.streamHistory());
   }
@@ -255,21 +254,21 @@ describe("OMP xd:// mount notices", () => {
     ]);
   });
 
-  test("a projection seeded from history drops mounts earlier sessions showed", async () => {
+  test("reading history keeps mounts earlier sessions showed", async () => {
     const omp = await harness();
     await omp.announce(BROWSER_AND_LINEAR);
 
     await omp.relaunch();
-    await omp.seedFromHistory();
+    await omp.readHistory();
     await omp.announce(BROWSER_AND_LINEAR);
 
-    expect(omp.notifications()).toEqual([BROWSER_AND_LINEAR, BROWSER_AND_LINEAR]);
+    expect(omp.notifications()).toEqual([BROWSER_AND_LINEAR]);
   });
 
-  test("a projection seeded from history keeps mounts its own session already showed", async () => {
+  test("reading history keeps mounts the current session already showed", async () => {
     const omp = await harness();
     await omp.announce(BROWSER_AND_LINEAR);
-    await omp.seedFromHistory();
+    await omp.readHistory();
 
     await omp.relaunch();
     await omp.announce(BROWSER_AND_LINEAR);
@@ -277,7 +276,7 @@ describe("OMP xd:// mount notices", () => {
     expect(omp.notifications()).toEqual([BROWSER_AND_LINEAR]);
   });
 
-  test("reading the agent's archived history drops the mounts it no longer shows", async () => {
+  test("reading archived history preserves announced mounts", async () => {
     const omp = await harness();
     await omp.announce(BROWSER_AND_LINEAR);
 
@@ -285,7 +284,7 @@ describe("OMP xd:// mount notices", () => {
     await omp.relaunch();
     await omp.announce(BROWSER_AND_LINEAR);
 
-    expect(omp.notifications()).toEqual([BROWSER_AND_LINEAR, BROWSER_AND_LINEAR]);
+    expect(omp.notifications()).toEqual([BROWSER_AND_LINEAR]);
   });
 
   test("reading another agent's history of the same session file keeps this agent's mounts", async () => {
@@ -370,7 +369,6 @@ class DaemonTimelineHarness {
   /** What the agent loader does when a chat opens an agent the daemon has not loaded. */
   async load(handle: AgentPersistenceHandle): Promise<void> {
     await this.manager.resumeAgentFromPersistence(handle, undefined, this.agentId);
-    await this.manager.hydrateTimelineFromProvider(this.agentId);
   }
 
   async announce(event: OmpRuntimeEvent | string): Promise<void> {
@@ -386,8 +384,8 @@ class DaemonTimelineHarness {
     return this.manager.fetchTimeline(this.agentId, { direction: "tail", limit: 0 });
   }
 
-  fetchedNotifications(): string[] {
-    return notifications(this.fetchAll().rows.map((row) => row.item));
+  async fetchedNotifications(): Promise<string[]> {
+    return notifications((await this.fetchAll()).rows.map((row) => row.item));
   }
 }
 
@@ -399,8 +397,8 @@ describe("OMP mount notices in the daemon timeline", () => {
     await daemon.prompt("first prompt");
     const handle = daemon.manager.getAgent(AGENT_ID)?.persistence;
     if (!handle) throw new Error("OMP agent has no persistence handle");
-    const epoch = daemon.fetchAll().epoch;
-    const historyRows = daemon.fetchAll().rows.length - 2;
+    const epoch = (await daemon.fetchAll()).epoch;
+    const historyRows = (await daemon.fetchAll()).rows.length - 2;
 
     await daemon.manager.closeAgent(AGENT_ID);
     await daemon.load(handle);
@@ -409,7 +407,7 @@ describe("OMP mount notices in the daemon timeline", () => {
     await daemon.prompt("second prompt");
     await daemon.manager.flush();
 
-    const fetched = daemon.fetchAll();
+    const fetched = await daemon.fetchAll();
     expect(daemon.omp.recordedLaunches.at(-1)?.session).toBe(handle.nativeHandle);
     expect(fetched.epoch).toBe(epoch);
     expect(fetched.rows.slice(historyRows).map((row) => row.item)).toEqual([
@@ -430,7 +428,7 @@ describe("OMP mount notices in the daemon timeline", () => {
     expect(fetched.hasOlder).toBe(false);
     expect(fetched.hasNewer).toBe(false);
 
-    const afterFirstPrompt = daemon.manager.fetchTimeline(AGENT_ID, {
+    const afterFirstPrompt = await daemon.manager.fetchTimeline(AGENT_ID, {
       direction: "after",
       cursor: { epoch, seq: historyRows + 2 },
       limit: 0,
@@ -441,55 +439,64 @@ describe("OMP mount notices in the daemon timeline", () => {
     );
   });
 
-  test("a mount notice that lands before history seeding still suppresses the next relaunch", async () => {
+  test("a mount notice before history reconciliation suppresses the next relaunch", async () => {
     const daemon = new DaemonTimelineHarness(AGENT_ID);
     const handle = persistenceHandle(await writeSessionFile());
     await daemon.manager.resumeAgentFromPersistence(handle, undefined, AGENT_ID);
     await daemon.announce(BROWSER_AND_LINEAR);
-    await daemon.manager.hydrateTimelineFromProvider(AGENT_ID);
+    await daemon.manager.reconcileProviderHistory(AGENT_ID);
 
     await daemon.manager.closeAgent(AGENT_ID);
     await daemon.load(handle);
     await daemon.announce(BROWSER_AND_LINEAR);
 
-    expect(daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
+    expect(await daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
   });
 
-  test("a conversation rewind starts a projection that shows the mount set once", async () => {
+  test("a notice discarded during rewind does not hide the next announcement", async () => {
     const daemon = new DaemonTimelineHarness(AGENT_ID);
     const handle = persistenceHandle(await writeSessionFile());
     await daemon.load(handle);
     await daemon.announce(BROWSER_AND_LINEAR);
-    const userMessage = daemon
-      .fetchAll()
-      .rows.map((row) => row.item)
+    const userMessage = (await daemon.fetchAll()).rows
+      .map((row) => row.item)
       .find((item) => item.type === "user_message");
     if (userMessage?.type !== "user_message" || !userMessage.messageId) {
       throw new Error("History has no user message to rewind to");
     }
 
-    await daemon.manager.rewind(AGENT_ID, userMessage.messageId, "conversation");
-    expect(daemon.fetchedNotifications()).toEqual([]);
+    const runtime = daemon.omp.latestSession();
+    const start = runtime.getStateRequestCount;
+    const releaseBranch = runtime.holdStateRequests();
+    const rewind = daemon.manager.rewind(AGENT_ID, userMessage.messageId, "conversation");
+    await runtime.waitForStateRequests(start + 1);
+    releaseBranch();
+    const releaseRefresh = runtime.holdStateRequests();
+    await runtime.waitForStateRequests(start + 2);
+    await daemon.announce(BROWSER_AND_LINEAR);
+    releaseRefresh();
+    await rewind;
+    expect(await daemon.fetchedNotifications()).toEqual([]);
     await daemon.manager.closeAgent(AGENT_ID);
     await daemon.load(handle);
     await daemon.announce(BROWSER_AND_LINEAR);
 
-    expect(daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
+    expect(await daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
   });
 
-  test("reloading from disk starts a projection that shows the mount set once", async () => {
+  test("reloading from disk retains the original mount notice", async () => {
     const daemon = new DaemonTimelineHarness(AGENT_ID);
     await daemon.load(persistenceHandle(await writeSessionFile()));
     await daemon.announce(BROWSER_AND_LINEAR);
-    const epoch = daemon.fetchAll().epoch;
+    const epoch = (await daemon.fetchAll()).epoch;
 
     await daemon.manager.reloadAgentSession(AGENT_ID, undefined, { rehydrateFromDisk: true });
-    await daemon.manager.hydrateTimelineFromProvider(AGENT_ID);
+    await daemon.manager.reconcileProviderHistory(AGENT_ID);
     await daemon.announce(BROWSER_AND_LINEAR);
     await daemon.manager.reloadAgentSession(AGENT_ID);
     await daemon.announce(BROWSER_AND_LINEAR);
 
-    expect(daemon.fetchAll().epoch).not.toBe(epoch);
-    expect(daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
+    expect((await daemon.fetchAll()).epoch).toBe(epoch);
+    expect(await daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
   });
 });

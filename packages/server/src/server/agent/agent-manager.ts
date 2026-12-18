@@ -9538,6 +9538,7 @@ export class AgentManager {
     }
     const launchContext: AgentLaunchContext = {
       agentId,
+      isRewinding: () => this.runs.getPendingRun(agentId)?.holdsRewind === true,
       wrap,
       ...pluginPromptContext(appendSystemPrompt),
       mcpServers,

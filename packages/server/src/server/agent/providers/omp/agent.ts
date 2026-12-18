@@ -269,6 +269,7 @@ interface OmpAgentSessionOptions {
   mountNotices: OmpMountNoticeLedgers;
   /** The Paseo agent whose projection this session feeds; absent for direct client use. */
   agentId?: string;
+  isRewinding?: () => boolean;
   /**
    * When false (resumed sessions), replayed session events are dropped until
    * the first prompt or agent_start so history is not re-emitted as live
@@ -672,8 +673,6 @@ class OmpHistorySession implements AgentSession {
     provider: AgentProvider,
     private readonly bridgedTools: ReadonlyMap<string, McpToolIdentity>,
     private readonly blobDirectory: string,
-    private readonly mountNotices: OmpMountNoticeLedgers,
-    private readonly agentId: string | undefined,
   ) {
     this.provider = provider;
   }
@@ -695,8 +694,6 @@ class OmpHistorySession implements AgentSession {
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
-    // This history seeds a fresh projection that holds no live mount notices.
-    if (this.agentId) this.mountNotices.seedFromHistory(this.agentId, this);
     yield* streamOmpHistoryWithTodos({
       sessionFile: this.sessionFile,
       provider: this.provider,
@@ -784,8 +781,7 @@ export class OmpAgentSession implements AgentSession {
   private readonly mountNotices: OmpMountNoticeLedgers;
   private readonly agentId: string | undefined;
   private readonly sessionMountNotices = new OmpMountNoticeLedger();
-  // The client-wide ledger outlives this session; retain identity without its runtime resources.
-  private readonly mountNoticeDeliverer = {};
+  private readonly isRewinding?: () => boolean;
   private state: OmpSessionState;
   private currentModeId: string | null;
   private runtimeDead = false;
@@ -854,6 +850,7 @@ export class OmpAgentSession implements AgentSession {
     this.live = options.live ?? true;
     this.mountNotices = options.mountNotices;
     this.agentId = options.agentId;
+    this.isRewinding = options.isRewinding;
     this.providerIdleScheduler = options.providerIdleScheduler ?? createOmpProviderIdleScheduler();
     this.providerIdleDeadlineMs = options.providerIdleDeadlineMs ?? OMP_PROVIDER_IDLE_DEADLINE_MS;
     this.noTurnScheduler = options.noTurnScheduler ?? createOmpNoTurnScheduler();
@@ -1159,10 +1156,6 @@ export class OmpAgentSession implements AgentSession {
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
-    // This history seeds a fresh projection: it keeps the mount notices this session already
-    // delivered into it, and none from earlier sessions.
-    if (this.agentId) this.mountNotices.seedFromHistory(this.agentId, this.mountNoticeDeliverer);
-    else this.sessionMountNotices.retainDeliveredBy(this.mountNoticeDeliverer);
     const replay = yield* streamOmpHistoryWithTodos({
       sessionFile: this.state.sessionFile,
       runtimeSession: this.runtimeSession,
@@ -1199,10 +1192,10 @@ export class OmpAgentSession implements AgentSession {
    */
   private isRedundantMountNotice(event: OmpRuntimeEvent): boolean {
     const notice = parseOmpMountNotice(event);
-    if (!notice || this.subscribers.size === 0) return false;
+    if (!notice || this.subscribers.size === 0 || this.isRewinding?.()) return false;
     const ledger = this.mountNoticeLedger();
     if (!ledger.announces(notice)) return true;
-    ledger.recordDelivered(notice, this.mountNoticeDeliverer);
+    ledger.recordDelivered(notice);
     return false;
   }
 
@@ -1464,7 +1457,7 @@ export class OmpAgentSession implements AgentSession {
     await this.refreshState().catch((error: unknown) => {
       this.logger.warn({ err: error }, "OMP rewound the conversation but failed to refresh state");
     });
-    // A conversation rewind replaces the whole projection, rows this session delivered included.
+    // Rewind can retire the rows that announced these devices.
     if (this.agentId) this.mountNotices.forget(this.agentId);
     else this.sessionMountNotices.clear();
     return { kind: "at_target" };
@@ -2963,6 +2956,7 @@ export class OmpAgentClient implements AgentClient {
         providerIdleDeadlineMs: this.providerIdleDeadlineMs,
         mountNotices: this.mountNotices,
         agentId: launchContext?.agentId,
+        isRewinding: launchContext?.isRewinding,
       });
     } catch (error) {
       await hostTools?.close();
@@ -2997,8 +2991,6 @@ export class OmpAgentClient implements AgentClient {
           cwd: resumeConfig.config.cwd,
           commandProfile: readOmpCommandProfile(this.runtimeSettings?.command),
         }),
-        this.mountNotices,
-        launchContext?.agentId,
       );
     }
 
@@ -3044,6 +3036,7 @@ export class OmpAgentClient implements AgentClient {
         providerIdleDeadlineMs: this.providerIdleDeadlineMs,
         mountNotices: this.mountNotices,
         agentId: launchContext?.agentId,
+        isRewinding: launchContext?.isRewinding,
         live: false,
       });
     } catch (error) {

@@ -777,6 +777,8 @@ export interface AgentSessionConfig {
 }
 
 export interface AgentLaunchContext {
+  /** True while the manager stages and discards ordinary events during rewind. */
+  isRewinding?: () => boolean;
   /** Launch-only instructions contributed by plugins. */
   appendSystemPrompt?: string[];
   /** Launch-only plugin MCP servers and their owners; never persisted. */

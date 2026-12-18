@@ -54,57 +54,27 @@ export function parseOmpMountNotice(event: unknown): OmpMountNotice | null {
 
 type OmpMountState = "mounted" | "unmounted";
 
-/** The session that delivered a timeline row. A ledger keeps only rows its projection holds. */
-export type OmpMountNoticeDeliverer = object;
-
-interface OmpAnnouncedMount {
-  state: OmpMountState;
-  deliverer: OmpMountNoticeDeliverer;
-}
-
-/** The last xd:// state one agent's projected timeline shows for each device. */
+/** Last announced state per device, independent of the runtime that delivered it. */
 export class OmpMountNoticeLedger {
-  private readonly announced = new Map<string, OmpAnnouncedMount>();
+  private readonly announced = new Map<string, OmpMountState>();
 
-  /** Reports whether the notice changes any device state the projection shows. */
   announces(notice: OmpMountNotice): boolean {
     return (
-      notice.mounted.some((name) => this.announced.get(name)?.state !== "mounted") ||
-      notice.unmounted.some((name) => this.announced.get(name)?.state !== "unmounted")
+      notice.mounted.some((name) => this.announced.get(name) !== "mounted") ||
+      notice.unmounted.some((name) => this.announced.get(name) !== "unmounted")
     );
   }
 
-  /** Records a row the deliverer added to the projection; it shows every device it names. */
-  recordDelivered(notice: OmpMountNotice, deliverer: OmpMountNoticeDeliverer): void {
-    for (const name of notice.mounted) this.announced.set(name, { state: "mounted", deliverer });
-    for (const name of notice.unmounted) {
-      this.announced.set(name, { state: "unmounted", deliverer });
-    }
-  }
-
-  /**
-   * Keeps only rows the deliverer added. A session streams provider history only to seed a fresh
-   * projection, which holds that history plus the rows this session already delivered into it.
-   */
-  retainDeliveredBy(deliverer: OmpMountNoticeDeliverer): void {
-    for (const [name, mount] of this.announced) {
-      if (mount.deliverer !== deliverer) this.announced.delete(name);
-    }
+  recordDelivered(notice: OmpMountNotice): void {
+    for (const name of notice.mounted) this.announced.set(name, "mounted");
+    for (const name of notice.unmounted) this.announced.set(name, "unmounted");
   }
 
   clear(): void {
     this.announced.clear();
   }
-
-  get size(): number {
-    return this.announced.size;
-  }
 }
 
-/**
- * Mount ledgers keyed by Paseo agent id. The agent's retained projection outlives one OMP
- * process and one Paseo session, so its ledger must too.
- */
 export class OmpMountNoticeLedgers {
   private readonly byAgentId = new Map<string, OmpMountNoticeLedger>();
 
@@ -117,16 +87,7 @@ export class OmpMountNoticeLedgers {
     return ledger;
   }
 
-  /** The agent's whole projection is about to be replaced from provider history. */
   forget(agentId: string): void {
     this.byAgentId.delete(agentId);
-  }
-
-  /** The agent's projection is being seeded from provider history by this deliverer. */
-  seedFromHistory(agentId: string, deliverer: OmpMountNoticeDeliverer): void {
-    const ledger = this.byAgentId.get(agentId);
-    if (!ledger) return;
-    ledger.retainDeliveredBy(deliverer);
-    if (ledger.size === 0) this.byAgentId.delete(agentId);
   }
 }
