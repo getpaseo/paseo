@@ -106,6 +106,7 @@ import {
   realClaudeRewindSdk,
   revertClaudeConversation,
   revertClaudeFiles,
+  type ClaudeFork,
   type ClaudeRewindSdk,
 } from "./rewind.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
@@ -3810,10 +3811,11 @@ class ClaudeAgentSession implements AgentSession {
         transcriptPath: currentSessionId ? await this.resolveHistoryPath(currentSessionId) : null,
         messageId: target.messageId,
         resolveMessageId: (messageId) => this.resolveClaudeMessageId(messageId),
-        setSessionId: async (sessionId) => {
+        adoptFork: async (fork) => {
+          const { sessionId } = fork;
           await restoreWorkspace();
           try {
-            await this.rebindConversationSession(sessionId, signal);
+            await this.rebindConversationSession(fork, signal);
             if (this.claudeSessionId !== sessionId)
               throw new Error("Claude did not switch to the rewound session");
           } catch (error) {
@@ -4013,7 +4015,8 @@ class ClaudeAgentSession implements AgentSession {
     return candidates;
   }
 
-  private rebindConversationSession(sessionId: string, signal: AbortSignal): Promise<void> {
+  private rebindConversationSession(fork: ClaudeFork, signal: AbortSignal): Promise<void> {
+    const { sessionId } = fork;
     const previousReady = this.ensureHistoryReady();
     const rebind = (async () => {
       await previousReady;
@@ -4021,6 +4024,8 @@ class ClaudeAgentSession implements AgentSession {
       await this.retireQuery();
       signal.throwIfAborted();
       if (this.closed) return;
+      // Publication commits the switch. An import can now refer to this transcript.
+      await fork.publish();
       const oldSessionId = this.claudeSessionId;
       this.claudeSessionId = sessionId;
       this.pendingFreshSessionId = null;

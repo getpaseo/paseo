@@ -98,6 +98,7 @@ test("traced daemon closure ships the Claude rewind worker and forks a transcrip
       upToMessageId: user,
       transcriptPath,
     });
+    await fork.publish();
     const forked = await readFile(path.join(outRoot, `${fork.sessionId}.jsonl`), "utf8");
     assert.equal(JSON.parse(forked.split("\n")[0]).forkedFrom.messageUuid, user);
   } finally {

@@ -10,9 +10,10 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import type { ClaudeForkReply, ClaudeForkRequest } from "./rewind-worker.js";
 
-interface ClaudeFork {
+export interface ClaudeFork {
+  publish: () => Promise<void>;
   sessionId: string;
-  discard?: () => Promise<void>;
+  discard: () => Promise<void>;
 }
 
 export interface ClaudeRewindSdk {
@@ -44,7 +45,10 @@ export function createClaudeRewindSdk(writeFork: typeof runForkWorker): ClaudeRe
       try {
         const queued = forks(() => {
           signal.throwIfAborted();
-          return Promise.race([stageFork({ ...options, sessionId }, signal, writeFork), canceled]);
+          return Promise.race([
+            stageFork({ request: { ...options, sessionId }, signal, writeFork }),
+            canceled,
+          ]);
         });
         // A stopped caller must also settle while another fork holds the slot.
         return await Promise.race([queued, canceled]);
@@ -57,23 +61,26 @@ export function createClaudeRewindSdk(writeFork: typeof runForkWorker): ClaudeRe
 
 export const realClaudeRewindSdk = createClaudeRewindSdk(runForkWorker);
 
-async function stageFork(
-  request: ClaudeForkRequest,
-  signal: AbortSignal,
-  writeFork: typeof runForkWorker,
-): Promise<ClaudeFork> {
+async function stageFork({
+  request,
+  signal,
+  writeFork,
+}: {
+  request: ClaudeForkRequest;
+  signal: AbortSignal;
+  writeFork: typeof runForkWorker;
+}): Promise<ClaudeFork> {
   const folder = path.dirname(request.transcriptPath);
   const stagingPath = path.join(folder, randomUUID() + ".tmp");
   try {
     const fork = await writeFork({ ...request, stagingPath }, signal);
     signal.throwIfAborted();
     const destination = path.join(folder, fork.sessionId + ".jsonl");
-    await rename(stagingPath, destination);
-    if (signal.aborted) {
-      await rm(destination, { force: true });
-      signal.throwIfAborted();
-    }
-    return { sessionId: fork.sessionId, discard: () => rm(destination, { force: true }) };
+    return {
+      sessionId: fork.sessionId,
+      publish: () => rename(stagingPath, destination),
+      discard: () => rm(stagingPath, { force: true }),
+    };
   } catch (error) {
     await rm(stagingPath, { force: true });
     throw error;
@@ -166,7 +173,7 @@ export async function revertClaudeConversation(input: {
   transcriptPath: string | null;
   messageId: string;
   resolveMessageId?: (messageId: string) => string | Promise<string>;
-  setSessionId: (sessionId: string) => void | Promise<void>;
+  adoptFork: (fork: ClaudeFork) => void | Promise<void>;
 }): Promise<void> {
   if (!input.sessionId || !input.transcriptPath) {
     throw new Error("Claude session is not ready for rewind");
@@ -179,11 +186,24 @@ export async function revertClaudeConversation(input: {
   });
   try {
     input.signal?.throwIfAborted();
-    await input.setSessionId(fork.sessionId);
+    await input.adoptFork(fork);
   } catch (error) {
-    await fork.discard?.();
+    try {
+      await fork.discard();
+    } catch (cleanupError) {
+      throw rewindCleanupFailure(error, cleanupError);
+    }
     throw error;
   }
+}
+
+function rewindCleanupFailure(error: unknown, cleanupError: unknown) {
+  const reason = error instanceof Error ? error.message : String(error);
+  return new AggregateError(
+    [error, cleanupError],
+    reason + " The unused Claude fork could not be removed.",
+    { cause: error },
+  );
 }
 
 export async function revertClaudeFiles(input: {

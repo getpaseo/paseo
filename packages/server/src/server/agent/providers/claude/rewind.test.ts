@@ -34,7 +34,9 @@ describe("Claude rewind", () => {
       sessionId,
       transcriptPath: "/claude/projects/repo/original-session.jsonl",
       messageId: "user-message-1",
-      setSessionId: (nextSessionId) => {
+      adoptFork: async (fork) => {
+        await fork.publish();
+        const nextSessionId = fork.sessionId;
         sessionId = nextSessionId;
       },
     });
@@ -53,7 +55,9 @@ describe("Claude rewind", () => {
       transcriptPath: "/claude/projects/repo/original-session.jsonl",
       messageId: "timeline-message-1",
       resolveMessageId: () => "claude-jsonl-message-1",
-      setSessionId: (nextSessionId) => {
+      adoptFork: async (fork) => {
+        await fork.publish();
+        const nextSessionId = fork.sessionId;
         sessionId = nextSessionId;
       },
     });
@@ -160,7 +164,9 @@ describe("Claude rewind against the Claude SDK", () => {
       sessionId,
       transcriptPath,
       messageId: firstReply,
-      setSessionId: (nextSessionId) => {
+      adoptFork: async (fork) => {
+        await fork.publish();
+        const nextSessionId = fork.sessionId;
         currentSessionId = nextSessionId;
       },
     });
@@ -186,7 +192,7 @@ describe("Claude rewind against the Claude SDK", () => {
         sessionId,
         transcriptPath,
         messageId,
-        setSessionId: () => {
+        adoptFork: () => {
           throw new Error("Missing checkpoint");
         },
       }),
@@ -219,7 +225,9 @@ describe("Claude rewind against the Claude SDK", () => {
       sessionId,
       transcriptPath,
       messageId: firstReply,
-      setSessionId: (nextSessionId) => {
+      adoptFork: async (fork) => {
+        await fork.publish();
+        const nextSessionId = fork.sessionId;
         currentSessionId = nextSessionId;
       },
     });
@@ -271,7 +279,9 @@ describe("Claude rewind against the Claude SDK", () => {
       sessionId,
       transcriptPath,
       messageId: parent!,
-      setSessionId: (nextSessionId) => {
+      adoptFork: async (fork) => {
+        await fork.publish();
+        const nextSessionId = fork.sessionId;
         currentSessionId = nextSessionId;
       },
     });
@@ -304,6 +314,7 @@ describe("Claude rewind against the Claude SDK", () => {
       transcriptPath,
     });
 
+    await fork.publish();
     const forkPath = path.join(projectDir, `${fork.sessionId}.jsonl`);
     expect(readdirSync(projectDir).sort()).toEqual(
       [`${sessionId}.jsonl`, `${fork.sessionId}.jsonl`].sort(),
@@ -379,6 +390,35 @@ describe("Claude rewind against the Claude SDK", () => {
     ).rejects.toMatchObject({ name: "Error", code: "EISDIR" });
   });
 
+  test("a cleanup failure preserves the original rewind warning", async () => {
+    const warning = new Error("Workspace files were restored");
+    const cleanup = new Error("Cannot remove fork");
+    await expect(
+      revertClaudeConversation({
+        sdk: {
+          async forkSession() {
+            return {
+              sessionId: "unused",
+              async publish() {},
+              async discard() {
+                throw cleanup;
+              },
+            };
+          },
+        },
+        sessionId: "original",
+        transcriptPath: "original.jsonl",
+        messageId: "turn",
+        adoptFork() {
+          throw warning;
+        },
+      }),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining(warning.message),
+      errors: [warning, cleanup],
+    });
+  });
+
   test("a canceled fork never switches sessions even when the SDK returns late", async () => {
     const stop = new AbortController();
     const switched: string[] = [];
@@ -387,15 +427,15 @@ describe("Claude rewind against the Claude SDK", () => {
         sdk: {
           async forkSession() {
             stop.abort();
-            return { sessionId: "late" };
+            return { sessionId: "late", async publish() {}, async discard() {} };
           },
         },
         signal: stop.signal,
         sessionId: "original",
         transcriptPath: "session.jsonl",
         messageId: "turn",
-        setSessionId: (id) => {
-          switched.push(id);
+        adoptFork: (fork) => {
+          switched.push(fork.sessionId);
         },
       }),
     ).rejects.toMatchObject({ name: "AbortError" });
@@ -506,6 +546,7 @@ describe("Claude rewind against the Claude SDK", () => {
         "claude fork main-thread work",
         run,
       );
+      await fork.publish();
       expect(blockingMs).toBeLessThan(50);
       const forkLines = readFileSync(path.join(projectDir, `${fork.sessionId}.jsonl`), "utf8")
         .trim()
@@ -516,6 +557,7 @@ describe("Claude rewind against the Claude SDK", () => {
         messageUuid: lastUser,
       });
     },
+    60_000,
   );
 });
 

@@ -14,10 +14,10 @@ export class FakeClaudeSdk implements ClaudeRewindSdk {
   async forkSession(
     _sessionId: string,
     options: { upToMessageId: string; transcriptPath: string },
-  ): Promise<{ sessionId: string }> {
+  ) {
     this.recordedForks.push({ upToMessageId: options.upToMessageId });
     if (this.forkError) throw this.forkError;
-    return { sessionId: this.nextSessionId };
+    return { sessionId: this.nextSessionId, async publish() {}, async discard() {} };
   }
 
   createQuery(): {
