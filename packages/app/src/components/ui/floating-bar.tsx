@@ -20,8 +20,12 @@ export function floatingBarTop(bottomInset: number, contentHeight: number): numb
  * The room a list leaves at its end under a floating bar: up to the scrim's top, so its last row
  * scrolls clear of the bar and the scrim.
  */
-export function floatingBarClearance(bottomInset: number, contentHeight: number): number {
-  return floatingBarTop(bottomInset, contentHeight) + SCRIM_OVERHANG;
+export function floatingBarClearance(
+  bottomInset: number,
+  contentHeight: number,
+  scrimOverhang: number = SCRIM_OVERHANG,
+): number {
+  return floatingBarTop(bottomInset, contentHeight) + scrimOverhang;
 }
 
 /**
@@ -32,6 +36,7 @@ export function floatingBarClearance(bottomInset: number, contentHeight: number)
 export function FloatingBar({
   bottomInset,
   contentHeight,
+  scrimOverhang = SCRIM_OVERHANG,
   backdrop,
   children,
   testID,
@@ -40,12 +45,14 @@ export function FloatingBar({
   bottomInset: number;
   /** The height of what the bar holds. */
   contentHeight: number;
+  /** How far the scrim reaches above the bar's top; defaults to `SCRIM_OVERHANG`. */
+  scrimOverhang?: number;
   /** The surface behind the list, which the scrim fades to. */
   backdrop: EdgeFadeBackdrop;
   children: ReactNode;
   testID?: string;
 }) {
-  const layerStyle = styles.layer(floatingBarClearance(bottomInset, contentHeight));
+  const layerStyle = styles.layer(floatingBarClearance(bottomInset, contentHeight, scrimOverhang));
   const contentStyle = styles.content(bottomInset + FLOATING_GAP);
   return (
     <View style={layerStyle} pointerEvents="box-none" testID={testID}>

@@ -27,6 +27,7 @@ import {
   type WorkspaceGitRuntimeSnapshot,
   workspaceFolderExists,
 } from "./workspace-git-service.js";
+import { FileObservationLimitError } from "./file-observer/index.js";
 
 const REPO_CWD = path.resolve("/tmp/repo");
 
@@ -294,6 +295,25 @@ function buildDefaultTestServiceDeps() {
       upstreamStatus: facts.upstreamStatus,
     })),
     getCheckoutStatus: vi.fn(async (cwd: string) => createCheckoutStatus(cwd)),
+    getCheckoutIdentity: vi.fn(async (cwd: string) => ({
+      isGit: true as const,
+      repoRoot: cwd,
+      mainRepoRoot: null,
+      currentBranch: "main",
+      remoteUrl: "https://github.com/acme/repo.git",
+      isPaseoOwnedWorktree: false,
+    })),
+    readCheckoutCoverageState: vi.fn(async () => ({
+      headOid: null,
+      branchHead: "main",
+      isDetached: false,
+      isUnborn: false,
+      upstreamName: null,
+      upstreamGone: false,
+      upstreamAheadBehind: null,
+      isDirty: false,
+      hasUntracked: false,
+    })),
     getCheckoutShortstat: vi.fn(async () => ({
       additions: 1,
       deletions: 0,
@@ -322,8 +342,8 @@ function buildDefaultTestServiceDeps() {
   };
 }
 
-// Registering a workspace reads the checkout twice: once at start and once
-// when observation setup establishes watcher coverage.
+// Registering a workspace reads the checkout once at start, then runs a
+// lightweight coverage probe once watchers subscribe (only refreshing again if state moved).
 function createService(options?: CreateServiceTestOptions) {
   const deps = { ...buildDefaultTestServiceDeps(), ...options };
   deps.getCheckoutWorktreeState =
@@ -372,6 +392,33 @@ function createFolderBackedGit(options?: FolderBackedGitOptions) {
   const getCheckoutStatus = vi.fn(async (cwd: string) =>
     existsSync(cwd) ? createCheckoutStatus(cwd) : ({ isGit: false } as const),
   );
+  const getCheckoutIdentity = vi.fn(async (cwd: string) =>
+    existsSync(cwd)
+      ? {
+          isGit: true as const,
+          repoRoot: cwd,
+          mainRepoRoot: null,
+          currentBranch: "main",
+          remoteUrl: "https://github.com/acme/repo.git",
+          isPaseoOwnedWorktree: false,
+        }
+      : ({ isGit: false } as const),
+  );
+  const readCheckoutCoverageState = vi.fn(async (cwd: string) =>
+    existsSync(cwd)
+      ? {
+          headOid: null,
+          branchHead: "main",
+          isDetached: false,
+          isUnborn: false,
+          upstreamName: null,
+          upstreamGone: false,
+          upstreamAheadBehind: null,
+          isDirty: false,
+          hasUntracked: false,
+        }
+      : null,
+  );
   const getCheckoutShortstat = vi.fn(async (_cwd: string) => ({ additions: 1, deletions: 0 }));
   const getCheckoutWorktreeState = vi.fn(async (_cwd: string) => ({
     isDirty: false,
@@ -393,6 +440,8 @@ function createFolderBackedGit(options?: FolderBackedGitOptions) {
       subscribe,
       getCheckoutSnapshotFacts,
       getCheckoutStatus,
+      getCheckoutIdentity,
+      readCheckoutCoverageState,
       getCheckoutShortstat,
       getCheckoutWorktreeState,
       runGitCommand,
@@ -575,7 +624,11 @@ describe("WorkspaceGitServiceImpl", () => {
     const second = service.registerWorkspace({ cwd: join(REPO_CWD, ".") }, (snapshot) =>
       listener(snapshot),
     );
-    await service.getSnapshot(REPO_CWD, { force: true, reason: "runtime-store" });
+    await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      force: true,
+      reason: "runtime-store",
+    });
     await flushPromises();
     expect(observed.length).toBeGreaterThan(0);
     expect(service.getMetrics().workspaceTargetCount).toBe(1);
@@ -599,14 +652,16 @@ describe("WorkspaceGitServiceImpl", () => {
     const service = createService({ getCheckoutStatus });
     try {
       const first = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
-      const snapshot = await service.getSnapshot(REPO_CWD);
+      const snapshot = await service.getSnapshot(REPO_CWD, { includeForge: true });
       await waitForObservationToSettle(service, 1);
       first.unsubscribe();
       expect(service.getMetrics().workspaceTargetCount).toBe(1);
       const reads = getCheckoutStatus.mock.calls.length;
 
       const second = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
-      await expect(service.getSnapshot(REPO_CWD)).resolves.toEqual(snapshot);
+      await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toEqual(
+        snapshot,
+      );
       expect(getCheckoutStatus).toHaveBeenCalledTimes(reads);
       second.unsubscribe();
 
@@ -633,7 +688,7 @@ describe("WorkspaceGitServiceImpl", () => {
     service.onSnapshotUpdated((snapshot) => published.push(snapshot));
     try {
       const first = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
-      const initial = await service.getSnapshot(REPO_CWD);
+      const initial = await service.getSnapshot(REPO_CWD, { includeForge: true });
       await waitForObservationToSettle(service, 1);
       first.unsubscribe();
 
@@ -643,7 +698,7 @@ describe("WorkspaceGitServiceImpl", () => {
       // Reconnecting past the 90s grace must return the retained snapshot immediately
       // without waiting on the slow background Git refresh.
       delayNextRefresh = true;
-      const stale = await service.getSnapshot(REPO_CWD);
+      const stale = await service.getSnapshot(REPO_CWD, { includeForge: true });
       expect(stale).toEqual(initial);
 
       // Background revalidation still runs and publishes the fresh snapshot when it lands.
@@ -654,7 +709,7 @@ describe("WorkspaceGitServiceImpl", () => {
       await settle(() => {
         expect(published.at(-1)?.git.currentBranch).toBe("feature/revalidated");
       });
-      await expect(service.getSnapshot(REPO_CWD)).resolves.toMatchObject({
+      await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toMatchObject({
         git: { currentBranch: "feature/revalidated" },
       });
     } finally {
@@ -675,7 +730,7 @@ describe("WorkspaceGitServiceImpl", () => {
     service.onSnapshotUpdated((snapshot) => published.push(snapshot));
     try {
       const first = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
-      await service.getSnapshot(REPO_CWD);
+      await service.getSnapshot(REPO_CWD, { includeForge: true });
       await waitForObservationToSettle(service, 1);
       first.unsubscribe();
       await vi.advanceTimersByTimeAsync(90_000);
@@ -739,16 +794,20 @@ describe("WorkspaceGitServiceImpl", () => {
     });
     try {
       const older = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
-      await service.getSnapshot(REPO_CWD);
+      await service.getSnapshot(REPO_CWD, { includeForge: true });
       await waitForObservationToSettle(service, 1);
       mode = "stale";
-      const staleRefresh = service.getSnapshot(REPO_CWD, { force: true, reason: "stale" });
+      const staleRefresh = service.getSnapshot(REPO_CWD, {
+        includeForge: true,
+        force: true,
+        reason: "stale",
+      });
       await staleStarted.promise;
       older.unsubscribe();
 
       mode = "newer";
       const newer = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
-      await service.getSnapshot(REPO_CWD, { force: true, reason: "newer" });
+      await service.getSnapshot(REPO_CWD, { includeForge: true, force: true, reason: "newer" });
       newer.unsubscribe();
 
       // Older target's late refresh resolves after newer target already retained its snapshot.
@@ -757,13 +816,17 @@ describe("WorkspaceGitServiceImpl", () => {
 
       // Non-forced read gets the newer retained snapshot, not the stale one.
       mode = "forced";
-      await expect(service.getSnapshot(REPO_CWD)).resolves.toMatchObject({
+      await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toMatchObject({
         git: { currentBranch: "feature/newer" },
       });
 
       // Forced read bypasses the retained snapshot and returns fresh Git state.
       await expect(
-        service.getSnapshot(REPO_CWD, { force: true, reason: "explicit-refresh" }),
+        service.getSnapshot(REPO_CWD, {
+          includeForge: true,
+          force: true,
+          reason: "explicit-refresh",
+        }),
       ).resolves.toMatchObject({
         git: { currentBranch: "feature/forced" },
       });
@@ -778,21 +841,26 @@ describe("WorkspaceGitServiceImpl", () => {
     const snapshots: WorkspaceGitRuntimeSnapshot[] = [];
     const subscription = service.onSnapshotUpdated((snapshot) => snapshots.push(snapshot));
     try {
-      const initial = await service.getSnapshot(REPO_CWD);
+      const initial = await service.getSnapshot(REPO_CWD, { includeForge: true });
       expect(snapshots).toEqual([initial]);
       expect(service.getMetrics().workspaceListenerCount).toBe(0);
 
-      await service.getSnapshot(REPO_CWD);
+      await service.getSnapshot(REPO_CWD, { includeForge: true });
       expect(snapshots).toEqual([initial]);
 
       const refreshed = await service.getSnapshot(REPO_CWD, {
+        includeForge: true,
         force: true,
         reason: "unobserved-refresh",
       });
       expect(snapshots).toEqual([initial, refreshed]);
 
       subscription.unsubscribe();
-      await service.getSnapshot(REPO_CWD, { force: true, reason: "after-unsubscribe" });
+      await service.getSnapshot(REPO_CWD, {
+        includeForge: true,
+        force: true,
+        reason: "after-unsubscribe",
+      });
       expect(snapshots).toEqual([initial, refreshed]);
     } finally {
       await service.dispose();
@@ -829,13 +897,18 @@ describe("WorkspaceGitServiceImpl", () => {
       published.push(snapshot);
     });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
-    const oldRefresh = service.getSnapshot(REPO_CWD, { force: true, reason: "retiring-target" });
+    const oldRefresh = service.getSnapshot(REPO_CWD, {
+      includeForge: true,
+      force: true,
+      reason: "retiring-target",
+    });
     try {
       await retiredReadStarted.promise;
       subscription.unsubscribe();
       expect(service.getMetrics().workspaceTargetCount).toBe(0);
 
       const latest = await service.getSnapshot(REPO_CWD, {
+        includeForge: true,
         force: true,
         reason: "replacement-target",
       });
@@ -873,7 +946,7 @@ describe("WorkspaceGitServiceImpl", () => {
       now: () => new Date("2026-04-12T02:03:04.000Z"),
     });
 
-    await expect(service.getSnapshot(REPO_CWD)).resolves.toEqual(
+    await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toEqual(
       createSnapshot(REPO_CWD, {
         forge: {
           pullRequest: {
@@ -909,7 +982,7 @@ describe("WorkspaceGitServiceImpl", () => {
       forgeOverrides: { gitlab: gitlabStub },
     });
 
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
 
     expect(gitlabIsAuthenticated).not.toHaveBeenCalled();
     expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
@@ -935,7 +1008,7 @@ describe("WorkspaceGitServiceImpl", () => {
       getCheckoutShortstat,
     });
 
-    await expect(service.getSnapshot(REPO_CWD)).resolves.toEqual(
+    await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toEqual(
       createSnapshot(REPO_CWD, {
         git: {
           repoRoot: REPO_CWD,
@@ -956,7 +1029,7 @@ describe("WorkspaceGitServiceImpl", () => {
       now: () => new Date(nowMs),
     });
     const listener = vi.fn();
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
 
     nowMs += 3_000;
@@ -981,8 +1054,8 @@ describe("WorkspaceGitServiceImpl", () => {
       resolveAbsoluteGitDir,
     });
 
-    const firstSnapshotPromise = service.getSnapshot(REPO_CWD);
-    const secondSnapshotPromise = service.getSnapshot(join(REPO_CWD, "."));
+    const firstSnapshotPromise = service.getSnapshot(REPO_CWD, { includeForge: true });
+    const secondSnapshotPromise = service.getSnapshot(join(REPO_CWD, "."), { includeForge: true });
     await vi.waitFor(() => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
     });
@@ -1000,7 +1073,9 @@ describe("WorkspaceGitServiceImpl", () => {
     expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
     expect(resolveAbsoluteGitDir).toHaveBeenCalledTimes(0);
 
-    await expect(service.getSnapshot(REPO_CWD)).resolves.toEqual(createSnapshot(REPO_CWD));
+    await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).resolves.toEqual(
+      createSnapshot(REPO_CWD),
+    );
     expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
     expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
 
@@ -1230,7 +1305,7 @@ describe("WorkspaceGitServiceImpl", () => {
       },
       { timeout: 10_000 },
     );
-    const queuedRefreshSettlement = service.getSnapshot(cwds.at(-1)!).then(
+    const queuedRefreshSettlement = service.getSnapshot(cwds.at(-1)!, { includeForge: true }).then(
       () => ({ status: "fulfilled" as const, error: null }),
       (error: unknown) => ({ status: "rejected" as const, error }),
     );
@@ -1299,7 +1374,9 @@ describe("WorkspaceGitServiceImpl", () => {
     expect(() => service.registerWorkspace({ cwd: REPO_CWD }, vi.fn())).toThrow(
       "WorkspaceGitService is disposed",
     );
-    await expect(service.getSnapshot(REPO_CWD)).rejects.toThrow("WorkspaceGitService is disposed");
+    await expect(service.getSnapshot(REPO_CWD, { includeForge: true })).rejects.toThrow(
+      "WorkspaceGitService is disposed",
+    );
     await expect(service.refresh(REPO_CWD)).rejects.toThrow("WorkspaceGitService is disposed");
     await expect(service.requestWorkingTreeWatch(REPO_CWD, vi.fn())).rejects.toThrow(
       "WorkspaceGitService is disposed",
@@ -1356,14 +1433,14 @@ describe("WorkspaceGitServiceImpl", () => {
 
     const subscription = service.registerWorkspace({ cwd: join(REPO_CWD, ".") }, vi.fn());
 
-    await expect(service.getSnapshot(join(REPO_CWD, "."))).resolves.toEqual(
+    await expect(service.getSnapshot(join(REPO_CWD, "."), { includeForge: true })).resolves.toEqual(
       createSnapshot(REPO_CWD),
     );
     expect(workspaceRuntimeStore.get(REPO_CWD)).toEqual(createSnapshot(REPO_CWD));
 
     nowMs += 3_000;
     await service.refresh(REPO_CWD);
-    await expect(service.getSnapshot(join(REPO_CWD, "."))).resolves.toEqual(
+    await expect(service.getSnapshot(join(REPO_CWD, "."), { includeForge: true })).resolves.toEqual(
       createSnapshot(REPO_CWD),
     );
 
@@ -1419,7 +1496,7 @@ describe("WorkspaceGitServiceImpl", () => {
     const first = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
     const second = service.registerWorkspace({ cwd: secondCwd }, vi.fn());
     await vi.waitFor(() => {
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(4);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
       expect(runGitFetch).toHaveBeenCalledTimes(1);
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
@@ -1434,7 +1511,7 @@ describe("WorkspaceGitServiceImpl", () => {
     await flushPromises();
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => {
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(4);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
       expect(getCheckoutRefDerivedState).toHaveBeenCalledTimes(2);
     });
 
@@ -1482,7 +1559,7 @@ describe("WorkspaceGitServiceImpl", () => {
     await vi.waitFor(() => {
       expect(runGitFetch).toHaveBeenCalledTimes(1);
       expect(service.getMetrics().fetchInFlightCount).toBe(0);
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(4);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
     });
     getCheckoutSnapshotFacts.mockClear();
 
@@ -1502,14 +1579,7 @@ describe("WorkspaceGitServiceImpl", () => {
 
   test.each([
     {
-      name: "an added remote ref",
-      result: {
-        changes: [{ kind: "added" as const, ref: "origin/new", afterOid: "b" }],
-        error: null,
-      },
-    },
-    {
-      name: "a deleted remote ref",
+      name: "a deleted remote ref every workspace uses as its base",
       result: {
         changes: [{ kind: "deleted" as const, ref: "origin/main", beforeOid: "a" }],
         error: null,
@@ -1519,7 +1589,7 @@ describe("WorkspaceGitServiceImpl", () => {
       name: "a concurrent local ref change",
       result: { changes: [], nonRemoteRefsChanged: true, error: null },
     },
-  ])("$name takes the repository-wide structural fallback", async ({ result }) => {
+  ])("$name refreshes every workspace", async ({ result }) => {
     const releaseFetch = createDeferred<void>();
     const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) => ({
       ...createCheckoutSnapshotFacts(cwd),
@@ -1544,7 +1614,7 @@ describe("WorkspaceGitServiceImpl", () => {
     );
     await vi.waitFor(
       () => {
-        expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(4);
+        expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
         expect(service.getMetrics()).toMatchObject({
           repositoryWorkspaceLinkCount: 2,
           workspaceObservationSetupInFlightCount: 0,
@@ -1561,8 +1631,61 @@ describe("WorkspaceGitServiceImpl", () => {
     });
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => {
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(6);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(4);
     });
+    expect(getCheckoutRefDerivedState).not.toHaveBeenCalled();
+
+    first.unsubscribe();
+    second.unsubscribe();
+    service.dispose();
+  });
+
+  test("an added remote ref no workspace names refreshes no workspace", async () => {
+    const releaseFetch = createDeferred<void>();
+    const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) => ({
+      ...createCheckoutSnapshotFacts(cwd),
+      gitCommonDir: join(REPO_CWD, ".git"),
+      absoluteGitDir: join(REPO_CWD, ".git"),
+    }));
+    const getCheckoutRefDerivedState = vi.fn();
+    const service = createService({
+      getCheckoutSnapshotFacts,
+      getCheckoutRefDerivedState,
+      resolveAbsoluteGitDir: vi.fn(async () => join(REPO_CWD, ".git")),
+      hasOriginRemote: vi.fn(async () => true),
+      runGitFetch: vi.fn(async () => {
+        await releaseFetch.promise;
+        return {
+          changes: [{ kind: "added" as const, ref: "origin/new", afterOid: "b" }],
+          error: null,
+        };
+      }),
+    });
+    const first = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    const second = service.registerWorkspace(
+      { cwd: join(REPO_CWD, "packages", "server") },
+      vi.fn(),
+    );
+    await vi.waitFor(
+      () => {
+        expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+        expect(service.getMetrics()).toMatchObject({
+          repositoryWorkspaceLinkCount: 2,
+          workspaceObservationSetupInFlightCount: 0,
+          workspaceRefreshInFlightCount: 0,
+          fetchInFlightCount: 1,
+        });
+      },
+      { timeout: 10_000 },
+    );
+
+    releaseFetch.resolve();
+    await vi.waitFor(() => {
+      expect(service.getMetrics().fetchInFlightCount).toBe(0);
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+    expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     expect(getCheckoutRefDerivedState).not.toHaveBeenCalled();
 
     first.unsubscribe();
@@ -1601,7 +1724,7 @@ describe("WorkspaceGitServiceImpl", () => {
     const listener = vi.fn();
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
     await vi.waitFor(() => {
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(1);
       expect(service.getMetrics().fetchInFlightCount).toBe(1);
     });
 
@@ -1613,10 +1736,9 @@ describe("WorkspaceGitServiceImpl", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => {
       expect(getCheckoutRefDerivedState).toHaveBeenCalledTimes(1);
-      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(3);
-      // Initial read, the checkout read once the watcher covers the tree,
-      // then the fallback.
-      expect(getCheckoutShortstat).toHaveBeenCalledTimes(3);
+      expect(getCheckoutSnapshotFacts).toHaveBeenCalledTimes(2);
+      // Initial read, then the fallback when the narrow remote-ref refresh fails.
+      expect(getCheckoutShortstat).toHaveBeenCalledTimes(2);
     });
     expect(listener.mock.lastCall?.[0].git.diffStat).toEqual({ additions: 2, deletions: 0 });
 
@@ -1659,12 +1781,13 @@ describe("WorkspaceGitServiceImpl", () => {
     });
 
     const listener = vi.fn();
-    const initialSnapshot = await service.getSnapshot(REPO_CWD);
+    const initialSnapshot = await service.getSnapshot(REPO_CWD, { includeForge: true });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
 
     expect(initialSnapshot.forge.pullRequest?.title).toBe("Before refresh");
 
     await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
       force: true,
       reason: "test-force-github-refresh",
     });
@@ -1732,7 +1855,7 @@ describe("WorkspaceGitServiceImpl", () => {
     });
 
     const listener = vi.fn();
-    const initialSnapshot = await service.getSnapshot(REPO_CWD);
+    const initialSnapshot = await service.getSnapshot(REPO_CWD, { includeForge: true });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
 
     expect(initialSnapshot.git.currentBranch).toBe("main");
@@ -1776,10 +1899,11 @@ describe("WorkspaceGitServiceImpl", () => {
     });
 
     const listener = vi.fn();
-    await service.getSnapshot(REPO_CWD);
+    await service.getSnapshot(REPO_CWD, { includeForge: true });
     const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
 
     await service.getSnapshot(REPO_CWD, {
+      includeForge: true,
       force: true,
       reason: "test-force-emit",
     });
@@ -1810,6 +1934,7 @@ describe("WorkspaceGitServiceImpl", () => {
     expect(subscribe).toHaveBeenCalledTimes(1);
     expect(subscribe).toHaveBeenCalledWith(REPO_CWD, expect.any(Function), {
       ignore: [join(REPO_CWD, ".git")],
+      precision: "exact",
       signal: expect.any(AbortSignal),
     });
 
@@ -2271,12 +2396,105 @@ describe("WorkspaceGitServiceImpl", () => {
     expect(subscription.repoRoot).toBeNull();
     expect(subscribe).toHaveBeenCalledWith(plainCwd, expect.any(Function), {
       ignore: [join(plainCwd, ".git")],
+      precision: "exact",
       signal: expect.any(AbortSignal),
     });
     expect(vi.getTimerCount()).toBe(1);
 
     subscription.unsubscribe();
     service.dispose();
+  });
+
+  test("a working tree too large for exact observation is watched for changes instead of polled", async () => {
+    const subscribe = vi
+      .fn()
+      .mockRejectedValueOnce(new FileObservationLimitError(REPO_CWD, 250_000))
+      .mockImplementation(async () => createAsyncSubscription());
+    const service = createService({ subscribe });
+
+    const subscription = await service.requestWorkingTreeWatch(REPO_CWD, vi.fn());
+
+    expect(subscribe.mock.calls.map((call) => call[2].precision)).toEqual(["exact", "changes"]);
+    // A watched tree arms no degraded-poll timer
+    expect(vi.getTimerCount()).toBe(0);
+    subscription.unsubscribe();
+    service.dispose();
+  });
+
+  test("a live working tree that outgrows exact observation switches without polling", async () => {
+    const exact = createAsyncSubscription();
+    const changes = createAsyncSubscription();
+    const callbacks: WatchCallback[] = [];
+    const subscribe = vi.fn(async (_path: string, callback: WatchCallback) => {
+      callbacks.push(callback);
+      return callbacks.length === 1 ? exact : changes;
+    });
+    const logger = createLogger();
+    const service = createService({ subscribe, logger });
+    const listener = vi.fn();
+    const subscription = await service.requestWorkingTreeWatch(REPO_CWD, listener);
+    try {
+      callbacks[0]?.(new FileObservationLimitError(REPO_CWD, 250_000), []);
+      expect(logger.warn).not.toHaveBeenCalledWith(
+        expect.objectContaining({ reason: "watcher_error" }),
+        "Working tree watcher unavailable; using bounded polling fallback",
+      );
+      await vi.advanceTimersByTimeAsync(1);
+      await settle(() => expect(listener).toHaveBeenCalledTimes(1));
+      expect(subscribe).toHaveBeenCalledTimes(2);
+      expect(subscribe).toHaveBeenLastCalledWith(REPO_CWD, expect.any(Function), {
+        ignore: [join(REPO_CWD, ".git")],
+        precision: "changes",
+        signal: expect.any(AbortSignal),
+      });
+      expect(exact.unsubscribe).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+
+      callbacks[1]?.(null, [{ path: join(REPO_CWD, "file.ts"), type: "update" }]);
+      expect(listener).toHaveBeenCalledTimes(2);
+    } finally {
+      subscription.unsubscribe();
+      await service.dispose();
+    }
+  });
+
+  test("a dropped burst under changes precision refreshes Git and the ignored directories", async () => {
+    let ignoredDirectories = "";
+    const changes = createAsyncSubscription();
+    let changesCallback!: WatchCallback;
+    const subscribe = vi
+      .fn()
+      .mockRejectedValueOnce(new FileObservationLimitError(REPO_CWD, 250_000))
+      .mockImplementation(async (_path: string, callback: WatchCallback) => {
+        changesCallback = callback;
+        return changes;
+      });
+    const runGitCommand = vi.fn(async (args: string[]) => ({
+      stdout: args[0] === "rev-parse" ? `${REPO_CWD}\n` : ignoredDirectories,
+      stderr: "",
+      truncated: false,
+      exitCode: 0,
+      signal: null,
+    }));
+    const service = createService({ subscribe, runGitCommand });
+    const listener = vi.fn();
+    const subscription = await service.requestWorkingTreeWatch(REPO_CWD, listener);
+    try {
+      // The burst created an ignored directory; its paths never arrive, only the root.
+      ignoredDirectories = "node_modules/\n";
+      changesCallback(null, [{ path: REPO_CWD, type: "update" }]);
+      expect(listener).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await settle(() =>
+        expect(changes.updateIgnore).toHaveBeenCalledWith([
+          join(REPO_CWD, ".git"),
+          join(REPO_CWD, "node_modules"),
+        ]),
+      );
+    } finally {
+      subscription.unsubscribe();
+      await service.dispose();
+    }
   });
 
   test("working tree changes notify watch listeners immediately", async () => {
@@ -2327,7 +2545,7 @@ describe("WorkspaceGitServiceImpl", () => {
     });
     const workspaceListener = vi.fn();
 
-    const initialSnapshot = await service.getSnapshot(REPO_CWD);
+    const initialSnapshot = await service.getSnapshot(REPO_CWD, { includeForge: true });
     const workspaceSubscription = service.registerWorkspace({ cwd: REPO_CWD }, workspaceListener);
     const diffSubscription = await service.requestWorkingTreeWatch(REPO_CWD, vi.fn());
     await vi.waitFor(() => {
@@ -2632,6 +2850,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
 
     await mkdir(workspace);
     const snapshot = await service.getSnapshot(workspace, {
+      includeForge: true,
       force: true,
       reason: "refresh-button",
     });
@@ -2653,12 +2872,12 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     service.onWorkspaceStateMayHaveChanged(workspace);
     await vi.advanceTimersByTimeAsync(1_000);
     await waitForRefreshesToSettle(service);
-    expect((await service.getSnapshot(workspace)).git.isGit).toBe(false);
+    expect((await service.getSnapshot(workspace, { includeForge: true })).git.isGit).toBe(false);
     await advanceThroughDegradedPolls(service);
     await waitForObservationToSettle(service, 0);
 
     await mkdir(workspace);
-    const snapshot = await service.getSnapshot(workspace);
+    const snapshot = await service.getSnapshot(workspace, { includeForge: true });
 
     expect(snapshot.git.isGit).toBe(true);
 
@@ -2688,15 +2907,15 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     service.onWorkspaceStateMayHaveChanged(workspace);
     await vi.advanceTimersByTimeAsync(1_000);
     await waitForRefreshesToSettle(service);
-    expect((await service.getSnapshot(workspace)).git.isGit).toBe(false);
+    expect((await service.getSnapshot(workspace, { includeForge: true })).git.isGit).toBe(false);
     await advanceThroughDegradedPolls(service);
     await waitForObservationToSettle(service, 0);
 
     await mkdir(workspace);
     holdRestoredRead = true;
-    const restoringRead = service.getSnapshot(workspace);
+    const restoringRead = service.getSnapshot(workspace, { includeForge: true });
     await started.promise;
-    const concurrentRead = service.getSnapshot(workspace);
+    const concurrentRead = service.getSnapshot(workspace, { includeForge: true });
     release.resolve();
 
     expect((await restoringRead).git.isGit).toBe(true);
@@ -2716,7 +2935,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     service.onWorkspaceStateMayHaveChanged(workspace);
     await vi.advanceTimersByTimeAsync(1_000);
     await waitForRefreshesToSettle(service);
-    expect((await service.getSnapshot(workspace)).git.isGit).toBe(false);
+    expect((await service.getSnapshot(workspace, { includeForge: true })).git.isGit).toBe(false);
     await advanceThroughDegradedPolls(service);
     await waitForObservationToSettle(service, 0);
 
@@ -2724,7 +2943,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     const secondSubscription = service.registerWorkspace({ cwd: workspace }, vi.fn());
     await waitForObservationToSettle(service, 1);
 
-    expect((await service.getSnapshot(workspace)).git.isGit).toBe(true);
+    expect((await service.getSnapshot(workspace, { includeForge: true })).git.isGit).toBe(true);
 
     firstSubscription.unsubscribe();
     secondSubscription.unsubscribe();
@@ -2832,7 +3051,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
       updates.push(snapshot),
     );
     await waitForObservationToSettle(service, 1);
-    const cached = await service.getSnapshot(workspace);
+    const cached = await service.getSnapshot(workspace, { includeForge: true });
     holdNextRead = true;
     const active = service.getSnapshot(workspace, {
       force: true,
@@ -2853,7 +3072,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     release.resolve();
     expect(await active).toEqual(cached);
     expect(await queued).toEqual(cached);
-    expect(await service.getSnapshot(workspace)).toEqual(cached);
+    expect(await service.getSnapshot(workspace, { includeForge: true })).toEqual(cached);
     expect(updates).toHaveLength(updatesAtSuspension);
     expect(factsReads).toBe(readsAtSuspension);
     subscription.unsubscribe();
@@ -2882,7 +3101,7 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
       updates.push(snapshot),
     );
     await waitForObservationToSettle(service, 1);
-    const cached = await service.getSnapshot(workspace);
+    const cached = await service.getSnapshot(workspace, { includeForge: true });
     holdNextRead = true;
     const active = service.getSnapshot(workspace, {
       force: true,
@@ -2980,7 +3199,11 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     ).toHaveLength(1);
 
     // 1. Forced getSnapshot resumes fetching.
-    await service.getSnapshot(workspace, { force: true, reason: "user-refresh" });
+    await service.getSnapshot(workspace, {
+      includeForge: true,
+      force: true,
+      reason: "user-refresh",
+    });
     await settle(() => {
       expect(git.fetchesIn(workspace)).toBe(2);
       expect(service.getMetrics().fetchInFlightCount).toBe(0);
@@ -3136,7 +3359,11 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     const subscription = service.registerWorkspace({ cwd: workspace }, vi.fn());
     await firstFetchStarted.promise;
 
-    await service.getSnapshot(workspace, { force: true, reason: "open-project" });
+    await service.getSnapshot(workspace, {
+      includeForge: true,
+      force: true,
+      reason: "open-project",
+    });
     service.onWorkspaceStateMayHaveChanged(workspace);
     releaseFirstFetch.resolve();
 
@@ -3185,7 +3412,11 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     await firstFetchStarted.promise;
 
     currentRemoteUrl = "git@github.com:acme/repo.git";
-    await service.getSnapshot(workspace, { force: true, reason: "remote-changed" });
+    await service.getSnapshot(workspace, {
+      includeForge: true,
+      force: true,
+      reason: "remote-changed",
+    });
     releaseFirstFetch.resolve();
 
     await settle(() => {
@@ -3238,7 +3469,11 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
 
     // Re-adding origin while fetch 1 is still in flight must NOT launch a concurrent fetch 2.
     currentRemoteUrl = "https://github.com/acme/other.git";
-    await service.getSnapshot(workspace, { force: true, reason: "re-added-origin" });
+    await service.getSnapshot(workspace, {
+      includeForge: true,
+      force: true,
+      reason: "re-added-origin",
+    });
     expect(git.fetchesIn(workspace)).toBe(1);
     expect(service.getMetrics().fetchInFlightCount).toBe(1);
 
@@ -3251,7 +3486,11 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     // Removing origin while fetch 2 is in flight and letting it settle leaves fetchInFlightCount at 0
     // with no follow-up fetch scheduled.
     currentRemoteUrl = null;
-    await service.getSnapshot(workspace, { force: true, reason: "removed-origin-again" });
+    await service.getSnapshot(workspace, {
+      includeForge: true,
+      force: true,
+      reason: "removed-origin-again",
+    });
     expect(service.getMetrics().fetchInFlightCount).toBe(1);
     releaseSecondFetch.resolve();
     await settle(() => {
@@ -3289,7 +3528,11 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
 
     // While ensureRepoTarget is awaiting startRepoMetadataObservation, remove origin and refresh.
     currentRemoteUrl = null;
-    await service.getSnapshot(workspace, { force: true, reason: "origin-removed-during-setup" });
+    await service.getSnapshot(workspace, {
+      includeForge: true,
+      force: true,
+      reason: "origin-removed-during-setup",
+    });
 
     metadataWatchRelease.resolve();
     await waitForObservationToSettle(service, 1);
@@ -3511,7 +3754,7 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
       ?.onError?.(new ForgeCliMissingError("gh CLI is not installed"));
 
     // wt-0 now serves cached PR snapshot from getSnapshot without another git or forge call.
-    const snap0 = await service.getSnapshot(cwds[0]!);
+    const snap0 = await service.getSnapshot(cwds[0]!, { includeForge: true });
     expect(snap0.forge.authState).toBe("authenticated");
     expect(snap0.forge.pullRequest?.title).toBe("Fast hydration");
     expect(snap0.forgeWeb?.host).toBe("github.com");
@@ -3528,7 +3771,7 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
         status: { ...pr0, number: 99, title: "On-demand PR", headRefName: "feat-wt-2" },
       }),
     );
-    const snap2 = await service.getSnapshot(cwds[2]!);
+    const snap2 = await service.getSnapshot(cwds[2]!, { includeForge: true });
     expect(snap2.forge.pullRequest?.title).toBe("On-demand PR");
     expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
 
@@ -4099,5 +4342,89 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     directSub.unsubscribe();
     aliasSub.unsubscribe();
     await service.dispose();
+  });
+
+  test("evicts orphan workspaceTargets created by getSnapshot after releaseGraceMs and resets grace on fresh access", async () => {
+    vi.useFakeTimers();
+    const getCheckoutStatus = vi.fn(buildDefaultTestServiceDeps().getCheckoutStatus);
+    const service = createService({ getCheckoutStatus });
+    try {
+      const cwdA = "/tmp/orphan-repo-a";
+      const cwdB = "/tmp/orphan-repo-b";
+      const snapA = await service.getSnapshot(cwdA, { includeForge: true });
+      await service.getSnapshot(cwdB, { includeForge: true });
+      expect(service.getMetrics().workspaceTargetCount).toBe(2);
+      expect(service.getMetrics().workspaceListenerCount).toBe(0);
+
+      // Fresh access at +45s reuses cached snapshot and resets cwdA's grace timer.
+      await vi.advanceTimersByTimeAsync(45_000);
+      const readsBefore = getCheckoutStatus.mock.calls.length;
+      await expect(service.getSnapshot(cwdA, { includeForge: true })).resolves.toEqual(snapA);
+      expect(getCheckoutStatus).toHaveBeenCalledTimes(readsBefore);
+
+      // At +90s, cwdB has been idle for 90s and evicts, while cwdA stays warm until +135s.
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+    } finally {
+      await service.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  test("cancels orphan release timer when a workspace listener attaches before grace expires", async () => {
+    vi.useFakeTimers();
+    const service = createService();
+    try {
+      await service.getSnapshot(REPO_CWD, { includeForge: true });
+      expect(service.getMetrics().workspaceTargetCount).toBe(1);
+      expect(service.getMetrics().workspaceListenerCount).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      const sub = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+      await waitForObservationToSettle(service, 1);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(1);
+      expect(service.getMetrics().workspaceListenerCount).toBe(1);
+
+      sub.unsubscribe();
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+    } finally {
+      await service.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  test("does not evict an orphan target while its getSnapshot refresh is still in flight", async () => {
+    vi.useFakeTimers();
+    const pendingStatus = createDeferred<CheckoutStatusGit>();
+    const started = createDeferred<void>();
+    const getCheckoutStatus = vi.fn(async () => {
+      started.resolve();
+      return pendingStatus.promise;
+    });
+    const service = createService({ getCheckoutStatus });
+    try {
+      const snapshotPromise = service.getSnapshot(REPO_CWD, { includeForge: true });
+      await started.promise;
+
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(1);
+
+      pendingStatus.resolve(createCheckoutStatus(REPO_CWD));
+      await snapshotPromise;
+      expect(service.getMetrics().workspaceTargetCount).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+    } finally {
+      pendingStatus.resolve(createCheckoutStatus(REPO_CWD));
+      await service.dispose();
+      vi.useRealTimers();
+    }
   });
 });

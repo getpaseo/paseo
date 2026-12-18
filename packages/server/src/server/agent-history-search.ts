@@ -4,10 +4,13 @@ import {
   scoreMatch,
   tokenizeQuery,
 } from "@getpaseo/protocol/search/text-match";
+import type { PersistedWorkspaceRecord } from "./workspace-registry.js";
 
 export interface AgentHistorySearchCandidate {
   agent: { title?: AgentSnapshotPayload["title"] };
-  project: ProjectPlacementPayload;
+  project: ProjectPlacementPayload | null;
+  /** Names a workspace without a project, which has no placement to read them from. */
+  workspace?: Pick<PersistedWorkspaceRecord, "title" | "displayName" | "branch"> | null;
 }
 
 export interface AgentHistorySearchScope {
@@ -19,6 +22,15 @@ export interface AgentHistorySearchScope {
 }
 
 const MAX_CACHED_PLACEMENTS = 512;
+const NO_PLACEMENT = {};
+
+function placementFields({ project, workspace }: AgentHistorySearchCandidate) {
+  return {
+    workspaceName: project?.workspaceName ?? workspace?.title ?? workspace?.displayName ?? null,
+    currentBranch: project?.checkout.currentBranch ?? workspace?.branch ?? null,
+    projectName: project?.projectName ?? null,
+  };
+}
 
 /** Search the names people recall, never an incomplete subset of transcripts. */
 export function prepareAgentHistoryQuery(
@@ -48,19 +60,20 @@ export function prepareAgentHistoryQuery(
       return true;
     };
   }
-  const titleTokensByPlacement = new Map<ProjectPlacementPayload, typeof tokens | null>();
+  const titleTokensByPlacement = new Map<object, typeof tokens | null>();
   let previousTokens: typeof tokens | undefined;
   let previousTitle: string | null | undefined;
   let previousMatch = false;
-  return ({ agent, project }: AgentHistorySearchCandidate): boolean => {
-    let titleTokens = titleTokensByPlacement.get(project);
+  return (candidate: AgentHistorySearchCandidate): boolean => {
+    const { agent } = candidate;
+    const placement = candidate.project ?? candidate.workspace ?? NO_PLACEMENT;
+    let titleTokens = titleTokensByPlacement.get(placement);
     if (titleTokens === undefined) {
       if (titleTokensByPlacement.size === MAX_CACHED_PLACEMENTS) titleTokensByPlacement.clear();
       // Keep the early exits for placements that occur only once.
-      titleTokensByPlacement.set(project, null);
-      const { workspaceName, projectName, checkout } = project;
+      titleTokensByPlacement.set(placement, null);
+      const { workspaceName, projectName, currentBranch } = placementFields(candidate);
       const { title } = agent;
-      const { currentBranch } = checkout;
       for (const { token, options } of tokens) {
         if (workspaceName && scoreMatch(token, workspaceName, options)) continue;
         if (title && scoreMatch(token, title, options)) continue;
@@ -70,11 +83,12 @@ export function prepareAgentHistoryQuery(
       return true;
     }
     if (titleTokens === null) {
-      const fields = [project.workspaceName, project.checkout.currentBranch, project.projectName];
+      const { workspaceName, currentBranch, projectName } = placementFields(candidate);
+      const fields = [workspaceName, currentBranch, projectName];
       titleTokens = tokens.filter(
         ({ token, options }) => !fields.some((field) => field && scoreMatch(token, field, options)),
       );
-      titleTokensByPlacement.set(project, titleTokens);
+      titleTokensByPlacement.set(placement, titleTokens);
     }
     if (titleTokens.length === 0) return true;
     const title = agent.title;

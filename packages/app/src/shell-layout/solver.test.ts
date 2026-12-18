@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { compactHeaderInnerHeight } from "@/constants/layout";
 import { solveShellLayout } from "./solver";
 import type { ShellIntent, ViewportSnapshot } from "./types";
 import { ZERO_SAFE_AREA_INSETS } from "./viewport-model";
@@ -30,8 +31,6 @@ function makeIntent(overrides: Partial<ShellIntent> = {}): ShellIntent {
     trailingMinWidth: 240,
     centerMinWidth: 0,
     activeOverlay: "none",
-    leadingSuspended: false,
-    leadingSuspendedVisible: false,
     floatingHeaderEligible: false,
     hasTopLeftWindowControls: false,
     leadingUsageItemShown: false,
@@ -88,12 +87,12 @@ describe("solveShellLayout", () => {
     expect(landscape.center.chrome.tabRailWidth).toBe(640);
     expect(landscape.leading.footerInlineActions).toEqual([
       "add-project",
-      "usage",
       "hosts",
-      "help",
+      "schedules",
+      "archived",
       "settings",
     ]);
-    expect(landscape.leading.footerOverflowActions).toEqual([]);
+    expect(landscape.leading.footerOverflowActions).toEqual(["usage", "help"]);
 
     const portrait = solveShellLayout(makeViewport({ width: 800, height: 1280 }), intent);
     expect(portrait.canDockSidebars).toBe(true);
@@ -175,8 +174,18 @@ describe("solveShellLayout", () => {
       intent,
     );
     expect(folded.canDockSidebars).toBe(false);
-    expect(folded.leading.insets).toEqual({ top: 32, right: 12, bottom: 20, left: 12 });
-    expect(folded.center.insets).toEqual({ top: 32, right: 12, bottom: 20, left: 12 });
+    expect(folded.leading.insets).toEqual({
+      top: 32,
+      right: 12,
+      bottom: 20,
+      left: 12,
+    });
+    expect(folded.center.insets).toEqual({
+      top: 32,
+      right: 12,
+      bottom: 20,
+      left: 12,
+    });
 
     const unfolded = solveShellLayout(
       makeViewport({
@@ -188,9 +197,24 @@ describe("solveShellLayout", () => {
     );
     expect(unfolded.canDockSidebars).toBe(true);
     // Wide web surface consumes top, left, and right; docked regions do not double-count them.
-    expect(unfolded.leading.insets).toEqual({ top: 0, right: 0, bottom: 20, left: 0 });
-    expect(unfolded.center.insets).toEqual({ top: 0, right: 0, bottom: 20, left: 0 });
-    expect(unfolded.trailing.insets).toEqual({ top: 0, right: 0, bottom: 20, left: 0 });
+    expect(unfolded.leading.insets).toEqual({
+      top: 0,
+      right: 0,
+      bottom: 20,
+      left: 0,
+    });
+    expect(unfolded.center.insets).toEqual({
+      top: 0,
+      right: 0,
+      bottom: 20,
+      left: 0,
+    });
+    expect(unfolded.trailing.insets).toEqual({
+      top: 0,
+      right: 0,
+      bottom: 20,
+      left: 0,
+    });
     expect(unfolded.leading.width + unfolded.center.width + unfolded.trailing.width).toBe(
       1280 - 12 - 12,
     );
@@ -244,7 +268,11 @@ describe("solveShellLayout", () => {
         touchPrimaryPointer: true,
       }),
     );
-    expect(layout.division).toEqual({ sidebarWidth: 465, gap: 21, contentWidth: 381 });
+    expect(layout.division).toEqual({
+      sidebarWidth: 465,
+      gap: 21,
+      contentWidth: 381,
+    });
     expect(layout.leading.placement).toBe("dock");
     expect(layout.leading.width).toBe(465);
     expect(layout.leading.resizable).toBe(false);
@@ -359,7 +387,12 @@ describe("solveShellLayout", () => {
     expect(narrowTouch.leading.width).toBe(200);
     expect(narrowTouch.leading.footerRowWidth).toBe(199);
     expect(narrowTouch.leading.footerInlineActions).toEqual(["add-project", "hosts", "settings"]);
-    expect(narrowTouch.leading.footerOverflowActions).toEqual(["usage", "help"]);
+    expect(narrowTouch.leading.footerOverflowActions).toEqual([
+      "usage",
+      "schedules",
+      "archived",
+      "help",
+    ]);
 
     const withoutUsage = solveShellLayout(
       makeViewport({ width: 600, height: 800 }),
@@ -369,13 +402,8 @@ describe("solveShellLayout", () => {
         leadingUsageItemShown: true,
       }),
     );
-    expect(withoutUsage.leading.footerInlineActions).toEqual([
-      "add-project",
-      "hosts",
-      "help",
-      "settings",
-    ]);
-    expect(withoutUsage.leading.footerOverflowActions).toEqual([]);
+    expect(withoutUsage.leading.footerInlineActions).toEqual(["add-project", "hosts", "settings"]);
+    expect(withoutUsage.leading.footerOverflowActions).toEqual(["schedules", "archived", "help"]);
   });
 
   it("solves chromeCorners, sidebarToggleOwner, and trailing tabRailWidth with window controls", () => {
@@ -438,39 +466,6 @@ describe("solveShellLayout", () => {
     expect(noChromeCompact.leading.interactive).toBe(false);
   });
 
-  it("preserves suspended compact leading overlay behind pushed Settings screen", () => {
-    const opening = solveShellLayout(
-      makeViewport({ width: 420, height: 800 }),
-      makeIntent({
-        activeOverlay: "leading",
-        leadingSuspended: true,
-        leadingSuspendedVisible: true,
-      }),
-    );
-    expect(opening.leading.placement).toBe("overlay");
-    expect(opening.leading.suspended).toBe(true);
-    expect(opening.leading.visible).toBe(true);
-    expect(opening.effectiveOverlay).toBe("leading");
-
-    const covered = solveShellLayout(
-      makeViewport({
-        width: 420,
-        height: 800,
-        safeArea: { top: 44, right: 12, bottom: 34, left: 12 },
-      }),
-      makeIntent({
-        chromeEnabled: false,
-        activeOverlay: "leading",
-        leadingSuspended: true,
-        leadingSuspendedVisible: false,
-      }),
-    );
-    expect(covered.leading.suspended).toBe(true);
-    expect(covered.leading.visible).toBe(false);
-    expect(covered.leading.insets).toEqual({ top: 44, right: 12, bottom: 34, left: 12 });
-    expect(covered.effectiveOverlay).toBe("leading");
-  });
-
   it("respects custom trailingMinWidth for plugin panels and reflects reduced center width", () => {
     const layout = solveShellLayout(
       makeViewport({ width: 1200, height: 800 }),
@@ -489,5 +484,24 @@ describe("solveShellLayout", () => {
     // Center is 880 - 480 = 400 < 500 -> compact header immediately on Frame 1!
     expect(layout.center.width).toBe(400);
     expect(layout.center.chrome.headerVariant).toBe("compact");
+  });
+
+  it("sizes the compact header from the font scale for every reader of its height", () => {
+    const solve = (fontScale: number) =>
+      solveShellLayout(
+        makeViewport({
+          width: 400,
+          height: 800,
+          fontScale,
+          safeArea: { ...ZERO_SAFE_AREA_INSETS, top: 24 },
+        }),
+        makeIntent({ leadingWantedDocked: false }),
+      ).center.chrome.headerHeight;
+
+    // top inset 24 + top padding 8 + row
+    expect(solve(1)).toBe(24 + 8 + 56);
+    expect(solve(2)).toBe(24 + 8 + 84);
+    expect(solve(0.85)).toBe(solve(1));
+    expect(solve(2)).toBe(24 + 8 + compactHeaderInnerHeight(2));
   });
 });

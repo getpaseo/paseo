@@ -42,14 +42,14 @@ describe("root stack settings transitions", () => {
     }
   });
 
-  it("disables the platform pop gesture on compact Settings root only during a sidebar visit", () => {
+  it("disables the platform pop gesture on compact Settings root when hosts exist", () => {
     expect(resolveRootStackScreenOptions("settings/index", true, true)).toEqual({
       gestureEnabled: false,
     });
     expect(resolveRootStackScreenOptions("settings/index", true, false)).toBeUndefined();
     expect(resolveRootStackScreenOptions("settings/index", false, true)).toBeUndefined();
 
-    // Detail screens still keep platform push/pop animations (and swipe-back) during sidebar visits.
+    // Detail screens still keep platform push/pop animations (and swipe-back).
     expect(resolveRootStackScreenOptions("settings/[section]", true, true)).toEqual({
       animation: "default",
     });

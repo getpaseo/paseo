@@ -16,7 +16,7 @@ import {
 import {
   BAR_HEIGHT,
   COMPACT_CONTENT_WIDTH,
-  HEADER_INNER_HEIGHT_MOBILE,
+  compactHeaderInnerHeight,
   HEADER_TOP_PADDING_MOBILE,
 } from "@/constants/layout";
 import { MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store/state";
@@ -166,13 +166,9 @@ function resolveTrailingWidth(input: {
 function resolveEffectiveOverlay(input: {
   activeOverlay: ActiveShellOverlay;
   leadingPlacement: RegionPlacement;
-  leadingSuspended: boolean;
   trailingPlacement: RegionPlacement;
 }): ActiveShellOverlay {
-  if (
-    input.activeOverlay === "leading" &&
-    (input.leadingPlacement === "overlay" || input.leadingSuspended)
-  ) {
+  if (input.activeOverlay === "leading" && input.leadingPlacement === "overlay") {
     return "leading";
   }
   if (input.activeOverlay === "trailing" && input.trailingPlacement === "overlay") {
@@ -183,12 +179,11 @@ function resolveEffectiveOverlay(input: {
 
 function resolveLeadingInsets(input: {
   placement: RegionPlacement;
-  suspended: boolean;
   canDockSidebars: boolean;
   surfaceTopInset: number;
   viewport: ViewportSnapshot;
 }): Readonly<EdgeInsets> {
-  if (input.placement === "hidden" && !input.suspended) return ZERO_SAFE_AREA_INSETS;
+  if (input.placement === "hidden") return ZERO_SAFE_AREA_INSETS;
   if (input.placement === "dock") {
     return {
       top: input.surfaceTopInset,
@@ -285,7 +280,10 @@ function resolveCenterChrome(input: {
 
   let headerHeight = input.centerTopInset + wideHeaderInnerHeight;
   if (headerVariant === "compact" && !usesCompactTitlebarHeight) {
-    headerHeight = input.centerTopInset + HEADER_TOP_PADDING_MOBILE + HEADER_INNER_HEIGHT_MOBILE;
+    headerHeight =
+      input.centerTopInset +
+      HEADER_TOP_PADDING_MOBILE +
+      compactHeaderInnerHeight(input.viewport.fontScale);
   }
 
   const centerTabRailObstruction =
@@ -304,17 +302,13 @@ function resolveCenterChrome(input: {
   };
 }
 
-function resolveLeadingVisibility(input: {
-  placement: RegionPlacement;
-  suspended: boolean;
-  suspendedVisible: boolean;
-}): { visible: boolean; interactive: boolean } {
-  if (input.suspended) {
-    return { visible: input.suspendedVisible, interactive: true };
-  }
+function resolveLeadingVisibility(placement: RegionPlacement): {
+  visible: boolean;
+  interactive: boolean;
+} {
   // An overlay host stays mounted and visible so MobilePanelOverlay can drive
   // opening/closing swipe gestures from its animated Reanimated position.
-  if (input.placement === "dock" || input.placement === "overlay") {
+  if (placement === "dock" || placement === "overlay") {
     return { visible: true, interactive: true };
   }
   return { visible: false, interactive: false };
@@ -461,7 +455,6 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
   });
 
   // 3. Exact synchronous placements and widths (top-down — zero onLayout required)
-  const leadingSuspended = !canDockSidebars && intent.leadingSuspended;
   const leadingPlacement = resolveLeadingPlacement({
     chromeEnabled: intent.chromeEnabled,
     canDockSidebars,
@@ -498,12 +491,10 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
   const effectiveOverlay = resolveEffectiveOverlay({
     activeOverlay: intent.activeOverlay,
     leadingPlacement,
-    leadingSuspended,
     trailingPlacement,
   });
   const leadingInsets = resolveLeadingInsets({
     placement: leadingPlacement,
-    suspended: leadingSuspended,
     canDockSidebars,
     surfaceTopInset,
     viewport,
@@ -553,11 +544,7 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
     usageItemShown: Boolean(intent.leadingUsageItemShown),
   });
 
-  const leadingState = resolveLeadingVisibility({
-    placement: leadingPlacement,
-    suspended: leadingSuspended,
-    suspendedVisible: intent.leadingSuspendedVisible,
-  });
+  const leadingState = resolveLeadingVisibility(leadingPlacement);
   const trailingVisible = resolveTrailingVisible(trailingPlacement, effectiveOverlay);
 
   return {
@@ -573,7 +560,6 @@ export function solveShellLayout(viewport: ViewportSnapshot, intent: ShellIntent
       height: leadingPlacement === "dock" ? regionHeight : viewport.height,
       insets: leadingInsets,
       resizable: leadingPlacement === "dock" && division === null,
-      suspended: leadingSuspended,
       ...leadingFooter,
     },
     center: {
