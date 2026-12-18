@@ -5,6 +5,8 @@ import { expect, type Locator, type Page, test, waitForHydration } from "./fixtu
 // where they are drawn with the headline and with the leaves they sit on.
 
 const DESKTOP = { width: 1440, height: 900 };
+const MOCKUP_NAME =
+  "Paseo desktop app with coding agents, a conversation, and a code diff open side by side";
 
 interface Box {
   x: number;
@@ -52,8 +54,20 @@ function drawingOf(butterfly: Locator) {
 
 async function boxOf(locator: Locator): Promise<Box> {
   const box = await locator.boundingBox();
-  expect(box).not.toBeNull();
-  return box as Box;
+  if (!box) {
+    throw new Error("Expected the element to be laid out");
+  }
+  return box;
+}
+
+/** Both butterflies have faded in. A grounded butterfly stays in the page at zero opacity. */
+async function expectButterfliesShown(page: Page) {
+  await expect(butterflies(page)).toHaveCount(2);
+  for (const butterfly of await butterflies(page).all()) {
+    await expect
+      .poll(() => butterfly.evaluate((element) => Number(getComputedStyle(element).opacity)))
+      .toBeGreaterThan(0.5);
+  }
 }
 
 const centerOf = (box: Box): Point => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
@@ -77,18 +91,76 @@ async function headlineTextBox(page: Page): Promise<Box> {
   });
 }
 
-/** How far the butterfly's body is from the nearest leaf tip a butterfly may sit on. */
-async function distanceToNearestLeaf(page: Page, butterfly: Locator): Promise<number> {
-  const body = await bodyOf(butterfly);
-  const leaves = await atmosphere(page)
-    .locator("[data-understory-perch]")
-    .evaluateAll((perches) =>
-      perches.map((perch) => {
-        const r = perch.getBoundingClientRect();
-        return { x: r.left, y: r.top };
-      }),
+/**
+ * Waits until the butterfly has sat on one leaf tip for `frames` painted frames in a row: its body
+ * within 2px of that tip, measured together with the tip on every frame. Resolves false on timeout.
+ */
+async function settlesOnLeaf(
+  butterfly: Locator,
+  frames: number,
+  timeout: number,
+): Promise<boolean> {
+  return butterfly.evaluate(
+    (element, limits) => {
+      const host = element.closest("[data-testid='hero-atmosphere']");
+      const drawing = element.querySelector("svg");
+      if (!host || !drawing) {
+        return false;
+      }
+      const leaves = Array.from(host.querySelectorAll("[data-understory-perch]"));
+      const nearestLeaf = () => {
+        const body = drawing.getBoundingClientRect();
+        const x = body.left + body.width / 2;
+        const y = body.top + body.height / 2;
+        let best = { leaf: null as Element | null, gap: Infinity };
+        for (const leaf of leaves) {
+          const tip = leaf.getBoundingClientRect();
+          const gap = Math.hypot(tip.left - x, tip.top - y);
+          if (gap < best.gap) {
+            best = { leaf, gap };
+          }
+        }
+        return best;
+      };
+      return new Promise<boolean>((resolve) => {
+        const deadline = performance.now() + limits.timeout;
+        let seat: Element | null = null;
+        let streak = 0;
+        const check = () => {
+          const { leaf, gap } = nearestLeaf();
+          const isSeated = gap < 2 && (seat === null || leaf === seat);
+          seat = gap < 2 ? leaf : null;
+          streak = isSeated ? streak + 1 : 0;
+          if (streak >= limits.frames) {
+            resolve(true);
+          } else if (performance.now() > deadline) {
+            resolve(false);
+          } else {
+            requestAnimationFrame(check);
+          }
+        };
+        requestAnimationFrame(check);
+      });
+    },
+    { frames, timeout },
+  );
+}
+
+/** How many leaf sprays are tilted away from rest by the cursor. */
+async function tiltedSprays(page: Page): Promise<number> {
+  return atmosphere(page)
+    .locator("[data-understory-spray]")
+    .evaluateAll(
+      (sprays) => sprays.filter((spray) => spray.getAttribute("style")?.includes("rotate(")).length,
     );
-  return Math.min(...leaves.map((leaf) => distance(body, leaf)));
+}
+
+/** Sweeps the cursor quickly back and forth through the left foliage, brushing its sprays. */
+async function brushLeftFoliage(page: Page) {
+  for (const y of [180, 260, 340, 420, 500]) {
+    await page.mouse.move(24, y);
+    await page.mouse.move(280, y + 20, { steps: 6 });
+  }
 }
 
 /** Waits for the browser to paint this many frames. */
@@ -147,8 +219,7 @@ test("the hero foliage frames the page, and only a chased butterfly moves", asyn
 
   await test.step("draws two butterflies in the foliage without widening the page", async () => {
     await expect(atmosphere(page)).toBeAttached();
-    await expect(butterflies(page)).toHaveCount(2);
-    await expect(butterflies(page).first()).toBeVisible();
+    await expectButterfliesShown(page);
     expect(await hasPageOverflow(page)).toBe(false);
   });
 
@@ -161,13 +232,20 @@ test("the hero foliage frames the page, and only a chased butterfly moves", asyn
     await page.mouse.move(headline.x + 20, headline.y + headline.height / 2, { steps: 20 });
     await page.mouse.move(headline.x + headline.width - 20, headline.y + 40, { steps: 20 });
     await page.mouse.move(DESKTOP.width / 2, 760, { steps: 20 });
+    // Along the mockup's edge, beside the foliage that runs behind it.
+    const mockup = await boxOf(page.getByRole("img", { name: MOCKUP_NAME, exact: true }));
+    await page.mouse.move(mockup.x + 6, mockup.y + 6, { steps: 10 });
+    await page.mouse.move(mockup.x + 6, mockup.y + 240, { steps: 20 });
+    await page.mouse.move(mockup.x + mockup.width - 6, mockup.y + 6, { steps: 20 });
+    await page.mouse.move(mockup.x + mockup.width - 6, mockup.y + 240, { steps: 20 });
     expect(distance(await bodyOf(left), perched)).toBeLessThan(3);
+    expect(await tiltedSprays(page)).toBe(0);
   });
 
   await test.step("the page under the foliage still takes clicks", async () => {
     await page.getByRole("button", { name: "Switch to light theme" }).first().click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-    await expect(butterflies(page).first()).toBeVisible();
+    await expectButterfliesShown(page);
   });
 
   await test.step("a chased butterfly dodges beside the headline, never across it", async () => {
@@ -182,10 +260,15 @@ test("the hero foliage frames the page, and only a chased butterfly moves", asyn
 
   await test.step("left alone, it lands on a leaf", async () => {
     await moveCursorAway(page);
-    await expect.poll(() => distanceToNearestLeaf(page, left), { timeout: 10_000 }).toBeLessThan(2);
-    const landed = await bodyOf(left);
-    await waitFrames(page, 30);
-    expect(distance(await bodyOf(left), landed)).toBeLessThan(1.5);
+    expect(await settlesOnLeaf(left, 30, 10_000)).toBe(true);
+  });
+
+  await test.step("turning on reduced motion mid-swing puts the leaves at rest", async () => {
+    await brushLeftFoliage(page);
+    await expect.poll(() => tiltedSprays(page)).toBeGreaterThan(0);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await waitFrames(page, 2);
+    expect(await tiltedSprays(page)).toBe(0);
   });
 
   expect(errors).toEqual([]);
@@ -195,8 +278,7 @@ test("with reduced motion the hero foliage holds still", async ({ page }) => {
   const errors = collectErrors(page);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await openDesktopPage(page);
-  await expect(butterflies(page)).toHaveCount(2);
-  await expect(butterflies(page).first()).toBeVisible();
+  await expectButterfliesShown(page);
   expect(await runningAnimations(page)).toBe(0);
 
   const resting = await sceneDrawing(page);
@@ -211,8 +293,7 @@ test("with reduced motion the hero foliage holds still", async ({ page }) => {
 test("an agent page frames its own headline the same way", async ({ page }) => {
   const errors = collectErrors(page);
   await openDesktopPage(page, "/opencode");
-  await expect(butterflies(page)).toHaveCount(2);
-  await expect(butterflies(page).first()).toBeVisible();
+  await expectButterfliesShown(page);
   const headline = await headlineTextBox(page);
   for (const butterfly of await butterflies(page).all()) {
     expect(overlaps(await boxOf(drawingOf(butterfly)), headline)).toBe(false);
@@ -221,13 +302,23 @@ test("an agent page frames its own headline the same way", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
-for (const width of [1024, 390]) {
-  test(`at ${width}px the hero shows no foliage and does not scroll sideways`, async ({ page }) => {
+test("the landing page stays usable when the artwork fails to download", async ({ page }) => {
+  await page.route(/\/assets\/scene-view-[^/]*\.js$/, (route) => route.abort());
+  await openDesktopPage(page);
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await expect(page.getByRole("img", { name: MOCKUP_NAME, exact: true })).toBeVisible();
+  await expect(atmosphere(page)).toHaveCount(0);
+});
+
+for (const width of [1100, 390]) {
+  test(`narrowing the page to ${width}px removes the foliage without sideways scroll`, async ({
+    page,
+  }) => {
+    await openDesktopPage(page);
+    await expectButterfliesShown(page);
     await page.setViewportSize({ width, height: 900 });
-    await page.goto("/");
-    await waitForHydration(page);
-    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
     await expect(atmosphere(page)).toHaveCount(0);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
     expect(await hasPageOverflow(page)).toBe(false);
   });
 }

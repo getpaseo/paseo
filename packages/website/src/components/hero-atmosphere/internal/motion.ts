@@ -7,7 +7,6 @@ import {
   type Perch,
   type Perches,
   type Pose,
-  type Zone,
   createButterfly,
   fitToLayout,
   restingPose,
@@ -17,6 +16,7 @@ import { type Vec, clamp, vec } from "./geometry";
 import { BUTTERFLY_RANGE, type Scene, type SceneButterfly, type Side } from "./scene";
 import { type SwayingSpray, brushSprays, createSwayingSpray, settleSprays } from "./sway";
 import { type WingSide, projectWing } from "./wings";
+import type { Zone } from "./zone";
 
 /** Data attributes the scene view puts on its elements so the runtime can find them. */
 export const UNDERSTORY_ATTR = {
@@ -49,6 +49,9 @@ export function startUnderstory(
   const resizeObserver = new ResizeObserver(() => stage.relayout());
   resizeObserver.observe(host);
   resizeObserver.observe(keepClear.headline);
+  if (keepClear.mockup) {
+    resizeObserver.observe(keepClear.mockup);
+  }
   // Webfonts change the headline's width once they arrive.
   const onFontsLoaded = () => stage.relayout();
   document.fonts.addEventListener("loadingdone", onFontsLoaded);
@@ -95,6 +98,10 @@ function animate(host: HTMLElement, stage: Stage): () => void {
   };
   const run = () => {
     if (!frame) {
+      // The pointer kept moving while the loop slept; that motion is not a brush.
+      previous = null;
+      cursorVelocity.x = 0;
+      cursorVelocity.y = 0;
       last = performance.now();
       frame = requestAnimationFrame(tick);
     }
@@ -124,8 +131,17 @@ function animate(host: HTMLElement, stage: Stage): () => void {
   };
 }
 
-/** Space kept clear around the content, in px. */
-const CALM = { header: 88, headlineGap: 28, zoneGap: 44, mockupGap: 12 } as const;
+/**
+ * Space kept clear around the content, in px. The mockup sits in front of the scene, so the zones end
+ * a wingspan above it and a butterfly never flies out of sight behind it.
+ */
+const CALM = {
+  header: 88,
+  headlineGap: 28,
+  zoneGap: 44,
+  mockupGap: 12,
+  aboveMockup: 28,
+} as const;
 const MIN_ZONE = 90;
 
 interface PerchElement extends Perch {
@@ -245,7 +261,7 @@ class Stage {
     return isOverMockup ? null : vec(x, y);
   }
 
-  /** The headline's text extent and each side's zone, which ends short of the headline. */
+  /** The headline's text extent and each side's zone, which ends short of the headline and the mockup. */
   private measureHeadline(): void {
     const range = document.createRange();
     range.selectNodeContents(this.keepClear.headline);
@@ -257,7 +273,11 @@ class Stage {
           right: Math.max(...lines.map((r) => r.right)) - this.hostRect.left,
         }
       : { left: width / 2, right: width / 2 };
-    const { edgeMin, edgeMax, top, bottom } = BUTTERFLY_RANGE;
+    const { edgeMin, edgeMax, top } = BUTTERFLY_RANGE;
+    const mockup = this.keepClear.mockup?.getBoundingClientRect();
+    const bottom = mockup
+      ? Math.min(BUTTERFLY_RANGE.bottom, mockup.top - this.hostRect.top - CALM.aboveMockup)
+      : BUTTERFLY_RANGE.bottom;
     const left = {
       x0: edgeMin,
       x1: Math.min(edgeMax, this.headline.left - CALM.zoneGap),

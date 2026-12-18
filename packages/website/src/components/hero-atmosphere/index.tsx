@@ -1,8 +1,24 @@
-import { type RefObject, Suspense, lazy, useCallback, useSyncExternalStore } from "react";
+import {
+  type ComponentProps,
+  type ComponentType,
+  type RefObject,
+  Suspense,
+  lazy,
+  useCallback,
+  useSyncExternalStore,
+} from "react";
+import type SceneView from "./internal/scene-view";
 import "./hero-atmosphere.css";
 
-// The artwork and its motion load only in browsers wide enough to show them.
-const UnderstoryScene = lazy(() => import("./internal/scene-view"));
+// The artwork and its motion load only in browsers wide enough to show them. If the download
+// fails the hero goes without it: the decoration must never take the page down with it.
+const UnderstoryScene = lazy<ComponentType<ComponentProps<typeof SceneView>>>(() =>
+  import("./internal/scene-view").catch(() => ({ default: NoScene })),
+);
+
+function NoScene() {
+  return null;
+}
 
 /** Below this width the foliage would crowd the hero copy, so the scene is not drawn at all. */
 const WIDE_QUERY = "(min-width: 1101px)";
@@ -16,7 +32,7 @@ interface HeroAtmosphereProps {
 }
 
 /**
- * Decorative foliage and butterflies behind the homepage hero. Render it as the first child of a
+ * Decorative foliage and butterflies behind the landing hero. Render it as the first child of a
  * `relative isolate` page container; it sits behind the content and never takes pointer input.
  * Nothing renders on the server, so hydration never sees it.
  */

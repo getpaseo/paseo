@@ -2,16 +2,9 @@
 // Chased, it dodges for as long as the cursor follows, banking off the edges of its own zone and
 // never leaving it. Left alone, it settles on a nearby leaf. The model is plain state and numbers:
 // the caller supplies the zone, the perches and the cursor, and draws the pose it returns.
-import { type Vec, clamp, vec } from "./geometry";
+import { type Vec, clamp, turnTo, vec } from "./geometry";
 import { WING_ANGLES, breathingAngle } from "./wings";
-
-/** A rectangle with rounded corners that the butterfly stays inside. */
-export interface Zone {
-  x0: number;
-  x1: number;
-  y0: number;
-  y1: number;
-}
+import { type Zone, pullInside, zoneDistance, zoneNormal } from "./zone";
 
 export interface Perch {
   id: string;
@@ -78,42 +71,8 @@ export interface Butterfly {
 const WAKE = 76;
 const SAFE = 178;
 const ABORT = 98;
-const CORNER = 56;
 const WALL = 5;
 const DEGREES = 180 / Math.PI;
-
-const turnTo = (from: number, to: number) => ((to - from + 540) % 360) - 180;
-
-/** Signed distance to the zone's rounded rectangle: negative inside. */
-export function zoneDistance(z: Zone, x: number, y: number): number {
-  const hx = (z.x1 - z.x0) / 2;
-  const hy = (z.y1 - z.y0) / 2;
-  const r = Math.min(CORNER, hx, hy);
-  const qx = Math.abs(x - (z.x0 + z.x1) / 2) - (hx - r);
-  const qy = Math.abs(y - (z.y0 + z.y1) / 2) - (hy - r);
-  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
-}
-
-function zoneNormal(z: Zone, x: number, y: number): Vec {
-  const gx = zoneDistance(z, x + 1, y) - zoneDistance(z, x - 1, y);
-  const gy = zoneDistance(z, x, y + 1) - zoneDistance(z, x, y - 1);
-  const g = Math.hypot(gx, gy) || 1;
-  return vec(gx / g, gy / g);
-}
-
-/** The point moved inside the zone until it is at least `inset` from the edge. */
-function pullInside(z: Zone, x: number, y: number, inset: number): Vec {
-  for (let i = 0; i < 3; i++) {
-    const s = zoneDistance(z, x, y);
-    if (s <= -inset) {
-      break;
-    }
-    const n = zoneNormal(z, x, y);
-    x -= n.x * (s + inset);
-    y -= n.y * (s + inset);
-  }
-  return vec(x, y);
-}
 
 /** Whether a butterfly may sit on a perch at this position. */
 function isPerchInZone(zone: Zone, at: Vec): boolean {

@@ -4,13 +4,12 @@ import {
   type Perch,
   type Perches,
   type Pose,
-  type Zone,
   createButterfly,
   fitToLayout,
   stepButterfly,
-  zoneDistance,
 } from "./flight";
 import { type Vec, vec } from "./geometry";
+import { type Zone, zoneDistance } from "./zone";
 
 const ZONE: Zone = { x0: 16, x1: 300, y0: 108, y1: 604 };
 const FRAME = 1 / 60;
