@@ -1,0 +1,72 @@
+import {
+  encodeConnectionOffer,
+  parseConnectionOfferFromUrl,
+} from "@getpaseo/protocol/connection-offer";
+import {
+  isLocalWebSocketUrl,
+  parseHostPort,
+  serializeConnectionUriForStorage,
+  serializeRelayConnectionUri,
+} from "@getpaseo/protocol/daemon-endpoints";
+
+const OFFER_FRAGMENT = "#offer=";
+
+export interface InviteLinks {
+  /** Opens the Paseo app already paired, through the relay. */
+  app?: string;
+  /** Pairs a CLI or SDK client through the relay: `paseo --host <this> ...`. */
+  relay?: string;
+  /** Pairs a client over the daemon's own TCP address, for LAN, Tailscale or another VPN. */
+  direct?: string;
+}
+
+/**
+ * Turns an invite token into the links a teammate can use, from whichever addresses the daemon
+ * can be reached at. An address the teammate could not reach (this machine's loopback) gets no link.
+ */
+export function composeInviteLinks(input: {
+  token: string;
+  /** The relay pairing URL the daemon offers, when relay is enabled. */
+  relayPairingUrl: string | null;
+  /** The daemon's TCP `host:port`, as the teammate would dial it. */
+  tcpEndpoint: string | null;
+}): InviteLinks {
+  return {
+    ...composeRelayLinks(input.token, input.relayPairingUrl),
+    ...composeDirectLink(input.token, input.tcpEndpoint),
+  };
+}
+
+function composeRelayLinks(token: string, pairingUrl: string | null): InviteLinks {
+  if (!pairingUrl) {
+    return {};
+  }
+  const offer = parseConnectionOfferFromUrl(pairingUrl);
+  if (!offer) {
+    return {};
+  }
+  const invited = { ...offer, invite: token };
+  const appBase = pairingUrl.slice(0, pairingUrl.indexOf(OFFER_FRAGMENT));
+  return {
+    app: `${appBase}${OFFER_FRAGMENT}${encodeConnectionOffer(invited)}`,
+    relay: serializeRelayConnectionUri({ offer: invited }),
+  };
+}
+
+function composeDirectLink(token: string, endpoint: string | null): InviteLinks {
+  if (!endpoint) {
+    return {};
+  }
+  let parts;
+  try {
+    parts = parseHostPort(endpoint);
+  } catch {
+    return {};
+  }
+  const unspecified = parts.host === "0.0.0.0" || parts.host === "::";
+  const host = parts.isIpv6 ? `[${parts.host}]` : parts.host;
+  if (unspecified || isLocalWebSocketUrl(`ws://${host}:${parts.port}/ws`)) {
+    return {};
+  }
+  return { direct: serializeConnectionUriForStorage({ ...parts, useTls: false, invite: token }) };
+}

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
 import {
+  createFileDeviceKeyStore,
   createLeanHostClient,
   parseHostTarget,
   type DaemonClientCore,
@@ -56,8 +57,7 @@ export function buildDaemonConnectionCommandError(options: ConnectOptions & { er
     message = message.replaceAll(options.target.host, describeDaemonTarget(options.target));
   let code = "DAEMON_UNREACHABLE";
   if (typeof error === "object" && error !== null && "code" in error) code = String(error.code);
-  else if (message === "Password required") code = "AUTH_REQUIRED";
-  else if (message === "Incorrect password") code = "AUTH_FAILED";
+  else if (Object.hasOwn(HELLO_REJECTION_CODES, message)) code = HELLO_REJECTION_CODES[message]!;
   return {
     code,
     message: message.startsWith("Cannot connect to daemon at ")
@@ -67,9 +67,26 @@ export function buildDaemonConnectionCommandError(options: ConnectOptions & { er
   };
 }
 
+// The client words each hello rejection; these are the ones a CLI user can act on.
+const HELLO_REJECTION_CODES: Readonly<Record<string, string>> = {
+  "Password required": "AUTH_REQUIRED",
+  "Incorrect password": "AUTH_FAILED",
+  "Authentication required": "PAIRING_REQUIRED",
+  "Device credential rejected": "PAIRING_REQUIRED",
+  "Invalid invite": "INVITE_REJECTED",
+  "Invite expired": "INVITE_REJECTED",
+  "Account revoked": "ACCOUNT_REVOKED",
+};
+
 function describeConnectionRemedy(code: string, target: DaemonTarget, message: string): string {
   if (code === "AUTH_REQUIRED")
     return "The daemon requires a password. Set PASEO_PASSWORD and retry.";
+  if (code === "PAIRING_REQUIRED")
+    return "This daemon only admits paired devices. Ask its owner for an invite (paseo access invite) and connect once with --host '<address>?invite=<token>'.";
+  if (code === "INVITE_REJECTED")
+    return "The invite was already used, has expired, or was revoked. Ask the owner for a new one.";
+  if (code === "ACCOUNT_REVOKED")
+    return "This account was revoked by the daemon's owner. Ask for a new invite.";
   if (code === "AUTH_FAILED")
     return "The daemon rejected the password. Check PASEO_PASSWORD and retry.";
   if (target.kind === "instance")
@@ -208,6 +225,10 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
     },
     ...(password ? { password } : {}),
     ...(legacyLocalCredential ? { legacyLocalCredential } : {}),
+    // The owner socket admits the owner without a key; every other transport proves a device key.
+    ...(target.ownerEndpoint
+      ? {}
+      : { deviceKeyStore: createFileDeviceKeyStore({ paseoHome: home }) }),
     connectTimeoutMs: timeout,
     reconnect: { enabled: false },
   });

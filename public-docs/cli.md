@@ -517,6 +517,24 @@ paseo --host "$OFFER_URL" run "fix the failing tests"
 
 You can also set it once via `PASEO_HOST` instead of passing `--host` on every command. An explicit flag overrides the environment variable.
 
+## Access control
+
+By default a daemon admits anyone who can reach it. `paseo access` turns that into a list of accounts, each with its own paired devices.
+
+```bash
+paseo access status                                   # Open or protected, and which account you are
+paseo access protect                                  # Admit only paired devices and invitations
+paseo access invite --account Alex --role collaborator --expires 1h
+paseo access invite --add-device owner                # One more device for an existing account
+paseo access ls                                       # Accounts, devices, pending invitations
+paseo access revoke <acc_...|cred_...|inv_...>        # Disconnects the account or device at once
+paseo access protect --off                            # Admit anyone again (--relay-only: relay only)
+```
+
+`invite` prints a single-use token and, where the daemon has an address a teammate can reach, links that carry it. The teammate connects once with `paseo --host '<link>' ls`. The CLI keeps an Ed25519 key in `$PASEO_HOME/client-keypair.json`, so later commands need only `--host '<address>'`.
+
+Access commands run against the local home over the owner socket, against `--host`, and, when the daemon is stopped, directly on `paseo.db`. That last path is the way back in after a lockout.
+
 ## Multi-agent workflows
 
 The CLI is designed to be used by agents themselves. You can instruct an agent to spawn sub-agents for parallel work:
