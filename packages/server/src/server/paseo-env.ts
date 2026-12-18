@@ -175,8 +175,11 @@ export function buildSelfNodeCommand(
   args: string[];
   env: ExternalProcessEnv;
 } {
-  const env = buildExternalProcessEnv(baseEnv, []);
-  env[ELECTRON_RUN_AS_NODE] = "1";
+  return buildSelfNodeCommandFromEnv(args, buildExternalProcessEnv(baseEnv, []));
+}
+
+export function buildSelfNodeCommandFromEnv(args: string[], finalizedEnv: ExternalProcessEnv) {
+  const env = { ...finalizedEnv, [ELECTRON_RUN_AS_NODE]: "1" };
   return {
     command: process.execPath,
     args,

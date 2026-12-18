@@ -1,7 +1,7 @@
 import { constants as fsConstants, existsSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, resolve } from "node:path";
-import type { ProcessEnvRecord } from "../server/paseo-env.js";
+import { RUNTIME_CONTROL_ENV_KEYS, type ProcessEnvRecord } from "../server/paseo-env.js";
 import { execCommand } from "../utils/spawn.js";
 import which from "which";
 import {
@@ -97,8 +97,11 @@ export async function probeExecutable(
   executablePath: string,
   options: number | ExecutableResolutionOptions = PROBE_TIMEOUT_MS,
 ): Promise<boolean> {
-  const { probeTimeoutMs: timeoutMs = PROBE_TIMEOUT_MS, env, envMode } =
-    typeof options === "number" ? { probeTimeoutMs: options } : options;
+  const {
+    probeTimeoutMs: timeoutMs = PROBE_TIMEOUT_MS,
+    env,
+    envMode,
+  } = typeof options === "number" ? { probeTimeoutMs: options } : options;
   try {
     await execCommand(executablePath, ["--version"], {
       baseEnv: env,
@@ -193,7 +196,12 @@ export interface ExecutableResolutionOptions {
 
 async function findExecutableUncached(
   trimmed: string,
-  options: { probeTimeoutMs: number; env?: ProcessEnvRecord; envMode?: ExecutableResolutionOptions["envMode"]; probe: boolean },
+  options: {
+    probeTimeoutMs: number;
+    env?: ProcessEnvRecord;
+    envMode?: ExecutableResolutionOptions["envMode"];
+    probe: boolean;
+  },
 ): Promise<string | null> {
   const { probeTimeoutMs, env, envMode, probe } = options;
   const checkCandidate = probe
@@ -239,6 +247,14 @@ export async function findExecutable(
     return null;
   }
 
+  // A configured runtime can change whether --version succeeds for the same path.
+  if (
+    probe &&
+    envMode === "internal" &&
+    RUNTIME_CONTROL_ENV_KEYS.some((key) => env?.[key] !== undefined)
+  ) {
+    return findExecutableUncached(trimmed, { probeTimeoutMs, env, envMode, probe });
+  }
   const cacheKey = buildExecutableCacheKey(trimmed, env, probe);
   return getCachedOrInFlightExecutable(
     cacheKey,

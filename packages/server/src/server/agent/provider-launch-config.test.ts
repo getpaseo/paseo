@@ -252,6 +252,12 @@ describe("checkProviderLaunchAvailable", () => {
         parent: null,
         ordinary: "session",
       });
+      if (configured) {
+        const changed = { ...env };
+        delete changed.ELECTRON_RUN_AS_NODE;
+        await checkProviderLaunchAvailable({ ...launch, env: changed }, { command });
+        expect(JSON.parse(readFileSync(observed, "utf8")).mode).toBeNull();
+      }
     },
   );
 
@@ -333,11 +339,13 @@ describe("createProviderEnv", () => {
 
     expect(createProviderEnv({ baseEnv, runtimeSettings, overlays })).toEqual({
       PATH: "/usr/bin",
+      NO_PROXY: "127.0.0.1,localhost,::1",
       CUSTOM: "session",
       [key]: "configured",
     });
     expect(createProviderEnv({ baseEnv, overlays })).toEqual({
       PATH: "/usr/bin",
+      NO_PROXY: "127.0.0.1,localhost,::1",
       CUSTOM: "session",
     });
   });

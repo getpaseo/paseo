@@ -92,7 +92,11 @@ async function resolveLaunchPath(
   env?: ProcessEnvRecord,
   options?: { probe?: boolean },
 ): Promise<string | null> {
-  const found = await findExecutable(command, { env, envMode: env ? "internal" : "external", probe: options?.probe });
+  const found = await findExecutable(command, {
+    env,
+    envMode: env ? "internal" : "external",
+    probe: options?.probe,
+  });
   if (found) {
     return found;
   }
