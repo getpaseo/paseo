@@ -118,6 +118,7 @@ function evaluateJobIf(expression, context) {
     .trim()
     .replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/, "$1")
     .replace(/\bneeds\.([\w-]+)/g, 'needs["$1"]')
+    .replace(/\bafter\.([\w-]+)/g, 'after["$1"]')
     .replace(/([\w\]])\.(?=[A-Za-z_])/g, "$1?.");
   return runInNewContext(source, {
     always: () => true,
@@ -127,6 +128,7 @@ function evaluateJobIf(expression, context) {
     format: (template, ...args) =>
       String(template).replace(/\{(\d+)\}/g, (_, index) => String(args[Number(index)] ?? "")),
     needs: {},
+    after: {},
     vars: {},
     inputs: {},
     ...context,
@@ -275,12 +277,78 @@ test("nightly-ios.yml is workflow_dispatch-only and distributes to the Paseo Bet
   const workflow = workflows.get(path);
   assert.deepEqual(Object.keys(triggersOf(workflow)), ["workflow_dispatch"]);
   assert.deepEqual(workflow.jobs.distribute_ios.params.external_groups, ["Paseo Beta"]);
+  assert.equal(workflow.jobs.distribute_ios.params.wait_processing_timeout_seconds, 3600);
   for (const tag of ["v0.21.4", "v0.21.4-beta.1", NIGHTLY_TAG]) {
     assert.ok(!startedWorkflows({ name: "push", tag }).includes(path), tag);
   }
   assert.deepEqual(startedWorkflows({ name: "workflow_dispatch", workflow: "nightly-ios.yml" }), [
     path,
   ]);
+
+  // Fresh build path runs build_ios -> distribute_ios -> verify_beta_state (skipping distribute_existing_ios).
+  const freshCheck = { status: "ready", target_build_number: "2026121801" };
+  assert.deepEqual(
+    runningJobs(path, {
+      inputs: { check_only: false },
+      needs: { check_review: { outputs: freshCheck } },
+      after: {
+        check_review: { status: "success", outputs: freshCheck },
+        build_ios: { status: "success", outputs: { app_build_version: "2026121801" } },
+        distribute_ios: { status: "success", outputs: {} },
+        distribute_existing_ios: { status: "skipped", outputs: {} },
+      },
+    }),
+    ["check_review", "build_ios", "distribute_ios", "verify_beta_state"],
+  );
+
+  // Idempotent retry when build already exists on ASC skips build_ios/distribute_ios and runs distribute_existing_ios -> verify_beta_state.
+  const resumeCheck = {
+    status: "ready_to_distribute",
+    target_build_number: "2026121801",
+  };
+  assert.deepEqual(
+    runningJobs(path, {
+      inputs: { check_only: false },
+      needs: { check_review: { outputs: resumeCheck } },
+      after: {
+        check_review: { status: "success", outputs: resumeCheck },
+        build_ios: { status: "skipped", outputs: {} },
+        distribute_ios: { status: "skipped", outputs: {} },
+        distribute_existing_ios: { status: "success", outputs: {} },
+      },
+    }),
+    ["check_review", "distribute_existing_ios", "verify_beta_state"],
+  );
+
+  // Failed distribution never runs verify_beta_state.
+  assert.deepEqual(
+    runningJobs(path, {
+      inputs: { check_only: false },
+      needs: { check_review: { outputs: resumeCheck } },
+      after: {
+        check_review: { status: "success", outputs: resumeCheck },
+        build_ios: { status: "skipped", outputs: {} },
+        distribute_ios: { status: "skipped", outputs: {} },
+        distribute_existing_ios: { status: "failure", outputs: {} },
+      },
+    }),
+    ["check_review", "distribute_existing_ios"],
+  );
+
+  // check_only runs only check_review even if check_review reports ready_to_distribute.
+  assert.deepEqual(
+    runningJobs(path, {
+      inputs: { check_only: true },
+      needs: { check_review: { outputs: resumeCheck } },
+      after: {
+        check_review: { status: "success", outputs: resumeCheck },
+        build_ios: { status: "skipped", outputs: {} },
+        distribute_ios: { status: "skipped", outputs: {} },
+        distribute_existing_ios: { status: "skipped", outputs: {} },
+      },
+    }),
+    ["check_review"],
+  );
 });
 
 test("a Nightly Android APK dispatch skips ensure-release and builds only the APK artifact", () => {
