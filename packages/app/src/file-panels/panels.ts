@@ -30,7 +30,7 @@ export function useAllHostsFilePanels(): readonly FilePanel[] {
   return useMemo(() => hostFilePanels(plugins), [plugins]);
 }
 
-function hostFilePanels(plugins: readonly InstalledPlugin[]): readonly FilePanel[] {
+export function hostFilePanels(plugins: readonly InstalledPlugin[]): readonly FilePanel[] {
   return filePanelCatalog<PluginFilePanel>(
     plugins.flatMap((plugin) =>
       plugin.filePanels.map((contribution) => ({

@@ -1,6 +1,5 @@
 import React, { type ReactNode } from "react";
-import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
-import { createPaseoApi } from "@getpaseo/client";
+import { createInstalledPlugin } from "@/test/installed-plugin";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, waitFor } from "@testing-library/react";
@@ -169,53 +168,6 @@ function setHostRuntimeClient(serverId: string, client: DaemonClient | null) {
       ) => void;
     }
   ).updateSnapshot({ client });
-}
-
-function createInstalledPlugin(serverId: string): InstalledPlugin {
-  return {
-    id: "dashboard",
-    serverId,
-    clientBundle: "",
-    lifetime: new AbortController(),
-    locale: "en",
-    i18n: new PluginTranslationRuntime({ getLocale: () => "en", subscribe: () => () => {} }),
-    paseo: createPaseoApi(
-      new DaemonClient({
-        url: "ws://127.0.0.1:1",
-        clientId: "plugin-markdown-test",
-        reconnect: { enabled: false },
-      }),
-    ),
-    invoke: async () => ({}),
-    subscribe: () =>
-      Object.assign(() => undefined, {
-        ready: Promise.resolve(),
-        release: () => Promise.resolve(),
-      }),
-    queryClient: new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-    cleanup: () => undefined,
-    settingsScreens: [],
-    surfaces: [],
-    sidebarViews: [],
-    sidebarItems: { header: [], footer: [] },
-    legacySidebarItems: [],
-    workspaceRowBadgeItems: [],
-    filePanels: [],
-    composerItems: [],
-    composerPillItems: [],
-    newWorkspaceItems: [],
-    workspacePanels: [],
-    actions: [],
-    keybindings: [],
-    commandCenterItems: [],
-    clientSlashCommands: [],
-    attachmentSources: [],
-    themes: [],
-    chatFooterItems: [],
-    timelineTransformers: [],
-    timelineRenderers: [],
-    notificationOpenHandlers: [],
-  };
 }
 
 const createdPlugins: InstalledPlugin[] = [];

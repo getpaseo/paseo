@@ -542,8 +542,8 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
         );
       });
       await page.getByTestId("workspace-tab-context-notes-open-with").click();
-      await page.getByTestId("workspace-tab-context-notes-open-with-builtin:source").click();
-      expect(file.choice.getSnapshot().chosenPanelId).toBe("builtin:source");
+      await page.getByTestId("workspace-tab-context-notes-open-with-plugin:dashboard/rich").click();
+      expect(file.choice.getSnapshot().chosenPanelId).toBe("plugin:dashboard/rich");
     } finally {
       await act(async () => root.render(null));
       file.unregister();
