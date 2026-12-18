@@ -9,7 +9,7 @@ export interface WorkspaceAgentActivity {
 }
 
 function workspaceAgentStatus(agent: Agent): Agent["status"] {
-  if (agent.turn.phase === "open") return "running";
+  if (agent.turn.phase !== "idle") return "running";
   return agent.status === "running" ? "idle" : agent.status;
 }
 
@@ -41,6 +41,7 @@ export function buildWorkspaceAgentActivityIndex(
     const status = deriveSidebarStateBucket({
       status: workspaceAgentStatus(agent),
       backgroundWork: agent.backgroundWork,
+      waitingOn: agent.waitingOn,
       pendingPermissionCount: agent.pendingPermissions.length,
       requiresAttention: agent.requiresAttention,
       attentionReason: agent.attentionReason,

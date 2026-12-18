@@ -26,7 +26,10 @@ describe("question form card core", () => {
 
     if (!questions) throw new Error("questions did not parse");
     expect(areQuestionsAnswered(questions, {}, {})).toBe(true);
-    expect(buildQuestionFormAnswers(questions, {}, {})).toEqual({ Response: "" });
+    expect(buildQuestionFormAnswers(questions, {}, {})).toEqual({
+      Response: "",
+      "Optional comment?": "",
+    });
     expect(shouldSubmitEmptyOnDismiss(questions)).toBe(true);
     expect(resolveDismissLabel(questions)).toBe("Skip");
   });
@@ -51,6 +54,7 @@ describe("question form card core", () => {
     expect(areQuestionsAnswered(questions, { 0: new Set([1]) }, {})).toBe(true);
     expect(buildQuestionFormAnswers(questions, { 0: new Set([1]) }, {})).toEqual({
       Response: "B",
+      "Pick one": "B",
     });
   });
 
@@ -70,14 +74,20 @@ describe("question form card core", () => {
     if (!questions) throw new Error("questions did not parse");
     expect(buildQuestionFormAnswers(questions, { 0: new Set([0, 2]) }, { 0: " durian " })).toEqual({
       Fruits: "Apple, Cherry, durian",
+      "Which fruits do you like?": "Apple, Cherry, durian",
     });
     expect(buildQuestionFormAnswers(questions, { 0: new Set([0, 2]) }, {})).toEqual({
       Fruits: "Apple, Cherry",
+      "Which fruits do you like?": "Apple, Cherry",
     });
     expect(buildQuestionFormAnswers(questions, { 0: new Set() }, { 0: "durian" })).toEqual({
       Fruits: "durian",
+      "Which fruits do you like?": "durian",
     });
-    expect(buildQuestionFormAnswers(questions, {}, { 0: "durian" })).toEqual({ Fruits: "durian" });
+    expect(buildQuestionFormAnswers(questions, {}, { 0: "durian" })).toEqual({
+      Fruits: "durian",
+      "Which fruits do you like?": "durian",
+    });
   });
 
   test("replaces the selected option with the other answer for single-select", () => {
@@ -96,9 +106,11 @@ describe("question form card core", () => {
     if (!questions) throw new Error("questions did not parse");
     expect(buildQuestionFormAnswers(questions, { 0: new Set([1]) }, { 0: "OpenCode" })).toEqual({
       Provider: "OpenCode",
+      "Which provider?": "OpenCode",
     });
     expect(buildQuestionFormAnswers(questions, { 0: new Set([1]) }, {})).toEqual({
       Provider: "Codex",
+      "Which provider?": "Codex",
     });
   });
 
@@ -122,6 +134,7 @@ describe("question form card core", () => {
     expect(areQuestionsAnswered(questions, {}, { 0: "custom" })).toBe(true);
     expect(buildQuestionFormAnswers(questions, {}, { 0: "custom" })).toEqual({
       Response: "custom",
+      "Pick or type": "custom",
     });
   });
 
@@ -145,6 +158,7 @@ describe("question form card core", () => {
     expect(areQuestionsAnswered(questions, {}, { 0: "custom" })).toBe(true);
     expect(buildQuestionFormAnswers(questions, {}, { 0: "custom" })).toEqual({
       Response: "custom",
+      "Pick or type": "custom",
     });
   });
 
@@ -171,5 +185,28 @@ describe("question form card core", () => {
       { label: "Tabs", description: "One tab per section", preview: "<Tabs>\n  <Tab />\n</Tabs>" },
       { label: "Single page", description: undefined, preview: undefined },
     ]);
+  });
+  test("keeps each answer when questions share a header", () => {
+    const questions = parseQuestionFormQuestions({
+      questions: [
+        {
+          question: "Did the check pass?",
+          header: "Check",
+          options: [{ label: "Passed" }, { label: "Something failed" }],
+          multiSelect: false,
+        },
+        {
+          question: "Roll it out?",
+          header: "Check",
+          options: [{ label: "Yes" }, { label: "Not yet" }],
+          multiSelect: false,
+        },
+      ],
+    });
+
+    if (!questions) throw new Error("questions did not parse");
+    const answers = buildQuestionFormAnswers(questions, { 0: new Set([0]), 1: new Set([1]) }, {});
+    expect(answers["Did the check pass?"]).toBe("Passed");
+    expect(answers["Roll it out?"]).toBe("Not yet");
   });
 });

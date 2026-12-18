@@ -3,7 +3,7 @@ title: Slack for Hub
 description: Connect Slack to your self-hosted Hub over Socket Mode or webhooks.
 nav: Slack app
 order: 80
-category: Hub
+category: Operations
 ---
 
 # Slack for Hub

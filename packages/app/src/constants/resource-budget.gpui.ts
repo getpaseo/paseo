@@ -1,7 +1,8 @@
 import type { SourceFileBudgets } from "./resource-budget-tables";
 
-// Mounted workspace retention limit on GPUI (adjust independently while memory retention is measured).
-export const workspaceDeckRetentionLimit = 10;
+// Keep active + 2 MRU workspaces mounted on GPUI for instant A<->B<->C switching
+// while capping retained C++ Fabric ShadowTrees.
+export const workspaceDeckRetentionLimit = 3;
 
 export const sourceFileBudgets: SourceFileBudgets = {
   highlighted: 10 * 1024 * 1024,

@@ -1,6 +1,7 @@
-import { realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import ts from "typescript";
 import { afterEach, describe, expect, test } from "vitest";
 
 const require = createRequire(import.meta.url);
@@ -227,6 +228,14 @@ const CASES = [
     web: path.join(APP_DIR, "src/components/desktop/caption-button.tsx"),
   },
   {
+    label: "diff surface",
+    origin: path.join(APP_DIR, "src/git/diff-document/index.tsx"),
+    specifier: "./surface",
+    gpui: path.join(APP_DIR, "src/git/diff-document/surface.gpui.tsx"),
+    native: path.join(APP_DIR, "src/git/diff-document/surface.native.tsx"),
+    web: path.join(APP_DIR, "src/git/diff-document/surface.web.tsx"),
+  },
+  {
     label: "window layout",
     origin: path.join(APP_DIR, "src/utils/desktop-window.tsx"),
     specifier: "../window-layout",
@@ -323,5 +332,40 @@ describe("GPUI Metro platform rule", () => {
         expect(filePath).not.toContain(".gpui.");
       }
     }
+  });
+
+  test("the GPUI diff surface's import graph never reaches React Native Skia", () => {
+    const config = require(path.join(GPUI_DIR, "desktop/metro.config.js")) as MetroConfig;
+    const resolver = require(require.resolve("metro-resolver", { paths: [GPUI_DIR] })) as {
+      resolve: (...args: unknown[]) => unknown;
+    };
+    const entry = path.join(APP_DIR, "src/git/diff-document/surface.gpui.tsx");
+    const sourceRoot = path.join(APP_DIR, "src") + path.sep;
+    const visited = new Set<string>();
+    const bareSpecifiers = new Set<string>();
+    const pending = [entry];
+    while (pending.length > 0) {
+      const file = pending.pop()!;
+      if (visited.has(file)) continue;
+      visited.add(file);
+      const { importedFiles } = ts.preProcessFile(readFileSync(file, "utf8"), true, true);
+      for (const { fileName: specifier } of importedFiles) {
+        if (!specifier.startsWith(".") && !specifier.startsWith("@/")) {
+          bareSpecifiers.add(specifier);
+          continue;
+        }
+        const ctx = createResolutionContext(file, config.resolver.sourceExts, true, resolver);
+        const resolved = config.resolver.resolveRequest(ctx, specifier, "desktop").filePath;
+        if (resolved?.startsWith(sourceRoot) && /\.[cm]?[jt]sx?$/.test(resolved)) {
+          pending.push(resolved);
+        }
+      }
+    }
+
+    expect(visited.size).toBeGreaterThan(1);
+    expect([...bareSpecifiers].filter((name) => name.includes("react-native-skia"))).toEqual([]);
+    expect(
+      [...visited].filter((file) => /diff-document[\\/](text|paint)\.native\./.test(file)),
+    ).toEqual([]);
   });
 });

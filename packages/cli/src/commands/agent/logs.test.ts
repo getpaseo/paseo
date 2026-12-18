@@ -253,6 +253,70 @@ describe("createFollowTranscriptWriter", () => {
     expect(output).toBe("first\nsecond\n");
   });
 
+  it("prints one row per tool call when interleaved calls receive status updates", () => {
+    const first = {
+      type: "tool_call",
+      callId: "a",
+      name: "Bash",
+      status: "running",
+      detail: { type: "unknown", input: "ls", output: null },
+      error: null,
+    } as const;
+    const second = { ...first, callId: "b" };
+    const items: AgentTimelineItem[] = [first, second, { ...first, status: "completed" }];
+    expect(collect(items)).toBe(collect([first, second]));
+  });
+
+  it("recognizes calls in the printed history and forgets them when the turn ends", () => {
+    const call = {
+      type: "tool_call",
+      callId: "a",
+      name: "Bash",
+      status: "running",
+      detail: { type: "unknown", input: "ls", output: null },
+      error: null,
+    } as const;
+    const chunks: string[] = [];
+    const writer = createFollowTranscriptWriter((chunk) => chunks.push(chunk), undefined, {
+      items: [call],
+      tailCount: 1,
+    });
+    writer.push({ ...call, status: "completed" });
+    expect(chunks.join("")).toBe("[Bash]\n");
+    writer.end();
+    writer.push(call);
+    expect(chunks.join("")).toBe("[Bash]\n[Bash]\n");
+  });
+
+  it.each([
+    { tail: 2, expected: "[Bash]\n[Thought] Before after\n" },
+    { tail: 1, expected: "[Thought] Before after\n[Bash]\n" },
+  ])("uses the printed history when following with --tail $tail", ({ tail, expected }) => {
+    const call = {
+      type: "tool_call",
+      callId: "a",
+      name: "Bash",
+      status: "running",
+      detail: { type: "unknown", input: "ls", output: null },
+      error: null,
+    } as const;
+    const history: AgentTimelineItem[] = [
+      call,
+      { type: "reasoning", text: "Before " },
+      { type: "reasoning", text: "after" },
+    ];
+    let output = "";
+    const writer = createFollowTranscriptWriter(
+      (chunk) => {
+        output += chunk;
+      },
+      undefined,
+      { items: history, tailCount: tail },
+    );
+    writer.push({ ...call, status: "completed" });
+    expect(output).toBe(expected);
+  });
+
   it("prints the thought prefix once for a merged reasoning stream", () => {
     const output = collect([
       { type: "reasoning", text: "checking the" },

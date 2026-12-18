@@ -6,6 +6,8 @@ import type {
 export interface UsageReportEntry extends WireUsageReportEntry {
   /** A refresh failed while this reading was cached. */
   forecastStale?: true;
+  /** The user explicitly refreshed this report while its automatic refresh was deferred. */
+  deferredRefreshAcknowledged?: true;
 }
 export type UsageReport = UsageReportEntry["report"];
 export type UsageTone = ProviderUsageTone;

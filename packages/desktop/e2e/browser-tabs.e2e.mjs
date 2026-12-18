@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 
-import { spawn } from "node:child_process";
+import { Agent as IpcAgent } from "undici";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -14,9 +16,12 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { chromium } from "playwright";
 import { expect } from "@playwright/test";
 import { hideDeveloperToasts } from "../../app/e2e/support/developer-ui.mjs";
+import { startStaticWebServer } from "../../app/e2e/support/static-web-server.mjs";
+import { resolveDevElectronArgs } from "../scripts/dev-runner-args.mjs";
 import { runProfileJourney, accountFixture } from "./browser-profiles.electron.mjs";
 import { runAppearanceFontSizeRegression } from "./appearance-font-size.electron.mjs";
 import { runAdaptiveThemeRegression } from "./appearance-theme.electron.mjs";
+import { runCompactComposerRegression } from "./compact-composer.electron.mjs";
 import { runSettingsScrollRegression } from "./settings-scroll.electron.mjs";
 import { buildFillFixture, verifyReactFormFill } from "./browser-fill.electron.mjs";
 import {
@@ -25,6 +30,7 @@ import {
   runBrowserFocusIsolationRegression,
 } from "./browser-focus.electron.mjs";
 import { runBrowserPermissionsRegression } from "./browser-permissions.electron.mjs";
+import { runBrowserTabDragRegression } from "./browser-tab-drag.electron.mjs";
 import { runSettingsMemoryRegression } from "./settings-memory.electron.mjs";
 
 import { seedPluginLinks, runPluginLinksRegression } from "./plugin-links.electron.mjs";
@@ -49,22 +55,31 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-async function reservePort() {
-  return await new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close((error) => {
-        if (error) return reject(error);
-        if (!address || typeof address === "string") {
-          return reject(new Error("Failed to reserve a local port"));
-        }
-        resolve(address.port);
+// Holds every listener until all are bound, so the ports differ from each other. The kernel can
+// hand a released port to the next bind on port 0, so nothing in this process may bind port 0
+// between this call and the children binding these ports.
+async function reservePorts(count) {
+  const servers = [];
+  try {
+    for (let index = 0; index < count; index += 1) {
+      const server = net.createServer();
+      server.unref();
+      await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", resolve);
       });
+      servers.push(server);
+    }
+    return servers.map((server) => {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        throw new Error("Failed to reserve a local port");
+      }
+      return address.port;
     });
-  });
+  } finally {
+    await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
+  }
 }
 
 async function waitForPort(port, label, processInfo) {
@@ -292,6 +307,13 @@ async function startTargetPage() {
             <h1>Upload fixture</h1>
             <label for="file-upload">File upload</label>
             <input id="file-upload" type="file" />
+            <button>Browse files</button>
+            <input type="file" hidden aria-label="Direct upload" />
+            <div hidden>
+              <input id="attachment" type="file" aria-label="Attachment" />
+              <input type="file" disabled aria-label="Disabled upload" />
+              <button>Hidden action</button>
+            </div>
           </body>
         </html>`);
       return;
@@ -320,6 +342,14 @@ async function startTargetPage() {
           <button id="bridge-target" onclick="this.textContent = 'Clicked'">Bridge target</button>
           <label for="typing-target">Typing target</label>
           <input id="typing-target" />
+          <button id="selector-target" onclick="this.textContent = 'Clicked'">Selector target</button>
+          <div style="position: relative">
+            <button id="covered-target" onclick="this.textContent = 'Clicked'">Covered target</button>
+            <div style="position: absolute; inset: 0; pointer-events: none">Decoration</div>
+          </div>
+          <fieldset disabled>
+            <p id="disabled-group-status">Address validation pending</p>
+          </fieldset>
         </body>
       </html>`);
   });
@@ -411,11 +441,17 @@ async function callBrowserTool(client, name, args = {}) {
   return mcpPayload(await client.callTool({ name, args }), name);
 }
 
-async function connectBrowserToolClient(daemonPort, callerAgentId) {
+function ownerRequest(paseoHome) {
+  const pidLock = JSON.parse(fs.readFileSync(path.join(paseoHome, "paseo.pid"), "utf8"));
+  return { dispatcher: new IpcAgent({ socketPath: pidLock.ownerEndpoint }) };
+}
+
+async function connectBrowserToolClient(daemonPort, paseoHome, callerAgentId) {
   const transport = new StreamableHTTPClientTransport(
     new URL(
-      `http://127.0.0.1:${daemonPort}/mcp/agents?callerAgentId=${encodeURIComponent(callerAgentId)}`,
+      `http://127.0.0.1:${daemonPort}/_internal/mcp/agents?callerAgentId=${encodeURIComponent(callerAgentId)}`,
     ),
+    { requestInit: ownerRequest(paseoHome) },
   );
   return experimental_createMCPClient({ transport });
 }
@@ -423,6 +459,56 @@ async function connectBrowserToolClient(daemonPort, callerAgentId) {
 async function openBrowserWorkspace(page, workspaceKey) {
   await page.getByTestId(`sidebar-workspace-row-${workspaceKey}`).click({ timeout: timeoutMs });
   await expect(page.getByTestId(`workspace-deck-entry-${workspaceKey}`)).toBeVisible();
+}
+
+async function verifyCloseTabShortcut({ page, inspectorPort, workspaceKey }) {
+  await openBrowserWorkspace(page, workspaceKey);
+  const workspace = page.getByTestId(`workspace-deck-entry-${workspaceKey}`);
+  await workspace.getByTestId("workspace-new-tab-button").filter({ visible: true }).first().click();
+  await page.getByTestId("workspace-new-tab-menu-agent").filter({ visible: true }).first().click();
+  const draft = workspace
+    .locator('[data-testid^="workspace-tab-draft_"]')
+    .filter({ visible: true });
+  await expect(draft).toBeVisible();
+
+  // Send the key through X11 so Electron can handle it as a native menu accelerator.
+  const { DISPLAY, XAUTHORITY } = await evaluateDesktopWindow(
+    inspectorPort,
+    "win.focus(); win.webContents.focus(); return { DISPLAY: process.env.DISPLAY, XAUTHORITY: process.env.XAUTHORITY };",
+  );
+  assert(DISPLAY && XAUTHORITY, "Ctrl+W regression requires the private Xvfb display");
+  const pressCloseTabShortcut = () =>
+    execFileSync("xdotool", ["keydown", "ctrl", "key", "w", "keyup", "ctrl"], {
+      env: { ...process.env, DISPLAY, XAUTHORITY },
+    });
+
+  // Command Center disables the workspace close-tab binding.
+  await page.getByTestId("sidebar-search").click();
+  const commandCenterInput = page.getByTestId("command-center-input");
+  await expect(commandCenterInput).toBeFocused();
+  const delivery = await commandCenterInput.evaluateHandle((input) => {
+    const shortcut = { received: false };
+    input.addEventListener(
+      "keyup",
+      (event) => {
+        shortcut.received = event.isTrusted && event.ctrlKey && event.code === "KeyW";
+      },
+      { once: true },
+    );
+    return shortcut;
+  });
+  pressCloseTabShortcut();
+  await page.waitForFunction((shortcut) => shortcut.received, delivery, { timeout: 5000 });
+  await delivery.dispose();
+  await expect(commandCenterInput).toBeVisible();
+  await expect(draft).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(commandCenterInput).toBeHidden();
+
+  pressCloseTabShortcut();
+  await expect(draft).toHaveCount(0);
+  await expect(workspace).toBeVisible();
+  console.log("Ctrl+W closed the workspace tab and kept the desktop window open.");
 }
 
 async function openSecondDesktopWindow(page) {
@@ -606,6 +692,28 @@ async function verifyLocalUploadContainment({ client, targetUrl, workspaceDir, r
       timeoutMs: 15_000,
     });
     const snapshot = await callBrowserTool(client, "browser_snapshot", { browserId });
+    const attachment = snapshot.snapshot.match(/"Attachment"[^\n]*ref=(@e\d+)/);
+    assert(attachment, `Missing attachment ref:\n${snapshot.snapshot}`);
+    assert(
+      /"Direct upload" \[type=file hidden ref=@e\d+/.test(snapshot.snapshot),
+      "Missing hidden input ref",
+    );
+    assert(!/Disabled upload|Hidden action/.test(snapshot.snapshot), "Unexpected hidden controls");
+    assert(
+      snapshot.snapshot.match(/"File upload"[^\n]*ref=/g)?.length === 1,
+      "Duplicate visible input",
+    );
+    await callBrowserTool(client, "browser_upload", {
+      browserId,
+      ref: attachment[1],
+      filePaths: ["allowed-upload.txt"],
+    });
+    const attached = await callBrowserTool(client, "browser_evaluate", {
+      browserId,
+      function: "async () => document.getElementById('attachment').files[0]?.text()",
+    });
+    assert(JSON.parse(attached.resultJson) === "workspace-upload-ok", "Missing attachment bytes");
+
     const refMatch = snapshot.snapshot.match(/File upload"[^\n]*ref=(@e\d+)/);
     assert(
       refMatch,
@@ -662,9 +770,10 @@ async function verifyLocalUploadContainment({ client, targetUrl, workspaceDir, r
   }
 }
 
-async function createCallerAgent(daemonPort, workspaceId = workspaceIds[0]) {
+async function createCallerAgent(daemonPort, paseoHome, workspaceId = workspaceIds[0]) {
   const transport = new StreamableHTTPClientTransport(
-    new URL(`http://127.0.0.1:${daemonPort}/mcp/agents`),
+    new URL(`http://127.0.0.1:${daemonPort}/_internal/mcp/agents`),
+    { requestInit: ownerRequest(paseoHome) },
   );
   const client = await experimental_createMCPClient({ transport });
   try {
@@ -774,6 +883,41 @@ async function clickGuestElement(page, client, browserId, selector) {
       y: elementRect.y + elementRect.height / 2,
     },
   });
+}
+
+async function assertGuestElementText(client, browserId, selector, expected) {
+  const guestText = await callBrowserTool(client, "browser_evaluate", {
+    browserId,
+    function: `() => document.querySelector(${JSON.stringify(selector)}).textContent`,
+  });
+  const elementText = JSON.parse(guestText.resultJson);
+  assert(elementText === expected, `Picking ${expected} changed its text to ${elementText}`);
+}
+
+async function copyGuestElementScreenshot({ page, client, browserId, selector, name }) {
+  await clickGuestElement(page, client, browserId, selector);
+  await page.getByText("Copied screenshot to clipboard", { exact: true }).waitFor({
+    state: "visible",
+    timeout: timeoutMs,
+  });
+  await assertGuestElementText(client, browserId, selector, name);
+}
+
+async function annotateGuestElement({ page, client, browserId, deck, selector, tag, name }) {
+  await deck.getByRole("button", { name: "Annotate element" }).click();
+  assert(await waitForGuestSelector(client, browserId), "Element selector did not start");
+  await clickGuestElement(page, client, browserId, selector);
+  const annotation = page.getByRole("textbox", {
+    name: "Message to the agent about this element…",
+  });
+  await annotation.waitFor({ state: "visible", timeout: timeoutMs });
+  await page.getByText(`${tag} · ${name}`, { exact: true }).waitFor({
+    state: "visible",
+    timeout: timeoutMs,
+  });
+  await assertGuestElementText(client, browserId, selector, name);
+  await page.keyboard.press("Escape");
+  await annotation.waitFor({ state: "hidden", timeout: timeoutMs });
 }
 
 async function selectDeviceSize(page, label) {
@@ -1450,7 +1594,33 @@ async function runRegression({
     failures.push("a previous selector timeout does not destroy the current selector session");
   }
   await page.screenshot({ path: path.join(artifactDir, "local-page-screenshot-selector.png") });
-  await originalDeck.getByRole("button", { name: "Cancel element selector" }).click();
+  await copyGuestElementScreenshot({
+    page,
+    client,
+    browserId,
+    selector: "#covered-target",
+    name: "Covered target",
+  });
+
+  const annotationContext = { page, client, browserId, deck: originalDeck };
+  await annotateGuestElement({
+    ...annotationContext,
+    selector: "#selector-target",
+    tag: "button",
+    name: "Selector target",
+  });
+  await annotateGuestElement({
+    ...annotationContext,
+    selector: "#covered-target",
+    tag: "button",
+    name: "Covered target",
+  });
+  await annotateGuestElement({
+    ...annotationContext,
+    selector: "#disabled-group-status",
+    tag: "p",
+    name: "Address validation pending",
+  });
 
   // This journey selects tabs from both pane rails. Keep both columns above the compact-header
   // breakpoint; narrow panes deliberately replace their rail with a tab dropdown.
@@ -1514,7 +1684,54 @@ async function runRegression({
   };
 }
 
+async function prepareDesktopLaunch({ expoPort, inspectorPort }) {
+  const staticWebDir = process.env.E2E_WEB_DIST_DIR?.trim();
+  const staticServer = staticWebDir
+    ? await startStaticWebServer(path.resolve(rootDir, staticWebDir))
+    : null;
+  const rendererPort = staticServer ? staticServer.port : expoPort;
+  const electronExtraArgs = [
+    `--inspect=127.0.0.1:${inspectorPort}`,
+    ...(process.platform === "linux" ? ["--no-sandbox", "--ozone-platform=x11"] : []),
+  ];
+  const require = createRequire(import.meta.url);
+  const desktopArgs = staticServer
+    ? [
+        require("electron"),
+        ...resolveDevElectronArgs(process.platform, electronExtraArgs),
+        desktopDir,
+      ]
+    : [process.execPath, devRunner, ...electronExtraArgs];
+  const command = process.platform === "linux" ? "xvfb-run" : desktopArgs.shift();
+  const args =
+    process.platform === "linux"
+      ? ["-a", "--server-args=-screen 0 1280x800x24", ...desktopArgs]
+      : desktopArgs;
+  return { staticServer, rendererPort, command, args };
+}
+
+function requireXdotool() {
+  try {
+    execFileSync("xdotool", ["-v"], { stdio: "ignore" });
+  } catch (cause) {
+    throw new Error("Install xdotool to run the Linux desktop browser E2E.", { cause });
+  }
+}
+
 async function main() {
+  const only = {
+    browserProfiles: process.env.PASEO_DESKTOP_BROWSER_PROFILES_ONLY === "1",
+    browserTabDrag: process.env.PASEO_DESKTOP_BROWSER_TAB_DRAG_ONLY === "1",
+    browserPermissions: process.env.PASEO_DESKTOP_BROWSER_PERMISSIONS_ONLY === "1",
+    browserFocus: process.env.PASEO_DESKTOP_BROWSER_FOCUS_ONLY === "1",
+    workspaceSwitcher: process.env.PASEO_DESKTOP_WORKSPACE_SWITCHER_ONLY === "1",
+    pluginLinks: process.env.PASEO_DESKTOP_PLUGIN_LINKS_ONLY === "1",
+    settingsScroll: process.env.PASEO_DESKTOP_SETTINGS_SCROLL_ONLY === "1",
+    settingsMemory: process.env.PASEO_DESKTOP_SETTINGS_MEMORY_ONLY === "1",
+  };
+  const runCloseTabShortcut = process.platform === "linux" && !Object.values(only).some(Boolean);
+  if (runCloseTabShortcut) requireXdotool();
+
   const artifactDir =
     process.env.PASEO_DESKTOP_BROWSER_E2E_ARTIFACT_DIR ??
     fs.mkdtempSync(path.join(os.tmpdir(), "paseo-desktop-browser-e2e-artifacts-"));
@@ -1525,23 +1742,19 @@ async function main() {
   const workspaceRoot = path.join(runtimeDir, "workspaces");
   fs.mkdirSync(paseoHome, { recursive: true });
 
-  const [daemonPort, expoPort, cdpPort, inspectorPort, remotePort] = await Promise.all([
-    reservePort(),
-    reservePort(),
-    reservePort(),
-    reservePort(),
-    reservePort(),
-  ]);
+  // The target page binds port 0, so it starts before the ports are reserved.
+  const target = await startTargetPage();
+  const [daemonPort, expoPort, cdpPort, inspectorPort, remotePort] = await reservePorts(5);
   const listen = `127.0.0.1:${daemonPort}`;
   // The profile journey needs two workspaces in one project; the other regressions do not mind.
   seedPaseoHome(paseoHome, listen, workspaceRoot, true);
-  const target = await startTargetPage();
   seedPluginLinks(paseoHome, workspaceIds[0], target.url, workspaceIds[1]);
   const remoteHome = path.join(runtimeDir, "remote-home");
   seedPaseoHome(remoteHome, `127.0.0.1:${remotePort}`, path.join(runtimeDir, "remote-workspaces"));
   const children = [];
   let browser = null;
   let client = null;
+  let staticServer = null;
 
   try {
     const commonEnv = {
@@ -1609,17 +1822,9 @@ async function main() {
       desktopEnv.PASEO_TEST_EXTERNAL_OPEN_LOG = externalOpenLog;
     }
 
-    const desktopArgs = [
-      process.execPath,
-      devRunner,
-      `--inspect=127.0.0.1:${inspectorPort}`,
-      ...(process.platform === "linux" ? ["--no-sandbox"] : []),
-    ];
-    const desktopCommand = process.platform === "linux" ? "xvfb-run" : desktopArgs.shift();
-    const desktopCommandArgs =
-      process.platform === "linux"
-        ? ["-a", "--server-args=-screen 0 1280x800x24", ...desktopArgs]
-        : desktopArgs;
+    const prepared = await prepareDesktopLaunch({ expoPort, inspectorPort });
+    staticServer = prepared.staticServer;
+    const { rendererPort, command: desktopCommand, args: desktopCommandArgs } = prepared;
     let desktop;
     async function launchDesktop({ approveSeededPlugin = false } = {}) {
       desktop = spawnLogged(
@@ -1631,8 +1836,8 @@ async function main() {
           env: {
             ...desktopEnv,
             EXPO_UNSTABLE_HEADLESS: "1",
-            EXPO_PORT: String(expoPort),
-            EXPO_DEV_URL: `http://localhost:${expoPort}`,
+            EXPO_PORT: String(rendererPort),
+            EXPO_DEV_URL: `http://localhost:${rendererPort}`,
             PASEO_ELECTRON_REMOTE_DEBUGGING_PORT: String(cdpPort),
             PASEO_ELECTRON_USER_DATA_DIR: userData,
             PASEO_ELECTRON_FLAGS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${cdpPort}`,
@@ -1644,7 +1849,7 @@ async function main() {
       await waitForPort(cdpPort, "Electron CDP", desktop);
 
       browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
-      const opened = await waitForAppPage(browser, expoPort);
+      const opened = await waitForAppPage(browser, rendererPort);
       await hideDeveloperToasts(opened);
       const openedStatus = await waitForDesktopStatus(opened);
       await settleDesktopStartup(opened, { approveSeededPlugin });
@@ -1652,8 +1857,8 @@ async function main() {
     }
     const { page, status } = await launchDesktop({ approveSeededPlugin: true });
     async function checkProfiles() {
-      const caller = await createCallerAgent(daemonPort);
-      const profileClient = await connectBrowserToolClient(daemonPort, caller);
+      const caller = await createCallerAgent(daemonPort, paseoHome);
+      const profileClient = await connectBrowserToolClient(daemonPort, paseoHome, caller);
       const inspect = (expression) => evaluateDesktopWindow(inspectorPort, expression);
       try {
         return await runProfileJourney({
@@ -1674,7 +1879,9 @@ async function main() {
                 timeout: 30000,
               })
               .toBe(true);
-            await waitForPortClosed(expoPort, "Expo dev server");
+            if (!staticServer) {
+              await waitForPortClosed(expoPort, "Expo dev server");
+            }
             const { page: reopened } = await launchDesktop();
             // With the plugin fixture's second host, the launcher's open-project request
             // can show a host chooser over the restored workspace.
@@ -1689,7 +1896,7 @@ async function main() {
         await profileClient.close();
       }
     }
-    if (process.env.PASEO_DESKTOP_BROWSER_PROFILES_ONLY === "1") {
+    if (only.browserProfiles) {
       const profiles = await checkProfiles();
       writeJson(path.join(artifactDir, "result.json"), { profiles });
       console.log("Per-tab browser profile journey passed.");
@@ -1728,29 +1935,55 @@ async function main() {
         targetUrl: target.url,
         browserWorkspaceId: workspaceIds[0],
       });
-    if (process.env.PASEO_DESKTOP_BROWSER_PERMISSIONS_ONLY === "1") {
-      const callerAgentId = await createCallerAgent(daemonPort);
-      client = await connectBrowserToolClient(daemonPort, callerAgentId);
+    const checkTabDrag = async () => {
+      const workspaceId = workspaceIds[2];
+      const agentId = await createCallerAgent(daemonPort, paseoHome, workspaceId);
+      const dragClient = await connectBrowserToolClient(daemonPort, paseoHome, agentId);
+      try {
+        return await runBrowserTabDragRegression({
+          page,
+          call: (name, args) => callBrowserTool(dragClient, name, args),
+          evaluateMain: (expression) => evaluateDesktopWindow(inspectorPort, expression),
+          resizeWindow: (size) => resizeDesktopWindow(inspectorPort, size),
+          serverId: status.serverId,
+          workspaceId,
+          agentId,
+          targetUrl: target.url,
+          artifactDir,
+        });
+      } finally {
+        await dragClient.close();
+      }
+    };
+    if (only.browserTabDrag) {
+      const tabDrag = await checkTabDrag();
+      writeJson(path.join(artifactDir, "result.json"), { tabDrag });
+      console.log("Tab drag over a browser pane regression passed.");
+      return;
+    }
+    if (only.browserPermissions) {
+      const callerAgentId = await createCallerAgent(daemonPort, paseoHome);
+      client = await connectBrowserToolClient(daemonPort, paseoHome, callerAgentId);
       const permissions = await checkPermissions(client);
       writeJson(path.join(artifactDir, "result.json"), { permissions });
       console.log("Desktop browser permissions regression passed.");
       return;
     }
-    if (process.env.PASEO_DESKTOP_BROWSER_FOCUS_ONLY === "1") {
-      const callerAgentId = await createCallerAgent(daemonPort);
+    if (only.browserFocus) {
+      const callerAgentId = await createCallerAgent(daemonPort, paseoHome);
       const typingAgent = {
         workspaceId: workspaceIds.at(-1),
-        agentId: await createCallerAgent(daemonPort, workspaceIds.at(-1)),
+        agentId: await createCallerAgent(daemonPort, paseoHome, workspaceIds.at(-1)),
       };
-      client = await connectBrowserToolClient(daemonPort, callerAgentId);
+      client = await connectBrowserToolClient(daemonPort, paseoHome, callerAgentId);
       const focusIsolation = await checkFocusIsolation(client, callerAgentId, typingAgent);
       writeJson(path.join(artifactDir, "result.json"), { focusIsolation });
       console.log("Desktop browser focus isolation regression passed.");
       return;
     }
-    if (process.env.PASEO_DESKTOP_WORKSPACE_SWITCHER_ONLY === "1") {
-      const callerAgentId = await createCallerAgent(daemonPort);
-      client = await connectBrowserToolClient(daemonPort, callerAgentId);
+    if (only.workspaceSwitcher) {
+      const callerAgentId = await createCallerAgent(daemonPort, paseoHome);
+      client = await connectBrowserToolClient(daemonPort, paseoHome, callerAgentId);
       const workspaceSwitcher = await runWorkspaceSwitcherDesktopRegression({
         page,
         call: (name, args) => callBrowserTool(client, name, args),
@@ -1763,7 +1996,7 @@ async function main() {
       console.log("Desktop workspace switcher Electron regression passed.");
       return;
     }
-    if (process.env.PASEO_DESKTOP_PLUGIN_LINKS_ONLY === "1") {
+    if (only.pluginLinks) {
       const pluginLinks = await checkPluginLinks();
       writeJson(path.join(artifactDir, "result.json"), { pluginLinks });
       console.log("Plugin external links and workspace browser passed.");
@@ -1772,13 +2005,13 @@ async function main() {
     const settingsScroll = await runSettingsScrollRegression(page, (size) =>
       resizeDesktopWindow(inspectorPort, size),
     );
-    if (process.env.PASEO_DESKTOP_SETTINGS_SCROLL_ONLY === "1") {
+    if (only.settingsScroll) {
       writeJson(path.join(artifactDir, "result.json"), { settingsScroll });
       console.log("Desktop Settings scroll regression passed.");
       return;
     }
     const settingsMemory = await runSettingsMemoryRegression(page);
-    if (process.env.PASEO_DESKTOP_SETTINGS_MEMORY_ONLY === "1") {
+    if (only.settingsMemory) {
       writeJson(path.join(artifactDir, "result.json"), { settingsMemory });
       console.log(
         `Desktop Settings memory regression passed: ${settingsMemory.detachedAfterWarmRound} detached panes after warm and stress rotations.`,
@@ -1786,15 +2019,23 @@ async function main() {
       return;
     }
 
+    if (runCloseTabShortcut) {
+      await verifyCloseTabShortcut({
+        page,
+        inspectorPort,
+        workspaceKey: `${status.serverId}:${workspaceIds[0]}`,
+      });
+    }
+
     const adaptiveTheme = await runAdaptiveThemeRegression(artifactDir);
     await runAppearanceFontSizeRegression(page);
 
-    const callerAgentId = await createCallerAgent(daemonPort);
+    const callerAgentId = await createCallerAgent(daemonPort, paseoHome);
     const typingAgent = {
       workspaceId: workspaceIds.at(-1),
-      agentId: await createCallerAgent(daemonPort, workspaceIds.at(-1)),
+      agentId: await createCallerAgent(daemonPort, paseoHome, workspaceIds.at(-1)),
     };
-    client = await connectBrowserToolClient(daemonPort, callerAgentId);
+    client = await connectBrowserToolClient(daemonPort, paseoHome, callerAgentId);
     const report = await runRegression({
       page,
       client,
@@ -1822,7 +2063,12 @@ async function main() {
     });
     const permissions = await checkPermissions(client);
     const pluginLinks = await checkPluginLinks();
-    const routingClient = await connectBrowserToolClient(daemonPort, typingAgent.agentId);
+    const tabDrag = await checkTabDrag();
+    const routingClient = await connectBrowserToolClient(
+      daemonPort,
+      paseoHome,
+      typingAgent.agentId,
+    );
     try {
       await verifyBrowserHostRouting({
         page,
@@ -1832,6 +2078,16 @@ async function main() {
       });
     } finally {
       await routingClient.close();
+    }
+    await page.getByTestId(`workspace-tab-agent_${typingAgent.agentId}`).click();
+    const originalWindowSize = await resizeDesktopWindow(inspectorPort, {
+      width: 520,
+      height: 800,
+    });
+    try {
+      await runCompactComposerRegression(page);
+    } finally {
+      await resizeDesktopWindow(inspectorPort, originalWindowSize);
     }
     // Last: the profile journey relaunches Electron.
     const profiles = await checkProfiles();
@@ -1845,6 +2101,7 @@ async function main() {
       pluginLinks,
       adaptiveTheme,
       browserHostRouting: "passed",
+      tabDrag,
       profiles,
     });
     console.log(
@@ -1858,6 +2115,7 @@ async function main() {
     await client?.close().catch(() => undefined);
     await browser?.close().catch(() => undefined);
     for (const child of children.toReversed()) stopProcess(child);
+    await staticServer?.close().catch(() => undefined);
     await closeServer(target.server);
     await delay(1_000);
     try {

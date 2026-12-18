@@ -1,18 +1,12 @@
+import type { QueryMatch, TreeNode } from "@react-native-gpui/driver";
 import { expect } from "vitest";
 
-export interface DriverNode {
-  tag: number;
-  component: string;
-  testID: string;
-  text: string;
-  frame?: [number, number, number, number];
-  children?: DriverNode[];
-}
+export type DriverNode = TreeNode;
 
 export interface GpuiDriver {
   request<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T>;
   nodes(): Promise<DriverNode[]>;
-  query(by: "testID" | "text", value: string): Promise<Array<DriverNode & { visible?: boolean }>>;
+  query(by: "testID" | "text", value: string): Promise<QueryMatch[]>;
   nodeWithId(testID: string, requireLayout?: boolean): Promise<DriverNode>;
   click(tag: number): Promise<void>;
   hover(tag: number): Promise<void>;
@@ -36,61 +30,23 @@ export async function connectGpuiDriver(options: {
   settleMs?: number;
 }): Promise<GpuiDriver> {
   const { endpoint, token, settleMs = 0 } = options;
-  const socket = new WebSocket(endpoint);
-  let nextId = 0;
-  const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
-
-  await new Promise<void>((resolve, reject) => {
-    socket.addEventListener("open", () => resolve(), { once: true });
-    socket.addEventListener("error", () => reject(new Error("GPUI driver connection failed")), {
-      once: true,
-    });
-  });
-
-  socket.addEventListener("message", (event) => {
-    const response = JSON.parse(String(event.data));
-    const waiter = pending.get(response.id);
-    if (!waiter) return;
-    pending.delete(response.id);
-    const error = response.error ?? response.result?.error;
-    if (error) waiter.reject(new Error(JSON.stringify(error)));
-    else waiter.resolve(response.result);
-  });
+  const { connectGpuiDriver: connectDriverSdk } = await import("@react-native-gpui/driver");
+  const client = await connectDriverSdk({ endpoint, token });
 
   if (settleMs > 0) {
     await new Promise((resolve) => setTimeout(resolve, settleMs));
   }
 
   function request<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-    const id = ++nextId;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        reject(new Error(`GPUI ${method} timed out`));
-      }, 15_000);
-      pending.set(id, {
-        resolve: (value) => {
-          clearTimeout(timer);
-          resolve(value as T);
-        },
-        reject: (error) => {
-          clearTimeout(timer);
-          reject(error);
-        },
-      });
-      socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params: { ...params, token } }));
-    });
+    return client.request<T>(method, params, 15_000);
   }
 
   async function nodes(): Promise<DriverNode[]> {
-    return (await request<{ children: DriverNode[] }>("tree")).children.flatMap(flatten);
+    return (await client.tree()).children.flatMap(flatten);
   }
 
-  async function query(by: "testID" | "text", value: string) {
-    const matches = await request<Array<DriverNode & { visible?: boolean }>>("query", {
-      by,
-      value,
-    });
+  async function query(by: "testID" | "text", value: string): Promise<QueryMatch[]> {
+    const matches = await client.query(by, value);
     return matches.filter((node) => node.visible !== false);
   }
 
@@ -106,23 +62,23 @@ export async function connectGpuiDriver(options: {
   }
 
   async function click(tag: number): Promise<void> {
-    expect(await request("click", { tag })).toEqual({ clicked: true });
+    await client.click(tag);
   }
 
   async function hover(tag: number): Promise<void> {
-    await request("hover", { tag });
+    await client.hover(tag);
   }
 
   async function pressKey(key: string): Promise<void> {
-    await request("press", { key });
+    await client.press(key);
   }
 
   async function typeText(tag: number, text: string): Promise<void> {
-    expect(await request("type", { tag, text })).toEqual({ typed: true });
+    await client.typeText(tag, text);
   }
 
   async function getText(tag: number): Promise<string> {
-    return (await request<{ text: string }>("getProps", { tag })).text;
+    return (await client.getProps(tag)).text;
   }
 
   async function replaceText(tag: number, text: string): Promise<void> {
@@ -166,13 +122,17 @@ export async function connectGpuiDriver(options: {
   }
 
   async function openCommandCenter(): Promise<void> {
+    await client.waitForIdle({ timeout: 5_000 }).catch(() => undefined);
     await pressKey("secondary-k");
     await expect.poll(commandCenterOpen, { timeout: 5_000 }).toBe(true);
+    await client.waitForIdle({ timeout: 5_000 }).catch(() => undefined);
   }
 
   async function closeCommandCenter(): Promise<void> {
+    await client.waitForIdle({ timeout: 5_000 }).catch(() => undefined);
     await pressKey("escape");
     await expect.poll(commandCenterOpen).toBe(false);
+    await client.waitForIdle({ timeout: 5_000 }).catch(() => undefined);
   }
 
   return {
@@ -189,6 +149,6 @@ export async function connectGpuiDriver(options: {
     openWorkspaceAndWaitForComposer,
     openCommandCenter,
     closeCommandCenter,
-    close: () => socket.close(),
+    close: () => client.disconnect(),
   };
 }
