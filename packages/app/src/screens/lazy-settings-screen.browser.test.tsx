@@ -1,6 +1,13 @@
-import { router, type Href } from "expo-router";
-import { NavigationContext } from "expo-router/react-navigation";
-import React, { act, type ComponentType } from "react";
+import {
+  createNavigationContainerRef,
+  createNavigatorFactory,
+  NavigationContainer,
+  NavigationContext,
+  StackActions,
+  StackRouter,
+  useNavigationBuilder,
+} from "expo-router/react-navigation";
+import React, { act, type ComponentType, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { Text } from "react-native";
@@ -14,6 +21,8 @@ import { createLazySettingsScreen, type LoadSettingsScreen } from "@/screens/laz
 import type { SettingsScreenProps } from "@/screens/settings-screen";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
+import { usePanelStore } from "@/stores/panel-store";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 
 const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
 const TEST_NAVIGATION = {
@@ -21,12 +30,56 @@ const TEST_NAVIGATION = {
   addListener: () => () => {},
 } as never;
 
+const APPEARANCE_VIEW: SettingsView = { kind: "section", section: "appearance" };
+
+function TestStack({
+  initialRouteName,
+  children,
+}: {
+  initialRouteName?: string;
+  children: ReactNode;
+}) {
+  const { state, descriptors, NavigationContent } = useNavigationBuilder(StackRouter, {
+    initialRouteName,
+    children,
+  });
+  const focused = state.routes[state.index];
+  return <NavigationContent>{descriptors[focused.key].render()}</NavigationContent>;
+}
+
+const RootStack = createNavigatorFactory(TestStack)();
+const HostStack = createNavigatorFactory(TestStack)();
+
 function FakeSettingsScreen({ view }: SettingsScreenProps) {
   return <Text testID="loaded-settings-screen">{view.kind}</Text>;
 }
 
-function routePath(href: Href): string {
-  return typeof href === "string" ? href : href.pathname;
+const FailingSettingsChunk = createLazySettingsScreen(async () => {
+  throw new Error("settings chunk unavailable");
+});
+
+function FailingSettingsRoute() {
+  return <FailingSettingsChunk view={APPEARANCE_VIEW} />;
+}
+
+function WorkspaceStub({
+  route,
+}: {
+  route: { params?: { serverId?: string; workspaceId?: string } };
+}) {
+  return (
+    <Text testID="mounted-workspace-screen">
+      {route.params?.serverId}:{route.params?.workspaceId}
+    </Text>
+  );
+}
+
+function HostRoute() {
+  return (
+    <HostStack.Navigator>
+      <HostStack.Screen name="workspace/[workspaceId]/index" component={WorkspaceStub} />
+    </HostStack.Navigator>
+  );
 }
 
 describe("LazySettingsScreen recovery", () => {
@@ -100,7 +153,7 @@ describe("LazySettingsScreen recovery", () => {
       return FailingRenderScreen;
     };
 
-    renderSettings(loadScreen, { kind: "section", section: "appearance" });
+    renderSettings(loadScreen, APPEARANCE_VIEW);
 
     await expect.element(page.getByTestId("settings-render-error")).toBeVisible();
     await expect.element(page.getByText("settings render crashed")).toBeVisible();
@@ -112,42 +165,51 @@ describe("LazySettingsScreen recovery", () => {
     expect(loadCalls).toBe(1);
   });
 
-  it("exits Settings to the remembered workspace when Back is pressed after a load failure", async () => {
-    const stack: string[] = [];
-    vi.spyOn(router, "dismissTo").mockImplementation((href) => {
-      const target = routePath(href);
-      const index = stack.indexOf(target);
-      if (index >= 0) {
-        stack.splice(index + 1);
-      } else {
-        stack.push(target);
-      }
-    });
-    const unregisterNav = registerWorkspaceRouteNavigationRef({
-      current: {
-        isReady: () => true,
-        getRootState: () => ({ routes: [] }),
-      },
-      addListener: () => () => {},
-    } as never);
+  it("exits Settings back to the mounted workspace route when Back is pressed after a load failure", async () => {
+    const initialPanelState = usePanelStore.getState();
+    const initialLayoutState = useWorkspaceLayoutStore.getState();
+    const navRef = createNavigationContainerRef<ReactNavigation.RootParamList>();
+    const unregisterNav = registerWorkspaceRouteNavigationRef(navRef);
 
     try {
-      const workspaceRoute = navigateToWorkspace({ serverId: "srv-exit", workspaceId: "ws-exit" });
-      stack.push("/settings/appearance");
-      expect(stack).toEqual([workspaceRoute, "/settings/appearance"]);
+      act(() =>
+        root.render(
+          <I18nextProvider i18n={i18n}>
+            <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
+              <ViewportProvider>
+                <NavigationContainer ref={navRef}>
+                  <RootStack.Navigator>
+                    <RootStack.Screen name="h/[serverId]" component={HostRoute} />
+                    <RootStack.Screen name="settings/[section]" component={FailingSettingsRoute} />
+                  </RootStack.Navigator>
+                </NavigationContainer>
+              </ViewportProvider>
+            </SafeAreaInsetsContext.Provider>
+          </I18nextProvider>,
+        ),
+      );
 
-      const loadScreen: LoadSettingsScreen = async () => {
-        throw new Error("settings chunk unavailable");
-      };
+      await vi.waitFor(() => {
+        expect(navRef.isReady()).toBe(true);
+      });
 
-      renderSettings(loadScreen, { kind: "section", section: "appearance" });
+      act(() => {
+        navigateToWorkspace({ serverId: "srv-exit", workspaceId: "ws-exit" });
+        navRef.dispatch(StackActions.push("settings/[section]", { section: "appearance" }));
+      });
 
       await expect.element(page.getByTestId("settings-render-error")).toBeVisible();
+
       await page.getByTestId("settings-render-error-back").click();
 
-      expect(stack).toEqual([workspaceRoute]);
+      await expect
+        .element(page.getByTestId("mounted-workspace-screen"))
+        .toHaveTextContent("srv-exit:ws-exit");
+      expect(host.querySelector('[data-testid="settings-render-error"]')).toBeNull();
     } finally {
       unregisterNav();
+      usePanelStore.setState(initialPanelState);
+      useWorkspaceLayoutStore.setState(initialLayoutState);
     }
   });
 });
