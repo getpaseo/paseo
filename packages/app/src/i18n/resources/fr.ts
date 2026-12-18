@@ -2866,6 +2866,7 @@ export const fr: TranslationResources = {
   settings: {
     title: "Paramètres",
     loading: "Chargement des paramètres…",
+    loadFailed: "Impossible de charger les paramètres",
     groups: {
       app: "Cet appareil",
       host: "Hôte",

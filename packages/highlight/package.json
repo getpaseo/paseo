@@ -21,6 +21,11 @@
       "types": "./dist/index.d.ts",
       "source": "./src/index.ts",
       "default": "./dist/index.js"
+    },
+    "./themes": {
+      "types": "./dist/themes.d.ts",
+      "source": "./src/themes.ts",
+      "default": "./dist/themes.js"
     }
   },
   "publishConfig": {

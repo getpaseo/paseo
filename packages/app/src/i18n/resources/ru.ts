@@ -2841,6 +2841,7 @@ export const ru: TranslationResources = {
   settings: {
     title: "Настройки",
     loading: "Загрузка настроек...",
+    loadFailed: "Не удалось загрузить настройки",
     groups: {
       app: "Это устройство",
       host: "Хост",

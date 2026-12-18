@@ -2818,6 +2818,7 @@ export const ko: TranslationResources = {
   settings: {
     title: "설정",
     loading: "설정 불러오는 중...",
+    loadFailed: "설정을 불러올 수 없습니다",
     groups: {
       app: "이 기기",
       host: "호스트",
