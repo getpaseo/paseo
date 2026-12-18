@@ -111,12 +111,22 @@ test("Russian settings describe terminal hooks and workspace archiving in Russia
     await expect(
       page.getByRole("switch", { name: "Включить хуки для агентов в терминале" }),
     ).toBeVisible();
+    await expect(
+      page
+        .getByTestId("host-page-terminal-agent-hooks-card")
+        .getByText("Хуки будут добавлены в файлы конфигурации агентов."),
+    ).toBeVisible();
   });
 
   await test.step("Workspace settings explain automatic archiving", async () => {
     await openHostSection(page, serverId, "workspaces");
     await expect(
       page.getByRole("switch", { name: "Архивировать рабочие пространства после слияния PR" }),
+    ).toBeVisible();
+    await expect(
+      page
+        .getByTestId("host-page-auto-archive-merged-workspaces-card")
+        .getByText("без незафиксированных изменений"),
     ).toBeVisible();
   });
 });

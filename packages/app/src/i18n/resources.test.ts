@@ -194,6 +194,9 @@ describe("translation resources", () => {
     const untranslated = Object.keys(english).filter((key) => russian[key] === english[key]);
 
     expect(untranslated).toEqual([]);
+    expect(ru.settings.layout.openInSidePane.sources.diffFiles.label).toBe(
+      "Открытие исходного файла из просмотра изменений",
+    );
   });
 
   it("includes every Arabic form for provider-usage durations", () => {
