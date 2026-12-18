@@ -320,9 +320,12 @@ describe("matchRanges", () => {
   });
 });
 
-it("matches each row like scoring the same typo-tolerant query", () => {
-  const query = "stripe bulling";
-  const options = { typoTolerant: true };
+it.each([
+  { query: "stripe bulling", options: { typoTolerant: true } },
+  { query: "stripe bulling", options: { typoTolerant: false } },
+  { query: "strpe", options: { subsequence: true } },
+  { query: "strpe", options: { subsequence: false } },
+])("filters rows like scoring $query with $options", ({ query, options }) => {
   const matches = prepareTextFieldsMatcher(query, options);
   for (const fields of [["Stripe", "Billing"], ["Stripe"], ["Billing", "Stripe"], []]) {
     expect(matches(fields)).toBe(scoreTextFields(query, fields, options) !== null);

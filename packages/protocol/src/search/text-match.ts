@@ -331,14 +331,18 @@ export interface TextFieldsOptions {
   subsequence?: boolean;
 }
 
+function tokenMatchOptions(token: string, options: TextFieldsOptions): MatchOptions {
+  return {
+    fuzzy: options.typoTolerant ? fuzzyPolicyForToken(token) : null,
+    subsequence: options.subsequence,
+  };
+}
+
 /** Prepare once when filtering many rows without ranking them. */
 export function prepareTextFieldsMatcher(query: string, options: TextFieldsOptions = {}) {
   const tokens = tokenizeQuery(query).map((token) => ({
     token,
-    matchOptions: {
-      fuzzy: options.typoTolerant ? fuzzyPolicyForToken(token) : null,
-      subsequence: options.subsequence,
-    },
+    matchOptions: tokenMatchOptions(token, options),
   }));
   return (fields: string[]): boolean =>
     tokens.every(({ token, matchOptions }) =>
@@ -354,10 +358,10 @@ function scoreTokens(
 ): { token: string; score: MatchScore }[] | null {
   const scores: { token: string; score: MatchScore }[] = [];
   for (const token of tokenizeQuery(query)) {
-    const fuzzy = options.typoTolerant ? fuzzyPolicyForToken(token) : null;
+    const matchOptions = tokenMatchOptions(token, options);
     let best: MatchScore | null = null;
     for (const field of fields) {
-      const score = scoreMatch(token, field, { fuzzy, subsequence: options.subsequence });
+      const score = scoreMatch(token, field, matchOptions);
       if (score && (!best || compareMatchScores(score, best) < 0)) {
         best = score;
       }
