@@ -716,7 +716,7 @@ saved host and its password, so never remove it. Read each host and connection o
 ones this build can't read, and write them back on every save. A value that isn't a JSON array is
 copied to `@paseo:daemon-registry:unreadable` before the next save overwrites it.
 
-Builds before v0.18.3 kept the registry in AsyncStorage on iOS and Android. The first read moves it
+Builds before v0.21.7 kept the registry in AsyncStorage on iOS and Android. The first read moves it
 into the secret store, then deletes the AsyncStorage copy. When both exist, the secret store wins:
 every write goes there first, so an AsyncStorage copy is either the same value or an older one. An
 older build installed over a newer one, which TestFlight allows, finds no saved hosts, and the hosts

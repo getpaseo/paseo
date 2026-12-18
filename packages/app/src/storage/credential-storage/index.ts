@@ -8,7 +8,7 @@ export type { CredentialStorage };
  * Key-value storage for secrets: the iOS Keychain or the Android Keystore. A value an older build
  * wrote to AsyncStorage under the same key moves in on its first read.
  */
-// COMPAT(plainCredentialStorage): added in v0.18.3, remove after 2027-06-01; then export the vault.
+// COMPAT(plainCredentialStorage): added in v0.21.7, remove after 2027-06-01; then export the vault.
 export const credentialStorage: CredentialStorage = createCredentialStorage({
   vault: secureStoreVault,
   plainStorage: AsyncStorage,
