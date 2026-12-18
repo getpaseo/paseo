@@ -148,7 +148,8 @@ function startsTable(src: string): boolean {
   const lines = FIRST_TWO_LINES.exec(src);
   if (!lines) return false;
   const [, header, delimiter] = lines;
-  return header.includes("|") && delimiter.includes("|") && TABLE_DELIMITER_ROW.test(delimiter);
+  const bothHavePipes = header.includes("|") && delimiter.includes("|");
+  return bothHavePipes && TABLE_DELIMITER_ROW.test(delimiter);
 }
 
 const MarkdownTaskList = TaskList.extend({

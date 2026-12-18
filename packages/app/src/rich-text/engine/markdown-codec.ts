@@ -85,13 +85,15 @@ function parseBlock(source: string): JSONContent | null {
 /**
  * The upstream parser can emit JSON the editor cannot hold, such as a bare text node inside a list
  * item after a code block. The editor would refuse the document, so the block is not attributable.
+ * The schema rejects such content with a RangeError; anything else is a bug and surfaces.
  */
 function fitsSchema(node: JSONContent): boolean {
   try {
     schema.nodeFromJSON(node).check();
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (error instanceof RangeError) return false;
+    throw error;
   }
 }
 

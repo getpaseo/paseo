@@ -47,9 +47,9 @@ test("chat and file preview render the same Markdown and resolve file links", as
     await expect(message.locator("p div")).toHaveCount(0);
     await openSharedMarkdownFile(page, "README.md");
     // Preview draws an editable file with the editor, not the chat's renderer.
-    const preview = page.getByTestId("markdown-preview-frame");
-    await expect(preview).toContainText("Second paragraph.");
-    await expect(preview.getByRole("table")).toContainText("42");
+    const editor = page.getByTestId("markdown-editor").filter({ visible: true });
+    await expect(editor).toContainText("Second paragraph.");
+    await expect(editor.getByRole("table")).toContainText("42");
     await returnToSharedMarkdownChat(page);
     await expectFileLinkTooltip(
       page,

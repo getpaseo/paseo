@@ -25,17 +25,19 @@ const ADMONITION = /^ {0,3}>[ \t]*\[![A-Za-z]+\]/m;
 const STATIC_DETECTORS: readonly StaticDetector[] = [
   {
     reason: "html",
-    matches: (prose) =>
-      HTML_TAG.test(prose) || MODULE_LINE.test(prose) || EXPRESSION_BLOCK.test(prose),
+    matches: (prose) => matchesAny([HTML_TAG, MODULE_LINE, EXPRESSION_BLOCK], prose),
   },
   { reason: "footnotes", matches: (prose) => FOOTNOTE_DEFINITION.test(prose) },
   { reason: "reference-links", matches: (prose) => REFERENCE_DEFINITION.test(prose) },
   {
     reason: "embeds",
-    matches: (prose) =>
-      DISPLAY_MATH.test(prose) || INLINE_MATH.test(prose) || ADMONITION.test(prose),
+    matches: (prose) => matchesAny([DISPLAY_MATH, INLINE_MATH, ADMONITION], prose),
   },
 ];
+
+function matchesAny(patterns: readonly RegExp[], prose: string): boolean {
+  return patterns.some((pattern) => pattern.test(prose));
+}
 
 const EMBED_FENCE_LANGUAGES = new Set(["mermaid", "math"]);
 
@@ -65,9 +67,9 @@ export function checkMarkdownEligibility({
   if (detector) return { kind: "read-only", reason: detector.reason };
 
   const parsed = codec.parse(source);
-  if (!parsed || !tilesSource(parsed, source) || !hasStableCanonicals(parsed, codec)) {
-    return { kind: "read-only", reason: "unstable" };
-  }
+  if (!parsed) return { kind: "read-only", reason: "unstable" };
+  if (!tilesSource(parsed, source)) return { kind: "read-only", reason: "unstable" };
+  if (!hasStableCanonicals(parsed, codec)) return { kind: "read-only", reason: "unstable" };
   return { kind: "editable", parsed };
 }
 
