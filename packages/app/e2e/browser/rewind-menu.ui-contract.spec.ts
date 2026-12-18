@@ -478,6 +478,9 @@ test.describe("Rewind sheet", () => {
         .getByRole("button", { name: "Rewind to this message" })
         .press("Enter");
       await selectRewindOption(page, "Rewind conversation");
+      await expect(page.getByTestId("app-toast-message")).toHaveText(
+        "Some images could not be restored.",
+      );
       await expectUserMessageCount(page, 0);
       await expectComposerDraft(page, prompt);
       await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
