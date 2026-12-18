@@ -945,7 +945,10 @@ test.describe("Composer autocomplete", () => {
 
       await ensureWorkspaceAgentPaneVisible(page);
 
-      await expect.poll(() => composerLeft(page), { timeout: 10_000 }).not.toBe(composerBefore);
+      // Explorer gives its width back to the agent pane, so the centred composer moves right.
+      await expect
+        .poll(() => composerLeft(page), { timeout: 10_000 })
+        .toBeGreaterThan(composerBefore! + 4);
       // Give the Explorer animation time to settle. A precision of -1 allows under 5 px of drift.
       await expect
         .poll(() => menuOffsetFromComposer(page), { timeout: 5_000 })

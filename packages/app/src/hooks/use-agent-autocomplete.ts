@@ -819,12 +819,14 @@ export function hasCommandCandidate(text: string): boolean {
 
 const NO_PROMPT_COMMANDS: readonly PromptCommand[] = [];
 
-/** The names the command menu offers at the start of a prompt, each as a command or a skill. */
-function promptCommandsOf(input: {
+interface PromptCommandsInput {
   commands: readonly AgentSlashCommand[];
   pluginCommands: readonly PluginClientSlashCommand[];
   isDraftContext: boolean;
-}): PromptCommand[] {
+}
+
+/** The names the command menu offers at the start of a prompt, each as a command or a skill. */
+function promptCommandsOf(input: PromptCommandsInput): PromptCommand[] {
   return mergeSlashCommandSources({
     builtIn: input.isDraftContext ? [] : CLIENT_SLASH_COMMANDS,
     plugins: input.pluginCommands,
@@ -843,18 +845,20 @@ function promptCommandsOf(input: {
   });
 }
 
-/**
- * The tokenizer that shows the agent's files, commands and skills as pills. It lists the agent's
- * commands only while `listCommands` is set, such as while the prompt holds a `/` that could be a
- * command, and changes identity only when the set of names changes.
- */
-export function usePromptTokenizer(input: {
+export interface UsePromptTokenizerInput {
   serverId: string;
   agentId: string;
   draft?: DraftCommandTarget;
   pluginClientSlashCommands?: readonly PluginClientSlashCommand[];
   listCommands: boolean;
-}): PromptTokenizer {
+}
+
+/**
+ * The tokenizer that shows the agent's files, commands and skills as pills. It lists the agent's
+ * commands only while `listCommands` is set, such as while the prompt holds a `/` that could be a
+ * command, and changes identity only when the set of names changes.
+ */
+export function usePromptTokenizer(input: UsePromptTokenizerInput): PromptTokenizer {
   const { serverId, agentId, draft, pluginClientSlashCommands = [], listCommands } = input;
   const { isDraftContext, queryDraftConfig, canListCommands } = useMemo(
     () => resolveDraftCommandContext(draft),
