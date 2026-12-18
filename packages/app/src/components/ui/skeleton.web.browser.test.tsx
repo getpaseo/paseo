@@ -1,12 +1,8 @@
 import React, { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { View, type ViewStyle } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
-import { SkeletonPulse, useSkeletonPulse } from "./skeleton.web";
-
-const SHAPE_STYLE_A: ViewStyle = { width: 80, height: 12 };
-const SHAPE_STYLE_B: ViewStyle = { width: 40, height: 12 };
+import { PrActivitySkeleton } from "@/git/pull-request-panel/activity-skeleton";
 
 let root: Root | null = null;
 let commits = 0;
@@ -42,80 +38,57 @@ function waitAnimationFrames(count: number): Promise<void> {
   });
 }
 
-function PairedSkeletonShapes({ showSecond }: { showSecond: boolean }) {
-  const pulse = useSkeletonPulse();
-  return (
-    <View>
-      <View testID="skeleton-shape-a">
-        <SkeletonPulse pulse={pulse} style={SHAPE_STYLE_A} />
-      </View>
-      {showSecond ? (
-        <View testID="skeleton-shape-b">
-          <SkeletonPulse pulse={pulse} style={SHAPE_STYLE_B} />
-        </View>
-      ) : null}
-    </View>
+function collectLeafAnimations(rootElement: Element): Animation[] {
+  const leaves = [...rootElement.querySelectorAll("div")].filter(
+    (element) => element.childElementCount === 0,
   );
+  expect(leaves.length).toBeGreaterThanOrEqual(2);
+  const animations: Animation[] = [];
+  for (const leaf of leaves) {
+    const running = leaf.getAnimations();
+    expect(running).toHaveLength(1);
+    expect(running[0].playState).toBe("running");
+    animations.push(running[0]);
+  }
+  return animations;
 }
 
-it("drives paired SkeletonPulse targets on the compositor in lockstep without React commits", async () => {
+it("drives production skeletons on the compositor with shared phase and zero extra React commits", async () => {
   const container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
   act(() => {
     root!.render(
-      <Profiler id="paired-skeleton" onRender={recordCommit}>
-        <PairedSkeletonShapes showSecond={false} />
-      </Profiler>,
-    );
-  });
-
-  const shapeA = container.querySelector('[data-testid="skeleton-shape-a"] > div');
-  expect(shapeA).not.toBeNull();
-  const animationsA = shapeA!.getAnimations();
-  expect(animationsA).toHaveLength(1);
-  expect(animationsA[0].playState).toBe("running");
-
-  // Mount the second shape after several frames so an unshared ("own") loop would start at a later step.
-  await waitAnimationFrames(3);
-  act(() => {
-    root!.render(
-      <Profiler id="paired-skeleton" onRender={recordCommit}>
-        <PairedSkeletonShapes showSecond />
-      </Profiler>,
-    );
-  });
-
-  const shapeB = container.querySelector('[data-testid="skeleton-shape-b"] > div');
-  expect(shapeB).not.toBeNull();
-  const animationsB = shapeB!.getAnimations();
-  expect(animationsB).toHaveLength(1);
-  expect(animationsB[0].playState).toBe("running");
-  expect(animationsB[0].startTime).toBe(animationsA[0].startTime);
-
-  const commitsAfterMount = commits;
-  await waitAnimationFrames(6);
-  expect(commits).toBe(commitsAfterMount);
-});
-
-it("drives production SidebarAgentListSkeleton without extra React commits", async () => {
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  root = createRoot(container);
-  act(() => {
-    root!.render(
-      <Profiler id="sidebar-skeleton" onRender={recordCommit}>
+      <Profiler id="production-skeletons" onRender={recordCommit}>
         <SidebarAgentListSkeleton />
       </Profiler>,
     );
   });
 
-  const animations = [...container.querySelectorAll("div")].flatMap((element) =>
-    element.getAnimations(),
-  );
-  expect(animations.length).toBeGreaterThanOrEqual(2);
-  for (const animation of animations) {
-    expect(animation.playState).toBe("running");
+  const sidebarRoot = container.querySelector('[data-testid="sidebar-agent-list-skeleton"]');
+  expect(sidebarRoot).not.toBeNull();
+  const sidebarAnimations = collectLeafAnimations(sidebarRoot!);
+  const sharedStartTime = sidebarAnimations[0].startTime;
+  for (const animation of sidebarAnimations) {
+    expect(animation.startTime).toBe(sharedStartTime);
+  }
+
+  // Mount a second production skeleton after several frames so an unshared loop would drift steps.
+  await waitAnimationFrames(3);
+  act(() => {
+    root!.render(
+      <Profiler id="production-skeletons" onRender={recordCommit}>
+        <SidebarAgentListSkeleton />
+        <PrActivitySkeleton />
+      </Profiler>,
+    );
+  });
+
+  const activityRoot = container.querySelector('[data-testid="pr-pane-activity-skeleton"]');
+  expect(activityRoot).not.toBeNull();
+  const activityAnimations = collectLeafAnimations(activityRoot!);
+  for (const animation of activityAnimations) {
+    expect(animation.startTime).toBe(sharedStartTime);
   }
 
   const commitsAfterMount = commits;

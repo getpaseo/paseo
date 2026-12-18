@@ -41,7 +41,10 @@ export const MAX_HIGHLIGHT_CHARS = 100_000;
 const MAX_CACHE_ENTRIES = 200;
 
 function canHighlightText(code: string, filename: string | null | undefined): filename is string {
-  return Boolean(filename) && code.length > 0 && code.length <= MAX_HIGHLIGHT_CHARS;
+  const hasFilename = Boolean(filename);
+  const hasCode = code.length > 0;
+  const fitsHighlightLimit = code.length <= MAX_HIGHLIGHT_CHARS;
+  return hasFilename && hasCode && fitsHighlightLimit;
 }
 
 class LRUCache<K, V> {
