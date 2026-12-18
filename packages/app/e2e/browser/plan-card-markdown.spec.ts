@@ -1,6 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { waitForPermissionPrompt } from "../support/helpers/permissions";
+import { blockMarkdownParserDownload } from "../support/helpers/markdown-parser";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 
 // Literal shell commands and copyright markers must survive Markdown rendering.
@@ -103,10 +104,7 @@ async function withSharedMarkdownFiles(page: Page, run: () => Promise<void>) {
     );
     await session.client.waitForFinish(session.agentId, 30_000);
     // A cold render must work even when a separate parser chunk cannot be fetched.
-    await page.route(
-      /\/wasm\/md4c\.bundle\?|\/_expo\/static\/js\/web\/md4c-[a-f0-9]+\.js/,
-      (route) => route.abort("failed"),
-    );
+    await blockMarkdownParserDownload(page);
     await openAgentRoute(page, session);
     await run();
   } finally {

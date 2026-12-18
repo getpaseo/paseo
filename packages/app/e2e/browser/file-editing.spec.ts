@@ -15,6 +15,7 @@ import { holdPageTimers } from "../support/helpers/page-timers";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
+import { blockMarkdownParserDownload } from "../support/helpers/markdown-parser";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 import { panZoomedImage } from "../support/helpers/zoomable-image";
 
@@ -1088,10 +1089,7 @@ test.describe("CodeMirror workspace file editing", () => {
       },
     );
     // The read-only renderer must draw the file cold too, without its separate parser chunk.
-    await page.route(
-      /\/wasm\/md4c\.bundle\?|\/_expo\/static\/js\/web\/md4c-[a-f0-9]+\.js/,
-      (route) => route.abort("failed"),
-    );
+    await blockMarkdownParserDownload(page);
     const workspace = await withWorkspace({ prefix: "file-editing-preview-unavailable-" });
     await writeFile(
       path.join(workspace.repoPath, "notes.md"),
@@ -1107,7 +1105,7 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect(label).toHaveText("Read-only");
     await expect(markdownEditor(page)).toHaveCount(0);
     const preview = page.getByTestId("markdown-preview-frame").filter({ visible: true });
-    await expect(preview.locator(".enrm-text")).toContainText("Text");
+    await expect(preview.getByText("Text", { exact: true })).toBeVisible();
     await expect(preview.getByRole("table")).toContainText("42");
 
     await label.hover();
