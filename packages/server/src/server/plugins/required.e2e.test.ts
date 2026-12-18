@@ -28,11 +28,11 @@ const HEALTHY_RPC_PLUGIN = `
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
-const pingRpc = defineRpc({ name: "ping", input: z.object({}), output: z.object({ ok: z.boolean() }) });
+const pingRpc = defineRpc({ name: "ping", input: z.object({}), output: z.object({ ok: z.boolean(), pid: z.number() }) });
 const crashRpc = defineRpc({ name: "crash", input: z.object({}), output: z.object({ ok: z.boolean() }) });
 
 export default function contribute(server) {
-  server.handle(pingRpc, async () => ({ ok: true }));
+  server.handle(pingRpc, async () => ({ ok: true, pid: process.pid }));
   server.handle(crashRpc, async () => {
     setTimeout(() => process.exit(42), 20);
     return { ok: true };
@@ -166,7 +166,7 @@ test("required plugin RPC validation, reload behavior, intentional disable/remov
     await writeFile(path.join(guardDir, "index.server.ts"), "export default function ( { broken");
     await expect(client.reloadPlugin("guard")).rejects.toThrow();
     expect(fatalIntents).toEqual([]);
-    await expect(client.invokePluginRpc("guard", "ping", {})).resolves.toEqual({ ok: true });
+    await expect(client.invokePluginRpc("guard", "ping", {})).resolves.toMatchObject({ ok: true });
 
     // Restore valid source; intentional disable clears required and does NOT trigger fatal exit.
     await writeFile(path.join(guardDir, "index.server.ts"), originalSource);
@@ -525,6 +525,8 @@ test("enabling an already-running required plugin preserves config, process, and
     await client.installDirectoryPlugin(guardDir);
     await client.setPluginRequired("guard", true);
 
+    const before = await client.invokePluginRpc("guard", "ping", {});
+    expect(before).toEqual({ ok: true, pid: expect.any(Number) });
     const enabled = await client.enablePlugin("guard");
     expect(enabled).toMatchObject({
       id: "guard",
@@ -538,7 +540,7 @@ test("enabling an already-running required plugin preserves config, process, and
       await readFile(path.join(daemon.paseoHome, "config.json"), "utf8"),
     ) as { plugins?: Record<string, { enabled?: boolean; required?: boolean }> };
     expect(configOnDisk.plugins?.guard).toMatchObject({ enabled: true, required: true });
-    await expect(client.invokePluginRpc("guard", "ping", {})).resolves.toEqual({ ok: true });
+    await expect(client.invokePluginRpc("guard", "ping", {})).resolves.toEqual(before);
 
     await client.invokePluginRpc("guard", "crash", {});
     await expect.poll(() => fatalIntents.length, { timeout: 10_000 }).toBe(1);

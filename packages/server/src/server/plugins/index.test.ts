@@ -2786,33 +2786,14 @@ describe("PluginService required plugin concurrency", () => {
       optional: { source: "directory", path: "/plugins/optional", enabled: true },
       disabled: { source: "directory", path: "/plugins/disabled", enabled: false, required: true },
     });
-    const running = new Set<string>();
-    const startCounts = new Map<string, number>();
-
-    const runtime: TestPluginRuntime = {
-      ...emptyUsageRuntime,
-      catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
-      invoke: async () => undefined,
-      getLogs: () => [],
-      clearLogs: () => undefined,
-      startPlugin: async (pluginId) => {
-        if (running.has(pluginId)) {
-          throw new Error(`Plugin is already running: ${pluginId}`);
-        }
-        startCounts.set(pluginId, (startCounts.get(pluginId) ?? 0) + 1);
-        running.add(pluginId);
-      },
-      stopPluginById: async (pluginId) => running.delete(pluginId),
-      stopAll: async () => running.clear(),
-      subscribe: () => () => undefined,
-      bindPaseoSessionHost: () => undefined,
-    };
+    const { runtime, started, releaseStart, starts } =
+      createPluginSelectivePausedRuntime("disabled");
 
     const service = bindTestSessionHost(
       new PluginService(pino({ level: "silent" }), store, "0.4.0", { runtime }),
     );
     await service.start();
-    expect(running).toEqual(new Set(["guard", "optional"]));
+    expect([...starts].sort()).toEqual(["guard", "optional"]);
 
     const optionalItem = await service.enablePlugin("optional");
     expect(optionalItem).toMatchObject({
@@ -2833,10 +2814,13 @@ describe("PluginService required plugin concurrency", () => {
     expect(guardItem.error).toBeUndefined();
     expect(store.get().plugins?.guard).toMatchObject({ enabled: true, required: true });
 
-    const [first, second] = await Promise.all([
+    const enables = Promise.all([
       service.enablePlugin("disabled"),
       service.enablePlugin("disabled"),
     ]);
+    await started;
+    releaseStart();
+    const [first, second] = await enables;
     expect(first).toMatchObject({
       id: "disabled",
       enabled: true,
@@ -2852,9 +2836,7 @@ describe("PluginService required plugin concurrency", () => {
     });
     expect(second.error).toBeUndefined();
     expect(store.get().plugins?.disabled).toMatchObject({ enabled: true, required: true });
-    expect(startCounts.get("guard")).toBe(1);
-    expect(startCounts.get("optional")).toBe(1);
-    expect(startCounts.get("disabled")).toBe(1);
+    expect([...starts].sort()).toEqual(["disabled", "guard", "optional"]);
 
     await service.stopAllPlugins();
   });
