@@ -975,7 +975,7 @@ function TabChip({
           </View>
         ) : null}
 
-        {tab.target.kind === "file" ? (
+        {tabMenuEntries.some((entry) => entry.kind === "file-panel-open-with") ? (
           <DesktopFileTabMenu
             workspace={workspace}
             tab={tab}

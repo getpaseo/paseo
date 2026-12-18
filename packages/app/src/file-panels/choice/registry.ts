@@ -41,6 +41,5 @@ function notify(): void {
   for (const listener of listeners) listener();
 }
 
-export function filePanelChoiceListenerCount(): number {
-  return listeners.size;
-}
+export const filePanelChoiceListenerCount =
+  process.env.NODE_ENV === "test" ? () => listeners.size : undefined;

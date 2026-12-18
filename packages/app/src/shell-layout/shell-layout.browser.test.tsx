@@ -486,10 +486,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     await setBrowserViewport(1280, 800);
     const queryClient = new QueryClient();
     const path = "notes.md";
-    const file = registerMarkdownTabWithTwoChoices(
-      { workspace: workspaceRef("srv", "ws"), tabId: "notes" },
-      path,
-    );
+    let file: ReturnType<typeof registerMarkdownTabWithTwoChoices> | undefined;
     const renderTabs = async (agentIds: string[]) => {
       const tabs: React.ComponentProps<typeof WorkspaceDesktopTabsRow>["tabs"] = [
         {
@@ -541,12 +538,21 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
           }),
         );
       });
-      await page.getByTestId("workspace-tab-context-notes-open-with").click();
+      const openWith = page.getByTestId("workspace-tab-context-notes-open-with");
+      expect(openWith.query()).toBeNull();
+      await act(async () => {
+        file = registerMarkdownTabWithTwoChoices(
+          { workspace: workspaceRef("srv", "ws"), tabId: "notes" },
+          path,
+        );
+      });
+      await expect.element(openWith).toBeVisible();
+      await openWith.click();
       await page.getByTestId("workspace-tab-context-notes-open-with-plugin:dashboard/rich").click();
-      expect(file.choice.getSnapshot().chosenPanelId).toBe("plugin:dashboard/rich");
+      expect(file?.choice.getSnapshot().chosenPanelId).toBe("plugin:dashboard/rich");
     } finally {
       await act(async () => root.render(null));
-      file.unregister();
+      file?.unregister();
       queryClient.clear();
     }
   });
