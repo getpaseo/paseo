@@ -8924,6 +8924,10 @@ export class DaemonClientCore {
       return;
     }
 
+    if (parsed.data.type === "hello.challenge") {
+      return;
+    }
+
     const dispatchTrace = this.beginSessionDispatchTrace(parsed.data.message);
     try {
       this.handleSessionMessage(parsed.data.message);

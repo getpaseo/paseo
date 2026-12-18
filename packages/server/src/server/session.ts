@@ -15,6 +15,8 @@ import {
   TunnelSession,
   type TunnelManager,
 } from "./tunnels/index.js";
+import type { AccessService, ProvenDeviceIdentity } from "./access/index.js";
+import { type AccessPolicyAppliedEvent, AccessSession } from "./access/session.js";
 import type { ConnectedHosts } from "./connected-hosts/index.js";
 import type { PaseoMcpServer } from "./mcp-server/index.js";
 import { McpServerSession } from "./mcp-server/session.js";
@@ -582,6 +584,9 @@ const nodeSessionFileSystem: SessionFileSystem = {
 type AgentMcpTransportFactory = () => Promise<unknown>;
 
 export interface SessionOptions {
+  accessService?: AccessService;
+  getAccessCallerContext?: () => { accountId?: string; provenDevice?: ProvenDeviceIdentity };
+  onAccessPolicyApplied?: (event: AccessPolicyAppliedEvent) => Promise<number> | number;
   connectedHosts?: ConnectedHosts;
   tunnelManager?: TunnelManager;
   mcpServer?: PaseoMcpServer;
@@ -905,6 +910,7 @@ export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly tunnelSession: TunnelSession | null;
   private readonly mcpServerSession: McpServerSession | null;
+  private readonly accessSession: AccessSession | null;
   private routed = false;
   isRouted(): boolean {
     return this.routed;
@@ -1151,6 +1157,7 @@ export class Session {
     this.connectedHostSession = createHostSession(options, this);
     this.tunnelSession = createTunnelSession(options, this);
     this.mcpServerSession = createMcpServerSession(options, this);
+    this.accessSession = createAccessSession(options, this);
     this.onMessage = onMessage;
     this.onMessageToSource = onMessageToSource
       ? (source, message) => this.observeSourceSend(() => onMessageToSource(source, message))
@@ -3383,7 +3390,8 @@ export class Session {
     return (
       this.connectedHostSession?.dispatch(msg) ??
       this.tunnelSession?.dispatch(msg) ??
-      this.mcpServerSession?.dispatch(msg)
+      this.mcpServerSession?.dispatch(msg) ??
+      this.accessSession?.dispatch(msg)
     );
   }
 
@@ -12273,6 +12281,20 @@ function createMcpServerSession(
     session.delivery,
     (message) => session.publish(message),
     () => session.getPermissions(),
+  );
+}
+
+function createAccessSession(options: SessionOptions, session: Session): AccessSession | null {
+  if (!options.accessService) return null;
+  return new AccessSession(
+    options.accessService,
+    session.delivery,
+    (message) => session.publish(message),
+    () => ({
+      ...options.getAccessCallerContext?.(),
+      permissions: session.getPermissions(),
+    }),
+    options.onAccessPolicyApplied,
   );
 }
 

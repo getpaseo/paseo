@@ -154,6 +154,8 @@ test("a plain client advertises every protocol capability and no host-owned capa
       workspaceArchiveWarnings: _workspaceArchiveWarnings,
       // COMPAT(providerSubagentArchive): opt-in in Phase 1 until Phases 2/3 handle archivedAt in packages/app.
       providerSubagentArchive: _providerSubagentArchive,
+      // COMPAT(deviceAuth): opt-in in Phase 2A-1 until Phase 2A-2 wires DeviceKeyStore; remove after 2027-06-18.
+      deviceAuth: _deviceAuth,
       ...protocolCapabilities
     } = CLIENT_CAPS;
     // Every new capability needs a deliberate default or a host-owned exception.

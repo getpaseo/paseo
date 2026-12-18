@@ -9,7 +9,29 @@ export type PermissionRequirement =
   | { readonly all: readonly DaemonPermission[] }
   | null;
 
+const NON_HUB_CLIENT_PERMISSIONS = [
+  "daemon.read",
+  "daemon.manage",
+  "workspace.read",
+  "workspace.write",
+  "workspace.manage",
+  "tunnel.manage",
+  "automation.manage",
+  "access.manage",
+] as const satisfies readonly DaemonPermission[];
+
 const INBOUND_PERMISSION = {
+  "access.status.get.request": NON_HUB_CLIENT_PERMISSIONS,
+  "access.policy.set.request": "access.manage",
+  "access.accounts.list.request": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.update.request": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.avatar.set.request": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.avatar.get.request": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.revoke.request": "access.manage",
+  "access.credential.revoke.request": "access.manage",
+  "access.invitation.create.request": "access.manage",
+  "access.invitation.list.request": "access.manage",
+  "access.invitation.revoke.request": "access.manage",
   "hosts.list.request": "daemon.read",
   "hosts.add.request": "tunnel.manage",
   "hosts.update.request": "tunnel.manage",
@@ -280,6 +302,18 @@ const INBOUND_PERMISSION = {
 } as const satisfies Record<InboundOperation, PermissionRequirement>;
 
 const OUTBOUND_PERMISSION = {
+  "access.status.get.response": NON_HUB_CLIENT_PERMISSIONS,
+  "access.policy.set.response": "access.manage",
+  "access.accounts.list.response": NON_HUB_CLIENT_PERMISSIONS,
+  "access.accounts.changed": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.update.response": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.avatar.set.response": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.avatar.get.response": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.revoke.response": "access.manage",
+  "access.credential.revoke.response": "access.manage",
+  "access.invitation.create.response": "access.manage",
+  "access.invitation.list.response": "access.manage",
+  "access.invitation.revoke.response": "access.manage",
   "hosts.list.response": "daemon.read",
   "hosts.changed": "daemon.read",
   "hosts.add.response": "tunnel.manage",

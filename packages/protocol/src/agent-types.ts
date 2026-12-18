@@ -452,6 +452,12 @@ export interface UploadedImage {
   path: string;
 }
 
+export interface UserMessageAuthor {
+  accountId: string;
+  label: string;
+  avatarRevision?: string | null;
+}
+
 export type AgentTimelineItem =
   | {
       type: "user_message";
@@ -459,6 +465,7 @@ export type AgentTimelineItem =
       messageId?: string;
       clientMessageId?: string;
       images?: UploadedImage[];
+      author?: UserMessageAuthor;
     }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }

@@ -82,6 +82,22 @@ describe("connection URI parsing", () => {
       "Connection URI userinfo is not supported",
     );
   });
+
+  test("round-trips invite parameter without exposing it in public serializeConnectionUri", () => {
+    const parsed = parseConnectionUri("tcp://localhost:6767?ssl=true&invite=inv_tok_123");
+
+    expect(parsed).toEqual({
+      host: "localhost",
+      port: 6767,
+      isIpv6: false,
+      useTls: true,
+      invite: "inv_tok_123",
+    });
+    expect(serializeConnectionUri(parsed)).toBe("tcp://localhost:6767?ssl=true");
+    expect(serializeConnectionUriForStorage(parsed)).toBe(
+      "tcp://localhost:6767?ssl=true&invite=inv_tok_123",
+    );
+  });
 });
 
 describe("daemon websocket URLs", () => {
@@ -348,5 +364,23 @@ describe("relay connection URI security mode", () => {
     "relay://relay.example.com:443/srv_test?key=k&route=rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq&route=rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq",
   ])("rejects invalid route parameter in %s", (badUri) => {
     expect(() => parseRelayConnectionUri(badUri)).toThrow();
+  });
+
+  test("round-trips invite query parameter on relay:// URIs", () => {
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const parts = {
+      offer: {
+        v: 3 as const,
+        serverId: "srv_test",
+        daemonPublicKeyB64: "abc+/=",
+        relay: { endpoint: "relay.paseo.sh:443", useTls: true, routeId },
+        minimumSecurityMode: "protected" as const,
+        invite: "inv_relay_123",
+      },
+    };
+
+    const uri = serializeRelayConnectionUri(parts);
+    expect(new URL(uri).searchParams.get("invite")).toBe("inv_relay_123");
+    expect(parseRelayConnectionUri(uri)).toEqual(parts);
   });
 });

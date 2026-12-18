@@ -1,0 +1,254 @@
+import type {
+  AccessCredentialSummary,
+  AccessPolicy,
+  SessionInboundMessage,
+  SessionOutboundMessage,
+} from "@getpaseo/protocol/messages";
+import type { SessionDelivery } from "../session/owned-subscriptions/index.js";
+import { type AccessCallerContext, AccessError, type AccessService } from "./index.js";
+
+type AccessRequest<T extends SessionInboundMessage["type"]> = Extract<
+  SessionInboundMessage,
+  { type: T }
+>;
+
+export interface AccessPolicyAppliedEvent {
+  previousPolicy: AccessPolicy;
+  policy: AccessPolicy;
+  enrolledCredential: AccessCredentialSummary | null;
+}
+
+/**
+ * Adapts {@link AccessService} to an authenticated client session, forwarding
+ * policy eviction counts and live directory subscriptions cleanly.
+ */
+export class AccessSession {
+  constructor(
+    private readonly accessService: AccessService,
+    private readonly delivery: SessionDelivery,
+    private readonly emit: (message: SessionOutboundMessage) => void,
+    private readonly caller: () => AccessCallerContext,
+    private readonly onPolicyApplied?: (
+      event: AccessPolicyAppliedEvent,
+    ) => Promise<number> | number,
+  ) {}
+
+  dispatch(message: SessionInboundMessage): Promise<void> | undefined {
+    if (!message.type.startsWith("access.")) {
+      return;
+    }
+    return this.handle(message);
+  }
+
+  private async handle(message: SessionInboundMessage): Promise<void> {
+    try {
+      await this.execute(message);
+    } catch (error) {
+      this.fail(message, error);
+    }
+  }
+
+  private fail(message: SessionInboundMessage, error: unknown): void {
+    if (!("requestId" in message) || !message.requestId) {
+      return;
+    }
+    this.emit({
+      type: "rpc_error",
+      payload: {
+        requestId: message.requestId,
+        requestType: message.type,
+        code: error instanceof AccessError ? error.code : "access_error",
+        error: error instanceof Error ? error.message : String(error),
+      },
+    });
+  }
+
+  private async execute(message: SessionInboundMessage): Promise<void> {
+    const caller = this.caller();
+    switch (message.type) {
+      case "access.status.get.request": {
+        const status = this.accessService.getStatus(caller.accountId);
+        this.emit({
+          type: "access.status.get.response",
+          payload: {
+            requestId: message.requestId,
+            ...status,
+          },
+        });
+        return;
+      }
+      case "access.policy.set.request": {
+        const applied = this.accessService.setPolicy(caller, {
+          mode: message.mode,
+          relayRequiresAuth: message.relayRequiresAuth,
+        });
+        const disconnectedSessionCount = this.onPolicyApplied
+          ? await this.onPolicyApplied({
+              previousPolicy: applied.previousPolicy,
+              policy: applied.policy,
+              enrolledCredential: applied.enrolledCredential,
+            })
+          : 0;
+        this.emit({
+          type: "access.policy.set.response",
+          payload: {
+            requestId: message.requestId,
+            policy: applied.policy,
+            enrolledCredentialId: applied.enrolledCredential?.id ?? null,
+            disconnectedSessionCount,
+          },
+        });
+        return;
+      }
+      case "access.accounts.list.request":
+        this.listAccounts(message, caller);
+        return;
+      case "access.account.update.request": {
+        const updated = this.accessService.updateAccount(caller, {
+          accountId: message.accountId,
+          label: message.label,
+          permissions: message.permissions,
+        });
+        this.emit({
+          type: "access.account.update.response",
+          payload: {
+            requestId: message.requestId,
+            account: updated.account,
+          },
+        });
+        return;
+      }
+      case "access.account.avatar.set.request": {
+        const result = await this.accessService.setAccountAvatar(caller, {
+          accountId: message.accountId,
+          source: message.source,
+        });
+        this.emit({
+          type: "access.account.avatar.set.response",
+          payload: {
+            requestId: message.requestId,
+            ...result,
+          },
+        });
+        return;
+      }
+      case "access.account.avatar.get.request": {
+        const result = await this.accessService.getAccountAvatar(message.accountId);
+        this.emit({
+          type: "access.account.avatar.get.response",
+          payload: {
+            requestId: message.requestId,
+            ...result,
+          },
+        });
+        return;
+      }
+      case "access.account.revoke.request": {
+        const result = await this.accessService.revokeAccount(caller, message.accountId);
+        this.emit({
+          type: "access.account.revoke.response",
+          payload: {
+            requestId: message.requestId,
+            ...result,
+          },
+        });
+        return;
+      }
+      case "access.credential.revoke.request": {
+        const result = this.accessService.revokeCredential(caller, message.credentialId);
+        this.emit({
+          type: "access.credential.revoke.response",
+          payload: {
+            requestId: message.requestId,
+            ...result,
+          },
+        });
+        return;
+      }
+      case "access.invitation.create.request": {
+        const created = this.accessService.createInvitation(caller, {
+          targetKind: message.targetKind,
+          targetAccountId: message.targetAccountId,
+          targetLabel: message.targetLabel,
+          targetPermissions: message.targetPermissions,
+          expiresInMs: message.expiresInMs,
+        });
+        this.emit({
+          type: "access.invitation.create.response",
+          payload: {
+            requestId: message.requestId,
+            ...created,
+          },
+        });
+        return;
+      }
+      case "access.invitation.list.request": {
+        const invitations = this.accessService.listInvitations(caller);
+        this.emit({
+          type: "access.invitation.list.response",
+          payload: {
+            requestId: message.requestId,
+            invitations,
+          },
+        });
+        return;
+      }
+      case "access.invitation.revoke.request": {
+        const result = this.accessService.revokeInvitation(caller, message.invitationId);
+        this.emit({
+          type: "access.invitation.revoke.response",
+          payload: {
+            requestId: message.requestId,
+            ...result,
+          },
+        });
+        return;
+      }
+    }
+  }
+
+  private listAccounts(
+    message: AccessRequest<"access.accounts.list.request">,
+    caller: AccessCallerContext,
+  ): void {
+    const snapshot = this.accessService.listAccounts(caller);
+    if (!message.observe) {
+      this.emit({
+        type: "access.accounts.list.response",
+        payload: {
+          requestId: message.requestId,
+          ...snapshot,
+        },
+      });
+      return;
+    }
+    let stop = () => {};
+    const owner = this.delivery.begin("access.accounts", undefined, () => stop());
+    stop = this.accessService.subscribe((event) => {
+      if (
+        event.kind !== "accounts_changed" &&
+        event.kind !== "account_updated" &&
+        event.kind !== "account_revoked" &&
+        event.kind !== "credential_revoked"
+      ) {
+        return;
+      }
+      const nextSnapshot = this.accessService.listAccounts(this.caller());
+      owner.emit({
+        type: "access.accounts.changed",
+        payload: {
+          subscriptionId: owner.id,
+          ...nextSnapshot,
+        },
+      });
+    });
+    this.emit({
+      type: "access.accounts.list.response",
+      payload: {
+        requestId: message.requestId,
+        subscriptionId: owner.id,
+        ...snapshot,
+      },
+    });
+  }
+}
