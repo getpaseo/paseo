@@ -730,6 +730,19 @@ function buildRuntimeClientTransportConfig(input: {
   };
 }
 
+/**
+ * Enrolling a device on a saved host can make a route that the daemon refused before usable.
+ * Saving a new host, a new password or a new route already starts a fresh probe, which keeps its
+ * own refusals, so only a saved host that stays as it is needs its refusals cleared.
+ */
+function redeemsInviteOnSavedHostWithoutCredentials(
+  offer: ConnectionOffer,
+  savedHost: HostProfile | undefined,
+  password: string | undefined,
+): boolean {
+  return Boolean(offer.invite && savedHost && !savedHost.password && !password);
+}
+
 export function buildRuntimeClientConfig(input: {
   host: HostProfile;
   connection: HostConnection;
@@ -2767,6 +2780,11 @@ export class HostRuntimeStore {
       createdAt: new Date(0).toISOString(),
       updatedAt: new Date(0).toISOString(),
     };
+    const retriesRefusedRoutes = redeemsInviteOnSavedHostWithoutCredentials(
+      offer,
+      savedHost,
+      password,
+    );
     const { client, hostname } = await this.deps.connectToDaemon({
       host: probeHost,
       connection,
@@ -2776,9 +2794,7 @@ export class HostRuntimeStore {
     const profile = await this.upsertConnectionFromOffer(offer, hostname ?? undefined, password, {
       clearPassword: Boolean(offer.invite && !password),
     });
-    if (offer.invite) {
-      // The device is enrolled now, so a route the daemon refused before the invitation is worth
-      // trying again.
+    if (retriesRefusedRoutes) {
       await this.runProbeCycleNow(offer.serverId, { clearRefusals: true });
     }
     return { profile, serverId: offer.serverId, hostname };

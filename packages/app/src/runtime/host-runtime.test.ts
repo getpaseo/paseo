@@ -8100,12 +8100,8 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       "@paseo:e2e": "1",
     });
     const probeAttempts: Array<{ password: string | undefined; invite: string | undefined }> = [];
-    const reconnectPasswords: Array<string | undefined> = [];
     const deps: HostRuntimeControllerDeps = {
-      createClient: ({ host }) => {
-        reconnectPasswords.push(host.password);
-        return makeConnectedProbeClient(0) as unknown as DaemonClient;
-      },
+      createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
       connectToDaemon: async ({ host, invite }) => {
         probeAttempts.push({ password: host.password, invite });
         if (host.password === "stale-saved-password" && !invite) {
@@ -8167,6 +8163,40 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
 
     restarted.dispose();
     restarted.syncHosts([]);
+  });
+
+  it("pairing a new host by invitation does not restart the probe that registration started", async () => {
+    let connectAttempts = 0;
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage({ "@paseo:e2e": "1" }),
+      deps: {
+        createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
+        connectToDaemon: async ({ host }) => {
+          connectAttempts += 1;
+          return {
+            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            serverId: host.serverId || "srv_new_invited",
+            hostname: "New Host",
+          };
+        },
+        getClientId: async () => "cid_new_invited",
+      },
+    });
+    answerHostConfirmations(store, true);
+    store.boot();
+
+    const invitedUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_new_invited", daemonPublicKeyB64: "pk_new_invited" }),
+      invite: "inv_new_host",
+    });
+    await store.beginLinkPairing().submit(invitedUrl);
+    await waitForHostOnline(store, "srv_new_invited");
+
+    // One probe redeemed the invitation and one is the registration's own first probe.
+    expect(connectAttempts).toBe(2);
+
+    store.dispose();
+    store.syncHosts([]);
   });
 
   it("tries a route again after an invitation enrolls the device that it refused", async () => {
