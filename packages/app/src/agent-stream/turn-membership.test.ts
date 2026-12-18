@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StreamItem } from "@/types/stream";
 import { buildAgentStreamRenderModel } from "./model";
+import { findMountedWindowStart } from "./history-window";
 import { layoutStream } from "./layout";
 import { resolveStreamRenderStrategy } from "./strategy-resolver";
 import { continuesRuntimeTurn, continuesTurn } from "./turn-membership";
@@ -67,6 +68,25 @@ function completedFooterIds(layout: ReturnType<typeof layoutFor>["layout"]): str
 }
 
 describe("canonical turn membership", () => {
+  it("keeps the original prompt in cached history when a raw peer message shares its turn", () => {
+    const peer = runningTool("peer", 3, "turn");
+    if (peer.kind !== "tool_call" || peer.payload.source !== "agent")
+      throw new Error("Expected agent tool");
+    peer.payload.data.name = "agent_message";
+    peer.payload.data.agentMessage = {
+      event: "message",
+      sender: { id: "sender" },
+      text: "Follow up",
+    };
+    const items = [
+      user("prompt", 1, "turn"),
+      assistant("reply", 2, "turn"),
+      peer,
+      assistant("done", 4, "turn"),
+    ];
+    expect(findMountedWindowStart({ items, minMountedCount: 2 })).toBe(0);
+  });
+
   it("uses trigger fallback for missing IDs without pretending to recover batching", () => {
     const previous = assistant("reply", 1, "first");
     const trigger = runningTool("heartbeat", 2, "first");

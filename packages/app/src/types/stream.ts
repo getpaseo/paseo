@@ -985,6 +985,12 @@ export function isAgentToolCallItem(item: StreamItem): item is AgentToolCallItem
   return item.kind === "tool_call" && item.payload.source === "agent";
 }
 
+/** The incoming agent message presented as a user bubble. */
+export function getIncomingAgentMessage(item: StreamItem): AgentMessage | null {
+  const message = isAgentToolCallItem(item) ? item.payload.data.agentMessage : undefined;
+  return message?.event === "message" ? message : null;
+}
+
 /** The assistant reply a row shows: the row itself, or the reply a timeline plugin replaced. */
 export function getAssistantReply(
   item: StreamItem | null | undefined,
