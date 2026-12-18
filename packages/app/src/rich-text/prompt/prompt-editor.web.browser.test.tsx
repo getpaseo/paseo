@@ -260,6 +260,24 @@ describe("PromptEditor on a screen that freezes in the background", () => {
     });
   });
 
+  it("shows the caret of a long draft it takes focus in when the screen shows", async () => {
+    const draft = Array.from({ length: 30 }, (_, line) => `line ${line}`).join("\n");
+    const mounted = mountEditor({ initialText: draft });
+    const handle = mounted.handle();
+    handle.setSelection({ start: 0, end: 0 });
+    const background = createGate();
+    await mounted.freezeUntil(background.settled);
+
+    handle.focus();
+    handle.setSelection({ start: draft.length, end: draft.length });
+    await act(async () => background.settle());
+
+    const caret = mounted.handle().getOffsetRect(draft.length);
+    const editor = mounted.editor().getBoundingClientRect();
+    expect(caret?.y).toBeGreaterThanOrEqual(editor.top);
+    expect(caret?.y).toBeLessThan(editor.bottom);
+  });
+
   it("stays unfocused when blurred after asking for focus while frozen", async () => {
     const mounted = mountEditor({ initialText: "hello" });
     const handle = mounted.handle();

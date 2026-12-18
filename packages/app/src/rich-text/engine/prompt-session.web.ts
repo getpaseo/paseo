@@ -257,7 +257,10 @@ export class PromptSession {
     const { view } = editor;
     editor.on("transaction", this.handleTransaction);
     this.runHeld(view);
-    // A screen shown again puts the caret back where the caller last saw it.
+    if (this.props.autoFocus || this.focusOnAttach) view.focus();
+    this.focusOnAttach = false;
+    // A screen shown again puts the caret back where the caller last saw it, scrolled into view
+    // when the editor has focus.
     this.dispatchProgrammatic(
       view,
       view.state.tr.setSelection(selectionAt(view.state.doc, this.reported.selection)),
@@ -270,8 +273,6 @@ export class PromptSession {
     });
     resizeObserver.observe(view.dom);
     this.measureLines();
-    if (this.props.autoFocus || this.focusOnAttach) view.focus();
-    this.focusOnAttach = false;
     return () => {
       resizeObserver.disconnect();
       editor.off("transaction", this.handleTransaction);
