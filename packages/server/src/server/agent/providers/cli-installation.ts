@@ -15,7 +15,7 @@ export interface InstalledCli {
   command: string;
   /** Arguments the configuration puts before any subcommand. */
   args: string[];
-  env: Record<string, string> | undefined;
+  env: Record<string, string>;
 }
 
 export interface CliInstallationOptions {
@@ -55,14 +55,12 @@ export function createCliInstallation(options: CliInstallationOptions): AgentCli
       runtimeSettings,
       defaultBinary: options.defaultBinary,
     });
-    // Agents spawn the bare command with the provider's environment, so look on its PATH. The
-    // OpenCode 1.x legacy server is the exception: it resolves on the daemon's PATH.
     const availability = await checkProviderLaunchAvailable(launch);
     if (!availability.available) return null;
     return {
       command: availability.resolvedPath ?? launch.command,
       args: [...launch.args],
-      env: runtimeSettings?.env,
+      env: launch.env,
     };
   }
 

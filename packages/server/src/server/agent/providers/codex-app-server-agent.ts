@@ -351,6 +351,7 @@ interface CodexAppServerProcessSpawnInput extends CodexAppServerLaunchPrefix {
 
 interface CodexAppServerProcessPort {
   resolvePrefix(options: {
+    environment: Record<string, string>;
     runtimeSettings?: ProviderRuntimeSettings;
   }): Promise<CodexAppServerLaunchPrefix>;
   spawn(input: CodexAppServerProcessSpawnInput): ChildProcess;
@@ -642,10 +643,13 @@ export function codexMicrosoftStoreBinaryCandidates(
     .sort();
 }
 
-export async function findCodexMicrosoftStoreBinary(
+export async function findCodexMicrosoftStoreBinary({
   probe = true,
-  env?: Record<string, string>,
-): Promise<string | null> {
+  env,
+}: {
+  probe?: boolean;
+  env: Record<string, string>;
+}): Promise<string | null> {
   if (process.platform !== "win32") {
     return null;
   }
@@ -665,8 +669,8 @@ export async function findCodexMicrosoftStoreBinary(
   for (const candidate of codexMicrosoftStoreBinaryCandidates(packageRoot, entries)) {
     if (
       probe
-        ? await probeExecutable(candidate, { env, envMode: env ? "internal" : "external" })
-        : await findExecutable(candidate, { probe })
+        ? await probeExecutable(candidate, { env, envMode: "internal" })
+        : await findExecutable(candidate, { probe, env })
     ) {
       return candidate;
     }
@@ -675,16 +679,17 @@ export async function findCodexMicrosoftStoreBinary(
   return null;
 }
 
-export async function findDefaultCodexBinary(env?: Record<string, string>): Promise<string | null> {
-  const pathBinary = await findExecutable("codex", { env, envMode: env ? "internal" : "external" });
+export async function findDefaultCodexBinary(env = createProviderEnv()): Promise<string | null> {
+  const pathBinary = await findExecutable("codex", { env, envMode: "internal" });
   if (pathBinary) return pathBinary;
-  return await findCodexMicrosoftStoreBinary(true, env);
+  return await findCodexMicrosoftStoreBinary({ env });
 }
 
 async function resolveCodexLaunchPrefix(
   runtimeSettings?: ProviderRuntimeSettings,
+  env?: Record<string, string>,
 ): Promise<CodexAppServerLaunchPrefix> {
-  const launch = await resolveCodexLaunch(runtimeSettings);
+  const launch = await resolveCodexLaunch(runtimeSettings, env);
   const availability = await checkCodexLaunchAvailable(launch);
   if (!availability.available) {
     if (launch.source === "override") {
@@ -693,7 +698,7 @@ async function resolveCodexLaunchPrefix(
     throw await defaultProviderExecutableError(
       launch.command,
       "Codex binary not found. Install the Codex CLI (https://github.com/openai/codex) and ensure it is available in your shell PATH.",
-      () => findCodexMicrosoftStoreBinary(false),
+      () => findCodexMicrosoftStoreBinary({ probe: false, env: launch.env }),
     );
   }
   return {
@@ -704,14 +709,17 @@ async function resolveCodexLaunchPrefix(
 }
 
 const defaultCodexAppServerProcess: CodexAppServerProcessPort = {
-  resolvePrefix: ({ runtimeSettings }) => resolveCodexLaunchPrefix(runtimeSettings),
+  resolvePrefix: ({ runtimeSettings, environment }) =>
+    resolveCodexLaunchPrefix(runtimeSettings, environment),
   spawn: ({ command, args, options }) => spawnProcess(command, args, options),
 };
 
 async function resolveCodexLaunch(
   runtimeSettings?: ProviderRuntimeSettings,
+  env?: Record<string, string>,
 ): Promise<ResolvedProviderLaunch> {
   return resolveProviderLaunch({
+    env,
     runtimeSettings,
     defaultBinary: {
       command: "codex",
@@ -8993,7 +9001,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     return readCommandVersionOutput({
       command: launch.command,
       args: [...launch.args, "--version"],
-      env: this.runtimeSettings?.env,
+      env: createProviderEnv({ runtimeSettings: this.runtimeSettings }),
       signal,
     });
   }
@@ -9103,7 +9111,10 @@ export class CodexAppServerAgentClient implements AgentClient {
     wrap?: AgentLaunchContext["wrap"];
   }): Promise<() => ChildProcessWithoutNullStreams> {
     const processPort = this.deps.appServerProcess ?? defaultCodexAppServerProcess;
-    const launchPrefix = await processPort.resolvePrefix({ runtimeSettings: this.runtimeSettings });
+    const launchPrefix = await processPort.resolvePrefix({
+      runtimeSettings: this.runtimeSettings,
+      environment: options.environment,
+    });
     const args = [...launchPrefix.args, "app-server"];
     if (options.agentId) {
       // Codex shell inheritance can filter the caller ID out of tool subprocesses.

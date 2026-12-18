@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -448,6 +448,34 @@ describe("OpenCodeServerManager managed process ledger", () => {
     }
   });
 });
+
+test.skipIf(process.platform === "win32")(
+  "starts the provider PATH binary with the configured probe environment",
+  async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "opencode-provider-"));
+    const binary = path.join(dir, "opencode");
+    writeFileSync(binary, '#!/bin/sh\necho "$ELECTRON_RUN_AS_NODE" > "$0.mode"\n', { mode: 0o755 });
+    const runtime = new FakeOpenCodeServerRuntime([4604], { autoAnnounce: true });
+    const manager = new OpenCodeServerManager({
+      logger: createTestLogger(),
+      runtimeSettings: { env: { PATH: dir, ELECTRON_RUN_AS_NODE: "1" } },
+      managedProcesses: runtime.managedProcesses,
+      resolveHomeDir: () => dir,
+      portAllocator: runtime.allocatePort,
+      spawnServerProcess: runtime.spawnServerProcess,
+      terminateProcess: runtime.terminateProcess,
+    });
+    try {
+      const acquisition = await manager.acquireCurrent();
+      expect((await runtime.managedProcesses.list())[0]?.command).toBe(binary);
+      expect(readFileSync(binary + ".mode", "utf8").trim()).toBe("1");
+      await acquisition.release();
+    } finally {
+      await manager.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
 
 describe.runIf(process.platform === "win32")(
   "OpenCodeServerManager Windows OpenCode npm install",

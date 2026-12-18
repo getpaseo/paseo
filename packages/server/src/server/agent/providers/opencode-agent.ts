@@ -75,7 +75,6 @@ import {
 } from "../create-agent-mode.js";
 import {
   checkProviderLaunchAvailable,
-  createProviderEnvSpec,
   resolveProviderLaunch,
   type ProviderRuntimeSettings,
 } from "../provider-launch-config.js";
@@ -1889,7 +1888,8 @@ export class OpenCodeAgentClient implements AgentClient {
             authCommand,
             [...launch.args, "auth", "list"],
             {
-              ...createProviderEnvSpec(),
+              env: launch.env,
+              envMode: "internal",
               timeout: 5_000,
             },
           );

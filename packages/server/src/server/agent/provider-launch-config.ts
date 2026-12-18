@@ -117,16 +117,17 @@ async function resolveDefaultLaunchPath(
 }
 
 export interface ResolveProviderLaunchOptions {
+  env?: ExternalProcessEnv;
   runtimeSettings?: ProviderRuntimeSettings;
   defaultBinary?: string | ProviderLaunchDefault;
 }
 
 export async function resolveProviderLaunch({
   runtimeSettings,
+  env = createProviderEnv({ runtimeSettings }),
   defaultBinary,
 }: ResolveProviderLaunchOptions): Promise<ResolvedProviderLaunch> {
   const commandConfig = runtimeSettings?.command;
-  const env = createProviderEnv({ runtimeSettings });
   if (commandConfig?.mode === "replace") {
     const command = commandConfig.argv[0];
     return {

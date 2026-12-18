@@ -1610,27 +1610,19 @@ export class ACPAgentClient implements AgentClient {
   }
 
   async getCatalogCacheKey(_options: FetchCatalogOptions): Promise<string> {
-    const env = createProviderEnv({ runtimeSettings: this.runtimeSettings });
-    const sortedEnv = Object.entries(env).sort(([a], [b]) => a.localeCompare(b));
+    const prefix = await resolveProviderLaunch({
+      runtimeSettings: this.runtimeSettings,
+      defaultBinary: this.defaultCommand[0],
+    });
+    const sortedEnv = Object.entries(prefix.env).sort(([a], [b]) => a.localeCompare(b));
     let command: string;
     let args: string[];
     try {
-      const prefix = await resolveProviderLaunch({
-        runtimeSettings: this.runtimeSettings,
-        defaultBinary: this.defaultCommand[0],
-      });
       const resolvedArgs =
         prefix.source === "override"
           ? prefix.args
           : [...prefix.args, ...this.defaultCommand.slice(1)];
-      const availability = await checkProviderLaunchAvailable(
-        {
-          ...prefix,
-          env,
-        },
-        undefined,
-        { probe: false },
-      );
+      const availability = await checkProviderLaunchAvailable(prefix, undefined, { probe: false });
       command = availability.resolvedPath
         ? path.resolve(availability.resolvedPath)
         : `unresolved:${prefix.command}`;
@@ -1646,19 +1638,11 @@ export class ACPAgentClient implements AgentClient {
 
   async getCatalogBinaryFingerprint(_options: FetchCatalogOptions): Promise<string | undefined> {
     try {
-      const env = createProviderEnv({ runtimeSettings: this.runtimeSettings });
       const prefix = await resolveProviderLaunch({
         runtimeSettings: this.runtimeSettings,
         defaultBinary: this.defaultCommand[0],
       });
-      const availability = await checkProviderLaunchAvailable(
-        {
-          ...prefix,
-          env,
-        },
-        undefined,
-        { probe: false },
-      );
+      const availability = await checkProviderLaunchAvailable(prefix, undefined, { probe: false });
       if (!availability.resolvedPath) return undefined;
       const info = await fs.stat(path.resolve(availability.resolvedPath));
       return `${info.mtimeMs}:${info.size}`;
@@ -1762,15 +1746,16 @@ export class ACPAgentClient implements AgentClient {
     client: ACPClient = this.buildProbeClient(),
     ownsProcessGroup = false,
   ): Promise<ACPProcessTransport> {
-    const { command, args } = await this.resolveLaunchCommand();
+    const spec = createProviderEnvSpec({
+      runtimeSettings: this.runtimeSettings,
+      overlays: [launchEnv],
+    });
+    const { command, args } = await this.resolveLaunchCommand(spec.env);
     const detached = ownsProcessGroup && process.platform !== "win32";
     const child = spawnProcess(command, args, {
       cwd: process.cwd(),
       detached,
-      ...createProviderEnvSpec({
-        runtimeSettings: this.runtimeSettings,
-        overlays: [launchEnv],
-      }),
+      ...spec,
       stdio: ["pipe", "pipe", "pipe"],
     });
     assertChildWithPipes(child);
@@ -2037,8 +2022,11 @@ export class ACPAgentClient implements AgentClient {
     }
   }
 
-  protected async resolveLaunchCommand(): Promise<{ command: string; args: string[] }> {
+  protected async resolveLaunchCommand(
+    env?: Record<string, string>,
+  ): Promise<{ command: string; args: string[] }> {
     const prefix = await resolveProviderLaunch({
+      env,
       runtimeSettings: this.runtimeSettings,
       defaultBinary: this.defaultCommand[0],
     });
@@ -2068,7 +2056,7 @@ export class ACPAgentClient implements AgentClient {
     return {
       command: prefix.command,
       args,
-      env: createProviderEnv({ baseEnv: process.env, runtimeSettings: this.runtimeSettings }),
+      env: prefix.env,
     };
   }
 
@@ -3587,6 +3575,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   private async spawnProcess(): Promise<SpawnedACPProcess> {
     const prefix = await resolveProviderLaunch({
+      env: this.harnessEnvironment,
       runtimeSettings: this.runtimeSettings,
       defaultBinary: this.defaultCommand[0],
     });
@@ -3600,10 +3589,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     const child = spawnProcess(command, args, {
       wrap: this.wrap,
       cwd: await this.resolveProcessCwd(),
-      ...createProviderEnvSpec({
-        runtimeSettings: this.runtimeSettings,
-        overlays: [this.launchEnv],
-      }),
+      env: prefix.env,
+      envMode: "internal",
       stdio: ["pipe", "pipe", "pipe"],
     });
     assertChildWithPipes(child);

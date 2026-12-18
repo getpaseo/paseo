@@ -96,7 +96,6 @@ export class GenericACPAgentClient extends ACPAgentClient {
           versionCommand: {
             command: versionProbe.command,
             args: versionProbe.args,
-            env: this.runtimeSettings?.env,
           },
         })),
       );

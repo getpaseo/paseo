@@ -131,6 +131,7 @@ describe("buildCommandResolutionDiagnosticRows", () => {
 describe("readCommandVersionOutput", () => {
   test("returns the version as plain text when the CLI styles it for a terminal", async () => {
     const output = await readCommandVersionOutput({
+      env: {},
       command: process.execPath,
       args: ["-e", String.raw`process.stdout.write("\x1b[1m\x1b[32mtool 1.2.3\x1b[0m\n")`],
     });

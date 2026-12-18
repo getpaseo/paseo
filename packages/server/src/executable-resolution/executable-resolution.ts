@@ -232,6 +232,10 @@ async function findExecutableUncached(
   return null;
 }
 
+function hasConfiguredRuntimeControls(env?: ProcessEnvRecord): boolean {
+  return RUNTIME_CONTROL_ENV_KEYS.some((key) => env?.[key] !== undefined);
+}
+
 export async function findExecutable(
   name: string,
   options: number | ExecutableResolutionOptions = PROBE_TIMEOUT_MS,
@@ -248,11 +252,7 @@ export async function findExecutable(
   }
 
   // A configured runtime can change whether --version succeeds for the same path.
-  if (
-    probe &&
-    envMode === "internal" &&
-    RUNTIME_CONTROL_ENV_KEYS.some((key) => env?.[key] !== undefined)
-  ) {
+  if (probe && envMode === "internal" && hasConfiguredRuntimeControls(env)) {
     return findExecutableUncached(trimmed, { probeTimeoutMs, env, envMode, probe });
   }
   const cacheKey = buildExecutableCacheKey(trimmed, env, probe);

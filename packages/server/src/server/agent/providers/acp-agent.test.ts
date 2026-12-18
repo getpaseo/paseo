@@ -903,16 +903,19 @@ describe("ACPAgentSession terminal tools", () => {
       ).resolves.toMatchObject({ id: "agent-1", extra: "from-request" });
     });
 
-    test("carries the agent's identity into single-string shell commands", async () => {
-      vi.stubEnv("BASH_ENV", "/unexpected/bash-env");
-      const session = createSession({ launchEnv: { PASEO_AGENT_ID: "agent-1" } });
-      await expect(
-        readLaunchIdentity(session, {
-          command: `"${process.execPath}" -p "JSON.stringify({id:process.env.PASEO_AGENT_ID,bashEnv:process.env.BASH_ENV??null})"`,
-          args: [],
-        }),
-      ).resolves.toEqual({ id: "agent-1", bashEnv: null });
-    });
+    test.skipIf(process.platform === "win32")(
+      "carries the agent's identity into single-string shell commands",
+      async () => {
+        vi.stubEnv("BASH_ENV", "/unexpected/bash-env");
+        const session = createSession({ launchEnv: { PASEO_AGENT_ID: "agent-1" } });
+        await expect(
+          readLaunchIdentity(session, {
+            command: `"${process.execPath}" -p "JSON.stringify({id:process.env.PASEO_AGENT_ID,bashEnv:process.env.BASH_ENV??null})"`,
+            args: [],
+          }),
+        ).resolves.toEqual({ id: "agent-1", bashEnv: null });
+      },
+    );
   });
 
   test("surfaces spawn errors through terminal output and waitForTerminalExit", async () => {
