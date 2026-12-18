@@ -8,6 +8,7 @@ press "id=\"subagents-track-header\""
 wait "id=\"subagents-track-row-${CHILD_ID}\"" 8000
 press "id=\"subagents-track-row-${CHILD_ID}\""
 wait "id=\"sheet-tab-body\"" 8000
+wait stable
 gesture pan 370 670 580 0 1000
 press "label=\"Close\""
 wait absent "id=\"sheet-tab-body\"" 5000
