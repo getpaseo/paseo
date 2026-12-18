@@ -20,6 +20,7 @@ import PanelRight from "lucide-react-native/icons/panel-right";
 import Pencil from "lucide-react-native/icons/pencil";
 import Pin from "lucide-react-native/icons/pin";
 import PinOff from "lucide-react-native/icons/pin-off";
+import RotateCcw from "lucide-react-native/icons/rotate-ccw";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import Rows2 from "lucide-react-native/icons/rows-2";
 import SquarePen from "lucide-react-native/icons/square-pen";
@@ -71,6 +72,7 @@ const WORKSPACE_COMMAND_CENTER_ICONS = {
   previousTab: getCommandCenterIcon(ArrowLeft),
   nextTab: getCommandCenterIcon(ArrowRight),
   close: getCommandCenterIcon(X),
+  reopenClosedTab: getCommandCenterIcon(RotateCcw),
   rename: getCommandCenterIcon(Pencil),
   reload: getCommandCenterIcon(RotateCw),
   copy: getCommandCenterIcon(Copy),
@@ -272,6 +274,7 @@ export function useWorkspaceCommandCenterActions(): void {
           previousTab: t("settings.shortcuts.help.previousTab"),
           nextTab: t("settings.shortcuts.help.nextTab"),
           closeCurrentTab: t("settings.shortcuts.help.closeCurrentTab"),
+          reopenClosedTab: t("workspace.tabs.actions.reopenClosedTab"),
           renameAgent: t("workspace.tabs.menu.renameAgent"),
           renameTerminal: t("workspace.tabs.menu.renameTerminal"),
           reloadAgent: t("workspace.tabs.menu.reloadAgent"),

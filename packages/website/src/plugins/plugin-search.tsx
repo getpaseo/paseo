@@ -107,14 +107,14 @@ export function PluginSearch({
           aria-label={t("plugins.search")}
           // Typing on the directory lands here; keep the caret in the box.
           autoFocus={Boolean(scope.q)}
-          className="w-full rounded-lg border border-white/10 bg-white/[0.03] py-1.5 pl-8 pr-8 text-sm text-foreground placeholder:text-extra-muted-foreground focus:border-white/20 focus:outline-none [&::-webkit-search-cancel-button]:appearance-none"
+          className="w-full rounded-lg border border-hairline bg-surface-subtle py-1.5 pl-8 pr-8 text-sm text-foreground placeholder:text-extra-muted-foreground focus:border-hairline-strong focus:outline-none [&::-webkit-search-cancel-button]:appearance-none"
         />
         {term && (
           <button
             type="button"
             onClick={handleClear}
             aria-label={t("plugins.clearSearch")}
-            className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 transition-colors hover:bg-white/[0.06]"
+            className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 transition-colors hover:bg-surface-hover"
           >
             <X className={ICON_CLASS} />
           </button>

@@ -2,7 +2,6 @@ import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Keyboard,
-  ScrollView,
   Text,
   View,
   type LayoutChangeEvent,
@@ -11,17 +10,14 @@ import {
 import { StyleSheet } from "react-native-unistyles";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile, AgentProfilePicker, AgentProfileSeed } from "@/agent-profiles";
-import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
 import { TailEllipsisText } from "@/components/ui/tail-ellipsis-text";
 import { useProviderIcon } from "@/components/provider-icons";
-import { ModelBrowser, useModelBrowser } from "@/components/model-browser";
+import { useSelectedModelLabels } from "@/components/model-browser";
 import { ComposerToolbarGlyph } from "@/composer/agent-controls/glyph";
 import { resolveModelTriggerLabels } from "@/composer/agent-controls/layout";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
-import { useIsCompactFormFactor } from "@/constants/layout";
-import { hasSoftwareKeyboard } from "@/keyboard";
 import { readMeasuredWidth } from "@/hooks/use-container-width";
 import {
   toolbarContentSlot,
@@ -32,20 +28,10 @@ import { getAgentControlHintKey, shortModelLabel } from "./utils";
 import { useShortcutKeys } from "@/keyboard";
 import { useKeyboardToggle } from "@/hooks/use-keyboard-toggle";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { ComposerControls, ControlTooltipHint } from "./composer-control";
-import { KeyboardToggleClose } from "@/hooks/use-keyboard-toggle";
+import { ControlTooltipHint } from "./composer-control";
 import { useModelPickerShortcut } from "./control-items";
 import { AgentSettingsDrawer } from "./agent-settings-drawer";
-import { AgentModeControl } from "./mode-control";
 import type { AgentSheetControls } from "./sheet-home";
-
-const SNAP_POINTS = ["80%", "90%"];
-// The dialog's model list scrolls inside its fixed viewport, apart from the controls below it.
-const MODEL_LIST_TOP_INSET = 4;
-const MODEL_ROW_STRIDE = 44;
-const MODEL_VIEWPORT_VISIBLE_ROWS = 4.5;
-const FIXED_MODEL_VIEWPORT_HEIGHT =
-  MODEL_LIST_TOP_INSET + MODEL_ROW_STRIDE * MODEL_VIEWPORT_VISIBLE_ROWS;
 
 interface CompactModelSheetProps {
   providers: ProviderSelectorProvider[];
@@ -75,37 +61,6 @@ interface CompactModelSheetProps {
   controls: AgentSheetControls;
   /** Plugin controls, drawn after the agent's own. */
   pluginItems: ReactNode;
-  /** The control whose list is open, in the narrow-pane dialog. */
-  openControlId: string | null;
-  onOpenControlIdChange: (id: string | null) => void;
-}
-
-function resolveModelSheetProfileActions(
-  onCreateProfile: ((seed: AgentProfileSeed) => Promise<AgentProfile | null> | void) | undefined,
-  onEditProfile: ((profileId: string) => void) | undefined,
-  onSelect: (provider: string, modelId: string) => void,
-  close: () => void,
-): {
-  create?: (seed: AgentProfileSeed) => void;
-  edit?: (profileId: string) => void;
-} {
-  return {
-    create: onCreateProfile
-      ? (seed: AgentProfileSeed) => {
-          if (seed.modelId) {
-            onSelect(seed.provider, seed.modelId);
-          }
-          close();
-          void onCreateProfile(seed);
-        }
-      : undefined,
-    edit: onEditProfile
-      ? (profileId: string) => {
-          close();
-          onEditProfile(profileId);
-        }
-      : undefined,
-  };
 }
 
 /**
@@ -170,11 +125,8 @@ export function CompactModelSheet({
   contextBridge = null,
   controls,
   pluginItems,
-  openControlId,
-  onOpenControlIdChange,
 }: CompactModelSheetProps) {
   const { t } = useTranslation();
-  const usesBottomSheet = useIsCompactFormFactor();
   const toggleActionId = useModelPickerShortcut(disabled).action?.id;
   const [isOpen, setIsOpen] = useState(false);
   const availableProviders = useMemo(() => {
@@ -183,30 +135,25 @@ export function CompactModelSheet({
       providers.find((entry) => entry.id === selectedProvider) ?? providers[0] ?? null;
     return fixedProvider ? [fixedProvider] : [];
   }, [canSwitchProvider, providers, selectedProvider]);
-  const rootBrowser = useModelBrowser({
+  const labels = useSelectedModelLabels({
     providers: availableProviders,
     selectedProvider,
     selectedModel,
     isLoading,
-    autoFocusSearch: !hasSoftwareKeyboard && !usesBottomSheet,
-    profiles,
-    serverId,
   });
   const ModelIcon = useProviderIcon(selectedProvider, serverId);
   const hasSelectedProvider = selectedProvider.trim().length > 0;
 
   const open = useCallback(() => {
     Keyboard.dismiss();
-    rootBrowser.showAll();
     setIsOpen(true);
     onOpen?.();
-  }, [onOpen, rootBrowser]);
+  }, [onOpen]);
 
   const close = useCallback(() => {
     setIsOpen(false);
-    rootBrowser.reset();
     onClose?.();
-  }, [onClose, rootBrowser]);
+  }, [onClose]);
 
   const toggle = useCallback(() => {
     if (isOpen) {
@@ -220,212 +167,43 @@ export function CompactModelSheet({
     <>
       <ModelSheetTrigger
         ModelIcon={hasSelectedProvider ? ModelIcon : null}
-        modelLabel={shortModelLabel(rootBrowser.triggerLabel)}
+        modelLabel={shortModelLabel(labels.triggerLabel)}
         thinkingLabel={thinkingLabel}
         glyphs={glyphs}
         iconOnly={!showLabels && hasSelectedProvider}
         isOpen={isOpen}
-        searchFocused={rootBrowser.isSearchFocused}
         disabled={disabled}
         onPress={toggle}
         accessibilityLabel={t("modelSelector.selectedModel", {
-          model: rootBrowser.selectedModelLabel,
+          model: labels.selectedModelLabel,
         })}
         effortKeys={effortKeys}
       />
 
-      {usesBottomSheet ? (
-        <AgentSettingsDrawer
-          visible={isOpen}
-          onClose={close}
-          toggleActionId={toggleActionId}
-          contextBridge={contextBridge}
-          providers={availableProviders}
-          selectedProvider={selectedProvider}
-          selectedModel={selectedModel}
-          selectedModelLabel={rootBrowser.selectedModelLabel}
-          canSwitchProvider={canSwitchProvider}
-          serverId={serverId}
-          disabled={disabled}
-          controls={controls}
-          pluginItems={pluginItems}
-          profiles={profiles}
-          onSelect={onSelect}
-          onApplyProfile={onApplyProfile}
-          onEditProfiles={onEditProfiles}
-          onCreateProfile={onCreateProfile}
-          onEditProfile={onEditProfile}
-          onRetryProvider={onRetryProvider}
-          isRetryingProvider={isRetryingProvider}
-        />
-      ) : (
-        <NarrowPaneModelDialog
-          visible={isOpen}
-          onClose={close}
-          toggleActionId={toggleActionId}
-          contextBridge={contextBridge}
-          browser={rootBrowser}
-          canSwitchProvider={canSwitchProvider}
-          disabled={disabled}
-          controls={controls}
-          pluginItems={pluginItems}
-          openControlId={openControlId}
-          onOpenControlIdChange={onOpenControlIdChange}
-          onSelect={onSelect}
-          onApplyProfile={onApplyProfile}
-          onEditProfiles={onEditProfiles}
-          onCreateProfile={onCreateProfile}
-          onEditProfile={onEditProfile}
-          onRetryProvider={onRetryProvider}
-          isRetryingProvider={isRetryingProvider}
-        />
-      )}
+      <AgentSettingsDrawer
+        visible={isOpen}
+        onClose={close}
+        toggleActionId={toggleActionId}
+        contextBridge={contextBridge}
+        providers={availableProviders}
+        selectedProvider={selectedProvider}
+        selectedModel={selectedModel}
+        selectedModelLabel={labels.selectedModelLabel}
+        canSwitchProvider={canSwitchProvider}
+        serverId={serverId}
+        disabled={disabled}
+        controls={controls}
+        pluginItems={pluginItems}
+        profiles={profiles}
+        onSelect={onSelect}
+        onApplyProfile={onApplyProfile}
+        onEditProfiles={onEditProfiles}
+        onCreateProfile={onCreateProfile}
+        onEditProfile={onEditProfile}
+        onRetryProvider={onRetryProvider}
+        isRetryingProvider={isRetryingProvider}
+      />
     </>
-  );
-}
-
-/**
- * A narrow composer pane in a wide window: the model browser above the agent's controls, in one
- * dialog.
- */
-function NarrowPaneModelDialog({
-  visible,
-  onClose,
-  toggleActionId,
-  contextBridge,
-  browser,
-  canSwitchProvider,
-  disabled,
-  controls,
-  pluginItems,
-  openControlId,
-  onOpenControlIdChange,
-  onSelect,
-  onApplyProfile,
-  onEditProfiles,
-  onCreateProfile,
-  onEditProfile,
-  onRetryProvider,
-  isRetryingProvider,
-}: {
-  visible: boolean;
-  onClose: () => void;
-  /** The keyboard action that opened the dialog; it closes it too. */
-  toggleActionId: string | undefined;
-  contextBridge: ContextBridge | null;
-  browser: ReturnType<typeof useModelBrowser>;
-  canSwitchProvider: boolean;
-  disabled: boolean;
-  controls: AgentSheetControls;
-  pluginItems: ReactNode;
-  openControlId: string | null;
-  onOpenControlIdChange: (id: string | null) => void;
-  onSelect: (provider: string, modelId: string) => void;
-  onApplyProfile?: (profileId: string) => void;
-  onEditProfiles?: () => void;
-  onCreateProfile?: (seed: AgentProfileSeed) => Promise<AgentProfile | null> | void;
-  onEditProfile?: (profileId: string) => void;
-  onRetryProvider?: (provider: AgentProvider) => void;
-  isRetryingProvider: boolean;
-}) {
-  const { t } = useTranslation();
-  const header = useMemo(
-    () => ({
-      ...browser.header,
-      title: t("modelSelector.selectModel"),
-      search:
-        browser.header.search && !canSwitchProvider
-          ? {
-              ...browser.header.search,
-              placeholder: t("modelSelector.searchPlaceholder"),
-            }
-          : browser.header.search,
-    }),
-    [canSwitchProvider, browser.header, t],
-  );
-  const handleSelect = useCallback(
-    (provider: string, modelId: string) => {
-      onSelect(provider, modelId);
-      onClose();
-    },
-    [onClose, onSelect],
-  );
-  const handleApplyProfile = useCallback(
-    (profileId: string) => {
-      onApplyProfile?.(profileId);
-      onClose();
-    },
-    [onClose, onApplyProfile],
-  );
-  const handleEditProfiles = useCallback(() => {
-    onClose();
-    onEditProfiles?.();
-  }, [onClose, onEditProfiles]);
-  const profileActions = resolveModelSheetProfileActions(
-    onCreateProfile,
-    onEditProfile,
-    onSelect,
-    onClose,
-  );
-
-  return (
-    <AdaptiveModalSheet
-      header={header}
-      visible={visible}
-      onClose={onClose}
-      snapPoints={SNAP_POINTS}
-      scrollable={false}
-      keyboard={browser.keyboard}
-      contentStyle={styles.sheetBody}
-      contextBridge={contextBridge}
-      testID="agent-controls-model-sheet"
-    >
-      <KeyboardToggleClose actionId={toggleActionId} onClose={onClose} />
-      <View
-        style={[styles.modelViewport, styles.fixedModelViewport]}
-        testID="agent-controls-model-viewport"
-      >
-        <ModelBrowser
-          state={browser}
-          onSelect={handleSelect}
-          onApplyProfile={handleApplyProfile}
-          onEditProfiles={onEditProfiles ? handleEditProfiles : undefined}
-          onCreateProfile={profileActions.create}
-          onEditProfile={profileActions.edit}
-          onRetryProvider={onRetryProvider}
-          isRetryingProvider={isRetryingProvider}
-        />
-      </View>
-      <View style={styles.modelViewportDivider} />
-      <ScrollView
-        style={styles.controlsScroll}
-        contentContainerStyle={styles.controlsContent}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-        testID="agent-controls-settings-list"
-      >
-        <View style={styles.combinedControls} testID="agent-controls-combined-sheet-controls">
-          <ComposerControls
-            items={controls.thinkingItems}
-            surface="sheet"
-            disabled={disabled}
-            openId={openControlId}
-            onOpenIdChange={onOpenControlIdChange}
-          />
-          {controls.modeControl ? (
-            <AgentModeControl {...controls.modeControl} surface="sheet" />
-          ) : null}
-          <ComposerControls
-            items={controls.featureItems}
-            surface="sheet"
-            disabled={disabled}
-            openId={openControlId}
-            onOpenIdChange={onOpenControlIdChange}
-          />
-          {pluginItems}
-        </View>
-      </ScrollView>
-    </AdaptiveModalSheet>
   );
 }
 
@@ -441,7 +219,6 @@ interface ModelSheetTriggerProps {
   glyphs: ToolbarGlyphs;
   iconOnly: boolean;
   isOpen: boolean;
-  searchFocused: boolean;
   disabled: boolean;
   onPress: () => void;
   accessibilityLabel: string;
@@ -455,7 +232,6 @@ function ModelSheetTrigger({
   glyphs,
   iconOnly,
   isOpen,
-  searchFocused,
   disabled,
   onPress,
   accessibilityLabel,
@@ -467,7 +243,7 @@ function ModelSheetTrigger({
     action: toggleAction,
     disabled,
     open: isOpen,
-    searchFocused,
+    searchFocused: false,
     onToggle: onPress,
   });
 
@@ -653,37 +429,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   providerIconForeground: {
     color: theme.colors.foreground,
-  },
-  sheetBody: {
-    paddingHorizontal: 0,
-    paddingTop: 0,
-    paddingBottom: 0,
-    gap: 0,
-  },
-  modelViewport: {
-    overflow: "hidden",
-    backgroundColor: theme.colors.surfaceSidebar,
-  },
-  fixedModelViewport: {
-    height: FIXED_MODEL_VIEWPORT_HEIGHT,
-    minHeight: FIXED_MODEL_VIEWPORT_HEIGHT,
-  },
-  modelViewportDivider: {
-    height: 1,
-    flexShrink: 0,
-    backgroundColor: theme.colors.border,
-  },
-  controlsScroll: {
-    flex: 1,
-    minHeight: 0,
-  },
-  controlsContent: {
-    paddingHorizontal: theme.spacing[2],
-    paddingTop: theme.spacing[3],
-    paddingBottom: theme.spacing[3],
-    gap: theme.spacing[1],
-  },
-  combinedControls: {
-    gap: theme.spacing[1],
   },
 }));

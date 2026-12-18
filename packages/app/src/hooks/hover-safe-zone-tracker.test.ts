@@ -10,8 +10,6 @@ const CONTENT: RectLike = { left: 120, right: 240, top: 20, bottom: 120 };
 
 interface TrackerHandle {
   pointerMoved(x: number, y: number): void;
-  pointerLeftWindow(): void;
-  windowBlurred(): void;
   readonly enters: number;
   readonly leaves: number;
 }
@@ -36,8 +34,6 @@ function createHandle(
   });
   return {
     pointerMoved: tracker.pointerMoved,
-    pointerLeftWindow: tracker.pointerLeftWindow,
-    windowBlurred: tracker.windowBlurred,
     get enters() {
       return enters;
     },
@@ -73,17 +69,6 @@ describe("hover safe-zone tracker", () => {
 
     expect(handle.enters).toBe(2);
     expect(handle.leaves).toBe(0);
-  });
-
-  it("treats leaving the browser window as leaving the safe zone", () => {
-    const handle = createHandle();
-
-    handle.pointerLeftWindow();
-    expect(handle.leaves).toBe(1);
-
-    // Already outside — blur does not fire a second leave.
-    handle.windowBlurred();
-    expect(handle.leaves).toBe(1);
   });
 
   it("falls back to trigger-or-content membership when a rect is missing", () => {
