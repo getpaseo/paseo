@@ -2266,7 +2266,6 @@ async function runObservationMeasurement() {
   });
   const report = z
     .object({
-      degradedWatcher: z.object({ rootRejected: z.boolean(), pollingStarted: z.boolean() }),
       phases: z
         .object({
           bootstrap: phase,
@@ -2292,7 +2291,6 @@ test("Git observation measurement separates startup from idle and reaches its de
   expect(report.phases.bootstrap.producers.structural).toBeGreaterThanOrEqual(1);
   expect(report.phases.activeDiff.producers.worktree).toBeGreaterThanOrEqual(1);
   expect(report.phases.editBurst.producers.worktree).toBeLessThanOrEqual(2);
-  expect(report.degradedWatcher).toEqual({ rootRejected: true, pollingStarted: true });
   expect(report.phases.degradedWatcher.producers.worktree).toBeGreaterThanOrEqual(1);
   for (const result of Object.values(report.phases)) {
     expect(result.queueAfter).toEqual({ inFlight: 0, queued: 0 });

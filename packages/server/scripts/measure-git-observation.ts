@@ -405,15 +405,13 @@ async function main(): Promise<void> {
       },
     };
 
-    const rootRejected = degraded.watcher.rootRejected;
-    if (!rootRejected) {
+    if (!degraded.watcher.rootRejected) {
       throw new Error("Degraded fixture did not reject the worktree watcher");
     }
     const pollSubmitted = () =>
       getGitCommandMetrics().submissions.some(
         ({ provenance }) => provenance === "workspace-refresh:working-tree-watch-fallback",
       );
-    let pollingStarted = false;
     phases.degradedWatcher = await measurePhase({
       service: degraded.service,
       counts: degraded.counts,
@@ -424,14 +422,12 @@ async function main(): Promise<void> {
           "degraded watcher poll",
           20_000,
         );
-        pollingStarted = pollSubmitted();
       },
     });
 
     const report = {
       generatedAt: new Date().toISOString(),
       phases,
-      degradedWatcher: { rootRejected, pollingStarted },
     };
     const outputPath = process.env.PASEO_GIT_OBSERVATION_REPORT?.trim();
     if (outputPath) {
