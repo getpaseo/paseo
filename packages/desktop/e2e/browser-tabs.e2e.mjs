@@ -1710,14 +1710,27 @@ async function prepareDesktopLaunch({ expoPort, inspectorPort }) {
   return { staticServer, rendererPort, command, args };
 }
 
-async function main() {
-  if (process.platform === "linux") {
-    try {
-      execFileSync("xdotool", ["-v"], { stdio: "ignore" });
-    } catch (cause) {
-      throw new Error("Install xdotool to run the Linux desktop browser E2E.", { cause });
-    }
+function requireXdotool() {
+  try {
+    execFileSync("xdotool", ["-v"], { stdio: "ignore" });
+  } catch (cause) {
+    throw new Error("Install xdotool to run the Linux desktop browser E2E.", { cause });
   }
+}
+
+async function main() {
+  const only = {
+    browserProfiles: process.env.PASEO_DESKTOP_BROWSER_PROFILES_ONLY === "1",
+    browserTabDrag: process.env.PASEO_DESKTOP_BROWSER_TAB_DRAG_ONLY === "1",
+    browserPermissions: process.env.PASEO_DESKTOP_BROWSER_PERMISSIONS_ONLY === "1",
+    browserFocus: process.env.PASEO_DESKTOP_BROWSER_FOCUS_ONLY === "1",
+    workspaceSwitcher: process.env.PASEO_DESKTOP_WORKSPACE_SWITCHER_ONLY === "1",
+    pluginLinks: process.env.PASEO_DESKTOP_PLUGIN_LINKS_ONLY === "1",
+    settingsScroll: process.env.PASEO_DESKTOP_SETTINGS_SCROLL_ONLY === "1",
+    settingsMemory: process.env.PASEO_DESKTOP_SETTINGS_MEMORY_ONLY === "1",
+  };
+  const runCloseTabShortcut = process.platform === "linux" && !Object.values(only).some(Boolean);
+  if (runCloseTabShortcut) requireXdotool();
 
   const artifactDir =
     process.env.PASEO_DESKTOP_BROWSER_E2E_ARTIFACT_DIR ??
@@ -1883,7 +1896,7 @@ async function main() {
         await profileClient.close();
       }
     }
-    if (process.env.PASEO_DESKTOP_BROWSER_PROFILES_ONLY === "1") {
+    if (only.browserProfiles) {
       const profiles = await checkProfiles();
       writeJson(path.join(artifactDir, "result.json"), { profiles });
       console.log("Per-tab browser profile journey passed.");
@@ -1942,13 +1955,13 @@ async function main() {
         await dragClient.close();
       }
     };
-    if (process.env.PASEO_DESKTOP_BROWSER_TAB_DRAG_ONLY === "1") {
+    if (only.browserTabDrag) {
       const tabDrag = await checkTabDrag();
       writeJson(path.join(artifactDir, "result.json"), { tabDrag });
       console.log("Tab drag over a browser pane regression passed.");
       return;
     }
-    if (process.env.PASEO_DESKTOP_BROWSER_PERMISSIONS_ONLY === "1") {
+    if (only.browserPermissions) {
       const callerAgentId = await createCallerAgent(daemonPort, paseoHome);
       client = await connectBrowserToolClient(daemonPort, paseoHome, callerAgentId);
       const permissions = await checkPermissions(client);
@@ -1956,7 +1969,7 @@ async function main() {
       console.log("Desktop browser permissions regression passed.");
       return;
     }
-    if (process.env.PASEO_DESKTOP_BROWSER_FOCUS_ONLY === "1") {
+    if (only.browserFocus) {
       const callerAgentId = await createCallerAgent(daemonPort, paseoHome);
       const typingAgent = {
         workspaceId: workspaceIds.at(-1),
@@ -1968,7 +1981,7 @@ async function main() {
       console.log("Desktop browser focus isolation regression passed.");
       return;
     }
-    if (process.env.PASEO_DESKTOP_WORKSPACE_SWITCHER_ONLY === "1") {
+    if (only.workspaceSwitcher) {
       const callerAgentId = await createCallerAgent(daemonPort, paseoHome);
       client = await connectBrowserToolClient(daemonPort, paseoHome, callerAgentId);
       const workspaceSwitcher = await runWorkspaceSwitcherDesktopRegression({
@@ -1983,7 +1996,7 @@ async function main() {
       console.log("Desktop workspace switcher Electron regression passed.");
       return;
     }
-    if (process.env.PASEO_DESKTOP_PLUGIN_LINKS_ONLY === "1") {
+    if (only.pluginLinks) {
       const pluginLinks = await checkPluginLinks();
       writeJson(path.join(artifactDir, "result.json"), { pluginLinks });
       console.log("Plugin external links and workspace browser passed.");
@@ -1992,13 +2005,13 @@ async function main() {
     const settingsScroll = await runSettingsScrollRegression(page, (size) =>
       resizeDesktopWindow(inspectorPort, size),
     );
-    if (process.env.PASEO_DESKTOP_SETTINGS_SCROLL_ONLY === "1") {
+    if (only.settingsScroll) {
       writeJson(path.join(artifactDir, "result.json"), { settingsScroll });
       console.log("Desktop Settings scroll regression passed.");
       return;
     }
     const settingsMemory = await runSettingsMemoryRegression(page);
-    if (process.env.PASEO_DESKTOP_SETTINGS_MEMORY_ONLY === "1") {
+    if (only.settingsMemory) {
       writeJson(path.join(artifactDir, "result.json"), { settingsMemory });
       console.log(
         `Desktop Settings memory regression passed: ${settingsMemory.detachedAfterWarmRound} detached panes after warm and stress rotations.`,
@@ -2006,7 +2019,7 @@ async function main() {
       return;
     }
 
-    if (process.platform === "linux") {
+    if (runCloseTabShortcut) {
       await verifyCloseTabShortcut({
         page,
         inspectorPort,
