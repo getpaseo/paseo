@@ -1,5 +1,6 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToolCallDetailsContent } from "@/components/tool-call-details";
 import { i18n as testI18n } from "@/i18n/i18next";
@@ -29,6 +30,15 @@ function renderEditDetail(detail: Extract<ToolCallDetail, { type: "edit" }>) {
   act(() => root.render(<ToolCallDetailsContent detail={detail} />));
 }
 
+function toCssColor(color: string): string {
+  const probe = document.createElement("span");
+  probe.style.color = color;
+  host.appendChild(probe);
+  const resolved = getComputedStyle(probe).color;
+  probe.remove();
+  return resolved;
+}
+
 function findLeafTokenElements(text: string): Element[] {
   const matches: Element[] = [];
   for (const el of host.querySelectorAll("*")) {
@@ -52,9 +62,16 @@ describe("ToolCallDetailsContent diff highlighting", () => {
     expect(findLeafTokenElements("const")).toHaveLength(0);
     expect(host.textContent).toContain("const a = 1;");
 
-    await vi.waitFor(() => {
-      expect(findLeafTokenElements("const").length).toBeGreaterThanOrEqual(3);
-    });
+    const keywordColor = toCssColor(UnistylesRuntime.getTheme().colors.syntax.keyword);
+
+    await vi.waitFor(
+      () => {
+        const tokens = findLeafTokenElements("const");
+        expect(tokens.length).toBeGreaterThanOrEqual(3);
+        expect(getComputedStyle(tokens[0]).color).toBe(keywordColor);
+      },
+      { timeout: 10_000 },
+    );
 
     // 2. Warm Dockerfile edit resolves synchronously using basename grammar lookup.
     renderEditDetail({

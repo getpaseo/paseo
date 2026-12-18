@@ -1,5 +1,6 @@
 import React, { Profiler, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/contexts/toast-context";
 import { i18n as testI18n } from "@/i18n/i18next";
@@ -9,6 +10,23 @@ void testI18n;
 
 let root: Root;
 let host: HTMLDivElement;
+
+function toCssColor(color: string): string {
+  const probe = document.createElement("span");
+  probe.style.color = color;
+  host.appendChild(probe);
+  const resolved = getComputedStyle(probe).color;
+  probe.remove();
+  return resolved;
+}
+
+function findLeafToken(container: Element | null | undefined, text: string): Element | null {
+  if (!container) return null;
+  for (const el of container.querySelectorAll("*")) {
+    if (el.childElementCount === 0 && el.textContent === text) return el;
+  }
+  return null;
+}
 
 beforeEach(() => {
   vi.stubGlobal("React", React);
@@ -111,10 +129,15 @@ describe("HighlightedCodeBlock lazy engine", () => {
       ),
     );
 
+    const plainColor = toCssColor(INHERITED_STYLE.color);
+    const keywordColor = toCssColor(UnistylesRuntime.getTheme().colors.syntax.keyword);
+    expect(keywordColor).not.toBe(plainColor);
+
     const firstCodeEl = () =>
       host.querySelector('[data-testid="first-block"] [data-paseo-markdown-tag="code"]');
     expect(firstCodeEl()?.textContent).toBe("const first = 1;");
     expect(firstCodeEl()?.childElementCount).toBe(0);
+    expect(getComputedStyle(firstCodeEl() as Element).color).toBe(plainColor);
     expect(counts).toEqual({
       timeline: 1,
       message: 1,
@@ -126,9 +149,14 @@ describe("HighlightedCodeBlock lazy engine", () => {
 
     // Wait outside `act` so React can commit the async engine resolution immediately, then flush
     // pending test updates before asserting post-load render counts.
-    await vi.waitFor(() => {
-      expect(firstCodeEl()?.childElementCount ?? 0).toBeGreaterThan(1);
-    });
+    await vi.waitFor(
+      () => {
+        const token = findLeafToken(firstCodeEl(), "const");
+        expect(token).not.toBeNull();
+        expect(getComputedStyle(token as Element).color).toBe(keywordColor);
+      },
+      { timeout: 10_000 },
+    );
     await act(async () => {});
     expect(firstCodeEl()?.textContent).toBe("const first = 1;");
 
@@ -154,7 +182,9 @@ describe("HighlightedCodeBlock lazy engine", () => {
     const secondCodeEl = host.querySelector(
       '[data-testid="second-block"] [data-paseo-markdown-tag="code"]',
     );
-    expect(secondCodeEl?.childElementCount).toBeGreaterThan(1);
+    const secondKeywordToken = findLeafToken(secondCodeEl, "const");
+    expect(secondKeywordToken).not.toBeNull();
+    expect(getComputedStyle(secondKeywordToken as Element).color).toBe(keywordColor);
     expect(secondCodeEl?.textContent).toBe("const second = 2;");
     expect(counts).toEqual({
       timeline: 2,
