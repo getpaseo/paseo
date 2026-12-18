@@ -180,7 +180,7 @@ function findDefinition(node, sourceCode) {
   return scope?.set.get(node.name)?.defs[0];
 }
 
-function isModuleNamespaceImport(definition, modules, allowPromisesMember = false) {
+function isModuleNamespaceImport({ definition, modules, allowPromisesMember = false }) {
   if (definition?.node.type === "TSImportEqualsDeclaration") {
     return modules.has(definition.node.moduleReference.expression?.value);
   }
@@ -191,39 +191,57 @@ function isModuleNamespaceImport(definition, modules, allowPromisesMember = fals
   return imported === "default" || (allowPromisesMember && imported === "promises");
 }
 
-function isVariableNamespaceAlias(
+function isVariableNamespaceAlias({
   node,
   definition,
   sourceCode,
   modules,
   seen,
   allowPromisesMember,
-) {
+}) {
   if (definition?.type !== "Variable" || definition.parent.kind !== "const") return false;
   if (definition.node.id.type === "Identifier") {
-    return isModuleNamespace(definition.node.init, sourceCode, modules, seen, allowPromisesMember);
+    return isModuleNamespace({
+      node: definition.node.init,
+      sourceCode,
+      modules,
+      seen,
+      allowPromisesMember,
+    });
   }
   return (
     allowPromisesMember &&
     definition.node.id.type === "ObjectPattern" &&
     patternPropertyKeyForBinding(definition.node.id, node.name) === "promises" &&
-    isModuleNamespace(definition.node.init, sourceCode, modules, seen, false)
+    isModuleNamespace({
+      node: definition.node.init,
+      sourceCode,
+      modules,
+      seen,
+      allowPromisesMember: false,
+    })
   );
 }
 
 // Follow only immutable namespace aliases. Resolve bindings rather than spelling so a parameter
 // named `fs` is not mistaken for the imported namespace.
-function isModuleNamespace(
+function isModuleNamespace({
   node,
   sourceCode,
   modules,
   seen = new Set(),
   allowPromisesMember = false,
-) {
+}) {
   if (!node || seen.has(node)) return false;
   seen.add(node);
   if (node.type === "AwaitExpression") {
-    return isModuleNamespace(node.argument, sourceCode, modules, seen, allowPromisesMember);
+    return isModuleNamespace({
+      node: node.argument,
+      sourceCode,
+      modules,
+      seen,
+      allowPromisesMember,
+    });
   }
   if (node.type === "ImportExpression") return modules.has(node.source.value);
   if (node.type === "CallExpression") {
@@ -238,13 +256,26 @@ function isModuleNamespace(
     node.type === "MemberExpression" &&
     staticMemberName(node) === "promises"
   ) {
-    return isModuleNamespace(node.object, sourceCode, modules, seen, false);
+    return isModuleNamespace({
+      node: node.object,
+      sourceCode,
+      modules,
+      seen,
+      allowPromisesMember: false,
+    });
   }
   if (node.type !== "Identifier") return false;
   const definition = findDefinition(node, sourceCode);
   return (
-    isModuleNamespaceImport(definition, modules, allowPromisesMember) ||
-    isVariableNamespaceAlias(node, definition, sourceCode, modules, seen, allowPromisesMember)
+    isModuleNamespaceImport({ definition, modules, allowPromisesMember }) ||
+    isVariableNamespaceAlias({
+      node,
+      definition,
+      sourceCode,
+      modules,
+      seen,
+      allowPromisesMember,
+    })
   );
 }
 
@@ -282,14 +313,24 @@ const noSyncIo = {
         if (node.computed && node.property.type !== "Literal") return;
         const name = propertyName(node.property);
         if (typeof name !== "string" || !name.endsWith("Sync")) return;
-        if (isModuleNamespace(node.object, context.sourceCode, SYNC_IO_MODULES)) {
+        if (
+          isModuleNamespace({
+            node: node.object,
+            sourceCode: context.sourceCode,
+            modules: SYNC_IO_MODULES,
+          })
+        ) {
           check(node.property, name);
         }
       },
       VariableDeclarator(node) {
         if (
           node.id.type !== "ObjectPattern" ||
-          !isModuleNamespace(node.init, context.sourceCode, SYNC_IO_MODULES)
+          !isModuleNamespace({
+            node: node.init,
+            sourceCode: context.sourceCode,
+            modules: SYNC_IO_MODULES,
+          })
         ) {
           return;
         }
@@ -329,7 +370,12 @@ function resolveIdentifierFsCallName(callee, sourceCode, seen) {
   }
   if (
     definition.node.id.type === "ObjectPattern" &&
-    isModuleNamespace(definition.node.init, sourceCode, FS_MODULES, new Set(), true)
+    isModuleNamespace({
+      node: definition.node.init,
+      sourceCode,
+      modules: FS_MODULES,
+      allowPromisesMember: true,
+    })
   ) {
     return patternPropertyKeyForBinding(definition.node.id, callee.name);
   }
@@ -345,7 +391,12 @@ function resolveFsCallName(callee, sourceCode, seen = new Set()) {
   if (callee.type === "MemberExpression") {
     const memberName = staticMemberName(callee);
     if (!memberName) return null;
-    return isModuleNamespace(callee.object, sourceCode, FS_MODULES, new Set(), true)
+    return isModuleNamespace({
+      node: callee.object,
+      sourceCode,
+      modules: FS_MODULES,
+      allowPromisesMember: true,
+    })
       ? memberName
       : null;
   }

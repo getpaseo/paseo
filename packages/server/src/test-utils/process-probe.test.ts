@@ -272,7 +272,6 @@ describe("process-probe", () => {
         TERMINAL_WORKER_MARKER_ARG,
         recordId,
       ]);
-      const realInspection = await createTerminalWorkerProcessInspector().inspect(stranded.pid!);
       const record: TerminalWorkerIdentityTarget = {
         pid: stranded.pid!,
         socketPath: closedSocketPath,
@@ -285,7 +284,16 @@ describe("process-probe", () => {
           {
             kind: "terminal-worker",
             record,
-            inspector: { inspect: async () => realInspection },
+            inspector: {
+              inspect: async () => ({
+                status: "alive",
+                snapshot: {
+                  pid: stranded.pid!,
+                  commandLine: `${process.execPath} -e ... -- ${TERMINAL_WORKER_MARKER_ARG} ${recordId}`,
+                  startedAt: null,
+                },
+              }),
+            },
           },
           { timeoutMs: 120, intervalMs: 25 },
         ),
