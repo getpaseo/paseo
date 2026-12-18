@@ -2711,14 +2711,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     });
   }
 
-  private syncThinkingAfterModelChange(): boolean {
-    if (this.thinkingOptionWriter) return false;
-    const level = deriveCurrentConfigValue(this.configOptions, "thought_level");
-    if (level === this.thinkingOptionId) return false;
-    this.thinkingOptionId = level;
-    return true;
-  }
-
   private createProviderModeWriterContext(
     requestedModeId: string,
     selection: ACPModeSelection,
@@ -2838,20 +2830,12 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       requestedValue: modelId,
       label: "model",
     });
-    const thinkingChanged = this.syncThinkingAfterModelChange();
     this.reportFeatureChanges(before);
     this.pushEvent({
       type: "model_changed",
       provider: this.provider,
       runtimeInfo: this.runtimeInfo(),
     });
-    if (thinkingChanged) {
-      this.pushEvent({
-        type: "thinking_option_changed",
-        provider: this.provider,
-        thinkingOptionId: this.thinkingOptionId,
-      });
-    }
   }
 
   async setThinkingOption(thinkingOptionId: string | null): Promise<void> {
@@ -2883,7 +2867,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       value: thinkingOptionId,
     });
     if (!option) {
-      throw new Error(this.thoughtLevelUnavailableMessage());
+      throw new Error(`${this.provider} does not expose ACP thought-level selection`);
     }
     const { connection, sessionId } = this;
     const before = this.featureValues();
@@ -3793,7 +3777,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
           modelId: configuredModelId,
           selection: this.resolveModelSelection(configuredModelId),
         });
-        switchedModel = this.currentModel !== previousModel;
+        switchedModel = differentModel;
       } catch (error) {
         if (!this.isModelSelectionUnavailableError(error)) {
           throw error;
@@ -3804,7 +3788,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         );
       }
     }
-    await this.applyConfiguredThinkingOption(switchedModel);
+    await this.applyConfiguredThinkingOption(this.currentModel !== previousModel);
     const configuredFeatureValues = this.config.providerOptions ?? {};
     for (const featureOption of this.configFeatureOptions) {
       if (!Object.prototype.hasOwnProperty.call(configuredFeatureValues, featureOption.id)) {
@@ -3827,15 +3811,27 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.openOptionsPatch = this.featureDifferences(configuredFeatureValues);
   }
 
-  private async applyConfiguredThinkingOption(switchedModel: boolean): Promise<void> {
+  private async applyConfiguredThinkingOption(modelChanged: boolean): Promise<void> {
     if (this.initialHandle) {
-      // Restoring the saved model or mode can also change or remove the current thinking level.
-      const currentLevel = deriveCurrentConfigValue(this.configOptions, "thought_level");
-      const useSnapshot = this.configOptions.length > 0 && !this.thinkingOptionWriter;
-      this.thinkingOptionId = currentLevel ?? (useSnapshot ? null : this.thinkingOptionId);
+      // Restoring the saved model or mode can also change the current thinking level.
+      this.thinkingOptionId =
+        deriveCurrentConfigValue(this.configOptions, "thought_level") ?? this.thinkingOptionId;
     }
 
     const requested = this.config.thinkingOptionId;
+    if (modelChanged && !this.initialHandle && !this.thinkingOptionWriter) {
+      this.thinkingOptionId = deriveCurrentConfigValue(this.configOptions, "thought_level");
+      if (requested) {
+        const option = findSelectConfigOption({
+          configOptions: this.configOptions,
+          category: "thought_level",
+          value: requested,
+        });
+        if (!findSelectConfigChoice({ option, value: requested })) {
+          return;
+        }
+      }
+    }
     if (!requested || requested === this.thinkingOptionId) {
       return;
     }
@@ -3843,19 +3839,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     try {
       await this.setThinkingOption(requested);
     } catch (error) {
-      if (this.thinkingOptionWriter) {
-        throw error;
-      }
-
-      if (this.isThoughtLevelUnavailableError(error)) {
-        this.logger.warn(
-          { requested, model: this.currentModel },
-          `${this.provider} does not expose ACP thought-level selection; keeping provider default`,
-        );
-        return;
-      }
-
-      if (!isACPInvalidParams(error)) {
+      if (!this.initialHandle || this.thinkingOptionWriter || !isACPInvalidParams(error)) {
         throw error;
       }
 
@@ -3864,17 +3848,13 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         category: "thought_level",
         value: requested,
       });
-      const staleSavedLevel =
-        this.initialHandle && option && !findSelectConfigChoice({ option, value: requested });
-      if (!switchedModel && !staleSavedLevel) {
+      if (!option || findSelectConfigChoice({ option, value: requested })) {
         throw error;
       }
 
       this.logger.warn(
         { requested, current: this.thinkingOptionId, model: this.currentModel },
-        this.initialHandle
-          ? "Saved ACP thinking option is unavailable on resume; keeping the provider's current value"
-          : `${this.provider} cannot apply ACP thought-level '${requested}' to the current model; keeping the provider's current value`,
+        "Saved ACP thinking option is unavailable on resume; keeping the provider's current value",
       );
     }
   }
@@ -3908,14 +3888,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   private isModelSelectionUnavailableError(error: unknown): boolean {
     return error instanceof Error && error.message === this.modelSelectionUnavailableMessage();
-  }
-
-  private thoughtLevelUnavailableMessage(): string {
-    return `${this.provider} does not expose ACP thought-level selection`;
-  }
-
-  private isThoughtLevelUnavailableError(error: unknown): boolean {
-    return error instanceof Error && error.message === this.thoughtLevelUnavailableMessage();
   }
 
   private featureUnavailableMessage(featureId: string): string {
@@ -4137,10 +4109,6 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   private handleConfigOptionUpdate(update: ConfigOptionUpdate): AgentStreamEvent[] {
     const before = this.featureValues();
-    const previousModel =
-      deriveCurrentConfigValue(this.configOptions, "model") ?? this.currentModel;
-    const hadThinkingControl =
-      deriveCurrentConfigValue(this.configOptions, "thought_level") !== null;
     this.configOptions = this.transformConfigOptions(update.configOptions);
     const modeInfo = this.modesFromConfig();
     const nextMode = modeInfo.currentModeId;
@@ -4150,14 +4118,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.availableModes = modeInfo.modes;
     this.currentMode = nextMode ?? this.currentMode;
     this.currentModel = nextModel ?? this.currentModel;
-    const modelChanged = nextModel !== null && nextModel !== previousModel;
-    const lostLevel = nextThinkingOptionId === null && this.thinkingOptionId !== null;
-    const clearThinking =
-      !this.thinkingOptionWriter && lostLevel && (modelChanged || hadThinkingControl);
-    const reportThinking = nextThinkingOptionId !== null || clearThinking;
-    if (reportThinking) {
-      this.thinkingOptionId = nextThinkingOptionId;
-    }
+    this.thinkingOptionId = nextThinkingOptionId ?? this.thinkingOptionId;
     this.reportFeatureChanges(before);
 
     const events: AgentStreamEvent[] = [];
@@ -4176,7 +4137,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         runtimeInfo: this.runtimeInfo(),
       });
     }
-    if (reportThinking) {
+    if (nextThinkingOptionId !== null) {
       events.push({
         type: "thinking_option_changed",
         provider: this.provider,
@@ -4546,14 +4507,6 @@ function deriveCurrentConfigValue(
   category: string,
 ): string | null {
   const option = findSelectConfigOption({ configOptions, category });
-  if (category === "thought_level") {
-    const toggle = findSelectConfigOption({
-      configOptions,
-      category,
-      value: "false",
-    });
-    if (toggle?.currentValue === "false") return "false";
-  }
   return option?.currentValue ?? null;
 }
 
