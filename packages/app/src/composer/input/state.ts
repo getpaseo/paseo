@@ -108,6 +108,7 @@ export type MessageInputKeyboardActionKind =
   | "effort-cycle";
 
 interface MessageInputKeyboardActions {
+  discardEmptyResult: (() => void) | null;
   focusInput: () => void;
   isDictationRecording: () => boolean;
   markTranscriptForSend: () => void;
@@ -193,6 +194,11 @@ export function runMessageInputKeyboardAction(
   action: MessageInputKeyboardActionKind,
   actions: MessageInputKeyboardActions,
 ): boolean {
+  if (actions.discardEmptyResult) {
+    if (action === "dictation-confirm") return false;
+    if (action === "dictation-cancel") actions.discardEmptyResult();
+    return true;
+  }
   if (action === "focus") {
     actions.focusInput();
     return true;
