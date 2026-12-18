@@ -478,7 +478,7 @@ async function verifyCloseTabShortcut({ page, inspectorPort, workspaceKey }) {
   );
   assert(DISPLAY && XAUTHORITY, "Ctrl+W regression requires the private Xvfb display");
   const pressCloseTabShortcut = () =>
-    execFileSync("xdotool", ["key", "--clearmodifiers", "ctrl+w"], {
+    execFileSync("xdotool", ["keydown", "ctrl", "key", "w", "keyup", "ctrl"], {
       env: { ...process.env, DISPLAY, XAUTHORITY },
     });
 
@@ -486,7 +486,20 @@ async function verifyCloseTabShortcut({ page, inspectorPort, workspaceKey }) {
   await page.getByTestId("sidebar-search").click();
   const commandCenterInput = page.getByTestId("command-center-input");
   await expect(commandCenterInput).toBeFocused();
+  const delivery = await commandCenterInput.evaluateHandle((input) => {
+    const shortcut = { received: false };
+    input.addEventListener(
+      "keyup",
+      (event) => {
+        shortcut.received = event.isTrusted && event.ctrlKey && event.code === "KeyW";
+      },
+      { once: true },
+    );
+    return shortcut;
+  });
   pressCloseTabShortcut();
+  await page.waitForFunction((shortcut) => shortcut.received, delivery, { timeout: 5000 });
+  await delivery.dispose();
   await expect(commandCenterInput).toBeVisible();
   await expect(draft).toBeVisible();
   await page.keyboard.press("Escape");
@@ -1698,6 +1711,14 @@ async function prepareDesktopLaunch({ expoPort, inspectorPort }) {
 }
 
 async function main() {
+  if (process.platform === "linux") {
+    try {
+      execFileSync("xdotool", ["-v"], { stdio: "ignore" });
+    } catch (cause) {
+      throw new Error("Install xdotool to run the Linux desktop browser E2E.", { cause });
+    }
+  }
+
   const artifactDir =
     process.env.PASEO_DESKTOP_BROWSER_E2E_ARTIFACT_DIR ??
     fs.mkdtempSync(path.join(os.tmpdir(), "paseo-desktop-browser-e2e-artifacts-"));
