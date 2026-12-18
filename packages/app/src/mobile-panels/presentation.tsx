@@ -7,7 +7,7 @@ import { useLeadingRegionLayout } from "@/shell-layout/provider";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { useWindowChromeCorners, WindowChromeRootRegion } from "@/utils/desktop-window";
 import { usePanelStore, type MobilePanelView } from "@/stores/panel-store";
-import { getMobilePanelFrame } from "./model";
+import { getMobilePanelFrame, isMobilePanelOverlayInteractive } from "./model";
 import { useIsMobilePanelActive, useMobilePanelsRuntime } from "./provider";
 
 type OverlayPanel = Exclude<MobilePanelView, "agent">;
@@ -31,7 +31,7 @@ export function MobilePanelOverlay({
   dockVisible = false,
   frameStyle,
 }: MobilePanelOverlayProps) {
-  const { position } = useMobilePanelsRuntime();
+  const { motionState, position } = useMobilePanelsRuntime();
   const { width: leftPanelWidth } = useLeadingRegionLayout();
   const { width: windowWidth } = useViewportSnapshot();
   const showMobileAgent = usePanelStore((state) => state.showMobileAgent);
@@ -67,6 +67,17 @@ export function MobilePanelOverlay({
     return { opacity: isLeft ? frame.leftBackdropOpacity : frame.rightBackdropOpacity };
   }, [dockedShared, isLeft, position, widthShared]);
 
+  // On web, gate the gesture host's CSS pointer-events on the UI/animation thread so a second
+  // swipe or backdrop tap can take over mid-open without waiting for React settle.
+  const webHostAnimatedStyle = useAnimatedStyle(() => {
+    if (!isWeb) return {};
+    if (dockedShared.value) {
+      return { pointerEvents: "auto" as const };
+    }
+    const isInteractive = isMobilePanelOverlayInteractive(motionState.value, panel, position.value);
+    return { pointerEvents: isInteractive ? ("auto" as const) : ("none" as const) };
+  }, [dockedShared, motionState, panel, position]);
+
   const overlayAnimatedStyle = useAnimatedStyle(() => {
     if (dockedShared.value) {
       return { opacity: 1, display: "flex" as const, pointerEvents: "box-none" as const };
@@ -77,11 +88,14 @@ export function MobilePanelOverlay({
     }
     // Preserve native scroll ranges while hidden. Collapsing layout makes Android
     // spring retained scroll offsets back to zero on touch cancellation or release.
+    // Pointer events follow UI-thread motionTarget so a close swipe or tap lands on frame 1
+    // of opening and passes through immediately while closing, without waiting for React settle.
+    const isInteractive = isMobilePanelOverlayInteractive(motionState.value, panel, position.value);
     return {
       opacity: isVisible ? 1 : 0,
-      pointerEvents: isVisible ? ("box-none" as const) : ("none" as const),
+      pointerEvents: isInteractive ? ("box-none" as const) : ("none" as const),
     };
-  }, [dockedShared, isLeft, position]);
+  }, [dockedShared, isLeft, motionState, panel, position]);
 
   const positionedPanelStyle = isLeft ? styles.leftPanel : styles.rightPanel;
   const backdropStyle = useMemo(
@@ -98,12 +112,6 @@ export function MobilePanelOverlay({
     ],
     [docked, panelStyle, positionedPanelStyle, sidebarAnimatedStyle, width],
   );
-  let overlayPointerEvents: "auto" | "box-none" | "none";
-  if (!isWeb) {
-    overlayPointerEvents = "box-none";
-  } else {
-    overlayPointerEvents = isOpen ? "auto" : "none";
-  }
 
   return (
     <GestureDetector gesture={closeGesture} touchAction="pan-y">
@@ -114,11 +122,12 @@ export function MobilePanelOverlay({
         collapsable={false}
         importantForAccessibility={isOpen ? "auto" : "no-hide-descendants"}
         nativeID={`${panel}-gesture-host-${hostId}`}
-        pointerEvents={overlayPointerEvents}
+        pointerEvents={isWeb ? undefined : "box-none"}
         style={[
           docked ? styles.dock : styles.overlay,
           frameStyle,
           docked && !dockVisible && { display: "none" },
+          isWeb && webHostAnimatedStyle,
         ]}
       >
         <Animated.View style={[docked ? styles.dockedPanel : styles.overlay, overlayAnimatedStyle]}>
@@ -127,14 +136,13 @@ export function MobilePanelOverlay({
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
             onPress={showMobileAgent}
-            pointerEvents={isOpen ? "auto" : "none"}
             style={[StyleSheet.absoluteFill, docked && { display: "none" }]}
             testID={!docked && overlayOpen ? `${panel}-backdrop` : undefined}
           >
             <Animated.View pointerEvents="none" style={backdropStyle} />
           </Pressable>
 
-          <Animated.View pointerEvents={isOpen ? "auto" : "none"} style={combinedPanelStyle}>
+          <Animated.View style={combinedPanelStyle}>
             <WindowChromeRootRegion corners={docked ? inheritedCorners : "both"}>
               {children}
             </WindowChromeRootRegion>

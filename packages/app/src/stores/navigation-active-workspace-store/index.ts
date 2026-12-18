@@ -22,6 +22,7 @@ import { stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit } from "@/ut
 import { navigateToHostWorkspaceRoute } from "@/navigation/workspace-route-navigation";
 import { clearSettingsSidebarVisit } from "@/navigation/settings-presentation/session";
 import { recordWorkspaceVisit } from "@/workspace-switcher/mru";
+import { parseWorkspaceRef, type WorkspaceRef } from "@/workspace/ref";
 
 export type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 export type { NavigateToWorkspaceInput } from "./navigation";
@@ -36,8 +37,28 @@ const lastWorkspaceSelectionStore = createLastWorkspaceSelectionStore(
   lastWorkspaceSelectionStorage,
 );
 
+const beforeNavigateListeners = new Set<() => void>();
+
+/**
+ * Runs synchronously at the entry of `navigateToWorkspace`, before layout, focus, or route state
+ * is touched, so a pending sidebar workspace switch can cancel if an external navigation wins.
+ */
+export function registerBeforeNavigateToWorkspaceListener(listener: () => void): () => void {
+  beforeNavigateListeners.add(listener);
+  return () => {
+    beforeNavigateListeners.delete(listener);
+  };
+}
+
+function notifyBeforeNavigateToWorkspace(): void {
+  for (const listener of beforeNavigateListeners) {
+    listener();
+  }
+}
+
 function navigateDeps(): NavigateToWorkspaceDeps {
   return {
+    beforeNavigate: notifyBeforeNavigateToWorkspace,
     revealTab: revealWorkspaceTab,
     clearSettingsSidebarReturn: clearSettingsSidebarVisit,
     revealWorkspace: (workspaceKey, surface) => {
@@ -100,6 +121,11 @@ export function useActiveWorkspaceSelection(): ActiveWorkspaceSelection | null {
     recordWorkspaceVisit({ serverId, workspaceId });
   }, [serverId, workspaceId]);
   return selection;
+}
+
+export function useActiveWorkspaceRef(): WorkspaceRef | null {
+  const selection = useActiveWorkspaceSelection();
+  return selection ? parseWorkspaceRef(selection) : null;
 }
 
 export function useLastWorkspaceSelection(): ActiveWorkspaceSelection | null {

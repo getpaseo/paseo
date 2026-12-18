@@ -11,11 +11,18 @@ export const DAEMON_STATE_ACCESS_MESSAGE = "Access to Paseo daemon state is not 
 
 /**
  * Directories under `$PASEO_HOME` that hold user content clients read back:
- * pasted uploads, provider image outputs, desktop composer attachments, and
- * agent-written plans that users open from chat links.
+ * pasted uploads, provider image outputs, desktop composer attachments,
+ * agent-written plans that users open from chat links, and Paseo-managed
+ * projectless workspace directories.
  * The managed worktrees root is added separately because it is configurable.
  */
-const USER_CONTENT_DIRECTORIES = ["uploads", "paseo-attachments", "desktop-attachments", "plans"];
+const USER_CONTENT_DIRECTORIES = [
+  "uploads",
+  "paseo-attachments",
+  "desktop-attachments",
+  "plans",
+  "workspaces",
+];
 
 /**
  * Top-level secret directories under `$PASEO_HOME` refused for every client,

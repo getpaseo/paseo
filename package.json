@@ -1,6 +1,6 @@
 {
   "name": "paseo",
-  "version": "0.21.3",
+  "version": "0.21.6",
   "private": true,
   "description": "Paseo: voice-controlled development environment for local AI coding agents",
   "keywords": [
@@ -123,9 +123,7 @@
     "release:prep:beta:next": "npm run release:check && npm run version:all:beta:next",
     "release:prep:promote": "npm run release:check && npm run version:all:promote",
     "release:publish:dry-run": "node scripts/publish-release-packages.mjs --dry-run",
-    "release:publish:beta:dry-run": "node scripts/publish-release-packages.mjs --beta --dry-run",
     "release:publish": "node scripts/publish-release-packages.mjs",
-    "release:publish:beta": "node scripts/publish-release-packages.mjs --beta",
     "release:push": "node scripts/push-current-release-tag.mjs",
     "release:ship": "npm run release:push",
     "release:ship:beta": "npm run release:push",

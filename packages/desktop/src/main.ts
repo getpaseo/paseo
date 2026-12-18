@@ -13,7 +13,6 @@ import { createBrowserProfileCatalog } from "./features/browser-profile-catalog.
 import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import { pathToFileURL } from "node:url";
 import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import {
@@ -35,7 +34,7 @@ import {
 import { registerDaemonManager } from "./daemon/daemon-manager.js";
 import { createDesktopAttachmentManager } from "./features/attachments.js";
 import { parsePassthroughCliArgsFromArgv, runPassthroughCli } from "./daemon/cli/passthrough.js";
-import { closeAllTransportSessions } from "./daemon/local-transport.js";
+import { closeAllTransportSessions, registerTransportWindow } from "./daemon/local-transport.js";
 import {
   applyDesktopWindowChromeMode,
   registerWindowManager,
@@ -112,7 +111,6 @@ import { getDesktopSettingsStore } from "./settings/desktop-settings-electron.js
 import { clampWindowStateToWorkAreas, createWindowStateStore } from "./settings/window-state.js";
 import {
   isDesktopManagedDaemonRunningSync,
-  readDesktopManagedLocalCredential,
   stopDesktopDaemonViaCli,
 } from "./daemon/daemon-manager.js";
 import {
@@ -121,18 +119,18 @@ import {
   stopDesktopManagedDaemonOnQuitIfNeeded,
 } from "./daemon/quit-lifecycle.js";
 import { runDesktopStartup } from "./desktop-startup.js";
-import { registerBrowserAutomationIpc } from "./features/browser-automation/ipc.js";
+import { registerBrowserAutomationIpc } from "./features/browser-automation/register.js";
 import { BrowserKeyboard } from "./features/browser-keyboard/index.js";
-import { installAppUpdateOnQuit, startAppUpdatePacing } from "./features/auto-updater.js";
+import type { AppReleaseChannel } from "./features/app-update-types.js";
 import {
   buildInternalLinkRoute,
   parseInternalLink,
   type PaseoInternalLinkTarget,
 } from "@getpaseo/protocol/internal-link";
 import { InternalNavigationInbox, parseInternalLinkFromArgv } from "./agent-navigation.js";
+import { APP_PRIVILEGED_SCHEME, APP_SCHEME, createAppProtocolHandler } from "./app-scheme.js";
 
 const DEV_SERVER_URL = process.env.EXPO_DEV_URL ?? "http://localhost:8081";
-const APP_SCHEME = "paseo";
 const PASEO_DEBUG = process.env.PASEO_DEBUG === "1";
 const DISABLE_SINGLE_INSTANCE_LOCK = process.env.PASEO_DISABLE_SINGLE_INSTANCE_LOCK === "1";
 const APP_NAME = process.env.PASEO_TEST_APP_NAME?.trim() || "Paseo";
@@ -228,9 +226,7 @@ function readActiveBrowserInput(
 
 const browserKeyboard = new BrowserKeyboard(getPaseoBrowserWebviewRegistry());
 browserKeyboard.registerIpc();
-const browserProxy = createElectronBrowserProxyController({
-  readLocalCredential: readDesktopManagedLocalCredential,
-});
+const browserProxy = createElectronBrowserProxyController();
 
 function showBrowserWebviewContextMenu(
   win: BrowserWindow,
@@ -453,10 +449,12 @@ ipcMain.handle("paseo:agent-navigation:ready", (event) => {
 });
 
 const profileCatalog = createBrowserProfileCatalog(app.getPath("userData"));
+let startupProfilePrune: Promise<void> = Promise.resolve();
 ipcMain.handle("paseo:browser:list-profiles", () => profileCatalog.list());
-ipcMain.handle("paseo:browser:create-profile", (_event, input: unknown) =>
-  profileCatalog.create(input),
-);
+ipcMain.handle("paseo:browser:create-profile", async (_event, input: unknown) => {
+  await startupProfilePrune;
+  return profileCatalog.create(input);
+});
 ipcMain.handle("paseo:browser:rename-profile", (_event, input: unknown) =>
   profileCatalog.rename(input),
 );
@@ -719,12 +717,7 @@ ipcMain.handle("paseo:browser:copy-element", (_event, payload: unknown) =>
   browserCapture.copy(payload),
 );
 
-protocol.registerSchemesAsPrivileged([
-  {
-    scheme: APP_SCHEME,
-    privileges: { standard: true, secure: true, supportFetchAPI: true },
-  },
-]);
+protocol.registerSchemesAsPrivileged([APP_PRIVILEGED_SCHEME]);
 
 // ---------------------------------------------------------------------------
 // Window creation
@@ -909,6 +902,7 @@ async function createWindow(
 
   const webContentsId = mainWindow.webContents.id;
   desktopAttachments.registerWindow(webContentsId);
+  registerTransportWindow(mainWindow.webContents);
   options.onCreated?.(webContentsId);
   mainWindow.webContents.on("did-start-navigation", (_event, url, isSameDocument, isMainFrame) => {
     if (
@@ -1191,46 +1185,14 @@ async function bootstrap(): Promise<void> {
     externalProtocolPolicy,
     resolveParentWindow: (contents) => BrowserWindow.fromWebContents(contents),
   });
-  try {
-    const profiles = await profileCatalog.list();
-    await pruneOrphanedBrowserProfilePartitions(
-      app.getPath("userData"),
-      new Set(profiles.map((entry) => entry.slug)),
-    );
-  } catch (error) {
-    log.warn("[browser-profile] failed to prune orphaned profile partitions on startup", error);
-  }
-  void startAppUpdatePacing();
 
-  const appDistDir = getAppDistDir();
-  protocol.handle(APP_SCHEME, (request) => {
-    const { hostname: requestHost, pathname, search, hash } = new URL(request.url);
-    if (requestHost.toLowerCase() !== "app") {
-      return new Response("Not found", { status: 404 });
-    }
-    const decodedPath = decodeURIComponent(pathname);
-
-    // Chromium can occasionally request the exported entrypoint directly.
-    // Canonicalize it back to the route URL so Expo Router sees `/`, not `/index.html`.
-    if (decodedPath.endsWith("/index.html")) {
-      const normalizedPath = decodedPath.slice(0, -"/index.html".length) || "/";
-      return Response.redirect(`${APP_SCHEME}://app${normalizedPath}${search}${hash}`, 307);
-    }
-
-    const filePath = path.join(appDistDir, decodedPath);
-    const relativePath = path.relative(appDistDir, filePath);
-
-    if (relativePath.startsWith("..") || path.isAbsolute(relativePath)) {
-      return new Response("Not found", { status: 404 });
-    }
-
-    // SPA fallback: serve index.html for routes without a file extension
-    if (!relativePath || !path.extname(relativePath)) {
-      return net.fetch(pathToFileURL(path.join(appDistDir, "index.html")).toString());
-    }
-
-    return net.fetch(pathToFileURL(filePath).toString());
-  });
+  protocol.handle(
+    APP_SCHEME,
+    createAppProtocolHandler({
+      appDistDir: getAppDistDir(),
+      fetchFile: (fileUrl) => net.fetch(fileUrl),
+    }),
+  );
 
   await applyAppIcon();
   setupApplicationMenu({
@@ -1272,6 +1234,21 @@ async function bootstrap(): Promise<void> {
     });
   });
 
+  startupProfilePrune = profileCatalog
+    .list()
+    .then((profiles) =>
+      pruneOrphanedBrowserProfilePartitions(
+        app.getPath("userData"),
+        new Set(profiles.map((entry) => entry.slug)),
+      ),
+    )
+    .then(
+      () => undefined,
+      (error) => {
+        log.warn("[browser-profile] failed to prune orphaned profile partitions on startup", error);
+      },
+    );
+
   // The first window of the session restores and persists saved geometry.
   const initialInternalNavigation = pendingInternalNavigation;
   pendingInternalNavigation = null;
@@ -1287,6 +1264,10 @@ async function bootstrap(): Promise<void> {
   // second-instance launches that arrived during cold start.
   bootstrapIsComplete = true;
   resolveBootstrapComplete();
+
+  void import("./features/auto-updater.js")
+    .then(({ startAppUpdatePacing }) => startAppUpdatePacing())
+    .catch((error) => log.warn("[auto-updater] failed to start update pacing", error));
 
   if (pendingInternalNavigation) {
     const target = pendingInternalNavigation;
@@ -1334,7 +1315,7 @@ const quitLifecycle = createQuitLifecycle({
       showShutdownFeedback: showDaemonShutdownDialog,
     }),
   installAppUpdateOnQuit: async (signal) => {
-    let releaseChannel: "stable" | "beta" = "stable";
+    let releaseChannel: AppReleaseChannel = "stable";
     try {
       releaseChannel = (await getDesktopSettingsStore().get()).releaseChannel;
     } catch (error) {
@@ -1343,6 +1324,7 @@ const quitLifecycle = createQuitLifecycle({
         error,
       );
     }
+    const { installAppUpdateOnQuit } = await import("./features/auto-updater.js");
     return installAppUpdateOnQuit({
       currentVersion: app.getVersion(),
       releaseChannel,

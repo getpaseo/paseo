@@ -24,6 +24,7 @@ import { createHostResolver } from "./host-operations/index.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { OpenCodeAgentClient } from "./providers/opencode-agent.js";
 import { createPaseoToolCatalog } from "./tools/paseo-tools.js";
+import { createTestProjectConfigStore } from "../../test-utils/project-config-store.js";
 import { PaseoToolInputError } from "./tools/types.js";
 
 const CAPS: AgentCapabilityFlags = {
@@ -308,16 +309,25 @@ async function createHarness(
       agentManager,
       agentStorage,
       providerSnapshotManager: providerStub.manager,
+      projectConfigStore: createTestProjectConfigStore(),
       callerAgentId,
       serverId: extra?.serverId,
       scheduleService: extra?.scheduleService,
-      finishSubscriptions: () =>
+      agentSubscriptions: () =>
         ({
-          register: async () => ({
-            accept: () => {},
-            reject: async () => {},
-            followDispatch: () => {},
+          subscribe: async () => ({
+            id: "sub-1",
+            subscriberAgentId: callerAgentId ?? "caller",
+            targetAgentId: "child",
+            targetServerId: null,
+            boundToParent: true,
+            lastNotifiedTurnId: null,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
           }),
+          unsubscribe: async () => true,
+          isSubscribed: () => false,
+          listBySubscriber: async () => [],
         }) as never,
       agentMessages: () => agentMessages as never,
       ensureWorkspaceForCreate: async () => "wks_created",

@@ -151,3 +151,29 @@ test("superseding a diff cancels its highlighting while identical readers share 
   release.resolve({ diff: "old snapshot" });
   await first;
 });
+
+test("completed diffs share a byte budget, and a diff over the whole budget is served uncached", async () => {
+  const cache = new CheckoutDiffCache(() => 0);
+  const MiB = 1024 * 1024;
+  const loads: string[] = [];
+  const read = (cwd: string, megabytes: number) =>
+    cache.read({
+      cwd,
+      compare: { mode: "base" },
+      load: async () => {
+        loads.push(cwd);
+        return { diff: "x".repeat(megabytes * MiB) };
+      },
+    });
+
+  await read("first", 20);
+  await read("second", 20);
+  await read("first", 20);
+  expect(loads).toEqual(["first", "second", "first"]);
+
+  const oversized = await read("oversized", 40);
+  expect(oversized.diff).toHaveLength(40 * MiB);
+  await read("oversized", 40);
+  await read("first", 20);
+  expect(loads).toEqual(["first", "second", "first", "oversized", "oversized"]);
+});

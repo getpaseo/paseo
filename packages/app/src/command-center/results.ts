@@ -85,7 +85,8 @@ export interface CommandCenterWorkspaceResult {
   subtitle: string;
   serverId: string;
   workspaceId: string;
-  project: CommandCenterWorkspaceProject;
+  /** Null for a workspace that belongs to no project. */
+  project: CommandCenterWorkspaceProject | null;
   /** PR/MR number backing this workspace, so a number query can match it exactly. */
   changeRequestNumber: number | null;
   /** Last activity, or when it was archived for an archived workspace. */

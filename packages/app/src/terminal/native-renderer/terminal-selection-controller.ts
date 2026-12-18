@@ -1,3 +1,6 @@
+import type { TerminalDataInput } from "../../utils/terminal-keys";
+import type { NativeHeadlessTerminalInputModeState } from "./headless-terminal-state";
+import type { TerminalScrollMode } from "./terminal-screen-model";
 import type { TerminalGridCellMetrics } from "./terminal-grid-metrics";
 import type {
   TerminalBufferCoordinate,
@@ -15,7 +18,15 @@ interface Geometry {
   viewport: TerminalSelectionViewport;
   metrics: TerminalGridCellMetrics;
 }
+
+interface WheelTarget {
+  scrollMode: TerminalScrollMode;
+  encodeWheel: NativeHeadlessTerminalInputModeState["encodeWheel"];
+  send(input: TerminalDataInput): void;
+}
+
 interface Ports {
+  getWheelTarget(): WheelTarget | null;
   getGeometry(): Geometry | null;
   onBeginHandle(endpoint: Endpoint, cols: number): void;
   onMoveHandle(coordinate: TerminalBufferCoordinate): void;
@@ -78,6 +89,7 @@ export function createTerminalSelectionController(ports: Ports) {
     moved: boolean;
     long: boolean;
     scrolling: boolean;
+    localScroll: boolean;
     remainder: number;
   } | null = null;
   let timer: number | null = null;
@@ -110,6 +122,30 @@ export function createTerminalSelectionController(ports: Ports) {
     }
     col = Math.max(0, Math.min(viewport.cols - 1, col));
     ports.onMoveHandle({ row, col });
+  }
+  function scrollDrag(point: TerminalSelectionPoint) {
+    if (!press?.scrolling) return;
+    const geometry = ports.getGeometry();
+    if (!geometry || geometry.metrics.cellHeight <= 0) return;
+    const rows = Math.trunc(press.remainder / geometry.metrics.cellHeight);
+    if (!rows) return;
+    press.remainder -= rows * geometry.metrics.cellHeight;
+    const direction = rows > 0 ? "up" : "down";
+    const target = press.localScroll ? null : ports.getWheelTarget();
+    if (target?.scrollMode !== "following" || !target.encodeWheel) {
+      press.localScroll = true;
+      ports.onScroll(direction, Math.abs(rows));
+      return;
+    }
+    const report = target.encodeWheel({
+      direction,
+      point,
+      metrics: geometry.metrics,
+      viewport: geometry.viewport,
+    });
+    if (report) {
+      target.send({ data: report.repeat(Math.abs(rows)), source: "wheel" });
+    }
   }
   function edgeTick() {
     timer = null;
@@ -152,6 +188,7 @@ export function createTerminalSelectionController(ports: Ports) {
         moved: false,
         long: false,
         scrolling: false,
+        localScroll: ports.getWheelTarget()?.scrollMode !== "following",
         remainder: 0,
       };
       if (handle && geometry) {
@@ -187,12 +224,7 @@ export function createTerminalSelectionController(ports: Ports) {
           press.scrolling = true;
           press.remainder = dy;
         } else if (press.scrolling) press.remainder += point.y - previous.y;
-        const height = ports.getGeometry()?.metrics.cellHeight ?? 0;
-        if (press.scrolling && height > 0) {
-          const rows = Math.trunc(press.remainder / height);
-          press.remainder -= rows * height;
-          if (rows) ports.onScroll(rows > 0 ? "up" : "down", Math.abs(rows));
-        }
+        scrollDrag(point);
       }
     },
     release() {

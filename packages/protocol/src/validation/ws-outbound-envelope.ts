@@ -31,7 +31,7 @@ export const legacySchemaTransformDefaults = new Map<unknown, Record<string, unk
 ]);
 
 const [firstSessionTag, ...otherSessionTags] = sessionOutboundMessageOptions.map((option) =>
-  z.object({ type: option.shape.type }),
+  z.looseObject({ type: option.shape.type }),
 );
 
 // WSOutboundMessageSchema with every session message reduced to its tag. It reports the same

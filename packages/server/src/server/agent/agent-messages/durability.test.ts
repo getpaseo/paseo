@@ -156,7 +156,11 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
   });
   delivery.onWithdrawn((event) => {
     withdrawn.push(event.id);
-    withdrawnEvents.push(event as { recipientId: string; id: string; reason: string });
+    withdrawnEvents.push({
+      recipientId: event.recipientId,
+      id: event.id,
+      reason: event.reason,
+    });
   });
   return {
     delivery,
