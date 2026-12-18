@@ -3,10 +3,9 @@ import { mkdir } from "node:fs/promises";
 import pino from "pino";
 import type {
   AccessAccountEntry,
+  AccessInvitationRequest,
   AccessInvitationSummary,
-  AccessInvitationTargetKind,
   AccessPolicy,
-  DaemonPermission,
 } from "@getpaseo/protocol/messages";
 import { OWNER_PERMISSIONS } from "../authorization/index.js";
 import { openDaemonDatabase } from "../database/index.js";
@@ -29,13 +28,10 @@ export interface OfflineAccess {
   setPolicy(input: { mode?: AccessPolicy["mode"]; relayRequiresAuth?: boolean }): {
     policy: AccessPolicy;
   };
-  createInvitation(input: {
-    targetKind: AccessInvitationTargetKind;
-    targetAccountId?: string;
-    targetLabel?: string;
-    targetPermissions?: DaemonPermission[];
-    expiresInMs?: number;
-  }): { invitation: AccessInvitationSummary; token: string };
+  createInvitation(input: AccessInvitationRequest): {
+    invitation: AccessInvitationSummary;
+    token: string;
+  };
   list(): { accounts: AccessAccountEntry[]; invitations: AccessInvitationSummary[] };
   /** Resolves false when nothing matched the id. */
   revoke(target: OfflineRevokeTarget): Promise<boolean>;

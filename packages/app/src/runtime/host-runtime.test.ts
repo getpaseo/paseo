@@ -521,6 +521,10 @@ function createDeferred<T>() {
   };
 }
 
+function carriesCredential(attempt: { password: string | undefined; invite: string | undefined }) {
+  return attempt.password !== undefined || attempt.invite !== undefined;
+}
+
 function makeConnectedProbeClient(latencyMs: number): FakeDaemonClient {
   const client = new FakeDaemonClient();
   client.connectCalls = 1;
@@ -8036,11 +8040,15 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       throw new Error("AsyncStorage unavailable");
     });
     const host = makeHost({ serverId: "srv_owner_ipc", label: "Owner" });
+    const unavailableOrigin = () => {
+      throw new Error("No origin host in this test");
+    };
     const socketConfig = buildRuntimeClientConfig({
       host,
       connection: { id: "socket:/tmp/owner.sock", type: "directSocket", path: "/tmp/owner.sock" },
       clientId: "cid_owner_ipc",
       runtimeGeneration: 1,
+      getConnectedOrigin: unavailableOrigin,
       getDeviceKeyStore: throwingKeyStore,
     });
     const pipeConfig = buildRuntimeClientConfig({
@@ -8052,6 +8060,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       },
       clientId: "cid_owner_ipc",
       runtimeGeneration: 1,
+      getConnectedOrigin: unavailableOrigin,
       getDeviceKeyStore: throwingKeyStore,
     });
     const tcpConfig = buildRuntimeClientConfig({
@@ -8059,6 +8068,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       connection: { id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" },
       clientId: "cid_owner_ipc",
       runtimeGeneration: 1,
+      getConnectedOrigin: unavailableOrigin,
       getDeviceKeyStore,
     });
 
@@ -8091,31 +8101,29 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     });
     const probeAttempts: Array<{ password: string | undefined; invite: string | undefined }> = [];
     const reconnectPasswords: Array<string | undefined> = [];
-    const store = new HostRuntimeStore({
-      storage,
-      deps: {
-        createClient: ({ host }) => {
-          reconnectPasswords.push(host.password);
-          return makeConnectedProbeClient(0) as unknown as DaemonClient;
-        },
-        connectToDaemon: async ({ host, invite }) => {
-          probeAttempts.push({ password: host.password, invite });
-          if (host.password === "stale-saved-password" && !invite) {
-            throw new DaemonHelloRejectedError({
-              reason: "incorrect_password",
-              accepts: ["invite"],
-              message: "Incorrect password",
-            });
-          }
-          return {
-            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
-            serverId: host.serverId || "srv_offer",
-            hostname: "Saved Host",
-          };
-        },
-        getClientId: async () => "cid_stale_pw_invite",
+    const deps: HostRuntimeControllerDeps = {
+      createClient: ({ host }) => {
+        reconnectPasswords.push(host.password);
+        return makeConnectedProbeClient(0) as unknown as DaemonClient;
       },
-    });
+      connectToDaemon: async ({ host, invite }) => {
+        probeAttempts.push({ password: host.password, invite });
+        if (host.password === "stale-saved-password" && !invite) {
+          throw new DaemonHelloRejectedError({
+            reason: "incorrect_password",
+            accepts: ["invite"],
+            message: "Incorrect password",
+          });
+        }
+        return {
+          client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+          serverId: host.serverId || "srv_offer",
+          hostname: "Saved Host",
+        };
+      },
+      getClientId: async () => "cid_stale_pw_invite",
+    };
+    const store = new HostRuntimeStore({ storage, deps });
 
     store.boot();
     await onceHostSnapshotMatches(
@@ -8146,7 +8154,78 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     expect(store.getHosts()[0]?.password).toBeUndefined();
     const persisted = JSON.parse((await storage.getItem("@paseo:daemon-registry")) ?? "[]");
     expect(persisted[0]?.password).toBeUndefined();
-    expect(reconnectPasswords.at(-1)).toBeUndefined();
+
+    // A fresh runtime booted from the saved registry connects without a password.
+    store.dispose();
+    store.syncHosts([]);
+    probeAttempts.length = 0;
+    const restarted = new HostRuntimeStore({ storage, deps });
+    restarted.boot();
+    await waitForHostOnline(restarted, "srv_offer");
+    expect(probeAttempts).not.toHaveLength(0);
+    expect(probeAttempts.filter(carriesCredential)).toEqual([]);
+
+    restarted.dispose();
+    restarted.syncHosts([]);
+  });
+
+  it("tries a route again after an invitation enrolls the device that it refused", async () => {
+    const savedRelay: HostConnection = {
+      id: "relay:relay.paseo.sh:443",
+      type: "relay",
+      relayEndpoint: "relay.paseo.sh:443",
+      useTls: false,
+      daemonPublicKeyB64: "pk_test_offer",
+    };
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([
+        makeHost({
+          serverId: "srv_offer",
+          label: "Saved Host",
+          connections: [savedRelay],
+          preferredConnectionId: savedRelay.id,
+        }),
+      ]),
+      "@paseo:e2e": "1",
+    });
+    let enrolled = false;
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
+        connectToDaemon: async ({ host, invite }) => {
+          if (!enrolled && !invite) {
+            throw new DaemonHelloRejectedError({
+              reason: "auth_required",
+              accepts: ["invite"],
+              message: "Daemon requires authentication",
+            });
+          }
+          enrolled = true;
+          return {
+            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            serverId: host.serverId || "srv_offer",
+            hostname: "Saved Host",
+          };
+        },
+        getClientId: async () => "cid_refused_then_invited",
+      },
+    });
+
+    store.boot();
+    await onceHostSnapshotMatches(
+      store,
+      "srv_offer",
+      (snapshot) => snapshot?.helloRejection?.reason === "auth_required",
+    );
+
+    const invitedUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_offer", daemonPublicKeyB64: "pk_test_offer" }),
+      invite: "inv_after_refusal",
+    });
+    await store.beginLinkPairing().submit(invitedUrl);
+
+    await waitForHostOnline(store, "srv_offer");
 
     store.dispose();
     store.syncHosts([]);

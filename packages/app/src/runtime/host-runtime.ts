@@ -736,7 +736,7 @@ export function buildRuntimeClientConfig(input: {
   clientId: string;
   runtimeGeneration: number;
   capabilities?: DaemonClientConfig["capabilities"];
-  getConnectedOrigin?: (serverId: string) => DaemonClient;
+  getConnectedOrigin: (serverId: string) => DaemonClient;
   getDeviceKeyStore?: () => DeviceKeyStore;
 }): DaemonClientConfig {
   const { host, connection, clientId, runtimeGeneration } = input;
@@ -765,11 +765,7 @@ export function buildRuntimeClientConfig(input: {
     connection,
     clientId,
     base,
-    getConnectedOrigin:
-      input.getConnectedOrigin ??
-      ((serverId) => {
-        throw new Error(`Origin host ${serverId} is unavailable`);
-      }),
+    getConnectedOrigin: input.getConnectedOrigin,
   });
 }
 
@@ -2780,6 +2776,11 @@ export class HostRuntimeStore {
     const profile = await this.upsertConnectionFromOffer(offer, hostname ?? undefined, password, {
       clearPassword: Boolean(offer.invite && !password),
     });
+    if (offer.invite) {
+      // The device is enrolled now, so a route the daemon refused before the invitation is worth
+      // trying again.
+      await this.runProbeCycleNow(offer.serverId, { clearRefusals: true });
+    }
     return { profile, serverId: offer.serverId, hostname };
   }
 

@@ -1,10 +1,9 @@
 import type {
   AccessAccountEntry,
+  AccessInvitationRequest,
   AccessInvitationSummary,
-  AccessInvitationTargetKind,
   AccessPolicy,
 } from "@getpaseo/protocol/access";
-import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import { DaemonRpcError } from "@getpaseo/client";
 import type { DaemonClientCore } from "@getpaseo/client/node/lean";
@@ -23,14 +22,6 @@ const ACCESS_RPC_TIMEOUT_MS = 5_000;
 export interface AccessSnapshot {
   accounts: AccessAccountEntry[];
   invitations: AccessInvitationSummary[];
-}
-
-export interface AccessInvitationRequest {
-  targetKind: AccessInvitationTargetKind;
-  targetAccountId?: string;
-  targetLabel?: string;
-  targetPermissions?: DaemonPermission[];
-  expiresInMs?: number;
 }
 
 export interface AccessStatus {

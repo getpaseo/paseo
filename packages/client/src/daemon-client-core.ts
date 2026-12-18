@@ -192,7 +192,7 @@ import type {
   AccessInvitationListResponse,
   AccessInvitationRevokeResponse,
   AccessInvitationSummary,
-  AccessInvitationTargetKind,
+  AccessInvitationRequest,
   AccessMode,
   AccessPolicySetResponse,
   AccessStatusGetResponse,
@@ -7582,13 +7582,7 @@ export class DaemonClientCore {
   }
 
   async createAccessInvitation(
-    input: {
-      targetKind: AccessInvitationTargetKind;
-      targetAccountId?: string;
-      targetLabel?: string;
-      targetPermissions?: DaemonPermission[];
-      expiresInMs?: number;
-    },
+    input: AccessInvitationRequest,
     requestId?: string,
   ): Promise<AccessInvitationCreateResult> {
     this.requireDaemonAccounts();

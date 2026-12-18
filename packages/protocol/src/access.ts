@@ -292,6 +292,8 @@ export type AccessAccountRevokeResponse = z.infer<typeof AccessAccountRevokeResp
 export type AccessCredentialRevokeRequest = z.infer<typeof AccessCredentialRevokeRequestSchema>;
 export type AccessCredentialRevokeResponse = z.infer<typeof AccessCredentialRevokeResponseSchema>;
 export type AccessInvitationCreateRequest = z.infer<typeof AccessInvitationCreateRequestSchema>;
+/** An invitation as a caller specifies it, without the RPC envelope. */
+export type AccessInvitationRequest = Omit<AccessInvitationCreateRequest, "type" | "requestId">;
 export type AccessInvitationCreateResponse = z.infer<typeof AccessInvitationCreateResponseSchema>;
 export type AccessInvitationListRequest = z.infer<typeof AccessInvitationListRequestSchema>;
 export type AccessInvitationListResponse = z.infer<typeof AccessInvitationListResponseSchema>;

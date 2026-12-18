@@ -90,7 +90,7 @@ import { isWeb } from "@/constants/platform";
 import { HorizontalScrollProvider } from "@/contexts/horizontal-scroll-context";
 import { SessionProvider } from "@/contexts/session-context";
 import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
-import { ToastProvider } from "@/contexts/toast-context";
+import { ToastProvider, useToast } from "@/contexts/toast-context";
 import { WorkspaceTabCloseErrorToasts } from "@/workspace-tabs/close";
 import { VoiceProvider } from "@/contexts/voice-context";
 import {
@@ -713,6 +713,7 @@ function DesktopWindowControlsSync() {
 
 function OfferLinkListener() {
   const router = useRouter();
+  const toast = useToast();
 
   useEffect(() => {
     let cancelled = false;
@@ -727,6 +728,9 @@ function OfferLinkListener() {
         }
       } catch (error) {
         console.warn("[OfferLinkListener] Pairing link failed", error);
+        if (!cancelled) {
+          toast.error(error instanceof Error ? error.message : "Could not open the pairing link");
+        }
       }
     };
 
@@ -742,7 +746,7 @@ function OfferLinkListener() {
       cancelled = true;
       subscription.remove();
     };
-  }, [router]);
+  }, [router, toast]);
 
   return null;
 }

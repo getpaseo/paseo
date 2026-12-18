@@ -169,6 +169,8 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     expect(aliceReconnectClient.getLastServerInfoMessage()?.currentAccount?.id).toBe(
       aliceAccountId,
     );
+    // The key alone admits the second connection; the spent invitation is not redeemed again.
+    expect(onInviteConsumed).toHaveBeenCalledTimes(1);
 
     // Test account update & avatar set/get
     const updatedAlice = await aliceReconnectClient.updateAccessAccount({ label: "Alice M." });

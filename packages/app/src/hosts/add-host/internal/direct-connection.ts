@@ -57,13 +57,9 @@ export function openDirectConnection(): DirectConnectionForm {
 
 function isInvitedDirectUri(input: string): boolean {
   const trimmed = input.trim();
-  if (!trimmed || /[\r\n]/.test(trimmed) || !/^tcp:\/\//i.test(trimmed)) return false;
-  const hashIndex = trimmed.indexOf("#");
-  const beforeHash = hashIndex === -1 ? trimmed : trimmed.slice(0, hashIndex);
-  const queryIndex = beforeHash.indexOf("?");
-  if (queryIndex === -1) return false;
-  const query = new URLSearchParams(beforeHash.slice(queryIndex + 1));
-  return query.getAll("invite").some((value) => value.length > 0);
+  if (/[\r\n]/.test(trimmed)) return false;
+  const address = parseDirectConnectionAddress(trimmed);
+  return address.scheme === "tcp" && address.hasInvite;
 }
 
 function isUriOnlyConnection(input: string): boolean {
