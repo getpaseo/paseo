@@ -622,6 +622,25 @@ export function renderNightlyNotes(state, { repository, version }) {
     );
   }
 
+  lines.push(
+    "",
+    "### Regular desktop downloads",
+    "[Download Electron Nightly](https://paseo.sh/download?channel=nightly) for the usual desktop experience.",
+    "",
+    "---",
+    "",
+    "### ⚠️ GPUI Native — NATIVE-EXPERIMENTAL",
+    "**For testers only.** Features may be missing or broken. Bring a running Paseo daemon. Use Direct connection or paste a pairing link. QR scanning is unavailable. Download updates manually.",
+    "",
+    `In Assets, look for **Paseo-GPUI-NATIVE-EXPERIMENTAL** and the exact version **${newest.version}**.`,
+    "* Apple silicon, macOS 15+ · open the DMG and copy Paseo GPUI.app to Applications",
+    "* Linux x64, Ubuntu 24.04 test target · extract the tar.gz and run `./paseo-gpui-linux-x64/paseo-gpui` · requires a graphical desktop and Vulkan",
+    "",
+    "Only use a set with both downloads and its SHA256SUMS file. If missing, this version is pending or unavailable. Older files belong to earlier builds.",
+    "",
+    "---",
+  );
+
   if (newest.notes.sinceNightly !== null && newest.previous) {
     lines.push(
       "",

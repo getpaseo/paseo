@@ -407,3 +407,104 @@ test("a stray Nightly version tag never submits a production mobile build", () =
   };
   assert.deepEqual(runningJobs(".github/workflows/npm-release.yml", { github }), []);
 });
+
+test("gpui-nightly workflow routes manual dispatch vs workflow_run cleanly and gates public upload on both builds, macOS signing, and GPUI_NIGHTLY_UPLOAD", () => {
+  const path = ".github/workflows/gpui-nightly.yml";
+  const workflow = workflows.get(path);
+  const triggers = triggersOf(workflow);
+  assert.deepEqual(Object.keys(triggers).sort(), ["workflow_dispatch", "workflow_run"]);
+  assert.deepEqual(triggers.workflow_run, {
+    workflows: ["Nightly"],
+    branches: ["main"],
+    types: ["completed"],
+  });
+
+  // Ineligible workflow_run skips both builds and all staging/publish jobs.
+  const workflowRunGithub = { event_name: "workflow_run", ref: "refs/heads/main" };
+  assert.deepEqual(
+    runningJobs(path, {
+      github: workflowRunGithub,
+      needs: { eligibility: { outputs: { eligible: "false" } } },
+    }),
+    ["eligibility"],
+  );
+
+  // Eligible workflow_run with both builds green + signed_notarized stages read-only even with upload off.
+  const eligibleNeeds = {
+    eligibility: { outputs: { eligible: "true" } },
+    "build-macos": { result: "success", outputs: { signed_notarized: "true" } },
+    "build-linux": { result: "success" },
+    "stage-nightly": { result: "success" },
+  };
+  assert.deepEqual(
+    runningJobs(path, {
+      github: workflowRunGithub,
+      needs: eligibleNeeds,
+      vars: {},
+    }),
+    ["eligibility", "build-macos", "build-linux", "stage-nightly"],
+  );
+
+  // Only when GPUI_NIGHTLY_UPLOAD == 'true' does publish-nightly run; manual publish never runs on workflow_run.
+  assert.deepEqual(
+    runningJobs(path, {
+      github: workflowRunGithub,
+      needs: eligibleNeeds,
+      vars: { GPUI_NIGHTLY_UPLOAD: "true" },
+    }),
+    ["eligibility", "build-macos", "build-linux", "stage-nightly", "publish-nightly"],
+  );
+
+  // Unnotarized macOS or failed Linux blocks both stage-nightly and publish-nightly.
+  assert.deepEqual(
+    runningJobs(path, {
+      github: workflowRunGithub,
+      needs: {
+        ...eligibleNeeds,
+        "build-macos": { result: "success", outputs: { signed_notarized: "false" } },
+      },
+      vars: { GPUI_NIGHTLY_UPLOAD: "true" },
+    }),
+    ["eligibility", "build-macos", "build-linux"],
+  );
+  assert.deepEqual(
+    runningJobs(path, {
+      github: workflowRunGithub,
+      needs: {
+        ...eligibleNeeds,
+        "build-linux": { result: "failure" },
+      },
+      vars: { GPUI_NIGHTLY_UPLOAD: "true" },
+    }),
+    ["eligibility", "build-macos", "build-linux"],
+  );
+
+  // Manual dispatch keeps platform selection and publish=false dry-run semantics without touching Nightly upload.
+  const dispatchGithub = { event_name: "workflow_dispatch", ref: "refs/heads/main" };
+  assert.deepEqual(
+    runningJobs(path, {
+      github: dispatchGithub,
+      inputs: { platform: "all", publish: "true" },
+      needs: eligibleNeeds,
+      vars: { GPUI_NIGHTLY_UPLOAD: "true" },
+    }),
+    ["eligibility", "build-macos", "build-linux", "publish"],
+  );
+  assert.deepEqual(
+    runningJobs(path, {
+      github: dispatchGithub,
+      inputs: { platform: "all", publish: "false" },
+      needs: eligibleNeeds,
+      vars: { GPUI_NIGHTLY_UPLOAD: "true" },
+    }),
+    ["eligibility", "build-macos", "build-linux"],
+  );
+  assert.deepEqual(
+    runningJobs(path, {
+      github: dispatchGithub,
+      inputs: { platform: "macos", publish: "false" },
+      needs: eligibleNeeds,
+    }),
+    ["eligibility", "build-macos"],
+  );
+});
