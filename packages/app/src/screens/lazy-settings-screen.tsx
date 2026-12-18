@@ -32,6 +32,19 @@ function renderSettingsError(error: string, retry: () => void) {
   return <SettingsRenderError error={error} onRetry={retry} />;
 }
 
+function renderRootSettingsError(error: string, retry: () => void) {
+  return <SettingsRenderErrorPresenter error={error} onRetry={retry} />;
+}
+
+function SettingsRenderErrorPresenter({ error, onRetry }: { error: string; onRetry: () => void }) {
+  const onContentLayout = useSettingsContentPresented(true);
+  return (
+    <View style={styles.container} onLayout={onContentLayout}>
+      <SettingsRenderError error={error} onRetry={onRetry} />
+    </View>
+  );
+}
+
 function SettingsRenderError({ error, onRetry }: { error: string; onRetry: () => void }) {
   const { t } = useTranslation();
   return (
@@ -68,13 +81,12 @@ export function createLazySettingsScreen(
   );
 
   return function LazySettingsScreen(props: SettingsScreenProps) {
-    const onContentLayout = useSettingsContentPresented(props.view.kind === "root");
     return (
-      <View style={styles.container} onLayout={onContentLayout}>
+      <View style={styles.container}>
         <RenderErrorBoundary
           resetKeys={[JSON.stringify(props.view)]}
           onError={logSettingsRenderError}
-          renderError={renderSettingsError}
+          renderError={props.view.kind === "root" ? renderRootSettingsError : renderSettingsError}
         >
           <LazySettingsBody {...props} />
         </RenderErrorBoundary>
