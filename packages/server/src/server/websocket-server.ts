@@ -3843,9 +3843,6 @@ export class VoiceAssistantWebSocketServer {
       this.socketIdentities.delete(socket);
     }
     connection.sockets.clear();
-    // A tunnel lives as long as the session that opened it. Once the session is gone nothing can
-    // find the tunnel again to revoke it, so it closes with the session.
-    this.networkTunnel.revokeSession(connection.session.getSessionId());
     if (connection.lifecycle === "reconnectable") {
       const existing = this.externalSessionsByKey.get(connection.sessionKey);
       if (existing === connection) {
