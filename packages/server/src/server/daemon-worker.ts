@@ -148,6 +148,7 @@ async function main() {
     });
   }
   let daemon: Awaited<ReturnType<typeof createPaseoDaemon>> | null = null;
+  // COMPAT(legacySupervisorOwnerEndpoint): added in v0.22.0, remove after 2027-06-15.
   let withdrawOwnerEndpoint: (() => Promise<void>) | null = null;
   let shutdownPromise: Promise<number> | null = null;
   let exitHookInstalled = false;

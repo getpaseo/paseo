@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
+import { chmodSync, existsSync, realpathSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
@@ -96,9 +96,6 @@ describe("daemon instance identity across a reboot", () => {
   });
 });
 
-// Linux keeps a boot's id while a VM is paused for a host sleep, though the VM's wall clock
-// runs ahead of its uptime once it resumes. A sleep longer than the time between boot and
-// the supervisor's start puts the wall-clock boot instant after the lock's startedAt.
 // COMPAT(legacySupervisorOwnerEndpoint): added in v0.22.0, remove after 2027-06-15.
 describe("stopping a worker whose supervisor does not publish ownerEndpoint", () => {
   let paseoHome: string;
@@ -138,8 +135,30 @@ describe("stopping a worker whose supervisor does not publish ownerEndpoint", ()
 
     expect(requested).toBe(ownerEndpoint);
   });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "an unreadable worker record does not block a signal stop",
+    async () => {
+      supervisor = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120_000)"], {
+        stdio: "ignore",
+      });
+      const supervisorPid = supervisor.pid!;
+      await writeLock(paseoHome, { ...lockFor(supervisorPid, new Date()), serverId: "srv_a" });
+      const recordPath = join(paseoHome, "worker-owner-endpoint.json");
+      await writeFile(recordPath, "{}");
+      chmodSync(recordPath, 0o000);
+
+      await expect(stopDaemonInstance(paseoHome, { force: true })).resolves.toMatchObject({
+        action: "stopped",
+        pid: supervisorPid,
+      });
+    },
+  );
 });
 
+// Linux keeps a boot's id while a VM is paused for a host sleep, though the VM's wall clock
+// runs ahead of its uptime once it resumes. A sleep longer than the time between boot and
+// the supervisor's start puts the wall-clock boot instant after the lock's startedAt.
 describe.runIf(process.platform === "linux")("daemon instance identity on Linux", () => {
   let paseoHome: string;
 

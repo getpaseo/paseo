@@ -69,6 +69,15 @@ async function requestInstanceStop(
 ) {
   let forced = false;
   let usedLifecycleRpc = false;
+  const requestShutdown = async (
+    shutdown: (ready: PidLockInfo & { listen: string }) => Promise<void>,
+    listen: string,
+  ) => {
+    // COMPAT(legacySupervisorOwnerEndpoint): added in v0.22.0, remove after 2027-06-15.
+    // Resolved only for the RPC, so an unreadable worker record cannot block a signal stop.
+    const ready = await withWorkerOwnerEndpoint(home, instance);
+    await shutdown({ ...ready, listen });
+  };
   if (options.keepTerminals) {
     // SIGTERM means "stop and close terminals"; keeping them always goes over the RPC.
     if (!instance.listen || !options.requestShutdown) {
@@ -77,13 +86,13 @@ async function requestInstanceStop(
         `PID ${instance.pid} for ${home} has no listen address, so it cannot be asked to keep its terminals.`,
       );
     }
-    await options.requestShutdown({ ...instance, listen: instance.listen });
+    await requestShutdown(options.requestShutdown, instance.listen);
     return { forced, usedLifecycleRpc: true };
   }
   if (process.platform === "win32") {
     if (instance.listen && options.requestShutdown) {
       try {
-        await options.requestShutdown({ ...instance, listen: instance.listen });
+        await requestShutdown(options.requestShutdown, instance.listen);
         usedLifecycleRpc = true;
       } catch (error) {
         if (!options.force) throw error;
@@ -157,11 +166,7 @@ export async function stopDaemonInstance(
   }
   if (instance.pid <= 1 || instance.pid === process.pid)
     throw new Error("Refusing to stop invalid supervisor PID");
-  let { forced, usedLifecycleRpc } = await requestInstanceStop(
-    home,
-    await withWorkerOwnerEndpoint(home, instance),
-    options,
-  );
+  let { forced, usedLifecycleRpc } = await requestInstanceStop(home, instance, options);
   const waitForExit = async (waitMs: number) => {
     const exitDeadline = Date.now() + waitMs;
     while (isPidLockOwnerRunning(instance)) {
