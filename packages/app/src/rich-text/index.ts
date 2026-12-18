@@ -17,3 +17,12 @@ export type {
   PromptTokenizer,
   PromptTokenKind,
 } from "./prompt/types";
+export type {
+  MarkdownCodeSpan,
+  MarkdownEditorAppearance,
+  MarkdownEditorProps,
+  MarkdownImage,
+  MarkdownLineSeparator,
+  MarkdownReadOnlyReason,
+  MarkdownTextAppearance,
+} from "./markdown/types";

@@ -5,35 +5,45 @@ export interface MarkdownFrontMatterRow {
   value: string;
 }
 
+/** `prefix + body` is the source, byte for byte. */
 export interface MarkdownPreviewDocument {
+  /** The byte order mark and the front matter block, exactly as in the source. */
+  prefix: string;
   frontMatter: MarkdownFrontMatterRow[];
+  /** The Markdown after the prefix. Front matter that does not parse stays in the body. */
   body: string;
 }
 
+const BYTE_ORDER_MARK = "\uFEFF";
 const FRONT_MATTER_PATTERN = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
 export function parseMarkdownPreviewDocument(source: string): MarkdownPreviewDocument {
   const match = FRONT_MATTER_PATTERN.exec(source);
   if (!match) {
-    return { frontMatter: [], body: source };
+    return withoutFrontMatter(source);
   }
 
   try {
     return parseFrontMatter(match, source);
   } catch {
-    return { frontMatter: [], body: source };
+    return withoutFrontMatter(source);
   }
+}
+
+function withoutFrontMatter(source: string): MarkdownPreviewDocument {
+  const prefix = source.startsWith(BYTE_ORDER_MARK) ? BYTE_ORDER_MARK : "";
+  return { prefix, frontMatter: [], body: source.slice(prefix.length) };
 }
 
 function parseFrontMatter(match: RegExpExecArray, source: string): MarkdownPreviewDocument {
   const document = parseDocument(match[1], { schema: "core" });
   if (document.errors.length > 0) {
-    return { frontMatter: [], body: source };
+    return withoutFrontMatter(source);
   }
 
   const metadata = document.toJS({ maxAliasCount: 100 });
   if (!isMetadataRecord(metadata)) {
-    return { frontMatter: [], body: source };
+    return withoutFrontMatter(source);
   }
 
   const frontMatter = Object.entries(metadata).map(([key, value]) => ({
@@ -42,6 +52,7 @@ function parseFrontMatter(match: RegExpExecArray, source: string): MarkdownPrevi
   }));
 
   return {
+    prefix: match[0],
     frontMatter,
     body: source.slice(match[0].length),
   };
