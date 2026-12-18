@@ -1072,9 +1072,6 @@ describe("GitHub comment HTML normalization", () => {
       { type: "LineBreak" },
       { type: "Text", content: right },
     ];
-    const breaks = (node: ASTNode): number =>
-      (node.type === "LineBreak" ? 1 : 0) +
-      (node.children?.reduce((n, child) => n + breaks(child), 0) ?? 0);
     async function tableOf(source: string, bodyCount = 2) {
       const tree = await parse(source);
       expect(
@@ -1097,27 +1094,22 @@ describe("GitHub comment HTML normalization", () => {
       it(`case 1: ${entity} in a table cell becomes one LineBreak and keeps both body rows`, async () => {
         const { body } = await tableOf(sourceFor(`x${entity}y`));
         const cell = body[0].children![0];
-        expect(breaks(cell), "LineBreak count").toBe(1);
         expect(cell.children).toEqual(textBreakText("x", "y"));
       });
     }
     it("case 2: &#10; in a table header cell becomes one LineBreak and keeps one header row", async () => {
       const { head } = await tableOf("| H&#10;1 | B |\n| - | - |\n| x | z |\n| p | q |");
       const cell = head[0].children![0];
-      expect(breaks(cell), "LineBreak count").toBe(1);
       expect(cell.children).toEqual(textBreakText("H", "1"));
     });
     it("case 3: &#10; inside strong text in a table cell keeps both body rows", async () => {
       const { body } = await tableOf(sourceFor("**a&#10;b**"));
       const cell = body[0].children![0];
-      expect(breaks(cell), "LineBreak count").toBe(1);
       expect(cell.children).toEqual([{ type: "Strong", children: textBreakText("a", "b") }]);
     });
     it("case 4: <br> and &#10; in two cells of one row keep one body row", async () => {
       const { body } = await tableOf("| A | B |\n| - | - |\n| a<br>b | c&#10;d |", 1);
       const cells = body[0].children!;
-      expect(breaks(cells[0]), "LineBreak count").toBe(1);
-      expect(breaks(cells[1]), "LineBreak count").toBe(1);
       expect(cells[0].children).toEqual(textBreakText("a", "b"));
       expect(cells[1].children).toEqual(textBreakText("c", "d"));
     });
@@ -1125,14 +1117,12 @@ describe("GitHub comment HTML normalization", () => {
       it(`case 5: ${pair} in a table cell becomes exactly one LineBreak`, async () => {
         const { body } = await tableOf(sourceFor(`x${pair}y`));
         const cell = body[0].children![0];
-        expect(breaks(cell), "LineBreak count").toBe(1);
         expect(cell.children).toEqual(textBreakText("x", "y"));
       });
     }
     it("case 6: <br> followed by &#10; in one cell makes two LineBreaks", async () => {
       const { body } = await tableOf(sourceFor("a<br>&#10;b"));
       const cell = body[0].children![0];
-      expect(breaks(cell), "LineBreak count").toBe(2);
       expect(cell.children).toEqual([
         { type: "Text", content: "a" },
         { type: "LineBreak" },
@@ -1143,7 +1133,6 @@ describe("GitHub comment HTML normalization", () => {
     it("case 6: &#10; followed by <br> in one cell makes two LineBreaks", async () => {
       const { body } = await tableOf(sourceFor("a&#10;<br>b"));
       const cell = body[0].children![0];
-      expect(breaks(cell), "LineBreak count").toBe(2);
       expect(cell.children).toEqual([
         { type: "Text", content: "a" },
         { type: "LineBreak" },
@@ -1154,7 +1143,6 @@ describe("GitHub comment HTML normalization", () => {
     it("case 7: &#10; inside a link label in a table cell keeps both body rows", async () => {
       const { body } = await tableOf(sourceFor("[a&#10;b](https://example.com)"));
       const cell = body[0].children![0];
-      expect(breaks(cell), "LineBreak count").toBe(1);
       expect(cell.children).toEqual([
         {
           type: "Link",
@@ -1166,14 +1154,12 @@ describe("GitHub comment HTML normalization", () => {
     it("case 8: &#10; surrounded by spaces in a table cell keeps both body rows", async () => {
       const { body } = await tableOf(sourceFor("a &#10; b"));
       const cell = body[0].children![0];
-      expect(breaks(cell), "LineBreak count").toBe(1);
       expect(cell.children).toEqual(textBreakText("a ", " b"));
     });
     it("case 9: a paragraph still renders &#10; as one LineBreak", async () => {
       const source = "a&#10;b";
       expect(prepareMarkdownSource(source).render()).toBe("a\nb");
       const tree = await parse(source);
-      expect(breaks(tree)).toBe(1);
       expect(tree.children?.[0].children).toEqual(textBreakText("a", "b"));
     });
     it("case 10: a table after a paragraph does not change how the paragraph renders &#10;", async () => {
@@ -1206,13 +1192,11 @@ describe("GitHub comment HTML normalization", () => {
     it("case 13: &#x2028; in a table cell still makes one LineBreak", async () => {
       const { body } = await tableOf("| A | B |\n| - | - |\n| a&#x2028;b | c |", 1);
       const cell = body[0].children![0];
-      expect(breaks(cell), "LineBreak count").toBe(1);
       expect(cell.children).toEqual(textBreakText("a", "b"));
     });
     it("case 15: &#10; followed by &#13; in a table cell makes two LineBreaks", async () => {
       const { body } = await tableOf(sourceFor("x&#10;&#13;y"));
       const cell = body[0].children![0];
-      expect(breaks(cell), "LineBreak count").toBe(2);
       expect(cell.children).toEqual([
         { type: "Text", content: "x" },
         { type: "LineBreak" },
@@ -1246,7 +1230,6 @@ describe("GitHub comment HTML normalization", () => {
       it(`case 16: ${title}`, async () => {
         const { body } = await tableOf(sourceFor(`x${cr}${lf}y`));
         const cell = body[0].children![0];
-        expect(breaks(cell), "LineBreak count").toBe(1);
         expect(cell.children).toEqual(textBreakText(`x${cr}`, "y"));
       });
     }

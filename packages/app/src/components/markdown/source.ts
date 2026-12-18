@@ -1,7 +1,7 @@
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { classifyAssistantFileLink } from "@/assistant-file-links";
 import { ASSISTANT_FILE_EXTENSIONS } from "@/assistant-file-links/extensions";
-import { normalizeMarkdownHtml } from "./html";
+import { CELL_LINE_BREAK, normalizeMarkdownHtml } from "./html";
 import { adaptMarkdownMath, isOffsetInRanges } from "./math";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
@@ -168,10 +168,6 @@ function collectInlineCodePaths(
 }
 
 type LinkSourceType = "markdown" | "text" | "inline-code";
-
-// Same spelling as the <br> branch in ./html.ts (layoutBoundary): the cell-scoped parser turns it into a LineBreak.
-const CELL_LINE_BREAK = " \u2028 ";
-const EOL = /^[\r\n]$/;
 
 export function markdownLinkSource(
   url: string,
@@ -380,19 +376,13 @@ export function prepareMarkdownSource(
   function adaptTextNode(start: number, end: number, inTableCell: boolean) {
     const slice = source.slice(start, end);
     const text = slice.replace(
-      /(?<!\\)(?:(&(?:#0{0,5}13|#[xX]0{0,5}[dD]);&(?:#0{0,5}10|#[xX]0{0,5}[aA]|NewLine);)|(&(?:#(?:[xX][\da-fA-F]+|\d+)|[a-zA-Z][a-zA-Z\d]+);)|(\|\|))/g,
-      (
-        match,
-        crlf: string | undefined,
-        entity: string | undefined,
-        _bars: string | undefined,
-        offset: number,
-      ) => {
+      /(?<!\\)(?:((?:&(?:#(?:[xX][\da-fA-F]+|\d+)|[a-zA-Z][a-zA-Z\d]+);)+)|\|\|)/g,
+      (match, entities: string | undefined, offset: number) => {
         if (isOffsetInRanges(start + offset, mathRanges)) return match;
-        if (crlf && inTableCell && decodeString(crlf) === "\r\n") return CELL_LINE_BREAK;
-        if (entity && inTableCell && EOL.test(decodeString(entity))) return CELL_LINE_BREAK;
-        // oxfmt-ignore
-        if (crlf || entity) return decodeString(crlf ?? entity ?? "").replace(/[!-/:-@[-`{-~]/g, "\\$&");
+        if (entities) {
+          const decoded = escapeMarkdownText(decodeString(entities));
+          return inTableCell ? decoded.replace(/\r\n?|\n/g, CELL_LINE_BREAK) : decoded;
+        }
         return "\\|\\|";
       },
     );
