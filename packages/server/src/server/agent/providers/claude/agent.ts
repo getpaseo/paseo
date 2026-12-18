@@ -5139,8 +5139,11 @@ class ClaudeAgentSession implements AgentSession {
     this.syncTurnState("autonomous turn completed");
   }
 
-  private failActiveTurns(errorMessage: string): void {
+  private failActiveTurns(errorMessage: string, errorSuffix?: string): void {
     const failure = this.buildTurnFailedEvent(errorMessage);
+    if (errorSuffix) {
+      failure.error = `${failure.error}${errorSuffix}`;
+    }
     this.flushPendingToolCalls();
     if (this.activeForegroundTurnId) {
       this.finishForegroundTurn(failure);
@@ -5571,19 +5574,19 @@ class ClaudeAgentSession implements AgentSession {
       return false;
     }
 
-    const configDir = readNonEmptyString(claudeConfigDir(this.harnessEnvironment))?.trim();
-    const errorMessage = configDir
-      ? `${staleResumeError} (Claude config dir: ${configDir})`
-      : staleResumeError;
+    const rawConfigDir = claudeConfigDir(this.harnessEnvironment);
+    const configDir =
+      typeof rawConfigDir === "string" && rawConfigDir.length > 0 ? rawConfigDir : null;
+    const configDirSuffix = configDir ? ` (Claude config dir: ${configDir})` : "";
 
     this.logger.warn(
       {
-        error: errorMessage,
+        error: `${staleResumeError}${configDirSuffix}`,
       },
       "Claude resumed session no longer exists; invalidating persisted session",
     );
 
-    this.failActiveTurns(errorMessage);
+    this.failActiveTurns(staleResumeError, configDirSuffix);
     // Ending the input retires the process on purpose. Detach first so its exit
     // is not reported as a crash.
     const retiredChild = this.childProcess;

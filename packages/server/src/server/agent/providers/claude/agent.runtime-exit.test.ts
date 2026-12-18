@@ -724,6 +724,14 @@ describe("Claude runtime exit", () => {
       launchConfigDir: "",
       expectedError: "No conversation found with session ID: claude-runtime-exit-session",
     },
+    {
+      label:
+        "path containing 'Code 2' and trailing space without synthesizing an exit code or trimming",
+      ambientConfigDir: undefined,
+      launchConfigDir: "/tmp/VS Code 2/claude ",
+      expectedError:
+        "No conversation found with session ID: claude-runtime-exit-session (Claude config dir: /tmp/VS Code 2/claude )",
+    },
   ])(
     "reports missing resumed conversation with $label while keeping claudeSessionId",
     async ({ ambientConfigDir, launchConfigDir, expectedError }) => {
@@ -740,6 +748,7 @@ describe("Claude runtime exit", () => {
           error: expectedError,
         }),
       );
+      expect(result.failure).not.toHaveProperty("code");
       expect(result.sessionId).toBe("claude-runtime-exit-session");
       expect(result.persistedSessionId).toBe("claude-runtime-exit-session");
     },
