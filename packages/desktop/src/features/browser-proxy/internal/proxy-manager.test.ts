@@ -434,6 +434,67 @@ describe("BrowserProxyManager", () => {
     expect(manager.isAllowedHostPartition(workPartition)).toBe(false);
   });
 
+  test("discards a tunnel dialed to a superseded target and reconnects to the current target", async () => {
+    const session = createFakeSession();
+    const dialedTargets: string[] = [];
+    const wires: Array<ReturnType<typeof createEchoTunnelWire>> = [];
+    const closedWires = new Set<number>();
+    let releaseFirstDial!: () => void;
+    let signalFirstDial!: () => void;
+    const firstDialGate = new Promise<void>((resolve) => {
+      releaseFirstDial = resolve;
+    });
+    const firstDialStarted = new Promise<void>((resolve) => {
+      signalFirstDial = resolve;
+    });
+
+    const manager = createBrowserProxyManager({
+      verifySocketOwner: async () => true,
+      requestTicket: async () => "ticket",
+      openTunnelWire: async ({ target }) => {
+        dialedTargets.push(String(target));
+        const created = createEchoTunnelWire();
+        const wireIndex = wires.length;
+        wires.push(created);
+        const originalClose = created.wire.close.bind(created.wire);
+        created.wire.close = () => {
+          closedWires.add(wireIndex);
+          originalClose();
+        };
+        if (wireIndex === 0) {
+          signalFirstDial();
+          await firstDialGate;
+        }
+        return created.wire;
+      },
+      getSessionForPartition: () => session,
+    });
+    managers.push(manager);
+
+    const ensuring = manager.ensureHostProxy({
+      serverId: "remote-retarget",
+      target: "tcp://10.0.0.30:6767",
+    });
+    await firstDialStarted;
+
+    // Retarget while the dial to the old target is still in flight.
+    manager.updateHostProxyTarget({
+      serverId: "remote-retarget",
+      target: "tcp://10.0.0.31:6767",
+    });
+    releaseFirstDial();
+
+    const ready = await ensuring;
+    expect(ready.status).toBe("ready");
+    expect(dialedTargets).toEqual(["tcp://10.0.0.30:6767", "tcp://10.0.0.31:6767"]);
+    expect(closedWires.has(0)).toBe(true);
+
+    const reply = await socks5ConnectAndExchange(ready.socksPort!, "localhost", 5173, "hello");
+    expect(reply).toBe("ECHO:hello");
+    expect(wires[0]!.openedTargets).toEqual([]);
+    expect(wires[1]!.openedTargets).toEqual([{ host: "localhost", port: 5173 }]);
+  });
+
   test("refuses to bind an invalid profile slug", async () => {
     const manager = createBrowserProxyManager({
       verifySocketOwner: async () => true,
