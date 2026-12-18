@@ -392,7 +392,7 @@ async function sha256File(filePath) {
   return hash.digest("hex");
 }
 
-function parseChecksumsFile(sumsPath, requiredFileName) {
+function parseChecksumsFile(sumsPath) {
   assertRegularFile(sumsPath);
   const lines = readFileSync(sumsPath, "utf8")
     .split(/\r?\n/)
@@ -415,31 +415,33 @@ function parseChecksumsFile(sumsPath, requiredFileName) {
     entries.set(file, hash.toLowerCase());
   }
 
-  if (!entries.has(requiredFileName)) {
-    throw new Error(`Checksum file ${sumsPath} is missing entry for ${requiredFileName}`);
-  }
   return entries;
 }
 
 async function verifyArtifactChecksums({ dir, sumsFileName, requiredAssetNames }) {
-  const required = Array.isArray(requiredAssetNames) ? requiredAssetNames : [requiredAssetNames];
-  const entries = parseChecksumsFile(path.join(dir, sumsFileName), required[0]);
-  for (const name of required) {
+  if (!Array.isArray(requiredAssetNames) || requiredAssetNames.length === 0) {
+    throw new Error(`Expected non-empty requiredAssetNames for ${sumsFileName}.`);
+  }
+  const entries = parseChecksumsFile(path.join(dir, sumsFileName));
+  for (const name of requiredAssetNames) {
     if (!entries.has(name)) {
       throw new Error(`Checksum file ${sumsFileName} is missing entry for ${name}`);
     }
   }
+  const hashes = {};
+  const sizes = {};
   for (const [fileName, expectedHash] of entries) {
     const filePath = path.join(dir, fileName);
-    assertRegularFile(filePath);
+    sizes[fileName] = assertRegularFile(filePath);
     const actualHash = await sha256File(filePath);
     if (actualHash !== expectedHash) {
       throw new Error(
         `Checksum mismatch for ${fileName}: expected ${expectedHash}, got ${actualHash}`,
       );
     }
+    hashes[fileName] = actualHash;
   }
-  return entries;
+  return { entries, hashes, sizes };
 }
 
 /**
@@ -460,7 +462,11 @@ export async function verifyStagedGpuiNightlyAssets({ stagedDir, version }) {
     );
   }
 
-  const verifiedSums = await verifyArtifactChecksums({
+  const {
+    entries: verifiedSums,
+    hashes,
+    sizes,
+  } = await verifyArtifactChecksums({
     dir: stagedDir,
     sumsFileName: names.checksums,
     requiredAssetNames: [names.dmg, names.tarGz],
@@ -474,13 +480,8 @@ export async function verifyStagedGpuiNightlyAssets({ stagedDir, version }) {
     tarGz: path.join(stagedDir, names.tarGz),
     checksums: path.join(stagedDir, names.checksums),
   };
-  const hashes = {};
-  const sizes = {};
-  for (const name of expectedEntries) {
-    const filePath = path.join(stagedDir, name);
-    sizes[name] = assertRegularFile(filePath);
-    hashes[name] = await sha256File(filePath);
-  }
+  sizes[names.checksums] = assertRegularFile(files.checksums);
+  hashes[names.checksums] = await sha256File(files.checksums);
 
   return { stagedDir, names, files, hashes, sizes };
 }
@@ -501,12 +502,12 @@ export async function stageGpuiNightlyAssets({ macosDir, linuxDir, stagedDir, ve
   await verifyArtifactChecksums({
     dir: macosDir,
     sumsFileName: RAW_MACOS_SUMS,
-    requiredAssetNames: RAW_MACOS_DMG,
+    requiredAssetNames: [RAW_MACOS_DMG],
   });
   await verifyArtifactChecksums({
     dir: linuxDir,
     sumsFileName: RAW_LINUX_SUMS,
-    requiredAssetNames: RAW_LINUX_TAR,
+    requiredAssetNames: [RAW_LINUX_TAR],
   });
 
   rmSync(stagedDir, { recursive: true, force: true });
@@ -562,23 +563,10 @@ export async function defaultHashRemoteAsset({ repo, asset, command, prefixArgs 
   });
 }
 
-async function resolveRemoteAssetDigest({
-  asset,
-  repo,
-  runGh,
-  downloadAssetBytes,
-  hashRemoteAsset,
-}) {
+async function resolveRemoteAssetDigest({ asset, repo, runGh, hashRemoteAsset }) {
   const match = String(asset.digest ?? "").match(REMOTE_DIGEST_PATTERN);
   if (match?.groups?.hash) {
     return { hash: match.groups.hash.toLowerCase(), size: asset.size };
-  }
-  if (downloadAssetBytes) {
-    const bytes = await downloadAssetBytes(asset, { repo, runGh });
-    return {
-      hash: createHash("sha256").update(bytes).digest("hex"),
-      size: bytes.length,
-    };
   }
   return hashRemoteAsset(asset, { repo, runGh });
 }
@@ -589,7 +577,6 @@ async function assertRemoteAssetMatchesLocal({
   localSize,
   repo,
   runGh,
-  downloadAssetBytes,
   hashRemoteAsset,
 }) {
   if (asset.state && asset.state !== "uploaded") {
@@ -606,7 +593,6 @@ async function assertRemoteAssetMatchesLocal({
     asset,
     repo,
     runGh,
-    downloadAssetBytes,
     hashRemoteAsset,
   });
   if (remote.size !== localSize || remote.hash !== localHash) {
@@ -631,19 +617,11 @@ function deleteAssetById({ runGh, repo, assetId, ignoreNotFound = false }) {
   return true;
 }
 
-function cleanupCreatedAssets({
-  runGh,
-  repo,
-  releaseId,
-  targetNameSet,
-  preExistingIds,
-  warn,
-  failureContext,
-}) {
+function cleanupAssetsWithMatcher({ runGh, repo, releaseId, shouldDelete, warn, failureContext }) {
   try {
     const currentAssets = listReleaseAssets({ runGh, repo, releaseId });
     for (const asset of currentAssets) {
-      if (targetNameSet.has(asset?.name) && !preExistingIds.has(asset.id)) {
+      if (shouldDelete(asset)) {
         deleteAssetById({ runGh, repo, assetId: asset.id, ignoreNotFound: true });
       }
     }
@@ -652,13 +630,25 @@ function cleanupCreatedAssets({
   }
 }
 
-function cleanupPartialAsset({ runGh, repo, releaseId, fileName, preExistingIds, warn }) {
-  cleanupCreatedAssets({
+function cleanupPartialAsset({
+  runGh,
+  repo,
+  releaseId,
+  fileName,
+  preExistingIds,
+  createdIds,
+  warn,
+}) {
+  cleanupAssetsWithMatcher({
     runGh,
     repo,
     releaseId,
-    targetNameSet: new Set([fileName]),
-    preExistingIds,
+    // Leave already-uploaded assets (including concurrent writers' completed files) intact on conflict.
+    shouldDelete: (asset) =>
+      asset?.name === fileName &&
+      !preExistingIds.has(asset.id) &&
+      !createdIds.has(asset.id) &&
+      asset.state !== "uploaded",
     warn,
     failureContext: `Failed while cleaning up partial asset ${fileName}`,
   });
@@ -680,13 +670,35 @@ function collectPreExistingTargetAssets(existingAssets, targetNameSet) {
   return { existingTargets, preExistingIds };
 }
 
-function rollbackCreatedAssets({ runGh, repo, releaseId, targetNameSet, preExistingIds, warn }) {
-  cleanupCreatedAssets({
+function recordCreatedAssetId({ runGh, repo, releaseId, fileName, preExistingIds, createdIds }) {
+  const currentAssets = listReleaseAssets({ runGh, repo, releaseId });
+  for (const asset of currentAssets) {
+    if (asset?.name === fileName && !preExistingIds.has(asset.id) && !createdIds.has(asset.id)) {
+      createdIds.add(asset.id);
+      return asset.id;
+    }
+  }
+  return null;
+}
+
+function rollbackCreatedAssets({
+  runGh,
+  repo,
+  releaseId,
+  targetNameSet,
+  preExistingIds,
+  createdIds,
+  warn,
+}) {
+  cleanupAssetsWithMatcher({
     runGh,
     repo,
     releaseId,
-    targetNameSet,
-    preExistingIds,
+    shouldDelete: (asset) =>
+      createdIds.has(asset?.id) ||
+      (targetNameSet.has(asset?.name) &&
+        !preExistingIds.has(asset?.id) &&
+        asset.state !== "uploaded"),
     warn,
     failureContext: "Failed while rolling back newly created GPUI assets",
   });
@@ -703,16 +715,9 @@ async function uploadAndVerifyTargets({
   staged,
   deps,
 }) {
-  const {
-    runGh,
-    downloadAssetBytes,
-    hashRemoteAsset,
-    sleep,
-    warn,
-    uploadAttempts,
-    uploadBackoffMs,
-  } = deps;
+  const { runGh, hashRemoteAsset, sleep, warn, uploadAttempts, uploadBackoffMs } = deps;
   const targetNameSet = new Set(orderedUploadNames);
+  const createdIds = new Set();
 
   try {
     const exitCode = await uploadWithRetry(
@@ -726,18 +731,29 @@ async function uploadAndVerifyTargets({
         backoffMs: uploadBackoffMs,
         sleep,
         upload: ({ release: targetTag, file, repo: targetRepo }) => {
+          const fileName = path.basename(file);
           const result = runGh(["release", "upload", targetTag, file, "--repo", targetRepo]);
           if (result.status !== 0) {
             if (result.stderr?.trim()) {
-              warn(`gh release upload ${path.basename(file)} failed: ${result.stderr.trim()}`);
+              warn(`gh release upload ${fileName} failed: ${result.stderr.trim()}`);
             }
             cleanupPartialAsset({
               runGh,
               repo: targetRepo,
               releaseId,
-              fileName: path.basename(file),
+              fileName,
               preExistingIds,
+              createdIds,
               warn,
+            });
+          } else {
+            recordCreatedAssetId({
+              runGh,
+              repo: targetRepo,
+              releaseId,
+              fileName,
+              preExistingIds,
+              createdIds,
             });
           }
           return result.status;
@@ -760,13 +776,20 @@ async function uploadAndVerifyTargets({
         localSize: staged.sizes[name],
         repo,
         runGh,
-        downloadAssetBytes,
         hashRemoteAsset,
       });
     }
     return [...missingNames];
   } catch (error) {
-    rollbackCreatedAssets({ runGh, repo, releaseId, targetNameSet, preExistingIds, warn });
+    rollbackCreatedAssets({
+      runGh,
+      repo,
+      releaseId,
+      targetNameSet,
+      preExistingIds,
+      createdIds,
+      warn,
+    });
     throw error;
   }
 }
@@ -814,7 +837,7 @@ export async function publishGpuiNightly(options, deps = {}) {
     warn: console.warn,
     ...deps,
   };
-  const { runGh, downloadAssetBytes, hashRemoteAsset, log, warn } = resolvedDeps;
+  const { runGh, hashRemoteAsset, log, warn } = resolvedDeps;
 
   if (tag !== NIGHTLY_RELEASE_TAG) {
     throw new Error(
@@ -874,7 +897,6 @@ export async function publishGpuiNightly(options, deps = {}) {
       localSize: staged.sizes[name],
       repo,
       runGh,
-      downloadAssetBytes,
       hashRemoteAsset,
     });
   }

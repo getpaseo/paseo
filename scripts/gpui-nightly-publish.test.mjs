@@ -526,6 +526,7 @@ function createReleaseHarness({
   state = makeNightlyState(),
   failUploadName = null,
   transientPartialFailureName = null,
+  concurrentConflictName = null,
   omitDigest = false,
   corruptUploadedName = null,
 } = {}) {
@@ -596,6 +597,20 @@ function createReleaseHarness({
       actions.push(`partial:${partialId}:${name}`);
       return { status: 1, stdout: "", stderr: "HTTP 502" };
     }
+    if (concurrentConflictName === name && attempt === 1) {
+      const concurrentId = ++nextId;
+      const bytes = Buffer.from("concurrent-completed-bytes");
+      assets.push({
+        id: concurrentId,
+        name,
+        size: bytes.length,
+        state: "uploaded",
+        digest: buildMockAssetDigest(bytes, omitDigest),
+        content: bytes,
+      });
+      actions.push(`concurrent:${concurrentId}:${name}`);
+      return { status: 1, stdout: "", stderr: "already exists (HTTP 422)" };
+    }
     if (assets.some((a) => a.name === name)) {
       return { status: 1, stdout: "", stderr: "already exists (HTTP 422)" };
     }
@@ -634,13 +649,19 @@ function createReleaseHarness({
     throw new Error(`Unexpected gh invocation: ${args.join(" ")}`);
   };
 
-  const downloadAssetBytes = async (asset) => Buffer.from(asset.content ?? "");
+  const hashRemoteAsset = async (asset, ctx) => {
+    assert.equal(ctx.repo, REPO);
+    const stored = assets.find((candidate) => candidate.id === asset.id);
+    assert.ok(stored, `Expected stored asset ${asset.id}`);
+    const content = Buffer.from(stored.content ?? "");
+    return { hash: sha256Hex(content), size: content.length };
+  };
   return {
     assets,
     actions,
     uploadAttemptsByName,
     runGh,
-    downloadAssetBytes,
+    hashRemoteAsset,
     dmgContent,
     tarContent,
   };
@@ -691,7 +712,7 @@ test("publishGpuiNightly paginates >100 assets, uploads sums last without --clob
       },
       {
         runGh: harness.runGh,
-        downloadAssetBytes: harness.downloadAssetBytes,
+        hashRemoteAsset: harness.hashRemoteAsset,
         sleep: async () => {},
         log: () => {},
         warn: () => {},
@@ -757,7 +778,7 @@ test("publishGpuiNightly skips identical complete set, fails closed on conflict,
         },
         {
           runGh: harness.runGh,
-          downloadAssetBytes: harness.downloadAssetBytes,
+          hashRemoteAsset: harness.hashRemoteAsset,
           sleep: async () => {},
           log: () => {},
           warn: () => {},
@@ -789,7 +810,7 @@ test("publishGpuiNightly skips identical complete set, fails closed on conflict,
             },
             {
               runGh: harness.runGh,
-              downloadAssetBytes: harness.downloadAssetBytes,
+              hashRemoteAsset: harness.hashRemoteAsset,
               sleep: async () => {},
               log: () => {},
               warn: () => {},
@@ -829,7 +850,7 @@ test("publishGpuiNightly skips identical complete set, fails closed on conflict,
             },
             {
               runGh: harness.runGh,
-              downloadAssetBytes: harness.downloadAssetBytes,
+              hashRemoteAsset: harness.hashRemoteAsset,
               sleep: async () => {},
               log: () => {},
               warn: () => {},
@@ -869,7 +890,7 @@ test("publishGpuiNightly skips identical complete set, fails closed on conflict,
         },
         {
           runGh: harness.runGh,
-          downloadAssetBytes: harness.downloadAssetBytes,
+          hashRemoteAsset: harness.hashRemoteAsset,
           sleep: async () => {},
           log: () => {},
           warn: () => {},
@@ -902,7 +923,7 @@ test("publishGpuiNightly skips identical complete set, fails closed on conflict,
         },
         {
           runGh: harness.runGh,
-          downloadAssetBytes: harness.downloadAssetBytes,
+          hashRemoteAsset: harness.hashRemoteAsset,
           sleep: async () => {},
           log: () => {},
           warn: () => {},
@@ -973,7 +994,7 @@ test("publishGpuiNightly verifies and uploads a pre-staged directory without re-
       },
       {
         runGh: harness.runGh,
-        downloadAssetBytes: harness.downloadAssetBytes,
+        hashRemoteAsset: harness.hashRemoteAsset,
         sleep: async () => {},
         log: () => {},
         warn: () => {},
@@ -1022,7 +1043,7 @@ test("publishGpuiNightly retries transient upload failures via uploadWithRetry a
       },
       {
         runGh: harness.runGh,
-        downloadAssetBytes: harness.downloadAssetBytes,
+        hashRemoteAsset: harness.hashRemoteAsset,
         sleep: async () => {},
         log: () => {},
         warn: () => {},
@@ -1039,6 +1060,47 @@ test("publishGpuiNightly retries transient upload failures via uploadWithRetry a
       `upload:5003:${names.tarGz}`,
       `upload:5004:${names.checksums}`,
     ]);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("publishGpuiNightly leaves unexpected completed concurrent assets intact on name conflict", async () => {
+  const fixture = createFakeArtifacts();
+  const names = gpuiNightlyAssetNames(VERSION);
+  const harness = createReleaseHarness({
+    concurrentConflictName: names.dmg,
+  });
+
+  try {
+    await assert.rejects(
+      () =>
+        publishGpuiNightly(
+          {
+            repo: REPO,
+            version: VERSION,
+            commit: COMMIT,
+            macosDir: fixture.macosDir,
+            linuxDir: fixture.linuxDir,
+            stagedDir: fixture.stagedDir,
+          },
+          {
+            runGh: harness.runGh,
+            hashRemoteAsset: harness.hashRemoteAsset,
+            sleep: async () => {},
+            log: () => {},
+            warn: () => {},
+            uploadAttempts: 2,
+            uploadBackoffMs: 0,
+          },
+        ),
+      /Failed to upload/,
+    );
+    assert.deepEqual(harness.actions, [`concurrent:5001:${names.dmg}`]);
+    assert.equal(
+      harness.assets.some((asset) => asset.id === 5001 && asset.name === names.dmg),
+      true,
+    );
   } finally {
     fixture.cleanup();
   }
