@@ -282,6 +282,8 @@ describe("OMP tool call mapper", () => {
                 { title: "Duplicate", url: "https://reactnative.dev/docs/view" },
                 { url: "https://example.com/untitled" },
                 { title: "No link" },
+                { url: "not a URL" },
+                { url: "file:///tmp/example" },
                 "not a source",
               ],
             },

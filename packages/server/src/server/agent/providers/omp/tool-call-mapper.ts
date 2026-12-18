@@ -1,4 +1,5 @@
 import type { ToolCallDetail, McpToolIdentity } from "../../agent-sdk-types.js";
+import { isWebUrl } from "../tool-call-detail-primitives.js";
 import { parseOmpHtmlForm, type OmpFormField, type OmpHtmlForm } from "./html-form.js";
 import {
   extractTextFromToolResult,
@@ -108,7 +109,7 @@ function webSearchResults(result: OmpToolResult): {
   const webResults = sources.flatMap((source) => {
     if (!isRecord(source)) return [];
     const url = firstString(source.url)?.trim();
-    if (!url || seen.has(url)) return [];
+    if (!url || !isWebUrl(url) || seen.has(url)) return [];
     seen.add(url);
     return [{ title: firstString(source.title)?.trim() || url, url }];
   });
