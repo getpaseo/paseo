@@ -65,6 +65,7 @@ function makeSubsystem(
       await options.emitBinary?.(frame);
     },
     hasBinaryChannel: () => hasBinary,
+    retainWorkspaceDemand: () => () => {},
   };
   const paseoHome = options.paseoHome ?? makeDir("workspace-files-home-");
   const fileObserver = new FileObserver();

@@ -703,7 +703,7 @@ test("quality preserves commands and routes each domain independently after fail
   const commands = {
     format: ["npm run format:check"],
     quality: [
-      "npm exec --no -- lockfile-lint --path package-lock.json --type npm --allowed-hosts npm --validate-https --validate-integrity",
+      "npm exec --no -- lockfile-lint --path package-lock.json --type npm --allowed-hosts npm --allowed-urls https://github.com/getpaseo/zod-aot/releases/download/v0.21.9-paseo.1/zod-aot-0.21.9-paseo.1.tgz --validate-https --validate-integrity",
       "npm run lint",
       "node --test scripts/oxlint/paseo-plugin.test.mjs",
     ],
@@ -1498,7 +1498,11 @@ test("update-nix.sh --check reports the exact expected hash when stale without m
   }
 });
 
-test("gpui-experimental is manual-only and publishes timestamped prereleases via draft staging", async (t) => {
+test("gpui-experimental supports manual prereleases and isolated automatic Nightly attachment", async (t) => {
+  const workflowSource = readFileSync(
+    new URL(".github/workflows/gpui-nightly.yml", repoRoot),
+    "utf8",
+  );
   const parsed = JSON.parse(
     execFileSync(
       "ruby",
@@ -1515,7 +1519,22 @@ test("gpui-experimental is manual-only and publishes timestamped prereleases via
   const trigger = parsed.true ?? parsed.on;
   assert.equal(trigger.schedule, undefined, "must not run on a cron schedule");
   assert.ok(trigger.workflow_dispatch, "must support manual workflow_dispatch");
+  assert.deepEqual(trigger.workflow_run, {
+    workflows: ["Nightly"],
+    branches: ["main"],
+    types: ["completed"],
+  });
   assert.deepEqual(parsed.permissions, { contents: "read" });
+  assert.equal(parsed.concurrency["cancel-in-progress"], false);
+  assert.match(parsed.concurrency.group, /workflow_run.*nightly-auto/);
+  assert.doesNotMatch(workflowSource, /group:\s*nightly\b/);
+  for (const line of workflowSource.match(/^\s*-?\s*uses:.*$/gm)) {
+    assert.match(line, /@[a-f0-9]{40}\s+# /);
+  }
+
+  const eligibilityJob = parsed.jobs.eligibility;
+  assert.deepEqual(eligibilityJob.permissions, { actions: "read", contents: "read" });
+
   const linuxDepsStep = parsed.jobs["build-linux"].steps.find(
     (step) => step.name === "Install Linux GPUI build dependencies",
   );
@@ -1527,7 +1546,14 @@ test("gpui-experimental is manual-only and publishes timestamped prereleases via
     ["build-macos", "macos", "Build macOS GPUI app bundle"],
     ["build-linux", "linux", "Build, package, and smoke-check Linux x64 GPUI archive"],
   ]) {
-    const steps = parsed.jobs[jobName].steps;
+    const job = parsed.jobs[jobName];
+    assert.deepEqual(job.permissions, { contents: "read" });
+    assert.equal(job.needs, "eligibility");
+    const steps = job.steps;
+    const checkoutStep = steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+    assert.equal(checkoutStep?.with?.ref, "${{ needs.eligibility.outputs.commit || github.sha }}");
+    const verifyShaStep = steps.find((step) => step.name === "Verify checked-out Nightly commit");
+    assert.ok(verifyShaStep, `${jobName} verifies checked-out commit on workflow_run`);
     const cacheStep = steps.find((step) => step.name === "Cache Cargo and GPUI target");
     assert.ok(cacheStep, `${jobName} cache step exists`);
     assert.match(cacheStep.with.path, new RegExp(`\\.artifacts/gpui/${platformDir}/native-deps`));
@@ -1542,7 +1568,71 @@ test("gpui-experimental is manual-only and publishes timestamped prereleases via
     );
   }
 
+  const macosJob = parsed.jobs["build-macos"];
+  assert.match(
+    macosJob.outputs.signed_notarized,
+    /steps\.signing_secrets\.outputs\.enabled == 'true' && steps\.sign_notarize\.outcome == 'success'/,
+  );
+  assert.equal(macosJob.outputs.artifact_id, "${{ steps.upload_macos.outputs.artifact-id }}");
+  assert.equal(
+    parsed.jobs["build-linux"].outputs.artifact_id,
+    "${{ steps.upload_linux.outputs.artifact-id }}",
+  );
+  const forkFallbackStep = macosJob.steps.find(
+    (step) => step.name === "Verify and package unsigned macOS DMG (fork fallback)",
+  );
+  assert.match(forkFallbackStep.if, /github\.event_name == 'workflow_dispatch'/);
+
+  const stageJob = parsed.jobs["stage-nightly"];
+  assert.deepEqual(stageJob.permissions, { contents: "read" });
+  assert.deepEqual(stageJob.needs, ["eligibility", "build-macos", "build-linux"]);
+  assert.equal(stageJob.outputs.artifact_id, "${{ steps.upload_staged.outputs.artifact-id }}");
+  assert.match(stageJob.if, /needs\.build-macos\.outputs\.signed_notarized == 'true'/);
+  assert.doesNotMatch(stageJob.if, /GPUI_NIGHTLY_UPLOAD/);
+  const stageDownloads = stageJob.steps.filter((step) =>
+    step.uses?.startsWith("actions/download-artifact@"),
+  );
+  assert.deepEqual(
+    stageDownloads.map((step) => step.with["artifact-ids"]),
+    [
+      "${{ needs.build-macos.outputs.artifact_id }}",
+      "${{ needs.build-linux.outputs.artifact_id }}",
+    ],
+  );
+  assert.deepEqual(
+    stageDownloads.map((step) => step.with["merge-multiple"]),
+    [true, true],
+  );
+
+  const publishDownloads = parsed.jobs["publish-nightly"].steps.filter((step) =>
+    step.uses?.startsWith("actions/download-artifact@"),
+  );
+  assert.deepEqual(
+    publishDownloads.map((step) => step.with["artifact-ids"]),
+    ["${{ needs.stage-nightly.outputs.artifact_id }}"],
+  );
+  assert.deepEqual(
+    publishDownloads.map((step) => step.with["merge-multiple"]),
+    [true],
+  );
+
+  const publishNightlyJob = parsed.jobs["publish-nightly"];
+  assert.deepEqual(publishNightlyJob.permissions, { contents: "write" });
+  assert.deepEqual(publishNightlyJob.needs, [
+    "eligibility",
+    "build-macos",
+    "build-linux",
+    "stage-nightly",
+  ]);
+  assert.deepEqual(publishNightlyJob.concurrency, {
+    group: "gpui-nightly-release",
+    "cancel-in-progress": false,
+  });
+  assert.match(publishNightlyJob.if, /vars\.GPUI_NIGHTLY_UPLOAD == 'true'/);
+  assert.match(publishNightlyJob.if, /needs\.build-macos\.outputs\.signed_notarized == 'true'/);
+
   const publishJob = parsed.jobs.publish;
+  assert.match(publishJob.if, /github\.event_name == 'workflow_dispatch'/);
   assert.deepEqual(publishJob.permissions, { contents: "write" });
   assert.deepEqual(publishJob.concurrency, {
     group: "gpui-experimental-release",

@@ -423,4 +423,23 @@ describe("test-daemon-connection connectToDaemon", () => {
       osVersion: "15.3.1",
     });
   });
+
+  it("dials routeId in relay websocket URL when present on RelayHostConnection", async () => {
+    const { buildClientConfig } = await import("./test-daemon-connection");
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const config = await buildClientConfig(
+      {
+        id: "relay:wss:relay.paseo.sh:443",
+        type: "relay",
+        relayEndpoint: "relay.paseo.sh:443",
+        useTls: true,
+        daemonPublicKeyB64: "pubkey",
+        routeId,
+      },
+      "srv_probe_test",
+      {},
+      probe.deps,
+    );
+    expect(new URL(config.url).searchParams.get("serverId")).toBe(routeId);
+  });
 });

@@ -1,10 +1,14 @@
+import path from "node:path";
 import { connectDaemonClient } from "./daemon-client-loader";
 import { startIsolatedHostDaemon } from "./isolated-host-daemon";
+import { connectNewWorkspaceDaemonClient } from "./new-workspace";
+import { openAgentRoute } from "./mock-agent";
 import { seedWorkspace } from "./seed-client";
 import { getE2EDaemonPort, getE2EMcpRequestInit } from "./daemon-port";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { tapSettledRow } from "./sheet-layout";
 import { createWsFrameAssembler, parseWsJsonFrame, sendWsFrames } from "./ws-frames";
 import type { SeededWorkspace } from "./seed-client";
 
@@ -162,11 +166,7 @@ export async function openSubagentFromCompactTrack(
   track: Page | Locator = page,
 ): Promise<void> {
   await track.getByTestId("subagents-track-header").click();
-  const row = page.getByTestId(`subagents-track-row-${childId}`);
-  // Tap the row once the sheet has brought it on screen, as a finger would. Clicking it while it is
-  // still below the fold makes Playwright scroll the sheet host, and every sheet then docks short.
-  await expect(row).toBeInViewport();
-  await row.click();
+  await tapSettledRow(page.getByTestId(`subagents-track-row-${childId}`));
 }
 
 export async function expectSubagentRowVisible(page: Page, childId: string): Promise<void> {
@@ -203,13 +203,12 @@ export async function archiveFinishedSubagents(page: Page): Promise<void> {
   await page.getByRole("menuitem", { name: "Archive finished subagents" }).click();
 }
 
-export async function expectArchiveFinishedInProgress(
-  page: Page,
-  completed: number,
-  total: number,
-): Promise<void> {
-  await expect(page.getByRole("menuitem", { name: "Archive finished subagents" })).toBeDisabled();
-  await expect(page.getByText(`${completed}/${total}`, { exact: true })).toBeVisible();
+export async function expectZeroArchiveProgressTicker(page: Page): Promise<void> {
+  await expect(page.getByTestId("subagents-track-archive-progress")).toHaveCount(0);
+}
+
+export async function expectSubagentsTrackClosed(page: Page): Promise<void> {
+  await expect(page.getByTestId("subagents-track-header-panel")).toBeHidden();
 }
 
 export async function expectArchiveFinishedRetry(
@@ -267,25 +266,31 @@ export async function rejectNextManagedSubagentArchiveRequest(
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
     const server = ws.connectToServer();
     ws.onMessage((message) => {
-      const requestId = archiveRequestId(message, subagentId);
-      if (requestId && !rejected) {
+      const matched = matchArchiveRequest(message, subagentId);
+      if (matched && !rejected) {
         rejected = true;
-        // A daemon-rejected archive RPC: the request never reaches the daemon, and its normal
-        // correlated error travels back through the real browser client and mutation rollback.
-        ws.send(
-          JSON.stringify({
-            type: "session",
-            message: {
-              type: "rpc_error",
-              payload: {
-                requestId,
-                requestType: "archive_agent_request",
-                error: "Archive rejected for test",
-                code: "archive_rejected",
-              },
-            },
-          }),
-        );
+        // Daemon-rejected batch close returns failedAgents for only the failed agent id.
+        const response =
+          matched.kind === "close_items"
+            ? {
+                type: "close_items_response",
+                payload: {
+                  requestId: matched.requestId,
+                  agents: [],
+                  failedAgents: [{ agentId: subagentId, error: "Archive rejected for test" }],
+                  terminals: [],
+                },
+              }
+            : {
+                type: "rpc_error",
+                payload: {
+                  requestId: matched.requestId,
+                  requestType: "archive_agent_request",
+                  error: "Archive rejected for test",
+                  code: "archive_rejected",
+                },
+              };
+        ws.send(JSON.stringify({ type: "session", message: response }));
         resolveRejection?.();
         return;
       }
@@ -298,23 +303,100 @@ export async function rejectNextManagedSubagentArchiveRequest(
 }
 
 function isArchiveRequestForSubagent(message: WebSocketMessage, subagentId: string): boolean {
-  return archiveRequestId(message, subagentId) !== null;
+  return matchArchiveRequest(message, subagentId) !== null;
 }
 
-function archiveRequestId(message: WebSocketMessage, subagentId: string): string | null {
+function matchArchiveRequest(
+  message: WebSocketMessage,
+  subagentId: string,
+): { kind: "close_items" | "archive_agent"; requestId: string } | null {
   const envelope = parseWsJsonFrame<{
     type?: unknown;
-    message?: { type?: unknown; agentId?: unknown; requestId?: unknown };
+    message?: {
+      type?: unknown;
+      agentId?: unknown;
+      agentIds?: unknown;
+      requestId?: unknown;
+    };
   }>(message);
+  if (envelope?.type !== "session" || typeof envelope.message?.requestId !== "string") {
+    return null;
+  }
   if (
-    envelope?.type === "session" &&
-    envelope.message?.type === "archive_agent_request" &&
-    envelope.message.agentId === subagentId &&
-    typeof envelope.message.requestId === "string"
+    envelope.message.type === "close_items_request" &&
+    Array.isArray(envelope.message.agentIds) &&
+    envelope.message.agentIds.includes(subagentId)
   ) {
-    return envelope.message.requestId;
+    return { kind: "close_items", requestId: envelope.message.requestId };
+  }
+  if (
+    envelope.message.type === "archive_agent_request" &&
+    envelope.message.agentId === subagentId
+  ) {
+    return { kind: "archive_agent", requestId: envelope.message.requestId };
   }
   return null;
+}
+
+export async function createProviderSubagentArchiveWorkspace(page: Page): Promise<{
+  workspace: SeededWorkspace;
+  parentAgentId: string;
+  sendPrompt: (prompt: string) => Promise<void>;
+  cleanup: () => Promise<void>;
+}> {
+  const workspace = await seedWorkspace({ repoPrefix: "provider-subagent-archive-" });
+  const pluginClient = await connectNewWorkspaceDaemonClient();
+  const previous = await pluginClient.getDaemonConfig();
+  try {
+    await pluginClient.patchDaemonConfig({ pluginsEnabled: true });
+    await pluginClient.installDirectoryPlugin(
+      path.resolve(__dirname, "../fixtures/provider-subagent-archive-plugin"),
+    );
+    const parent = await workspace.client.createAgent({
+      provider: "provider-subagent-archive-test",
+      cwd: workspace.repoPath,
+      workspaceId: workspace.workspaceId,
+      title: "Provider Archive Parent",
+    });
+    await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: parent.id });
+    return {
+      workspace,
+      parentAgentId: parent.id,
+      sendPrompt: async (prompt: string) => {
+        await workspace.client.sendAgentMessage(parent.id, prompt);
+        await workspace.client.waitForFinish(parent.id, 30_000);
+      },
+      cleanup: async () => {
+        try {
+          await pluginClient.removePlugin("provider-subagent-archive-test");
+          await pluginClient.patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled });
+        } finally {
+          await pluginClient.close();
+          await workspace.cleanup();
+        }
+      },
+    };
+  } catch (error) {
+    try {
+      await pluginClient.removePlugin("provider-subagent-archive-test").catch(() => undefined);
+      await pluginClient
+        .patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled })
+        .catch(() => undefined);
+    } finally {
+      await pluginClient.close().catch(() => undefined);
+      await workspace.cleanup();
+    }
+    throw error;
+  }
+}
+
+export async function archiveSubagentRowOnHover(page: Page, childId: string): Promise<void> {
+  const row = page.getByTestId(`subagents-track-row-${childId}`);
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  await row.hover();
+  const archiveButton = page.getByTestId(`subagents-track-archive-${childId}`);
+  await expect(archiveButton).toBeVisible({ timeout: 10_000 });
+  await archiveButton.click();
 }
 
 export async function detachSubagentFromTrack(page: Page, childId: string): Promise<void> {
