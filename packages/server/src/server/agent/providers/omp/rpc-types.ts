@@ -8,6 +8,7 @@ export const OmpThinkingLevelSchema = z.enum([
   "high",
   "xhigh",
   "max",
+  "persistent",
   "auto",
 ]);
 
@@ -250,6 +251,18 @@ export const OmpRpcHostToolResultSchema = z
   .passthrough();
 
 export const OmpSubagentSubscriptionLevelSchema = z.enum(["off", "progress", "events"]);
+// `set_event_filter` is newer than the rest of the RPC surface; older runtimes reject the
+// command, and runtimes that predate `messageUpdates` echo no mode after accepting it.
+export const OmpEventFilterSchema = z.object({
+  events: z.array(z.string()).nullable(),
+  messageUpdates: z.enum(["full", "delta"]).optional(),
+});
+export const OmpEventFilterResultSchema = z
+  .object({
+    events: z.array(z.string()).nullable().optional(),
+    messageUpdates: z.enum(["full", "delta"]).optional(),
+  })
+  .passthrough();
 export const OmpSubagentStatusSchema = z.enum([
   "pending",
   "running",
@@ -331,6 +344,13 @@ export const OmpAssistantMessageEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("error") }).passthrough(),
 ]);
 
+// `set_event_filter` with `messageUpdates: "delta"` projects `message` down to its role
+// (plus `responseId` on runtimes that keep it) and moves the identity to `messageId`.
+// Accept both shapes here: only the role and identity are read from a message_update.
+const OmpMessageUpdateMessageSchema = z
+  .object({ role: z.string(), responseId: z.string().optional() })
+  .passthrough();
+
 export const OmpAgentSessionEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("agent_start") }).passthrough(),
   z.object({ type: z.literal("turn_start") }).passthrough(),
@@ -339,7 +359,8 @@ export const OmpAgentSessionEventSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("message_update"),
-      message: OmpAgentMessageSchema.optional(),
+      messageId: z.string().optional(),
+      message: OmpMessageUpdateMessageSchema.optional(),
       assistantMessageEvent: OmpAssistantMessageEventSchema,
     })
     .passthrough(),
@@ -646,6 +667,12 @@ export const OmpRpcCommandSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     ...OmpCommandBase,
+    type: z.literal("set_event_filter"),
+    events: z.array(z.string()).nullable(),
+    messageUpdates: z.enum(["full", "delta"]).optional(),
+  }),
+  z.object({
+    ...OmpCommandBase,
     type: z.literal("set_host_tools"),
     tools: z.array(OmpRpcHostToolDefinitionSchema),
   }),
@@ -701,6 +728,8 @@ export type OmpRpcHostToolCallRequest = z.infer<typeof OmpRpcHostToolCallRequest
 export type OmpRpcHostToolUpdate = z.infer<typeof OmpRpcHostToolUpdateSchema>;
 export type OmpRpcHostToolResult = z.infer<typeof OmpRpcHostToolResultSchema>;
 export type OmpSubagentSubscriptionLevel = z.infer<typeof OmpSubagentSubscriptionLevelSchema>;
+export type OmpEventFilter = z.infer<typeof OmpEventFilterSchema>;
+export type OmpEventFilterResult = z.infer<typeof OmpEventFilterResultSchema>;
 export type OmpSubagentStatus = z.infer<typeof OmpSubagentStatusSchema>;
 export type OmpSubagentLifecyclePayload = z.infer<typeof OmpSubagentLifecyclePayloadSchema>;
 export type OmpSubagentProgressPayload = z.infer<typeof OmpSubagentProgressPayloadSchema>;

@@ -93,7 +93,11 @@ test.beforeAll(async () => {
   const projectDescriptor = projects.projects.find(
     (candidate) => candidate.projectId === project.workspace?.projectId,
   );
-  if (!projectDescriptor?.projectKey) {
+  if (
+    !projectDescriptor?.projectKey ||
+    !project.workspace.projectId ||
+    !project.workspace.projectDisplayName
+  ) {
     throw new Error("Fixture workspace has no project key");
   }
 

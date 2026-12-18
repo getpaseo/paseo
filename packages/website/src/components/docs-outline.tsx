@@ -60,7 +60,7 @@ function OutlineLink({
  * the bottom padding, so a list that fits never does.
  */
 const OUTLINE_CLASS = clsx(
-  "shrink-0 pt-8 pr-4 pb-10 scroll-pb-10",
+  "shrink-0 pt-[42px] pr-4 pb-10 scroll-pb-10",
   "[mask-image:linear-gradient(to_bottom,black_calc(100%-2.5rem),transparent_calc(100%-0.5rem))]",
   "[@media(min-height:36rem)]:min-h-0 [@media(min-height:36rem)]:shrink",
   "[@media(min-height:36rem)]:overflow-y-auto",

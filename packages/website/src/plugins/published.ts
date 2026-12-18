@@ -11,7 +11,7 @@ import {
   type WebsiteCacheContext,
 } from "../github-cache";
 import { handlePluginThumbnailRequest } from "./thumbnails";
-import { CATEGORIES } from "./categories";
+import { resolveCategories } from "./categories";
 import { type InstallCounts, readInstallCounts, recordClientInstall } from "./installs";
 export interface RegistryEnvironment {
   PLUGINS_REGISTRY_URL?: string;
@@ -23,13 +23,17 @@ async function documentAt(base: string, path: string): Promise<unknown> {
   if (!response.ok) throw new Error(`Plugin registry returned ${response.status}`);
   return response.json();
 }
+const WebsiteRegistryIndexSchema = PluginRegistryIndexSchema.extend({
+  categories: PluginRegistryIndexSchema.shape.categories.default([]),
+});
+
 function registryIndexCache(base: string, context: WebsiteCacheContext) {
   return {
     context,
     key: `plugins:index:v1:${base}`,
-    isValue: (value: unknown): value is ReturnType<typeof PluginRegistryIndexSchema.parse> =>
-      PluginRegistryIndexSchema.safeParse(value).success,
-    fetchFresh: async () => PluginRegistryIndexSchema.parse(await documentAt(base, "index.json")),
+    isValue: (value: unknown): value is ReturnType<typeof WebsiteRegistryIndexSchema.parse> =>
+      WebsiteRegistryIndexSchema.safeParse(value).success,
+    fetchFresh: async () => WebsiteRegistryIndexSchema.parse(await documentAt(base, "index.json")),
   };
 }
 export function loadRegistryIndex(base: string, context: WebsiteCacheContext) {
@@ -95,9 +99,9 @@ export async function handlePluginRegistryRequest(
     const index = await loadRegistryIndex(base, context);
     // IDs are validated owner/slug strings, so these paths contain no XML metacharacters.
     const paths = new Set<string>(["/plugins", "/plugins/all"]);
-    for (const category of CATEGORIES) {
-      if (index.plugins.some((plugin) => plugin.categories.includes(category)))
-        paths.add(`/plugins/category/${category}`);
+    for (const category of resolveCategories(index.categories)) {
+      if (index.plugins.some((plugin) => plugin.categories.includes(category.slug)))
+        paths.add(`/plugins/category/${category.slug}`);
     }
     for (const plugin of index.plugins) {
       paths.add(`/plugins/${plugin.id.split("/")[0]}`);

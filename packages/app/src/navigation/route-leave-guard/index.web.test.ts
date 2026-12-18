@@ -103,7 +103,7 @@ function createFakeWindow(
 
 describe("createWebPopStateGuard", () => {
   it("preserves intervening history entries when canceling a two-step Back jump", async () => {
-    const fake = createFakeWindow([{ state: { id: "id-0" }, path: "/open-project" }], {
+    const fake = createFakeWindow([{ state: { id: "id-0" }, path: "/new" }], {
       sessionStorage: createMemoryStorage(),
     });
     const guard = createWebPopStateGuard(fake.win);
@@ -123,18 +123,14 @@ describe("createWebPopStateGuard", () => {
       confirmDiscard: async () => false,
     });
 
-    // Jump straight from Agent profiles back two entries to Open project and cancel.
+    // Jump straight from Agent profiles back two entries to New workspace and cancel.
     const { stopped } = fake.simulateHistoryJump(-2);
     await Promise.resolve();
 
     expect(stopped).toBe(true);
     expect(routerSeenPaths).toEqual([]);
     expect(fake.getPath()).toBe("/settings/hosts/srv/agent-profiles");
-    expect(fake.getEntries()).toEqual([
-      "/open-project",
-      "/settings",
-      "/settings/hosts/srv/agent-profiles",
-    ]);
+    expect(fake.getEntries()).toEqual(["/new", "/settings", "/settings/hosts/srv/agent-profiles"]);
     expect(fake.getIndex()).toBe(2);
 
     // After closing the editor, a normal one-step Back still reaches Settings.
@@ -146,7 +142,7 @@ describe("createWebPopStateGuard", () => {
 
   it("restores the editor URL on a two-step Back jump after a reload (with sessionStorage)", async () => {
     const storage = createMemoryStorage();
-    const beforeReload = createFakeWindow([{ state: { id: "id-0" }, path: "/open-project" }], {
+    const beforeReload = createFakeWindow([{ state: { id: "id-0" }, path: "/new" }], {
       sessionStorage: storage,
     });
     const firstGuard = createWebPopStateGuard(beforeReload.win);
@@ -158,7 +154,7 @@ describe("createWebPopStateGuard", () => {
     // Simulate reload on Agent profiles with the same browser history and tab sessionStorage.
     const afterReload = createFakeWindow(
       [
-        { state: { id: "id-0" }, path: "/open-project" },
+        { state: { id: "id-0" }, path: "/new" },
         { state: { id: "id-1" }, path: "/settings" },
         { state: { id: "id-2" }, path: "/settings/hosts/srv/agent-profiles" },
       ],
@@ -181,7 +177,7 @@ describe("createWebPopStateGuard", () => {
   it("steps back to the exact editor entry after a reload even without sessionStorage", async () => {
     const afterReload = createFakeWindow(
       [
-        { state: { id: "id-0" }, path: "/open-project" },
+        { state: { id: "id-0" }, path: "/new" },
         { state: { id: "id-1" }, path: "/settings" },
         { state: { id: "id-2" }, path: "/settings/hosts/srv/agent-profiles" },
       ],
@@ -209,7 +205,7 @@ describe("createWebPopStateGuard", () => {
   });
 
   it("reaches the exact two-step destination when confirming a multi-step Back jump", async () => {
-    const fake = createFakeWindow([{ state: { id: "id-0" }, path: "/open-project" }], {
+    const fake = createFakeWindow([{ state: { id: "id-0" }, path: "/new" }], {
       sessionStorage: createMemoryStorage(),
     });
     const guard = createWebPopStateGuard(fake.win);
@@ -235,13 +231,13 @@ describe("createWebPopStateGuard", () => {
     fake.simulateHistoryJump(-2);
     await Promise.resolve();
 
-    expect(routerSeenPaths).toEqual(["/open-project"]);
-    expect(fake.getPath()).toBe("/open-project");
+    expect(routerSeenPaths).toEqual(["/new"]);
+    expect(fake.getPath()).toBe("/new");
     expect(fake.getIndex()).toBe(0);
   });
 
   it("passes browser Back straight through when the guard is not dirty", () => {
-    const fake = createFakeWindow([{ state: { id: "id-0" }, path: "/open-project" }]);
+    const fake = createFakeWindow([{ state: { id: "id-0" }, path: "/new" }]);
     const guard = createWebPopStateGuard(fake.win);
     guard.install();
 
@@ -263,6 +259,6 @@ describe("createWebPopStateGuard", () => {
 
     expect(stopped).toBe(false);
     expect(routerSawPopState).toBe(1);
-    expect(fake.getPath()).toBe("/open-project");
+    expect(fake.getPath()).toBe("/new");
   });
 });
