@@ -8,6 +8,11 @@ describe("getTurnDurationLabel", () => {
     expect(getTurnDurationLabel(14_000, i18n.t)).toBe("Worked for 14s");
   });
 
+  it("omits the label when no duration was recorded", () => {
+    expect(getTurnDurationLabel(0, i18n.t)).toBe("");
+    expect(getTurnDurationLabel(Number.NaN, i18n.t)).toBe("");
+  });
+
   it("reads in the active app language", async () => {
     await i18n.changeLanguage("fr");
     try {
