@@ -10,7 +10,7 @@ import type { ClaudeForkReply, ClaudeForkRequest } from "./rewind-worker.js";
 export interface ClaudeRewindSdk {
   forkSession(
     sessionId: string,
-    options: { upToMessageId: string; transcriptPath: string },
+    options: { upToMessageId: string; transcriptPath: string; signal?: AbortSignal },
   ): Promise<{ sessionId: string }>;
 }
 
@@ -24,19 +24,46 @@ function rewindEntrypoint(): string | URL {
 export function createClaudeRewindSdk(fork: typeof forkInWorker): ClaudeRewindSdk {
   const forks = pLimit(1);
   return {
-    forkSession: (sessionId, options) => forks(() => fork({ ...options, sessionId })),
+    async forkSession(sessionId, { signal: stop, ...options }) {
+      const deadline = AbortSignal.timeout(5 * 60_000);
+      const signal = stop ? AbortSignal.any([stop, deadline]) : deadline;
+      signal.throwIfAborted();
+      let abort!: () => void;
+      const canceled = new Promise<never>((_, reject) => {
+        abort = () => reject(signal.reason);
+      });
+      signal.addEventListener("abort", abort);
+      try {
+        const queued = forks(() => {
+          signal.throwIfAborted();
+          return Promise.race([fork({ ...options, sessionId }, signal), canceled]);
+        });
+        // A stopped caller must also settle while another fork holds the slot.
+        return await Promise.race([queued, canceled]);
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
+    },
   };
 }
 
 export const realClaudeRewindSdk = createClaudeRewindSdk(forkInWorker);
 
-function forkInWorker(request: ClaudeForkRequest): Promise<{ sessionId: string }> {
+function forkInWorker(
+  request: ClaudeForkRequest,
+  signal: AbortSignal,
+): Promise<{ sessionId: string }> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(rewindEntrypoint(), {
       eval: source,
       execArgv: [],
       workerData: request,
     });
+    const terminate = () => {
+      void worker.terminate();
+    };
+    signal.addEventListener("abort", terminate, { once: true });
+    worker.once("exit", () => signal.removeEventListener("abort", terminate));
     worker.once("message", (reply: ClaudeForkReply) => {
       void worker.terminate();
       if (reply.kind === "forked") {
@@ -102,6 +129,7 @@ export async function findSteeredMessageParent(
 
 export async function revertClaudeConversation(input: {
   sdk: ClaudeRewindSdk;
+  signal?: AbortSignal;
   sessionId: string | null;
   transcriptPath: string | null;
   messageId: string;
@@ -115,7 +143,9 @@ export async function revertClaudeConversation(input: {
   const fork = await input.sdk.forkSession(input.sessionId, {
     upToMessageId: messageId,
     transcriptPath: input.transcriptPath,
+    signal: input.signal,
   });
+  input.signal?.throwIfAborted();
   await input.setSessionId(fork.sessionId);
 }
 

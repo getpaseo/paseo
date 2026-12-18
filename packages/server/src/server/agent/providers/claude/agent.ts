@@ -2809,6 +2809,7 @@ class ClaudeAgentSession implements AgentSession {
   private turnState: TurnState = "idle";
   private readonly turnNamespace = randomUUID();
   private nextTurnOrdinal = 1;
+  private currentRewind: AbortController | null = null;
   private cancelCurrentTurn: (() => void) | null = null;
   private cachedRuntimeInfo: AgentRuntimeInfo | null = null;
   private lastOptionsModel: string | null = null;
@@ -3173,6 +3174,10 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async interrupt(): Promise<void> {
+    if (this.currentRewind) {
+      this.currentRewind.abort();
+      return;
+    }
     if (this.cancelCurrentTurn) {
       this.cancelCurrentTurn();
       return;
@@ -3631,6 +3636,7 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async close(): Promise<void> {
+    this.currentRewind?.abort();
     this.logger.trace(
       {
         agentId: this.agentId,
@@ -3738,10 +3744,24 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async revertConversation(input: { messageId: string }): Promise<ConversationRewindCut> {
+    const rewind = new AbortController();
+    this.currentRewind = rewind;
+    try {
+      return await this.applyConversationRewind(input.messageId, rewind.signal);
+    } finally {
+      if (this.currentRewind === rewind) this.currentRewind = null;
+    }
+  }
+
+  private async applyConversationRewind(
+    targetId: string,
+    signal: AbortSignal,
+  ): Promise<ConversationRewindCut> {
     let target: ClaudeConversationRewindTarget;
     try {
       await this.ensureHistoryReady();
-      target = await this.resolveConversationRewindTarget(input.messageId);
+      target = await this.resolveConversationRewindTarget(targetId);
+      signal.throwIfAborted();
     } catch (error) {
       throw RewindNotAppliedError.from(error);
     }
@@ -3756,11 +3776,12 @@ class ClaudeAgentSession implements AgentSession {
     try {
       await revertClaudeConversation({
         sdk: this.rewindSdk,
+        signal,
         sessionId: currentSessionId,
         transcriptPath: currentSessionId ? await this.resolveHistoryPath(currentSessionId) : null,
         messageId: target.messageId,
         resolveMessageId: (messageId) => this.resolveClaudeMessageId(messageId),
-        setSessionId: (sessionId) => this.rebindConversationSession(sessionId),
+        setSessionId: (sessionId) => this.rebindConversationSession(sessionId, signal),
       });
     } catch (error) {
       failure = error;
@@ -3956,11 +3977,13 @@ class ClaudeAgentSession implements AgentSession {
     return candidates;
   }
 
-  private rebindConversationSession(sessionId: string): Promise<void> {
+  private rebindConversationSession(sessionId: string, signal: AbortSignal): Promise<void> {
     const previousReady = this.ensureHistoryReady();
     const rebind = (async () => {
       await previousReady;
+      signal.throwIfAborted();
       await this.retireQuery();
+      signal.throwIfAborted();
       if (this.closed) return;
       const oldSessionId = this.claudeSessionId;
       this.claudeSessionId = sessionId;

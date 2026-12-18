@@ -362,6 +362,54 @@ describe("Claude rewind against the Claude SDK", () => {
     ).rejects.toMatchObject({ name: "Error", code: "EISDIR" });
   });
 
+  test("a canceled fork never switches sessions even when the SDK returns late", async () => {
+    const stop = new AbortController();
+    const switched: string[] = [];
+    await expect(
+      revertClaudeConversation({
+        sdk: {
+          async forkSession() {
+            stop.abort();
+            return { sessionId: "late" };
+          },
+        },
+        signal: stop.signal,
+        sessionId: "original",
+        transcriptPath: "session.jsonl",
+        messageId: "turn",
+        setSessionId: (id) => {
+          switched.push(id);
+        },
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(switched).toEqual([]);
+  });
+
+  test("canceling queued and stalled forks releases callers and admits the next fork", async () => {
+    const started = Promise.withResolvers<void>();
+    const seen: string[] = [];
+    const sdk = createClaudeRewindSdk(async ({ sessionId }) => {
+      seen.push(sessionId);
+      if (sessionId === "stalled") {
+        started.resolve();
+        return new Promise<never>(() => {});
+      }
+      return { sessionId };
+    });
+    const options = { upToMessageId: "turn", transcriptPath: "session.jsonl" };
+    const stop = new AbortController();
+    const stalled = sdk.forkSession("stalled", { ...options, signal: stop.signal });
+    await started.promise;
+    const queued = new AbortController();
+    const waiting = sdk.forkSession("queued", { ...options, signal: queued.signal });
+    queued.abort();
+    await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+    stop.abort();
+    await expect(stalled).rejects.toMatchObject({ name: "AbortError" });
+    await expect(sdk.forkSession("healthy", options)).resolves.toEqual({ sessionId: "healthy" });
+    expect(seen).toEqual(["stalled", "healthy"]);
+  }, 2000);
+
   test("forks one conversation at a time", async () => {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -398,12 +446,13 @@ describe("Claude rewind against the Claude SDK", () => {
     const turns = 43_000;
     const lastUser = writeLongTranscript(transcriptPath, sessionId, turns);
 
-    const { result: fork, blockingMs } = await measureMainThreadWork(
-      "claude fork main-thread work",
-      () => realClaudeRewindSdk.forkSession(sessionId, { upToMessageId: lastUser, transcriptPath }),
-    );
-
-    expect(blockingMs).toBeLessThan(50);
+    const run = () =>
+      realClaudeRewindSdk.forkSession(sessionId, { upToMessageId: lastUser, transcriptPath });
+    const { result: fork, blockingMs } =
+      typeof Reflect.get(process, "threadCpuUsage") === "function"
+        ? await measureMainThreadWork("claude fork main-thread work", run)
+        : { result: await run(), blockingMs: null };
+    if (blockingMs !== null) expect(blockingMs).toBeLessThan(50);
     const forkLines = readFileSync(path.join(projectDir, `${fork.sessionId}.jsonl`), "utf8")
       .trim()
       .split("\n");
@@ -421,6 +470,19 @@ describe("Claude project folder session store", () => {
   afterEach(() => {
     if (root) rmSync(root, { recursive: true, force: true });
     root = null;
+  });
+
+  test("a later serialization failure leaves no partial transcript", async () => {
+    root = mkdtempSync(path.join(tmpdir(), "claude-rewind-store-"));
+    const store = projectFolderSessionStore(root);
+    const key = { projectKey: "-repo", sessionId: randomUUID() };
+    await expect(
+      store.append(key, [
+        { type: "user", text: "x".repeat(1 << 20) },
+        { type: "assistant", value: 1n },
+      ]),
+    ).rejects.toThrow();
+    expect(readdirSync(root)).toEqual([]);
   });
 
   test("appends entries after existing ones, byte for byte, and loads them back", async () => {

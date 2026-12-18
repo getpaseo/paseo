@@ -308,6 +308,36 @@ describe("ClaudeAgentSession persisted history load", () => {
     }
   }, 60_000);
 
+  test("interrupt prevents a late fork from switching sessions", async () => {
+    const entries = [
+      { type: "user", uuid: "u1", message: { content: "first" } },
+      { type: "assistant", uuid: "a1", message: { content: "first reply" } },
+      { type: "user", uuid: "u2", message: { content: "second" } },
+      { type: "assistant", uuid: "a2", message: { content: "second reply" } },
+    ];
+    mkdirSync(path.dirname(transcriptPath()), { recursive: true });
+    writeFileSync(transcriptPath(), entries.map((entry) => JSON.stringify(entry)).join("\n"));
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<{ sessionId: string }>();
+    const session = await resume(undefined, {
+      async forkSession() {
+        started.resolve();
+        return finish.promise;
+      },
+    });
+    try {
+      await Array.fromAsync(session.streamHistory());
+      const rewind = session.revertConversation!({ messageId: "u2" });
+      await started.promise;
+      await session.interrupt();
+      finish.resolve({ sessionId: "late" });
+      await expect(rewind).rejects.toThrow(/abort/i);
+      expect(session.id).toBe(SESSION_ID);
+    } finally {
+      await session.close();
+    }
+  });
+
   test("rebinds ordered history before returning from rewind and accepts a live turn", async () => {
     const entries = [
       { type: "user", uuid: "u1", message: { content: "first" } },
@@ -378,7 +408,11 @@ describe("ClaudeAgentSession persisted history load", () => {
     }) as ClaudeQueryFactory;
     const session = await resume(queryFactory, {
       async forkSession(sessionId, options) {
-        forks.push({ sessionId, ...options });
+        forks.push({
+          sessionId,
+          transcriptPath: options.transcriptPath,
+          upToMessageId: options.upToMessageId,
+        });
         return { sessionId: forkId };
       },
     });

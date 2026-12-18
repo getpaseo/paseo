@@ -1,5 +1,6 @@
 import { createReadStream } from "node:fs";
-import { appendFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { appendFile, copyFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import type { SessionStore, SessionStoreEntry } from "@anthropic-ai/claude-agent-sdk";
@@ -28,15 +29,27 @@ export function projectFolderSessionStore(projectFolder: string): SessionStore {
       return entries;
     },
     async append({ sessionId }, entries) {
-      let chunk = "";
-      for (const entry of entries) {
-        chunk += `${JSON.stringify(entry)}\n`;
-        if (chunk.length >= APPEND_CHUNK_LENGTH) {
-          await appendFile(transcriptPath(sessionId), chunk, "utf8");
-          chunk = "";
+      const destination = transcriptPath(sessionId);
+      const temporary = destination + "." + randomUUID() + ".tmp";
+      try {
+        try {
+          await copyFile(destination, temporary);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         }
+        let chunk = "";
+        for (const entry of entries) {
+          chunk += `${JSON.stringify(entry)}\n`;
+          if (chunk.length >= APPEND_CHUNK_LENGTH) {
+            await appendFile(temporary, chunk, "utf8");
+            chunk = "";
+          }
+        }
+        await appendFile(temporary, chunk, "utf8");
+        await rename(temporary, destination);
+      } finally {
+        await rm(temporary, { force: true });
       }
-      await appendFile(transcriptPath(sessionId), chunk, "utf8");
     },
   };
 }
