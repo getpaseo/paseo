@@ -71,6 +71,7 @@ function forkInWorker(
         return;
       }
       const error = new Error(reply.message);
+      if (reply.name !== error.name) error.name = reply.name;
       error.stack = reply.stack;
       reject(Object.assign(error, reply.properties));
     });

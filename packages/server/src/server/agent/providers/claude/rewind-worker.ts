@@ -13,6 +13,7 @@ export type ClaudeForkReply =
   | { kind: "forked"; sessionId: string }
   | {
       kind: "failed";
+      name: string;
       message: string;
       stack: string | undefined;
       properties: Record<string, unknown>;
@@ -31,7 +32,12 @@ try {
   port.postMessage({ kind: "forked", sessionId: fork.sessionId } satisfies ClaudeForkReply);
 } catch (cause) {
   const error = cause instanceof Error ? cause : new Error(String(cause));
-  const failure = { kind: "failed", message: error.message, stack: error.stack } as const;
+  const failure = {
+    kind: "failed",
+    name: error.name,
+    message: error.message,
+    stack: error.stack,
+  } as const;
   try {
     port.postMessage({ ...failure, properties: { ...error } } satisfies ClaudeForkReply);
   } catch (cloneError) {

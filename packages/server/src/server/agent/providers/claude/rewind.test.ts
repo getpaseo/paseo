@@ -351,6 +351,20 @@ describe("Claude rewind against the Claude SDK", () => {
     ).rejects.toMatchObject({ name: sdkError?.name, message: sdkError?.message });
   });
 
+  test("preserves RangeError when serializing a deeply nested transcript", async () => {
+    tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-nested-"));
+    const sessionId = randomUUID();
+    const user = randomUUID();
+    const transcriptPath = path.join(tempRoot, sessionId + ".jsonl");
+    const nested = "[".repeat(30000) + "0" + "]".repeat(30000);
+    writeTranscript(transcriptPath, sessionId, [
+      `{"type":"user","uuid":"${user}","parentUuid":null,"sessionId":"${sessionId}","message":{"role":"user","content":"first"},"extra":${nested}}`,
+    ]);
+    await expect(
+      realClaudeRewindSdk.forkSession(sessionId, { upToMessageId: user, transcriptPath }),
+    ).rejects.toMatchObject({ name: "RangeError" });
+  });
+
   test("keeps a filesystem error's code when the fork fails in the worker", async () => {
     tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-eisdir-"));
     const sessionId = randomUUID();
@@ -418,10 +432,8 @@ describe("Claude rewind against the Claude SDK", () => {
     const sdk = createClaudeRewindSdk(async ({ sessionId }) => {
       active++;
       peak = Math.max(peak, active);
-      if (sessionId === "first") {
-        started.resolve();
-        await release.promise;
-      }
+      started.resolve();
+      await release.promise;
       active--;
       return { sessionId };
     });
