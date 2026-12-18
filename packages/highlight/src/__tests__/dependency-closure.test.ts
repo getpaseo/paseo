@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { builtinModules } from "node:module";
+import { builtinModules, createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +19,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const repoRoot = path.resolve(packageRoot, "../..");
+const require = createRequire(import.meta.url);
 
 const builtins = new Set(builtinModules);
 
@@ -185,9 +186,11 @@ describe("packaged dependency closure", () => {
 
 describe("@getpaseo/highlight/themes boundary", () => {
   beforeAll(() => {
-    if (!fs.existsSync(path.join(packageRoot, "dist/themes.js"))) {
-      execFileSync("npm", ["run", "build"], { cwd: packageRoot, stdio: "inherit" });
-    }
+    const tscBin = require.resolve("typescript/bin/tsc", { paths: [packageRoot, repoRoot] });
+    execFileSync(process.execPath, [tscBin, "-p", "tsconfig.json", "--incremental", "false"], {
+      cwd: packageRoot,
+      stdio: "inherit",
+    });
   });
 
   it("declares the ./themes subpath export without any external or parser imports", async () => {

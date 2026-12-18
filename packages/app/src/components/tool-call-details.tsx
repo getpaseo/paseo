@@ -23,6 +23,7 @@ import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import {
   highlightToKeyedLines,
+  MAX_HIGHLIGHT_CHARS,
   plainToKeyedLines,
   useHighlightEngineReady,
 } from "@/utils/highlight-cache";
@@ -241,7 +242,9 @@ function ScrollableTextSection({
   filePath,
   startLine,
 }: ScrollableContentProps) {
-  const highlightReady = useHighlightEngineReady(Boolean(filePath));
+  const highlightReady = useHighlightEngineReady(
+    Boolean(filePath) && content.length <= MAX_HIGHLIGHT_CHARS,
+  );
   const keyedLines = useMemo(() => {
     if (highlightReady) {
       const highlighted = highlightToKeyedLines(content, filePath ?? null);

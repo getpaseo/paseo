@@ -2819,6 +2819,7 @@ export const en = {
   settings: {
     title: "Settings",
     loading: "Loading settings...",
+    loadFailed: "Unable to load settings",
     groups: {
       app: "This device",
       host: "Host",

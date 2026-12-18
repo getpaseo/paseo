@@ -16,6 +16,7 @@ import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import {
   highlightToKeyedLines,
+  MAX_HIGHLIGHT_CHARS,
   useHighlightEngineReady,
   type KeyedLine,
 } from "@/utils/highlight-cache";
@@ -93,7 +94,9 @@ export const HighlightedCodeBlock = React.memo(function HighlightedCodeBlock({
   );
 
   const extension = fenceLanguageToExtension(language);
-  const highlightReady = useHighlightEngineReady(extension !== null);
+  const highlightReady = useHighlightEngineReady(
+    extension !== null && renderedCode.length <= MAX_HIGHLIGHT_CHARS,
+  );
   const keyedLines = useMemo<KeyedLine[] | null>(
     () => (highlightReady ? highlightToKeyedLines(renderedCode, extension) : null),
     [renderedCode, extension, highlightReady],

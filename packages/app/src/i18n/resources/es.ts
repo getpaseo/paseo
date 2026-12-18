@@ -2848,6 +2848,7 @@ export const es: TranslationResources = {
   settings: {
     title: "Ajustes",
     loading: "Cargando configuración...",
+    loadFailed: "No se pueden cargar los ajustes",
     groups: {
       app: "Este dispositivo",
       host: "Host",

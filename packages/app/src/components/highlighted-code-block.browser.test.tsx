@@ -14,6 +14,9 @@ beforeEach(() => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   host = document.createElement("div");
+  // Prevent a lingering cursor from preceding browser tests in the same tab from triggering
+  // pointer-enter/leave hover state updates on HighlightedCodeBlock.
+  host.style.pointerEvents = "none";
   document.body.appendChild(host);
   root = createRoot(host);
 });
@@ -121,12 +124,12 @@ describe("HighlightedCodeBlock lazy engine", () => {
       secondBlock: 0,
     });
 
-    // Wait for HighlightedCodeBlock's own lazy load to resolve without invoking ensureHighlightEngineLoaded.
-    await act(async () => {
-      await vi.waitFor(() => {
-        expect(firstCodeEl()?.childElementCount ?? 0).toBeGreaterThan(1);
-      });
+    // Wait outside `act` so React can commit the async engine resolution immediately, then flush
+    // pending test updates before asserting post-load render counts.
+    await vi.waitFor(() => {
+      expect(firstCodeEl()?.childElementCount ?? 0).toBeGreaterThan(1);
     });
+    await act(async () => {});
     expect(firstCodeEl()?.textContent).toBe("const first = 1;");
 
     // Only the waiting highlighted block re-rendered; timeline, message, prose, and plain fence stayed at 1.

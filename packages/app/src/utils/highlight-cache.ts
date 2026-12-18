@@ -113,8 +113,9 @@ export function createHighlightEngineLoader(
         }
         return loaded;
       },
-      () => {
+      (error) => {
         pendingLoad = null;
+        console.error("[highlight] Failed to load syntax highlighting engine", error);
         return null;
       },
     );
@@ -158,24 +159,6 @@ export function createHighlightEngineLoader(
 const noopSubscribe = () => () => {};
 const returnFalse = () => false;
 
-export function createUseHighlightEngineReady(
-  loader: Pick<HighlightEngineLoader, "subscribe" | "isReady" | "ensureLoaded">,
-): (enabled?: boolean) => boolean {
-  return function useHighlightEngineReady(enabled = true): boolean {
-    const subscribe = enabled && !loader.isReady() ? loader.subscribe : noopSubscribe;
-    const getSnapshot = enabled ? loader.isReady : returnFalse;
-    const ready = useSyncExternalStore(subscribe, getSnapshot, returnFalse);
-
-    useEffect(() => {
-      if (enabled && !loader.isReady()) {
-        void loader.ensureLoaded();
-      }
-    }, [enabled]);
-
-    return ready;
-  };
-}
-
 const defaultHighlightLoader = createHighlightEngineLoader(async () => {
   const mod = await import("@getpaseo/highlight");
   return {
@@ -187,11 +170,24 @@ const defaultHighlightLoader = createHighlightEngineLoader(async () => {
   };
 });
 
+export function useHighlightEngineReady(enabled = true): boolean {
+  const subscribe =
+    enabled && !defaultHighlightLoader.isReady() ? defaultHighlightLoader.subscribe : noopSubscribe;
+  const getSnapshot = enabled ? defaultHighlightLoader.isReady : returnFalse;
+  const ready = useSyncExternalStore(subscribe, getSnapshot, returnFalse);
+
+  useEffect(() => {
+    if (enabled && !defaultHighlightLoader.isReady()) {
+      void defaultHighlightLoader.ensureLoaded();
+    }
+  }, [enabled]);
+
+  return ready;
+}
+
 export const isHighlightEngineReady = defaultHighlightLoader.isReady;
 export const getHighlightEngine = defaultHighlightLoader.getEngine;
 export const isHighlightLanguageSupported = defaultHighlightLoader.isLanguageSupported;
 export const ensureHighlightEngineLoaded = defaultHighlightLoader.ensureLoaded;
-export const subscribeHighlightEngine = defaultHighlightLoader.subscribe;
 export const tokenizeToLines = defaultHighlightLoader.tokenizeToLines;
 export const highlightToKeyedLines = defaultHighlightLoader.highlightToKeyedLines;
-export const useHighlightEngineReady = createUseHighlightEngineReady(defaultHighlightLoader);

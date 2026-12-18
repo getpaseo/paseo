@@ -2816,6 +2816,7 @@ export const ja: TranslationResources = {
   settings: {
     title: "設定",
     loading: "設定を読み込み中...",
+    loadFailed: "設定を読み込めませんでした",
     groups: {
       app: "このデバイス",
       host: "ホスト",

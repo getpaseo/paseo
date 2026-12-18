@@ -2847,6 +2847,7 @@ export const ar: TranslationResources = {
   settings: {
     title: "إعدادات",
     loading: "جارٍ تحميل الإعدادات...",
+    loadFailed: "تعذّر تحميل الإعدادات",
     groups: {
       app: "هذا الجهاز",
       host: "Host",
