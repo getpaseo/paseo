@@ -15,7 +15,8 @@ import type { TerminalWorkerRecord } from "../terminal/terminal-worker-record.js
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_INTERVAL_MS = 50;
-const DEFAULT_ENDPOINT_PROBE_TIMEOUT_MS = 1_000;
+// Windows loopback `connect()` can take 1–2s to emit ECONNREFUSED via SYN retries.
+const DEFAULT_ENDPOINT_PROBE_TIMEOUT_MS = 2_500;
 const NO_LISTENER_ERRORS = new Set(["ECONNREFUSED", "ENOENT"]);
 
 export type TerminalWorkerIdentityTarget = Pick<
@@ -121,10 +122,15 @@ function createProbe(
   switch (target.kind) {
     case "terminal-worker": {
       const inspector = target.inspector ?? createTerminalWorkerProcessInspector();
-      return async () => {
-        const ownership = await identifyTerminalWorker(target.record, { inspector });
-        return outcomeFromWorkerOwnership(ownership, target.record);
-      };
+      return (remainingMs) =>
+        runWithRemainingBudget(
+          async () => {
+            const ownership = await identifyTerminalWorker(target.record, { inspector });
+            return outcomeFromWorkerOwnership(ownership, target.record);
+          },
+          remainingMs,
+          `ownership=unknown (worker probe timed out, pid=${target.record.pid})`,
+        );
     }
     case "socket":
       return (remainingMs) => probeEndpoint({ path: target.socketPath }, remainingMs);
@@ -134,15 +140,39 @@ function createProbe(
     }
     case "process-identity": {
       const inspector = target.inspector ?? createTerminalWorkerProcessInspector();
-      return async () => {
-        const inspection = await inspector.inspect(target.pid);
-        const ownership = classifyTerminalProgramProcess(
-          { startedAt: target.startedAt },
-          inspection,
+      return (remainingMs) =>
+        runWithRemainingBudget(
+          async () => {
+            const inspection = await inspector.inspect(target.pid);
+            const ownership = classifyTerminalProgramProcess(
+              { startedAt: target.startedAt },
+              inspection,
+            );
+            return outcomeFromProcessOwnership(ownership, target.pid, target.startedAt);
+          },
+          remainingMs,
+          `ownership=unknown (process inspection timed out, pid=${target.pid})`,
         );
-        return outcomeFromProcessOwnership(ownership, target.pid, target.startedAt);
-      };
     }
+  }
+}
+
+async function runWithRemainingBudget(
+  work: () => Promise<ProbeOutcome>,
+  remainingMs: number,
+  timeoutDetail: string,
+): Promise<ProbeOutcome> {
+  const budgetMs = Math.max(50, remainingMs);
+  const timeout = new AbortController();
+  try {
+    return await Promise.race([
+      work(),
+      delay(budgetMs, { exited: false, detail: timeoutDetail } satisfies ProbeOutcome, {
+        signal: timeout.signal,
+      }),
+    ]);
+  } finally {
+    timeout.abort();
   }
 }
 

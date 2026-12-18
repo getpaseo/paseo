@@ -23,10 +23,13 @@ export function nextTestDatabasePath(): string {
  */
 export async function cleanupTestDatabaseDirectory(): Promise<void> {
   const current = directory;
-  directory = undefined;
-  count = 0;
-  if (current !== undefined) {
-    await removeTempDir(current);
+  if (current === undefined) {
+    return;
+  }
+  await removeTempDir(current);
+  if (directory === current) {
+    directory = undefined;
+    count = 0;
   }
 }
 

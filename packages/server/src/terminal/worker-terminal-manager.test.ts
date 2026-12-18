@@ -92,16 +92,24 @@ function nodeTerminalCommand(script: string): { command: string; args: string[] 
 
 const terminalStopFile = ".test-terminal-stop";
 const terminalStopDirectories = new Set<string>();
+const terminalStopPortFiles = new Set<string>();
+let terminalStopSequence = 0;
 
 function terminalCommandWithStopFile(cwd: string, script = "") {
   terminalStopDirectories.add(cwd);
-  return nodeTerminalCommand(`
-    ${script}
-    const { existsSync } = require('node:fs');
-    setInterval(() => {
-      if (existsSync('${terminalStopFile}')) process.exit(0);
-    }, 50);
-  `);
+  terminalStopSequence += 1;
+  const portFile = join(cwd, `.test-terminal-port-${terminalStopSequence}`);
+  terminalStopPortFiles.add(portFile);
+  return nodeTerminalCommand(
+    buildTcpTestProgramScript(portFile, {
+      body: `
+        ${script}
+        setInterval(() => {
+          if (fs.existsSync(${JSON.stringify(terminalStopFile)})) process.exit(0);
+        }, 50);
+      `,
+    }),
+  );
 }
 
 async function waitForCondition(
@@ -274,6 +282,11 @@ afterEach(async () => {
     writeFileSync(join(cwd, terminalStopFile), "");
   }
   terminalStopDirectories.clear();
+  const stopPortFiles = [...terminalStopPortFiles];
+  terminalStopPortFiles.clear();
+  await Promise.all(
+    stopPortFiles.map((portFile) => stopTcpTestProgramByPortFile(portFile).catch(() => {})),
+  );
   const crashed = crashedWorkerTargets.splice(0);
   await Promise.all(
     crashed.map((target) => waitForProcessExit(target, { timeoutMs: 10_000 }).catch(() => {})),

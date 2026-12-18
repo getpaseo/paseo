@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createConnection, createServer } from "node:net";
+import { createServer } from "node:net";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -23,6 +23,11 @@ import {
   type TerminalWorkerRecord,
 } from "../../terminal/terminal-worker-record.js";
 import { waitForProcessExit } from "../../test-utils/process-probe.js";
+import {
+  buildAtomicPublishSnippet,
+  buildTcpTestProgramScript,
+  probeTcpPort,
+} from "../../test-utils/tcp-test-program.js";
 import { createTempDirSync, removeTempDir } from "../../test-utils/temp-dir.js";
 
 // Real supervisors started through scripts/supervisor-entrypoint.ts, driven by DaemonClient the
@@ -48,19 +53,6 @@ const extraChildren: ChildProcess[] = [];
 const extraProcesses: Array<{ pid: number; startedAt: string }> = [];
 const extraWorkerHomes: string[] = [];
 const extraDirs: string[] = [];
-
-async function isTcpAccepting(port: number): Promise<boolean> {
-  return await new Promise((resolve) => {
-    const socket = createConnection({ host: "127.0.0.1", port });
-    const finish = (accepting: boolean) => {
-      socket.destroy();
-      resolve(accepting);
-    };
-    socket.setTimeout(2_000, () => finish(false));
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
-  });
-}
 
 async function waitFor<T>(
   probe: () => Promise<T | null | undefined | false> | T | null | undefined | false,
@@ -207,7 +199,6 @@ async function createMarkedTerminal(
   marker: string,
 ): Promise<MarkedTerminal> {
   const infoFile = path.join(harness.workDir, `${marker}.json`);
-  const pendingFile = `${infoFile}.tmp`;
   const created = await client.createTerminal(harness.workDir, marker, undefined, {
     workspaceId,
     command: process.execPath,
@@ -219,8 +210,10 @@ async function createMarkedTerminal(
          socket.on("error", () => {});
        });
        server.listen(0, "127.0.0.1", () => {
-         fs.writeFileSync(${JSON.stringify(pendingFile)}, JSON.stringify({ pid: process.pid, port: server.address().port }));
-         fs.renameSync(${JSON.stringify(pendingFile)}, ${JSON.stringify(infoFile)});
+         ${buildAtomicPublishSnippet(
+           JSON.stringify(infoFile),
+           "JSON.stringify({ pid: process.pid, port: server.address().port })",
+         )};
          console.log(${JSON.stringify(marker)});
        });
        process.stdin.on("data", (data) => console.log("ECHO:" + data.toString().trim()));`,
@@ -318,7 +311,7 @@ async function expectKept(
 ) {
   const listed = await client.listTerminals(undefined, undefined, {});
   expect(listed.terminals.map((entry) => entry.id)).toContain(terminal.id);
-  expect(await isTcpAccepting(terminal.port)).toBe(true);
+  expect(await probeTcpPort(terminal.port)).toBe("alive");
   expect(await screen(client, terminal.id)).toContain(marker);
   client.sendTerminalInput(terminal.id, { type: "input", data: `after-${trigger}\r` });
   await waitForScreen(client, terminal.id, `ECHO:after-${trigger}`);
@@ -341,24 +334,10 @@ async function spawnUnrelated(
   name: string,
 ): Promise<{ child: ChildProcess; port: number }> {
   const portFile = path.join(workDir, `${name}.port`);
-  const pendingFile = `${portFile}.tmp`;
-  const child = spawn(
-    process.execPath,
-    [
-      "-e",
-      `const fs = require("node:fs");
-       const net = require("node:net");
-       const server = net.createServer((socket) => { socket.on("error", () => {}); });
-       server.listen(0, "127.0.0.1", () => {
-         fs.writeFileSync(${JSON.stringify(pendingFile)}, String(server.address().port));
-         fs.renameSync(${JSON.stringify(pendingFile)}, ${JSON.stringify(portFile)});
-       });`,
-    ],
-    {
-      detached: true,
-      stdio: "ignore",
-    },
-  );
+  const child = spawn(process.execPath, ["-e", buildTcpTestProgramScript(portFile)], {
+    detached: true,
+    stdio: "ignore",
+  });
   child.unref();
   extraChildren.push(child);
   const port = await waitFor(
@@ -551,7 +530,7 @@ if (has("-g", "ls", "@getpaseo/cli", "--json", "--depth=0", "--long")) {
         15_000,
       );
       process.kill(daemonPid, "SIGSTOP");
-      expect(await isTcpAccepting(terminal.port)).toBe(true);
+      expect(await probeTcpPort(terminal.port)).toBe("alive");
       process.kill(supervisorPid, "SIGCONT");
       await client.close();
 
@@ -719,9 +698,9 @@ describe("terminals when the daemon stops", { timeout: 240_000 }, () => {
 
     await stopDaemon(harness);
     expect(reused.child.exitCode).toBeNull();
-    expect(await isTcpAccepting(reused.port)).toBe(true);
+    expect(await probeTcpPort(reused.port)).toBe("alive");
     expect(earlierBoot.child.exitCode).toBeNull();
-    expect(await isTcpAccepting(earlierBoot.port)).toBe(true);
+    expect(await probeTcpPort(earlierBoot.port)).toBe("alive");
     expect(await liveRecords(harness.home)).toEqual([]);
 
     // A second round through --force, with the stale record put back.
@@ -738,7 +717,7 @@ describe("terminals when the daemon stops", { timeout: 240_000 }, () => {
     });
     await stopDaemonInstance(harness.home, { force: true });
     expect(reused.child.exitCode).toBeNull();
-    expect(await isTcpAccepting(reused.port)).toBe(true);
+    expect(await probeTcpPort(reused.port)).toBe("alive");
     expect(await liveRecords(harness.home)).toEqual([]);
   });
 });

@@ -6,6 +6,31 @@ import { probeTcpEndpoint, waitForProcessExit } from "./process-probe.js";
 export type TcpPortState = "alive" | "stopped" | "unknown";
 
 /**
+ * Generates an inline Node snippet that writes `contentExpr` atomically to `targetFileExpr`
+ * with retries for transient Windows `EPERM`/`EACCES`/`EBUSY` rename locks.
+ */
+export function buildAtomicPublishSnippet(targetFileExpr: string, contentExpr: string): string {
+  return `(() => {
+  const __target = ${targetFileExpr};
+  const __pending = __target + ".tmp";
+  fs.writeFileSync(__pending, ${contentExpr});
+  for (let __attempt = 0; ; __attempt += 1) {
+    try {
+      fs.renameSync(__pending, __target);
+      break;
+    } catch (err) {
+      const code = err && typeof err === "object" ? err.code : undefined;
+      if ((code === "EPERM" || code === "EACCES" || code === "EBUSY") && __attempt < 15) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+        continue;
+      }
+      throw err;
+    }
+  }
+})()`;
+}
+
+/**
  * Builds an inline Node script that binds an ephemeral loopback TCP server,
  * publishes its port via atomic temp-file rename, and exits cleanly on `STOP`.
  */
@@ -13,7 +38,6 @@ export function buildTcpTestProgramScript(
   portFile: string,
   options: { ignoreSighup?: boolean; body?: string } = {},
 ): string {
-  const pendingFile = `${portFile}.tmp`;
   const sighupGuard = options.ignoreSighup ? 'process.on("SIGHUP", () => {});\n' : "";
   const extraBody = options.body ?? "";
   return `${sighupGuard}const net = require("node:net");
@@ -25,8 +49,7 @@ const server = net.createServer((socket) => {
   });
 });
 server.listen(0, "127.0.0.1", () => {
-  fs.writeFileSync(${JSON.stringify(pendingFile)}, String(server.address().port));
-  fs.renameSync(${JSON.stringify(pendingFile)}, ${JSON.stringify(portFile)});
+  ${buildAtomicPublishSnippet(JSON.stringify(portFile), "String(server.address().port)")};
 });
 ${extraBody}`;
 }
@@ -35,7 +58,7 @@ ${extraBody}`;
  * Probes `127.0.0.1:port` and distinguishes an actively listening program (`"alive"`)
  * from an explicit connection refusal (`"stopped"`) and inconclusive timeouts/errors (`"unknown"`).
  */
-export async function probeTcpPort(port: number, timeoutMs = 2_000): Promise<TcpPortState> {
+export async function probeTcpPort(port: number, timeoutMs = 2_500): Promise<TcpPortState> {
   const result = await probeTcpEndpoint(port, { timeoutMs });
   switch (result.status) {
     case "accepting":

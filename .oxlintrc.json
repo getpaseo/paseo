@@ -953,7 +953,6 @@
               "utils/project-custom-icon.test.ts": ["mkdtemp", "rm"],
               "utils/project-icon.test.ts": ["mkdtempSync", "rmSync"],
               "utils/run-git-command-trace.integration.test.ts": ["mkdtemp", "rm"],
-              "utils/run-git-command.isolation.test.ts": ["mkdtempSync", "rmSync"],
               "utils/run-git-command.posix.test.ts": ["mkdtempSync", "rmSync"],
               "utils/run-git-command.windows-shell.test.ts": ["mkdtempSync", "rmSync"],
               "utils/spawn.launch-regression.test.ts": ["mkdtempSync", "rmSync"],

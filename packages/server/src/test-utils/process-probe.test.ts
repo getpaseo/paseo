@@ -346,5 +346,24 @@ describe("process-probe", () => {
         waitForProcessExit({ kind: "process-identity", pid: process.pid, startedAt: "   " }),
       ).rejects.toThrow(/non-empty startedAt/);
     });
+
+    test("bounds slow process inspection to the caller's remaining timeout", async () => {
+      const neverResolvingInspector = {
+        inspect: () => new Promise<never>(() => {}),
+      };
+      const start = Date.now();
+      await expect(
+        waitForProcessExit(
+          {
+            kind: "process-identity",
+            pid: 999_999,
+            startedAt: "Thu Jan  1 00:00:00 1970",
+            inspector: neverResolvingInspector,
+          },
+          { timeoutMs: 80, intervalMs: 20 },
+        ),
+      ).rejects.toThrow(/process inspection timed out/);
+      expect(Date.now() - start).toBeLessThan(1_000);
+    });
   });
 });

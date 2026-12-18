@@ -1,26 +1,14 @@
 import { execFileSync } from "node:child_process";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
 
 import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { runGitCommand } from "./run-git-command.js";
 
-const tempDirs: string[] = [];
-
 function makeTempRepo(): string {
-  const repo = mkdtempSync(path.join(tmpdir(), "paseo-git-fsmonitor-"));
-  tempDirs.push(repo);
-  return repo;
+  return createTempDirSync("paseo-git-fsmonitor-");
 }
 
 async function configureFsmonitor(repo: string): Promise<string> {
@@ -31,12 +19,6 @@ async function configureFsmonitor(repo: string): Promise<string> {
   await runGitCommand(["config", "core.fsmonitor", hookPath], { cwd: repo });
   return markerPath;
 }
-
-afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
-});
 
 describe("runGitCommand fsmonitor isolation", () => {
   it("does not execute a repository-configured fsmonitor command", async () => {
@@ -65,9 +47,7 @@ function git(args: string[], cwd?: string): string {
 }
 
 function makeTempDir(): string {
-  const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), "paseo-git-discovery-")));
-  tempDirs.push(dir);
-  return dir;
+  return createTempDirSync("paseo-git-discovery-");
 }
 
 // Files shaped like a bare repository (`HEAD`, `config`, `objects/`, `refs/`) that
