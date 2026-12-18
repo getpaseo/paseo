@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -33,6 +34,7 @@ import { listImportableProviderSessions } from "../../import-sessions.js";
 import { createImportDescriptorScheduler } from "./import-descriptor-scheduler.js";
 import { claudeProjectDirSync } from "./project-dir.js";
 import { streamSession } from "../test-utils/session-stream-adapter.js";
+import { AgentTurnStartCanceledError } from "../../agent-sdk-types.js";
 import type {
   ImportableProviderSession,
   AgentPromptInput,
@@ -2017,6 +2019,182 @@ describe("ClaudeAgentSession features", () => {
     }
   });
 
+  test.each(["interrupted tool result", "missing tool result"] as const)(
+    "restores an annotated plan approval from its persisted handle with %s",
+    async (transcriptEnding) => {
+      const configDir = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-plan-replay-"));
+      const cwd = process.cwd();
+      const sessionId = "a4924618-4355-457e-b4a7-8f90927d3139";
+      const approvedCall = "toolu_approved";
+      const rejectedCall = "toolu_rejected";
+      const { queryFactory, queryMock } = createQueryMock();
+      Object.assign(queryMock, { setPermissionMode: async () => undefined });
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+        runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
+      });
+      const claudePromptSnapshot = {
+        sessionId,
+        appendHash: createHash("sha256").update("").digest("hex"),
+      };
+      const initial = {
+        provider: "claude",
+        sessionId,
+        metadata: { cwd, modeId: "plan", claudePromptSnapshot },
+      };
+      const interrupted = {
+        type: "tool_result",
+        tool_use_id: approvedCall,
+        is_error: true,
+        content: "The user approved implementation with notes in a separate turn.",
+      };
+      const declined = {
+        type: "tool_result",
+        tool_use_id: rejectedCall,
+        is_error: true,
+        content: "Permission denied.",
+      };
+      try {
+        const session = await client.resumeSession(initial);
+        let handle;
+        try {
+          await session.startTurn("Produce a plan");
+          const internal = session as unknown as {
+            handlePermissionRequest(
+              name: string,
+              input: Record<string, unknown>,
+              options: Record<string, unknown>,
+            ): Promise<PermissionResult>;
+          };
+          const decision = internal.handlePermissionRequest(
+            "ExitPlanMode",
+            { plan: "Use the approved plan" },
+            { toolUseID: approvedCall },
+          );
+          const [proposal] = session.getPendingPermissions();
+          expect(session.getDeferredPlanApprovalId?.()).toBeUndefined();
+          const events: AgentStreamEvent[] = [];
+          session.subscribe((event) => events.push(event));
+          const defer = () =>
+            session.respondToPermission(
+              proposal!.id,
+              { behavior: "deny", interrupt: true, message: interrupted.content },
+              { deferPlanApproval: true },
+            );
+          await defer();
+          await expect(decision).resolves.toMatchObject({ behavior: "deny", interrupt: true });
+          // Retry after the native callback was released, while the planning turn is still open.
+          await defer();
+          expect(session.getPendingPermissions()).toEqual([proposal]);
+          expect(events.filter(isPermissionResolvedEvent)).toEqual([]);
+          await session.interrupt();
+          expect(session.getDeferredPlanApprovalId?.()).toBe(proposal!.id);
+          await session.setMode("acceptEdits");
+          const launch = session as unknown as { ensureQuery(): Promise<unknown> };
+          vi.spyOn(launch, "ensureQuery").mockRejectedValueOnce(
+            new Error("Claude input startup failed"),
+          );
+          const options = {
+            planReview: {
+              mode: "implement" as const,
+              permissionRequestId: proposal!.id,
+              signal: new AbortController().signal,
+            },
+          };
+          await expect(session.startTurn("Implement with notes", options)).rejects.toThrow(
+            "Claude input startup failed",
+          );
+          expect(session.getPendingPermissions()).toEqual([proposal]);
+          expect(session.describePersistence()?.metadata?.annotatedPlanApprovals).toBeUndefined();
+
+          await session.startTurn("Implement with notes", options);
+          expect(session.getDeferredPlanApprovalId?.()).toBeUndefined();
+          expect(session.getPendingPermissions()).toEqual([]);
+          handle = session.describePersistence();
+          expect(handle?.metadata).toMatchObject({
+            annotatedPlanApprovals: [approvedCall],
+            claudePromptSnapshot,
+          });
+        } finally {
+          await session.close();
+        }
+
+        const projectDir = claudeProjectDirSync(cwd, { configDir });
+        await fs.mkdir(projectDir, { recursive: true });
+        const records = [
+          {
+            type: "assistant",
+            uuid: "assistant-plan",
+            cwd,
+            sessionId,
+            timestamp: "2026-11-29T00:00:00.000Z",
+            message: {
+              id: "message-plan",
+              role: "assistant",
+              content: [
+                {
+                  type: "tool_use",
+                  id: approvedCall,
+                  name: "ExitPlanMode",
+                  input: { plan: "Use the approved plan" },
+                },
+                {
+                  type: "tool_use",
+                  id: rejectedCall,
+                  name: "ExitPlanMode",
+                  input: { plan: "Declined alternative" },
+                },
+              ],
+            },
+          },
+          {
+            type: "user",
+            uuid: "tool-results",
+            cwd,
+            sessionId,
+            timestamp: "2026-11-29T00:00:01.000Z",
+            message: {
+              role: "user",
+              content:
+                transcriptEnding === "interrupted tool result"
+                  ? [interrupted, declined]
+                  : [declined],
+            },
+          },
+        ];
+        await fs.writeFile(
+          path.join(projectDir, sessionId + ".jsonl"),
+          records.map((entry) => JSON.stringify(entry)).join("\n") + "\n",
+        );
+        const restored = await client.resumeSession(JSON.parse(JSON.stringify(handle)));
+        try {
+          const outcomes = new Map<string, AgentTimelineItem>();
+          for await (const event of restored.streamHistory()) {
+            if (event.type === "timeline" && event.item.type === "tool_call") {
+              outcomes.set(event.item.callId, event.item);
+            }
+          }
+          expect(outcomes.get(approvedCall)).toMatchObject({
+            status: "completed",
+            detail: { type: "plan", text: "Use the approved plan" },
+            metadata: { approved: true, actionId: "implement_with_notes" },
+          });
+          expect(outcomes.get(rejectedCall)).toMatchObject({
+            status: "completed",
+            detail: { type: "plan", text: "Declined alternative" },
+            metadata: { approved: false },
+          });
+        } finally {
+          await restored.close();
+        }
+      } finally {
+        await fs.rm(configDir, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("disables Claude hooks for internal agents only", async () => {
     const { queryFactory } = createQueryMock();
     const client = new ClaudeAgentClient({
@@ -2245,6 +2423,262 @@ describe("ClaudeAgentSession features", () => {
       await session.close();
     }
   });
+
+  test("Stop cancels plain plan approval before a late native mode response", async () => {
+    const { queryFactory, queryMock } = createQueryMock();
+    const replacementQuery = createQueryMock().queryMock;
+    queryFactory
+      .mockImplementationOnce(() => queryMock)
+      .mockImplementationOnce(() => replacementQuery);
+    const controlEntered = Promise.withResolvers<void>();
+    const controlResponse = Promise.withResolvers<void>();
+    const setPermissionMode = vi.fn(() => {
+      controlEntered.resolve();
+      return controlResponse.promise;
+    });
+    Object.assign(queryMock, { setPermissionMode });
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const manager = new AgentManager({ logger, clients: { claude: client } });
+    const agent = await manager.createAgent(
+      { provider: "claude", cwd: process.cwd(), modeId: "plan" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const events: AgentStreamEvent[] = [];
+    const unsubscribe = manager.subscribe(
+      (event) => {
+        if (event.type === "agent_stream") events.push(event.event);
+      },
+      { agentId: agent.id, replayState: false },
+    );
+    const planning = manager.streamAgent(agent.id, "Prepare a plan");
+    try {
+      await expect(planning.next()).resolves.toMatchObject({ value: { type: "turn_started" } });
+      const canUseTool = queryFactory.mock.calls[0]?.[0].options.canUseTool;
+      if (!canUseTool) throw new Error("Expected canUseTool callback");
+      const sdkDecision = canUseTool(
+        "ExitPlanMode",
+        { plan: "First plan" },
+        { signal: new AbortController().signal, toolUseID: "plain-plan" },
+      );
+      const nativeCanceled = expect(sdkDecision).rejects.toThrow("Permission request canceled");
+      await vi.waitFor(() => expect(manager.getPendingPermissions(agent.id)).toHaveLength(1));
+      const [request] = manager.getPendingPermissions(agent.id);
+      const approval = expect(
+        manager.respondToPermission(agent.id, request!.id, {
+          behavior: "allow",
+          selectedActionId: "implement",
+        }),
+      ).rejects.toThrow("The plan approval was canceled.");
+      await controlEntered.promise;
+      expect(setPermissionMode).toHaveBeenCalledExactlyOnceWith("acceptEdits");
+      await expect(
+        manager.respondToPermission(agent.id, request!.id, { behavior: "deny" }),
+      ).rejects.toThrow("already being submitted");
+      const drainPlanning = async () => {
+        for await (const _ of planning) {
+          // The manager broadcasts the full stream to subscribers.
+        }
+      };
+      await expect(
+        Promise.all([manager.cancelAgentRun(agent.id), drainPlanning()]),
+      ).resolves.toEqual([{ status: "settled" }, undefined]);
+      expect(events).toContainEqual(expect.objectContaining({ type: "turn_canceled" }));
+      await nativeCanceled;
+      await approval;
+      expect(manager.getPendingPermissions(agent.id)).toEqual([]);
+      expect(events.filter(isPermissionResolvedEvent)).toEqual([
+        expect.objectContaining({
+          requestId: request!.id,
+          resolution: { behavior: "deny", message: "Permission request canceled" },
+        }),
+      ]);
+
+      const replacement = manager.streamAgent(agent.id, "Prepare another plan");
+      try {
+        await expect(replacement.next()).resolves.toMatchObject({
+          value: { type: "turn_started" },
+        });
+        expect(queryFactory).toHaveBeenCalledTimes(2);
+        expect(queryFactory.mock.calls[1]?.[0].options.permissionMode).toBe("plan");
+        expect(queryMock.close).toHaveBeenCalledOnce();
+      } finally {
+        await replacement.return(undefined);
+      }
+
+      controlResponse.resolve();
+      await controlResponse.promise;
+      expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
+      await expect(agent.session.getCurrentMode()).resolves.toBe("plan");
+      expect(events).not.toContainEqual(
+        expect.objectContaining({
+          type: "timeline",
+          item: expect.objectContaining({ metadata: expect.objectContaining({ approved: true }) }),
+        }),
+      );
+    } finally {
+      controlResponse.resolve();
+      unsubscribe();
+      await planning.return(undefined);
+      await manager.closeAgent(agent.id);
+    }
+  });
+
+  test("a rejected native mode change leaves plain plan approval retryable", async () => {
+    const { queryFactory, queryMock } = createQueryMock();
+    const setPermissionMode = vi
+      .fn(async () => undefined)
+      .mockRejectedValueOnce(new Error("Mode control failed"));
+    Object.assign(queryMock, { setPermissionMode });
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      modeId: "plan",
+    });
+    try {
+      await session.startTurn("Prepare a plan");
+      const sdkDecision = queryFactory.mock.calls[0]![0].options.canUseTool!(
+        "ExitPlanMode",
+        { plan: "First plan" },
+        { signal: new AbortController().signal, toolUseID: "plain-plan" },
+      );
+      const approved = expect(sdkDecision).resolves.toMatchObject({ behavior: "allow" });
+      const [proposal] = session.getPendingPermissions();
+      const approve = () =>
+        session.respondToPermission(proposal!.id, {
+          behavior: "allow",
+          selectedActionId: "implement",
+        });
+      await expect(approve()).rejects.toThrow("Mode control failed");
+      expect(session.getPendingPermissions()).toEqual([proposal]);
+      await expect(session.getCurrentMode()).resolves.toBe("plan");
+      await approve();
+      await approved;
+      expect(setPermissionMode.mock.calls).toEqual([["acceptEdits"], ["acceptEdits"]]);
+      expect(session.getPendingPermissions()).toEqual([]);
+      await expect(session.getCurrentMode()).resolves.toBe("acceptEdits");
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("a plan review steer preserves the proposal on failure and leaves tool permissions actionable", async () => {
+    const { queryFactory } = createQueryMock();
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      modeId: "plan",
+    });
+    const internal = session as unknown as {
+      input: { push(message: SDKUserMessage): void };
+      handlePermissionRequest(
+        name: string,
+        input: Record<string, unknown>,
+        options: Record<string, unknown>,
+      ): Promise<PermissionResult>;
+    };
+
+    try {
+      const { turnId } = await session.startTurn("prepare a plan");
+      const proposal = internal.handlePermissionRequest(
+        "ExitPlanMode",
+        { plan: "First plan" },
+        { toolUseID: "plan-tool" },
+      );
+      const existing = internal.handlePermissionRequest("Write", {}, { toolUseID: "existing" });
+      const pending = session.getPendingPermissions();
+      const planId = pending.find((permission) => permission.kind === "plan")!.id;
+      const steerOptions = { expectedTurnId: turnId, planPermissionRequestId: planId };
+      vi.spyOn(internal.input, "push").mockImplementationOnce(() => {
+        throw new Error("Claude could not enqueue the revision");
+      });
+
+      await expect(session.steerActiveTurn?.("revise the plan", steerOptions)).rejects.toThrow(
+        "Claude could not enqueue the revision",
+      );
+      expect(session.getPendingPermissions()).toEqual(pending);
+
+      await expect(
+        session.steerActiveTurn?.("revise the plan", steerOptions),
+      ).resolves.toMatchObject({
+        status: "accepted",
+      });
+
+      await expect(proposal).resolves.toMatchObject({ behavior: "deny" });
+      const later = internal.handlePermissionRequest("Write", {}, { toolUseID: "later" });
+      const requests = session.getPendingPermissions();
+      expect(requests.map((permission) => permission.name)).toEqual(["Write", "Write"]);
+      for (const request of requests) {
+        await session.respondToPermission(request.id, { behavior: "allow" });
+      }
+      await expect(Promise.all([existing, later])).resolves.toMatchObject([
+        { behavior: "allow" },
+        { behavior: "allow" },
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each([
+    { stop: false, terminalType: "turn_failed", message: "Claude input startup failed" },
+    { stop: true, terminalType: "turn_canceled", message: "The plan review was canceled." },
+  ])(
+    "reports $terminalType if Claude cannot initialize a plan review (Stop=$stop)",
+    async ({ stop, terminalType, message }) => {
+      const { queryFactory } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+      });
+      const session = await client.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        modeId: "acceptEdits",
+      });
+      const launch = session as unknown as { ensureQuery(): Promise<unknown> };
+      const startup = new AbortController();
+      vi.spyOn(launch, "ensureQuery").mockImplementationOnce(async () => {
+        if (stop) startup.abort(new AgentTurnStartCanceledError(message));
+        throw new Error("Claude input startup failed");
+      });
+      const events: AgentStreamEvent[] = [];
+      const unsubscribe = session.subscribe((event) => events.push(event));
+
+      try {
+        await expect(
+          session.startTurn("implement with notes", {
+            planReview: {
+              mode: "implement",
+              permissionRequestId: "plan",
+              signal: startup.signal,
+            },
+          }),
+        ).rejects.toThrow(message);
+        expect(
+          events.filter((event) => event.type === "turn_failed" || event.type === "turn_canceled"),
+        ).toEqual([expect.objectContaining({ type: terminalType })]);
+      } finally {
+        unsubscribe();
+        await session.close();
+      }
+    },
+  );
 
   test("a non-human steer leaves a pending permission for the user", async () => {
     const { queryFactory } = createQueryMock();
