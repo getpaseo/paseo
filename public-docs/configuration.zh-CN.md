@@ -273,6 +273,7 @@ URI 中的 `password=` 总是优先于环境变量，因此你可以全局设置
 - `PASEO_LOG_FILE_ROTATE_SIZE`，覆盖 `log.file.rotate.maxSize`
 - `PASEO_LOG_FILE_ROTATE_COUNT`，覆盖 `log.file.rotate.maxFiles`
 - `PASEO_LOG`、`PASEO_LOG_FORMAT`，旧版日志覆盖项（仍受支持）
+- `PASEO_SELF_UPDATE_PROBE_TIMEOUT_MS`，daemon 自更新时等待 `npm -g ls` 读取全局安装的时长，单位毫秒（默认 `30000`）。安装位于较慢的网络文件系统上时可调大
 - `OPENAI_API_KEY`，覆盖 OpenAI Provider 密钥
 - `OPENAI_STT_API_KEY`、`OPENAI_STT_BASE_URL`，OpenAI 语音转文字端点（听写和语音模式 STT）
 - `OPENAI_TTS_API_KEY`、`OPENAI_TTS_BASE_URL`，OpenAI 文字转语音端点（语音模式 TTS）

@@ -5,7 +5,12 @@ import { execCommand } from "../../../utils/spawn.js";
 
 export const PASEO_CLI_PACKAGE = "@getpaseo/cli";
 
-const NPM_PROBE_TIMEOUT_MS = 10_000;
+// `npm -g ls` reads every package in the global prefix. On a network filesystem with a cold
+// cache that alone can exceed 10s, and a killed probe fails the whole update.
+const DEFAULT_NPM_PROBE_TIMEOUT_MS = 30_000;
+const NPM_PROBE_TIMEOUT_ENV = "PASEO_SELF_UPDATE_PROBE_TIMEOUT_MS";
+// Larger delays overflow Node's timers, which then fire after 1ms.
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const NPM_INSTALL_TIMEOUT_MS = 300_000;
 const NPM_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
 
@@ -92,6 +97,13 @@ async function runExternalCommand(
   }
 }
 
+function npmProbeTimeoutMs(): number {
+  const configured = Number(process.env[NPM_PROBE_TIMEOUT_ENV]);
+  const isValidDelay =
+    Number.isSafeInteger(configured) && configured > 0 && configured <= MAX_TIMER_DELAY_MS;
+  return isValidDelay ? configured : DEFAULT_NPM_PROBE_TIMEOUT_MS;
+}
+
 function parseNpmGlobalPaseoInstall(stdout: string): NpmGlobalPaseoInstall | null {
   let parsedJson: unknown;
   try {
@@ -130,7 +142,7 @@ export class DefaultNpmGlobalPaseoCli implements NpmGlobalPaseoCli {
       "npm",
       ["-g", "ls", PASEO_CLI_PACKAGE, "--json", "--depth=0", "--long", ...prefixArgs],
       {
-        timeout: NPM_PROBE_TIMEOUT_MS,
+        timeout: npmProbeTimeoutMs(),
         maxBuffer: NPM_MAX_BUFFER_BYTES,
       },
     );

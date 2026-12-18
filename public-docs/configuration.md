@@ -282,6 +282,7 @@ Set the persisted value in `config.json`:
 - `PASEO_LOG_FILE_ROTATE_SIZE`, override `log.file.rotate.maxSize`
 - `PASEO_LOG_FILE_ROTATE_COUNT`, override `log.file.rotate.maxFiles`
 - `PASEO_LOG`, `PASEO_LOG_FORMAT`, legacy log overrides (still supported)
+- `PASEO_SELF_UPDATE_PROBE_TIMEOUT_MS`, how long a daemon self-update waits for `npm -g ls` to read the global install, in milliseconds (default `30000`). Raise it when the install is on a slow network filesystem
 - `OPENAI_API_KEY`, `OPENAI_BASE_URL`, fallback speech credentials and base URL when neither a site value nor an endpoint env value is set
 - `OPENAI_STT_API_KEY`, `OPENAI_STT_BASE_URL`, speech-to-text key and base URL fallbacks when no value is saved at the dictation or voice-mode STT site
 - `OPENAI_TTS_API_KEY`, `OPENAI_TTS_BASE_URL`, text-to-speech key and base URL fallbacks when no value is saved at the voice-mode TTS site
