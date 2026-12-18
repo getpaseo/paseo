@@ -16880,6 +16880,95 @@ test("each person's prompt in a queued batch keeps its own author, and agents' a
   }
 });
 
+test("an echoed prompt takes its author only from its own agent's submission", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-author-scope-"));
+  let releaseFirstTurn = () => {};
+  const firstTurnReleased = new Promise<void>((resolve) => {
+    releaseFirstTurn = resolve;
+  });
+  let announceFirstTurnStarting = () => {};
+  const firstTurnStarting = new Promise<void>((resolve) => {
+    announceFirstTurnStarting = resolve;
+  });
+  let sessionsCreated = 0;
+  class ScopedSession extends TestAgentSession {
+    private readonly holdsTurn = sessionsCreated++ === 0;
+
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "turn-scoped";
+      if (this.holdsTurn) {
+        announceFirstTurnStarting();
+        await firstTurnReleased;
+      }
+      setTimeout(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        if (!this.holdsTurn) {
+          // Another agent's batch is still pending under this very id.
+          this.pushEvent({
+            type: "timeline",
+            provider: this.provider,
+            item: {
+              type: "user_message",
+              text: "echo",
+              clientMessageId: "shared-id",
+              messageId: "native-echo",
+            },
+            turnId,
+          });
+        }
+        this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+      }, 0);
+      return { turnId };
+    }
+  }
+  const client: AgentClient = {
+    provider: "codex",
+    capabilities: TEST_CAPABILITIES,
+    async isAvailable() {
+      return true;
+    },
+    async createSession(config: AgentSessionConfig) {
+      return new ScopedSession(config);
+    },
+    async resumeSession(_handle: AgentPersistenceHandle, config?: Partial<AgentSessionConfig>) {
+      return new ScopedSession({ provider: "codex", cwd: config?.cwd ?? tmpdir() });
+    },
+  };
+  const manager = new AgentManager({ clients: { codex: client }, logger });
+  const alexAgent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const otherAgent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    const alexRun = (async () => {
+      for await (const _event of manager.streamAgent(alexAgent.id, "alex lead", {
+        clientMessageId: "alex-lead",
+        authorsByMessageId: new Map([["shared-id", ALEX_AUTHOR]]),
+      })) {
+      }
+    })();
+    await firstTurnStarting;
+    for await (const _event of manager.streamAgent(otherAgent.id, "other prompt", {
+      clientMessageId: "other-lead",
+    })) {
+    }
+    const echoed = (await manager.getTimeline(otherAgent.id)).filter(
+      (item) => item.type === "user_message" && item.clientMessageId === "shared-id",
+    );
+    expect(echoed).toHaveLength(1);
+    expect(echoed[0]).not.toHaveProperty("author");
+    releaseFirstTurn();
+    await alexRun;
+  } finally {
+    releaseFirstTurn();
+    await manager.closeAgent(alexAgent.id);
+    await manager.closeAgent(otherAgent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test.each([
   {
     event: {

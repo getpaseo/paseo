@@ -114,6 +114,7 @@ function createMockTransport() {
       preserveSent?: boolean;
       features?: Record<string, boolean>;
       skipServerInfo?: boolean;
+      serverId?: string;
     }) => {
       onOpen();
       if (!options?.preserveSent) {
@@ -130,7 +131,7 @@ function createMockTransport() {
             type: "status",
             payload: {
               status: "server_info",
-              serverId: `srv_test_${serverInfoOrdinal++}`,
+              serverId: options?.serverId ?? `srv_test_${serverInfoOrdinal++}`,
               hostname: null,
               version: null,
               features: options?.features ?? { ownedSubscriptions: true },
@@ -6062,7 +6063,7 @@ test("reconnects after relay close with replaced-by-new-connection reason", asyn
     clients.push(client);
 
     const connectPromise = client.connect();
-    first.triggerOpen();
+    first.triggerOpen({ serverId: "srv_test" });
     await connectPromise;
     expect(client.getConnectionState().status).toBe("connected");
 
@@ -6072,7 +6073,7 @@ test("reconnects after relay close with replaced-by-new-connection reason", asyn
     await vi.advanceTimersByTimeAsync(10);
     expect(client.getConnectionState().status).toBe("connecting");
 
-    second.triggerOpen();
+    second.triggerOpen({ serverId: "srv_test" });
     expect(client.getConnectionState().status).toBe("connected");
   } finally {
     vi.useRealTimers();

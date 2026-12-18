@@ -383,4 +383,22 @@ describe("relay connection URI security mode", () => {
     expect(new URL(uri).searchParams.get("invite")).toBe("inv_relay_123");
     expect(parseRelayConnectionUri(uri)).toEqual(parts);
   });
+
+  test("serializes the relay invitation from the offer only", () => {
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const offer = {
+      v: 3 as const,
+      serverId: "srv_test",
+      daemonPublicKeyB64: "abc+/=",
+      relay: { endpoint: "relay.paseo.sh:443", useTls: true, routeId },
+    };
+    const staleTopLevelInvite = { offer, invite: "inv_stale" } as unknown as Parameters<
+      typeof serializeRelayConnectionUri
+    >[0];
+
+    const uri = serializeRelayConnectionUri(staleTopLevelInvite);
+
+    expect(new URL(uri).searchParams.has("invite")).toBe(false);
+    expect(parseRelayConnectionUri(uri)).toEqual({ offer });
+  });
 });

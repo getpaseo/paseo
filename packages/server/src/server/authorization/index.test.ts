@@ -177,6 +177,17 @@ describe("SessionAuthorization", () => {
     expect(hub.allowsOutbound(outboundMessage("agent.queue.promote.response"))).toBe(true);
   });
 
+  test("every permission but the Hub's reaches access status and the account directory", () => {
+    for (const permission of DAEMON_PERMISSIONS) {
+      const authorization = new SessionAuthorization([permission]);
+      for (const type of ["access.status.get.request", "access.accounts.list.request"] as const) {
+        expect(authorization.allowsInbound(inboundMessage(type))).toBe(
+          permission !== "hub.execute",
+        );
+      }
+    }
+  });
+
   test("requires both daemon.manage and access.manage for daemon.auth.password.set", () => {
     const daemonOnly = new SessionAuthorization(["daemon.manage"]);
     expect(daemonOnly.allowsInbound(inboundMessage("daemon.auth.password.set.request"))).toBe(

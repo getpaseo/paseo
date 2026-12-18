@@ -8,7 +8,6 @@ import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import { DaemonRpcError } from "@getpaseo/client";
 import type { DaemonClientCore } from "@getpaseo/client/node/lean";
-import { AccessError, openOfflineAccess } from "@getpaseo/server/access-offline";
 import {
   getMainListenAddress,
   readPersistedConfig,
@@ -18,7 +17,6 @@ import { readDaemonInstance } from "@getpaseo/server/daemon-control";
 import { connectToDaemon } from "../../utils/client.js";
 import type { DaemonTarget } from "../../utils/daemon-target.js";
 import type { CommandError } from "../../output/index.js";
-import { resolveLocalPairingOffer } from "../daemon/pair.js";
 
 const ACCESS_RPC_TIMEOUT_MS = 5_000;
 
@@ -88,13 +86,22 @@ export function accessCommandError(code: string, message: string, details?: stri
 
 /** What the daemon refused, in the CLI's error vocabulary: `permission_denied` → `PERMISSION_DENIED`. */
 function toAccessCommandError(error: unknown): unknown {
-  if (error instanceof AccessError) {
+  if (isAccessError(error)) {
     return accessCommandError(error.code.toUpperCase(), error.message);
   }
   if (error instanceof DaemonRpcError && error.code) {
     return accessCommandError(error.code.toUpperCase(), error.userMessage);
   }
   return error;
+}
+
+// The daemon's AccessError class is only loaded for offline use, so recognise it by shape.
+function isAccessError(error: unknown): error is Error & { code: string } {
+  return (
+    error instanceof Error &&
+    error.name === "AccessError" &&
+    typeof (error as { code?: unknown }).code === "string"
+  );
 }
 
 async function translateErrors<T>(operation: () => Promise<T>): Promise<T> {
@@ -178,6 +185,8 @@ function createOnlineControl(
 }
 
 async function openOfflineControl(home: string): Promise<AccessControl> {
+  // Loaded only here: the database and crypto behind it are not needed to talk to a running daemon.
+  const { openOfflineAccess } = await import("@getpaseo/server/access-offline");
   const { service, caller, close } = await openOfflineAccess({ paseoHome: home });
   const config = resolveConfigFromPersisted(
     home,
@@ -213,7 +222,10 @@ async function openOfflineControl(home: string): Promise<AccessControl> {
         }
         return service.revokeInvitation(caller, target.id).revoked;
       }),
-    getRelayPairingUrl: async () => (await resolveLocalPairingOffer({ paseoHome: home })).url,
+    getRelayPairingUrl: async () => {
+      const { resolveLocalPairingOffer } = await import("../daemon/pair.js");
+      return (await resolveLocalPairingOffer({ paseoHome: home })).url;
+    },
     getTcpEndpoint: () => getMainListenAddress(config.listen),
     close: async () => close(),
   };

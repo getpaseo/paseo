@@ -27,23 +27,12 @@ import {
   isValidEd25519PublicKeyB64,
   verifyEd25519DeviceSignature,
 } from "./internal/crypto.js";
-import { AccessError, type AccessErrorCode } from "./internal/errors.js";
+import { AccessError } from "./internal/errors.js";
 import { accessSchema } from "./internal/schema.js";
-import {
-  AccessStore,
-  type ResolvedAccountRecord,
-  type ResolvedDeviceCredential,
-} from "./internal/store.js";
+import { AccessStore } from "./internal/store.js";
 
-export {
-  accessSchema,
-  AccessError,
-  type AccessErrorCode,
-  buildDeviceAuthTranscript,
-  isValidEd25519PublicKeyB64,
-  type ResolvedAccountRecord,
-  type ResolvedDeviceCredential,
-};
+// Only what code outside access/ needs. Everything else stays behind AccessService.
+export { accessSchema, buildDeviceAuthTranscript, isValidEd25519PublicKeyB64 };
 
 export const DEFAULT_INVITATION_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_INVITATION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -131,6 +120,16 @@ export interface AccessServiceOptions {
   logger?: Logger;
   now?: () => Date;
   randomBytes?: (size: number) => Buffer;
+}
+
+// The directory entry a caller without access.manage sees: no permissions, devices or dates.
+function toPublicAccountEntry(entry: AccessAccountEntry): AccessAccountEntry {
+  return {
+    id: entry.id,
+    kind: entry.kind,
+    label: entry.label,
+    avatarRevision: entry.avatarRevision,
+  };
 }
 
 export class AccessService {
@@ -620,6 +619,9 @@ export class AccessService {
     if (input.mode === "protected") {
       this.requireWayBackIn(caller);
     }
+    if (this.relaxesPolicy(input)) {
+      this.requireOwnerGradeAuthority(caller);
+    }
     const result = this.store.setPolicy({
       mode: input.mode,
       relayRequiresAuth: input.relayRequiresAuth,
@@ -680,6 +682,9 @@ export class AccessService {
       label: input.label,
       permissions: input.permissions,
     });
+    const account = caller.permissions.includes("access.manage")
+      ? result.account
+      : toPublicAccountEntry(result.account);
     this.emit({
       kind: "account_updated",
       accountId: targetAccountId,
@@ -687,7 +692,7 @@ export class AccessService {
       permissionsChanged: result.permissionsChanged,
     });
     this.emit({ kind: "accounts_changed" });
-    return result;
+    return { account, permissionsChanged: result.permissionsChanged };
   }
 
   async setAccountAvatar(
@@ -732,24 +737,27 @@ export class AccessService {
     });
   }
 
-  async getAccountAvatar(accountId: string): Promise<{
+  // Read under the account's write lock, so the image and the revision come from one state.
+  getAccountAvatar(accountId: string): Promise<{
     accountId: string;
     avatarRevision: string | null;
     avatar: AccessAvatarPayload | null;
   }> {
-    const account = this.store.getAccount(accountId);
-    if (!account) {
-      throw new AccessError("account_not_found", "Account not found");
-    }
-    if (account.avatarRevision === null) {
-      return { accountId, avatarRevision: null, avatar: null };
-    }
-    const avatar = await this.avatars.read(accountId);
-    return {
-      accountId,
-      avatarRevision: avatar ? account.avatarRevision : null,
-      avatar,
-    };
+    return this.avatars.serialize(accountId, async () => {
+      const account = this.store.getAccount(accountId);
+      if (!account) {
+        throw new AccessError("account_not_found", "Account not found");
+      }
+      if (account.avatarRevision === null) {
+        return { accountId, avatarRevision: null, avatar: null };
+      }
+      const avatar = await this.avatars.read(accountId);
+      return {
+        accountId,
+        avatarRevision: avatar ? account.avatarRevision : null,
+        avatar,
+      };
+    });
   }
 
   async revokeAccount(
@@ -888,6 +896,26 @@ export class AccessService {
     if (targetAccountId === "owner" && caller.accountId !== "owner") {
       throw new AccessError("permission_denied", "Only the owner can modify the owner account");
     }
+  }
+
+  // Open mode, and relay clients without authentication, admit unauthenticated clients as owner.
+  private relaxesPolicy(input: { mode?: AccessMode; relayRequiresAuth?: boolean }): boolean {
+    return (
+      (input.mode === "open" && this.policy.mode === "protected") ||
+      (input.relayRequiresAuth === false && this.policy.relayRequiresAuth)
+    );
+  }
+
+  // A manager can only hand out what they hold, so they cannot hand out the owner's authority
+  // by relaxing the policy either.
+  private requireOwnerGradeAuthority(caller: AccessCallerContext): void {
+    if (OWNER_PERMISSIONS.every((permission) => caller.permissions.includes(permission))) {
+      return;
+    }
+    throw new AccessError(
+      "permission_denied",
+      "Relaxing the access policy requires every owner permission",
+    );
   }
 
   // A remote caller that turns protection on is evicted on its next reconnect unless it can

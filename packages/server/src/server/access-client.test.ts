@@ -115,7 +115,7 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
       targetLabel: "Alice",
       targetPermissions: [...ACCESS_PERMISSION_PRESETS.collaborator],
     });
-    expect(createdInvite.token).toBeTruthy();
+    expect(createdInvite.token).toMatch(/^paseo_inv_[A-Za-z0-9_-]{32}$/);
 
     const listedInvites = await ownerClient.listAccessInvitations();
     expect(listedInvites.invitations.map((inv) => inv.id)).toContain(createdInvite.invitation.id);

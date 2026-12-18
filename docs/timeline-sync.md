@@ -413,8 +413,9 @@ The daemon decides whether a delivery is a message or a tool call, and clients r
   travels with the message through the queue (`agent_message_queue_items.author_json`) and onto its
   timeline row, so a provider echo, a restart and a replay all keep it. Peer messages and schedule
   fires are never a person's, so they get no `author`.
-- A peer message is an `agent_message` tool call whose `agentMessage` carries sender and text. The
-  wire has no sender on `user_message`, so clients present it as a "Sent by" bubble.
+- A peer message is an `agent_message` tool call whose `agentMessage` carries sender and text. An
+  agent is not an account, so it never rides on `user_message`'s `author`; clients present the tool
+  call as a "Sent by" bubble.
 - Lifecycle notifications (`agent_finished`, `agent_errored`, `agent_needs_permission`,
   `agent_closed`), schedule fires (`heartbeat`), and change-request updates
   are plain tool calls. `plain_text` detail carries the sender in `label`, the body in `text`, and

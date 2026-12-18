@@ -5,6 +5,7 @@ import type {
   AgentOptionControlSchema,
   AgentOptionSelectControlSchema,
   AgentOptionToggleControlSchema,
+  UserMessageAuthorSchema,
 } from "./messages.js";
 import type { z } from "zod";
 
@@ -452,11 +453,7 @@ export interface UploadedImage {
   path: string;
 }
 
-export interface UserMessageAuthor {
-  accountId: string;
-  label: string;
-  avatarRevision?: string | null;
-}
+export type UserMessageAuthor = z.infer<typeof UserMessageAuthorSchema>;
 
 export type AgentTimelineItem =
   | {

@@ -20,6 +20,7 @@ import { hashDaemonPassword } from "./auth.js";
 
 const DAEMON_PROTOCOL_VERSION = 1;
 const WS_CLOSE_INCOMPATIBLE_PROTOCOL = 4003;
+const WS_CLOSE_INVALID_HELLO = 4002;
 
 const PNG_1X1_B64 = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -431,10 +432,12 @@ describe("daemon accounts & admission integration", () => {
       secretKey: aliceKey.secretKey,
       expectedServerId: serverId,
     });
-    expect(alice.serverInfo.currentAccount).toBeDefined();
     const aliceId = alice.serverInfo.currentAccount!.id;
-    expect(aliceId).toMatch(/^acc_/);
-    expect(alice.serverInfo.currentAccount?.label).toBe("Alice");
+    expect(alice.serverInfo.currentAccount).toEqual({
+      id: expect.stringMatching(/^acc_/),
+      label: "Alice",
+      avatarRevision: null,
+    });
 
     // Collaborator subscribes to directory -> sees redacted accounts only (no credentials, no invitations)
     const aliceSub = await alice.rpc({ type: "access.accounts.list.request", observe: true });
@@ -532,13 +535,14 @@ describe("daemon accounts & admission integration", () => {
     alice2.ws.close();
     await alice2.waitForClose();
 
-    // Verify 90s grace session for alice2 exists in daemon.clients.list with socketCount: 0
-    const beforeRevokeClients = await ownerIpc.rpc({ type: "daemon.clients.list.request" });
-    expect(
-      (beforeRevokeClients.payload.sessions as DaemonSessionSummary[]).some(
-        (s) => s.accountId === aliceId && s.socketCount === 0,
-      ),
-    ).toBe(true);
+    // The client closing is not the daemon noticing. Wait for the daemon to hold alice2's 90s grace
+    // session with no sockets before revoking, so the revocation has to purge it.
+    const aliceHasIdleSession = async () => {
+      const connected = await ownerIpc.rpc({ type: "daemon.clients.list.request" });
+      const sessions = connected.payload.sessions as DaemonSessionSummary[];
+      return sessions.some((s) => s.accountId === aliceId && s.socketCount === 0);
+    };
+    await expect.poll(aliceHasIdleSession).toBe(true);
 
     // Owner revokes Alice's account -> immediately closes alice socket (4401), purges 90s grace session,
     // and invalidates Alice's tunnel ticket!
@@ -755,7 +759,79 @@ describe("daemon accounts & admission integration", () => {
     sessionB.ws.close();
     ownerIpc.ws.close();
   });
-  test("a password resume of a device-key session drops the device identity it no longer proves", async () => {
+
+  test("two devices of one account that send the same clientId are revoked independently", async () => {
+    const daemon = await bootDaemon();
+    const serverId = daemon.daemon.getServerId();
+    const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
+    const deviceA = makeDeviceKeyPair();
+    const deviceB = makeDeviceKeyPair();
+    const ownerIpc = await openRawWsSession({
+      url: "ws://localhost/ws",
+      createConnection: () => connect(daemon.ownerEndpoint!),
+      hello: {
+        type: "hello",
+        protocolVersion: DAEMON_PROTOCOL_VERSION,
+        clientId: "cid_shared_ipc",
+        clientType: "browser",
+      },
+    });
+    await ownerIpc.rpc({ type: "access.policy.set.request", mode: "protected" });
+    const connectDevice = async (device: ReturnType<typeof makeDeviceKeyPair>, label: string) => {
+      const invitation = await ownerIpc.rpc({
+        type: "access.invitation.create.request",
+        targetKind: "existing_account",
+        targetAccountId: "owner",
+      });
+      return openRawWsSession({
+        url: wsUrl,
+        hello: {
+          type: "hello",
+          protocolVersion: DAEMON_PROTOCOL_VERSION,
+          clientId: "cid_shared_between_devices",
+          clientType: "mobile",
+          capabilities: {
+            [CLIENT_CAPS.deviceAuth]: true,
+            [CLIENT_CAPS.evolvableHelloRejection]: true,
+          },
+          invite: invitation.payload.token,
+          device: { alg: "ed25519", publicKeyB64: device.publicKeyB64, label },
+        },
+        secretKey: device.secretKey,
+        expectedServerId: serverId,
+      });
+    };
+    const sessionA = await connectDevice(deviceA, "Device A");
+    const sessionB = await connectDevice(deviceB, "Device B");
+
+    const directory = await ownerIpc.rpc({ type: "access.accounts.list.request" });
+    const credentials = (directory.payload.accounts as AccessAccountEntry[]).find(
+      (account) => account.id === "owner",
+    )?.credentials;
+    const credentialIdOf = (label: string) =>
+      credentials?.find((credential) => credential.label === label)?.id as string;
+
+    const closedA = sessionA.waitForClose();
+    await ownerIpc.rpc({
+      type: "access.credential.revoke.request",
+      credentialId: credentialIdOf("Device A"),
+    });
+    expect((await closedA).code).toBe(4401);
+    expect((await sessionB.rpc({ type: "access.status.get.request" })).type).toBe(
+      "access.status.get.response",
+    );
+
+    const closedB = sessionB.waitForClose();
+    await ownerIpc.rpc({
+      type: "access.credential.revoke.request",
+      credentialId: credentialIdOf("Device B"),
+    });
+    expect((await closedB).code).toBe(4401);
+
+    ownerIpc.ws.close();
+  });
+
+  test("a password connection that reuses a device's clientId is separate from the device's session", async () => {
     const daemon = await bootDaemon({
       auth: { password: hashDaemonPassword("correct-password") },
     });
@@ -786,11 +862,12 @@ describe("daemon accounts & admission integration", () => {
         clientType: "browser",
       },
     });
-    const phoneCredentialId = async () => {
+    const connectedPhoneCredentialIds = async () => {
       const clients = await ownerIpc.rpc({ type: "daemon.clients.list.request" });
-      return (clients.payload.sessions as DaemonSessionSummary[]).find((session) =>
-        session.deviceKey?.endsWith("cid_resume_phone"),
-      )?.credentialId;
+      return (clients.payload.sessions as DaemonSessionSummary[])
+        .filter((session) => session.deviceKey?.endsWith("cid_resume_phone"))
+        .filter((session) => session.socketCount > 0)
+        .map((session) => session.credentialId ?? null);
     };
 
     const enrolling = await openRawWsSession({
@@ -808,27 +885,112 @@ describe("daemon accounts & admission integration", () => {
       secretKey: phoneKey.secretKey,
       expectedServerId: serverId,
     });
-    const enrolledCredentialId = await phoneCredentialId();
+    const [enrolledCredentialId] = await connectedPhoneCredentialIds();
     expect(enrolledCredentialId).toMatch(/^cred_/);
-    byDeviceKey.ws.close();
-    await byDeviceKey.waitForClose();
+    const deviceClosed = byDeviceKey.waitForClose();
 
+    // The password connection proves no device, so it never takes over the device's session.
     const byPassword = await openRawWsSession({
       url: wsUrl,
       hello: hello({ auth: { kind: "password", password: "correct-password" } }),
     });
-    expect(await phoneCredentialId()).toBeNull();
+    expect(await connectedPhoneCredentialIds()).toEqual(
+      expect.arrayContaining([enrolledCredentialId, null]),
+    );
 
-    // Revoking the device credential must not evict a session that now authenticates by password.
+    // Revoking the device credential evicts the device socket and keeps the password session.
     await ownerIpc.rpc({
       type: "access.credential.revoke.request",
       credentialId: enrolledCredentialId,
     });
+    expect((await deviceClosed).code).toBe(4401);
     expect((await byPassword.rpc({ type: "access.status.get.request" })).type).toBe(
       "access.status.get.response",
     );
 
     byPassword.ws.close();
+    ownerIpc.ws.close();
+  });
+
+  test("a hello with a blank clientId is refused before it can use up an invitation", async () => {
+    const daemon = await bootDaemon();
+    const serverId = daemon.daemon.getServerId();
+    const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
+    const ownerIpc = await openRawWsSession({
+      url: "ws://localhost/ws",
+      createConnection: () => connect(daemon.ownerEndpoint!),
+      hello: {
+        type: "hello",
+        protocolVersion: DAEMON_PROTOCOL_VERSION,
+        clientId: "cid_blank_ipc",
+        clientType: "browser",
+      },
+    });
+    await ownerIpc.rpc({ type: "access.policy.set.request", mode: "protected" });
+    const invitation = await ownerIpc.rpc({
+      type: "access.invitation.create.request",
+      targetKind: "new_account",
+      targetLabel: "Blank",
+      targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
+    });
+    const deviceKey = makeDeviceKeyPair();
+    const hello = (clientId: string) => ({
+      type: "hello",
+      protocolVersion: DAEMON_PROTOCOL_VERSION,
+      clientId,
+      clientType: "mobile",
+      capabilities: {
+        [CLIENT_CAPS.deviceAuth]: true,
+        [CLIENT_CAPS.evolvableHelloRejection]: true,
+      },
+      invite: invitation.payload.token,
+      device: { alg: "ed25519", publicKeyB64: deviceKey.publicKeyB64, label: "Blank phone" },
+    });
+
+    const refused = await expectHelloRejected({
+      url: wsUrl,
+      hello: hello("   "),
+      secretKey: deviceKey.secretKey,
+      expectedServerId: serverId,
+    });
+    expect(refused.close.code).toBe(WS_CLOSE_INVALID_HELLO);
+
+    const paired = await openRawWsSession({
+      url: wsUrl,
+      hello: hello("cid_blank_retry"),
+      secretKey: deviceKey.secretKey,
+      expectedServerId: serverId,
+    });
+    expect(paired.serverInfo.currentAccount?.label).toBe("Blank");
+
+    paired.ws.close();
+    ownerIpc.ws.close();
+  });
+
+  test("one account edit sends each directory observer one update", async () => {
+    const daemon = await bootDaemon();
+    const ownerIpc = await openRawWsSession({
+      url: "ws://localhost/ws",
+      createConnection: () => connect(daemon.ownerEndpoint!),
+      hello: {
+        type: "hello",
+        protocolVersion: DAEMON_PROTOCOL_VERSION,
+        clientId: "cid_observer_ipc",
+        clientType: "browser",
+      },
+    });
+    await ownerIpc.rpc({ type: "access.accounts.list.request", observe: true });
+    const ownerLabelIn = (frame: SessionMessageFrame) =>
+      (frame.payload.accounts as AccessAccountEntry[]).find((entry) => entry.id === "owner")?.label;
+    const isDirectoryUpdate = (frame: SessionMessageFrame) =>
+      frame.type === "access.accounts.changed";
+
+    await ownerIpc.rpc({ type: "access.account.update.request", label: "First" });
+    expect(ownerLabelIn(await ownerIpc.nextEvent(isDirectoryUpdate))).toBe("First");
+    // A second update for the same edit would be the next one delivered, still labelled First.
+    await ownerIpc.rpc({ type: "access.account.update.request", label: "Second" });
+    expect(ownerLabelIn(await ownerIpc.nextEvent(isDirectoryUpdate))).toBe("Second");
+
     ownerIpc.ws.close();
   });
 
@@ -896,14 +1058,24 @@ describe("daemon accounts & admission integration", () => {
     const turnsReleased = new Promise<void>((resolve) => {
       releaseTurns = resolve;
     });
+    const turnsReachedCompletion: string[] = [];
+    const steeredPrompts: string[] = [];
     const agentClients = createTestAgentClients({
       // A turn that is held keeps running, so later prompts steer or queue behind it.
-      beforeTurnComplete: async () => {
+      beforeTurnComplete: async (prompt) => {
+        turnsReachedCompletion.push(String(prompt));
         if (holdTurns) await turnsReleased;
       },
-      steerActiveTurn: async () => ({ status: "accepted" }),
+      steerActiveTurn: async (prompt) => {
+        steeredPrompts.push(String(prompt));
+        return { status: "accepted" };
+      },
     });
     const options = { paseoHomeRoot: root, workDir, cleanup: false, agentClients };
+    const closeDaemon = async (handle: TestPaseoDaemon) => {
+      daemons.splice(daemons.indexOf(handle), 1);
+      await handle.close();
+    };
     try {
       const daemon = await bootDaemon(options);
       const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
@@ -967,6 +1139,10 @@ describe("daemon accounts & admission integration", () => {
       });
       const peerId = (peer.payload.agent as { id: string }).id;
 
+      const statusOf = async (session: RawWsSession) => {
+        const fetched = await session.rpc({ type: "fetch_agent_request", agentId });
+        return (fetched.payload.agent as { status: string } | null)?.status;
+      };
       const promptsOf = async (session: RawWsSession) => {
         const timeline = await session.rpc({
           type: "fetch_agent_timeline_request",
@@ -988,50 +1164,68 @@ describe("daemon accounts & admission integration", () => {
             .filter((item) => item.type === "tool_call" && item.agentMessage),
         };
       };
+      const send = async (
+        session: RawWsSession,
+        message: Record<string, unknown>,
+      ): Promise<Record<string, unknown>> => {
+        const response = await session.rpc({
+          type: "send_agent_message_request",
+          agentId,
+          ...message,
+        });
+        expect(response.type).toBe("send_agent_message_response");
+        expect(response.payload).toMatchObject({ accepted: true, error: null });
+        return response.payload;
+      };
       const expectedPeople = {
         "owner initial": ownerAuthor,
         "alex direct": alexAuthor,
         "owner steer": ownerAuthor,
         "alex queued": alexAuthor,
         "owner queued": ownerAuthor,
+        "alex unnamed": alexAuthor,
       };
-      await expect
-        .poll(async () => (await promptsOf(owner)).people)
-        .toHaveProperty("owner initial");
 
+      // The initial turn is over before any turn is held, so the held turn is the direct one.
+      await expect.poll(() => turnsReachedCompletion).toHaveLength(1);
+      await expect.poll(() => statusOf(owner)).toBe("idle");
       holdTurns = true;
-      await alex.rpc({
-        type: "send_agent_message_request",
-        agentId,
-        text: "alex direct",
-        messageId: "m-alex-direct",
-      });
-      await owner.rpc({
-        type: "send_agent_message_request",
-        agentId,
+
+      await send(alex, { text: "alex direct", messageId: "m-alex-direct" });
+      await expect.poll(() => turnsReachedCompletion).toHaveLength(2);
+      expect(await statusOf(owner)).toBe("running");
+
+      await send(owner, {
         text: "owner steer",
         messageId: "m-owner-steer",
         activeTurnBehavior: "steer",
       });
-      await alex.rpc({
-        type: "send_agent_message_request",
-        agentId,
+      expect(steeredPrompts).toHaveLength(1);
+      expect(steeredPrompts[0]).toContain("owner steer");
+      expect(turnsReachedCompletion).toHaveLength(2);
+
+      const queuedByAlex = await send(alex, {
         text: "alex queued",
         messageId: "m-alex-queued",
         activeTurnBehavior: "queue",
         // A client names no author: the daemon takes it from the connection that sent the message.
         author: { accountId: "owner", label: "Owner", avatarRevision: null },
       });
-      await owner.rpc({
-        type: "send_agent_message_request",
-        agentId,
+      expect(queuedByAlex.deliveryStatus).toBe("queued");
+      const queuedByOwner = await send(owner, {
         text: "owner queued",
         messageId: "m-owner-queued",
         activeTurnBehavior: "queue",
       });
-      await owner.rpc({
-        type: "send_agent_message_request",
-        agentId,
+      expect(queuedByOwner.deliveryStatus).toBe("queued");
+      // An empty id reads as no id, so the message is still attributed to its sender.
+      const queuedUnnamed = await send(alex, {
+        text: "alex unnamed",
+        messageId: "",
+        activeTurnBehavior: "queue",
+      });
+      expect(queuedUnnamed.deliveryStatus).toBe("queued");
+      await send(owner, {
         text: "from a peer",
         messageId: "m-peer",
         sourceAgentId: peerId,
@@ -1051,8 +1245,7 @@ describe("daemon accounts & admission integration", () => {
 
       owner.ws.close();
       alex.ws.close();
-      daemons.splice(daemons.indexOf(daemon), 1);
-      await daemon.close();
+      await closeDaemon(daemon);
 
       const restarted = await bootDaemon({ ...options, paseoHomeRoot: root });
       const ownerAgain = await openRawWsSession({
@@ -1068,6 +1261,11 @@ describe("daemon accounts & admission integration", () => {
       expect((await promptsOf(ownerAgain)).people).toEqual(expectedPeople);
       ownerAgain.ws.close();
     } finally {
+      // A failed assertion must not leave a turn held or a daemon holding the files it removes.
+      releaseTurns();
+      while (daemons.length > 0) {
+        await closeDaemon(daemons[0]!);
+      }
       await rm(root, { recursive: true, force: true });
     }
   }, 60_000);

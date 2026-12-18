@@ -769,6 +769,13 @@ export interface AccessAccountsSnapshot {
   invitations?: AccessInvitationSummary[];
 }
 
+function toAccessAccountsSnapshot(payload: AccessAccountsSnapshot): AccessAccountsSnapshot {
+  return {
+    accounts: payload.accounts,
+    ...(payload.invitations !== undefined ? { invitations: payload.invitations } : {}),
+  };
+}
+
 export type AccessStatusResult = AccessStatusGetResponse["payload"];
 export type AccessPolicySetResult = AccessPolicySetResponse["payload"];
 export type AccessAccountUpdateResult = AccessAccountUpdateResponse["payload"];
@@ -3369,6 +3376,7 @@ export class DaemonClientCore {
         if (query.type === "workspace.setup.subscribe.request")
           this.requireWorkspaceSetupObservation();
         if (query.type === "plugin.rpc.subscribe.request") this.requirePluginSubscriptions();
+        if (query.type === "access.accounts.list.request") this.requireDaemonAccounts();
         const requestId = this.createRequestId(options?.requestId);
         const request = this.codec.parseInbound({ ...query, requestId });
         try {
@@ -7474,33 +7482,17 @@ export class DaemonClientCore {
 
   observeAccessAccounts(
     listener?: (snapshot: AccessAccountsSnapshot) => void,
-  ): OwnedSubscription<AccessAccountsSnapshot> {
-    const subscription = this.owned.observe<AccessAccountsSnapshot>(async (accept) => {
-      this.requireDaemonAccounts();
-      const result =
-        await this.sendNamespacedCorrelatedSessionRequest<"access.accounts.list.response">({
-          message: { type: "access.accounts.list.request", observe: true },
-        });
-      if (!result.subscriptionId) throw new Error("Host omitted subscription identity");
-      const snapshot: AccessAccountsSnapshot & { subscriptionId: string } = {
-        accounts: result.accounts,
-        ...(result.invitations !== undefined ? { invitations: result.invitations } : {}),
-        subscriptionId: result.subscriptionId,
-      };
-      accept(snapshot);
-      return snapshot;
+  ): OwnedSubscription<CorrelatedResponsePayload<"access.accounts.list.response">> {
+    const subscription = this.observe("access.accounts.list.response", {
+      type: "access.accounts.list.request",
+      observe: true,
     });
     if (listener) {
       subscription.subscribe({
-        snapshot: (snap) => listener(snap),
+        snapshot: (snap) => listener(toAccessAccountsSnapshot(snap)),
         update: (message) => {
           if (message.type === "access.accounts.changed") {
-            listener({
-              accounts: message.payload.accounts,
-              ...(message.payload.invitations !== undefined
-                ? { invitations: message.payload.invitations }
-                : {}),
-            });
+            listener(toAccessAccountsSnapshot(message.payload));
           }
         },
       });
@@ -9019,8 +9011,16 @@ export class DaemonClientCore {
     });
   }
 
+  /** The one decision behind loading the key, the hello `device` field and the capability. */
+  private resolveDeviceKeyStore(): DeviceKeyStore | null {
+    if (this.config.capabilities?.[CLIENT_CAPS.deviceAuth] === false) {
+      return null;
+    }
+    return this.config.deviceKeyStore ?? null;
+  }
+
   private handleHelloChallenge(challenge: WSHelloChallengeMessage): void {
-    if (!this.config.deviceKeyStore || !this.sentDeviceAuthHello) {
+    if (!this.sentDeviceAuthHello) {
       return;
     }
     const keypair = this.activeDeviceKeypair;
@@ -9067,11 +9067,31 @@ export class DaemonClientCore {
       nonce: challenge.nonce,
     });
     this.signedChallengeServerId = effectiveServerId;
-    this.sendJsonMessage("hello.proof", "hello.proof", {
+    this.sendHandshakeFrame("hello.proof", "HELLO_PROOF_SEND_FAILED", {
       type: "hello.proof",
       alg: "ed25519",
       signatureB64,
     });
+  }
+
+  /** A failed handshake write ends this connection attempt through the normal reconnect path. */
+  private sendHandshakeFrame(
+    type: "hello" | "hello.proof",
+    failureEvent: "HELLO_SEND_FAILED" | "HELLO_PROOF_SEND_FAILED",
+    message: unknown,
+  ): void {
+    const transport = this.transport;
+    const failed = (error: unknown) => {
+      if (this.transport !== transport) return;
+      const reason = error instanceof Error ? error.message : `Failed to send ${type}`;
+      this.lastErrorValue = reason;
+      this.scheduleReconnect({ reason, event: failureEvent, reasonCode: "transport_error" });
+    };
+    try {
+      this.sendJsonMessage(type, type, message).catch(failed);
+    } catch (error) {
+      failed(error);
+    }
   }
 
   private buildHelloCapabilities(hasDeviceKey: boolean): Record<string, unknown> {
@@ -9079,8 +9099,10 @@ export class DaemonClientCore {
       ...DEFAULT_CLIENT_CAPABILITIES,
       ...this.config.capabilities,
     };
-    if (hasDeviceKey && this.config.capabilities?.[CLIENT_CAPS.deviceAuth] !== false) {
+    if (hasDeviceKey) {
       capabilities[CLIENT_CAPS.deviceAuth] = true;
+    } else {
+      delete capabilities[CLIENT_CAPS.deviceAuth];
     }
     const frameOverride = this.config.capabilities?.[CLIENT_CAPS.frameCodecs];
     if (frameOverride === false) {
@@ -9118,16 +9140,15 @@ export class DaemonClientCore {
     }
 
     try {
-      const keypair = this.config.deviceKeyStore
-        ? await this.config.deviceKeyStore.getOrCreateKeypair()
-        : null;
+      const deviceKeyStore = this.resolveDeviceKeyStore();
+      const keypair = deviceKeyStore ? await deviceKeyStore.getOrCreateKeypair() : null;
       if (this.transport !== transport) return;
       this.activeDeviceKeypair = keypair;
       const auth = this.helloAuth;
       const invite = this.pendingInvite;
       this.sentDeviceAuthHello = keypair !== null;
       this.sentInviteInHello = invite !== undefined;
-      this.sendJsonMessage("hello", "hello", {
+      this.sendHandshakeFrame("hello", "HELLO_SEND_FAILED", {
         type: "hello",
         ...(this.config.sessionPermissions
           ? { sessionPermissions: this.config.sessionPermissions }
@@ -9781,15 +9802,19 @@ export class DaemonClientCore {
   }
 
   private applyServerInfo(serverInfo: ServerInfoStatusPayload): boolean {
-    if (
-      this.signedChallengeServerId !== null &&
-      serverInfo.serverId !== this.signedChallengeServerId
-    ) {
+    const expectedServerId = this.signedChallengeServerId ?? this.resolvePinnedServerId();
+    if (expectedServerId !== null && serverInfo.serverId !== expectedServerId) {
       this.failDeviceAuthHandshake("Daemon serverId mismatch", "DAEMON_IDENTITY_MISMATCH");
       return false;
     }
     this.signedChallengeServerId = null;
-    if (this.sentInviteInHello && this.pendingInvite !== undefined) {
+    // Only an account in server_info shows the daemon redeemed the invitation; an older daemon
+    // ignores the field, and the token must stay usable.
+    if (
+      this.sentInviteInHello &&
+      this.pendingInvite !== undefined &&
+      serverInfo.currentAccount !== undefined
+    ) {
       this.pendingInvite = undefined;
       this.sentInviteInHello = false;
       try {

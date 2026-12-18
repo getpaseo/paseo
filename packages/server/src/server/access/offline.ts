@@ -6,8 +6,6 @@ import { loadOrCreateDaemonKeyPair } from "../daemon-keypair.js";
 import { openDaemonDatabase } from "../database/index.js";
 import { getOrCreateServerId } from "../server-id.js";
 import { AccessService, type AccessCallerContext } from "./index.js";
-
-export { AccessError } from "./index.js";
 import { accessSchema } from "./internal/schema.js";
 
 export interface OfflineAccess {

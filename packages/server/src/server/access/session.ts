@@ -7,7 +7,8 @@ import type {
   SessionOutboundMessage,
 } from "@getpaseo/protocol/messages";
 import type { SessionDelivery } from "../session/owned-subscriptions/index.js";
-import { type AccessCallerContext, AccessError, type AccessService } from "./index.js";
+import { type AccessCallerContext, type AccessService } from "./index.js";
+import { AccessError } from "./internal/errors.js";
 
 type AccessInboundMessage = Extract<SessionInboundMessage, { type: `access.${string}` }>;
 type AccessRequest<T extends AccessInboundMessage["type"]> = Extract<
@@ -260,12 +261,9 @@ export class AccessSession {
     let stop = () => {};
     const owner = this.delivery.begin("access.accounts", undefined, () => stop());
     stop = this.accessService.subscribe((event) => {
-      if (
-        event.kind !== "accounts_changed" &&
-        event.kind !== "account_updated" &&
-        event.kind !== "account_revoked" &&
-        event.kind !== "credential_revoked"
-      ) {
+      // Every edit that changes the directory ends with accounts_changed, so it is the only
+      // event that rebuilds the snapshot.
+      if (event.kind !== "accounts_changed") {
         return;
       }
       const nextSnapshot = this.accessService.listAccounts(this.caller());

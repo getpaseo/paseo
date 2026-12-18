@@ -2158,6 +2158,7 @@ export class VoiceAssistantWebSocketServer {
           if (connection.authMethod === "unprotected") {
             connection.authMethod = "device_key";
           }
+          this.rekeyReconnectableSession(connection);
         }
         // The policy listener already started this change's eviction when the service emitted it.
         return this.latestPolicyEviction;
@@ -2222,6 +2223,7 @@ export class VoiceAssistantWebSocketServer {
         admission.principalId,
         clientId,
         admission.authMethod ?? "unprotected",
+        admission.credentialId,
       ),
       clientId,
       clientType,
@@ -2487,6 +2489,11 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
 
+    // Admission can consume an invitation, so a hello that can never connect is refused first.
+    if (!this.hasAcceptableClientId(ws, message, pending)) {
+      return;
+    }
+
     pending.authenticating = true;
     if (!pending.admission) {
       const admissionStatus = await this.admitPendingHello(ws, message, pending);
@@ -2498,12 +2505,11 @@ export class VoiceAssistantWebSocketServer {
     await this.finalizeHello({ ws, message, pending });
   }
 
-  private async finalizeHello(params: {
-    ws: WebSocketLike;
-    message: WSHelloMessage;
-    pending: PendingConnection;
-  }): Promise<void> {
-    const { ws, message, pending } = params;
+  private hasAcceptableClientId(
+    ws: WebSocketLike,
+    message: WSHelloMessage,
+    pending: PendingConnection,
+  ): boolean {
     const clientId = message.clientId.trim();
     if (clientId.length === 0) {
       this.clearPendingConnection(ws);
@@ -2513,7 +2519,7 @@ export class VoiceAssistantWebSocketServer {
       } catch {
         // ignore close errors
       }
-      return;
+      return false;
     }
 
     const pluginId = this.pluginSocketIds.get(ws);
@@ -2525,8 +2531,19 @@ export class VoiceAssistantWebSocketServer {
       this.clearPendingConnection(ws);
       pending.connectionLogger.warn({ clientId }, "Rejected reserved plugin clientId");
       ws.close(WS_CLOSE_INVALID_HELLO, "Invalid plugin clientId");
-      return;
+      return false;
     }
+    return true;
+  }
+
+  private async finalizeHello(params: {
+    ws: WebSocketLike;
+    message: WSHelloMessage;
+    pending: PendingConnection;
+  }): Promise<void> {
+    const { ws, message, pending } = params;
+    const clientId = message.clientId.trim();
+    const pluginId = this.pluginSocketIds.get(ws);
 
     this.clearPendingConnection(ws);
     const admitted = applySessionPermissionCeiling(pending.admission, message.sessionPermissions);
@@ -2539,6 +2556,7 @@ export class VoiceAssistantWebSocketServer {
       admitted.principalId,
       clientId,
       admitted.authMethod ?? "unprotected",
+      admitted.credentialId,
     );
     const existing = pluginId ? undefined : this.externalSessionsByKey.get(sessionKey);
     if (existing) {
@@ -2714,7 +2732,11 @@ export class VoiceAssistantWebSocketServer {
     message: WSHelloMessage,
     pending: PendingConnection,
   ): Promise<"admitted" | "rejected"> {
-    const resolution = await this.accessService!.resolveHello({
+    const accessService = this.accessService;
+    if (!accessService) {
+      return "rejected";
+    }
+    const resolution = await accessService.resolveHello({
       hello: message,
       transport: pending.identity.transport === "relay" ? "relay" : "direct",
     });
@@ -2893,12 +2915,10 @@ export class VoiceAssistantWebSocketServer {
     const admission = pending.admission!;
     existing.permissionCeiling = message.sessionPermissions;
     existing.authMethod = admission.authMethod ?? existing.authMethod;
-    // Identity follows what this hello proved. A password resume of a device-key session has no
-    // credential and no proven device, and keeping the old ones would let a later revocation of
-    // that credential evict a session that no longer relies on it.
+    // The credential is part of the session key, so a resume always carries the credential the
+    // session was created with. The account and the device proof can still change.
     existing.accountId = admission.accountId;
     existing.accountLabel = admission.accountLabel;
-    existing.credentialId = admission.credentialId;
     existing.provenDevice = admission.provenDevice;
     existing.clientType = message.clientType;
     if (message.clientInfo) existing.clientInfo = message.clientInfo;
@@ -2908,6 +2928,26 @@ export class VoiceAssistantWebSocketServer {
     existing.session.setPermissions(admission.permissions);
     existing.session.setRouted(message.routed === true);
     this.assignHostSource(existing, message, admission.principalId);
+  }
+
+  // Enrolling the caller's device during a policy change gives a live session its credential, so
+  // the device's next reconnect must find that session under the key it will present.
+  private rekeyReconnectableSession(connection: SessionConnection): void {
+    if (connection.lifecycle !== "reconnectable") {
+      return;
+    }
+    if (this.externalSessionsByKey.get(connection.sessionKey) === connection) {
+      this.externalSessionsByKey.delete(connection.sessionKey);
+    }
+    connection.sessionKey = sessionConnectionKey(
+      connection.principalId,
+      connection.clientId,
+      connection.authMethod,
+      connection.credentialId,
+    );
+    if (!this.externalSessionsByKey.has(connection.sessionKey)) {
+      this.externalSessionsByKey.set(connection.sessionKey, connection);
+    }
   }
 
   private resumeSession(params: {
@@ -3454,13 +3494,13 @@ export class VoiceAssistantWebSocketServer {
     });
   }
 
-  // Eviction outlives the call that triggered it, so a failure is logged here and reported as
-  // zero disconnected sessions instead of surfacing as an unhandled rejection.
+  // Eviction outlives the call that triggered it, so a failure is logged here. The promise is
+  // returned unchanged for a caller that waits on it, such as the policy RPC, to see the failure.
   private evictInBackground(eviction: Promise<number>): Promise<number> {
-    return eviction.catch((error: unknown) => {
+    eviction.catch((error: unknown) => {
       this.logger.error({ err: error }, "Session eviction failed");
-      return 0;
     });
+    return eviction;
   }
 
   private async evictSessionsForPolicy(
@@ -3564,14 +3604,23 @@ export class VoiceAssistantWebSocketServer {
 
     const evictedConnections = [...uniqueConnections].filter(options.shouldEvict);
 
+    // Every matching session loses its sockets and tunnels before any cleanup is awaited, so a
+    // slow or failing cleanup cannot leave a later session usable.
     for (const connection of evictedConnections) {
-      await this.evictSingleSessionConnection(connection, options.closeReason, options.logReason);
+      this.detachEvictedSessionConnection(connection, options.closeReason);
     }
+    const cleanups = await Promise.allSettled(
+      evictedConnections.map((connection) => this.cleanupConnection(connection, options.logReason)),
+    );
 
     if (options.broadcastServerInfo !== false) {
       this.broadcastServerInfoUpdate();
     }
     this.connectedClientsNotifier.notify();
+    const failedCleanup = cleanups.find((cleanup) => cleanup.status === "rejected");
+    if (failedCleanup) {
+      throw failedCleanup.reason;
+    }
     return evictedConnections.length;
   }
 
@@ -3587,11 +3636,7 @@ export class VoiceAssistantWebSocketServer {
     );
   }
 
-  private async evictSingleSessionConnection(
-    connection: SessionConnection,
-    closeReason: string,
-    logReason: string,
-  ): Promise<void> {
+  private detachEvictedSessionConnection(connection: SessionConnection, closeReason: string): void {
     if (connection.lifecycle === "reconnectable") {
       if (connection.externalDisconnectCleanupTimeout) {
         clearTimeout(connection.externalDisconnectCleanupTimeout);
@@ -3614,7 +3659,6 @@ export class VoiceAssistantWebSocketServer {
       }
     }
     this.networkTunnel.revokeSession(connection.session.getSessionId());
-    await this.cleanupConnection(connection, logReason);
   }
 
   private broadcastDaemonConfigChanged(config: MutableDaemonConfig): void {
@@ -3799,6 +3843,9 @@ export class VoiceAssistantWebSocketServer {
       this.socketIdentities.delete(socket);
     }
     connection.sockets.clear();
+    // A tunnel lives as long as the session that opened it. Once the session is gone nothing can
+    // find the tunnel again to revoke it, so it closes with the session.
+    this.networkTunnel.revokeSession(connection.session.getSessionId());
     if (connection.lifecycle === "reconnectable") {
       const existing = this.externalSessionsByKey.get(connection.sessionKey);
       if (existing === connection) {
@@ -4819,14 +4866,18 @@ function applySessionPermissionCeiling(
   };
 }
 
+// A client id is chosen by the client, so two devices of one account can send the same one. The
+// device credential keeps them in separate sessions, and a revocation then reaches exactly the
+// sockets that connected with it.
 function sessionConnectionKey(
   principalId: string,
   clientId: string,
   authMethod: SessionAuthMethod,
+  credentialId: string | null | undefined,
 ): string {
   const trustScope =
     authMethod === "local_credential" || authMethod === "hub" ? authMethod : "remote";
-  return JSON.stringify([principalId, trustScope, clientId]);
+  return JSON.stringify([principalId, trustScope, clientId, credentialId ?? null]);
 }
 
 function toConnectionLogFields(identity: WebSocketConnectionIdentity): Record<string, string> {

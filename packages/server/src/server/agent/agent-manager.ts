@@ -1449,6 +1449,7 @@ export class AgentManager {
   private readonly pendingSubmittedPrompts = new Map<
     string,
     {
+      agentId: string;
       displayText: string;
       providerPromptText: string;
       authorsByMessageId: ReadonlyMap<string, UserMessageAuthor> | undefined;
@@ -5383,11 +5384,13 @@ export class AgentManager {
   }
 
   private trackPendingSubmittedPrompt(
+    agentId: string,
     options: AgentPromptSubmissionOptions | undefined,
     effectivePrompt: AgentPromptInput,
   ): void {
     if (!options?.clientMessageId) return;
     this.pendingSubmittedPrompts.set(options.clientMessageId, {
+      agentId,
       displayText: submittedPromptText(effectivePrompt),
       providerPromptText: renderProviderPromptText(effectivePrompt),
       authorsByMessageId: options.authorsByMessageId,
@@ -5395,8 +5398,12 @@ export class AgentManager {
   }
 
   /** The author the daemon stamped on a prompt that is still being submitted, row by row. */
-  private findPendingAuthor(clientMessageId: string): UserMessageAuthor | undefined {
+  private findPendingAuthor(
+    agentId: string,
+    clientMessageId: string,
+  ): UserMessageAuthor | undefined {
     for (const pending of this.pendingSubmittedPrompts.values()) {
+      if (pending.agentId !== agentId) continue;
       const author = pending.authorsByMessageId?.get(clientMessageId);
       if (author) return author;
     }
@@ -5427,7 +5434,7 @@ export class AgentManager {
       // A rewind still open from an earlier failure must settle before the conversation moves on.
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
-      this.trackPendingSubmittedPrompt(options, effectivePrompt);
+      this.trackPendingSubmittedPrompt(agentId, options, effectivePrompt);
       const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
       if (pendingRun.settled) {
         this.clearPendingSubmittedPrompt(options);
@@ -8955,8 +8962,9 @@ export class AgentManager {
     const scope: TimelineScope = { agentId: agent.id };
     const existing = await this.timeline.findSubmittedPrompt(scope, clientMessageId);
     if (!existing) {
-      const pending = this.pendingSubmittedPrompts.get(clientMessageId);
-      const author = this.findPendingAuthor(clientMessageId);
+      const submitted = this.pendingSubmittedPrompts.get(clientMessageId);
+      const pending = submitted?.agentId === agent.id ? submitted : undefined;
+      const author = this.findPendingAuthor(agent.id, clientMessageId);
       await this.recordSubmittedPromptItem(
         agent,
         {

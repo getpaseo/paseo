@@ -1,7 +1,10 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { z } from "zod";
+import { buildDeviceAuthTranscript } from "@getpaseo/protocol/device-auth-transcript";
 
-export const DEVICE_AUTH_TRANSCRIPT_PREFIX = "paseo-device-auth/1";
+export {
+  buildDeviceAuthTranscript,
+  DEVICE_AUTH_TRANSCRIPT_PREFIX,
+} from "@getpaseo/protocol/device-auth-transcript";
 export const ED25519_PRIVATE_KEY_BYTES = 32;
 
 export interface DeviceKeypair {
@@ -69,12 +72,28 @@ export function generateDeviceKeypair(): DeviceKeypair {
   };
 }
 
-const StoredDeviceKeypairSchema = z.object({
-  v: z.literal(1),
-  alg: z.literal("ed25519"),
-  publicKeyB64: z.string().min(1),
-  privateKeyB64: z.string().min(1),
-});
+interface StoredDeviceKeypair {
+  v: 1;
+  alg: "ed25519";
+  publicKeyB64: string;
+  privateKeyB64: string;
+}
+
+// Hand-rolled so lean CLI commands do not load Zod through the key store boundary.
+function isStoredDeviceKeypair(value: unknown): value is StoredDeviceKeypair {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  return (
+    record.v === 1 &&
+    record.alg === "ed25519" &&
+    typeof record.publicKeyB64 === "string" &&
+    record.publicKeyB64.length > 0 &&
+    typeof record.privateKeyB64 === "string" &&
+    record.privateKeyB64.length > 0
+  );
+}
 
 export function serializeDeviceKeypairJson(keypair: DeviceKeypair): string {
   return `${JSON.stringify(
@@ -91,7 +110,10 @@ export function serializeDeviceKeypairJson(keypair: DeviceKeypair): string {
 
 export function parseDeviceKeypairJson(raw: string): DeviceKeypair | null {
   try {
-    const parsed = StoredDeviceKeypairSchema.parse(JSON.parse(raw));
+    const parsed: unknown = JSON.parse(raw);
+    if (!isStoredDeviceKeypair(parsed)) {
+      return null;
+    }
     const privateKeyBytes = decodeBase64ToExactBytes(
       parsed.privateKeyB64,
       ED25519_PRIVATE_KEY_BYTES,
@@ -127,16 +149,6 @@ export function createMemoryDeviceKeyStore(initial?: DeviceKeypair): DeviceKeySt
       return cached;
     },
   };
-}
-
-export function buildDeviceAuthTranscript(input: {
-  serverId: string;
-  daemonPublicKeyB64: string;
-  nonce: string;
-}): Uint8Array {
-  return new TextEncoder().encode(
-    `${DEVICE_AUTH_TRANSCRIPT_PREFIX}\0${input.serverId}\0${input.daemonPublicKeyB64}\0${input.nonce}`,
-  );
 }
 
 export function signDeviceAuthChallenge(input: {

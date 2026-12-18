@@ -9,10 +9,21 @@ import {
   type DaemonTransport,
 } from "./daemon-client.js";
 
+function failProofWrite(mode: "throw" | "reject"): Promise<void> {
+  if (mode === "throw") {
+    throw new Error("proof write failed");
+  }
+  return Promise.reject(new Error("proof write rejected"));
+}
+
 function createFakeDeviceAuthTransport(options: {
   serverId?: string;
   daemonPublicKeyB64?: string;
   omitChallengeServerId?: boolean;
+  /** An older (or open-mode) daemon: ignores device/invite and sends server_info directly. */
+  legacyDaemon?: { omitCurrentAccount?: boolean };
+  features?: Record<string, boolean>;
+  failProofSend?: "throw" | "reject";
   rejectWith?: { reason: string; accepts?: string[]; message?: string; closeCode?: number };
   onHello?: (hello: Record<string, unknown>) => void;
   onProof?: (proof: Record<string, unknown>) => void;
@@ -28,6 +39,28 @@ function createFakeDeviceAuthTransport(options: {
   const nonce = Buffer.from("0123456789abcdef0123456789abcdef").toString("base64");
   let lastHelloPublicKeyB64: string | null = null;
   let attempts = 0;
+  const transports: DaemonTransport[] = [];
+
+  const serverInfoFrame = (withCurrentAccount: boolean) => ({
+    type: "session",
+    message: {
+      type: "status",
+      payload: {
+        status: "server_info",
+        serverId,
+        hostname: "test-host",
+        version: "0.24.0",
+        ...(withCurrentAccount
+          ? { currentAccount: { id: "acc_alice", label: "Alice", avatarRevision: null } }
+          : {}),
+        features: {
+          ownedSubscriptions: true,
+          daemonAccounts: true,
+          ...options.features,
+        },
+      },
+    },
+  });
 
   const factory = (): DaemonTransport => {
     attempts += 1;
@@ -44,6 +77,18 @@ function createFakeDeviceAuthTransport(options: {
         for (const handler of messageHandlers) {
           void handler(raw, false);
         }
+      });
+    };
+
+    const rejectHello = (rejectWith: NonNullable<typeof options.rejectWith>) => {
+      emit({
+        type: "hello.rejected",
+        reason: rejectWith.reason,
+        ...(rejectWith.accepts ? { accepts: rejectWith.accepts } : {}),
+        ...(rejectWith.message ? { message: rejectWith.message } : {}),
+      });
+      queueMicrotask(() => {
+        transport.close(rejectWith.closeCode ?? 4401, rejectWith.reason);
       });
     };
 
@@ -75,15 +120,11 @@ function createFakeDeviceAuthTransport(options: {
         if (parsed.type === "hello") {
           options.onHello?.(parsed);
           if (options.rejectWith) {
-            emit({
-              type: "hello.rejected",
-              reason: options.rejectWith.reason,
-              ...(options.rejectWith.accepts ? { accepts: options.rejectWith.accepts } : {}),
-              ...(options.rejectWith.message ? { message: options.rejectWith.message } : {}),
-            });
-            queueMicrotask(() => {
-              transport.close(options.rejectWith?.closeCode ?? 4401, options.rejectWith?.reason);
-            });
+            rejectHello(options.rejectWith);
+            return;
+          }
+          if (options.legacyDaemon) {
+            emit(serverInfoFrame(options.legacyDaemon.omitCurrentAccount !== true));
             return;
           }
           const device = parsed.device as { publicKeyB64?: string } | undefined;
@@ -99,6 +140,9 @@ function createFakeDeviceAuthTransport(options: {
 
         if (parsed.type === "hello.proof") {
           options.onProof?.(parsed);
+          if (options.failProofSend) {
+            return failProofWrite(options.failProofSend);
+          }
           if (!lastHelloPublicKeyB64) {
             transport.close(4401, "Missing device key");
             return;
@@ -115,27 +159,7 @@ function createFakeDeviceAuthTransport(options: {
             transport.close(4401, "Invalid signature");
             return;
           }
-          emit({
-            type: "session",
-            message: {
-              type: "status",
-              payload: {
-                status: "server_info",
-                serverId,
-                hostname: "test-host",
-                version: "0.24.0",
-                currentAccount: {
-                  id: "acc_alice",
-                  label: "Alice",
-                  avatarRevision: null,
-                },
-                features: {
-                  ownedSubscriptions: true,
-                  daemonAccounts: true,
-                },
-              },
-            },
-          });
+          emit(serverInfoFrame(true));
           return;
         }
 
@@ -151,11 +175,13 @@ function createFakeDeviceAuthTransport(options: {
         }
       },
     };
+    transports.push(transport);
     return transport;
   };
 
   return {
     factory,
+    dropConnection: () => transports.at(-1)?.close(1006, "drop"),
     sent,
     daemonPublicKeyB64,
     serverId,
@@ -559,5 +585,199 @@ describe("DaemonClient device authentication and access SDK", () => {
     expect((await client.revokeAccessInvitation("inv_1")).revoked).toBe(true);
     expect((await client.revokeAccessCredential("cred_1")).revoked).toBe(true);
     expect((await client.revokeAccessAccount("acc_1")).revoked).toBe(true);
+  });
+
+  it("rejects a daemon whose serverId differs from the configured one even when no challenge is issued", async () => {
+    const onInviteConsumed = vi.fn();
+    const fake = createFakeDeviceAuthTransport({
+      serverId: "srv_impostor",
+      legacyDaemon: {},
+    });
+    const client = new DaemonClient({
+      url: "ws://127.0.0.1:6767/ws",
+      clientId: "cid_legacy_mismatch",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      serverId: "srv_expected",
+      invite: "inv_one_time_secret",
+      onInviteConsumed,
+      transportFactory: fake.factory,
+      reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
+    });
+    clients.push(client);
+
+    await expect(client.connect()).rejects.toBeInstanceOf(DaemonConnectionError);
+    expect(onInviteConsumed).not.toHaveBeenCalled();
+    expect(client.getLastServerInfoMessage()).toBeNull();
+  });
+
+  it("keeps the invitation when the daemon ignored it and sent no account", async () => {
+    const onInviteConsumed = vi.fn();
+    const fake = createFakeDeviceAuthTransport({
+      legacyDaemon: { omitCurrentAccount: true },
+    });
+    const client = new DaemonClient({
+      url: "ws://127.0.0.1:6767/ws",
+      clientId: "cid_legacy_ignored_invite",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      serverId: "srv_test_123",
+      invite: "inv_one_time_secret",
+      onInviteConsumed,
+      transportFactory: fake.factory,
+      reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
+    });
+    clients.push(client);
+
+    await client.connect();
+    expect(onInviteConsumed).not.toHaveBeenCalled();
+
+    fake.dropConnection();
+    await expect.poll(() => fake.getAttempts()).toBe(2);
+    await expect.poll(() => client.isConnected).toBe(true);
+    const hellos = fake.sent.filter((frame) => frame.type === "hello");
+    expect(hellos[1]?.invite).toBe("inv_one_time_secret");
+    expect(onInviteConsumed).not.toHaveBeenCalled();
+  });
+
+  it("consumes the invitation once the daemon confirms the account", async () => {
+    const onInviteConsumed = vi.fn();
+    const fake = createFakeDeviceAuthTransport({ legacyDaemon: {} });
+    const client = new DaemonClient({
+      url: "ws://127.0.0.1:6767/ws",
+      clientId: "cid_confirmed_invite",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      serverId: "srv_test_123",
+      invite: "inv_one_time_secret",
+      onInviteConsumed,
+      transportFactory: fake.factory,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+
+    await client.connect();
+    expect(onInviteConsumed).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends no device key and no device_auth capability when device authentication is disabled", async () => {
+    const getOrCreateKeypair = vi.fn();
+    const fake = createFakeDeviceAuthTransport({ legacyDaemon: {} });
+    const client = new DaemonClient({
+      url: "ws://127.0.0.1:6767/ws",
+      clientId: "cid_device_auth_off",
+      deviceKeyStore: { getOrCreateKeypair },
+      capabilities: { [CLIENT_CAPS.deviceAuth]: false },
+      transportFactory: fake.factory,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+
+    await client.connect();
+
+    const hello = fake.sent.find((frame) => frame.type === "hello");
+    expect(getOrCreateKeypair).not.toHaveBeenCalled();
+    expect(hello?.device).toBeUndefined();
+    expect(hello?.capabilities).not.toHaveProperty(CLIENT_CAPS.deviceAuth, true);
+  });
+
+  it.each(["throw", "reject"] as const)(
+    "routes a failed hello.proof write (%s) through the connection error path",
+    async (failProofSend) => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => unhandled.push(reason);
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const fake = createFakeDeviceAuthTransport({ failProofSend });
+        const client = new DaemonClient({
+          url: "ws://127.0.0.1:6767/ws",
+          clientId: "cid_proof_write_failure",
+          deviceKeyStore: createMemoryDeviceKeyStore(),
+          transportFactory: fake.factory,
+          reconnect: { enabled: false },
+        });
+        clients.push(client);
+
+        await expect(client.connect()).rejects.toThrow(/proof write|Transport send failed/);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    },
+  );
+
+  it("answers unsupported_capability before sending any access RPC to a host without daemon accounts", async () => {
+    const fake = createFakeDeviceAuthTransport({ features: { daemonAccounts: false } });
+    const client = new DaemonClient({
+      url: "ws://127.0.0.1:6767/ws",
+      clientId: "cid_old_host",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      transportFactory: fake.factory,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    await client.connect();
+
+    await expect(client.getAccessStatus()).rejects.toMatchObject({
+      code: "unsupported_capability",
+    });
+    await expect(client.listAccessAccounts()).rejects.toMatchObject({
+      code: "unsupported_capability",
+    });
+    await expect(client.observeAccessAccounts().ready).rejects.toMatchObject({
+      code: "unsupported_capability",
+    });
+    const accessFrames = fake.sent.filter(
+      (frame) =>
+        frame.type === "session" &&
+        String((frame.message as { type?: string } | undefined)?.type).startsWith("access."),
+    );
+    expect(accessFrames).toEqual([]);
+  });
+
+  it("delivers an access.accounts.changed frame that arrives right behind the subscription response", async () => {
+    const fake = createFakeDeviceAuthTransport({
+      onSession(msg, send) {
+        if (msg.type !== "access.accounts.list.request") return;
+        send({
+          type: "session",
+          message: {
+            type: "access.accounts.list.response",
+            payload: {
+              requestId: msg.requestId,
+              subscriptionId: "sub_early",
+              accounts: [{ id: "owner", kind: "owner", label: "Owner", avatarRevision: null }],
+              invitations: [],
+            },
+          },
+        });
+        send({
+          type: "session",
+          message: {
+            type: "access.accounts.changed",
+            payload: {
+              subscriptionId: "sub_early",
+              accounts: [
+                { id: "owner", kind: "owner", label: "Owner", avatarRevision: null },
+                { id: "acc_1", kind: "user", label: "Alice", avatarRevision: null },
+              ],
+              invitations: [],
+            },
+          },
+        });
+      },
+    });
+    const client = new DaemonClient({
+      url: "ws://127.0.0.1:6767/ws",
+      clientId: "cid_early_changed",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      transportFactory: fake.factory,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    await client.connect();
+
+    const seenAccountCounts: number[] = [];
+    client.observeAccessAccounts((snap) => seenAccountCounts.push(snap.accounts.length));
+
+    await expect.poll(() => seenAccountCounts).toEqual([1, 2]);
   });
 });

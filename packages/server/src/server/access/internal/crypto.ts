@@ -1,23 +1,16 @@
 import { createHash } from "node:crypto";
 import { ed25519 } from "@noble/curves/ed25519.js";
 
-export const DEVICE_AUTH_TRANSCRIPT_PREFIX = "paseo-device-auth/1";
+export {
+  buildDeviceAuthTranscript,
+  DEVICE_AUTH_TRANSCRIPT_PREFIX,
+} from "@getpaseo/protocol/device-auth-transcript";
+
 export const ED25519_PUBLIC_KEY_BYTES = 32;
 export const ED25519_SIGNATURE_BYTES = 64;
 
 export function sha256Hex(input: string | Buffer): string {
   return createHash("sha256").update(input).digest("hex");
-}
-
-export function buildDeviceAuthTranscript(input: {
-  serverId: string;
-  daemonPublicKeyB64: string;
-  nonce: string;
-}): Uint8Array {
-  return Buffer.from(
-    `${DEVICE_AUTH_TRANSCRIPT_PREFIX}\0${input.serverId}\0${input.daemonPublicKeyB64}\0${input.nonce}`,
-    "utf8",
-  );
 }
 
 /**

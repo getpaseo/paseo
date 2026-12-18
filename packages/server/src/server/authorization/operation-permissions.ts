@@ -1,3 +1,4 @@
+import { DAEMON_PERMISSIONS } from "@getpaseo/protocol/messages";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../messages.js";
 import type { DaemonPermission } from "./index.js";
 
@@ -9,16 +10,10 @@ export type PermissionRequirement =
   | { readonly all: readonly DaemonPermission[] }
   | null;
 
-const NON_HUB_CLIENT_PERMISSIONS = [
-  "daemon.read",
-  "daemon.manage",
-  "workspace.read",
-  "workspace.write",
-  "workspace.manage",
-  "tunnel.manage",
-  "automation.manage",
-  "access.manage",
-] as const satisfies readonly DaemonPermission[];
+// Every permission but the Hub's own, so a permission added later reaches these operations too.
+const NON_HUB_CLIENT_PERMISSIONS: readonly DaemonPermission[] = DAEMON_PERMISSIONS.filter(
+  (permission) => permission !== "hub.execute",
+);
 
 const INBOUND_PERMISSION = {
   "access.status.get.request": NON_HUB_CLIENT_PERMISSIONS,

@@ -4,7 +4,7 @@ import {
   type AddressInfo,
   type Server as TcpServer,
 } from "node:net";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { buildRelayWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
@@ -219,10 +219,15 @@ async function startLocalRelayBridge(): Promise<{
   };
 }
 
-async function connectDirectDaemonClient(port: number, clientId: string): Promise<DaemonClient> {
+async function connectDirectDaemonClient(
+  port: number,
+  clientId: string,
+  options?: { reconnect: false },
+): Promise<DaemonClient> {
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${port}/ws`,
     clientId,
+    ...(options?.reconnect === false ? { reconnect: { enabled: false } } : {}),
     webSocketFactory: (url) => {
       const ws = new WebSocket(url);
       openWebSockets.push(ws);
@@ -473,6 +478,51 @@ function createTunnelHandle(params: {
 }
 
 describe("WebSocketServer network tunnel E2E", () => {
+  test(
+    "a tunnel closes with the session that opened it once that session's reconnect grace ends",
+    async () => {
+      daemon = await createTestPaseoDaemon();
+      const control = await connectDirectDaemonClient(daemon.port, "tunnel-session-owner", {
+        reconnect: false,
+      });
+      const controlSocket = openWebSockets[openWebSockets.length - 1]!;
+      const { ticket } = await control.createNetworkTunnelTicket();
+
+      const tunnelSocket = new WebSocket(`ws://127.0.0.1:${daemon.port}/ws`);
+      openWebSockets.push(tunnelSocket);
+      await new Promise<void>((resolve, reject) => {
+        tunnelSocket.once("open", () => resolve());
+        tunnelSocket.once("error", reject);
+      });
+      const tunnelClosed = new Promise<number>((resolve) => {
+        tunnelSocket.once("close", (code) => resolve(code));
+      });
+      const tunnelReady = new Promise<void>((resolve) => {
+        tunnelSocket.once("message", () => resolve());
+      });
+      tunnelSocket.send(JSON.stringify({ type: "tunnel_hello", ticket }));
+      await tunnelReady;
+
+      const realSetTimeout = globalThis.setTimeout;
+      const pause = (ms: number) => new Promise<void>((resolve) => realSetTimeout(resolve, ms));
+      // Only the daemon's timers started from here on, such as the reconnect grace, are faked.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        controlSocket.terminate();
+        await pause(200);
+        await vi.advanceTimersByTimeAsync(90_001);
+        const outcome = await Promise.race([
+          tunnelClosed,
+          pause(3_000).then(() => "still open" as const),
+        ]);
+        expect(outcome).toBe(4401);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+    TEST_TIMEOUT_MS,
+  );
+
   test(
     "direct secondary WS tunnels HTTP + streaming TCP half-close, blocks replay & SSRF, and receives zero control broadcasts",
     async () => {

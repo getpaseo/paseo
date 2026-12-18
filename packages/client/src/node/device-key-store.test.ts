@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -66,4 +66,48 @@ describe("createFileDeviceKeyStore", () => {
     expect(regenerated.publicKeyB64).not.toBe(a.publicKeyB64);
     expect(regenerated.privateKeyBytes).toHaveLength(32);
   });
+
+  it("keeps the enrolled key when two independent stores create the first key concurrently", async () => {
+    const home = await makeTempHome();
+    const filePath = path.join(home, "nested", CLIENT_KEYPAIR_FILENAME);
+    const stores = Array.from({ length: 8 }, () => createFileDeviceKeyStore({ filePath }));
+
+    const keys = await Promise.all(stores.map((store) => store.getOrCreateKeypair()));
+
+    const persisted = JSON.parse(await readFile(filePath, "utf8")) as { publicKeyB64: string };
+    expect(new Set(keys.map((key) => key.publicKeyB64))).toEqual(new Set([persisted.publicKeyB64]));
+    const reloaded = await createFileDeviceKeyStore({ filePath }).getOrCreateKeypair();
+    expect(reloaded.publicKeyB64).toBe(persisted.publicKeyB64);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "never changes an existing parent directory and makes only directories it creates private",
+    async () => {
+      const shared = await makeTempHome();
+      await chmod(shared, 0o755);
+      const filePath = path.join(shared, "created-a", "created-b", CLIENT_KEYPAIR_FILENAME);
+
+      await createFileDeviceKeyStore({ filePath }).getOrCreateKeypair();
+
+      expect((await stat(shared)).mode & 0o777).toBe(0o755);
+      expect((await stat(path.join(shared, "created-a"))).mode & 0o777).toBe(0o700);
+      expect((await stat(path.join(shared, "created-a", "created-b"))).mode & 0o777).toBe(0o700);
+      expect((await stat(filePath)).mode & 0o777).toBe(0o600);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "leaves a pre-existing parent directory permissions alone when the key file is missing",
+    async () => {
+      const existing = await makeTempHome();
+      await mkdir(path.join(existing, "keys"), { mode: 0o750 });
+      await chmod(path.join(existing, "keys"), 0o750);
+
+      await createFileDeviceKeyStore({
+        filePath: path.join(existing, "keys", CLIENT_KEYPAIR_FILENAME),
+      }).getOrCreateKeypair();
+
+      expect((await stat(path.join(existing, "keys"))).mode & 0o777).toBe(0o750);
+    },
+  );
 });

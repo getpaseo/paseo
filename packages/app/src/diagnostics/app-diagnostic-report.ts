@@ -137,10 +137,6 @@ function collectSensitiveHostValues(hosts: HostProfile[]): string[] {
   const values = new Set<string>();
   for (const host of hosts) {
     if (host.password) values.add(host.password);
-    const transientInvite = (host as { invite?: unknown }).invite;
-    if (typeof transientInvite === "string" && transientInvite.length > 0) {
-      values.add(transientInvite);
-    }
     for (const connection of host.connections) {
       values.add(connection.id);
       if (connection.type === "directTcp") {

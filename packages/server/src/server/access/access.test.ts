@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { chmod, mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { ed25519 } from "@noble/curves/ed25519.js";
@@ -12,13 +12,14 @@ import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import { OWNER_PERMISSIONS, type DaemonPermission } from "../authorization/index.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
 import {
-  AccessError,
   AccessService,
   type AccessChangeEvent,
   accessSchema,
   buildDeviceAuthTranscript,
   isValidEd25519PublicKeyB64,
 } from "./index.js";
+import { avatarFilePath } from "./internal/avatars.js";
+import { AccessError } from "./internal/errors.js";
 
 const PNG_1X1 = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -116,7 +117,6 @@ describe("AccessService", () => {
     });
     cleanups.push(async () => {
       realDatabase.close();
-      await chmod(path.join(dir, "accounts", "avatars"), 0o700).catch(() => undefined);
       await rm(dir, { recursive: true, force: true });
     });
     return { dir, database, writes, passwordStore, serverId, daemonPublicKeyB64, service };
@@ -380,7 +380,7 @@ describe("AccessService", () => {
       },
     });
     expect(first.kind).toBe("admitted");
-    if (first.kind !== "admitted") return;
+    if (first.kind !== "admitted") throw new Error("expected Bob to be admitted");
     expect(first.admission.accountLabel).toBe("Bob");
     expect(first.admission.permissions).toEqual(ACCESS_PERMISSION_PRESETS.collaborator);
     expect(service.listInvitations(ownerCaller)).toHaveLength(0);
@@ -500,10 +500,10 @@ describe("AccessService", () => {
       provenDevice: openProven,
     });
     expect(openRes.kind).toBe("admitted");
-    if (openRes.kind === "admitted") {
-      expect(openRes.admission.authMethod).toBe("unprotected");
-      expect(openRes.admission.credentialId).toBeNull();
-    }
+    if (openRes.kind !== "admitted")
+      throw new Error("expected the open-mode device to be admitted");
+    expect(openRes.admission.authMethod).toBe("unprotected");
+    expect(openRes.admission.credentialId).toBeNull();
     const beforeProtected = service.listAccounts({
       accountId: "owner",
       permissions: OWNER_PERMISSIONS,
@@ -598,10 +598,9 @@ describe("AccessService", () => {
       },
     });
     expect(pwLogin.kind).toBe("admitted");
-    if (pwLogin.kind === "admitted") {
-      expect(pwLogin.admission.credentialId).toBeTruthy();
-      expect(pwLogin.admission.authMethod).toBe("password");
-    }
+    if (pwLogin.kind !== "admitted") throw new Error("expected the password login to be admitted");
+    expect(pwLogin.admission.credentialId).toMatch(/^cred_/);
+    expect(pwLogin.admission.authMethod).toBe("password");
 
     // Subsequent connection with same device no longer needs password
     const followup = await pwHarness.service.resolveHello({
@@ -763,7 +762,11 @@ describe("AccessService", () => {
     await service.setAccountAvatar(bob.caller, {
       source: { type: "upload", data: PNG_1X1.toString("base64") },
     });
-    await chmod(path.join(dir, "accounts", "avatars"), 0o500);
+    // A directory where the file belongs makes a non-recursive removal fail on every platform,
+    // including for a privileged test runner.
+    const bobAvatarPath = avatarFilePath(dir, bob.accountId);
+    await rm(bobAvatarPath);
+    await mkdir(bobAvatarPath);
     const kinds: string[] = [];
     service.subscribe((event) => kinds.push(event.kind));
     await expect(service.revokeAccount(ownerCaller, bob.accountId)).resolves.toEqual({
@@ -771,6 +774,7 @@ describe("AccessService", () => {
       revoked: true,
     });
     expect(kinds).toContain("account_revoked");
+    expect((await stat(bobAvatarPath)).isDirectory()).toBe(true);
   });
 
   test("refuses protected mode for a remote caller that has no device key or password to get back in", async () => {
@@ -914,6 +918,68 @@ describe("AccessService", () => {
 
     const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
     expect(service.revokeCredential(ownerCaller, enrolled.id).revoked).toBe(true);
+  });
+
+  test("a delegated manager cannot relax the policy to one that admits unauthenticated clients as owner", async () => {
+    const { service } = await createHarness();
+    const localOwner = { accountId: "owner", permissions: OWNER_PERMISSIONS, isLocalIpc: true };
+    service.setPolicy(localOwner, { mode: "protected", relayRequiresAuth: true });
+    const manager = await admitNewAccount(service, "Manager", ["access.manage", "daemon.read"]);
+
+    expect(thrown(() => service.setPolicy(manager.caller, { mode: "open" }))).toMatchObject({
+      name: "AccessError",
+      code: "permission_denied",
+    });
+    expect(
+      thrown(() => service.setPolicy(manager.caller, { relayRequiresAuth: false })),
+    ).toMatchObject({ name: "AccessError", code: "permission_denied" });
+    expect(service.getPolicy()).toMatchObject({ mode: "protected", relayRequiresAuth: true });
+
+    // Holding every owner permission is the same authority as the owner's.
+    const delegate = await admitNewAccount(service, "Delegate", OWNER_PERMISSIONS);
+    service.setPolicy(delegate.caller, { relayRequiresAuth: false });
+    expect(service.getPolicy().relayRequiresAuth).toBe(false);
+    service.setPolicy(localOwner, { mode: "open" });
+    expect(service.getPolicy().mode).toBe("open");
+
+    // Tightening needs no more than access.manage.
+    service.setPolicy(localOwner, { relayRequiresAuth: true });
+    expect(service.getPolicy().relayRequiresAuth).toBe(true);
+  });
+
+  test("an avatar download that overlaps an upload returns the image with its own revision", async () => {
+    const { service } = await createHarness();
+    const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
+
+    const upload = service.setAccountAvatar(alice.caller, {
+      source: { type: "upload", data: PNG_1X1.toString("base64") },
+    });
+    const download = service.getAccountAvatar(alice.accountId);
+    const uploaded = await upload;
+
+    await expect(download).resolves.toEqual({
+      accountId: alice.accountId,
+      avatarRevision: uploaded.avatarRevision,
+      avatar: { data: PNG_1X1.toString("base64"), mimeType: "image/png" },
+    });
+  });
+
+  test("an account edit answers with the entry the caller is allowed to see in the directory", async () => {
+    const { service } = await createHarness();
+    const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+    const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
+
+    const selfEdit = service.updateAccount(alice.caller, { label: "Alice M." });
+    expect(selfEdit.account).toEqual(
+      service.listAccounts(alice.caller).accounts.find((entry) => entry.id === alice.accountId),
+    );
+    expect(selfEdit.account.credentials).toBeUndefined();
+
+    const managed = service.updateAccount(ownerCaller, {
+      accountId: alice.accountId,
+      label: "Alice Dev",
+    });
+    expect(managed.account.credentials).toHaveLength(1);
   });
 
   test("a throwing listener never fails an already-committed operation or starves other listeners", async () => {

@@ -187,7 +187,7 @@ function isSquareImage(buffer: Buffer, mimeType: string): boolean {
   return dimensions.width === dimensions.height;
 }
 
-export const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 /**
  * Detect the mime type from the file's magic bytes. Extensions lie: a large

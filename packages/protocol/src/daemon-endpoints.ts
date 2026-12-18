@@ -19,10 +19,10 @@ export interface ParsedConnectionUri extends ConnectionUriParts {
   invite?: string;
 }
 
+/** The pairing invitation, when present, travels on `offer.invite`. */
 export interface ParsedRelayConnectionUri {
   offer: ConnectionOffer;
   password?: string;
-  invite?: string;
 }
 
 function readSingleOptionalInvite(
@@ -112,8 +112,7 @@ export function serializeRelayConnectionUri(parts: ParsedRelayConnectionUri): st
     url.searchParams.set("security", parts.offer.minimumSecurityMode);
   }
   if (parts.password) url.searchParams.set("password", parts.password);
-  const invite = parts.invite ?? parts.offer.invite;
-  if (invite) url.searchParams.set("invite", invite);
+  if (parts.offer.invite) url.searchParams.set("invite", parts.offer.invite);
   return url.toString();
 }
 
