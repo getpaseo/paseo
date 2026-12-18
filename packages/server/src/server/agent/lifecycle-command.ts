@@ -51,24 +51,19 @@ export interface AgentLifecycleCommandDependencies {
   logger: Logger;
 }
 
-export interface CancelAgentRunResult {
-  agent: LifecycleAgentSnapshot;
-  cancelled: boolean;
-}
-
-interface RequestedAgentRunCancellation extends CancelAgentRunResult {
-  cancellation: AgentRunCancellationResult;
-}
-
-async function requestAgentRunCancellation(
-  dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager" | "logger">,
+export async function cancelAgentRunCommand(
+  dependencies: AgentLifecycleCommandDependencies,
   agentId: string,
-): Promise<RequestedAgentRunCancellation> {
-  const { agentManager, logger } = dependencies;
+): Promise<{ cancelled: boolean }> {
+  const { agentManager, agentStorage, logger } = dependencies;
   const agent = agentManager.getAgent(agentId);
   if (!agent) {
-    logger.trace({ agentId }, "cancelAgentRunCommand: agent not found");
-    throw new Error(`Agent ${agentId} not found`);
+    const record = await agentStorage.get(agentId);
+    if (!record) {
+      logger.trace({ agentId }, "cancelAgentRunCommand: agent not found");
+      throw new Error(`Agent ${agentId} not found`);
+    }
+    return { cancelled: false };
   }
 
   const hasInFlightRun = agentManager.hasInFlightRun(agentId);
@@ -77,7 +72,7 @@ async function requestAgentRunCancellation(
       { agentId, lifecycle: agent.lifecycle, hasInFlightRun },
       "cancelAgentRunCommand: skipping because agent is not running",
     );
-    return { agent, cancelled: false, cancellation: { status: "not_running" } };
+    return { cancelled: false };
   }
 
   logger.debug(
@@ -91,27 +86,15 @@ async function requestAgentRunCancellation(
     "cancelAgentRunCommand: cancelAgentRun completed",
   );
 
-  return {
-    agent,
-    cancelled: cancellation.status === "settled",
-    cancellation,
-  };
-}
-
-export async function cancelAgentRunCommand(
-  dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager" | "logger">,
-  agentId: string,
-): Promise<CancelAgentRunResult> {
-  const result = await requestAgentRunCancellation(dependencies, agentId);
-  if (result.cancellation.status === "refused") {
-    dependencies.logger.warn(
+  if (cancellation.status === "refused") {
+    logger.warn(
       { agentId },
       "cancelAgentRunCommand: reported running but no active run was cancelled",
     );
     throw new AgentRunCancellationError(agentId, "stop");
   }
 
-  return { agent: result.agent, cancelled: result.cancelled };
+  return { cancelled: cancellation.status === "settled" };
 }
 
 export interface ArchiveAgentResult {

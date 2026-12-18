@@ -2894,6 +2894,10 @@ export class VoiceAssistantWebSocketServer {
         projectlessWorkspaces: true,
         // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove gate after 2027-06-15.
         workspaceArchiveWarnings: true,
+        // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
+        unarchiveAgent: true,
+        // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
+        providerSubagentArchive: true,
       },
     };
   }

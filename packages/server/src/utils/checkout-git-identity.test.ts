@@ -60,6 +60,7 @@ describe("getCheckoutIdentity", () => {
       const identity = await getCheckoutIdentity(cwd, { paseoHome });
       if (!status.isGit) throw new Error(`${cwd} should be a git checkout`);
       expect(identity).toEqual({
+        gitCommonDir: expect.any(String),
         isGit: true,
         repoRoot: status.repoRoot,
         mainRepoRoot: status.mainRepoRoot,

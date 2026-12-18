@@ -94,50 +94,34 @@ describe("workspace bulk close helpers", () => {
     );
   });
 
-  it("closes all tabs immediately and fires one mixed closeItems RPC in the background", async () => {
+  it("closes all tabs in one atomic batch and delegates destructive items to archiveAgentBatch", () => {
     const groups = classifyBulkClosableTabs([
       makeAgentTab("a1"),
       makeTerminalTab("t1"),
       makeTerminalTab("t2"),
       makeFileTab("/repo/README.md"),
     ]);
-    const closedTabIds: string[] = [];
-    const cleanupCalls: Array<{ tabId: string; target?: WorkspaceTabDescriptor["target"] }> = [];
-    const closeItems = vi.fn(async () => ({
-      agents: [{ agentId: "a1", archivedAt: "2026-04-01T04:00:00.000Z" }],
-      terminals: [
-        { terminalId: "t1", success: true },
-        { terminalId: "t2", success: false },
-      ],
-      requestId: "req-1",
-    }));
+    const layoutCloses: Array<{ tabId: string; target: WorkspaceTabDescriptor["target"] }> = [];
+    const closeLayoutTabs = vi.fn((targets) => {
+      layoutCloses.push(...targets);
+    });
+    const archiveAgentBatch = vi.fn();
 
-    await closeBulkWorkspaceTabs({
+    const closeItems = vi.fn(async () => ({ agents: [], terminals: [], requestId: "req-1" }));
+
+    closeBulkWorkspaceTabs({
       groups,
       client: { closeItems },
-      closeTab: async (tabId, action) => {
-        closedTabIds.push(tabId);
-        await action();
-      },
-      closeWorkspaceTabWithCleanup: (input) => {
-        cleanupCalls.push(input);
-      },
-      closeLayoutOnlyAgent: async () => {},
+      closeLayoutTabs,
+      archiveAgentBatch,
       logLabel: "all tabs",
     });
 
-    expect(closeItems).toHaveBeenCalledTimes(1);
-    expect(closeItems).toHaveBeenCalledWith({
-      agentIds: ["a1"],
-      terminalIds: ["t1", "t2"],
-    });
-    expect(closedTabIds).toEqual([
-      "agent_a1",
-      "terminal_t1",
-      "terminal_t2",
-      "file_/repo/README.md",
-    ]);
-    expect(cleanupCalls).toEqual([
+    expect(closeLayoutTabs).toHaveBeenCalledTimes(1);
+    expect(archiveAgentBatch).toHaveBeenCalledTimes(1);
+    expect(archiveAgentBatch).toHaveBeenCalledWith(["a1"]);
+    expect(closeItems).toHaveBeenCalledWith({ agentIds: [], terminalIds: ["t1", "t2"] });
+    expect(layoutCloses).toEqual([
       { tabId: "agent_a1", target: { kind: "agent", agentId: "a1" } },
       { tabId: "terminal_t1", target: { kind: "terminal", terminalId: "t1" } },
       { tabId: "terminal_t2", target: { kind: "terminal", terminalId: "t2" } },
@@ -145,70 +129,56 @@ describe("workspace bulk close helpers", () => {
     ]);
   });
 
-  it("still closes all tabs when the mixed closeItems RPC fails", async () => {
+  it("closes terminal-only batches via closeItems and warns on RPC failure", async () => {
     const groups = classifyBulkClosableTabs([
-      makeAgentTab("a1"),
       makeTerminalTab("t1"),
       makeFileTab("/repo/README.md"),
     ]);
-    const closedTabIds: string[] = [];
-    const cleanupCalls: Array<{ tabId: string; target?: WorkspaceTabDescriptor["target"] }> = [];
+    const closeLayoutTabs = vi.fn();
     const warn = vi.fn();
 
-    await closeBulkWorkspaceTabs({
+    closeBulkWorkspaceTabs({
       groups,
       client: {
         closeItems: async () => {
           throw new Error("rpc failed");
         },
       },
-      closeTab: async (tabId, action) => {
-        closedTabIds.push(tabId);
-        await action();
-      },
-      closeWorkspaceTabWithCleanup: (input) => {
-        cleanupCalls.push(input);
-      },
-      closeLayoutOnlyAgent: async () => {},
+      closeLayoutTabs,
+      archiveAgentBatch: vi.fn(),
       warn,
       logLabel: "others",
     });
 
     await Promise.resolve();
+    await Promise.resolve();
 
+    expect(closeLayoutTabs).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledTimes(1);
-    expect(closedTabIds).toEqual(["agent_a1", "terminal_t1", "file_/repo/README.md"]);
-    expect(cleanupCalls).toEqual([
-      { tabId: "agent_a1", target: { kind: "agent", agentId: "a1" } },
-      { tabId: "terminal_t1", target: { kind: "terminal", terminalId: "t1" } },
-      { tabId: "file_/repo/README.md", target: { kind: "file", path: "/repo/README.md" } },
-    ]);
   });
 
-  it("closes subagent tabs without sending them to closeItems", async () => {
+  it("closes layout-only subagent tabs atomically without blocking on updateAgent or sending them to closeItems", () => {
     const groups = classifyBulkClosableTabs(
       [makeAgentTab("root"), makeAgentTab("child")],
       (agentId) => (agentId === "child" ? "layout-only" : "archive"),
     );
-    const closeItems = vi.fn(async () => ({ agents: [], terminals: [], requestId: "req-1" }));
-    const preparedSubagents: string[] = [];
-    const cleanedTabs: string[] = [];
+    const archiveAgentBatch = vi.fn();
+    const closedTargets: Array<{ tabId: string; target: WorkspaceTabDescriptor["target"] }> = [];
 
-    await closeBulkWorkspaceTabs({
+    closeBulkWorkspaceTabs({
       groups,
-      client: { closeItems },
-      closeTab: async (_tabId, action) => action(),
-      closeLayoutOnlyAgent: async (agentId) => {
-        preparedSubagents.push(agentId);
+      client: null,
+      closeLayoutTabs: (targets) => {
+        closedTargets.push(...targets);
       },
-      closeWorkspaceTabWithCleanup: ({ tabId }) => {
-        cleanedTabs.push(tabId);
-      },
+      archiveAgentBatch,
       logLabel: "others",
     });
 
-    expect(closeItems).toHaveBeenCalledWith({ agentIds: ["root"], terminalIds: [] });
-    expect(preparedSubagents).toEqual(["child"]);
-    expect(cleanedTabs).toEqual(["agent_child", "agent_root"]);
+    expect(archiveAgentBatch).toHaveBeenCalledWith(["root"]);
+    expect(closedTargets).toEqual([
+      { tabId: "agent_child", target: { kind: "agent", agentId: "child" } },
+      { tabId: "agent_root", target: { kind: "agent", agentId: "root" } },
+    ]);
   });
 });

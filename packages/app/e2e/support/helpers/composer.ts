@@ -375,7 +375,7 @@ export async function openGithubWorkspace(
   };
 }
 
-const COMPOSER_TEST_IMAGE_BASE64 =
+export const COMPOSER_TEST_IMAGE_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 export async function attachComposerTestImage(page: Page): Promise<void> {

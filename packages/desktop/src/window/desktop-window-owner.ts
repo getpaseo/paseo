@@ -62,8 +62,12 @@ export function createDesktopWindowOwner<TNavigationTarget>(
     return port.create({
       initialRoute: input.initialRoute,
       restoreWindowState: input.restoreWindowState,
-      onCreated: (webContentsId) => pendingProjects.set(webContentsId, input.pendingProjectPath),
-      onClosed: (webContentsId) => pendingProjects.delete(webContentsId),
+      onCreated: (webContentsId) => {
+        pendingProjects.set(webContentsId, input.pendingProjectPath);
+      },
+      onClosed: (webContentsId) => {
+        pendingProjects.delete(webContentsId);
+      },
     });
   };
 
@@ -106,11 +110,14 @@ export function createDesktopWindowOwner<TNavigationTarget>(
       startupNavigation = null;
       const sequence = ++linkSequence;
       const preferred = options?.preferredWindow;
-      const windows = port.windows().filter((candidate) => !candidate.isDestroyed());
-      const focused = port.focusedWindow();
+      const windows = port.windows();
       let window =
-        (preferred && !preferred.isDestroyed() ? preferred : null) ??
-        (focused && !focused.isDestroyed() ? focused : null) ??
+        (preferred &&
+        windows.some((candidate) => candidate.webContentsId === preferred.webContentsId) &&
+        !preferred.isDestroyed()
+          ? preferred
+          : null) ??
+        port.focusedWindow() ??
         windows.find((candidate) => candidate.isVisible()) ??
         windows[0];
       if (!window) {
