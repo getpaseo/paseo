@@ -5501,11 +5501,13 @@ describe("exact GitHub pull request observations", () => {
     });
   }
 
-  function commentsPageEnvelope(
-    nodes: unknown[],
-    hasNextPage = false,
-    endCursor: string | null = null,
-  ) {
+  interface CommentsPageInput {
+    nodes: unknown[];
+    hasNextPage?: boolean;
+    endCursor?: string | null;
+  }
+
+  function commentsPageEnvelope(input: CommentsPageInput) {
     return JSON.stringify({
       data: {
         rateLimit: {
@@ -5515,7 +5517,13 @@ describe("exact GitHub pull request observations", () => {
         },
         request0: {
           pullRequest: {
-            comments: { nodes, pageInfo: { hasNextPage, endCursor } },
+            comments: {
+              nodes: input.nodes,
+              pageInfo: {
+                hasNextPage: input.hasNextPage ?? false,
+                endCursor: input.endCursor ?? null,
+              },
+            },
           },
         },
       },
@@ -5800,7 +5808,11 @@ describe("exact GitHub pull request observations", () => {
           ],
         },
       }),
-      commentsPageEnvelope([evenOlder, oldest, oldEdited], true, "page-3"),
+      commentsPageEnvelope({
+        nodes: [evenOlder, oldest, oldEdited],
+        hasNextPage: true,
+        endCursor: "page-3",
+      }),
       // Poll 2: GitHub bumps publication updatedAt (no lastEditedAt); reviews/inline keep submittedAt.
       pullRequestEnvelope({
         comments: {
