@@ -463,6 +463,8 @@ describe("diff.suppressBlankEmpty=true", () => {
       { type: "context", content: "const c = 3;" },
     ]);
 
+    expect(baseFile?.hunks[0]?.lines[4].tokens?.length).toBeGreaterThan(0);
+
     const commitFile = await getCommitFileDiff({ cwd, sha: commitSha, path: "app.ts" });
     expect(commitFile?.hunks[0]?.lines.map(({ type, content }) => ({ type, content }))).toEqual([
       { type: "header", content: "@@ -1,4 +1,4 @@" },

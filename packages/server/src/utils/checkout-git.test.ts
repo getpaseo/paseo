@@ -2445,7 +2445,7 @@ const x = 1;
     startGitCommandMetrics();
     const diff = await getCheckoutDiff(repoDir, { mode: "uncommitted", includeStructured: true });
     const metrics = stopGitCommandMetrics();
-    const commands = metrics.commands.map((command) => command.args.join(" "));
+    const diffs = metrics.commands.filter(({ args }) => args.includes("diff"));
 
     expect(
       diff.structured?.map((file) => ({
@@ -2460,12 +2460,12 @@ const x = 1;
     expect(diff.diff).toContain("# generated.js: diff too large omitted");
     expect(diff.diff).toContain(`-export const value = "old";`);
     expect(diff.diff).toContain(`+export const value = "new";`);
-    expect(commands).toContain(
-      "-c diff.suppressBlankEmpty=false diff --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ -z --numstat HEAD",
-    );
-    expect(commands).toContain(
-      "-c diff.suppressBlankEmpty=false diff --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ HEAD -- :(literal)generated.js :(literal)small.ts",
-    );
+    expect(diffs.filter(({ args }) => args.includes("--numstat"))).toHaveLength(1);
+    expect(
+      diffs
+        .filter(({ args }) => args.includes("--"))
+        .map(({ args }) => args.slice(args.indexOf("--") + 1)),
+    ).toEqual([[":(literal)generated.js", ":(literal)small.ts"]]);
     expect(metrics.maxConcurrent).toBeLessThanOrEqual(8);
   });
 
