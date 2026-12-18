@@ -13,7 +13,7 @@ import {
   lineNumbers,
 } from "@codemirror/view";
 import type { HighlightStyle } from "@getpaseo/highlight/themes";
-import { getHighlightEngine } from "@/utils/highlight-cache";
+import type { HighlightEngine } from "@/utils/highlight-cache";
 
 export interface EditorVisualTheme {
   colorScheme: "light" | "dark";
@@ -46,7 +46,7 @@ export function editorBaseExtensions(onSave: () => void) {
   ];
 }
 
-export function editorTheme(theme: EditorVisualTheme) {
+export function editorTheme(theme: EditorVisualTheme, highlightEngine: HighlightEngine | null) {
   return [
     EditorView.theme(
       {
@@ -89,7 +89,9 @@ export function editorTheme(theme: EditorVisualTheme) {
       { dark: theme.colorScheme === "dark" },
     ),
     syntaxHighlighting(
-      getHighlightEngine()?.createCodeMirrorHighlightStyle(theme.syntax) ?? defaultHighlightStyle,
+      highlightEngine
+        ? highlightEngine.createCodeMirrorHighlightStyle(theme.syntax)
+        : defaultHighlightStyle,
     ),
   ];
 }

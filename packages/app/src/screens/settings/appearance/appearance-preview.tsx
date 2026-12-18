@@ -9,7 +9,7 @@ import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
 import { DEFAULT_MONO_FONT_STACK } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
-import { tokenizeToLines, useHighlightEngineReady } from "@/utils/highlight-cache";
+import { tokenizeToLines, useHighlightEngine } from "@/utils/highlight-cache";
 import { CHANGED_LINE_INDICES, PREVIEW_AFTER, PREVIEW_BEFORE } from "./preview-snippet";
 
 // Snippets are TypeScript; the cache keys grammar selection off the extension.
@@ -107,11 +107,11 @@ function makeRow(
 // appear once as context; a changed line emits a "-" removed row (from BEFORE)
 // followed by a "+" added row (from AFTER). Tokens are precomputed with stable
 // keys so the renderer never keys off an array index.
-function buildUnifiedRows(highlightReady: boolean): UnifiedRow[] {
-  const beforeLines = highlightReady
+function buildUnifiedRows(highlightLoaded: boolean): UnifiedRow[] {
+  const beforeLines = highlightLoaded
     ? tokenizeToLines(PREVIEW_BEFORE.join("\n"), PREVIEW_EXTENSION)
     : null;
-  const afterLines = highlightReady
+  const afterLines = highlightLoaded
     ? tokenizeToLines(PREVIEW_AFTER.join("\n"), PREVIEW_EXTENSION)
     : null;
   const rows: UnifiedRow[] = [];
@@ -148,8 +148,8 @@ function markerStyle(type: RowType) {
 // inline styles for live-while-typing feedback on the code font.
 export function AppearancePreview({ overrides }: AppearancePreviewProps) {
   const { t } = useTranslation();
-  const highlightReady = useHighlightEngineReady(true);
-  const rows = useMemo(() => buildUnifiedRows(highlightReady), [highlightReady]);
+  const highlightLoaded = useHighlightEngine(true) !== null;
+  const rows = useMemo(() => buildUnifiedRows(highlightLoaded), [highlightLoaded]);
   const contentOverride = useMemo(() => buildContentOverride(overrides), [overrides]);
   const codeOverride = useMemo(() => buildCodeOverride(overrides), [overrides]);
   const contentStyle = useMemo(() => [styles.contentSample, contentOverride], [contentOverride]);

@@ -14,12 +14,7 @@ import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { SPACING } from "@/styles/theme";
 import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
-import {
-  highlightToKeyedLines,
-  MAX_HIGHLIGHT_CHARS,
-  useHighlightEngineReady,
-  type KeyedLine,
-} from "@/utils/highlight-cache";
+import { type KeyedLine, useKeyedHighlightedLines } from "@/utils/highlight-cache";
 import {
   markdownCopyCodeBlockDataSet,
   markdownCopyDataSet,
@@ -94,13 +89,7 @@ export const HighlightedCodeBlock = React.memo(function HighlightedCodeBlock({
   );
 
   const extension = fenceLanguageToExtension(language);
-  const highlightReady = useHighlightEngineReady(
-    extension !== null && renderedCode.length <= MAX_HIGHLIGHT_CHARS,
-  );
-  const keyedLines = useMemo<KeyedLine[] | null>(
-    () => (highlightReady ? highlightToKeyedLines(renderedCode, extension) : null),
-    [renderedCode, extension, highlightReady],
-  );
+  const keyedLines = useKeyedHighlightedLines(renderedCode, extension);
 
   const { t } = useTranslation();
   const revealsWithoutHover = useRevealsWithoutHover();

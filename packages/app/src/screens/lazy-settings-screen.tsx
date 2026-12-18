@@ -5,12 +5,10 @@ import { StyleSheet } from "react-native-unistyles";
 import { RenderErrorBoundary } from "@/components/render-error-boundary";
 import { RenderErrorFallback } from "@/components/render-error-fallback";
 import { Button } from "@/components/ui/button";
-import { useIsCompactFormFactor } from "@/constants/layout";
 import { returnFromSettings } from "@/navigation/settings-navigation";
 import { useSettingsContentPresented } from "@/navigation/settings-presentation";
 import { createLazyPanel } from "@/panels/lazy-panel";
 import { PanelLoading } from "@/panels/panel-loading";
-import { useHosts } from "@/runtime/host-runtime";
 import type { SettingsScreenProps } from "@/screens/settings-screen";
 
 // SettingsScreen pulls in all settings sections and project/host pages, so load it on first
@@ -30,12 +28,10 @@ function renderSettingsError(error: string, retry: () => void) {
 
 function SettingsRenderError({ error, onRetry }: { error: string; onRetry: () => void }) {
   const { t } = useTranslation();
-  const isCompactLayout = useIsCompactFormFactor();
-  const canOpenSidebar = useHosts().length > 0;
   const handleBack = useCallback(() => {
-    // Exit Settings rather than navigating to a Settings parent that needs the same failed chunk.
-    returnFromSettings({ kind: "root" }, { canOpenSidebar: isCompactLayout && canOpenSidebar });
-  }, [canOpenSidebar, isCompactLayout]);
+    // Exit Settings rather than navigating to a Settings parent or drawer that reveals the same failure.
+    returnFromSettings({ kind: "root" });
+  }, []);
   return (
     <RenderErrorFallback
       title={t("settings.loadFailed")}

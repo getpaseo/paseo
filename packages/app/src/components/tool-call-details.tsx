@@ -17,16 +17,11 @@ import {
   type PaseoToolDetailSection,
 } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { buildLineDiff, parseUnifiedDiff, type DiffLine } from "@/utils/tool-call-parsers";
-import { highlightDiffLines } from "@/utils/diff-highlight";
+import { useHighlightedDiffLines } from "@/utils/diff-highlight";
 import { hasMeaningfulToolCallDetail } from "@/utils/tool-call-detail-state";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
-import {
-  highlightToKeyedLines,
-  MAX_HIGHLIGHT_CHARS,
-  plainToKeyedLines,
-  useHighlightEngineReady,
-} from "@/utils/highlight-cache";
+import { plainToKeyedLines, useKeyedHighlightedLines } from "@/utils/highlight-cache";
 import { HighlightedLines } from "./highlighted-content";
 import { DiffViewer } from "./diff-viewer";
 import { getCodeInsets } from "./code-insets";
@@ -156,7 +151,6 @@ function useDetailStyles(
 }
 
 function useEditDiffLines(detail: Extract<ToolCallDetail, { type: "edit" }>): DiffLine[] {
-  const highlightReady = useHighlightEngineReady(Boolean(detail.filePath));
   const baseDiffLines = useMemo(
     () =>
       detail.unifiedDiff
@@ -164,10 +158,7 @@ function useEditDiffLines(detail: Extract<ToolCallDetail, { type: "edit" }>): Di
         : buildLineDiff(detail.oldString ?? "", detail.newString ?? ""),
     [detail],
   );
-  return useMemo(
-    () => (highlightReady ? highlightDiffLines(baseDiffLines, detail.filePath) : baseDiffLines),
-    [baseDiffLines, detail.filePath, highlightReady],
-  );
+  return useHighlightedDiffLines(baseDiffLines, detail.filePath);
 }
 
 interface ShellDetailProps {
@@ -242,18 +233,13 @@ function ScrollableTextSection({
   filePath,
   startLine,
 }: ScrollableContentProps) {
-  const highlightReady = useHighlightEngineReady(
-    Boolean(filePath) && content.length <= MAX_HIGHLIGHT_CHARS,
-  );
+  const highlighted = useKeyedHighlightedLines(content, filePath);
   const keyedLines = useMemo(() => {
-    if (highlightReady) {
-      const highlighted = highlightToKeyedLines(content, filePath ?? null);
-      if (highlighted) return highlighted;
-    }
+    if (highlighted) return highlighted;
     // Preserve line-number gutters on file-backed Read blocks while syntax highlighting loads or
     // when it is unavailable, keeping the MAX_HIGHLIGHT_CHARS cap enforced inside plainToKeyedLines.
     return filePath && startLine !== undefined ? plainToKeyedLines(content) : null;
-  }, [content, filePath, highlightReady, startLine]);
+  }, [content, filePath, highlighted, startLine]);
   const body = (
     <DetailSectionBody
       fillAvailableHeight={ds.fillAvailableHeight}

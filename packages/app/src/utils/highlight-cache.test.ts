@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import {
+  canHighlightText,
   createHighlightEngineLoader,
   ensureHighlightEngineLoaded,
   highlightToKeyedLines,
@@ -157,5 +158,9 @@ describe("highlightToKeyedLines", () => {
       { key: "line-1", tokens: [{ key: "1-0", token: { text: "beta", style: null } }] },
     ]);
     expect(plainToKeyedLines("x".repeat(MAX_HIGHLIGHT_CHARS + 1))).toBeNull();
+    expect(canHighlightText("const x = 1;", "ts")).toBe(true);
+    expect(canHighlightText("", "ts")).toBe(false);
+    expect(canHighlightText("const x = 1;", null)).toBe(false);
+    expect(canHighlightText("x".repeat(MAX_HIGHLIGHT_CHARS + 1), "ts")).toBe(false);
   });
 });
