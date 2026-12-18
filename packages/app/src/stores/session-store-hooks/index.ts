@@ -4,9 +4,10 @@ import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import {
   composeWorkspaceStructure,
-  createWorkspaceStructureProjectsSelector,
+  createWorkspaceStructureSelector,
   selectHasHydratedWorkspaces,
   selectHydratedWorkspaceServerIds,
+  selectSettledCachedDirectoryServerIds,
   selectWorkspaceDirectoryServerIds,
   selectHasWorkspaces,
   selectProjectOrder,
@@ -83,6 +84,14 @@ export function useWorkspaceDirectoryServerIds(serverIds: string[]): string[] {
   );
 }
 
+export function useSettledCachedDirectoryServerIds(serverIds: string[]): string[] {
+  return useStoreWithEqualityFn(
+    useSessionStore,
+    (state) => selectSettledCachedDirectoryServerIds(state, serverIds),
+    workspaceEqualityFns.deep,
+  );
+}
+
 export function useWorkspaceDirectory(
   serverId: string | null,
   workspaceId: string | null,
@@ -98,13 +107,13 @@ export function useWorkspaceStructure(
   serverIds: string[],
   workspaceSort?: WorkspaceSort,
 ): WorkspaceStructure {
-  const selectProjects = useMemo(
-    () => createWorkspaceStructureProjectsSelector(serverIds, workspaceSort),
+  const selectStructure = useMemo(
+    () => createWorkspaceStructureSelector(serverIds, workspaceSort),
     [serverIds, workspaceSort],
   );
-  const projects = useStoreWithEqualityFn(
+  const structure = useStoreWithEqualityFn(
     useSessionStore,
-    selectProjects,
+    selectStructure,
     workspaceEqualityFns.deep,
   );
   const projectOrder = useStoreWithEqualityFn(
@@ -118,11 +127,11 @@ export function useWorkspaceStructure(
   return useMemo(
     () =>
       composeWorkspaceStructure({
-        projects,
+        structure,
         projectOrder,
         workspaceOrderByProject,
       }),
-    [projectOrder, projects, workspaceOrderByProject],
+    [projectOrder, structure, workspaceOrderByProject],
   );
 }
 

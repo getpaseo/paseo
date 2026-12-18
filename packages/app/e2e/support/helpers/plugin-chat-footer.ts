@@ -2,13 +2,12 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, type Page } from "@playwright/test";
-import { openSessions } from "./archive-tab";
+import { openArchivedAgent } from "./archive-tab";
 import { gotoAppShell } from "./app";
 import { openAgentRoute, seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
-import { getServerId } from "./server-id";
 import { waitForSidebarHydration } from "./workspace-ui";
 
 const ALPHA_PLUGIN_ID = "chat-footer-alpha";
@@ -146,8 +145,7 @@ export async function verifyNullChatFooterKeepsEmptyMessage(page: Page): Promise
     await agent.client.archiveAgent(agent.agentId);
     await gotoAppShell(page);
     await waitForSidebarHydration(page);
-    await openSessions(page);
-    await page.getByTestId(`agent-row-${getServerId()}-${agent.agentId}`).click();
+    await openArchivedAgent(page, { agentId: agent.agentId });
     await expect(page.getByRole("button", { name: "Unarchive", exact: true })).toBeVisible();
     const emptyMessage = page.getByText("Start chatting with this agent...", { exact: true });
     await expect(emptyMessage).toBeVisible();

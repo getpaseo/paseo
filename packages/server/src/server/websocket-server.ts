@@ -1,3 +1,4 @@
+import { LRUCache } from "lru-cache";
 import {
   FrameTransport,
   FrameTransportProtocolError,
@@ -12,6 +13,7 @@ import {
   type AgentMessageQueueStore,
 } from "./agent/agent-messages/index.js";
 import { createAgentQueueBackend, type AgentQueueBackend } from "./session/agent-queue-source.js";
+import { createArchiveHeads, type ArchiveHeads } from "./archive/index.js";
 import {
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -20,6 +22,7 @@ import {
 import { runQueuedProviderSwitch } from "./agent/provider-switch-turn.js";
 import { loadAgentHistory } from "./agent/agent-loading.js";
 import { createToolHosts } from "./agent/host-operations/index.js";
+import type { PaseoMcpServer } from "./mcp-server/index.js";
 import { DaemonLinkEndpoint, VirtualHostSocket } from "./connected-hosts/index.js";
 import { ConnectedHosts } from "./connected-hosts/index.js";
 import {
@@ -40,6 +43,8 @@ import {
   type KnownHelloRejectedReason,
   type WSHelloRejectedMessage,
 } from "@getpaseo/protocol/messages";
+import type { FileObserver } from "./file-explorer/observer.js";
+import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { CreationService } from "./creation/index.js";
 import { MessageReceipts } from "./message-receipts/index.js";
 import { WebSocket, WebSocketServer } from "ws";
@@ -105,11 +110,27 @@ import type { HubRelationshipManagement } from "./hub/relationship-controller.js
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
+import type { WorkspaceArchiveFactory } from "./workspace-archive/index.js";
+import { ProjectIconStore } from "../utils/project-custom-icon.js";
 
 function resolveWorkspaceArchiveOperations(
   operations: WorkspaceArchiveOperations | undefined,
 ): WorkspaceArchiveOperations {
   return operations ?? new WorkspaceArchiveOperations();
+}
+
+function resolveProjectIconStore(input: {
+  store: ProjectIconStore | undefined;
+  paseoHome: string;
+  worktreesRoot: string | undefined;
+}): ProjectIconStore {
+  return (
+    input.store ??
+    new ProjectIconStore({
+      paseoHome: input.paseoHome,
+      worktreesRoot: input.worktreesRoot,
+    })
+  );
 }
 
 function resolveAgentMessageQueueStore(
@@ -127,6 +148,8 @@ import type {
 } from "./workspace-git-service.js";
 import type { GitCommandRuntimeMetricsSnapshot } from "../utils/git-command-runtime-metrics.js";
 import { snapshotGitCommandRuntimeMetrics } from "../utils/run-git-command.js";
+import { sharedSuspendGapDetector, SuspendGapDetector } from "../utils/suspend-gap-detector.js";
+import type { PluginNotificationDelivery } from "./plugins/notifications.js";
 import { createPluginClientId, isPluginClientId } from "./plugins/plugin-session-identity.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { deriveProjectSlug } from "./workspace-git-metadata.js";
@@ -158,6 +181,7 @@ import {
   type DaemonAuthConfig,
 } from "./auth.js";
 import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
+import { isOwnerSocket } from "./owner-ipc.js";
 import { resolveSessionAdmission } from "./session-admission-auth.js";
 import {
   WebSocketRuntimeMetricsWindow,
@@ -255,6 +279,25 @@ interface WebSocketServerConfig {
   daemonStatusRpc?: boolean;
   relayConfig?: boolean;
   startPaused?: boolean;
+  monotonicNow?: () => number;
+  suspendGapDetector?: SuspendGapDetector;
+  workspaceFileObserver: FileObserver;
+  projectConfigStore: ProjectConfigStore;
+}
+
+interface InflightRequestTracker {
+  session: Session;
+  sessionPeak: number;
+  daemonPeak: number;
+}
+
+function resolveSuspendGapDetector(
+  wsConfig: WebSocketServerConfig,
+  monotonicNow: () => number,
+): SuspendGapDetector {
+  if (wsConfig.suspendGapDetector) return wsConfig.suspendGapDetector;
+  if (wsConfig.monotonicNow) return new SuspendGapDetector({ now: monotonicNow });
+  return sharedSuspendGapDetector;
 }
 
 type WebSocketRuntimeMetrics = SessionRuntimeMetrics & CheckoutDiffMetrics;
@@ -294,6 +337,7 @@ function createFallbackWorkspaceGitSnapshot(cwd: string): WorkspaceGitRuntimeSna
       isGit: false,
       repoRoot: null,
       mainRepoRoot: null,
+      worktreeRelativeCwd: null,
       currentBranch: null,
       remoteUrl: null,
       isPaseoOwnedWorktree: false,
@@ -326,7 +370,13 @@ function createFallbackWorkspaceGitService(): WorkspaceGitService {
     registerWorkspace: () => ({
       unsubscribe: () => {},
     }),
+    observeForge: () => ({
+      unsubscribe: () => {},
+    }),
     onSnapshotUpdated: () => ({
+      unsubscribe: () => {},
+    }),
+    onSnapshotInvalidated: () => ({
       unsubscribe: () => {},
     }),
     getCheckout: async (cwd: string) => ({
@@ -338,6 +388,10 @@ function createFallbackWorkspaceGitService(): WorkspaceGitService {
       isPaseoOwnedWorktree: false,
       mainRepoRoot: null,
     }),
+    getGitSnapshot: async (cwd: string) => {
+      const { cwd: snapshotCwd, git, forgeWeb } = createFallbackWorkspaceGitSnapshot(cwd);
+      return { cwd: snapshotCwd, git, ...(forgeWeb ? { forgeWeb } : {}) };
+    },
     getSnapshot: async (cwd: string) => createFallbackWorkspaceGitSnapshot(cwd),
     resolveForge: async () => null,
     getCheckoutDiff: async () => ({ diff: "" }),
@@ -360,10 +414,12 @@ function createFallbackWorkspaceGitService(): WorkspaceGitService {
     }),
     scheduleRefreshForCwd: () => {},
     onWorkspaceStateMayHaveChanged: () => {},
+    markUnwatchedStateStale: () => {},
     invalidateForge: () => {},
     getMetrics: () => ({
       workspaceTargetCount: 0,
       workspaceListenerCount: 0,
+      forgeListenerCount: 0,
       repositoryTargetCount: 0,
       repositoryWorkspaceLinkCount: 0,
       workingTreeWatchTargetCount: 0,
@@ -599,6 +655,7 @@ interface ClosePhysicalSocketParams {
 }
 
 const SLOW_REQUEST_THRESHOLD_MS = 500;
+const NOTIFIED_UNREAD_FINISH_MAX_ENTRIES = 2048;
 const EXTERNAL_SESSION_DISCONNECT_GRACE_MS = 90_000;
 const HELLO_TIMEOUT_MS = 15_000;
 // Leave time for the rest of daemon cleanup before the worker's shutdown deadline.
@@ -742,8 +799,12 @@ export class VoiceAssistantWebSocketServer {
   readonly agentMessages: AgentMessageDelivery;
   /** Synced agent queues. Callers evict an agent's partition when it is archived or deleted. */
   readonly agentQueue: AgentQueueBackend;
+  private readonly archiveHeads: ArchiveHeads;
+  private readonly workspaceFileObserver: FileObserver;
+  private readonly projectConfigStore: ProjectConfigStore;
   private readonly creationService: CreationService;
   private readonly projectRegistry: ProjectRegistry;
+  private readonly projectIconStore: ProjectIconStore;
   private readonly workspaceRegistry: WorkspaceRegistry;
   private readonly workspaceBaseBranch: WorkspaceBaseBranchService;
   private readonly workspaceLabelService: WorkspaceLabelService | null;
@@ -757,17 +818,18 @@ export class VoiceAssistantWebSocketServer {
   private readonly connectedHosts: ConnectedHosts;
   private readonly connectedClientsNotifier = createConnectedClientsNotifier();
 
-  toolHosts() {
-    return createToolHosts(this.connectedHosts);
+  toolHosts(permissions: readonly DaemonPermission[]) {
+    return createToolHosts(this.connectedHosts, permissions);
   }
   private readonly passwordStore: DaemonPasswordStore;
-  private readonly credentialSource: DaemonAuthConfig | undefined;
   private readonly worktreesRoot: string | undefined;
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly pushNotifications: PushNotifications;
   private readonly pushNotificationSender: PushNotificationSender;
   // Per agent, the unread finish (by its attention timestamp) that a notification was delivered for.
-  private readonly notifiedUnreadFinishAt = new Map<string, number>();
+  private readonly notifiedUnreadFinishAt = new LRUCache<string, number>({
+    max: NOTIFIED_UNREAD_FINISH_MAX_ENTRIES,
+  });
   private readonly mcpBaseUrl: string | null;
   private speech!: SpeechService | null;
   private terminalManager!: TerminalManager | null;
@@ -794,6 +856,11 @@ export class VoiceAssistantWebSocketServer {
     | null;
   private serverCapabilities: ServerCapabilities | undefined;
   private readonly runtimeMetrics = new WebSocketRuntimeMetricsWindow();
+  private readonly monotonicNow: () => number;
+  private readonly suspendGapDetector: SuspendGapDetector;
+  private daemonInflightRequests = 0;
+  private readonly sessionInflightCounts = new WeakMap<Session, number>();
+  private readonly activeInflightTrackers = new Set<InflightRequestTracker>();
   private lastRuntimeMetricsSnapshot: WebSocketRuntimeDiagnosticPayload | null = null;
   private runtimeMetricsInterval: ReturnType<typeof setInterval> | null = null;
   private applicationSocketLeaseInterval: ReturnType<typeof setInterval> | null = null;
@@ -803,6 +870,7 @@ export class VoiceAssistantWebSocketServer {
   private unsubscribeDaemonConfigChange: (() => void) | null = null;
   private unsubscribePasswordChange: (() => void) | null = null;
   private unsubscribeTerminalActivity: (() => void) | null = null;
+  private unsubscribeWorkspaceMutations: (() => void) | null = null;
   private readonly browserToolsBroker: BrowserToolsBroker | null;
   private readonly hubRelationships: HubRelationshipManagement | null;
   private connectionLifecycle: "starting" | "accepting" | "stopping" = "accepting";
@@ -881,19 +949,25 @@ export class VoiceAssistantWebSocketServer {
     pushNotifications?: PushNotifications,
     tunnelManager?: TunnelManager | null,
     agentMessageQueueStore?: AgentMessageQueueStore,
+    private readonly mcpServer?: PaseoMcpServer,
+    private readonly createWorkspaceArchive?: WorkspaceArchiveFactory,
+    projectIconStore?: ProjectIconStore,
   ) {
     this.logger = logger.child({ module: "websocket-server" });
+    this.workspaceFileObserver = wsConfig.workspaceFileObserver;
+    this.projectConfigStore = wsConfig.projectConfigStore;
     this.workspaceSetupRuntime = workspaceSetupRuntime;
     this.workspaceArchiveOperations = resolveWorkspaceArchiveOperations(workspaceArchiveOperations);
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
     this.advertiseRelayConfig = wsConfig.relayConfig !== false;
     this.connectionLifecycle = wsConfig.startPaused === true ? "starting" : "accepting";
+    this.monotonicNow = wsConfig.monotonicNow ?? (() => performance.now());
+    this.suspendGapDetector = resolveSuspendGapDetector(wsConfig, this.monotonicNow);
     this.serverId = serverId;
     if (typeof daemonVersion !== "string" || daemonVersion.trim().length === 0) {
       throw new MissingDaemonVersionError();
     }
     this.daemonVersion = daemonVersion.trim();
-    this.credentialSource = auth;
     this.daemonRuntimeConfig = daemonRuntimeConfig;
     this.browserToolsBroker = browserToolsBroker ?? null;
     this.hubRelationships = hubRelationships ?? null;
@@ -907,9 +981,16 @@ export class VoiceAssistantWebSocketServer {
       paseoHome,
       recipientStatus: async (agentId) => {
         const record = await agentStorage.get(agentId);
-        if (!record) return "deleted";
-        return record.archivedAt ? "archived" : "active";
+        if (!record) return { status: "deleted" };
+        return {
+          status: record.archivedAt ? "archived" : "active",
+          ...(record.archivedQueueIds?.length
+            ? { clearedMessageIds: record.archivedQueueIds }
+            : {}),
+        };
       },
+      onClearedMessageIdsPurged: (agentId, purgedIds) =>
+        agentManager.removeArchivedQueueIds(agentId, purgedIds),
       readHistory: async (agentId) => {
         // Saved history is read without opening the provider, so it also reads when the
         // provider cannot be opened.
@@ -938,6 +1019,9 @@ export class VoiceAssistantWebSocketServer {
             ...(request.uploadedImages.length > 0
               ? { uploadedImages: request.uploadedImages }
               : {}),
+            ...(request.uploadedImagesByMessageId.size > 0
+              ? { uploadedImagesByMessageId: request.uploadedImagesByMessageId }
+              : {}),
           },
           onAccepted,
         ),
@@ -952,6 +1036,7 @@ export class VoiceAssistantWebSocketServer {
           { replayState: false },
         ),
       onStop: (notify) => agentManager.onStop(notify),
+      onFollowUpCleared: (agentId) => agentManager.releasePendingTurnClaim(agentId),
       dispatch: async (batch) => {
         const send = {
           agentManager,
@@ -959,6 +1044,9 @@ export class VoiceAssistantWebSocketServer {
           agentId: batch.recipientId,
           prompt: batch.prompt,
           ...(batch.uploadedImages.length > 0 ? { uploadedImages: batch.uploadedImages } : {}),
+          ...(batch.uploadedImagesByMessageId.size > 0
+            ? { uploadedImagesByMessageId: batch.uploadedImagesByMessageId }
+            : {}),
           activeTurnBehavior: batch.activeTurnBehavior,
           idleOnly: batch.idleOnly,
           admit: batch.admit,
@@ -990,6 +1078,10 @@ export class VoiceAssistantWebSocketServer {
           "Agent message delivery failed",
         ),
     });
+    agentManager.setQueuedFollowUpHook({
+      hasReadyFollowUp: (agentId) => this.agentMessages.hasReadyFollowUp(agentId),
+      onForegroundTurnFinalized: (agentId) => this.agentMessages.notifyTurnEnded(agentId),
+    });
     this.agentQueue = createAgentQueueBackend({
       agentMessages: this.agentMessages,
       onError: (err, { agentId }) =>
@@ -1004,6 +1096,14 @@ export class VoiceAssistantWebSocketServer {
     );
     this.projectRegistry = projectRegistry ?? createNoopProjectRegistry();
     this.workspaceRegistry = workspaceRegistry ?? createNoopWorkspaceRegistry();
+    this.unsubscribeWorkspaceMutations = this.forgetSetupOfInactiveWorkspaces();
+    this.archiveHeads = createArchiveHeads({
+      workspaceRegistry: this.workspaceRegistry,
+      projectRegistry: this.projectRegistry,
+      agentStorage: this.agentStorage,
+      onError: (err, resource) =>
+        this.logger.error({ err, resource }, "Failed to emit archive head update"),
+    });
     this.workspaceLabelService = workspaceLabelService ?? null;
     const requiredServices = requireWebSocketServices({
       scheduleService,
@@ -1014,6 +1114,11 @@ export class VoiceAssistantWebSocketServer {
     this.github = github ?? createGitHubService();
     this.workspaceGitService = workspaceGitService ?? createFallbackWorkspaceGitService();
     this.worktreesRoot = daemonRuntimeConfig?.worktreesRoot;
+    this.projectIconStore = resolveProjectIconStore({
+      store: projectIconStore,
+      paseoHome,
+      worktreesRoot: this.worktreesRoot,
+    });
     this.workspaceBaseBranch = createWorkspaceBaseBranchService({
       paseoHome,
       worktreesRoot: this.worktreesRoot,
@@ -1023,10 +1128,10 @@ export class VoiceAssistantWebSocketServer {
     this.workspaceAutoName = workspaceAutoName;
     this.downloadTokenStore = downloadTokenStore;
     this.paseoHome = paseoHome;
-    this.connectedHosts = new ConnectedHosts(paseoHome, {
-      serverId,
-      label: getHostName(),
-      version: this.daemonVersion,
+    this.connectedHosts = new ConnectedHosts({
+      home: paseoHome,
+      self: { serverId, label: getHostName(), version: this.daemonVersion },
+      logger: logger.child({ module: "connected-hosts" }),
     });
     this.passwordStore = this.resolvePasswordStore(auth, daemonConfigStore);
     this.daemonConfigStore = daemonConfigStore;
@@ -1167,6 +1272,7 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private startRuntimeMetricsInterval(): void {
+    this.suspendGapDetector.start();
     this.eventLoopDelayMonitor = monitorEventLoopDelay({ resolution: 10 });
     this.eventLoopDelayMonitor.enable();
     const runtimeMetricsInterval = setInterval(() => {
@@ -1251,7 +1357,9 @@ export class VoiceAssistantWebSocketServer {
       const password = this.passwordStore.getPasswordHash();
       const versionBefore = this.passwordStore.getVersion();
       let preAdmitted: SessionAdmission | null = null;
-      if (password && hasHeaderCredential) {
+      if (isOwnerSocket(request.socket)) {
+        preAdmitted = { ...OWNER_SESSION_ADMISSION, authMethod: "local_credential" };
+      } else if (password && hasHeaderCredential) {
         const requestMetadata = extractSocketRequestMetadata(request);
         const verification = await this.passwordStore.verify(token);
         if (!verification.ok) {
@@ -1439,10 +1547,22 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
+  /** An archived or removed workspace keeps no setup snapshot in daemon memory. */
+  private forgetSetupOfInactiveWorkspaces(): (() => void) | null {
+    return (
+      this.workspaceRegistry.subscribeToMutations?.((mutation) => {
+        if (mutation.kind === "archive" || mutation.kind === "remove") {
+          this.workspaceSetupObservation.remove(mutation.workspaceId);
+        }
+      }) ?? null
+    );
+  }
+
   public async close(): Promise<void> {
     this.prepareForShutdown();
     this.networkTunnel.close();
     this.agentQueue.close();
+    this.archiveHeads.close();
     this.connectedClientsNotifier.close();
     await this.agentMessages.close();
     await this.connectedHosts.close();
@@ -1454,15 +1574,19 @@ export class VoiceAssistantWebSocketServer {
     this.unsubscribePasswordChange = null;
     this.unsubscribeTerminalActivity?.();
     this.unsubscribeTerminalActivity = null;
+    this.unsubscribeWorkspaceMutations?.();
+    this.unsubscribeWorkspaceMutations = null;
     if (this.runtimeMetricsInterval) {
       clearInterval(this.runtimeMetricsInterval);
       this.runtimeMetricsInterval = null;
+      this.suspendGapDetector.stop();
     }
     if (this.applicationSocketLeaseInterval) {
       clearInterval(this.applicationSocketLeaseInterval);
       this.applicationSocketLeaseInterval = null;
     }
     this.applicationSocketLease.clear();
+    this.notifiedUnreadFinishAt.clear();
     this.flushRuntimeMetrics({ final: true });
     this.eventLoopDelayMonitor?.disable();
     this.eventLoopDelayMonitor = null;
@@ -1986,6 +2110,7 @@ export class VoiceAssistantWebSocketServer {
     return new Session({
       connectedHosts: this.connectedHosts,
       tunnelManager: this.tunnelManager ?? undefined,
+      mcpServer: this.mcpServer,
       getSourceLocalEndpoint: (source) => this.socketLocalEndpoints.get(source),
       getConnectedHostBufferedAmount: () => {
         let total = 0;
@@ -2034,8 +2159,12 @@ export class VoiceAssistantWebSocketServer {
       messageReceipts: this.messageReceipts,
       agentMessages: this.agentMessages,
       agentQueue: this.agentQueue,
+      archiveHeads: this.archiveHeads,
+      workspaceFileObserver: this.workspaceFileObserver,
+      projectConfigStore: this.projectConfigStore,
       creationService: this.creationService,
       projectRegistry: this.projectRegistry,
+      projectIconStore: this.projectIconStore,
       workspaceRegistry: this.workspaceRegistry,
       workspaceBaseBranch: this.workspaceBaseBranch,
       workspaceLabelService: this.workspaceLabelService ?? undefined,
@@ -2062,6 +2191,7 @@ export class VoiceAssistantWebSocketServer {
       workspaceSetupObservation: this.workspaceSetupObservation,
       workspaceSetupRuntime: this.workspaceSetupRuntime,
       workspaceArchiveOperations: this.workspaceArchiveOperations,
+      createWorkspaceArchive: this.createWorkspaceArchive,
       onBranchChanged: this.onBranchChanged ?? undefined,
       getDaemonTcpPort: this.getDaemonTcpPort ?? undefined,
       getDaemonTcpHost: this.getDaemonTcpHost ?? undefined,
@@ -2090,7 +2220,7 @@ export class VoiceAssistantWebSocketServer {
           ? {
               finalTimeoutMs: this.dictation?.finalTimeoutMs,
               stt: () => this.speech?.resolveDictationStt() ?? null,
-              sttLanguage: this.speech?.resolveDictationSttLanguage() ?? "en",
+              sttLanguage: this.speech?.resolveDictationSttLanguage(),
               getSpeechReadiness: () => this.speech!.getReadiness(),
             }
           : undefined,
@@ -2319,7 +2449,6 @@ export class VoiceAssistantWebSocketServer {
       const resolved = await resolveSessionAdmission({
         credential: message.auth,
         passwordHash: this.passwordStore.getPasswordHash(),
-        localCredential: this.credentialSource?.localCredential?.() ?? null,
         verifyPassword: (candidate) => this.passwordStore.verify(candidate),
       });
       if (this.pendingConnections.get(ws) !== pending) return false;
@@ -2576,6 +2705,8 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(plugins): added in v0.3.0, remove gate after 2027-08-07.
         plugins: true,
         pluginManagement: true,
+        // COMPAT(pluginRequired): added in v0.20.4, remove gate after 2027-06-09.
+        pluginRequired: true,
         pluginGitManagement: true,
         pluginSourceInstallation: true,
         pluginSourceUpdates: true,
@@ -2596,6 +2727,10 @@ export class VoiceAssistantWebSocketServer {
         ...(this.tunnelManager ? { tunnelProviders: true } : {}),
         // COMPAT(workspaceScriptTunnels): added in v0.19.0, remove gate after 2027-06-01.
         ...(this.tunnelManager ? { workspaceScriptTunnels: true } : {}),
+        // COMPAT(mcpServer): added in v0.21.4, remove gate after 2027-06-14.
+        ...(this.mcpServer ? { mcpServer: true } : {}),
+        // COMPAT(mcpServerOAuth): added in v0.21.4, remove gate after 2027-06-14.
+        ...(this.mcpServer ? { mcpServerOAuth: true } : {}),
         // COMPAT(usageReportUpdates): added in v0.18.2, remove gate after 2027-05-27.
         usageReportUpdates: true,
         // COMPAT(skillManagement): added in v0.4.0, remove gate after 2027-08-16.
@@ -2646,6 +2781,8 @@ export class VoiceAssistantWebSocketServer {
         workspaceArchiveUndo: true,
         // COMPAT(workspaceArchiveList): added in v0.21.0, remove gate after 2027-06-07.
         workspaceArchiveList: true,
+        // COMPAT(archiveHeads): added in v0.21.3, remove gate after 2027-06-13.
+        archiveHeads: true,
         // COMPAT(archivedAgentsFilter): added in v0.21.0, remove gate after 2027-06-08.
         archivedAgentsFilter: true,
         // COMPAT(workspaceFileEditing): added in v0.2.0, remove after 2027-01-18 once daemon floor >= v0.2.0.
@@ -2753,6 +2890,10 @@ export class VoiceAssistantWebSocketServer {
         uploadedImageAttachments: true,
         // COMPAT(daemonPasswordManagement): added in v0.19.x, remove gate after 2027-06-15.
         daemonPasswordManagement: true,
+        // COMPAT(projectlessWorkspaces): added in v0.22.0, remove gate after 2027-06-10.
+        projectlessWorkspaces: true,
+        // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove gate after 2027-06-15.
+        workspaceArchiveWarnings: true,
       },
     };
   }
@@ -3059,6 +3200,8 @@ export class VoiceAssistantWebSocketServer {
         await this.cleanupConnection(connection, "Routed session disconnected");
         return;
       }
+      // Shutdown owns cleanup of reconnectable sessions, including sockets closed by close().
+      if (this.connectionLifecycle === "stopping") return;
       this.incrementRuntimeCounter("sessionDisconnectedWaitingReconnect");
       if (connection.externalDisconnectCleanupTimeout) {
         clearTimeout(connection.externalDisconnectCleanupTimeout);
@@ -3522,18 +3665,57 @@ export class VoiceAssistantWebSocketServer {
         "ws_control_rpc_received",
       );
     }
-    const startMs = performance.now();
-    await activeConnection.session.handleMessage(message.message, ws);
-    const durationMs = performance.now() - startMs;
+    const session = activeConnection.session;
+    const sessionInflightAtStart = (this.sessionInflightCounts.get(session) ?? 0) + 1;
+    this.sessionInflightCounts.set(session, sessionInflightAtStart);
+    const daemonInflightAtStart = this.daemonInflightRequests + 1;
+    this.daemonInflightRequests = daemonInflightAtStart;
+    const tracker: InflightRequestTracker = {
+      session,
+      sessionPeak: sessionInflightAtStart,
+      daemonPeak: daemonInflightAtStart,
+    };
+    for (const active of this.activeInflightTrackers) {
+      if (active.session === session && sessionInflightAtStart > active.sessionPeak) {
+        active.sessionPeak = sessionInflightAtStart;
+      }
+      if (daemonInflightAtStart > active.daemonPeak) {
+        active.daemonPeak = daemonInflightAtStart;
+      }
+    }
+    this.activeInflightTrackers.add(tracker);
+
+    const startMs = this.monotonicNow();
+    try {
+      await session.handleMessage(message.message, ws);
+    } finally {
+      this.activeInflightTrackers.delete(tracker);
+      this.daemonInflightRequests = Math.max(0, this.daemonInflightRequests - 1);
+      const nextSessionInflight = (this.sessionInflightCounts.get(session) ?? 1) - 1;
+      if (nextSessionInflight <= 0) {
+        this.sessionInflightCounts.delete(session);
+      } else {
+        this.sessionInflightCounts.set(session, nextSessionInflight);
+      }
+    }
+    const endMs = this.monotonicNow();
+    const durationMs = endMs - startMs;
     this.recordRequestLatency(message.message.type, durationMs);
 
     if (durationMs >= SLOW_REQUEST_THRESHOLD_MS) {
+      const suspend = this.suspendGapDetector.measureOverlap(startMs, endMs);
       activeConnection.connectionLogger.warn(
         {
           requestType: message.message.type,
           ...getPluginRpcLogFields(message.message),
           durationMs: Math.round(durationMs),
-          inflightRequests: activeConnection.session.getRuntimeMetrics().inflightRequests,
+          inflightRequests: tracker.sessionPeak,
+          inflightAtStart: sessionInflightAtStart,
+          daemonInflightRequests: tracker.daemonPeak,
+          daemonInflightAtStart,
+          ...(suspend.spannedSuspend
+            ? { spannedSuspend: true, suspendGapMs: suspend.suspendGapMs }
+            : {}),
         },
         "ws_slow_request",
       );
@@ -3712,9 +3894,10 @@ export class VoiceAssistantWebSocketServer {
 
     for (const [ws, connection] of this.sessions) {
       if (
-        connection.session.delivery.isModern(ws)
+        !(await connection.session.supportsAgentWorkspaceForSource(agent.workspaceId, ws)) ||
+        (connection.session.delivery.isModern(ws)
           ? !connection.session.wantsSourceEvent(ws, "agent_attention_required")
-          : !(await connection.session.subscribesToAgent(agent, ws))
+          : !(await connection.session.subscribesToAgent(agent, ws)))
       )
         continue;
       clientEntries.push({
@@ -3802,6 +3985,10 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
+  public evictAgentNotificationState(agentId: string): void {
+    this.notifiedUnreadFinishAt.delete(agentId);
+  }
+
   // An agent can finish many times while its first finish is unread, for example when it
   // reacts to each event of a background task. The user hears about an unread finish once.
   // A finish that was not delivered, because the user had the agent on screen, does not count.
@@ -3814,7 +4001,7 @@ export class VoiceAssistantWebSocketServer {
     }
     const unreadFinishAt = params.attentionTimestamp.getTime();
     if (this.notifiedUnreadFinishAt.get(params.agentId) === unreadFinishAt) {
-      return { inAppRecipientIndex: null, shouldPush: false };
+      return { inAppRecipientIndex: null, shouldPush: false, suppressedByFocus: false };
     }
     if (plan.shouldPush || plan.inAppRecipientIndex !== null) {
       this.notifiedUnreadFinishAt.set(params.agentId, unreadFinishAt);
@@ -3924,7 +4111,7 @@ export class VoiceAssistantWebSocketServer {
     body: string;
     open?: import("@getpaseo/protocol/messages").PluginNotificationOpenTarget;
     data?: Record<string, import("@getpaseo/protocol/agent-types").JsonValue>;
-  }): void {
+  }): PluginNotificationDelivery {
     const clientEntries: Array<{
       ws: WebSocketLike;
       state: ClientPresenceState;
@@ -3949,7 +4136,9 @@ export class VoiceAssistantWebSocketServer {
     const allStates = notificationEntries.map((entry) => entry.state);
     const nowMs = Date.now();
     const focusTarget =
-      params.open?.type === "agent" ? { kind: "agent" as const, id: params.open.agentId } : null;
+      params.open?.type === "agent" && "agentId" in params.open
+        ? { kind: "agent" as const, id: params.open.agentId }
+        : null;
 
     const plan = computeNotificationPlan({
       allStates,
@@ -4004,6 +4193,10 @@ export class VoiceAssistantWebSocketServer {
         this.sessions.get(ws)!.session.publishToSource(ws, message.message);
       else this.sendToClient(ws, message);
     }
+
+    return plan.suppressedByFocus
+      ? { status: "suppressed", reason: "focused" }
+      : { status: "delivered" };
   }
 }
 

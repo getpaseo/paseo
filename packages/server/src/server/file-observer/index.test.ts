@@ -312,6 +312,35 @@ test("deleting a watched root cannot wedge idempotent unsubscription", async () 
   await expect(subscription.unsubscribe()).resolves.toBeUndefined();
 });
 
+test.runIf(process.platform === "win32").each(["exact", "changes"] as const)(
+  "deleting a watched root fails the observation without reporting paths outside the root (precision: %s)",
+  async (precision) => {
+    const parent = await createRoot();
+    const root = join(parent, "root");
+    await mkdir(root);
+    await writeFile(join(root, "inside.txt"), "inside");
+    await writeFile(join(parent, "sibling.txt"), "sibling");
+    const events: FileChange[] = [];
+    const failure = Promise.withResolvers<Error>();
+    const subscription = await subscribeToFileChanges(
+      root,
+      (error, batch) => {
+        if (error) failure.resolve(error);
+        events.push(...batch);
+      },
+      { precision },
+    );
+
+    await rm(root, { recursive: true, force: true });
+    const error = await failure.promise;
+
+    expect("code" in error ? error.code : undefined).toBe("ENOENT");
+    const isInsideRoot = createObserverPaths(process.platform).isInside;
+    expect(events.filter((event) => !isInsideRoot(root, event.path))).toEqual([]);
+    await subscription.unsubscribe();
+  },
+);
+
 test("observes a thousand concurrent writes and remains healthy after delete and rename churn", async () => {
   const root = await createRoot();
   const directories = Array.from({ length: 20 }, (_, index) => join(root, `dir-${index}`));

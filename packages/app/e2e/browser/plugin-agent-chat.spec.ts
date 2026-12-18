@@ -1,9 +1,13 @@
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
+import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
+import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { copyPluginExample } from "../support/helpers/plugin-fixture";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 
 const PLUGIN_ID = "agent-chat-example";
 const AGENT_TITLE = "Billing retries";
@@ -11,6 +15,36 @@ const FIRST_PROMPT = "Summarize the billing retry failures.";
 
 function embed(page: Page) {
   return page.getByTestId("example-agent-chat");
+}
+
+// The workspace can warm the directory before the plugin opens. Keep it cold until
+// the embedded picker is visible, then let the daemon publish its real catalog.
+async function startWithLoadingProvider(page: Page, cwd: string) {
+  let cold = true;
+  await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
+    const server = browser.connectToServer();
+    server.onMessage((frame) => {
+      if (!cold) return browser.send(frame);
+      const envelope = parseWsJsonFrame<{ message?: SessionOutboundMessage }>(frame);
+      const message = envelope?.message;
+      if (message?.type === "providers_snapshot_update" && message.payload.cwd === cwd) return;
+      if (message?.type === "get_providers_snapshot_response" && message.payload.cwd === cwd) {
+        const { requestId, generatedAt } = message.payload;
+        message.payload = {
+          cwd,
+          requestId,
+          generatedAt,
+          entries: [{ provider: "mock", status: "loading", enabled: true }],
+        };
+        browser.send(JSON.stringify(envelope));
+        return;
+      }
+      browser.send(frame);
+    });
+  });
+  return () => {
+    cold = false;
+  };
 }
 
 async function openAgentInEmbed(page: Page): Promise<void> {
@@ -41,13 +75,14 @@ test.describe("AgentChat", () => {
       title: AGENT_TITLE,
       initialPrompt: FIRST_PROMPT,
     });
-    const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
+    const client = await connectDaemonClient<DaemonClient>({ clientIdPrefix: "plugin-agent-chat" });
     const previous = await client.getDaemonConfig();
     const example = await copyPluginExample("agent-chat");
     try {
       await agent.client.waitForFinish(agent.agentId, 30_000);
       await client.patchDaemonConfig({ pluginsEnabled: true });
       await client.installDirectoryPlugin(example.directory);
+      const allowSnapshots = await startWithLoadingProvider(page, agent.cwd);
       await openAgentInEmbed(page);
 
       await test.step("controls: none is a message box and Send", async () => {
@@ -85,6 +120,11 @@ test.describe("AgentChat", () => {
         await expect(embed(page).getByTestId("agent-controls-toolbar")).toBeVisible();
         await expect(embed(page).getByTestId("message-input-attach-button")).toBeVisible();
         await expect(embed(page).getByTestId("context-window-meter")).toBeVisible();
+        const selector = embed(page).getByTestId("combined-model-selector");
+        await expect(selector).toContainText("Loading...");
+        allowSnapshots();
+        await client.refreshProvidersSnapshot({ cwd: agent.cwd, providers: ["mock"] });
+        await expect(selector).toContainText("e2e-fast-stream");
       });
 
       await test.step("composer={false} shows the conversation without a composer", async () => {

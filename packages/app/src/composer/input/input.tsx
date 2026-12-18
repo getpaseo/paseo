@@ -1,4 +1,9 @@
-import { useKeyboardFocusSurface } from "@/keyboard";
+import {
+  supportsConfigurableComposerSendKeys,
+  useHardwareKeyboardPresent,
+  useKeyboardFocusSurface,
+  useShortcutKeys,
+} from "@/keyboard";
 import type { SendShortcut } from "@/hooks/use-settings";
 import {
   useComposerEditingSession,
@@ -82,11 +87,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useShortcutKeys } from "@/keyboard";
 import { useIosHardwareKeyboardSubmit } from "@/hooks/use-ios-hardware-keyboard-submit";
 import { formatShortcut, type ShortcutKey } from "@/utils/format-shortcut";
 import { getShortcutOs } from "@/utils/shortcut-platform";
-import { supportsConfigurableComposerSendKeys } from "@/keyboard";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import { getIsElectron, isWeb } from "@/constants/platform";
 import { composerMinInputHeight } from "@/constants/presentation";
@@ -103,6 +106,7 @@ import {
   EditingTextInput,
   type EditingTextInputHandle as ComposerTextInputHandle,
   type EditingTextInputProps,
+  type ReplaceTextOptions,
 } from "@/components/ui/text-input";
 import {
   resolveSendTooltipLabel,
@@ -120,6 +124,7 @@ import {
   resolveComposerSurfaceText,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
+  resolveShouldSubmitOnEnter,
   runAlternateSendAction,
   runDefaultSendAction,
   runMessageInputKeyboardAction,
@@ -236,7 +241,11 @@ export interface MessageInputRef {
   isFocused: () => boolean;
   getText: () => string;
   getInputSnapshot: () => ComposerInputSnapshot;
-  replaceText: (text: string, selection?: { start: number; end: number }) => void;
+  replaceText: (
+    text: string,
+    selection?: { start: number; end: number },
+    options?: ReplaceTextOptions,
+  ) => void;
   /** Clamped to the text the input holds. */
   setSelection: (selection: { start: number; end: number }) => void;
   runKeyboardAction: (action: MessageInputKeyboardActionKind) => boolean;
@@ -708,6 +717,7 @@ interface ComposerTextSurfaceProps {
   textReplacementKey: string;
   textInputRef: React.Ref<ComposerTextInputHandle>;
   textInputStyle: EditingTextInputProps["style"];
+  intrinsicHeight?: EditingTextInputProps["androidIntrinsicHeight"];
   readOnlyTextStyle: React.ComponentProps<typeof Text>["style"];
   placeholder: string;
   accessibilityLabel: string;
@@ -811,6 +821,12 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         onFocus={props.onFocus}
         onBlur={props.onBlur}
         style={textInputStyle}
+        {...(Platform.OS === "android" &&
+          !props.fullscreen &&
+          props.intrinsicHeight && {
+            androidIntrinsicHeight: props.intrinsicHeight,
+            textAlignVertical: "top",
+          })}
         multiline
         submitBehavior={props.submitBehavior}
         scrollEnabled={props.scrollEnabled}
@@ -1488,6 +1504,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       presentationKey: isFullscreen,
     });
     const { style: composerHeightStyle, scrollEnabled: isComposerScrollEnabled } = composerHeight;
+    const intrinsicHeight = composerHeight.mode === "intrinsic" ? composerHeight.style : undefined;
     const measuredComposerHeight = composerHeight.mode === "measured" ? composerHeight : undefined;
     const updateComposerHeightForText = measuredComposerHeight?.onTextChange;
     const resetComposerHeight = measuredComposerHeight?.reset;
@@ -1504,7 +1521,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     );
 
     const replaceText = useCallback(
-      (nextText: string, selection?: { start: number; end: number }) => {
+      (
+        nextText: string,
+        selection?: { start: number; end: number },
+        options?: ReplaceTextOptions,
+      ) => {
         updateComposerHeightForText?.(valueRef.current, nextText);
         valueRef.current = nextText;
         updateLiveTextPresence(nextText);
@@ -1512,7 +1533,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         if (nextText === "") {
           textInputRef.current?.reset();
         } else {
-          textInputRef.current?.replaceText(nextText, selectionRef.current);
+          textInputRef.current?.replaceText(nextText, selectionRef.current, options);
         }
         onChangeText(nextText);
         // iOS does not emit a selection event for a programmatic text replacement.
@@ -1919,8 +1940,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [onSelectionChangeCallback],
     );
 
+    const hasHardwareKeyboard = useHardwareKeyboardPresent();
     const shouldHandleKeyPress = supportsConfigurableComposerSendKeys;
-    const shouldSubmitOnEnter = supportsConfigurableComposerSendKeys && !isCompact;
+    const shouldSubmitOnEnter = resolveShouldSubmitOnEnter({
+      supportsConfigurableComposerSendKeys,
+      hasHardwareKeyboard,
+      isElectron: getIsElectron(),
+    });
     const composerSubmitBehavior = resolveComposerSubmitBehavior(
       shouldSubmitOnEnter,
       sendShortcut,
@@ -2227,6 +2253,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             textReplacementKey={textReplacement.key}
             textInputRef={assignTextInput}
             textInputStyle={textInputStyle}
+            intrinsicHeight={intrinsicHeight}
             readOnlyTextStyle={readOnlyTextStyle}
             placeholder={placeholder ?? t("composer.placeholders.fallback")}
             accessibilityLabel={t(mode.accessibilityLabelKey)}
@@ -2262,6 +2289,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         textReplacement,
         assignTextInput,
         textInputStyle,
+        intrinsicHeight,
         readOnlyTextStyle,
         placeholder,
         t,
@@ -2485,7 +2513,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
     gap: theme.spacing[3],
     backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.borderAccent,
+    borderColor: theme.colors.border,
     borderRadius: COMPOSER_CORNER_RADIUS,
     paddingTop: COMPOSER_PADDING_TOP,
     paddingBottom: COMPOSER_PADDING_BOTTOM,
@@ -2507,7 +2535,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   inputWrapperReadOnly: {
     borderStyle: "dotted",
   },
-  // A neutral step up from the resting `borderAccent`, never the accent. There is no hover
+  // A neutral step up from the resting `border`, never the accent. There is no hover
   // step: `surface3` is fainter than the resting border in the pure black theme.
   inputWrapperFocused: {
     borderColor: theme.colors.borderFocus,

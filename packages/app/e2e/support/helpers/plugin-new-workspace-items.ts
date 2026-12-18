@@ -196,7 +196,10 @@ export async function withNewWorkspaceIssuesExample(
         test.step("reopen the screen without the plugin", async () => {
           await client.removePlugin(PLUGIN_ID);
           // Leaving the screen drops its in-memory choice, so only the saved preference is left.
-          await page.goBack();
+          await page
+            .getByTestId(`sidebar-workspace-row-${getServerId()}:${project.workspaceId}`)
+            .first()
+            .click();
           await expect(page.getByTestId("workspace-create-isolation-trigger")).toHaveCount(0);
           await openNewWorkspaceComposer(page, project);
           await expect(page.getByRole("button", { name: "Mount", exact: true })).toHaveCount(0);

@@ -200,17 +200,19 @@ test.describe("Command center workspaces", () => {
         `command-center-workspace-${getServerId()}:${archived.workspaceId}`,
       );
 
-      await test.step("an empty query never lists archived workspaces", async () => {
+      await test.step("an empty query previews archived workspaces after the active ones", async () => {
         await selectCommandCenterTab(panel, "Workspaces");
         await expect(activeRow).toBeVisible({ timeout: 30_000 });
-        await expect(archivedRow).toHaveCount(0);
+        await expect(archivedRow).toBeVisible({ timeout: 30_000 });
+        await expect(commandCenterSection(panel, "Archived workspaces")).toBeVisible();
+        await expect(panel.getByRole("button", { name: "Show all archived" })).toBeVisible();
       });
 
       await test.step("a query lists the archived workspace after the active one", async () => {
         await input.fill("billing");
         await expect(archivedRow).toBeVisible({ timeout: 30_000 });
-        await expect(archivedRow).toContainText("Archived");
-        await expect(activeRow).not.toContainText("Archived");
+        await expect(archivedRow.getByRole("button", { name: "Unarchive" })).toBeVisible();
+        await expect(activeRow.getByRole("button", { name: "Unarchive" })).toHaveCount(0);
         const activeTop = (await activeRow.boundingBox())?.y ?? Number.NaN;
         const archivedTop = (await archivedRow.boundingBox())?.y ?? Number.NaN;
         expect(archivedTop).toBeGreaterThan(activeTop);
@@ -302,6 +304,7 @@ test.describe("Compact sidebar inspection", () => {
   test("canceling Import session retains the compact sidebar", async ({ page }) => {
     await gotoAppShell(page);
     await openSidebar(page);
+    await expect(page.getByTestId("sidebar-workspaces-section-header")).toBeVisible();
     await page
       .getByTestId("sidebar-project-empty-state")
       .getByRole("button", { name: "Import session", exact: true })

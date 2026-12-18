@@ -1,14 +1,27 @@
 import { useCallback, useMemo, useState, type ComponentType, type ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import ChevronDown from "lucide-react-native/icons/chevron-down";
-import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { DensityIcon } from "@/components/ui/density-icon";
-import { SidebarGroupChevron } from "@/components/sidebar/sidebar-group-header";
+import { PressRow } from "@/components/ui/press-row";
+import {
+  SidebarGroupChevron,
+  SidebarInlineChevron,
+  sidebarGroupStyles,
+} from "@/components/sidebar/sidebar-group-header";
+import { controlSizingForLayout } from "@/components/ui/control-geometry";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import {
   SIDEBAR_CONTENT_END_INSET,
+  SIDEBAR_TRAILING_CONTROL_GAP,
+  SIDEBAR_RULED_SECTION_HEADER_HEIGHT,
+  SIDEBAR_FOLDED_SECTION_TAIL,
+  SIDEBAR_SECTION_TITLE_PADDING_BOTTOM,
+  SIDEBAR_SECTION_TITLE_PADDING_TOP,
   SIDEBAR_SECTION_HEADER_HEIGHT,
+  SIDEBAR_SECTION_RULE,
+  SIDEBAR_TEXT_LINE,
   sectionBodyLead,
+  sectionHeaderHitSlop,
   sectionBodyTail,
   type SidebarItemKind,
 } from "@/components/sidebar/sidebar-metrics";
@@ -26,10 +39,12 @@ const EDGE_INSET = 16;
  * expands its section. Hover brightens the title and icon, and shows the chevron.
  *
  * `ruled={false}` is for the first section, where the nav separator already draws the line.
- * `actions` sit on the right edge and take their own presses. The chevron follows the title and
- * shows while the pointer is over the bar; touch has no hover, so there it always shows.
- * `chevron="trailing"` puts it on the right edge instead, on the group chevrons' rail, always
- * shown: for a section with no actions there, such as Archived.
+ * Touch-sized there are no rules: the title sits low in the bar, and space set on the visible ink
+ * sets the sections apart (see `sidebar-metrics`). `actions` sit on the right edge and take their own presses.
+ *
+ * `chevron` places the fold indicator: `afterTitle` follows the title (hover-revealed on pointer,
+ * always shown on touch) so `actions` sit directly on the trailing glyph rail; `trailing` puts it
+ * on the right edge, always shown, for a section with no actions there, such as Archived.
  *
  * `opens="up"` is for a section whose body sits above its bar, so the bar stays under the pointer
  * that opened it: open, the chevron points up at the rows. Render it after its body in reading
@@ -41,9 +56,11 @@ export function SidebarSectionHeader({
   onToggle,
   icon,
   ruled = true,
+  showRule = true,
   actions,
   chevron = "afterTitle",
   opens = "down",
+  peek = false,
   testID,
 }: {
   title: string;
@@ -51,115 +68,133 @@ export function SidebarSectionHeader({
   onToggle: () => void;
   icon?: ComponentType<{ size: number; color: string; strokeWidth?: number }>;
   ruled?: boolean;
+  /** When false, a ruled header keeps its 1pt rule height as transparent space. */
+  showRule?: boolean;
   actions?: ReactNode;
   chevron?: "afterTitle" | "trailing";
   opens?: "down" | "up";
+  /** Folded, a row still shows under the bar, such as the open workspace. */
+  peek?: boolean;
   testID: string;
 }) {
   const revealsWithoutHover = useRevealsWithoutHover();
   const [hovered, setHovered] = useState(false);
-  const [pressed, setPressed] = useState(false);
   const handleHoverIn = useCallback(() => setHovered(true), []);
   const handleHoverOut = useCallback(() => setHovered(false), []);
-  const handlePressIn = useCallback(() => setPressed(true), []);
-  const handlePressOut = useCallback(() => setPressed(false), []);
   const accessibilityState = useMemo(() => ({ expanded: !collapsed }), [collapsed]);
-  const lit = pressed || (hovered && !revealsWithoutHover);
+  const lit = hovered && !revealsWithoutHover;
   const tone = lit ? "foreground" : "foregroundMuted";
 
+  const sizing = controlSizingForLayout(useIsCompactFormFactor());
+  const hitSlop = useMemo(() => sectionHeaderHitSlop(sizing), [sizing]);
   const chevronAfterTitle = chevron === "afterTitle" && (hovered || revealsWithoutHover);
+  const actionSlot = useMemo(
+    () =>
+      actions ? (
+        <View style={[styles.actions, chevron === "trailing" && styles.actionsBesideChevron]}>
+          {actions}
+        </View>
+      ) : null,
+    [actions, chevron],
+  );
+  const trailingChevron = useMemo(
+    () =>
+      chevron === "trailing" ? (
+        <SidebarGroupChevron
+          collapsed={collapsed}
+          opens={opens}
+          color={tone}
+          testID={`${testID}-chevron`}
+        />
+      ) : null,
+    [chevron, collapsed, opens, tone, testID],
+  );
 
-  // The toggle fills the bar under the content, and the title, chevron and spacer let presses
-  // through, so a press anywhere that is not an action toggles the section. Hover is the
-  // toggle's own: an action's menu is a portal that React counts as inside the header, so a
-  // hover tracked on the outer view stays lit when that menu closes away from the pointer.
+  let headerStyle = styles.header;
+  if (ruled) {
+    headerStyle = showRule ? styles.ruledHeader : styles.ruledHeaderQuiet;
+  }
+
+  // Hover is the press target's own: an action's menu is a portal that React counts as inside the
+  // header, so a hover tracked on the row stays lit when that menu closes away from the pointer.
   return (
-    <View style={ruled ? styles.ruledHeader : styles.header}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={title}
-        accessibilityState={accessibilityState}
-        aria-expanded={!collapsed}
-        onPress={onToggle}
-        onHoverIn={handleHoverIn}
-        onHoverOut={handleHoverOut}
-        onPressIn={handlePressIn}
-        onPressOut={handlePressOut}
-        style={styles.toggle}
-        testID={testID}
-      />
-      <View style={styles.content} pointerEvents="box-none">
-        {icon ? (
-          <View style={styles.iconSlot} pointerEvents="none" aria-hidden>
-            <DensityIcon icon={icon} size="sm" color={tone} />
-          </View>
-        ) : null}
-        {/* The toggle carries the title and state; a screen reader reads the header once. */}
-        <Text
-          aria-hidden
-          style={lit ? styles.titleLit : styles.title}
-          numberOfLines={1}
-          testID={`${testID}-title`}
-        >
-          {title}
-        </Text>
-        {chevronAfterTitle ? (
-          <View pointerEvents="none" aria-hidden testID={`${testID}-chevron`}>
-            <DensityIcon icon={collapsed ? ChevronRight : ChevronDown} size="sm" color={tone} />
-          </View>
-        ) : null}
-        <View style={styles.spacer} pointerEvents="none" />
-        {actions ? <View style={styles.actions}>{actions}</View> : null}
-        {chevron === "trailing" ? (
-          <SidebarGroupChevron
-            collapsed={collapsed}
-            opens={opens}
-            color={tone}
-            testID={`${testID}-chevron`}
-          />
-        ) : null}
-      </View>
-    </View>
+    <PressRow
+      // A bar under its body is a dock's, which its own edge sets apart.
+      style={[headerStyle, opens === "down" && collapsed && !peek && styles.foldedTail]}
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      accessibilityState={accessibilityState}
+      aria-expanded={!collapsed}
+      onPress={onToggle}
+      hitSlop={hitSlop}
+      onHoverIn={handleHoverIn}
+      onHoverOut={handleHoverOut}
+      highlightStyle={sidebarGroupStyles.headerPressed}
+      pressTestID={testID}
+      contentStyle={styles.content}
+      actions={actionSlot}
+      trailing={trailingChevron}
+    >
+      {icon ? (
+        <View style={styles.iconSlot} aria-hidden>
+          <DensityIcon icon={icon} size="sm" color={tone} />
+        </View>
+      ) : null}
+      {/* The press target carries the title and state; a screen reader reads the header once. */}
+      <Text
+        style={lit ? styles.titleLit : styles.title}
+        numberOfLines={1}
+        aria-hidden
+        testID={`${testID}-title`}
+      >
+        {title}
+      </Text>
+      {chevronAfterTitle ? (
+        <SidebarInlineChevron collapsed={collapsed} opens={opens} testID={`${testID}-chevron`} />
+      ) : null}
+    </PressRow>
   );
 }
 
 const styles = StyleSheet.create((theme) => {
   const header = {
+    height: SIDEBAR_SECTION_HEADER_HEIGHT,
     marginHorizontal: -LIST_INSET,
-    position: "relative",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    paddingTop: SIDEBAR_SECTION_TITLE_PADDING_TOP,
+    paddingBottom: SIDEBAR_SECTION_TITLE_PADDING_BOTTOM,
+    paddingLeft: EDGE_INSET,
+    // Ends where the rows' content ends, so the actions and chevron share their trailing rail.
+    paddingRight: LIST_INSET + SIDEBAR_CONTENT_END_INSET,
     userSelect: "none",
   } as const;
   const title = {
     fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.medium,
-    lineHeight: 16,
-    minWidth: 0,
-    flexShrink: 1,
-    // Presses fall through to the toggle underneath.
-    pointerEvents: "none",
+    fontWeight: theme.fontWeight.normal,
+    lineHeight: SIDEBAR_TEXT_LINE,
   } as const;
   return {
     header,
     ruledHeader: {
       ...header,
-      borderTopWidth: 1,
+      height: SIDEBAR_RULED_SECTION_HEADER_HEIGHT,
+      borderTopWidth: SIDEBAR_SECTION_RULE,
       borderTopColor: theme.colors.border,
     },
-    toggle: {
-      position: "absolute",
-      top: 0,
-      right: 0,
-      bottom: 0,
-      left: 0,
+    ruledHeaderQuiet: {
+      ...header,
+      height: SIDEBAR_RULED_SECTION_HEADER_HEIGHT,
+      borderTopWidth: SIDEBAR_SECTION_RULE,
+      borderTopColor: "transparent",
     },
-    content: {
-      height: SIDEBAR_SECTION_HEADER_HEIGHT,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: theme.spacing[2],
-      paddingLeft: EDGE_INSET,
-      // Ends where the rows' content ends, so the actions share their trailing rail.
-      paddingRight: LIST_INSET + SIDEBAR_CONTENT_END_INSET,
+    foldedTail: {
+      marginBottom: SIDEBAR_FOLDED_SECTION_TAIL,
+    },
+    rule: {
+      borderTopWidth: SIDEBAR_SECTION_RULE,
+      borderTopColor: theme.colors.border,
     },
     // The rows' leading slot, so an icon lands on their icon rail and the title on their title rail.
     iconSlot: {
@@ -167,24 +202,45 @@ const styles = StyleSheet.create((theme) => {
       alignItems: "center",
       justifyContent: "center",
     },
+    // Takes the free space, so the actions and a trailing chevron end the bar.
+    content: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: theme.spacing[2],
+    },
     title: {
       ...title,
+      flexShrink: 1,
       color: theme.colors.foregroundMuted,
     },
     titleLit: {
       ...title,
+      flexShrink: 1,
       color: theme.colors.foreground,
-    },
-    spacer: {
-      flex: 1,
     },
     actions: {
       flexDirection: "row",
       alignItems: "center",
       gap: theme.spacing[0.5],
     },
+    // Against the chevron as a project header's kebab is against its chevron, so an action in a
+    // trailing control's box lands on that kebab's column.
+    actionsBesideChevron: {
+      marginRight: SIDEBAR_TRAILING_CONTROL_GAP - theme.spacing[2],
+    },
   };
 });
+
+/**
+ * A section's rule on a line of its own, for a line that stands in for the next bar's rule. It
+ * follows the bars' rules, so touch-sized it draws nothing. Render it where the bars render, at
+ * the list's full width.
+ */
+export function SidebarSectionRule({ testID }: { testID?: string }) {
+  return <View style={styles.rule} testID={testID} />;
+}
 
 /**
  * What sits under a section header. It starts and ends by its first and last items' kinds, so
@@ -215,15 +271,19 @@ export function SidebarSectionBody({
 
 const bodyStyles = StyleSheet.create({
   "lead-row": { paddingTop: sectionBodyLead("row") },
+  "lead-headerRow": { paddingTop: sectionBodyLead("headerRow") },
   "lead-groupHeader": { paddingTop: sectionBodyLead("groupHeader") },
   "lead-link": { paddingTop: sectionBodyLead("link") },
   "tail-row": { paddingBottom: sectionBodyTail("row") },
+  "tail-headerRow": { paddingBottom: sectionBodyTail("headerRow") },
   "tail-groupHeader": { paddingBottom: sectionBodyTail("groupHeader") },
   "tail-link": { paddingBottom: sectionBodyTail("link") },
   "tail-row-above": { paddingTop: sectionBodyTail("row") },
+  "tail-headerRow-above": { paddingTop: sectionBodyTail("headerRow") },
   "tail-groupHeader-above": { paddingTop: sectionBodyTail("groupHeader") },
   "tail-link-above": { paddingTop: sectionBodyTail("link") },
   "lead-row-above": { paddingBottom: sectionBodyLead("row") },
+  "lead-headerRow-above": { paddingBottom: sectionBodyLead("headerRow") },
   "lead-groupHeader-above": { paddingBottom: sectionBodyLead("groupHeader") },
   "lead-link-above": { paddingBottom: sectionBodyLead("link") },
 });

@@ -596,6 +596,27 @@ describe("normalizeWorkspaceDescriptor", () => {
     expect(blank.workspaceDirectory).toBe("");
   });
 
+  it("preserves persisted workspace branch for cold-start fallback", () => {
+    const withBranch = normalizeWorkspaceDescriptor({
+      id: "1",
+      projectId: "1",
+      projectDisplayName: "Project 1",
+      projectRootPath: "/repo",
+      workspaceDirectory: "/repo",
+      projectKind: "git",
+      workspaceKind: "worktree",
+      name: "feat/idle",
+      branch: "feat/idle",
+      archivingAt: null,
+      status: "done",
+      statusEnteredAt: null,
+      activityAt: null,
+      diffStat: null,
+      scripts: [],
+    });
+    expect(withBranch.branch).toBe("feat/idle");
+  });
+
   it("preserves informational workspace parentage", () => {
     const payload = {
       id: "child",
