@@ -35,4 +35,4 @@ test("installs a watched plugin without changing existing OpenCode configuration
     // Windows scanners can briefly keep newly written bridge files delete-pending, causing rmdir ENOTEMPTY.
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
-});
+}, 30_000);
