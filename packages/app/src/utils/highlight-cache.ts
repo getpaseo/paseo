@@ -89,18 +89,22 @@ export function createHighlightEngineLoader(
   const listeners = new Set<() => void>();
   const tokenizationCache = new LRUCache<string, HighlightToken[][]>(MAX_CACHE_ENTRIES);
 
-  const isReady = (): boolean => engine !== null;
+  function isReady(): boolean {
+    return engine !== null;
+  }
 
-  const getEngine = (): HighlightEngine | null => engine;
+  function getEngine(): HighlightEngine | null {
+    return engine;
+  }
 
-  const subscribe = (listener: () => void): (() => void) => {
+  function subscribe(listener: () => void): () => void {
     listeners.add(listener);
     return () => {
       listeners.delete(listener);
     };
-  };
+  }
 
-  const ensureLoaded = (): Promise<HighlightEngine | null> => {
+  function ensureLoaded(): Promise<HighlightEngine | null> {
     if (engine !== null) return Promise.resolve(engine);
     if (pendingLoad !== null) return pendingLoad;
 
@@ -120,11 +124,11 @@ export function createHighlightEngineLoader(
       },
     );
     return pendingLoad;
-  };
+  }
 
   // Tokenize `code` to per-line tokens, cached. Returns null when the engine is not
   // loaded yet, the filename is absent, or the input exceeds the size cap.
-  const tokenizeToLines = (code: string, filename: string | null): HighlightToken[][] | null => {
+  function tokenizeToLines(code: string, filename: string | null): HighlightToken[][] | null {
     if (!engine || !filename) return null;
     if (code.length > MAX_HIGHLIGHT_CHARS) return null;
     const cacheKey = `${filename.length}:${filename}${code}`;
@@ -133,12 +137,12 @@ export function createHighlightEngineLoader(
     const lines = engine.highlightCode(code, filename);
     tokenizationCache.set(cacheKey, lines);
     return lines;
-  };
+  }
 
-  const highlightToKeyedLines = (code: string, filename: string | null): KeyedLine[] | null => {
+  function highlightToKeyedLines(code: string, filename: string | null): KeyedLine[] | null {
     const lines = tokenizeToLines(code, filename);
     return lines ? lines.map(toKeyedLine) : null;
-  };
+  }
 
   return {
     isReady,
@@ -150,8 +154,15 @@ export function createHighlightEngineLoader(
   };
 }
 
-const noopSubscribe = () => () => {};
-const returnNull = (): HighlightEngine | null => null;
+function noop(): void {}
+
+function noopSubscribe(): () => void {
+  return noop;
+}
+
+function returnNull(): HighlightEngine | null {
+  return null;
+}
 
 const defaultHighlightLoader = createHighlightEngineLoader(async () => {
   const mod = await import("@getpaseo/highlight");
