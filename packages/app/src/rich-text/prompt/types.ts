@@ -1,0 +1,157 @@
+import type { ReactElement, Ref } from "react";
+
+/** UTF-16 offsets into the prompt string. */
+export interface PromptSelection {
+  start: number;
+  end: number;
+}
+
+export interface PromptSnapshot {
+  text: string;
+  selection: PromptSelection;
+}
+
+export type PromptTokenKind = "file" | "command" | "skill";
+
+export interface PromptToken {
+  kind: PromptTokenKind;
+  /** The token's source text is text.slice(start, end). A pill always serializes to exactly that. */
+  start: number;
+  end: number;
+  /** Text shown in the pill. */
+  label: string;
+  /** Full value for the tooltip and accessible name, such as the relative path. */
+  title: string;
+}
+
+/** Pure and synchronous. Tokens are sorted, do not overlap and never span a line break. */
+export type PromptTokenizer = (text: string) => readonly PromptToken[];
+
+export interface PromptKeyEvent {
+  key: string;
+  shiftKey: boolean;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  snapshot: PromptSnapshot;
+  /** Stops the editor's own handling of this key. */
+  preventDefault(): void;
+}
+
+/**
+ * A pasted file. Browsers hand over its bytes. iOS and Android hand over a local file, described
+ * by the same fields the platform clipboard reports.
+ */
+export type PromptPastedFile = { kind: "blob"; file: File } | ({ kind: "uri" } & PromptLocalFile);
+
+/** A file the iOS or Android clipboard saved locally, with the fields the platform reports. */
+export interface PromptLocalFile {
+  uri: string;
+  fileName: string;
+  fileSize: number;
+  type: string;
+}
+
+export interface PromptPaste {
+  text: string;
+  html: string | null;
+  files: readonly PromptPastedFile[];
+}
+
+export interface PromptEditorAppearance {
+  fontFamily: string;
+  fontSize: number;
+  lineHeight: number;
+  textColor: string;
+  placeholderColor: string;
+  /** Applied by a rich text editor. The plain platform inputs keep the caret in `textColor`. */
+  caretColor: string;
+  /** Applied by a rich text editor. The plain platform inputs keep the platform's selection color. */
+  selectionColor: string;
+}
+
+export interface PromptRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Handle methods change the prompt for the caller. They never call `onChangeText` or
+ * `onSelectionChange`; the caller already knows what it asked for.
+ */
+export interface PromptReplaceOptions {
+  /** Record the edit in the editor's Undo history instead of starting a fresh one. */
+  undoable?: boolean;
+}
+
+export interface PromptEditorHandle {
+  focus(): void;
+  blur(): void;
+  isFocused(): boolean;
+  getText(): string;
+  getSnapshot(): PromptSnapshot;
+  /**
+   * Turns the current text into `text`. An editor that keeps its own undo history records this as
+   * one undo step. The plain platform input replaces its value, which drops the browser's history
+   * unless `options.undoable` asks it to record the edit.
+   */
+  replaceText(text: string, selection?: PromptSelection, options?: PromptReplaceOptions): void;
+  setSelection(selection: PromptSelection): void;
+  /** Clears text and undo history. Keeps focus intent. */
+  reset(): void;
+  /** Viewport rectangle of a character offset. Null when the implementation cannot measure. */
+  getOffsetRect(offset: number): PromptRect | null;
+}
+
+export interface PromptEditorProps {
+  ref?: Ref<PromptEditorHandle>;
+  /** Text at mount. Uncontrolled afterwards; use the handle to change it. */
+  initialText: string;
+  /** Changing the key reloads `initialText` and clears undo history. */
+  resetKey: string;
+  placeholder: string;
+  accessibilityLabel: string;
+  editable: boolean;
+  autoFocus: boolean;
+  minHeight: number;
+  maxHeight: number;
+  /** Fills its container and ignores the height bounds. */
+  fullscreen: boolean;
+  appearance: PromptEditorAppearance;
+  /**
+   * Space kept clear at the end of every line for controls the caller draws over the editor.
+   * A tap in that space still reaches the editor.
+   */
+  trailingInset: number;
+  /**
+   * Plain Enter never inserts a line; the caller acts on it in `onKeyPress`. Shift+Enter still
+   * inserts one. Where key presses cannot be cancelled, this is the only way to keep Enter.
+   */
+  reserveEnter: boolean;
+  /** A new identity re-tokenizes the current text without adding an undo step. Omit for plain text. */
+  tokenize?: PromptTokenizer;
+  /** Renders a pill's content. Required when `tokenize` is set. */
+  renderToken?: (token: PromptToken, state: { selected: boolean }) => ReactElement;
+  onChangeText(text: string): void;
+  onSelectionChange(selection: PromptSelection): void;
+  /** Called before the editor handles a key. Never called during an IME composition. */
+  onKeyPress?(event: PromptKeyEvent): void;
+  /**
+   * Return the text to insert, or null when the caller consumed the paste. Where the platform
+   * pastes text itself, only pasted files are reported and the return value is ignored.
+   */
+  onPaste?(paste: PromptPaste): string | null;
+  /** The platform could not read pasted content. */
+  onPasteError?(message: string): void;
+  onFocus(): void;
+  onBlur(): void;
+  /**
+   * Reports how many lines the text renders, wrapping included. Past the lines that fit in
+   * `maxHeight` the count may stop early, but never below that many. Omit when the count is not
+   * needed: some platforms lay the text out a second time to count.
+   */
+  onRenderedLinesChange?(lines: number): void;
+  testID?: string;
+}

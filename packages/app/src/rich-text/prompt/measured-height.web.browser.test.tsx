@@ -1,26 +1,26 @@
 import React, { act, useCallback, useMemo, useRef, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it } from "vitest";
-import { useComposerHeight } from "./height.web";
+import { useMeasuredHeight } from "./measured-height.web";
 
 it("keeps height measurement bounded when editing a long multiline draft", () => {
   function Composer() {
     const textarea = useRef<HTMLTextAreaElement>(null);
     const [renderedLines, setRenderedLines] = useState(1);
     const getText = useCallback(() => textarea.current?.value ?? "", []);
-    const sizing = useComposerHeight({
+    const sizing = useMeasuredHeight({
       getText,
       textareaRef: textarea,
       minHeight: 24,
       maxHeight: 96,
       onRenderedLinesChange: setRenderedLines,
+      presentationKey: false,
     });
-    if (sizing.mode !== "measured") throw new Error("Expected web height measurement");
 
-    const { onTextChange } = sizing;
+    const { measure } = sizing;
     const edit = useCallback(
-      (event: FormEvent<HTMLTextAreaElement>) => onTextChange("", event.currentTarget.value),
-      [onTextChange],
+      (event: FormEvent<HTMLTextAreaElement>) => measure(event.currentTarget.value),
+      [measure],
     );
     const style = useMemo(
       () => ({ height: Number(sizing.style.height), width: 400, lineHeight: "20px" }),
