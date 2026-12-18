@@ -856,6 +856,18 @@ it.skipIf(isPlatform("win32"))("keeps a manual title when bash sets a title afte
         .some((line) => line.trim() === "prompt:/")
     );
   }, 10000);
+  // A later automatic title on the same worker must pass through the debounce first.
+  const automatic = trackTerminal(
+    await manager.createTerminal({
+      workspaceId: "ws-test",
+      cwd,
+      command: "bash",
+      args: ["--noprofile", "--norc"],
+    }),
+  );
+  automatic.send({ type: "input", data: "printf '\\033]0;ready\\007'\r" });
+  await waitForCondition(() => automatic.getTitle() === "ready", 10000);
+  expect(session.getTitle()).toBe("ci");
   await manager.adoptTerminals();
   expect(session.getTitle()).toBe("ci");
 });

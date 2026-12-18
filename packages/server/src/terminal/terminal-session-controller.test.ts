@@ -1093,7 +1093,7 @@ function exitFixture(readReplay: () => Promise<ReplayFixture | null>, backedUp =
     createTerminal: async () => terminal,
     registerCwdEnv() {},
     validateTerminalActivityToken: () => "unknown",
-    setTerminalTitle: () => true,
+    setTerminalTitle: async () => true,
     setTerminalActivity: async () => true,
     clearTerminalAttention: async () => false,
     killTerminal() {},

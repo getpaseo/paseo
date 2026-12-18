@@ -35,11 +35,8 @@ import {
 } from "./terminal-restore.js";
 import type { TerminalReplayMetadata } from "./terminal-replay.js";
 import type { TerminalSession } from "./terminal.js";
-import {
-  TerminalRenameUnsupportedError,
-  type TerminalManager,
-  type TerminalsChangedEvent,
-} from "./terminal-manager.js";
+import type { TerminalManager, TerminalsChangedEvent } from "./terminal-manager.js";
+import { TerminalRenameUnsupportedError } from "./terminal-rename-error.js";
 import { applyTerminalSize } from "./terminal-size-ownership.js";
 import {
   applyTerminalPalette,

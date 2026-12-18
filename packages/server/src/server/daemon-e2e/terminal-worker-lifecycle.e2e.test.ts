@@ -450,7 +450,7 @@ describe("terminals across daemon restarts", { timeout: 240_000 }, () => {
     const supervisorPid = harness.supervisor.pid!;
     const occupied = createServer((socket) => socket.destroy());
     const listen = await readSupervisorListen(harness);
-    expect(listen).toBeTruthy();
+    expect(listen).toMatch(/^127\.0\.0\.1:[1-9]\d*$/);
     const port = Number(new URL(`ws://${listen}`).port);
     try {
       if (POSIX) process.kill(supervisorPid, "SIGSTOP");

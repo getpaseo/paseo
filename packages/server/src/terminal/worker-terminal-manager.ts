@@ -1,4 +1,4 @@
-import { TerminalRenameUnsupportedError } from "./terminal-manager.js";
+import { TerminalRenameUnsupportedError } from "./terminal-rename-error.js";
 import type { TerminalReplaySink, TerminalReplayMetadata } from "./terminal-replay.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";

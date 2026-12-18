@@ -414,7 +414,13 @@ try {
   console.log("Test 2: B adopts the worker after A's runtime files are gone");
   await stopDaemon(a, true);
   restoreA = moveRuntimeAway(a);
-  await startDaemon(b, zsh ? { SHELL: zsh } : {});
+  const binding = join(b.dir, "node_modules", "node-pty");
+  renameSync(binding, binding + ".away");
+  try {
+    await startDaemon(b, zsh ? { SHELL: zsh } : {});
+  } finally {
+    renameSync(binding + ".away", binding);
+  }
   assert.deepEqual(
     workerRecords().map((record) => record.pid),
     [firstWorker.pid],

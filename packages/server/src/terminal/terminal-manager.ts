@@ -65,8 +65,6 @@ export interface TerminalOrigin {
   input?: string;
 }
 
-export class TerminalRenameUnsupportedError extends Error {}
-
 export interface TerminalManager {
   /**
    * Set when this host's terminals cannot be served at all (a worker from a newer Paseo holds
