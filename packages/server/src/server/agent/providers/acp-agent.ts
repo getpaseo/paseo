@@ -3785,14 +3785,15 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
     const configuredModelId = this.config.model;
     let switchedModel = false;
-    const differentModel = configuredModelId !== this.currentModel;
+    const previousModel = this.currentModel;
+    const differentModel = configuredModelId !== previousModel;
     if (configuredModelId && (differentModel || this.selectInitialModelExplicitly)) {
       try {
         await this.setModelWithSelection({
           modelId: configuredModelId,
           selection: this.resolveModelSelection(configuredModelId),
         });
-        switchedModel = differentModel && this.currentModel === configuredModelId;
+        switchedModel = this.currentModel !== previousModel;
       } catch (error) {
         if (!this.isModelSelectionUnavailableError(error)) {
           throw error;
@@ -4139,8 +4140,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   private handleConfigOptionUpdate(update: ConfigOptionUpdate): AgentStreamEvent[] {
     const before = this.featureValues();
-    const previousModel =
-      deriveCurrentConfigValue(this.configOptions, "model") ?? this.currentModel;
+    const hadThinkingControl =
+      deriveCurrentConfigValue(this.configOptions, "thought_level") !== null;
     this.configOptions = this.transformConfigOptions(update.configOptions);
     const modeInfo = this.modesFromConfig();
     const nextMode = modeInfo.currentModeId;
@@ -4151,8 +4152,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.currentMode = nextMode ?? this.currentMode;
     this.currentModel = nextModel ?? this.currentModel;
     const clearThinking =
-      nextModel !== null &&
-      nextModel !== previousModel &&
+      hadThinkingControl &&
       !this.thinkingOptionWriter &&
       nextThinkingOptionId === null &&
       this.thinkingOptionId !== null;
