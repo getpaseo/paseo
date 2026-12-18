@@ -1489,7 +1489,7 @@ export class PiRpcAgentSession implements AgentSession {
           await this.completePromptIfHandledWithoutTurn(turnId);
         }
       } catch (error) {
-        if (this.activeTurnId !== turnId) {
+        if (this.closed || this.activeTurnId !== turnId) {
           return;
         }
         this.flushActiveAssistantContent(turnId);
@@ -1952,17 +1952,6 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   private publish(event: AgentStreamEvent): void {
-    // Runtime release preserves unfinished work for restart recovery. Cleanup
-    // may still emit timeline updates, but must not settle or restart its turn.
-    if (
-      this.closed &&
-      (event.type === "turn_started" ||
-        event.type === "turn_completed" ||
-        event.type === "turn_canceled" ||
-        event.type === "turn_failed")
-    ) {
-      return;
-    }
     for (const subscriber of this.subscribers) subscriber(event);
   }
 
@@ -2451,6 +2440,8 @@ export class PiRpcAgentSession implements AgentSession {
     this.pendingSettledMessages = null;
     this.pendingSteerSubmissions.length = 0;
     this.clearNoTurnBuffers();
+    // Closing the runtime leaves unfinished work for restart recovery.
+    if (this.closed) return;
     this.emit(
       stopped
         ? { type: "turn_canceled", provider: this.provider, turnId, reason: "interrupted" }

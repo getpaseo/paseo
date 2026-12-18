@@ -160,6 +160,7 @@ export class FakePiSession implements PiRuntimeSession {
   historyUserEntries: FakePiUserEntry[] = [];
   abortRequested = false;
   closeCalls = 0;
+  finishTurnOnClose = false;
   readonly canceledExtensionUiRequests: string[] = [];
   readonly extensionUiResponses: Array<{
     id: string;
@@ -444,6 +445,7 @@ export class FakePiSession implements PiRuntimeSession {
 
   async close(): Promise<void> {
     this.closeCalls += 1;
+    if (this.finishTurnOnClose) this.finishTurn();
     if (this.activeHeldPrompt) {
       await this.failHeldPrompt(new Error("Pi RPC session is closed"));
     }

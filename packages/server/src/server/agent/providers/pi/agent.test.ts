@@ -2961,6 +2961,16 @@ describe("PiRpcAgentSession", () => {
     },
   );
 
+  test("Pi reports a turn that finishes during shutdown", async () => {
+    const { pi, session, events } = await createSession();
+    const { turnId } = await session.startTurn("finish working");
+    pi.latestSession().finishTurnOnClose = true;
+
+    await session.close();
+
+    expect(events.turnLifecycleEvents().at(-1)).toEqual({ type: "turn_completed", turnId });
+  });
+
   test("closing Pi before prompt acknowledgement preserves the unfinished turn", async () => {
     const { pi, session, events } = await createSession();
     pi.latestSession().holdNextPrompt();
