@@ -159,12 +159,21 @@ export async function listDirectoryEntries({
   }
 
   const directory = normalizeRelativePath({ root, targetPath: directoryPath.requestedPath });
+  const workspacePath = expandUserPath(root);
   const names = await fs.readdir(directoryPath.resolvedPath);
 
   const entriesWithNulls = await Promise.all(
     names.map(async (name) => {
+      const entryPath = path.posix.join(directory, name);
+      // Reads and mutations must resolve the listed path to this exact child.
+      if (
+        resolvePathFromBase(workspacePath, entryPath) !==
+        path.join(directoryPath.requestedPath, name)
+      ) {
+        return null;
+      }
       try {
-        return await buildEntryPayload(directoryPath, directory, name);
+        return await buildEntryPayload(directoryPath, entryPath, name);
       } catch (error) {
         // One unavailable child must not hide the rest of the directory.
         if (
@@ -845,7 +854,7 @@ async function openFileForRead(filePath: string): Promise<FileHandle> {
 
 async function buildEntryPayload(
   directory: ScopedPath,
-  relativeDirectory: string,
+  entryPath: string,
   name: string,
 ): Promise<FileExplorerEntry> {
   // Check the link target for access and metadata, but keep the requested path in the listing.
@@ -855,7 +864,7 @@ async function buildEntryPayload(
   const kind: ExplorerEntryKind = stats.isDirectory() ? "directory" : "file";
   return {
     name,
-    path: path.posix.join(relativeDirectory, name),
+    path: entryPath,
     kind,
     size: stats.size,
     modifiedAt: stats.mtime.toISOString(),

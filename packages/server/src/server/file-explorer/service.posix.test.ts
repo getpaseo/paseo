@@ -5,7 +5,12 @@ import { chmod, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { getDownloadableFileInfo, listDirectoryEntries, readExplorerFile } from "./service.js";
+import {
+  deleteExplorerEntry,
+  getDownloadableFileInfo,
+  listDirectoryEntries,
+  readExplorerFile,
+} from "./service.js";
 import { isPlatform } from "../../test-utils/platform.js";
 
 async function createTempDir(prefix: string): Promise<string> {
@@ -13,6 +18,23 @@ async function createTempDir(prefix: string): Promise<string> {
 }
 
 describe.skipIf(isPlatform("win32"))("service POSIX-only", () => {
+  it("deletes only the listed file when sibling names differ by a space", async () => {
+    const root = await createTempDir("paseo-file-explorer-");
+    try {
+      await writeFile(path.join(root, "notes"), "keep");
+      await writeFile(path.join(root, "notes "), "remove");
+
+      const { entries } = await listDirectoryEntries({ root });
+      expect(entries.map((entry) => entry.path)).toEqual(["notes"]);
+      const result = await deleteExplorerEntry({ root, relativePath: entries[0].path });
+
+      expect(await fs.readdir(root)).toEqual(["notes "]);
+      expect(result).toEqual({ status: "ok", path: "notes" });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("resolves the workspace root once while listing children through a symlink", async () => {
     const root = await createTempDir("paseo-file-explorer-");
     const lookups = vi.spyOn(fs, "realpath");
