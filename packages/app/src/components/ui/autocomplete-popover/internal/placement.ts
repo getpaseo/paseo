@@ -37,7 +37,8 @@ export function alignWithin(
   anchorX: number,
   alignX: number | null | undefined,
 ): number | undefined {
-  return alignX === null || alignX === undefined ? undefined : alignX - anchorX;
+  if (alignX === null || alignX === undefined) return undefined;
+  return alignX - anchorX;
 }
 
 /**
