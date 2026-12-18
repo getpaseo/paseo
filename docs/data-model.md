@@ -223,8 +223,8 @@ every update. See [owned history](timeline-sync.md#owned-history).
 
 `AgentMessageQueueStore` stores undelivered per-recipient messages in `agent_message_queue_items`
 and monotonic per-recipient sequence counters in `agent_message_queue_recipients`. Message text and
-structured payloads are stored as JSON strings so NUL bytes and lone surrogates round-trip through
-`node:sqlite`. See [agent-lifecycle.md](agent-lifecycle.md).
+structured payloads, including the `author` of a person's message, are stored as JSON strings so NUL
+bytes and lone surrogates round-trip through `node:sqlite`. See [agent-lifecycle.md](agent-lifecycle.md).
 
 ### Agent subscriptions
 

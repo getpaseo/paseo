@@ -1084,6 +1084,9 @@ export class VoiceAssistantWebSocketServer {
             ...(request.uploadedImagesByMessageId.size > 0
               ? { uploadedImagesByMessageId: request.uploadedImagesByMessageId }
               : {}),
+            ...(request.authorsByMessageId.size > 0
+              ? { authorsByMessageId: request.authorsByMessageId }
+              : {}),
           },
           onAccepted,
         ),
@@ -1108,6 +1111,9 @@ export class VoiceAssistantWebSocketServer {
           ...(batch.uploadedImages.length > 0 ? { uploadedImages: batch.uploadedImages } : {}),
           ...(batch.uploadedImagesByMessageId.size > 0
             ? { uploadedImagesByMessageId: batch.uploadedImagesByMessageId }
+            : {}),
+          ...(batch.authorsByMessageId.size > 0
+            ? { authorsByMessageId: batch.authorsByMessageId }
             : {}),
           activeTurnBehavior: batch.activeTurnBehavior,
           idleOnly: batch.idleOnly,

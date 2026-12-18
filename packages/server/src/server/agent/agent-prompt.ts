@@ -6,7 +6,7 @@ import {
 import type { DirectSendResult } from "./agent-messages/delivery.js";
 import type { Logger } from "pino";
 
-import type { UploadedImage } from "@getpaseo/protocol/agent-types";
+import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type { ActiveTurnBehavior, AgentAttachment } from "@getpaseo/protocol/messages";
 import type { AgentPromptInput, AgentRunOptions } from "./agent-sdk-types.js";
 import type { AgentManager, AgentPromptSubmissionOptions, ManagedAgent } from "./agent-manager.js";
@@ -55,28 +55,37 @@ export interface StartAgentRunOptions {
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
+  /** The account behind each person's message, keyed by message id; recorded on its timeline row. */
+  authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
   /** Ask the provider to deny permissions blocking this steer. */
   clearPendingPermissions?: boolean;
   /** Exclusive switch reservation token handed off from `switchAgentProvider` into `streamAgent`. */
   switchReservationToken?: string;
 }
 
+/** What the daemon records about a prompt's rows in the timeline; never forwarded to providers. */
+type TimelineMetadataOptions = Pick<
+  StartAgentRunOptions,
+  "uploadedImages" | "uploadedImagesByMessageId" | "authorsByMessageId"
+>;
+
 function toSubmissionOptions(
   runOptions: AgentRunOptions | undefined,
-  uploadedImages: readonly UploadedImage[] | undefined,
-  uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>,
+  { uploadedImages, uploadedImagesByMessageId, authorsByMessageId }: TimelineMetadataOptions,
 ): AgentPromptSubmissionOptions | undefined {
   const hasImages = Boolean(uploadedImages && uploadedImages.length > 0);
   const hasPerMessageImages = Boolean(
     uploadedImagesByMessageId && uploadedImagesByMessageId.size > 0,
   );
-  if (!hasImages && !hasPerMessageImages) {
+  const hasAuthors = Boolean(authorsByMessageId && authorsByMessageId.size > 0);
+  if (!hasImages && !hasPerMessageImages && !hasAuthors) {
     return runOptions;
   }
   return {
     ...runOptions,
     ...(hasImages ? { uploadedImages } : {}),
     ...(hasPerMessageImages ? { uploadedImagesByMessageId } : {}),
+    ...(hasAuthors ? { authorsByMessageId } : {}),
   };
 }
 
@@ -104,11 +113,7 @@ async function steerOrReplaceActiveRun(
   if (options?.activeTurnBehavior !== "steer") {
     return null;
   }
-  const submissionOptions = toSubmissionOptions(
-    options.runOptions,
-    options.uploadedImages,
-    options.uploadedImagesByMessageId,
-  );
+  const submissionOptions = toSubmissionOptions(options.runOptions, options);
   const steerOptions =
     submissionOptions || options.clearPendingPermissions || options.replaceRunning === false
       ? {
@@ -145,11 +150,7 @@ async function startOrReplaceRun(
   iterator: AsyncGenerator<import("./agent-sdk-types.js").AgentStreamEvent>;
   replaced: boolean;
 }> {
-  const submissionOptions = toSubmissionOptions(
-    options?.runOptions,
-    options?.uploadedImages,
-    options?.uploadedImagesByMessageId,
-  );
+  const submissionOptions = toSubmissionOptions(options?.runOptions, options ?? {});
   const replaced = Boolean(options?.replaceRunning && agentManager.hasInFlightRun(agentId));
   const iterator = replaced
     ? await agentManager.replaceAgentRun(agentId, prompt, submissionOptions, promptStart)
@@ -222,7 +223,7 @@ export async function startAgentRun(
     await agentManager.tryRunOutOfBand(
       agentId,
       prompt,
-      toSubmissionOptions(options?.runOptions, options?.uploadedImages),
+      toSubmissionOptions(options?.runOptions, options ?? {}),
       admitCommand,
     )
   ) {
@@ -354,6 +355,8 @@ export interface SendPromptToAgentParams {
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
+  /** The account behind each person's message, keyed by message id; recorded on its timeline row. */
+  authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
   source?: AgentPromptSource;
   messageId?: string;
   activeTurnBehavior?: ActiveTurnBehavior;
@@ -376,6 +379,8 @@ export interface SendPromptToAgentParams {
 /** A prompt that does not wait its turn. */
 export interface SendDirectPromptParams extends SendPromptToAgentParams {
   agentMessages: Pick<AgentMessageDelivery, "sendDirect">;
+  /** The account that sent this prompt. Leave unset for agents and the daemon itself. */
+  author?: UserMessageAuthor;
   /** Raw message text when the caller has it, used if queueing behind a boundary. */
   text?: string;
   /** Raw message attachments when the caller has them, used if queueing behind a boundary. */
@@ -396,6 +401,8 @@ export interface StartCreatedAgentInitialPromptParams {
   prompt: AgentPromptInput | null;
   uploadedImages?: readonly UploadedImage[];
   source?: AgentPromptSource;
+  /** The account that sent the initial prompt. Leave unset for agents and the daemon itself. */
+  author?: UserMessageAuthor;
   runOptions?: AgentRunOptions;
   logger: Logger;
 }
@@ -493,8 +500,17 @@ async function resolvePromptSource(
 export async function sendPromptToAgent(
   params: SendDirectPromptParams,
 ): Promise<SendDirectPromptResult> {
-  const { agentMessages, source, messageId, text, attachments, fingerprint, resumesTurn, ...send } =
-    params;
+  const {
+    agentMessages,
+    source,
+    author,
+    messageId,
+    text,
+    attachments,
+    fingerprint,
+    resumesTurn,
+    ...send
+  } = params;
   return agentMessages.sendDirect(
     {
       recipientId: params.agentId,
@@ -503,6 +519,7 @@ export async function sendPromptToAgent(
       attachments,
       uploadedImages: params.uploadedImages,
       source: await resolvePromptSource(source, params.agentManager, params.agentStorage),
+      author,
       messageId,
       sessionMode: params.sessionMode,
       activeTurnBehavior: params.activeTurnBehavior === "steer" ? "steer" : "interrupt",
@@ -517,6 +534,9 @@ export async function sendPromptToAgent(
         ...send,
         prompt: joined.prompt,
         uploadedImages: joined.uploadedImages,
+        ...(joined.authorsByMessageId.size > 0
+          ? { authorsByMessageId: joined.authorsByMessageId }
+          : {}),
         sessionMode: joined.sessionMode,
         unarchive: joined.unarchive,
         runOptions: joined.messageId
@@ -585,6 +605,7 @@ export async function sendPreparedPromptToAgent(
     runOptions: params.runOptions,
     uploadedImages: params.uploadedImages,
     uploadedImagesByMessageId: params.uploadedImagesByMessageId,
+    authorsByMessageId: params.authorsByMessageId,
   });
 }
 
@@ -613,6 +634,9 @@ export async function startCreatedAgentInitialPrompt(
     {
       runOptions: { ...params.runOptions, clientMessageId: delivery.messageId },
       uploadedImages: params.uploadedImages,
+      ...(params.author && delivery.messageId
+        ? { authorsByMessageId: new Map([[delivery.messageId, params.author]]) }
+        : {}),
     },
   );
 

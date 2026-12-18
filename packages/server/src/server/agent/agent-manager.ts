@@ -83,7 +83,12 @@ import {
   RewindNotAppliedError,
 } from "./agent-sdk-types.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
-import type { JsonValue, ProviderOptions, UploadedImage } from "@getpaseo/protocol/agent-types";
+import type {
+  JsonValue,
+  ProviderOptions,
+  UploadedImage,
+  UserMessageAuthor,
+} from "@getpaseo/protocol/agent-types";
 import { toStoredAgentRecord } from "./agent-projections.js";
 import { sanitizeAgentMetrics, withModelMetric } from "./agent-metrics.js";
 import {
@@ -685,6 +690,8 @@ export interface AgentPromptSubmissionOptions extends AgentRunOptions {
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
+  /** The account behind each person's message, keyed by message id; recorded on its timeline row. */
+  authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
 }
 
 export interface AgentPromptSteerOptions extends AgentSteerOptions {
@@ -692,6 +699,8 @@ export interface AgentPromptSteerOptions extends AgentSteerOptions {
   uploadedImages?: readonly UploadedImage[];
   /** Per-message uploaded images for multi-row queued batches so images never leak across rows. */
   uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
+  /** The account behind each person's message, keyed by message id; recorded on its timeline row. */
+  authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
   /** Whether unavailable/rejected mid-turn steering may cancel and replace the running turn. */
   allowReplace?: boolean;
 }
@@ -709,21 +718,29 @@ function formatSubmittedTimelineItem(input: {
   clientMessageId: string;
   messageId: string | undefined;
   perMessageImages: ReadonlyMap<string, readonly UploadedImage[]> | undefined;
+  authorsByMessageId: ReadonlyMap<string, UserMessageAuthor> | undefined;
 }): AgentTimelineItem {
-  const { item, clientMessageId, messageId, perMessageImages } = input;
+  const { item, clientMessageId, messageId, perMessageImages, authorsByMessageId } = input;
   if (item.type !== "user_message") return item;
   const rowClientMessageId = item.clientMessageId ?? messageId ?? clientMessageId;
   const rowImages = perMessageImages ? [...(perMessageImages.get(rowClientMessageId) ?? [])] : null;
+  const author = authorsByMessageId?.get(rowClientMessageId);
   return {
     ...item,
     ...(messageId ? { messageId: item.clientMessageId ?? messageId } : {}),
     ...(rowImages && rowImages.length > 0 ? { images: rowImages } : {}),
+    ...(author ? { author } : {}),
   };
 }
 
 function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunOptions | undefined {
   if (!options) return undefined;
-  const { uploadedImages: _, uploadedImagesByMessageId: _byMsg, ...providerOptions } = options;
+  const {
+    uploadedImages: _,
+    uploadedImagesByMessageId: _byMsg,
+    authorsByMessageId: _authors,
+    ...providerOptions
+  } = options;
   return providerOptions;
 }
 
@@ -732,6 +749,7 @@ function toProviderSteerOptions(options?: AgentPromptSteerOptions): AgentSteerOp
   const {
     uploadedImages: _,
     uploadedImagesByMessageId: _byMsg,
+    authorsByMessageId: _authors,
     allowReplace: _allowReplace,
     ...providerOptions
   } = options;
@@ -1430,7 +1448,11 @@ export class AgentManager {
   private readonly timedOutStopRuns = new WeakSet<object>();
   private readonly pendingSubmittedPrompts = new Map<
     string,
-    { displayText: string; providerPromptText: string }
+    {
+      displayText: string;
+      providerPromptText: string;
+      authorsByMessageId: ReadonlyMap<string, UserMessageAuthor> | undefined;
+    }
   >();
   private readonly agentStreamCoalescer: AgentStreamCoalescer;
   private mcpBaseUrl: string | null;
@@ -5204,6 +5226,7 @@ export class AgentManager {
       await this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "accepted", {
         uploadedImages: options.uploadedImages,
         uploadedImagesByMessageId: options.uploadedImagesByMessageId,
+        authorsByMessageId: options.authorsByMessageId,
       });
       this.emitState(agent);
     }
@@ -5360,17 +5383,27 @@ export class AgentManager {
   }
 
   private trackPendingSubmittedPrompt(
-    options: AgentRunOptions | undefined,
+    options: AgentPromptSubmissionOptions | undefined,
     effectivePrompt: AgentPromptInput,
   ): void {
     if (!options?.clientMessageId) return;
     this.pendingSubmittedPrompts.set(options.clientMessageId, {
       displayText: submittedPromptText(effectivePrompt),
       providerPromptText: renderProviderPromptText(effectivePrompt),
+      authorsByMessageId: options.authorsByMessageId,
     });
   }
 
-  private clearPendingSubmittedPrompt(options: AgentRunOptions | undefined): void {
+  /** The author the daemon stamped on a prompt that is still being submitted, row by row. */
+  private findPendingAuthor(clientMessageId: string): UserMessageAuthor | undefined {
+    for (const pending of this.pendingSubmittedPrompts.values()) {
+      const author = pending.authorsByMessageId?.get(clientMessageId);
+      if (author) return author;
+    }
+    return undefined;
+  }
+
+  private clearPendingSubmittedPrompt(options: AgentPromptSubmissionOptions | undefined): void {
     if (options?.clientMessageId) {
       this.pendingSubmittedPrompts.delete(options.clientMessageId);
     }
@@ -5415,6 +5448,7 @@ export class AgentManager {
                 messageId: options.clientMessageId,
                 uploadedImages: options.uploadedImages,
                 uploadedImagesByMessageId: options.uploadedImagesByMessageId,
+                authorsByMessageId: options.authorsByMessageId,
               },
             );
           }
@@ -5458,6 +5492,7 @@ export class AgentManager {
               messageId: options.clientMessageId,
               uploadedImages: options.uploadedImages,
               uploadedImagesByMessageId: options.uploadedImagesByMessageId,
+              authorsByMessageId: options.authorsByMessageId,
             },
           );
         }
@@ -5790,6 +5825,7 @@ export class AgentManager {
         turnId,
         uploadedImages: options.uploadedImages,
         uploadedImagesByMessageId: options.uploadedImagesByMessageId,
+        authorsByMessageId: options.authorsByMessageId,
         providerMessageId: echoItem?.messageId,
         providerPromptText: echoItem ? echoItem.text : renderProviderPromptText(effectivePrompt),
       },
@@ -5935,6 +5971,7 @@ export class AgentManager {
           admission.providerMessageId,
           options?.uploadedImages,
           options?.uploadedImagesByMessageId,
+          options?.authorsByMessageId,
         );
       }
       return admission;
@@ -5982,6 +6019,7 @@ export class AgentManager {
               admission.providerMessageId,
               options?.uploadedImages,
               options?.uploadedImagesByMessageId,
+              options?.authorsByMessageId,
             );
           }
           return admission;
@@ -6172,6 +6210,7 @@ export class AgentManager {
     providerMessageId: string | undefined,
     uploadedImages?: readonly UploadedImage[],
     uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>,
+    authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>,
   ): Promise<void> {
     if (!clientMessageId) {
       return;
@@ -6181,6 +6220,7 @@ export class AgentManager {
       turnId: expectedTurnId,
       uploadedImages,
       uploadedImagesByMessageId,
+      authorsByMessageId,
       ...(providerMessageId ? { providerMessageId } : {}),
     });
     this.emitState(agent);
@@ -8846,6 +8886,7 @@ export class AgentManager {
       turnId?: string;
       uploadedImages?: readonly UploadedImage[];
       uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
+      authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
     },
   ): Promise<void> {
     const images = options?.uploadedImages ? [...options.uploadedImages] : [];
@@ -8866,6 +8907,7 @@ export class AgentManager {
         clientMessageId,
         messageId: options?.messageId,
         perMessageImages,
+        authorsByMessageId: options?.authorsByMessageId,
       });
       writes.push(
         this.recordSubmittedPromptItem(agent, submittedItem, {
@@ -8914,12 +8956,14 @@ export class AgentManager {
     const existing = await this.timeline.findSubmittedPrompt(scope, clientMessageId);
     if (!existing) {
       const pending = this.pendingSubmittedPrompts.get(clientMessageId);
+      const author = this.findPendingAuthor(clientMessageId);
       await this.recordSubmittedPromptItem(
         agent,
         {
           ...item,
           text: pending ? pending.displayText : item.text,
           messageId: clientMessageId,
+          ...(author ? { author } : {}),
         },
         {
           ...(providerMessageId ? { providerMessageId } : {}),

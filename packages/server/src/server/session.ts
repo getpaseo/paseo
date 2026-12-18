@@ -5616,6 +5616,7 @@ export class Session {
         agentStorage: this.agentStorage,
         agentId,
         prompt,
+        author: this.accessSession?.promptAuthor(),
         messageId,
         runOptions,
         // A typed or spoken message from the human answers any permission the
@@ -6068,6 +6069,7 @@ export class Session {
           source: msg.callerAgentId
             ? { kind: "agent-message", agentId: msg.callerAgentId }
             : undefined,
+          author: msg.callerAgentId ? undefined : this.accessSession?.promptAuthor(),
           clientMessageId,
           outputSchema,
           images,
@@ -11307,6 +11309,7 @@ export class Session {
             text: msg.text,
             attachments,
             uploadedImages,
+            author: this.accessSession?.promptAuthor(),
             messageId: msg.messageId,
             sessionMode: providerSwitch.modeId ?? undefined,
             providerSwitch,
@@ -11320,6 +11323,7 @@ export class Session {
               providerSwitch,
               prompt: joined.prompt,
               uploadedImages: joined.uploadedImages,
+              authorsByMessageId: joined.authorsByMessageId,
               messageId: msg.messageId,
               beforeDispatch,
             }),
@@ -11423,6 +11427,7 @@ export class Session {
     request: Record<string, unknown>,
     attachments: AgentAttachment[],
   ): Promise<void> {
+    const author = this.accessSession?.promptAuthor();
     await this.messageReceipts.accept({
       agentId,
       messageId: msg.messageId,
@@ -11435,6 +11440,7 @@ export class Session {
           fingerprint: fingerprintRequest(request),
           text: msg.text,
           attachments,
+          ...(author ? { author } : {}),
           providerSwitch,
           activeTurnBehavior: "queue",
           clearPendingPermissions: false,
@@ -11494,6 +11500,8 @@ export class Session {
         activeTurnBehavior: msg.activeTurnBehavior ?? (msg.sourceAgentId ? "steer" : "interrupt"),
       };
       const fingerprint = msg.messageId ? fingerprintRequest(request) : undefined;
+      // An agent's message never reads as a person's, and no client names its own author.
+      const author = msg.sourceAgentId ? undefined : this.accessSession?.promptAuthor();
       let queuedReceipt:
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
         | undefined;
@@ -11505,6 +11513,7 @@ export class Session {
           fingerprint,
           text: msg.text,
           attachments,
+          ...(author ? { author } : {}),
           ...(msg.sourceAgentId
             ? {
                 source: {
@@ -11538,6 +11547,7 @@ export class Session {
           text: msg.text,
           attachments,
           ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
+          author,
           messageId: msg.messageId,
           fingerprint,
           activeTurnBehavior: requested === "steer" ? "steer" : "interrupt",

@@ -408,7 +408,11 @@ projection still reads those (`COMPAT(leadingPaseoSystemEnvelope)`).
 
 The daemon decides whether a delivery is a message or a tool call, and clients render what it sends:
 
-- A person's text is a `user_message`.
+- A person's text is a `user_message`. The daemon stamps `author` (`accountId`, `label`,
+  `avatarRevision`) from the account of the session that sent it, never from the request. The author
+  travels with the message through the queue (`agent_message_queue_items.author_json`) and onto its
+  timeline row, so a provider echo, a restart and a replay all keep it. Peer messages and schedule
+  fires are never a person's, so they get no `author`.
 - A peer message is an `agent_message` tool call whose `agentMessage` carries sender and text. The
   wire has no sender on `user_message`, so clients present it as a "Sent by" bubble.
 - Lifecycle notifications (`agent_finished`, `agent_errored`, `agent_needs_permission`,

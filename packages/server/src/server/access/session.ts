@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type {
   AccessCredentialSummary,
   AccessPolicy,
@@ -43,6 +44,23 @@ export class AccessSession {
       event: AccessPolicyAppliedEvent,
     ) => Promise<number> | number,
   ) {}
+
+  /**
+   * The account behind this connection as the author of a prompt it sends, read live so a
+   * renamed account or new avatar shows on its next prompt. Undefined when the connection has
+   * no account the daemon still knows.
+   */
+  promptAuthor(): UserMessageAuthor | undefined {
+    const { accountId } = this.caller();
+    if (!accountId) {
+      return undefined;
+    }
+    const summary = this.accessService.getAccountSummary(accountId);
+    if (!summary) {
+      return undefined;
+    }
+    return { accountId: summary.id, label: summary.label, avatarRevision: summary.avatarRevision };
+  }
 
   dispatch(message: SessionInboundMessage): Promise<void> | undefined {
     if (!isAccessMessage(message)) {

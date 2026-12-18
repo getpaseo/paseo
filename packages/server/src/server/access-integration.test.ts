@@ -1,7 +1,10 @@
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { connect } from "node:net";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, describe, expect, test } from "vitest";
+import os from "node:os";
+import { join } from "node:path";
 import { WebSocket } from "ws";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import {
@@ -11,6 +14,7 @@ import {
   type ServerInfoStatusPayload,
 } from "@getpaseo/protocol/messages";
 import { buildDeviceAuthTranscript } from "./access/index.js";
+import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { hashDaemonPassword } from "./auth.js";
 
@@ -882,4 +886,189 @@ describe("daemon accounts & admission integration", () => {
       accepts: ["password", "device_auth", "invite"],
     });
   });
+
+  test("stamps each person's prompt with the account that sent it, across direct, steered, queued and restart, and never takes an author from the wire", async () => {
+    const root = await mkdtemp(join(os.tmpdir(), "paseo-attribution-"));
+    const workDir = join(root, "work");
+    await mkdir(workDir, { recursive: true });
+    let holdTurns = false;
+    let releaseTurns = () => {};
+    const turnsReleased = new Promise<void>((resolve) => {
+      releaseTurns = resolve;
+    });
+    const agentClients = createTestAgentClients({
+      // A turn that is held keeps running, so later prompts steer or queue behind it.
+      beforeTurnComplete: async () => {
+        if (holdTurns) await turnsReleased;
+      },
+      steerActiveTurn: async () => ({ status: "accepted" }),
+    });
+    const options = { paseoHomeRoot: root, workDir, cleanup: false, agentClients };
+    try {
+      const daemon = await bootDaemon(options);
+      const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
+      const owner = await openRawWsSession({
+        url: "ws://localhost/ws",
+        createConnection: () => connect(daemon.ownerEndpoint!),
+        hello: {
+          type: "hello",
+          protocolVersion: DAEMON_PROTOCOL_VERSION,
+          clientId: "cid_owner_ipc",
+          clientType: "browser",
+        },
+      });
+      await owner.rpc({ type: "access.policy.set.request", mode: "protected" });
+      const invite = await owner.rpc({
+        type: "access.invitation.create.request",
+        targetKind: "new_account",
+        targetLabel: "Alex",
+        targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
+      });
+      const alexKey = makeDeviceKeyPair();
+      const alex = await openRawWsSession({
+        url: wsUrl,
+        hello: {
+          type: "hello",
+          protocolVersion: DAEMON_PROTOCOL_VERSION,
+          clientId: "cid_alex_phone",
+          clientType: "mobile",
+          capabilities: {
+            [CLIENT_CAPS.deviceAuth]: true,
+            [CLIENT_CAPS.evolvableHelloRejection]: true,
+          },
+          invite: invite.payload.token,
+          device: { alg: "ed25519", publicKeyB64: alexKey.publicKeyB64, label: "Alex iPhone" },
+        },
+        secretKey: alexKey.secretKey,
+        expectedServerId: daemon.daemon.getServerId(),
+      });
+      const alexAvatar = await alex.rpc({
+        type: "access.account.avatar.set.request",
+        source: { type: "upload", data: PNG_1X1_B64 },
+      });
+      const alexAuthor = {
+        accountId: alex.serverInfo.currentAccount!.id,
+        label: "Alex",
+        avatarRevision: alexAvatar.payload.avatarRevision,
+      };
+      expect(alexAuthor.avatarRevision).toMatch(/^custom:/);
+      const ownerAuthor = { accountId: "owner", label: "Owner", avatarRevision: null };
+
+      const created = await owner.rpc({
+        type: "create_agent_request",
+        config: { provider: "codex", cwd: workDir },
+        initialPrompt: "owner initial",
+        clientMessageId: "m-owner-initial",
+      });
+      const agentId = (created.payload.agent as { id: string }).id;
+      const peer = await owner.rpc({
+        type: "create_agent_request",
+        config: { provider: "claude", cwd: workDir },
+      });
+      const peerId = (peer.payload.agent as { id: string }).id;
+
+      const promptsOf = async (session: RawWsSession) => {
+        const timeline = await session.rpc({
+          type: "fetch_agent_timeline_request",
+          agentId,
+          direction: "tail",
+          projection: "projected",
+          limit: 0,
+        });
+        const entries = timeline.payload.entries as Array<{ item: Record<string, unknown> }>;
+        return {
+          people: Object.fromEntries(
+            entries
+              .map(({ item }) => item)
+              .filter((item) => item.type === "user_message")
+              .map((item) => [item.text, item.author]),
+          ),
+          agents: entries
+            .map(({ item }) => item)
+            .filter((item) => item.type === "tool_call" && item.agentMessage),
+        };
+      };
+      const expectedPeople = {
+        "owner initial": ownerAuthor,
+        "alex direct": alexAuthor,
+        "owner steer": ownerAuthor,
+        "alex queued": alexAuthor,
+        "owner queued": ownerAuthor,
+      };
+      await expect
+        .poll(async () => (await promptsOf(owner)).people)
+        .toHaveProperty("owner initial");
+
+      holdTurns = true;
+      await alex.rpc({
+        type: "send_agent_message_request",
+        agentId,
+        text: "alex direct",
+        messageId: "m-alex-direct",
+      });
+      await owner.rpc({
+        type: "send_agent_message_request",
+        agentId,
+        text: "owner steer",
+        messageId: "m-owner-steer",
+        activeTurnBehavior: "steer",
+      });
+      await alex.rpc({
+        type: "send_agent_message_request",
+        agentId,
+        text: "alex queued",
+        messageId: "m-alex-queued",
+        activeTurnBehavior: "queue",
+        // A client names no author: the daemon takes it from the connection that sent the message.
+        author: { accountId: "owner", label: "Owner", avatarRevision: null },
+      });
+      await owner.rpc({
+        type: "send_agent_message_request",
+        agentId,
+        text: "owner queued",
+        messageId: "m-owner-queued",
+        activeTurnBehavior: "queue",
+      });
+      await owner.rpc({
+        type: "send_agent_message_request",
+        agentId,
+        text: "from a peer",
+        messageId: "m-peer",
+        sourceAgentId: peerId,
+        activeTurnBehavior: "steer",
+      });
+
+      holdTurns = false;
+      releaseTurns();
+      await expect.poll(async () => (await promptsOf(owner)).people).toEqual(expectedPeople);
+      const live = await promptsOf(alex);
+      expect(live.people).toEqual(expectedPeople);
+      expect(live.agents).toEqual([
+        expect.objectContaining({
+          agentMessage: expect.objectContaining({ sender: { id: peerId } }),
+        }),
+      ]);
+
+      owner.ws.close();
+      alex.ws.close();
+      daemons.splice(daemons.indexOf(daemon), 1);
+      await daemon.close();
+
+      const restarted = await bootDaemon({ ...options, paseoHomeRoot: root });
+      const ownerAgain = await openRawWsSession({
+        url: "ws://localhost/ws",
+        createConnection: () => connect(restarted.ownerEndpoint!),
+        hello: {
+          type: "hello",
+          protocolVersion: DAEMON_PROTOCOL_VERSION,
+          clientId: "cid_owner_ipc_again",
+          clientType: "browser",
+        },
+      });
+      expect((await promptsOf(ownerAgain)).people).toEqual(expectedPeople);
+      ownerAgain.ws.close();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
