@@ -506,6 +506,59 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     expect(container.querySelector('[data-testid="workspace-tab-tab-1"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="workspace-tab-tab-2"]')).not.toBeNull();
   });
+
+  it("keeps the next close button clickable when a tab disappears under a still pointer", async () => {
+    ensurePanelsRegistered();
+    await setBrowserViewport(1280, 800);
+    const queryClient = new QueryClient();
+    const tabs = ["first", "second", "active"].map((key) => ({
+      tab: { key, tabId: key, kind: "new_tab" as const, target: { kind: "new_tab" as const } },
+      isCloseHovered: false,
+      isClosingTab: false,
+      isActive: key === "active",
+    }));
+    const renderTabs = (start: number) =>
+      act(async () => {
+        root.render(
+          <TabRailProviders queryClient={queryClient}>
+            <ViewportProvider>
+              <ShellLayoutProvider intent={TAB_RAIL_INTENT} reconcileOverlayStore={false}>
+                <NewTabLauncherProvider value={TEST_LAUNCHER}>
+                  <SingleTabRail paneId="pane-1" tabs={tabs.slice(start)} />
+                </NewTabLauncherProvider>
+              </ShellLayoutProvider>
+            </ViewportProvider>
+          </TabRailProviders>,
+        );
+      });
+
+    try {
+      await renderTabs(0);
+      const first = page.getByTestId("workspace-new-tab-close-first");
+      await expect.element(first).toBeInTheDocument();
+      const { x, y, width, height } = first.element().getBoundingClientRect();
+      const clientX = x + width / 2;
+      const clientY = y + height / 2;
+      // A real mouse move lets Chromium synthesize a second pointerover on layout.
+      // Send only the events before the close to reproduce a missed boundary event.
+      const pointer = { bubbles: true, pointerType: "mouse", clientX, clientY };
+      const tab = page.getByTestId("workspace-tab-first").element();
+      await act(async () => {
+        tab.dispatchEvent(new PointerEvent("pointerover", pointer));
+        tab.dispatchEvent(new PointerEvent("pointermove", pointer));
+      });
+      const hit = () => document.elementFromPoint(clientX, clientY);
+      expect(first.element().contains(hit())).toBe(true);
+
+      await renderTabs(1);
+      await expect.element(page.getByTestId("workspace-tab-first")).not.toBeInTheDocument();
+      const second = page.getByTestId("workspace-new-tab-close-second");
+      // A locator click would move the mouse and hide the bug.
+      await expect.poll(() => second.element().contains(hit())).toBe(true);
+    } finally {
+      queryClient.clear();
+    }
+  });
 });
 
 const SHELL_ROW_STYLE = { flexDirection: "row", height: 600 } as const;

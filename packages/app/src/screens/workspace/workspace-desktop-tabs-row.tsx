@@ -12,7 +12,13 @@ import React, {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
+import {
+  Pressable,
+  Text,
+  View,
+  type LayoutChangeEvent,
+  type PointerEvent as RNPointerEvent,
+} from "react-native";
 import { useFilePanelOpenWithMenu } from "@/file-panels";
 import { useFileTabMenu } from "@/screens/workspace/use-file-tab-menu";
 import CopyX from "lucide-react-native/icons/copy-x";
@@ -739,6 +745,15 @@ function TabHandleContent({
   );
 }
 
+interface TabPointer {
+  x: number;
+  y: number;
+}
+const TabRowHover = createContext<{
+  pointer: React.RefObject<TabPointer | null>;
+  tabCount: number;
+} | null>(null);
+
 function TabChip({
   serverId,
   workspaceId,
@@ -800,6 +815,16 @@ function TabChip({
   );
   const revealsWithoutHover = useRevealsWithoutHover();
   const [hovered, setHovered] = useState(false);
+  const rowHover = useContext(TabRowHover);
+  // An async close can move a different chip under a still pointer without a
+  // pointerenter. Check the actual hit target so a covering menu wins too.
+  useLayoutEffect(() => {
+    const point = rowHover?.pointer.current;
+    const node = middleClickRef.current as unknown as HTMLElement | null;
+    if (!point || !node) return;
+    setHovered(node.contains(node.ownerDocument.elementFromPoint(point.x, point.y)));
+  }, [middleClickRef, rowHover]);
+
   // An active tab in a pane that does not have focus stays legible but quiet: it keeps the fill of
   // a hovered chip and the muted label, so only one chip in the window reads as the live one.
   const isActiveFocused = isActive && isFocused;
@@ -1472,10 +1497,36 @@ function ResolvedWorkspaceDesktopTabsRow({
     [layout.requiresHorizontalScrollFallback],
   );
 
+  const pointer = useRef<TabPointer | null>(null);
+  // Moving the pointer only updates the ref. Notify chips when the visible
+  // tab count changes, after the measurement snapshot has caught up.
+  const rowHover = useMemo(
+    () => ({ pointer, tabCount: displayedTabs.length }),
+    [displayedTabs.length],
+  );
+  const recordPointer = useCallback(({ nativeEvent }: RNPointerEvent) => {
+    if (!isWeb) return;
+    pointer.current =
+      nativeEvent.pointerType === "touch"
+        ? null
+        : { x: nativeEvent.clientX, y: nativeEvent.clientY };
+  }, []);
+  const clearPointer = useCallback(() => {
+    pointer.current = null;
+  }, []);
+  useEffect(() => {
+    if (!isWeb) return;
+    window.addEventListener("blur", clearPointer);
+    return () => window.removeEventListener("blur", clearPointer);
+  }, [clearPointer]);
+
   const row = (
     <View
       style={[styles.tabsContainer, onSidebar && styles.tabsContainerSidebar]}
       testID="workspace-tabs-row"
+      onPointerMove={recordPointer}
+      onPointerDown={recordPointer}
+      onPointerLeave={clearPointer}
     >
       <View
         style={styles.tabLabelMeasurements}
@@ -1558,7 +1609,11 @@ function ResolvedWorkspaceDesktopTabsRow({
     </View>
   );
 
-  return <RenderProfile id="WorkspaceDesktopTabsRow">{row}</RenderProfile>;
+  return (
+    <RenderProfile id="WorkspaceDesktopTabsRow">
+      <TabRowHover.Provider value={rowHover}>{row}</TabRowHover.Provider>
+    </RenderProfile>
+  );
 }
 function ResolvedDesktopTabChip({
   serverId,
