@@ -19,7 +19,6 @@ const TABLE = {
   cellPaddingHorizontal: 12,
 };
 const TASK_CHECKBOX = { scale: 0.9, borderRadius: 3 } as const;
-const STRIKETHROUGH_COLOR = "#9CA3AF";
 
 /** `compact` is the dense text of chat surfaces, not the compact layout. */
 function bodyFontSize({ theme, compact }: { theme: Theme; compact: boolean }): number {
@@ -117,7 +116,7 @@ export function createMarkdownStyles(
         rowOddBackgroundColor: theme.colors.surface1,
         ...TABLE,
       },
-      strikethrough: { color: STRIKETHROUGH_COLOR },
+      strikethrough: { color: theme.colors.foregroundMuted },
       taskList: {
         checkedTextColor: theme.colors.foregroundMuted,
         checkedColor: theme.colors.accent,
@@ -173,7 +172,7 @@ export function createMarkdownEditorAppearance(
     headings,
     blockGap,
     linkColor: theme.colors.accentBright,
-    strikethroughColor: STRIKETHROUGH_COLOR,
+    strikethroughColor: theme.colors.foregroundMuted,
     caretColor: theme.colors.foreground,
     selectionColor: theme.colors.terminal.selectionBackground,
     blockCopyRoom: {

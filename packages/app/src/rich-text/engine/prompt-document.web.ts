@@ -39,8 +39,31 @@ export function isTokenNode(node: Node | null | undefined): node is Node {
 
 /** The text a token node stands for in the prompt string. */
 export function tokenSource(node: Node): string {
-  const { source }: TokenAttributes = node.attrs as TokenAttributes;
-  return source;
+  return tokenAttributesOf(node).source;
+}
+
+const TOKEN_KINDS: ReadonlySet<unknown> = new Set<PromptToken["kind"]>([
+  "file",
+  "command",
+  "skill",
+]);
+
+function isTokenKind(value: unknown): value is PromptToken["kind"] {
+  return TOKEN_KINDS.has(value);
+}
+
+/** What a token node stores. Every token node is made from `tokenAttributes`. */
+export function tokenAttributesOf(node: Node): TokenAttributes {
+  const { source, kind, label, title } = node.attrs;
+  if (
+    typeof source !== "string" ||
+    !isTokenKind(kind) ||
+    typeof label !== "string" ||
+    typeof title !== "string"
+  ) {
+    throw new Error("A prompt token node lost its attributes");
+  }
+  return { source, kind, label, title };
 }
 
 export function tokenAttributes(text: string, token: PromptToken): TokenAttributes {

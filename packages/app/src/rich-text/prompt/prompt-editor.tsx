@@ -148,23 +148,21 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
   // No lineHeight: React Native applies it as a span over the text, and an empty trailing line is
   // laid out from the font's own metrics on some devices, so the input jumps when the first
   // character lands on a new line. The font's natural line box is the same for every line.
-  const textStyle = useMemo(
-    () => [
-      {
-        // Preserve the caller's controls when an ancestor constrains an overlong prompt.
-        flexShrink: 1,
-        width: "100%" as const,
-        color: appearance.textColor,
-        fontFamily: appearance.fontFamily,
-        fontSize: appearance.fontSize,
-      },
-      fullscreen
-        ? { flex: 1, height: "100%" as const, textAlignVertical: "top" as const }
-        : { minHeight, maxHeight },
-      trailingInset > 0 ? { paddingRight: trailingInset } : null,
-    ],
-    [appearance, fullscreen, maxHeight, minHeight, trailingInset],
-  );
+  const textStyle = useMemo(() => {
+    const base = {
+      // Preserve the caller's controls when an ancestor constrains an overlong prompt.
+      flexShrink: 1,
+      width: "100%" as const,
+      color: appearance.textColor,
+      fontFamily: appearance.fontFamily,
+      fontSize: appearance.fontSize,
+    };
+    let size: TextStyle = { minHeight, maxHeight };
+    if (fullscreen) size = { flex: 1, height: "100%", textAlignVertical: "top" };
+    let inset: TextStyle | null = null;
+    if (trailingInset > 0) inset = { paddingRight: trailingInset };
+    return [base, size, inset];
+  }, [appearance, fullscreen, maxHeight, minHeight, trailingInset]);
   const usesIntrinsicHeight = Platform.OS === "android" && !fullscreen;
   const intrinsicHeight = useMemo(() => ({ minHeight, maxHeight }), [maxHeight, minHeight]);
 

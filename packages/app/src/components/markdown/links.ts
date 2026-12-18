@@ -60,12 +60,15 @@ export function useMarkdownLinks({
     if (streaming && url === PENDING_MARKDOWN_LINK) return { kind: "inert" };
     const command = commandHints && matchCommandLink(url, sourceType, commandHints.names);
     if (command) return { kind: "command", command };
-    const forgeUrl = sourceType === "text" ? activeForgeShorthand?.resolve(url) : null;
-    if (forgeUrl) return { kind: "web", url: forgeUrl };
+    if (sourceType === "text") {
+      const forgeUrl = activeForgeShorthand?.resolve(url);
+      if (forgeUrl) return { kind: "web", url: forgeUrl };
+    }
     if (httpsOnly) {
       // The parser still autolinks bare http, www and email text; only https links open.
       const safe = pluginOverviewUrl(url);
-      return safe ? { kind: "web", url: safe } : { kind: "inert" };
+      if (!safe) return { kind: "inert" };
+      return { kind: "web", url: safe };
     }
     return { kind: "source", source: linkSource(url, sourceType) };
   });

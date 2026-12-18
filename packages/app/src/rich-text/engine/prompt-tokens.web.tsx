@@ -11,6 +11,7 @@ import {
   positionOf,
   TOKEN_NODE,
   tokenAttributes,
+  tokenAttributesOf,
   tokenSource,
   type TokenAttributes,
 } from "./prompt-document.web";
@@ -54,7 +55,7 @@ function placedTokens(doc: Node): PlacedToken[] {
         return;
       }
       if (!isTokenNode(child)) return;
-      const attributes = child.attrs as TokenAttributes;
+      const attributes = tokenAttributesOf(child);
       const end = offset + attributes.source.length;
       placed.push({ start: offset, end, attributes });
       offset = end;
@@ -126,7 +127,7 @@ function isSelected(decorations: readonly Decoration[]): boolean {
 
 function TokenView({ node, decorations, extension }: ReactNodeViewProps): ReactElement {
   const { host } = extension.options as TokenNodeOptions;
-  const { kind, label, title } = node.attrs as TokenAttributes;
+  const { kind, label, title } = tokenAttributesOf(node);
   const render = host?.renderToken();
   if (!render) return <NodeViewWrapper as="span">{label}</NodeViewWrapper>;
   const selected = isSelected(decorations);
