@@ -2219,11 +2219,13 @@ test("onWorkspaceStateMayHaveChanged refreshes watched shared refs while watcher
   // Prove the real `.git` watcher observed `refs/remotes/origin/HEAD` and our wrapper suppressed it.
   await expect.poll(() => suppressedOriginHeadEvents, { timeout: 5_000 }).toBeGreaterThan(0);
 }, 30_000);
-test("Git observation measurement separates startup from idle and reaches its degraded summary", async () => {
+
+async function runObservationMeasurement() {
   const script = fileURLToPath(
     new URL("../../scripts/measure-git-observation.ts", import.meta.url),
   );
   const root = await createTempDir("paseo-measurement-test-");
+  cleanup.push(() => removeTempDir(root));
   const actualTemp = path.join(root, "actual");
   const aliasedTemp = path.join(root, "alias");
   const savedReport = path.join(root, "saved.json");
@@ -2240,10 +2242,11 @@ test("Git observation measurement separates startup from idle and reaches its de
   });
   mkdirSync(actualTemp);
   symlinkSync(actualTemp, aliasedTemp, "junction");
-  cleanup.push(() => removeTempDir(root));
   const { stdout } = await promisify(execFile)(process.execPath, ["--import", "tsx", script], {
     env: {
       ...createIsolatedGitEnv(),
+      // A device path disables checkout topology caching.
+      GIT_CONFIG_GLOBAL: "",
       PASEO_GIT_OBSERVATION_REPORT: "",
       TMPDIR: aliasedTemp,
       TMP: aliasedTemp,
@@ -2252,7 +2255,6 @@ test("Git observation measurement separates startup from idle and reaches its de
     timeout: 60_000,
     maxBuffer: 1024 * 1024,
   });
-  expect(readFileSync(savedReport, "utf8")).toBe("saved");
   const summary = stdout
     .split("\n")
     .find((line) => line.startsWith("GIT_OBSERVATION_MEASUREMENT "));
@@ -2279,6 +2281,12 @@ test("Git observation measurement separates startup from idle and reaches its de
         .strict(),
     })
     .parse(JSON.parse(summary.slice("GIT_OBSERVATION_MEASUREMENT ".length)));
+  return { report, savedReport };
+}
+
+test("Git observation measurement separates startup from idle and reaches its degraded summary", async () => {
+  const { report, savedReport } = await runObservationMeasurement();
+  expect(readFileSync(savedReport, "utf8")).toBe("saved");
   expect(report.phases.idle.gitCommands).toBe(0);
   expect(report.phases.ignoredStorm.gitCommands).toBe(0);
   expect(report.phases.bootstrap.producers.structural).toBeGreaterThanOrEqual(1);
