@@ -1,3 +1,5 @@
+import type { TimelineDelivery } from "./timeline-delivery.js";
+export type { TimelineDelivery } from "./timeline-delivery.js";
 import {
   AGENT_MODE_PERMISSION_TIERS,
   type AgentMetric,
@@ -852,11 +854,6 @@ export interface ProviderUsageEnvironment {
   launch?: Pick<import("@getpaseo/plugin/server/provider").ProviderLaunch, "command" | "args">;
 }
 
-export interface TimelineDelivery {
-  shouldRecord(): boolean;
-  onRecorded(seq: number): void;
-}
-
 export interface AgentSession {
   /** Persist the session's current handle immediately after an interactive resume. */
   readonly persistenceUpdatedOnResume?: boolean;
@@ -880,9 +877,9 @@ export interface AgentSession {
   startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;
   subscribe(
-    callback: (event: AgentStreamEvent) => void,
-    /** Apply delivery decisions in timeline order, after any staged events are released. */
-    trackDelivery?: (item: AgentTimelineItem, delivery: TimelineDelivery) => void,
+    callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,
+    /** Only the timeline owner can decide and acknowledge delivery. */
+    options?: { timelineOwner: true },
   ): () => void;
   streamHistory(): AsyncGenerator<AgentStreamEvent>;
   getRuntimeInfo(): Promise<AgentRuntimeInfo>;
@@ -944,8 +941,6 @@ export interface AgentSession {
    * replays once the session is resumed.
    */
   revertConversation?(input: { messageId: string }): Promise<ConversationRewindResult | void>;
-  /** Forget timeline items at or after the committed rewind cutoff. */
-  onTimelineRewound?(retireFromSeq: number): void;
   revertFiles?(input: { messageId: string }): Promise<void>;
   /** `revertConversation` plus file changes, with the same outcome contract. */
   revertBoth?(input: { messageId: string }): Promise<ConversationRewindResult | void>;

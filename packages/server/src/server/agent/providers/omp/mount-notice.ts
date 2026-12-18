@@ -1,3 +1,4 @@
+import { TimelineDeliveryHistory } from "../../timeline-delivery.js";
 import { OmpNoticeEventSchema } from "./rpc-types.js";
 
 // OMP 18.x announces device mounts as an info notice `xd://: mounted a, b; unmounted c` with
@@ -87,12 +88,12 @@ export class OmpMountNoticeLedger {
 }
 
 export class OmpMountNoticeLedgers {
-  private readonly byAgentId = new Map<string, OmpMountNoticeLedger>();
+  private readonly byAgentId = new Map<string, TimelineDeliveryHistory>();
 
-  forAgent(agentId: string): OmpMountNoticeLedger {
+  forAgent(agentId: string): TimelineDeliveryHistory {
     let ledger = this.byAgentId.get(agentId);
     if (!ledger) {
-      ledger = new OmpMountNoticeLedger();
+      ledger = new TimelineDeliveryHistory();
       this.byAgentId.set(agentId, ledger);
     }
     return ledger;

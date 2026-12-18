@@ -1,3 +1,4 @@
+import { TimelineDeliveryHistory } from "../../timeline-delivery.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import {
@@ -35,6 +36,7 @@ import {
   type AgentSlashCommand,
   type AgentStreamEvent,
   type AgentTimelineItem,
+  type TimelineDelivery,
   type FetchCatalogOptions,
   type ImportableProviderSession,
   type ImportProviderSessionContext,
@@ -748,10 +750,8 @@ export class OmpAgentSession implements AgentSession {
   readonly provider: AgentProvider = OMP_PROVIDER;
   readonly capabilities: AgentCapabilityFlags = withOmpCapabilities();
 
-  private readonly subscribers = new Map<
-    (event: AgentStreamEvent) => void,
-    Parameters<AgentSession["subscribe"]>[1]
-  >();
+  private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
+  private timelineOwner?: Parameters<AgentSession["subscribe"]>[0];
   private pendingOutput: Promise<void> | null = null;
   private readonly activeToolCalls = new Map<string, OmpTrackedToolCall>();
   private readonly pendingExtensionUiRequests = new Map<string, AgentPermissionRequest>();
@@ -782,7 +782,7 @@ export class OmpAgentSession implements AgentSession {
   private lastTodoItem: Extract<AgentTimelineItem, { type: "todo" }> | null = null;
   private readonly mountNotices: OmpMountNoticeLedgers;
   private readonly agentId: string | undefined;
-  private readonly sessionMountNotices = new OmpMountNoticeLedger();
+  private readonly sessionMountNotices = new TimelineDeliveryHistory();
   private state: OmpSessionState;
   private currentModeId: string | null;
   private runtimeDead = false;
@@ -1149,10 +1149,17 @@ export class OmpAgentSession implements AgentSession {
   }
 
   subscribe(
-    callback: (event: AgentStreamEvent) => void,
-    trackDelivery?: Parameters<AgentSession["subscribe"]>[1],
+    callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,
+    options?: { timelineOwner: true },
   ): () => void {
-    this.subscribers.set(callback, trackDelivery);
+    if (options?.timelineOwner) {
+      if (this.timelineOwner) throw new Error("OMP session already has a timeline owner");
+      this.timelineOwner = callback;
+      return () => {
+        if (this.timelineOwner === callback) this.timelineOwner = undefined;
+      };
+    }
+    this.subscribers.add(callback);
     return () => {
       this.subscribers.delete(callback);
     };
@@ -1185,27 +1192,19 @@ export class OmpAgentSession implements AgentSession {
     }
   }
 
-  private mountNoticeLedger(): OmpMountNoticeLedger {
+  private directHistory(): TimelineDeliveryHistory {
     return this.agentId ? this.mountNotices.forAgent(this.agentId) : this.sessionMountNotices;
   }
 
-  private shouldEmitNotice(event: OmpRuntimeEvent, item: AgentTimelineItem): boolean {
-    if (event.type !== "notice") return true;
+  private mountDelivery(event: OmpRuntimeEvent): TimelineDelivery | undefined {
+    if (event.type !== "notice") return;
     const notice = parseOmpMountNotice(event);
-    if (!notice || this.subscribers.size === 0) return true;
-    const ledger = this.mountNoticeLedger();
-    for (const trackDelivery of this.subscribers.values()) {
-      if (!trackDelivery) continue;
-      trackDelivery(item, {
-        shouldRecord: () => ledger.announces(notice),
-        onRecorded: (seq) => ledger.recordDelivered(notice, seq),
-      });
-      return true;
-    }
-    // Direct SDK subscribers receive the notice without a managed timeline.
-    if (!ledger.announces(notice)) return false;
-    ledger.recordDelivered(notice);
-    return true;
+    if (!notice) return;
+    return (history) => {
+      const ledger = history.state(OmpMountNoticeLedger);
+      if (!ledger.announces(notice)) return null;
+      return (seq) => ledger.recordDelivered(notice, seq);
+    };
   }
 
   async getRuntimeInfo(): Promise<AgentRuntimeInfo> {
@@ -1469,10 +1468,6 @@ export class OmpAgentSession implements AgentSession {
     return { kind: "at_target" };
   }
 
-  onTimelineRewound(retireFromSeq: number): void {
-    this.mountNoticeLedger().rewind(retireFromSeq);
-  }
-
   async canStopRuntime(): Promise<boolean> {
     if (
       this.closed ||
@@ -1640,26 +1635,33 @@ export class OmpAgentSession implements AgentSession {
     };
   }
 
-  private emit(event: AgentStreamEvent): void {
+  private emit(event: AgentStreamEvent, delivery?: TimelineDelivery): void {
     if (this.pendingOutput) {
-      this.emitAsync(async () => [event]);
+      this.emitAsync(async () => [event], delivery);
       return;
     }
-    this.publish(event);
+    this.publish(event, delivery);
   }
 
-  private publish(event: AgentStreamEvent): void {
-    for (const subscriber of this.subscribers.keys()) {
+  private publish(event: AgentStreamEvent, delivery?: TimelineDelivery): void {
+    if (this.timelineOwner) {
+      this.timelineOwner(event, delivery);
+    } else if (delivery && this.subscribers.size) {
+      const record = delivery(this.directHistory());
+      if (!record) return;
+      record();
+    }
+    for (const subscriber of this.subscribers) {
       subscriber(event);
     }
   }
 
   // Keep later timeline events behind the image while it is written to disk.
-  private emitAsync(render: () => Promise<AgentStreamEvent[]>): void {
+  private emitAsync(render: () => Promise<AgentStreamEvent[]>, delivery?: TimelineDelivery): void {
     const pending = (this.pendingOutput ?? Promise.resolve())
       .then(render)
       .then((events) => {
-        for (const event of events) this.publish(event);
+        for (const event of events) this.publish(event, delivery);
         return undefined;
       })
       .catch((err: unknown) => this.logger.error({ err }, "OMP output rendering failed"));
@@ -2169,12 +2171,14 @@ export class OmpAgentSession implements AgentSession {
       return false;
     }
     if (mappedEvent.item) {
-      if (!this.shouldEmitNotice(event, mappedEvent.item)) return true;
-      this.emit({
-        type: "timeline",
-        provider: this.provider,
-        item: mappedEvent.item,
-      });
+      this.emit(
+        {
+          type: "timeline",
+          provider: this.provider,
+          item: mappedEvent.item,
+        },
+        this.mountDelivery(event),
+      );
     } else {
       this.logger.debug(
         { event, reason: mappedEvent.logReason },

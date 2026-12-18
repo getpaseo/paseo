@@ -1,3 +1,4 @@
+import { TimelineDeliveryHistory } from "../../timeline-delivery.js";
 import { writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -14,6 +15,7 @@ import type {
   AgentTimelineItem,
 } from "../../agent-sdk-types.js";
 import { AgentManager, type AgentManagerEvent } from "../../agent-manager.js";
+import { AgentTimeline } from "../../timeline/index.js";
 import { OmpAgentClient } from "./agent.js";
 import { parseOmpMountNotice } from "./mount-notice.js";
 import type { OmpRuntimeEvent } from "./rpc-types.js";
@@ -313,6 +315,37 @@ describe("OMP xd:// mount notices", () => {
     expect(omp.notifications()).toEqual([BROWSER_AND_LINEAR]);
   });
 
+  test("the timeline owner receives delivery decisions alongside copied notices", async () => {
+    const omp = new FakeOmp();
+    const client = new OmpAgentClient({ logger: createTestLogger(), runtime: omp });
+    const session = await client.createSession({ provider: "omp", cwd: process.cwd() });
+    cleanups.push(() => session.close());
+    const observer: AgentStreamEvent[] = [];
+    session.subscribe((event) => observer.push(event));
+    const recorded: AgentTimelineItem[] = [];
+    const history = new TimelineDeliveryHistory();
+    const release = session.subscribe(
+      (event, delivery) => {
+        if (event.type !== "timeline") return;
+        const item = { ...event.item };
+        const record = delivery?.(history);
+        if (record === null) return;
+        recorded.push(item);
+        record?.(recorded.length);
+      },
+      { timelineOwner: true },
+    );
+    const anotherOwner = () => session.subscribe(() => {}, { timelineOwner: true });
+    expect(anotherOwner).toThrow(/timeline owner/);
+    omp.latestSession().emit(notice(BROWSER_AND_LINEAR));
+    omp.latestSession().emit(notice(BROWSER_AND_LINEAR));
+    await waitForImmediate();
+    expect(notifications(recorded)).toEqual([BROWSER_AND_LINEAR]);
+    expect(observer.filter((event) => event.type === "timeline")).toHaveLength(2);
+    release();
+    expect(anotherOwner).not.toThrow();
+  });
+
   test("an approval mode change keeps the mount set the timeline already shows", async () => {
     const omp = new FakeOmp();
     const client = new OmpAgentClient({ logger: createTestLogger(), runtime: omp });
@@ -337,7 +370,9 @@ describe("OMP xd:// mount notices", () => {
 /** A daemon AgentManager driving one OMP agent through FakeOmp. */
 class DaemonTimelineHarness {
   readonly omp = new FakeOmp();
+  readonly timeline = new AgentTimeline();
   readonly manager = new AgentManager({
+    timeline: this.timeline,
     clients: {
       omp: new OmpAgentClient({
         logger: createTestLogger(),
@@ -501,6 +536,33 @@ describe("OMP mount notices in the daemon timeline", () => {
       unmount,
       BROWSER_AND_LINEAR,
     ]);
+  });
+
+  test("a rewind committed while closed retires remembered mounts", async () => {
+    const daemon = new DaemonTimelineHarness(AGENT_ID);
+    const handle = persistenceHandle(await writeSessionFile());
+    await daemon.load(handle);
+    await daemon.announce(BROWSER_AND_LINEAR);
+    const scope = { agentId: AGENT_ID };
+    const intent = await daemon.timeline.beginRewind(scope, "u1");
+    await daemon.timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+    await daemon.manager.closeAgent(AGENT_ID);
+    await daemon.timeline.completeRewind(scope, intent.id);
+    await daemon.load(handle);
+    await daemon.announce(BROWSER_AND_LINEAR);
+    expect(await daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
+  });
+
+  test("deleting history releases mount state for the same agent id", async () => {
+    const daemon = new DaemonTimelineHarness(AGENT_ID);
+    const handle = persistenceHandle(await writeSessionFile());
+    await daemon.load(handle);
+    await daemon.announce(BROWSER_AND_LINEAR);
+    await daemon.manager.closeAgent(AGENT_ID);
+    await daemon.timeline.delete({ agentId: AGENT_ID });
+    await daemon.load(handle);
+    await daemon.announce(BROWSER_AND_LINEAR);
+    expect(await daemon.fetchedNotifications()).toEqual([BROWSER_AND_LINEAR]);
   });
 
   test("rewind does not turn an ordinary notification into a mount", async () => {
