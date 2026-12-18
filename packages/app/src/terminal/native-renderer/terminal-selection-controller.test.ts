@@ -1,3 +1,4 @@
+import { resolvePendingModifierDataInput } from "../../utils/terminal-keys";
 import { describe, expect, it } from "vitest";
 import { createNativeHeadlessTerminal } from "./headless-terminal-state";
 import {
@@ -439,7 +440,15 @@ it("routes swipes using the live xterm mouse mode and keeps taps local", async (
     getWheelTarget: () => ({
       scrollMode,
       encodeWheel: terminal.getInputModeState().encodeWheel,
-      send: (data) => actions.push(data),
+      send: (input) => {
+        expect(
+          resolvePendingModifierDataInput({
+            ...input,
+            pendingModifiers: { ctrl: true, shift: false, alt: false },
+          }),
+        ).toEqual({ mode: "raw", clearPendingModifiers: false });
+        actions.push(input.data);
+      },
     }),
     onBeginHandle: () => {},
     onMoveHandle: () => {},
@@ -493,7 +502,7 @@ it("keeps a swipe in history when its first move reaches the live screen", () =>
     getWheelTarget: () => ({
       scrollMode,
       encodeWheel: () => "wheel",
-      send: (data) => actions.push(data),
+      send: ({ data }) => actions.push(data),
     }),
     onBeginHandle: () => {},
     onMoveHandle: () => {},

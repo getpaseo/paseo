@@ -228,11 +228,16 @@ export function mapTerminalDataToKey(data: string): string | null {
   return null;
 }
 
-export function resolvePendingModifierDataInput(args: {
+export interface TerminalDataInput {
   data: string;
-  source?: "wheel";
-  pendingModifiers: PendingTerminalModifiers;
-}):
+  source: "terminal" | "wheel";
+}
+
+export function resolvePendingModifierDataInput(
+  args: TerminalDataInput & {
+    pendingModifiers: PendingTerminalModifiers;
+  },
+):
   | {
       mode: "key";
       key: string;

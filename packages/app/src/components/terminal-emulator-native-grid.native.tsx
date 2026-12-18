@@ -424,12 +424,13 @@ function NativeTerminalEmulator({
           return;
         }
         claimActiveTerminalSizeForAction("paste");
-        callbacksRef.current.onInput?.(
-          encodeTerminalPaste({
+        callbacksRef.current.onInput?.({
+          source: "terminal",
+          data: encodeTerminalPaste({
             text,
             bracketedPaste: inputModeTrackerRef.current.getState().bracketedPaste ?? false,
           }),
-        );
+        });
       },
       copySelection: async (clipboard: TerminalClipboardWriter): Promise<string> => {
         const terminal = terminalRef.current;
@@ -502,7 +503,7 @@ function NativeTerminalEmulator({
   const handleTerminalInput = useCallback(
     (data: string) => {
       claimActiveTerminalSizeForAction("text");
-      callbacksRef.current.onInput?.(data);
+      callbacksRef.current.onInput?.({ data, source: "terminal" });
     },
     [claimActiveTerminalSizeForAction],
   );
@@ -661,7 +662,7 @@ function NativeTerminalEmulator({
           return {
             scrollMode: screen.scroll.mode,
             encodeWheel: terminal.getInputModeState().encodeWheel,
-            send: (data) => callbacksRef.current.onInput?.(data, "wheel"),
+            send: (input) => callbacksRef.current.onInput?.(input),
           };
         },
         schedule: (callback, delay) => setTimeout(callback, delay) as unknown as number,

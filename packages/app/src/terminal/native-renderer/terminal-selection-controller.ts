@@ -1,3 +1,4 @@
+import type { TerminalDataInput } from "../../utils/terminal-keys";
 import type { NativeHeadlessTerminalInputModeState } from "./headless-terminal-state";
 import type { TerminalScrollMode } from "./terminal-screen-model";
 import type { TerminalGridCellMetrics } from "./terminal-grid-metrics";
@@ -21,7 +22,7 @@ interface Geometry {
 interface WheelTarget {
   scrollMode: TerminalScrollMode;
   encodeWheel: NativeHeadlessTerminalInputModeState["encodeWheel"];
-  send(data: string): void;
+  send(input: TerminalDataInput): void;
 }
 
 interface Ports {
@@ -143,7 +144,7 @@ export function createTerminalSelectionController(ports: Ports) {
       viewport: geometry.viewport,
     });
     if (report) {
-      target.send(report.repeat(Math.abs(rows)));
+      target.send({ data: report.repeat(Math.abs(rows)), source: "wheel" });
     }
   }
   function edgeTick() {

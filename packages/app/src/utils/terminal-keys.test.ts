@@ -328,6 +328,7 @@ describe("terminal key helpers", () => {
   it("clears pending modifiers when fallback input cannot map to a key", () => {
     expect(
       resolvePendingModifierDataInput({
+        source: "terminal",
         data: "hello",
         pendingModifiers: { ctrl: true, shift: false, alt: false },
       }),
@@ -340,6 +341,7 @@ describe("terminal key helpers", () => {
   it("maps pending modifier fallback to key transport when possible", () => {
     expect(
       resolvePendingModifierDataInput({
+        source: "terminal",
         data: "c",
         pendingModifiers: { ctrl: true, shift: false, alt: false },
       }),
@@ -353,6 +355,7 @@ describe("terminal key helpers", () => {
   it("keeps raw mode unchanged when no pending modifiers exist", () => {
     expect(
       resolvePendingModifierDataInput({
+        source: "terminal",
         data: "c",
         pendingModifiers: { ctrl: false, shift: false, alt: false },
       }),
