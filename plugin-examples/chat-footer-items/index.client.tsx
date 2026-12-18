@@ -74,7 +74,8 @@ function createStyles(theme: PluginChatFooterItemProps["theme"]) {
 
 export default function contribute(client: PluginClientContext) {
   client.addScreen({ id: "summary", title: "Agent summary", Component: AgentSummaryScreen });
-  // Apps older than this API have no addChatFooterItem; check before calling.
+  // Apps older than this API have no addChatFooterItem. Guard with `!client.addChatFooterItem`
+  // rather than `typeof ... === "function"` with an `else` branch (which narrows to `never` in TypeScript).
   if (!client.addChatFooterItem) return () => {};
   return client.addChatFooterItem({
     id: "run-status",

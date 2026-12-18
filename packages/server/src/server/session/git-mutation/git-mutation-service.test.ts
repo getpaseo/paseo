@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pino } from "pino";
 import { afterEach, describe, expect, test } from "vitest";
-import type {
-  WorkspaceGitBranchValidationResult,
-  WorkspaceGitRuntimeSnapshot,
-  WorkspaceGitService,
+import {
+  WorkspaceGitServiceImpl,
+  type WorkspaceGitBranchValidationResult,
+  type WorkspaceGitRuntimeSnapshot,
+  type WorkspaceGitService,
 } from "../../workspace-git-service.js";
 import { createGitMutationService } from "./git-mutation-service.js";
 
@@ -18,7 +19,7 @@ import { createGitMutationService } from "./git-mutation-service.js";
 
 type GitSource = Pick<
   WorkspaceGitService,
-  "validateBranchRef" | "getSnapshot" | "hasLocalBranch" | "invalidateForge"
+  "validateBranchRef" | "getGitSnapshot" | "getSnapshot" | "hasLocalBranch" | "invalidateForge"
 >;
 
 const logger = pino({ level: "silent" });
@@ -34,18 +35,43 @@ function createFakeGit(opts: FakeGitOptions = {}) {
   const resolution = opts.resolution ?? { kind: "local", name: "main" };
   const isDirty = opts.isDirty ?? false;
   const branchExists = opts.branchExists ?? false;
-  const snapshotCalls: Array<{ cwd: string; force: boolean; reason?: string }> = [];
+  const snapshotCalls: Array<{
+    method: "getGitSnapshot" | "getSnapshot";
+    cwd: string;
+    force: boolean;
+    includeForge: boolean;
+    reason?: string;
+  }> = [];
   const invalidateCalls: Array<{ cwd: string }> = [];
   const git: GitSource = {
     async validateBranchRef() {
       return resolution;
     },
-    async getSnapshot(cwd, options) {
-      snapshotCalls.push({ cwd, force: options?.force === true, reason: options?.reason });
+    async getGitSnapshot(cwd, options) {
+      snapshotCalls.push({
+        method: "getGitSnapshot",
+        cwd,
+        force: options?.force === true,
+        includeForge: false,
+        reason: options?.reason,
+      });
       if (opts.getSnapshotThrows) {
         throw new Error("snapshot boom");
       }
-      return { git: { isDirty } } as unknown as WorkspaceGitRuntimeSnapshot;
+      return { cwd, git: { isDirty } } as unknown as WorkspaceGitRuntimeSnapshot;
+    },
+    async getSnapshot(cwd, options) {
+      snapshotCalls.push({
+        method: "getSnapshot",
+        cwd,
+        force: options.force === true,
+        includeForge: options.includeForge,
+        reason: options.reason,
+      });
+      if (opts.getSnapshotThrows) {
+        throw new Error("snapshot boom");
+      }
+      return { cwd, git: { isDirty } } as unknown as WorkspaceGitRuntimeSnapshot;
     },
     async hasLocalBranch() {
       return branchExists;
@@ -172,7 +198,34 @@ describe("checkoutExistingBranch", () => {
     expect(result.source).toBe("local");
     expect(headBranch(dir)).toBe("feature");
     expect(invalidateCalls).toEqual([{ cwd: dir }]);
-    expect(snapshotCalls).toContainEqual({ cwd: dir, force: true, reason: "switch-branch" });
+    expect(snapshotCalls).toContainEqual({
+      method: "getSnapshot",
+      cwd: dir,
+      force: true,
+      includeForge: true,
+      reason: "switch-branch",
+    });
+  });
+
+  test("rejects branch switches inside a non-git managed workspace even when PASEO_HOME sits inside an enclosing git repo", async () => {
+    const enclosingRepo = initRepo("feature");
+    const paseoHome = join(enclosingRepo, ".dev", "paseo-home");
+    const managedDir = join(paseoHome, "workspaces", "wks_1111111111111111");
+    mkdirSync(managedDir, { recursive: true });
+    const gitService = new WorkspaceGitServiceImpl({ logger, paseoHome });
+    try {
+      const service = createGitMutationService({
+        workspaceGitService: gitService,
+        logger,
+        paseoHome,
+      });
+      await expect(service.checkoutExistingBranch(managedDir, "feature")).rejects.toThrow(
+        /Branch not found|Not a git repository/i,
+      );
+      expect(headBranch(enclosingRepo)).toBe("main");
+    } finally {
+      gitService.dispose();
+    }
   });
 });
 
@@ -224,7 +277,13 @@ describe("createBranchFromBase", () => {
     await service.createBranchFromBase({ cwd: dir, baseBranch: "main", newBranchName: "feature2" });
     expect(headBranch(dir)).toBe("feature2");
     expect(invalidateCalls).toEqual([]);
-    expect(snapshotCalls).toContainEqual({ cwd: dir, force: true, reason: "create-branch" });
+    expect(snapshotCalls).toContainEqual({
+      method: "getGitSnapshot",
+      cwd: dir,
+      force: true,
+      includeForge: false,
+      reason: "create-branch",
+    });
   });
 
   // https://github.com/getpaseo/paseo/issues/5213 — a branch that tracks origin/main sends the
@@ -263,22 +322,90 @@ describe("createBranchFromBase", () => {
 });
 
 describe("notifyGitMutation", () => {
-  test("invalidates github and force-refreshes when invalidateForge is set", async () => {
+  test("invalidates github and force-refreshes with includeForge when invalidateForge is set", async () => {
     const { service, snapshotCalls, invalidateCalls } = buildService();
     await service.notifyGitMutation("/tmp/repo", "commit-changes", { invalidateForge: true });
     expect(invalidateCalls).toEqual([{ cwd: "/tmp/repo" }]);
-    expect(snapshotCalls).toEqual([{ cwd: "/tmp/repo", force: true, reason: "commit-changes" }]);
+    expect(snapshotCalls).toEqual([
+      {
+        method: "getSnapshot",
+        cwd: "/tmp/repo",
+        force: true,
+        includeForge: true,
+        reason: "commit-changes",
+      },
+    ]);
   });
 
-  test("force-refreshes without invalidating github by default", async () => {
+  test("force-refreshes local git only without invalidating github by default", async () => {
     const { service, snapshotCalls, invalidateCalls } = buildService();
     await service.notifyGitMutation("/tmp/repo", "pull");
     expect(invalidateCalls).toEqual([]);
-    expect(snapshotCalls).toEqual([{ cwd: "/tmp/repo", force: true, reason: "pull" }]);
+    expect(snapshotCalls).toEqual([
+      {
+        method: "getGitSnapshot",
+        cwd: "/tmp/repo",
+        force: true,
+        includeForge: false,
+        reason: "pull",
+      },
+    ]);
   });
 
   test("swallows a snapshot-refresh failure", async () => {
     const { service } = buildService({ getSnapshotThrows: true });
     await expect(service.notifyGitMutation("/tmp/repo", "pull")).resolves.toBeUndefined();
+  });
+
+  test("local notifyGitMutation does not invoke forge on a real WorkspaceGitServiceImpl, while invalidateForge: true does", async () => {
+    const dir = initRepo();
+    execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/repo.git"], {
+      cwd: dir,
+      stdio: "pipe",
+    });
+    let forgeCalls = 0;
+    let invalidateCalls = 0;
+    const github = {
+      invalidate: () => {
+        invalidateCalls += 1;
+      },
+      getCurrentPullRequestStatus: async () => {
+        forgeCalls += 1;
+        return {
+          status: null,
+          authState: "authenticated" as const,
+          featuresEnabled: true,
+        };
+      },
+    };
+    const gitService = new WorkspaceGitServiceImpl({
+      logger,
+      paseoHome: join(dir, ".paseo"),
+      deps: {
+        forgeOverrides: { github: github as never },
+        getPullRequestStatus: async () => {
+          forgeCalls += 1;
+          return {
+            status: null,
+            authState: "authenticated",
+            featuresEnabled: true,
+            githubFeaturesEnabled: true,
+          };
+        },
+      },
+    });
+    try {
+      const service = createGitMutationService({ workspaceGitService: gitService, logger });
+
+      await service.notifyGitMutation(dir, "commit-changes");
+      expect(forgeCalls).toBe(0);
+      expect(invalidateCalls).toBe(0);
+
+      await service.notifyGitMutation(dir, "push", { invalidateForge: true });
+      expect(invalidateCalls).toBeGreaterThanOrEqual(1);
+      expect(forgeCalls).toBe(1);
+    } finally {
+      await gitService.dispose();
+    }
   });
 });

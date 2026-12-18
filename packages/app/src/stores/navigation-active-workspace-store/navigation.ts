@@ -1,6 +1,7 @@
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import {
   buildHostWorkspaceRoute,
+  decodeHostRouteSegment,
   decodeWorkspaceIdFromPathSegment,
   parseHostWorkspaceRouteFromPathname,
 } from "@/utils/host-routes";
@@ -37,6 +38,8 @@ export interface NavigateToWorkspaceDeps extends PrepareWorkspaceTabDeps {
   navigateToRoute: (route: string) => void;
   revealTab: (workspaceKey: string, tabId: string | null) => void;
   revealWorkspace: (workspaceKey: string, surface?: "sidebar") => void;
+  clearSettingsSidebarReturn?: () => void;
+  beforeNavigate?: () => void;
 }
 
 export interface NavigateToLastWorkspaceDeps extends NavigateToWorkspaceDeps {
@@ -58,7 +61,8 @@ function parseWorkspaceSelectionFromRouteParams(params: {
   serverId?: string | string[];
   workspaceId?: string | string[];
 }): ActiveWorkspaceSelection | null {
-  const serverId = getParamValue(params.serverId);
+  const serverValue = getParamValue(params.serverId);
+  const serverId = serverValue ? decodeHostRouteSegment(serverValue).trim() : "";
   const workspaceValue = getParamValue(params.workspaceId);
   const workspaceId = workspaceValue ? decodeWorkspaceIdFromPathSegment(workspaceValue) : null;
   if (!serverId || !workspaceId) {
@@ -86,6 +90,10 @@ export function navigateToWorkspace(
   input: NavigateToWorkspaceInput,
   deps: NavigateToWorkspaceDeps,
 ): string {
+  deps.beforeNavigate?.();
+  if (input.surface !== "sidebar") {
+    deps.clearSettingsSidebarReturn?.();
+  }
   const workspaces = deps.getSessionWorkspaces(input.serverId);
   const resolvedWorkspaceId = resolveWorkspaceMapKeyByIdentity({
     workspaces,

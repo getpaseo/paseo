@@ -282,4 +282,86 @@ describe("planWorkspaceOpenTargets", () => {
 
     expect(targets.map((target) => target.id)).toEqual(["github"]);
   });
+
+  it("builds Forge blob URLs with subdirectory prefixes, symlinked roots, and outside-project repo files", () => {
+    const subdirBlob = planWorkspaceOpenTargets({
+      workspaceDirectory: "/symlink-repo/packages/app",
+      activeFile: { path: "src/app.ts", lineStart: 12 },
+      desktopTargets: [],
+      canUseDesktopBridge: false,
+      isLocalExecution: false,
+      checkoutStatus: {
+        ...checkoutStatus,
+        repoRoot: "/real-repo",
+        worktreeRelativeCwd: "packages/app",
+      },
+    });
+    const outsideProjectBlob = planWorkspaceOpenTargets({
+      workspaceDirectory: "/symlink-repo/packages/app",
+      activeFile: { path: "/real-repo/README.md" },
+      desktopTargets: [],
+      canUseDesktopBridge: false,
+      isLocalExecution: false,
+      checkoutStatus: {
+        ...checkoutStatus,
+        repoRoot: "/real-repo",
+        worktreeRelativeCwd: "packages/app",
+      },
+    });
+    const symlinkRootBlob = planWorkspaceOpenTargets({
+      workspaceDirectory: "/symlink-repo",
+      activeFile: { path: "note.txt" },
+      desktopTargets: [],
+      canUseDesktopBridge: false,
+      isLocalExecution: false,
+      checkoutStatus: {
+        ...checkoutStatus,
+        repoRoot: "/real-repo",
+        worktreeRelativeCwd: "",
+      },
+    });
+    const legacySymlinkRootBlob = planWorkspaceOpenTargets({
+      workspaceDirectory: "/symlink-repo",
+      activeFile: { path: "note.txt" },
+      desktopTargets: [],
+      canUseDesktopBridge: false,
+      isLocalExecution: false,
+      checkoutStatus: {
+        ...checkoutStatus,
+        repoRoot: "/real-repo",
+        worktreeRelativeCwd: undefined,
+      },
+    });
+    const outsideRepoTree = planWorkspaceOpenTargets({
+      workspaceDirectory: "/symlink-repo/packages/app",
+      activeFile: { path: "/tmp/unrelated.txt" },
+      desktopTargets: [],
+      canUseDesktopBridge: false,
+      isLocalExecution: false,
+      checkoutStatus: {
+        ...checkoutStatus,
+        repoRoot: "/real-repo",
+        worktreeRelativeCwd: "packages/app",
+      },
+    });
+
+    expect(subdirBlob).toMatchObject([
+      {
+        source: "forge",
+        url: "https://github.com/getpaseo/paseo/blob/main/packages/app/src/app.ts#L12",
+      },
+    ]);
+    expect(outsideProjectBlob).toMatchObject([
+      { source: "forge", url: "https://github.com/getpaseo/paseo/blob/main/README.md" },
+    ]);
+    expect(symlinkRootBlob).toMatchObject([
+      { source: "forge", url: "https://github.com/getpaseo/paseo/blob/main/note.txt" },
+    ]);
+    expect(legacySymlinkRootBlob).toMatchObject([
+      { source: "forge", url: "https://github.com/getpaseo/paseo/blob/main/note.txt" },
+    ]);
+    expect(outsideRepoTree).toMatchObject([
+      { source: "forge", url: "https://github.com/getpaseo/paseo/tree/main" },
+    ]);
+  });
 });

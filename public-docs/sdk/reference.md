@@ -76,7 +76,33 @@ workspace the call creates is background too. With a `parent` and no value, the 
 | `options`          | JSON object               | Provider-native settings, strictly validated. See [Provider options](/docs/sdk/provider-options). |
 | `systemPrompt`     | `string`                  | Additional system or developer instructions.                                                      |
 | `mcpServers`       | MCP server map            | Session-scoped MCP servers.                                                                       |
-| `toolPolicy`       | MCP tool policy           | Exact preapproval rules for MCP tools.                                                            |
+| `toolPolicy`       | Tool policy               | Answers permission requests without asking. See [Tool policy](#tool-policy).                      |
+
+### Tool policy
+
+```ts
+toolPolicy: {
+  preapproved: [
+    { kind: "mcp", server: "github", tool: "get_issue" },
+    { kind: "tool", name: "Bash" },
+  ],
+  unmatched: "deny",
+}
+```
+
+| Field         | Meaning                                                                                     |
+| ------------- | ------------------------------------------------------------------------------------------- |
+| `preapproved` | Requests to approve. `mcp` names a server and tool; `tool` is the provider's own tool name. |
+| `unmatched`   | `"ask"` (default) waits for a person. `"deny"` refuses every other tool and question.       |
+| `denyMessage` | What the agent is told when refused.                                                        |
+
+The policy applies on top of `modeId` and `options`, for every provider. It answers only what the
+provider asks about: a tool the provider allows or blocks on its own never reaches the policy. Use
+`unmatched: "deny"` for agents nobody watches. Subagents of such an agent refuse too, without
+inheriting its approvals.
+
+A `tool` name differs between providers (`Bash` in Claude Code, `shell` in OpenCode). It never
+matches an MCP tool.
 
 ### Agent handle
 
@@ -133,21 +159,29 @@ See [events](./events.md#follow-provider-catalog-changes) for explicit event obs
 
 ## `client.workspaces`
 
-| Method                   | Result                        | Behavior                                                                                                                 |
-| ------------------------ | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `list(options?)`         | `PaseoWorkspaceListResult`    | Lists, filters, pages, or subscribes to the workspace directory.                                                         |
-| `open(cwd)`              | `PaseoWorkspaceHandle`        | Reuses the active workspace for a directory or creates one.                                                              |
-| `create(options)`        | `PaseoWorkspaceHandle`        | Always creates a fresh directory-backed or Paseo-worktree workspace. `background: true` hides it from default discovery. |
-| `ref(workspaceOrId)`     | `PaseoWorkspaceHandle`        | Creates a local handle.                                                                                                  |
-| `archive(workspaceOrId)` | `PaseoWorkspaceArchiveResult` | Archives without first creating a handle.                                                                                |
-| `subscribe(handler)`     | Unsubscribe function          | Local listener for this API instance. Requires an owned `list({ subscribe: {} })` observation.                           |
+| Method                             | Result                        | Behavior                                                                                                                 |
+| ---------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `list(options?)`                   | `PaseoWorkspaceListResult`    | Lists, filters, pages, or subscribes to the workspace directory.                                                         |
+| `open(cwd)`                        | `PaseoWorkspaceHandle`        | Reuses the active workspace for a directory or creates one.                                                              |
+| `create(options)`                  | `PaseoWorkspaceHandle`        | Always creates a fresh directory-backed or Paseo-worktree workspace. `background: true` hides it from default discovery. |
+| `ref(workspaceOrId)`               | `PaseoWorkspaceHandle`        | Creates a local handle.                                                                                                  |
+| `archive(workspaceOrId, options?)` | `PaseoWorkspaceArchiveResult` | Archives without first creating a handle. See [archive options](#workspace-archive).                                     |
+| `subscribe(handler)`               | Unsubscribe function          | Local listener for this API instance. Requires an owned `list({ subscribe: {} })` observation.                           |
 
 `create({ source, agent, background })` creates a workspace and its initial agent together.
 `agent` accepts agent creation options except `worktree`, `git`, `onEvent`, `idempotencyKey`,
 and `requestId`. Set `background` on the workspace options; `agent.background` is rejected.
 See the [combined creation example](./agents.md#run-work-in-a-background-workspace).
 
-A workspace handle exposes `id`, `projectId`, `directory`, `name`, `status`, `current()`, `refresh()`, `setTitle(title)`, `archive()`, and `subscribe()`. Pass `null` to `setTitle` to restore the derived workspace name. Use `workspace.agents.create(options)` to create an agent without repeating the workspace ID or directory.
+A workspace handle exposes `id`, `projectId`, `directory`, `name`, `status`, `current()`, `refresh()`, `setTitle(title)`, `archive(options?)`, and `subscribe()`. Pass `null` to `setTitle` to restore the derived workspace name. Use `workspace.agents.create(options)` to create an agent without repeating the workspace ID or directory.
+
+### Workspace archive
+
+`archive` takes `{ force?, requestId? }`. Without `force`, a warning blocks the archive: the result has `archivedAt: null`, `error` set to a one-line summary (the first warning, prefixed with the plugin name when a plugin reported it, and a count of the rest), and `warnings: PaseoArchiveWarning[]`. Nothing changes. With `force: true`, Paseo skips the checks, including plugin checks, and archives. See [Refresh and archive a handle](./workspaces.md#refresh-and-archive-a-handle).
+
+`PaseoArchiveWarning` is `{ message, code?, params?, plugin? }`. `plugin` is `{ id, name }` when a plugin reported the warning.
+
+The positional `archive(workspaceOrId, requestId)` and `handle.archive(requestId)` forms are deprecated. Pass `{ requestId }` instead.
 
 ## `client.terminals`
 

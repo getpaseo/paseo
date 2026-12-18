@@ -498,6 +498,10 @@ export function buildStyles(style) {
   const result = {
     paragraph: paragraphStyle(style),
     paragraphInBlockquote: paragraphInBlockquoteStyle(style),
+    paragraphInListItem: {
+      margin: 0,
+      marginTop: Math.max(0, style.list.itemSpacing)
+    },
     h1: headingStyle(style, '1'),
     h2: headingStyle(style, '2'),
     h3: headingStyle(style, '3'),

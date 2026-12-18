@@ -376,7 +376,7 @@ async function openChatStreamingMultiBlockReply(page: Page): Promise<StreamedRep
     title: "Chat Find live blocks",
     featureValues: {
       mockStreamingAssistantResponse: STREAMED_RESPONSE,
-      mockStreamingAssistantIntervalMs: 60,
+      mockStreamingAssistantIntervalMs: 15,
     },
   });
   try {

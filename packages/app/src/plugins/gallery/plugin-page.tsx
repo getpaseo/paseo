@@ -55,6 +55,7 @@ import {
   listingAuthor,
   listingAuthorAvatar,
   listingImages,
+  listingOverview,
   listingText,
 } from "./listing";
 import { PluginActionsMenu } from "./menus";
@@ -309,10 +310,6 @@ function subjectId(subject: PluginPageSubject): string {
   return subject.kind === "listing" ? subject.listingId : subject.pluginId;
 }
 
-function listingOverview(listing: PluginListingDetail, language: string): string {
-  return (listing.overviewTranslations?.[language] ?? listing.readme).trim();
-}
-
 function failedError(operation: PluginOperation | undefined): string | undefined {
   return operation?.status === "failed" ? operation.error : undefined;
 }
@@ -386,6 +383,9 @@ function PluginIdentityHeader({
           <Text style={styles.name} numberOfLines={2} testID="plugin-page-name">
             {model.name}
           </Text>
+          {plugin?.required ? (
+            <StatusBadge label={t("settings.plugins.status.required")} variant="muted" size="xs" />
+          ) : null}
           {plugin && model.error ? (
             <StatusBadge label={t("settings.plugins.status.failed")} variant="error" size="xs" />
           ) : null}
@@ -576,6 +576,13 @@ function UnlistedPluginView({
             <Text style={styles.name} numberOfLines={1} testID="plugin-page-name">
               {model.name}
             </Text>
+            {plugin?.required ? (
+              <StatusBadge
+                label={t("settings.plugins.status.required")}
+                variant="muted"
+                size="xs"
+              />
+            ) : null}
             {plugin && model.error ? (
               <StatusBadge label={t("settings.plugins.status.failed")} variant="error" size="xs" />
             ) : null}
