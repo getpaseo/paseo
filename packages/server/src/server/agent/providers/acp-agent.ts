@@ -3819,7 +3819,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
 
     const requested = this.config.thinkingOptionId;
-    if (modelChanged && !this.initialHandle && !this.thinkingOptionWriter) {
+    const switchedAtStartup = modelChanged && !this.initialHandle;
+    const usesConfigOptions = !this.thinkingOptionWriter;
+    if (switchedAtStartup && usesConfigOptions) {
       this.thinkingOptionId = deriveCurrentConfigValue(this.configOptions, "thought_level");
       if (requested) {
         const option = findSelectConfigOption({
