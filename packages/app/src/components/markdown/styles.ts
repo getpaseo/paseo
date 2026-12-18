@@ -1,3 +1,4 @@
+import { contrastRatio, mixHexColors } from "@/utils/color";
 import type { MarkdownStyle } from "react-native-enriched-markdown";
 import type { Theme } from "@/styles/theme";
 import { isWeb } from "@/constants/platform";
@@ -14,6 +15,14 @@ export function createMarkdownStyles(
   }: { compact?: boolean; muted?: boolean; blockGap: number },
 ): { markdownStyle: MarkdownStyle; selectionColor: string; containerStyle?: typeof WEB_CONTAINER } {
   const { syntax } = theme.colors;
+  function tokenColor(color: string) {
+    for (let step = 0; step < 10; step++) {
+      const candidate =
+        step === 0 ? color : mixHexColors(color, theme.colors.foreground, step / 10);
+      if (contrastRatio(candidate, theme.colors.surface2) >= 4.5) return candidate;
+    }
+    return theme.colors.foreground;
+  }
   const fontSize = compact ? theme.fontSize.base : theme.fontSize.content;
   // Every block is followed by the same gap; the library drops it after the last block.
   const block = { marginTop: 0, marginBottom: blockGap };
@@ -87,19 +96,19 @@ export function createMarkdownStyles(
         borderRadius: 8,
         padding: 12,
         syntaxColors: {
-          keyword: syntax.keyword,
-          operator: syntax.operator,
-          punctuation: syntax.punctuation,
-          string: syntax.string,
-          number: syntax.number,
-          constant: syntax.literal,
-          comment: syntax.comment,
-          function: syntax.function,
-          type: syntax.type,
-          variable: syntax.variable,
-          property: syntax.property,
-          tag: syntax.tag,
-          attribute: syntax.attribute,
+          keyword: tokenColor(syntax.keyword),
+          operator: tokenColor(syntax.operator),
+          punctuation: tokenColor(syntax.punctuation),
+          string: tokenColor(syntax.string),
+          number: tokenColor(syntax.number),
+          constant: tokenColor(syntax.literal),
+          comment: tokenColor(syntax.comment),
+          function: tokenColor(syntax.function),
+          type: tokenColor(syntax.type),
+          variable: tokenColor(syntax.variable),
+          property: tokenColor(syntax.property),
+          tag: tokenColor(syntax.tag),
+          attribute: tokenColor(syntax.attribute),
         },
       },
       table: {
