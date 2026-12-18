@@ -93,6 +93,27 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     combo: "Ctrl+Shift+P",
     when: { mac: false, commandCenter: false, terminal: false },
   },
+  // --- Rename workspace ---
+  // Matches Claude Desktop and Codex on desktop. Browsers reserve Cmd/Ctrl+Shift+R
+  // and Safari takes Cmd+Opt+R, so the web joins the Alt+Shift namespace.
+  {
+    id: "workspace-rename-cmd-alt-r-mac",
+    actionId: "paseo/workspace.rename",
+    combo: "Cmd+Alt+R",
+    when: { mac: true, desktop: true, commandCenter: false },
+  },
+  {
+    id: "workspace-rename-ctrl-alt-r-non-mac",
+    actionId: "paseo/workspace.rename",
+    combo: "Ctrl+Alt+R",
+    when: { mac: false, desktop: true, commandCenter: false, terminal: false },
+  },
+  {
+    id: "workspace-rename-alt-shift-r-web",
+    actionId: "paseo/workspace.rename",
+    combo: "Alt+Shift+R",
+    when: { desktop: false, commandCenter: false },
+  },
   // --- Tab management ---
   {
     id: "workspace-tab-new-cmd-t-mac",

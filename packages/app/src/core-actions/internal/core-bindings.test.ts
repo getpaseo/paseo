@@ -1790,6 +1790,91 @@ describe("shipped bindings collisions", () => {
   });
 });
 
+describe("rename workspace shortcut", () => {
+  const macDesktop = { isMac: true, usesDesktopBindings: true };
+  const nonMacDesktop = { isMac: false, usesDesktopBindings: true };
+  const macWeb = { isMac: true, usesDesktopBindings: false };
+  const nonMacWeb = { isMac: false, usesDesktopBindings: false };
+  // macOS rewrites event.key while Option is held: Option+R is "®", Option+Shift+R is "‰".
+  const cmdOptR = { key: "®", code: "KeyR", metaKey: true, altKey: true };
+  const ctrlAltR = { key: "r", code: "KeyR", ctrlKey: true, altKey: true };
+  const altShiftR = { key: "R", code: "KeyR", altKey: true, shiftKey: true };
+  const macAltShiftR = { key: "‰", code: "KeyR", altKey: true, shiftKey: true };
+
+  it("routes Cmd+Opt+R on Mac desktop, from the composer and the terminal too", () => {
+    for (const focusScope of ["other", "message-input", "terminal"] as const) {
+      expectShortcutResolution({
+        event: cmdOptR,
+        context: { ...macDesktop, focusScope },
+        action: "paseo/workspace.rename",
+      });
+    }
+  });
+
+  it("routes Ctrl+Alt+R on Windows and Linux desktop, but leaves it to a focused terminal", () => {
+    for (const focusScope of ["other", "message-input"] as const) {
+      expectShortcutResolution({
+        event: ctrlAltR,
+        context: { ...nonMacDesktop, focusScope },
+        action: "paseo/workspace.rename",
+      });
+    }
+    expectNoShortcutResolution({
+      event: ctrlAltR,
+      context: { ...nonMacDesktop, focusScope: "terminal" },
+    });
+  });
+
+  it("routes Alt+Shift+R in the browser and leaves Cmd+Opt+R to Safari's reload from origin", () => {
+    expectShortcutResolution({
+      event: altShiftR,
+      context: { ...nonMacWeb, focusScope: "message-input" },
+      action: "paseo/workspace.rename",
+    });
+    expectShortcutResolution({
+      event: macAltShiftR,
+      context: { ...macWeb, focusScope: "message-input" },
+      action: "paseo/workspace.rename",
+    });
+    expectNoShortcutResolution({ event: cmdOptR, context: macWeb });
+    expectNoShortcutResolution({ event: ctrlAltR, context: nonMacWeb });
+  });
+
+  it("does not fire while the Command Center is open", () => {
+    expectNoShortcutResolution({
+      event: cmdOptR,
+      context: { ...macDesktop, commandCenterOpen: true },
+    });
+    expectNoShortcutResolution({
+      event: ctrlAltR,
+      context: { ...nonMacDesktop, commandCenterOpen: true },
+    });
+    expectNoShortcutResolution({
+      event: altShiftR,
+      context: { ...nonMacWeb, commandCenterOpen: true },
+    });
+  });
+
+  it("lists Rename workspace in the workspaces section right after Pin chat, with each platform's keys", () => {
+    const expectedChords: [DisplayPlatform, string[]][] = [
+      [macDesktop, ["mod", "alt", "R"]],
+      [nonMacDesktop, ["ctrl", "alt", "R"]],
+      [macWeb, ["alt", "shift", "R"]],
+      [nonMacWeb, ["alt", "shift", "R"]],
+    ];
+    for (const [platform, chord] of expectedChords) {
+      const sections = sectionsFor(platform);
+      const rowIds = sections.find((section) => section.id === "workspaces")?.rows.map((r) => r.id);
+      expect(rowIds?.indexOf("paseo/workspace.rename")).toBe(
+        (rowIds?.indexOf("paseo/workspace.pin") ?? -2) + 1,
+      );
+      const row = findRow(sections, "paseo/workspace.rename");
+      expect(row?.label).toBe("t:sidebar.workspace.actions.rename");
+      expect(row?.chord).toEqual([chord]);
+    }
+  });
+});
+
 describe("tab recovery and terminal shortcuts", () => {
   it("routes Cmd+Shift+T (Mac desktop), Ctrl+Shift+T (non-Mac desktop), and Alt+Shift+T (Web) to Reopen closed tab", () => {
     expectShortcutResolution({
