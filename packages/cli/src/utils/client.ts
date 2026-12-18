@@ -274,10 +274,13 @@ export function resolveAgentId(idOrName: string, agents: AgentLike[]): string | 
     return exactMatch.id;
   }
 
-  // Try ID prefix match
+  // Try ID prefix match; ambiguous prefixes must never fall through to titles or pick arbitrarily.
   const prefixMatches = agents.filter((a) => a.id.toLowerCase().startsWith(query));
   if (prefixMatches.length === 1 && prefixMatches[0]) {
     return prefixMatches[0].id;
+  }
+  if (prefixMatches.length > 1) {
+    return null;
   }
 
   // Try title/name match (case-insensitive)
@@ -285,17 +288,14 @@ export function resolveAgentId(idOrName: string, agents: AgentLike[]): string | 
   if (titleMatches.length === 1 && titleMatches[0]) {
     return titleMatches[0].id;
   }
+  if (titleMatches.length > 1) {
+    return null;
+  }
 
   // Try partial title match
   const partialTitleMatches = agents.filter((a) => a.title?.toLowerCase().includes(query));
   if (partialTitleMatches.length === 1 && partialTitleMatches[0]) {
     return partialTitleMatches[0].id;
-  }
-
-  // If we have multiple prefix matches and no unique title match, return first prefix match
-  const firstPrefixMatch = prefixMatches[0];
-  if (firstPrefixMatch) {
-    return firstPrefixMatch.id;
   }
 
   return null;

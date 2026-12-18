@@ -39,11 +39,23 @@ class FakeAgentClient implements AgentArchiveClient, AgentReloadClient, AgentDet
   async fetchAgent({ agentId }: { agentId: string }) {
     this.fetchAgentCalls.push(agentId);
     if (this.fetchAgentError) throw this.fetchAgentError;
-    const found =
-      this.stored.find((e) => e.id === agentId) ??
-      this.stored.find((e) => e.id.startsWith(agentId)) ??
-      this.stored.find((e) => e.title === agentId);
-    return found ? { agent: found } : null;
+    const exact = this.stored.find((e) => e.id === agentId);
+    if (exact) return { agent: exact };
+    const prefixMatches = this.stored.filter((e) => e.id.startsWith(agentId));
+    if (prefixMatches.length === 1) return { agent: prefixMatches[0] };
+    if (prefixMatches.length > 1) {
+      throw new Error(
+        `Agent identifier "${agentId}" is ambiguous (${prefixMatches.map((e) => e.id.slice(0, 8)).join(", ")})`,
+      );
+    }
+    const titleMatches = this.stored.filter((e) => e.title === agentId);
+    if (titleMatches.length === 1) return { agent: titleMatches[0] };
+    if (titleMatches.length > 1) {
+      throw new Error(
+        `Agent title "${agentId}" is ambiguous (${titleMatches.map((e) => e.id.slice(0, 8)).join(", ")})`,
+      );
+    }
+    return null;
   }
 
   async archiveAgent(agentId: string) {
@@ -153,5 +165,58 @@ describe("unlisted agent resolution", () => {
       code: "DETACH_FAILED",
       message: 'Failed to detach agent: Agent identifier "9eac" is ambiguous',
     });
+  });
+
+  it("rejects ambiguous ID prefixes instead of mutating the first or a title-matched agent", async () => {
+    const first = makeAgent("aaaa1111-1111-4111-8111-111111111111", { title: "First worker" });
+    const second = makeAgent("aaaa2222-2222-4222-8222-222222222222", { title: "Second worker" });
+    const titleHijack = makeAgent("bbbb3333-3333-4333-8333-333333333333", {
+      title: "Investigate aaaa crash",
+    });
+
+    const archiveClient = new FakeAgentClient([first, second]);
+    await expect(archiveAgent("aaaa", {}, async () => archiveClient)).rejects.toMatchObject({
+      code: "ARCHIVE_FAILED",
+      message: expect.stringContaining('Agent identifier "aaaa" is ambiguous'),
+    });
+    expect(archiveClient.archived).toEqual([]);
+
+    const uppercaseClient = new FakeAgentClient([first, second]);
+    await expect(archiveAgent("AAAA", {}, async () => uppercaseClient)).rejects.toMatchObject({
+      code: "ARCHIVE_FAILED",
+      message: expect.stringContaining('Agent identifier "AAAA" is ambiguous'),
+    });
+    expect(uppercaseClient.archived).toEqual([]);
+
+    const hijackClient = new FakeAgentClient([first, second, titleHijack]);
+    await expect(archiveAgent("aaaa", {}, async () => hijackClient)).rejects.toMatchObject({
+      code: "ARCHIVE_FAILED",
+      message: expect.stringContaining('Agent identifier "aaaa" is ambiguous'),
+    });
+    expect(hijackClient.archived).toEqual([]);
+
+    const detachClient = new FakeAgentClient([first, second]);
+    await expect(detachAgent("aaaa", {}, async () => detachClient)).rejects.toMatchObject({
+      code: "DETACH_FAILED",
+      message: expect.stringContaining('Agent identifier "aaaa" is ambiguous'),
+    });
+    expect(detachClient.detached).toEqual([]);
+
+    const reloadClient = new FakeAgentClient([first, second]);
+    await expect(reloadAgent("aaaa", {}, async () => reloadClient)).rejects.toMatchObject({
+      code: "RELOAD_FAILED",
+      message: expect.stringContaining('Agent identifier "aaaa" is ambiguous'),
+    });
+    expect(reloadClient.refreshed).toEqual([]);
+  });
+
+  it("still resolves unique case-insensitive and partial titles via directory fallback", async () => {
+    const target = makeAgent("def56780-1111-4111-8111-111111111111", { title: "Fix Archive Flow" });
+    const client = new FakeAgentClient([target]);
+
+    const result = await archiveAgent("archive flow", {}, async () => client);
+
+    expect(result.data.agentId).toBe(target.id);
+    expect(client.archived).toEqual([target.id]);
   });
 });
