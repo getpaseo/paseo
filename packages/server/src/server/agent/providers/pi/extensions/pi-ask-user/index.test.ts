@@ -3,8 +3,72 @@ import pino from "pino";
 import { PiRpcAgentClient } from "../../agent.js";
 import { FakePi } from "../../test-utils/fake-pi.js";
 import { createPiExtensionHost } from "../index.js";
+import { piAskUser } from "./index.js";
 
 describe("pi-ask-user adapter", () => {
+  test.each([{}, { allowFreeform: true }, { allowFreeform: true, allowComment: false }])(
+    "accepts a custom response without an optional comment: %j",
+    (args) => {
+      const host = createPiExtensionHost(undefined, [piAskUser]);
+      host.onToolStart({
+        callId: "custom",
+        toolName: "ask_user",
+        args,
+        status: "running",
+        result: null,
+      });
+      const mapped = host.mapDialog(
+        {
+          type: "extension_ui_request",
+          id: "choice",
+          method: "select",
+          title: "Pick one",
+          options: ["A", "B", "✏️ Type custom response..."],
+        },
+        "pi",
+      );
+      if (mapped?.type !== "permission") throw new Error("Expected a question permission");
+      expect(mapped.request.input?.questions).toEqual([
+        {
+          question: "Pick one",
+          header: "Response",
+          options: [{ label: "A" }, { label: "B" }],
+          multiSelect: false,
+          allowOther: true,
+        },
+      ]);
+      expect(
+        host.respondToPermission(mapped.request, {
+          behavior: "allow",
+          updatedInput: { answers: { Response: "自定义答案" } },
+        }),
+      ).toEqual({
+        responses: [{ id: "choice", response: { value: "✏️ Type custom response..." } }],
+      });
+      expect(
+        host.mapDialog(
+          {
+            type: "extension_ui_request",
+            id: "text",
+            method: "input",
+            placeholder: "Type your answer...",
+          },
+          "pi",
+        ),
+      ).toEqual({ type: "response", response: { value: "自定义答案" } });
+      host.onToolEnd({
+        callId: "custom",
+        toolName: "ask_user",
+        args,
+        status: "completed",
+        result: null,
+      });
+      expect(
+        host.mapDialog({ type: "extension_ui_request", id: "next", method: "input" }, "pi"),
+      ).toBeUndefined();
+    },
+  );
+
   test("combines selection and comment, then answers the follow-up dialog", () => {
     const host = createPiExtensionHost();
     host.onToolStart({

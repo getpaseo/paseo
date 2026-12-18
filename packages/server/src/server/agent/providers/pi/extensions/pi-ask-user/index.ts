@@ -41,6 +41,7 @@ function combinedPermission(
   provider: string,
   options: string[],
   allowFreeform: boolean,
+  allowComment: boolean,
   question: string,
 ): AgentPermissionRequest {
   const visibleOptions = options.filter((option) => option !== FREEFORM_SENTINEL);
@@ -60,20 +61,24 @@ function combinedPermission(
           multiSelect: false,
           ...(allowOther ? { allowOther: true } : {}),
         },
-        {
-          question: "Optional comment",
-          header: QUESTION_COMMENT_HEADER,
-          options: [],
-          multiSelect: false,
-          placeholder: "Optional comment (press Enter to skip)...",
-          allowEmpty: true,
-        },
+        ...(allowComment
+          ? [
+              {
+                question: "Optional comment",
+                header: QUESTION_COMMENT_HEADER,
+                options: [],
+                multiSelect: false,
+                placeholder: "Optional comment (press Enter to skip)...",
+                allowEmpty: true,
+              },
+            ]
+          : []),
       ],
     },
     metadata: {
       extensionUiMethod: dialog.method,
       answerHeader: QUESTION_RESPONSE_HEADER,
-      commentHeader: QUESTION_COMMENT_HEADER,
+      ...(allowComment ? { commentHeader: QUESTION_COMMENT_HEADER } : {}),
       combinedAskUser: COMBINED_METADATA,
       selectOptions: visibleOptions,
       ...(allowOther ? { freeformSentinel: FREEFORM_SENTINEL } : {}),
@@ -85,7 +90,7 @@ export const piAskUser: PiExtension = {
   id: "pi-ask-user",
   createSession() {
     let active: z.infer<typeof Args> | null = null;
-    let pending: { comment: string; freeform: string | null } | null = null;
+    let pending: { comment: string | null; freeform: string | null } | null = null;
     return {
       onToolStart(call) {
         active = call.toolName === "ask_user" ? (Args.safeParse(call.args).data ?? null) : null;
@@ -103,25 +108,32 @@ export const piAskUser: PiExtension = {
           const placeholder = input.success ? input.data.placeholder : undefined;
           if (pending.freeform !== null && !optionalInput(placeholder)) {
             const value = pending.freeform;
-            pending = { ...pending, freeform: null };
+            pending = pending.comment === null ? null : { ...pending, freeform: null };
             return { type: "response", response: { value } };
           }
-          if (optionalInput(placeholder)) {
+          if (pending.comment !== null && optionalInput(placeholder)) {
             const value = pending.comment;
             pending = null;
             return { type: "response", response: { value } };
           }
         }
-        if (dialog.method !== "select" || !active?.allowComment || active.allowMultiple)
-          return undefined;
+        if (dialog.method !== "select" || !active || active.allowMultiple) return undefined;
         const select = Select.safeParse(dialog);
         const options = select.success ? (select.data.options ?? []) : [];
+        if (!active.allowComment && !options.includes(FREEFORM_SENTINEL)) return undefined;
         const question = select.success
           ? (select.data.title ?? "Select an option")
           : "Select an option";
         return {
           type: "permission",
-          request: combinedPermission(dialog, provider, options, active.allowFreeform, question),
+          request: combinedPermission(
+            dialog,
+            provider,
+            options,
+            active.allowFreeform,
+            active.allowComment,
+            question,
+          ),
         };
       },
       respondToPermission(
@@ -146,10 +158,17 @@ export const piAskUser: PiExtension = {
             ? request.metadata.freeformSentinel
             : undefined;
         const isFreeform = Boolean(sentinel) && !selectOptions.includes(selected);
-        pending = {
-          comment: answer(response.updatedInput, QUESTION_COMMENT_HEADER) ?? "",
-          freeform: isFreeform ? selected : null,
-        };
+        const comment =
+          request.metadata?.commentHeader === QUESTION_COMMENT_HEADER
+            ? (answer(response.updatedInput, QUESTION_COMMENT_HEADER) ?? "")
+            : null;
+        pending =
+          isFreeform || comment !== null
+            ? {
+                comment,
+                freeform: isFreeform ? selected : null,
+              }
+            : null;
         return {
           responses: [{ id: request.id, response: { value: isFreeform ? sentinel : selected } }],
         };
