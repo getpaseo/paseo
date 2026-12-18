@@ -8,7 +8,7 @@ export interface MarkdownBlock {
   source: string;
   /** Exact text between this block and the next, or the end of input. */
   separator: string;
-  /** What the editor writes when it serializes this block. */
+  /** What the editor writes for this block, parsed on its own without its neighbours. */
   canonical: string;
 }
 
@@ -27,8 +27,10 @@ export interface MarkdownEngineViewProps extends Pick<
   MarkdownEditorProps,
   "onSave" | "renderImage" | "highlightCode" | "onOpenLink" | "appearance" | "testID"
 > {
-  /** LF Markdown to show. A new value replaces the document and clears undo history. */
+  /** LF Markdown to show. A new revision replaces the document and clears undo history. */
   source: string;
+  /** Changes whenever `source` is to be shown again, even as the same text. */
+  revision: number;
   /** Canonical Markdown of every top-level block, once the editor shows `source`. */
   onLoad(blocks: readonly string[]): void;
   /** Canonical Markdown of every top-level block, after each user edit. */

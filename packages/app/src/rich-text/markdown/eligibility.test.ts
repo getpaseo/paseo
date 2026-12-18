@@ -94,17 +94,6 @@ describe("checkMarkdownEligibility", () => {
     expect(reasonFor("Text\n", dropsSeparators)).toBe("unstable");
   });
 
-  it("is unstable when a block parses differently on its own", () => {
-    const contextual: MarkdownCodec = {
-      parse: (source) => {
-        const parsed = codec.parse(source);
-        if (!parsed || parsed.blocks.length > 1) return parsed;
-        return { leading: "", blocks: [{ ...parsed.blocks[0], canonical: "alone" }] };
-      },
-    };
-    expect(reasonFor("A\n\nB\n", contextual)).toBe("unstable");
-  });
-
   it("is unstable when canonical text is not a fixed point", () => {
     const drifting: MarkdownCodec = {
       parse: (source) => ({

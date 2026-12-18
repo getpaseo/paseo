@@ -34,37 +34,37 @@ export interface MarkdownTextAppearance {
 }
 
 /**
- * Everything the editor draws with. Built from the same values the read-only preview uses, so the
- * two match.
+ * Everything the editor draws with, in px and CSS colors. Built from the same values the read-only
+ * preview draws with, so the two lay out alike.
  */
 export interface MarkdownEditorAppearance {
   fontFamily: string;
   monoFontFamily: string;
   /** Paragraphs, list items and table cells. */
   body: MarkdownTextAppearance;
-  /** h1 to h6. */
+  /** h1 to h6, all bold. */
   headings: readonly MarkdownTextAppearance[];
-  /** Space after every block. */
+  /** Space after every block but the last. */
   blockGap: number;
   linkColor: string;
-  mutedColor: string;
-  borderColor: string;
+  strikethroughColor: string;
   caretColor: string;
   selectionColor: string;
+  /** Room code blocks and quotes keep free where the read-only preview shows their copy control. */
+  blockCopyRoom: { top: number; end: number };
   inlineCode: {
     /** Relative to the surrounding text. */
     fontScale: number;
     color: string;
     backgroundColor: string;
+    borderColor: string;
   };
   codeBlock: MarkdownTextAppearance & {
     backgroundColor: string;
-    borderColor: string;
     borderRadius: number;
     padding: number;
   };
-  blockquote: {
-    color: string;
+  blockquote: MarkdownTextAppearance & {
     backgroundColor: string;
     borderColor: string;
     borderWidth: number;
@@ -76,15 +76,19 @@ export interface MarkdownEditorAppearance {
     /** Start of an item's text from the list's edge. */
     indent: number;
     itemSpacing: number;
-    markerColor: string;
   };
   taskList: {
+    checkboxSize: number;
+    checkboxRadius: number;
     checkedColor: string;
-    checkmarkColor: string;
     checkedTextColor: string;
-    borderColor: string;
   };
   table: {
+    borderColor: string;
+    borderWidth: number;
+    borderRadius: number;
+    cellPaddingVertical: number;
+    cellPaddingHorizontal: number;
     headerBackgroundColor: string;
     headerColor: string;
     evenRowBackgroundColor: string;
@@ -104,8 +108,10 @@ export interface MarkdownEditorProps {
   onSave(): void;
   /** Shown until the editor shows `value`, while the editor loads and checks it. */
   placeholder: ReactElement;
-  /** Rendered instead of the editor when `value` cannot be edited safely. */
-  fallback(reason: MarkdownReadOnlyReason): ReactElement;
+  /** Shown instead of the editor when `value` cannot be edited safely. */
+  fallback: ReactElement;
+  /** Why the editor shows `fallback`, or null once it shows `value` editable. */
+  onReadOnlyChange(reason: MarkdownReadOnlyReason | null): void;
   renderImage(image: MarkdownImage): ReactElement;
   highlightCode?(code: string, language: string | null): readonly MarkdownCodeSpan[];
   /** Cmd/Ctrl+click on a link. */

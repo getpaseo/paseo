@@ -61,7 +61,7 @@ export function checkMarkdownEligibility({
   if (detector) return { kind: "read-only", reason: detector.reason };
 
   const parsed = codec.parse(source);
-  if (!parsed || !tilesSource(parsed, source) || !hasStandaloneBlocks(parsed, codec)) {
+  if (!parsed || !tilesSource(parsed, source) || !hasStableCanonicals(parsed, codec)) {
     return { kind: "read-only", reason: "unstable" };
   }
   return { kind: "editable", parsed };
@@ -79,17 +79,15 @@ function tilesSource(parsed: ParsedMarkdown, source: string): boolean {
 }
 
 /**
- * Each block parses the same on its own, and its canonical text is a fixed point. Together with
- * tiling, a block the user does not touch can be written back from its own source.
+ * Each block's canonical text parses back to itself. Together with tiling, a block the user does
+ * not touch can be written back from its own source, and a block they edit reloads as they left it.
+ * A block written exactly as its canonical text was already parsed once, so it needs no second parse.
  */
-function hasStandaloneBlocks(parsed: ParsedMarkdown, codec: MarkdownCodec): boolean {
+function hasStableCanonicals(parsed: ParsedMarkdown, codec: MarkdownCodec): boolean {
   return parsed.blocks.every((block) => {
-    const alone = codec.parse(block.source);
-    const sourceIsStable =
-      alone?.blocks.length === 1 && alone.blocks[0].canonical === block.canonical;
-    if (!sourceIsStable) return false;
-    const canonical = codec.parse(block.canonical);
-    return canonical?.blocks.length === 1 && canonical.blocks[0].canonical === block.canonical;
+    if (block.canonical === block.source) return true;
+    const reparsed = codec.parse(block.canonical);
+    return reparsed?.blocks.length === 1 && reparsed.blocks[0].canonical === block.canonical;
   });
 }
 

@@ -1,0 +1,316 @@
+import { act, useState, type ReactElement } from "react";
+import { createRoot } from "react-dom/client";
+import { cdp, userEvent } from "vitest/browser";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  MarkdownEditor,
+  type MarkdownCodeSpan,
+  type MarkdownEditorAppearance,
+  type MarkdownImage,
+  type MarkdownLineSeparator,
+  type MarkdownEditorProps,
+  type MarkdownReadOnlyReason,
+  type MarkdownTextAppearance,
+} from "@/rich-text";
+import { MAX_EDITABLE_MARKDOWN_LENGTH } from "./eligibility";
+
+// The web Markdown editor, mounted with a caller that keeps the text, as the file panel does.
+
+function setActEnvironment(isActEnvironment: boolean): void {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: isActEnvironment });
+}
+
+setActEnvironment(true);
+
+const TEXT = { fontSize: 14, lineHeight: 20, color: "rgb(20, 20, 20)" };
+
+function headingText(fontSize: number): MarkdownTextAppearance {
+  return { fontSize, lineHeight: fontSize + 8, color: TEXT.color };
+}
+
+const APPEARANCE: MarkdownEditorAppearance = {
+  fontFamily: "sans-serif",
+  monoFontFamily: "monospace",
+  body: TEXT,
+  headings: [32, 28, 24, 22, 20, 20].map(headingText),
+  blockGap: 12,
+  linkColor: "rgb(0, 0, 200)",
+  strikethroughColor: "rgb(150, 150, 150)",
+  caretColor: "rgb(20, 20, 20)",
+  selectionColor: "rgb(180, 210, 255)",
+  blockCopyRoom: { top: 0, end: 28 },
+  inlineCode: {
+    fontScale: 0.9,
+    color: "rgb(20, 20, 20)",
+    backgroundColor: "rgb(240, 240, 240)",
+    borderColor: "transparent",
+  },
+  codeBlock: { ...TEXT, backgroundColor: "rgb(240, 240, 240)", borderRadius: 8, padding: 12 },
+  blockquote: {
+    ...TEXT,
+    backgroundColor: "rgb(245, 245, 245)",
+    borderColor: "rgb(200, 200, 200)",
+    borderWidth: 3,
+    padding: 12,
+    gap: 8,
+  },
+  list: { indent: 20, itemSpacing: 4 },
+  taskList: {
+    checkboxSize: 13,
+    checkboxRadius: 3,
+    checkedColor: "rgb(0, 0, 200)",
+    checkedTextColor: "rgb(150, 150, 150)",
+  },
+  table: {
+    borderColor: "rgb(200, 200, 200)",
+    borderWidth: 1,
+    borderRadius: 6,
+    cellPaddingVertical: 8,
+    cellPaddingHorizontal: 12,
+    headerBackgroundColor: "rgb(235, 235, 235)",
+    headerColor: "rgb(20, 20, 20)",
+    evenRowBackgroundColor: "rgb(250, 250, 250)",
+    oddRowBackgroundColor: "rgb(245, 245, 245)",
+  },
+  thematicBreak: { color: "rgb(200, 200, 200)", height: 1 },
+};
+
+const CODE_COLOR = "rgb(200, 0, 0)";
+
+const PLACEHOLDER = <div data-placeholder="" />;
+const FALLBACK = <div data-fallback="" />;
+
+function renderImage(image: MarkdownImage): ReactElement {
+  return <img data-image={image.src} alt={image.alt} />;
+}
+
+/** Colors the first five characters of every code block. */
+function highlightCode(code: string): MarkdownCodeSpan[] {
+  return [{ from: 0, to: Math.min(code.length, 5), color: CODE_COLOR }];
+}
+
+interface Caller {
+  /** The text the caller holds. */
+  text(): string;
+  changes: string[];
+  saves: number;
+  reasons: (MarkdownReadOnlyReason | null)[];
+  links: string[];
+  /** The caller's text changes from outside the editor, as a reload from disk does. */
+  replace(value: string): void;
+  editor(): HTMLElement;
+}
+
+const cleanups: (() => void)[] = [];
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+});
+
+async function openEditor(
+  initial: string,
+  { lineSeparator = "\n" }: { lineSeparator?: MarkdownLineSeparator } = {},
+): Promise<Caller> {
+  let text = initial;
+  let setValue: (value: string) => void = () => {};
+  const caller: Caller = {
+    text: () => text,
+    changes: [],
+    saves: 0,
+    reasons: [],
+    links: [],
+    replace: (value) => act(() => setValue(value)),
+    editor: () => {
+      const editor = container.querySelector<HTMLElement>('[data-testid="markdown"]');
+      if (!editor) throw new Error("The editor is not shown");
+      return editor;
+    },
+  };
+
+  const callbacks: Pick<
+    MarkdownEditorProps,
+    "onChange" | "onSave" | "onReadOnlyChange" | "onOpenLink"
+  > = {
+    onChange: (next) => {
+      caller.changes.push(next);
+      setValue(next);
+    },
+    onSave: () => {
+      caller.saves += 1;
+    },
+    onReadOnlyChange: (reason) => caller.reasons.push(reason),
+    onOpenLink: (href) => caller.links.push(href),
+  };
+
+  function Panel(): ReactElement {
+    const [value, setState] = useState(initial);
+    setValue = (next) => {
+      text = next;
+      setState(next);
+    };
+    return (
+      <MarkdownEditor
+        value={value}
+        lineSeparator={lineSeparator}
+        {...callbacks}
+        placeholder={PLACEHOLDER}
+        fallback={FALLBACK}
+        renderImage={renderImage}
+        highlightCode={highlightCode}
+        appearance={APPEARANCE}
+        testID="markdown"
+      />
+    );
+  }
+
+  const container = document.body.appendChild(document.createElement("div"));
+  container.style.width = "600px";
+  const root = createRoot(container);
+  cleanups.push(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+  // The editor suspends while the engine's code loads. `act()` holds back React's retry until the
+  // test settles, so the mount runs on React's own scheduler, as the app does.
+  setActEnvironment(false);
+  root.render(<Panel />);
+  await expect
+    .poll(() => container.querySelector("[data-testid=markdown], [data-fallback]"), {
+      timeout: 10_000,
+    })
+    .not.toBeNull();
+  setActEnvironment(true);
+  return caller;
+}
+
+function blockWithText(caller: Caller, text: string): HTMLElement {
+  const block = Array.from(caller.editor().querySelectorAll<HTMLElement>("p, h1, h2, li, td")).find(
+    (element) => element.textContent === text,
+  );
+  if (!block) throw new Error(`No block shows ${text}`);
+  return block;
+}
+
+/** Puts the caret at the end of the block that shows `text`. */
+async function caretAtEndOf(caller: Caller, text: string) {
+  await userEvent.click(blockWithText(caller, text));
+  await userEvent.keyboard("{End}");
+}
+
+describe("MarkdownEditor on the web", () => {
+  it("opens an eligible value editable and tells the caller", async () => {
+    const caller = await openEditor("# Notes\n\nSome *text*.\n");
+    expect(caller.editor().querySelector("h1")?.textContent).toBe("Notes");
+    expect(caller.reasons).toEqual([null]);
+    expect(caller.changes).toEqual([]);
+  });
+
+  it("shows the fallback and the reason for a value it cannot edit safely", async () => {
+    const caller = await openEditor("<div>Logo</div>\n\nText\n");
+    expect(document.querySelector("[data-fallback]")).not.toBeNull();
+    expect(caller.reasons).toEqual(["html"]);
+  });
+
+  it("writes a typed word into its own block and keeps the rest byte for byte", async () => {
+    const caller = await openEditor(
+      "Title\n=====\n\n* one\n* two\n\n_Keep_ __this__.\n\nEdit me\n",
+    );
+    await caretAtEndOf(caller, "Edit me");
+    await userEvent.keyboard(" now");
+    expect(caller.text()).toBe("Title\n=====\n\n* one\n* two\n\n_Keep_ __this__.\n\nEdit me now\n");
+    expect(caller.changes).toHaveLength(4);
+  });
+
+  it("writes with the caller's line separator", async () => {
+    const caller = await openEditor("One\r\n\r\nTwo\r\n", { lineSeparator: "\r\n" });
+    await caretAtEndOf(caller, "Two");
+    await userEvent.keyboard("!");
+    expect(caller.text()).toBe("One\r\n\r\nTwo!\r\n");
+  });
+
+  it("keeps typed block syntax as text", async () => {
+    const caller = await openEditor("Text\n");
+    await caretAtEndOf(caller, "Text");
+    await userEvent.keyboard("{Enter}# not a heading");
+    expect(caller.text()).toBe("Text\n\n\\# not a heading\n");
+    expect(caller.editor().querySelector("h1")).toBeNull();
+  });
+
+  it("saves on Ctrl+S without changing the text", async () => {
+    const caller = await openEditor("Text\n");
+    await caretAtEndOf(caller, "Text");
+    await userEvent.keyboard("{Control>}s{/Control}");
+    expect(caller.saves).toBe(1);
+    expect(caller.changes).toEqual([]);
+  });
+
+  it("shows an outside value without reporting it, and undo stops at it", async () => {
+    const caller = await openEditor("Before\n");
+    await caretAtEndOf(caller, "Before");
+    await userEvent.keyboard("!");
+    caller.replace("Reloaded\n");
+    expect(blockWithText(caller, "Reloaded")).toBeTruthy();
+
+    await caretAtEndOf(caller, "Reloaded");
+    await userEvent.keyboard("{Control>}z{/Control}");
+    expect(caller.editor().textContent).toBe("Reloaded");
+    expect(caller.changes).toEqual(["Before!\n"]);
+
+    await userEvent.keyboard("?");
+    expect(caller.text()).toBe("Reloaded?\n");
+  });
+
+  it("waits for an open composition before showing an outside value", async () => {
+    const caller = await openEditor("Text\n");
+    await caretAtEndOf(caller, "Text");
+    await cdp().send("Input.imeSetComposition", { text: "か", selectionStart: 1, selectionEnd: 1 });
+    caller.replace("Reloaded\n");
+    expect(caller.editor().textContent).toContain("か");
+
+    await cdp().send("Input.insertText", { text: "か" });
+    await expect.poll(() => caller.editor().textContent).toBe("Reloaded");
+    expect(caller.text()).toBe("Reloaded\n");
+  });
+
+  it("places the caret on a click in a link and opens it on Ctrl+click", async () => {
+    const caller = await openEditor("See [the docs](https://example.com/docs).\n");
+    const link = caller.editor().querySelector("a");
+    if (!link) throw new Error("No link shown");
+    await userEvent.click(link);
+    expect(caller.links).toEqual([]);
+
+    await userEvent.click(link, { modifiers: ["Control"] });
+    expect(caller.links).toEqual(["https://example.com/docs"]);
+  });
+
+  it("colors code with the caller's highlighter", async () => {
+    const caller = await openEditor("```ts\nconst value = 1;\n```\n");
+    const colored = Array.from(caller.editor().querySelectorAll<HTMLElement>("pre span[style]"));
+    expect(colored.map((span) => [span.textContent, span.style.color])).toEqual([
+      ["const", CODE_COLOR],
+    ]);
+  });
+
+  it("draws images through the caller", async () => {
+    const caller = await openEditor("Look: ![Logo](./logo.png) here.\n");
+    expect(caller.editor().querySelector("[data-image]")?.getAttribute("data-image")).toBe(
+      "./logo.png",
+    );
+  });
+
+  it("writes a checked task", async () => {
+    const caller = await openEditor("- [ ] todo\n- [ ] later\n");
+    const checkbox = caller.editor().querySelector<HTMLInputElement>("input[type=checkbox]");
+    if (!checkbox) throw new Error("No checkbox shown");
+    await userEvent.click(checkbox);
+    expect(caller.text()).toBe("- [x] todo\n- [ ] later\n");
+  });
+
+  it("opens a body at the size limit", async () => {
+    const section =
+      "## Section\n\nA paragraph with **bold**, `code` and [a link](https://example.com).\n\n- one\n- two\n\n";
+    const body = section.repeat(Math.floor(MAX_EDITABLE_MARKDOWN_LENGTH / section.length));
+    const caller = await openEditor(body);
+    expect(caller.reasons).toEqual([null]);
+  });
+});
