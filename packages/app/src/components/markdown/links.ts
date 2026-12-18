@@ -46,7 +46,8 @@ export function resolveWebAnchorHref(rawHref: string | undefined): string | unde
     // On plain browser Web, rewrite navigable paseo:// links to their in-app route so
     // middle-click opens a new Paseo Web tab instead of launching Desktop. On Electron,
     // keep paseo:// so setWindowOpenHandler routes it through the desktop opener.
-    return getIsElectron() ? rawHref : buildInternalLinkRoute(classified.target);
+    if (getIsElectron()) return rawHref;
+    return buildInternalLinkRoute(classified.target);
   }
   return rawHref;
 }

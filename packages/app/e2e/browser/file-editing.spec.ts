@@ -1087,8 +1087,17 @@ test.describe("CodeMirror workspace file editing", () => {
         return route.abort();
       },
     );
+    // The read-only renderer must draw the file cold too, without its separate parser chunk.
+    await page.route(
+      /\/wasm\/md4c\.bundle\?|\/_expo\/static\/js\/web\/md4c-[a-f0-9]+\.js/,
+      (route) => route.abort("failed"),
+    );
     const workspace = await withWorkspace({ prefix: "file-editing-preview-unavailable-" });
-    await writeFile(path.join(workspace.repoPath, "notes.md"), "# Notes\n\nText\n", "utf8");
+    await writeFile(
+      path.join(workspace.repoPath, "notes.md"),
+      "# Notes\n\nText\n\n| Key | Value |\n| --- | --- |\n| Answer | 42 |\n",
+      "utf8",
+    );
     await workspace.navigateTo();
     await openWorkspaceFile(page, "notes.md");
     const label = page
@@ -1097,6 +1106,9 @@ test.describe("CodeMirror workspace file editing", () => {
       .getByTestId("file-read-only");
     await expect(label).toHaveText("Read-only");
     await expect(markdownEditor(page)).toHaveCount(0);
+    const preview = page.getByTestId("markdown-preview-frame").filter({ visible: true });
+    await expect(preview.locator(".enrm-text")).toContainText("Text");
+    await expect(preview.getByRole("table")).toContainText("42");
 
     await label.hover();
     await expect(page.getByTestId("file-read-only-reason")).toHaveText(
