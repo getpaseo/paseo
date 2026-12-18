@@ -149,6 +149,20 @@ describe("desktop packaging", () => {
     expect(runtimeTrace).toContain('"packages/server/dist/server/skills/**"');
   });
 
+  it("unpacks the bundled skills for external CLIs", () => {
+    const config = readFileSync(join(packageRoot, "electron-builder.yml"), "utf8");
+
+    expect(config).toContain("node_modules/@getpaseo/server/dist/server/skills/**/*");
+    expect(config).not.toContain("from: ../../skills");
+  });
+
+  it("publishes releases to the Paseo Video repository", () => {
+    const config = readFileSync(join(packageRoot, "electron-builder.yml"), "utf8");
+
+    expect(config).toContain("owner: gongstudent");
+    expect(config).toContain("repo: paseo-video");
+  });
+
   it("registers Paseo agent links with the operating system", () => {
     const config = readFileSync(join(packageRoot, "electron-builder.yml"), "utf8");
 

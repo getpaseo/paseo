@@ -7,6 +7,7 @@ import {
   buildDirectorPrompt,
   buildWorkerPrompt,
   listBundledPlaybooks,
+  preferUnpackedAsarDir,
   readPlaybookTitles,
   resolveStudioSkillsDir,
   STUDIO_PLAYBOOKS,
@@ -155,6 +156,34 @@ describe("studioPromptForOpen", () => {
         exists: (file) => file === path.join(skillsDir, "video-studio", "SKILL.md"),
       }),
     ).toBe(skillsDir);
+  });
+
+  test("prefers the unpacked skills tree when the plugin runs inside app.asar", () => {
+    const separator = path.sep;
+    const asarRoot = `${separator}opt${separator}Paseo${separator}resources${separator}app.asar`;
+    const moduleDir = `${asarRoot}${separator}node_modules${separator}@getpaseo${separator}server${separator}dist${separator}server${separator}builtin-plugins${separator}studio-orchestrator${separator}server`;
+    const unpackedSkills = `${asarRoot}.unpacked${separator}node_modules${separator}@getpaseo${separator}server${separator}dist${separator}server${separator}skills`;
+    const asarSkills = `${asarRoot}${separator}node_modules${separator}@getpaseo${separator}server${separator}dist${separator}server${separator}skills`;
+
+    expect(preferUnpackedAsarDir(moduleDir)).toBe(
+      `${asarRoot}.unpacked${separator}node_modules${separator}@getpaseo${separator}server${separator}dist${separator}server${separator}builtin-plugins${separator}studio-orchestrator${separator}server`,
+    );
+    expect(preferUnpackedAsarDir(`${separator}repo${separator}dist`)).toBeNull();
+
+    const found = resolveStudioSkillsDir(`${moduleDir}${separator}studio-prompt.js`, {
+      cwd: `${separator}nonexistent`,
+      exists: (file) =>
+        file === `${unpackedSkills}${separator}video-studio${separator}SKILL.md` ||
+        file === `${asarSkills}${separator}video-studio${separator}SKILL.md`,
+    });
+    expect(found).toBe(unpackedSkills);
+
+    expect(
+      resolveStudioSkillsDir(`${moduleDir}${separator}studio-prompt.js`, {
+        cwd: `${separator}nonexistent`,
+        exists: (file) => file === `${asarSkills}${separator}video-studio${separator}SKILL.md`,
+      }),
+    ).toBe(asarSkills);
   });
 
   test("names the playbooks the skills tree ships", () => {
