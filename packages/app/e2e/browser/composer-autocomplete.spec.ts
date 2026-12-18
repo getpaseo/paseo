@@ -895,8 +895,10 @@ test.describe("Composer autocomplete", () => {
       expect(composerBox).not.toBeNull();
       expect(popoverBox).not.toBeNull();
 
-      // The `/` opens the menu at the composer's leading edge, and the menu stays inside it.
+      // The `/` opens the menu at the composer's leading edge. On a wide layout the menu lines up
+      // with the trigger instead of spanning the composer, and stays inside it.
       expect(Math.abs(popoverBox!.x - composerBox!.x)).toBeLessThanOrEqual(4);
+      expect(popoverBox!.width).toBeLessThan(composerBox!.width - 40);
       expect(popoverBox!.x + popoverBox!.width).toBeLessThanOrEqual(
         composerBox!.x + composerBox!.width + 4,
       );

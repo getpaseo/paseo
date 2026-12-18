@@ -120,11 +120,10 @@ function TokenView({ node, decorations, extension }: ReactNodeViewProps): ReactE
   const { host } = extension.options as TokenNodeOptions;
   const { kind, label, title } = node.attrs as TokenAttributes;
   const render = host?.renderToken();
+  if (!render) return <NodeViewWrapper as="span">{label}</NodeViewWrapper>;
   const selected = isSelected(decorations);
   return (
-    <NodeViewWrapper as="span">
-      {render ? render({ kind, label, title }, { selected }) : label}
-    </NodeViewWrapper>
+    <NodeViewWrapper as="span">{render({ kind, label, title }, { selected })}</NodeViewWrapper>
   );
 }
 
@@ -196,8 +195,13 @@ function deleteTokenBeside(editor: Editor, direction: "backward" | "forward"): b
   const { $from } = selection;
   const token = direction === "backward" ? $from.nodeBefore : $from.nodeAfter;
   if (!isTokenNode(token)) return false;
-  const from = direction === "backward" ? $from.pos - token.nodeSize : $from.pos;
-  view.dispatch(state.tr.delete(from, from + token.nodeSize).scrollIntoView());
+  const deletion = state.tr;
+  if (direction === "backward") {
+    deletion.delete($from.pos - token.nodeSize, $from.pos);
+  } else {
+    deletion.delete($from.pos, $from.pos + token.nodeSize);
+  }
+  view.dispatch(deletion.scrollIntoView());
   return true;
 }
 

@@ -124,7 +124,6 @@ describe("createPromptTokenizer: commands and skills", () => {
 describe("createPromptTokenizer: tokens", () => {
   it("returns sorted tokens that never overlap or cross a line", () => {
     const text = '/compact @"a.ts" /review @"b c.ts"\n/review @"d.ts"';
-    const tokens = tokenize(text);
     expect(sources(text)).toEqual([
       "/compact",
       '@"a.ts"',
@@ -133,10 +132,15 @@ describe("createPromptTokenizer: tokens", () => {
       "/review",
       '@"d.ts"',
     ]);
-    for (const [index, token] of tokens.entries()) {
-      expect(text.slice(token.start, token.end)).not.toContain("\n");
-      if (index > 0) expect(token.start).toBeGreaterThanOrEqual(tokens[index - 1].end);
-    }
+    // The line break sits at offset 34, between the fourth and fifth tokens.
+    expect(tokenize(text).map((token) => [token.start, token.end])).toEqual([
+      [0, 8],
+      [9, 16],
+      [17, 24],
+      [25, 34],
+      [35, 42],
+      [43, 50],
+    ]);
   });
 });
 
