@@ -6506,6 +6506,9 @@ export class AgentManager {
     }
 
     if (settlement === "timed_out") {
+      // An acknowledged interrupt cannot undo a rewind already committing its timeline.
+      // Keep the lock until the rewind settles.
+      if (run.kind === "foreground" && run.holdsRewind) return { status: "refused" };
       await this.forceSettleTimedOutRun(agent, run);
     }
 

@@ -95,8 +95,10 @@ async function reloadAgent(manager: AgentManager, agentId: string) {
 }
 
 /** A conversation the provider answers, with no history before Paseo's first prompt. */
-async function createConversationHarness(options: { registry?: AgentStorage } = {}) {
-  const session = new FakeRewindSession();
+async function createConversationHarness(
+  options: { registry?: AgentStorage; session?: FakeRewindSession } = {},
+) {
+  const session = options.session ?? new FakeRewindSession();
   session.holdTurns = false;
   session.history = [];
   const harness = await createRewindHarness(session, options);
@@ -726,6 +728,32 @@ describe("AgentManager rewind run ownership", () => {
       activeForegroundTurnId: "turn-1",
     });
   });
+
+  test("Stop refuses to release a conversation rewind still committing after interruption", async () => {
+    const publishing = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    class PublishingSession extends FakeRewindSession {
+      override async revertConversation(input: { messageId: string }) {
+        publishing.resolve();
+        await finish.promise;
+        return super.revertConversation(input);
+      }
+    }
+    const { manager, agentId, prompt } = await createConversationHarness({
+      session: new PublishingSession(),
+    });
+    await prompt("message-1");
+    const rewind = manager.rewind(agentId, "message-1", "conversation");
+    try {
+      await publishing.promise;
+      expect(await manager.cancelAgentRun(agentId)).toEqual({ status: "refused" });
+      expect(() => manager.streamAgent(agentId, "too early")).toThrow("already has an active run");
+    } finally {
+      finish.resolve();
+      await rewind;
+    }
+    expect(manager.hasInFlightRun(agentId)).toBe(false);
+  }, 15000);
 
   test("blocks new prompts immediately and until the rewind settles", async () => {
     let release!: () => void;
