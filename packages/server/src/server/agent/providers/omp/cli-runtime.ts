@@ -132,7 +132,6 @@ export class OmpCliRuntime implements OmpRuntime {
       args,
       cwd: launch.cwd,
       env: launch.env,
-      envMode: "internal",
       wrap: launch.wrap,
     };
     const spawn = this.spawnProcess;

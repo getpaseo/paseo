@@ -67,7 +67,6 @@ export class PiCliRuntime implements PiRuntime {
       args,
       cwd: launch.cwd,
       env: launch.env,
-      envMode: "internal",
       wrap: launch.wrap,
     };
     const spawn = this.spawnProcess;

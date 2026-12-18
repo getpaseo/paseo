@@ -52,7 +52,12 @@ describe("establishOmpProtocol", () => {
     const root = await mkdtemp(join(tmpdir(), "omp-startup-"));
     const logger = pino({ level: "silent" });
     const transport = new JsonlRpcProcess({
-      launch: { command: process.execPath, args: ["--version"], cwd: join(root, "missing") },
+      launch: {
+        env: {},
+        command: process.execPath,
+        args: ["--version"],
+        cwd: join(root, "missing"),
+      },
       logger,
     });
     try {
@@ -72,6 +77,7 @@ describe("establishOmpProtocol", () => {
         command: process.execPath,
         args: ["-e", "process.stdin.resume()"],
         cwd: process.cwd(),
+        env: {},
       },
       logger,
     });

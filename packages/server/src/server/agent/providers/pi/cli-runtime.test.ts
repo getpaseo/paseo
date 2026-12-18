@@ -1,3 +1,4 @@
+import { rpcEnvCommand, expectRpcEnv } from "../test-utils/rpc-env.js";
 import { mkdir, mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -135,21 +136,9 @@ function writePiResponse(
 
 describe("PiCliRuntime", () => {
   test("passes configured runtime controls to the spawned RPC process", async () => {
-    const source = `
-      const readline = require("node:readline");
-      readline.createInterface({ input: process.stdin }).on("line", (line) => {
-        const command = JSON.parse(line);
-        const env = {
-          ELECTRON_RUN_AS_NODE: process.env.ELECTRON_RUN_AS_NODE ?? null,
-          PASEO_NODE_ENV: process.env.PASEO_NODE_ENV ?? null,
-        };
-        console.log(JSON.stringify({ type: "response", id: command.id, success: true,
-          data: { commands: [{ name: "env", description: JSON.stringify(env) }] } }));
-      });
-    `;
     const runtime = new PiCliRuntime({
       logger: pino({ level: "silent" }),
-      command: [process.execPath, "-e", source, "--"],
+      command: rpcEnvCommand("pi"),
       runtimeSettings: { env: { ELECTRON_RUN_AS_NODE: "1" } },
     });
     const session = await runtime.startSession({
@@ -157,9 +146,7 @@ describe("PiCliRuntime", () => {
       env: { ELECTRON_RUN_AS_NODE: "session", PASEO_NODE_ENV: "development" },
     });
     try {
-      expect(await session.getCommands()).toEqual([
-        { name: "env", description: '{"ELECTRON_RUN_AS_NODE":"1","PASEO_NODE_ENV":null}' },
-      ]);
+      expectRpcEnv(await session.getCommands());
     } finally {
       await session.close();
     }
