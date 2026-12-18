@@ -1,8 +1,9 @@
 import { constants as fsConstants, existsSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
-import { delimiter, dirname, isAbsolute, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import type { ProcessEnvRecord } from "../server/paseo-env.js";
 import { execCommand } from "../utils/spawn.js";
+import { windowsPathEntries } from "@getpaseo/plugin/internal/windows-command";
 import which from "which";
 import {
   buildExecutableCacheKey,
@@ -29,15 +30,6 @@ function hasPathSeparator(value: string): boolean {
   return value.includes("/") || value.includes("\\");
 }
 
-function stripWindowsPathQuotes(entry: string): string {
-  return process.platform === "win32" &&
-    entry.length >= 2 &&
-    entry.startsWith('"') &&
-    entry.endsWith('"')
-    ? entry.slice(1, -1)
-    : entry;
-}
-
 function normalizeDirectory(dir: string): string {
   const resolved = resolve(dir);
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
@@ -47,10 +39,9 @@ function extractAbsolutePathDirs(rawPath: string | undefined): string[] {
   if (!rawPath) {
     return [];
   }
-  return rawPath
-    .split(delimiter)
-    .map(stripWindowsPathQuotes)
-    .filter((entry) => entry.length > 0 && isAbsolute(entry));
+  const entries =
+    process.platform === "win32" ? [...windowsPathEntries(rawPath)] : rawPath.split(delimiter);
+  return entries.filter(isAbsolute);
 }
 
 async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promise<string[]> {
@@ -58,6 +49,18 @@ async function enumerateCandidates(name: string, env?: ProcessEnvRecord): Promis
   const absolutePathDirs = extractAbsolutePathDirs(rawPath);
   if (absolutePathDirs.length === 0) {
     return [];
+  }
+  // which splits PATH again, even inside quotes. Pass absolute names in this case
+  // so it only expands PATHEXT and keeps the original directory order.
+  if (process.platform === "win32" && absolutePathDirs.some((dir) => dir.includes(";"))) {
+    const matches: string[] = [];
+    for (const dir of absolutePathDirs) {
+      const found = await enumerateCandidatesViaLibrary(join(dir, name), env);
+      matches.push(
+        ...found.filter((file) => normalizeDirectory(dirname(file)) === normalizeDirectory(dir)),
+      );
+    }
+    return matches;
   }
   const filteredEnv: ProcessEnvRecord = {
     ...(env ?? process.env),

@@ -230,6 +230,22 @@ describe("findExecutable", () => {
   });
 
   describe.runIf(isPlatform("win32"))("Windows", () => {
+    test("probes a quoted PATH directory containing a semicolon before later providers", async () => {
+      const root = makeTempDir();
+      const first = path.join(root, "first;tools");
+      mkdirSync(first);
+      const name = "paseo-quoted-provider";
+      const file = name + ".cmd";
+      const script = "@echo off\r\necho 0.1\r\n";
+      const preferred = writeExecutable(path.join(first, file), script);
+      const fallback = writeExecutable(path.join(root, file), script);
+      const lookup = (PATH: string) =>
+        findExecutable(name, { env: { ...process.env, PATH, PATHEXT: ".CMD" } });
+      expectWindowsPathsEqual(await lookup('"' + first + '"'), preferred);
+      expectWindowsPathsEqual(await lookup('"' + first + '";' + root), preferred);
+      expectWindowsPathsEqual(await lookup(root + ';"' + first + '"'), fallback);
+    });
+
     test("returns a working .cmd when an invalid .exe candidate appears first", async () => {
       const dir = makeTempDir();
       process.env.PATHEXT = [".EXE", ".CMD"].join(path.delimiter);

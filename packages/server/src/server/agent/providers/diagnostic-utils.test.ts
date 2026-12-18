@@ -20,8 +20,8 @@ afterEach(() => {
   }
 });
 
-function makeTempDir(): string {
-  const dir = mkdtempSync(path.join(tmpdir(), "paseo-diagnostic-path-"));
+function makeTempDir(prefix = "paseo-diagnostic-path-"): string {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
 }
@@ -113,6 +113,24 @@ describe("buildCommandResolutionDiagnosticRows", () => {
       label: "PATH matches",
       value: expect.stringContaining(binaryPath),
     });
+  });
+
+  test("lists quoted Windows PATH matches in order even with embedded semicolons", async () => {
+    const first = makeTempDir("first;tools-");
+    const second = makeTempDir();
+    const a = writeExecutable(first, "agent.CMD");
+    const b = writeExecutable(second, "agent.CMD");
+    const rows = await buildCommandResolutionDiagnosticRows(
+      { command: "agent", args: [], source: "default" },
+      {
+        knownBinaryNames: ["agent"],
+        includeCommandProbes: false,
+        pathext: ".CMD",
+        pathValue: '"' + first + '";' + second,
+        platform: "win32",
+      },
+    );
+    expect(rows).toContainEqual({ label: "PATH matches", value: [a, b].join("\n    ") });
   });
 
   test("does not treat absolute configured commands as PATH binary names", async () => {

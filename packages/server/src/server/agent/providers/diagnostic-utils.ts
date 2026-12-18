@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import path from "node:path";
+import { windowsPathEntries } from "@getpaseo/plugin/internal/windows-command";
 import stripAnsi from "strip-ansi";
 
 import {
@@ -243,11 +244,14 @@ async function formatPathMatches(options: CommandResolutionDiagnosticRowsOptions
     return "not checked";
   }
 
-  const pathDelimiter = resolvePlatform(options) === "win32" ? ";" : path.delimiter;
-  const pathEntries = resolvePathValue(options).split(pathDelimiter).filter(Boolean);
+  const platform = resolvePlatform(options);
+  const rawPath = resolvePathValue(options);
+  const pathEntries =
+    platform === "win32"
+      ? windowsPathEntries(rawPath)
+      : rawPath.split(path.delimiter).filter(Boolean);
   const matches: string[] = [];
   const seen = new Set<string>();
-  const platform = resolvePlatform(options);
 
   for (const directory of pathEntries) {
     for (const binaryName of searchableNames) {
