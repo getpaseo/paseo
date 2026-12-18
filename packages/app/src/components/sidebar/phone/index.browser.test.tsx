@@ -143,7 +143,6 @@ afterEach(async () => {
   pluginRegistry.removeHost(PLUGIN_HOST_ID);
   pluginRegistry.removeHost(USAGE_HOST_ID);
   const store = getHostRuntimeStore() as unknown as TestHostRuntimeStore;
-  await Promise.all(Array.from(store.controllers.values(), (controller) => controller.stop()));
   store.hostRegistryLoaded = false;
   store.setHostsAndSync([]);
   act(() => {
@@ -173,9 +172,8 @@ interface TestHostRuntimeStore {
 
 async function installFakeOnlineHost(serverId: string, client: DaemonClient): Promise<void> {
   const store = getHostRuntimeStore() as unknown as TestHostRuntimeStore;
-  // Clear any prior controller for this ID so reinstalling in the same test starts fresh,
-  // then stop the probe loop before poking `updateSnapshot` on a host with `connections: []`.
-  await store.controllers.get(serverId)?.stop();
+  // Clear any prior host so reinstalling in the same test starts fresh, then stop the
+  // new controller's probe loop before poking `updateSnapshot` with `connections: []`.
   store.setHostsAndSync([]);
   store.setHostsAndSync([
     {
