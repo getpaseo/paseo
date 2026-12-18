@@ -719,9 +719,10 @@ the secret store wins: every write goes there first, so an AsyncStorage copy is 
 value or an older one. An older build installed over a newer one, which TestFlight allows, finds no
 saved hosts, and the hosts it saves are dropped when the newer build starts again.
 
-If the secret store can't be read at startup, the host list loads empty but the stored registry
-stays unread. The next save reads it first and keeps the hosts it holds, or fails while the store
-stays unreadable, so a save never replaces hosts the app did not load.
+If the secret store can't be read at startup, the host list loads empty but the registry is marked
+unread. The next change to the hosts, such as pairing or removing one, reads the registry first and
+applies to the saved hosts. While the store stays unreadable, the change fails, so a save never
+replaces hosts the app did not load.
 
 ### Draft Store
 

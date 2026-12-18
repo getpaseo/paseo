@@ -2140,7 +2140,7 @@ export class HostRuntimeStore {
   private hostRegistryLoaded = false;
   private hosts: HostProfile[] = [];
   private unreadableHosts: UnreadableHostEntries = { hosts: [], connectionsByServerId: new Map() };
-  // Set while the stored registry has not been read, so a save reads it first instead of replacing it.
+  // Set while the stored registry has not been read. A change to the hosts reads it first.
   private storedRegistryUnread = false;
   private hostAppearanceMutationTail: Promise<void> = Promise.resolve();
   private hostRegistryStatus: HostRegistryStatus = "loading";
@@ -2746,6 +2746,7 @@ export class HostRuntimeStore {
   }
 
   private async pinRelayProtectedSecurity(input: RelaySecurityPin): Promise<void> {
+    if (this.storedRegistryUnread) await this.loadMissedRegistry();
     const next = pinRelayProtectedSecurityInProfiles({ profiles: this.hosts, ...input });
     if (next === this.hosts) return;
     this.setHostsAndSync(next);
@@ -2756,6 +2757,7 @@ export class HostRuntimeStore {
     serverId: string,
     apply: (host: HostProfile) => HostProfile,
   ): Promise<void> {
+    if (this.storedRegistryUnread) await this.loadMissedRegistry();
     const updatedAt = new Date().toISOString();
     const next = this.hosts.map((host) =>
       host.serverId === serverId ? { ...apply(host), updatedAt } : host,
@@ -2855,8 +2857,7 @@ export class HostRuntimeStore {
     serverId: string,
     apply: (host: HostProfile) => HostProfile,
   ): Promise<void> {
-    // The list saved below must include any hosts the startup load missed.
-    if (this.storedRegistryUnread) await this.readMissedHosts();
+    if (this.storedRegistryUnread) await this.loadMissedRegistry();
     const updatedAt = new Date().toISOString();
     const next = this.hosts.map((host) =>
       host.serverId === serverId ? { ...apply(host), updatedAt } : host,
@@ -2866,6 +2867,7 @@ export class HostRuntimeStore {
   }
 
   async removeHost(serverId: string): Promise<void> {
+    if (this.storedRegistryUnread) await this.loadMissedRegistry();
     await this.revokePushNotifications({ client: this.getClient(serverId), serverId });
     this.onHostTrustReset(serverId);
     const remaining = this.hosts.filter((daemon) => daemon.serverId !== serverId);
@@ -2875,6 +2877,7 @@ export class HostRuntimeStore {
   }
 
   async removeConnection(serverId: string, connectionId: string): Promise<void> {
+    if (this.storedRegistryUnread) await this.loadMissedRegistry();
     const host = this.hosts.find((candidate) => candidate.serverId === serverId);
     if (host?.connections.length === 1 && host.connections[0]?.id === connectionId) {
       await this.removeHost(serverId);
@@ -2912,6 +2915,7 @@ export class HostRuntimeStore {
     preferConnection?: boolean;
     existingClient?: DaemonClient;
   }): Promise<HostProfile> {
+    if (this.storedRegistryUnread) await this.loadMissedRegistry();
     const now = new Date().toISOString();
     const { profiles: next, identityReplaced } = upsertHostConnectionInProfiles({
       profiles: this.hosts,
@@ -2964,7 +2968,7 @@ export class HostRuntimeStore {
 
   /** Saves `hosts`, which default to the current list. */
   private async persistHosts(hosts?: HostProfile[]): Promise<void> {
-    if (this.storedRegistryUnread) await this.readMissedHosts();
+    if (this.storedRegistryUnread) await this.loadMissedRegistry();
     await this.credentialStorage.setItem(
       REGISTRY_STORAGE_KEY,
       JSON.stringify(writeHostRegistry(hosts ?? this.hosts, this.unreadableHosts)),
@@ -2972,21 +2976,22 @@ export class HostRuntimeStore {
   }
 
   /**
-   * Adds the stored hosts that a failed load missed. Throws while the registry still can't be
-   * read, so the save fails instead of replacing hosts it never saw.
+   * Reads the stored registry that a failed startup load missed, so a change runs on the saved
+   * hosts. A saved host replaces an in-memory one with the same server ID, and hosts the app found
+   * since startup, such as routed hosts, stay. Throws while the registry still can't be read, so
+   * the change fails instead of replacing hosts it never saw.
    */
-  private async readMissedHosts(): Promise<void> {
+  private async loadMissedRegistry(): Promise<void> {
     const stored = await this.readStoredRegistry();
     if (!this.storedRegistryUnread) return;
     this.storedRegistryUnread = false;
     if (!stored) return;
     const registry = readHostRegistry(stored);
     this.unreadableHosts = registry.unreadable;
-    const known = new Set(this.hosts.map((host) => host.serverId));
-    const missed = registry.hosts.filter(
-      (host) => !isPlaceholderServerId(host.serverId) && !known.has(host.serverId),
-    );
-    if (missed.length > 0) this.setHostsAndSync([...missed, ...this.hosts]);
+    const saved = registry.hosts.filter((host) => !isPlaceholderServerId(host.serverId));
+    const savedServerIds = new Set(saved.map((host) => host.serverId));
+    const added = this.hosts.filter((host) => !savedServerIds.has(host.serverId));
+    this.setHostsAndSync([...saved, ...added]);
   }
 
   /**

@@ -3307,11 +3307,18 @@ async function bootWithRegistry(registry: string): Promise<{
   storage: HostRuntimeStorage;
   plainStorage: HostRuntimeStorage;
 }> {
-  const plainStorage = createMemoryHostRuntimeStorage({ "@paseo:e2e": "1" });
   const storage = createMemoryHostRuntimeStorage({ [REGISTRY_KEY]: registry });
+  return { ...(await bootWithCredentialStorage(storage)), storage };
+}
+
+async function bootWithCredentialStorage(credentialStorage: HostRuntimeStorage): Promise<{
+  store: HostRuntimeStore;
+  plainStorage: HostRuntimeStorage;
+}> {
+  const plainStorage = createMemoryHostRuntimeStorage({ "@paseo:e2e": "1" });
   const store = new HostRuntimeStore({
     storage: plainStorage,
-    credentialStorage: storage,
+    credentialStorage,
     deps: {
       createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
       connectToDaemon: async ({ host }) => ({
@@ -3324,7 +3331,44 @@ async function bootWithRegistry(registry: string): Promise<{
     revokePushNotifications: async () => undefined,
   });
   await store.boot();
-  return { store, storage, plainStorage };
+  return { store, plainStorage };
+}
+
+const unreadSavedRelay: HostConnection = {
+  id: "relay:relay.paseo.sh:443",
+  type: "relay",
+  relayEndpoint: "relay.paseo.sh:443",
+  daemonPublicKeyB64: "pk_saved",
+};
+
+async function bootWhileUnreadable() {
+  const saved = createMemoryHostRuntimeStorage({
+    [REGISTRY_KEY]: JSON.stringify([
+      makeHost({ serverId: "srv_saved", password: "saved", connections: [unreadSavedRelay] }),
+    ]),
+  });
+  const vault = { refuseReads: true };
+  const { store } = await bootWithCredentialStorage({
+    getItem: async (key) => {
+      if (vault.refuseReads) throw new Error("Keychain is locked");
+      return saved.getItem(key);
+    },
+    setItem: (key, value) => saved.setItem(key, value),
+    removeItem: (key) => saved.removeItem(key),
+  });
+  expect(store.getHosts()).toEqual([]);
+  return { store, saved, vault };
+}
+
+async function restart(saved: HostRuntimeStorage): Promise<HostProfile[]> {
+  const { store } = await bootWithCredentialStorage(saved);
+  const hosts = store.getHosts();
+  store.syncHosts([]);
+  return hosts;
+}
+
+function serverIds(hosts: HostProfile[]): string[] {
+  return hosts.map((host) => host.serverId);
 }
 
 async function readRegistry(storage: HostRuntimeStorage): Promise<unknown> {
@@ -4029,58 +4073,63 @@ describe("HostRuntimeStore", () => {
   });
 
   it("keeps saved hosts it failed to read at startup when you pair a new host", async () => {
-    const saved = createMemoryHostRuntimeStorage({
-      [REGISTRY_KEY]: JSON.stringify([makeHost({ serverId: "srv_saved", password: "saved" })]),
-    });
-    let refuseReads = true;
-    const flaky: HostRuntimeStorage = {
-      getItem: async (key) => {
-        if (refuseReads) throw new Error("Keychain is locked");
-        return saved.getItem(key);
-      },
-      setItem: (key, value) => saved.setItem(key, value),
-      removeItem: (key) => saved.removeItem(key),
-    };
-    const deps = {
-      createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-      connectToDaemon: async ({ host }: { host: HostProfile }) => ({
-        client: makeConnectedProbeClient(5) as unknown as DaemonClient,
-        serverId: host.serverId,
-        hostname: host.label ?? null,
-      }),
-      getClientId: async () => "cid_test_runtime",
-    };
-    const plainStorage = createMemoryHostRuntimeStorage({ "@paseo:e2e": "1" });
-    const first = new HostRuntimeStore({
-      storage: plainStorage,
-      credentialStorage: flaky,
-      deps,
-      revokePushNotifications: async () => undefined,
-    });
-    await first.boot();
-    expect(first.getHosts()).toEqual([]);
+    const { store, saved, vault } = await bootWhileUnreadable();
+    vault.refuseReads = false;
 
-    refuseReads = false;
-    await first.upsertDirectConnection({ serverId: "srv_new", endpoint: directA.endpoint });
+    await store.upsertDirectConnection({ serverId: "srv_new", endpoint: directA.endpoint });
     await vi.waitFor(async () =>
       expect(await readRegistry(saved)).toMatchObject([
         { serverId: "srv_saved" },
         { serverId: "srv_new" },
       ]),
     );
-    first.syncHosts([]);
+    store.syncHosts([]);
 
-    const second = new HostRuntimeStore({
-      storage: plainStorage,
-      credentialStorage: saved,
-      deps,
-      revokePushNotifications: async () => undefined,
-    });
-    await second.boot();
-    expect(second.getHosts().map((host) => host.serverId)).toEqual(["srv_saved", "srv_new"]);
-    second.syncHosts([]);
+    expect(serverIds(await restart(saved))).toEqual(["srv_saved", "srv_new"]);
   });
 
+  it("adds a new address to a saved host it failed to read at startup", async () => {
+    const { store, saved, vault } = await bootWhileUnreadable();
+    vault.refuseReads = false;
+
+    await store.upsertDirectConnection({ serverId: "srv_saved", endpoint: directA.endpoint });
+    await vi.waitFor(async () =>
+      expect(await readRegistry(saved)).toMatchObject([
+        { serverId: "srv_saved", connections: [{ id: unreadSavedRelay.id }, { id: directA.id }] },
+      ]),
+    );
+    store.syncHosts([]);
+
+    expect(await restart(saved)).toMatchObject([
+      {
+        serverId: "srv_saved",
+        password: "saved",
+        connections: [{ id: unreadSavedRelay.id }, { id: directA.id }],
+      },
+    ]);
+  });
+
+  it("removes a saved host it failed to read at startup for good", async () => {
+    const { store, saved, vault } = await bootWhileUnreadable();
+    vault.refuseReads = false;
+
+    await store.removeHost("srv_saved");
+    store.syncHosts([]);
+
+    expect(await restart(saved)).toEqual([]);
+  });
+
+  it("refuses to pair while saved hosts still can't be read", async () => {
+    const { store, saved } = await bootWhileUnreadable();
+
+    await expect(
+      store.upsertDirectConnection({ serverId: "srv_new", endpoint: directA.endpoint }),
+    ).rejects.toThrow("Keychain is locked");
+    expect(store.getHosts()).toEqual([]);
+    store.syncHosts([]);
+
+    expect(serverIds(await restart(saved))).toEqual(["srv_saved"]);
+  });
   it("forgets an entry it can't read once that host is paired again and removed", async () => {
     const { store, storage } = await bootWithRegistry(
       JSON.stringify([{ serverId: "srv_future", connections: [futureConnection] }]),
