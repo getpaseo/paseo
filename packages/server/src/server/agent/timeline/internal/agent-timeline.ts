@@ -644,6 +644,38 @@ export class AgentTimeline {
   }
 
   /**
+   * Whether the provider never received a prompt Paseo submitted, so rewinding to it is
+   * Paseo's alone. The prompt has no provider id, no prompt the provider acknowledged follows it,
+   * and the provider's history holds exactly the acknowledged prompts before it, so nothing from
+   * the target on reached the provider. An empty provider history proves nothing (it may mean the
+   * provider does not replay). Codex drops a prompt whose turn is stopped while it prepares.
+   */
+  isUnreceivedPrompt(
+    scope: TimelineScope,
+    messageId: string,
+    providerPromptIds: readonly string[],
+  ): Promise<boolean> {
+    return this.run(scope, async () => {
+      const head = await this.requireHead(scope);
+      if (providerPromptIds.length === 0) return false;
+      const prompts = activeSegmentPrompts(await this.prompts(scope), head.activeSegmentStartSeq);
+      const target = prompts.findIndex((prompt) => prompt.messageId === messageId);
+      if (target < 0) return false;
+      if (!prompts[target]!.submitted || prompts[target]!.providerMessageId) return false;
+      const known = (prompt: TimelinePrompt) => !prompt.submitted || prompt.providerMessageId;
+      if (prompts.slice(target + 1).some(known)) return false;
+      const keys = prompts
+        .slice(0, target)
+        .filter(known)
+        .map((prompt) => prompt.providerMessageId ?? prompt.messageId);
+      return (
+        keys.length === providerPromptIds.length &&
+        keys.every((key, index) => key === providerPromptIds[index])
+      );
+    });
+  }
+
+  /**
    * Retires the turns the recorded cut removed, and closes the rewind, in one commit. Completing a
    * rewind that is no longer open changes nothing, so a repeat cannot retire later turns.
    */

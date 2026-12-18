@@ -21095,3 +21095,148 @@ test("direct streamAgent publishes canonical user_message before turn_started an
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+// A provider can drop a prompt whose turn is stopped while it prepares; rewinding to it is Paseo's.
+class UnreceivedPromptSession extends SteeringTestSession {
+  override readonly capabilities = { ...TEST_CAPABILITIES, supportsRewindConversation: true };
+  readonly history: AgentStreamEvent[] = [];
+  readonly revertedMessageIds: string[] = [];
+  /** The next turn starts but never delivers its prompt to the provider. */
+  dropNext = false;
+
+  override async startTurn(
+    prompt: AgentPromptInput,
+    options?: { clientMessageId?: string },
+  ): Promise<{ turnId: string }> {
+    this.startPrompts.push(prompt);
+    const turnId = `active-turn-${++this.startCount}`;
+    const text = typeof prompt === "string" ? prompt : "structured";
+    if (this.dropNext) {
+      this.dropNext = false;
+      setTimeout(
+        () => this.pushEvent({ type: "turn_started", provider: this.provider, turnId }),
+        0,
+      );
+      return { turnId };
+    }
+    const messageId = `provider-msg-${this.startCount}`;
+    this.history.push({
+      type: "timeline",
+      provider: this.provider,
+      item: { type: "user_message", text, messageId },
+    });
+    setTimeout(() => {
+      this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+      this.pushEvent({
+        type: "timeline",
+        provider: this.provider,
+        turnId,
+        item: {
+          type: "user_message",
+          text,
+          messageId,
+          ...(options?.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
+        },
+      });
+      this.pushEvent({
+        type: "timeline",
+        provider: this.provider,
+        turnId,
+        item: { type: "assistant_message", text: `reply to ${text}` },
+      });
+      this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+    }, 0);
+    return { turnId };
+  }
+
+  override async *streamHistory() {
+    for (const event of this.history) yield event;
+  }
+
+  async revertConversation({ messageId }: { messageId: string }) {
+    this.revertedMessageIds.push(messageId);
+    return { kind: "at_target" as const };
+  }
+}
+
+async function withUnreceivedPrompt(
+  run: (input: {
+    manager: AgentManager;
+    agentId: string;
+    session: UnreceivedPromptSession;
+  }) => Promise<void>,
+): Promise<void> {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-unreceived-rewind-"));
+  const session = new UnreceivedPromptSession({ provider: "codex", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    expect(await manager.runAgent(agent.id, "first", { clientMessageId: "user-1" })).toMatchObject({
+      canceled: false,
+    });
+    session.dropNext = true;
+    const stopped = manager.runAgent(agent.id, "second", { clientMessageId: "user-2" });
+    await manager.waitForAgentRunStart(agent.id);
+    await manager.cancelAgentRun(agent.id);
+    await stopped.catch(() => undefined);
+    await vi.waitFor(() => expect(manager.hasInFlightRun(agent.id)).toBe(false));
+    await run({ manager, agentId: agent.id, session });
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+}
+
+const userTexts = async (manager: AgentManager, agentId: string) =>
+  (await manager.getTimeline(agentId)).flatMap((item) =>
+    item.type === "user_message" ? [item.text] : [],
+  );
+
+test("rewinding to a prompt the provider never received cuts only Paseo's history", async () => {
+  await withUnreceivedPrompt(async ({ manager, agentId, session }) => {
+    expect(await userTexts(manager, agentId)).toEqual(["first", "second"]);
+
+    await manager.rewind(agentId, "user-2", "conversation");
+
+    expect(session.revertedMessageIds).toEqual([]);
+    expect(await userTexts(manager, agentId)).toEqual(["first"]);
+    expect(
+      (await manager.getTimeline(agentId)).some(
+        (item) => item.type === "assistant_message" && item.text === "reply to first",
+      ),
+    ).toBe(true);
+  });
+});
+
+test("a prompt the provider holds without acknowledging it still cannot be rewound", async () => {
+  await withUnreceivedPrompt(async ({ manager, agentId, session }) => {
+    // Delivered, but the echo that carries its id was lost.
+    session.history.push({
+      type: "timeline",
+      provider: "codex",
+      item: { type: "user_message", text: "second", messageId: "provider-msg-late" },
+    });
+
+    await expect(manager.rewind(agentId, "user-2", "conversation")).rejects.toThrow(
+      "Cannot rewind before the provider acknowledges the submitted prompt",
+    );
+    expect(session.revertedMessageIds).toEqual([]);
+    expect(await userTexts(manager, agentId)).toEqual(["first", "second"]);
+  });
+});
+
+test("rewinding to a received prompt still goes through the provider", async () => {
+  await withUnreceivedPrompt(async ({ manager, agentId, session }) => {
+    await manager.rewind(agentId, "user-1", "conversation");
+    expect(session.revertedMessageIds).toEqual(["provider-msg-1"]);
+    expect(await userTexts(manager, agentId)).toEqual([]);
+  });
+});
