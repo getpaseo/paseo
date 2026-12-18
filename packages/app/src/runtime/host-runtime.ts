@@ -2140,6 +2140,8 @@ export class HostRuntimeStore {
   private hostRegistryLoaded = false;
   private hosts: HostProfile[] = [];
   private unreadableHosts: UnreadableHostEntries = { hosts: [], connectionsByServerId: new Map() };
+  // Set while the stored registry has not been read, so a save reads it first instead of replacing it.
+  private storedRegistryUnread = false;
   private hostAppearanceMutationTail: Promise<void> = Promise.resolve();
   private hostRegistryStatus: HostRegistryStatus = "loading";
   private deps: HostRuntimeControllerDeps;
@@ -2172,8 +2174,7 @@ export class HostRuntimeStore {
   }) {
     this.deps = input?.deps ?? createDefaultDeps((serverId) => this.getClient(serverId));
     this.storage = input?.storage ?? AsyncStorage;
-    // An injected storage also holds the saved hosts unless credential storage is injected too.
-    this.credentialStorage = input?.credentialStorage ?? input?.storage ?? credentialStorage;
+    this.credentialStorage = input?.credentialStorage ?? credentialStorage;
     this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore());
     this.revokePushNotifications = input?.revokePushNotifications ?? revokePushNotifications;
     this.onHostTrustReset =
@@ -2282,7 +2283,9 @@ export class HostRuntimeStore {
     let shouldPersistHosts = false;
     let profiles: HostProfile[] = [];
     try {
+      this.storedRegistryUnread = true;
       const stored = await this.readStoredRegistry();
+      this.storedRegistryUnread = false;
       if (stored) {
         // An entry this build can't read skips only that host or connection, and stays stored.
         const registry = readHostRegistry(stored);
@@ -2852,6 +2855,8 @@ export class HostRuntimeStore {
     serverId: string,
     apply: (host: HostProfile) => HostProfile,
   ): Promise<void> {
+    // The list saved below must include any hosts the startup load missed.
+    if (this.storedRegistryUnread) await this.readMissedHosts();
     const updatedAt = new Date().toISOString();
     const next = this.hosts.map((host) =>
       host.serverId === serverId ? { ...apply(host), updatedAt } : host,
@@ -2957,11 +2962,31 @@ export class HostRuntimeStore {
     this.emitHostList();
   }
 
-  private async persistHosts(hosts = this.hosts): Promise<void> {
+  /** Saves `hosts`, which default to the current list. */
+  private async persistHosts(hosts?: HostProfile[]): Promise<void> {
+    if (this.storedRegistryUnread) await this.readMissedHosts();
     await this.credentialStorage.setItem(
       REGISTRY_STORAGE_KEY,
-      JSON.stringify(writeHostRegistry(hosts, this.unreadableHosts)),
+      JSON.stringify(writeHostRegistry(hosts ?? this.hosts, this.unreadableHosts)),
     );
+  }
+
+  /**
+   * Adds the stored hosts that a failed load missed. Throws while the registry still can't be
+   * read, so the save fails instead of replacing hosts it never saw.
+   */
+  private async readMissedHosts(): Promise<void> {
+    const stored = await this.readStoredRegistry();
+    if (!this.storedRegistryUnread) return;
+    this.storedRegistryUnread = false;
+    if (!stored) return;
+    const registry = readHostRegistry(stored);
+    this.unreadableHosts = registry.unreadable;
+    const known = new Set(this.hosts.map((host) => host.serverId));
+    const missed = registry.hosts.filter(
+      (host) => !isPlaceholderServerId(host.serverId) && !known.has(host.serverId),
+    );
+    if (missed.length > 0) this.setHostsAndSync([...missed, ...this.hosts]);
   }
 
   /**

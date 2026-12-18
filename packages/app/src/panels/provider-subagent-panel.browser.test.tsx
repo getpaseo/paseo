@@ -22,6 +22,7 @@ import {
   HostRuntimeStore,
   HostRuntimeStoreProvider,
   type HostRuntimeControllerDeps,
+  type HostRuntimeStorage,
 } from "@/runtime/host-runtime";
 import { SheetPaneHostProvider, type SheetPaneHost } from "@/screens/workspace/sheet-pane";
 import { useSessionStore } from "@/stores/session-store";
@@ -149,18 +150,16 @@ async function createConnectedRuntimeStore(daemonClient: DaemonClient): Promise<
     }),
     mountClientHandlers: () => noop,
   };
-  const runtimeStore = new HostRuntimeStore({
-    storage: {
-      getItem: async (key) => data.get(key) ?? null,
-      setItem: async (key, value) => {
-        data.set(key, value);
-      },
-      removeItem: async (key) => {
-        data.delete(key);
-      },
+  const storage: HostRuntimeStorage = {
+    getItem: async (key) => data.get(key) ?? null,
+    setItem: async (key, value) => {
+      data.set(key, value);
     },
-    deps,
-  });
+    removeItem: async (key) => {
+      data.delete(key);
+    },
+  };
+  const runtimeStore = new HostRuntimeStore({ storage, credentialStorage: storage, deps });
   runtimeStore.syncHosts([
     {
       serverId: SERVER_ID,
