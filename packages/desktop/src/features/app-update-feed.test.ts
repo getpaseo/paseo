@@ -1,12 +1,12 @@
-// Runs electron-updater's real GitHub and generic readers against a fake
-// GitHub that publishes Stable releases and Nightlies the way the release
-// workflows do. It covers the readers shipped before Nightly, which still read
-// the same GitHub feed, and the readers this version configures.
+// Runs electron-updater's real GitHub provider against a fake GitHub that
+// publishes Stable releases and per-Nightly `v<version>` prereleases (pruned
+// down to the newest 5 with tag deletion) the way the release workflows do.
+// Covers both the readers shipped before Nightly and the readers this version
+// configures.
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { NIGHTLY_RELEASE_TAG } from "@getpaseo/protocol/release-track";
 import { HttpError } from "builder-util-runtime";
 import { AppUpdater } from "electron-updater";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -15,16 +15,15 @@ import { configureAppUpdateFeed } from "./app-update-feed";
 import type { AppReleaseChannel } from "./app-update-types";
 
 const RELEASES_PATH = "/getpaseo/paseo/releases";
-// GitHub's releases.atom lists this many of the newest releases.
+// GitHub's releases.atom lists this many of the newest releases and tags.
 const ATOM_FEED_SIZE = 10;
+const NIGHTLY_KEPT_RELEASES = 5;
 
 interface FakeRelease {
   tag: string;
   prerelease: boolean;
   assets: Map<string, string>;
 }
-
-type NightlyLayout = "rolling" | "release-per-nightly";
 
 function manifest(version: string): string {
   return [
@@ -49,30 +48,37 @@ class FakeGitHub {
       prerelease: false,
       assets: new Map([
         ["latest-mac.yml", manifest(version)],
+        ["latest-linux.yml", manifest(version)],
         ["latest.yml", manifest(version)],
       ]),
     });
   }
 
-  publishNightly(version: string, layout: NightlyLayout): void {
+  publishNightly(version: string, { prune = true }: { prune?: boolean } = {}): void {
     const assets = new Map([
       ["nightly-mac.yml", manifest(version)],
+      ["nightly-linux.yml", manifest(version)],
       ["nightly.yml", manifest(version)],
     ]);
-    if (layout === "release-per-nightly") {
-      this.releases.push({ tag: `v${version}`, prerelease: true, assets });
-      return;
+    this.releases.push({ tag: `v${version}`, prerelease: true, assets });
+    if (prune) {
+      this.pruneNightlies(NIGHTLY_KEPT_RELEASES);
     }
-    const rolling = this.releases.find((release) => release.tag === NIGHTLY_RELEASE_TAG);
-    if (rolling) {
-      rolling.assets = assets;
-      // Assume the edited release moves to the top of the feed, the worst case
-      // for the shipped Beta reader, which takes the first acceptable entry.
-      this.releases.splice(this.releases.indexOf(rolling), 1);
-      this.releases.push(rolling);
-      return;
+  }
+
+  private pruneNightlies(keep: number): void {
+    const nightlyIndices: number[] = [];
+    for (let index = 0; index < this.releases.length; index += 1) {
+      if (this.releases[index].prerelease && this.releases[index].tag.includes("-nightly.")) {
+        nightlyIndices.push(index);
+      }
     }
-    this.releases.push({ tag: NIGHTLY_RELEASE_TAG, prerelease: true, assets });
+    const toRemove = new Set(nightlyIndices.slice(0, Math.max(0, nightlyIndices.length - keep)));
+    for (let index = this.releases.length - 1; index >= 0; index -= 1) {
+      if (toRemove.has(index)) {
+        this.releases.splice(index, 1);
+      }
+    }
   }
 
   respond(url: URL): string {
@@ -200,12 +206,17 @@ function githubWithStableHistory(): FakeGitHub {
   return github;
 }
 
-describe("updates across 30 Nightlies followed by a Stable", () => {
+describe("updates across 30 pruned per-Nightly releases followed by a Stable", () => {
   it("keeps the shipped readers on Stable and the Nightly reader on the newest Nightly", async () => {
     const github = githubWithStableHistory();
 
+    // Before the first Nightly publishes, Nightly reports no published versions.
+    expect(await check(github, currentReader("nightly"), "0.21.3")).toBe(
+      "error ERR_UPDATER_NO_PUBLISHED_VERSIONS",
+    );
+
     for (let day = 1; day <= 30; day += 1) {
-      github.publishNightly(nightlyVersion(day), "rolling");
+      github.publishNightly(nightlyVersion(day));
 
       expect(await check(github, shippedReader("stable"), "0.21.3")).toBe("up to date");
       expect(await check(github, shippedReader("beta"), "0.21.3")).toBe("up to date");
@@ -222,6 +233,11 @@ describe("updates across 30 Nightlies followed by a Stable", () => {
       expect(await check(github, currentReader("stable"), nightlyVersion(day))).toBe("up to date");
     }
 
+    // Upgrading from a long-pruned Nightly still resolves the newest Nightly cleanly.
+    expect(await check(github, currentReader("nightly"), nightlyVersion(1))).toBe(
+      `update ${nightlyVersion(30)}`,
+    );
+
     github.publishStable("0.21.4");
 
     expect(await check(github, shippedReader("stable"), "0.21.3")).toBe("update 0.21.4");
@@ -231,18 +247,18 @@ describe("updates across 30 Nightlies followed by a Stable", () => {
     // Until the next Nightly, the newest Nightly is older than the new Stable.
     expect(await check(github, currentReader("nightly"), "0.21.4")).toBe("up to date");
 
-    github.publishNightly("0.21.5-nightly.20261231.1", "rolling");
+    github.publishNightly("0.21.5-nightly.20261231.1");
     expect(await check(github, currentReader("nightly"), "0.21.4")).toBe(
       "update 0.21.5-nightly.20261231.1",
     );
     expect(await check(github, shippedReader("beta"), "0.21.4")).toBe("up to date");
   });
 
-  it("a release per Nightly would hide Stable from the shipped Beta reader", async () => {
+  it("proves why pruning to 5 is required: unpruned Nightlies overflow releases.atom on day 10", async () => {
     const github = githubWithStableHistory();
     const results: string[] = [];
     for (let day = 1; day <= ATOM_FEED_SIZE; day += 1) {
-      github.publishNightly(nightlyVersion(day), "release-per-nightly");
+      github.publishNightly(nightlyVersion(day), { prune: false });
       results.push(await check(github, shippedReader("beta"), "0.21.3"));
     }
     expect(results.slice(0, ATOM_FEED_SIZE - 1)).toEqual(
@@ -253,7 +269,7 @@ describe("updates across 30 Nightlies followed by a Stable", () => {
 
   it("orders a Nightly after the Stable it follows and before the next one", async () => {
     const github = githubWithStableHistory();
-    github.publishNightly("0.21.4-nightly.20261214.2", "rolling");
+    github.publishNightly("0.21.4-nightly.20261214.2");
 
     expect(await check(github, currentReader("nightly"), "0.21.4-nightly.20261214.1")).toBe(
       "update 0.21.4-nightly.20261214.2",

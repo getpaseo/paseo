@@ -1,5 +1,10 @@
 import { getBlockingColdCache, type WebsiteCacheContext } from "./github-cache";
-import { fetchNightlyRelease, isNightlyRelease, type NightlyRelease } from "./nightly-release";
+import {
+  fetchNightlyRecordForVersion,
+  isNightlyRelease,
+  type NightlyRelease,
+  selectNightlyRelease,
+} from "./nightly-release";
 
 interface GitHubAsset {
   name: string;
@@ -34,8 +39,8 @@ const REQUIRED_ASSET_PATTERNS = [
   /Paseo-Setup-.*\.exe$/,
 ];
 
-const GITHUB_RELEASES_URL = "https://api.github.com/repos/getpaseo/paseo/releases?per_page=10";
-const RELEASE_CACHE_KEY = "github-release:v4";
+const GITHUB_RELEASES_URL = "https://api.github.com/repos/getpaseo/paseo/releases?per_page=20";
+const RELEASE_CACHE_KEY = "github-release:v5";
 const ANDROID_RELEASE_CACHE_KEY = "github-android-release:v1";
 
 function hasRequiredAssets(release: GitHubRelease): boolean {
@@ -108,9 +113,9 @@ export function selectStableRelease(releases: GitHubRelease[]): ReleaseInfo {
   return stable;
 }
 
-async function fetchNightlyOrNull(): Promise<NightlyRelease | null> {
+async function fetchNightlyRecordOrNull(version: string): Promise<NightlyRelease | null> {
   try {
-    return await fetchNightlyRelease();
+    return await fetchNightlyRecordForVersion(version);
   } catch (error) {
     console.warn("Nightly record unavailable", error);
     return null;
@@ -118,8 +123,19 @@ async function fetchNightlyOrNull(): Promise<NightlyRelease | null> {
 }
 
 async function fetchReleaseChannels(): Promise<ReleaseChannels> {
-  const [releases, nightly] = await Promise.all([fetchGitHubReleases(), fetchNightlyOrNull()]);
-  return { stable: selectStableRelease(releases), nightly };
+  const releases = await fetchGitHubReleases();
+  const stable = selectStableRelease(releases);
+  const baseNightly = selectNightlyRelease(releases);
+  if (!baseNightly) {
+    return { stable, nightly: null };
+  }
+  const hasRecord = releases.some(
+    (release) =>
+      release.tag_name === `v${baseNightly.newest}` &&
+      release.assets.some((asset) => asset.name === "nightly.json"),
+  );
+  const record = hasRecord ? await fetchNightlyRecordOrNull(baseNightly.newest) : null;
+  return { stable, nightly: selectNightlyRelease(releases, record) };
 }
 
 export function getLatestAndroidVersionFromReleases(releases: GitHubRelease[]): string {

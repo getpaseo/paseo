@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 
-import { NIGHTLY_RELEASE_TAG } from "./nightly-release.mjs";
+import { nightlyReleaseTag } from "./nightly-release.mjs";
 
 const repoRoot = new URL("../", import.meta.url);
 const WORKFLOW_DIRECTORIES = [".github/workflows", "packages/app/.eas/workflows"];
@@ -124,6 +124,8 @@ function evaluateJobIf(expression, context) {
     cancelled: () => false,
     startsWith: (value, prefix) => String(value ?? "").startsWith(prefix),
     contains: (value, search) => String(value ?? "").includes(search),
+    format: (template, ...args) =>
+      String(template).replace(/\{(\d+)\}/g, (_, index) => String(args[Number(index)] ?? "")),
     needs: {},
     vars: {},
     inputs: {},
@@ -138,7 +140,8 @@ function runningJobs(path, context) {
     .map(([name]) => name);
 }
 
-const NIGHTLY_VERSION = "0.21.4-nightly.20261214.1";
+const NIGHTLY_VERSION = "0.21.8-nightly.20261218.1";
+const NIGHTLY_TAG = nightlyReleaseTag(NIGHTLY_VERSION);
 const PRODUCTION_PUBLISHERS = [
   ".github/workflows/android-apk-release.yml",
   ".github/workflows/deploy-app.yml",
@@ -150,13 +153,13 @@ const PRODUCTION_PUBLISHERS = [
   "packages/app/.eas/workflows/release-mobile.yml",
 ];
 
-test("the rolling Nightly tag starts no release workflow", () => {
-  assert.doesNotMatch(NIGHTLY_RELEASE_TAG, /^v/);
-  assert.deepEqual(startedWorkflows({ name: "push", tag: NIGHTLY_RELEASE_TAG }), []);
+test("a per-Nightly v<version> tag starts zero tag-triggered workflows across GitHub Actions and EAS", () => {
+  assert.equal(NIGHTLY_TAG, `v${NIGHTLY_VERSION}`);
+  assert.deepEqual(startedWorkflows({ name: "push", tag: NIGHTLY_TAG }), []);
 });
 
-test("publishing or editing the rolling prerelease deploys nothing", () => {
-  const release = { tag_name: NIGHTLY_RELEASE_TAG, prerelease: true, draft: false };
+test("publishing or editing a Nightly prerelease deploys nothing", () => {
+  const release = { tag_name: NIGHTLY_TAG, prerelease: true, draft: false };
   for (const action of ["created", "published", "prereleased", "edited", "released"]) {
     const started = startedWorkflows({ name: "release", action });
     for (const path of started) {
@@ -193,16 +196,18 @@ test("only the Nightly workflow runs on a schedule, and it stays off until enabl
   );
 });
 
-test("Nightly runs desktop, npm, and mobile lanes by default when publishing and skips on dry_run", () => {
+test("Nightly runs desktop, GPUI, npm, and mobile lanes in parallel and isolates GPUI retries from Electron desktop", () => {
   const github = { event_name: "workflow_dispatch", ref: "refs/heads/main" };
   const jobsFor = (platforms, publish = "true") =>
     runningJobs(".github/workflows/nightly.yml", {
       github,
       needs: { plan: { outputs: { action: "build", publish, platforms } } },
-    }).filter((job) => ["desktop", "npm", "android", "ios", "publish"].includes(job));
+    }).filter((job) => job !== "plan");
 
-  assert.deepEqual(jobsFor("macos windows linux npm android ios"), [
+  assert.deepEqual(jobsFor("macos windows linux npm android ios gpui-macos gpui-linux"), [
     "desktop",
+    "gpui-macos",
+    "gpui-linux",
     "npm",
     "android",
     "ios",
@@ -210,11 +215,17 @@ test("Nightly runs desktop, npm, and mobile lanes by default when publishing and
   ]);
   assert.deepEqual(jobsFor("macos windows linux npm"), ["desktop", "npm", "publish"]);
   assert.deepEqual(jobsFor("windows"), ["desktop", "publish"]);
+  assert.deepEqual(jobsFor("gpui-macos"), ["gpui-macos", "publish"]);
+  assert.deepEqual(jobsFor("gpui-linux"), ["gpui-linux", "publish"]);
+  assert.deepEqual(jobsFor("gpui-macos gpui-linux"), ["gpui-macos", "gpui-linux", "publish"]);
   assert.deepEqual(jobsFor("npm"), ["npm", "publish"]);
   assert.deepEqual(jobsFor("android"), ["android", "publish"]);
   assert.deepEqual(jobsFor("ios"), ["ios", "publish"]);
   // dry_run sets publish=false, skipping every build and publish job.
-  assert.deepEqual(jobsFor("macos windows linux npm android ios", "false"), []);
+  assert.deepEqual(
+    jobsFor("macos windows linux npm android ios gpui-macos gpui-linux", "false"),
+    [],
+  );
 
   // Quiet day (action=skip) still runs iOS approval check + publish when a pending iOS build exists.
   const skipJobs = (hasPendingIos, publish = "true") =>
@@ -236,16 +247,12 @@ test("Nightly runs desktop, npm, and mobile lanes by default when publishing and
   assert.deepEqual(skipJobs(true, "false"), []);
 });
 
-test("the Nightly workflow publishes only to the rolling release and dispatches only builds", () => {
+test("Nightly unifies GPUI without separate workflow chaining or GPUI_NIGHTLY_UPLOAD kill-switch", () => {
+  assert.equal(workflows.has(".github/workflows/gpui-nightly.yml"), false);
   const source = readFileSync(new URL(".github/workflows/nightly.yml", repoRoot), "utf8");
   assert.doesNotMatch(source, /git (push|tag)\b/);
-  for (const [command] of source.matchAll(/gh release [a-z-]+ [^\n]*/g)) {
-    assert.match(
-      command,
-      /^gh release (create|upload|download|edit|view|delete-asset) "\$NIGHTLY_TAG"/,
-    );
-  }
-  assert.match(source, /node scripts\/nightly-publish\.mjs[\s\S]*--tag "\$NIGHTLY_TAG"/);
+  assert.doesNotMatch(source, /0\.0\.0-nightly|GPUI_NIGHTLY_UPLOAD|workflow_run/);
+  assert.match(source, /node scripts\/nightly-publish\.mjs[\s\S]*--version "\$VERSION"/);
   const dispatched = [...source.matchAll(/run-workflow-and-wait\.sh ([\w.-]+)/g)].map(
     (match) => match[1],
   );
@@ -254,9 +261,6 @@ test("the Nightly workflow publishes only to the rolling release and dispatches 
     "desktop-release.yml",
     "npm-release.yml",
   ]);
-  assert.match(source, /^  NIGHTLY_TAG: 0\.0\.0-nightly$/m);
-  assert.ok(source.includes(`NIGHTLY_TAG: ${NIGHTLY_RELEASE_TAG}`));
-  assert.doesNotMatch(source, /NIGHTLY_MOBILE_PUBLISH|include_mobile/);
   // ios job installs node_modules before invoking `eas workflow:run` (which loads app.config.js locally).
   const iosJobSource = source.slice(source.indexOf("\n  ios:\n"), source.indexOf("\n  publish:\n"));
   assert.match(iosJobSource, /scripts\/npm-retry\.mjs ci --ignore-scripts/);
@@ -271,7 +275,7 @@ test("nightly-ios.yml is workflow_dispatch-only and distributes to the Paseo Bet
   const workflow = workflows.get(path);
   assert.deepEqual(Object.keys(triggersOf(workflow)), ["workflow_dispatch"]);
   assert.deepEqual(workflow.jobs.distribute_ios.params.external_groups, ["Paseo Beta"]);
-  for (const tag of ["v0.21.4", "v0.21.4-beta.1", `v${NIGHTLY_VERSION}`, NIGHTLY_RELEASE_TAG]) {
+  for (const tag of ["v0.21.4", "v0.21.4-beta.1", NIGHTLY_TAG]) {
     assert.ok(!startedWorkflows({ name: "push", tag }).includes(path), tag);
   }
   assert.deepEqual(startedWorkflows({ name: "workflow_dispatch", workflow: "nightly-ios.yml" }), [
@@ -282,7 +286,7 @@ test("nightly-ios.yml is workflow_dispatch-only and distributes to the Paseo Bet
 test("a Nightly Android APK dispatch skips ensure-release and builds only the APK artifact", () => {
   const path = ".github/workflows/android-apk-release.yml";
   const inputs = {
-    tag: NIGHTLY_RELEASE_TAG,
+    tag: NIGHTLY_TAG,
     checkout_ref: "0123456789abcdef0123456789abcdef01234567",
     nightly_version: NIGHTLY_VERSION,
   };
@@ -318,7 +322,7 @@ test("a Nightly Android APK dispatch skips ensure-release and builds only the AP
 test("a Nightly desktop dispatch builds every platform without creating or finalizing a release", () => {
   const path = ".github/workflows/desktop-release.yml";
   const inputs = {
-    tag: NIGHTLY_RELEASE_TAG,
+    tag: NIGHTLY_TAG,
     checkout_ref: "0123456789abcdef0123456789abcdef01234567",
     publish: "false",
     platform: "all",
@@ -394,117 +398,4 @@ test("release-ios-beta.yml is retired and a Beta tag launches no EAS iOS or npm 
   );
   const github = { event_name: "push", ref: `refs/tags/${tag}`, ref_name: tag };
   assert.deepEqual(runningJobs(".github/workflows/npm-release.yml", { github }), []);
-});
-
-test("a stray Nightly version tag never submits a production mobile build", () => {
-  const started = startedWorkflows({ name: "push", tag: `v${NIGHTLY_VERSION}` });
-  assert.ok(!started.includes("packages/app/.eas/workflows/release-mobile.yml"));
-  assert.ok(!started.includes("packages/app/.eas/workflows/nightly-ios.yml"));
-  const github = {
-    event_name: "push",
-    ref: `refs/tags/v${NIGHTLY_VERSION}`,
-    ref_name: `v${NIGHTLY_VERSION}`,
-  };
-  assert.deepEqual(runningJobs(".github/workflows/npm-release.yml", { github }), []);
-});
-
-test("gpui-nightly workflow routes manual dispatch vs workflow_run cleanly and gates public upload on both builds, macOS signing, and GPUI_NIGHTLY_UPLOAD", () => {
-  const path = ".github/workflows/gpui-nightly.yml";
-  const workflow = workflows.get(path);
-  const triggers = triggersOf(workflow);
-  assert.deepEqual(Object.keys(triggers).sort(), ["workflow_dispatch", "workflow_run"]);
-  assert.deepEqual(triggers.workflow_run, {
-    workflows: ["Nightly"],
-    branches: ["main"],
-    types: ["completed"],
-  });
-
-  // Ineligible workflow_run skips both builds and all staging/publish jobs.
-  const workflowRunGithub = { event_name: "workflow_run", ref: "refs/heads/main" };
-  assert.deepEqual(
-    runningJobs(path, {
-      github: workflowRunGithub,
-      needs: { eligibility: { outputs: { eligible: "false" } } },
-    }),
-    ["eligibility"],
-  );
-
-  // Eligible workflow_run with both builds green + signed_notarized stages read-only even with upload off.
-  const eligibleNeeds = {
-    eligibility: { outputs: { eligible: "true" } },
-    "build-macos": { result: "success", outputs: { signed_notarized: "true" } },
-    "build-linux": { result: "success" },
-    "stage-nightly": { result: "success" },
-  };
-  assert.deepEqual(
-    runningJobs(path, {
-      github: workflowRunGithub,
-      needs: eligibleNeeds,
-      vars: {},
-    }),
-    ["eligibility", "build-macos", "build-linux", "stage-nightly"],
-  );
-
-  // Only when GPUI_NIGHTLY_UPLOAD == 'true' does publish-nightly run; manual publish never runs on workflow_run.
-  assert.deepEqual(
-    runningJobs(path, {
-      github: workflowRunGithub,
-      needs: eligibleNeeds,
-      vars: { GPUI_NIGHTLY_UPLOAD: "true" },
-    }),
-    ["eligibility", "build-macos", "build-linux", "stage-nightly", "publish-nightly"],
-  );
-
-  // Unnotarized macOS or failed Linux blocks both stage-nightly and publish-nightly.
-  assert.deepEqual(
-    runningJobs(path, {
-      github: workflowRunGithub,
-      needs: {
-        ...eligibleNeeds,
-        "build-macos": { result: "success", outputs: { signed_notarized: "false" } },
-      },
-      vars: { GPUI_NIGHTLY_UPLOAD: "true" },
-    }),
-    ["eligibility", "build-macos", "build-linux"],
-  );
-  assert.deepEqual(
-    runningJobs(path, {
-      github: workflowRunGithub,
-      needs: {
-        ...eligibleNeeds,
-        "build-linux": { result: "failure" },
-      },
-      vars: { GPUI_NIGHTLY_UPLOAD: "true" },
-    }),
-    ["eligibility", "build-macos", "build-linux"],
-  );
-
-  // Manual dispatch keeps platform selection and publish=false dry-run semantics without touching Nightly upload.
-  const dispatchGithub = { event_name: "workflow_dispatch", ref: "refs/heads/main" };
-  assert.deepEqual(
-    runningJobs(path, {
-      github: dispatchGithub,
-      inputs: { platform: "all", publish: "true" },
-      needs: eligibleNeeds,
-      vars: { GPUI_NIGHTLY_UPLOAD: "true" },
-    }),
-    ["eligibility", "build-macos", "build-linux", "publish"],
-  );
-  assert.deepEqual(
-    runningJobs(path, {
-      github: dispatchGithub,
-      inputs: { platform: "all", publish: "false" },
-      needs: eligibleNeeds,
-      vars: { GPUI_NIGHTLY_UPLOAD: "true" },
-    }),
-    ["eligibility", "build-macos", "build-linux"],
-  );
-  assert.deepEqual(
-    runningJobs(path, {
-      github: dispatchGithub,
-      inputs: { platform: "macos", publish: "false" },
-      needs: eligibleNeeds,
-    }),
-    ["eligibility", "build-macos"],
-  );
 });

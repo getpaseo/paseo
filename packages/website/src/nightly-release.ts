@@ -1,15 +1,25 @@
-import { isNightlyVersion, NIGHTLY_RELEASE_TAG } from "@getpaseo/protocol/release-track";
+import { isNightlyVersion } from "@getpaseo/protocol/release-track";
 
-const NIGHTLY_RELEASE_URL = `https://github.com/getpaseo/paseo/releases/download/${NIGHTLY_RELEASE_TAG}`;
-const NIGHTLY_RECORD_URL = `${NIGHTLY_RELEASE_URL}/nightly.json`;
-export const NIGHTLY_CHANGES_URL = `https://github.com/getpaseo/paseo/releases/tag/${NIGHTLY_RELEASE_TAG}`;
+const GITHUB_RELEASES_BASE = "https://github.com/getpaseo/paseo/releases";
+
 export const NIGHTLY_ISSUE_URL =
   "https://github.com/getpaseo/paseo/issues/new?template=bug-report.yml";
 
+export function nightlyChangesUrl(version: string): string {
+  return `${GITHUB_RELEASES_BASE}/tag/v${version}`;
+}
+
+export interface NightlyGitHubRelease {
+  tag_name: string;
+  assets: { name: string }[];
+  prerelease: boolean;
+  draft: boolean;
+}
+
 /**
- * The newest Nightly on each platform. A platform whose build failed keeps
- * offering its previous Nightly, so platforms can differ, and a platform with
- * no Nightly yet is null. scripts/nightly-release.mjs writes the record.
+ * The newest Nightly on each platform. Desktop platforms publish atomically per
+ * Nightly release; optional platforms (Android, iOS, npm) can lag by a build
+ * or be null before their first publication.
  */
 export interface NightlyRelease {
   /** The newest Nightly available on any platform. */
@@ -30,6 +40,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isVersion(value: unknown): value is string {
   return typeof value === "string" && isNightlyVersion(value);
+}
+
+function stripLeadingV(tag: string): string {
+  return tag.replace(/^v/, "");
 }
 
 /** Reads nightly.json, whose entries are newest first. Null when nothing has published. */
@@ -64,10 +78,57 @@ export function isNightlyRelease(value: unknown): value is NightlyRelease {
   );
 }
 
-export async function fetchNightlyRelease(): Promise<NightlyRelease | null> {
-  const response = await fetch(NIGHTLY_RECORD_URL, {
+function hasAllAssets(release: NightlyGitHubRelease, names: string[]): boolean {
+  const present = new Set(release.assets.map((asset) => asset.name));
+  return names.every((name) => present.has(name));
+}
+
+function publishedNightlies(releases: NightlyGitHubRelease[]) {
+  return releases
+    .filter((release) => release.prerelease && !release.draft && isNightlyVersion(release.tag_name))
+    .map((release) => ({ release, version: stripLeadingV(release.tag_name) }));
+}
+
+/**
+ * Resolves Nightly desktop and Android availability directly from published
+ * per-Nightly GitHub prereleases (`v<version>`), enriched with `npm` and `ios`
+ * availability from `nightly.json` when available.
+ */
+export function selectNightlyRelease(
+  releases: NightlyGitHubRelease[],
+  record: NightlyRelease | null = null,
+): NightlyRelease | null {
+  const candidates = publishedNightlies(releases);
+  if (candidates.length === 0) return null;
+
+  const findFor = (requiredAssets: (version: string) => string[]) =>
+    candidates.find(({ release, version }) => hasAllAssets(release, requiredAssets(version)))
+      ?.version ?? null;
+
+  const macos = findFor((v) => [`Paseo-${v}-arm64.dmg`, `Paseo-${v}-x64.dmg`]);
+  const windows = findFor((v) => [`Paseo-Setup-${v}-x64.exe`, `Paseo-Setup-${v}-arm64.exe`]);
+  const linux = findFor((v) => [
+    "Paseo-x86_64.AppImage",
+    `Paseo-${v}-amd64.deb`,
+    `Paseo-${v}-x86_64.rpm`,
+  ]);
+  const android = findFor((v) => [`Paseo-${v}-android.apk`]);
+  const npm = record?.npm ?? null;
+  const ios = record?.ios ?? null;
+
+  const newest = macos ?? windows ?? linux ?? android ?? npm ?? ios;
+  if (!newest) return null;
+
+  return { newest, macos, windows, linux, npm, android, ios };
+}
+
+export async function fetchNightlyRecordForVersion(
+  version: string,
+): Promise<NightlyRelease | null> {
+  const url = `${GITHUB_RELEASES_BASE}/download/v${version}/nightly.json`;
+  const response = await fetch(url, {
     headers: { "User-Agent": "paseo-website" },
-    cf: { cacheEverything: true, cacheTtl: 60, cacheKey: "github-nightly-record" },
+    cf: { cacheEverything: true, cacheTtl: 60, cacheKey: `github-nightly-record:v${version}` },
   } as RequestInit);
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`nightly record ${response.status}`);
@@ -76,15 +137,15 @@ export async function fetchNightlyRelease(): Promise<NightlyRelease | null> {
 
 export function nightlyDownloadUrls(release: NightlyRelease) {
   const file = (version: string | null, name: (version: string) => string) =>
-    version === null ? null : `${NIGHTLY_RELEASE_URL}/${name(version)}`;
+    version === null ? null : `${GITHUB_RELEASES_BASE}/download/v${version}/${name(version)}`;
   return {
     macAppleSilicon: file(release.macos, (v) => `Paseo-${v}-arm64.dmg`),
     macIntel: file(release.macos, (v) => `Paseo-${v}-x64.dmg`),
     windowsExeX64: file(release.windows, (v) => `Paseo-Setup-${v}-x64.exe`),
     windowsExeArm64: file(release.windows, (v) => `Paseo-Setup-${v}-arm64.exe`),
-    // An unversioned copy of the newest Linux Nightly. electron-updater keeps an
-    // installed AppImage's path only when its name has no version.
-    linuxAppImage: file(release.linux, () => "Paseo-nightly-x86_64.AppImage"),
+    // Unversioned filename matches Stable so electron-updater replaces the
+    // installed AppImage in place and preserves shortcuts and CLI symlinks.
+    linuxAppImage: file(release.linux, () => "Paseo-x86_64.AppImage"),
     linuxDeb: file(release.linux, (v) => `Paseo-${v}-amd64.deb`),
     linuxRpm: file(release.linux, (v) => `Paseo-${v}-x86_64.rpm`),
     androidApk: file(release.android, (v) => `Paseo-${v}-android.apk`),

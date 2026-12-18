@@ -1,36 +1,50 @@
-// Publishes built Nightly desktop, mobile (Android APK / iOS TestFlight), and
-// npm results to the rolling Nightly GitHub prerelease (`0.0.0-nightly`). Owns
-// staging, checksums, per-platform error isolation, manifest rollback on upload
-// failure, Linux unversioned AppImage ordering, release notes, and asset rotation.
+// Publishes built Nightly Electron desktop, GPUI NATIVE-EXPERIMENTAL, Android
+// APK, iOS TestFlight, and npm results to a dedicated `v<version>` GitHub
+// prerelease. Owns staging, checksums, manifest validation, atomic draft-to-
+// publish promotion for the Electron desktop trio, non-blocking GPUI/mobile
+// publication, release notes, and pruning older Nightly releases + git tags so
+// GitHub's 10-entry releases.atom feed never crowds out Stable or Beta.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
+  createReadStream,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
 
+import { getReleaseLookupTag } from "./github-release.mjs";
 import { isMainModule } from "./is-main-module.mjs";
-import { defaultRunGh, defaultSleep, parseOptions, requireOption } from "./nightly-cli-utils.mjs";
 import {
   ANDROID_PLATFORM_ARTIFACTS,
   backfillApprovedIosBuilds,
   DESKTOP_PLATFORM_ARTIFACTS,
-  listRotatedAssets,
-  NIGHTLY_RELEASE_TAG,
+  gpuiNightlyAssetNames,
+  listPrunedNightlyReleases,
+  markReleasePublished,
+  newestPublished,
+  NIGHTLY_KEPT_RELEASES,
   NIGHTLY_STATE_ASSET,
+  nightlyReleaseTag,
   parseNightlyState,
+  parseOptions,
   recordAvailability,
   recordPendingPlatform,
+  recordStagedPlatform,
   renderNightlyNotes,
+  REQUIRED_DESKTOP_PLATFORMS,
+  requireOption,
   serializeNightlyState,
 } from "./nightly-release.mjs";
 import { writeChecksums } from "./release-checksums.mjs";
+import { compareReleaseVersions } from "./release-version-utils.mjs";
 import { collectAssets, uploadWithRetry } from "./upload-release-assets.mjs";
-
-const DESKTOP_PLATFORMS = ["macos", "windows", "linux"];
 
 const PLATFORM_MANIFESTS = {
   macos: "nightly-mac.yml",
@@ -38,12 +52,64 @@ const PLATFORM_MANIFESTS = {
   linux: "nightly-linux.yml",
 };
 
-const LINUX_UNVERSIONED_APPIMAGE = "Paseo-nightly-x86_64.AppImage";
-const LINUX_UNVERSIONED_CHECKSUM = "SHA256SUMS-nightly-linux.txt";
+const RAW_GPUI_FILES = {
+  macos: {
+    asset: "Paseo-GPUI-experimental-macos-arm64.dmg",
+    sums: "SHA256SUMS-gpui-experimental-macos-arm64.txt",
+  },
+  linux: {
+    asset: "paseo-gpui-experimental-linux-x64.tar.gz",
+    sums: "SHA256SUMS-gpui-experimental-linux-x64.txt",
+  },
+};
+
+const SUM_LINE_PATTERN = /^(?<hash>[0-9a-f]{64})  (?<file>[^\s/\\][^/\\]*)$/i;
+
+function defaultRunGh(args) {
+  const command = process.platform === "win32" ? "gh.exe" : "gh";
+  const result = spawnSync(command, args, {
+    encoding: "utf8",
+    shell: process.platform === "win32",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (result.error) {
+    return { status: 1, stdout: "", stderr: result.error.message };
+  }
+  return {
+    status: result.status ?? 1,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+  };
+}
+
+function defaultSleep(delayMs) {
+  return new Promise((resolve) => setTimeout(resolve, delayMs));
+}
 
 async function defaultMergeMacManifest(arm64Path, x64Path, outputPath) {
   const { mergeMacManifest } = await import("./merge-mac-manifest.mjs");
   return mergeMacManifest(arm64Path, x64Path, outputPath);
+}
+
+async function defaultValidateManifest(manifestPath, expectedVersion) {
+  const [{ load }, { MACOS_MINIMUM_DARWIN_VERSION }] = await Promise.all([
+    import("js-yaml"),
+    import("./merge-mac-manifest.mjs"),
+  ]);
+  const manifest = load(readFileSync(manifestPath, "utf8")) ?? {};
+  if (manifest.version !== expectedVersion) {
+    throw new Error(
+      `${path.basename(manifestPath)}: version=${manifest.version}, expected ${expectedVersion}`,
+    );
+  }
+  if (
+    manifestPath.endsWith("-mac.yml") &&
+    manifest.minimumSystemVersion !== MACOS_MINIMUM_DARWIN_VERSION
+  ) {
+    throw new Error(
+      `${path.basename(manifestPath)}: minimumSystemVersion=${manifest.minimumSystemVersion}, expected ${MACOS_MINIMUM_DARWIN_VERSION}`,
+    );
+  }
 }
 
 function copyMatchingFiles(sourceDir, targetDir, predicate) {
@@ -64,7 +130,18 @@ function isPlatformAsset(platform, version, fileName) {
       fileName.startsWith(`Paseo-Setup-${version}.`)
     );
   }
+  if (platform === "linux") {
+    return (
+      fileName.startsWith(`Paseo-${version}-`) ||
+      fileName === "Paseo-x86_64.AppImage" ||
+      fileName === "Paseo-x86_64.AppImage.blockmap"
+    );
+  }
   return fileName.startsWith(`Paseo-${version}-`);
+}
+
+function isNotFoundGhError(result) {
+  return /\b404\b|not found/i.test(`${result.stdout}\n${result.stderr}`);
 }
 
 function assertGhSuccess(result, description) {
@@ -74,6 +151,96 @@ function assertGhSuccess(result, description) {
       `${description} failed (exit ${result.status})${details ? `: ${details}` : ""}`,
     );
   }
+}
+
+function formatError(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function assertRegularFile(filePath) {
+  const stats = lstatSync(filePath);
+  if (stats.isSymbolicLink() || !stats.isFile()) {
+    throw new Error(`Expected regular file (not symlink or directory): ${filePath}`);
+  }
+  return stats.size;
+}
+
+async function sha256File(filePath) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(filePath)) {
+    hash.update(chunk);
+  }
+  return hash.digest("hex");
+}
+
+function parseChecksumsFile(sumsPath) {
+  assertRegularFile(sumsPath);
+  const entries = new Map();
+  const lines = readFileSync(sumsPath, "utf8")
+    .split(/\r?\n/)
+    .map((line) => line.trimEnd())
+    .filter(Boolean);
+  for (const line of lines) {
+    const match = line.match(SUM_LINE_PATTERN);
+    if (!match?.groups) {
+      throw new Error(`Malformed checksum line in ${sumsPath}: "${line}"`);
+    }
+    const { hash, file } = match.groups;
+    if (file.includes("..") || entries.has(file)) {
+      throw new Error(`Invalid or duplicate checksum entry "${file}" in ${sumsPath}`);
+    }
+    entries.set(file, hash.toLowerCase());
+  }
+  if (entries.size === 0) {
+    throw new Error(`Checksum file is empty: ${sumsPath}`);
+  }
+  return entries;
+}
+
+async function verifyRawGpuiDeliverable({ dir, assetName, sumsName }) {
+  const assetPath = path.join(dir, assetName);
+  const sumsPath = path.join(dir, sumsName);
+  assertRegularFile(assetPath);
+  const sums = parseChecksumsFile(sumsPath);
+  const expectedHash = sums.get(assetName);
+  if (!expectedHash) {
+    throw new Error(`${sumsName} is missing checksum entry for ${assetName}`);
+  }
+  const actualHash = await sha256File(assetPath);
+  if (actualHash !== expectedHash) {
+    throw new Error(
+      `Checksum mismatch for ${assetName}: expected ${expectedHash}, got ${actualHash}`,
+    );
+  }
+  return { assetPath, hash: actualHash };
+}
+
+function listAllReleases(runGh, repo) {
+  const result = runGh(["api", `repos/${repo}/releases?per_page=100`]);
+  assertGhSuccess(result, `Listing releases for ${repo}`);
+  return JSON.parse(result.stdout);
+}
+
+function findTargetRelease({ runGh, repo, tag }) {
+  const byTag = runGh(["api", `repos/${repo}/releases/tags/${tag}`]);
+  if (byTag.status === 0) {
+    return JSON.parse(byTag.stdout);
+  }
+  if (!isNotFoundGhError(byTag)) {
+    assertGhSuccess(byTag, `Looking up release ${tag}`);
+  }
+  const releases = listAllReleases(runGh, repo);
+  const draft = releases.find((release) => release.draft === true && release.tag_name === tag);
+  if (!draft) {
+    throw new Error(`Nightly release ${tag} (draft or published) was not found in ${repo}.`);
+  }
+  return draft;
+}
+
+function listRemoteAssetNames({ runGh, repo, releaseId }) {
+  const result = runGh(["api", `repos/${repo}/releases/${releaseId}/assets?per_page=100`]);
+  assertGhSuccess(result, `Listing assets for release ${releaseId}`);
+  return new Set(JSON.parse(result.stdout).map((asset) => asset.name));
 }
 
 function downloadDesktopArtifacts({ desktopRunId, buildsDir, repo, runGh, log }) {
@@ -108,7 +275,7 @@ async function stageDesktopBuilds({
   mergeMacManifest,
 }) {
   mkdirSync(manifestsDir, { recursive: true });
-  for (const platform of DESKTOP_PLATFORMS) {
+  for (const platform of REQUIRED_DESKTOP_PLATFORMS) {
     mkdirSync(path.join(stagedDir, platform), { recursive: true });
   }
 
@@ -142,195 +309,170 @@ async function stageDesktopBuilds({
   }
 }
 
-function formatError(error) {
-  return error instanceof Error ? error.message : String(error);
-}
-
-// The download page links one unversioned Linux AppImage so electron-updater
-// replaces it in place and preserves shortcuts and CLI symlinks. Delete the
-// stale checksum before uploading the new copy and checksum, so a failure
-// never pairs one build with another's checksum.
-async function publishLinuxUnversionedDownload({
-  version,
-  tag,
-  repo,
-  stagedDir,
-  downloadDir,
-  runGh,
-  uploadFiles,
-  warn,
-}) {
-  try {
-    mkdirSync(downloadDir, { recursive: true });
-    const sourceAppImage = path.join(stagedDir, "linux", `Paseo-${version}-x86_64.AppImage`);
-    const targetAppImage = path.join(downloadDir, LINUX_UNVERSIONED_APPIMAGE);
-    const targetChecksum = path.join(downloadDir, LINUX_UNVERSIONED_CHECKSUM);
-    copyFileSync(sourceAppImage, targetAppImage);
-    await writeChecksums(downloadDir, LINUX_UNVERSIONED_CHECKSUM);
-    runGh(["release", "delete-asset", tag, LINUX_UNVERSIONED_CHECKSUM, "--yes", "--repo", repo]);
-    return (await uploadFiles([targetAppImage, targetChecksum])) === 0;
-  } catch (error) {
-    warn(
-      `::warning::Failed to prepare or upload ${LINUX_UNVERSIONED_APPIMAGE}: ${formatError(error)}`,
-    );
-    return false;
-  }
-}
-
-async function publishDesktopPlatform({
-  platform,
-  state,
-  version,
-  tag,
-  repo,
-  dirs,
-  statePath,
-  runGh,
-  uploadFiles,
-  now,
-  warn,
-}) {
-  const platformStagedDir = path.join(dirs.staged, platform);
-  const manifestPath = path.join(dirs.manifests, PLATFORM_MANIFESTS[platform]);
-
-  await writeChecksums(platformStagedDir, `SHA256SUMS-${version}-${platform}.txt`);
-  const assets = collectAssets(platformStagedDir);
-  if (assets.length === 0 || (await uploadFiles(assets)) !== 0) {
-    return null;
-  }
-
-  const recorded = recordAvailability(state, { version, platform, at: now() });
-  // A late or retried build never replaces the files of a newer one.
-  if (recorded.becomesHead) {
-    if ((await uploadFiles([manifestPath])) !== 0) {
-      // Leave `state` unchanged so nightly.json stays aligned with the live feed.
-      return null;
-    }
-    if (
-      platform === "linux" &&
-      !(await publishLinuxUnversionedDownload({
-        version,
-        tag,
-        repo,
-        stagedDir: dirs.staged,
-        downloadDir: dirs.download,
-        runGh,
-        uploadFiles,
-        warn,
-      }))
-    ) {
-      warn(
-        "::warning::The Linux download still serves the previous Nightly. Installs from it update on first launch.",
-      );
-    }
-  }
-
-  writeFileSync(statePath, serializeNightlyState(recorded.state));
-  // Upload the record with each platform so it moves with the update feed.
-  if ((await uploadFiles([statePath])) !== 0) {
-    warn(`::warning::The record did not upload after ${platform}. The next upload carries it.`);
-  }
-  return recorded.state;
-}
-
-function updateNotesAndRotateAssets({ state, tag, repo, nightlyDir, runGh }) {
-  const notesPath = path.join(nightlyDir, "notes.md");
-  writeFileSync(notesPath, renderNightlyNotes(state, { repository: repo }));
-  assertGhSuccess(
-    runGh(["release", "edit", tag, "--notes-file", notesPath, "--repo", repo]),
-    "Updating Nightly release notes",
-  );
-
-  const viewResult = runGh([
-    "release",
-    "view",
-    tag,
-    "--json",
-    "assets",
-    "--jq",
-    ".assets[].name",
-    "--repo",
-    repo,
-  ]);
-  assertGhSuccess(viewResult, "Listing Nightly release assets");
-
-  const assetNames = viewResult.stdout
-    .split("\n")
-    .map((name) => name.trim())
-    .filter(Boolean);
-  for (const name of listRotatedAssets(state, assetNames)) {
-    assertGhSuccess(
-      runGh(["release", "delete-asset", tag, name, "--yes", "--repo", repo]),
-      `Deleting rotated asset ${name}`,
-    );
-  }
-}
-
-async function publishAllDesktopPlatforms({
+async function uploadDesktopPlatforms({
   requestedPlatforms,
   state,
   version,
-  tag,
-  repo,
+  isDraft,
   dirs,
-  statePath,
-  runGh,
   uploadFiles,
+  validateManifest,
   now,
   log,
   warn,
 }) {
   let current = state;
-  for (const platform of DESKTOP_PLATFORMS) {
+  for (const platform of REQUIRED_DESKTOP_PLATFORMS) {
     const manifestPath = path.join(dirs.manifests, PLATFORM_MANIFESTS[platform]);
     if (!requestedPlatforms.has(platform)) {
-      log(`${platform} already offers Nightly ${version}. Its files stay as published.`);
+      log(`${platform} already staged or published for Nightly ${version}.`);
       continue;
     }
     if (!existsSync(manifestPath)) {
       warn(`::warning::${platform} is not available in Nightly ${version}.`);
       continue;
     }
-    let nextState = null;
     try {
-      nextState = await publishDesktopPlatform({
-        platform,
-        state: current,
-        version,
-        tag,
-        repo,
-        dirs,
-        statePath,
-        runGh,
-        uploadFiles,
-        now,
-        warn,
-      });
+      await validateManifest(manifestPath, version);
+      const platformStagedDir = path.join(dirs.staged, platform);
+      await writeChecksums(platformStagedDir, `SHA256SUMS-${version}-${platform}.txt`);
+      const assets = collectAssets(platformStagedDir);
+      if (assets.length === 0) {
+        warn(`::warning::${platform} produced no installer assets for Nightly ${version}.`);
+        continue;
+      }
+      if ((await uploadFiles([...assets, manifestPath])) !== 0) {
+        warn(`::warning::${platform} failed to upload assets for Nightly ${version}.`);
+        continue;
+      }
+      current = isDraft
+        ? recordStagedPlatform(current, { version, platform }).state
+        : recordAvailability(current, { version, platform, at: now() }).state;
     } catch (error) {
       warn(`::warning::${platform} publish threw an error: ${formatError(error)}`);
-      nextState = null;
-    }
-    if (nextState) {
-      current = nextState;
-    } else {
-      warn(
-        `::warning::${platform} failed to publish Nightly ${version} and keeps its previous Nightly.`,
-      );
     }
   }
   return current;
 }
 
-function recordNpmAvailability({
+/**
+ * Stages verified GPUI NATIVE-EXPERIMENTAL artifacts for whichever platform(s)
+ * succeeded (macOS requires `gpuiMacosSigned === true`), generates/merges
+ * `Paseo-GPUI-NATIVE-EXPERIMENTAL-SHA256SUMS-<version>.txt`, and uploads them
+ * to the release. Never throws so GPUI failure cannot block Electron Nightly.
+ */
+async function uploadGpuiPlatforms({
   requestedPlatforms,
-  npmResult,
   state,
   version,
-  statePath,
+  releaseLookup,
+  repo,
+  isDraft,
+  gpuiMacosDir,
+  gpuiMacosSigned,
+  gpuiLinuxDir,
+  dirs,
+  runGh,
+  uploadFiles,
   now,
   log,
   warn,
 }) {
+  const names = gpuiNightlyAssetNames(version);
+  const gpuiStageDir = path.join(dirs.staged, "gpui");
+  rmSync(gpuiStageDir, { recursive: true, force: true });
+  mkdirSync(gpuiStageDir, { recursive: true });
+
+  const uploadedDeliverables = [];
+  const uploadedPlatforms = [];
+  const newHashes = new Map();
+
+  const tryStage = async (platform, dir, targetName, rawSpec) => {
+    if (!requestedPlatforms.has(platform) || !dir || !existsSync(dir)) {
+      return;
+    }
+    if (platform === "gpui-macos" && !gpuiMacosSigned) {
+      warn("::warning::Skipping macOS GPUI upload because build was not signed and notarized.");
+      return;
+    }
+    try {
+      const { assetPath, hash } = await verifyRawGpuiDeliverable({
+        dir,
+        assetName: rawSpec.asset,
+        sumsName: rawSpec.sums,
+      });
+      const destPath = path.join(gpuiStageDir, targetName);
+      copyFileSync(assetPath, destPath);
+      uploadedDeliverables.push(destPath);
+      uploadedPlatforms.push(platform);
+      newHashes.set(targetName, hash);
+    } catch (error) {
+      warn(`::warning::${platform} verification failed: ${formatError(error)}`);
+    }
+  };
+
+  await tryStage("gpui-macos", gpuiMacosDir, names.macos, RAW_GPUI_FILES.macos);
+  await tryStage("gpui-linux", gpuiLinuxDir, names.linux, RAW_GPUI_FILES.linux);
+
+  if (uploadedDeliverables.length === 0) {
+    return state;
+  }
+
+  try {
+    // Preserve checksum lines for a sibling GPUI platform already on the release
+    // when retrying a single GPUI platform.
+    const existingSumsDir = path.join(dirs.staged, "gpui-existing-sums");
+    mkdirSync(existingSumsDir, { recursive: true });
+    const mergedHashes = new Map();
+    const downloadExisting = runGh([
+      "release",
+      "download",
+      releaseLookup,
+      "--pattern",
+      names.checksums,
+      "--dir",
+      existingSumsDir,
+      "--repo",
+      repo,
+    ]);
+    if (downloadExisting.status === 0) {
+      const existingSumsPath = path.join(existingSumsDir, names.checksums);
+      if (existsSync(existingSumsPath)) {
+        for (const [file, hash] of parseChecksumsFile(existingSumsPath)) {
+          mergedHashes.set(file, hash);
+        }
+      }
+    }
+    for (const [file, hash] of newHashes) {
+      mergedHashes.set(file, hash);
+    }
+
+    const checksumsPath = path.join(gpuiStageDir, names.checksums);
+    const lines = [...mergedHashes.entries()]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([file, hash]) => `${hash}  ${file}`);
+    writeFileSync(checksumsPath, `${lines.join("\n")}\n`);
+
+    if ((await uploadFiles([...uploadedDeliverables, checksumsPath])) !== 0) {
+      warn(`::warning::Failed to upload GPUI NATIVE-EXPERIMENTAL assets for Nightly ${version}.`);
+      return state;
+    }
+
+    let current = state;
+    for (const platform of uploadedPlatforms) {
+      current = isDraft
+        ? recordStagedPlatform(current, { version, platform }).state
+        : recordAvailability(current, { version, platform, at: now() }).state;
+    }
+    log(`Uploaded GPUI NATIVE-EXPERIMENTAL (${uploadedPlatforms.join(", ")}) for ${version}.`);
+    return current;
+  } catch (error) {
+    warn(`::warning::GPUI publish threw an error: ${formatError(error)}`);
+    return state;
+  }
+}
+
+function recordNpmAvailability({ requestedPlatforms, npmResult, state, version, now, log, warn }) {
   if (!requestedPlatforms.has("npm")) {
     log(`npm already offers Nightly ${version}.`);
     return state;
@@ -339,19 +481,17 @@ function recordNpmAvailability({
     warn(`::warning::npm did not publish Nightly ${version}.`);
     return state;
   }
-  const nextState = recordAvailability(state, { version, platform: "npm", at: now() }).state;
-  writeFileSync(statePath, serializeNightlyState(nextState));
-  return nextState;
+  return recordAvailability(state, { version, platform: "npm", at: now() }).state;
 }
 
-async function publishAndroidPlatform({
+async function uploadAndroidPlatform({
   requestedPlatforms,
   androidRunId,
   state,
   version,
+  isDraft,
   repo,
   dirs,
-  statePath,
   runGh,
   uploadFiles,
   now,
@@ -400,19 +540,14 @@ async function publishAndroidPlatform({
 
     const assets = collectAssets(stagedAndroidDir);
     if (assets.length === 0 || (await uploadFiles(assets)) !== 0) {
-      warn(
-        `::warning::android failed to publish Nightly ${version} and keeps its previous Nightly.`,
-      );
+      warn(`::warning::android failed to upload for Nightly ${version}.`);
       return state;
     }
 
-    const nextState = recordAvailability(state, { version, platform: "android", at: now() }).state;
-    writeFileSync(statePath, serializeNightlyState(nextState));
-    if ((await uploadFiles([statePath])) !== 0) {
-      warn("::warning::The record did not upload after android. The next upload carries it.");
-    }
-    log(`Published Android Nightly ${version}.`);
-    return nextState;
+    log(`Uploaded Android Nightly ${version}.`);
+    return isDraft
+      ? recordStagedPlatform(state, { version, platform: "android" }).state
+      : recordAvailability(state, { version, platform: "android", at: now() }).state;
   } catch (error) {
     warn(`::warning::android publish threw an error: ${formatError(error)}`);
     return state;
@@ -513,7 +648,6 @@ function applyIosWorkflowResult({
   iosResultJson,
   state,
   version,
-  statePath,
   now,
   log,
   warn,
@@ -529,91 +663,59 @@ function applyIosWorkflowResult({
     changed = changed || recorded.changed;
   }
 
-  if (changed) {
-    writeFileSync(statePath, serializeNightlyState(current));
-  }
   return { state: current, changed };
+}
+
+function pruneOlderNightlyReleases({ runGh, repo, newestPublishedVersion, keep, log }) {
+  const releases = listAllReleases(runGh, repo);
+  const { publishedToDelete, draftsToDelete } = listPrunedNightlyReleases(releases, {
+    keep,
+    newestPublishedVersion,
+  });
+
+  for (const draft of draftsToDelete) {
+    log(`Deleting stale Nightly draft ${draft.tag_name} (id ${draft.id}).`);
+    assertGhSuccess(
+      runGh(["api", `repos/${repo}/releases/${draft.id}`, "-X", "DELETE"]),
+      `Deleting stale Nightly draft ${draft.tag_name}`,
+    );
+  }
+
+  for (const old of publishedToDelete) {
+    log(`Pruning old Nightly release and tag ${old.tag_name}.`);
+    assertGhSuccess(
+      runGh(["release", "delete", old.tag_name, "--yes", "--cleanup-tag", "--repo", repo]),
+      `Pruning Nightly release ${old.tag_name}`,
+    );
+  }
 }
 
 const DEFAULT_PUBLISH_DEPS = {
   runGh: defaultRunGh,
   mergeMacManifest: defaultMergeMacManifest,
+  validateManifest: defaultValidateManifest,
   sleep: defaultSleep,
   now: () => new Date(),
   log: console.log,
   warn: console.warn,
   uploadAttempts: 5,
   uploadBackoffMs: 15_000,
+  keptReleases: NIGHTLY_KEPT_RELEASES,
 };
 
-export async function publishNightlyRelease(options, deps = {}) {
-  const {
-    repo,
-    tag = NIGHTLY_RELEASE_TAG,
-    version,
-    platforms,
-    desktopRunId = "",
-    androidRunId = "",
-    iosResultJson = "",
-    npmResult = "skipped",
-    workDir = process.cwd(),
-  } = options;
-  const { runGh, mergeMacManifest, sleep, now, log, warn, uploadAttempts, uploadBackoffMs } = {
-    ...DEFAULT_PUBLISH_DEPS,
-    ...deps,
-  };
-
-  if (tag !== NIGHTLY_RELEASE_TAG) {
-    throw new Error(
-      `Refusing to publish Nightly assets to "${tag}". Expected "${NIGHTLY_RELEASE_TAG}".`,
-    );
-  }
-
-  const requestedPlatforms = new Set(
-    Array.isArray(platforms)
-      ? platforms
-      : String(platforms ?? "")
-          .split(/\s+/)
-          .filter(Boolean),
-  );
-  const isBackfillOnly = !version && requestedPlatforms.size === 0;
-  const dirs = {
-    nightly: path.join(workDir, "nightly"),
-    builds: path.join(workDir, "builds"),
-    staged: path.join(workDir, "staged"),
-    manifests: path.join(workDir, "manifests"),
-    download: path.join(workDir, "download"),
-  };
-  const statePath = path.join(dirs.nightly, NIGHTLY_STATE_ASSET);
-
-  mkdirSync(dirs.nightly, { recursive: true });
-  assertGhSuccess(
-    runGh([
-      "release",
-      "download",
-      tag,
-      "--pattern",
-      NIGHTLY_STATE_ASSET,
-      "--dir",
-      dirs.nightly,
-      "--repo",
-      repo,
-    ]),
-    `Downloading ${NIGHTLY_STATE_ASSET}`,
-  );
-
-  const uploadFiles = (files) =>
+function createReleaseUploader({ releaseLookup, repo, runGh, sleep, warn, attempts, backoffMs }) {
+  return (files) =>
     uploadWithRetry(
-      { release: tag, files, repo },
+      { release: releaseLookup, files, repo },
       {
-        attempts: uploadAttempts,
-        backoffMs: uploadBackoffMs,
+        attempts,
+        backoffMs,
         sleep,
-        upload: ({ release, file, repo: targetRepo }) => {
+        upload: ({ release: targetRelease, file, repo: targetRepo }) => {
           const result = runGh([
             "release",
             "upload",
-            release,
+            targetRelease,
             file,
             "--clobber",
             "--repo",
@@ -626,34 +728,272 @@ export async function publishNightlyRelease(options, deps = {}) {
         },
       },
     );
+}
+
+async function runBackfillOnly({
+  state,
+  iosResultJson,
+  version,
+  tag,
+  releaseLookup,
+  repo,
+  dirs,
+  statePath,
+  uploadFiles,
+  runGh,
+  now,
+  log,
+  warn,
+}) {
+  const iosOutcome = applyIosWorkflowResult({
+    requestedPlatforms: new Set(),
+    iosResultJson,
+    state,
+    version: "",
+    now,
+    log,
+    warn,
+  });
+  if (!iosOutcome.changed) {
+    log("No pending iOS TestFlight approvals to backfill.");
+    return { state: iosOutcome.state, promoted: false };
+  }
+  await persistStateAndNotes({
+    state: iosOutcome.state,
+    version,
+    tag,
+    releaseLookup,
+    repo,
+    dirs,
+    statePath,
+    uploadFiles,
+    runGh,
+  });
+  return { state: iosOutcome.state, promoted: false };
+}
+
+async function persistStateAndNotes({
+  state,
+  version,
+  tag,
+  releaseLookup,
+  repo,
+  dirs,
+  statePath,
+  uploadFiles,
+  runGh,
+}) {
+  writeFileSync(statePath, serializeNightlyState(state));
+  if ((await uploadFiles([statePath])) !== 0) {
+    throw new Error(`Failed to upload ${NIGHTLY_STATE_ASSET} to ${tag}.`);
+  }
+  const notesPath = path.join(dirs.nightly, "notes.md");
+  writeFileSync(notesPath, renderNightlyNotes(state, { repository: repo, version }));
+  assertGhSuccess(
+    runGh(["release", "edit", releaseLookup, "--notes-file", notesPath, "--repo", repo]),
+    `Updating release notes for ${tag}`,
+  );
+}
+
+function collectPublishedAssetPlatforms(remoteAssets, version) {
+  const gpuiNames = gpuiNightlyAssetNames(version);
+  const platforms = [...REQUIRED_DESKTOP_PLATFORMS];
+  if (remoteAssets.has(`Paseo-${version}-android.apk`)) {
+    platforms.push("android");
+  }
+  if (remoteAssets.has(gpuiNames.macos)) {
+    platforms.push("gpui-macos");
+  }
+  if (remoteAssets.has(gpuiNames.linux)) {
+    platforms.push("gpui-linux");
+  }
+  return platforms;
+}
+
+async function promoteDraftRelease({
+  state,
+  version,
+  tag,
+  commit,
+  release,
+  repo,
+  dirs,
+  statePath,
+  uploadFiles,
+  runGh,
+  now,
+  log,
+  warn,
+  keptReleases,
+}) {
+  const remoteAssets = listRemoteAssetNames({ runGh, repo, releaseId: release.id });
+  const missingDesktop = REQUIRED_DESKTOP_PLATFORMS.filter(
+    (platform) => !remoteAssets.has(PLATFORM_MANIFESTS[platform]),
+  );
+
+  if (missingDesktop.length > 0) {
+    writeFileSync(statePath, serializeNightlyState(state));
+    if ((await uploadFiles([statePath])) !== 0) {
+      warn(`::warning::Failed to persist draft ${NIGHTLY_STATE_ASSET} on ${tag}.`);
+    }
+    throw new Error(
+      `Electron desktop builds incomplete for ${tag} (missing: ${missingDesktop.join(", ")}); release stays a draft.`,
+    );
+  }
+
+  const existingHead = newestPublished(state);
+  if (existingHead && compareReleaseVersions(version, existingHead.version) < 0) {
+    throw new Error(
+      `Refusing to promote older draft ${tag} because newer Nightly v${existingHead.version} is already published.`,
+    );
+  }
+
+  const nextState = markReleasePublished(state, {
+    version,
+    at: now(),
+    platforms: collectPublishedAssetPlatforms(remoteAssets, version),
+  }).state;
+
+  writeFileSync(statePath, serializeNightlyState(nextState));
+  if ((await uploadFiles([statePath])) !== 0) {
+    throw new Error(`Failed to upload final ${NIGHTLY_STATE_ASSET} to ${tag}.`);
+  }
+
+  const notesPath = path.join(dirs.nightly, "notes.md");
+  writeFileSync(notesPath, renderNightlyNotes(nextState, { repository: repo, version }));
+  const targetCommit = commit || nextState.nightlies.find((n) => n.version === version)?.commit;
+  if (!targetCommit) {
+    throw new Error(`Missing commit SHA for promoting ${tag}.`);
+  }
+
+  const promoteResult = runGh([
+    "api",
+    `repos/${repo}/releases/${release.id}`,
+    "-X",
+    "PATCH",
+    "-f",
+    `tag_name=${tag}`,
+    "-f",
+    `target_commitish=${targetCommit}`,
+    "-f",
+    `name=Paseo Nightly ${tag}`,
+    "-F",
+    `body=@${notesPath}`,
+    "-F",
+    "draft=false",
+    "-F",
+    "prerelease=true",
+    "-f",
+    "make_latest=false",
+  ]);
+  assertGhSuccess(promoteResult, `Promoting Nightly prerelease ${tag}`);
+  if (JSON.parse(promoteResult.stdout || "{}").draft !== false) {
+    throw new Error(`Promoted release ${tag} is still a draft.`);
+  }
+
+  pruneOlderNightlyReleases({
+    runGh,
+    repo,
+    newestPublishedVersion: version,
+    keep: keptReleases,
+    log,
+  });
+
+  return { state: nextState, promoted: true };
+}
+
+function parseRequestedPlatforms(platforms) {
+  const list = Array.isArray(platforms)
+    ? platforms
+    : String(platforms ?? "")
+        .split(/\s+/)
+        .filter(Boolean);
+  return new Set(list);
+}
+
+export async function publishNightlyRelease(options, deps = {}) {
+  const {
+    repo,
+    version = "",
+    targetVersion = "",
+    commit = "",
+    platforms = "",
+    desktopRunId = "",
+    androidRunId = "",
+    gpuiMacosDir = "",
+    gpuiMacosSigned = false,
+    gpuiLinuxDir = "",
+    iosResultJson = "",
+    npmResult = "skipped",
+    workDir = process.cwd(),
+  } = options;
+  const resolved = { ...DEFAULT_PUBLISH_DEPS, ...deps };
+  const { runGh, mergeMacManifest, validateManifest, now, log, warn, keptReleases } = resolved;
+
+  const requestedPlatforms = parseRequestedPlatforms(platforms);
+  const isBackfillOnly = !version && requestedPlatforms.size === 0;
+  const effectiveVersion = isBackfillOnly ? targetVersion : version;
+  if (!effectiveVersion) {
+    throw new Error("Missing --version (or --target-version for iOS backfill).");
+  }
+  const tag = nightlyReleaseTag(effectiveVersion);
+
+  const dirs = {
+    nightly: path.join(workDir, "nightly"),
+    builds: path.join(workDir, "builds"),
+    staged: path.join(workDir, "staged"),
+    manifests: path.join(workDir, "manifests"),
+  };
+  const statePath = path.join(dirs.nightly, NIGHTLY_STATE_ASSET);
+  mkdirSync(dirs.nightly, { recursive: true });
+
+  const release = findTargetRelease({ runGh, repo, tag });
+  const releaseLookup = getReleaseLookupTag(release);
+  const isDraft = release.draft === true;
+
+  assertGhSuccess(
+    runGh([
+      "release",
+      "download",
+      releaseLookup,
+      "--pattern",
+      NIGHTLY_STATE_ASSET,
+      "--dir",
+      dirs.nightly,
+      "--repo",
+      repo,
+    ]),
+    `Downloading ${NIGHTLY_STATE_ASSET} from ${tag}`,
+  );
+
+  const uploadFiles = createReleaseUploader({
+    releaseLookup,
+    repo,
+    runGh,
+    sleep: resolved.sleep,
+    warn,
+    attempts: resolved.uploadAttempts,
+    backoffMs: resolved.uploadBackoffMs,
+  });
 
   let state = parseNightlyState(readFileSync(statePath, "utf8"));
+
   if (isBackfillOnly) {
-    const iosOutcome = applyIosWorkflowResult({
-      requestedPlatforms,
-      iosResultJson,
+    return runBackfillOnly({
       state,
-      version: "",
+      iosResultJson,
+      version: effectiveVersion,
+      tag,
+      releaseLookup,
+      repo,
+      dirs,
       statePath,
+      uploadFiles,
+      runGh,
       now,
       log,
       warn,
     });
-    if (!iosOutcome.changed) {
-      log("No pending iOS TestFlight approvals to backfill.");
-      return { state: iosOutcome.state };
-    }
-    if ((await uploadFiles([statePath])) !== 0) {
-      throw new Error(`Failed to upload ${NIGHTLY_STATE_ASSET} to ${tag}.`);
-    }
-    updateNotesAndRotateAssets({
-      state: iosOutcome.state,
-      tag,
-      repo,
-      nightlyDir: dirs.nightly,
-      runGh,
-    });
-    return { state: iosOutcome.state };
   }
 
   downloadDesktopArtifacts({ desktopRunId, buildsDir: dirs.builds, repo, runGh, log });
@@ -665,38 +1005,44 @@ export async function publishNightlyRelease(options, deps = {}) {
     mergeMacManifest,
   });
 
-  state = await publishAllDesktopPlatforms({
+  state = await uploadDesktopPlatforms({
     requestedPlatforms,
     state,
     version,
-    tag,
-    repo,
+    isDraft,
     dirs,
-    statePath,
+    uploadFiles,
+    validateManifest,
+    now,
+    log,
+    warn,
+  });
+  state = await uploadGpuiPlatforms({
+    requestedPlatforms,
+    state,
+    version,
+    releaseLookup,
+    repo,
+    isDraft,
+    gpuiMacosDir,
+    gpuiMacosSigned: Boolean(gpuiMacosSigned),
+    gpuiLinuxDir,
+    dirs,
     runGh,
     uploadFiles,
     now,
     log,
     warn,
   });
-  state = recordNpmAvailability({
-    requestedPlatforms,
-    npmResult,
-    state,
-    version,
-    statePath,
-    now,
-    log,
-    warn,
-  });
-  state = await publishAndroidPlatform({
+  state = recordNpmAvailability({ requestedPlatforms, npmResult, state, version, now, log, warn });
+  state = await uploadAndroidPlatform({
     requestedPlatforms,
     androidRunId,
     state,
     version,
+    isDraft,
     repo,
     dirs,
-    statePath,
     runGh,
     uploadFiles,
     now,
@@ -708,35 +1054,63 @@ export async function publishNightlyRelease(options, deps = {}) {
     iosResultJson,
     state,
     version,
-    statePath,
     now,
     log,
     warn,
   }).state;
 
-  if ((await uploadFiles([statePath])) !== 0) {
-    throw new Error(`Failed to upload ${NIGHTLY_STATE_ASSET} to ${tag}.`);
+  if (!isDraft) {
+    await persistStateAndNotes({
+      state,
+      version,
+      tag,
+      releaseLookup,
+      repo,
+      dirs,
+      statePath,
+      uploadFiles,
+      runGh,
+    });
+    return { state, promoted: false };
   }
 
-  updateNotesAndRotateAssets({ state, tag, repo, nightlyDir: dirs.nightly, runGh });
-  return { state };
+  return promoteDraftRelease({
+    state,
+    version,
+    tag,
+    commit,
+    release,
+    repo,
+    dirs,
+    statePath,
+    uploadFiles,
+    runGh,
+    now,
+    log,
+    warn,
+    keptReleases,
+  });
 }
 
 if (isMainModule(import.meta.url)) {
   const options = parseOptions(process.argv.slice(2));
   const version = options.version ?? "";
-  const platforms = options.platforms ?? "";
+  const targetVersion = options["target-version"] ?? "";
   const iosResultJson = options["ios-result-json"] ?? "";
-  if (!version && !iosResultJson) {
+  if (!version && !targetVersion) {
     throw new Error("Missing --version.");
   }
   await publishNightlyRelease({
     repo: requireOption(options, "repo"),
-    tag: options.tag || NIGHTLY_RELEASE_TAG,
     version,
-    platforms,
+    targetVersion,
+    commit: options.commit ?? "",
+    platforms: options.platforms ?? "",
     desktopRunId: options["desktop-run"] ?? "",
     androidRunId: options["android-run"] ?? "",
+    gpuiMacosDir: options["gpui-macos-dir"] ?? "",
+    gpuiMacosSigned: options["gpui-macos-signed"] === "true",
+    gpuiLinuxDir: options["gpui-linux-dir"] ?? "",
     iosResultJson,
     npmResult: options["npm-result"] || "skipped",
   });
