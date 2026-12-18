@@ -98,8 +98,10 @@ function tokenizeSide({
     indices.push(code.length);
     code.push(diffLineCode(line));
   }
-  const tokensByLine = code.length > 0 ? tokenizeToLines(code.join("\n"), filePath) : null;
-  return tokensByLine ? { tokensByLine, indices } : null;
+  if (code.length === 0) return null;
+  const tokensByLine = tokenizeToLines(code.join("\n"), filePath);
+  if (!tokensByLine) return null;
+  return { tokensByLine, indices };
 }
 
 // Attach syntax-highlight tokens to each diff line. Each qualifying side is reconstructed using
@@ -120,8 +122,14 @@ function applyDiffHighlight({
     return diffLines;
   }
 
-  const oldSide = budget.old ? tokenizeSide({ diffLines, filePath, side: "old" }) : null;
-  const newSide = budget.new ? tokenizeSide({ diffLines, filePath, side: "new" }) : null;
+  let oldSide: TokenizedDiffSide | null = null;
+  if (budget.old) {
+    oldSide = tokenizeSide({ diffLines, filePath, side: "old" });
+  }
+  let newSide: TokenizedDiffSide | null = null;
+  if (budget.new) {
+    newSide = tokenizeSide({ diffLines, filePath, side: "new" });
+  }
   if (!oldSide && !newSide) {
     return diffLines;
   }
@@ -146,11 +154,11 @@ export function useHighlightedDiffLines(
     [diffLines, filePath],
   );
   const highlightEngine = useHighlightEngine({ enabled: budget !== null });
-  return useMemo(
-    () =>
-      highlightEngine && budget && filePath
-        ? applyDiffHighlight({ diffLines, filePath, budget, engine: highlightEngine })
-        : diffLines,
-    [budget, diffLines, filePath, highlightEngine],
-  );
+  return useMemo(() => {
+    const canHighlight = Boolean(highlightEngine && budget && filePath);
+    if (!canHighlight || !highlightEngine || !budget || !filePath) {
+      return diffLines;
+    }
+    return applyDiffHighlight({ diffLines, filePath, budget, engine: highlightEngine });
+  }, [budget, diffLines, filePath, highlightEngine]);
 }

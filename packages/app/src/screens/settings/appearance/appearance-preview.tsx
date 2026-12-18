@@ -103,10 +103,13 @@ function makeRow(
   return { key, type, marker, tokens, fallbackText: text.length > 0 ? text : ZERO_WIDTH };
 }
 
-function tokenizePreviewLines(
-  lines: readonly string[],
-  highlightLoaded: boolean,
-): ReturnType<typeof tokenizeToLines> {
+function tokenizePreviewLines({
+  lines,
+  highlightLoaded,
+}: {
+  lines: readonly string[];
+  highlightLoaded: boolean;
+}): ReturnType<typeof tokenizeToLines> {
   if (!highlightLoaded) return null;
   return tokenizeToLines(lines.join("\n"), PREVIEW_EXTENSION);
 }
@@ -116,8 +119,8 @@ function tokenizePreviewLines(
 // followed by a "+" added row (from AFTER). Tokens are precomputed with stable
 // keys so the renderer never keys off an array index.
 function buildUnifiedRows({ highlightLoaded }: { highlightLoaded: boolean }): UnifiedRow[] {
-  const beforeLines = tokenizePreviewLines(PREVIEW_BEFORE, highlightLoaded);
-  const afterLines = tokenizePreviewLines(PREVIEW_AFTER, highlightLoaded);
+  const beforeLines = tokenizePreviewLines({ lines: PREVIEW_BEFORE, highlightLoaded });
+  const afterLines = tokenizePreviewLines({ lines: PREVIEW_AFTER, highlightLoaded });
   const rows: UnifiedRow[] = [];
   for (let index = 0; index < PREVIEW_BEFORE.length; index += 1) {
     if (CHANGED_LINE_INDICES.has(index)) {
