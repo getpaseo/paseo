@@ -160,7 +160,13 @@ describe("Codex prompt hook rejection", () => {
         status: "blocked",
         entries: [],
       });
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      const warning = waitForNextEvent(
+        session,
+        "timeline",
+        ({ item }) => item.type === "notification" && item.message === "After child hook",
+      );
+      appServer.warns({ threadId: "thread-1", message: "After child hook" });
+      await warning;
       expect(await session.canStopRuntime!()).toBe(true);
     } finally {
       await session.close();
