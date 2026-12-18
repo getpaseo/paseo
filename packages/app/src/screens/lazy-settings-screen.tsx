@@ -1,3 +1,4 @@
+import type { ComponentType } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -10,27 +11,35 @@ import { createLazyPanel } from "@/panels/lazy-panel";
 import { PanelLoading } from "@/panels/panel-loading";
 import type { SettingsScreenProps } from "@/screens/settings-screen";
 
-// SettingsScreen pulls in all settings sections and project/host pages, so load it on first
-// visit to any settings route instead of shipping it in the initial entry bundle.
-const LazySettingsBody = createLazyPanel<SettingsScreenProps>(
-  async () => (await import("@/screens/settings-screen")).default,
-  <PanelLoading testID="settings-screen-loading" />,
-);
+export interface LazySettingsScreenDeps {
+  loadScreen?: () => Promise<ComponentType<SettingsScreenProps>>;
+  onBackToWorkspace?: () => void;
+}
+
+async function defaultLoadSettingsScreen(): Promise<ComponentType<SettingsScreenProps>> {
+  // SettingsScreen pulls in all settings sections and project/host pages, so load it on first
+  // visit to any settings route instead of shipping it in the initial entry bundle.
+  return (await import("@/screens/settings-screen")).default;
+}
+
+function defaultBackToWorkspace(): void {
+  // Exit Settings rather than navigating to a Settings parent or drawer that reveals the same failure.
+  returnFromSettings({ kind: "root" });
+}
 
 function logSettingsRenderError(error: unknown, componentStack: string | null | undefined): void {
   console.error("[Settings] Render failed", error, componentStack);
 }
 
-function renderSettingsError(error: string, retry: () => void) {
-  return <SettingsRenderError error={error} onRetry={retry} />;
-}
-
-function handleSettingsRenderErrorBack(): void {
-  // Exit Settings rather than navigating to a Settings parent or drawer that reveals the same failure.
-  returnFromSettings({ kind: "root" });
-}
-
-function SettingsRenderError({ error, onRetry }: { error: string; onRetry: () => void }) {
+function SettingsRenderError({
+  error,
+  onRetry,
+  onBack,
+}: {
+  error: string;
+  onRetry: () => void;
+  onBack: () => void;
+}) {
   const { t } = useTranslation();
   return (
     <RenderErrorFallback
@@ -41,34 +50,49 @@ function SettingsRenderError({ error, onRetry }: { error: string; onRetry: () =>
       testID="settings-render-error"
       retryTestID="settings-render-error-retry"
     >
-      <Button
-        variant="ghost"
-        size="sm"
-        onPress={handleSettingsRenderErrorBack}
-        testID="settings-render-error-back"
-      >
+      <Button variant="ghost" size="sm" onPress={onBack} testID="settings-render-error-back">
         {t("settings.backToWorkspace")}
       </Button>
     </RenderErrorFallback>
   );
 }
 
-// Mount navigation presentation & back-guard hooks eagerly around the Suspense + error boundary so
-// compact root transitions, Android Back, and retry recovery stay intact while the Settings chunk loads.
-export function LazySettingsScreen(props: SettingsScreenProps) {
-  const onContentLayout = useSettingsContentPresented(props.view.kind === "root");
-  return (
-    <View style={styles.container} onLayout={onContentLayout}>
-      <RenderErrorBoundary
-        resetKeys={[JSON.stringify(props.view)]}
-        onError={logSettingsRenderError}
-        renderError={renderSettingsError}
-      >
-        <LazySettingsBody {...props} />
-      </RenderErrorBoundary>
-    </View>
-  );
+function createSettingsErrorRenderer(onBack: () => void) {
+  return function renderSettingsError(error: string, retry: () => void) {
+    return <SettingsRenderError error={error} onRetry={retry} onBack={onBack} />;
+  };
 }
+
+/**
+ * Mounts Settings navigation presentation & back-guard hooks eagerly around the lazy screen chunk
+ * + error boundary so compact root transitions, Android Back, and retry recovery stay intact.
+ */
+export function createLazySettingsScreen(deps?: LazySettingsScreenDeps) {
+  const loadScreen = deps?.loadScreen ?? defaultLoadSettingsScreen;
+  const onBackToWorkspace = deps?.onBackToWorkspace ?? defaultBackToWorkspace;
+  const LazySettingsBody = createLazyPanel<SettingsScreenProps>(
+    loadScreen,
+    <PanelLoading testID="settings-screen-loading" />,
+  );
+  const renderSettingsError = createSettingsErrorRenderer(onBackToWorkspace);
+
+  return function LazySettingsScreen(props: SettingsScreenProps) {
+    const onContentLayout = useSettingsContentPresented(props.view.kind === "root");
+    return (
+      <View style={styles.container} onLayout={onContentLayout}>
+        <RenderErrorBoundary
+          resetKeys={[JSON.stringify(props.view)]}
+          onError={logSettingsRenderError}
+          renderError={renderSettingsError}
+        >
+          <LazySettingsBody {...props} />
+        </RenderErrorBoundary>
+      </View>
+    );
+  };
+}
+
+export const LazySettingsScreen = createLazySettingsScreen();
 
 const styles = StyleSheet.create((theme) => ({
   container: {
