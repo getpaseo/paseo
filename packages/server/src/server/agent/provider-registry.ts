@@ -66,6 +66,8 @@ export type { AgentProviderDefinition };
 export { AGENT_PROVIDER_DEFINITIONS, getAgentProviderDefinition };
 
 export interface ProviderDefinition extends AgentProviderDefinition {
+  /** Allows ownership checks even when the profile has no active client. */
+  nativeSessionStoreKey?: AgentClient["nativeSessionStoreKey"];
   /** Effective inputs after overrides and inheritance; plugin registrations are owned separately. */
   configuration: Omit<ResolvedProvider, "createBaseClient" | "contract"> | null;
   iconSvg?: string;
@@ -511,6 +513,7 @@ function wrapClientProvider(
 ): AgentClient {
   const listImportableSessions = inner.listImportableSessions?.bind(inner);
   const importSession = inner.importSession?.bind(inner);
+  const listCommands = inner.listCommands?.bind(inner);
   const listControls = inner.listControls?.bind(inner);
   const archiveNativeSession = inner.archiveNativeSession?.bind(inner);
   const unarchiveNativeSession = inner.unarchiveNativeSession?.bind(inner);
@@ -528,6 +531,7 @@ function wrapClientProvider(
     get capabilities() {
       return inner.capabilities;
     },
+    nativeSessionStoreKey: inner.nativeSessionStoreKey?.bind(inner),
     catalogRefresh: inner.catalogRefresh,
     supportsLaunchWrap,
     createSession: async (config, launchContext, options) =>
@@ -586,6 +590,17 @@ function wrapClientProvider(
           })
       : undefined,
     effectiveOptions: (own) => withDefaults(own) ?? {},
+    resolveCapabilities: inner.resolveCapabilities
+      ? (own) => inner.resolveCapabilities!(withDefaults(own))
+      : undefined,
+    listCommands: listCommands
+      ? async (config) =>
+          await listCommands({
+            ...config,
+            provider: inner.provider,
+            providerOptions: withDefaults(config.providerOptions),
+          })
+      : undefined,
     listControls: listControls
       ? async (config) =>
           await listControls({
@@ -741,6 +756,7 @@ function createRegistryEntry(
   const { createBaseClient: _createBaseClient, contract: _contract, ...configuration } = resolved;
   return {
     ...resolved.definition,
+    nativeSessionStoreKey: modelClient.nativeSessionStoreKey,
     catalogRefresh:
       resolved.definition.catalogRefresh ?? modelClient.catalogRefresh ?? "background",
     configuration,

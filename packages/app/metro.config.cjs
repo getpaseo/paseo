@@ -7,6 +7,7 @@ const appNodeModulesRoot = path.resolve(projectRoot, "node_modules");
 const appSrcRoot = path.resolve(projectRoot, "src");
 const isWatchdogBuild = process.env.PASEO_WATCHDOG_BUILD === "1";
 const isFdroidBuild = process.env.PASEO_FDROID_BUILD === "1";
+const isWebProfilingBuild = process.env.PASEO_WEB_PROFILING === "1";
 const fdroidModuleOverrides = {
   "expo-camera": path.resolve(appSrcRoot, "fdroid/expo-camera.tsx"),
   "expo-notifications": path.resolve(appSrcRoot, "fdroid/expo-notifications.ts"),
@@ -22,6 +23,21 @@ if (!config.resolver.assetExts.includes("woff2")) {
 }
 // The suffix invalidates transform caches written before inline requires.
 config.cacheVersion = `${isWatchdogBuild ? "watchdog" : "standard"}-inline-requires`;
+
+if (isWebProfilingBuild) {
+  config.transformer.minifierConfig = {
+    ...config.transformer.minifierConfig,
+    keep_classnames: true,
+    keep_fnames: true,
+    mangle: {
+      ...(typeof config.transformer.minifierConfig?.mangle === "object"
+        ? config.transformer.minifierConfig.mangle
+        : {}),
+      keep_classnames: true,
+      keep_fnames: true,
+    },
+  };
+}
 
 // Inline requires: a named, default or namespace import becomes a `require` at each use, so a
 // module evaluates when the code that uses it first runs, not when the bundle loads. Cold start
@@ -103,6 +119,9 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
     /implementations\/(ReactFabric|ReactNativeRenderer)-prod$/.test(moduleName)
   ) {
     return defaultResolveRequest(context, moduleName.replace(/-prod$/, "-profiling"), platform);
+  }
+  if (isWebProfilingBuild && platform === "web" && moduleName === "react-dom/client") {
+    return defaultResolveRequest(context, "react-dom/profiling", platform);
   }
   if (isFdroidBuild && platform === "android" && fdroidModuleOverrides[moduleName]) {
     return resolveWithCustomWebOverlay(context, fdroidModuleOverrides[moduleName], platform);

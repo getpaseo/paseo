@@ -1,15 +1,16 @@
 import { useCallback, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { SearchField } from "@/components/ui/search-field";
+import type { WorkspaceRef } from "@/workspace/ref";
 import { useFileFilterStore } from "./store";
 
-export function FileFilterField({ stateKey }: { stateKey: string }): ReactElement {
+export function FileFilterField({ workspace }: { workspace: WorkspaceRef }): ReactElement {
   const { t } = useTranslation();
-  const query = useFileFilterStore((state) => state.queryByStateKey[stateKey] ?? "");
+  const query = useFileFilterStore((state) => state.queryByWorkspaceKey[workspace.key] ?? "");
   const setQuery = useFileFilterStore((state) => state.setQuery);
   const handleChange = useCallback(
-    (next: string) => setQuery(stateKey, next),
-    [setQuery, stateKey],
+    (next: string) => setQuery(workspace, next),
+    [setQuery, workspace],
   );
 
   return (
