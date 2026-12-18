@@ -9,7 +9,7 @@ function renameLegacyFeatureValues(value: unknown): unknown {
   return "providerOptions" in rest ? rest : { ...rest, providerOptions: featureValues };
 }
 
-const WorkspaceDraftTabSetupStorageSchema = z.preprocess(
+export const WorkspaceDraftTabSetupStorageSchema = z.preprocess(
   renameLegacyFeatureValues,
   z.strictObject({
     provider: z.string(),

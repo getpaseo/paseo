@@ -49,6 +49,11 @@ test.describe("Starting a workspace with no project", () => {
         await expectNewWorkspaceWithNoProject(page);
         const created = await sendNewWorkspacePrompt(page, "Sketch a parser");
         await expectInNoProjectGroup(page, created);
+        // The creation draft can show an optimistic prompt before the agent tab takes over.
+        await expect(
+          page.locator('[data-testid^="workspace-tab-agent_"][aria-selected="true"]:visible'),
+        ).toBeVisible({ timeout: 30_000 });
+
         return created;
       });
 

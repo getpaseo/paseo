@@ -302,10 +302,13 @@ export const en = {
       untitledImage: "Image",
     },
     errors: {
+      draftLoadFailed: "Could not load the saved draft.",
       removePluginCommandAttachments: "Remove attachments to run /{{command}}.",
       failedToSend: "Failed to send message",
       sendConnectionLost: "Connection lost. Paseo could not confirm that your message was sent.",
       failedToCreateAgent: "Failed to create agent",
+      creationOutcomeUnknown:
+        "The previous start may still be running. Check your workspaces and agents before starting another.",
       noHostSelected: "No host selected",
       initialPromptRequired: "Initial prompt is required",
       alreadyLoading: "Already loading",

@@ -12700,6 +12700,40 @@ test("newer workspace update supersedes an older pending update during multi-wor
   }
 });
 
+test("journals a denied Chat start before allowing an authorized empty workspace", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) });
+  session.setPermissions(["workspace.manage"]);
+  await session.handleMessage({
+    type: "workspace.create.request",
+    requestId: "denied-chat",
+    idempotencyKey: "denied-chat",
+    source: { kind: "directory", path: REPO_CWD },
+    agent: { config: { provider: "codex", cwd: REPO_CWD }, initialPrompt: "Start Chat" },
+  });
+  const denied = findByType(emitted, "workspace.create.response");
+  expect(denied?.payload).toMatchObject({
+    workspace: null,
+    errorCode: "permission_denied",
+    creation: {
+      kind: "workspace",
+      phase: "failed",
+      failedStage: "workspace",
+      outcomeUnknown: false,
+    },
+  });
+  emitted.length = 0;
+  await session.handleMessage({
+    type: "workspace.create.request",
+    requestId: "allowed-empty",
+    idempotencyKey: "allowed-empty",
+    source: { kind: "directory", path: REPO_CWD },
+  });
+  const allowed = findByType(emitted, "workspace.create.response");
+  expect(allowed?.payload.error).toBeNull();
+  expect(allowed?.payload.workspace?.workspaceDirectory).toBe(REPO_CWD);
+});
+
 test("fetch_workspaces_request pre-filters without building unrelated descriptors and still matches live git branch names", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "paseo-prefilter-"));
   const targetDir = path.join(root, "target");
@@ -13466,6 +13500,58 @@ function setupProjectlessSessionHarness() {
     legacySource,
   };
 }
+
+test.each(["workspace.write", "hub.execute"] as const)(
+  "workspace agent receipt replay requires current agent permission (%s)",
+  async (permission) => {
+    const { session, emittedBySource, capableSource, createdAgents, tempHome } =
+      setupProjectlessSessionHarness();
+    const request = {
+      type: "workspace.create.request",
+      idempotencyKey: "synthetic-workspace-receipt",
+      source: { kind: "managed_directory" },
+      agent: { config: { cwd: "", provider: "codex" }, initialPrompt: "Synthetic task" },
+      subscribe: true,
+    } as const;
+
+    try {
+      session.setPermissions(["workspace.manage", permission]);
+      await session.handleMessage({ ...request, requestId: "synthetic-create" }, capableSource);
+      const created = findByType(
+        emittedBySource.get(capableSource) ?? [],
+        "workspace.create.response",
+      );
+      expect(created?.payload).toMatchObject({ error: null, agent: { id: expect.any(String) } });
+
+      emittedBySource.set(capableSource, []);
+      session.setPermissions(["workspace.manage"]);
+      await session.handleMessage({ ...request, requestId: "synthetic-denied" }, capableSource);
+      const denied = emittedBySource.get(capableSource) ?? [];
+      expect(findByType(denied, "workspace.create.response")?.payload).toMatchObject({
+        errorCode: "permission_denied",
+        workspace: null,
+      });
+      expect(findByType(denied, "workspace.create.response")?.payload.agent).toBeUndefined();
+      expect(findByType(denied, "workspace.create.update")).toBeUndefined();
+
+      emittedBySource.set(capableSource, []);
+      session.setPermissions(["workspace.manage", permission]);
+      await session.handleMessage({ ...request, requestId: "synthetic-allowed" }, capableSource);
+      expect(
+        findByType(emittedBySource.get(capableSource) ?? [], "workspace.create.response")?.payload,
+      ).toMatchObject({
+        error: null,
+        agent: { id: created?.payload.agent?.id },
+        workspace: { id: created?.payload.workspace?.id },
+        creation: { phase: "completed" },
+      });
+      expect(createdAgents).toHaveLength(1);
+    } finally {
+      await session.cleanup();
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  },
+);
 
 test("managed_directory creation allocates $PASEO_HOME/workspaces/<id>, launches initial agent with empty cwd, and filters legacy clients", async () => {
   const {

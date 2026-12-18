@@ -285,14 +285,18 @@ export function createWorkspaceRecoveryService(deps: {
       });
       if (!createRealpathAwarePathMatcher(workspace.cwd)(recreatedWorkspacePath)) {
         throw new WorktreeRequestError({
-          code: "unknown",
-          message: `Recreated worktree diverged from ${workspace.cwd}: ${recreatedWorkspacePath}`,
+          error: {
+            code: "unknown",
+            message: `Recreated worktree diverged from ${workspace.cwd}: ${recreatedWorkspacePath}`,
+          },
         });
       }
       if (!(await deps.isDirectory(recreatedWorkspacePath))) {
         throw new WorktreeRequestError({
-          code: "unknown",
-          message: `Selected project directory is missing from the recreated worktree: ${recreatedWorkspacePath}`,
+          error: {
+            code: "unknown",
+            message: `Selected project directory is missing from the recreated worktree: ${recreatedWorkspacePath}`,
+          },
         });
       }
     } catch (error) {
@@ -360,8 +364,10 @@ export function createWorkspaceRecoveryService(deps: {
         verifyValidatedPath: (validatedPath, pluginId) => {
           if (!createRealpathAwarePathMatcher(previousWorktreePath)(validatedPath)) {
             throw new WorktreeRequestError({
-              code: "unknown",
-              message: `Plugin ${pluginId} restored worktree to ${validatedPath}, expected ${previousWorktreePath}`,
+              error: {
+                code: "unknown",
+                message: `Plugin ${pluginId} restored worktree to ${validatedPath}, expected ${previousWorktreePath}`,
+              },
             });
           }
         },
@@ -419,9 +425,11 @@ async function resolveRecoveryBase(repoRoot: string, recordedBase: string | null
   const defaultBranch = await resolveRepositoryDefaultBaseRef(repoRoot);
   if (!defaultBranch) {
     throw new WorktreeRequestError({
-      code: "unknown",
-      message:
-        "The saved base is unavailable and the repository has no default branch to unarchive from.",
+      error: {
+        code: "unknown",
+        message:
+          "The saved base is unavailable and the repository has no default branch to unarchive from.",
+      },
     });
   }
   return defaultBranch;

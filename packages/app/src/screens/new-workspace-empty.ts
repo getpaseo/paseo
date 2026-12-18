@@ -15,6 +15,7 @@ export interface CreateEmptyWorkspaceInput {
     withInitialAgent: boolean;
   }) => Promise<ReturnType<typeof normalizeWorkspaceDescriptor>>;
   serverId: string;
+  retireWorkspace: (workspaceId: string) => Promise<void>;
   navigate: (serverId: string, workspaceId: string) => void;
 }
 
@@ -26,5 +27,14 @@ export async function runCreateEmptyWorkspace(input: CreateEmptyWorkspaceInput):
     attachments: [],
     withInitialAgent: false,
   });
+  const retire = async () => input.retireWorkspace(ensuredWorkspace.id);
+  try {
+    await retire();
+  } catch (error) {
+    console.warn("[NewWorkspace] Could not retire the completed empty workspace draft", error);
+    void retire().catch((retryError) =>
+      console.warn("[NewWorkspace] Empty workspace cleanup retry failed", retryError),
+    );
+  }
   navigate(serverId, ensuredWorkspace.id);
 }

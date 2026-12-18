@@ -1,3 +1,4 @@
+import type { WorkspacePlacement } from "./setup-storage";
 import { useSyncExternalStore } from "react";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { CheckoutWorktree } from "@getpaseo/protocol/messages";
@@ -178,6 +179,7 @@ const LOCKED_MESSAGE = "The New workspace screen is locked while the workspace i
 export function createNewWorkspaceSetup(
   initial: SetupInputs,
   effects: SetupEffects,
+  placement?: WorkspacePlacement,
 ): NewWorkspaceSetup {
   let state: SetupState = {
     pickerSelection: initialPickerSelectionState,
@@ -187,8 +189,20 @@ export function createNewWorkspaceSetup(
     existingWorktreePath: null,
     refActions: {},
   };
+  const restoresPlacement =
+    placement?.target.serverId === initial.serverId &&
+    (initial.placement.kind === "unset" ||
+      placement.target.projectId === setupTargetOf(initial).projectId);
+  if (restoresPlacement) state = placement.state;
   let inputs = initial;
-  let choiceScope = choiceScopeOf(initial);
+  let choiceScope = restoresPlacement
+    ? choiceScopeOf({
+        serverId: placement.target.serverId,
+        placement: placement.target.projectId
+          ? { kind: "project", id: placement.target.projectId, name: "" }
+          : { kind: "no-project" },
+      })
+    : choiceScopeOf(initial);
   const listeners = new Set<() => void>();
   const update = (patch: Partial<SetupState>) => {
     state = { ...state, ...patch };
@@ -300,7 +314,18 @@ export function createNewWorkspaceSetup(
       const nextScope = choiceScopeOf(next);
       if (!nextScope) return;
       if (choiceScope && choiceScope !== nextScope) {
-        update({ branch: null, metadata: {}, existingWorktreePath: null });
+        update({
+          branch: null,
+          metadata: {},
+          existingWorktreePath: null,
+          ...(restoresPlacement
+            ? {
+                pickerSelection: initialPickerSelectionState,
+                refActions: {},
+                manualIsolation: null,
+              }
+            : {}),
+        });
       }
       choiceScope = nextScope;
     },

@@ -306,11 +306,14 @@ export const fr: TranslationResources = {
       untitledImage: "Image",
     },
     errors: {
+      draftLoadFailed: "Impossible de charger le brouillon enregistré.",
       removePluginCommandAttachments: "Retirez les pièces jointes pour exécuter /{{command}}.",
       failedToSend: "Impossible d’envoyer le message",
       sendConnectionLost:
         "La connexion a été interrompue. Paseo n’a pas pu confirmer l’envoi de votre message.",
       failedToCreateAgent: "Impossible de créer l’agent",
+      creationOutcomeUnknown:
+        "Le démarrage précédent est peut-être encore en cours. Vérifiez vos espaces de travail et vos agents avant de relancer.",
       noHostSelected: "Aucun hôte sélectionné",
       initialPromptRequired: "Un prompt initial est requis",
       alreadyLoading: "Chargement déjà en cours",

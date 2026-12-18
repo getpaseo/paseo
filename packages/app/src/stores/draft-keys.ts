@@ -8,10 +8,22 @@ export function generateDraftId(): string {
   return `draft_${generateMessageId()}`;
 }
 
-export function buildNewWorkspaceDraftKey(draftId?: string): string {
+export function buildNewWorkspaceDraftKey(
+  draftId?: string,
+  route?: { serverId: string; projectId?: string; sourceDirectory?: string },
+): string {
   const explicitDraftId = draftId?.trim();
   if (explicitDraftId) {
     return `${NEW_WORKSPACE_FORK_DRAFT_PREFIX}${explicitDraftId}`;
+  }
+  // Scope to the original route, not the mutable picker. A retry or screen
+  // remount must keep its receipt, while another project's + starts independently.
+  // The root survives project re-registration. Avoid the legacy migration prefix.
+  if (route?.serverId && route.projectId) {
+    const target = route.sourceDirectory
+      ? ["root", route.sourceDirectory]
+      : ["project", route.projectId];
+    return "project-workspace:" + JSON.stringify([route.serverId, ...target]);
   }
   return NEW_WORKSPACE_DRAFT_KEY;
 }

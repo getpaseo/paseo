@@ -12,6 +12,18 @@ import {
 import { writeFileAtomic } from "../atomic-file.js";
 import { toWireError } from "../wire-error.js";
 import { generateWorkspaceId } from "../workspace-registry-model.js";
+import { WorkspaceProvisioningError } from "../session/workspace-provisioning/workspace-provisioning-service.js";
+import { MissingCheckoutTargetError } from "../resolve-worktree-creation-intent.js";
+import {
+  UnknownBranchError,
+  InvalidGitBranchNameError,
+  BranchAlreadyCheckedOutError,
+} from "../../utils/worktree.js";
+import { WorktreeRequestError } from "../worktree-errors.js";
+
+export class CreationPermissionError extends Error {
+  readonly code = "permission_denied";
+}
 
 type Observer = (snapshot: CreationSnapshot) => void;
 export interface CreatedAgent {
@@ -26,6 +38,10 @@ interface CreationRequest {
   hasAgent: boolean;
   hasPrompt: boolean;
   exists: (kind: "workspace" | "agent", id: string) => Promise<boolean>;
+  /** Side-effect-free preparation, journaled before any resource provisioning. */
+  prepare?: () => Promise<void>;
+  /** Check the caller before exposing a receipt or subscribing it to progress. */
+  authorizeExisting?: () => void;
   provision?: (
     workspaceId: string,
   ) => Promise<{ workspace: WorkspaceDescriptorPayload; setupSkippedReason?: string }>;
@@ -64,16 +80,20 @@ export class CreationService {
 
   async create(input: CreationInput, observer?: Observer): Promise<CreationSnapshot> {
     const identity = identityFor(input.kind, input.key);
+    const registerObserver = observer ? () => this.observe(identity, observer) : () => undefined;
+    let unsubscribe: (() => void) | undefined;
     const admitted = this.admission.then(async () => {
       await mkdir(this.directory, { recursive: true });
       const fingerprint = digest(input.request);
       let record = await this.read(identity);
       if (!record) record = await this.readLegacyAgent(input, fingerprint);
+      if (record) input.authorizeExisting?.();
       if (record && record.fingerprint !== fingerprint)
         throw new Error(`${input.kind}_request_key_conflict`);
+      unsubscribe = registerObserver();
       const running = this.active.get(identity);
       if (running && record) return { completion: running, snapshot: record.snapshot };
-      if (record && !running) await this.adoptSavedAgent(identity, record, input);
+      if (record) await this.adoptSavedAgent(identity, record, input);
       if (record?.snapshot.phase === "completed") await this.validateCompleted(record.snapshot);
       if (record?.snapshot.phase === "completed" || record?.snapshot.outcomeUnknown) {
         return { completion: Promise.resolve(record.snapshot), snapshot: record.snapshot };
@@ -113,14 +133,12 @@ export class CreationService {
       () => undefined,
       () => undefined,
     );
-    // Install before admission starts, so even a fast local provision cannot outrun observation.
-    const unsubscribe = observer ? this.observe(identity, observer) : () => {};
     try {
       const { completion, snapshot } = await admitted;
       if (observer) this.notify(observer, snapshot);
       return await completion;
     } finally {
-      unsubscribe();
+      unsubscribe?.();
     }
   }
 
@@ -132,18 +150,45 @@ export class CreationService {
     const identity = identityFor(kind, key);
     const unsubscribe = this.observe(identity, observer);
     try {
-      await this.admission;
-      const record = await this.read(identity);
-      if (record?.inFlight && !this.active.has(identity)) {
-        await this.publish(identity, record, {
-          phase: "failed",
-          failedStage: record.inFlight,
-          outcomeUnknown: true,
-          error: `${kind}_request_outcome_unknown`,
-        });
-      }
-      if (record?.snapshot.phase === "completed") await this.validateCompleted(record.snapshot);
-      return { snapshot: record?.snapshot ?? null, unsubscribe };
+      const admitted = this.admission.then(async () => {
+        const running = this.active.has(identity);
+        const record = await this.read(identity);
+        // Settle orphaned checkpoints without repeating side effects already committed.
+        if (
+          record &&
+          !running &&
+          record.snapshot.phase !== "completed" &&
+          record.snapshot.phase !== "failed"
+        ) {
+          if (hasCommittedCreation(record)) {
+            const completed: CreationSnapshot = {
+              ...record.snapshot,
+              phase: "completed",
+              error: null,
+              errorCode: undefined,
+              failedStage: undefined,
+              outcomeUnknown: undefined,
+            };
+            await this.validateCompleted(completed);
+            await this.publish(identity, record, completed);
+          } else {
+            await this.publish(identity, record, {
+              phase: "failed",
+              failedStage: interruptedStage({ kind, record }),
+              outcomeUnknown: true,
+              error: `${kind}_request_outcome_unknown`,
+            });
+          }
+        } else if (record?.snapshot.phase === "completed") {
+          await this.validateCompleted(record.snapshot);
+        }
+        return record?.snapshot ?? null;
+      });
+      this.admission = admitted.then(
+        () => undefined,
+        () => undefined,
+      );
+      return { snapshot: await admitted, unsubscribe };
     } catch (error) {
       unsubscribe();
       throw error;
@@ -155,7 +200,10 @@ export class CreationService {
     record: Record,
     input: CreationInput,
   ): Promise<CreationSnapshot> {
+    let preparing = true;
     try {
+      await input.prepare?.();
+      preparing = false;
       if (input.provision && !record.snapshot.workspace) {
         record.inFlight = "workspace";
         await this.write(identity, record);
@@ -193,15 +241,18 @@ export class CreationService {
       record.inFlight = null;
       await this.publish(identity, record, { phase: "completed" });
     } catch (error) {
-      const stage = record.inFlight ?? "agent";
+      const stage =
+        record.inFlight ??
+        (input.kind === "workspace" && !record.snapshot.workspace ? "workspace" : "agent");
       const resourceId =
         stage === "workspace" ? record.snapshot.workspaceId : record.snapshot.agentId;
       const { code, message } = toWireError(error);
-      const rejectedBeforeProvision = code === "directory_not_found" || code === "source_required";
+      const rejectedBeforeProvision = isPreProvisionRejection({ error, code });
       const unknown =
-        stage === "prompt" ||
-        (stage === "workspace" && !rejectedBeforeProvision) ||
-        (resourceId !== null && (await input.exists(stage, resourceId)));
+        !preparing &&
+        (stage === "prompt" ||
+          (stage === "workspace" && !rejectedBeforeProvision) ||
+          (resourceId !== null && (await input.exists(stage, resourceId))));
       // A failed provider startup with no registered resource can retry under the same ID.
       // A partially provisioned resource or an attempted prompt needs reconciliation.
       if (!unknown) record.inFlight = null;
@@ -364,6 +415,52 @@ export class CreationService {
     return result;
   }
 }
+function isPreProvisionRejection({ error, code }: { error: unknown; code: string }): boolean {
+  const cause = error instanceof WorktreeRequestError ? (error.cause ?? error) : error;
+  return (
+    code === "directory_not_found" ||
+    code === "source_required" ||
+    error instanceof WorkspaceProvisioningError ||
+    error instanceof CreationPermissionError ||
+    cause instanceof UnknownBranchError ||
+    cause instanceof InvalidGitBranchNameError ||
+    cause instanceof BranchAlreadyCheckedOutError ||
+    cause instanceof MissingCheckoutTargetError ||
+    (cause instanceof WorktreeRequestError &&
+      [
+        "unknown_branch",
+        "invalid_branch_name",
+        "branch_already_checked_out",
+        "missing_checkout_target",
+      ].includes(code))
+  );
+}
+
+function hasCommittedCreation(record: Record): boolean {
+  if (record.inFlight !== null) return false;
+  const snapshot = record.snapshot;
+  if (snapshot.phase === "prompt_started" || snapshot.phase === "agent_ready")
+    return snapshot.agent !== undefined;
+  return (
+    snapshot.phase === "workspace_ready" &&
+    snapshot.workspace !== undefined &&
+    snapshot.agentId === null
+  );
+}
+
+function interruptedStage({
+  kind,
+  record,
+}: {
+  kind: CreationSnapshot["kind"];
+  record: Record;
+}): NonNullable<Record["inFlight"]> {
+  if (record.inFlight) return record.inFlight;
+  if (record.snapshot.agent) return "prompt";
+  if (kind === "workspace" && !record.snapshot.workspace) return "workspace";
+  return "agent";
+}
+
 function initialRecord(input: CreationInput, fingerprint: string): Record {
   return {
     fingerprint,

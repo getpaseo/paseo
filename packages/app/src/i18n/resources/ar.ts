@@ -312,10 +312,13 @@ export const ar: TranslationResources = {
       untitledImage: "صورة",
     },
     errors: {
+      draftLoadFailed: "تعذر تحميل المسودة المحفوظة.",
       removePluginCommandAttachments: "أزل المرفقات لتشغيل الأمر /{{command}}.",
       failedToSend: "فشل في إرسال الرسالة",
       sendConnectionLost: "انقطع الاتصال. لم يتمكن Paseo من تأكيد إرسال رسالتك.",
       failedToCreateAgent: "فشل في إنشاء الوكيل",
+      creationOutcomeUnknown:
+        "قد تكون عملية البدء السابقة لا تزال جارية. تحقق من مساحات العمل والوكلاء قبل بدء عملية أخرى.",
       noHostSelected: "لم يتم تحديد مضيف",
       initialPromptRequired: "مطلوب موجه الأولي",
       alreadyLoading: "جارٍ التحميل بالفعل",

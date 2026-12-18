@@ -1,3 +1,4 @@
+import equal from "fast-deep-equal";
 import {
   NEW_WORKSPACE_PICKER_ATTACHMENT_OWNER,
   type AttachmentMetadata,
@@ -6,6 +7,7 @@ import {
 import { PluginResourceComposerAttachmentSchema } from "@/plugins/attachments";
 import { AgentAttachmentSchema } from "@getpaseo/protocol/messages";
 import { z } from "zod";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
 
 export const DRAFT_STORE_VERSION = 5;
 export const FINALIZED_DRAFT_TTL_MS = 5 * 60 * 1000;
@@ -55,6 +57,10 @@ export function editDraftRecordText(
 export interface DraftStoreState {
   drafts: Record<string, DraftRecord>;
   createModalDraft: DraftRecord | null;
+  metadataByDraftKey?: Record<string, Record<string, JsonValue>>;
+  metadataVersionByDraftKey?: Record<string, number>;
+  creationIdByDraftKey?: Record<string, string | null>;
+  creationVersionByDraftKey?: Record<string, number>;
 }
 
 export const AttachmentMetadataSchema = z.strictObject({
@@ -140,6 +146,10 @@ const DraftRecordSchema: z.ZodType<DraftRecord> = z.strictObject({
 export const DraftStoreStateSchema: z.ZodType<DraftStoreState> = z.strictObject({
   drafts: z.record(z.string(), DraftRecordSchema),
   createModalDraft: DraftRecordSchema.nullable(),
+  metadataByDraftKey: z.record(z.string(), z.record(z.string(), z.json())).optional(),
+  metadataVersionByDraftKey: z.record(z.string(), z.number().int().nonnegative()).optional(),
+  creationIdByDraftKey: z.record(z.string(), z.string().nullable()).optional(),
+  creationVersionByDraftKey: z.record(z.string(), z.number().int().nonnegative()).optional(),
 });
 
 export function isAttachmentMetadata(value: unknown): value is AttachmentMetadata {
@@ -287,6 +297,64 @@ function isIncomingDraftRecordNewer(
   return incoming.version > local.version;
 }
 
+/** A version without a value is a clear; omitted unversioned scopes are untouched. */
+function mergeDraftMetadata(local: DraftStoreState, incoming: DraftStoreState) {
+  let metadata = local.metadataByDraftKey;
+  let versions = local.metadataVersionByDraftKey;
+  const values = incoming.metadataByDraftKey;
+  if (!values) return { metadata, versions };
+  const localVersions = local.metadataVersionByDraftKey ?? {};
+  const incomingVersions = incoming.metadataVersionByDraftKey ?? {};
+  const keys = new Set([...Object.keys(values), ...Object.keys(incomingVersions)]);
+  for (const key of keys) {
+    const previousVersion = localVersions[key] ?? 0;
+    const nextVersion = incomingVersions[key] ?? 0;
+    if (nextVersion < previousVersion || (nextVersion === previousVersion && nextVersion > 0))
+      continue;
+    const value = values[key];
+    if (value === undefined && nextVersion === 0) continue;
+    if (!equal(metadata?.[key], value)) {
+      if (!metadata || metadata === local.metadataByDraftKey)
+        metadata = { ...local.metadataByDraftKey };
+      if (value === undefined) delete metadata[key];
+      else metadata[key] = value;
+    }
+    if (nextVersion > previousVersion) {
+      if (!versions || versions === local.metadataVersionByDraftKey)
+        versions = { ...local.metadataVersionByDraftKey };
+      versions[key] = nextVersion;
+    }
+  }
+  return { metadata, versions };
+}
+
+function mergeCreationOwners(local: DraftStoreState, incoming: DraftStoreState) {
+  let owners = local.creationIdByDraftKey;
+  let versions = local.creationVersionByDraftKey;
+  for (const [key, id] of Object.entries(incoming.creationIdByDraftKey ?? {})) {
+    const localVersion = local.creationVersionByDraftKey?.[key] ?? 0;
+    const incomingVersion = incoming.creationVersionByDraftKey?.[key] ?? 0;
+    const previous = local.creationIdByDraftKey?.[key];
+    if (incomingVersion < localVersion) continue;
+    if (previous !== undefined && incomingVersion === localVersion && id !== previous) {
+      // COMPAT(creationOwnerVersions): added in v0.19.2, remove after 2027-06-06.
+      // Unversioned snapshots cannot retire or replace an already known active owner.
+      if (incomingVersion > 0 || previous !== null) continue;
+    }
+    if (id !== previous) {
+      if (!owners || owners === local.creationIdByDraftKey)
+        owners = { ...local.creationIdByDraftKey };
+      owners[key] = id;
+    }
+    if (incomingVersion > localVersion) {
+      if (!versions || versions === local.creationVersionByDraftKey)
+        versions = { ...local.creationVersionByDraftKey };
+      versions[key] = incomingVersion;
+    }
+  }
+  return { owners, versions };
+}
+
 /**
  * Joins persisted draft state from another window with local state by taking the
  * newest record per draft key (including `"sent"` / `"abandoned"` tombstones).
@@ -319,11 +387,25 @@ export function mergeDraftStoreStates(
     createModalChanged = true;
   }
 
-  if (!draftsChanged && !createModalChanged) {
+  const { metadata, versions: metadataVersions } = mergeDraftMetadata(local, incoming);
+  const { owners, versions } = mergeCreationOwners(local, incoming);
+  if (
+    !draftsChanged &&
+    !createModalChanged &&
+    metadata === local.metadataByDraftKey &&
+    metadataVersions === local.metadataVersionByDraftKey &&
+    owners === local.creationIdByDraftKey &&
+    versions === local.creationVersionByDraftKey
+  ) {
     return local;
   }
   return {
+    ...local,
     drafts: nextDrafts,
     createModalDraft: nextCreateModalDraft,
+    ...(metadata ? { metadataByDraftKey: metadata } : {}),
+    ...(metadataVersions ? { metadataVersionByDraftKey: metadataVersions } : {}),
+    ...(owners ? { creationIdByDraftKey: owners } : {}),
+    ...(versions ? { creationVersionByDraftKey: versions } : {}),
   };
 }

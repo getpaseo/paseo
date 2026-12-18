@@ -677,3 +677,45 @@ describe("reconcileProjectSelection", () => {
     expect(resolveProjectSelection(current, selectionContext)).toEqual(manual);
   });
 });
+
+describe("admitted project recovery", () => {
+  it("restores the admitted project ahead of a stale route and preserves later manual edits", () => {
+    const route = project("route-a");
+    const admitted = project("admitted-b");
+    const edited = project("edited-c");
+    const inputs = context({
+      initialProject: route,
+      routeProject: route,
+      projects: [route, admitted, edited],
+      restoredProjectId: "admitted-b",
+    });
+    const restored = createProjectSelection(inputs);
+    expect(resolveProjectSelection(restored, inputs)).toBe(admitted);
+    expect(restored.source).toBe("manual");
+    const changed: ProjectSelection = {
+      source: "manual",
+      contextKey: inputs.manualContextKey,
+      project: edited,
+      originProject: edited,
+    };
+    expect(resolveProjectSelection(reconcileProjectSelection(changed, inputs), inputs)).toBe(
+      edited,
+    );
+  });
+  it("waits for the admitted host project instead of initializing setup for the route project", () => {
+    const route = project("route-a");
+    const admitted = project("admitted-b");
+    const loading = context({
+      initialProject: route,
+      routeProject: route,
+      projects: [route, project("admitted-b", "other-host")],
+      restoredProjectId: "admitted-b",
+    });
+    const pending = createProjectSelection(loading);
+    expect(resolveProjectSelection(pending, loading)).toBeNull();
+    const ready = { ...loading, projects: [route, admitted] };
+    expect(resolveProjectSelection(reconcileProjectSelection(pending, ready), ready)).toBe(
+      admitted,
+    );
+  });
+});
