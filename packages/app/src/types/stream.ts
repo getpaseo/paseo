@@ -2195,6 +2195,9 @@ function shouldFlushHead(input: {
     return true;
   }
 
+  if (incomingKind === "thought" && event.type === "timeline") {
+    return lastStreamable.turnId !== event.turnId;
+  }
   if (incomingKind === "assistant_message" && lastStreamable.kind === "assistant_message") {
     const incomingMessageId = getIncomingAssistantMessageId(event);
     return incomingMessageId !== undefined && lastStreamable.messageId !== incomingMessageId;

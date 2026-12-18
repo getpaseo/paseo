@@ -2190,6 +2190,48 @@ describe("processTimelineResponse", () => {
     });
   }
 
+  it.each([
+    { name: "reset", reset: true },
+    { name: "forward", reset: false },
+  ])("resumes the open thought on a $name page", ({ reset }) => {
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      openTurnId: "active",
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 1 },
+      payload: {
+        ...baseTimelineInput.payload,
+        reset,
+        window: { minSeq: 1, maxSeq: 2, nextSeq: 3 },
+        startCursor: { seq: 2 },
+        endCursor: { seq: 2 },
+        entries: [{ ...makeTimelineEntry(2, "Thinking", "reasoning"), turnId: "active" }],
+      },
+    });
+    expect(result.head).toMatchObject([{ kind: "thought", status: "loading", text: "Thinking" }]);
+  });
+
+  it("keeps a recovered thought once when jumping back to the same snapshot", () => {
+    const previous = recoverThought("active", "active");
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      openTurnId: "active",
+      currentTail: previous.tail,
+      currentHead: previous.head,
+      currentCursor: previous.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        mergeWindow: true,
+        window: { minSeq: 1, maxSeq: 2, nextSeq: 3 },
+        startCursor: { seq: 1 },
+        endCursor: { seq: 2 },
+        entries: [{ ...makeTimelineEntry(1, "Thinking", "reasoning", 2), turnId: "active" }],
+      },
+    });
+    expect(result.tail).toEqual([]);
+    expect(result.head).toEqual(previous.head);
+  });
+
   it("resumes untagged reasoning only for a confirmed open legacy turn", () => {
     expect(recoverThought(undefined, null).head).toMatchObject([
       { kind: "thought", status: "loading" },

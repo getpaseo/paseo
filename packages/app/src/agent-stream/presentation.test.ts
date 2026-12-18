@@ -979,6 +979,48 @@ it("keeps the previous turn folded while a sent prompt waits for its turn to ope
   expect(result.tail.map((item) => item.id)).toEqual(["prompt", "turn-summary:prompt", "reply"]);
 });
 
+it.each([
+  { name: "idle", isTurnActive: false, activeTurnId: null },
+  { name: "another turn", isTurnActive: true, activeTurnId: "new" },
+])("seals a grouped thought on a directory update to $name", ({ isTurnActive, activeTurnId }) => {
+  const metrics = [{ label: "Steps", value: "1" }];
+  const call = {
+    ...toolCall("read", "read"),
+    turnId: "old",
+    timelineCursor: { epoch: "e", anchorSeq: 1, seq: 1 },
+  };
+  const thought: StreamItem = {
+    kind: "thought",
+    id: "after",
+    turnId: "old",
+    text: "done",
+    status: "loading",
+    timestamp: new Date(9000),
+    timelineCursor: { epoch: "e", anchorSeq: 2, seq: 2 },
+    turnMetrics: metrics,
+  };
+  const present = createStreamPresentation();
+  const open = {
+    ...presentationOptions,
+    tail: [call],
+    head: [thought],
+    transform: undefined,
+    activeTurnId: "old",
+  };
+  present(open);
+  const closed = present({ ...open, isTurnActive, activeTurnId });
+  expect(closed.tail).toMatchObject([
+    {
+      id: call.id,
+      status: "ready",
+      timestamp: thought.timestamp,
+      timelineCursor: { anchorSeq: 1, seq: 2 },
+      turnMetrics: metrics,
+    },
+  ]);
+  expect(closed.head).toEqual([]);
+});
+
 it("settles a recovered thought on approval or idle without a new timeline row", () => {
   const present = createStreamPresentation();
   const head: StreamItem[] = [

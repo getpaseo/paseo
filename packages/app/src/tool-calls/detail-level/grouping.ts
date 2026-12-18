@@ -193,6 +193,10 @@ export function groupLiveToolCalls<TGroup>(input: {
     const run = createRun(pending, isSealed);
     if (hostPlacement === "head") {
       head.push(createHost(run));
+    } else if (isSealed && pendingIncludesHead) {
+      // Keep history stable while streaming, then publish the closing cursor and timing.
+      tail = tail.slice();
+      tail[tail.length - 1] = createHost(run);
     }
     const needsLiveGroup = hostPlacement === "head" || pendingIncludesHead || !isSealed;
     if (run.calls.length > 1 && needsLiveGroup) {
@@ -205,12 +209,6 @@ export function groupLiveToolCalls<TGroup>(input: {
 
   for (const item of input.head) {
     if (isTurnBoundary(pending.at(-1) ?? null, item)) {
-      // Retain the history array while streaming. Once a prompt seals the run the
-      // host must carry its final timestamp and cursor even before acknowledgement.
-      if (hostPlacement === "history" && pendingIncludesHead) {
-        tail = tail.slice();
-        tail[tail.length - 1] = createHost(createRun(pending, true));
-      }
       flush(true);
     }
     if (isGroupableToolCall(item, input.autoExpandReasoning)) {

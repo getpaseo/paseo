@@ -247,7 +247,6 @@ export interface ProcessTimelineResponseOutput {
 }
 
 interface TimelineUnit {
-  isOpenTurnEnd: boolean;
   seq: number;
   seqEnd: number;
   sourceSeqRanges: TimelineSeqRange[];
@@ -503,13 +502,18 @@ function mergeTimelineWindow(args: {
   });
   const retainedHead = projected.head;
   const reservedItemIds = new Set([...retainedTail, ...retainedHead].map((item) => item.id));
-  const hydrated = hydrateStreamState(
-    toHydratedEvents(timelineUnits.filter((unit) => !projected.reconciledUnits.has(unit))),
-    {
-      source: "canonical",
-      reservedItemIds,
-    },
-  );
+  const missing = timelineUnits.filter((unit) => {
+    if (projected.reconciledUnits.has(unit)) return false;
+    if (unit.event.type !== "timeline" || unit.event.item.type !== "reasoning") return true;
+    return !retainedHead.some((item) => {
+      if (item.kind !== "thought" || item.timelineCursor?.epoch !== payload.epoch) return false;
+      return item.timelineCursor.anchorSeq <= unit.seq && item.timelineCursor.seq >= unit.seqEnd;
+    });
+  });
+  const hydrated = hydrateStreamState(toHydratedEvents(missing), {
+    source: "canonical",
+    reservedItemIds,
+  });
   const reconciled = reconcilePromptWindowItems({
     hydrated,
     tail: retainedTail,
@@ -990,8 +994,10 @@ function reconcileOverlappingProjectedReasoning(params: {
   const covered = (item: StreamItem) =>
     item.kind === "thought" && coversItem(unit, params.epoch, item);
   const first = params.tail.find(covered) ?? params.head.find(covered);
-  const legacy = (item: StreamItem) =>
-    item.kind === "thought" && !item.timelineCursor && projectedText.startsWith(item.text);
+  const legacy = (item: StreamItem) => {
+    if (item.kind !== "thought" || item.timelineCursor) return false;
+    return projectedText.startsWith(item.text);
+  };
   const target = first ?? params.head.findLast(legacy) ?? params.tail.findLast(legacy);
   if (!target || target.kind !== "thought")
     return { tail: params.tail, head: params.head, reconciled: false };
@@ -1010,21 +1016,7 @@ function reconcileOverlappingProjectedReasoning(params: {
       ];
     });
   };
-  const tail = replaceIn(params.tail);
-  const head = replaceIn(params.head);
-  // Only resume a snapshot at the actual timeline end. An invisible event
-  // can leave an older thought as the last visible row.
-  if (unit.isOpenTurnEnd && head.length === 0 && params.tail.at(-1) === target) {
-    const thought = tail.at(-1);
-    if (thought?.kind === "thought") {
-      return {
-        tail: tail.slice(0, -1),
-        head: [{ ...thought, status: "loading" }],
-        reconciled: true,
-      };
-    }
-  }
-  return { tail, head, reconciled: true };
+  return { tail: replaceIn(params.tail), head: replaceIn(params.head), reconciled: true };
 }
 
 function reconcileOverlappingProjectedStreamItems(params: {
@@ -1413,6 +1405,22 @@ function advanceLiveActiveSegmentCursor(input: {
   return { cursor: nextCursor, cursorChanged };
 }
 
+// A reset, prompt jump or forward page can all end in an open snapshot.
+// The latest visible row can precede a hidden event, so check the daemon position.
+function resumeOpenThought(
+  result: TimelinePathResult,
+  input: ProcessTimelineResponseInput,
+): TimelinePathResult {
+  if (result.head.length || input.openTurnId === undefined) return result;
+  const last = result.tail.at(-1);
+  if (last?.kind !== "thought" || (last.turnId ?? null) !== input.openTurnId) return result;
+  const cursor = last.timelineCursor;
+  const { payload } = input;
+  if (cursor?.epoch !== payload.epoch || cursor.seq !== payload.window.maxSeq) return result;
+  if (!payload.entries.some((entry) => entry.seqEnd === cursor.seq)) return result;
+  return { ...result, tail: result.tail.slice(0, -1), head: [{ ...last, status: "loading" }] };
+}
+
 export function processTimelineResponse(
   input: ProcessTimelineResponseInput,
 ): ProcessTimelineResponseOutput {
@@ -1456,8 +1464,6 @@ export function processTimelineResponse(
   // ------------------------------------------------------------------
   const pageEntries = selectEntriesOwnedByTimelinePage(payload);
   const timelineUnits = pageEntries.map((entry) => ({
-    isOpenTurnEnd:
-      input.openTurnId === (entry.turnId ?? null) && entry.seqEnd === payload.window.maxSeq,
     seq: entry.seqStart,
     seqEnd: entry.seqEnd,
     sourceSeqRanges:
@@ -1568,6 +1574,7 @@ export function processTimelineResponse(
     });
   }
 
+  if (!discard) timelineResult = resumeOpenThought(timelineResult, input);
   const nextTail = stampTimelineTurnMetrics(timelineResult.tail, payload.epoch, pageEntries);
   const nextHead = stampTimelineTurnMetrics(timelineResult.head, payload.epoch, pageEntries);
   const { cursor: nextCursor, cursorChanged } = mergeResponseActiveSegmentCursor(

@@ -59,7 +59,8 @@ export function findTimelineTurnFooter(rows: Iterable<TimelineTurnRow>): number 
   let fallback: number | null = null;
   for (const row of rows) {
     if (next && !continuesTimelineTurn(row.turnId, next.turnId, next.isTrigger)) break;
-    if (runtimeId !== undefined && row.turnId !== undefined && row.turnId !== runtimeId) break;
+    const tagged = runtimeId !== undefined && row.turnId !== undefined;
+    if (tagged && row.turnId !== runtimeId) break;
     runtimeId ??= row.turnId;
     if (row.type === "assistant_message") return row.position;
     if (!row.isTrigger) fallback ??= row.position;

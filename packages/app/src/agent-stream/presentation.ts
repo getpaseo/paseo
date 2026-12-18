@@ -214,10 +214,13 @@ export function createStreamPresentation() {
       historyTransform = input.transform;
     }
     const head: StreamItem[] = [];
+    const latest = input.head.at(-1);
+    const thoughtTurn = latest?.kind === "thought" ? latest.turnId : undefined;
+    const identified = thoughtTurn !== undefined && input.activeTurnId !== undefined;
+    const replaced = identified && thoughtTurn !== input.activeTurnId;
+    const active = input.isTurnActive && !replaced;
     const live =
-      input.isTurnActive && !input.hasPendingPermission
-        ? input.head
-        : finalizeActiveThoughts(input.head);
+      active && !input.hasPendingPermission ? input.head : finalizeActiveThoughts(input.head);
     for (const item of projectPluginTimelineItems(live, input.transform, "streaming")) {
       const blocks = presentRows(item);
       head.push(...blocks);
@@ -240,7 +243,7 @@ export function createStreamPresentation() {
       tail: historyRows,
       head,
       preparedHistory,
-      isTurnActive: input.isTurnActive,
+      isTurnActive: active,
     });
     const result = collapse(projection, input);
     // Only the trailing retained group can absorb head rows. Reuse the retained

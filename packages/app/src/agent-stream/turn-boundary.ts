@@ -23,7 +23,10 @@ export function resolveAssistantTurnForkBoundary(input: {
     // A row updated in place can stay above the next prompt while its seq advances past it.
     // The daemon accepts only seqEnd, so anchorSeq cannot pin the original snapshot.
     const next = input.nextTurnCursor;
-    if (next && (next.epoch !== cursor.epoch || cursor.seq >= next.anchorSeq)) return undefined;
+    if (next) {
+      const crossesBoundary = next.epoch !== cursor.epoch || cursor.seq >= next.anchorSeq;
+      if (crossesBoundary) return undefined;
+    }
     return {
       boundaryCursor: { epoch: cursor.epoch, seq: cursor.seq },
       ...(messageId ? { boundaryMessageId: messageId } : {}),
