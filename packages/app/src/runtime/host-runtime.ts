@@ -2359,6 +2359,18 @@ export class HostRuntimeStore {
       });
       return true;
     } catch (error) {
+      const rejection = getConnectionHelloRejection(error);
+      if (rejection && isPasswordRefusal(rejection)) {
+        await this.upsertHostConnection({
+          serverId: `local:${connectionWithHint.id}`,
+          label:
+            connectionWithHint.type === "directTcp"
+              ? connectionWithHint.endpoint
+              : connectionWithHint.id,
+          connection: connectionWithHint,
+        });
+        return true;
+      }
       console.warn("[HostRuntime] initial connection hint probe failed", {
         listen: hint.listen,
         useTls: hint.useTls,
@@ -2711,15 +2723,12 @@ export class HostRuntimeStore {
     options?: { timeoutMs?: number },
   ): Promise<HostPasswordSubmissionResult> {
     const existingHost = this.hosts.find((host) => host.serverId === serverId);
-    if (!existingHost) {
+    const controller = this.controllers.get(serverId);
+    if (!existingHost || !controller) {
       return { status: "failed", message: "Host not found" };
     }
     const previousPassword = existingHost.password ?? "";
     await this.setHostPassword(serverId, password);
-    const controller = this.controllers.get(serverId);
-    if (!controller) {
-      return { status: "failed", message: "Host not found" };
-    }
     const timeoutMs = options?.timeoutMs ?? DEFAULT_PASSWORD_SUBMIT_TIMEOUT_MS;
     const attempt =
       previousPassword === password
