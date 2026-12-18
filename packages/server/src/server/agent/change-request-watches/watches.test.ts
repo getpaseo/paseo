@@ -1310,7 +1310,7 @@ test("ignores mid-run passing checks while another check remains pending", async
       ],
     });
     await vi.advanceTimersByTimeAsync(32_000);
-    expect(h.turns).toHaveLength(1);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
     expect(h.turns[0]!.prompt).toContain('Check failed on aaa: "unit"');
 
     // One of the remaining checks passes while another is still pending -> zero wakeups.
@@ -1339,7 +1339,7 @@ test("ignores mid-run passing checks while another check remains pending", async
       ],
     });
     await vi.advanceTimersByTimeAsync(32_000);
-    expect(h.turns).toHaveLength(2);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(2));
     expect(h.turns[1]!.prompt).toContain("Checks settled with failures on aaa.");
   } finally {
     await h.close();
@@ -1374,7 +1374,7 @@ test("does not add a redundant settled-with-failures line when the last pending 
       ],
     });
     await vi.advanceTimersByTimeAsync(32_000);
-    expect(h.turns).toHaveLength(1);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
     expect(h.turns[0]!.prompt).toContain('Check failed on aaa: "test"');
     expect(h.turns[0]!.prompt).not.toContain("Checks settled");
 
@@ -1389,7 +1389,7 @@ test("does not add a redundant settled-with-failures line when the last pending 
       ],
     });
     await vi.advanceTimersByTimeAsync(32_000);
-    expect(h.turns).toHaveLength(2);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(2));
     expect(h.turns[1]!.prompt).toContain('Check failed on bbb: "lint"');
 
     await observer.snapshot({
@@ -1402,7 +1402,7 @@ test("does not add a redundant settled-with-failures line when the last pending 
       ],
     });
     await vi.advanceTimersByTimeAsync(32_000);
-    expect(h.turns).toHaveLength(3);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(3));
     expect(h.turns[2]!.prompt).toContain('Check failed on bbb: "test"');
     expect(h.turns[2]!.prompt).not.toContain("Checks settled");
 
