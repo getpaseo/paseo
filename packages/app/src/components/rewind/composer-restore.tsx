@@ -27,6 +27,8 @@ export function composeRewoundAttachments(message: RewoundMessage): UserComposer
   for (const attachment of message.attachments ?? []) {
     if (attachment.type === "uploaded_file") {
       attachments.push({ kind: "file", attachment });
+    } else {
+      attachments.push({ kind: "agent_attachment", attachment });
     }
   }
   return attachments;

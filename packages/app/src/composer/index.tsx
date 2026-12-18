@@ -1094,6 +1094,12 @@ function ComposerContentImpl({
   const [pendingNativeImagePastes, setPendingNativeImagePastes] = useState(0);
   const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
   const isFullscreen = useComposerFullscreen(editingSession);
+  const trayOccupied =
+    selectedAttachments.length > 0 || isUploadingFile || pendingNativeImagePastes > 0;
+  useLayoutEffect(() => {
+    editingSession.setAttachmentTrayOccupied(trayOccupied);
+    return () => editingSession.setAttachmentTrayOccupied(false);
+  }, [editingSession, trayOccupied]);
   const [sendError, setSendError] = useState<string | null>(null);
   const [isGithubPickerOpen, setIsGithubPickerOpen] = useState(false);
   const [githubSearchQuery, setGithubSearchQuery] = useState("");

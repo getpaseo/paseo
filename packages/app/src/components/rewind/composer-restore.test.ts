@@ -47,6 +47,17 @@ describe("composeRewoundAttachments", () => {
     });
   });
 
+  test("keeps a workspace file reference when resubmitting", () => {
+    const reference = {
+      type: "text",
+      mimeType: "text/plain",
+      title: "index.ts",
+      text: "Workspace file: src/index.ts",
+    } as const;
+    const restored = composeRewoundAttachments({ text: "", attachments: [reference] });
+    expect(splitComposerAttachmentsForSubmit(restored).attachments).toEqual([reference]);
+  });
+
   test("restores an image-only message", () => {
     expect(
       composeRewoundAttachments({
