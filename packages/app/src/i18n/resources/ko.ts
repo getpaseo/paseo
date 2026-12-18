@@ -1526,7 +1526,7 @@ export const ko: TranslationResources = {
     },
     sections: {
       search: "검색",
-      schedules: "일정",
+      schedules: "예약",
     },
     worktreeSetup: {
       title: "워크트리 스크립트 설정",
@@ -2818,6 +2818,7 @@ export const ko: TranslationResources = {
   settings: {
     title: "설정",
     loading: "설정 불러오는 중...",
+    loadFailed: "설정을 불러올 수 없습니다",
     groups: {
       app: "이 기기",
       host: "호스트",
@@ -3625,8 +3626,8 @@ export const ko: TranslationResources = {
             hint: "워크스페이스, 에이전트, 터미널, 스크립트 관리",
           },
           schedules: {
-            title: "일정",
-            hint: "일정 및 하트비트 생성과 관리",
+            title: "예약",
+            hint: "예약 및 하트비트 생성과 관리",
           },
           changeRequests: {
             title: "PR 감시",
@@ -3676,8 +3677,10 @@ export const ko: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "워크스페이스를 관리하려면 이 호스트에 연결하세요",
       },
+      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "터미널 프로필을 관리하려면 이 호스트에 연결하세요",
         sectionTitle: "터미널 프로필",

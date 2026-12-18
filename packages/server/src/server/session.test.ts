@@ -1,3 +1,4 @@
+import { createTerminalManager } from "../terminal/terminal-manager.js";
 import {
   createWorkspaceRuntimeStore,
   type WorkspaceRuntimeStore,
@@ -457,6 +458,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       ...options.projectRegistry,
     },
     workspaceRegistry: options.workspaceRegistry ?? {
+      listActive: async () => [],
       get: vi.fn(),
       list: vi.fn().mockResolvedValue([]),
     },
@@ -4920,6 +4922,89 @@ describe("session checkout rename branch handling", () => {
       },
     });
   });
+});
+
+describe("session terminal listing", () => {
+  const scopedRequests = [
+    {
+      label: "unscoped",
+      request: { type: "list_terminals_request" as const, requestId: "req-all" },
+    },
+    {
+      label: "cwd-scoped",
+      request: {
+        type: "list_terminals_request" as const,
+        cwd: "/work/repo",
+        requestId: "req-cwd",
+      },
+    },
+    {
+      label: "workspaceId-scoped",
+      request: {
+        type: "list_terminals_request" as const,
+        workspaceId: "ws-1",
+        requestId: "req-ws",
+      },
+    },
+  ];
+
+  describe.each([
+    {
+      failure: "manager missing",
+      manager: () => null,
+      error: "Terminal manager not available",
+    },
+    {
+      failure: "enumeration failed",
+      manager: () => ({
+        ...createTerminalManager(),
+        listDirectories: () => ["/work/repo"],
+        getTerminals: async () => {
+          throw new Error("worker IPC timeout");
+        },
+      }),
+      error: "worker IPC timeout",
+    },
+    {
+      failure: "worker unavailable",
+      manager: () => ({
+        ...createTerminalManager(),
+        getUnavailableError: () => new Error("worker unavailable"),
+      }),
+      error: "worker unavailable",
+    },
+  ])("$failure", ({ manager, error }) => {
+    test.each(scopedRequests)(
+      "reports a handler error for a $label request",
+      async ({ request }) => {
+        const messages: unknown[] = [];
+        const session = createSessionForTest({ terminalManager: manager(), messages });
+        await session.handleMessage(request);
+        expect(messages).toContainEqual({
+          type: "rpc_error",
+          payload: expect.objectContaining({
+            requestId: request.requestId,
+            requestType: request.type,
+            code: "handler_error",
+            error: `Request failed: ${error}`,
+          }),
+        });
+      },
+    );
+  });
+
+  test.each(scopedRequests)(
+    "returns an empty list for a healthy $label request",
+    async ({ request }) => {
+      const messages: unknown[] = [];
+      const session = createSessionForTest({ terminalManager: createTerminalManager(), messages });
+      await session.handleMessage(request);
+      expect(messages).toContainEqual({
+        type: "list_terminals_response",
+        payload: expect.objectContaining({ requestId: request.requestId, terminals: [] }),
+      });
+    },
+  );
 });
 
 describe("session terminal rename handling", () => {

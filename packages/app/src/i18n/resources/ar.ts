@@ -2847,6 +2847,7 @@ export const ar: TranslationResources = {
   settings: {
     title: "إعدادات",
     loading: "جارٍ تحميل الإعدادات...",
+    loadFailed: "تعذّر تحميل الإعدادات",
     groups: {
       app: "هذا الجهاز",
       host: "Host",
@@ -3651,8 +3652,10 @@ export const ar: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "Connect to this host to manage workspaces",
       },
+      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",
         sectionTitle: "Terminal profiles",
