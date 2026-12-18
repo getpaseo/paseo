@@ -709,3 +709,13 @@ test("Windows executable search uses the last overlay regardless of key casing",
   expect(env.PATHEXT).toBe(".CMD");
   expect(Object.keys(env).filter((key) => /^path(ext)?$/i.test(key))).toEqual(["PATH", "PATHEXT"]);
 });
+
+test("sparse Windows hook environment overrides the launch search path", () => {
+  const launch = createProviderEnv({
+    platform: "win32",
+    baseEnv: { Path: "provider", PATHEXT: ".BAT" },
+  });
+  const hook = sanitizeProviderEnvOverlay({ Path: "hook", PathExt: ".CMD" }, "win32");
+  expect(hook).toEqual({ PATH: "hook", PATHEXT: ".CMD" });
+  expect({ ...launch, ...hook }).toMatchObject({ PATH: "hook", PATHEXT: ".CMD" });
+});

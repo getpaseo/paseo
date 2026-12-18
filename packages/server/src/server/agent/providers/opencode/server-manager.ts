@@ -72,6 +72,7 @@ export interface OpenCodeServerGeneration {
 export type OpenCodePortAllocator = () => Promise<number>;
 export type OpenCodeCommandPrefixResolver = (
   env: Record<string, string>,
+  wrap?: LaunchWrap,
 ) => Promise<{ command: string; args: string[] }>;
 export type OpenCodeServerProcessSpawner = (
   command: string,
@@ -94,7 +95,10 @@ export interface OpenCodeServerManagerOptions {
 }
 
 export class OpenCodeServerManager implements OpenCodeServerManagerLike {
-  private static readonly activeManagers = new Set<OpenCodeServerManager>();
+  private static readonly owners = new Map<
+    string,
+    { owner: OpenCodeServerManager; server: OpenCodeServerGeneration }
+  >();
   private static exitHandlerRegistered = false;
   private currentServer: OpenCodeServerGeneration | null = null;
   private retiredServers = new Set<OpenCodeServerGeneration>();
@@ -129,17 +133,24 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     this.portAllocator = options.portAllocator ?? findAvailablePort;
     this.resolveCommandPrefix =
       options.resolveCommandPrefix ??
-      (async (env) => {
+      (async (env, wrap) => {
         const launch = await resolveProviderLaunch({
           runtimeSettings: this.runtimeSettings,
           defaultBinary: "opencode",
           env,
         });
-        const command =
-          launch.source === "override"
-            ? await findExecutable(launch.command, { env, probe: false })
-            : await resolveOpenCodeBinary(env);
-        if (!command) throw new Error("OpenCode command not found");
+        if (launch.source === "override") {
+          // Wrappers resolve their own commands. Relative paths belong to the server cwd.
+          if (
+            wrap ||
+            launch.command.includes("/") ||
+            (process.platform === "win32" && launch.command.includes("\\"))
+          )
+            return { command: launch.command, args: launch.args };
+          const command = await findExecutable(launch.command, { env, probe: false });
+          return { command: command ?? launch.command, args: launch.args };
+        }
+        const command = await resolveOpenCodeBinary(env);
         return { command, args: launch.args };
       });
     this.resolveHomeDir = options.resolveHomeDir ?? resolveOpenCodeHomeDir;
@@ -156,7 +167,11 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     OpenCodeServerManager.exitHandlerRegistered = true;
 
     const cleanup = () => {
-      for (const manager of OpenCodeServerManager.activeManagers) void manager.shutdown();
+      for (const manager of new Set(
+        Array.from(OpenCodeServerManager.owners.values(), (entry) => entry.owner),
+      )) {
+        void manager.shutdown();
+      }
     };
 
     process.on("exit", cleanup);
@@ -193,16 +208,11 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   }
 
   acquireExisting(url: string): OpenCodeServerAcquisition | null {
-    const server = this.findLiveServerByUrl(url);
-    return server ? this.acquireServer(server) : null;
-  }
-
-  private findLiveServerByUrl(url: string): OpenCodeServerGeneration | null {
-    const servers = [
-      ...(this.currentServer ? [this.currentServer] : []),
-      ...Array.from(this.retiredServers),
-    ];
-    return servers.find((server) => server.url === url && this.isServerLive(server)) ?? null;
+    const entry = OpenCodeServerManager.owners.get(url);
+    if (!entry || entry.server.refCount === 0 || !entry.owner.isServerLive(entry.server)) {
+      return null;
+    }
+    return entry.owner.acquireServer(entry.server);
   }
 
   private isServerLive(server: OpenCodeServerGeneration): boolean {
@@ -366,7 +376,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       baseEnv: this.baseEnv,
       runtimeSettings: this.runtimeSettings,
     });
-    const launchPrefix = await this.resolveCommandPrefix(providerEnv);
+    const launchPrefix = await this.resolveCommandPrefix(providerEnv, options.launch?.wrap);
     const serverArgs = [...launchPrefix.args, "serve", "--port", String(port)];
     if (options.epoch !== this.epoch) throw new Error("OpenCode server manager shut down");
     const serverProcess = this.spawnServerProcess(launchPrefix.command, serverArgs, {
@@ -378,7 +388,6 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       envMode: "internal",
     });
     OpenCodeServerManager.registerExitHandler();
-    OpenCodeServerManager.activeManagers.add(this);
     const managedProcessRecord = this.recordManagedServerProcess({
       process: serverProcess,
       command: launchPrefix.command,
@@ -411,6 +420,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       }),
       managedProcessRecord,
     };
+    OpenCodeServerManager.owners.set(server.url, { owner: this, server });
     this.logger.info(
       { ...generationLogContext(server), dedicated: options.launch !== undefined },
       "OpenCode server generation started",
@@ -486,6 +496,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       });
 
       serverProcess.on("exit", (code, signal) => {
+        this.unregister(server);
         this.logger.info(
           { ...generationLogContext(server), code, signal },
           "OpenCode server generation exited",
@@ -521,7 +532,11 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   }
 
   async shutdown(): Promise<void> {
-    OpenCodeServerManager.activeManagers.delete(this);
+    for (const [url, entry] of OpenCodeServerManager.owners) {
+      if (entry.owner === this) {
+        OpenCodeServerManager.owners.delete(url);
+      }
+    }
     this.epoch += 1;
     // Startups begun before this point either refuse to spawn or have spawned; collect them.
     const started = await Promise.allSettled(this.pendingStarts);
@@ -549,7 +564,14 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     await Promise.all(cleanup);
   }
 
+  private unregister(server: OpenCodeServerGeneration): void {
+    if (OpenCodeServerManager.owners.get(server.url)?.server === server) {
+      OpenCodeServerManager.owners.delete(server.url);
+    }
+  }
+
   private async killServer(server: OpenCodeServerGeneration): Promise<void> {
+    this.unregister(server);
     await server.events.close();
     if (
       (server.process.exitCode !== null && server.process.exitCode !== undefined) ||

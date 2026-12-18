@@ -1936,7 +1936,7 @@ export class ClaudeAgentClient implements AgentClient {
     this.queryFactory = options.queryFactory;
     this.resolveBinary =
       options.resolveBinary ??
-      ((env, wrap) => resolveClaudeBinary(this.runtimeSettings, env, wrap));
+      ((env, wrap) => resolveClaudeBinary({ runtimeSettings: this.runtimeSettings, env, wrap }));
     this.resolveVersion =
       options.resolveVersion ??
       ((signal) => resolveClaudeCodeVersion(this.runtimeSettings, signal));
@@ -2263,17 +2263,23 @@ export class ClaudeAgentClient implements AgentClient {
   }
 }
 
-async function resolveClaudeBinary(
-  runtimeSettings: ProviderRuntimeSettings | undefined,
-  env: Record<string, string>,
-  wrap?: AgentLaunchContext["wrap"],
-): Promise<string> {
+async function resolveClaudeBinary({
+  runtimeSettings,
+  env,
+  wrap,
+}: {
+  runtimeSettings?: ProviderRuntimeSettings;
+  env: Record<string, string>;
+  wrap?: AgentLaunchContext["wrap"];
+}): Promise<string> {
   const launch = await resolveProviderLaunch({
     env,
     runtimeSettings,
     defaultBinary: "claude",
   });
-  const availability = await checkProviderLaunchAvailable(launch, undefined, { probe: !wrap });
+  const availability = await checkProviderLaunchAvailable(launch, undefined, {
+    wrap,
+  });
   if (availability.available) {
     return availability.resolvedPath ?? launch.command;
   }

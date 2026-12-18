@@ -1,3 +1,4 @@
+import type { LaunchWrap } from "../../utils/launch-wrap.js";
 import { isAbsolute } from "node:path";
 import {
   executableExists,
@@ -154,12 +155,18 @@ export async function resolveProviderLaunch({
 export async function checkProviderLaunchAvailable(
   launch: ResolvedProviderLaunch,
   defaultBinary?: ProviderLaunchDefault,
-  options?: { probe?: boolean },
+  options?: { probe?: boolean; wrap?: LaunchWrap },
 ): Promise<ProviderLaunchAvailability> {
+  // A wrapper may interpret a readable script without the executable bit.
+  if (options?.wrap && isAbsolute(launch.command)) {
+    const resolvedPath = executableExists(launch.command);
+    return { available: resolvedPath !== null, resolvedPath };
+  }
+  const lookup = { probe: options?.wrap ? false : options?.probe };
   const resolvedPath =
     defaultBinary && launch.source !== "override"
-      ? await resolveDefaultLaunchPath(defaultBinary, launch.env, options)
-      : await resolveLaunchPath(launch.command, launch.env, options);
+      ? await resolveDefaultLaunchPath(defaultBinary, launch.env, lookup)
+      : await resolveLaunchPath(launch.command, launch.env, lookup);
   return {
     available: resolvedPath !== null,
     resolvedPath,
@@ -390,7 +397,8 @@ export function sanitizeProviderEnvOverlay(
   overlay: ProcessEnvRecord | undefined,
   platform: NodeJS.Platform = process.platform,
 ): ExternalProcessEnv {
-  const envOverlay: ProcessEnvRecord = overlay ? { ...overlay } : {};
+  const envOverlay: ProcessEnvRecord =
+    platform === "win32" ? normalizeWindowsSearchKeys(overlay ?? {}) : { ...overlay };
   for (const key of PARENT_SESSION_ENV_VARS) {
     envOverlay[key] = undefined;
   }

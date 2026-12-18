@@ -352,7 +352,7 @@ interface CodexAppServerProcessSpawnInput extends CodexAppServerLaunchPrefix {
 
 interface CodexAppServerProcessPort {
   resolvePrefix(options: {
-    probe: boolean;
+    wrap?: AgentLaunchContext["wrap"];
     environment: Record<string, string>;
     runtimeSettings?: ProviderRuntimeSettings;
   }): Promise<CodexAppServerLaunchPrefix>;
@@ -695,13 +695,17 @@ export async function findDefaultCodexBinary(
   return await findCodexMicrosoftStoreBinary({ env, probe });
 }
 
-async function resolveCodexLaunchPrefix(
-  runtimeSettings?: ProviderRuntimeSettings,
-  env?: Record<string, string>,
-  options?: { probe?: boolean },
-): Promise<CodexAppServerLaunchPrefix> {
-  const launch = await resolveCodexLaunch(runtimeSettings, env);
-  const availability = await checkCodexLaunchAvailable(launch, options);
+async function resolveCodexLaunchPrefix({
+  runtimeSettings,
+  environment,
+  wrap,
+}: {
+  runtimeSettings?: ProviderRuntimeSettings;
+  environment: Record<string, string>;
+  wrap?: AgentLaunchContext["wrap"];
+}): Promise<CodexAppServerLaunchPrefix> {
+  const launch = await resolveCodexLaunch(runtimeSettings, environment);
+  const availability = await checkCodexLaunchAvailable(launch, { wrap });
   if (!availability.available) {
     if (launch.source === "override") {
       throw new Error(`Codex command '${launch.command}' not found`);
@@ -720,8 +724,7 @@ async function resolveCodexLaunchPrefix(
 }
 
 const defaultCodexAppServerProcess: CodexAppServerProcessPort = {
-  resolvePrefix: ({ runtimeSettings, environment, probe }) =>
-    resolveCodexLaunchPrefix(runtimeSettings, environment, { probe }),
+  resolvePrefix: resolveCodexLaunchPrefix,
   readVersion: (prefix, env, signal) =>
     readCommandVersionOutput({
       command: prefix.command,
@@ -748,7 +751,7 @@ async function resolveCodexLaunch(
 
 async function checkCodexLaunchAvailable(
   launch: ResolvedProviderLaunch,
-  options?: { probe?: boolean },
+  options?: { wrap?: AgentLaunchContext["wrap"] },
 ) {
   return checkProviderLaunchAvailable(
     launch,
@@ -9070,13 +9073,16 @@ export class CodexAppServerAgentClient implements AgentClient {
   private async probeAutoReviewEnabled(signal?: AbortSignal): Promise<boolean> {
     try {
       const environment = buildCodexAppServerEnv(this.runtimeSettings);
-      const prefix = await resolveCodexLaunchPrefix(this.runtimeSettings, environment);
-      const version = await this.featureVersion(
-        defaultCodexAppServerProcess,
-        prefix,
+      const prefix = await resolveCodexLaunchPrefix({
+        runtimeSettings: this.runtimeSettings,
         environment,
+      });
+      const version = await this.featureVersion({
+        port: defaultCodexAppServerProcess,
+        prefix,
+        env: environment,
         signal,
-      );
+      });
       return codexVersionAtLeast(version, CODEX_AUTO_REVIEW_MIN_VERSION);
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
@@ -9085,12 +9091,17 @@ export class CodexAppServerAgentClient implements AgentClient {
     }
   }
 
-  private async featureVersion(
-    port: CodexAppServerProcessPort,
-    prefix: CodexAppServerLaunchPrefix,
-    env: Record<string, string>,
-    signal?: AbortSignal,
-  ): Promise<string> {
+  private async featureVersion({
+    port,
+    prefix,
+    env,
+    signal,
+  }: {
+    port: CodexAppServerProcessPort;
+    prefix: CodexAppServerLaunchPrefix;
+    env: Record<string, string>;
+    signal?: AbortSignal;
+  }): Promise<string> {
     try {
       signal?.throwIfAborted();
       const version = await port.readVersion(prefix, env, signal).catch((error) => {
@@ -9115,16 +9126,16 @@ export class CodexAppServerAgentClient implements AgentClient {
   }) {
     const processPort = this.deps.appServerProcess ?? defaultCodexAppServerProcess;
     const launchPrefix = await processPort.resolvePrefix({
-      probe: !options.wrap,
+      wrap: options.wrap,
       runtimeSettings: this.runtimeSettings,
       environment: options.environment,
     });
     const version = options.session
-      ? await this.featureVersion(
-          processPort,
-          applyLaunchWrap(launchPrefix, options.wrap),
-          options.environment,
-        )
+      ? await this.featureVersion({
+          port: processPort,
+          prefix: applyLaunchWrap(launchPrefix, options.wrap),
+          env: options.environment,
+        })
       : "";
     const goalsEnabled =
       options.session === "saved" && codexVersionAtLeast(version, CODEX_GOALS_MIN_VERSION);

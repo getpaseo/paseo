@@ -68,18 +68,17 @@ describe.skipIf(isPlatform("win32"))("provider-availability POSIX-only", () => {
 
   function deniedSession(command: string) {
     const fixture = sessionPaths(command);
-    const wrapper = fixture.binary + ".deny";
+    const wrapper = fixture.binary + ".deny.cjs";
     writeFileSync(
       wrapper,
-      String.raw`#!${process.execPath}
-require("node:fs").appendFileSync(__filename+".log",JSON.stringify(process.argv.slice(2))+"\n");
+      String.raw`require("node:fs").appendFileSync(__filename+".log",JSON.stringify(process.argv.slice(2))+"\n");
 process.exit(1);
 `,
       { mode: 0o755 },
     );
     return {
       ...fixture,
-      launch: { ...fixture.launch, wrap: [wrapper] as const },
+      launch: { ...fixture.launch, wrap: [process.execPath, wrapper] as const },
       calls: () =>
         readFileSync(wrapper + ".log", "utf8")
           .trim()
@@ -87,6 +86,17 @@ process.exit(1);
           .map((line) => JSON.parse(line)),
     };
   }
+
+  test("an ACP interpreter wrapper can read an absolute non-executable script", async () => {
+    const dir = makeTempDir("acp-script-");
+    const script = join(dir, "provider.sh");
+    writeFileSync(script, 'echo wrapped > "$0.marker"\n', { mode: 0o600 });
+    const client = new GenericACPAgentClient({ logger: createTestLogger(), command: [script] });
+    await expect(
+      client.createSession({ provider: "acp", cwd: dir }, { wrap: ["/bin/sh"] }),
+    ).rejects.toThrow();
+    expect(readFileSync(script + ".marker", "utf8").trim()).toBe("wrapped");
+  });
 
   test("a denied ACP launch never executes the session binary", async () => {
     const { binary, runtimeSettings, launch, config, calls } = deniedSession("acp");
@@ -150,10 +160,13 @@ process.exit(1);
   test("saved Codex sessions use their own installation for goals and auto-review", async () => {
     function install(version: string) {
       const dir = makeTempDir("codex-version-");
+      const node = process.execPath.replaceAll("'", "'\\''");
+      writeFileSync(join(dir, "codex"), `#!/bin/sh\nexec '${node}' "$0.cjs" "$@"\n`, {
+        mode: 0o755,
+      });
       writeFileSync(
-        join(dir, "codex"),
-        `#!${process.execPath}
-if(process.argv.includes("--version")) {
+        join(dir, "codex.cjs"),
+        `if(process.argv.includes("--version")) {
   console.log("codex-cli ${version}");
   process.exit(0);
 }
@@ -170,26 +183,31 @@ require("node:readline").createInterface({input:process.stdin}).on("line",line=>
     const provider = install("0.114.0");
     const newer = install("0.171.0");
     const client = new CodexAppServerAgentClient(createTestLogger(), { env: { PATH: provider } });
-    for (const [dir, enabled] of [
-      [provider, false],
-      [newer, true],
-    ] as const) {
+    async function readFeatures(dir: string) {
       const session = await client.createSession(
         { provider: "codex", cwd: dir },
         { env: { PATH: dir } },
       );
       try {
-        expect(JSON.parse(readFileSync(join(dir, "codex.args"), "utf8"))).toEqual(
-          enabled ? ["app-server", "--enable", "goals"] : ["app-server"],
-        );
-        expect((await session.listCommands!()).some((c) => c.name === "goal")).toBe(enabled);
-        expect((await session.getAvailableModes!()).some((m) => m.id === "auto-review")).toBe(
-          enabled,
-        );
+        return {
+          args: JSON.parse(readFileSync(join(dir, "codex.cjs.args"), "utf8")),
+          goal: (await session.listCommands!()).some((c) => c.name === "goal"),
+          autoReview: (await session.getAvailableModes()).some((m) => m.id === "auto-review"),
+        };
       } finally {
         await session.close();
       }
     }
+    await expect(readFeatures(provider)).resolves.toEqual({
+      args: ["app-server"],
+      goal: false,
+      autoReview: false,
+    });
+    await expect(readFeatures(newer)).resolves.toEqual({
+      args: ["app-server", "--enable", "goals"],
+      goal: true,
+      autoReview: true,
+    });
   });
 
   test("Claude passes the binary on the session PATH to the SDK", async () => {
