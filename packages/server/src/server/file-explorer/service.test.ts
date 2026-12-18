@@ -1,10 +1,14 @@
+import fs from "node:fs";
 import {
   appendFile,
   chmod,
   link,
   mkdir,
   mkdtemp,
+  open,
   readFile,
+  readdir,
+  realpath,
   rm,
   stat,
   truncate,
@@ -20,6 +24,7 @@ import {
   duplicateExplorerEntry,
   getExplorerFileVersion,
   getDownloadableFileInfo,
+  MAX_EXPLORER_INLINE_FILE_BYTES,
   readExplorerFileBytes,
   readExplorerFile,
   renameExplorerEntry,
@@ -798,6 +803,199 @@ describe("file explorer service", () => {
       await expect(
         deleteExplorerEntry({ root, relativePath: "../outside" }),
       ).resolves.toMatchObject({ status: "error" });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  // The inline (non-streaming) read cap is applied server-side regardless of
+  // any client-supplied maxBytes, so a huge file cannot OOM the daemon over JSON.
+
+  it("rejects a file larger than the inline cap without reading it", async () => {
+    expect(MAX_EXPLORER_INLINE_FILE_BYTES).toBe(10 * 1024 * 1024);
+    const root = await createTempDir("paseo-file-inline-cap-");
+    try {
+      const filePath = path.join(root, "huge.txt");
+      await writeFile(filePath, "");
+      // Sparse file one byte over the cap: no bulk allocation needed to create it.
+      await truncate(filePath, MAX_EXPLORER_INLINE_FILE_BYTES + 1);
+
+      await expect(readExplorerFileBytes({ root, relativePath: "huge.txt" })).rejects.toThrow(
+        "File is too large to display",
+      );
+      await expect(readExplorerFile({ root, relativePath: "huge.txt" })).rejects.toThrow(
+        "File is too large to display",
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reads a file exactly at the inline cap unchanged", async () => {
+    const root = await createTempDir("paseo-file-inline-cap-exact-");
+    try {
+      const filePath = path.join(root, "exact.txt");
+      await writeFile(filePath, "");
+      await truncate(filePath, MAX_EXPLORER_INLINE_FILE_BYTES);
+
+      const result = await readExplorerFileBytes({ root, relativePath: "exact.txt" });
+
+      expect(result.size).toBe(MAX_EXPLORER_INLINE_FILE_BYTES);
+      expect(result.bytes.byteLength).toBe(MAX_EXPLORER_INLINE_FILE_BYTES);
+      // Sparse zeros classify as binary, as before the cap existed.
+      expect(result.kind).toBe("binary");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a file that grows past the inline cap between stat and read", async () => {
+    const root = await createTempDir("paseo-file-inline-cap-growth-");
+    try {
+      const filePath = path.join(root, "growing.txt");
+      await writeFile(filePath, "small at stat time", "utf8");
+
+      // Force the stat->read interleaving deterministically: the first read
+      // grows the file past the cap before any byte is consumed. Patching
+      // FileHandle.prototype.read is the seam (the ESM fs namespace itself is
+      // not configurable); every other operation stays on the real filesystem.
+      const probeHandle = await open(filePath, "r");
+      const handlePrototype = Object.getPrototypeOf(probeHandle) as typeof probeHandle;
+      await probeHandle.close();
+      const originalRead = handlePrototype.read;
+      let grown = false;
+      const readSpy = vi.spyOn(handlePrototype, "read").mockImplementation(async function (
+        this: unknown,
+        ...readArgs: unknown[]
+      ) {
+        if (!grown) {
+          grown = true;
+          await appendFile(filePath, Buffer.alloc(MAX_EXPLORER_INLINE_FILE_BYTES + 1));
+        }
+        return (originalRead as (...a: unknown[]) => Promise<unknown>).apply(this, readArgs);
+      });
+
+      try {
+        await expect(readExplorerFileBytes({ root, relativePath: "growing.txt" })).rejects.toThrow(
+          "File is too large to display",
+        );
+      } finally {
+        readSpy.mockRestore();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("serializes concurrent writes at the same revision: exactly one written, one conflict", async () => {
+    const root = await createTempDir("paseo-file-write-race-");
+    try {
+      const filePath = path.join(root, "notes.txt");
+      await writeFile(filePath, "before", "utf8");
+      const current = await getExplorerFileVersion({ root, relativePath: "notes.txt" });
+      expect(current.status).toBe("ready");
+      if (current.status !== "ready") return;
+
+      // Barrier on rename: hold the first writer at its rename (after its
+      // revision re-check passed, while it holds the per-path write lock).
+      // Without per-path serialization both re-checks pass against the old
+      // revision and both renames land (lost update). With it, the second
+      // writer queues on the lock, so when released it re-checks against
+      // the winner's revision and conflicts.
+      // The rename spy goes on the CJS `fs.promises` object (the ESM
+      // namespace exports are not configurable); the service looks `rename`
+      // up on that same object at call time. All other renames stay real.
+      const realRename = fs.promises.rename;
+      let targetRenameAttempts = 0;
+      let releaseFirstRename: () => void = () => undefined;
+      const firstRenameRelease = new Promise<void>((resolve) => {
+        releaseFirstRename = resolve;
+      });
+      let signalFirstRename: () => void = () => undefined;
+      const firstRenameReached = new Promise<void>((resolve) => {
+        signalFirstRename = resolve;
+      });
+      // The service renames onto the canonical (realpath) target, which on
+      // macOS differs from the tmpdir path by the /private prefix.
+      const canonicalFilePath = await realpath(filePath);
+      const renameSpy = vi
+        .spyOn(fs.promises, "rename")
+        .mockImplementation(async (oldPath, newPath) => {
+          if (String(newPath) !== canonicalFilePath) {
+            return realRename(oldPath, newPath);
+          }
+          targetRenameAttempts += 1;
+          if (targetRenameAttempts === 1) {
+            signalFirstRename();
+            await firstRenameRelease;
+          }
+          return realRename(oldPath, newPath);
+        });
+
+      // Deterministic contention signal, no wall clock: each writer closes
+      // exactly two handles before it tries to acquire the write lock — the
+      // initial read handle and the temporary-file handle (the temp close is
+      // the last step before the lock). The fourth close overall therefore
+      // means the second writer has finished its temp phase and is entering
+      // the lock queue while the first writer is held at the rename barrier
+      // inside the lock, at any CI speed. `close` is an own property of each
+      // FileHandle (not on its prototype), so handles are wrapped as they
+      // are opened through the CJS `fs.promises` object, same seam as rename.
+      let handleCloseCount = 0;
+      let signalSecondWriterAtLock: () => void = () => undefined;
+      const secondWriterAtLock = new Promise<void>((resolve) => {
+        signalSecondWriterAtLock = resolve;
+      });
+      const realOpen = fs.promises.open;
+      fs.promises.open = (async (...args: unknown[]) => {
+        const handle = await (realOpen as (...a: unknown[]) => Promise<unknown>)(...args);
+        const fileHandle = handle as { close: () => Promise<void> };
+        const originalClose = fileHandle.close.bind(fileHandle);
+        fileHandle.close = async () => {
+          handleCloseCount += 1;
+          if (handleCloseCount === 4) {
+            signalSecondWriterAtLock();
+          }
+          await originalClose();
+        };
+        return handle;
+      }) as typeof fs.promises.open;
+
+      try {
+        const writeA = writeExplorerFile({
+          root,
+          relativePath: "notes.txt",
+          content: "edit A",
+          expectedModifiedAt: current.modifiedAt,
+          expectedRevision: current.revision,
+        });
+        const writeB = writeExplorerFile({
+          root,
+          relativePath: "notes.txt",
+          content: "edit B",
+          expectedModifiedAt: current.modifiedAt,
+          expectedRevision: current.revision,
+        });
+
+        await firstRenameReached;
+        await secondWriterAtLock;
+        releaseFirstRename();
+
+        const [resultA, resultB] = await Promise.all([writeA, writeB]);
+        expect([resultA.status, resultB.status].sort()).toEqual(["conflict", "written"]);
+        const winnerContent = resultA.status === "written" ? "edit A" : "edit B";
+        expect(await readFile(filePath, "utf8")).toBe(winnerContent);
+        const loser = resultA.status === "written" ? resultB : resultA;
+        expect(loser.status).toBe("conflict");
+        if (loser.status === "conflict") {
+          expect(loser.version.status).toBe("ready");
+        }
+        // No temporary files left behind by either writer.
+        expect(await readdir(root)).toEqual(["notes.txt"]);
+      } finally {
+        renameSpy.mockRestore();
+        fs.promises.open = realOpen;
+      }
     } finally {
       await rm(root, { recursive: true, force: true });
     }
