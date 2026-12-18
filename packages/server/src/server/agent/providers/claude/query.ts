@@ -1,3 +1,4 @@
+import { applyLaunchWrap } from "../../../../utils/launch-wrap.js";
 import { type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { query, type Options, type Query, type SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 
@@ -71,6 +72,7 @@ function createClaudeSpawnEnvSpec(
 }
 
 export interface ClaudeLaunchVersionProbe extends ClaudeLaunchEnvironment {
+  wrap?: AgentLaunchContext["wrap"];
   executable: string;
   cwd: string;
   env: SpawnOptions["env"];
@@ -79,9 +81,12 @@ export interface ClaudeLaunchVersionProbe extends ClaudeLaunchEnvironment {
 export function probeClaudeLaunchVersion(
   launch: ClaudeLaunchVersionProbe,
 ): Promise<{ stdout: string; stderr: string }> {
-  const { command, args } = resolveClaudeSpawnCommand(
-    { command: launch.executable, args: ["--version"] },
-    launch.runtimeSettings,
+  const { command, args } = applyLaunchWrap(
+    resolveClaudeSpawnCommand(
+      { command: launch.executable, args: ["--version"] },
+      launch.runtimeSettings,
+    ),
+    launch.wrap,
   );
   return execCommand(command, args, {
     ...createClaudeSpawnEnvSpec(launch.env, launch),

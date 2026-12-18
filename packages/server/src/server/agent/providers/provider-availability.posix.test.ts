@@ -1,6 +1,6 @@
 // POSIX-only: POSIX PATH executable probing fixtures
 /* eslint-disable max-nested-callbacks */
-import { readFileSync, chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -66,6 +66,44 @@ describe.skipIf(isPlatform("win32"))("provider-availability POSIX-only", () => {
     };
   }
 
+  test("a denied ACP launch never executes the session binary", async () => {
+    const { binary, runtimeSettings, launch, config } = sessionPaths("acp");
+    const client = new GenericACPAgentClient({
+      logger: createTestLogger(),
+      command: ["acp"],
+      env: runtimeSettings.env,
+    });
+    await expect(
+      client.createSession(config, { ...launch, wrap: ["/bin/false"] }),
+    ).rejects.toThrow();
+    expect(existsSync(binary + ".calls")).toBe(false);
+  });
+  test("a denied Codex launch never executes the session binary", async () => {
+    const { binary, runtimeSettings, launch, config } = sessionPaths("codex");
+    const client = new CodexAppServerAgentClient(createTestLogger(), runtimeSettings);
+    await expect(
+      client.createSession(config, { ...launch, wrap: ["/bin/false"] }),
+    ).rejects.toThrow();
+    expect(existsSync(binary + ".calls")).toBe(false);
+  });
+  test("a wrapped Claude lookup never runs the session binary on the host", async () => {
+    const { binary, runtimeSettings, launch, config } = sessionPaths("claude");
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      runtimeSettings,
+      queryFactory: () => {
+        throw new Error("SDK launch");
+      },
+    });
+    const session = await client.createSession(config, { ...launch, wrap: ["/bin/false"] });
+    try {
+      await expect(session.run("test")).rejects.toThrow("SDK launch");
+      expect(existsSync(binary + ".calls")).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
+
   test("ACP probes and starts the command on the session PATH", async () => {
     const { binary, runtimeSettings, launch, config } = sessionPaths("acp");
     const client = new GenericACPAgentClient({
@@ -82,6 +120,51 @@ describe.skipIf(isPlatform("win32"))("provider-availability POSIX-only", () => {
     const client = new CodexAppServerAgentClient(createTestLogger(), runtimeSettings);
     await expect(client.createSession(config, launch, { persistSession: false })).rejects.toThrow();
     expect(readFileSync(binary + ".calls", "utf8")).toContain("--version\napp-server");
+  });
+
+  test("saved Codex sessions use their own installation for goals and auto-review", async () => {
+    function install(version: string) {
+      const dir = makeTempDir("codex-version-");
+      writeFileSync(
+        join(dir, "codex"),
+        `#!${process.execPath}
+if(process.argv.includes("--version")) {
+  console.log("codex-cli ${version}");
+  process.exit(0);
+}
+require("node:fs").writeFileSync(__filename+".args",JSON.stringify(process.argv.slice(2)));
+require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+  const {id}=JSON.parse(line);
+  if(id!==undefined) console.log(JSON.stringify({id,result:{data:[]}}));
+});
+`,
+        { mode: 0o755 },
+      );
+      return dir;
+    }
+    const provider = install("0.114.0");
+    const newer = install("0.171.0");
+    const client = new CodexAppServerAgentClient(createTestLogger(), { env: { PATH: provider } });
+    for (const [dir, enabled] of [
+      [provider, false],
+      [newer, true],
+    ] as const) {
+      const session = await client.createSession(
+        { provider: "codex", cwd: dir },
+        { env: { PATH: dir } },
+      );
+      try {
+        expect(JSON.parse(readFileSync(join(dir, "codex.args"), "utf8"))).toEqual(
+          enabled ? ["app-server", "--enable", "goals"] : ["app-server"],
+        );
+        expect((await session.listCommands!()).some((c) => c.name === "goal")).toBe(enabled);
+        expect((await session.getAvailableModes!()).some((m) => m.id === "auto-review")).toBe(
+          enabled,
+        );
+      } finally {
+        await session.close();
+      }
+    }
   });
 
   test("Claude passes the binary on the session PATH to the SDK", async () => {

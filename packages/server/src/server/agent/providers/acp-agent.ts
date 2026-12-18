@@ -3579,7 +3579,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       runtimeSettings: this.runtimeSettings,
       defaultBinary: this.defaultCommand[0],
     });
-    const availability = await checkProviderLaunchAvailable(prefix);
+    const availability = await checkProviderLaunchAvailable(prefix, undefined, {
+      probe: !this.wrap,
+    });
     if (!availability.available) {
       throw new Error(`${this.provider} command '${this.defaultCommand[0]}' not found`);
     }

@@ -19,7 +19,7 @@ import type { ManagedProcessRegistry } from "../../../managed-processes/managed-
 import {
   defaultProviderExecutableError,
   createProviderEnv,
-  resolveProviderCommandPrefix,
+  resolveProviderLaunch,
   type ProviderRuntimeSettings,
 } from "../../provider-launch-config.js";
 import { resolveOpenCodeHomeDir } from "./paths.js";
@@ -94,13 +94,6 @@ export interface OpenCodeServerManagerOptions {
   decorateServerEnv?: (env: Record<string, string>) => Record<string, string>;
 }
 
-interface RuntimeSettingsMismatch {
-  existingRuntimeSettingsFingerprint: string;
-  requestedRuntimeSettingsFingerprint: string;
-  differingFields: string[];
-  differingEnvKeys: string[];
-}
-
 function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) {
     return `[${value.map(canonicalJson).join(",")}]`;
@@ -115,41 +108,14 @@ function canonicalJson(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
-function fingerprintRuntimeSettings(settings: ProviderRuntimeSettings | undefined): string {
+function settingsKey(settings?: ProviderRuntimeSettings) {
   return createHash("sha256")
     .update(canonicalJson(settings ?? {}))
-    .digest("hex")
-    .slice(0, 12);
-}
-
-function differingKeys(
-  existing: Record<string, unknown> | undefined,
-  requested: Record<string, unknown> | undefined,
-): string[] {
-  const keys = new Set([...Object.keys(existing ?? {}), ...Object.keys(requested ?? {})]);
-  return [...keys]
-    .filter((key) => canonicalJson(existing?.[key]) !== canonicalJson(requested?.[key]))
-    .sort();
-}
-
-/**
- * Names which runtime settings differ without exposing their values: env values and command
- * arguments can carry credentials and must never reach the daemon log.
- */
-function describeRuntimeSettingsMismatch(
-  existing: ProviderRuntimeSettings | undefined,
-  requested: ProviderRuntimeSettings | undefined,
-): RuntimeSettingsMismatch {
-  return {
-    existingRuntimeSettingsFingerprint: fingerprintRuntimeSettings(existing),
-    requestedRuntimeSettingsFingerprint: fingerprintRuntimeSettings(requested),
-    differingFields: differingKeys(existing, requested),
-    differingEnvKeys: differingKeys(existing?.env, requested?.env),
-  };
+    .digest("hex");
 }
 
 export class OpenCodeServerManager implements OpenCodeServerManagerLike {
-  private static instance: OpenCodeServerManager | null = null;
+  private static readonly instances = new Map<string, OpenCodeServerManager>();
   private static exitHandlerRegistered = false;
   private currentServer: OpenCodeServerGeneration | null = null;
   private retiredServers = new Set<OpenCodeServerGeneration>();
@@ -180,16 +146,25 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     this.logger = options.logger;
     this.baseEnv = options.baseEnv;
     this.runtimeSettings = options.runtimeSettings;
-    this.runtimeSettingsKey = JSON.stringify(this.runtimeSettings ?? {});
+    this.runtimeSettingsKey = settingsKey(this.runtimeSettings);
     this.managedProcesses = options.managedProcesses;
     this.terminateProcess = options.terminateProcess ?? terminateWithTreeKill;
     this.portAllocator = options.portAllocator ?? findAvailablePort;
     this.resolveCommandPrefix =
       options.resolveCommandPrefix ??
-      ((env) =>
-        resolveProviderCommandPrefix(this.runtimeSettings?.command, () =>
-          resolveOpenCodeBinary(env),
-        ));
+      (async (env) => {
+        const launch = await resolveProviderLaunch({
+          runtimeSettings: this.runtimeSettings,
+          defaultBinary: "opencode",
+          env,
+        });
+        const command =
+          launch.source === "override"
+            ? await findExecutable(launch.command, { env, probe: false })
+            : await resolveOpenCodeBinary(env);
+        if (!command) throw new Error("OpenCode command not found");
+        return { command, args: launch.args };
+      });
     this.resolveHomeDir = options.resolveHomeDir ?? resolveOpenCodeHomeDir;
     this.spawnServerProcess = options.spawnServerProcess ?? spawnProcess;
     this.createEventSource =
@@ -202,24 +177,13 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     runtimeSettings?: ProviderRuntimeSettings,
     options: Omit<OpenCodeServerManagerOptions, "logger" | "runtimeSettings"> = {},
   ): OpenCodeServerManager {
-    const nextSettingsKey = JSON.stringify(runtimeSettings ?? {});
-    if (!OpenCodeServerManager.instance) {
-      OpenCodeServerManager.instance = new OpenCodeServerManager({
-        logger,
-        runtimeSettings,
-        ...options,
-      });
-      OpenCodeServerManager.registerExitHandler();
-    } else if (OpenCodeServerManager.instance.runtimeSettingsKey !== nextSettingsKey) {
-      logger.warn(
-        describeRuntimeSettingsMismatch(
-          OpenCodeServerManager.instance.runtimeSettings,
-          runtimeSettings,
-        ),
-        "OpenCode server manager already initialized with different runtime settings",
-      );
-    }
-    return OpenCodeServerManager.instance;
+    const key = settingsKey(runtimeSettings);
+    const existing = this.instances.get(key);
+    if (existing) return existing;
+    const manager = new OpenCodeServerManager({ logger, runtimeSettings, ...options });
+    this.instances.set(key, manager);
+    this.registerExitHandler();
+    return manager;
   }
 
   private static registerExitHandler(): void {
@@ -229,8 +193,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     OpenCodeServerManager.exitHandlerRegistered = true;
 
     const cleanup = () => {
-      const instance = OpenCodeServerManager.instance;
-      void instance?.shutdown();
+      for (const manager of OpenCodeServerManager.instances.values()) void manager.shutdown();
     };
 
     process.on("exit", cleanup);
@@ -434,7 +397,13 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       runtimeSettings: this.runtimeSettings,
       overlays: [launchEnv, bridgeEnv],
     });
-    const launchPrefix = await this.resolveCommandPrefix(environment);
+    // The adapter was selected on the provider PATH. Session hooks can change
+    // the child environment but must not switch the server protocol.
+    const providerEnv = createProviderEnv({
+      baseEnv: this.baseEnv,
+      runtimeSettings: this.runtimeSettings,
+    });
+    const launchPrefix = await this.resolveCommandPrefix(providerEnv);
     const serverArgs = [...launchPrefix.args, "serve", "--port", String(port)];
     if (options.epoch !== this.epoch) throw new Error("OpenCode server manager shut down");
     const serverProcess = this.spawnServerProcess(launchPrefix.command, serverArgs, {
@@ -587,6 +556,8 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   }
 
   async shutdown(): Promise<void> {
+    if (OpenCodeServerManager.instances.get(this.runtimeSettingsKey) === this)
+      OpenCodeServerManager.instances.delete(this.runtimeSettingsKey);
     this.epoch += 1;
     // Startups begun before this point either refuse to spawn or have spawned; collect them.
     const started = await Promise.allSettled(this.pendingStarts);

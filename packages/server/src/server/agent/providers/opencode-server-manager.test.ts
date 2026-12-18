@@ -466,7 +466,9 @@ test.skipIf(process.platform === "win32")(
       terminateProcess: runtime.terminateProcess,
     });
     try {
-      const acquisition = await manager.acquireCurrent();
+      const acquisition = await manager.acquireDedicated({
+        env: { PATH: path.join(dir, "other") },
+      });
       expect((await runtime.managedProcesses.list())[0]?.command).toBe(binary);
       expect(readFileSync(binary + ".mode", "utf8").trim()).toBe("1");
       await acquisition.release();

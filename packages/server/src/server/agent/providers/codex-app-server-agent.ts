@@ -1,3 +1,4 @@
+import { applyLaunchWrap } from "../../../utils/launch-wrap.js";
 import { codexUpdateEnv } from "./codex-update-home.js";
 import { readCodexModelPages } from "./codex-model-pages.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
@@ -351,9 +352,15 @@ interface CodexAppServerProcessSpawnInput extends CodexAppServerLaunchPrefix {
 
 interface CodexAppServerProcessPort {
   resolvePrefix(options: {
+    probe: boolean;
     environment: Record<string, string>;
     runtimeSettings?: ProviderRuntimeSettings;
   }): Promise<CodexAppServerLaunchPrefix>;
+  readVersion(
+    prefix: CodexAppServerLaunchPrefix,
+    env: Record<string, string>,
+    signal?: AbortSignal,
+  ): Promise<string>;
   spawn(input: CodexAppServerProcessSpawnInput): ChildProcess;
 }
 
@@ -679,18 +686,22 @@ export async function findCodexMicrosoftStoreBinary({
   return null;
 }
 
-export async function findDefaultCodexBinary(env = createProviderEnv()): Promise<string | null> {
-  const pathBinary = await findExecutable("codex", { env, envMode: "internal" });
+export async function findDefaultCodexBinary(
+  env = createProviderEnv(),
+  { probe = true }: { probe?: boolean } = {},
+): Promise<string | null> {
+  const pathBinary = await findExecutable("codex", { env, envMode: "internal", probe });
   if (pathBinary) return pathBinary;
-  return await findCodexMicrosoftStoreBinary({ env });
+  return await findCodexMicrosoftStoreBinary({ env, probe });
 }
 
 async function resolveCodexLaunchPrefix(
   runtimeSettings?: ProviderRuntimeSettings,
   env?: Record<string, string>,
+  options?: { probe?: boolean },
 ): Promise<CodexAppServerLaunchPrefix> {
   const launch = await resolveCodexLaunch(runtimeSettings, env);
-  const availability = await checkCodexLaunchAvailable(launch);
+  const availability = await checkCodexLaunchAvailable(launch, options);
   if (!availability.available) {
     if (launch.source === "override") {
       throw new Error(`Codex command '${launch.command}' not found`);
@@ -709,8 +720,15 @@ async function resolveCodexLaunchPrefix(
 }
 
 const defaultCodexAppServerProcess: CodexAppServerProcessPort = {
-  resolvePrefix: ({ runtimeSettings, environment }) =>
-    resolveCodexLaunchPrefix(runtimeSettings, environment),
+  resolvePrefix: ({ runtimeSettings, environment, probe }) =>
+    resolveCodexLaunchPrefix(runtimeSettings, environment, { probe }),
+  readVersion: (prefix, env, signal) =>
+    readCommandVersionOutput({
+      command: prefix.command,
+      args: [...prefix.args, "--version"],
+      env,
+      signal,
+    }),
   spawn: ({ command, args, options }) => spawnProcess(command, args, options),
 };
 
@@ -728,11 +746,18 @@ async function resolveCodexLaunch(
   });
 }
 
-async function checkCodexLaunchAvailable(launch: ResolvedProviderLaunch) {
-  return checkProviderLaunchAvailable(launch, {
-    command: "codex",
-    resolvePath: findDefaultCodexBinary,
-  });
+async function checkCodexLaunchAvailable(
+  launch: ResolvedProviderLaunch,
+  options?: { probe?: boolean },
+) {
+  return checkProviderLaunchAvailable(
+    launch,
+    {
+      command: "codex",
+      resolvePath: findDefaultCodexBinary,
+    },
+    options,
+  );
 }
 
 function resolveCodexHomeDir(env: NodeJS.ProcessEnv): string {
@@ -8975,7 +9000,6 @@ export class CodexAppServerAgentClient implements AgentClient {
       );
     },
   };
-  private goalsEnabledPromise: Promise<boolean> | null = null;
   private autoReviewEnabledPromise: Promise<boolean> | null = null;
 
   constructor(
@@ -8987,27 +9011,16 @@ export class CodexAppServerAgentClient implements AgentClient {
   private async readInstalledCodex(signal: AbortSignal): Promise<InstalledCodex> {
     const installed = await this.resolveInstalledCommand();
     if (!installed) return { status: "not_installed" };
-    const output = await this.readLaunchVersion(installed, signal);
+    const output = await defaultCodexAppServerProcess.readVersion(installed, installed.env, signal);
     return {
       status: "installed",
       version: readCodexVersionLabel(output),
     };
   }
 
-  private readLaunchVersion(
-    launch: CodexAppServerLaunchPrefix,
-    signal?: AbortSignal,
-  ): Promise<string> {
-    return readCommandVersionOutput({
-      command: launch.command,
-      args: [...launch.args, "--version"],
-      env: createProviderEnv({ runtimeSettings: this.runtimeSettings }),
-      signal,
-    });
-  }
-
   /** The command a session would launch, or null when Codex is not installed. */
   private async resolveInstalledCommand(): Promise<{
+    env: Record<string, string>;
     command: string;
     args: string[];
     executable: string;
@@ -9021,6 +9034,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       command,
       args: [...launch.args],
       executable: availability.resolvedPath ?? command,
+      env: launch.env,
     };
   }
 
@@ -9045,31 +9059,6 @@ export class CodexAppServerAgentClient implements AgentClient {
     return buildCodexCustomProviderConfig(this.runtimeSettings, this.deps.customProvider);
   }
 
-  private resolveGoalsEnabled(): Promise<boolean> {
-    if (!this.goalsEnabledPromise) {
-      this.goalsEnabledPromise = (async () => {
-        try {
-          const launchPrefix = await resolveCodexLaunchPrefix(this.runtimeSettings);
-          const versionOutput = await this.readLaunchVersion(launchPrefix);
-          const enabled = codexVersionAtLeast(versionOutput, CODEX_GOALS_MIN_VERSION);
-          this.logger.trace(
-            {
-              provider: CODEX_PROVIDER,
-              versionOutput,
-              enabled,
-            },
-            "provider.codex.config.goals_resolved",
-          );
-          return enabled;
-        } catch (error) {
-          this.logger.warn({ err: error }, "Failed to probe codex version for goals gate");
-          return false;
-        }
-      })();
-    }
-    return this.goalsEnabledPromise;
-  }
-
   private resolveAutoReviewEnabled(signal?: AbortSignal): Promise<boolean> {
     if (signal) return this.probeAutoReviewEnabled(signal);
     if (!this.autoReviewEnabledPromise) {
@@ -9080,41 +9069,66 @@ export class CodexAppServerAgentClient implements AgentClient {
 
   private async probeAutoReviewEnabled(signal?: AbortSignal): Promise<boolean> {
     try {
-      const launchPrefix = await resolveCodexLaunchPrefix(this.runtimeSettings);
-      signal?.throwIfAborted();
-      const versionOutput = await this.readLaunchVersion(launchPrefix, signal).catch((error) => {
-        signal?.throwIfAborted();
-        if (!(error instanceof Error && "killed" in error && error.killed === true)) {
-          throw error;
-        }
-        // A slow startup probe can leave Auto-review missing until the next catalog refresh.
-        return this.readLaunchVersion(launchPrefix, signal);
-      });
-      signal?.throwIfAborted();
-      const enabled = codexVersionAtLeast(versionOutput, CODEX_AUTO_REVIEW_MIN_VERSION);
-      this.logger.trace(
-        { provider: CODEX_PROVIDER, versionOutput, enabled },
-        "provider.codex.config.auto_review_resolved",
+      const environment = buildCodexAppServerEnv(this.runtimeSettings);
+      const prefix = await resolveCodexLaunchPrefix(this.runtimeSettings, environment);
+      const version = await this.featureVersion(
+        defaultCodexAppServerProcess,
+        prefix,
+        environment,
+        signal,
       );
-      return enabled;
+      return codexVersionAtLeast(version, CODEX_AUTO_REVIEW_MIN_VERSION);
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
-      this.logger.warn({ err: error }, "Failed to probe codex version for auto-review gate");
+      this.logger.warn({ err: error }, "Failed to resolve Codex for auto-review");
       return false;
+    }
+  }
+
+  private async featureVersion(
+    port: CodexAppServerProcessPort,
+    prefix: CodexAppServerLaunchPrefix,
+    env: Record<string, string>,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    try {
+      signal?.throwIfAborted();
+      const version = await port.readVersion(prefix, env, signal).catch((error) => {
+        signal?.throwIfAborted();
+        if (!(error instanceof Error && "killed" in error && error.killed === true)) throw error;
+        return port.readVersion(prefix, env, signal);
+      });
+      signal?.throwIfAborted();
+      return version;
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason;
+      this.logger.warn({ err: error }, "Failed to probe Codex version for feature support");
+      return "";
     }
   }
 
   private async prepareAppServerSpawn(options: {
     environment: Record<string, string>;
-    goalsEnabled?: boolean;
+    session?: "saved" | "ephemeral";
     agentId?: string;
     wrap?: AgentLaunchContext["wrap"];
-  }): Promise<() => ChildProcessWithoutNullStreams> {
+  }) {
     const processPort = this.deps.appServerProcess ?? defaultCodexAppServerProcess;
     const launchPrefix = await processPort.resolvePrefix({
+      probe: !options.wrap,
       runtimeSettings: this.runtimeSettings,
       environment: options.environment,
     });
+    const version = options.session
+      ? await this.featureVersion(
+          processPort,
+          applyLaunchWrap(launchPrefix, options.wrap),
+          options.environment,
+        )
+      : "";
+    const goalsEnabled =
+      options.session === "saved" && codexVersionAtLeast(version, CODEX_GOALS_MIN_VERSION);
+    const autoReviewEnabled = codexVersionAtLeast(version, CODEX_AUTO_REVIEW_MIN_VERSION);
     const args = [...launchPrefix.args, "app-server"];
     if (options.agentId) {
       // Codex shell inheritance can filter the caller ID out of tool subprocesses.
@@ -9123,17 +9137,17 @@ export class CodexAppServerAgentClient implements AgentClient {
         `shell_environment_policy.set.PASEO_AGENT_ID=${JSON.stringify(options.agentId)}`,
       );
     }
-    if (options.goalsEnabled) {
+    if (goalsEnabled) {
       args.push("--enable", "goals");
     }
-    return () => {
+    const spawn = () => {
       this.logger.trace(
         {
           agentId: options.agentId,
           provider: CODEX_PROVIDER,
           launchPrefix,
           wrap: options.wrap,
-          goalsEnabled: options.goalsEnabled === true,
+          goalsEnabled,
         },
         "provider.codex.spawn",
       );
@@ -9156,13 +9170,14 @@ export class CodexAppServerAgentClient implements AgentClient {
       }
       return child;
     };
+    return { spawn, goalsEnabled, autoReviewEnabled };
   }
 
   private async startAppServer(
     options: { signal?: AbortSignal } = {},
   ): Promise<CodexAppServerClient> {
     const environment = buildCodexAppServerEnv(this.runtimeSettings);
-    const spawn = await this.prepareAppServerSpawn({ environment });
+    const { spawn } = await this.prepareAppServerSpawn({ environment });
     const { client } = await codexAppServerStartup.start({
       stateDirKey: codexStartupStateDirKey(environment),
       spawn,
@@ -9182,12 +9197,10 @@ export class CodexAppServerAgentClient implements AgentClient {
     const ephemeral = options?.persistSession === false;
     const sessionConfig: AgentSessionConfig = { ...config, provider: CODEX_PROVIDER };
     // Codex stores goals against saved threads.
-    const goalsEnabled = !ephemeral && (await this.resolveGoalsEnabled());
-    const autoReviewEnabled = await this.resolveAutoReviewEnabled();
     const environment = buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env);
-    const spawn = await this.prepareAppServerSpawn({
+    const { spawn, goalsEnabled, autoReviewEnabled } = await this.prepareAppServerSpawn({
       environment,
-      goalsEnabled,
+      session: ephemeral ? "ephemeral" : "saved",
       agentId: launchContext?.agentId,
       wrap: launchContext?.wrap,
     });
@@ -9239,12 +9252,10 @@ export class CodexAppServerAgentClient implements AgentClient {
       provider: CODEX_PROVIDER,
       cwd: overrides?.cwd ?? storedConfig.cwd ?? process.cwd(),
     };
-    const goalsEnabled = await this.resolveGoalsEnabled();
-    const autoReviewEnabled = await this.resolveAutoReviewEnabled();
     const environment = buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env);
-    const spawn = await this.prepareAppServerSpawn({
+    const { spawn, goalsEnabled, autoReviewEnabled } = await this.prepareAppServerSpawn({
       environment,
-      goalsEnabled,
+      session: "saved",
       agentId: launchContext?.agentId,
       wrap: launchContext?.wrap,
     });
@@ -9272,7 +9283,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     options?: ListImportableSessionsOptions,
   ): Promise<ImportableProviderSession[]> {
     const environment = buildCodexAppServerEnv(this.runtimeSettings);
-    const spawn = await this.prepareAppServerSpawn({ environment });
+    const { spawn } = await this.prepareAppServerSpawn({ environment });
     const { client } = await codexAppServerStartup.start({
       stateDirKey: codexStartupStateDirKey(environment),
       spawn,

@@ -697,3 +697,15 @@ describe("migrateProviderSettings", () => {
     });
   });
 });
+
+test("Windows executable search uses the last overlay regardless of key casing", () => {
+  const env = createProviderEnv({
+    platform: "win32",
+    baseEnv: { Path: "base", PathExt: ".BAT" },
+    runtimeSettings: { env: { PATH: "provider" } },
+    overlays: [{ Path: "session", pathext: ".CMD" }],
+  });
+  expect(env.PATH).toBe("session");
+  expect(env.PATHEXT).toBe(".CMD");
+  expect(Object.keys(env).filter((key) => /^path(ext)?$/i.test(key))).toEqual(["PATH", "PATHEXT"]);
+});

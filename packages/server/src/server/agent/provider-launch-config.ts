@@ -75,7 +75,7 @@ export async function defaultProviderExecutableError(
 
 export interface ProviderLaunchDefault {
   command: string;
-  resolvePath?: (env: ExternalProcessEnv) => Promise<string | null>;
+  resolvePath?: (env: ExternalProcessEnv, options?: { probe?: boolean }) => Promise<string | null>;
 }
 
 function normalizeLaunchDefault(
@@ -112,7 +112,7 @@ async function resolveDefaultLaunchPath(
   options?: { probe?: boolean },
 ): Promise<string | null> {
   return defaultBinary.resolvePath
-    ? await defaultBinary.resolvePath(env)
+    ? await defaultBinary.resolvePath(env, options)
     : await resolveLaunchPath(defaultBinary.command, env, options);
 }
 
@@ -349,11 +349,26 @@ export function createProviderEnvSpec(options: ProviderEnvOptions = {}): Provide
   return { env: createProviderEnv(options), envMode: "internal" };
 }
 
+function normalizeWindowsSearchKeys(input: ProcessEnvRecord): ProcessEnvRecord {
+  const result: ProcessEnvRecord = {};
+  for (const [key, value] of Object.entries(input)) {
+    const upper = key.toUpperCase();
+    result[upper === "PATH" || upper === "PATHEXT" ? upper : key] = value;
+  }
+  return result;
+}
+
 export function createProviderEnv(options: ProviderEnvOptions = {}): ExternalProcessEnv {
   const overlays = collectProviderEnvOverlays(options.runtimeSettings, options.overlays ?? []);
-  const envOverlay: ProcessEnvRecord = Object.assign({}, ...overlays);
-  applyLoopbackNoProxy(envOverlay, options.baseEnv ?? process.env, options.platform);
-  const env = createExternalProcessEnv(options.baseEnv ?? process.env, envOverlay);
+  const windows = (options.platform ?? process.platform) === "win32";
+  const base = options.baseEnv ?? process.env;
+  const baseEnv = windows ? normalizeWindowsSearchKeys(base) : base;
+  const envOverlay: ProcessEnvRecord = Object.assign(
+    {},
+    ...(windows ? overlays.map(normalizeWindowsSearchKeys) : overlays),
+  );
+  applyLoopbackNoProxy(envOverlay, baseEnv, options.platform);
+  const env = createExternalProcessEnv(baseEnv, envOverlay);
   for (const key of RUNTIME_CONTROL_ENV_KEYS) {
     const configured = options.runtimeSettings?.env?.[key];
     if (configured !== undefined) {

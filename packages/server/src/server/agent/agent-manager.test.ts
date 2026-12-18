@@ -6970,6 +6970,7 @@ test.each([
       { command: { mode: "replace", argv: [process.execPath] } },
       {
         appServerProcess: {
+          readVersion: async () => "codex-cli 0.114.0",
           resolvePrefix: async () => ({ command: "codex", args: [] }),
           spawn: () => {
             const server = createFakeCodexAppServer({
@@ -19186,6 +19187,7 @@ test("a wrapped refresh passes a Windows script provider command to the wrapper 
     { command: { mode: "replace", argv: [process.execPath] } },
     {
       appServerProcess: {
+        readVersion: async () => "codex-cli 0.114.0",
         resolvePrefix: async () => ({ command: "C:\\codex\\codex.cmd", args: [] }),
         spawn: ({ command, args, options }) => spawnProcess(command, args, options),
       },
