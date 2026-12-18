@@ -61,10 +61,6 @@ export interface MarkdownTextAppearance {
   color: string;
 }
 
-/**
- * Everything the editor draws with, in px and CSS colors. Built from the same values the read-only
- * preview draws with, so the two lay out alike.
- */
 /** Room kept clear at a block's top and end corner. */
 export interface MarkdownBlockCopyRoom {
   top: number;
@@ -124,6 +120,10 @@ export interface MarkdownThematicBreakAppearance {
   height: number;
 }
 
+/**
+ * Everything the editor draws with, in px and CSS colors. Built from the same values the read-only
+ * preview draws with, so the two lay out alike.
+ */
 export interface MarkdownEditorAppearance {
   fontFamily: string;
   monoFontFamily: string;

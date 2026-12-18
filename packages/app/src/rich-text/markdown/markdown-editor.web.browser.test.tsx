@@ -244,7 +244,6 @@ function blockWithText(caller: Caller, text: string): HTMLElement {
   return block;
 }
 
-/** Puts the caret at the end of the block that shows `text`. */
 interface DrawnLink {
   href: string | null;
   destination: string | null;
@@ -257,6 +256,7 @@ function linksIn(container: Element): DrawnLink[] {
   }));
 }
 
+/** Puts the caret at the end of the block that shows `text`. */
 async function caretAtEndOf(caller: Caller, text: string) {
   await userEvent.click(blockWithText(caller, text));
   await userEvent.keyboard("{End}");
@@ -379,11 +379,15 @@ describe("MarkdownEditor on the web", () => {
   });
 
   it("copies links as the caller draws them, and pastes them back as the file names them", async () => {
-    const caller = await openEditor("[a](paseo://agent/abc) [c](https://example.com) [d](javascript:x)\n");
+    const caller = await openEditor(
+      "[a](paseo://agent/abc) [c](https://example.com) [d](javascript:x)\n",
+    );
     await caretAtEndOf(caller, "a c d");
     await userEvent.keyboard("{Control>}a{/Control}");
     const clipboard = new DataTransfer();
-    caller.editor().dispatchEvent(new ClipboardEvent("copy", { clipboardData: clipboard, bubbles: true }));
+    caller
+      .editor()
+      .dispatchEvent(new ClipboardEvent("copy", { clipboardData: clipboard, bubbles: true }));
     const copied = document.createElement("div");
     copied.innerHTML = clipboard.getData("text/html");
     expect(linksIn(copied)).toEqual([
@@ -393,7 +397,9 @@ describe("MarkdownEditor on the web", () => {
     ]);
 
     await caretAtEndOf(caller, "a c d");
-    caller.editor().dispatchEvent(new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true }));
+    caller
+      .editor()
+      .dispatchEvent(new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true }));
     expect(caller.text()).toBe(
       "[a](paseo://agent/abc) [c](https://example.com) [d](javascript:x)\n\n" +
         "[a](paseo://agent/abc) [c](https://example.com) [d](javascript:x)\n",

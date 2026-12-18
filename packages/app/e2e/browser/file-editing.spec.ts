@@ -1149,7 +1149,9 @@ test.describe("CodeMirror workspace file editing", () => {
 
     // The rich copy draws the browser's route; the paste keeps the link to the app.
     await selectFileView(page, "Source");
-    await expect(editor(page)).toContainText("TargetSee [Appearance](paseo://settings/appearance).");
+    await expect(editor(page)).toContainText(
+      "TargetSee [Appearance](paseo://settings/appearance).",
+    );
   });
 
   test("lets the browser follow an editable preview's link only as the read-only preview does", async ({

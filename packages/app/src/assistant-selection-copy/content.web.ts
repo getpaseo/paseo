@@ -252,10 +252,13 @@ function richClipboardMarkup(html: string, drawnLinks: readonly DrawnLink[]): st
 }
 
 function drawnLinksIn(container: HTMLElement): DrawnLink[] {
-  return Array.from(container.querySelectorAll(`a[${MARKDOWN_LINK_DESTINATION_ATTRIBUTE}]`), (link) => ({
-    href: link.getAttribute("href"),
-    destination: link.getAttribute(MARKDOWN_LINK_DESTINATION_ATTRIBUTE) ?? "",
-  }));
+  return Array.from(
+    container.querySelectorAll(`a[${MARKDOWN_LINK_DESTINATION_ATTRIBUTE}]`),
+    (link) => ({
+      href: link.getAttribute("href"),
+      destination: link.getAttribute(MARKDOWN_LINK_DESTINATION_ATTRIBUTE) ?? "",
+    }),
+  );
 }
 
 /**
@@ -404,7 +407,6 @@ function selectedCodeText(range: Range): string {
 }
 
 function flattenClipboardListMarkup(container: HTMLElement): void {
-
   const lists = Array.from(container.querySelectorAll("ul, ol")).toReversed();
   for (const list of lists) {
     const replacement = document.createDocumentFragment();
@@ -433,7 +435,6 @@ function flattenClipboardListMarkup(container: HTMLElement): void {
     });
     list.replaceWith(replacement);
   }
-
 }
 
 function cloneMarkdownSelection(range: Range, message: Element): Node {
