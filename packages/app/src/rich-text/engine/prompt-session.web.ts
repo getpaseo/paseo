@@ -119,6 +119,13 @@ type KeyPress = Pick<PromptKeyEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" |
 const NO_MODIFIERS = { shiftKey: false, altKey: false, ctrlKey: false, metaKey: false };
 
 /** The prompt text of the last document read, kept until the document changes. */
+interface ReplaceInput {
+  view: EditorView;
+  /** The prompt's new text, in any line breaks. */
+  text: string;
+  selection: PromptSelection;
+}
+
 interface TextCache {
   doc: Node;
   text: string;
@@ -237,7 +244,7 @@ export class PromptSession {
             text: normalizeLineBreaks(text),
             selection: normalizeSelection(text, selection),
           }),
-          run: (view) => this.replace(view, text, selection),
+          run: (view) => this.replace({ view, text, selection }),
         }),
       setSelection: (selection) =>
         this.whenReady({
@@ -426,7 +433,7 @@ export class PromptSession {
     view.dispatch(transaction);
   }
 
-  private replace(view: EditorView, rawText: string, rawSelection: PromptSelection): void {
+  private replace({ view, text: rawText, selection: rawSelection }: ReplaceInput): void {
     const { state } = view;
     const transaction = state.tr;
     const text = normalizeLineBreaks(rawText);

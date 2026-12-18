@@ -58,8 +58,8 @@ class CornerView implements NodeView {
     // The text comes first, as the schema draws it: a copy of a quote reads a code block's fence and
     // language from a `<pre>` that starts with its `<code>`.
     this.dom.append(this.contentDOM, this.corner);
-    this.dom.addEventListener("pointerenter", () => this.setHovered(true));
-    this.dom.addEventListener("pointerleave", () => this.setHovered(false));
+    this.dom.addEventListener("pointerenter", () => this.setHovered({ hovered: true }));
+    this.dom.addEventListener("pointerleave", () => this.setHovered({ hovered: false }));
   }
 
   update(node: Node): boolean {
@@ -93,11 +93,15 @@ class CornerView implements NodeView {
     if (Array.isArray(content) && content[0] === "code") setAttributes(this.contentDOM, content[1]);
   }
 
-  private setHovered(hovered: boolean): void {
+  private setHovered({ hovered }: SetHoveredInput): void {
     const { corner } = this.renderer.props;
     if (corner.hovered === hovered) return;
     this.renderer.updateProps({ corner: { ...corner, hovered } });
   }
+}
+
+interface SetHoveredInput {
+  hovered: boolean;
 }
 
 function isAttributes(value: unknown): value is Record<string, unknown> {
