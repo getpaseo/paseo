@@ -57,6 +57,7 @@ function createSidebarPlugin(input: {
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
+    composerSections: [],
     composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],

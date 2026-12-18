@@ -46,6 +46,7 @@ function plugin(): InstalledPlugin {
     sidebarViews: [],
     filePanels: [],
     composerItems: [],
+    composerSections: [],
     composerPillItems: [],
     newWorkspaceItems: [],
     workspaceRowBadgeItems: [],

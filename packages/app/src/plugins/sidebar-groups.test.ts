@@ -45,6 +45,7 @@ function installed(
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
+    composerSections: [],
     composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],

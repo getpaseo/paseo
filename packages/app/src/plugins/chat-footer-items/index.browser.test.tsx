@@ -92,6 +92,7 @@ function makePlugin(
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
+    composerSections: [],
     composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
