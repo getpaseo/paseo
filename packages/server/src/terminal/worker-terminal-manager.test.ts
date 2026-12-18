@@ -90,6 +90,7 @@ function nodeTcpProgramScript(portFile: string, body = ""): string {
     const net = require("node:net");
     const fs = require("node:fs");
     const server = net.createServer((socket) => {
+      socket.on("error", () => {});
       socket.on("data", (chunk) => {
         if (String(chunk).includes("STOP")) process.exit(0);
       });
@@ -128,6 +129,17 @@ async function stopProgramOnPort(port: number): Promise<void> {
     });
     socket.once("error", done);
   });
+  await waitForProcessExit({ kind: "tcp", port }, { timeoutMs: 5_000 }).catch(() => {});
+}
+
+async function stopProgramOnPortFile(portFile: string): Promise<void> {
+  if (!existsSync(portFile)) {
+    return;
+  }
+  const port = Number(readFileSync(portFile, "utf8"));
+  if (Number.isInteger(port) && port > 0) {
+    await stopProgramOnPort(port);
+  }
 }
 
 async function waitForPortFile(portFile: string): Promise<number> {
@@ -2977,20 +2989,28 @@ it("closes terminals and their worker through authenticated shutdown", async () 
   const portFile = join(paseoHome, "program.port");
   const stopping = await startRealWorkerManager({ paseoHome });
   manager = stopping;
-  await stopping.createTerminal({
-    workspaceId: "ws-no-identity",
-    cwd: paseoHome,
-    ...nodeTerminalCommand(nodeTcpProgramScript(portFile)),
-  });
-  const port = await waitForPortFile(portFile);
-  const [record] = await workerRecords(paseoHome);
+  let programExited = false;
+  try {
+    await stopping.createTerminal({
+      workspaceId: "ws-no-identity",
+      cwd: paseoHome,
+      ...nodeTerminalCommand(nodeTcpProgramScript(portFile)),
+    });
+    const port = await waitForPortFile(portFile);
+    const [record] = await workerRecords(paseoHome);
 
-  await stopping.closeTerminals();
+    await stopping.closeTerminals();
 
-  // The worker closed its terminals before it answered; it stops listening as it exits.
-  await waitForProcessExit({ kind: "tcp", port }, { timeoutMs: 1_000 });
-  expect(await listTerminalWorkerRecords(paseoHome)).toEqual([]);
-  await waitForProcessExit({ kind: "terminal-worker", record: record! }, { timeoutMs: 5_000 });
+    // The worker closed its terminals before it answered; it stops listening as it exits.
+    expect(await isTcpAccepting(port)).toBe(false);
+    programExited = true;
+    expect(await listTerminalWorkerRecords(paseoHome)).toEqual([]);
+    await waitForProcessExit({ kind: "terminal-worker", record: record! }, { timeoutMs: 5_000 });
+  } finally {
+    if (!programExited) {
+      await stopProgramOnPortFile(portFile);
+    }
+  }
 }, 30000);
 
 // Startup cleanup and retries can request immediate forced termination.
@@ -2998,21 +3018,36 @@ it("force closes a worker from cleanup without a grace period", async () => {
   const paseoHome = createTemporaryHome();
   const portFile = join(paseoHome, "program.port");
   const previous = await startRealWorkerManager({ paseoHome });
-  await previous.createTerminal({
-    workspaceId: "ws-no-identity",
-    cwd: paseoHome,
-    ...nodeTerminalCommand(nodeTcpProgramScript(portFile)),
-  });
-  const port = await waitForPortFile(portFile);
-  const [record] = await workerRecords(paseoHome);
-  await previous.detach();
+  manager = previous;
+  let detached = false;
+  let cleanedUp = false;
+  try {
+    await previous.createTerminal({
+      workspaceId: "ws-no-identity",
+      cwd: paseoHome,
+      ...nodeTerminalCommand(nodeTcpProgramScript(portFile)),
+    });
+    const port = await waitForPortFile(portFile);
+    const [record] = await workerRecords(paseoHome);
+    await previous.detach();
+    detached = true;
+    manager = null;
 
-  const result = await reapTerminalWorkers({ paseoHome, gracefulMs: 0 });
+    const result = await reapTerminalWorkers({ paseoHome, gracefulMs: 0 });
 
-  expect(result.signaled).toContain(record!.pid);
-  await waitForProcessExit({ kind: "tcp", port }, { timeoutMs: 5_000 });
-  expect(await listTerminalWorkerRecords(paseoHome)).toEqual([]);
-  await waitForProcessExit({ kind: "terminal-worker", record: record! }, { timeoutMs: 5_000 });
+    expect(result.signaled).toContain(record!.pid);
+    expect(await isTcpAccepting(port)).toBe(false);
+    expect(await listTerminalWorkerRecords(paseoHome)).toEqual([]);
+    await waitForProcessExit({ kind: "terminal-worker", record: record! }, { timeoutMs: 5_000 });
+    cleanedUp = true;
+  } finally {
+    if (!cleanedUp) {
+      await stopProgramOnPortFile(portFile);
+      if (detached) {
+        await reapTerminalWorkers({ paseoHome, gracefulMs: 0 }).catch(() => {});
+      }
+    }
+  }
 }, 30000);
 
 it("launches past stale records without signaling an unrelated live pid", async () => {
@@ -3266,26 +3301,37 @@ it.skipIf(!isPlatform("win32"))(
     const paseoHome = createTemporaryHome();
     const portFile = join(paseoHome, "program.port");
     const previous = await startRealWorkerManager({ paseoHome });
-    await previous.createTerminal({
-      workspaceId: "worker-crash",
-      cwd: paseoHome,
-      ...nodeTerminalCommand(nodeTcpProgramScript(portFile)),
-    });
-    const port = await waitForPortFile(portFile);
-    const [record] = await workerRecords(paseoHome);
-    await previous.detach();
-    process.kill(record!.pid, "SIGKILL");
-    await waitForProcessExit({ kind: "terminal-worker", record: record! }, { timeoutMs: 5_000 });
-    let survived = false;
+    manager = previous;
+    let detached = false;
+    let programExited = false;
     try {
-      await waitForProcessExit({ kind: "tcp", port }, { timeoutMs: 5_000 });
-    } catch {
-      survived = true;
-    }
-    console.log(`Windows orphaned-program check: ${survived ? "survived" : "died"}`);
-    if (survived) {
-      await stopProgramOnPort(port);
-      await waitForProcessExit({ kind: "tcp", port }, { timeoutMs: 5_000 }).catch(() => {});
+      await previous.createTerminal({
+        workspaceId: "worker-crash",
+        cwd: paseoHome,
+        ...nodeTerminalCommand(nodeTcpProgramScript(portFile)),
+      });
+      const port = await waitForPortFile(portFile);
+      const [record] = await workerRecords(paseoHome);
+      await previous.detach();
+      detached = true;
+      manager = null;
+      process.kill(record!.pid, "SIGKILL");
+      await waitForProcessExit({ kind: "terminal-worker", record: record! }, { timeoutMs: 5_000 });
+      let survived = false;
+      try {
+        await waitForProcessExit({ kind: "tcp", port }, { timeoutMs: 5_000 });
+      } catch {
+        survived = true;
+      }
+      programExited = !survived;
+      console.log(`Windows orphaned-program check: ${survived ? "survived" : "died"}`);
+    } finally {
+      if (!programExited) {
+        await stopProgramOnPortFile(portFile);
+      }
+      if (detached) {
+        await reapTerminalWorkers({ paseoHome, gracefulMs: 0 }).catch(() => {});
+      }
     }
   },
   30000,

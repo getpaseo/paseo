@@ -1614,6 +1614,7 @@ describe("killAndWait", () => {
       const net = require("node:net");
       const fs = require("node:fs");
       const server = net.createServer((socket) => {
+        socket.on("error", () => {});
         socket.on("data", (chunk) => {
           if (String(chunk).includes("STOP")) process.exit(0);
         });
@@ -1650,6 +1651,7 @@ describe("killAndWait", () => {
       });
       socket.once("error", done);
     });
+    await waitForProcessExit({ kind: "tcp", port }, { timeoutMs: 5_000 }).catch(() => {});
   }
 
   // A program that ignores SIGHUP, so only a hard kill ends it.
@@ -1675,11 +1677,19 @@ describe("killAndWait", () => {
   // killAndWait and then exit, so the program must be gone when it resolves.
   it("ends a program that survives the soft kill before it resolves", async () => {
     const { session, port } = await startStubbornProgram();
-    expect(await isTcpAccepting(port)).toBe(true);
+    let exited = false;
+    try {
+      expect(await isTcpAccepting(port)).toBe(true);
 
-    await session.killAndWait({ gracefulTimeoutMs: 0 });
+      await session.killAndWait({ gracefulTimeoutMs: 0 });
 
-    await waitForProcessExit({ kind: "tcp", port }, { timeoutMs: 1_000 });
+      expect(await isTcpAccepting(port)).toBe(false);
+      exited = true;
+    } finally {
+      if (!exited) {
+        await stopStubbornProgramOnPort(port);
+      }
+    }
   });
 
   // The terminal worker's shutdown calls killAndWait and exits at once. On Windows, node-pty's
@@ -1713,15 +1723,18 @@ describe("killAndWait", () => {
       encoding: "utf8",
       timeout: 30_000,
     });
-    expect(caller.status, caller.stderr).toBe(0);
-    const port = Number(readFileSync(portFile, "utf8"));
     let exited = false;
     try {
+      expect(caller.status, caller.stderr).toBe(0);
+      const port = Number(readFileSync(portFile, "utf8"));
       await waitForProcessExit({ kind: "tcp", port }, { timeoutMs: 5_000 });
       exited = true;
     } finally {
-      if (!exited) {
-        await stopStubbornProgramOnPort(port);
+      if (!exited && existsSync(portFile)) {
+        const port = Number(readFileSync(portFile, "utf8"));
+        if (Number.isInteger(port) && port > 0) {
+          await stopStubbornProgramOnPort(port);
+        }
       }
     }
   });

@@ -748,6 +748,7 @@ async function runCli(args: string[], options: { env?: NodeJS.ProcessEnv; timeou
   const entrypoint = await getBuiltCliEntrypoint();
   return promisify(execFile)(process.execPath, [entrypoint, ...args], {
     timeout: options.timeout ?? 20000,
+    windowsHide: true,
     ...(options.env ? { env: options.env } : {}),
   });
 }
