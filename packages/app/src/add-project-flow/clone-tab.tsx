@@ -1,8 +1,9 @@
 import { useMemo } from "react";
 import { View } from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { GitHubIcon } from "@/components/icons/github-icon";
+import { StyleSheet } from "react-native-unistyles";
 import { FormTextInput } from "@/components/ui/form-field";
+import { ForgeBrandIcon, getForgeIconComponent } from "@/git/forge-icon";
+import { forgeFromRemoteUrl, getForgePresentation } from "@/git/forge";
 import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
 import { ICON_SIZE } from "@/styles/theme";
@@ -20,9 +21,29 @@ import { RESULTS_TEST_ID } from "./result-list-id";
 import { useGithubRepositorySearch } from "./searches";
 import { resolveActiveIndex, type AddProjectTabView } from "./tab-view";
 
-const ThemedGitHubIcon = withUnistyles(GitHubIcon);
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-const githubIcon = <ThemedGitHubIcon size={ICON_SIZE.md} uniProps={mutedColor} />;
+
+/**
+ * Brand mark for a clone source row. A known forge shows its own logo; an
+ * unknown host gets the registry's neutral glyph rather than GitHub's octocat.
+ */
+function cloneSourceIconKind(forge: string | undefined): string {
+  return forge ? getForgePresentation(forge).icon : NEUTRAL_FORGE_ICON;
+}
+
+/**
+ * Brand mark for the input itself. Pasting `https://acme.visualstudio.com/...`
+ * must not keep showing GitHub's octocat while the row below reads "Clone this
+ * Azure DevOps repository". Search text and `owner/repo` shorthand stay GitHub,
+ * because the list under them is GitHub's search.
+ */
+function cloneFieldIconKind(query: string): string {
+  const forge = forgeFromRemoteUrl(query);
+  return forge ? getForgePresentation(forge).icon : "github";
+}
+
+/** Empty icon kind, which the icon lookup maps to its neutral fallback glyph. */
+const NEUTRAL_FORGE_ICON = "";
 
 /**
  * The project the query names comes first: the search result that matches it exactly, or else
@@ -85,7 +106,7 @@ export function useCloneTab(input: {
           ? `${repository.nameWithOwner} via ${repository.cloneProtocol.toUpperCase()}`
           : repository.nameWithOwner,
         subtitle: repository.description,
-        icon: GitHubIcon,
+        icon: getForgeIconComponent(cloneSourceIconKind(repository.forge)),
         testID: `add-project-flow-repository-${repository.id}`,
       })),
     [choices],
@@ -158,13 +179,18 @@ export function CloneTab({
   onLocationChange: (location: string) => void;
 }) {
   const editable = !disabled && !view.unavailable;
+  const fieldIconKind = cloneFieldIconKind(query);
+  const leadingIcon = useMemo(
+    () => <ForgeBrandIcon iconKind={fieldIconKind} size={ICON_SIZE.md} uniProps={mutedColor} />,
+    [fieldIconKind],
+  );
   return (
     <View style={styles.body}>
       <FormTextInput
         initialValue={query}
         onChangeText={onQueryChange}
         onSubmitEditing={isWeb ? undefined : (view.primary.submit ?? undefined)}
-        leading={githubIcon}
+        leading={leadingIcon}
         placeholder="Search GitHub or paste a Git URL"
         accessibilityLabel="Search GitHub"
         autoFocus={autoFocus}

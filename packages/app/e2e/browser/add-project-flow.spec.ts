@@ -373,6 +373,22 @@ test.describe("Add project sheet", () => {
     await expect(addProjectFlowSubmit(page)).toBeEnabled();
   });
 
+  test("a pasted Azure DevOps URL names its forge and keeps the repository name", async ({
+    page,
+  }) => {
+    await gotoAppShell(page);
+    await openAddProjectFlow(page);
+    await chooseAddProjectTab(page, "clone");
+
+    const remote = "https://acme.visualstudio.com/Platform/_git/web-api";
+    await addProjectFlowInput(page).fill(remote);
+    const row = addProjectFlow(page).getByTestId(`add-project-flow-repository-manual:${remote}`);
+    await expect(row).toContainText("web-api");
+    await expect(row).toContainText("Clone this Azure DevOps repository");
+    await expect(page.getByTestId("add-project-flow-location")).toContainText("/web-api");
+    await expect(addProjectFlowSubmit(page)).toBeEnabled();
+  });
+
   test("Enter activates a focused button instead of the primary action", async ({ page }) => {
     await gotoAppShell(page);
     await openAddProjectFlow(page);

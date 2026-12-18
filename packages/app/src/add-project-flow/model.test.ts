@@ -204,6 +204,39 @@ describe("Add Project options", () => {
     expect(buildManualGithubRepositoryChoices("paseo")).toEqual([]);
   });
 
+  it("names the forge a pasted clone URL belongs to", () => {
+    expect(buildManualGithubRepositoryChoices("git@github.com:getpaseo/paseo.git")).toEqual([
+      expect.objectContaining({ forge: "github", description: "Clone this GitHub repository" }),
+    ]);
+    expect(buildManualGithubRepositoryChoices("https://gitlab.com/group/repo.git")).toEqual([
+      expect.objectContaining({ forge: "gitlab" }),
+    ]);
+
+    // Azure DevOps organization hosts are unbounded, so they are matched by shape.
+    expect(
+      buildManualGithubRepositoryChoices("https://acme.visualstudio.com/approvals/_git/approvals"),
+    ).toEqual([
+      expect.objectContaining({
+        forge: "azure-devops",
+        nameWithOwner: "approvals",
+        description: "Clone this Azure DevOps repository",
+      }),
+    ]);
+    expect(
+      buildManualGithubRepositoryChoices("https://dev.azure.com/acme/Platform/_git/web-api"),
+    ).toEqual([expect.objectContaining({ forge: "azure-devops" })]);
+    expect(
+      buildManualGithubRepositoryChoices("git@ssh.dev.azure.com:v3/acme/Platform/web-api"),
+    ).toEqual([expect.objectContaining({ forge: "azure-devops" })]);
+
+    // An unknown self-hosted host keeps the neutral wording and no forge.
+    const unknown = buildManualGithubRepositoryChoices("https://git.acme.internal/team/repo.git");
+    expect(unknown).toEqual([
+      expect.objectContaining({ description: "Clone this repository URL" }),
+    ]);
+    expect(unknown[0]?.forge).toBeUndefined();
+  });
+
   it("defaults the location to a folder that exists", () => {
     expect(defaultProjectLocation({ remembered: undefined, projectPaths: [] })).toBe("~");
     expect(defaultProjectLocation({ remembered: undefined, projectPaths: ["/code/app"] })).toBe(

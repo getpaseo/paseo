@@ -11,11 +11,13 @@ describe("forge registry", () => {
     const gitea = createForgeService("gitea");
     const forgejo = createForgeService("forgejo");
     const codeberg = createForgeService("codeberg");
+    const azureDevOps = createForgeService("azure-devops");
     expect(github?.getCurrentPullRequestStatus).toBeTypeOf("function");
     expect(gitlab?.getCurrentPullRequestStatus).toBeTypeOf("function");
     expect(gitea?.getCurrentPullRequestStatus).toBeTypeOf("function");
     expect(forgejo?.getCurrentPullRequestStatus).toBeTypeOf("function");
     expect(codeberg?.getCurrentPullRequestStatus).toBeTypeOf("function");
+    expect(azureDevOps?.getCurrentPullRequestStatus).toBeTypeOf("function");
   });
 
   it("returns null for an unregistered forge", () => {
@@ -32,10 +34,23 @@ describe("forge registry", () => {
     expect(defaultForgeRegistry.has("gitea")).toBe(true);
     expect(defaultForgeRegistry.has("forgejo")).toBe(true);
     expect(defaultForgeRegistry.has("codeberg")).toBe(true);
+    expect(defaultForgeRegistry.has("azure-devops")).toBe(true);
     expect(defaultForgeRegistry.has("bitbucket")).toBe(false);
     expect(defaultForgeRegistry.ids()).toEqual(
-      expect.arrayContaining(["github", "gitlab", "gitea", "forgejo", "codeberg"]),
+      expect.arrayContaining(["github", "gitlab", "gitea", "forgejo", "codeberg", "azure-devops"]),
     );
+  });
+
+  it("matches every Azure DevOps cloud host shape", () => {
+    expect(defaultForgeRegistry.matchHost("dev.azure.com")).toBe("azure-devops");
+    expect(defaultForgeRegistry.matchHost("ssh.dev.azure.com")).toBe("azure-devops");
+    expect(defaultForgeRegistry.matchHost("acme.visualstudio.com")).toBe("azure-devops");
+    expect(defaultForgeRegistry.matchHost("Dev.Azure.Com")).toBe("azure-devops");
+  });
+
+  it("does not treat an arbitrary subdomain as Azure DevOps", () => {
+    expect(defaultForgeRegistry.matchHost("visualstudio.com.evil.example")).toBeNull();
+    expect(defaultForgeRegistry.matchHost("dev.azure.com.example.org")).toBeNull();
   });
 
   it("registers a third-party adapter without changing the registry implementation", () => {

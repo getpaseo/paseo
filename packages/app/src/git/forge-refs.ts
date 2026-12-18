@@ -90,6 +90,13 @@ function resolveRemoteReferenceTarget(
       }
     }
   }
+  // Forges whose hosts are unbounded (one subdomain per organization) are not
+  // in the manifest's cloud hosts; ask their logic modules.
+  for (const module of CLIENT_FORGE_LOGIC_MODULES) {
+    if (module.recognizesRemoteHost?.(remote.host)) {
+      forgeIds.add(module.id);
+    }
+  }
   return {
     webHosts,
     repoPath: remote.path,

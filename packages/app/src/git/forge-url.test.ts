@@ -172,6 +172,70 @@ describe("buildForgeBranchTreeUrl", () => {
       }),
     ).toBeNull();
   });
+
+  it("uses Azure DevOps's nested project path and version query from any clone shape", () => {
+    expect(
+      buildForgeBranchTreeUrl("azure-devops", {
+        remoteUrl: "https://dev.azure.com/acme/My%20Project/_git/My%20Repo",
+        branch: "main",
+      }),
+    ).toBe("https://dev.azure.com/acme/My%20Project/_git/My%20Repo?version=GBmain");
+    // Legacy organization host: the org is the subdomain, so the path starts at
+    // the project and DefaultCollection is not part of the browsable URL.
+    expect(
+      buildForgeBranchTreeUrl("azure-devops", {
+        remoteUrl: "https://acme.visualstudio.com/DefaultCollection/Platform/_git/web-api",
+        branch: "feature/login",
+      }),
+    ).toBe("https://acme.visualstudio.com/Platform/_git/web-api?version=GBfeature/login");
+    expect(
+      buildForgeBranchTreeUrl("azure-devops", {
+        remoteUrl: "https://acme.visualstudio.com/Platform/_git/web-api",
+        branch: "main",
+      }),
+    ).toBe("https://acme.visualstudio.com/Platform/_git/web-api?version=GBmain");
+    expect(
+      buildForgeBranchTreeUrl("azure-devops", {
+        remoteUrl: "git@ssh.dev.azure.com:v3/acme/Platform/web-api",
+        branch: "main",
+      }),
+    ).toBe("https://dev.azure.com/acme/Platform/_git/web-api?version=GBmain");
+  });
+
+  it("builds Azure DevOps file URLs with path, version and line range", () => {
+    expect(
+      buildForgeBlobUrl("azure-devops", {
+        remoteUrl: "https://dev.azure.com/acme/Platform/_git/web-api",
+        branch: "main",
+        path: "src/index.ts",
+        lineStart: 12,
+        lineEnd: 20,
+      }),
+    ).toBe(
+      "https://dev.azure.com/acme/Platform/_git/web-api?path=/src/index.ts&version=GBmain&line=12&lineEnd=20",
+    );
+    expect(
+      buildForgeBlobUrl("azure-devops", {
+        remoteUrl: "https://acme.visualstudio.com/Platform/_git/web-api",
+        branch: "feature/login",
+        path: "src/index.ts",
+      }),
+    ).toBe(
+      "https://acme.visualstudio.com/Platform/_git/web-api?path=/src/index.ts&version=GBfeature/login",
+    );
+  });
+
+  it("links Azure DevOps pull requests as `!N` and has no work-item shorthand", () => {
+    const remoteUrl = "https://dev.azure.com/acme/Platform/_git/web-api";
+    expect(buildForgeReferenceUrl("azure-devops", { remoteUrl, sigil: "!", number: 12 })).toBe(
+      "https://dev.azure.com/acme/Platform/_git/web-api/pullrequest/12",
+    );
+    // Work items live under the project, not the repository, so `#12` has no
+    // repository-anchored URL.
+    expect(
+      buildForgeReferenceUrl("azure-devops", { remoteUrl, sigil: "#", number: 12 }),
+    ).toBeNull();
+  });
 });
 
 describe("buildForgeBlobUrl", () => {

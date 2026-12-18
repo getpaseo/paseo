@@ -21,12 +21,19 @@ export interface ForgeBrandColor {
 export type ForgeIconColorMapping = (theme: Theme) => { color: string };
 
 export interface ForgeUrlGrammar {
-  /** Path infix before the branch in a tree URL, e.g. "/tree/", "/-/tree/". */
-  treeInfix: string;
+  /**
+   * Path infix before the branch in a tree URL, e.g. "/tree/", "/-/tree/".
+   * Omit when the forge encodes the branch as a query parameter instead; such
+   * forges supply {@link buildTreeSuffix}.
+   */
+  treeInfix?: string;
   /** Path infix before the branch in a blob URL, e.g. "/blob/", "/-/blob/". */
-  blobInfix: string;
-  /** Line/range anchor, e.g. github "#L1-L5" vs gitlab "#L1-5". */
-  lineAnchor: (start: number, end?: number) => string;
+  blobInfix?: string;
+  /**
+   * Line/range anchor for path-based blob URLs, e.g. github "#L1-L5" vs gitlab
+   * "#L1-5". Unused by forges that build the whole suffix themselves.
+   */
+  lineAnchor?: (start: number, end?: number) => string;
   /** Suffix for the change request's checks/pipelines overview. */
   changeRequestChecksSuffix?: string;
   /**
@@ -35,6 +42,27 @@ export interface ForgeUrlGrammar {
    * so links for another repository are never auto-attached.
    */
   referencePaths?: readonly ForgeReferencePath[];
+  /**
+   * Whole suffix after the repository URL for a branch view, for forges whose
+   * web UI carries the branch as a query parameter (Azure DevOps
+   * `?version=GBmain`) instead of a path segment.
+   */
+  buildTreeSuffix?: (input: { branch: string }) => string;
+  /** Whole suffix after the repository URL for a file view, same query-parameter model. */
+  buildBlobSuffix?: (input: {
+    branch: string;
+    path: string;
+    lineStart?: number;
+    lineEnd?: number;
+  }) => string;
+  /**
+   * Host and repository path to browse for a clone URL, for forges whose
+   * browsable path is not the clone URL's own path (Azure DevOps nests every
+   * repository under a project, and a clone URL may use a different host than
+   * the web UI). Omit when the clone URL's path is the web path, which is the
+   * case for every flat-hierarchy forge.
+   */
+  resolveRepositoryWebLocation?: (remoteUrl: string) => { host: string; repo: string } | null;
 }
 
 export interface ForgeReferencePath {
@@ -210,6 +238,14 @@ export interface ClientForgeLogicModule<
   readonly id: string;
   readonly urlGrammar?: ForgeUrlGrammar;
   readonly facts?: ClientForgeFactsEntry<TFacts>;
+  /**
+   * Recognizes a git remote host this forge owns beyond the manifest's fixed
+   * `cloudHosts`, for forges whose hosts are unbounded (Azure DevOps serves
+   * every organization from its own `{org}.visualstudio.com` subdomain). Lets
+   * remote-URL → forge detection live in the forge module instead of a
+   * forge-specific branch in shared code.
+   */
+  readonly recognizesRemoteHost?: (host: string) => boolean;
 }
 
 /**

@@ -31,6 +31,9 @@ describe("forgeForHost", () => {
     expect(forgeForHost("gitlab.com")).toBe("gitlab");
     expect(forgeForHost("gitea.com")).toBe("gitea");
     expect(forgeForHost("codeberg.org")).toBe("codeberg");
+    expect(forgeForHost("dev.azure.com")).toBe("azure-devops");
+    expect(forgeForHost("ssh.dev.azure.com")).toBe("azure-devops");
+    expect(forgeForHost("acme.visualstudio.com")).toBe("azure-devops");
   });
 
   it("returns null for hosts with no known adapter", () => {
@@ -185,6 +188,32 @@ describe("createForgeResolver", () => {
 
     await expect(resolver.resolve("/repo")).resolves.toBeNull();
     expect(resolveSshHostname).not.toHaveBeenCalled();
+  });
+
+  it("resolves an Azure DevOps https remote to the azure-devops forge", async () => {
+    const resolver = createForgeResolver({
+      resolveRemoteUrl: async () => "https://dev.azure.com/acme/Platform/_git/web-api",
+    });
+    await expect(resolver.resolve("/repo")).resolves.toMatchObject({
+      forge: "azure-devops",
+      host: "dev.azure.com",
+    });
+  });
+
+  it("resolves a legacy visualstudio.com remote to azure-devops without probing", async () => {
+    const probeForge = vi.fn(async () => {
+      throw new Error("azure devops cloud host should not probe");
+    });
+    const resolver = createForgeResolver({
+      resolveRemoteUrl: async () =>
+        "https://acme.visualstudio.com/DefaultCollection/Platform/_git/web-api",
+      probeForge,
+    });
+    await expect(resolver.resolve("/repo")).resolves.toMatchObject({
+      forge: "azure-devops",
+      host: "acme.visualstudio.com",
+    });
+    expect(probeForge).not.toHaveBeenCalled();
   });
 
   it("resolves Gitea and Codeberg remotes to their registered top-level forges", async () => {
@@ -344,6 +373,8 @@ describe("createForgeResolver", () => {
     ["gitlab", "git@gitlab.com:group/repo.git", "gitlab.com"],
     ["gitea", "git@gitea.com:owner/repo.git", "gitea.com"],
     ["codeberg", "git@codeberg.org:owner/repo.git", "codeberg.org"],
+    ["azure-devops", "git@ssh.dev.azure.com:v3/acme/Platform/web-api", "ssh.dev.azure.com"],
+    ["azure-devops", "git@acme.visualstudio.com:v3/acme/Platform/web-api", "acme.visualstudio.com"],
   ])("resolves the %s cloud host without probing CLI auth", async (forge, remoteUrl, host) => {
     const probeForge = vi.fn(async () => {
       throw new Error("cloud host should not probe");

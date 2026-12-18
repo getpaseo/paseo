@@ -96,6 +96,13 @@ function resolveForgeWebLocation(
   if (!remoteUrl) {
     return null;
   }
+  // A forge whose repositories are not at the clone URL's path (and whose browse
+  // host differs from the clone host) supplies both itself.
+  const derived =
+    getClientForgeLogicModule(forge)?.urlGrammar?.resolveRepositoryWebLocation?.(remoteUrl);
+  if (derived) {
+    return { scheme: "https", host: derived.host, repo: derived.repo };
+  }
   const location = parseGitRemoteLocation(remoteUrl);
   if (!location || !isValidRepoPath(location.path)) {
     return null;
@@ -156,7 +163,14 @@ export function buildForgeBranchTreeUrl(
   if (!grammar || !location || !branch || branch === "HEAD") {
     return null;
   }
-  return `${forgeOrigin(location)}/${location.repo}${grammar.treeInfix}${encodeBranch(branch)}`;
+  const base = `${forgeOrigin(location)}/${location.repo}`;
+  if (grammar.buildTreeSuffix) {
+    return `${base}${grammar.buildTreeSuffix({ branch })}`;
+  }
+  if (!grammar.treeInfix) {
+    return null;
+  }
+  return `${base}${grammar.treeInfix}${encodeBranch(branch)}`;
 }
 
 export function buildForgeBlobUrl(forge: string, input: ForgeBlobUrlInput): string | null {
@@ -167,9 +181,21 @@ export function buildForgeBlobUrl(forge: string, input: ForgeBlobUrlInput): stri
   if (!grammar || !location || !branch || branch === "HEAD" || !filePath) {
     return null;
   }
+  const base = `${forgeOrigin(location)}/${location.repo}`;
+  if (grammar.buildBlobSuffix) {
+    return `${base}${grammar.buildBlobSuffix({
+      branch,
+      path: filePath,
+      ...(input.lineStart !== undefined ? { lineStart: input.lineStart } : {}),
+      ...(input.lineEnd !== undefined ? { lineEnd: input.lineEnd } : {}),
+    })}`;
+  }
+  if (!grammar.blobInfix) {
+    return null;
+  }
   const encodedPath = filePath.split("/").map(encodeURIComponent).join("/");
-  let url = `${forgeOrigin(location)}/${location.repo}${grammar.blobInfix}${encodeBranch(branch)}/${encodedPath}`;
-  if (input.lineStart && input.lineStart > 0) {
+  let url = `${base}${grammar.blobInfix}${encodeBranch(branch)}/${encodedPath}`;
+  if (input.lineStart && input.lineStart > 0 && grammar.lineAnchor) {
     url += grammar.lineAnchor(input.lineStart, input.lineEnd);
   }
   return url;

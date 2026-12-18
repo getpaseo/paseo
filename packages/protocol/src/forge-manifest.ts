@@ -110,6 +110,25 @@ export const FORGE_DEFINITIONS: ForgeDefinition[] = [
     signIn: { cli: "tea", command: "tea login add" },
     cloudHosts: ["codeberg.org"],
   },
+  {
+    id: "azure-devops",
+    displayName: "Azure DevOps",
+    changeRequestAbbrev: "PR",
+    changeRequestNoun: "pull request",
+    // Azure writes a pull request mention as `!123` in commit messages and
+    // comments; `#` belongs to work items (Azure Boards).
+    changeRequestNumberPrefix: "!",
+    issueNumberPrefix: "#",
+    iconKind: "azure-devops",
+    // `az login` is global (no per-host flag); the adapter reads a token for the
+    // Azure DevOps resource and falls back to an env PAT.
+    signIn: { cli: "az", command: "az login" },
+    // `dev.azure.com` is the org-scoped web host; `ssh.dev.azure.com` is the
+    // single shared SSH endpoint for every organization. Legacy
+    // `{org}.visualstudio.com` hosts are unbounded, so they are matched by
+    // shape in the adapter rather than enumerated here.
+    cloudHosts: ["dev.azure.com", "ssh.dev.azure.com"],
+  },
 ];
 
 /** Forge definitions only present in dev builds (none today; mirrors providers). */

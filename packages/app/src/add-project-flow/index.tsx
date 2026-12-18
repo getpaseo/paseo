@@ -2,11 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import Folder from "lucide-react-native/icons/folder";
+import FolderGit2 from "lucide-react-native/icons/folder-git-2";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import Plus from "lucide-react-native/icons/plus";
 import { AdaptiveModalSheet, type SheetKeyboard } from "@/components/adaptive-modal-sheet";
 import { HostPicker } from "@/components/hosts/host-picker";
-import { GitHubIcon } from "@/components/icons/github-icon";
 import { Button } from "@/components/ui/button";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -74,7 +74,9 @@ const TABS: {
     value: "clone",
     label: "Clone",
     key: "2",
-    icon: ({ color, size }) => <GitHubIcon color={color} size={size} />,
+    // Clone takes a URL from any forge, so the tab is not GitHub-branded; the
+    // search rows and the field's mark carry the forge instead.
+    icon: ({ color, size }) => <FolderGit2 color={color} size={size} />,
   },
   {
     value: "new-folder",

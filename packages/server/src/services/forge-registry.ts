@@ -1,5 +1,7 @@
 import { getForgeDefinition } from "@getpaseo/protocol/forge-manifest";
+import { isAzureDevOpsHost } from "@getpaseo/protocol/azure-devops-remote";
 import { normalizeHost } from "@getpaseo/protocol/git-remote";
+import { createAzureDevOpsService, probeAzureDevOpsHost } from "./azure-devops-service.js";
 import { createGitHubService, probeGitHubHost } from "./github-service.js";
 import type { ForgeService } from "./forge-service.js";
 import { createGiteaService, resolveGiteaFamilyForge } from "./gitea-service.js";
@@ -167,6 +169,17 @@ export const defaultForgeRegistry = new ForgeRegistry([
     },
   ],
   ["codeberg", { createService: createGiteaService, matchesHost: matchesCloudHost("codeberg") }],
+  [
+    "azure-devops",
+    {
+      createService: createAzureDevOpsService,
+      // Every organization is a subdomain shape (`dev.azure.com`,
+      // `{org}.visualstudio.com`, `ssh.dev.azure.com`), so a single predicate
+      // owns all of them instead of a manifest cloud-host list.
+      matchesHost: (host) => isAzureDevOpsHost(host),
+      probeHost: probeAzureDevOpsHost,
+    },
+  ],
 ]);
 
 export function createForgeService(forge: string): ForgeService | null {

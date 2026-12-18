@@ -80,6 +80,18 @@ describe("parseForgeRef", () => {
       parseForgeRef("https://gitlab.com/group/project/pull/31", "git@gitlab.com:group/project.git"),
     ).toBeNull();
   });
+
+  it("narrows an unbounded forge host to its own route grammar", () => {
+    // Organization hosts are not in the manifest, so the forge module has to
+    // recognize the host for the same narrowing to apply.
+    const remote = "https://acme.visualstudio.com/Platform/_git/web-api";
+    expect(
+      parseForgeRef("https://acme.visualstudio.com/Platform/_git/web-api/pullrequest/42", remote),
+    ).toEqual({ kind: "change_request", number: 42 });
+    expect(
+      parseForgeRef("https://acme.visualstudio.com/Platform/_git/web-api/pull/42", remote),
+    ).toBeNull();
+  });
 });
 
 describe("extractForgeRefs", () => {

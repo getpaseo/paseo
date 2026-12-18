@@ -67,6 +67,20 @@ describe("getForgePresentation", () => {
       signInCli: "tea",
     });
   });
+
+  it("presents Azure DevOps with GitHub nouns and the az CLI", () => {
+    expect(getForgePresentation("azure-devops")).toMatchObject({
+      forge: "azure-devops",
+      icon: "azure-devops",
+      brandLabel: "Azure DevOps",
+      changeRequestAbbrev: "PR",
+      changeRequestNoun: "pull request",
+      // Pull requests are `!123` in Azure text; work items stay `#123`.
+      numberPrefix: "!",
+      issueNumberPrefix: "#",
+      signInCli: "az",
+    });
+  });
 });
 
 describe("forgeFromRemoteUrl", () => {
@@ -74,6 +88,33 @@ describe("forgeFromRemoteUrl", () => {
     expect(forgeFromRemoteUrl("https://codeberg.org/example/repo.git")).toBe("codeberg");
     expect(forgeFromRemoteUrl("https://gitlab.com/example/repo.git")).toBe("gitlab");
     expect(forgeFromRemoteUrl("https://gitea.com/example/repo.git")).toBe("gitea");
+  });
+
+  it("detects Azure DevOps cloud hosts", () => {
+    expect(forgeFromRemoteUrl("https://dev.azure.com/acme/Platform/_git/web-api")).toBe(
+      "azure-devops",
+    );
+    expect(forgeFromRemoteUrl("git@ssh.dev.azure.com:v3/acme/Platform/web-api")).toBe(
+      "azure-devops",
+    );
+  });
+
+  it("detects Azure DevOps organization subdomains through the forge module", () => {
+    // Every organization gets its own host, so the manifest cannot list them;
+    // the azure-devops logic module recognizes the shape.
+    expect(forgeFromRemoteUrl("https://acme.visualstudio.com/Platform/_git/web-api")).toBe(
+      "azure-devops",
+    );
+    expect(
+      forgeFromRemoteUrl("https://acme.visualstudio.com/DefaultCollection/Platform/_git/web-api"),
+    ).toBe("azure-devops");
+
+    // Organization subdomain means exactly one extra label on the real apex.
+    expect(forgeFromRemoteUrl("https://visualstudio.com/acme/_git/web-api")).toBeNull();
+    expect(
+      forgeFromRemoteUrl("https://acme.visualstudio.com.example.com/acme/_git/web-api"),
+    ).toBeNull();
+    expect(forgeFromRemoteUrl("https://eu.acme.visualstudio.com/acme/_git/web-api")).toBeNull();
   });
 
   it("does not classify self-managed hosts by substring", () => {

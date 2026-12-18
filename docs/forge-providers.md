@@ -156,7 +156,12 @@ rendering stack:
 
 - `id`
 - optional `urlGrammar` (including `referencePaths` for composer auto-attachment
-  and Markdown shorthand references)
+  and Markdown shorthand references, and `resolveRepositoryWebLocation` for a
+  forge whose browsable repository path or host differs from the clone URL's)
+- optional `recognizesRemoteHost(host)` for hosts the manifest cannot list
+  because they are unbounded (`{org}.visualstudio.com`). Remote-URL → forge
+  detection in shared code consults the manifest's `cloudHosts` first, then
+  these predicates; never add a forge-specific branch to the caller.
 - optional `facts` registration (schema, merge-capability, native-check fallbacks)
 
 `acme.view.tsx` exports a `ClientForgeViewModule`:
@@ -191,7 +196,11 @@ derivers/renderers. That keeps typed derivers away from the open wire envelope.
 To add `acme`:
 
 1. Add `acme` to `FORGE_DEFINITIONS` if the shared manifest should know its
-   label, nouns, icon kind, sign-in CLI, or cloud hosts.
+   label, nouns, icon kind, sign-in CLI, or cloud hosts. The manifest is data
+   only; a clone URL shape that needs its own parser (Azure DevOps nests a
+   repository under a project and has three URL forms) gets a module beside it,
+   e.g. `packages/protocol/src/azure-devops-remote.ts`, not a type or branch
+   inside `git-remote.ts`.
 2. Add `acme-service.ts` implementing `ForgeService`.
 3. Add `acme-facts.ts` beside the adapter if it reports native facts.
 4. Add one `defaultForgeRegistry` entry.
@@ -233,6 +242,31 @@ are stale, run `npm run build:server`.
 - A blocked Gitea Actions task is not necessarily manual: only add the
   `action_required` trait when the matching run metadata reports
   `need_approval`.
+- Azure DevOps has no self-hosted host variant: organizations live on
+  `dev.azure.com` or legacy `{org}.visualstudio.com`, all recognized by shape in
+  `parseAzureDevOpsRemoteUrl` and the adapter's `matchesHost`. A repository is
+  nested under a project, so a browsable URL is not derivable from the clone
+  URL's raw path — the client module answers with
+  `urlGrammar.resolveRepositoryWebLocation` (backed by
+  `AzureDevOpsRemoteIdentity.webPath`), not `parseGitRemoteLocation(...).path`.
+  Azure also encodes the branch and file as query parameters
+  (`_git/{repo}?version=GB{branch}`, `?path=/{file}`), so its grammar uses
+  `buildTreeSuffix`/`buildBlobSuffix` instead of `treeInfix`/`blobInfix`. A
+  `/_git/{branch}` path segment does not exist.
+- Azure writes a pull request mention as `!123` (work items are `#123`), so its
+  manifest prefix and its change-request `referencePaths` sigil are both `!`.
+  Work items live under the project (`/{project}/_workitems/edit/{id}`), not
+  under the repository path, so the repo-anchored reference-path mechanism
+  cannot express them and the forge has no `#N` shorthand.
+- Azure DevOps authentication is an env PAT (`AZURE_DEVOPS_PAT`,
+  `AZURE_DEVOPS_EXT_PAT`, or `SYSTEM_ACCESSTOKEN`), then an `az` access token
+  (`az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798
+--query accessToken -o tsv`, cached until it nears its one-hour expiry). There
+  is no unauthenticated mode: an adapter must not speak to a remote-derived host
+  without a credential. Where a reverse/egress proxy injects the real token,
+  configure a placeholder PAT; the proxy replaces the `Authorization` header on
+  the wire. A 2xx whose body is an HTML sign-in page counts as unauthenticated,
+  so a proxy that intercepts instead of injecting never reads as success.
 - Brand icons are bundled React components, so they cannot come from protocol
   manifest data.
 - Source URL grammars are app-side because blob/tree path syntax is

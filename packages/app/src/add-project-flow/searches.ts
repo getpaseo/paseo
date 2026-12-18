@@ -78,7 +78,21 @@ export function useGithubRepositorySearch(input: {
       return {
         hostId,
         query: debouncedQuery,
-        items: error ? EMPTY_REPOSITORIES : payload.repositories,
+        items: error
+          ? EMPTY_REPOSITORIES
+          : payload.repositories.map(
+              (repository): GithubRepositoryChoice => ({
+                id: repository.id,
+                nameWithOwner: repository.nameWithOwner,
+                cloneUrl: repository.cloneUrl,
+                description: repository.description,
+                updatedAt: repository.updatedAt,
+                // The RPC runs GitHub's own search, so every row is GitHub; the
+                // tag keeps brand icons right when rows are merged with a URL
+                // the user pasted for some other forge.
+                forge: "github",
+              }),
+            ),
         error,
       };
     },

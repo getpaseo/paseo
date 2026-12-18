@@ -16,6 +16,11 @@ export interface GithubRepositoryChoice {
   cloneProtocol?: "https" | "ssh";
   description: string | null;
   updatedAt: string | null;
+  /**
+   * Forge id the clone URL belongs to, when it names a known one. Drives the
+   * row's brand mark and label; absent means "unknown host", rendered neutrally.
+   */
+  forge?: string;
 }
 
 /** The three ways to add a project, in the order the segmented control and Mod+1/2/3 walk them. */

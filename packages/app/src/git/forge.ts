@@ -14,6 +14,7 @@
 import { FORGE_DEFINITIONS, getForgeDefinitionOrNeutral } from "@getpaseo/protocol/forge-manifest";
 import { normalizeHost, parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import type { ForgeAuthState } from "@getpaseo/protocol/messages";
+import { CLIENT_FORGE_LOGIC_MODULES } from "@/git/forges";
 import {
   buildForgeBlobUrl,
   buildForgeBranchTreeUrl,
@@ -58,6 +59,13 @@ export function forgeFromRemoteUrl(remoteUrl: string | null | undefined): string
   for (const definition of FORGE_DEFINITIONS) {
     if (definition.cloudHosts?.some((cloudHost) => normalizeHost(cloudHost) === normalized)) {
       return definition.id;
+    }
+  }
+  // Forges with unbounded hosts (one subdomain per organization) recognize
+  // their own hosts through their logic module.
+  for (const module of CLIENT_FORGE_LOGIC_MODULES) {
+    if (module.recognizesRemoteHost?.(normalized)) {
+      return module.id;
     }
   }
   return null;

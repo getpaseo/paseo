@@ -3,6 +3,7 @@ import {
   parseGitHubRemoteUrl,
   parseGitRemoteLocation,
 } from "@getpaseo/protocol/git-remote";
+import { forgeFromRemoteUrl, getForgePresentation } from "@/git/forge";
 import type { GithubRepositoryChoice } from "./model";
 
 export function pathBaseName(path: string): string {
@@ -22,13 +23,17 @@ export function buildManualGithubRepositoryChoices(query: string): GithubReposit
     const identity = parseGitHubRemoteUrl(repo);
     const location = parseGitRemoteLocation(repo);
     const remoteName = location ? pathBaseName(location.path).replace(/\.git$/u, "") : repo;
+    const forge = forgeFromRemoteUrl(repo) ?? undefined;
     return [
       {
         id: `${MANUAL_CHOICE_PREFIX}${repo}`,
         nameWithOwner: identity?.repo ?? remoteName,
         cloneUrl: repo,
-        description: "Clone this repository URL",
+        description: forge
+          ? `Clone this ${getForgePresentation(forge).brandLabel} repository`
+          : "Clone this repository URL",
         updatedAt: null,
+        ...(forge ? { forge } : {}),
       },
     ];
   }

@@ -93,6 +93,29 @@ function giteaFacts(overrides: Partial<GiteaMergeFactsFixture> = {}): GiteaMerge
   };
 }
 
+type AzureDevOpsMergeFactsFixture = ForgeSpecificStatusFacts & {
+  forge: "azure-devops";
+  mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  state: "open" | "merged" | "closed";
+  hasMerged: boolean;
+  autoCompleteEnabled: boolean;
+  autoCompleteStrategy: string | null;
+};
+
+function azureDevOpsFacts(
+  overrides: Partial<AzureDevOpsMergeFactsFixture> = {},
+): AzureDevOpsMergeFactsFixture {
+  return {
+    forge: "azure-devops",
+    mergeable: "MERGEABLE",
+    state: "open",
+    hasMerged: false,
+    autoCompleteEnabled: false,
+    autoCompleteStrategy: null,
+    ...overrides,
+  };
+}
+
 describe("deriveMergeCapability", () => {
   it("returns null when the forge supplied no merge facts", () => {
     expect(deriveMergeCapability(null)).toBeNull();
@@ -280,6 +303,45 @@ describe("deriveMergeCapability (gitlab)", () => {
     expect(cap?.allowedMethods).toEqual(["merge", "squash", "rebase"]);
     expect(cap?.mergeBlockedByQueue).toBe(false);
     expect(cap?.canEnableAutoMerge).toBe(false);
+  });
+});
+
+describe("deriveMergeCapability (azure-devops)", () => {
+  it("allows direct merge only for an open, mergeable PR without auto-complete", () => {
+    expect(deriveMergeCapability(azureDevOpsFacts())?.directMergeReady).toBe(true);
+    expect(
+      deriveMergeCapability(azureDevOpsFacts({ mergeable: "CONFLICTING" }))?.directMergeReady,
+    ).toBe(false);
+    expect(
+      deriveMergeCapability(azureDevOpsFacts({ mergeable: "UNKNOWN" }))?.directMergeReady,
+    ).toBe(false);
+    expect(
+      deriveMergeCapability(azureDevOpsFacts({ autoCompleteEnabled: true }))?.directMergeReady,
+    ).toBe(false);
+    expect(
+      deriveMergeCapability(azureDevOpsFacts({ state: "merged", hasMerged: true }))
+        ?.directMergeReady,
+    ).toBe(false);
+  });
+
+  it("maps auto-complete to the neutral auto-merge capability", () => {
+    const idle = deriveMergeCapability(azureDevOpsFacts());
+    expect(idle?.autoMergeEnabled).toBe(false);
+    expect(idle?.canEnableAutoMerge).toBe(true);
+    expect(idle?.canDisableAutoMerge).toBe(false);
+
+    const waiting = deriveMergeCapability(azureDevOpsFacts({ autoCompleteEnabled: true }));
+    expect(waiting?.autoMergeEnabled).toBe(true);
+    expect(waiting?.canEnableAutoMerge).toBe(false);
+    expect(waiting?.canDisableAutoMerge).toBe(true);
+  });
+
+  it("offers merge and squash and prefers the waiting auto-complete strategy", () => {
+    const cap = deriveMergeCapability(azureDevOpsFacts({ autoCompleteStrategy: "squash" }));
+    expect(cap?.allowedMethods).toEqual(["merge", "squash"]);
+    expect(cap?.preferredMethod).toBe("squash");
+    expect(deriveMergeCapability(azureDevOpsFacts())?.preferredMethod).toBeNull();
+    expect(cap?.mergeBlockedByQueue).toBe(false);
   });
 });
 
