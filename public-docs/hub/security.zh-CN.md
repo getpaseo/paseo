@@ -18,7 +18,7 @@ external event → Hub → daemon → agent process → cwd, filesystem, network
 
 注册 daemon 不会自动允许 Hub 运行 Agent。请只在适合运行 Hub 自动化的机器上授予 `hub.execute`。
 
-`hub.execute` 允许 Hub 在该 daemon 上创建和继续 Agent、查看状态与时间线、配置模型、思考选项和 Provider 权限模式，以及归档或恢复工作区。部分 Provider 模式会跳过交互式确认提示。该权限作用于整台 daemon，不会在 Hub 创建的工作区与已有工作区之间建立隔离边界。
+`hub.execute` 允许 Hub 在该 daemon 上创建和继续 Agent、查看状态与时间线、配置模型、思考选项和 Provider 权限模式，以及归档或取消归档工作区。部分 Provider 模式会跳过交互式确认提示。该权限作用于整台 daemon，不会在 Hub 创建的工作区与已有工作区之间建立隔离边界。
 
 daemon 管理、终端控制和凭据权限管理需要单独的权限。你可以随时在机器上运行 `paseo hub permissions revoke hub.execute` 撤销执行权限。
 

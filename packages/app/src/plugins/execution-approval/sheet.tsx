@@ -3,10 +3,10 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
+import { SettingsCard, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { usePluginDisplayName } from "@/plugins/plugin-list";
 import { useHosts } from "@/runtime/host-runtime";
-import { settingsStyles } from "@/styles/settings";
 import {
   pluginExecutionApprovals,
   usePluginExecutionApprovalQueue,
@@ -91,7 +91,7 @@ export function PluginExecutionApprovalSheet() {
           <Text style={styles.confirmText}>
             {t("settings.plugins.clientExecution.promptDescription")}
           </Text>
-          <View style={settingsStyles.card}>
+          <SettingsCard>
             <DetailRow
               label={t("settings.plugins.clientExecution.pluginLabel")}
               value={formatPluginIdentity(displayName, request.pluginId)}
@@ -101,9 +101,8 @@ export function PluginExecutionApprovalSheet() {
               label={t("settings.plugins.clientExecution.hostLabel")}
               value={formatHostIdentity(hostLabel, request.serverId)}
               testID="plugin-execution-approval-host"
-              showBorder
             />
-          </View>
+          </SettingsCard>
           <View style={styles.confirmActions}>
             <Button
               variant="secondary"
@@ -137,33 +136,27 @@ function formatHostIdentity(label: string, serverId: string): string {
   return label === serverId ? serverId : `${label} (${serverId})`;
 }
 
-function DetailRow({
-  label,
-  value,
-  showBorder = false,
-  testID,
-}: {
-  label: string;
-  value: string;
-  showBorder?: boolean;
-  testID?: string;
-}) {
-  return (
-    <View style={[settingsStyles.row, showBorder && settingsStyles.rowBorder]}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{label}</Text>
-        <Text style={settingsStyles.rowHint} numberOfLines={1} selectable testID={testID}>
-          {value}
-        </Text>
-      </View>
-    </View>
+function DetailRow({ label, value, testID }: { label: string; value: string; testID?: string }) {
+  const hint = useMemo(
+    () => (
+      <Text style={styles.detailValue} numberOfLines={1} selectable testID={testID}>
+        {value}
+      </Text>
+    ),
+    [testID, value],
   );
+  return <SettingsRow label={label} hint={hint} />;
 }
 
 const styles = StyleSheet.create((theme) => ({
   progress: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+  },
+  detailValue: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    marginTop: theme.spacing[1],
   },
   confirmText: {
     color: theme.colors.foregroundMuted,

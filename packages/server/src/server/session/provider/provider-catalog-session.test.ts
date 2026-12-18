@@ -737,3 +737,123 @@ it.each(["full", "embedded", "references"])(
     client.subsystem.dispose();
   },
 );
+
+it("answers a new directory with a hash the client holds and transfers a body only when its catalog differs", async () => {
+  const { ProviderSnapshotManager: Manager } =
+    await import("../../agent/provider-snapshot-manager.js");
+  const providers = ["codex", "opencode"];
+  const client = {
+    capabilities: {
+      supportsStreaming: false,
+      supportsSessionPersistence: false,
+      supportsDynamicModes: false,
+      supportsMcpServers: false,
+      supportsReasoningStream: false,
+      supportsToolInvocations: false,
+    },
+    async isAvailable() {
+      return true;
+    },
+    async createSession(): Promise<never> {
+      throw new Error("Not used");
+    },
+    async resumeSession(): Promise<never> {
+      throw new Error("Not used");
+    },
+  };
+  const manager = new Manager({
+    logger: pino({ level: "silent" }),
+    providerOverrides: Object.fromEntries(
+      ["codex", "claude", "pi", "opencode", "copilot", "omp"].map((provider) => [
+        provider,
+        { enabled: providers.includes(provider) },
+      ]),
+    ),
+    extraClients: {
+      codex: {
+        ...client,
+        provider: "codex",
+        async getCatalogCacheKey() {
+          return "host";
+        },
+        async fetchCatalog() {
+          return { models: [{ provider: "codex", id: "astra", label: "Astra" }], modes: [] };
+        },
+      },
+      // Discovered per directory: only the content says whether two directories agree.
+      opencode: {
+        ...client,
+        provider: "opencode",
+        async fetchCatalog(options) {
+          const id =
+            options.scope === "workspace" && options.cwd.endsWith("custom") ? "local" : "zen";
+          return { models: [{ provider: "opencode", id, label: id }], modes: [] };
+        },
+      },
+    },
+  });
+  const emitted: SessionOutboundMessage[] = [];
+  const session = new ProviderCatalogSession({
+    providerSnapshotManager: manager,
+    logger: pino({ level: "silent" }),
+    host: {
+      emit: (message) => emitted.push(message),
+      isProviderVisibleToClient: () => true,
+      supportsCustomModeIcons: () => true,
+      supportsCompactProviderSnapshots: () => true,
+      supportsProviderSnapshotReferences: () => true,
+      publishSnapshot: () => {},
+      listProviderAvailability: async () => [],
+      listDraftControls: async () => ({ controls: [], options: {} }),
+    },
+  });
+  const read = async (
+    directory: string,
+    held: { ifNoneMatch?: string; knownHashes?: string[] } = {},
+  ) => {
+    const cwd = `/tmp/known-hashes/${directory}`;
+    await Promise.all(
+      providers.map((provider) => manager.getProvider({ provider, cwd, wait: true })),
+    );
+    emitted.length = 0;
+    await session.handleGetProvidersSnapshotRequest({
+      type: "get_providers_snapshot_request",
+      requestId: directory,
+      cwd,
+      ...held,
+    });
+    return findByType(emitted, "get_providers_snapshot_response")!.payload;
+  };
+  const models = (payload: Awaited<ReturnType<typeof read>>) =>
+    expandProviderSnapshot(payload.compactSnapshot!).flatMap((entry) =>
+      (entry.models ?? []).map((model) => model.id),
+    );
+  try {
+    const repo = await read("repo");
+    expect(models(repo)).toEqual(["astra", "zen"]);
+    const knownHashes = ["another-held-hash", repo.snapshotHash!];
+
+    for (const worktree of ["wt-1", "wt-2", "wt-3", "wt-4", "wt-5"]) {
+      const reply = await read(worktree, { knownHashes });
+      expect(reply).toMatchObject({ snapshotHash: repo.snapshotHash, notModified: true });
+      expect(reply.compactSnapshot).toBeUndefined();
+      expect(reply.entries).toEqual([]);
+    }
+
+    const custom = await read("custom", { knownHashes });
+    expect(custom.snapshotHash).not.toBe(repo.snapshotHash);
+    expect(custom.notModified).toBeUndefined();
+    expect(models(custom)).toEqual(["astra", "local"]);
+
+    // A client from before knownHashes names at most the one hash it last saw for the directory.
+    const unconditional = await read("wt-6");
+    expect(unconditional.snapshotHash).toBe(repo.snapshotHash);
+    expect(models(unconditional)).toEqual(["astra", "zen"]);
+    const conditional = await read("wt-6", { ifNoneMatch: repo.snapshotHash });
+    expect(conditional.notModified).toBe(true);
+    expect(conditional.compactSnapshot).toBeUndefined();
+  } finally {
+    session.dispose();
+    manager.destroy();
+  }
+});

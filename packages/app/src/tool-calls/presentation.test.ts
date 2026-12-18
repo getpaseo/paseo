@@ -153,3 +153,14 @@ it("shows the target agent title as context for Paseo agent tools", () => {
   expect(presentation.displayName).toBe("Kill agent");
   expect(presentation.summary).toBe("Reviewer");
 });
+
+it("labels an MCP call from its identity, not the provider's spelling", () => {
+  const presentation = buildToolCallPresentation({
+    toolName: "mcp_test_mcp_echo_ping",
+    mcp: { server: "test_mcp", tool: "echo_ping" },
+    status: "completed",
+    error: null,
+    resolveIcon: fakeResolveIcon,
+  });
+  expect(presentation.displayName).toBe("test_mcp.echo_ping");
+});

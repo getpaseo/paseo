@@ -58,6 +58,7 @@ describe("OMP MCP host tools", () => {
       expect(omp.timeline().at(-1)).toMatchObject({
         type: "tool_call",
         name: "local / echo_secret",
+        mcp: { server: "local", tool: "echo_secret" },
         status: "completed",
         detail: {
           type: "unknown",
@@ -234,6 +235,7 @@ describe("OMP MCP host tools", () => {
       expect(events.findLast((event) => event.type === "timeline")?.item).toMatchObject({
         type: "tool_call",
         name: "local / echo_secret",
+        mcp: { server: "local", tool: "echo_secret" },
         detail: {
           type: "unknown",
           input: { word: "REVIEW" },

@@ -7,7 +7,7 @@ export const PAGE_CONTAINER_CLASS =
   "mx-auto w-full max-w-[1160px] md:border-x md:border-transparent";
 
 /** Shared outer rail width and vertical hairlines across marketing pages. */
-export const PAGE_RAIL_CLASS = "mx-auto w-full max-w-[1160px] md:border-x md:border-white/[0.07]";
+export const PAGE_RAIL_CLASS = "mx-auto w-full max-w-[1160px] md:border-x md:border-hairline";
 
 /** Shared inner horizontal padding so every page element shares one left/right rail. */
 export const PAGE_INSET_CLASS = "px-5 sm:px-8 md:px-14";
@@ -18,7 +18,7 @@ export const MOBILE_PAGE_BLEED_CLASS = "-mx-5 px-5";
 /** Full-width header band locking logo and navigation to the same (x, y) across pages. */
 export function PageHeaderBand({ framed = false }: { framed?: boolean }) {
   return (
-    <div className={framed ? "border-b border-white/[0.07]" : ""}>
+    <div className={framed ? "border-b border-hairline" : ""}>
       <div
         className={`${framed ? PAGE_RAIL_CLASS : PAGE_CONTAINER_CLASS} ${PAGE_INSET_CLASS} py-4 md:py-5`}
       >
@@ -62,8 +62,8 @@ export function ChapterBand({
   return (
     <div
       id={id}
-      className={`overflow-x-clip ${ruled ? "border-t border-white/[0.07]" : ""} ${
-        tint === "subtle" ? "bg-white/[0.014]" : ""
+      className={`overflow-x-clip ${ruled ? "border-t border-hairline" : ""} ${
+        tint === "subtle" ? "bg-surface-subtle" : ""
       } ${className}`}
     >
       <div
@@ -84,15 +84,15 @@ function RailIntersectionTicks() {
         aria-hidden="true"
         className="pointer-events-none absolute -top-[4.5px] -left-[4.5px] hidden h-[9px] w-[9px] md:block"
       >
-        <span className="absolute top-1/2 left-0 h-px w-full -translate-y-1/2 bg-white/25" />
-        <span className="absolute top-0 left-1/2 h-full w-px -translate-x-1/2 bg-white/25" />
+        <span className="absolute top-1/2 left-0 h-px w-full -translate-y-1/2 bg-tick" />
+        <span className="absolute top-0 left-1/2 h-full w-px -translate-x-1/2 bg-tick" />
       </span>
       <span
         aria-hidden="true"
         className="pointer-events-none absolute -top-[4.5px] -right-[4.5px] hidden h-[9px] w-[9px] md:block"
       >
-        <span className="absolute top-1/2 left-0 h-px w-full -translate-y-1/2 bg-white/25" />
-        <span className="absolute top-0 left-1/2 h-full w-px -translate-x-1/2 bg-white/25" />
+        <span className="absolute top-1/2 left-0 h-px w-full -translate-y-1/2 bg-tick" />
+        <span className="absolute top-0 left-1/2 h-full w-px -translate-x-1/2 bg-tick" />
       </span>
     </>
   );
@@ -103,7 +103,7 @@ export function ChapterDivider({ className = "" }: { className?: string }) {
   return (
     <div
       aria-hidden="true"
-      className={`-mx-5 border-t border-white/[0.07] sm:-mx-8 md:-mx-14 ${className}`}
+      className={`-mx-5 border-t border-hairline sm:-mx-8 md:-mx-14 ${className}`}
     />
   );
 }
@@ -157,7 +157,7 @@ export function SectionOpener({
           >
             {mutedLead ? (
               <>
-                <span className="text-white/45">{mutedLead}</span>{" "}
+                <span className="text-muted-foreground">{mutedLead}</span>{" "}
               </>
             ) : null}
             {title}
@@ -185,7 +185,7 @@ export function SectionOpener({
                 href={link.href}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 font-mono text-white/55 transition-colors hover:text-accent-text"
+                className="inline-flex items-center gap-1 font-mono text-muted-foreground transition-colors hover:text-accent-text"
               >
                 {link.label}
                 <ExternalLink className="h-3 w-3" />
@@ -203,6 +203,7 @@ const GRID_COLUMNS = {
   "2": "grid-cols-1 lg:grid-cols-2",
   "3": "grid-cols-1 md:grid-cols-3",
   "2-3": "grid-cols-2 sm:grid-cols-3",
+  "4": "grid-cols-1 sm:grid-cols-2 lg:grid-cols-4",
 } as const;
 
 /**
@@ -222,7 +223,7 @@ export function HairlineGrid({
 }) {
   return (
     <div
-      className={`grid gap-px rounded-xl border border-white/[0.08] bg-white/[0.08] ${clipContents ? "overflow-hidden" : ""} ${GRID_COLUMNS[columns]} ${className}`}
+      className={`grid gap-px rounded-xl border border-hairline bg-hairline ${clipContents ? "overflow-hidden" : ""} ${GRID_COLUMNS[columns]} ${className}`}
     >
       {children}
     </div>

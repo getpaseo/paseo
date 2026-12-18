@@ -215,6 +215,50 @@ describe("submenu flyout on a touch screen", () => {
   });
 });
 
+/** A mouse resting on a row: the browser reports it entering, with no click. */
+function hover(target: HTMLElement): void {
+  act(() => {
+    target.dispatchEvent(
+      new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse", isPrimary: true }),
+    );
+  });
+}
+
+/** Past the hover-open delay, so a timer the close left behind has fired. */
+const HOVER_OPEN_SETTLED_MS = 300;
+
+describe("submenu hover cut short by closing the menu", () => {
+  beforeEach(async () => {
+    await page.viewport(1280, 900);
+  });
+
+  it("reopens on its root page", async () => {
+    mount(
+      <MenuRoot>
+        <MenuTrigger testID="pill" accessibilityLabel="Open menu">
+          <Text>Open menu</Text>
+        </MenuTrigger>
+        <MenuSurface pages={SUB_PAGES} testID="panel">
+          <MenuSubTrigger id="show" testID="show-row">
+            Show
+          </MenuSubTrigger>
+        </MenuSurface>
+      </MenuRoot>,
+    );
+    act(() => element("pill").click());
+    await wait(FLYOUT_PLACED_MS);
+
+    hover(element("show-row"));
+    act(() => element("panel-backdrop").click());
+    await wait(HOVER_OPEN_SETTLED_MS);
+    act(() => element("pill").click());
+    await wait(FLYOUT_PLACED_MS);
+
+    expect(document.querySelector('[data-testid="show-row"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="panel-show"]')).toBeNull();
+  });
+});
+
 /**
  * A flyout overlaps its parent by a few points (`SUBMENU_OVERLAP`, plus the surface border on the
  * left side). It must stop short of the 13pt inset where the parent's labels start.

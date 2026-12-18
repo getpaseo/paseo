@@ -1,6 +1,8 @@
-import { type Dirent, watch } from "node:fs";
+import type { Dirent } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { type DirectoryWatcher, watchDirectory } from "../../../utils/watch-directory.js";
+import { FileObservationLimitError } from "./errors.js";
 import type { BackendDiagnostics, ObservationBackend, ObservationHost } from "./contracts.js";
 import type { ObserverPaths } from "./paths.js";
 import { isMissingPathError, toError } from "./paths.js";
@@ -35,18 +37,15 @@ interface Inventory {
 type WatchDirectory = (
   root: string,
   listener: (eventType: string, filename: string | null) => void,
-) => {
-  close(): void;
-  on(event: "error", listener: (error: Error) => void): unknown;
-};
+) => DirectoryWatcher;
 
-const watchDirectory: WatchDirectory = (root, listener) =>
-  watch(root, { recursive: true }, listener);
+const watchRecursively: WatchDirectory = (root, listener) =>
+  watchDirectory(root, { recursive: true }, listener);
 
 export function createNativeRecursiveBackend(
   host: ObservationHost,
   paths: ObserverPaths,
-  observe: WatchDirectory = watchDirectory,
+  observe: WatchDirectory = watchRecursively,
 ): ObservationBackend {
   return new NativeRecursiveBackend(host, paths, observe);
 }
@@ -778,9 +777,7 @@ class NativeRecursiveBackend implements ObservationBackend {
 
   private assertWithinLimit(entryCount: number): void {
     if (entryCount <= MAX_TRACKED_ENTRIES) return;
-    throw new Error(
-      `Recursive file observation exceeded ${MAX_TRACKED_ENTRIES} entries under ${this.host.root}`,
-    );
+    throw new FileObservationLimitError(this.host.root, MAX_TRACKED_ENTRIES);
   }
 
   private canCommit(generation: number): boolean {
