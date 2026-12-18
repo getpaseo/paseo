@@ -197,6 +197,9 @@ class FakeClient implements AgentClient {
   initialPersistenceNull = false;
   persistAfterFirstTurn = false;
   echoBeforeStartResolves = false;
+  readonly archivedHandles: AgentPersistenceHandle[] = [];
+  readonly unarchivedHandles: AgentPersistenceHandle[] = [];
+  failUnarchiveSessionIds = new Set<string>();
   onStartTurn?: (
     session: FakeSession,
     prompt: AgentPromptInput,
@@ -231,6 +234,17 @@ class FakeClient implements AgentClient {
     });
     this.createdSessions.push(session);
     return session;
+  }
+
+  async archiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
+    this.archivedHandles.push(handle);
+  }
+
+  async unarchiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
+    if (this.failUnarchiveSessionIds.has(handle.sessionId)) {
+      throw new Error(`native session ${handle.sessionId} is gone`);
+    }
+    this.unarchivedHandles.push(handle);
   }
 
   async resumeSession(handle: AgentPersistenceHandle): Promise<AgentSession> {
@@ -386,6 +400,60 @@ describe("AgentManager provider switching", () => {
     expect(foundForImport.map((r) => r.id)).toEqual([agentId]);
   });
 
+  it("archives and restores every native session the chat used, not only the current one", async () => {
+    const { cwd, manager, claude, codex } = createHarness();
+    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+    await runAndWaitIdle(manager, created.id, "First", "msg-1");
+    const toCodex = await manager.switchAgentProvider(created.id, {
+      toProvider: "codex",
+      prompt: "Second",
+      messageId: "msg-2",
+    });
+    await runAndWaitIdle(manager, created.id, toCodex.handoffPrompt, "msg-2");
+    const backToClaude = await manager.switchAgentProvider(created.id, {
+      toProvider: "claude",
+      prompt: "Third",
+      messageId: "msg-3",
+    });
+    await runAndWaitIdle(manager, created.id, backToClaude.handoffPrompt, "msg-3");
+
+    await manager.archiveAgent(created.id);
+
+    expect(claude.archivedHandles.map((handle) => handle.sessionId).sort()).toEqual([
+      "claude-sess-1",
+      "claude-sess-2",
+    ]);
+    expect(codex.archivedHandles.map((handle) => handle.sessionId)).toEqual(["codex-sess-1"]);
+
+    await manager.unarchiveSnapshot(created.id);
+
+    expect(claude.unarchivedHandles.map((handle) => handle.sessionId).sort()).toEqual([
+      "claude-sess-1",
+      "claude-sess-2",
+    ]);
+    expect(codex.unarchivedHandles.map((handle) => handle.sessionId)).toEqual(["codex-sess-1"]);
+  });
+
+  it("restores the chat when a previous native session can no longer be restored", async () => {
+    const { cwd, manager, storage, claude, codex } = createHarness();
+    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+    await runAndWaitIdle(manager, created.id, "First", "msg-1");
+    const toCodex = await manager.switchAgentProvider(created.id, {
+      toProvider: "codex",
+      prompt: "Second",
+      messageId: "msg-2",
+    });
+    await runAndWaitIdle(manager, created.id, toCodex.handoffPrompt, "msg-2");
+    await manager.archiveAgent(created.id);
+    expect((await storage.get(created.id))?.archivedAt).toEqual(expect.any(String));
+    claude.failUnarchiveSessionIds.add("claude-sess-1");
+
+    await manager.unarchiveSnapshot(created.id);
+
+    expect(codex.unarchivedHandles.map((handle) => handle.sessionId)).toEqual(["codex-sess-1"]);
+    expect(await storage.get(created.id)).toMatchObject({ archivedAt: null });
+  });
+
   it("keeps the original session live and leaves no switch marker when target creation fails", async () => {
     const { cwd, manager, timeline, claude, codex } = createHarness();
     const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
@@ -434,7 +502,11 @@ describe("AgentManager provider switching", () => {
 
   it("switches a closed agent directly from SQLite history without booting the old provider", async () => {
     const { cwd, manager, claude, codex } = createHarness();
-    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+    const created = await manager.createAgent(
+      { provider: "claude", cwd, providerOptions: { fast_mode: true } },
+      randomUUID(),
+      {},
+    );
     await runAndWaitIdle(manager, created.id, "Stored turn", "msg-1");
     await manager.closeAgent(created.id);
     expect(manager.getAgent(created.id)).toBeNull();
@@ -443,9 +515,11 @@ describe("AgentManager provider switching", () => {
       toProvider: "codex",
       prompt: "Continue on Codex",
       messageId: "msg-2",
+      providerOptions: { plan_mode: false },
     });
 
     expect(switched.agent.provider).toBe("codex");
+    expect(manager.getAgent(created.id)?.config.providerOptions).toEqual({ plan_mode: false });
     expect(claude.resumeCalls).toBe(0);
     expect(renderProviderPromptText(switched.handoffPrompt)).toContain("Stored turn");
     expect(codex.createdSessions).toHaveLength(1);

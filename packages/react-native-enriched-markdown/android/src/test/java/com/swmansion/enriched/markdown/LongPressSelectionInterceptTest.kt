@@ -25,6 +25,7 @@ import com.swmansion.enriched.markdown.renderer.SpanStyleCache
 import com.swmansion.enriched.markdown.segments.TableContainerView
 import com.swmansion.enriched.markdown.spans.LinkSpan
 import com.swmansion.enriched.markdown.styles.StyleConfig
+import com.swmansion.enriched.markdown.utils.text.view.SelectionMenuConfig
 import com.swmansion.enriched.markdown.test.MarkdownRenderTestSupport.render
 import com.swmansion.enriched.markdown.test.TestAstFactory.paragraph
 import com.swmansion.enriched.markdown.test.TestAstFactory.taskListItem
@@ -258,6 +259,31 @@ class LongPressSelectionInterceptTest {
 
     table.dispatchTouchEvent(motionEvent(downTime, MotionEvent.ACTION_UP, startX - slop * 6f, startY))
   }
+  @Test
+  fun tableCellsUseNativeTextSelectionInsteadOfWholeTableLongPress() {
+    val table = TableContainerView(context, createStyleConfig())
+    table.selectionMenuConfig =
+      SelectionMenuConfig(copyLabel = "Copied", copyAsMarkdownLabel = "Copy as Markdown")
+    table.setSelectionColors(Color.BLUE, null)
+    val header = MarkdownASTNode(NodeType.TableHeaderCell, children = listOf(text("Service")))
+    val cell = MarkdownASTNode(NodeType.TableCell, children = listOf(text("systemctl restart api")))
+    val row = MarkdownASTNode(NodeType.TableRow, children = listOf(header, cell))
+    val body = MarkdownASTNode(NodeType.TableBody, children = listOf(row))
+    table.applyTableNode(MarkdownASTNode(NodeType.Table, children = listOf(body)))
+
+    val cells = collectViewsOfType(table, TextView::class.java).filter { it.text.isNotEmpty() }
+    assertEquals(2, cells.size)
+    assertTrue("Table cell text must be selectable", cells.all { it.isTextSelectable })
+    assertTrue("Table cell text must expose a selection action mode", cells.all { it.customSelectionActionModeCallback != null })
+    assertEquals(Color.BLUE, cells.first().highlightColor)
+
+    val cellView = cells.first { it.text.toString() == "systemctl restart api" }
+    Selection.setSelection(cellView.text as Spannable, 0, "systemctl".length)
+    assertEquals("systemctl", cellView.text.subSequence(cellView.selectionStart, cellView.selectionEnd).toString())
+
+    table.setIsSelectable(false)
+    assertTrue("Non-selectable table cells must honor the prop", cells.none { it.isTextSelectable })
+  }
 
   @Test
   fun verticalSwipeStartingOnCheckboxReleasesParentInterceptAndScrolls() {
@@ -435,6 +461,20 @@ class LongPressSelectionInterceptTest {
       }
     }
     error("No ${type.simpleName} found under $root")
+  }
+
+  private fun <T : View> collectViewsOfType(
+    root: View,
+    type: Class<T>,
+  ): List<T> {
+    val result = mutableListOf<T>()
+    if (type.isInstance(root)) result.add(type.cast(root)!!)
+    if (root is android.view.ViewGroup) {
+      for (i in 0 until root.childCount) {
+        result.addAll(collectViewsOfType(root.getChildAt(i), type))
+      }
+    }
+    return result
   }
 
   private companion object {

@@ -7,6 +7,7 @@ const USER_MIN_HEIGHT = 64;
 const USER_MAX_HEIGHT = 240;
 const PLUGIN_MIN_HEIGHT = 240;
 const PLUGIN_MAX_HEIGHT = 480;
+const COMPACT_ROW_HEIGHT = 32;
 
 function estimateTextHeight(length: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.ceil(length / ASSISTANT_CHARS_PER_DP)));
@@ -23,6 +24,10 @@ export function estimateInitialStreamItemHeight(item: StreamItem): number | unde
       return estimateTextHeight(item.text.length, ASSISTANT_MIN_HEIGHT, ASSISTANT_MAX_HEIGHT);
     case "user_message":
       return estimateTextHeight(item.text.length, USER_MIN_HEIGHT, USER_MAX_HEIGHT);
+    case "turn_summary":
+    case "tool_call":
+    case "thought":
+      return COMPACT_ROW_HEIGHT;
     case "plugin": {
       const sourceTextLength =
         item.source?.kind === "assistant_message" || item.source?.kind === "user_message"

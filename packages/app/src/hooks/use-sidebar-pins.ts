@@ -20,6 +20,18 @@ export interface PinnedSidebarGroups {
   pinnedChats: SidebarWorkspacePlacement[];
   // Everything else, with pinned chats removed. Feeds the draggable project list.
   unpinnedProjects: SidebarProjectEntry[];
+  // Workspaces that belong to no project, with pinned chats removed. Feeds the No project group.
+  unpinnedUnownedWorkspaces: SidebarWorkspacePlacement[];
+}
+
+/** What the sidebar can pin from: each project's workspaces and the ones with no project. */
+export interface PinnableSidebarWorkspaces {
+  projects: SidebarProjectEntry[];
+  unownedWorkspaces: SidebarWorkspacePlacement[];
+}
+
+function eachPinnableWorkspace(input: PinnableSidebarWorkspaces): SidebarWorkspacePlacement[] {
+  return [...input.projects.flatMap((project) => project.workspaces), ...input.unownedWorkspaces];
 }
 
 let cachedDefaultCollator: Intl.Collator | null = null;
@@ -50,13 +62,15 @@ function comparePinnedEntriesDesc(a: { pinnedAt: string }, b: { pinnedAt: string
   return 0;
 }
 
-export function collectSidebarPinServerIds(projects: readonly SidebarProjectEntry[]): string[] {
+export function collectSidebarPinServerIds(
+  projects: readonly SidebarProjectEntry[],
+  unownedWorkspaces: readonly SidebarWorkspacePlacement[] = [],
+): string[] {
   const seen = new Set<string>();
   const serverIds: string[] = [];
   let lastServerId: string | undefined;
 
-  for (let projectIndex = 0; projectIndex < projects.length; projectIndex += 1) {
-    const workspaces = projects[projectIndex]!.workspaces;
+  const collect = (workspaces: readonly SidebarWorkspacePlacement[]) => {
     for (let workspaceIndex = 0; workspaceIndex < workspaces.length; workspaceIndex += 1) {
       const serverId = workspaces[workspaceIndex]!.serverId;
       if (serverId === lastServerId) {
@@ -68,25 +82,27 @@ export function collectSidebarPinServerIds(projects: readonly SidebarProjectEntr
         serverIds.push(serverId);
       }
     }
+  };
+  for (let projectIndex = 0; projectIndex < projects.length; projectIndex += 1) {
+    collect(projects[projectIndex]!.workspaces);
   }
+  collect(unownedWorkspaces);
 
   return serverIds;
 }
 
 function buildPinnedSidebarKeys(
-  projects: SidebarProjectEntry[],
+  placements: readonly SidebarWorkspacePlacement[],
   workspaceMaps: ReadonlyMap<string, ReadonlyMap<string, { pinnedAt?: string | null }>>,
 ): PinnedSidebarKeys {
   const pinnedWorkspaceKeys: string[] = [];
   const pinnedAtByKey: Record<string, string> = {};
 
-  for (const project of projects) {
-    for (const placement of project.workspaces) {
-      const workspace = workspaceMaps.get(placement.serverId)?.get(placement.workspaceId);
-      if (workspace?.pinnedAt) {
-        pinnedWorkspaceKeys.push(placement.workspaceKey);
-        pinnedAtByKey[placement.workspaceKey] = workspace.pinnedAt;
-      }
+  for (const placement of placements) {
+    const workspace = workspaceMaps.get(placement.serverId)?.get(placement.workspaceId);
+    if (workspace?.pinnedAt) {
+      pinnedWorkspaceKeys.push(placement.workspaceKey);
+      pinnedAtByKey[placement.workspaceKey] = workspace.pinnedAt;
     }
   }
   return { pinnedWorkspaceKeys, pinnedAtByKey };
@@ -111,7 +127,7 @@ function arePinnedSidebarKeysEqual(left: PinnedSidebarKeys, right: PinnedSidebar
 const EMPTY_WORKSPACE_MAPS: Array<ReadonlyMap<string, { pinnedAt?: string | null }> | null> = [];
 
 export function usePinnedSidebarKeys(
-  projects: SidebarProjectEntry[],
+  pinnable: PinnableSidebarWorkspaces,
   options?: { enabled?: boolean },
 ): PinnedSidebarKeys {
   const enabled = options?.enabled !== false;
@@ -119,7 +135,15 @@ export function usePinnedSidebarKeys(
     pinnedWorkspaceKeys: [],
     pinnedAtByKey: {},
   });
-  const serverIds = useMemo(() => collectSidebarPinServerIds(projects), [projects]);
+  const { projects, unownedWorkspaces } = pinnable;
+  const placements = useMemo(
+    () => eachPinnableWorkspace({ projects, unownedWorkspaces }),
+    [projects, unownedWorkspaces],
+  );
+  const serverIds = useMemo(
+    () => collectSidebarPinServerIds(projects, unownedWorkspaces),
+    [projects, unownedWorkspaces],
+  );
   const workspaceMaps = useStoreWithEqualityFn(
     useSessionStore,
     (state) =>
@@ -143,25 +167,30 @@ export function usePinnedSidebarKeys(
         workspaceMapByServerId.set(serverId, workspaceMap);
       }
     }
-    const nextKeys = buildPinnedSidebarKeys(projects, workspaceMapByServerId);
+    const nextKeys = buildPinnedSidebarKeys(placements, workspaceMapByServerId);
     if (arePinnedSidebarKeysEqual(previousKeysRef.current, nextKeys)) {
       return previousKeysRef.current;
     }
     previousKeysRef.current = nextKeys;
     return nextKeys;
-  }, [enabled, projects, serverIds, workspaceMaps]);
+  }, [enabled, placements, serverIds, workspaceMaps]);
 }
 
 // Splits the sidebar into a dedicated Pinned section (chats) and the regular list below.
 // Pinned chats are ordered most-recently-pinned first.
-export function splitPinnedSidebarGroups(input: {
-  projects: SidebarProjectEntry[];
-  keys: PinnedSidebarKeys;
-  pinnedWorkspaceOrder: string[];
-}): PinnedSidebarGroups {
-  const { projects, keys, pinnedWorkspaceOrder } = input;
+export function splitPinnedSidebarGroups(
+  input: PinnableSidebarWorkspaces & {
+    keys: PinnedSidebarKeys;
+    pinnedWorkspaceOrder: string[];
+  },
+): PinnedSidebarGroups {
+  const { projects, unownedWorkspaces, keys, pinnedWorkspaceOrder } = input;
   if (keys.pinnedWorkspaceKeys.length === 0) {
-    return { pinnedChats: [], unpinnedProjects: projects };
+    return {
+      pinnedChats: [],
+      unpinnedProjects: projects,
+      unpinnedUnownedWorkspaces: unownedWorkspaces,
+    };
   }
   const pinnedWorkspaceKeySet = new Set(keys.pinnedWorkspaceKeys);
   const pinnedChats: SidebarWorkspacePlacement[] = [];
@@ -189,6 +218,19 @@ export function splitPinnedSidebarGroups(input: {
     unpinnedProjects.push(
       unpinnedWorkspaces === null ? project : { ...project, workspaces: unpinnedWorkspaces },
     );
+  }
+
+  let unpinnedUnownedWorkspaces = unownedWorkspaces;
+  for (let index = 0; index < unownedWorkspaces.length; index += 1) {
+    const workspace = unownedWorkspaces[index]!;
+    if (pinnedWorkspaceKeySet.has(workspace.workspaceKey)) {
+      pinnedChats.push(workspace);
+      if (unpinnedUnownedWorkspaces === unownedWorkspaces) {
+        unpinnedUnownedWorkspaces = unownedWorkspaces.slice(0, index);
+      }
+    } else if (unpinnedUnownedWorkspaces !== unownedWorkspaces) {
+      unpinnedUnownedWorkspaces.push(workspace);
+    }
   }
 
   if (pinnedChats.length > 1) {
@@ -225,5 +267,6 @@ export function splitPinnedSidebarGroups(input: {
       getKey: (workspace) => workspace.workspaceKey,
     }),
     unpinnedProjects,
+    unpinnedUnownedWorkspaces,
   };
 }

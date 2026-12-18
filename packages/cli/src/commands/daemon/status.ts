@@ -141,6 +141,7 @@ function localStatus(home: string, instance: Awaited<ReturnType<typeof readDaemo
     pid: instance?.pid ?? null,
     startedAt: instance?.startedAt ?? null,
     listen: instance?.listen ?? null,
+    ownerEndpoint: instance?.ownerEndpoint,
     serverId: instance?.serverId ?? undefined,
     hostname: instance?.hostname ?? null,
     configuredListen: getMainListenAddress(config.listen),

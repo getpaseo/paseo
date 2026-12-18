@@ -1,11 +1,12 @@
 import { getErrorMessage } from "@getpaseo/protocol/error-utils";
+import { isNightlyVersion } from "@getpaseo/protocol/release-track";
 import {
   daemonInstallOriginRuntime,
   resolveNpmGlobalPrefix,
   validateDaemonInstallOrigin,
   type DaemonInstallOriginRuntime,
 } from "./install-origin.js";
-import { npmGlobalPaseoCli, type NpmGlobalPaseoCli } from "./npm-global-cli.js";
+import { npmGlobalPaseoCli, type NpmDistTag, type NpmGlobalPaseoCli } from "./npm-global-cli.js";
 
 export type DaemonSelfUpdatePhase = "starting" | "downloading" | "installing" | "complete";
 
@@ -82,7 +83,7 @@ export class DaemonSelfUpdater {
       input.onProgress("downloading");
       input.onProgress("installing");
 
-      const result = await this.runtime.npm.installLatest(npmOptions);
+      const result = await this.runtime.npm.install(distTagFor(install.version), npmOptions);
       if (result.exitCode !== 0) {
         const error =
           result.stderr.trim() || result.stdout.trim() || `npm exited with code ${result.exitCode}`;
@@ -107,6 +108,11 @@ export class DaemonSelfUpdater {
       this.inProgress = false;
     }
   }
+}
+
+/** A daemon updates along the track it was installed from: Stable or Nightly. */
+function distTagFor(installedVersion: string): NpmDistTag {
+  return isNightlyVersion(installedVersion) ? "nightly" : "latest";
 }
 
 export const daemonSelfUpdater = new DaemonSelfUpdater();

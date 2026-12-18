@@ -1,11 +1,7 @@
 import { CancelledError, type QueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { GetProvidersSnapshotResponseMessage } from "@getpaseo/protocol/messages";
-import {
-  providerSnapshotCache,
-  ProviderSnapshotCacheMissError,
-  type ProviderSnapshotCache,
-} from "./provider-snapshot-cache";
+import { providerSnapshotCache, type ProviderSnapshotCache } from "./provider-snapshot-cache";
 import { queryClient as singletonQueryClient } from "./query-client";
 import { replaceProviderSnapshotIcons } from "@/data/provider-icons";
 import { agentCommandsQueryRoot } from "@/agent-commands/cache";
@@ -33,12 +29,14 @@ export function providersSnapshotRequestOptions(input: {
   cwd?: string | null;
   providers?: AgentProvider[];
   ifNoneMatch?: string;
+  knownHashes?: string[];
 }) {
   const normalizedCwd = normalizeProvidersSnapshotCwd(input.cwd);
   return {
     ...(normalizedCwd ? { cwd: normalizedCwd } : {}),
     ...(input.providers ? { providers: input.providers } : {}),
     ...(input.ifNoneMatch ? { ifNoneMatch: input.ifNoneMatch } : {}),
+    ...(input.knownHashes?.length ? { knownHashes: input.knownHashes } : {}),
   };
 }
 
@@ -60,19 +58,27 @@ export async function fetchProvidersSnapshot(input: {
 }): Promise<Snapshot> {
   const cache = input.cache ?? providerSnapshotCache;
   const queryClient = input.queryClient ?? singletonQueryClient;
+  // A catalog is identified by its content, so a body held for any directory answers this
+  // one: the daemon names the hash, and the body travels only when no held hash matches.
+  async function request(ifNoneMatch?: string): Promise<Snapshot> {
+    return input.client.getProvidersSnapshot(
+      providersSnapshotRequestOptions({
+        cwd: input.cwd,
+        // COMPAT(providerSnapshotKnownHashes): added in v0.21.3, remove after 2027-06-13 once
+        // the daemon floor is v0.21.3. Older daemons compare only this directory's last hash.
+        ifNoneMatch,
+        knownHashes: await cache.knownHashes(input.serverId),
+      }),
+    );
+  }
   const cached = input.snapshot ? null : await cache.read(input.serverId, input.cwd);
-  let snapshot =
-    input.snapshot ??
-    (await input.client.getProvidersSnapshot(
-      providersSnapshotRequestOptions({ cwd: input.cwd, ifNoneMatch: cached?.hash }),
-    ));
+  let snapshot = input.snapshot ?? (await request(cached?.hash));
   if (snapshot.snapshotHash && !snapshot.compactSnapshot) {
     const known =
       cached?.hash === snapshot.snapshotHash
         ? cached
         : await cache.readHash(input.serverId, snapshot.snapshotHash);
     if (known) snapshot = { ...snapshot, compactSnapshot: known.compactSnapshot };
-    else if (snapshot.notModified) throw new ProviderSnapshotCacheMissError();
     else {
       const hash = snapshot.snapshotHash;
       const body = await queryClient.fetchQuery({
@@ -81,23 +87,16 @@ export async function fetchProvidersSnapshot(input: {
         structuralSharing: false,
         staleTime: 0,
         retry: false,
-        queryFn: async () => {
-          const response = await input.client.getProvidersSnapshot(
-            providersSnapshotRequestOptions({ cwd: input.cwd }),
-          );
-          // Materialize before settling so simultaneous directory announcements share
-          // both the transfer and decoded body through the existing query deduplication.
-          return cache.materialize(input.serverId, response);
-        },
+        // Materialize before settling so simultaneous directory announcements share
+        // both the transfer and decoded body through the existing query deduplication.
+        queryFn: async () => cache.materialize(input.serverId, await request()),
       });
       if (body.snapshotHash === hash) {
         snapshot = { ...snapshot, compactSnapshot: body.compactSnapshot };
       } else if (normalizeProvidersSnapshotCwd(body.cwd) === input.cwd) {
         snapshot = body;
       } else {
-        snapshot = await input.client.getProvidersSnapshot(
-          providersSnapshotRequestOptions({ cwd: input.cwd }),
-        );
+        snapshot = await request();
       }
     }
   }

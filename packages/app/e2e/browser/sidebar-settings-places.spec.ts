@@ -140,7 +140,10 @@ test.describe("Settings › Sidebar lists the places of the layout on screen", (
     await page.addInitScript(() => {
       localStorage.setItem(
         "@paseo:app-settings",
-        JSON.stringify({ sidebarNavItems: [{ key: "schedules", visible: false }] }),
+        JSON.stringify({
+          sidebarNavItems: [{ key: "schedules", visible: false }],
+          sidebarFooterItems: [{ key: "usage", visible: false }],
+        }),
       );
     });
     await openSidebarSettings(page);
@@ -151,7 +154,7 @@ test.describe("Settings › Sidebar lists the places of the layout on screen", (
     await expect(page.locator('[data-testid="sidebar-phone-logo"]:visible')).toBeVisible();
     await qaScreenshot(page, "phone-stock-sidebar");
     await openMoreSheet(page);
-    await expect(page.locator('[data-testid="sidebar-usage"]:visible')).toBeVisible();
+    await expect(page.locator('[data-testid="sidebar-usage-icon"]:visible')).toBeVisible();
     await expect(page.locator('[data-testid="sidebar-schedules"]:visible')).toBeVisible();
     await qaScreenshot(page, "phone-stock-more");
 

@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/app",
-  "version": "0.21.0",
+  "version": "0.21.6",
   "private": true,
   "main": "index.ts",
   "scripts": {
@@ -43,7 +43,7 @@
     "dev:ios": "npm --prefix ../.. run build:client && cross-env APP_VARIANT=development expo run:ios",
     "build:apk": "npm --prefix ../.. run build:apk",
     "build:apk:arm64": "npm --prefix ../.. run build:apk:arm64",
-    "test:android": "expo prebuild --platform android --no-install && cd android && ./gradlew :paseo-compression:testReleaseUnitTest :paseo-native-trace:testReleaseUnitTest :paseo-hardware-keyboard:testReleaseUnitTest :paseo-window-layout:testReleaseUnitTest :expo-modules-core:testReleaseUnitTest --tests expo.modules.kotlin.activityresult.AppContextActivityResultRegistryRecreationTest :react-native-enriched-markdown:testReleaseUnitTest --tests '*InlineCodeFormattingTest' --tests '*ListRenderingTest' --tests '*TaskListInteractionTest' --tests '*ListBlockquoteMeasurementTest' --tests '*BlockquoteCopyTest' --tests '*CodeBlockCopyButtonConstructionTest' --tests '*LongPressSelectionInterceptTest' --tests '*MathRenderingFallbackTest' --tests '*ImageSpanMeasureOnlyTest' --no-daemon --max-workers=2 -Dorg.gradle.parallel=false"
+    "test:android": "expo prebuild --platform android --no-install && cd android && ./gradlew :paseo-compression:testReleaseUnitTest :paseo-native-trace:testReleaseUnitTest :paseo-hardware-keyboard:testReleaseUnitTest :paseo-window-layout:testReleaseUnitTest :expo-modules-core:testReleaseUnitTest --tests expo.modules.kotlin.activityresult.AppContextActivityResultRegistryRecreationTest :react-native-gesture-handler:testReleaseUnitTest --tests '*InterceptedTouchCancelTest' :react-native-enriched-markdown:testReleaseUnitTest --tests '*InlineCodeFormattingTest' --tests '*ListRenderingTest' --tests '*TaskListInteractionTest' --tests '*ListBlockquoteMeasurementTest' --tests '*BlockquoteCopyTest' --tests '*CodeBlockCopyButtonConstructionTest' --tests '*LongPressSelectionInterceptTest' --tests '*MathRenderingFallbackTest' --tests '*ImageSpanMeasureOnlyTest' --no-daemon --max-workers=2 -Dorg.gradle.parallel=false"
   },
   "dependencies": {
     "@codemirror/commands": "6.10.4",
@@ -146,7 +146,7 @@
     "turndown-plugin-gfm": "1.0.2",
     "use-sync-external-store": "1.6.0",
     "yaml": "2.8.4",
-    "zod": "4.4.3",
+    "zod": "4.6.7",
     "zustand": "5.0.11"
   },
   "devDependencies": {
@@ -159,8 +159,8 @@
     "@types/react": "19.2.14",
     "@types/turndown": "5.0.6",
     "@types/ws": "8.18.1",
-    "@vitest/browser": "4.1.7",
-    "@vitest/browser-playwright": "4.1.7",
+    "@vitest/browser": "4.1.12",
+    "@vitest/browser-playwright": "4.1.12",
     "@xterm/addon-serialize": "0.14.0",
     "@xterm/headless": "6.1.0-beta.334",
     "babel-preset-expo": "57.0.16",
@@ -176,7 +176,7 @@
     "playwright": "1.58.2",
     "serve-sim": "0.1.40",
     "typescript": "5.9.3",
-    "vitest": "4.1.7",
+    "vitest": "4.1.12",
     "wrangler": "4.105.0",
     "ws": "8.21.0"
   },

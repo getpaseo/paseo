@@ -54,6 +54,34 @@ export async function expectChatOutlinePrompts(page: Page, count: number): Promi
   await expect(chatOutlineRail(page).getByRole("tab")).toHaveCount(count);
 }
 
+export function chatOutlineList(page: Page): Locator {
+  return page.getByTestId("chat-outline-list");
+}
+
+export async function openChatOutlineListAtPosition(
+  page: Page,
+  position: number,
+  totalPrompts: number,
+): Promise<void> {
+  const tickIndex = Math.max(0, Math.min(23, Math.floor((position * 24 - 1) / totalPrompts)));
+  await chatOutlineRail(page).getByRole("tab").nth(tickIndex).hover();
+  await expect(chatOutlineList(page)).toBeVisible();
+}
+
+export async function clickChatOutlineListPrompt(
+  page: Page,
+  position: number,
+  totalPrompts: number,
+): Promise<void> {
+  await openChatOutlineListAtPosition(page, position, totalPrompts);
+  const list = chatOutlineList(page);
+  await list.hover();
+  const row = list.getByRole("option", { name: new RegExp(`^${position} of ${totalPrompts}:`) });
+  await expect(row).toBeVisible();
+  await row.click();
+  await expect(list).toBeHidden();
+}
+
 export async function expectNoChatOutline(page: Page): Promise<void> {
   await expect(chatOutlineRail(page)).toBeHidden();
 }

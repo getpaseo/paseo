@@ -45,7 +45,7 @@ async function createWorkingRecipient(options: { olderClient?: boolean } = {}) {
       }),
     },
     paseoHomeRoot: path.join(root, "daemon"),
-    staticDir: path.join(root, "static"),
+    workDir: path.join(root, "static"),
     cleanup: false,
   });
   const client = new DaemonClient({
@@ -235,28 +235,23 @@ async function createModeBoundaryRecipient(input: {
     });
     gates.set(prompt, { promise, release });
   }
+  const gateFor = (prompt: string) => [...gates].find(([needle]) => prompt.includes(needle))?.[1];
   const daemon = await createTestPaseoDaemon({
     agentClients: createTestAgentClients({
       onStartTurn: (prompt, config) => {
         executedTurns.push({ prompt: String(prompt), modeId: config.modeId });
       },
+      // An interrupt ends only the running turn. A held prompt that replaces it stays held.
       onInterrupt: () => {
-        for (const gate of gates.values()) {
-          gate.release();
-        }
+        const running = executedTurns.at(-1);
+        if (running) gateFor(running.prompt)?.release();
       },
       beforeTurnComplete: async (prompt) => {
-        const text = String(prompt);
-        for (const [needle, gate] of gates) {
-          if (text.includes(needle)) {
-            await gate.promise;
-            return;
-          }
-        }
+        await gateFor(String(prompt))?.promise;
       },
     }),
     paseoHomeRoot: path.join(root, "daemon"),
-    staticDir: path.join(root, "static"),
+    workDir: path.join(root, "static"),
     cleanup: false,
   });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
@@ -457,7 +452,7 @@ test("agent steer falls back to queue on a non-steering provider without interru
       opencode: opencodeClient,
     },
     paseoHomeRoot: path.join(root, "daemon"),
-    staticDir: path.join(root, "static"),
+    workDir: path.join(root, "static"),
     cleanup: false,
   });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
