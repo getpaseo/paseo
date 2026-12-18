@@ -121,13 +121,19 @@ function fileReadCount(
     .filter((request) => request.mode === "file" && String(request.path).endsWith(fileName)).length;
 }
 
-/** An image of the editable Preview, drawn from the host's file. */
+/**
+ * An image of the editable Preview, drawn from the host's file. The loading placeholder is a
+ * visible `data:` image with the same alt text, so it does not count.
+ */
 async function expectMarkdownImageLoaded(page: Page, name: string): Promise<void> {
   const image = markdownEditor(page).getByRole("img", { name, exact: true });
   await expect(image).toBeVisible();
-  await expect
-    .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth))
-    .toBeGreaterThan(0);
+  await expect.poll(() => image.evaluate(loadedWidthOf)).toBeGreaterThan(0);
+}
+
+function loadedWidthOf(element: HTMLImageElement): number {
+  if (element.src.startsWith("data:") || !element.complete) return 0;
+  return element.naturalWidth;
 }
 
 function watchRequestsTo(page: Page, origin: string): string[] {
