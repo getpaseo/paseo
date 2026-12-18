@@ -135,7 +135,10 @@ async function fetchReleaseChannels(): Promise<ReleaseChannels> {
       release.tag_name === `v${baseNightly.newest}` &&
       release.assets.some((asset) => asset.name === "nightly.json"),
   );
-  const record = hasRecord ? await fetchNightlyRecordOrNull(baseNightly.newest) : null;
+  let record: NightlyRelease | null = null;
+  if (hasRecord) {
+    record = await fetchNightlyRecordOrNull(baseNightly.newest);
+  }
   return { stable, nightly: selectNightlyRelease(releases, record) };
 }
 

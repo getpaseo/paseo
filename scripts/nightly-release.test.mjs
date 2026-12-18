@@ -1076,16 +1076,29 @@ test("reconcileDraftReleases clears publishedAt on drafts and retryNightly rejec
       stable: { version: "0.21.3", tag: "v0.21.3" },
       now: nightAt(14),
     });
-    const stalePublishedDraft = markReleasePublished(planned.state, {
-      version: planned.version,
-      platforms: ["macos", "windows", "linux"],
-      at: nightAt(14),
-    }).state;
+    const stalePublishedDraft = markReleasePublished(
+      recordAvailability(planned.state, {
+        version: planned.version,
+        platform: "npm",
+        at: nightAt(14),
+      }).state,
+      {
+        version: planned.version,
+        platforms: ["macos", "windows", "linux"],
+        at: nightAt(14),
+      },
+    ).state;
 
     const reconciled = reconcileDraftReleases(stalePublishedDraft, [
       { tag_name: nightlyReleaseTag(planned.version), draft: true },
     ]);
     assert.equal(reconciled.nightlies[0].publishedAt, null);
+    assert.equal(reconciled.nightlies[0].platforms.macos, undefined);
+    assert.equal(reconciled.nightlies[0].platforms.windows, undefined);
+    assert.equal(reconciled.nightlies[0].platforms.linux, undefined);
+    assert.deepEqual(reconciled.nightlies[0].stagedPlatforms, ["macos", "windows", "linux"]);
+    assert.ok(reconciled.nightlies[0].platforms.npm);
+    assert.equal(platformHead(reconciled, "linux"), null);
 
     // Retrying a published release whose GitHub release was pruned throws instead of stalling.
     assert.throws(

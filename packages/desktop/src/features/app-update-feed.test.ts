@@ -428,26 +428,18 @@ describe("updates across 30 pruned per-Nightly releases followed by a Stable", (
       res.end("Not Found");
     });
 
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const { port } = server.address() as AddressInfo;
-    const downloadDir = await mkdtemp(path.join(os.tmpdir(), "paseo-nightly-download-"));
-    const installedAppImage = path.join(downloadDir, "installed-Paseo-x86_64.AppImage");
-    await writeFile(installedAppImage, "previous-stable-appimage");
-    await writeFile(
-      path.join(downloadDir, "app-update.yml"),
-      "provider: github\nowner: getpaseo\nrepo: paseo\nupdaterCacheDirName: paseo-updater\n",
-    );
-    const previousAppImageEnv = process.env.APPIMAGE;
-    process.env.APPIMAGE = installedAppImage;
-
-    try {
+    const createLoopbackUpdater = async (cacheDir: string) => {
+      await writeFile(
+        path.join(cacheDir, "app-update.yml"),
+        "provider: github\nowner: getpaseo\nrepo: paseo\nupdaterCacheDirName: paseo-updater\n",
+      );
       const updater = new AppImageUpdater(null, {
         version: "0.21.3",
         name: "Paseo",
         isPackaged: true,
-        appUpdateConfigPath: path.join(downloadDir, "app-update.yml"),
-        userDataPath: downloadDir,
-        baseCachePath: downloadDir,
+        appUpdateConfigPath: path.join(cacheDir, "app-update.yml"),
+        userDataPath: cacheDir,
+        baseCachePath: cacheDir,
         whenReady: () => Promise.resolve(),
         relaunch: () => undefined,
         quit: () => undefined,
@@ -459,7 +451,6 @@ describe("updates across 30 pruned per-Nightly releases followed by a Stable", (
       Reflect.set(updater, "_testOnlyOptions", { platform: "linux" });
       Reflect.set(updater, "httpExecutor", new LoopbackHttpExecutor());
 
-      // Exercise configureAppUpdateFeed verbatim while routing GitHubProvider to loopback HTTP.
       const configuredOptions: unknown[] = [];
       const realSetFeedUrl = updater.setFeedURL.bind(updater);
       configureAppUpdateFeed(
@@ -493,7 +484,20 @@ describe("updates across 30 pruned per-Nightly releases followed by a Stable", (
         },
         "nightly",
       );
+      return { updater, configuredOptions };
+    };
 
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const downloadDir = await mkdtemp(path.join(os.tmpdir(), "paseo-nightly-download-"));
+    const tamperCheckDir = await mkdtemp(path.join(os.tmpdir(), "paseo-nightly-tamper-"));
+    const installedAppImage = path.join(downloadDir, "installed-Paseo-x86_64.AppImage");
+    await writeFile(installedAppImage, "previous-stable-appimage");
+    const previousAppImageEnv = process.env.APPIMAGE;
+    process.env.APPIMAGE = installedAppImage;
+
+    try {
+      const { updater, configuredOptions } = await createLoopbackUpdater(downloadDir);
       expect(configuredOptions).toEqual([{ provider: "github", owner: "getpaseo", repo: "paseo" }]);
       const checkResult = await updater.checkForUpdates();
       expect(checkResult?.isUpdateAvailable).toBe(true);
@@ -510,46 +514,13 @@ describe("updates across 30 pruned per-Nightly releases followed by a Stable", (
 
       // Tampered payload bytes against the same manifest sha512 must be rejected.
       servedPayload = Buffer.from("tampered-nightly-appimage-binary-payload!");
-      const tamperCheckDir = await mkdtemp(path.join(os.tmpdir(), "paseo-nightly-tamper-"));
-      try {
-        await writeFile(
-          path.join(tamperCheckDir, "app-update.yml"),
-          "provider: github\nowner: getpaseo\nrepo: paseo\nupdaterCacheDirName: paseo-updater\n",
-        );
-        const tamperUpdater = new AppImageUpdater(null, {
-          version: "0.21.3",
-          name: "Paseo",
-          isPackaged: true,
-          appUpdateConfigPath: path.join(tamperCheckDir, "app-update.yml"),
-          userDataPath: tamperCheckDir,
-          baseCachePath: tamperCheckDir,
-          whenReady: () => Promise.resolve(),
-          relaunch: () => undefined,
-          quit: () => undefined,
-          onQuit: () => undefined,
-        });
-        tamperUpdater.logger = null;
-        tamperUpdater.autoDownload = false;
-        tamperUpdater.disableDifferentialDownload = true;
-        Reflect.set(tamperUpdater, "_testOnlyOptions", { platform: "linux" });
-        Reflect.set(tamperUpdater, "httpExecutor", new LoopbackHttpExecutor());
-        tamperUpdater.setFeedURL({
-          provider: "github",
-          owner: "getpaseo",
-          repo: "paseo",
-          protocol: "http",
-          host: `127.0.0.1:${port}`,
-        });
-        tamperUpdater.allowPrerelease = true;
-        tamperUpdater.channel = "nightly";
-        tamperUpdater.allowDowngrade = false;
-        const tamperCheck = await tamperUpdater.checkForUpdates();
-        await expect(tamperUpdater.downloadUpdate(tamperCheck?.cancellationToken)).rejects.toThrow(
-          /sha512 checksum mismatch/i,
-        );
-      } finally {
-        await rm(tamperCheckDir, { recursive: true, force: true });
-      }
+      const { updater: tamperUpdater, configuredOptions: tamperOptions } =
+        await createLoopbackUpdater(tamperCheckDir);
+      expect(tamperOptions).toEqual([{ provider: "github", owner: "getpaseo", repo: "paseo" }]);
+      const tamperCheck = await tamperUpdater.checkForUpdates();
+      await expect(tamperUpdater.downloadUpdate(tamperCheck?.cancellationToken)).rejects.toThrow(
+        /sha512 checksum mismatch/i,
+      );
     } finally {
       if (previousAppImageEnv === undefined) {
         delete process.env.APPIMAGE;
@@ -558,6 +529,7 @@ describe("updates across 30 pruned per-Nightly releases followed by a Stable", (
       }
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await rm(downloadDir, { recursive: true, force: true });
+      await rm(tamperCheckDir, { recursive: true, force: true });
     }
   });
 });

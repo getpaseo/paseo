@@ -841,13 +841,13 @@ export function listPrunedNightlyReleases(
     .sort((left, right) => compareReleaseVersions(right.tag_name.slice(1), left.tag_name.slice(1)));
   const publishedToDelete = published.slice(keep);
 
-  const draftsToDelete = newestPublishedVersion
-    ? nightlyReleases.filter(
-        (release) =>
-          release.draft === true &&
-          compareReleaseVersions(release.tag_name.slice(1), newestPublishedVersion) < 0,
-      )
-    : [];
+  let draftsToDelete = [];
+  if (newestPublishedVersion) {
+    const isOlderDraft = (release) =>
+      release.draft === true &&
+      compareReleaseVersions(release.tag_name.slice(1), newestPublishedVersion) < 0;
+    draftsToDelete = nightlyReleases.filter(isOlderDraft);
+  }
 
   return { publishedToDelete, draftsToDelete };
 }
@@ -926,9 +926,17 @@ export function findReleaseByTag(releases, tag) {
   return releases.find((release) => release.draft === true && release.tag_name === tag) ?? null;
 }
 
+const GITHUB_HOSTED_PLATFORMS = new Set([
+  ...REQUIRED_DESKTOP_PLATFORMS,
+  "android",
+  ...GPUI_NIGHTLY_PLATFORMS,
+]);
+
 /**
  * Reconciles `nightly.json` against live GitHub release draft status so a
- * failed draft promotion can never leave an unpublished draft marked published.
+ * failed draft promotion can never leave an unpublished draft marked published
+ * or expose draft GitHub-hosted assets as tester-available (preserving
+ * independent npm and iOS availability).
  * Accepts either release objects (`{ draft, tag_name }`) or draft tag strings.
  */
 export function reconcileDraftReleases(state, releasesOrDraftTags) {
@@ -949,11 +957,27 @@ export function reconcileDraftReleases(state, releasesOrDraftTags) {
   }
   let changed = false;
   const nightlies = state.nightlies.map((nightly) => {
-    if (!draftVersions.has(nightly.version) || !nightly.publishedAt) {
+    if (!draftVersions.has(nightly.version)) {
+      return nightly;
+    }
+    const hostedAvailable = Object.keys(nightly.platforms ?? {}).filter((platform) =>
+      GITHUB_HOSTED_PLATFORMS.has(platform),
+    );
+    if (!nightly.publishedAt && hostedAvailable.length === 0) {
       return nightly;
     }
     changed = true;
-    return { ...nightly, publishedAt: null };
+    const platforms = { ...nightly.platforms };
+    const staged = new Set(nightly.stagedPlatforms ?? []);
+    for (const platform of hostedAvailable) {
+      delete platforms[platform];
+      staged.add(platform);
+    }
+    const next = { ...nightly, publishedAt: null, platforms };
+    if (staged.size > 0) {
+      next.stagedPlatforms = [...staged];
+    }
+    return next;
   });
   return changed ? { ...state, nightlies } : state;
 }
@@ -979,8 +1003,12 @@ function fetchProjectedReleases(options) {
 function runFindStateReleaseCommand(options) {
   const releases = fetchProjectedReleases(options);
   const { stateRelease, existingTags, draftTags } = selectLatestStateRelease(releases);
+  let lookup = "";
+  if (stateRelease) {
+    lookup = getReleaseLookupTag(stateRelease);
+  }
   writeOutputs({
-    lookup: stateRelease ? getReleaseLookupTag(stateRelease) : "",
+    lookup,
     tag: stateRelease?.tag_name ?? "",
     existing_tags: existingTags.join(" "),
     draft_tags: draftTags.join(" "),
@@ -1038,10 +1066,10 @@ function runPlanCommand(options) {
 function runRetryCommand(options) {
   const statePath = requireOption(options, "state");
   const draftTags = (options["draft-tags"] ?? "").split(/\s+/).filter(Boolean);
-  const hasExistingTagsOption = Object.hasOwn(options, "existing-tags");
-  const existingReleaseTags = hasExistingTagsOption
-    ? new Set((options["existing-tags"] ?? "").split(/\s+/).filter(Boolean))
-    : undefined;
+  let existingReleaseTags;
+  if (Object.hasOwn(options, "existing-tags")) {
+    existingReleaseTags = new Set((options["existing-tags"] ?? "").split(/\s+/).filter(Boolean));
+  }
   const reconciledState = reconcileDraftReleases(readState(statePath), draftTags);
   const retry = retryNightly(reconciledState, requireOption(options, "version"), {
     existingReleaseTags,

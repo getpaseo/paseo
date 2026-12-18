@@ -155,7 +155,10 @@ function recordUploadedPlatform(state, { version, platform, isDraft, now }) {
 }
 
 function isNotFoundGhError(result) {
-  return /\b404\b|not found/i.test(`${result.stdout}\n${result.stderr}`);
+  if (result.status === 0) {
+    return false;
+  }
+  return /\b404\b|not found/i.test(result.stderr || "");
 }
 
 function assertGhSuccess(result, description) {
@@ -246,7 +249,11 @@ function findTargetRelease({ releases, repo, tag }) {
 function listRemoteAssetNames({ runGh, repo, releaseId }) {
   const result = runGh(["api", `repos/${repo}/releases/${releaseId}/assets?per_page=100`]);
   assertGhSuccess(result, `Listing assets for release ${releaseId}`);
-  return new Set(JSON.parse(result.stdout).map((asset) => asset.name));
+  return new Set(
+    JSON.parse(result.stdout)
+      .filter((asset) => asset.state !== "starter")
+      .map((asset) => asset.name),
+  );
 }
 
 function downloadDesktopArtifacts({ desktopRunId, buildsDir, repo, runGh, log }) {
@@ -716,7 +723,10 @@ function listNightlyTagRefs(runGh, repo) {
     return null;
   }
   const parsed = JSON.parse(result.stdout || "[]");
-  return Array.isArray(parsed) ? parsed.filter((tag) => isNightlyReleaseTag(tag)) : [];
+  if (!Array.isArray(parsed)) {
+    return [];
+  }
+  return parsed.filter((tag) => isNightlyReleaseTag(tag));
 }
 
 function pruneOlderNightlyReleases({ runGh, repo, newestPublishedVersion, keep, log, warn }) {
