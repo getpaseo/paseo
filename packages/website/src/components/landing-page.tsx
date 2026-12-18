@@ -131,95 +131,98 @@ export function LandingPage({
   const headlineRef = React.useRef<HTMLHeadingElement>(null);
   const mockupRef = React.useRef<HTMLDivElement>(null);
   return (
-    <div className="relative isolate min-h-screen bg-background">
+    <div className="relative min-h-screen bg-background">
       <HeroAtmosphere headlineRef={headlineRef} mockupRef={mockupRef} />
-      <PageHeaderBand />
+      {/* Positioned, and after the atmosphere, so the page paints in front of it. */}
+      <div className="relative">
+        <PageHeaderBand />
 
-      <main>
-        {/* Opening bookend: centered hero, interactive desktop mockup, and phone trio */}
-        <ChapterBand spacing="none" ruled={false} ticks={false} framed={false}>
-          <div className="pt-12 pb-8 md:pt-16 md:pb-10">
-            <Hero
-              title={title}
-              subtitle={subtitle}
-              showHubEyebrow={showHubEyebrow}
-              headlineRef={headlineRef}
-            />
-            <GetStarted />
-          </div>
-
-          <motion.div
-            initial={FADE_IN_UP_40}
-            animate={FADE_IN}
-            transition={EASE_OUT_08_DELAY_05}
-            className="relative pt-4 pb-6 md:pt-6 md:pb-8"
-          >
-            <div ref={mockupRef}>
-              <HeroMockup />
+        <main>
+          {/* Opening bookend: centered hero, interactive desktop mockup, and phone trio */}
+          <ChapterBand spacing="none" ruled={false} ticks={false} framed={false}>
+            <div className="pt-12 pb-8 md:pt-16 md:pb-10">
+              <Hero
+                title={title}
+                subtitle={subtitle}
+                showHubEyebrow={showHubEyebrow}
+                headlineRef={headlineRef}
+              />
+              <GetStarted />
             </div>
-          </motion.div>
 
-          <TrustStrip />
+            <motion.div
+              initial={FADE_IN_UP_40}
+              animate={FADE_IN}
+              transition={EASE_OUT_08_DELAY_05}
+              className="relative pt-4 pb-6 md:pt-6 md:pb-8"
+            >
+              <div ref={mockupRef}>
+                <HeroMockup />
+              </div>
+            </motion.div>
 
-          <PhoneShowcase />
-        </ChapterBand>
+            <TrustStrip />
 
-        {/* Chapter 1: Community proof */}
-        <ChapterBand spacing="compact">
-          <SocialProofWall />
-        </ChapterBand>
+            <PhoneShowcase />
+          </ChapterBand>
 
-        <ChapterBand spacing="compact">
-          <SponsorShowcase />
-        </ChapterBand>
+          {/* Chapter 1: Community proof */}
+          <ChapterBand spacing="compact">
+            <SocialProofWall />
+          </ChapterBand>
 
-        {/* Chapter 2: The product (Providers, Deployment, Extensibility, Automation) */}
-        <ChapterBand spacing="none">
-          <div className="py-16 md:py-20">
-            <MultiProviderSection />
-          </div>
-          <ChapterDivider />
-          <div className="py-16 md:py-20">
-            <TurnkeySection />
-          </div>
-          <ChapterDivider />
-          <div className="py-16 md:py-20">
-            <ExtensibleSection pluginCount={pluginCount} />
-          </div>
-          <ChapterDivider />
-          <div className="py-16 md:py-20">
-            <AutomationSection />
-          </div>
-        </ChapterBand>
+          <ChapterBand spacing="compact">
+            <SponsorShowcase />
+          </ChapterBand>
 
-        {/* Chapter 3: Paseo Hub */}
-        <ChapterBand spacing="chapter" tint="subtle">
-          <HubSection />
-        </ChapterBand>
+          {/* Chapter 2: The product (Providers, Deployment, Extensibility, Automation) */}
+          <ChapterBand spacing="none">
+            <div className="py-16 md:py-20">
+              <MultiProviderSection />
+            </div>
+            <ChapterDivider />
+            <div className="py-16 md:py-20">
+              <TurnkeySection />
+            </div>
+            <ChapterDivider />
+            <div className="py-16 md:py-20">
+              <ExtensibleSection pluginCount={pluginCount} />
+            </div>
+            <ChapterDivider />
+            <div className="py-16 md:py-20">
+              <AutomationSection />
+            </div>
+          </ChapterBand>
 
-        {/* Chapter 4: Open source philosophy and backing the project */}
-        <ChapterBand spacing="none">
-          <div className="py-16 md:py-20">
-            <PhilosophySection />
-          </div>
-          <ChapterDivider />
-          <div className="py-16 md:py-20">
-            <HomepageBackingSection contributors={contributors} />
-          </div>
-        </ChapterBand>
+          {/* Chapter 3: Paseo Hub */}
+          <ChapterBand spacing="chapter" tint="subtle">
+            <HubSection />
+          </ChapterBand>
 
-        {/* Chapter 5: FAQ */}
-        <ChapterBand spacing="section">
-          <FAQ />
-        </ChapterBand>
+          {/* Chapter 4: Open source philosophy and backing the project */}
+          <ChapterBand spacing="none">
+            <div className="py-16 md:py-20">
+              <PhilosophySection />
+            </div>
+            <ChapterDivider />
+            <div className="py-16 md:py-20">
+              <HomepageBackingSection contributors={contributors} />
+            </div>
+          </ChapterBand>
 
-        {/* Closing bookend: centered download CTA */}
-        <ChapterBand spacing="chapter" tint="subtle">
-          <ClosingCtaSection />
-        </ChapterBand>
-      </main>
+          {/* Chapter 5: FAQ */}
+          <ChapterBand spacing="section">
+            <FAQ />
+          </ChapterBand>
 
-      <SiteFooter width="default" sponsors={false} />
+          {/* Closing bookend: centered download CTA */}
+          <ChapterBand spacing="chapter" tint="subtle">
+            <ClosingCtaSection />
+          </ChapterBand>
+        </main>
+
+        <SiteFooter width="default" sponsors={false} />
+      </div>
     </div>
   );
 }

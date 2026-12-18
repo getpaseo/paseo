@@ -33,8 +33,9 @@ interface HeroAtmosphereProps {
 
 /**
  * Decorative foliage and butterflies behind the landing hero. Render it as the first child of a
- * `relative isolate` page container; it sits behind the content and never takes pointer input.
- * Nothing renders on the server, so hydration never sees it.
+ * `relative` page container, followed by the page content in a positioned element: the content
+ * then paints in front of it. It never takes pointer input. Nothing renders on the server, so
+ * hydration never sees it.
  */
 export function HeroAtmosphere({ headlineRef, mockupRef }: HeroAtmosphereProps) {
   const isWide = useMediaQuery(WIDE_QUERY);

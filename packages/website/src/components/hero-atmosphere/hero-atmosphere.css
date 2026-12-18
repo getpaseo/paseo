@@ -1,4 +1,10 @@
-/* The Understory: engraved foliage and two line butterflies behind the homepage hero. */
+/*
+ * The Understory: engraved foliage and two line butterflies behind the homepage hero.
+ *
+ * Each spray and butterfly moves as its own compositor layer, so everything else here is kept off
+ * the compositor: it would redo that work on every frame anything in the hero moves, which a
+ * browser rendering without a GPU cannot afford.
+ */
 
 .understory {
   --understory-ground: #131a19;
@@ -12,9 +18,10 @@
   --understory-fade-end: 176px;
   --understory-fade-opacity: 0.9;
 
+  /* Behind the page by coming first, not by a negative z-index: under one, the browser composites
+     the whole page as a layer above the scene. */
   position: absolute;
   inset: 0 0 auto 0;
-  z-index: -1;
   height: 820px;
   overflow: hidden;
   pointer-events: none;
@@ -40,20 +47,26 @@
   }
 }
 
-/* The foliage frames the edges: it fades out around the headline and toward the mockup. The
-   clearing's size comes from the scene, which keeps perches out of it. */
 .understory-foliage {
   position: absolute;
   inset: 0;
-  mask-image:
+}
+
+/* The foliage frames the edges: it fades out around the headline and toward the mockup. The page
+   background is painted over it, which costs one flat layer where a mask costs a pass over all
+   the sprays. The clearing's size comes from the scene, which keeps perches out of it. */
+.understory-foliage::after {
+  position: absolute;
+  inset: 0;
+  background:
     radial-gradient(
       ellipse var(--clearing-rx) var(--clearing-ry) at 50% var(--clearing-cy),
-      transparent 0,
-      transparent 66%,
-      #000 100%
+      var(--color-background) 0,
+      var(--color-background) 66%,
+      transparent 100%
     ),
-    linear-gradient(to bottom, #000 0, #000 66%, transparent 96%);
-  mask-composite: intersect;
+    linear-gradient(to bottom, transparent 0, transparent 66%, var(--color-background) 96%);
+  content: "";
 }
 
 .understory-layer {
@@ -97,15 +110,17 @@
     understory-drift var(--drift-duration) ease-in-out var(--sway-delay) infinite alternate;
 }
 
-.understory-far .understory-spray {
+/* Depth of field. The blur is on the drawing, so it is painted into the spray's layer once; on the
+   spray itself the compositor would blur the layer again on every frame. */
+.understory-far svg {
   filter: blur(3.5px);
 }
 
-.understory-mid .understory-spray {
+.understory-mid svg {
   filter: blur(0.35px);
 }
 
-.understory-near .understory-spray {
+.understory-near svg {
   filter: blur(13px);
 }
 
