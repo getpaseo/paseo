@@ -27,8 +27,8 @@ Animate only `transform` and `opacity`. Anything else is painted on the main thr
 ## The waiting mark
 
 A workspace or agent with no turn running and `waitingOn > 0` shows the waiting mark instead of
-the ring. `waitingOn` is one number per agent: counted background work plus the agents it awaits a
-finish notification from. The agent manager computes it (finish subscriptions own the second part,
+the ring. `waitingOn` is one number per agent: counted background work plus the subscribed agents
+with reachable active work. The agent manager computes it (agent subscriptions own the second part,
 see [agent-lifecycle.md](agent-lifecycle.md)); the workspace descriptor carries the sum and the
 sidebar reads it from there, never from agent lists. The mark is: one 10 px circle stroked with eight equal dashes and gaps, so each dash is a
 short arc with its ends cut along the radius. It has no centre dot and does not move, so it needs
@@ -43,6 +43,12 @@ The sidebar row repeats the mark with the number, in the same blue, on the title
 time or diff slot (`components/sidebar/workspace-waiting-count.tsx`). It shows whenever the number
 is above zero, also while the row is running, and it has the title line's height so it never
 changes the row. The Show menu's "Waiting count" item hides it.
+
+Heartbeats are not waiting: they recur until someone stops them, so they never add to `waitingOn`
+or move a workspace out of Done. The row shows them as their own muted count after the waiting
+count (`components/sidebar/workspace-heartbeat-count.tsx`), read from the descriptor's
+`heartbeatCount`, the sum of each agent's `backgroundWork.heartbeatCount`. The Show menu's
+"Heartbeats" item hides it.
 
 ## Hidden panels
 

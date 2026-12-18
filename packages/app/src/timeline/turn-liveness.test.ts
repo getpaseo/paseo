@@ -106,6 +106,14 @@ describe("turn activity", () => {
       }),
     ).toBe(closed);
 
+    // A stale stream_open (such as a late steered user_message) for the closed turn must not re-open it.
+    expect(
+      reduceTurnLiveness(closed, {
+        type: "stream_open",
+        turn: { turnId: "turn-1", startedAt },
+      }),
+    ).toBe(closed);
+
     // A snapshot for a different turn still opens immediately.
     const nextStartedAt = new Date("2026-07-31T10:01:00.000Z");
     expect(
@@ -119,5 +127,83 @@ describe("turn activity", () => {
       startedAt: nextStartedAt,
       cancellationRequestId: null,
     });
+  });
+
+  it("stays active across pending_next continuity on nextTurnPending and settles idle when released", () => {
+    const open = reduceTurnLiveness(TURN_LIVENESS_IDLE, {
+      type: "stream_open",
+      turn: { turnId: "turn-1", startedAt },
+    });
+    const pendingNext = reduceTurnLiveness(open, {
+      type: "stream_close",
+      turnId: "turn-1",
+      nextTurnPending: true,
+    });
+
+    expect(pendingNext).toEqual({
+      phase: "pending_next",
+      closedTurnId: "turn-1",
+      cancellationRequestId: null,
+    });
+    expect(resolveTurnPresentation(pendingNext, false)).toEqual({
+      isActive: true,
+      isCancelling: false,
+      startedAt: null,
+      turnId: null,
+    });
+
+    // Lagging snapshots or stale stream_open for the closed turn cannot reopen turn-1.
+    expect(
+      reduceTurnLiveness(pendingNext, {
+        type: "snapshot",
+        activeTurn: { turnId: "turn-1", startedAt },
+      }),
+    ).toBe(pendingNext);
+    expect(
+      reduceTurnLiveness(pendingNext, {
+        type: "stream_open",
+        turn: { turnId: "turn-1", startedAt },
+      }),
+    ).toBe(pendingNext);
+
+    // Refresh snapshot while nextTurnPending stays true keeps continuity.
+    expect(
+      reduceTurnLiveness(pendingNext, {
+        type: "snapshot",
+        activeTurn: null,
+        nextTurnPending: true,
+      }),
+    ).toBe(pendingNext);
+
+    // Releasing the claim settles cleanly back to idle.
+    expect(
+      reduceTurnLiveness(pendingNext, {
+        type: "snapshot",
+        activeTurn: null,
+      }),
+    ).toEqual(TURN_LIVENESS_IDLE);
+
+    // Starting turn-2 transitions directly from pending_next to open.
+    const nextStartedAt = new Date("2026-07-31T10:01:00.000Z");
+    const openTurn2 = reduceTurnLiveness(pendingNext, {
+      type: "stream_open",
+      turn: { turnId: "turn-2", startedAt: nextStartedAt },
+      fromPrompt: true,
+    });
+    expect(openTurn2).toEqual({
+      phase: "open",
+      turnId: "turn-2",
+      startedAt: nextStartedAt,
+      cancellationRequestId: null,
+    });
+
+    // A prompt-derived stream_open for a different turn never overwrites an already-open identified turn.
+    expect(
+      reduceTurnLiveness(openTurn2, {
+        type: "stream_open",
+        turn: { turnId: "turn-3", startedAt: new Date("2026-07-31T10:02:00.000Z") },
+        fromPrompt: true,
+      }),
+    ).toBe(openTurn2);
   });
 });

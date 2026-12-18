@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { z } from "zod";
 
+import { DaemonClient } from "../../test-utils/daemon-client.js";
+import { createTestPaseoDaemon } from "../../test-utils/paseo-daemon.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import type { AgentLaunchContext, AgentSession, AgentSessionConfig } from "../agent-sdk-types.js";
 import type { PaseoToolCatalog, PaseoToolDefinition } from "../tools/types.js";
@@ -588,3 +590,122 @@ describe("OpenCode v2 server whose configuration denies Paseo tools", () => {
     expect(echo.executed).toEqual([]);
   }, 120_000);
 });
+
+test("v2 opens the parent timeline and accepts prompts after a child working directory is removed", async () => {
+  const fixture = await startFixture("explicit");
+  const { root, project, service, bridge } = fixture;
+  const childDirectory = path.join(root, "child");
+  async function connectToDaemon() {
+    const provider = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      bridge,
+      settings: {
+        env: {
+          [EXTERNAL_SERVER_URL_ENV]: service.url,
+          [EXTERNAL_SERVER_PASSWORD_ENV]: service.password,
+        },
+      },
+    });
+    const daemon = await createTestPaseoDaemon({
+      paseoHomeRoot: path.join(root, "daemon"),
+      staticDir: root,
+      cleanup: false,
+      agentClients: { opencode: provider },
+    });
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    const close = async () => {
+      await client.close();
+      await daemon.close();
+      await provider.shutdown();
+    };
+    try {
+      await client.connect();
+      return { client, close };
+    } catch (error) {
+      await close();
+      throw error;
+    }
+  }
+  function providerHeaders() {
+    return {
+      Authorization: `Basic ${Buffer.from(`opencode:${service.password}`).toString("base64")}`,
+    };
+  }
+  function providerClient() {
+    return OpenCode.make({ baseUrl: service.url, headers: providerHeaders() });
+  }
+  let daemon: Awaited<ReturnType<typeof connectToDaemon>> | undefined;
+  try {
+    await mkdir(childDirectory);
+    daemon = await connectToDaemon();
+    const initialPrompt = scriptedCall("subagent", {
+      agent: "general",
+      description: "Create a child session",
+      prompt: "Say hello",
+    });
+    const parent = await daemon.client.createAgent({
+      cwd: project,
+      provider: "opencode",
+      model: SCRIPTED_MODEL,
+      initialPrompt,
+    });
+    expect((await daemon.client.waitForFinish(parent.id, 30_000)).status).toBe("idle");
+
+    const persistedParent = await daemon.client.fetchAgent(parent.id);
+    const parentSessionId = persistedParent?.agent.persistence?.sessionId;
+    expect(parentSessionId).toBeDefined();
+    const opencode = providerClient();
+    const { data: children } = await opencode.session.list({
+      parentID: parentSessionId,
+      limit: 100,
+    });
+    expect(children).toHaveLength(1);
+    const childId = children[0]!.id;
+    await opencode.session.move({ sessionID: childId, directory: childDirectory });
+    await expect
+      .poll(async () => (await opencode.session.get({ sessionID: childId })).location.directory)
+      .toBe(childDirectory);
+    const readTimeline = (client: DaemonClient) =>
+      client.fetchAgentTimeline(parent.id, {
+        direction: "tail",
+        limit: 0,
+        projection: "canonical",
+      });
+    const before = await readTimeline(daemon.client);
+    expect(
+      before.entries.some(
+        ({ item }) => item.type === "user_message" && item.text === initialPrompt,
+      ),
+    ).toBe(true);
+    await daemon.close();
+    daemon = undefined;
+
+    await rm(childDirectory, { recursive: true });
+    await service.restart();
+    expect((await providerClient().session.get({ sessionID: childId })).id).toBe(childId);
+    const response = await fetch(new URL(`/api/session/${childId}/permission`, service.url), {
+      headers: providerHeaders(),
+    });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({ _tag: "LocationNotFoundError" });
+
+    daemon = await connectToDaemon();
+    const after = await readTimeline(daemon.client);
+    expect(after.entries.map(({ item }) => item)).toEqual(before.entries.map(({ item }) => item));
+    const followUp = scriptedCall("shell", {
+      command: "printf parent-resumed",
+      description: "Confirm the parent can run a new turn",
+    });
+    await daemon.client.sendMessage(parent.id, followUp);
+    expect(await daemon.client.waitForFinish(parent.id, 30_000)).toMatchObject({
+      status: "idle",
+      lastMessage: expect.stringContaining("parent-resumed"),
+    });
+    expect(service.agentRequests.some(({ transcript }) => transcript.includes(followUp))).toBe(
+      true,
+    );
+  } finally {
+    await daemon?.close();
+    await stopFixture(fixture);
+  }
+}, 90_000);

@@ -9,6 +9,7 @@ import {
   persistAttachmentFromFileUri,
 } from "@/attachments/service";
 import { collectRetainedAttachmentIds } from "@/attachments/gc-retention";
+import { buildDaemonUploadAttachmentId } from "@/attachments/utils";
 import { isWorkspaceTabDraftKey } from "@/stores/draft-keys";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useSessionStore, type SessionState } from "@/stores/session-store";
@@ -208,9 +209,9 @@ async function runAttachmentGc(): Promise<void> {
   }
 
   const sessions = useSessionStore.getState().sessions;
-  for (const session of Object.values(sessions)) {
-    collectStreamUserImageIds(session.agentStreamTail, referencedIds);
-    collectStreamUserImageIds(session.agentStreamHead, referencedIds);
+  for (const [serverId, session] of Object.entries(sessions)) {
+    collectStreamUserImageIds(serverId, session.agentStreamTail, referencedIds);
+    collectStreamUserImageIds(serverId, session.agentStreamHead, referencedIds);
   }
 
   // Browser-element screenshots live in the workspace attachment store, not in
@@ -233,6 +234,7 @@ async function runAttachmentGc(): Promise<void> {
 }
 
 function collectStreamUserImageIds(
+  serverId: string,
   streams: SessionState["agentStreamTail"],
   referencedIds: Set<string>,
 ): void {
@@ -241,6 +243,9 @@ function collectStreamUserImageIds(
       if (item.kind !== "user_message") continue;
       for (const image of item.images ?? []) {
         referencedIds.add(image.id);
+        if ("storageType" in image && image.storageType === "daemon-upload") {
+          referencedIds.add(buildDaemonUploadAttachmentId(serverId, image.id));
+        }
       }
     }
   }
