@@ -127,6 +127,19 @@ describe("MarkdownEditing", () => {
     expect(caller.changes).toEqual(["_word_\n\nAB\n", "AB\n", "_word_\n\nAB\n"]);
   });
 
+  it("keeps earlier texts for undo through edits that write the same text", () => {
+    const caller = openEditor();
+    caller.render("_word_\n\nA\n");
+    caller.editing.load(["*word*", "A"]);
+    caller.editing.edit(["*word*", "AB"]);
+    caller.editing.edit(["AB"]);
+    for (let count = 0; count < 100; count += 1) {
+      caller.editing.edit(["AB"]);
+    }
+    caller.editing.restore(["*word*", "AB"]);
+    expect(caller.changes).toEqual(["_word_\n\nAB\n", "AB\n", "_word_\n\nAB\n"]);
+  });
+
   it("writes an ordinary edit against the text the caller holds, not an earlier one", () => {
     const caller = openEditor();
     caller.render("X\n\n\nB\n");

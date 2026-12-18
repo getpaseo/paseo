@@ -169,7 +169,7 @@ function inCanonicalForm(blocks: readonly MarkdownBlock[], index: number): Markd
   const block = blocks[index];
   return {
     source: block.canonical,
-    separator: separatedBlock(block.separator, index === blocks.length - 1),
+    separator: separatedBlock({ separator: block.separator, isLast: index === blocks.length - 1 }),
     canonical: block.canonical,
   };
 }
@@ -181,7 +181,13 @@ function setApart(blocks: MarkdownBlock[], index: number): void {
   blocks[index] = { ...block, separator: BLOCK_SEPARATOR };
 }
 
-function separatedBlock(separator: string, isLast: boolean): string {
+interface SeparatedBlockInput {
+  separator: string;
+  /** The last block keeps whatever ends the file. */
+  isLast: boolean;
+}
+
+function separatedBlock({ separator, isLast }: SeparatedBlockInput): string {
   if (isLast || separator.includes(BLOCK_SEPARATOR)) return separator;
   return BLOCK_SEPARATOR;
 }

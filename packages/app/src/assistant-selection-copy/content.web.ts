@@ -88,6 +88,18 @@ function endsItsBlock(element: Element): boolean {
   }
 }
 
+/**
+ * Where text/html Markdown names an editor's link. Turndown escapes a `[` the text holds, so only
+ * an editor's link renders an anchor here.
+ */
+const EDITOR_LINK_PLACEHOLDER = "#paseo-editor-link";
+
+/** A link as an editor drew it: the `href` the browser may follow, if any, and its destination. */
+interface DrawnLink {
+  href: string | null;
+  destination: string;
+}
+
 function createTurndown(flavor: "markdown" | "plain"): TurndownService {
   const turndown = new TurndownService({
     bulletListMarker: "-",
@@ -120,6 +132,12 @@ function createTurndown(flavor: "markdown" | "plain"): TurndownService {
     // would render back into text/html as an autolink.
     const escapeMarkdown = turndown.escape.bind(turndown);
     turndown.escape = (text) => escapeMarkdown(text).replace(/</g, "\\<");
+    // An editor's link renders into text/html at a placeholder, which takes the link as drawn.
+    turndown.addRule("editorLink", {
+      filter: (node) =>
+        node.nodeName === "A" && node.hasAttribute(MARKDOWN_LINK_DESTINATION_ATTRIBUTE),
+      replacement: (content) => `[${content}](${EDITOR_LINK_PLACEHOLDER})`,
+    });
   } else {
     turndown.escape = (text) => text;
   }
@@ -218,10 +236,40 @@ function clipboardContentFromMarkup(container: HTMLElement): MarkdownClipboardCo
   // text/html is rendered from escaped Markdown, so literal Markdown characters stay
   // literal in a rich target. Only text/plain names a link's destination as the file does: a
   // rich target gets the link the browser may follow, or its label.
+  const drawnLinks = drawnLinksIn(container);
   restoreLinkDestinations(container);
   const plainText = plainTurndown.turndown(container).trim();
   const content = createSelectionClipboardContent(markdown, plainText);
-  return { ...content, html: flattenClipboardListMarkup(content.html) };
+  return { ...content, html: richClipboardMarkup(content.html, drawnLinks) };
+}
+
+function richClipboardMarkup(html: string, drawnLinks: readonly DrawnLink[]): string {
+  const container = document.createElement("div");
+  container.innerHTML = html;
+  drawLinks(container, drawnLinks);
+  flattenClipboardListMarkup(container);
+  return container.innerHTML;
+}
+
+function drawnLinksIn(container: HTMLElement): DrawnLink[] {
+  return Array.from(container.querySelectorAll(`a[${MARKDOWN_LINK_DESTINATION_ATTRIBUTE}]`), (link) => ({
+    href: link.getAttribute("href"),
+    destination: link.getAttribute(MARKDOWN_LINK_DESTINATION_ATTRIBUTE) ?? "",
+  }));
+}
+
+/**
+ * Rich paste gets an editor's links as drawn, so other apps follow only what the editor lets the
+ * browser follow, and an editor reads the destination back.
+ */
+function drawLinks(container: HTMLElement, drawnLinks: readonly DrawnLink[]): void {
+  const placeholders = container.querySelectorAll(`a[href="${EDITOR_LINK_PLACEHOLDER}"]`);
+  placeholders.forEach((link, index) => {
+    const drawn = drawnLinks[index];
+    link.removeAttribute("href");
+    if (drawn.href !== null) link.setAttribute("href", drawn.href);
+    link.setAttribute(MARKDOWN_LINK_DESTINATION_ATTRIBUTE, drawn.destination);
+  });
 }
 
 export function createAssistantSelectionClipboardContent(
@@ -355,9 +403,7 @@ function selectedCodeText(range: Range): string {
   return (fragment.textContent ?? "").replace(TRAILING_CODE_LINE_BREAKS, "");
 }
 
-function flattenClipboardListMarkup(html: string): string {
-  const container = document.createElement("div");
-  container.innerHTML = html;
+function flattenClipboardListMarkup(container: HTMLElement): void {
 
   const lists = Array.from(container.querySelectorAll("ul, ol")).toReversed();
   for (const list of lists) {
@@ -388,7 +434,6 @@ function flattenClipboardListMarkup(html: string): string {
     list.replaceWith(replacement);
   }
 
-  return container.innerHTML;
 }
 
 function cloneMarkdownSelection(range: Range, message: Element): Node {

@@ -122,14 +122,14 @@ export class MarkdownEditing {
     props.onChange(write.text);
   }
 
-  /** The caller's text for the view's blocks, in the caller's line endings. */
+  /** The caller's text for the view's blocks, in the caller's line endings, held when it is new. */
   private reconcile({ blocks, baseline, previous, lineSeparator }: EditWrite): CallerText {
     const write = reconcileMarkdown({ codec: this.codec, baseline, blocks });
     const text = {
       baseline: write.baseline,
       text: inLineEndingsOf({ previous, text: write.text, lineSeparator }),
     };
-    this.hold(text);
+    if (text.text !== previous) this.hold(text);
     return text;
   }
 

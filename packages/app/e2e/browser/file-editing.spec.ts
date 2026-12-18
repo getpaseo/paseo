@@ -1124,6 +1124,34 @@ test.describe("CodeMirror workspace file editing", () => {
       );
   });
 
+  test("keeps a link's destination when a copied quote is pasted into the editable preview", async ({
+    page,
+    context,
+    withWorkspace,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const workspace = await withWorkspace({ prefix: "file-md-quote-paste-" });
+    await writeFile(
+      path.join(workspace.repoPath, "quote.md"),
+      "> See [Appearance](paseo://settings/appearance).\n\nTarget\n",
+      "utf8",
+    );
+    await workspace.navigateTo();
+    await openFileExplorer(page);
+    await openFileFromExplorer(page, "quote.md");
+
+    const quote = markdownEditor(page).locator("blockquote");
+    await quote.hover();
+    await quote.getByRole("button", { name: "Copy quote", exact: true }).click();
+    await markdownEditor(page).getByText("Target", { exact: true }).click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("ControlOrMeta+v");
+
+    // The rich copy draws the browser's route; the paste keeps the link to the app.
+    await selectFileView(page, "Source");
+    await expect(editor(page)).toContainText("TargetSee [Appearance](paseo://settings/appearance).");
+  });
+
   test("lets the browser follow an editable preview's link only as the read-only preview does", async ({
     page,
     withWorkspace,

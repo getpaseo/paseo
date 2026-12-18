@@ -20,8 +20,13 @@ const TABLE = {
 };
 const TASK_CHECKBOX = { scale: 0.9, borderRadius: 3 } as const;
 
-/** `compact` is the dense text of chat surfaces, not the compact layout. */
-function bodyFontSize({ theme, compact }: { theme: Theme; compact: boolean }): number {
+interface BodyFontSizeInput {
+  theme: Theme;
+  /** The dense text of chat surfaces, not the compact layout. */
+  compact: boolean;
+}
+
+function bodyFontSize({ theme, compact }: BodyFontSizeInput): number {
   if (compact) return theme.fontSize.base;
   return theme.fontSize.content;
 }
