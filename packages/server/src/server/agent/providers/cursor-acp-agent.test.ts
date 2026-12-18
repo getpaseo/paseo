@@ -6,7 +6,7 @@ import { describe, expect, test, vi } from "vitest";
 
 import { ACPAgentSession } from "./acp-agent.js";
 import type { SpawnedACPProcess, SessionStateResponse } from "./acp-agent.js";
-import type { AgentSessionConfig } from "../agent-sdk-types.js";
+import type { AgentSessionConfig, AgentSlashCommand } from "../agent-sdk-types.js";
 import { CURSOR_FAST_FEATURE_OPTION, CursorACPAgentClient } from "./cursor-acp-agent.js";
 import { GenericACPAgentClient } from "./generic-acp-agent.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
@@ -39,6 +39,39 @@ function fastConfigOption(currentValue: "false" | "true"): SessionConfigOption {
     ],
   };
 }
+
+test("Cursor returns advertised commands even when closing the probe fails", async () => {
+  const logger = createTestLogger();
+  let closeAttempted = false;
+  class ProbeSession extends ACPAgentSession {
+    override async listCommands(): Promise<AgentSlashCommand[]> {
+      return [{ name: "review", description: "Review", argumentHint: "", kind: "command" }];
+    }
+
+    override async close(): Promise<void> {
+      closeAttempted = true;
+      throw new Error("Probe cleanup failed");
+    }
+  }
+
+  class CursorClient extends CursorACPAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<ProbeSession> {
+      return new ProbeSession(config, {
+        provider: "acp",
+        logger,
+        defaultCommand: ["cursor-agent", "acp"],
+        defaultModes: [],
+        capabilities: { supportsStreaming: true, supportsSessionPersistence: true },
+      });
+    }
+  }
+
+  const client = new CursorClient({ logger, command: ["cursor-agent", "acp"] });
+  await expect(
+    client.listCommands({ provider: "acp", cwd: process.cwd(), model: "default" }),
+  ).resolves.toMatchObject([{ name: "review" }]);
+  expect(closeAttempted).toBe(true);
+});
 
 describe("CursorACPAgentClient model discovery", () => {
   class TestCursorACPAgentClient extends CursorACPAgentClient {
