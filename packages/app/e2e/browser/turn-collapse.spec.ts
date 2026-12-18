@@ -306,7 +306,9 @@ async function callPaseoToolAs(
   const mcp = new Client({ name: "turn-collapse-e2e", version: "1" });
   await mcp.connect(
     new StreamableHTTPClientTransport(
-      new URL(`http://127.0.0.1:${getE2EDaemonPort()}/mcp/agents?callerAgentId=${callerAgentId}`),
+      new URL(
+        `http://127.0.0.1:${getE2EDaemonPort()}/_internal/mcp/agents?callerAgentId=${callerAgentId}`,
+      ),
       { requestInit: getE2EMcpRequestInit() },
     ),
   );
@@ -319,7 +321,7 @@ async function callPaseoToolAs(
   }
 }
 
-test("a delegated child reports each turn end as a compact tool call until its own delegate is done", async ({
+test("a delegated child holds its compact finish notice until its own delegate settles", async ({
   page,
 }, testInfo) => {
   const frames: string[] = [];
@@ -354,17 +356,18 @@ test("a delegated child reports each turn end as a compact tool call until its o
     const notices = page.getByRole("button", { name: /^Agent .*Child/ });
     const finished = page.getByRole("button", { name: /^Agent finished.*Child/ });
 
-    // The child ended its turn while waiting on its delegate: the parent hears it now.
-    await expect(finished).toHaveCount(1, { timeout: 30_000 });
+    // While the child is idle waiting on its running delegate, no premature finish notice fires.
+    await parent.client.waitForAgentUpsert(childId, (agent) => agent.status === "idle");
     const delegate = await parent.client.waitForAgentUpsert(String(grandchild.agentId), () => true);
     expect(delegate.status, "the delegate must still be running").toBe("running");
+    await expect(finished).toHaveCount(0);
+
+    // Once the delegate finishes and the child's settled turn ends, one compact notice reaches the parent.
+    await expect(finished).toHaveCount(1, { timeout: 60_000 });
+    await expect(notices).toHaveCount(1);
     expect(
       childNoticeFrames().some((frame) => frame.includes("It still has agents it is waiting on.")),
-    ).toBe(true);
-
-    // The delegate reports to the child, and the child's settled turn reaches the parent.
-    await expect(finished).toHaveCount(2, { timeout: 60_000 });
-    await expect(notices).toHaveCount(2);
+    ).toBe(false);
     await expect(page.getByText(/still working/i)).toHaveCount(0);
     await expect(page.getByText(/Sent by/)).toHaveCount(0);
     await expect(page.getByText(/<agent-response>/)).toHaveCount(0);

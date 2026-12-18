@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentProviderSwitchError } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import { mergeProviderPreferences } from "@/create-agent-preferences/preferences";
 import { dispatchComposerAgentMessage } from "@/composer/actions";
 import { isPromptInActiveSegment } from "@/components/rewind/use-rewind-capabilities";
 import { collapseTurns } from "@/agent-stream/turn-collapse/model";
@@ -26,7 +27,7 @@ import {
 import {
   clearStagedProviderSwitch,
   getFailedStartupSettings,
-  getStagedProviderSwitch,
+  captureStagedProviderSwitch,
   settleCommittedProviderSwitch,
   useStagedProviderSwitchStore,
 } from "./index";
@@ -123,13 +124,29 @@ describe("app provider switching integration", () => {
       reject: vi.fn(),
     };
 
-    const staged = {
+    const preferences = mergeProviderPreferences({
+      preferences: {
+        providerPreferences: {
+          codex: { options: { sandbox_mode: "read-only", plan_mode: true } },
+        },
+      },
+      provider: "codex",
+      updates: { options: { sandbox_mode: null } },
+    });
+    const options = useStagedProviderSwitchStore.getState().stage("srv", "agent-1", {
       provider: "codex",
       model: "gpt-5.4",
       thinkingOptionId: "high",
-      modeId: "auto",
-      providerOptions: {},
-    };
+      modeId: "full-access",
+      remembered: preferences.providerPreferences?.codex?.options ?? {},
+    });
+    options.applyResolved({
+      provider: "codex",
+      requestKey: "codex",
+      controls: [{ type: "toggle", key: "plan_mode", label: "Plan" }],
+      options: {},
+    });
+    const staged = captureStagedProviderSwitch("srv", "agent-1")!.snapshot;
 
     // Success path
     await dispatchComposerAgentMessage({
@@ -153,6 +170,10 @@ describe("app provider switching integration", () => {
 
     expect(sendAgentMessage).not.toHaveBeenCalled();
     expect(switchAgentProvider).toHaveBeenCalledTimes(1);
+    expect(switchAgentProvider).toHaveBeenCalledWith(
+      "agent-1",
+      expect.objectContaining({ modeId: "full-access", providerOptions: { plan_mode: true } }),
+    );
     expect(submission.begin).toHaveBeenCalledWith(
       "agent-1",
       expect.objectContaining({ kind: "user_message", text: "Continue with Codex" }),
@@ -403,7 +424,7 @@ describe("app provider switching integration", () => {
     expect(collapsed.tail.some((item) => item.kind === "provider_switch")).toBe(true);
   });
 
-  const sentDraft = {
+  const target = {
     provider: "codex",
     model: "gpt-5.3",
     thinkingOptionId: "low",
@@ -418,14 +439,14 @@ describe("app provider switching integration", () => {
       (setting: string) => async (_agentId: string, value: unknown, opts?: unknown) => {
         applied.push({ setting, value, opts });
       };
-    useStagedProviderSwitchStore.getState().stage(serverId, "agent-1", sentDraft);
-    useStagedProviderSwitchStore.getState().patch(serverId, "agent-1", (current) => ({
-      ...current,
+    const options = useStagedProviderSwitchStore.getState().stage(serverId, "agent-1", target);
+    const sentDraft = captureStagedProviderSwitch(serverId, "agent-1")!;
+    useStagedProviderSwitchStore.getState().patch(serverId, "agent-1", {
       model: "gpt-5.4",
       modeId: "full-auto",
       thinkingOptionId: "high",
-      providerOptions: { plan_mode: true },
-    }));
+    });
+    options.setOption("plan_mode", true);
 
     const settled = await settleCommittedProviderSwitch({
       serverId,
@@ -448,7 +469,24 @@ describe("app provider switching integration", () => {
       { setting: "thinking", value: "high", opts },
       { setting: "options", value: { plan_mode: true }, opts },
     ]);
-    expect(getStagedProviderSwitch(serverId, "agent-1")).toBeNull();
+    expect(captureStagedProviderSwitch(serverId, "agent-1")).toBeNull();
+  });
+
+  it("forwards a reset made during startup as a live patch only", async () => {
+    const store = useStagedProviderSwitchStore.getState();
+    const options = store.stage("srv", "agent-1", target);
+    const sentDraft = captureStagedProviderSwitch("srv", "agent-1")!;
+    options.setOption("plan_mode", null);
+    expect(captureStagedProviderSwitch("srv", "agent-1")?.snapshot.providerOptions).toEqual({});
+
+    const patches: unknown[] = [];
+    await settleCommittedProviderSwitch({
+      serverId: "srv",
+      agentId: "agent-1",
+      sentDraft,
+      client: { setAgentOptions: async (_, patch) => patches.push(patch) },
+    });
+    expect(patches).toEqual([{ plan_mode: null }]);
   });
 
   it("keeps rejected startup settings until the user retries or dismisses them", async () => {
@@ -471,11 +509,9 @@ describe("app provider switching integration", () => {
     });
     useSessionStore.getState().initializeSession(serverId, client, 1);
     const rejectEdit = async () => {
-      useStagedProviderSwitchStore.getState().stage(serverId, "agent-1", sentDraft);
-      useStagedProviderSwitchStore.getState().patch(serverId, "agent-1", (current) => ({
-        ...current,
-        providerOptions: { plan_mode: true },
-      }));
+      const options = useStagedProviderSwitchStore.getState().stage(serverId, "agent-1", target);
+      const sentDraft = captureStagedProviderSwitch(serverId, "agent-1")!;
+      options.setOption("plan_mode", true);
       return await settleCommittedProviderSwitch({
         serverId,
         agentId: "agent-1",

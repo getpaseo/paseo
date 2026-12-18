@@ -2,8 +2,10 @@ import type { PluginListItem } from "@getpaseo/protocol/messages";
 import {
   pluginFirstMediaImage,
   pluginLocalizedMedia,
+  pluginLocalizedOverview,
   pluginLocalizedText,
   pluginMediaKind,
+  type PluginListingDetail,
   type PluginListingIndex,
   type PluginListing,
 } from "@getpaseo/protocol/plugin-registry";
@@ -20,6 +22,11 @@ export interface DirectoryFilter {
 /** The listing's name and description in the reader's language, falling back to English. */
 export function listingText(listing: PluginListing, language: string) {
   return pluginLocalizedText(listing, language);
+}
+
+/** The listing's overview in the reader's language, falling back to English `readme`. */
+export function listingOverview(listing: PluginListingDetail, language: string): string {
+  return pluginLocalizedOverview(listing, language).overview.trim();
 }
 
 export function listingAuthor(listing: PluginListing): string {

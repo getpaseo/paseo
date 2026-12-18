@@ -65,29 +65,49 @@ function createGitRepo(): string {
   return repoDir;
 }
 
-async function runCli(args: string[], cwd: string): Promise<string> {
-  const result = await promisify(execFile)(
-    process.execPath,
-    [
-      "--conditions=source",
-      "--import",
-      import.meta.resolve("tsx"),
-      fileURLToPath(new URL("../../../cli/src/index.ts", import.meta.url)),
-      "--host",
-      `127.0.0.1:${ctx.daemon.port}`,
-      ...args,
-    ],
-    {
-      cwd,
-      env: {
-        ...Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
-        ),
-        PASEO_HOME: ctx.daemon.paseoHome,
+async function runCliResult(
+  args: string[],
+  cwd: string,
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  try {
+    const result = await promisify(execFile)(
+      process.execPath,
+      [
+        "--conditions=source",
+        "--import",
+        import.meta.resolve("tsx"),
+        fileURLToPath(new URL("../../../cli/src/index.ts", import.meta.url)),
+        "--host",
+        `127.0.0.1:${ctx.daemon.port}`,
+        ...args,
+      ],
+      {
+        cwd,
+        env: {
+          ...Object.fromEntries(
+            Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
+          ),
+          PASEO_HOME: ctx.daemon.paseoHome,
+        },
+        timeout: 20000,
       },
-      timeout: 20000,
-    },
-  );
+    );
+    return { exitCode: 0, stdout: result.stdout, stderr: result.stderr };
+  } catch (error) {
+    const execError = error as { code?: number; stdout?: string; stderr?: string };
+    return {
+      exitCode: typeof execError.code === "number" ? execError.code : 1,
+      stdout: execError.stdout ?? "",
+      stderr: execError.stderr ?? "",
+    };
+  }
+}
+
+async function runCli(args: string[], cwd: string): Promise<string> {
+  const result = await runCliResult(args, cwd);
+  if (result.exitCode !== 0) {
+    throw new Error(`CLI failed (${result.exitCode}): ${result.stderr || result.stdout}`);
+  }
   return result.stdout;
 }
 
@@ -397,52 +417,83 @@ test("an archived workspace keeps its base when a later workspace reuses its pat
   );
 });
 
-test.each([
-  { command: "workspace", mode: "default", force: false },
-  { command: "workspace", mode: "forced", force: true },
-  { command: "worktree", mode: "default", force: false },
-  { command: "worktree", mode: "forced", force: true },
-])("$command archive handles a late untracked file in $mode mode", async ({ command, force }) => {
-  const repoDir = createGitRepo();
-  const sibling = await ctx.client.createWorkspace({
-    source: { kind: "worktree", cwd: repoDir, baseBranch: "main", worktreeSlug: "control" },
-  });
-  if (!sibling.workspace) throw new Error(sibling.error ?? "Failed to create control worktree");
-
-  const created = await ctx.client.createWorkspace({
-    source: { kind: "worktree", cwd: repoDir, baseBranch: "main", worktreeSlug: "late-file" },
-  });
-  const workspace = created.workspace;
-  if (!workspace) throw new Error(created.error ?? "Failed to create worktree workspace");
-
-  const cwd = workspace.workspaceDirectory;
-  const status = () =>
-    execFileSync("git", ["status", "--porcelain", "--untracked-files=all"], { cwd }).toString();
-  expect(status()).toBe("");
-  const lateFile = path.join(cwd, "late-untracked.txt");
-  writeFileSync(lateFile, "disposable fixture\n");
-  expect(status()).toBe("?? late-untracked.txt\n");
-
-  const target = command === "workspace" ? workspace.id : path.basename(cwd);
-  const archived = JSON.parse(
-    await runCli([command, "archive", target, "--json", ...(force ? ["--force"] : [])], repoDir),
-  );
-  expect(archived.status).toBe("archived");
-  expect(await activeWorkspaceIds()).not.toContain(workspace.id);
-  expect(await activeWorkspaceIds()).toContain(sibling.workspace.id);
-  expect(existsSync(sibling.workspace.workspaceDirectory)).toBe(true);
-  expect(existsSync(lateFile)).toBe(!force);
-  expect(archived.removedDirectory).toBe(force);
-  if (!force) {
-    expect(readFileSync(lateFile, "utf8")).toBe("disposable fixture\n");
-    expect(archived.directoryLeftBehind).toEqual({
-      path: cwd,
-      reason: "The worktree has uncommitted changes.",
+test.each(["workspace", "worktree"] as const)(
+  "%s archive blocks a late untracked file in default mode without mutating state",
+  async (command) => {
+    const repoDir = createGitRepo();
+    const sibling = await ctx.client.createWorkspace({
+      source: { kind: "worktree", cwd: repoDir, baseBranch: "main", worktreeSlug: "control" },
     });
-  }
-});
+    if (!sibling.workspace) throw new Error(sibling.error ?? "Failed to create control worktree");
 
-test("worktree archive by absolute path keeps an orphaned directory until forced", async () => {
+    const created = await ctx.client.createWorkspace({
+      source: { kind: "worktree", cwd: repoDir, baseBranch: "main", worktreeSlug: "late-file" },
+    });
+    const workspace = created.workspace;
+    if (!workspace) throw new Error(created.error ?? "Failed to create worktree workspace");
+
+    const cwd = workspace.workspaceDirectory;
+    const status = () =>
+      execFileSync("git", ["status", "--porcelain", "--untracked-files=all"], { cwd }).toString();
+    expect(status()).toBe("");
+    const lateFile = path.join(cwd, "late-untracked.txt");
+    writeFileSync(lateFile, "disposable fixture\n");
+    expect(status()).toBe("?? late-untracked.txt\n");
+
+    const target = command === "workspace" ? workspace.id : path.basename(cwd);
+    const blocked = await runCliResult([command, "archive", target, "--json"], repoDir);
+    expect(blocked.exitCode).toBe(1);
+    const parsed = JSON.parse(blocked.stderr);
+    expect(parsed.error.code).toBe(
+      command === "workspace" ? "WORKSPACE_ARCHIVE_BLOCKED" : "WORKTREE_ARCHIVE_BLOCKED",
+    );
+    expect(parsed.error.details.warnings).toEqual([
+      {
+        code: "worktree.uncommitted_changes",
+        params: { files: 1, additions: 1, deletions: 0 },
+        message: "1 file has uncommitted changes that will be deleted.",
+      },
+    ]);
+    expect(await activeWorkspaceIds()).toContain(workspace.id);
+    expect(await activeWorkspaceIds()).toContain(sibling.workspace.id);
+    expect(existsSync(sibling.workspace.workspaceDirectory)).toBe(true);
+    expect(readFileSync(lateFile, "utf8")).toBe("disposable fixture\n");
+  },
+);
+
+test.each(["workspace", "worktree"] as const)(
+  "%s archive removes a late untracked file when --force is passed",
+  async (command) => {
+    const repoDir = createGitRepo();
+    const sibling = await ctx.client.createWorkspace({
+      source: { kind: "worktree", cwd: repoDir, baseBranch: "main", worktreeSlug: "control" },
+    });
+    if (!sibling.workspace) throw new Error(sibling.error ?? "Failed to create control worktree");
+
+    const created = await ctx.client.createWorkspace({
+      source: { kind: "worktree", cwd: repoDir, baseBranch: "main", worktreeSlug: "late-file" },
+    });
+    const workspace = created.workspace;
+    if (!workspace) throw new Error(created.error ?? "Failed to create worktree workspace");
+
+    const cwd = workspace.workspaceDirectory;
+    const lateFile = path.join(cwd, "late-untracked.txt");
+    writeFileSync(lateFile, "disposable fixture\n");
+
+    const target = command === "workspace" ? workspace.id : path.basename(cwd);
+    const archived = JSON.parse(
+      await runCli([command, "archive", target, "--json", "--force"], repoDir),
+    );
+    expect(archived.status).toBe("archived");
+    expect(await activeWorkspaceIds()).not.toContain(workspace.id);
+    expect(await activeWorkspaceIds()).toContain(sibling.workspace.id);
+    expect(existsSync(sibling.workspace.workspaceDirectory)).toBe(true);
+    expect(existsSync(lateFile)).toBe(false);
+    expect(archived.removedDirectory).toBe(true);
+  },
+);
+
+test("worktree archive by absolute path blocks an orphaned directory until forced", async () => {
   const repoDir = createGitRepo();
   const { workspace, error } = await ctx.client.createWorkspace({
     source: { kind: "worktree", cwd: repoDir, baseBranch: "main", worktreeSlug: "orphaned" },
@@ -456,21 +507,28 @@ test("worktree archive by absolute path keeps an orphaned directory until forced
   rmSync(gitDir, { recursive: true, force: true });
 
   const archive = ["worktree", "archive", cwd, "--json"];
-  expect(JSON.parse(await runCli(archive, repoDir))).toMatchObject({
-    status: "archived",
-    removedDirectory: false,
-    directoryLeftBehind: {
-      path: cwd,
-      reason: "Git could not check the worktree for uncommitted changes.",
+  const blocked = await runCliResult(archive, repoDir);
+  expect(blocked.exitCode).toBe(1);
+  expect(JSON.parse(blocked.stderr).error).toMatchObject({
+    code: "WORKTREE_ARCHIVE_BLOCKED",
+    details: {
+      worktreePath: cwd,
+      warnings: [
+        {
+          code: "check_failed",
+          message: "Git could not check the worktree for uncommitted changes.",
+        },
+      ],
     },
   });
-  expect(await activeWorkspaceIds()).not.toContain(workspace.id);
+  expect(await activeWorkspaceIds()).toContain(workspace.id);
   expect(existsSync(cwd)).toBe(true);
 
   expect(JSON.parse(await runCli([...archive, "--force"], repoDir))).toMatchObject({
     status: "archived",
     removedDirectory: true,
   });
+  expect(await activeWorkspaceIds()).not.toContain(workspace.id);
   expect(existsSync(cwd)).toBe(false);
 });
 

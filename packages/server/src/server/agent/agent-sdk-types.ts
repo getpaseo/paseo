@@ -210,7 +210,6 @@ export interface AgentCapabilityFlags {
   supportsRewindConversation?: boolean;
   supportsRewindFiles?: boolean;
   supportsRewindBoth?: boolean;
-  supportsActiveTurnSteering?: boolean;
 }
 
 export interface AgentPersistenceHandle {
@@ -1028,6 +1027,9 @@ export type AgentClientAvailability =
   | { status: "error"; message: string };
 
 export interface AgentClient {
+  /** Internal identity of a native session store shared across provider profiles. */
+  nativeSessionStoreKey?(): string;
+
   resolveUsageLaunch?(): Promise<
     import("@getpaseo/plugin/server/provider").ProviderLaunch | undefined
   >;
