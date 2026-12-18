@@ -137,45 +137,41 @@ it("surfaces CLI errors instead of reporting a successful quota", async () => {
   await expect(source.fetch(account!.input)).rejects.toThrow("Authentication required");
 });
 
-it("surfaces the JSON error a failing CLI prints on stdout", async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-usage-"));
-  directories.push(directory);
-  const cli = path.join(directory, "cli.cjs");
-  await writeFile(
-    cli,
-    `console.log(JSON.stringify({
-      status: 'ERROR',
-      error: 'Eligibility check failed: your account is not eligible for Antigravity in your location',
-    }));
-    process.exit(1);`,
-  );
-  const launch = { command: process.execPath, args: [cli, "acp"], env: { HOME: directory } };
-  const source = new Usage().registration();
-  const [account] = await source.discover({ kind: "global", launch });
-  await expect(source.fetch(account!.input)).rejects.toThrow(
-    "Eligibility check failed: your account is not eligible for Antigravity in your location",
-  );
-});
+const commandFailure =
+  "Antigravity usage command failed or timed out. Check that agy is signed in.";
+const eligibilityError =
+  "Eligibility check failed: your account is not eligible for Antigravity in your location";
+const printError = `console.log(JSON.stringify({ status: 'ERROR', error: '${eligibilityError}' }))`;
 
 it.each([
-  ["stderr only", "process.stderr.write('authentication token=private')"],
-  ["invalid JSON", "console.log('invalid')"],
+  ["eligibility error", printError, eligibilityError],
+  ["stderr only", "process.stderr.write('authentication token=private')", commandFailure],
+  ["invalid JSON", "console.log('invalid')", commandFailure],
   [
     "success JSON",
     "console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [] } } }))",
+    commandFailure,
   ],
-])("reports a failed CLI with %s as a command failure", async (_, script) => {
-  const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-usage-"));
-  directories.push(directory);
-  const cli = path.join(directory, "cli.cjs");
-  await writeFile(cli, `${script}; process.exitCode = 1;`);
-  const launch = { command: process.execPath, args: [cli, "acp"], env: { HOME: directory } };
-  const source = new Usage().registration();
-  const [account] = await source.discover({ kind: "global", launch });
-  await expect(source.fetch(account!.input)).rejects.toThrow(
-    "Antigravity usage command failed or timed out. Check that agy is signed in.",
-  );
-});
+  [
+    "timeout after an error",
+    `${printError}; process.on('SIGTERM', () => process.exit(1)); setInterval(() => {}, 1000)`,
+    commandFailure,
+  ],
+])(
+  "reports a failed CLI with %s",
+  async (_, script, expected) => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-usage-"));
+    directories.push(directory);
+    const cli = path.join(directory, "cli.cjs");
+    await writeFile(cli, `${script}; process.exitCode = 1;`);
+    const launch = { command: process.execPath, args: [cli, "acp"], env: { HOME: directory } };
+    const source = new Usage().registration();
+    const [account] = await source.discover({ kind: "global", launch });
+    if (!account) throw new Error("Expected a discovered account");
+    await expect(source.fetch(account.input)).rejects.toMatchObject({ message: expected });
+  },
+  25000,
+);
 
 it("is fetched only when the user refreshes, because each fetch refreshes quota on Google's backend", () => {
   expect(new Usage().registration().refresh).toBe("manual");

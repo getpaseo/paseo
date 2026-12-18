@@ -44,7 +44,9 @@ const USAGE_FETCH_FAILED_MESSAGE =
   "Antigravity usage command failed or timed out. Check that agy is signed in.";
 
 function readFailedResponse(error: unknown): z.infer<typeof response> {
-  const failure = z.object({ code: z.number(), stdout: z.string() }).safeParse(error);
+  const failure = z
+    .object({ code: z.number(), killed: z.literal(false), stdout: z.string() })
+    .safeParse(error);
   if (!failure.success) throw new Error(USAGE_FETCH_FAILED_MESSAGE);
   let data;
   try {
