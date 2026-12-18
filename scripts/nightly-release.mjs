@@ -19,6 +19,8 @@ import {
 export { isNightlyReleaseTag, nightlyReleaseTag };
 export const NIGHTLY_STATE_ASSET = "nightly.json";
 export const NIGHTLY_KEPT_RELEASES = 5;
+export const RELEASES_JQ_FILTER =
+  "[.[] | {id, tag_name, draft, prerelease, html_url, assets: [.assets[] | {name}]}]";
 export const REQUIRED_DESKTOP_PLATFORMS = ["macos", "windows", "linux"];
 export const CORE_NIGHTLY_PLATFORMS = ["macos", "windows", "linux", "npm"];
 export const MOBILE_NIGHTLY_PLATFORMS = ["android", "ios"];
@@ -258,9 +260,24 @@ export function planNightly({ state, git, source, stable, now, existingTags = []
  * platforms (e.g. TestFlight builds awaiting Apple review) count as zero
  * exposure and remain eligible on retry.
  */
-export function retryNightly(state, version) {
+export function retryNightly(state, version, { existingReleaseTags } = {}) {
   const entry = findNightly(state, version);
-  const staged = new Set(entry.stagedPlatforms ?? []);
+  const tag = nightlyReleaseTag(entry.version);
+  let staged = new Set(entry.stagedPlatforms ?? []);
+  if (existingReleaseTags && !existingReleaseTags.has(tag)) {
+    if (isPublished(entry)) {
+      throw new Error(
+        `Cannot retry ${version}: its GitHub release ${tag} has already been pruned.`,
+      );
+    }
+    const head = newestPublished(state);
+    if (head && compareReleaseVersions(entry.version, head.version) < 0) {
+      throw new Error(
+        `Cannot retry ${version}: newer Nightly ${nightlyReleaseTag(head.version)} is already published.`,
+      );
+    }
+    staged = new Set();
+  }
   const platforms = NIGHTLY_PLATFORMS.filter(
     (platform) => !entry.platforms[platform] && !staged.has(platform),
   );
@@ -732,7 +749,10 @@ export function renderNightlyNotes(state, { repository, version }) {
   const visiblePlatforms = [
     ...CORE_NIGHTLY_PLATFORMS,
     ...MOBILE_NIGHTLY_PLATFORMS.filter(
-      (platform) => Boolean(entry.platforms[platform]) || platformHead(state, platform) !== null,
+      (platform) =>
+        Boolean(entry.platforms[platform]) ||
+        Boolean(entry.pendingPlatforms?.[platform]) ||
+        platformHead(state, platform) !== null,
     ),
     ...GPUI_NIGHTLY_PLATFORMS.filter((platform) => Boolean(entry.platforms[platform])),
   ];
@@ -792,12 +812,15 @@ export function selectLatestStateRelease(releases) {
     .sort((left, right) => compareReleaseVersions(right.tag_name.slice(1), left.tag_name.slice(1)));
 
   const existingTags = nightlyReleases.map((release) => release.tag_name);
+  const draftTags = nightlyReleases
+    .filter((release) => release.draft === true)
+    .map((release) => release.tag_name);
   const stateRelease =
     nightlyReleases.find((release) =>
       (release.assets ?? []).some((asset) => asset?.name === NIGHTLY_STATE_ASSET),
     ) ?? null;
 
-  return { stateRelease, existingTags };
+  return { stateRelease, existingTags, draftTags };
 }
 
 /**
@@ -896,32 +919,92 @@ function createGhRunLookup(repository, workflow) {
   };
 }
 
+export function findReleaseByTag(releases, tag) {
+  const exactPublished = releases.find((release) => !release.draft && release.tag_name === tag);
+  if (exactPublished) {
+    return exactPublished;
+  }
+  return releases.find((release) => release.draft === true && release.tag_name === tag) ?? null;
+}
+
+/**
+ * Reconciles `nightly.json` against live GitHub release draft status so a
+ * failed draft promotion can never leave an unpublished draft marked published.
+ * Accepts either release objects (`{ draft, tag_name }`) or draft tag strings.
+ */
+export function reconcileDraftReleases(state, releasesOrDraftTags) {
+  const draftVersions = new Set();
+  for (const item of releasesOrDraftTags ?? []) {
+    if (typeof item === "string") {
+      if (isNightlyReleaseTag(item)) {
+        draftVersions.add(item.trim().slice(1));
+      }
+      continue;
+    }
+    if (item?.draft === true && isNightlyReleaseTag(item?.tag_name)) {
+      draftVersions.add(item.tag_name.trim().slice(1));
+    }
+  }
+  if (draftVersions.size === 0) {
+    return state;
+  }
+  let changed = false;
+  const nightlies = state.nightlies.map((nightly) => {
+    if (!draftVersions.has(nightly.version) || !nightly.publishedAt) {
+      return nightly;
+    }
+    changed = true;
+    return { ...nightly, publishedAt: null };
+  });
+  return changed ? { ...state, nightlies } : state;
+}
+
+function fetchProjectedReleases(options) {
+  if (options["releases-file"]) {
+    return JSON.parse(readFileSync(options["releases-file"], "utf8"));
+  }
+  return JSON.parse(
+    execFileSync(
+      "gh",
+      [
+        "api",
+        `repos/${requireOption(options, "repository")}/releases?per_page=100`,
+        "--jq",
+        RELEASES_JQ_FILTER,
+      ],
+      { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
+    ),
+  );
+}
+
 function runFindStateReleaseCommand(options) {
-  const releases = options["releases-file"]
-    ? JSON.parse(readFileSync(options["releases-file"], "utf8"))
-    : JSON.parse(
-        execFileSync(
-          "gh",
-          ["api", `repos/${requireOption(options, "repository")}/releases?per_page=100`],
-          { encoding: "utf8" },
-        ),
-      );
-  const { stateRelease, existingTags } = selectLatestStateRelease(releases);
+  const releases = fetchProjectedReleases(options);
+  const { stateRelease, existingTags, draftTags } = selectLatestStateRelease(releases);
   writeOutputs({
     lookup: stateRelease ? getReleaseLookupTag(stateRelease) : "",
     tag: stateRelease?.tag_name ?? "",
     existing_tags: existingTags.join(" "),
+    draft_tags: draftTags.join(" "),
   });
+}
+
+function runFindReleaseCommand(options) {
+  const releases = fetchProjectedReleases(options);
+  const target = findReleaseByTag(releases, requireOption(options, "tag"));
+  if (target) {
+    process.stdout.write(`${getReleaseLookupTag(target)}\n`);
+  }
 }
 
 function runPlanCommand(options) {
   const statePath = requireOption(options, "state");
   const stableTag = requireOption(options, "stable-tag");
   const existingTags = (options["existing-tags"] ?? "").split(/\s+/).filter(Boolean);
+  const draftTags = (options["draft-tags"] ?? "").split(/\s+/).filter(Boolean);
   const git = createGit(options.cwd ?? process.cwd());
   const source = options.source || resolveMainHead(git);
   const plan = planNightly({
-    state: readState(statePath),
+    state: reconcileDraftReleases(readState(statePath), draftTags),
     git,
     source,
     stable: {
@@ -955,7 +1038,15 @@ function runPlanCommand(options) {
 
 function runRetryCommand(options) {
   const statePath = requireOption(options, "state");
-  const retry = retryNightly(readState(statePath), requireOption(options, "version"));
+  const draftTags = (options["draft-tags"] ?? "").split(/\s+/).filter(Boolean);
+  const hasExistingTagsOption = Object.hasOwn(options, "existing-tags");
+  const existingReleaseTags = hasExistingTagsOption
+    ? new Set((options["existing-tags"] ?? "").split(/\s+/).filter(Boolean))
+    : undefined;
+  const reconciledState = reconcileDraftReleases(readState(statePath), draftTags);
+  const retry = retryNightly(reconciledState, requireOption(options, "version"), {
+    existingReleaseTags,
+  });
   if (retry.action === "skip") {
     writeOutputs({ action: "skip", reason: retry.reason });
     return;
@@ -971,6 +1062,7 @@ function runRetryCommand(options) {
 
 const CLI_COMMANDS = {
   "find-state-release": runFindStateReleaseCommand,
+  "find-release": runFindReleaseCommand,
   plan: runPlanCommand,
   retry: runRetryCommand,
   "find-desktop-run": (options) => {

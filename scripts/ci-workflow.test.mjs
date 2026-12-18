@@ -1564,6 +1564,12 @@ test("nightly workflow builds signed GPUI macOS and Linux x64 in parallel with E
     "${{ steps.upload_linux.outputs.artifact-id }}",
   );
 
+  const planJob = parsed.jobs.plan;
+  const saveStep = planJob.steps.find((step) => step.name === "Save the draft release");
+  assert.ok(saveStep, "save draft release step exists");
+  assert.match(saveStep.run, /node scripts\/nightly-release\.mjs find-release/);
+  assert.doesNotMatch(saveStep.run, /gh api[^\n]*--jq[^\n]*--arg/);
+
   const publishJob = parsed.jobs.publish;
   assert.deepEqual(publishJob.needs, [
     "plan",
@@ -1582,5 +1588,7 @@ test("nightly workflow builds signed GPUI macOS and Linux x64 in parallel with E
     downloads.map((step) => step.with["artifact-ids"]),
     ["${{ needs.gpui-macos.outputs.artifact_id }}", "${{ needs.gpui-linux.outputs.artifact_id }}"],
   );
+  assert.equal(downloads[0]["continue-on-error"], true);
+  assert.equal(downloads[1]["continue-on-error"], true);
   assert.match(downloads[0].if, /needs\.gpui-macos\.outputs\.signed_notarized == 'true'/);
 });

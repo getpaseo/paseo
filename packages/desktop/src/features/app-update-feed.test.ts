@@ -3,21 +3,29 @@
 // down to the newest 5 with tag deletion) the way the release workflows do.
 // Covers both the readers shipped before Nightly and the readers this version
 // configures.
-import { mkdtemp, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-import { HttpError } from "builder-util-runtime";
-import { AppUpdater } from "electron-updater";
+import {
+  configureRequestOptions,
+  configureRequestUrl,
+  HttpError,
+  HttpExecutor,
+} from "builder-util-runtime";
+import { AppImageUpdater, AppUpdater } from "electron-updater";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { listPrunedNightlyReleases } from "../../../../scripts/nightly-release.mjs";
 import { configureAppUpdateFeed } from "./app-update-feed";
 import type { AppReleaseChannel } from "./app-update-types";
 
 const RELEASES_PATH = "/getpaseo/paseo/releases";
 // GitHub's releases.atom lists this many of the newest releases and tags.
 const ATOM_FEED_SIZE = 10;
-const NIGHTLY_KEPT_RELEASES = 5;
 
 interface FakeRelease {
   tag: string;
@@ -25,14 +33,14 @@ interface FakeRelease {
   assets: Map<string, string>;
 }
 
-function manifest(version: string): string {
+function manifest(version: string, fileName = `Paseo-${version}-arm64.zip`): string {
   return [
     `version: ${version}`,
     "files:",
-    `  - url: Paseo-${version}-arm64.zip`,
+    `  - url: ${fileName}`,
     "    sha512: c2hh",
     "    size: 1",
-    `path: Paseo-${version}-arm64.zip`,
+    `path: ${fileName}`,
     "sha512: c2hh",
     "releaseDate: '2026-12-14T05:00:00.000Z'",
     "",
@@ -47,35 +55,40 @@ class FakeGitHub {
       tag: `v${version}`,
       prerelease: false,
       assets: new Map([
-        ["latest-mac.yml", manifest(version)],
-        ["latest-linux.yml", manifest(version)],
-        ["latest.yml", manifest(version)],
+        ["latest-mac.yml", manifest(version, `Paseo-${version}-arm64.zip`)],
+        ["latest-linux.yml", manifest(version, "Paseo-x86_64.AppImage")],
+        ["latest.yml", manifest(version, `Paseo-Setup-${version}.exe`)],
       ]),
     });
   }
 
   publishNightly(version: string, { prune = true }: { prune?: boolean } = {}): void {
     const assets = new Map([
-      ["nightly-mac.yml", manifest(version)],
-      ["nightly-linux.yml", manifest(version)],
-      ["nightly.yml", manifest(version)],
+      ["nightly-mac.yml", manifest(version, `Paseo-${version}-arm64.zip`)],
+      ["nightly-linux.yml", manifest(version, "Paseo-x86_64.AppImage")],
+      ["nightly.yml", manifest(version, `Paseo-Setup-${version}.exe`)],
     ]);
     this.releases.push({ tag: `v${version}`, prerelease: true, assets });
     if (prune) {
-      this.pruneNightlies(NIGHTLY_KEPT_RELEASES);
+      this.pruneNightlies();
     }
   }
 
-  private pruneNightlies(keep: number): void {
-    const nightlyIndices: number[] = [];
-    for (let index = 0; index < this.releases.length; index += 1) {
-      if (this.releases[index].prerelease && this.releases[index].tag.includes("-nightly.")) {
-        nightlyIndices.push(index);
-      }
-    }
-    const toRemove = new Set(nightlyIndices.slice(0, Math.max(0, nightlyIndices.length - keep)));
+  private pruneNightlies(): void {
+    // Exercise production pruning with its default retention limit so any change
+    // to NIGHTLY_KEPT_RELEASES is verified against the 10-entry Atom feed here.
+    const { publishedToDelete } = listPrunedNightlyReleases(
+      this.releases.map((release) => ({
+        tag_name: release.tag,
+        draft: false,
+        prerelease: release.prerelease,
+      })),
+    );
+    const toRemove = new Set(
+      publishedToDelete.map((release: { tag_name: string }) => release.tag_name),
+    );
     for (let index = this.releases.length - 1; index >= 0; index -= 1) {
-      if (toRemove.has(index)) {
+      if (toRemove.has(this.releases[index].tag)) {
         this.releases.splice(index, 1);
       }
     }
@@ -116,8 +129,64 @@ class FakeGitHub {
   }
 }
 
+class LoopbackHttpExecutor extends HttpExecutor<ReturnType<typeof httpRequest>> {
+  createRequest(
+    options: Parameters<typeof httpRequest>[0],
+    callback: (response: unknown) => void,
+  ): ReturnType<typeof httpRequest> {
+    return httpRequest(options, callback);
+  }
+
+  async download(
+    url: URL,
+    destination: string,
+    options: {
+      headers?: Record<string, string>;
+      cancellationToken: {
+        createPromise<T>(
+          callback: (
+            resolve: (value: T) => void,
+            reject: (error: Error) => void,
+            onCancel: (callback: () => void) => void,
+          ) => void,
+        ): Promise<T>;
+      };
+    },
+  ): Promise<string> {
+    return options.cancellationToken.createPromise((resolve, reject, onCancel) => {
+      const requestOptions: Record<string, unknown> = {
+        headers: options.headers || undefined,
+      };
+      configureRequestUrl(url, requestOptions as never);
+      configureRequestOptions(requestOptions as never);
+      this.doDownload(
+        requestOptions as never,
+        {
+          destination,
+          options: options as never,
+          onCancel,
+          callback: (error: Error | null) => {
+            if (error == null) {
+              resolve(destination);
+            } else {
+              reject(error);
+            }
+          },
+          responseHandler: null,
+        },
+        0,
+      );
+    });
+  }
+}
+
 class HarnessUpdater extends AppUpdater {
-  constructor(version: string, userDataPath: string, github: FakeGitHub) {
+  constructor(
+    version: string,
+    userDataPath: string,
+    github: FakeGitHub,
+    platform: NodeJS.Platform = "darwin",
+  ) {
     super(null, {
       version,
       name: "Paseo",
@@ -133,15 +202,21 @@ class HarnessUpdater extends AppUpdater {
     this.logger = null;
     this.autoDownload = false;
     // electron-updater reads these two internals when it creates a provider.
-    Reflect.set(this, "_testOnlyOptions", { platform: "darwin" });
+    Reflect.set(this, "_testOnlyOptions", { platform });
     Reflect.set(this, "httpExecutor", {
       request: async (options: { protocol: string; hostname: string; path: string }) =>
         github.respond(new URL(`${options.protocol}//${options.hostname}${options.path}`)),
     });
   }
 
-  protected doDownloadUpdate(): Promise<string[]> {
-    throw new Error("The harness never downloads.");
+  protected async doDownloadUpdate(downloadUpdateOptions: {
+    updateInfoAndProvider: {
+      info: unknown;
+      provider: { resolveFiles(info: unknown): { url: URL }[] };
+    };
+  }): Promise<string[]> {
+    const { info, provider } = downloadUpdateOptions.updateInfoAndProvider;
+    return provider.resolveFiles(info).map((file) => file.url.href);
   }
 
   quitAndInstall(): void {}
@@ -279,5 +354,174 @@ describe("updates across 30 pruned per-Nightly releases followed by a Stable", (
     );
     // Opting into Nightly from a newer Stable never downgrades.
     expect(await check(github, currentReader("nightly"), "0.21.4")).toBe("up to date");
+  });
+
+  it("resolves versioned Nightly download URLs across macOS, Linux, and Windows", async () => {
+    const github = githubWithStableHistory();
+    const version = "0.21.4-nightly.20261218.1";
+    github.publishNightly(version);
+
+    const expectedByPlatform: [NodeJS.Platform, string][] = [
+      [
+        "darwin",
+        `https://github.com/getpaseo/paseo/releases/download/v${version}/Paseo-${version}-arm64.zip`,
+      ],
+      [
+        "linux",
+        `https://github.com/getpaseo/paseo/releases/download/v${version}/Paseo-x86_64.AppImage`,
+      ],
+      [
+        "win32",
+        `https://github.com/getpaseo/paseo/releases/download/v${version}/Paseo-Setup-${version}.exe`,
+      ],
+    ];
+
+    for (const [platform, expectedUrl] of expectedByPlatform) {
+      const updater = new HarnessUpdater("0.21.3", userDataPath, github, platform);
+      configureAppUpdateFeed(updater, "nightly");
+      const result = await updater.checkForUpdates();
+      expect(result?.isUpdateAvailable).toBe(true);
+      expect(result?.updateInfo.version).toBe(version);
+      expect(await updater.downloadUpdate(result?.cancellationToken)).toEqual([expectedUrl]);
+    }
+  });
+
+  it("downloads and SHA-512 verifies a versioned Nightly installer over HTTP", async () => {
+    const version = "0.21.4-nightly.20261218.1";
+    const tag = `v${version}`;
+    const payload = Buffer.from("paseo-nightly-appimage-binary-payload-v1");
+    const sha512 = createHash("sha512").update(payload).digest("base64");
+    const nightlyLinuxYml = [
+      `version: ${version}`,
+      "files:",
+      "  - url: Paseo-x86_64.AppImage",
+      `    sha512: ${sha512}`,
+      `    size: ${payload.byteLength}`,
+      "path: Paseo-x86_64.AppImage",
+      `sha512: ${sha512}`,
+      "releaseDate: '2026-12-18T05:00:00.000Z'",
+      "",
+    ].join("\n");
+
+    const requestedPaths: string[] = [];
+    const server = createServer((req, res) => {
+      const requestPath = req.url ?? "/";
+      requestedPaths.push(requestPath);
+      if (requestPath === `${RELEASES_PATH}.atom`) {
+        const xml =
+          '<?xml version="1.0" encoding="UTF-8"?>' +
+          '<feed xmlns="http://www.w3.org/2005/Atom">' +
+          `<entry><title>${tag}</title><link rel="alternate" type="text/html" href="http://127.0.0.1${RELEASES_PATH}/tag/${tag}"/><content>No content.</content></entry>` +
+          `<entry><title>v0.21.3</title><link rel="alternate" type="text/html" href="http://127.0.0.1${RELEASES_PATH}/tag/v0.21.3"/><content>No content.</content></entry>` +
+          "</feed>";
+        res.writeHead(200, { "content-type": "application/atom+xml" });
+        res.end(xml);
+        return;
+      }
+      if (requestPath === `${RELEASES_PATH}/download/${tag}/nightly-linux.yml`) {
+        res.writeHead(200, { "content-type": "text/yaml" });
+        res.end(nightlyLinuxYml);
+        return;
+      }
+      if (requestPath === `${RELEASES_PATH}/download/${tag}/Paseo-x86_64.AppImage`) {
+        res.writeHead(200, {
+          "content-type": "application/octet-stream",
+          "content-length": String(payload.byteLength),
+        });
+        res.end(payload);
+        return;
+      }
+      res.writeHead(404);
+      res.end("Not Found");
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const downloadDir = await mkdtemp(path.join(os.tmpdir(), "paseo-nightly-download-"));
+    const installedAppImage = path.join(downloadDir, "installed-Paseo-x86_64.AppImage");
+    await writeFile(installedAppImage, "previous-stable-appimage");
+    await writeFile(
+      path.join(downloadDir, "app-update.yml"),
+      "provider: github\nowner: getpaseo\nrepo: paseo\nupdaterCacheDirName: paseo-updater\n",
+    );
+    const previousAppImageEnv = process.env.APPIMAGE;
+    process.env.APPIMAGE = installedAppImage;
+
+    try {
+      const updater = new AppImageUpdater(null, {
+        version: "0.21.3",
+        name: "Paseo",
+        isPackaged: true,
+        appUpdateConfigPath: path.join(downloadDir, "app-update.yml"),
+        userDataPath: downloadDir,
+        baseCachePath: downloadDir,
+        whenReady: () => Promise.resolve(),
+        relaunch: () => undefined,
+        quit: () => undefined,
+        onQuit: () => undefined,
+      });
+      updater.logger = null;
+      updater.autoDownload = false;
+      updater.disableDifferentialDownload = true;
+      Reflect.set(updater, "_testOnlyOptions", { platform: "linux" });
+      Reflect.set(updater, "httpExecutor", new LoopbackHttpExecutor());
+
+      // Exercise configureAppUpdateFeed verbatim while routing GitHubProvider to loopback HTTP.
+      const configuredOptions: unknown[] = [];
+      const realSetFeedUrl = updater.setFeedURL.bind(updater);
+      configureAppUpdateFeed(
+        {
+          setFeedURL(options) {
+            configuredOptions.push(options);
+            realSetFeedUrl({
+              ...options,
+              protocol: "http",
+              host: `127.0.0.1:${port}`,
+            });
+          },
+          set allowPrerelease(value: boolean) {
+            updater.allowPrerelease = value;
+          },
+          get allowPrerelease() {
+            return updater.allowPrerelease;
+          },
+          set channel(value: string | null) {
+            updater.channel = value;
+          },
+          get channel() {
+            return updater.channel;
+          },
+          set allowDowngrade(value: boolean) {
+            updater.allowDowngrade = value;
+          },
+          get allowDowngrade() {
+            return updater.allowDowngrade;
+          },
+        },
+        "nightly",
+      );
+
+      expect(configuredOptions).toEqual([{ provider: "github", owner: "getpaseo", repo: "paseo" }]);
+      const checkResult = await updater.checkForUpdates();
+      expect(checkResult?.isUpdateAvailable).toBe(true);
+      expect(checkResult?.updateInfo.version).toBe(version);
+
+      const downloadedFiles = await updater.downloadUpdate(checkResult?.cancellationToken);
+      expect(downloadedFiles).toHaveLength(1);
+      expect(await readFile(downloadedFiles[0])).toEqual(payload);
+      expect(requestedPaths).toEqual([
+        `${RELEASES_PATH}.atom`,
+        `${RELEASES_PATH}/download/${tag}/nightly-linux.yml`,
+        `${RELEASES_PATH}/download/${tag}/Paseo-x86_64.AppImage`,
+      ]);
+    } finally {
+      if (previousAppImageEnv === undefined) {
+        delete process.env.APPIMAGE;
+      } else {
+        process.env.APPIMAGE = previousAppImageEnv;
+      }
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(downloadDir, { recursive: true, force: true });
+    }
   });
 });

@@ -78,7 +78,9 @@ jobs:
           node scripts/nightly-release.mjs find-state-release --repository "$GH_REPO" > nightly/state-release.txt
           state_lookup="$(sed -n 's/^lookup=//p' nightly/state-release.txt)"
           existing_tags="$(sed -n 's/^existing_tags=//p' nightly/state-release.txt)"
+          draft_tags="$(sed -n 's/^draft_tags=//p' nightly/state-release.txt)"
           echo "EXISTING_TAGS=$existing_tags" >> "$GITHUB_ENV"
+          echo "DRAFT_TAGS=$draft_tags" >> "$GITHUB_ENV"
           if [[ -n "$state_lookup" ]]; then
             gh release download "$state_lookup" --pattern nightly.json --dir nightly --repo "$GH_REPO"
           else
@@ -93,7 +95,11 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "$RETRY_VERSION" ]]; then
-            node scripts/nightly-release.mjs retry --state nightly/nightly.json --version "$RETRY_VERSION" > nightly/plan.txt
+            node scripts/nightly-release.mjs retry \
+              --state nightly/nightly.json \
+              --version "$RETRY_VERSION" \
+              --existing-tags "$EXISTING_TAGS" \
+              --draft-tags "$DRAFT_TAGS" > nightly/plan.txt
           else
             # The builds run on main's head when they are dispatched and refuse any other
             # commit. A scheduled run's own commit is main when GitHub queued it, which can
@@ -101,7 +107,8 @@ jobs:
             node scripts/nightly-release.mjs plan \
               --state nightly/nightly.json \
               --stable-tag "$STABLE_TAG" \
-              --existing-tags "$EXISTING_TAGS" > nightly/plan.txt
+              --existing-tags "$EXISTING_TAGS" \
+              --draft-tags "$DRAFT_TAGS" > nightly/plan.txt
           fi
           cat nightly/plan.txt | tee -a "$GITHUB_OUTPUT"
           version="$(sed -n 's/^version=//p' nightly/plan.txt)"
@@ -121,12 +128,7 @@ jobs:
           COMMIT: ${{ steps.plan.outputs.commit }}
         run: |
           set -euo pipefail
-          existing_lookup="$(gh api "repos/$GH_REPO/releases?per_page=100" --jq --arg tag "$TAG" '
-            [.[] | select(.tag_name == $tag)] | first |
-            if . == null then ""
-            elif .draft == true then (.html_url | split("/") | last)
-            else .tag_name end
-          ')"
+          existing_lookup="$(node scripts/nightly-release.mjs find-release --repository "$GH_REPO" --tag "$TAG")"
           if [[ -n "$existing_lookup" ]]; then
             gh release upload "$existing_lookup" nightly/nightly.json --clobber --repo "$GH_REPO"
             echo "release_lookup=$existing_lookup" >> "$GITHUB_OUTPUT"
@@ -135,9 +137,7 @@ jobs:
               --draft --prerelease --latest=false --target "$COMMIT" \
               --title "Paseo Nightly $TAG" --notes-file nightly/notes.md \
               --repo "$GH_REPO"
-            draft_lookup="$(gh api "repos/$GH_REPO/releases?per_page=100" --jq --arg tag "$TAG" '
-              [.[] | select(.draft == true and .tag_name == $tag)] | first | (.html_url | split("/") | last)
-            ')"
+            draft_lookup="$(node scripts/nightly-release.mjs find-release --repository "$GH_REPO" --tag "$TAG")"
             test -n "$draft_lookup"
             echo "release_lookup=$draft_lookup" >> "$GITHUB_OUTPUT"
           fi
@@ -682,7 +682,9 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Download macOS GPUI artifact
+        id: download_gpui_macos
         if: needs.gpui-macos.result == 'success' && needs.gpui-macos.outputs.signed_notarized == 'true' && needs.gpui-macos.outputs.artifact_id != ''
+        continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           artifact-ids: ${{ needs.gpui-macos.outputs.artifact_id }}
@@ -690,7 +692,9 @@ jobs:
           merge-multiple: true
 
       - name: Download Linux GPUI artifact
+        id: download_gpui_linux
         if: needs.gpui-linux.result == 'success' && needs.gpui-linux.outputs.artifact_id != ''
+        continue-on-error: true
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           artifact-ids: ${{ needs.gpui-linux.outputs.artifact_id }}
@@ -701,6 +705,8 @@ jobs:
         env:
           NPM_RESULT: ${{ needs.npm.result }}
           PLATFORMS: ${{ needs.plan.outputs.platforms }}
+          GPUI_MACOS_DIR: ${{ steps.download_gpui_macos.outcome == 'success' && format('{0}/gpui-inputs/macos', runner.temp) || '' }}
+          GPUI_LINUX_DIR: ${{ steps.download_gpui_linux.outcome == 'success' && format('{0}/gpui-inputs/linux', runner.temp) || '' }}
         run: |
           node scripts/nightly-publish.mjs \
             --repo "$GH_REPO" \
@@ -710,8 +716,8 @@ jobs:
             --platforms "$PLATFORMS" \
             --desktop-run "$DESKTOP_RUN" \
             --android-run "$ANDROID_RUN" \
-            --gpui-macos-dir "${RUNNER_TEMP}/gpui-inputs/macos" \
+            --gpui-macos-dir "$GPUI_MACOS_DIR" \
             --gpui-macos-signed "$GPUI_MACOS_SIGNED" \
-            --gpui-linux-dir "${RUNNER_TEMP}/gpui-inputs/linux" \
+            --gpui-linux-dir "$GPUI_LINUX_DIR" \
             --ios-result-json "$IOS_RESULT_JSON" \
             --npm-result "$NPM_RESULT"

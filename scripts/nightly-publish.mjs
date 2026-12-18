@@ -25,7 +25,9 @@ import {
   ANDROID_PLATFORM_ARTIFACTS,
   backfillApprovedIosBuilds,
   DESKTOP_PLATFORM_ARTIFACTS,
+  findReleaseByTag,
   gpuiNightlyAssetNames,
+  isNightlyReleaseTag,
   listPrunedNightlyReleases,
   markReleasePublished,
   newestPublished,
@@ -34,12 +36,15 @@ import {
   nightlyReleaseTag,
   parseNightlyState,
   parseOptions,
+  RELEASES_JQ_FILTER,
+  reconcileDraftReleases,
   recordAvailability,
   recordPendingPlatform,
   recordStagedPlatform,
   renderNightlyNotes,
   REQUIRED_DESKTOP_PLATFORMS,
   requireOption,
+  selectLatestStateRelease,
   serializeNightlyState,
 } from "./nightly-release.mjs";
 import { writeChecksums } from "./release-checksums.mjs";
@@ -69,6 +74,7 @@ function defaultRunGh(args) {
   const command = process.platform === "win32" ? "gh.exe" : "gh";
   const result = spawnSync(command, args, {
     encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
     shell: process.platform === "win32",
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -216,25 +222,17 @@ async function verifyRawGpuiDeliverable({ dir, assetName, sumsName }) {
 }
 
 function listAllReleases(runGh, repo) {
-  const result = runGh(["api", `repos/${repo}/releases?per_page=100`]);
+  const result = runGh(["api", `repos/${repo}/releases?per_page=100`, "--jq", RELEASES_JQ_FILTER]);
   assertGhSuccess(result, `Listing releases for ${repo}`);
   return JSON.parse(result.stdout);
 }
 
-function findTargetRelease({ runGh, repo, tag }) {
-  const byTag = runGh(["api", `repos/${repo}/releases/tags/${tag}`]);
-  if (byTag.status === 0) {
-    return JSON.parse(byTag.stdout);
-  }
-  if (!isNotFoundGhError(byTag)) {
-    assertGhSuccess(byTag, `Looking up release ${tag}`);
-  }
-  const releases = listAllReleases(runGh, repo);
-  const draft = releases.find((release) => release.draft === true && release.tag_name === tag);
-  if (!draft) {
+function findTargetRelease({ releases, repo, tag }) {
+  const found = findReleaseByTag(releases, tag);
+  if (!found) {
     throw new Error(`Nightly release ${tag} (draft or published) was not found in ${repo}.`);
   }
-  return draft;
+  return found;
 }
 
 function listRemoteAssetNames({ runGh, repo, releaseId }) {
@@ -420,7 +418,8 @@ async function uploadGpuiPlatforms({
 
   try {
     // Preserve checksum lines for a sibling GPUI platform already on the release
-    // when retrying a single GPUI platform.
+    // when retrying a single GPUI platform. Distinguish 404 (no existing file)
+    // from transient read failures so a retry never overwrites sibling hashes.
     const existingSumsDir = path.join(dirs.staged, "gpui-existing-sums");
     mkdirSync(existingSumsDir, { recursive: true });
     const mergedHashes = new Map();
@@ -442,6 +441,11 @@ async function uploadGpuiPlatforms({
           mergedHashes.set(file, hash);
         }
       }
+    } else if (!isNotFoundGhError(downloadExisting)) {
+      warn(
+        `::warning::Could not inspect existing ${names.checksums}; skipping GPUI upload to avoid overwriting sibling checksums.`,
+      );
+      return state;
     }
     for (const [file, hash] of newHashes) {
       mergedHashes.set(file, hash);
@@ -666,19 +670,37 @@ function applyIosWorkflowResult({
   return { state: current, changed };
 }
 
-function pruneOlderNightlyReleases({ runGh, repo, newestPublishedVersion, keep, log }) {
+const NIGHTLY_TAGS_JQ_FILTER = '[.[].ref | sub("^refs/tags/"; "") | select(contains("-nightly."))]';
+
+function listNightlyTagRefs(runGh, repo) {
+  const result = runGh([
+    "api",
+    `repos/${repo}/git/matching-refs/tags/v`,
+    "--jq",
+    NIGHTLY_TAGS_JQ_FILTER,
+  ]);
+  if (result.status !== 0) {
+    return null;
+  }
+  const parsed = JSON.parse(result.stdout || "[]");
+  return Array.isArray(parsed) ? parsed.filter((tag) => isNightlyReleaseTag(tag)) : [];
+}
+
+function pruneOlderNightlyReleases({ runGh, repo, newestPublishedVersion, keep, log, warn }) {
   const releases = listAllReleases(runGh, repo);
   const { publishedToDelete, draftsToDelete } = listPrunedNightlyReleases(releases, {
     keep,
     newestPublishedVersion,
   });
 
+  const deletedTags = new Set();
   for (const draft of draftsToDelete) {
     log(`Deleting stale Nightly draft ${draft.tag_name} (id ${draft.id}).`);
     assertGhSuccess(
       runGh(["api", `repos/${repo}/releases/${draft.id}`, "-X", "DELETE"]),
       `Deleting stale Nightly draft ${draft.tag_name}`,
     );
+    deletedTags.add(draft.tag_name);
   }
 
   for (const old of publishedToDelete) {
@@ -687,6 +709,35 @@ function pruneOlderNightlyReleases({ runGh, repo, newestPublishedVersion, keep, 
       runGh(["release", "delete", old.tag_name, "--yes", "--cleanup-tag", "--repo", repo]),
       `Pruning Nightly release ${old.tag_name}`,
     );
+    deletedTags.add(old.tag_name);
+  }
+
+  // Clean up any orphaned Nightly git tags whose release was already removed
+  // (e.g. if a previous --cleanup-tag crashed between deleting the release and
+  // deleting its ref), since bare tags still occupy slots in releases.atom.
+  const nightlyTagRefs = listNightlyTagRefs(runGh, repo);
+  if (!nightlyTagRefs) {
+    return;
+  }
+  const keptTags = new Set(
+    releases
+      .filter(
+        (release) => isNightlyReleaseTag(release?.tag_name) && !deletedTags.has(release.tag_name),
+      )
+      .map((release) => release.tag_name),
+  );
+  if (newestPublishedVersion) {
+    keptTags.add(nightlyReleaseTag(newestPublishedVersion));
+  }
+  for (const tag of nightlyTagRefs) {
+    if (keptTags.has(tag)) {
+      continue;
+    }
+    log(`Deleting orphaned Nightly git tag ${tag}.`);
+    const deleteRef = runGh(["api", `repos/${repo}/git/refs/tags/${tag}`, "-X", "DELETE"]);
+    if (deleteRef.status !== 0 && !isNotFoundGhError(deleteRef)) {
+      warn(`::warning::Failed to delete orphaned Nightly tag ${tag}.`);
+    }
   }
 }
 
@@ -736,10 +787,12 @@ async function runBackfillOnly({
   version,
   tag,
   releaseLookup,
+  stateReleaseLookup,
   repo,
   dirs,
   statePath,
   uploadFiles,
+  uploadStateToAuthoritative,
   runGh,
   now,
   log,
@@ -763,10 +816,12 @@ async function runBackfillOnly({
     version,
     tag,
     releaseLookup,
+    stateReleaseLookup,
     repo,
     dirs,
     statePath,
     uploadFiles,
+    uploadStateToAuthoritative,
     runGh,
   });
   return { state: iosOutcome.state, promoted: false };
@@ -777,15 +832,24 @@ async function persistStateAndNotes({
   version,
   tag,
   releaseLookup,
+  stateReleaseLookup,
   repo,
   dirs,
   statePath,
   uploadFiles,
+  uploadStateToAuthoritative,
   runGh,
 }) {
   writeFileSync(statePath, serializeNightlyState(state));
   if ((await uploadFiles([statePath])) !== 0) {
     throw new Error(`Failed to upload ${NIGHTLY_STATE_ASSET} to ${tag}.`);
+  }
+  if (stateReleaseLookup && stateReleaseLookup !== releaseLookup) {
+    if ((await uploadStateToAuthoritative([statePath])) !== 0) {
+      throw new Error(
+        `Failed to sync ${NIGHTLY_STATE_ASSET} to authoritative Nightly ${stateReleaseLookup}.`,
+      );
+    }
   }
   const notesPath = path.join(dirs.nightly, "notes.md");
   writeFileSync(notesPath, renderNightlyNotes(state, { repository: repo, version }));
@@ -798,14 +862,19 @@ async function persistStateAndNotes({
 function collectPublishedAssetPlatforms(remoteAssets, version) {
   const gpuiNames = gpuiNightlyAssetNames(version);
   const platforms = [...REQUIRED_DESKTOP_PLATFORMS];
-  if (remoteAssets.has(`Paseo-${version}-android.apk`)) {
+  if (
+    remoteAssets.has(`Paseo-${version}-android.apk`) &&
+    remoteAssets.has(`SHA256SUMS-${version}-android.txt`)
+  ) {
     platforms.push("android");
   }
-  if (remoteAssets.has(gpuiNames.macos)) {
-    platforms.push("gpui-macos");
-  }
-  if (remoteAssets.has(gpuiNames.linux)) {
-    platforms.push("gpui-linux");
+  if (remoteAssets.has(gpuiNames.checksums)) {
+    if (remoteAssets.has(gpuiNames.macos)) {
+      platforms.push("gpui-macos");
+    }
+    if (remoteAssets.has(gpuiNames.linux)) {
+      platforms.push("gpui-linux");
+    }
   }
   return platforms;
 }
@@ -820,6 +889,7 @@ async function promoteDraftRelease({
   dirs,
   statePath,
   uploadFiles,
+  uploadToPublished,
   runGh,
   now,
   log,
@@ -854,11 +924,6 @@ async function promoteDraftRelease({
     platforms: collectPublishedAssetPlatforms(remoteAssets, version),
   }).state;
 
-  writeFileSync(statePath, serializeNightlyState(nextState));
-  if ((await uploadFiles([statePath])) !== 0) {
-    throw new Error(`Failed to upload final ${NIGHTLY_STATE_ASSET} to ${tag}.`);
-  }
-
   const notesPath = path.join(dirs.nightly, "notes.md");
   writeFileSync(notesPath, renderNightlyNotes(nextState, { repository: repo, version }));
   const targetCommit = commit || nextState.nightlies.find((n) => n.version === version)?.commit;
@@ -866,6 +931,8 @@ async function promoteDraftRelease({
     throw new Error(`Missing commit SHA for promoting ${tag}.`);
   }
 
+  // Promote before persisting publishedAt into nightly.json so a rejected PATCH
+  // can never leave an unpublished draft marked as published.
   const promoteResult = runGh([
     "api",
     `repos/${repo}/releases/${release.id}`,
@@ -891,12 +958,18 @@ async function promoteDraftRelease({
     throw new Error(`Promoted release ${tag} is still a draft.`);
   }
 
+  writeFileSync(statePath, serializeNightlyState(nextState));
+  if ((await uploadToPublished([statePath])) !== 0) {
+    throw new Error(`Failed to upload final ${NIGHTLY_STATE_ASSET} to ${tag}.`);
+  }
+
   pruneOlderNightlyReleases({
     runGh,
     repo,
     newestPublishedVersion: version,
     keep: keptReleases,
     log,
+    warn,
   });
 
   return { state: nextState, promoted: true };
@@ -947,15 +1020,23 @@ export async function publishNightlyRelease(options, deps = {}) {
   const statePath = path.join(dirs.nightly, NIGHTLY_STATE_ASSET);
   mkdirSync(dirs.nightly, { recursive: true });
 
-  const release = findTargetRelease({ runGh, repo, tag });
+  const releases = listAllReleases(runGh, repo);
+  const release = findTargetRelease({ releases, repo, tag });
   const releaseLookup = getReleaseLookupTag(release);
   const isDraft = release.draft === true;
+
+  // Read shared history from the newest Nightly release holding nightly.json so
+  // retrying an older Nightly never loses newer records or leaves the current
+  // authoritative copy stale.
+  const { stateRelease } = selectLatestStateRelease(releases);
+  const authoritativeRelease = stateRelease ?? release;
+  const stateReleaseLookup = getReleaseLookupTag(authoritativeRelease);
 
   assertGhSuccess(
     runGh([
       "release",
       "download",
-      releaseLookup,
+      stateReleaseLookup,
       "--pattern",
       NIGHTLY_STATE_ASSET,
       "--dir",
@@ -963,7 +1044,7 @@ export async function publishNightlyRelease(options, deps = {}) {
       "--repo",
       repo,
     ]),
-    `Downloading ${NIGHTLY_STATE_ASSET} from ${tag}`,
+    `Downloading ${NIGHTLY_STATE_ASSET} from ${authoritativeRelease.tag_name}`,
   );
 
   const uploadFiles = createReleaseUploader({
@@ -975,8 +1056,26 @@ export async function publishNightlyRelease(options, deps = {}) {
     attempts: resolved.uploadAttempts,
     backoffMs: resolved.uploadBackoffMs,
   });
+  const uploadStateToAuthoritative = createReleaseUploader({
+    releaseLookup: stateReleaseLookup,
+    repo,
+    runGh,
+    sleep: resolved.sleep,
+    warn,
+    attempts: resolved.uploadAttempts,
+    backoffMs: resolved.uploadBackoffMs,
+  });
+  const uploadToPublished = createReleaseUploader({
+    releaseLookup: tag,
+    repo,
+    runGh,
+    sleep: resolved.sleep,
+    warn,
+    attempts: resolved.uploadAttempts,
+    backoffMs: resolved.uploadBackoffMs,
+  });
 
-  let state = parseNightlyState(readFileSync(statePath, "utf8"));
+  let state = reconcileDraftReleases(parseNightlyState(readFileSync(statePath, "utf8")), releases);
 
   if (isBackfillOnly) {
     return runBackfillOnly({
@@ -985,10 +1084,12 @@ export async function publishNightlyRelease(options, deps = {}) {
       version: effectiveVersion,
       tag,
       releaseLookup,
+      stateReleaseLookup,
       repo,
       dirs,
       statePath,
       uploadFiles,
+      uploadStateToAuthoritative,
       runGh,
       now,
       log,
@@ -1065,10 +1166,12 @@ export async function publishNightlyRelease(options, deps = {}) {
       version,
       tag,
       releaseLookup,
+      stateReleaseLookup,
       repo,
       dirs,
       statePath,
       uploadFiles,
+      uploadStateToAuthoritative,
       runGh,
     });
     return { state, promoted: false };
@@ -1084,6 +1187,7 @@ export async function publishNightlyRelease(options, deps = {}) {
     dirs,
     statePath,
     uploadFiles,
+    uploadToPublished,
     runGh,
     now,
     log,

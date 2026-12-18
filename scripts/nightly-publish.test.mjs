@@ -114,7 +114,10 @@ function handleFakeApiCall({
   targetRelease,
   targetAssets,
   releases,
+  gitTagRefs,
   deletedDraftIds,
+  deletedOrphanTags,
+  failPatch,
 }) {
   const endpoint = args[1];
   const methodIndex = args.indexOf("-X");
@@ -126,7 +129,17 @@ function handleFakeApiCall({
       : { status: 0, stdout: JSON.stringify(targetRelease), stderr: "" };
   }
   if (method === "GET" && endpoint === `repos/${REPO}/releases?per_page=100`) {
-    return { status: 0, stdout: JSON.stringify(releases), stderr: "" };
+    const projected = releases.map((release) => ({
+      ...release,
+      assets:
+        release === targetRelease
+          ? [...targetAssets.keys()].map((name) => ({ name }))
+          : (release.assets ?? []),
+    }));
+    return { status: 0, stdout: JSON.stringify(projected), stderr: "" };
+  }
+  if (method === "GET" && endpoint === `repos/${REPO}/git/matching-refs/tags/v`) {
+    return { status: 0, stdout: JSON.stringify(gitTagRefs), stderr: "" };
   }
   if (
     method === "GET" &&
@@ -136,6 +149,9 @@ function handleFakeApiCall({
     return { status: 0, stdout: JSON.stringify(assets), stderr: "" };
   }
   if (method === "PATCH" && endpoint === `repos/${REPO}/releases/${targetRelease.id}`) {
+    if (failPatch) {
+      return { status: 1, stdout: "", stderr: "HTTP 502 Bad Gateway" };
+    }
     applyPatchFields(args, targetRelease);
     return { status: 0, stdout: JSON.stringify(targetRelease), stderr: "" };
   }
@@ -143,31 +159,46 @@ function handleFakeApiCall({
     deletedDraftIds.push(Number(endpoint.split("/").at(-1)));
     return { status: 0, stdout: "", stderr: "" };
   }
+  if (method === "DELETE" && endpoint.startsWith(`repos/${REPO}/git/refs/tags/`)) {
+    deletedOrphanTags.push(endpoint.slice(`repos/${REPO}/git/refs/tags/`.length));
+    return { status: 0, stdout: "", stderr: "" };
+  }
   return { status: 1, stdout: "", stderr: `Unexpected api call: ${args.join(" ")}` };
 }
 
 function handleFakeReleaseCommand({
   args,
+  assetsByLookup,
   targetAssets,
   targetRelease,
   uploadedNames,
   editedNotes,
   prunedTags,
+  checksumDownloadError,
+  failUploadNames,
 }) {
+  const lookup = args[2];
+  const bucket = assetsByLookup.get(lookup) ?? targetAssets;
   if (args[1] === "download") {
     const pattern = args[args.indexOf("--pattern") + 1];
     const dir = args[args.indexOf("--dir") + 1];
-    if (!targetAssets.has(pattern)) {
+    if (checksumDownloadError && pattern.includes("SHA256SUMS")) {
+      return { status: 1, stdout: "", stderr: checksumDownloadError };
+    }
+    if (!bucket.has(pattern)) {
       return { status: 1, stdout: "", stderr: "HTTP 404" };
     }
     mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, pattern), targetAssets.get(pattern));
+    writeFileSync(path.join(dir, pattern), bucket.get(pattern));
     return { status: 0, stdout: "", stderr: "" };
   }
   if (args[1] === "upload") {
     const file = args[3];
     const name = path.basename(file);
-    targetAssets.set(name, readFileSync(file, "utf8"));
+    if (failUploadNames.has(name)) {
+      return { status: 1, stdout: "", stderr: `simulated upload failure for ${name}` };
+    }
+    bucket.set(name, readFileSync(file, "utf8"));
     uploadedNames.push(name);
     return { status: 0, stdout: "", stderr: "" };
   }
@@ -191,6 +222,11 @@ function createFakeGitHub({
   targetVersion = VERSION,
   initialTargetAssets = {},
   extraReleases = [],
+  extraReleaseAssets = {},
+  gitTagRefs = [],
+  failPatch = false,
+  checksumDownloadError = null,
+  failUploadNames = [],
   availableArtifacts = [
     "desktop-macos-arm64",
     "desktop-macos-x64",
@@ -213,14 +249,24 @@ function createFakeGitHub({
     body: "",
   };
 
+  const assetsByLookup = new Map([
+    [targetLookup, targetAssets],
+    [targetTag, targetAssets],
+  ]);
+  for (const [lookup, assetRecord] of Object.entries(extraReleaseAssets)) {
+    assetsByLookup.set(lookup, new Map(Object.entries(assetRecord)));
+  }
+
   const releases = [targetRelease, ...extraReleases];
   const deletedDraftIds = [];
+  const deletedOrphanTags = [];
   const prunedTags = [];
   const uploadedNames = [];
   const editedNotes = [];
   const warnings = [];
   const logs = [];
   const artifactSet = new Set(availableArtifacts);
+  const failUploadSet = new Set(failUploadNames);
 
   const runGh = (args) => {
     if (args[0] === "api") {
@@ -230,7 +276,10 @@ function createFakeGitHub({
         targetRelease,
         targetAssets,
         releases,
+        gitTagRefs,
         deletedDraftIds,
+        deletedOrphanTags,
+        failPatch,
       });
     }
     if (args[0] === "run" && args[1] === "download") {
@@ -245,11 +294,14 @@ function createFakeGitHub({
     if (args[0] === "release") {
       return handleFakeReleaseCommand({
         args,
+        assetsByLookup,
         targetAssets,
         targetRelease,
         uploadedNames,
         editedNotes,
         prunedTags,
+        checksumDownloadError,
+        failUploadNames: failUploadSet,
       });
     }
     return { status: 1, stdout: "", stderr: `Unexpected gh call: ${args.join(" ")}` };
@@ -258,7 +310,9 @@ function createFakeGitHub({
   return {
     targetRelease,
     targetAssets,
+    assetsByLookup,
     deletedDraftIds,
+    deletedOrphanTags,
     prunedTags,
     uploadedNames,
     editedNotes,
@@ -274,6 +328,8 @@ function createFakeGitHub({
       now: () => AT,
       log: (msg) => logs.push(msg),
       warn: (msg) => warnings.push(msg),
+      uploadAttempts: 1,
+      uploadBackoffMs: 0,
     },
   };
 }
@@ -548,6 +604,213 @@ test("quiet-day iOS backfill updates nightly.json and notes on the target publis
     assert.equal(result.state.nightlies[0].pendingPlatforms, undefined);
     assert.equal(fake.editedNotes.length, 1);
     assert.match(fake.editedNotes[0], /\| iOS \| 0\.21\.5-nightly\.20261215\.1 \|/);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("failed promotion PATCH leaves the draft nightly.json without publishedAt", async () => {
+  const workDir = mkdtempSync(path.join(tmpdir(), "paseo-nightly-publish-fail-patch-"));
+  try {
+    const fake = createFakeGitHub({
+      state: { schemaVersion: 1, nightlies: [plannedEntry()] },
+      failPatch: true,
+    });
+
+    await assert.rejects(
+      () =>
+        publishNightlyRelease(
+          {
+            repo: REPO,
+            version: VERSION,
+            commit: COMMIT,
+            platforms: "macos windows linux",
+            desktopRunId: "1001",
+            workDir,
+          },
+          fake.deps,
+        ),
+      /Promoting Nightly prerelease/,
+    );
+
+    assert.equal(fake.targetRelease.draft, true);
+    const persisted = JSON.parse(fake.targetAssets.get("nightly.json"));
+    assert.equal(persisted.nightlies[0].publishedAt, null);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("transient GPUI checksum read failure skips upload instead of clobbering sibling checksums", async () => {
+  const workDir = mkdtempSync(path.join(tmpdir(), "paseo-nightly-publish-gpui-503-"));
+  try {
+    const { linuxDir } = writeGpuiFixtures(workDir, { linuxContent: "linux-retry" });
+    const gpuiNames = gpuiNightlyAssetNames(VERSION);
+    const macHash = sha256("existing-mac");
+    const entry = plannedEntry(VERSION, {
+      publishedAt: AT.toISOString(),
+      platforms: {
+        macos: { availableAt: AT.toISOString() },
+        windows: { availableAt: AT.toISOString() },
+        linux: { availableAt: AT.toISOString() },
+        "gpui-macos": { availableAt: AT.toISOString() },
+      },
+    });
+    const fake = createFakeGitHub({
+      state: { schemaVersion: 1, nightlies: [entry] },
+      targetDraft: false,
+      initialTargetAssets: {
+        [gpuiNames.macos]: "existing-mac",
+        [gpuiNames.checksums]: `${macHash}  ${gpuiNames.macos}\n`,
+      },
+      checksumDownloadError: "HTTP 503 Service Unavailable",
+    });
+
+    const result = await publishNightlyRelease(
+      {
+        repo: REPO,
+        version: VERSION,
+        commit: COMMIT,
+        platforms: "gpui-linux",
+        gpuiLinuxDir: linuxDir,
+        workDir,
+      },
+      fake.deps,
+    );
+
+    assert.equal(result.state.nightlies[0].platforms["gpui-linux"], undefined);
+    assert.equal(fake.targetAssets.get(gpuiNames.checksums), `${macHash}  ${gpuiNames.macos}\n`);
+    assert.ok(fake.warnings.some((w) => w.includes("avoid overwriting sibling checksums")));
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("missing GPUI or Android checksums prevent those optional platforms from being marked published", async () => {
+  const workDir = mkdtempSync(path.join(tmpdir(), "paseo-nightly-publish-missing-sums-"));
+  try {
+    const { macosDir, linuxDir } = writeGpuiFixtures(workDir);
+    const gpuiNames = gpuiNightlyAssetNames(VERSION);
+    const fake = createFakeGitHub({
+      state: { schemaVersion: 1, nightlies: [plannedEntry()] },
+      failUploadNames: [gpuiNames.checksums, `SHA256SUMS-${VERSION}-android.txt`],
+    });
+
+    const result = await publishNightlyRelease(
+      {
+        repo: REPO,
+        version: VERSION,
+        commit: COMMIT,
+        platforms: "macos windows linux android gpui-macos gpui-linux",
+        desktopRunId: "1001",
+        androidRunId: "2001",
+        gpuiMacosDir: macosDir,
+        gpuiMacosSigned: true,
+        gpuiLinuxDir: linuxDir,
+        workDir,
+      },
+      fake.deps,
+    );
+
+    assert.equal(result.promoted, true);
+    assert.equal(result.state.nightlies[0].platforms.android, undefined);
+    assert.equal(result.state.nightlies[0].platforms["gpui-macos"], undefined);
+    assert.equal(result.state.nightlies[0].platforms["gpui-linux"], undefined);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("retrying an older published Nightly syncs nightly.json back to the authoritative newest Nightly", async () => {
+  const workDir = mkdtempSync(path.join(tmpdir(), "paseo-nightly-publish-sync-auth-"));
+  try {
+    const olderVersion = "0.21.5-nightly.20261214.1";
+    const newerVersion = "0.21.5-nightly.20261215.1";
+    const newerTag = nightlyReleaseTag(newerVersion);
+    const olderEntry = plannedEntry(olderVersion, {
+      publishedAt: "2026-12-14T23:30:00.000Z",
+      platforms: {
+        macos: { availableAt: "2026-12-14T23:30:00.000Z" },
+        windows: { availableAt: "2026-12-14T23:30:00.000Z" },
+        linux: { availableAt: "2026-12-14T23:30:00.000Z" },
+      },
+    });
+    const newerEntry = plannedEntry(newerVersion, {
+      publishedAt: "2026-12-15T23:30:00.000Z",
+      platforms: {
+        macos: { availableAt: "2026-12-15T23:30:00.000Z" },
+        windows: { availableAt: "2026-12-15T23:30:00.000Z" },
+        linux: { availableAt: "2026-12-15T23:30:00.000Z" },
+      },
+    });
+    const sharedState = { schemaVersion: 1, nightlies: [newerEntry, olderEntry] };
+
+    const fake = createFakeGitHub({
+      state: { schemaVersion: 1, nightlies: [olderEntry] },
+      targetDraft: false,
+      targetVersion: olderVersion,
+      extraReleases: [
+        {
+          id: 600,
+          tag_name: newerTag,
+          draft: false,
+          prerelease: true,
+          html_url: `https://github.com/${REPO}/releases/tag/${newerTag}`,
+          assets: [{ name: "nightly.json" }],
+        },
+      ],
+      extraReleaseAssets: {
+        [newerTag]: { "nightly.json": serializeNightlyState(sharedState) },
+      },
+    });
+
+    const result = await publishNightlyRelease(
+      {
+        repo: REPO,
+        version: olderVersion,
+        commit: COMMIT,
+        platforms: "npm",
+        npmResult: "success",
+        workDir,
+      },
+      fake.deps,
+    );
+
+    assert.equal(result.promoted, false);
+    assert.equal(platformHead(result.state, "npm")?.version, olderVersion);
+    const newerPersisted = JSON.parse(fake.assetsByLookup.get(newerTag).get("nightly.json"));
+    assert.equal(newerPersisted.nightlies.length, 2);
+    assert.equal(platformHead(newerPersisted, "npm")?.version, olderVersion);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("pruning cleans up orphaned Nightly git tags left behind by earlier release deletions", async () => {
+  const workDir = mkdtempSync(path.join(tmpdir(), "paseo-nightly-publish-orphan-tags-"));
+  try {
+    const fake = createFakeGitHub({
+      state: { schemaVersion: 1, nightlies: [plannedEntry()] },
+      gitTagRefs: [TAG, "v0.21.5-nightly.20261201.1", "v0.21.5-nightly.20261202.1"],
+    });
+
+    const result = await publishNightlyRelease(
+      {
+        repo: REPO,
+        version: VERSION,
+        commit: COMMIT,
+        platforms: "macos windows linux",
+        desktopRunId: "1001",
+        workDir,
+      },
+      fake.deps,
+    );
+
+    assert.equal(result.promoted, true);
+    assert.deepEqual(fake.deletedOrphanTags, [
+      "v0.21.5-nightly.20261201.1",
+      "v0.21.5-nightly.20261202.1",
+    ]);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

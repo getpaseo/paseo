@@ -82,13 +82,12 @@ export function createAppUpdateLifecycleLogger(logger: AppUpdateLogSink) {
 const updateLifecycleLog = createAppUpdateLifecycleLogger(log);
 
 export function isUpdateChannelNotPublished(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    typeof error.code === "string" &&
-    UPDATE_CHANNEL_NOT_PUBLISHED_CODES.has(error.code)
-  );
+  const isErrorObject = typeof error === "object" && error !== null;
+  if (!isErrorObject || !("code" in error)) {
+    return false;
+  }
+  const { code } = error;
+  return typeof code === "string" && UPDATE_CHANNEL_NOT_PUBLISHED_CODES.has(code);
 }
 
 export async function resolveStagingUserId(filePath: string): Promise<string> {

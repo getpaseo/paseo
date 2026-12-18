@@ -30,6 +30,10 @@ export interface NightlyRelease {
   npm: string | null;
   android: string | null;
   ios: string | null;
+  /** Resolved Windows x64 installer filename (supports split or combined NSIS `.exe`). */
+  windowsX64Asset?: string | null;
+  /** Resolved Windows ARM64 installer filename (supports split or combined NSIS `.exe`). */
+  windowsArm64Asset?: string | null;
 }
 
 const PLATFORMS = ["macos", "windows", "linux", "npm", "android", "ios"] as const;
@@ -70,17 +74,44 @@ export function parseNightlyRecord(record: unknown): NightlyRelease | null {
   };
 }
 
+function isOptionalWindowsAsset(value: unknown, version: string | null): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value !== "string" || version === null) return false;
+  const escaped = version.replaceAll(".", "\\.");
+  return new RegExp(`^Paseo-Setup-${escaped}(?:-(?:x64|arm64))?\\.exe$`).test(value);
+}
+
 export function isNightlyRelease(value: unknown): value is NightlyRelease {
   if (!isRecord(value)) return false;
+  const windowsVersion = isVersion(value.windows) ? value.windows : null;
   return (
     isVersion(value.newest) &&
-    PLATFORMS.every((platform) => value[platform] === null || isVersion(value[platform]))
+    PLATFORMS.every((platform) => value[platform] === null || isVersion(value[platform])) &&
+    isOptionalWindowsAsset(value.windowsX64Asset, windowsVersion) &&
+    isOptionalWindowsAsset(value.windowsArm64Asset, windowsVersion)
   );
 }
 
 function hasAllAssets(release: NightlyGitHubRelease, names: string[]): boolean {
   const present = new Set(release.assets.map((asset) => asset.name));
   return names.every((name) => present.has(name));
+}
+
+function pickNightlyWindowsAssets(release: NightlyGitHubRelease, version: string) {
+  const present = new Set(release.assets.map((asset) => asset.name));
+  const x64 = `Paseo-Setup-${version}-x64.exe`;
+  const arm64 = `Paseo-Setup-${version}-arm64.exe`;
+  const combined = `Paseo-Setup-${version}.exe`;
+  if (present.has(x64) && present.has(arm64)) {
+    return { x64, arm64 };
+  }
+  if (present.has(combined)) {
+    return {
+      x64: present.has(x64) ? x64 : combined,
+      arm64: present.has(arm64) ? arm64 : combined,
+    };
+  }
+  return null;
 }
 
 function publishedNightlies(releases: NightlyGitHubRelease[]) {
@@ -106,7 +137,13 @@ export function selectNightlyRelease(
       ?.version ?? null;
 
   const macos = findFor((v) => [`Paseo-${v}-arm64.dmg`, `Paseo-${v}-x64.dmg`]);
-  const windows = findFor((v) => [`Paseo-Setup-${v}-x64.exe`, `Paseo-Setup-${v}-arm64.exe`]);
+  const windowsMatch = candidates
+    .map(({ release, version }) => {
+      const assets = pickNightlyWindowsAssets(release, version);
+      return assets ? { version, assets } : null;
+    })
+    .find((entry) => entry !== null);
+  const windows = windowsMatch?.version ?? null;
   const linux = findFor((v) => [
     "Paseo-x86_64.AppImage",
     `Paseo-${v}-amd64.deb`,
@@ -119,7 +156,21 @@ export function selectNightlyRelease(
   const newest = macos ?? windows ?? linux ?? android ?? npm ?? ios;
   if (!newest) return null;
 
-  return { newest, macos, windows, linux, npm, android, ios };
+  return {
+    newest,
+    macos,
+    windows,
+    linux,
+    npm,
+    android,
+    ios,
+    ...(windowsMatch
+      ? {
+          windowsX64Asset: windowsMatch.assets.x64,
+          windowsArm64Asset: windowsMatch.assets.arm64,
+        }
+      : {}),
+  };
 }
 
 export async function fetchNightlyRecordForVersion(
@@ -141,8 +192,14 @@ export function nightlyDownloadUrls(release: NightlyRelease) {
   return {
     macAppleSilicon: file(release.macos, (v) => `Paseo-${v}-arm64.dmg`),
     macIntel: file(release.macos, (v) => `Paseo-${v}-x64.dmg`),
-    windowsExeX64: file(release.windows, (v) => `Paseo-Setup-${v}-x64.exe`),
-    windowsExeArm64: file(release.windows, (v) => `Paseo-Setup-${v}-arm64.exe`),
+    windowsExeX64: file(
+      release.windows,
+      (v) => release.windowsX64Asset ?? `Paseo-Setup-${v}-x64.exe`,
+    ),
+    windowsExeArm64:
+      release.windowsArm64Asset === null
+        ? null
+        : file(release.windows, (v) => release.windowsArm64Asset ?? `Paseo-Setup-${v}-arm64.exe`),
     // Unversioned filename matches Stable so electron-updater replaces the
     // installed AppImage in place and preserves shortcuts and CLI symlinks.
     linuxAppImage: file(release.linux, () => "Paseo-x86_64.AppImage"),

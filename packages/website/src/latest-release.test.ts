@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { getBlockingColdCache } from "./github-cache";
 import {
   getLatestAndroidVersionFromReleases,
   selectStableRelease,
@@ -68,5 +69,57 @@ describe("selectStableRelease", () => {
 
     expect(stable.version).toBe("0.2.4");
     expect(stable.windowsArm64Asset).toBe("Paseo-Setup-0.2.4-arm64.exe");
+  });
+});
+
+describe("getBlockingColdCache maxStaleMs", () => {
+  it("synchronously revalidates expired entries so pruned Nightly URLs are not served", async () => {
+    const store = new Map<string, string>();
+    store.set(
+      "channels",
+      JSON.stringify({ fetchedAt: Date.now() - 2 * 60 * 60 * 1000, value: "stale-pruned" }),
+    );
+    const cache = {
+      get: vi.fn(async (key: string) => {
+        const raw = store.get(key);
+        return raw ? JSON.parse(raw) : null;
+      }),
+      put: vi.fn(async (key: string, value: string) => {
+        store.set(key, value);
+      }),
+    } as unknown as KVNamespace;
+
+    const value = await getBlockingColdCache({
+      context: { cache, waitUntil: vi.fn() },
+      key: "channels",
+      isValue: (entry): entry is string => typeof entry === "string",
+      fetchFresh: async () => "fresh-nightly",
+      maxStaleMs: 60 * 60 * 1000,
+    });
+
+    expect(value).toBe("fresh-nightly");
+    expect(cache.put).toHaveBeenCalledOnce();
+  });
+
+  it("falls back to the stale entry when synchronous revalidation fails", async () => {
+    const cache = {
+      get: vi.fn(async () => ({
+        fetchedAt: Date.now() - 2 * 60 * 60 * 1000,
+        value: "cached-fallback",
+      })),
+      put: vi.fn(),
+    } as unknown as KVNamespace;
+
+    const value = await getBlockingColdCache({
+      context: { cache, waitUntil: vi.fn() },
+      key: "channels",
+      isValue: (entry): entry is string => typeof entry === "string",
+      fetchFresh: async () => {
+        throw new Error("github 503");
+      },
+      maxStaleMs: 60 * 60 * 1000,
+    });
+
+    expect(value).toBe("cached-fallback");
   });
 });

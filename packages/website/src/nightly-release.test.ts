@@ -72,6 +72,8 @@ describe("selectNightlyRelease", () => {
       npm: "0.21.5-nightly.20261215.1",
       android: "0.21.4-nightly.20261214.1",
       ios: "0.21.5-nightly.20261215.1",
+      windowsX64Asset: "Paseo-Setup-0.21.5-nightly.20261215.1-x64.exe",
+      windowsArm64Asset: "Paseo-Setup-0.21.5-nightly.20261215.1-arm64.exe",
     });
     expect(isNightlyRelease(release)).toBe(true);
     expect(nightlyChangesUrl(release!.newest)).toBe(
@@ -108,7 +110,43 @@ describe("selectNightlyRelease", () => {
       npm: null,
       android: "0.21.5-nightly.20261215.1",
       ios: null,
+      windowsX64Asset: "Paseo-Setup-0.21.5-nightly.20261215.1-x64.exe",
+      windowsArm64Asset: "Paseo-Setup-0.21.5-nightly.20261215.1-arm64.exe",
     });
+  });
+
+  it("supports the combined universal Windows NSIS installer when split executables are absent", () => {
+    const version = "0.21.5-nightly.20261215.1";
+    const release = selectNightlyRelease(
+      [
+        {
+          tag_name: `v${version}`,
+          prerelease: true,
+          draft: false,
+          assets: [
+            { name: `Paseo-${version}-arm64.dmg` },
+            { name: `Paseo-${version}-x64.dmg` },
+            { name: `Paseo-Setup-${version}.exe` },
+            { name: "Paseo-x86_64.AppImage" },
+            { name: `Paseo-${version}-amd64.deb` },
+            { name: `Paseo-${version}-x86_64.rpm` },
+          ],
+        },
+      ],
+      null,
+    );
+
+    expect(release?.windows).toBe(version);
+    expect(release?.windowsX64Asset).toBe(`Paseo-Setup-${version}.exe`);
+    expect(release?.windowsArm64Asset).toBe(`Paseo-Setup-${version}.exe`);
+    expect(isNightlyRelease(release)).toBe(true);
+    const urls = nightlyDownloadUrls(release!);
+    expect(urls.windowsExeX64).toBe(
+      `https://github.com/getpaseo/paseo/releases/download/v${version}/Paseo-Setup-${version}.exe`,
+    );
+    expect(urls.windowsExeArm64).toBe(
+      `https://github.com/getpaseo/paseo/releases/download/v${version}/Paseo-Setup-${version}.exe`,
+    );
   });
 
   it("returns null before any Nightly prerelease has published", () => {

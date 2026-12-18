@@ -12,6 +12,7 @@ import {
   createGit,
   DESKTOP_PLATFORM_ARTIFACTS,
   emptyNightlyState,
+  findReleaseByTag,
   findReusableAndroidRun,
   findReusableDesktopRun,
   gpuiNightlyAssetNames,
@@ -23,6 +24,7 @@ import {
   parseNightlyState,
   planNightly,
   platformHead,
+  reconcileDraftReleases,
   recordAvailability,
   recordPendingPlatform,
   recordStagedPlatform,
@@ -390,8 +392,8 @@ test("pruning keeps the newest 5 published Nightlies, cleans older drafts, and n
     });
   }
 
+  // Exercise default retention limit without hardcoding keep: 5.
   const { publishedToDelete, draftsToDelete } = listPrunedNightlyReleases(releases, {
-    keep: 5,
     newestPublishedVersion: "0.21.5-nightly.20261207.1",
   });
   assert.deepEqual(
@@ -1019,5 +1021,146 @@ test("notes render exact GPUI NATIVE-EXPERIMENTAL assets when attached and hones
     assert.equal(rerendered.split("### ⚠️ GPUI Native — NATIVE-EXPERIMENTAL").length - 1, 1);
   } finally {
     repository.cleanup();
+  }
+});
+
+test("notes show Pending review for the first-ever iOS Nightly submission", () => {
+  const repository = createRepository();
+  try {
+    repository.commit("Initial commit");
+    repository.cutStable("0.21.3", { baseTag: "main" });
+    repository.merge(701, "Submit first iOS Nightly");
+
+    const planned = planNightly({
+      state: emptyNightlyState(),
+      git: repository.git,
+      source: repository.head(),
+      stable: { version: "0.21.3", tag: "v0.21.3" },
+      now: nightAt(14),
+    });
+    const withPendingIos = recordPendingPlatform(
+      markReleasePublished(planned.state, {
+        version: planned.version,
+        platforms: ["macos", "windows", "linux"],
+        at: nightAt(14),
+      }).state,
+      {
+        version: planned.version,
+        platform: "ios",
+        details: {
+          appVersion: "0.999.0",
+          buildNumber: "2026121401",
+          submittedAt: "2026-12-14T23:15:00.000Z",
+        },
+      },
+    ).state;
+
+    const notes = renderNightlyNotes(withPendingIos, { repository: "getpaseo/paseo" });
+    assert.match(notes, /\| iOS \| Pending review \| \|/);
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("reconcileDraftReleases clears publishedAt on drafts and retryNightly rejects pruned releases", () => {
+  const repository = createRepository();
+  try {
+    repository.commit("Initial commit");
+    repository.cutStable("0.21.3", { baseTag: "main" });
+    repository.merge(702, "Add feature");
+
+    const planned = planNightly({
+      state: emptyNightlyState(),
+      git: repository.git,
+      source: repository.head(),
+      stable: { version: "0.21.3", tag: "v0.21.3" },
+      now: nightAt(14),
+    });
+    const stalePublishedDraft = markReleasePublished(planned.state, {
+      version: planned.version,
+      platforms: ["macos", "windows", "linux"],
+      at: nightAt(14),
+    }).state;
+
+    const reconciled = reconcileDraftReleases(stalePublishedDraft, [
+      { tag_name: nightlyReleaseTag(planned.version), draft: true },
+    ]);
+    assert.equal(reconciled.nightlies[0].publishedAt, null);
+
+    // Retrying a published release whose GitHub release was pruned throws instead of stalling.
+    assert.throws(
+      () =>
+        retryNightly(stalePublishedDraft, planned.version, {
+          existingReleaseTags: new Set(),
+        }),
+      /has already been pruned/,
+    );
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("find-release and find-state-release CLIs locate drafts and published releases cleanly", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "paseo-nightly-cli-"));
+  const releasesFile = path.join(dir, "releases.json");
+  try {
+    const releases = [
+      {
+        id: 10,
+        tag_name: "v0.21.5-nightly.20261215.1",
+        draft: true,
+        prerelease: true,
+        html_url: "https://github.com/getpaseo/paseo/releases/tag/untagged-abc123",
+        assets: [{ name: "nightly.json" }],
+      },
+      {
+        id: 9,
+        tag_name: "v0.21.5-nightly.20261214.1",
+        draft: false,
+        prerelease: true,
+        html_url: "https://github.com/getpaseo/paseo/releases/tag/v0.21.5-nightly.20261214.1",
+        assets: [{ name: "nightly.json" }],
+      },
+    ];
+    writeFileSync(releasesFile, JSON.stringify(releases));
+
+    assert.equal(findReleaseByTag(releases, "v0.21.5-nightly.20261215.1")?.id, 10);
+    const foundDraft = execFileSync(
+      "node",
+      [
+        scriptPath,
+        "find-release",
+        "--releases-file",
+        releasesFile,
+        "--tag",
+        "v0.21.5-nightly.20261215.1",
+      ],
+      { encoding: "utf8" },
+    ).trim();
+    assert.equal(foundDraft, "untagged-abc123");
+
+    const foundPublished = execFileSync(
+      "node",
+      [
+        scriptPath,
+        "find-release",
+        "--releases-file",
+        releasesFile,
+        "--tag",
+        "v0.21.5-nightly.20261214.1",
+      ],
+      { encoding: "utf8" },
+    ).trim();
+    assert.equal(foundPublished, "v0.21.5-nightly.20261214.1");
+
+    const stateOut = execFileSync(
+      "node",
+      [scriptPath, "find-state-release", "--releases-file", releasesFile],
+      { encoding: "utf8" },
+    );
+    assert.match(stateOut, /^lookup=untagged-abc123$/m);
+    assert.match(stateOut, /^draft_tags=v0\.21\.5-nightly\.20261215\.1$/m);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
