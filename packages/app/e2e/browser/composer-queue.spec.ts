@@ -88,9 +88,14 @@ test.describe("Composer queue", () => {
     }
   });
 
-  test("Stop pauses the queue until the user sends a row", async ({ page }) => {
-    const prompt = "Run after I say so.";
-    const agent = await seedAgentWithOpenTurn({ repoPrefix: "queue-held-", title: "Queue held" });
+  test("Stop halts only the current turn and auto-drains the queued row without pausing", async ({
+    page,
+  }) => {
+    const prompt = "Run automatically after Stop.";
+    const agent = await seedAgentWithOpenTurn({
+      repoPrefix: "queue-autodrain-",
+      title: "Queue auto-drain",
+    });
     try {
       await openAgentRoute(page, agent);
       await expectComposerVisible(page);
@@ -99,13 +104,8 @@ test.describe("Composer queue", () => {
 
       await cancelAgent(page);
 
-      await expectAgentIdle(page);
-      await expect(queuePausedNotice(page)).toBeVisible();
-      await expect(queuedRow(page, prompt)).toBeVisible();
-
-      await sendQueuedMessageNow(page, prompt);
-
       await expectDeliveredOnce(page, prompt);
+      await expect(queuedRows(page)).toHaveCount(0);
       await expect(queuePausedNotice(page)).toHaveCount(0);
     } finally {
       await agent.cleanup();
@@ -360,21 +360,18 @@ test.describe("Composer queue", () => {
       await expectComposerVisible(page);
       await expectAgentIdle(page);
 
-      await test.step("Send now from a paused queue moves the prompt in one atomic frame", async () => {
-        await fillComposerDraft(page, "Start a running turn before pausing.");
+      await test.step("Send now from an active queue moves the prompt in one atomic frame", async () => {
+        await fillComposerDraft(page, "Start a running turn before promoting.");
         await composerLocator(page).press("Enter");
         await workspace.client.waitForAgentUpsert(agent.id, isAgentRunning, 10_000);
         await expect(page.getByTestId("turn-working-indicator")).toBeVisible();
-        const promoted = "Promoted paused follow-up.";
+        const promoted = "Promoted active follow-up.";
         await queueMessage(page, promoted);
-        await cancelAgent(page);
-        await expectAgentIdle(page);
-        await expect(queuePausedNotice(page)).toBeVisible();
 
         const recorder = await startQueuedHandoffRecorder(page, promoted);
         await sendQueuedMessageNow(page, promoted);
         const frames = await recorder.finish();
-        expectAtomicQueuedHandoff(frames, { startedPaused: true, expectMonotonicUp: true });
+        expectAtomicQueuedHandoff(frames, { expectMonotonicUp: true });
         await cancelAgent(page);
         await expectAgentIdle(page);
       });
@@ -398,15 +395,12 @@ test.describe("Composer queue", () => {
       });
 
       await test.step("Send now while scrolled up immediately scrolls the sent message into view", async () => {
-        await fillComposerDraft(page, "Start a running turn before scrolled-up pause.");
+        await fillComposerDraft(page, "Start a running turn before scrolled-up promote.");
         await composerLocator(page).press("Enter");
         await workspace.client.waitForAgentUpsert(agent.id, isAgentRunning, 10_000);
         await expect(page.getByTestId("turn-working-indicator")).toBeVisible();
         const scrolledPrompt = "Scrolled-up promoted follow-up.";
         await queueMessage(page, scrolledPrompt);
-        await cancelAgent(page);
-        await expectAgentIdle(page);
-        await expect(queuePausedNotice(page)).toBeVisible();
 
         const scroller = page.getByTestId("agent-chat-scroll").first();
         await scroller.hover();
@@ -416,7 +410,7 @@ test.describe("Composer queue", () => {
         const recorder = await startQueuedHandoffRecorder(page, scrolledPrompt);
         await sendQueuedMessageNow(page, scrolledPrompt);
         const frames = await recorder.finish();
-        expectAtomicQueuedHandoff(frames, { startedPaused: true, expectPinnedOnLanding: true });
+        expectAtomicQueuedHandoff(frames, { expectPinnedOnLanding: true });
         await expect(
           page.getByTestId("user-message").filter({ hasText: scrolledPrompt }),
         ).toBeInViewport();

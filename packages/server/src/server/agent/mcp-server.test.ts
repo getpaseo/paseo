@@ -5588,8 +5588,8 @@ describe("message order for one recipient", () => {
         }),
       /** The person's prompts that have taken their place in the recipient's queue. */
       personPromptsAdmitted: () => personPromptsAdmitted,
-      /** Stop reached the queue: what it holds waits for the recipient's next prompt. */
-      queueIsHeld: () => !delivery.hasPending(recipient.id),
+      /** Current persisted queue snapshot and held state for the recipient. */
+      queue: () => delivery.list(recipient.id),
       stop: () =>
         invokeToolWithParsedInput(registeredTool(agentServer, "cancel_agent"), {
           agentId: recipient.id,
@@ -5676,7 +5676,7 @@ describe("message order for one recipient", () => {
     }
   });
 
-  it("Stop holds queued human prompts until reopened while queued peer messages auto-drain on idle", async () => {
+  it("Stop auto-drains both queued human prompts and queued peer messages in FIFO order on idle", async () => {
     const recipient = await setupRecipient();
     try {
       await recipient.personSends("Queued human follow-up", "queue");
@@ -5687,25 +5687,17 @@ describe("message order for one recipient", () => {
 
       recipient.advance(2000);
       await recipient.settled();
-      // The peer message auto-drained on idle; the human prompt stays held until reopened.
+      // Both the queued human prompt and peer message auto-drained together in FIFO order on idle.
       expect(recipient.session.prompts).toHaveLength(2);
-      expect(recipient.prompt(1)).toEqual([
-        { from: recipient.senderId, text: "Go ahead and cut the release" },
-      ]);
+      expect(String(recipient.session.prompts[1])).toContain("Queued human follow-up");
+      expect(String(recipient.session.prompts[1])).toContain("Go ahead and cut the release");
+      expect(await recipient.queue()).toEqual({ held: false, items: [] });
+
       recipient.session.finishTurn();
       await vi.waitFor(() =>
         expect(recipient.agentManager.getAgent(recipient.recipientId)?.lifecycle).toBe("idle"),
       );
-      expect(recipient.queueIsHeld()).toBe(true);
-
-      await recipient.personSends("Carry on");
-      expect(recipient.session.prompts).toHaveLength(3);
-      expect(recipient.session.prompts[2]).toBe("Carry on");
-      recipient.session.finishTurn();
-      recipient.advance(2000);
-      await recipient.settled();
-      expect(recipient.session.prompts).toHaveLength(4);
-      expect(recipient.session.prompts[3]).toBe("Queued human follow-up");
+      expect(await recipient.queue()).toEqual({ held: false, items: [] });
     } finally {
       await recipient.cleanup();
     }
@@ -5786,13 +5778,13 @@ describe("message order for one recipient", () => {
     }
   });
 
-  it("a peer message sent while stopping does not release a Stop-held human prompt and batches with pre-Stop peer messages", async () => {
+  it("a peer message sent while stopping batches with pre-Stop human and peer messages and drains all on idle", async () => {
     const recipient = await setupRecipient();
     try {
       recipient.session.holdTurnStart();
       const person = recipient.personSends("Run the migration").catch(() => undefined);
       await vi.waitFor(() => expect(recipient.session.prompts).toHaveLength(2));
-      await recipient.personSends("Hold this human check", "queue");
+      await recipient.personSends("Keep this human check", "queue");
       await recipient.agentSends("Skip the backup", "interrupt", false);
 
       const providerStops = recipient.session.holdInterrupt();
@@ -5804,15 +5796,14 @@ describe("message order for one recipient", () => {
       await person;
       expect(recipient.session.prompts).toHaveLength(2);
 
-      // Both peer messages batch across the quiet window while the human prompt stays held.
+      // All three queued items stay unheld and drain in FIFO order once the quiet window closes.
       recipient.advance(2000);
       await recipient.settled();
       expect(recipient.session.prompts).toHaveLength(3);
-      expect(recipient.prompt(2)).toEqual([
-        { from: recipient.senderId, text: "Skip the backup" },
-        { from: recipient.senderId, text: "Use the staging database" },
-      ]);
-      expect(recipient.queueIsHeld()).toBe(true);
+      expect(String(recipient.session.prompts[2])).toContain("Keep this human check");
+      expect(String(recipient.session.prompts[2])).toContain("Skip the backup");
+      expect(String(recipient.session.prompts[2])).toContain("Use the staging database");
+      expect(await recipient.queue()).toEqual({ held: false, items: [] });
     } finally {
       await recipient.cleanup();
     }

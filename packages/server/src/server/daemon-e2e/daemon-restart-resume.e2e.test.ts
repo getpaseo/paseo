@@ -501,28 +501,21 @@ test.each([false, true])(
   60000,
 );
 
-test("Stop holds queued human prompts across a restart until the next prompt", async () => {
+test("Stop halts only the current turn and auto-drains queued human prompts without holding", async () => {
   await withDaemons(async ({ root, start, connect }) => {
     const first = await start();
     const client = await connect(first.port);
     const agentId = await createBusyAgent(client, first.paseoHome, first.cwd);
-    await client.sendMessage(agentId, "HELD_NOTE", { activeTurnBehavior: "queue" });
+    await client.sendMessage(agentId, "AUTO_DRAIN_NOTE", { activeTurnBehavior: "queue" });
     await client.cancelAgent(agentId);
+
+    // Stop cancels only the active turn; the queued human prompt drains automatically on idle.
+    await expect.poll(() => readSavedQueue(first.paseoHome, agentId), SETTLE).toEqual([]);
     await expect
-      .poll(() => readSavedQueue(first.paseoHome, agentId), SETTLE)
-      .toMatchObject([{ text: "HELD_NOTE", held: true }]);
+      .poll(async () => (await promptsContaining(root, "AUTO_DRAIN_NOTE")).length, SETTLE)
+      .toBeGreaterThan(0);
     await client.close();
     await stopFixture(first.child, false);
-
-    const second = await start();
-    const restarted = await connect(second.port);
-    expect(await readSavedQueue(second.paseoHome, agentId)).toMatchObject([{ held: true }]);
-    await restarted.sendMessage(agentId, "NEXT_PROMPT respond with exactly: FOLLOW_UP_DONE");
-
-    await expect.poll(() => readSavedQueue(second.paseoHome, agentId), SETTLE).toEqual([]);
-    const prompts = await readAllPrompts(root);
-    expect(prompts.some((prompt) => prompt.includes("NEXT_PROMPT"))).toBe(true);
-    expect(prompts.some((prompt) => prompt.includes("HELD_NOTE"))).toBe(true);
   });
 }, 60000);
 

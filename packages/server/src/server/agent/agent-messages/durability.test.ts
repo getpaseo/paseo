@@ -472,7 +472,7 @@ test("a queued message survives a restart and waits for the recipient's restart 
   await second.delivery.close();
 });
 
-test("Stop holds queued human prompts across a restart until promoted", async () => {
+test("Stop preserves queued human prompts unheld across a restart and auto-drains them on idle", async () => {
   const home = await createHome();
   const first = openDaemon(home, { running: true });
   await queue(first.delivery, "one", { source: undefined });
@@ -480,29 +480,52 @@ test("Stop holds queued human prompts across a restart until promoted", async ()
   await first.stop();
   await first.delivery.close();
   expect(await first.saved("parent")).toEqual([
-    { id: "one", state: "queued", held: true },
-    { id: "two", state: "queued", held: true },
+    { id: "one", state: "queued", held: false },
+    { id: "two", state: "queued", held: false },
   ]);
 
   const second = openDaemon(home);
   await second.delivery.start();
-  await second.tick();
-  await second.endTurn();
-  expect(second.ids()).toEqual([]);
-  expect(await second.delivery.list("parent")).toMatchObject({
-    held: true,
-    items: [{ id: "one" }, { id: "two" }],
-  });
-
-  await expect(second.delivery.promote("parent", "two", "steer")).resolves.toMatchObject({
-    status: "promoted",
-  });
   await second.settle();
   expect(second.sent).toMatchObject([{ ids: ["one", "two"], behavior: "steer" }]);
+  expect(await second.saved("parent")).toEqual([]);
   await second.delivery.close();
 });
 
-test("a prompt sent after a restart runs alone, clears the hold, and delivers held human messages after the turn ends", async () => {
+test("startup heals legacy persisted held=true rows (e.g. upgraded from Fork 13) and auto-drains them on idle", async () => {
+  const home = await createHome();
+  const first = openDaemon(home, { running: true });
+  await queue(first.delivery, "legacy-human", { source: undefined });
+  await queue(first.delivery, "legacy-peer");
+  await first.store.markHeld("parent");
+  await first.delivery.close();
+  expect(await first.saved("parent")).toEqual([
+    { id: "legacy-human", state: "queued", held: true },
+    { id: "legacy-peer", state: "queued", held: true },
+  ]);
+
+  const second = openDaemon(home, { running: true });
+  await second.delivery.start();
+  await second.settle();
+  expect(await second.saved("parent")).toEqual([
+    { id: "legacy-human", state: "queued", held: false },
+    { id: "legacy-peer", state: "queued", held: false },
+  ]);
+  expect(await second.delivery.list("parent")).toMatchObject({
+    held: false,
+    items: [
+      { id: "legacy-human", held: false, state: "queued" },
+      { id: "legacy-peer", held: false, state: "queued" },
+    ],
+  });
+
+  await second.endTurn();
+  expect(second.ids()).toEqual([["legacy-human", "legacy-peer"]]);
+  expect(await second.saved("parent")).toEqual([]);
+  await second.delivery.close();
+});
+
+test("a prompt sent after a restart runs alone and delivers queued human messages after the turn ends", async () => {
   const home = await createHome();
   const first = openDaemon(home, { running: true });
   await queue(first.delivery, "held", { source: undefined });
@@ -530,7 +553,7 @@ test("a prompt sent after a restart runs alone, clears the hold, and delivers he
   await second.delivery.close();
 });
 
-test("Stop holds human prompts while unheld peer messages auto-drain after a restart", async () => {
+test("Stop leaves both human prompts and peer messages unheld so both auto-drain in FIFO order after a restart", async () => {
   const home = await createHome();
   const first = openDaemon(home, { running: true });
   await queue(first.delivery, "human-1", { source: undefined });
@@ -538,26 +561,15 @@ test("Stop holds human prompts while unheld peer messages auto-drain after a res
   await first.stop();
   await first.delivery.close();
   expect(await first.saved("parent")).toEqual([
-    { id: "human-1", state: "queued", held: true },
+    { id: "human-1", state: "queued", held: false },
     { id: "peer-1", state: "queued", held: false },
   ]);
 
   const second = openDaemon(home);
   await second.delivery.start();
-  await second.tick();
-  expect(second.ids()).toEqual([["peer-1"]]);
-  expect(await second.delivery.list("parent")).toMatchObject({
-    held: true,
-    items: [{ id: "human-1", held: true, state: "queued" }],
-  });
-
-  await second.delivery.sendDirect(
-    { recipientId: "parent", prompt: "resume", messageId: "resume-1" },
-    async () => ({ disposition: "turn_started" as const, started: Promise.resolve() }),
-  );
   await second.settle();
-  await second.endTurn();
-  expect(second.ids()).toEqual([["peer-1"], ["human-1"]]);
+  expect(second.ids()).toEqual([["human-1", "peer-1"]]);
+  expect(await second.delivery.list("parent")).toEqual({ held: false, items: [] });
   expect(await second.saved("parent")).toEqual([]);
   await second.delivery.close();
 });
@@ -677,7 +689,7 @@ test("startup drops what a deleted agent, or an archived one it may not reopen, 
   await second.delivery.close();
 });
 
-test("a provider that refuses to start the turn holds human prompts and retries non-human messages", async () => {
+test("a provider that refuses to start the turn retries both human prompts and non-human messages without holding them", async () => {
   let refuse = true;
   const daemon = openDaemon(await createHome(), { refuseStart: () => refuse });
   const humanReceipt = await queue(daemon.delivery, "human-prompt", {
@@ -685,22 +697,18 @@ test("a provider that refuses to start the turn holds human prompts and retries 
     activeTurnBehavior: "steer",
   });
   await daemon.settle();
-  await daemon.tick();
-  await daemon.endTurn();
 
   expect(await daemon.saved("parent")).toEqual([
-    { id: "human-prompt", state: "queued", held: true },
+    { id: "human-prompt", state: "queued", held: false },
   ]);
   expect(daemon.errors).toHaveLength(1);
-  // A caller waiting for the recipient is not left waiting for a held human message.
-  await daemon.delivery.waitForDispatch("parent", new AbortController().signal);
 
   refuse = false;
-  await daemon.delivery.promote("parent", "human-prompt", "steer");
+  await daemon.tick();
   await expect(humanReceipt.dispatched).resolves.toBe("turn_started");
   await daemon.endTurn();
 
-  // Non-human peer messages are not held on dispatch failure; bounded backoff retries them.
+  // Non-human peer messages also retry with bounded backoff and never stay held.
   refuse = true;
   const peerReceipt = await queue(daemon.delivery, "report", { activeTurnBehavior: "steer" });
   await daemon.settle();

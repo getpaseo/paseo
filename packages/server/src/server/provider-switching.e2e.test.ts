@@ -940,23 +940,22 @@ describe("Provider switching with the daemon message queue", () => {
     expect(promptsOn(claude).join("\n")).not.toContain("Report M2");
   });
 
-  it("takes a queue held by Stop along with the prompt that switches", async () => {
+  it("auto-drains a queued prompt after Stop before a later provider switch runs on the target", async () => {
     const chat = await startClaudeChat();
     const { client, agentId, claude, codex, promptsOn, queuedIds } = chat;
     await chat.startLongClaudeTurn();
-    await client.sendMessage(agentId, "Held before Stop", {
-      messageId: "msg-held",
+    await client.sendMessage(agentId, "Queued before Stop", {
+      messageId: "msg-queued",
       activeTurnBehavior: "queue",
     });
     await client.cancelAgent(agentId);
-    await vi.waitFor(
-      async () => expect(await client.listAgentQueue(agentId)).toMatchObject({ held: true }),
-      { timeout: 10_000 },
-    );
-    await vi.waitFor(
-      () => expect(daemon!.daemon.agentManager.hasInFlightRun(agentId)).toBe(false),
-      { timeout: 10_000 },
-    );
+
+    // Stop halts only the active turn; the queued prompt auto-drains on Claude without holding.
+    await vi.waitFor(() => expect(promptsOn(claude).join("\n")).toContain("Queued before Stop"), {
+      timeout: 10_000,
+    });
+    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]), { timeout: 10_000 });
+    expect((await client.listAgentQueue(agentId)).held).toBe(false);
 
     await client.switchAgentProvider(agentId, {
       provider: "codex",
@@ -964,11 +963,9 @@ describe("Provider switching with the daemon message queue", () => {
       messageId: "msg-carry",
     });
 
-    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]), { timeout: 10_000 });
-    expect(promptsOn(codex)).toHaveLength(1);
-    expect(promptsOn(codex)[0]).toContain("Held before Stop");
+    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(1), { timeout: 10_000 });
     expect(promptsOn(codex)[0]).toContain("Carry on here");
-    expect(promptsOn(claude).join("\n")).not.toContain("Held before Stop");
+    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]), { timeout: 10_000 });
   });
 
   it("holds a switch queued mid-turn until the turn ends, then runs it on the target", async () => {
@@ -1051,9 +1048,9 @@ describe("Provider switching with the daemon message queue", () => {
     await vi.waitFor(async () => expect(await queuedIds()).toEqual([]));
   });
 
-  it("holds a queued switch whose target fails to open, and keeps the chat on its provider", async () => {
+  it("retries a queued switch whose target transiently fails to open without holding it, and stays on its provider until retry succeeds", async () => {
     const chat = await startClaudeChat();
-    const { client, agentId, codex, queuedIds } = chat;
+    const { client, agentId, codex, promptsOn, queuedIds } = chat;
     const turn = await chat.startLongClaudeTurn();
     await client.switchAgentProvider(agentId, {
       provider: "codex",
@@ -1065,13 +1062,19 @@ describe("Provider switching with the daemon message queue", () => {
 
     turn.resolve();
 
-    await vi.waitFor(
-      async () => expect(await client.listAgentQueue(agentId)).toMatchObject({ held: true }),
-      { timeout: 10_000 },
-    );
-    expect(await queuedIds()).toEqual(["msg-fail"]);
+    // Wait for the failed attempt to consume failNextCreate while keeping chat on Claude and item unheld.
+    await vi.waitFor(() => expect(codex.failNextCreate).toBeNull(), { timeout: 10_000 });
+    expect(await client.listAgentQueue(agentId)).toMatchObject({
+      held: false,
+      items: [{ id: "msg-fail", state: "queued" }],
+    });
     const timeline = await client.fetchAgentTimeline(agentId, { direction: "tail", limit: 50 });
     expect(timeline.entries.filter((e) => e.item.type === "provider_switch")).toHaveLength(0);
     expect(timeline.agent?.provider).toBe("claude");
+
+    // Bounded backoff (5s) automatically retries the switch once the target recovers.
+    await vi.waitFor(() => expect(promptsOn(codex)).toHaveLength(1), { timeout: 10_000 });
+    expect(promptsOn(codex)[0]).toContain("Do Z");
+    await vi.waitFor(async () => expect(await queuedIds()).toEqual([]), { timeout: 10_000 });
   });
 });

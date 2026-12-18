@@ -46,7 +46,7 @@ const MAX_COLLECTING_MS = 10_000;
 const SOFT_STEER_BUSY_RETRY_MS = 5000;
 /** Maximum safe 32-bit signed delay for Node.js timers (avoids 1ms overflow clamping). */
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
-/** Exponential backoff delays (ms) for bounded retries of failed non-human dispatches. */
+/** Exponential backoff delays (ms) for bounded retries of failed dispatches. */
 const DEFAULT_DISPATCH_FAILURE_RETRY_DELAYS_MS: readonly number[] = [5_000, 15_000, 45_000];
 
 interface Message {
@@ -93,7 +93,7 @@ interface Admitted extends QueuedContent {
   state: "queued" | "claimed" | "withdrawn" | "rejected";
   /** A steer or interrupt that was not released yet. After a Stop it waits like any other message. */
   urgency: QueuedMessageUrgency | null;
-  /** A Stop found it in the queue. It waits for a prompt admitted after that Stop. */
+  /** Legacy held flag (always false for active queues; healed on startup restore). */
   held: boolean;
   /** True when explicitly released by Send now (`promote`) and allowed to replace a non-steering turn. */
   promoted: boolean;
@@ -102,9 +102,9 @@ interface Admitted extends QueuedContent {
   enqueuedAtMs: number;
   /** Earliest timestamp (ms) to retry cooperative soft steer after a busy rejection. */
   softSteerRetryAfterMs: number | null;
-  /** Consecutive non-human dispatch failures seen in this daemon run. */
+  /** Consecutive dispatch failures seen in this daemon run. */
   dispatchFailures: number;
-  /** True while waiting for a scheduled backoff timer after a non-human dispatch failure. */
+  /** True while waiting for a scheduled backoff timer after a dispatch failure. */
   retryCoolingDown: boolean;
   /** Settles once the store holds it. Nothing dispatches it before that. */
   saved: Promise<void>;
@@ -123,7 +123,7 @@ interface Ready {
 }
 /**
  * A recipient's queue. A dispatch in flight for the recipient is its entry in `releasing`:
- * collecting → waiting → releasing, and Stop moves the queue to held.
+ * collecting → waiting → releasing; Stop voids in-flight urgency without holding the queue.
  */
 interface Inbox {
   /**
@@ -134,15 +134,15 @@ interface Inbox {
   phase:
     | "collecting" // The quiet window is open.
     | "waiting" // The window closed; released as soon as the recipient is idle.
-    | "held"; // A Stop held it; released with the recipient's next prompt.
+    | "held"; // Legacy phase retained for compatibility; active queues stay collecting/waiting.
   /** Restored at startup, and the recipient's interrupted turn has not been resumed yet. */
   restoring: boolean;
   /** The quiet window while collecting, the busy retry while waiting. */
   cancelTimer(): void;
   cancelCap: (() => void) | null;
-  /** Timer for aged Class 0/1/2 soft-steer promotion or nosteer lease expiry. */
+  /** Timer for aged Class 0/1/2/3 soft-steer promotion or nosteer lease expiry. */
   cancelSoftSteerTimer: (() => void) | null;
-  /** Timer for bounded backoff retry after a non-human dispatch failure. */
+  /** Timer for bounded backoff retry after a dispatch failure. */
   cancelRetryTimer: (() => void) | null;
   /** A polling queue step is already in line behind the recipient's current operation. */
   advancing: boolean;
@@ -206,7 +206,7 @@ interface JoinedPrompt {
 }
 /** The messages an error concerns. */
 type ErrorContext = Pick<DispatchRequest, "recipientId" | "messageIds">;
-/** Context reported once non-human messages exhaust bounded dispatch retries. */
+/** Context reported once queued messages exhaust bounded dispatch retries. */
 export interface DeliveryFailureReport {
   recipientId: string;
   messages: readonly Pick<PersistedQueuedMessage, "id" | "source" | "text">[];
@@ -256,9 +256,9 @@ interface Dependencies {
   /** Bound the wait for the provider to admit a direct prompt. Unbounded when absent. */
   awaitStart?(recipientId: string, started: Promise<void>): Promise<void>;
   onError(error: unknown, context: ErrorContext): void;
-  /** Called once non-human messages exhaust bounded dispatch retries and are discarded. */
+  /** Called once queued messages exhaust bounded dispatch retries and are discarded. */
   onDeliveryFailed?: (failure: DeliveryFailureReport) => void | Promise<void>;
-  /** Backoff delays (ms) for retrying failed non-human dispatches. Defaults to [5000, 15000, 45000]. */
+  /** Backoff delays (ms) for retrying failed dispatches. Defaults to [5000, 15000, 45000]. */
   dispatchFailureRetryDelaysMs?: readonly number[];
   /** Return a cancellation function. Production uses the daemon's event loop. */
   schedule?: (delayMs: number, callback: () => void) => () => void;
@@ -280,8 +280,7 @@ export interface AgentMessageDelivery {
   enqueue(message: Message): Promise<AgentMessageReceipt>;
   /**
    * Send a prompt directly without sweeping queued messages. Queued messages remain in the queue
-   * and dispatch once the turn settles. A non-command prompt that starts after a Stop reopens any
-   * Stop-held queue so it drains after this turn. A direct provider switch behind queued messages
+   * and dispatch once the turn settles. A direct provider switch behind queued messages
    * for the current provider queues behind them so they run on the current provider first.
    */
   sendDirect<Result extends PromptDispatchResult>(
@@ -550,6 +549,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
 
   const isRunning = (recipientId: string): boolean =>
     Boolean(dependencies.isRunning?.(recipientId));
+  const isCompacting = (recipientId: string): boolean =>
+    Boolean(dependencies.isCompacting?.(recipientId));
+  const isBusy = (recipientId: string): boolean =>
+    isRunning(recipientId) || isCompacting(recipientId);
   const canSteer = (recipientId: string): boolean =>
     dependencies.canSteer ? dependencies.canSteer(recipientId) : true;
   const isHeld = (recipientId: string): boolean => {
@@ -969,7 +972,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   function hasReadyFollowUp(recipientId: string): boolean {
     const inbox = inboxes.get(recipientId);
     if (closed || !inbox || inbox.phase !== "waiting" || inbox.restoring) return false;
-    if (dependencies.hasPendingPermission?.(recipientId)) return false;
+    if (dependencies.hasPendingPermission?.(recipientId) || isCompacting(recipientId)) return false;
     const group = headGroup(inbox.messages);
     return group.length > 0 && !group.some((message) => message.retryCoolingDown);
   }
@@ -1007,16 +1010,17 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     await write(store.clearUrgency(recipientId, ids), recipientId, ids);
   }
 
-  async function handleNonHumanDispatchFailure(
+  async function handleDispatchFailure(
     recipientId: string,
-    nonHumanMessages: Admitted[],
+    failedMessages: Admitted[],
     error: unknown,
+    stopped: () => boolean,
   ): Promise<void> {
-    await clearUrgency(recipientId, nonHumanMessages);
-    if (closed) return;
+    await clearUrgency(recipientId, failedMessages);
+    if (closed || stopped()) return;
     // Skip any message that was withdrawn while `clearUrgency` was in flight.
-    const activeNonHuman = nonHumanMessages.filter(isQueued);
-    if (!activeNonHuman.length) {
+    const active = failedMessages.filter(isQueued);
+    if (!active.length) {
       notifyIfFollowUpCleared(recipientId);
       return;
     }
@@ -1026,7 +1030,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const retryable: Admitted[] = [];
     let nextDelayMs: number | null = null;
     let maxAttempts = 0;
-    for (const message of activeNonHuman) {
+    for (const message of active) {
       message.dispatchFailures += 1;
       if (message.dispatchFailures > retryDelays.length) {
         exhausted.push(message);
@@ -1050,17 +1054,18 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         report(notifyError, recipientId, idsOf(exhausted));
       }
     }
-    if (closed) return;
+    if (closed || stopped()) return;
+    const liveRetryable = retryable.filter(isQueued);
     const currentInbox = inboxes.get(recipientId);
     if (currentInbox && currentInbox.messages.some((entry) => isQueued(entry) && !entry.held)) {
       currentInbox.phase = "waiting";
       if (
         nextDelayMs !== null &&
-        retryable.length > 0 &&
+        liveRetryable.length > 0 &&
         scheduleDispatchRetry(recipientId, currentInbox, nextDelayMs)
       ) {
-        for (const message of retryable) {
-          message.retryCoolingDown = isQueued(message);
+        for (const message of liveRetryable) {
+          message.retryCoolingDown = true;
         }
       }
     }
@@ -1128,22 +1133,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       return "done";
     }
     // Transient timeouts, non-fatal RPC failures, and rejected turn starts:
-    // hold only human prompts for explicit confirmation, and retry non-human messages with bounded
-    // backoff so peer/system traffic is never stranded behind a human hold.
+    // never leave any queued prompt held while idle (zero manual up-arrow required).
+    // Retry all failed messages (human and non-human) with bounded backoff, then report failure.
     await handBack(recipientId, messages);
+    if (closed || stopped()) return "done";
     report(error, recipientId, request.messageIds);
-    const inbox = inboxes.get(recipientId);
-    const humanMessages = messages.filter((message) => message.source === null);
-    const nonHumanMessages = messages.filter((message) => message.source !== null);
-    if (inbox && humanMessages.length > 0) {
-      hold(recipientId, inbox, {
-        humanOnly: true,
-        scheduleIdleRetry: nonHumanMessages.length === 0,
-      });
-    }
-    if (nonHumanMessages.length > 0) {
-      await handleNonHumanDispatchFailure(recipientId, nonHumanMessages, error);
-    }
+    await handleDispatchFailure(recipientId, messages, error, stopped);
     return "done";
   }
 
@@ -1322,7 +1317,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     await Promise.allSettled(ahead.map((message) => message.saved));
     if (stopped()) return;
     const urgent = ahead.filter(isUrgent);
-    if (urgent.length) {
+    if (urgent.length && !isCompacting(recipientId)) {
       // A command the provider runs beside the turn replaces nothing, so it takes nothing along.
       await offerOutOfBand(recipientId, beforeSwitch(urgent), stopped, () => true, onDispatched);
       if (await release(recipientId, ahead, stopped, onDispatched)) return;
@@ -1347,7 +1342,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       await offerOutOfBand(recipientId, beforeSwitch(ahead), stopped, running, onDispatched);
     const group = headGroup(ahead);
     if (group.some((message) => message.retryCoolingDown)) return;
-    if (waiting() && (!isRunning(recipientId) || canSteerDeferred(recipientId, group)))
+    if (
+      waiting() &&
+      (!isBusy(recipientId) || (!isCompacting(recipientId) && canSteerDeferred(recipientId, group)))
+    )
       await deliver(recipientId, group, stopped, { idleOnly: true, onDispatched });
   }
 
@@ -1387,6 +1385,36 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     });
   }
 
+  function hasSteerableUrgent(recipientId: string, messages: Admitted[]): boolean {
+    return (
+      !isCompacting(recipientId) &&
+      messages.some(
+        (message) =>
+          canInterruptOrDirectSteer(message) || (isUrgent(message) && canSteer(recipientId)),
+      )
+    );
+  }
+
+  function hasOfferableOutOfBand(recipientId: string, messages: Admitted[]): boolean {
+    return (
+      isRunning(recipientId) &&
+      !isCompacting(recipientId) &&
+      Boolean(dependencies.tryRunOutOfBand) &&
+      messages.some(isOfferable)
+    );
+  }
+
+  function canActWhileBusy(recipientId: string, inbox: Inbox, group: Admitted[]): boolean {
+    if (isCompacting(recipientId)) return false;
+    if (hasOfferableOutOfBand(recipientId, inbox.messages)) return true;
+    if (hasSteerableUrgent(recipientId, inbox.messages)) return true;
+    if (canSteerDeferred(recipientId, group)) return true;
+    return (
+      isRunning(recipientId) &&
+      collectAgedSoftSteerBatch(recipientId, inbox.messages, currentTimeMs()).length > 0
+    );
+  }
+
   /** The quiet window closed, a retry came due, or the recipient settled. */
   function attempt(recipientId: string): void {
     const inbox = inboxes.get(recipientId);
@@ -1402,30 +1430,21 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     clearCap(inbox);
     clearSoftSteerTimer(inbox);
     inbox.phase = "waiting";
-    const running = isRunning(recipientId);
     const group = headGroup(inbox.messages);
-    const hasSteerableUrgent = inbox.messages.some(
-      (message) =>
-        canInterruptOrDirectSteer(message) || (isUrgent(message) && canSteer(recipientId)),
-    );
-    const hasOfferable = Boolean(dependencies.tryRunOutOfBand) && inbox.messages.some(isOfferable);
-    if (group.some((message) => message.retryCoolingDown) && !hasSteerableUrgent && !hasOfferable) {
+    if (
+      group.some((message) => message.retryCoolingDown) &&
+      !hasSteerableUrgent(recipientId, inbox.messages) &&
+      !hasOfferableOutOfBand(recipientId, inbox.messages)
+    ) {
       return;
     }
-    if (!running) {
+    if (!isBusy(recipientId)) {
       for (const message of inbox.messages) message.softSteerRetryAfterMs = null;
-    } else {
-      inbox.cancelTimer = schedule(QUIET_MS, () => attempt(recipientId));
+      nudge(recipientId, inbox);
+      return;
     }
-    const hasAgedSoftSteer =
-      running && collectAgedSoftSteerBatch(recipientId, inbox.messages, currentTimeMs()).length > 0;
-    if (
-      running &&
-      !hasOfferable &&
-      !hasSteerableUrgent &&
-      !hasAgedSoftSteer &&
-      !canSteerDeferred(recipientId, group)
-    ) {
+    inbox.cancelTimer = schedule(QUIET_MS, () => attempt(recipientId));
+    if (!canActWhileBusy(recipientId, inbox, group)) {
       scheduleSoftSteer(recipientId, inbox);
       return;
     }
@@ -1477,10 +1496,15 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (item.urgency && !batchesInQuietWindow) {
       // A steer or an interrupt closes the window and releases at once without waiting for the
       // quiet spell; reserving its place now stops a later prompt from overtaking it.
+      // While compacting, wait for compaction to finish without calling dispatch or burning retries.
       clearCap(inbox);
       clearSoftSteerTimer(inbox);
       inbox.phase = "waiting";
-      lineUp(item.recipientId, inbox);
+      if (isCompacting(item.recipientId)) {
+        inbox.cancelTimer = schedule(QUIET_MS, () => attempt(item.recipientId));
+      } else {
+        lineUp(item.recipientId, inbox);
+      }
       return;
     }
     if (!item.source) {
@@ -1555,7 +1579,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       activeTurnBehavior,
       guidance: describeAgentMessage({
         activeTurnBehavior,
-        running: isRunning(recipientId),
+        running: isBusy(recipientId),
         canSteer: canSteer(recipientId),
         immediateWhenIdle: !source,
       }),
@@ -1630,37 +1654,34 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   }
 
   /**
-   * Hold queued prompts after a Stop or dispatch error. When `humanOnly` is set (Stop),
-   * human prompts (`source === null`) stay held until a later human prompt or promotion reopens
-   * them, while peer/system messages (`source !== null`) drop urgency and drain passively on idle.
+   * Pause queued urgency when Stop halts the active turn, without holding any message.
+   * Stop halts only the current turn: every queued item (human, peer, system, script)
+   * clears urgency/cooldown and drains automatically once the recipient is idle.
    */
-  function hold(
-    recipientId: string,
-    inbox: Inbox,
-    options: { humanOnly?: boolean; scheduleIdleRetry?: boolean } = {},
-  ): void {
-    const { humanOnly = false, scheduleIdleRetry = true } = options;
+  function pauseAfterStop(recipientId: string, inbox: Inbox): void {
     inbox.cancelTimer();
     clearCap(inbox);
     clearSoftSteerTimer(inbox);
     clearRetryTimer(inbox);
     inbox.stops++;
+    const urgentIds: string[] = [];
+    let hadHeld = false;
     for (const message of inbox.messages) {
+      if (message.urgency !== null) urgentIds.push(message.id);
+      if (message.held) hadHeld = true;
       message.urgency = null;
       message.promoted = false;
-      if (!humanOnly || message.source === null) {
-        message.held = true;
-      } else {
-        message.retryCoolingDown = false;
-      }
+      message.held = false;
+      message.retryCoolingDown = false;
     }
-    const allHeld = inbox.messages.every((message) => message.held);
-    inbox.phase = allHeld ? "held" : "waiting";
-    void write(
-      store.markHeld(recipientId, humanOnly ? { humanOnly: true } : undefined),
-      recipientId,
-    );
-    if (!allHeld && scheduleIdleRetry && !closed && !inbox.restoring) {
+    inbox.phase = "waiting";
+    if (urgentIds.length > 0) {
+      void write(store.clearUrgency(recipientId, urgentIds), recipientId, urgentIds);
+    }
+    if (hadHeld) {
+      void write(store.clearHeld(recipientId), recipientId);
+    }
+    if (!closed && !inbox.restoring && inbox.messages.length > 0) {
       inbox.cancelTimer = schedule(QUIET_MS, () => attempt(recipientId));
     }
     notifyIfFollowUpCleared(recipientId);
@@ -1786,11 +1807,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     const admitted = new Set(existing?.messages.map((message) => message.id));
     const saved = records.filter((record) => !admitted.has(record.id));
     if (!saved.length) return;
+    const hadPersistedHeld = saved.some((record) => record.held);
     const restored = saved.map(
       ({ seq: _seq, state: _state, dispatchAttemptedAt: _at, ...record }) => {
         const item = createAdmitted(
           record,
-          { urgency: record.urgency, held: record.held },
+          { urgency: record.urgency, held: false },
           receiptFor(recipientId, record.urgency ?? "queue", record.source),
         );
         item.persisted = true;
@@ -1798,10 +1820,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       },
     );
     const inbox = existing ?? emptyInbox();
-    if (!existing && saved.every((record) => record.held)) inbox.phase = "held";
     inbox.messages.unshift(...restored);
     inbox.restoring = true;
     inboxes.set(recipientId, inbox);
+    if (hadPersistedHeld) {
+      void write(store.clearHeld(recipientId), recipientId);
+    }
     const interrupted = restored.filter((_, index) => saved[index]!.state === "dispatching");
     if (interrupted.length) run(recipientId, () => reconcile(recipientId, interrupted));
     void Promise.resolve(waitForResume?.(recipientId))
@@ -1812,12 +1836,20 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   const unsubscribe = dependencies.subscribe?.((recipientId) => {
     const inbox = inboxes.get(recipientId);
     if (!inbox || inbox.phase === "held" || inbox.restoring) return;
+    if (isCompacting(recipientId)) return;
     if (inbox.phase === "waiting" && !isRunning(recipientId)) {
       attempt(recipientId);
       return;
     }
     if (isRunning(recipientId)) {
-      if (collectAgedSoftSteerBatch(recipientId, inbox.messages, currentTimeMs()).length > 0) {
+      const hasWaitingUrgent = inbox.phase === "waiting" && inbox.messages.some(isUrgent);
+      const canSteerDeferredNow =
+        inbox.phase === "waiting" && canSteerDeferred(recipientId, headGroup(inbox.messages));
+      if (
+        hasWaitingUrgent ||
+        canSteerDeferredNow ||
+        collectAgedSoftSteerBatch(recipientId, inbox.messages, currentTimeMs()).length > 0
+      ) {
         attempt(recipientId);
       } else {
         scheduleSoftSteer(recipientId, inbox);
@@ -1826,7 +1858,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   });
   const unsubscribeStop = dependencies.onStop?.((recipientId) => {
     const inbox = inboxes.get(recipientId);
-    if (inbox) hold(recipientId, inbox, { humanOnly: true });
+    if (inbox) pauseAfterStop(recipientId, inbox);
   });
 
   async function drain(): Promise<void> {
@@ -2101,9 +2133,14 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const result = await store.promote(recipientId, messageId, urgency);
       if (result.status !== "promoted") return { status: result.status };
       const inbox = inboxes.get(recipientId);
-      // A Stop that arrived during the write holds the queue it just released.
+      // A Stop that arrived during the write cancels the promoted urgency in the store too.
       if (!inbox || stopped()) {
-        changed(recipientId);
+        const promotedIds = result.promoted.map((record) => record.id);
+        if (promotedIds.length > 0) {
+          void write(store.clearUrgency(recipientId, promotedIds), recipientId, promotedIds);
+        } else {
+          changed(recipientId);
+        }
         return { status: "promoted", dispatched: Promise.resolve([]) };
       }
       const promoted = new Set(result.promoted.map((record) => record.id));
@@ -2185,7 +2222,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     notifyTurnEnded(recipientId) {
       const inbox = inboxes.get(recipientId);
       if (closed || !inbox || inbox.phase !== "waiting" || inbox.restoring) return;
-      if (!isRunning(recipientId)) attempt(recipientId);
+      if (!isBusy(recipientId)) attempt(recipientId);
     },
     async waitForDispatch(recipientId, signal) {
       signal.throwIfAborted();
@@ -2205,7 +2242,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           if (dependencies.hasPendingPermission?.(recipientId) || isHeld(recipientId)) resolve();
         };
         unsubscribeCheckpoint = dependencies.subscribe?.(check);
-        // A refused turn start holds the queue after the recipient's last state event.
+        // Re-check checkpoint readiness on any queue change (e.g. pending permissions).
         onChange = check;
         changeListeners.add(check);
         check(recipientId);

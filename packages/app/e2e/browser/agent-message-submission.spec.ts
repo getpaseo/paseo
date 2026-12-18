@@ -1086,8 +1086,8 @@ test.describe("Agent message submission", () => {
       gate.holdNextServerMessage("cancel_agent_response");
       await page.getByRole("button", { name: "Stop agent", exact: true }).click();
       await gate.waitForHeldServerMessage();
-      await page.getByRole("button", { name: "Send queued message now" }).click();
 
+      // Stop halts only the current turn; the queued prompt auto-drains into the next turn.
       await expect(page.getByTestId("user-message").filter({ hasText: secondPrompt })).toHaveCount(
         1,
       );
