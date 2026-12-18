@@ -82,7 +82,11 @@ function validateOutbound(input: unknown): OutboundValidationResult {
     return { success: true, data: input as unknown as WSOutboundMessage, skipped: [] };
   }
   if (input.type === "hello.challenge") {
-    if (typeof input.nonce !== "string" || typeof input.daemonPublicKeyB64 !== "string") {
+    if (
+      typeof input.nonce !== "string" ||
+      typeof input.daemonPublicKeyB64 !== "string" ||
+      (input.serverId !== undefined && typeof input.serverId !== "string")
+    ) {
       return { success: false, error: { message: "Invalid hello.challenge payload" } };
     }
     return { success: true, data: input as unknown as WSOutboundMessage, skipped: [] };

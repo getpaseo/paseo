@@ -116,6 +116,7 @@ const RELAY_ROUTE_ID_GLOBAL_PATTERN = new RegExp(
 export function redactAppDiagnosticReport(report: string, hosts: HostProfile[]): string {
   let redacted = report
     .replace(/paseo:\/\/\S+/gi, "paseo://[redacted]")
+    .replace(/(#(?:offer|connect)=)[^\s"']+/gi, "$1[redacted]")
     .replace(RELAY_ROUTE_ID_GLOBAL_PATTERN, "rt-[redacted]")
     .replace(/\b(?:preimage|grant)\.v1\.[^\s"']+/gi, "[redacted]");
   for (const value of collectSensitiveHostValues(hosts)) {
@@ -123,11 +124,11 @@ export function redactAppDiagnosticReport(report: string, hosts: HostProfile[]):
   }
   return redacted
     .replace(
-      /([?&](?:password|token|secret|key|publicKey|daemonPublicKeyB64|route|routeId|routeSecret)=)[^&\s"']+/gi,
+      /([?&](?:password|invite|token|secret|key|publicKey|daemonPublicKeyB64|route|routeId|routeSecret)=)[^&\s"']+/gi,
       "$1[redacted]",
     )
     .replace(
-      /(["']?(?:password|token|secret|authorization|api[_-]?key|daemonPublicKeyB64|relayKey|routeId|routeSecret|secretB64Url)["']?\s*[:=]\s*)("[^"]+"|'[^']+'|[^\s,}]+)/gi,
+      /(["']?(?:password|invite|token|secret|authorization|api[_-]?key|daemonPublicKeyB64|relayKey|routeId|routeSecret|secretB64Url)["']?\s*[:=]\s*)("[^"]+"|'[^']+'|[^\s,}]+)/gi,
       "$1[redacted]",
     );
 }
@@ -136,6 +137,10 @@ function collectSensitiveHostValues(hosts: HostProfile[]): string[] {
   const values = new Set<string>();
   for (const host of hosts) {
     if (host.password) values.add(host.password);
+    const transientInvite = (host as { invite?: unknown }).invite;
+    if (typeof transientInvite === "string" && transientInvite.length > 0) {
+      values.add(transientInvite);
+    }
     for (const connection of host.connections) {
       values.add(connection.id);
       if (connection.type === "directTcp") {

@@ -2703,6 +2703,7 @@ export class VoiceAssistantWebSocketServer {
       type: "hello.challenge",
       nonce: challenge.nonce,
       daemonPublicKeyB64: challenge.daemonPublicKeyB64,
+      serverId: this.serverId,
     };
     await ws.send(JSON.stringify(challengeFrame));
     return "challenged";

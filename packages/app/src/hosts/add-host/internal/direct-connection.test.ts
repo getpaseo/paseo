@@ -596,6 +596,13 @@ describe("resolving the connection", () => {
       useTls: false,
       password: "pw",
     });
+    expect(resolveConnection(uri("tcp://127.0.0.1:7000?invite=inv_abc"), LABELS)).toEqual({
+      kind: "direct",
+      uri: "tcp://127.0.0.1:7000",
+      endpoint: "127.0.0.1:7000",
+      useTls: false,
+      invite: "inv_abc",
+    });
     expect(resolveConnection(uri("tcp://[::1]:7000"), LABELS)).toMatchObject({
       endpoint: "[::1]:7000",
     });

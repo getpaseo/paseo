@@ -7913,4 +7913,50 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     store.syncHosts([]);
     useSessionStore.getState().clearSession(host.serverId);
   });
+
+  it("threads pairing invite through connectToDaemon without persisting it to @paseo:daemon-registry", async () => {
+    const storage = createMemoryHostRuntimeStorage();
+    const capturedInvites: Array<string | undefined> = [];
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host, invite }) => {
+          capturedInvites.push(invite);
+          return {
+            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            serverId: host.serverId || "srv_invited",
+            hostname: "invited-host",
+          };
+        },
+        getClientId: async () => "cid_invite_test",
+      },
+    });
+
+    const pairing = store.beginLinkPairing();
+    const linkPromise = pairing.submit(
+      "relay://relay.paseo.sh:443/srv_invited?key=pubkey_b64&ssl=true&invite=inv_relay_secret",
+    );
+    await expect.poll(() => store.getPendingHostConfirmation()).not.toBeNull();
+    store.answerHostConfirmation(store.getPendingHostConfirmation()!.id, true);
+    const relayResult = await linkPromise;
+    expect(relayResult.status).toBe("connected");
+
+    await store.probeAndUpsertDirectConnection({
+      endpoint: "192.168.1.20:6767",
+      invite: "inv_direct_secret",
+    });
+
+    expect(capturedInvites).toContain("inv_relay_secret");
+    expect(capturedInvites).toContain("inv_direct_secret");
+
+    const storedRegistry = await storage.getItem("@paseo:daemon-registry");
+    expect(storedRegistry).toBeTruthy();
+    expect(storedRegistry).not.toContain("inv_relay_secret");
+    expect(storedRegistry).not.toContain("inv_direct_secret");
+
+    store.dispose();
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession("srv_invited");
+  });
 });

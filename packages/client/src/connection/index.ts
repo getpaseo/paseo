@@ -165,7 +165,7 @@ export const DEFAULT_CLIENT_CAPABILITIES = {
   // DaemonClient keeps legacy non-blocking behavior until it opts in.
   // COMPAT(providerSubagentArchive): opt-in per consumer until packages/app reconciler and
   // selectors filter archivedAt; un-opted clients keep receiving remove broadcasts.
-  // COMPAT(deviceAuth): opt-in in Phase 2A-1 until Phase 2A-2 wires DeviceKeyStore; remove after 2027-06-18.
+  // Note: `deviceAuth` is advertised by DaemonClient when a `deviceKeyStore` is configured.
 } satisfies Record<
   Exclude<
     ClientCapability,

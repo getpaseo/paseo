@@ -68,6 +68,13 @@ describe("daemon accounts & device auth protocol schemas", () => {
     expect(WSOutboundMessageSchema.safeParse(challenge).success).toBe(true);
     expect(validateWSOutboundMessage(challenge).success).toBe(true);
 
+    const challengeWithServerId = {
+      ...challenge,
+      serverId: "srv_test",
+    };
+    expect(WSOutboundMessageSchema.safeParse(challengeWithServerId).success).toBe(true);
+    expect(validateWSOutboundMessage(challengeWithServerId).success).toBe(true);
+
     const proof = {
       type: "hello.proof",
       alg: "ed25519",

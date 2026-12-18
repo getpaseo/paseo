@@ -241,6 +241,7 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
         endpoint: connection.endpoint,
         useTls: connection.useTls,
         ...(connection.password ? { password: connection.password } : {}),
+        ...(connection.invite ? { invite: connection.invite } : {}),
       });
     },
     [linkPairing, probeAndUpsertDirectConnection],

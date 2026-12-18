@@ -39,7 +39,14 @@ export interface DirectConnectionUri {
 }
 
 export type ResolvedDirectConnection =
-  | { kind: "direct"; uri: string; endpoint: string; useTls: boolean; password?: string }
+  | {
+      kind: "direct";
+      uri: string;
+      endpoint: string;
+      useTls: boolean;
+      password?: string;
+      invite?: string;
+    }
   | { kind: "relay"; link: string; password?: string };
 
 const DEFAULT_PORT = "6767";
@@ -201,6 +208,7 @@ function resolveTcpUri(uri: string, passwordOverride?: string): ResolvedDirectCo
     endpoint: parsed.isIpv6 ? `[${parsed.host}]:${parsed.port}` : `${parsed.host}:${parsed.port}`,
     useTls: parsed.useTls,
     ...(password ? { password } : {}),
+    ...(parsed.invite ? { invite: parsed.invite } : {}),
   };
 }
 

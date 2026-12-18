@@ -442,4 +442,26 @@ describe("test-daemon-connection connectToDaemon", () => {
     );
     expect(new URL(config.url).searchParams.get("serverId")).toBe(routeId);
   });
+
+  it("wires deviceKeyStore, serverId, and transient invite into buildClientConfig", async () => {
+    const { buildClientConfig } = await import("./test-daemon-connection");
+    const { createMemoryDeviceKeyStore } = await import("@getpaseo/client");
+    const keyStore = createMemoryDeviceKeyStore();
+    const config = await buildClientConfig(
+      {
+        id: "direct:lan:6767",
+        type: "directTcp",
+        endpoint: "lan:6767",
+      },
+      "srv_probe_test",
+      { invite: "inv_one_time_123" },
+      {
+        ...probe.deps,
+        getDeviceKeyStore: () => keyStore,
+      },
+    );
+    expect(config.deviceKeyStore).toBe(keyStore);
+    expect(config.serverId).toBe("srv_probe_test");
+    expect(config.invite).toBe("inv_one_time_123");
+  });
 });

@@ -9612,6 +9612,7 @@ export const WSHelloChallengeMessageSchema = z.object({
   type: z.literal("hello.challenge"),
   nonce: z.string(),
   daemonPublicKeyB64: z.string(),
+  serverId: z.string().optional(),
 });
 export type WSHelloChallengeMessage = z.infer<typeof WSHelloChallengeMessageSchema>;
 

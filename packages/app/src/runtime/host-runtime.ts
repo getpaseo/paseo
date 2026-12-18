@@ -64,6 +64,7 @@ import {
 } from "@/utils/daemon-endpoints";
 import { resolveAppVersion } from "@/utils/app-version";
 import { resolveAppClientIdentity } from "@/devices/client-info";
+import { getAppDeviceKeyStore } from "@/devices/device-key-store";
 import { ConnectionOfferSchema, type ConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import { HostConfirmations, type HostConfirmationRequest } from "./host-confirmation";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
@@ -256,6 +257,7 @@ export interface HostRuntimeControllerDeps {
     host: HostProfile;
     connection: HostConnection;
     timeoutMs?: number;
+    invite?: string;
   }) => Promise<{
     client: DaemonClient;
     serverId: string;
@@ -692,6 +694,10 @@ function createDefaultDeps(
         logger: createHostLogger(() => host.serverId),
         providerSnapshots: "wire",
         createPluginClientBundleStore: createHostPluginClientBundleStore,
+        deviceKeyStore: getAppDeviceKeyStore(),
+        ...(host.serverId && !isPlaceholderServerId(host.serverId)
+          ? { serverId: host.serverId }
+          : {}),
         ...(host.password ? { password: host.password } : {}),
       } satisfies Omit<DaemonClientConfig, "url">;
       if (connection.type === "routed") {
@@ -758,7 +764,7 @@ function createDefaultDeps(
         },
       });
     },
-    connectToDaemon: async ({ host, connection, timeoutMs }) => {
+    connectToDaemon: async ({ host, connection, timeoutMs, invite }) => {
       if (connection.type === "routed") {
         const client = new DaemonClient(
           await buildRoutedProbeClientConfig({
@@ -779,6 +785,7 @@ function createDefaultDeps(
       return connectToDaemon(connection, {
         ...(host.serverId ? { serverId: host.serverId } : {}),
         ...(host.password ? { password: host.password } : {}),
+        ...(invite ? { invite } : {}),
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         capabilities: appCapabilities,
         trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
@@ -2523,6 +2530,7 @@ export class HostRuntimeStore {
   async probeAndUpsertConnection(input: {
     connection: HostConnection;
     password?: string;
+    invite?: string;
     label?: string;
     timeoutMs?: number;
   }): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
@@ -2543,6 +2551,7 @@ export class HostRuntimeStore {
     const { client, serverId, hostname } = await this.deps.connectToDaemon({
       host: probeHost,
       connection: input.connection,
+      ...(input.invite ? { invite: input.invite } : {}),
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
     });
     const profile = await this.upsertHostConnection({
@@ -2559,6 +2568,7 @@ export class HostRuntimeStore {
     endpoint: string;
     useTls?: boolean;
     password?: string;
+    invite?: string;
     label?: string;
   }): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
     const endpoint = normalizeHostPort(input.endpoint);
@@ -2566,6 +2576,7 @@ export class HostRuntimeStore {
     return this.probeAndUpsertConnection({
       label: input.label,
       password,
+      ...(input.invite ? { invite: input.invite } : {}),
       connection: {
         id: `direct:${endpoint}`,
         type: "directTcp",
@@ -2707,7 +2718,11 @@ export class HostRuntimeStore {
       createdAt: new Date(0).toISOString(),
       updatedAt: new Date(0).toISOString(),
     };
-    const { client, hostname } = await this.deps.connectToDaemon({ host: probeHost, connection });
+    const { client, hostname } = await this.deps.connectToDaemon({
+      host: probeHost,
+      connection,
+      ...(offer.invite ? { invite: offer.invite } : {}),
+    });
     await client.close().catch(() => undefined);
     const profile = await this.upsertConnectionFromOffer(offer, hostname ?? undefined, password);
     return { profile, serverId: offer.serverId, hostname };
