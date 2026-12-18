@@ -3721,6 +3721,9 @@ export class AgentManager {
         return result;
       }
       if (result.kind === "unchanged") {
+        if (agent.session.readProviderSubagentHistory) {
+          await this.settleHeldProviderSubagents(agentId, history.subagents);
+        }
         if (history.sessionMetrics !== undefined) {
           agent.sessionMetrics = history.sessionMetrics;
           this.emitState(agent);
@@ -3730,7 +3733,9 @@ export class AgentManager {
       if (result.kind === "unpublished") {
         this.logger.error({ err: result.error, agentId }, "Failed to publish provider history");
       }
-      await this.applyProviderSubagentHistory(agentId, history.subagents, { dispatch: true });
+      await this.applyProviderSubagentHistory(agentId, agent.session, history.subagents, {
+        dispatch: true,
+      });
       if (history.sessionMetrics !== undefined) {
         agent.sessionMetrics = history.sessionMetrics;
       }
@@ -7336,9 +7341,19 @@ export class AgentManager {
         },
   ): Promise<void> {
     if (timelineInit.kind === "imported" && timelineInit.subagents.length > 0) {
-      await this.applyProviderSubagentHistory(managed.id, timelineInit.subagents, {
+      await this.applyProviderSubagentHistory(managed.id, session, timelineInit.subagents, {
         dispatch: false,
       });
+    }
+    if (timelineInit.kind === "kept") {
+      try {
+        await this.settleKeptProviderSubagents(managed.id, session);
+      } catch (error) {
+        this.logger.warn(
+          { err: error, agentId: managed.id },
+          "Failed to settle stored provider subagents during resume",
+        );
+      }
     }
     if (session.initialTimeline?.length) {
       // Opening notices belong once on a newly created timeline; imported and kept histories
@@ -7506,14 +7521,47 @@ export class AgentManager {
     return history;
   }
 
+  private readonly publishHistoricalSubagent = (event: ProviderSubagentStoreEvent): void => {
+    this.dispatch({ type: "provider_subagent", event });
+  };
+
   private async applyProviderSubagentHistory(
     agentId: string,
+    session: AgentSession,
     events: readonly ProviderSubagentStreamEvent[],
     options: { dispatch: boolean },
   ): Promise<void> {
-    for (const update of await this.providerSubagents.applyHistory(agentId, events)) {
-      if (options.dispatch) this.dispatch({ type: "provider_subagent", event: update });
-    }
+    await this.providerSubagents.applyHistory(agentId, events, {
+      settleHeld: Boolean(session.readProviderSubagentHistory),
+      ownedLive: this.ownsLiveProviderSubagent(agentId),
+      publish: options.dispatch ? this.publishHistoricalSubagent : undefined,
+    });
+  }
+
+  /**
+   * Ends the children a stopped runtime left running, from the provider history a kept or
+   * unchanged timeline does not otherwise read. Settled children were not live-owned at their
+   * write, so they are dispatched without touching live ownership.
+   */
+  private async settleHeldProviderSubagents(
+    agentId: string,
+    events: readonly ProviderSubagentStreamEvent[],
+  ): Promise<void> {
+    await this.providerSubagents.settleHeld(agentId, events, {
+      ownedLive: this.ownsLiveProviderSubagent(agentId),
+      publish: this.publishHistoricalSubagent,
+    });
+  }
+
+  /** A kept timeline reads no provider history, so the session re-reads its children's only. */
+  private async settleKeptProviderSubagents(agentId: string, session: AgentSession): Promise<void> {
+    if (!session.readProviderSubagentHistory) return;
+    const ownedLive = this.ownsLiveProviderSubagent(agentId);
+    const stranded = (await this.providerSubagents.list(agentId)).some(
+      (child) => child.status === "running" && !ownedLive(child.id),
+    );
+    if (!stranded) return;
+    await this.settleHeldProviderSubagents(agentId, await session.readProviderSubagentHistory());
   }
 
   private buildManagedAgentForRegister(params: {
@@ -7833,12 +7881,24 @@ export class AgentManager {
     event: AgentStreamEvent,
   ): Promise<void> {
     if (event.type === "provider_subagent") {
-      const update = await this.providerSubagents.apply(agent.id, event.provider, event.event);
-      if (!update) return;
-      if (event.event.type === "upsert" && event.event.status === "running") {
-        this.markProviderSubagentRunning(agent.id, event.event.id);
-      }
-      this.publishProviderSubagent(update);
+      // Mark before the write is queued: a provider history settling the child in the meantime
+      // must see that the live runtime owns it. A report that records nothing marks nothing.
+      const subagentId = event.event.id;
+      const reportsRunning = event.event.type === "upsert" && event.event.status === "running";
+      const marks = reportsRunning && !this.ownsLiveProviderSubagent(agent.id)(subagentId);
+      if (marks) this.markProviderSubagentRunning(agent.id, subagentId);
+      let recorded = false;
+      const unmarkUnrecorded = () => {
+        if (marks && !recorded) this.unmarkProviderSubagentRunning(agent.id, subagentId);
+      };
+      await this.providerSubagents
+        .apply(agent.id, event.provider, event.event, {
+          publish: (stored) => {
+            recorded = true;
+            this.publishProviderSubagent(stored);
+          },
+        })
+        .finally(unmarkUnrecorded);
       return;
     }
     if (event.type === "usage_observed") {
@@ -8768,6 +8828,11 @@ export class AgentManager {
   private markProviderSubagentRunning(parentAgentId: string, subagentId: string): void {
     const running = this.runningProviderSubagents.get(parentAgentId) ?? new Set<string>();
     this.runningProviderSubagents.set(parentAgentId, running.add(subagentId));
+  }
+
+  private ownsLiveProviderSubagent(parentAgentId: string): (subagentId: string) => boolean {
+    return (subagentId) =>
+      this.runningProviderSubagents.get(parentAgentId)?.has(subagentId) === true;
   }
 
   private unmarkProviderSubagentRunning(parentAgentId: string, subagentId: string): void {
