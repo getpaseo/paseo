@@ -89,14 +89,15 @@ export class FileObserver {
     listener: (version: FileVersion) => void,
   ): Promise<{ initial: FileVersion; unsubscribe: () => void }> {
     const target = await resolveExplorerFilePath({ root: input.cwd, relativePath: input.path });
-    let initial: FileVersion | null = null;
+    let initial: FileVersion;
     let observed: ObservedFile;
 
     for (;;) {
       const current = this.observed.get(target);
       if (current) {
-        initial ??= await this.getFileVersion(input);
+        const snapshot = await this.getFileVersion(input);
         if (this.observed.get(target) === current) {
+          initial = snapshot;
           observed = current;
           break;
         }
@@ -125,17 +126,15 @@ export class FileObserver {
         observed: created,
         initialWatcher: created.watcher,
       });
-      initial ??= await this.getFileVersion(input);
+      const snapshot = await this.getFileVersion(input);
       await captureIdentity;
       if (this.observed.get(target) === created) {
+        initial = snapshot;
         observed = created;
         break;
       }
     }
 
-    if (initial === null) {
-      throw new Error("File version was not resolved");
-    }
     observed.listeners.set(listener, {
       cwd: initial.cwd,
       path: initial.path,
