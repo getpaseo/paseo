@@ -990,8 +990,21 @@ export class HostRuntimeController {
   }
 
   updateHost(host: HostProfile): Promise<void> {
+    return this.enqueueHostUpdate(host);
+  }
+
+  /**
+   * Marks the enrollment boundary for this host: invalidates any in-flight pre-enrollment
+   * probes or unestablished active client attempts, clears stale refusals, and runs a fresh
+   * probe cycle.
+   */
+  onEnrolled(host?: HostProfile): Promise<void> {
+    return this.enqueueHostUpdate(host ?? this.host, { enrolled: true });
+  }
+
+  private enqueueHostUpdate(host: HostProfile, options?: { enrolled?: boolean }): Promise<void> {
     const updateVersion = ++this.hostUpdateVersion;
-    const run = this.performUpdateHost(host, updateVersion).finally(() => {
+    const run = this.performUpdateHost(host, updateVersion, options).finally(() => {
       if (this.hostUpdateInFlight === run) {
         this.hostUpdateInFlight = null;
       }
@@ -1006,53 +1019,80 @@ export class HostRuntimeController {
     }
   }
 
-  private async performUpdateHost(host: HostProfile, updateVersion: number): Promise<void> {
-    const passwordChanged = this.host.password !== host.password;
-    const connectionsChanged = !equal(this.host.connections, host.connections);
-    const preferredChanged =
+  private shouldResetProbesForUpdate(
+    host: HostProfile,
+    enrolled: boolean,
+    passwordChanged: boolean,
+  ): boolean {
+    if (enrolled || passwordChanged) return true;
+    if (!equal(this.host.connections, host.connections)) return true;
+    return (
       this.host.preferredConnectionId !== host.preferredConnectionId &&
-      host.preferredConnectionId !== this.snapshot.activeConnectionId;
-    if (passwordChanged || connectionsChanged || preferredChanged) {
-      this.probeRequestVersion += 1;
-      this.probeCycleInFlight = null;
-      this.refusedConnectionIds.clear();
-      this.updateSnapshot({ helloRejection: null });
+      host.preferredConnectionId !== this.snapshot.activeConnectionId
+    );
+  }
+
+  private async reconcileActiveClientAfterHostUpdate(input: {
+    previousHost: HostProfile;
+    updateVersion: number;
+    enrolled: boolean;
+    passwordChanged: boolean;
+  }): Promise<void> {
+    const activeConnectionId = this.snapshot.activeConnectionId;
+    const previousActiveConnection = findConnectionById(input.previousHost, activeConnectionId);
+    const nextActiveConnection = findConnectionById(this.host, activeConnectionId);
+    const removedActiveConnection = Boolean(
+      activeConnectionId && previousActiveConnection && !nextActiveConnection,
+    );
+    const stalePreEnrollmentClient =
+      input.enrolled && this.activeClient !== null && this.snapshot.connectionStatus !== "online";
+    if (removedActiveConnection || stalePreEnrollmentClient) {
+      const switchVersion = ++this.switchRequestVersion;
+      await this.disposePreviousActiveClient();
+      if (!this.isCurrentHostUpdate(input.updateVersion)) return;
+      if (this.isCurrentSwitchRequest(switchVersion)) {
+        this.applyConnectionEvent({ type: "active_connection_removed" });
+        this.updateSnapshot({
+          ...toSnapshotConnectionPatch(this.connectionMachineState, this.connectionEpoch),
+          client: null,
+        });
+      }
+      return;
+    }
+    if (!activeConnectionId || !previousActiveConnection || !nextActiveConnection) return;
+    const needsNewClient =
+      connectionNeedsNewClient(previousActiveConnection, nextActiveConnection, this.activeClient) ||
+      input.passwordChanged;
+    if (!needsNewClient) return;
+    this.connectionLastProbedAt.delete(activeConnectionId);
+    await this.switchToConnection({
+      connectionId: activeConnectionId,
+      keepActiveUntilConnected:
+        input.passwordChanged && this.snapshot.connectionStatus === "online",
+    });
+  }
+
+  private async performUpdateHost(
+    host: HostProfile,
+    updateVersion: number,
+    options?: { enrolled?: boolean },
+  ): Promise<void> {
+    const enrolled = options?.enrolled ?? false;
+    const passwordChanged = this.host.password !== host.password;
+    if (this.shouldResetProbesForUpdate(host, enrolled, passwordChanged)) {
+      this.resetProbeState();
       this.resetSwitchCandidate();
       this.resetInactiveOnlineProbeBackoff();
-      this.connectionLastProbedAt.clear();
     }
-    const activeConnectionId = this.snapshot.activeConnectionId;
-    const previousActiveConnection = findConnectionById(this.host, activeConnectionId);
+    const previousHost = this.host;
     this.host = host;
     this.trackConnectionFirstSeen();
-    const nextActiveConnection = findConnectionById(this.host, activeConnectionId);
-    if (activeConnectionId && previousActiveConnection && !nextActiveConnection) {
-      this.switchRequestVersion += 1;
-      await this.disposePreviousActiveClient();
-      if (!this.isCurrentHostUpdate(updateVersion)) return;
-      this.applyConnectionEvent({ type: "active_connection_removed" });
-      this.updateSnapshot({
-        ...toSnapshotConnectionPatch(this.connectionMachineState, this.connectionEpoch),
-        client: null,
-      });
-    } else if (
-      activeConnectionId &&
-      previousActiveConnection &&
-      nextActiveConnection &&
-      (connectionNeedsNewClient(
-        previousActiveConnection,
-        nextActiveConnection,
-        this.activeClient,
-      ) ||
-        passwordChanged)
-    ) {
-      this.connectionLastProbedAt.delete(activeConnectionId);
-      await this.switchToConnection({
-        connectionId: activeConnectionId,
-        keepActiveUntilConnected: passwordChanged && this.snapshot.connectionStatus === "online",
-      });
-      if (!this.isCurrentHostUpdate(updateVersion)) return;
-    }
+    await this.reconcileActiveClientAfterHostUpdate({
+      previousHost,
+      updateVersion,
+      enrolled,
+      passwordChanged,
+    });
     if (!this.isCurrentHostUpdate(updateVersion)) return;
     await this.runProbeCycleNow();
   }
@@ -1178,23 +1218,17 @@ export class HostRuntimeController {
     this.setConnectionProbe(connectionId, { status: "available", latencyMs: rttMs });
   }
 
-  /**
-   * Probes the routes the daemon refused once more, as after a device is enrolled on them. Nothing
-   * is refused when the host update that came with the enrollment already reset and started a
-   * probe, so that fresh probe is kept.
-   */
-  async retryRefusedRoutes(): Promise<void> {
-    if (this.refusedConnectionIds.size === 0) return;
-    await this.runProbeCycleNow({ clearRefusals: true });
+  private resetProbeState(): void {
+    this.probeRequestVersion += 1;
+    this.probeCycleInFlight = null;
+    this.refusedConnectionIds.clear();
+    this.connectionLastProbedAt.clear();
+    this.updateSnapshot({ helloRejection: null });
   }
 
   async runProbeCycleNow(options?: { clearRefusals?: boolean }): Promise<void> {
     if (options?.clearRefusals) {
-      this.probeRequestVersion += 1;
-      this.refusedConnectionIds.clear();
-      this.connectionLastProbedAt.clear();
-      this.updateSnapshot({ helloRejection: null });
-      this.probeCycleInFlight = null;
+      this.resetProbeState();
     } else if (this.probeCycleInFlight) {
       return this.probeCycleInFlight;
     }
@@ -2607,6 +2641,7 @@ export class HostRuntimeStore {
       label: input.label ?? hostname ?? undefined,
       password: input.password,
       clearPassword: Boolean(input.invite && !input.password),
+      enrolled: Boolean(input.invite),
       connection: input.connection,
       existingClient: client,
     });
@@ -2721,7 +2756,7 @@ export class HostRuntimeStore {
     offer: ConnectionOffer,
     label?: string,
     password?: string,
-    options?: { clearPassword?: boolean },
+    options?: { clearPassword?: boolean; enrolled?: boolean },
   ): Promise<HostProfile> {
     const connection = relayConnectionFromOffer(offer);
     if (!connection.daemonPublicKeyB64) {
@@ -2731,6 +2766,7 @@ export class HostRuntimeStore {
       serverId: offer.serverId,
       label,
       clearPassword: options?.clearPassword,
+      enrolled: options?.enrolled,
       connection,
     });
     if (password) {
@@ -2785,11 +2821,8 @@ export class HostRuntimeStore {
     await client.close().catch(() => undefined);
     const profile = await this.upsertConnectionFromOffer(offer, hostname ?? undefined, password, {
       clearPassword: Boolean(offer.invite && !password),
+      enrolled: Boolean(offer.invite),
     });
-    if (offer.invite) {
-      // Pairing is done once the invitation is redeemed; the retry must not wait for every route.
-      void this.retryRefusedRoutes(offer.serverId);
-    }
     return { profile, serverId: offer.serverId, hostname };
   }
 
@@ -2978,6 +3011,7 @@ export class HostRuntimeStore {
     label?: string;
     password?: string;
     clearPassword?: boolean;
+    enrolled?: boolean;
     connection: HostConnection;
     preferConnection?: boolean;
     existingClient?: DaemonClient;
@@ -2997,6 +3031,7 @@ export class HostRuntimeStore {
       this.onHostTrustReset(input.serverId);
     }
     this.setHostsAndSync(next, {
+      ...(input.enrolled ? { enrolledServerIds: new Set([input.serverId]) } : {}),
       initialConnectionByServerId: input.existingClient
         ? new Map([
             [
@@ -3022,6 +3057,7 @@ export class HostRuntimeStore {
   private setHostsAndSync(
     hosts: HostProfile[],
     options?: {
+      enrolledServerIds?: ReadonlySet<string>;
       initialConnectionByServerId?: Map<
         string,
         { connectionId: string; existingClient: DaemonClient }
@@ -3067,6 +3103,7 @@ export class HostRuntimeStore {
   syncHosts(
     hosts: HostProfile[],
     options?: {
+      enrolledServerIds?: ReadonlySet<string>;
       initialConnectionByServerId?: Map<
         string,
         { connectionId: string; existingClient: DaemonClient }
@@ -3102,7 +3139,11 @@ export class HostRuntimeStore {
       const initialConnection = options?.initialConnectionByServerId?.get(host.serverId);
       const existing = this.controllers.get(host.serverId);
       if (existing) {
-        void existing.updateHost(host);
+        if (options?.enrolledServerIds?.has(host.serverId)) {
+          void existing.onEnrolled(host);
+        } else {
+          void existing.updateHost(host);
+        }
         if (initialConnection) {
           void existing.activateConnection(initialConnection).catch(() => {
             void initialConnection.existingClient.close().catch(() => undefined);
@@ -3504,10 +3545,6 @@ export class HostRuntimeStore {
     }
 
     this.ensureConnectedAll({ verify: true });
-  }
-
-  retryRefusedRoutes(serverId: string): Promise<void> {
-    return this.controllers.get(serverId)?.retryRefusedRoutes() ?? Promise.resolve();
   }
 
   runProbeCycleNow(serverId?: string, options?: { clearRefusals?: boolean }): Promise<void> {
