@@ -3792,7 +3792,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
           modelId: configuredModelId,
           selection: this.resolveModelSelection(configuredModelId),
         });
-        switchedModel = differentModel;
+        switchedModel = differentModel && this.currentModel === configuredModelId;
       } catch (error) {
         if (!this.isModelSelectionUnavailableError(error)) {
           throw error;
@@ -3857,7 +3857,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         return;
       }
 
-      if (!isACPInvalidParams(error) || (!this.initialHandle && !switchedModel)) {
+      if (!isACPInvalidParams(error)) {
         throw error;
       }
 
@@ -3866,7 +3866,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         category: "thought_level",
         value: requested,
       });
-      if (!switchedModel && (!option || findSelectConfigChoice({ option, value: requested }))) {
+      const staleSavedLevel =
+        this.initialHandle && option && !findSelectConfigChoice({ option, value: requested });
+      if (!switchedModel && !staleSavedLevel) {
         throw error;
       }
 
@@ -4137,6 +4139,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   private handleConfigOptionUpdate(update: ConfigOptionUpdate): AgentStreamEvent[] {
     const before = this.featureValues();
+    const previousModel =
+      deriveCurrentConfigValue(this.configOptions, "model") ?? this.currentModel;
     this.configOptions = this.transformConfigOptions(update.configOptions);
     const modeInfo = this.modesFromConfig();
     const nextMode = modeInfo.currentModeId;
@@ -4146,7 +4150,16 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.availableModes = modeInfo.modes;
     this.currentMode = nextMode ?? this.currentMode;
     this.currentModel = nextModel ?? this.currentModel;
-    this.thinkingOptionId = nextThinkingOptionId ?? this.thinkingOptionId;
+    const clearThinking =
+      nextModel !== null &&
+      nextModel !== previousModel &&
+      !this.thinkingOptionWriter &&
+      nextThinkingOptionId === null &&
+      this.thinkingOptionId !== null;
+    const reportThinking = nextThinkingOptionId !== null || clearThinking;
+    if (reportThinking) {
+      this.thinkingOptionId = nextThinkingOptionId;
+    }
     this.reportFeatureChanges(before);
 
     const events: AgentStreamEvent[] = [];
@@ -4165,7 +4178,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         runtimeInfo: this.runtimeInfo(),
       });
     }
-    if (nextThinkingOptionId !== null) {
+    if (reportThinking) {
       events.push({
         type: "thinking_option_changed",
         provider: this.provider,
@@ -4535,6 +4548,14 @@ function deriveCurrentConfigValue(
   category: string,
 ): string | null {
   const option = findSelectConfigOption({ configOptions, category });
+  if (category === "thought_level") {
+    const toggle = findSelectConfigOption({
+      configOptions,
+      category,
+      value: "false",
+    });
+    if (toggle?.currentValue === "false") return "false";
+  }
   return option?.currentValue ?? null;
 }
 

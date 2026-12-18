@@ -72,6 +72,22 @@ describe("CursorACPAgentClient model discovery", () => {
     protected override async closeProbe(): Promise<void> {}
   }
 
+  test("reports thinking off even when Cursor also reports an effort", async () => {
+    await withFakeACPAgent(async (command, cwd) => {
+      const client = new CursorACPAgentClient({
+        logger: createTestLogger(),
+        providerId: "cursor",
+        command: [...command, "dual-select", "off"],
+      });
+      const session = await client.createSession({ provider: "acp", cwd });
+      try {
+        expect((await session.getRuntimeInfo()).thinkingOptionId).toBe("false");
+      } finally {
+        await session.close();
+      }
+    });
+  });
+
   test("offers effort levels and routes both effort and saved toggle values to Cursor", async () => {
     await withFakeACPAgent(async (command, cwd) => {
       const client = new CursorACPAgentClient({
@@ -487,7 +503,7 @@ const readline = require("node:readline");
 const rl = readline.createInterface({ input: process.stdin });
 const dualSelect = process.argv[2] === "dual-select";
 const configOptions = [
-  { id: "thinking", name: "Thinking", category: "thought_level", type: "select", currentValue: "true",
+  { id: "thinking", name: "Thinking", category: "thought_level", type: "select", currentValue: process.argv[3] === "off" ? "false" : "true",
     options: [{value: "false", name: "Off"}, {value: "true", name: "On"}] },
   { id: "effort", name: "Effort", category: "thought_level", type: "select", currentValue: "low",
     options: [{value: "low", name: "Low"}, {value: "high", name: "High"}] },
