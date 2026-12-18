@@ -490,9 +490,16 @@ function mergeTimelineWindow(args: {
     epoch: payload.epoch,
     currentEndSeq: currentCursor.endSeq,
   });
+  // Reconciled rows already contain the page snapshot and skip hydration below.
+  const reconciledEnds = new Set(Array.from(projected.reconciledUnits, (unit) => unit.seqEnd));
   const retainedTail = projected.tail.filter((item) => {
     const cursor = item.timelineCursor;
-    return cursor?.epoch !== payload.epoch || cursor.seq < startSeq || cursor.seq > endSeq;
+    return (
+      cursor?.epoch !== payload.epoch ||
+      cursor.seq < startSeq ||
+      cursor.seq > endSeq ||
+      reconciledEnds.has(cursor.seq)
+    );
   });
   const retainedHead = projected.head;
   const reservedItemIds = new Set([...retainedTail, ...retainedHead].map((item) => item.id));
@@ -988,6 +995,8 @@ function reconcileOverlappingProjectedReasoning(params: {
   const target = first ?? params.head.findLast(legacy) ?? params.tail.findLast(legacy);
   if (!target || target.kind !== "thought")
     return { tail: params.tail, head: params.head, reconciled: false };
+  const latest = params.head.findLast(covered) ?? params.tail.findLast(covered);
+  const status = latest?.kind === "thought" ? latest.status : target.status;
   const replaceIn = (items: StreamItem[]) => {
     if (!items.some((item) => item === target || covered(item))) return items;
     return items.flatMap((item): StreamItem[] => {
@@ -998,7 +1007,7 @@ function reconcileOverlappingProjectedReasoning(params: {
           text: projectedText,
           timelineCursor: { epoch: params.epoch, seq: unit.seqEnd, anchorSeq: unit.seq },
           timestamp: unit.timestamp,
-          status: "loading",
+          status,
         },
       ];
     });

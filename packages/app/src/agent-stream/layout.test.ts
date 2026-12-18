@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import { prepareGroupedHistory } from "@/tool-calls/detail-level/grouping";
 import { stampCompletedTurnMetrics, stampTimelineTurnMetrics } from "@/timeline/turn-metrics";
 import { resolveAssistantTurnForkBoundary } from "./turn-boundary";
@@ -153,69 +153,77 @@ function findLayoutItem(layout: StreamLayout, id: string): StreamLayoutItem {
 }
 
 describe("layoutStream", () => {
-  it.each(["grouped", "ungrouped", "plugin"])(
-    "keeps timing, metrics and Fork above the next prompt for %s work",
-    (mode) => {
-      const metrics = [{ label: "Tokens", value: "42" }];
-      const last: StreamItem =
-        mode === "plugin"
-          ? {
-              kind: "plugin",
-              id: "card",
-              timestamp: timestamp(8),
-              pluginId: "test",
-              pluginItemId: "card",
-              itemKind: "status",
-              version: 1,
-              data: {},
-            }
-          : thought("after", 8);
-      const rows = [userMessage("one", 1), thought("before", 2), toolCall("read", 3), last];
-      for (const [index, item] of rows.entries()) {
-        if (item.kind !== "plugin") item.turnId = "first";
-        item.timelineCursor = { epoch: "e", seq: index + 1, anchorSeq: index + 1 };
-      }
-      const next = { ...userMessage("two", 9), turnId: "second" };
-      const stampedSeq = mode === "plugin" ? 3 : 4;
-      for (const work of [
-        stampCompletedTurnMetrics(rows, metrics, "first"),
-        stampTimelineTurnMetrics(rows, "e", [
-          { seqStart: stampedSeq, seqEnd: stampedSeq, turnMetrics: metrics },
-        ]),
-      ]) {
-        const tail =
-          mode === "grouped"
-            ? prepareGroupedHistory({ tail: work, buildGroup: (run) => run }).tail
-            : work;
-        const head = [next];
-        const timing = deriveStreamTurnTiming({
-          tail,
-          head,
-          isTurnActive: true,
-          activeTurnStartedAt: next.timestamp,
-        });
-        const layout = layoutStream({
-          strategy: strategyFor("web"),
-          history: tail,
-          liveHead: head,
-          isTurnActive: true,
-          timingByItemId: timing.byItemId,
-        });
-        const host = findLayoutItem(
-          layout,
-          mode === "grouped" ? "before" : last.id,
-        ).completedFooter;
-        expect(host).toMatchObject({ timing: { durationMs: 7000 }, turnMetrics: metrics });
-        if (!host) throw new Error("Missing footer");
-        expect(resolveAssistantTurnForkBoundary({ ...host, supportsTimelineCursor: true })).toEqual(
-          { boundaryCursor: { epoch: "e", seq: 4 } },
-        );
-        expect(
-          resolveAssistantTurnForkBoundary({ ...host, supportsTimelineCursor: false }),
-        ).toBeUndefined();
-      }
+  const fixtureMetrics = [{ label: "Tokens", value: "42" }];
+  const card: StreamItem = {
+    kind: "plugin",
+    id: "card",
+    timestamp: timestamp(8),
+    pluginId: "test",
+    pluginItemId: "card",
+    itemKind: "status",
+    version: 1,
+    data: {},
+  };
+  function turnRows(last: StreamItem): StreamItem[] {
+    const rows: StreamItem[] = [
+      { ...userMessage("one", 1), turnId: "first" },
+      { ...thought("before", 2), turnId: "first" },
+      { ...toolCall("read", 3), turnId: "first" },
+      last,
+    ];
+    for (const [i, item] of rows.entries())
+      item.timelineCursor = { epoch: "e", seq: i + 1, anchorSeq: i + 1 };
+    return rows;
+  }
+  const thoughts = turnRows({ ...thought("after", 8), turnId: "first" });
+  const plugins = turnRows(card);
+  function grouped(work: StreamItem[]) {
+    return prepareGroupedHistory({ tail: work, buildGroup: (run) => run }).tail;
+  }
+  function hydrated(rows: StreamItem[], seq: number) {
+    return stampTimelineTurnMetrics(rows, "e", [
+      { seqStart: seq, seqEnd: seq, turnMetrics: fixtureMetrics },
+    ]);
+  }
+  const liveThoughts = stampCompletedTurnMetrics(thoughts, fixtureMetrics, "first");
+  const hydratedThoughts = hydrated(thoughts, 4);
+  it.each([
+    { name: "live grouped", tail: grouped(liveThoughts), hostId: "before" },
+    { name: "hydrated grouped", tail: grouped(hydratedThoughts), hostId: "before" },
+    { name: "live ungrouped", tail: liveThoughts, hostId: "after" },
+    { name: "hydrated ungrouped", tail: hydratedThoughts, hostId: "after" },
+    {
+      name: "live plugin",
+      tail: stampCompletedTurnMetrics(plugins, fixtureMetrics, "first"),
+      hostId: "card",
     },
-  );
+    { name: "hydrated plugin", tail: hydrated(plugins, 3), hostId: "card" },
+  ])("keeps timing, metrics and Fork above the next prompt for $name work", ({ tail, hostId }) => {
+    const next = { ...userMessage("two", 9), turnId: "second" };
+    const head = [next];
+    const timing = deriveStreamTurnTiming({
+      tail,
+      head,
+      isTurnActive: true,
+      activeTurnStartedAt: next.timestamp,
+    });
+    const layout = layoutStream({
+      strategy: strategyFor("web"),
+      history: tail,
+      liveHead: head,
+      isTurnActive: true,
+      timingByItemId: timing.byItemId,
+    });
+    const host = findLayoutItem(layout, hostId).completedFooter;
+    expect(host).toMatchObject({ timing: { durationMs: 7000 }, turnMetrics: fixtureMetrics });
+    assert.isNotNull(host);
+    expect(resolveAssistantTurnForkBoundary({ ...host, supportsTimelineCursor: true })).toEqual({
+      boundaryCursor: { epoch: "e", seq: 4 },
+    });
+    expect(
+      resolveAssistantTurnForkBoundary({ ...host, supportsTimelineCursor: false }),
+    ).toBeUndefined();
+  });
 
   it("keeps the reply as the bottom source when the final thought is in the live head", () => {
     const layout = layoutFor({

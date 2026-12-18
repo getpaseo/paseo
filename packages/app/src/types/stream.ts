@@ -1232,6 +1232,18 @@ function appendAssistantMessage(
   return [...state, item];
 }
 
+function continuesThoughtChunk(
+  last: StreamItem | undefined,
+  turnId: string | undefined,
+  cursor: TimelinePosition | undefined,
+): last is ThoughtItem {
+  if (last?.kind !== "thought" || last.turnId !== turnId) return false;
+  const previous = last.timelineCursor;
+  if (!previous || !cursor) return true;
+  // An invisible event (such as an empty todo) still splits daemon reasoning rows.
+  return previous.epoch === cursor.epoch && previous.seq + 1 === cursor.anchorSeq;
+}
+
 function appendThought(
   state: StreamItem[],
   text: string,
@@ -1240,20 +1252,8 @@ function appendThought(
   turnId?: string,
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
-  if (!chunk) {
-    return state;
-  }
-
   const last = state[state.length - 1];
-  // An invisible event (such as an empty todo) still splits daemon reasoning rows.
-  if (
-    last?.kind === "thought" &&
-    last.turnId === turnId &&
-    (!last.timelineCursor ||
-      !timelineCursor ||
-      (last.timelineCursor.epoch === timelineCursor.epoch &&
-        last.timelineCursor.seq + 1 === timelineCursor.anchorSeq))
-  ) {
+  if (continuesThoughtChunk(last, turnId, timelineCursor)) {
     const updated: ThoughtItem = {
       ...last,
       ...advanceTimelinePosition(last.timelineCursor, timelineCursor),

@@ -2099,7 +2099,21 @@ describe("processTimelineResponse", () => {
     ]);
   });
 
-  it("reconciles one projected thought above an unacknowledged prompt", () => {
+  it("keeps live reasoning contiguous across a carriage return chunk", () => {
+    const live = processAgentStreamEvents({
+      events: ["Think", "\r", "\nmore"].map((chunk, i) =>
+        makeStreamReducerEvent(makeTimelineEvent(chunk, "reasoning"), i + 1),
+      ),
+      currentTail: [],
+      currentHead: [],
+      currentCursor: undefined,
+    });
+    expect([...live.tail, ...live.head]).toMatchObject([
+      { kind: "thought", text: "Think\nmore", timelineCursor: { anchorSeq: 1, seq: 3 } },
+    ]);
+  });
+
+  function splitPendingThought() {
     const first = processAgentStreamEvents({
       events: [makeStreamReducerEvent(makeTimelineEvent("Think", "reasoning"), 1)],
       currentTail: [],
@@ -2110,30 +2124,84 @@ describe("processTimelineResponse", () => {
       ...first,
       message: makeSubmittedUserMessage("next", "pending"),
     });
-    const live = processAgentStreamEvents({
+    return processAgentStreamEvents({
       events: [makeStreamReducerEvent(makeTimelineEvent("ing", "reasoning"), 2)],
       currentTail: pending.tail,
       currentHead: pending.head,
       currentCursor: first.cursor ?? undefined,
     });
-    const result = processTimelineResponse({
-      ...baseTimelineInput,
+  }
+
+  it.each([
+    { direction: "after", mergeWindow: false, start: 3 },
+    { direction: "before", mergeWindow: true, start: 1 },
+  ] as const)(
+    "reconciles a thought above an unacknowledged prompt ($direction)",
+    ({ direction, mergeWindow, start }) => {
+      const live = splitPendingThought();
+      const result = processTimelineResponse({
+        ...baseTimelineInput,
+        currentTail: live.tail,
+        currentHead: live.head,
+        currentCursor: live.cursor ?? undefined,
+        sendingClientMessageIds: ["pending"],
+        payload: {
+          ...baseTimelineInput.payload,
+          epoch: "epoch-1",
+          direction,
+          mergeWindow,
+          startCursor: { seq: start },
+          endCursor: { seq: 3 },
+          entries: [makeTimelineEntry(1, "Thinking.", "reasoning", 3)],
+        },
+      });
+      expect([...result.tail, ...result.head]).toMatchObject([
+        { kind: "thought", text: "Thinking.", timelineCursor: { anchorSeq: 1, seq: 3 } },
+        { kind: "user_message", text: "next" },
+      ]);
+    },
+  );
+
+  it("keeps completed reasoning ready when the final chunk arrives in catch-up", () => {
+    const live = splitPendingThought();
+    const completed = processAgentStreamEvents({
+      events: [
+        {
+          event: { type: "turn_completed", provider: "claude" },
+          seq: undefined,
+          epoch: undefined,
+          timestamp: new Date(1004),
+        },
+      ],
       currentTail: live.tail,
       currentHead: live.head,
       currentCursor: live.cursor ?? undefined,
+    });
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: completed.tail,
+      currentHead: completed.head,
+      currentCursor: completed.cursor ?? undefined,
       sendingClientMessageIds: ["pending"],
       payload: {
         ...baseTimelineInput.payload,
         epoch: "epoch-1",
         startCursor: { seq: 3 },
         endCursor: { seq: 3 },
-        entries: [makeTimelineEntry(1, "Thinking.", "reasoning", 3)],
+        entries: [
+          {
+            ...makeTimelineEntry(1, "Thinking.", "reasoning", 3),
+            turnMetrics: [{ label: "Steps", value: "1" }],
+          },
+        ],
       },
     });
-    expect([...result.tail, ...result.head]).toMatchObject([
-      { kind: "thought", text: "Thinking.", timelineCursor: { anchorSeq: 1, seq: 3 } },
-      { kind: "user_message", text: "next" },
-    ]);
+    expect(result.tail[0]).toMatchObject({
+      kind: "thought",
+      text: "Thinking.",
+      status: "ready",
+      timelineCursor: { seq: 3 },
+    });
   });
 
   it("preserves earlier reasoning across an invisible todo during catch-up", () => {
