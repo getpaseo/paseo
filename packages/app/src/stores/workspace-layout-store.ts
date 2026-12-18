@@ -1996,6 +1996,7 @@ export function createWorkspaceLayoutStore(
                 explorerSidebarPaneId,
               },
               snapshot,
+              normalizedWorkspaceKey,
             );
             const nextLayout = keepWorkspaceFocusOutOfExplorerSidebar(
               nextState.layout,
