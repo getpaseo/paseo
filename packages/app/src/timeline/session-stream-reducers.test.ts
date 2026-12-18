@@ -849,67 +849,77 @@ describe("processTimelineResponse", () => {
     ]);
   });
 
-  it("keeps one completed compaction when bootstrap contains its loading state", () => {
-    const liveCompaction = hydrateStreamState(
-      [
-        {
-          event: {
-            type: "timeline",
-            provider: "codex",
-            item: { type: "compaction", status: "completed", trigger: "auto", preTokens: 1200 },
-          } as AgentStreamEventPayload,
-          timestamp: new Date(2000),
-          timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
-        },
-      ],
-      { source: "canonical" },
-    );
-
-    const result = processTimelineResponse({
-      ...baseTimelineInput,
-      currentHead: liveCompaction,
-      isInitializing: true,
-      hasActiveInitDeferred: true,
-      payload: {
-        ...baseTimelineInput.payload,
-        direction: "tail",
-        reset: false,
-        epoch: "epoch-1",
-        startCursor: { seq: 1 },
-        endCursor: { seq: 1 },
-        entries: [
-          {
-            seqStart: 1,
-            seqEnd: 1,
-            provider: "codex",
-            item: { type: "compaction", status: "loading", trigger: "auto" },
-            timestamp: new Date(1000).toISOString(),
-          },
-        ],
-      },
-    });
-
-    expect([...result.tail, ...result.head].filter((item) => item.kind === "compaction")).toEqual([
-      expect.objectContaining({
-        timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 1 },
-        status: "completed",
-        trigger: "auto",
-        preTokens: 1200,
-      }),
-    ]);
+  const compactionEntry = (
+    seq: number,
+    status: "loading" | "completed",
+  ): TimelineResponseEntry => ({
+    seqStart: seq,
+    seqEnd: seq,
+    provider: "codex",
+    item: { type: "compaction", status, trigger: "auto" },
+    timestamp: new Date(1000 + seq).toISOString(),
   });
 
+  it.each([
+    { starts: [1], expectedAnchor: 1 },
+    { starts: [1, 2], expectedAnchor: 2 },
+  ])(
+    "merges a retained compaction into anchor $expectedAnchor for starts $starts",
+    ({ starts, expectedAnchor }) => {
+      const minSeq = Math.min(...starts);
+      const maxSeq = Math.max(...starts);
+      const nextSeq = maxSeq + 1;
+      const liveCompaction = hydrateStreamState(
+        [
+          {
+            event: {
+              type: "timeline",
+              provider: "codex",
+              item: { type: "compaction", status: "completed", trigger: "auto", preTokens: 1200 },
+            } as AgentStreamEventPayload,
+            timestamp: new Date(1000 + nextSeq),
+            timelineCursor: { epoch: "epoch-1", seq: nextSeq, anchorSeq: nextSeq },
+          },
+        ],
+        { source: "canonical" },
+      );
+      const result = processTimelineResponse({
+        ...baseTimelineInput,
+        currentHead: liveCompaction,
+        isInitializing: true,
+        hasActiveInitDeferred: true,
+        payload: {
+          ...baseTimelineInput.payload,
+          direction: "tail",
+          reset: false,
+          epoch: "epoch-1",
+          window: { minSeq, maxSeq, nextSeq },
+          startCursor: { seq: minSeq },
+          endCursor: { seq: maxSeq },
+          entries: starts.map((seq) => compactionEntry(seq, "loading")),
+        },
+      });
+
+      expect([...result.tail, ...result.head].filter((item) => item.kind === "compaction")).toEqual(
+        [
+          ...starts.slice(0, -1).map((seq) =>
+            expect.objectContaining({
+              status: "loading",
+              timelineCursor: { epoch: "epoch-1", seq, anchorSeq: seq },
+            }),
+          ),
+          expect.objectContaining({
+            timelineCursor: { epoch: "epoch-1", seq: nextSeq, anchorSeq: expectedAnchor },
+            status: "completed",
+            trigger: "auto",
+            preTokens: 1200,
+          }),
+        ],
+      );
+    },
+  );
+
   it("closes the newest loading compaction when older attempts were left open", () => {
-    const compactionEntry = (
-      seq: number,
-      status: "loading" | "completed",
-    ): TimelineResponseEntry => ({
-      seqStart: seq,
-      seqEnd: seq,
-      provider: "codex",
-      item: { type: "compaction", status, trigger: "auto" },
-      timestamp: new Date(1000 + seq).toISOString(),
-    });
     const result = processTimelineResponse({
       ...baseTimelineInput,
       isInitializing: true,
@@ -951,69 +961,6 @@ describe("processTimelineResponse", () => {
       { status: "loading", cursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 } },
       { status: "loading", cursor: { epoch: "epoch-1", seq: 3, anchorSeq: 3 } },
       { status: "completed", cursor: { epoch: "epoch-1", seq: 11, anchorSeq: 5 } },
-    ]);
-  });
-
-  it("merges a retained compaction completion into the newest loading state", () => {
-    const liveCompaction = hydrateStreamState(
-      [
-        {
-          event: {
-            type: "timeline",
-            provider: "codex",
-            item: { type: "compaction", status: "completed", trigger: "auto", preTokens: 1200 },
-          } as AgentStreamEventPayload,
-          timestamp: new Date(3000),
-          timelineCursor: { epoch: "epoch-1", seq: 3, anchorSeq: 3 },
-        },
-      ],
-      { source: "canonical" },
-    );
-    const loadingEntry = (seq: number): TimelineResponseEntry => ({
-      seqStart: seq,
-      seqEnd: seq,
-      provider: "codex",
-      item: { type: "compaction", status: "loading", trigger: "auto" },
-      timestamp: new Date(1000 + seq).toISOString(),
-    });
-    const result = processTimelineResponse({
-      ...baseTimelineInput,
-      currentHead: liveCompaction,
-      isInitializing: true,
-      hasActiveInitDeferred: true,
-      payload: {
-        ...baseTimelineInput.payload,
-        direction: "tail",
-        reset: false,
-        epoch: "epoch-1",
-        window: { minSeq: 1, maxSeq: 2, nextSeq: 3 },
-        startCursor: { seq: 1 },
-        endCursor: { seq: 2 },
-        entries: [loadingEntry(1), loadingEntry(2)],
-      },
-    });
-
-    expect(
-      [...result.tail, ...result.head]
-        .filter(
-          (item): item is Extract<StreamItem, { kind: "compaction" }> => item.kind === "compaction",
-        )
-        .map((item) => ({
-          status: item.status,
-          cursor: item.timelineCursor,
-          preTokens: item.preTokens,
-        })),
-    ).toEqual([
-      {
-        status: "loading",
-        cursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
-        preTokens: undefined,
-      },
-      {
-        status: "completed",
-        cursor: { epoch: "epoch-1", seq: 3, anchorSeq: 2 },
-        preTokens: 1200,
-      },
     ]);
   });
 
