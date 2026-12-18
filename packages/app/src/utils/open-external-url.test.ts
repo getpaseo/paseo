@@ -2,6 +2,8 @@ import type { PaseoInternalLinkTarget } from "@getpaseo/protocol/internal-link";
 import { describe, expect, it, vi } from "vitest";
 import { createLinkOpener, openExternalUrl } from "./open-external-url";
 
+const workspaceLink = "paseo://h/srv_1/open-workspace?path=%2Frepo";
+
 describe("unified link opening", () => {
   it.each([
     "javascript:alert(1)",
@@ -37,12 +39,14 @@ describe("unified link opening", () => {
     await open("https://paseo.sh/docs");
     await open("vscode://vscode-remote/ssh-remote+box/repo");
     await open("paseo://h/srv-1/agent/agent-2");
+    await open(workspaceLink);
     await open("paseo://pair#offer=secret");
     await open("javascript:alert(1)");
 
     expect(desktopOpened).toEqual([
       "https://paseo.sh/docs",
       "vscode://vscode-remote/ssh-remote+box/repo",
+      workspaceLink,
     ]);
     expect(internalOpened).toEqual([{ kind: "agent", serverId: "srv-1", agentId: "agent-2" }]);
     expect(browserOpened).toEqual([]);
@@ -64,6 +68,7 @@ describe("unified link opening", () => {
     await open("https://paseo.sh/docs");
     await open("vscode://file/tmp/a.ts");
     await open("paseo://settings/general");
+    await open(workspaceLink);
     await open("paseo://app/chat");
     await open("ms-msdt:/id");
 
@@ -93,6 +98,7 @@ describe("unified link opening", () => {
 
     await open("https://paseo.sh/docs");
     await open("paseo://h/srv-1/workspace/ws-1");
+    await open(workspaceLink);
     await open("paseo://pair#offer=secret");
     await open("intent://scan");
     await open("mailto:person@example.com");

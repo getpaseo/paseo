@@ -489,3 +489,15 @@ describe("web Markdown strikethrough", () => {
     expect(container.querySelector("code")?.textContent).toBe("~foo~");
   });
 });
+
+it("preserves a workspace link's URI in the desktop Markdown renderer", () => {
+  const originalHost = window.paseoDesktop;
+  window.paseoDesktop = {};
+  try {
+    const url = "paseo://h/srv_1/open-workspace?path=%2Frepo";
+    const anchor = renderAnchor({ url, sourceType: "markdown" });
+    expect(anchor.getAttribute("href")).toBe(url);
+  } finally {
+    window.paseoDesktop = originalHost;
+  }
+});
