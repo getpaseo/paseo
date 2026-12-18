@@ -1947,6 +1947,8 @@ export const PluginSourceInstallRequestSchema = z.object({
   ref: z.string().min(1).optional(),
   // COMPAT(plugin-source-path): accepted for v0.7 clients; remove after 2027-09-01.
   pluginPath: z.string().min(1).optional(),
+  // COMPAT(pluginSourcePinning): added in v0.21.1-fork15, older daemons omit this field; remove compat note after 2027-06-18.
+  pinned: z.boolean().optional(),
 });
 
 export const PluginSourceIdentitySchema = z.discriminatedUnion("kind", [
@@ -1956,12 +1958,16 @@ export const PluginSourceIdentitySchema = z.discriminatedUnion("kind", [
     remote: z.string(),
     pluginPath: z.string(),
     registry: PluginRegistryIdentitySchema.optional(),
+    // COMPAT(pluginSourcePinning): added in v0.21.1-fork15, older daemons omit this field; remove compat note after 2027-06-18.
+    pinned: z.boolean().optional(),
   }),
   z.object({
     kind: z.literal("npm"),
     packageName: z.string(),
     pluginPath: z.string(),
     registry: PluginRegistryIdentitySchema.optional(),
+    // COMPAT(pluginSourcePinning): added in v0.21.1-fork15, older daemons omit this field; remove compat note after 2027-06-18.
+    pinned: z.boolean().optional(),
   }),
 ]);
 export const PluginInstallationSchema = z.object({
@@ -4658,6 +4664,8 @@ export const ServerInfoStatusPayloadSchema = z
         pluginSourceInstallation: z.boolean().optional(),
         // COMPAT(pluginSourceUpdates): added in v0.8.0; remove gate after 2027-03-16 once daemon floor supports reviewed updates.
         pluginSourceUpdates: z.boolean().optional(),
+        // COMPAT(pluginSourcePinning): added in v0.21.1-fork15; remove gate after 2027-06-18.
+        pluginSourcePinning: z.boolean().optional(),
         // COMPAT(pluginRegistry): added in v0.16.0, remove gate after 2027-05-15.
         pluginRegistry: z.boolean().optional(),
         // COMPAT(pluginRegistryScorecards): added in v0.18.2, remove gate after 2027-06-01.

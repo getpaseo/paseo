@@ -645,6 +645,7 @@ export interface SessionOptions {
       source: string;
       id?: string;
       ref?: string;
+      pinned?: boolean;
     }): Promise<import("@getpaseo/protocol/messages").PluginListItem>;
     statusSources(
       pluginId?: string,
@@ -3395,6 +3396,7 @@ export class Session {
           source: formatPluginSourceReference(msg.source, msg.pluginPath),
           ...(msg.id ? { id: msg.id } : {}),
           ...(msg.ref ? { ref: msg.ref } : {}),
+          ...(msg.pinned ? { pinned: true } : {}),
         })
         .then((plugin) => {
           this.emit({

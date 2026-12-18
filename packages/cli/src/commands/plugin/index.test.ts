@@ -68,6 +68,7 @@ const features: {
   pluginGitManagement?: boolean;
   pluginSourceInstallation?: boolean;
   pluginSourceUpdates?: boolean;
+  pluginSourcePinning?: boolean;
 } = {};
 
 vi.mock("../../utils/client.js", () => ({
@@ -101,6 +102,7 @@ describe("plugin management commands", () => {
     features.pluginGitManagement = false;
     features.pluginSourceInstallation = false;
     features.pluginSourceUpdates = false;
+    features.pluginSourcePinning = false;
     vi.clearAllMocks();
   });
 
@@ -279,6 +281,73 @@ describe("plugin management commands", () => {
       source: "git:owner/monorepo:plugins/review",
     });
     stderr.mockRestore();
+  });
+
+  it("forwards --pin when pluginSourcePinning is supported and rejects when unsupported", async () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    features.pluginSourceInstallation = false;
+    features.pluginSourcePinning = true;
+    await expect(
+      runPluginInstallCommand(
+        "git:https://github.com/frdminc/better-paseo.git",
+        { daemonTarget, pin: true },
+        {} as never,
+      ),
+    ).rejects.toMatchObject({
+      code: "DAEMON_UPDATE_REQUIRED",
+      message: "Update the host to install plugin sources.",
+    });
+    expect(installPluginSource).not.toHaveBeenCalled();
+
+    features.pluginSourceInstallation = true;
+    features.pluginSourcePinning = false;
+    await expect(
+      runPluginInstallCommand(
+        "git:https://github.com/frdminc/better-paseo.git",
+        { daemonTarget, pin: true },
+        {} as never,
+      ),
+    ).rejects.toMatchObject({
+      code: "DAEMON_UPDATE_REQUIRED",
+      message: "Update the host to pin plugin sources.",
+    });
+    expect(installPluginSource).not.toHaveBeenCalled();
+
+    features.pluginSourcePinning = true;
+    const command = createPluginCommand();
+    await command.parseAsync(
+      ["install", "git:https://github.com/frdminc/better-paseo.git", "--ref", "main", "--pin"],
+      { from: "user" },
+    );
+    expect(installPluginSource).toHaveBeenCalledWith({
+      source: "git:https://github.com/frdminc/better-paseo.git",
+      ref: "main",
+      pinned: true,
+    });
+    stderr.mockRestore();
+  });
+
+  it("formats pinned plugins distinctly in update preview output", async () => {
+    const { formatUpdatePreview } = await import("./update.js");
+    expect(
+      formatUpdatePreview([
+        {
+          id: "better-paseo",
+          outcome: "current",
+          current: {
+            identity: {
+              kind: "git",
+              remote: "https://github.com/frdminc/better-paseo.git",
+              pluginPath: ".",
+              pinned: true,
+            },
+            currentRevision: "727981a3",
+          },
+          links: [],
+        },
+      ]),
+    ).toContain("better-paseo: pinned (727981a3); pass --ref or --version to update");
   });
 
   it("keeps an absolute monorepo path as one plugin source reference", async () => {

@@ -25,6 +25,7 @@ import {
   withPluginManagementClient,
   withPluginRequiredClient,
   withPluginSourceClient,
+  withPluginSourcePinClient,
 } from "./shared.js";
 
 interface PluginOptions extends CommandOptions {
@@ -32,6 +33,7 @@ interface PluginOptions extends CommandOptions {
   id?: string;
   ref?: string;
   path?: string;
+  pin?: boolean;
   all?: boolean;
   version?: string;
   check?: boolean;
@@ -170,11 +172,13 @@ export async function runPluginInstallCommand(
     resolvedSource = formatPluginSourceReference(absoluteDirectory, reference.pluginPath);
   }
   const sourceReference = formatPluginSourceReference(resolvedSource, options.path);
-  const data = await withPluginSourceClient(options.daemonTarget, (client) =>
+  const runWithClient = options.pin ? withPluginSourcePinClient : withPluginSourceClient;
+  const data = await runWithClient(options.daemonTarget, (client) =>
     client.installPluginSource({
       source: sourceReference,
       ...(options.id ? { id: options.id } : {}),
       ...(options.ref ? { ref: options.ref } : {}),
+      ...(options.pin ? { pinned: true } : {}),
     }),
   );
   return { type: "single", data, schema: pluginSchema };
@@ -332,7 +336,11 @@ export function createPluginCommand(): Command {
       )
       .option("--id <id>", "Runtime plugin ID (defaults to paseo-plugin.json id)")
       .option("--ref <ref>", "Git branch, tag, or commit")
-      .option("--path <path>", "Legacy form of the :plugin/path source suffix"),
+      .option("--path <path>", "Legacy form of the :plugin/path source suffix")
+      .option(
+        "--pin",
+        "Pin the installed Git or npm source so routine updates do not overwrite it",
+      ),
   ).action(withOutput(runPluginInstallCommand));
   addJsonAndDaemonHostOptions(
     plugin

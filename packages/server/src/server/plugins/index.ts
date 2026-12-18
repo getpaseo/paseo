@@ -509,6 +509,7 @@ export class PluginService {
     source: string;
     id?: string;
     ref?: string;
+    pinned?: boolean;
   }): Promise<PluginListItem> {
     if (input.id) this.assertPluginIdNotReserved(input.id);
     const reference = parsePluginSourceReference(input.source);
@@ -517,6 +518,7 @@ export class PluginService {
       const info = await stat(directory).catch(() => null);
       if (!info?.isDirectory()) throw new Error(`Plugin directory does not exist: ${directory}`);
       if (input.ref) throw new Error("Plugin --ref is only valid for Git sources");
+      if (input.pinned) throw new Error("Directory plugins are already local and do not use --pin");
       const pluginDirectory = resolveLocalPluginPath(directory, reference.pluginPath);
       return this.installDirectory({ path: pluginDirectory, id: input.id });
     }

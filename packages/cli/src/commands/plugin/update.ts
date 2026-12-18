@@ -84,7 +84,12 @@ export function formatUpdatePreview(items: PluginUpdatePreview[]): string {
           text = `${current} → ${target}`;
           break;
         case "current":
-          text = `up to date (${current})`;
+          text =
+            item.current?.identity.kind !== "directory" &&
+            item.current?.identity.pinned &&
+            !item.target
+              ? `pinned (${current}); pass --ref or --version to update`
+              : `up to date (${current})`;
           break;
         case "installed-newer":
           text = `installed ${current} is newer than latest ${target}; keeping installed version`;

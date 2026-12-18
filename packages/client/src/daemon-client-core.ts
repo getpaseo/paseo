@@ -7719,11 +7719,16 @@ export class DaemonClientCore {
     source: string;
     id?: string;
     ref?: string;
+    pinned?: boolean;
   }): Promise<PluginListItem> {
     const requestId = this.createRequestId();
     // COMPAT(pluginSourceInstallation): added in v0.8.0; remove after 2027-03-16 once daemon floor supports source identifiers.
     if (this.getLastServerInfoMessage()?.features?.pluginSourceInstallation !== true) {
       throw new Error("Update the host to install plugin sources.");
+    }
+    // COMPAT(pluginSourcePinning): added in v0.21.1-fork15; remove gate after 2027-06-18.
+    if (input.pinned && this.getLastServerInfoMessage()?.features?.pluginSourcePinning !== true) {
+      throw new Error("Update the host to pin plugin sources.");
     }
     const payload = await this.sendCorrelatedSessionRequest({
       requestId,
@@ -7733,6 +7738,7 @@ export class DaemonClientCore {
         source: input.source,
         ...(input.id ? { id: input.id } : {}),
         ...(input.ref ? { ref: input.ref } : {}),
+        ...(input.pinned ? { pinned: true } : {}),
       },
       responseType: "plugin.source.install.response",
       timeout: 5 * 60 * 1000,

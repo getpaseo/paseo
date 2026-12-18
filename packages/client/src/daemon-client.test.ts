@@ -4688,6 +4688,75 @@ test("sends plugin source identifiers unchanged for daemon-host resolution", asy
   await expect(installPromise).resolves.toMatchObject({ id: "review", status: "running" });
 });
 
+test("installPluginSource gates pinned installs on pluginSourcePinning", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_plugin_pin",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { pluginSourceInstallation: true } });
+  await connectPromise;
+
+  await expect(
+    client.installPluginSource({
+      source: "git:https://github.com/frdminc/better-paseo.git",
+      pinned: true,
+    }),
+  ).rejects.toThrow("Update the host to pin plugin sources.");
+
+  const mockPinned = createMockTransport();
+  const clientPinned = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_plugin_pin_supported",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mockPinned.transport,
+  });
+  clients.push(clientPinned);
+
+  const connectPinned = clientPinned.connect();
+  mockPinned.triggerOpen({
+    features: { pluginSourceInstallation: true, pluginSourcePinning: true },
+  });
+  await connectPinned;
+
+  const installPromise = clientPinned.installPluginSource({
+    source: "git:https://github.com/frdminc/better-paseo.git",
+    ref: "main",
+    pinned: true,
+  });
+  const request = parseSentFrame(mockPinned.sent.at(-1));
+  expect(request).toEqual({
+    type: "plugin.source.install.request",
+    requestId: expect.any(String),
+    source: "git:https://github.com/frdminc/better-paseo.git",
+    ref: "main",
+    pinned: true,
+  });
+  mockPinned.triggerMessage(
+    wrapSessionMessage({
+      type: "plugin.source.install.response",
+      payload: {
+        requestId: request.requestId,
+        plugin: {
+          id: "better-paseo",
+          path: "/plugins/better-paseo",
+          enabled: true,
+          status: "running",
+        },
+      },
+    }),
+  );
+
+  await expect(installPromise).resolves.toMatchObject({ id: "better-paseo", status: "running" });
+});
+
 test("a connection loss rejects an in-flight file context action", async () => {
   const mock = createMockTransport();
   const client = new DaemonClient({

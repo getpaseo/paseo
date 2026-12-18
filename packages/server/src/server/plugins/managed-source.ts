@@ -43,6 +43,7 @@ const ManagedPluginRecordSchema = z.union([
     kind: z.literal("git").default("git"),
     remote: z.string().min(1),
     registry: PluginRegistryIdentitySchema.optional(),
+    pinned: z.boolean().optional(),
     // Named ref the install tracks for updates; absent when it tracks the remote default branch.
     ref: z
       .string()
@@ -50,7 +51,11 @@ const ManagedPluginRecordSchema = z.union([
       .refine((value) => !value.startsWith("-"), "Plugin Git ref cannot start with '-'")
       .optional(),
   }),
-  z.object({ kind: z.literal("npm"), registry: PluginRegistryIdentitySchema.optional() }),
+  z.object({
+    kind: z.literal("npm"),
+    registry: PluginRegistryIdentitySchema.optional(),
+    pinned: z.boolean().optional(),
+  }),
 ]);
 export type ManagedPluginRecord = z.infer<typeof ManagedPluginRecordSchema>;
 export interface ManagedPluginCandidate {
@@ -65,6 +70,7 @@ interface InstallInput {
   source: string;
   ref?: string;
   pluginPath?: string;
+  pinned?: boolean;
 }
 interface OwnedLocation {
   versionRoot: string;
@@ -116,6 +122,7 @@ export class ManagedPluginSources {
         identity: {
           kind: "git",
           ...(record.registry ? { registry: record.registry } : {}),
+          ...(record.pinned ? { pinned: true } : {}),
           remote: redactRemoteCredentials(record.remote),
           pluginPath: parts.slice(2).join("/") || ".",
         },
@@ -132,6 +139,7 @@ export class ManagedPluginSources {
       identity: {
         kind: "npm",
         ...(record.registry ? { registry: record.registry } : {}),
+        ...(record.pinned ? { pinned: true } : {}),
         packageName,
         pluginPath: parts.slice(2 + packageParts).join("/") || ".",
       },
@@ -166,6 +174,10 @@ export class ManagedPluginSources {
   ): Promise<ManagedPluginCandidate> {
     const registry = parsePluginRegistryReference(input.source, this.registryOptions.defaultUrl);
     if (registry) {
+      if (input.pinned)
+        throw new Error(
+          "Cannot pin a registry plugin; install from an explicit Git or npm source with --pin",
+        );
       if (input.ref)
         throw new Error(
           "Registry installs pin the reviewed revision. Drop --ref, or install from an explicit github:owner/repository source to choose a revision.",
@@ -192,7 +204,7 @@ export class ManagedPluginSources {
           target?.kind === "npm" ? target : undefined,
         );
         sourceRoot = path.join(versionRoot, "node_modules", artifact.packageName);
-        record = { kind: "npm" };
+        record = { kind: "npm", ...(input.pinned ? { pinned: true } : {}) };
       } else {
         const remote = normalizeGitSource(input.source);
         sourceRoot = path.join(versionRoot, "checkout");
@@ -204,6 +216,7 @@ export class ManagedPluginSources {
         record = {
           kind: "git",
           remote,
+          ...(input.pinned ? { pinned: true } : {}),
           // A named ref pins update checks to that ref's head; commit hashes keep tracking the default branch.
           ...(resolved.trackedRef ? { ref: resolved.trackedRef } : {}),
         };
@@ -232,6 +245,61 @@ export class ManagedPluginSources {
     return { ...candidate, directory: path.join(versionRoot, relativeDirectory), versionRoot };
   }
 
+  private assertNotPinnedRegistry(
+    pluginId: string,
+    record: ManagedPluginRecord | undefined,
+    identity: PluginInstallation["identity"],
+  ): void {
+    if (record?.pinned && identity.kind !== "directory" && identity.registry) {
+      throw new Error(`Plugin ${pluginId} is pinned and cannot be updated from a registry`);
+    }
+  }
+
+  private async resolvePreviewTarget(
+    pluginId: string,
+    current: PluginInstallation & {
+      identity: Exclude<PluginInstallation["identity"], { kind: "directory" }>;
+      currentRevision: string;
+    },
+    selection?: PluginUpdateSelection,
+  ): Promise<{ target: PluginUpdateTarget; outcome: PluginUpdatePreview["outcome"] }> {
+    if (current.identity.registry) {
+      if (selection) throw new Error("Registry updates use only the reviewed registry pin");
+      const resolved = await resolveRegistryPlugin(
+        current.identity.registry,
+        this.registryOptions,
+        false,
+      );
+      assertRegistryArtifactIdentity(current.identity, resolved.artifact);
+      const target = resolved.target;
+      const revision = target.kind === "npm" ? target.version : target.commit;
+      return { target, outcome: revision === current.currentRevision ? "current" : "update" };
+    }
+    if (current.identity.kind === "npm") {
+      const target: PluginUpdateTarget = {
+        kind: "npm",
+        ...(await resolveNpm(
+          current.identity.packageName,
+          selection?.kind === "npm" ? selection.version : "latest",
+          this.root,
+        )),
+      };
+      return {
+        target,
+        outcome: npmUpdateOutcome(target.version, current.currentRevision, selection),
+      };
+    }
+    const record = this.records[pluginId];
+    if (record?.kind !== "git") throw new Error("Git source is no longer configured");
+    const target = await this.resolveGitUpdateTarget(record, selection);
+    const outcome =
+      target.commit === current.currentRevision &&
+      (target.ref ?? undefined) === (record.ref ?? undefined)
+        ? "current"
+        : "update";
+    return { target, outcome };
+  }
+
   async preview(
     pluginId: string,
     configuredPath: string,
@@ -249,39 +317,16 @@ export class ManagedPluginSources {
     if (selection && selection.kind !== current.identity.kind)
       throw new Error(`Update target does not match ${current.identity.kind} source: ${pluginId}`);
     const location = this.locate(pluginId, configuredPath);
-    let target: PluginUpdateTarget;
-    let outcome: PluginUpdatePreview["outcome"];
-    if (current.identity.registry) {
-      if (selection) throw new Error("Registry updates use only the reviewed registry pin");
-      const resolved = await resolveRegistryPlugin(
-        current.identity.registry,
-        this.registryOptions,
-        false,
-      );
-      assertRegistryArtifactIdentity(current.identity, resolved.artifact);
-      target = resolved.target;
-      const revision = target.kind === "npm" ? target.version : target.commit;
-      outcome = revision === current.currentRevision ? "current" : "update";
-    } else if (current.identity.kind === "npm") {
-      target = {
-        kind: "npm",
-        ...(await resolveNpm(
-          current.identity.packageName,
-          selection?.kind === "npm" ? selection.version : "latest",
-          this.root,
-        )),
-      };
-      outcome = npmUpdateOutcome(target.version, current.currentRevision, selection);
-    } else {
-      const record = this.records[pluginId];
-      if (record?.kind !== "git") throw new Error("Git source is no longer configured");
-      target = await this.resolveGitUpdateTarget(record, selection);
-      outcome =
-        target.commit === current.currentRevision &&
-        (target.ref ?? undefined) === (record.ref ?? undefined)
-          ? "current"
-          : "update";
+    const installedRecord = this.records[pluginId];
+    this.assertNotPinnedRegistry(pluginId, installedRecord, current.identity);
+    if (installedRecord?.pinned && !selection) {
+      return { id: pluginId, outcome: "current", current, links: [] };
     }
+    const { target, outcome } = await this.resolvePreviewTarget(
+      pluginId,
+      { identity: current.identity, currentRevision: current.currentRevision },
+      selection,
+    );
     const links = reviewLinks(current, target);
     return {
       id: pluginId,
@@ -339,6 +384,8 @@ export class ManagedPluginSources {
     await this.assertCurrent(proposal, configuredPath);
     const identity = this.locate(proposal.id, configuredPath).identity;
     const record = this.records[proposal.id];
+    const pinFlags = record?.pinned ? { pinned: true as const } : {};
+    this.assertNotPinnedRegistry(proposal.id, record, identity);
     if (identity.kind !== "directory" && identity.registry) {
       const resolved = await resolveRegistryPlugin(identity.registry, this.registryOptions, false);
       assertRegistryArtifactIdentity(identity, resolved.artifact);
@@ -357,6 +404,7 @@ export class ManagedPluginSources {
           source: `git:${record.remote}`,
           ref: proposal.target.commit,
           pluginPath: identity.pluginPath,
+          ...pinFlags,
         },
         proposal.target,
       );
@@ -365,6 +413,7 @@ export class ManagedPluginSources {
         record: {
           kind: "git",
           remote: record.remote,
+          ...pinFlags,
           ...(proposal.target.ref ? { ref: proposal.target.ref } : {}),
         },
       };
@@ -374,6 +423,7 @@ export class ManagedPluginSources {
         {
           source: `npm:${identity.packageName}@${proposal.target.version}`,
           pluginPath: identity.pluginPath,
+          ...pinFlags,
         },
         proposal.target,
       );
@@ -426,6 +476,9 @@ export class ManagedPluginSources {
 
   commit(pluginId: string, record: ManagedPluginRecord): void {
     const parsed = ManagedPluginRecordSchema.parse(record);
+    if (parsed.pinned && parsed.registry) {
+      throw new Error(`Plugin ${pluginId} cannot be both pinned and bound to a registry`);
+    }
     const previous = this.records[pluginId];
     this.records[pluginId] = parsed;
     try {

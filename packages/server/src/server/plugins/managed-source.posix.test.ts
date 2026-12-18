@@ -1163,3 +1163,228 @@ it("installs a registry npm pin through the configured npm mirror", async () => 
     else process.env.npm_config_userconfig = previous;
   }
 }, 30_000);
+
+it("pins explicit Git plugins against routine updates and refuses registry updates on pinned records", async () => {
+  const repository = await createRepository();
+  const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-source-pin-"));
+  roots.push(home);
+  const remote = pathToFileURL(repository).href;
+  const sources = new ManagedPluginSources(home);
+
+  // Refuses pinning a registry reference directly.
+  await expect(sources.prepareInstall({ source: "acme/example", pinned: true })).rejects.toThrow(
+    "Cannot pin a registry plugin",
+  );
+
+  const initial = await runGitCommand(["rev-parse", "HEAD"], { cwd: repository }).then((r) =>
+    r.stdout.trim(),
+  );
+  const candidate = await sources.place(
+    "forked",
+    await sources.prepareInstall({ source: remote, ref: "main", pinned: true }),
+  );
+  sources.commit("forked", candidate.record);
+
+  const metadataPath = path.join(home, "plugins", "sources.json");
+  expect(JSON.parse(await readFile(metadataPath, "utf8"))["forked"]).toEqual({
+    kind: "git",
+    remote,
+    ref: "main",
+    pinned: true,
+  });
+  expect(await sources.describe("forked", candidate.directory)).toEqual({
+    identity: { kind: "git", remote, pluginPath: ".", pinned: true },
+    currentRevision: initial,
+  });
+
+  // Advance remote main: routine preview and status must treat pinned plugin as current with no proposal.
+  await writeFile(path.join(repository, "revision.txt"), "v2");
+  const moved = await commitAll(repository, "advance remote");
+
+  const routinePreview = await sources.preview("forked", candidate.directory);
+  expect(routinePreview).toEqual({
+    id: "forked",
+    outcome: "current",
+    current: {
+      identity: { kind: "git", remote, pluginPath: ".", pinned: true },
+      currentRevision: initial,
+    },
+    links: [],
+  });
+  expect(await sources.status("forked", candidate.directory)).toMatchObject({
+    id: "forked",
+    updateAvailable: false,
+  });
+
+  // Explicit --ref selection still updates against the pinned Git remote and preserves pinned: true.
+  const explicitPreview = await sources.preview("forked", candidate.directory, {
+    kind: "git",
+    ref: "main",
+  });
+  expect(explicitPreview).toMatchObject({
+    outcome: "update",
+    target: { kind: "git", commit: moved, ref: "main" },
+  });
+  const updated = await sources.place(
+    "forked",
+    await sources.prepareUpdate(explicitPreview.proposal!, candidate.directory),
+  );
+  sources.commit("forked", updated.record);
+  expect(JSON.parse(await readFile(metadataPath, "utf8"))["forked"]).toEqual({
+    kind: "git",
+    remote,
+    ref: "main",
+    pinned: true,
+  });
+  expect(await sources.describe("forked", updated.directory)).toEqual({
+    identity: { kind: "git", remote, pluginPath: ".", pinned: true },
+    currentRevision: moved,
+  });
+
+  // Reject committing a record with both pinned and registry.
+  expect(() =>
+    sources.commit("forked", {
+      kind: "git",
+      remote,
+      pinned: true,
+      registry: { url: "https://plugins.paseo.sh", id: "upstream/forked" },
+    }),
+  ).toThrow("cannot be both pinned and bound to a registry");
+
+  // Reject crafted proposals that drop pinned, change remote, or inject a registry.
+  await expect(
+    sources.prepareUpdate(
+      {
+        id: "forked",
+        expected: {
+          identity: { kind: "git", remote, pluginPath: "." },
+          installationRoot: path.resolve(updated.directory, ".."),
+          revision: moved,
+        },
+        target: { kind: "git", commit: initial, ref: "main" },
+      },
+      updated.directory,
+    ),
+  ).rejects.toThrow("changed since review");
+  await expect(
+    sources.prepareUpdate(
+      {
+        id: "forked",
+        expected: {
+          identity: {
+            kind: "git",
+            remote: "https://github.com/upstream/other.git",
+            pluginPath: ".",
+            pinned: true,
+          },
+          installationRoot: path.resolve(updated.directory, ".."),
+          revision: moved,
+        },
+        target: { kind: "git", commit: initial, ref: "main" },
+      },
+      updated.directory,
+    ),
+  ).rejects.toThrow("changed since review");
+
+  // Tampering sources.json to combine pinned: true with a registry binding must fail closed
+  // across preview, status, and prepareUpdate.
+  const tampered = JSON.parse(await readFile(metadataPath, "utf8"));
+  tampered["forked"].registry = { url: "https://plugins.paseo.sh", id: "upstream/forked" };
+  await writeFile(metadataPath, JSON.stringify(tampered, null, 2));
+  const reloaded = new ManagedPluginSources(home);
+  await expect(reloaded.preview("forked", updated.directory)).rejects.toThrow(
+    "is pinned and cannot be updated from a registry",
+  );
+  await expect(reloaded.status("forked", updated.directory)).rejects.toThrow(
+    "is pinned and cannot be updated from a registry",
+  );
+  await expect(
+    reloaded.prepareUpdate(
+      {
+        id: "forked",
+        expected: {
+          identity: {
+            kind: "git",
+            remote,
+            pluginPath: ".",
+            pinned: true,
+            registry: { url: "https://plugins.paseo.sh", id: "upstream/forked" },
+          },
+          installationRoot: path.resolve(updated.directory, ".."),
+          revision: moved,
+        },
+        target: { kind: "git", commit: initial, ref: "main" },
+      },
+      updated.directory,
+    ),
+  ).rejects.toThrow("is pinned and cannot be updated from a registry");
+}, 30_000);
+
+it("pins explicit npm plugins against routine updates and preserves pinned across explicit --version updates", async () => {
+  const { startNpmRegistry, npmPluginPackages } =
+    await import("../../../../../scripts/test-support/npm-registry.mjs");
+  const mirror = await startNpmRegistry(npmPluginPackages());
+  const previous = process.env.npm_config_userconfig;
+  process.env.npm_config_userconfig = mirror.userconfig;
+  try {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-npm-pin-"));
+    roots.push(home);
+    const sources = new ManagedPluginSources(home);
+    const installed = await sources.place(
+      "pinned-npm",
+      await sources.prepareInstall({ source: "npm:paseo-fixture-plugin@1.0.0", pinned: true }),
+    );
+    sources.commit("pinned-npm", installed.record);
+
+    const metadataPath = path.join(home, "plugins", "sources.json");
+    expect(JSON.parse(await readFile(metadataPath, "utf8"))["pinned-npm"]).toEqual({
+      kind: "npm",
+      pinned: true,
+    });
+    expect(await sources.preview("pinned-npm", installed.directory)).toEqual({
+      id: "pinned-npm",
+      outcome: "current",
+      current: {
+        identity: {
+          kind: "npm",
+          packageName: "paseo-fixture-plugin",
+          pluginPath: ".",
+          pinned: true,
+        },
+        currentRevision: "1.0.0",
+      },
+      links: [],
+    });
+
+    const explicitPreview = await sources.preview("pinned-npm", installed.directory, {
+      kind: "npm",
+      version: "1.1.0",
+    });
+    expect(explicitPreview).toMatchObject({
+      outcome: "update",
+      target: { kind: "npm", version: "1.1.0" },
+    });
+    const updated = await sources.place(
+      "pinned-npm",
+      await sources.prepareUpdate(explicitPreview.proposal!, installed.directory),
+    );
+    sources.commit("pinned-npm", updated.record);
+    expect(JSON.parse(await readFile(metadataPath, "utf8"))["pinned-npm"]).toEqual({
+      kind: "npm",
+      pinned: true,
+    });
+    expect(await sources.describe("pinned-npm", updated.directory)).toMatchObject({
+      identity: {
+        kind: "npm",
+        packageName: "paseo-fixture-plugin",
+        pluginPath: ".",
+        pinned: true,
+      },
+      currentRevision: "1.1.0",
+    });
+  } finally {
+    await mirror.close();
+    if (previous === undefined) delete process.env.npm_config_userconfig;
+    else process.env.npm_config_userconfig = previous;
+  }
+}, 30_000);

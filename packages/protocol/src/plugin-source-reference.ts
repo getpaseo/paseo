@@ -68,7 +68,8 @@ export function formatPluginIdentity(identity: PluginInstallation["identity"]): 
   if (identity.kind === "directory") return identity.path;
   if (identity.registry) return `${new URL(identity.registry.url).host}/${identity.registry.id}`;
   const source = identity.kind === "npm" ? `npm:${identity.packageName}` : `git:${identity.remote}`;
-  return identity.pluginPath === "." ? source : `${source}:${identity.pluginPath}`;
+  const formatted = identity.pluginPath === "." ? source : `${source}:${identity.pluginPath}`;
+  return identity.pinned ? `${formatted} (pinned)` : formatted;
 }
 export function formatPluginInstallation(installation: PluginInstallation): string {
   const identity = formatPluginIdentity(installation.identity);

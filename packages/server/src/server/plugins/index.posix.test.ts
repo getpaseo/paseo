@@ -1012,6 +1012,9 @@ export default function contribute(server) {
     await expect(
       service.installSource({ source: `${repository}:plugins/review` }),
     ).resolves.toMatchObject({ id: "local-monorepo", path: pluginDirectory, status: "running" });
+    await expect(
+      service.installSource({ source: pluginDirectory, id: "local-pinned", pinned: true }),
+    ).rejects.toThrow("Directory plugins are already local and do not use --pin");
     await service.stopAllPlugins();
   }, 20_000);
 

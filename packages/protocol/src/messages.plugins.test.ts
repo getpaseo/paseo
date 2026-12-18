@@ -180,6 +180,18 @@ describe("plugin protocol compatibility", () => {
     expect(
       SessionInboundMessageSchema.parse({
         type: "plugin.source.install.request",
+        requestId: "request-install-pinned",
+        source: "git:https://github.com/frdminc/better-paseo.git",
+        ref: "main",
+        pinned: true,
+      }),
+    ).toMatchObject({
+      type: "plugin.source.install.request",
+      pinned: true,
+    });
+    expect(
+      SessionInboundMessageSchema.parse({
+        type: "plugin.source.install.request",
         requestId: "request-install-old-client",
         source: "owner/repository",
         pluginPath: "plugins/review",
@@ -214,6 +226,66 @@ describe("plugin protocol compatibility", () => {
       },
     });
     expect(older.payload.features?.pluginGitManagement).toBeUndefined();
+    expect(older.payload.features?.pluginSourcePinning).toBeUndefined();
+
+    const newer = StatusMessageSchema.parse({
+      type: "status",
+      payload: {
+        status: "server_info",
+        serverId: "fork15-host",
+        features: { pluginSourceInstallation: true, pluginSourcePinning: true },
+      },
+    });
+    expect(newer.payload.features?.pluginSourcePinning).toBe(true);
+
+    expect(
+      SessionOutboundMessageSchema.parse({
+        type: "plugin.list.response",
+        payload: {
+          requestId: "list-pinned",
+          plugins: [
+            {
+              id: "better-paseo",
+              path: "/plugins/better-paseo",
+              enabled: true,
+              status: "running",
+              installation: {
+                identity: {
+                  kind: "git",
+                  remote: "https://github.com/frdminc/better-paseo.git",
+                  pluginPath: ".",
+                  pinned: true,
+                },
+                currentRevision: "a".repeat(40),
+              },
+            },
+            {
+              id: "forges",
+              path: "/plugins/forges",
+              enabled: true,
+              status: "running",
+              installation: {
+                identity: {
+                  kind: "npm",
+                  packageName: "@xpufx/paseo-forges",
+                  pluginPath: ".",
+                  pinned: true,
+                },
+                currentRevision: "1.0.0",
+              },
+            },
+          ],
+        },
+      }),
+    ).toMatchObject({
+      type: "plugin.list.response",
+      payload: {
+        plugins: [
+          { installation: { identity: { kind: "git", pinned: true } } },
+          { installation: { identity: { kind: "npm", pinned: true } } },
+        ],
+      },
+    });
   });
 
   it("uses a namespaced snapshot RPC for structured plugin logs", () => {

@@ -1,6 +1,6 @@
 import { parsePluginRegistryReference } from "./plugin-registry.js";
 import { describe, expect, it } from "vitest";
-import { parsePluginSourceReference } from "./plugin-source-reference.js";
+import { formatPluginIdentity, parsePluginSourceReference } from "./plugin-source-reference.js";
 
 describe("plugin source references", () => {
   it.each([
@@ -88,4 +88,30 @@ it("addresses default and private registries without treating explicit sources a
   });
   expect(parsePluginRegistryReference("github:acme/plugin")).toBeNull();
   expect(parsePluginRegistryReference("npm:@acme/plugin")).toBeNull();
+});
+
+it("formats pinned plugin identities without altering unpinned ones", () => {
+  expect(
+    formatPluginIdentity({
+      kind: "git",
+      remote: "https://github.com/frdminc/better-paseo.git",
+      pluginPath: ".",
+    }),
+  ).toBe("git:https://github.com/frdminc/better-paseo.git");
+  expect(
+    formatPluginIdentity({
+      kind: "git",
+      remote: "https://github.com/frdminc/better-paseo.git",
+      pluginPath: ".",
+      pinned: true,
+    }),
+  ).toBe("git:https://github.com/frdminc/better-paseo.git (pinned)");
+  expect(
+    formatPluginIdentity({
+      kind: "npm",
+      packageName: "@acme/review",
+      pluginPath: "plugins/review",
+      pinned: true,
+    }),
+  ).toBe("npm:@acme/review:plugins/review (pinned)");
 });
