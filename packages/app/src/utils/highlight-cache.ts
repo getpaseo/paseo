@@ -25,7 +25,7 @@ export interface HighlightEngine {
   createCodeMirrorHighlightStyle: typeof import("@getpaseo/highlight").createCodeMirrorHighlightStyle;
 }
 
-export interface HighlightEngineLoader {
+interface HighlightEngineLoader {
   isReady: () => boolean;
   getEngine: () => HighlightEngine | null;
   ensureLoaded: () => Promise<HighlightEngine | null>;
@@ -40,10 +40,7 @@ export interface HighlightEngineLoader {
 export const MAX_HIGHLIGHT_CHARS = 100_000;
 const MAX_CACHE_ENTRIES = 200;
 
-export function canHighlightText(
-  code: string,
-  filename: string | null | undefined,
-): filename is string {
+function canHighlightText(code: string, filename: string | null | undefined): filename is string {
   return Boolean(filename) && code.length > 0 && code.length <= MAX_HIGHLIGHT_CHARS;
 }
 
@@ -203,4 +200,3 @@ export function useKeyedHighlightedLines(
 export const getHighlightEngine = defaultHighlightLoader.getEngine;
 export const ensureHighlightEngineLoaded = defaultHighlightLoader.ensureLoaded;
 export const tokenizeToLines = defaultHighlightLoader.tokenizeToLines;
-export const highlightToKeyedLines = defaultHighlightLoader.highlightToKeyedLines;

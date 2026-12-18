@@ -35,6 +35,17 @@ function diffLineCode(line: DiffLine): string {
   return content;
 }
 
+function diffLineCodeLength(line: DiffLine): number {
+  const { content, type } = line;
+  if (type === "add" || type === "remove") {
+    return content.startsWith(type === "add" ? "+" : "-") ? content.length - 1 : content.length;
+  }
+  if (type === "context") {
+    return content.startsWith(" ") ? content.length - 1 : content.length;
+  }
+  return content.length;
+}
+
 type DiffSide = "old" | "new";
 
 function lineContributesToSide(type: DiffLine["type"], side: DiffSide): boolean {
@@ -47,7 +58,7 @@ function sideFitsBudget(diffLines: DiffLine[], side: DiffSide): boolean {
   let count = 0;
   for (const line of diffLines) {
     if (!lineContributesToSide(line.type, side)) continue;
-    length += diffLineCode(line).length + (count > 0 ? 1 : 0);
+    length += diffLineCodeLength(line) + (count > 0 ? 1 : 0);
     count += 1;
     if (length > MAX_HIGHLIGHT_CHARS) return false;
   }
@@ -59,8 +70,8 @@ interface DiffHighlightBudget {
   new: boolean;
 }
 
-// Allocation-free eligibility check so huge diffs or unsupported mounts skip joining lines until
-// the engine confirms grammar support for `filePath`, and oversized sides are never built.
+// Compute per-side length budgets without allocating or joining full document strings while the
+// engine is loading or for oversized diffs; oversized sides skip document reconstruction below.
 function resolveDiffHighlightBudget(
   diffLines: DiffLine[],
   filePath: string | null | undefined,
@@ -76,13 +87,15 @@ interface TokenizedDiffSide {
   indices: number[];
 }
 
-function tokenizeSide(
-  diffLines: DiffLine[],
-  filePath: string,
-  side: DiffSide,
-  eligible: boolean,
-): TokenizedDiffSide | null {
-  if (!eligible) return null;
+function tokenizeSide({
+  diffLines,
+  filePath,
+  side,
+}: {
+  diffLines: DiffLine[];
+  filePath: string;
+  side: DiffSide;
+}): TokenizedDiffSide | null {
   const code: string[] = [];
   const indices: number[] = [];
   for (const line of diffLines) {
@@ -97,21 +110,26 @@ function tokenizeSide(
   return tokensByLine ? { tokensByLine, indices } : null;
 }
 
-// Attach syntax-highlight tokens to each diff line. Each document is reconstructed using the same
-// per-side membership rule and highlighted as a whole so the parser keeps cross-line context.
-function applyDiffHighlight(
-  diffLines: DiffLine[],
-  filePath: string,
-  budget: DiffHighlightBudget,
-  engine: HighlightEngine,
-): DiffLine[] {
-  // Gate on real grammar support BEFORE reconstructing documents so unsupported files allocate nothing.
+// Attach syntax-highlight tokens to each diff line. Each qualifying side is reconstructed using
+// the shared per-side membership rule and highlighted as a whole so the parser keeps cross-line context.
+function applyDiffHighlight({
+  diffLines,
+  filePath,
+  budget,
+  engine,
+}: {
+  diffLines: DiffLine[];
+  filePath: string;
+  budget: DiffHighlightBudget;
+  engine: HighlightEngine;
+}): DiffLine[] {
+  // Gate on real grammar support BEFORE reconstructing or joining any document text.
   if (!engine.isLanguageSupported(filePath)) {
     return diffLines;
   }
 
-  const oldSide = tokenizeSide(diffLines, filePath, "old", budget.old);
-  const newSide = tokenizeSide(diffLines, filePath, "new", budget.new);
+  const oldSide = budget.old ? tokenizeSide({ diffLines, filePath, side: "old" }) : null;
+  const newSide = budget.new ? tokenizeSide({ diffLines, filePath, side: "new" }) : null;
   if (!oldSide && !newSide) {
     return diffLines;
   }
@@ -139,7 +157,7 @@ export function useHighlightedDiffLines(
   return useMemo(
     () =>
       highlightEngine && budget && filePath
-        ? applyDiffHighlight(diffLines, filePath, budget, highlightEngine)
+        ? applyDiffHighlight({ diffLines, filePath, budget, engine: highlightEngine })
         : diffLines,
     [budget, diffLines, filePath, highlightEngine],
   );

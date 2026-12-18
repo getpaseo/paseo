@@ -1,9 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import {
-  canHighlightText,
   createHighlightEngineLoader,
   ensureHighlightEngineLoaded,
-  highlightToKeyedLines,
   MAX_HIGHLIGHT_CHARS,
   plainToKeyedLines,
   tokenizeToLines,
@@ -57,6 +55,12 @@ describe("createHighlightEngineLoader", () => {
     expect(notifications).toBe(1);
     expect(loader.tokenizeToLines("const a = 1;", "ts")).toEqual([
       [{ text: "ts:const a = 1;", style: "keyword" }],
+    ]);
+    expect(loader.highlightToKeyedLines("const a = 1;", "ts")).toEqual([
+      {
+        key: "line-0",
+        tokens: [{ key: "0-0", token: { text: "ts:const a = 1;", style: "keyword" } }],
+      },
     ]);
 
     // Subsequent ensureLoaded does not re-import or notify again.
@@ -137,30 +141,12 @@ describe("tokenizeToLines", () => {
   });
 });
 
-describe("highlightToKeyedLines", () => {
-  beforeAll(async () => {
-    await ensureHighlightEngineLoaded();
-  });
-
-  it("produces stable keys for lines and tokens", () => {
-    const keyed = highlightToKeyedLines("const a = 1;", "ts");
-    expect(keyed?.[0].key).toBe("line-0");
-    expect(keyed?.[0].tokens[0].key).toBe("0-0");
-  });
-
-  it("returns null when highlighting is unavailable", () => {
-    expect(highlightToKeyedLines("text", null)).toBeNull();
-  });
-
+describe("plainToKeyedLines", () => {
   it("builds unstyled keyed lines for plain fallback and enforces MAX_HIGHLIGHT_CHARS", () => {
     expect(plainToKeyedLines("alpha\nbeta")).toEqual([
       { key: "line-0", tokens: [{ key: "0-0", token: { text: "alpha", style: null } }] },
       { key: "line-1", tokens: [{ key: "1-0", token: { text: "beta", style: null } }] },
     ]);
     expect(plainToKeyedLines("x".repeat(MAX_HIGHLIGHT_CHARS + 1))).toBeNull();
-    expect(canHighlightText("const x = 1;", "ts")).toBe(true);
-    expect(canHighlightText("", "ts")).toBe(false);
-    expect(canHighlightText("const x = 1;", null)).toBe(false);
-    expect(canHighlightText("x".repeat(MAX_HIGHLIGHT_CHARS + 1), "ts")).toBe(false);
   });
 });

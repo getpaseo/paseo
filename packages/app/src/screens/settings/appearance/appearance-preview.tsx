@@ -107,7 +107,7 @@ function makeRow(
 // appear once as context; a changed line emits a "-" removed row (from BEFORE)
 // followed by a "+" added row (from AFTER). Tokens are precomputed with stable
 // keys so the renderer never keys off an array index.
-function buildUnifiedRows(highlightLoaded: boolean): UnifiedRow[] {
+function buildUnifiedRows({ highlightLoaded }: { highlightLoaded: boolean }): UnifiedRow[] {
   const beforeLines = highlightLoaded
     ? tokenizeToLines(PREVIEW_BEFORE.join("\n"), PREVIEW_EXTENSION)
     : null;
@@ -149,7 +149,7 @@ function markerStyle(type: RowType) {
 export function AppearancePreview({ overrides }: AppearancePreviewProps) {
   const { t } = useTranslation();
   const highlightLoaded = useHighlightEngine(true) !== null;
-  const rows = useMemo(() => buildUnifiedRows(highlightLoaded), [highlightLoaded]);
+  const rows = useMemo(() => buildUnifiedRows({ highlightLoaded }), [highlightLoaded]);
   const contentOverride = useMemo(() => buildContentOverride(overrides), [overrides]);
   const codeOverride = useMemo(() => buildCodeOverride(overrides), [overrides]);
   const contentStyle = useMemo(() => [styles.contentSample, contentOverride], [contentOverride]);
