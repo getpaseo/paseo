@@ -1,4 +1,6 @@
 import { EventEmitter } from "node:events";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { ChildProcess } from "node:child_process";
 import type {
   Options,
@@ -172,6 +174,7 @@ const SPAWN_OPTIONS: ClaudeSpawnOptions = {
 
 describe("Claude runtime exit", () => {
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
   });
 
@@ -646,6 +649,101 @@ describe("Claude runtime exit", () => {
       await session.close();
     }
   });
+
+  async function runMissingResumedConversationCase(options?: {
+    ambientConfigDir?: string;
+    launchConfigDir?: string;
+  }) {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", options?.ambientConfigDir);
+    const queryFactory = vi.fn(() => createQueryMock([MISSING_RESUMED_CONVERSATION_RESULT]));
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.resumeSession(
+      {
+        provider: "claude",
+        sessionId: "claude-runtime-exit-session",
+        nativeHandle: "claude-runtime-exit-session",
+        metadata: { cwd: process.cwd() },
+      },
+      undefined,
+      options?.launchConfigDir === undefined
+        ? undefined
+        : { env: { CLAUDE_CONFIG_DIR: options.launchConfigDir } },
+    );
+
+    try {
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+
+      let thrownError = "";
+      try {
+        await session.run("resume turn");
+      } catch (error) {
+        thrownError = error instanceof Error ? error.message : String(error);
+      }
+
+      const failure = events.find((event) => event.type === "turn_failed");
+      return {
+        thrownError,
+        failure,
+        sessionId: session.id,
+        persistedSessionId: session.describePersistence()?.sessionId,
+      };
+    } finally {
+      await session.close();
+    }
+  }
+
+  test.each([
+    {
+      label: "custom launch CLAUDE_CONFIG_DIR overriding ambient env",
+      ambientConfigDir: "/tmp/ambient-claude-config",
+      launchConfigDir: "/tmp/custom-claude-config",
+      expectedError:
+        "No conversation found with session ID: claude-runtime-exit-session (Claude config dir: /tmp/custom-claude-config)",
+    },
+    {
+      label: "ambient CLAUDE_CONFIG_DIR when launch env does not override it",
+      ambientConfigDir: "/tmp/ambient-claude-config",
+      launchConfigDir: undefined,
+      expectedError:
+        "No conversation found with session ID: claude-runtime-exit-session (Claude config dir: /tmp/ambient-claude-config)",
+    },
+    {
+      label: "default ~/.claude config dir when CLAUDE_CONFIG_DIR is unset",
+      ambientConfigDir: undefined,
+      launchConfigDir: undefined,
+      expectedError: `No conversation found with session ID: claude-runtime-exit-session (Claude config dir: ${join(homedir(), ".claude")})`,
+    },
+    {
+      label: "empty CLAUDE_CONFIG_DIR without appending an empty suffix",
+      ambientConfigDir: undefined,
+      launchConfigDir: "",
+      expectedError: "No conversation found with session ID: claude-runtime-exit-session",
+    },
+  ])(
+    "reports missing resumed conversation with $label while keeping claudeSessionId",
+    async ({ ambientConfigDir, launchConfigDir, expectedError }) => {
+      const result = await runMissingResumedConversationCase({
+        ambientConfigDir,
+        launchConfigDir,
+      });
+
+      expect(result.thrownError).toBe(expectedError);
+      expect(result.failure).toEqual(
+        expect.objectContaining({
+          type: "turn_failed",
+          provider: "claude",
+          error: expectedError,
+        }),
+      );
+      expect(result.sessionId).toBe("claude-runtime-exit-session");
+      expect(result.persistedSessionId).toBe("claude-runtime-exit-session");
+    },
+  );
 
   test("leaves a mid-turn crash to the query pump", async () => {
     let rejectStream: ((error: Error) => void) | undefined;

@@ -5571,14 +5571,19 @@ class ClaudeAgentSession implements AgentSession {
       return false;
     }
 
+    const configDir = readNonEmptyString(claudeConfigDir(this.harnessEnvironment))?.trim();
+    const errorMessage = configDir
+      ? `${staleResumeError} (Claude config dir: ${configDir})`
+      : staleResumeError;
+
     this.logger.warn(
       {
-        error: staleResumeError,
+        error: errorMessage,
       },
       "Claude resumed session no longer exists; invalidating persisted session",
     );
 
-    this.failActiveTurns(staleResumeError);
+    this.failActiveTurns(errorMessage);
     // Ending the input retires the process on purpose. Detach first so its exit
     // is not reported as a crash.
     const retiredChild = this.childProcess;
