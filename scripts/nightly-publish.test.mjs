@@ -10,6 +10,7 @@ import {
   gpuiNightlyAssetNames,
   nightlyReleaseTag,
   platformHead,
+  reconcileDraftReleases,
   serializeNightlyState,
 } from "./nightly-release.mjs";
 
@@ -110,7 +111,6 @@ function applyPatchFields(args, targetRelease) {
 
 function handleFakeApiCall({
   args,
-  targetTag,
   targetRelease,
   targetAssets,
   releases,
@@ -123,10 +123,12 @@ function handleFakeApiCall({
   const methodIndex = args.indexOf("-X");
   const method = methodIndex === -1 ? "GET" : args[methodIndex + 1];
 
-  if (method === "GET" && endpoint === `repos/${REPO}/releases/tags/${targetTag}`) {
-    return targetRelease.draft
-      ? { status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" }
-      : { status: 0, stdout: JSON.stringify(targetRelease), stderr: "" };
+  if (method === "GET" && endpoint.startsWith(`repos/${REPO}/releases/tags/`)) {
+    const requestedTag = endpoint.slice(`repos/${REPO}/releases/tags/`.length);
+    const match = releases.find((release) => !release.draft && release.tag_name === requestedTag);
+    return match
+      ? { status: 0, stdout: JSON.stringify(match), stderr: "" }
+      : { status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
   }
   if (method === "GET" && endpoint === `repos/${REPO}/releases?per_page=100`) {
     const projected = releases.map((release) => ({
@@ -186,7 +188,8 @@ function handleFakeReleaseCommand({
       return { status: 1, stdout: "", stderr: checksumDownloadError };
     }
     if (!bucket.has(pattern)) {
-      return { status: 1, stdout: "", stderr: "HTTP 404" };
+      // Match real `gh release download --pattern` stderr on a missing asset.
+      return { status: 1, stdout: "", stderr: "no assets match the file pattern" };
     }
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, pattern), bucket.get(pattern));
@@ -272,7 +275,6 @@ function createFakeGitHub({
     if (args[0] === "api") {
       return handleFakeApiCall({
         args,
-        targetTag,
         targetRelease,
         targetAssets,
         releases,
@@ -609,7 +611,7 @@ test("quiet-day iOS backfill updates nightly.json and notes on the target publis
   }
 });
 
-test("failed promotion PATCH leaves the draft nightly.json without publishedAt", async () => {
+test("failed promotion PATCH keeps the release a draft and reconciles back to unpublished on read", async () => {
   const workDir = mkdtempSync(path.join(tmpdir(), "paseo-nightly-publish-fail-patch-"));
   try {
     const fake = createFakeGitHub({
@@ -635,7 +637,8 @@ test("failed promotion PATCH leaves the draft nightly.json without publishedAt",
 
     assert.equal(fake.targetRelease.draft, true);
     const persisted = JSON.parse(fake.targetAssets.get("nightly.json"));
-    assert.equal(persisted.nightlies[0].publishedAt, null);
+    const reconciled = reconcileDraftReleases(persisted, [fake.targetRelease]);
+    assert.equal(reconciled.nightlies[0].publishedAt, null);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

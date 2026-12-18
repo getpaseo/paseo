@@ -129,6 +129,11 @@ function copyMatchingFiles(sourceDir, targetDir, predicate) {
   }
 }
 
+const LINUX_UNVERSIONED_ASSETS = new Set([
+  "Paseo-x86_64.AppImage",
+  "Paseo-x86_64.AppImage.blockmap",
+]);
+
 function isPlatformAsset(platform, version, fileName) {
   if (platform === "windows") {
     return (
@@ -137,13 +142,16 @@ function isPlatformAsset(platform, version, fileName) {
     );
   }
   if (platform === "linux") {
-    return (
-      fileName.startsWith(`Paseo-${version}-`) ||
-      fileName === "Paseo-x86_64.AppImage" ||
-      fileName === "Paseo-x86_64.AppImage.blockmap"
-    );
+    return fileName.startsWith(`Paseo-${version}-`) || LINUX_UNVERSIONED_ASSETS.has(fileName);
   }
   return fileName.startsWith(`Paseo-${version}-`);
+}
+
+function recordUploadedPlatform(state, { version, platform, isDraft, now }) {
+  if (isDraft) {
+    return recordStagedPlatform(state, { version, platform }).state;
+  }
+  return recordAvailability(state, { version, platform, at: now() }).state;
 }
 
 function isNotFoundGhError(result) {
@@ -343,14 +351,67 @@ async function uploadDesktopPlatforms({
         warn(`::warning::${platform} failed to upload assets for Nightly ${version}.`);
         continue;
       }
-      current = isDraft
-        ? recordStagedPlatform(current, { version, platform }).state
-        : recordAvailability(current, { version, platform, at: now() }).state;
+      current = recordUploadedPlatform(current, { version, platform, isDraft, now });
     } catch (error) {
       warn(`::warning::${platform} publish threw an error: ${formatError(error)}`);
     }
   }
   return current;
+}
+
+/**
+ * Builds the merged GPUI `SHA256SUMS` file by preserving any sibling platform's
+ * checksum already attached to the release. Checks the release asset inventory
+ * first so fresh drafts proceed cleanly, while a failed download of an existing
+ * checksum file returns null so we never overwrite sibling hashes.
+ */
+function buildMergedGpuiChecksums({
+  runGh,
+  repo,
+  releaseId,
+  releaseLookup,
+  checksumsName,
+  newHashes,
+  stagedDir,
+  gpuiStageDir,
+  warn,
+}) {
+  const mergedHashes = new Map();
+  const remoteAssets = listRemoteAssetNames({ runGh, repo, releaseId });
+  if (remoteAssets.has(checksumsName)) {
+    const existingSumsDir = path.join(stagedDir, "gpui-existing-sums");
+    mkdirSync(existingSumsDir, { recursive: true });
+    const downloadExisting = runGh([
+      "release",
+      "download",
+      releaseLookup,
+      "--pattern",
+      checksumsName,
+      "--dir",
+      existingSumsDir,
+      "--repo",
+      repo,
+    ]);
+    const existingSumsPath = path.join(existingSumsDir, checksumsName);
+    if (downloadExisting.status !== 0 || !existsSync(existingSumsPath)) {
+      warn(
+        `::warning::Could not inspect existing ${checksumsName}; skipping GPUI upload to avoid overwriting sibling checksums.`,
+      );
+      return null;
+    }
+    for (const [file, hash] of parseChecksumsFile(existingSumsPath)) {
+      mergedHashes.set(file, hash);
+    }
+  }
+  for (const [file, hash] of newHashes) {
+    mergedHashes.set(file, hash);
+  }
+  const checksumsPath = path.join(gpuiStageDir, checksumsName);
+  const lines = [...mergedHashes.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([file, hash]) => `${hash}  ${file}`);
+  writeFileSync(checksumsPath, `${lines.join("\n")}\n`);
+  return checksumsPath;
 }
 
 /**
@@ -363,6 +424,7 @@ async function uploadGpuiPlatforms({
   requestedPlatforms,
   state,
   version,
+  releaseId,
   releaseLookup,
   repo,
   isDraft,
@@ -417,45 +479,20 @@ async function uploadGpuiPlatforms({
   }
 
   try {
-    // Preserve checksum lines for a sibling GPUI platform already on the release
-    // when retrying a single GPUI platform. Distinguish 404 (no existing file)
-    // from transient read failures so a retry never overwrites sibling hashes.
-    const existingSumsDir = path.join(dirs.staged, "gpui-existing-sums");
-    mkdirSync(existingSumsDir, { recursive: true });
-    const mergedHashes = new Map();
-    const downloadExisting = runGh([
-      "release",
-      "download",
-      releaseLookup,
-      "--pattern",
-      names.checksums,
-      "--dir",
-      existingSumsDir,
-      "--repo",
+    const checksumsPath = buildMergedGpuiChecksums({
+      runGh,
       repo,
-    ]);
-    if (downloadExisting.status === 0) {
-      const existingSumsPath = path.join(existingSumsDir, names.checksums);
-      if (existsSync(existingSumsPath)) {
-        for (const [file, hash] of parseChecksumsFile(existingSumsPath)) {
-          mergedHashes.set(file, hash);
-        }
-      }
-    } else if (!isNotFoundGhError(downloadExisting)) {
-      warn(
-        `::warning::Could not inspect existing ${names.checksums}; skipping GPUI upload to avoid overwriting sibling checksums.`,
-      );
+      releaseId,
+      releaseLookup,
+      checksumsName: names.checksums,
+      newHashes,
+      stagedDir: dirs.staged,
+      gpuiStageDir,
+      warn,
+    });
+    if (!checksumsPath) {
       return state;
     }
-    for (const [file, hash] of newHashes) {
-      mergedHashes.set(file, hash);
-    }
-
-    const checksumsPath = path.join(gpuiStageDir, names.checksums);
-    const lines = [...mergedHashes.entries()]
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([file, hash]) => `${hash}  ${file}`);
-    writeFileSync(checksumsPath, `${lines.join("\n")}\n`);
 
     if ((await uploadFiles([...uploadedDeliverables, checksumsPath])) !== 0) {
       warn(`::warning::Failed to upload GPUI NATIVE-EXPERIMENTAL assets for Nightly ${version}.`);
@@ -464,9 +501,7 @@ async function uploadGpuiPlatforms({
 
     let current = state;
     for (const platform of uploadedPlatforms) {
-      current = isDraft
-        ? recordStagedPlatform(current, { version, platform }).state
-        : recordAvailability(current, { version, platform, at: now() }).state;
+      current = recordUploadedPlatform(current, { version, platform, isDraft, now });
     }
     log(`Uploaded GPUI NATIVE-EXPERIMENTAL (${uploadedPlatforms.join(", ")}) for ${version}.`);
     return current;
@@ -549,9 +584,7 @@ async function uploadAndroidPlatform({
     }
 
     log(`Uploaded Android Nightly ${version}.`);
-    return isDraft
-      ? recordStagedPlatform(state, { version, platform: "android" }).state
-      : recordAvailability(state, { version, platform: "android", at: now() }).state;
+    return recordUploadedPlatform(state, { version, platform: "android", isDraft, now });
   } catch (error) {
     warn(`::warning::android publish threw an error: ${formatError(error)}`);
     return state;
@@ -733,6 +766,12 @@ function pruneOlderNightlyReleases({ runGh, repo, newestPublishedVersion, keep, 
     if (keptTags.has(tag)) {
       continue;
     }
+    // Confirm the release is genuinely absent by tag before deleting the git ref,
+    // so a retained Nightly beyond page 1 of listAllReleases is never stripped.
+    const lookupRelease = runGh(["api", `repos/${repo}/releases/tags/${tag}`]);
+    if (!isNotFoundGhError(lookupRelease)) {
+      continue;
+    }
     log(`Deleting orphaned Nightly git tag ${tag}.`);
     const deleteRef = runGh(["api", `repos/${repo}/git/refs/tags/${tag}`, "-X", "DELETE"]);
     if (deleteRef.status !== 0 && !isNotFoundGhError(deleteRef)) {
@@ -889,7 +928,6 @@ async function promoteDraftRelease({
   dirs,
   statePath,
   uploadFiles,
-  uploadToPublished,
   runGh,
   now,
   log,
@@ -924,6 +962,15 @@ async function promoteDraftRelease({
     platforms: collectPublishedAssetPlatforms(remoteAssets, version),
   }).state;
 
+  // Stage final nightly.json on the draft BEFORE flipping draft=false so the
+  // published release is atomic with zero post-PATCH upload window. If the PATCH
+  // fails, reconcileDraftReleases clears publishedAt on read using GitHub's live
+  // draft status so the draft stays retryable.
+  writeFileSync(statePath, serializeNightlyState(nextState));
+  if ((await uploadFiles([statePath])) !== 0) {
+    throw new Error(`Failed to upload final ${NIGHTLY_STATE_ASSET} to ${tag}.`);
+  }
+
   const notesPath = path.join(dirs.nightly, "notes.md");
   writeFileSync(notesPath, renderNightlyNotes(nextState, { repository: repo, version }));
   const targetCommit = commit || nextState.nightlies.find((n) => n.version === version)?.commit;
@@ -931,8 +978,6 @@ async function promoteDraftRelease({
     throw new Error(`Missing commit SHA for promoting ${tag}.`);
   }
 
-  // Promote before persisting publishedAt into nightly.json so a rejected PATCH
-  // can never leave an unpublished draft marked as published.
   const promoteResult = runGh([
     "api",
     `repos/${repo}/releases/${release.id}`,
@@ -956,11 +1001,6 @@ async function promoteDraftRelease({
   assertGhSuccess(promoteResult, `Promoting Nightly prerelease ${tag}`);
   if (JSON.parse(promoteResult.stdout || "{}").draft !== false) {
     throw new Error(`Promoted release ${tag} is still a draft.`);
-  }
-
-  writeFileSync(statePath, serializeNightlyState(nextState));
-  if ((await uploadToPublished([statePath])) !== 0) {
-    throw new Error(`Failed to upload final ${NIGHTLY_STATE_ASSET} to ${tag}.`);
   }
 
   pruneOlderNightlyReleases({
@@ -1065,15 +1105,6 @@ export async function publishNightlyRelease(options, deps = {}) {
     attempts: resolved.uploadAttempts,
     backoffMs: resolved.uploadBackoffMs,
   });
-  const uploadToPublished = createReleaseUploader({
-    releaseLookup: tag,
-    repo,
-    runGh,
-    sleep: resolved.sleep,
-    warn,
-    attempts: resolved.uploadAttempts,
-    backoffMs: resolved.uploadBackoffMs,
-  });
 
   let state = reconcileDraftReleases(parseNightlyState(readFileSync(statePath, "utf8")), releases);
 
@@ -1122,6 +1153,7 @@ export async function publishNightlyRelease(options, deps = {}) {
     requestedPlatforms,
     state,
     version,
+    releaseId: release.id,
     releaseLookup,
     repo,
     isDraft,
@@ -1187,7 +1219,6 @@ export async function publishNightlyRelease(options, deps = {}) {
     dirs,
     statePath,
     uploadFiles,
-    uploadToPublished,
     runGh,
     now,
     log,

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { getBlockingColdCache } from "./github-cache";
 import {
   getLatestAndroidVersionFromReleases,
@@ -75,22 +75,20 @@ describe("selectStableRelease", () => {
 describe("getBlockingColdCache maxStaleMs", () => {
   it("synchronously revalidates expired entries so pruned Nightly URLs are not served", async () => {
     const store = new Map<string, string>();
-    store.set(
-      "channels",
-      JSON.stringify({ fetchedAt: Date.now() - 2 * 60 * 60 * 1000, value: "stale-pruned" }),
-    );
+    const expiredAt = Date.now() - 2 * 60 * 60 * 1000;
+    store.set("channels", JSON.stringify({ fetchedAt: expiredAt, value: "stale-pruned" }));
     const cache = {
-      get: vi.fn(async (key: string) => {
+      async get(key: string) {
         const raw = store.get(key);
         return raw ? JSON.parse(raw) : null;
-      }),
-      put: vi.fn(async (key: string, value: string) => {
+      },
+      async put(key: string, value: string) {
         store.set(key, value);
-      }),
+      },
     } as unknown as KVNamespace;
 
     const value = await getBlockingColdCache({
-      context: { cache, waitUntil: vi.fn() },
+      context: { cache, waitUntil: () => undefined },
       key: "channels",
       isValue: (entry): entry is string => typeof entry === "string",
       fetchFresh: async () => "fresh-nightly",
@@ -98,20 +96,29 @@ describe("getBlockingColdCache maxStaleMs", () => {
     });
 
     expect(value).toBe("fresh-nightly");
-    expect(cache.put).toHaveBeenCalledOnce();
+    const persisted = JSON.parse(store.get("channels") ?? "{}") as {
+      fetchedAt?: number;
+      value?: string;
+    };
+    expect(persisted.value).toBe("fresh-nightly");
+    expect(persisted.fetchedAt).toBeGreaterThan(expiredAt);
   });
 
   it("falls back to the stale entry when synchronous revalidation fails", async () => {
     const cache = {
-      get: vi.fn(async () => ({
-        fetchedAt: Date.now() - 2 * 60 * 60 * 1000,
-        value: "cached-fallback",
-      })),
-      put: vi.fn(),
+      async get() {
+        return {
+          fetchedAt: Date.now() - 2 * 60 * 60 * 1000,
+          value: "cached-fallback",
+        };
+      },
+      async put() {
+        throw new Error("should not write");
+      },
     } as unknown as KVNamespace;
 
     const value = await getBlockingColdCache({
-      context: { cache, waitUntil: vi.fn() },
+      context: { cache, waitUntil: () => undefined },
       key: "channels",
       isValue: (entry): entry is string => typeof entry === "string",
       fetchFresh: async () => {
@@ -121,5 +128,29 @@ describe("getBlockingColdCache maxStaleMs", () => {
     });
 
     expect(value).toBe("cached-fallback");
+  });
+
+  it("still returns fresh links if persisting to KV fails after revalidation", async () => {
+    const cache = {
+      async get() {
+        return {
+          fetchedAt: Date.now() - 2 * 60 * 60 * 1000,
+          value: "stale-pruned",
+        };
+      },
+      async put() {
+        throw new Error("kv write failed");
+      },
+    } as unknown as KVNamespace;
+
+    const value = await getBlockingColdCache({
+      context: { cache, waitUntil: () => undefined },
+      key: "channels",
+      isValue: (entry): entry is string => typeof entry === "string",
+      fetchFresh: async () => "fresh-nightly",
+      maxStaleMs: 60 * 60 * 1000,
+    });
+
+    expect(value).toBe("fresh-nightly");
   });
 });

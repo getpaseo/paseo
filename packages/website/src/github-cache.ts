@@ -88,9 +88,14 @@ export async function getBlockingColdCache<T>(options: CacheOptions<T>): Promise
     }
     try {
       const fresh = await fetchFresh();
-      await writeCachedValue(context.cache, key, fresh);
+      try {
+        await writeCachedValue(context.cache, key, fresh);
+      } catch (error) {
+        console.warn(`Cache write failed for ${key}; serving fresh value`, error);
+      }
       return fresh;
-    } catch {
+    } catch (error) {
+      console.warn(`Cache revalidation failed for ${key}; serving stale value`, error);
       return cached.value;
     }
   }

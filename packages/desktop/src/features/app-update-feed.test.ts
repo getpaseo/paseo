@@ -5,7 +5,13 @@
 // configures.
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer, request as httpRequest } from "node:http";
+import {
+  type ClientRequest,
+  createServer,
+  type IncomingMessage,
+  type RequestOptions,
+  request as httpRequest,
+} from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -13,6 +19,7 @@ import path from "node:path";
 import {
   configureRequestOptions,
   configureRequestUrl,
+  type DownloadOptions,
   HttpError,
   HttpExecutor,
 } from "builder-util-runtime";
@@ -129,41 +136,26 @@ class FakeGitHub {
   }
 }
 
-class LoopbackHttpExecutor extends HttpExecutor<ReturnType<typeof httpRequest>> {
+class LoopbackHttpExecutor extends HttpExecutor<ClientRequest> {
   createRequest(
-    options: Parameters<typeof httpRequest>[0],
-    callback: (response: unknown) => void,
-  ): ReturnType<typeof httpRequest> {
+    options: RequestOptions,
+    callback: (response: IncomingMessage) => void,
+  ): ClientRequest {
     return httpRequest(options, callback);
   }
 
-  async download(
-    url: URL,
-    destination: string,
-    options: {
-      headers?: Record<string, string>;
-      cancellationToken: {
-        createPromise<T>(
-          callback: (
-            resolve: (value: T) => void,
-            reject: (error: Error) => void,
-            onCancel: (callback: () => void) => void,
-          ) => void,
-        ): Promise<T>;
-      };
-    },
-  ): Promise<string> {
+  async download(url: URL, destination: string, options: DownloadOptions): Promise<string> {
     return options.cancellationToken.createPromise((resolve, reject, onCancel) => {
-      const requestOptions: Record<string, unknown> = {
+      const requestOptions: RequestOptions = {
         headers: options.headers || undefined,
       };
-      configureRequestUrl(url, requestOptions as never);
-      configureRequestOptions(requestOptions as never);
+      configureRequestUrl(url, requestOptions);
+      configureRequestOptions(requestOptions);
       this.doDownload(
-        requestOptions as never,
+        requestOptions,
         {
           destination,
-          options: options as never,
+          options,
           onCancel,
           callback: (error: Error | null) => {
             if (error == null) {
@@ -404,6 +396,7 @@ describe("updates across 30 pruned per-Nightly releases followed by a Stable", (
     ].join("\n");
 
     const requestedPaths: string[] = [];
+    let servedPayload = payload;
     const server = createServer((req, res) => {
       const requestPath = req.url ?? "/";
       requestedPaths.push(requestPath);
@@ -426,9 +419,9 @@ describe("updates across 30 pruned per-Nightly releases followed by a Stable", (
       if (requestPath === `${RELEASES_PATH}/download/${tag}/Paseo-x86_64.AppImage`) {
         res.writeHead(200, {
           "content-type": "application/octet-stream",
-          "content-length": String(payload.byteLength),
+          "content-length": String(servedPayload.byteLength),
         });
-        res.end(payload);
+        res.end(servedPayload);
         return;
       }
       res.writeHead(404);
@@ -514,6 +507,49 @@ describe("updates across 30 pruned per-Nightly releases followed by a Stable", (
         `${RELEASES_PATH}/download/${tag}/nightly-linux.yml`,
         `${RELEASES_PATH}/download/${tag}/Paseo-x86_64.AppImage`,
       ]);
+
+      // Tampered payload bytes against the same manifest sha512 must be rejected.
+      servedPayload = Buffer.from("tampered-nightly-appimage-binary-payload!");
+      const tamperCheckDir = await mkdtemp(path.join(os.tmpdir(), "paseo-nightly-tamper-"));
+      try {
+        await writeFile(
+          path.join(tamperCheckDir, "app-update.yml"),
+          "provider: github\nowner: getpaseo\nrepo: paseo\nupdaterCacheDirName: paseo-updater\n",
+        );
+        const tamperUpdater = new AppImageUpdater(null, {
+          version: "0.21.3",
+          name: "Paseo",
+          isPackaged: true,
+          appUpdateConfigPath: path.join(tamperCheckDir, "app-update.yml"),
+          userDataPath: tamperCheckDir,
+          baseCachePath: tamperCheckDir,
+          whenReady: () => Promise.resolve(),
+          relaunch: () => undefined,
+          quit: () => undefined,
+          onQuit: () => undefined,
+        });
+        tamperUpdater.logger = null;
+        tamperUpdater.autoDownload = false;
+        tamperUpdater.disableDifferentialDownload = true;
+        Reflect.set(tamperUpdater, "_testOnlyOptions", { platform: "linux" });
+        Reflect.set(tamperUpdater, "httpExecutor", new LoopbackHttpExecutor());
+        tamperUpdater.setFeedURL({
+          provider: "github",
+          owner: "getpaseo",
+          repo: "paseo",
+          protocol: "http",
+          host: `127.0.0.1:${port}`,
+        });
+        tamperUpdater.allowPrerelease = true;
+        tamperUpdater.channel = "nightly";
+        tamperUpdater.allowDowngrade = false;
+        const tamperCheck = await tamperUpdater.checkForUpdates();
+        await expect(tamperUpdater.downloadUpdate(tamperCheck?.cancellationToken)).rejects.toThrow(
+          /sha512 checksum mismatch/i,
+        );
+      } finally {
+        await rm(tamperCheckDir, { recursive: true, force: true });
+      }
     } finally {
       if (previousAppImageEnv === undefined) {
         delete process.env.APPIMAGE;

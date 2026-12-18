@@ -746,14 +746,13 @@ export function renderNightlyNotes(state, { repository, version }) {
     "| --- | --- | --- |",
   ];
 
+  const isVisibleMobilePlatform = (platform) => {
+    const hasEntryStatus = Boolean(entry.platforms[platform] || entry.pendingPlatforms?.[platform]);
+    return hasEntryStatus || platformHead(state, platform) !== null;
+  };
   const visiblePlatforms = [
     ...CORE_NIGHTLY_PLATFORMS,
-    ...MOBILE_NIGHTLY_PLATFORMS.filter(
-      (platform) =>
-        Boolean(entry.platforms[platform]) ||
-        Boolean(entry.pendingPlatforms?.[platform]) ||
-        platformHead(state, platform) !== null,
-    ),
+    ...MOBILE_NIGHTLY_PLATFORMS.filter(isVisibleMobilePlatform),
     ...GPUI_NIGHTLY_PLATFORMS.filter((platform) => Boolean(entry.platforms[platform])),
   ];
 
