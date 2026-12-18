@@ -341,6 +341,23 @@ describe("LegacyWorkspaces", () => {
     ]);
   });
 
+  test("emits only the remote change when the timestamp stays fixed", () => {
+    const pair = createPair();
+    const cwd = "/repo/ws1";
+    const entry = (remoteUrl: string) =>
+      makeEntry({
+        id: "a1",
+        cwd,
+        project: makeProject({ cwd, remoteUrl }),
+      });
+    pair.read([entry("https://example.org/a")], true);
+    expect(pair.update(upsertMessage(entry("https://example.org/a")))).toEqual([]);
+    const remoteUrl = "https://example.org/b";
+    expect(pair.update(upsertMessage(entry(remoteUrl)))).toMatchObject([
+      { payload: { kind: "upsert", workspace: { project: { checkout: { remoteUrl } } } } },
+    ]);
+  });
+
   test("leaves projectless agents out of legacy workspaces", () => {
     const pair = createPair();
     const a1 = makeEntry({ id: "a1", cwd: "/repo/ws1" });

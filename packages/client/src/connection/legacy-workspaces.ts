@@ -20,8 +20,8 @@ function legacyWorkspaceId(value: string): string {
   return value.trim().replace(/\\/g, "/").replace(/\/+$/, "") || "/";
 }
 
-interface AgentRecord {
-  entry: AgentEntry;
+interface WorkspaceMember {
+  entry: AgentEntry & { project: AgentProject };
   workspaceId: string;
   order: number;
   status: Workspace["status"];
@@ -37,8 +37,8 @@ interface WorkspaceRecord {
 // The pre-registry app grouped agents by checkout path. Keep that representation
 // at the client edge, including live updates, so app workflows need no version branch.
 export class LegacyWorkspaces {
-  private readonly agents = new Map<string, AgentRecord>();
-  private readonly agentsByWorkspace = new Map<string, Set<AgentRecord>>();
+  private readonly agents = new Map<string, WorkspaceMember | { order: number }>();
+  private readonly agentsByWorkspace = new Map<string, Set<WorkspaceMember>>();
   private nextOrder = 0;
 
   constructor(private readonly parseAgentSnapshot: (value: unknown) => AgentSnapshotPayload) {}
@@ -111,13 +111,14 @@ export class LegacyWorkspaces {
     const previous = this.agents.get(id);
     let next: AgentEntry | undefined;
     if (update.kind === "upsert" && !update.agent.archivedAt) {
-      const project = update.project ?? previous?.entry.project;
+      const project =
+        update.project ?? (previous && "entry" in previous ? previous.entry.project : undefined);
       if (!project) return [];
       next = { agent: update.agent, project };
     }
 
     const affected = new Set<string>();
-    if (previous?.entry.project) affected.add(previous.workspaceId);
+    if (previous && "entry" in previous) affected.add(previous.workspaceId);
     if (next) affected.add(workspaceId(next));
     const before = new Map(
       this.project(affected).map(({ workspace }) => [workspace.id, workspace]),
@@ -139,7 +140,7 @@ export class LegacyWorkspaces {
 
   private replaceAgent(id: string, entry: AgentEntry | undefined): void {
     const previous = this.agents.get(id);
-    if (previous?.entry.project) {
+    if (previous && "entry" in previous) {
       const members = this.agentsByWorkspace.get(previous.workspaceId)!;
       members.delete(previous);
       if (!members.size) this.agentsByWorkspace.delete(previous.workspaceId);
@@ -148,17 +149,20 @@ export class LegacyWorkspaces {
       this.agents.delete(id);
       return;
     }
+    const order = previous?.order ?? this.nextOrder++;
+    if (!hasProject(entry)) {
+      this.agents.set(id, { order });
+      return;
+    }
     const status = deriveStatus(entry.agent);
     const record = {
       entry,
       workspaceId: workspaceId(entry),
-      order: previous?.order ?? this.nextOrder++,
+      order,
       status,
       priority: getWorkspaceStateBucketPriority(status),
     };
     this.agents.set(id, record);
-    // Keep insertion order even while an agent has no project.
-    if (!entry.project) return;
     let members = this.agentsByWorkspace.get(record.workspaceId);
     if (!members) {
       members = new Set();
@@ -172,17 +176,20 @@ export class LegacyWorkspaces {
     for (const id of ids) {
       const members = this.agentsByWorkspace.get(id);
       if (!members) continue;
-      let winner: AgentRecord | undefined;
+      let winner: WorkspaceMember | undefined;
       let minOrder = Infinity;
       for (const member of members) {
         minOrder = Math.min(minOrder, member.order);
         if (!winner || isHigherPriority(member, winner)) winner = member;
       }
-      if (winner)
-        records.push({ workspace: buildWorkspace(id, winner.entry, winner.status), minOrder });
+      if (winner) records.push({ workspace: buildWorkspace(id, winner), minOrder });
     }
     return records.sort((a, b) => a.minOrder - b.minOrder);
   }
+}
+
+function hasProject(entry: AgentEntry): entry is WorkspaceMember["entry"] {
+  return entry.project != null;
 }
 
 function deriveStatus(agent: AgentSnapshotPayload): Workspace["status"] {
@@ -195,16 +202,15 @@ function deriveStatus(agent: AgentSnapshotPayload): Workspace["status"] {
   });
 }
 
-function isHigherPriority(candidate: AgentRecord, current: AgentRecord): boolean {
+function isHigherPriority(candidate: WorkspaceMember, current: WorkspaceMember): boolean {
   return (
     candidate.priority < current.priority ||
     (candidate.priority === current.priority && candidate.order < current.order)
   );
 }
 
-function buildWorkspace(id: string, entry: AgentEntry, status: Workspace["status"]): Workspace {
-  const { agent } = entry;
-  const project = entry.project!;
+function buildWorkspace(id: string, { entry, status }: WorkspaceMember): Workspace {
+  const { agent, project } = entry;
   const { checkout } = project;
   return {
     id,
@@ -231,25 +237,25 @@ function buildWorkspace(id: string, entry: AgentEntry, status: Workspace["status
 
 function projectsEqual(a: AgentProject, b: AgentProject): boolean {
   if (a === b) return true;
-  if (
-    a.projectKey !== b.projectKey ||
-    a.projectName !== b.projectName ||
-    a.workspaceName !== b.workspaceName
-  ) {
-    return false;
-  }
   const ac = a.checkout;
   const bc = b.checkout;
-  if (ac === bc) return true;
-  return (
-    ac.cwd === bc.cwd &&
-    ac.isGit === bc.isGit &&
-    ac.currentBranch === bc.currentBranch &&
-    ac.remoteUrl === bc.remoteUrl &&
-    ac.worktreeRoot === bc.worktreeRoot &&
-    ac.isPaseoOwnedWorktree === bc.isPaseoOwnedWorktree &&
-    ac.mainRepoRoot === bc.mainRepoRoot
-  );
+  const checkout =
+    ac === bc ||
+    Object.values({
+      cwd: ac.cwd === bc.cwd,
+      isGit: ac.isGit === bc.isGit,
+      currentBranch: ac.currentBranch === bc.currentBranch,
+      remoteUrl: ac.remoteUrl === bc.remoteUrl,
+      worktreeRoot: ac.worktreeRoot === bc.worktreeRoot,
+      isPaseoOwnedWorktree: ac.isPaseoOwnedWorktree === bc.isPaseoOwnedWorktree,
+      mainRepoRoot: ac.mainRepoRoot === bc.mainRepoRoot,
+    } satisfies Record<keyof AgentProject["checkout"], boolean>).every(Boolean);
+  return Object.values({
+    projectKey: a.projectKey === b.projectKey,
+    projectName: a.projectName === b.projectName,
+    workspaceName: a.workspaceName === b.workspaceName,
+    checkout,
+  } satisfies Record<keyof AgentProject, boolean>).every(Boolean);
 }
 
 function workspacesEqual(a: Workspace, b: Workspace): boolean {
