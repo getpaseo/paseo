@@ -7,6 +7,7 @@ import {
   AgentStatusSchema,
   AgentTimelineItemPayloadSchema,
   ForgeWebSchema,
+  ProjectPlacementPayloadSchema,
   WorkspaceGitHubRuntimePayloadSchema,
 } from "@getpaseo/protocol/messages";
 import { AgentProviderSchema } from "@getpaseo/protocol/provider-manifest";
@@ -385,6 +386,9 @@ const StoredWorkspaceSchema = z.strictObject({
   githubRuntime: WorkspaceGitHubRuntimePayloadSchema,
   forge: z.string().optional(),
   forgeWeb: ForgeWebSchema.optional(),
+  // Legacy rows can still paint while the expired checkpoint forces a refresh of checkout facts.
+  // The daemon may also omit project placement from a current workspace descriptor.
+  project: ProjectPlacementPayloadSchema.optional(),
 });
 
 const StoredProjectSchema = z.strictObject({
@@ -451,7 +455,8 @@ const DirectoryCheckpointSchema = z.strictObject({
 // the app received workspaces with no project: the daemon left them out of those responses but
 // still advanced the cursor past them, so catching up from it would never send them. Rejecting
 // them revalidates directory contents once without evicting cached rows or timelines.
-const DIRECTORY_CHECKPOINT_VERSION = 4;
+// Version 4 was used independently for projectless workspaces and cached checkout facts.
+const DIRECTORY_CHECKPOINT_VERSION = 5;
 
 const StoredDirectoryCheckpointSchema = z.strictObject({
   version: z.literal(DIRECTORY_CHECKPOINT_VERSION),
@@ -904,6 +909,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     githubRuntime: workspace.githubRuntime,
     forge: workspace.forge,
     forgeWeb: workspace.forgeWeb,
+    project: workspace.project,
   };
 }
 

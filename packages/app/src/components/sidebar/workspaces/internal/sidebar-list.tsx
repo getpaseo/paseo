@@ -7,6 +7,7 @@ import {
   useSidebarListBottomInsets,
 } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
+import { SidebarProjectLinksProvider } from "@/components/sidebar/sidebar-project-links";
 import { useSidebarWorkspacePinController } from "@/hooks/use-sidebar-workspace-pin";
 import { registerSidebarVisibleWorkspaceKeysReader } from "@/sidebar-selection";
 import { persistRowReorder, persistSectionReorder, toggleSidebarFold } from "./actions";
@@ -105,17 +106,19 @@ export function SidebarWorkspaceList({
   return (
     <SidebarWorkspaceSwitchProvider>
       <View style={styles.container}>
-        <View style={styles.listArea}>
-          <SidebarListScroll
-            leading={leading}
-            testID={projection.scrollTestID}
-            scrollResetKey={scrollResetVersion}
-          >
-            {projection.sections.map((section) => (
-              <SidebarSectionView key={section.key} section={section} callbacks={callbacks} />
-            ))}
-          </SidebarListScroll>
-        </View>
+        <SidebarProjectLinksProvider>
+          <View style={styles.listArea}>
+            <SidebarListScroll
+              leading={leading}
+              testID={projection.scrollTestID}
+              scrollResetKey={scrollResetVersion}
+            >
+              {projection.sections.map((section) => (
+                <SidebarSectionView key={section.key} section={section} callbacks={callbacks} />
+              ))}
+            </SidebarListScroll>
+          </View>
+        </SidebarProjectLinksProvider>
         <View style={toastAreaStyle} pointerEvents="box-none">
           <SidebarToastStage />
         </View>

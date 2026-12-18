@@ -2,6 +2,7 @@ import type { WorkspaceSort } from "@/projects/workspace-structure";
 import { useMemo } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
+import { useLocalProjectLinksStore } from "@/projects/local-project-links-store";
 import {
   composeWorkspaceStructure,
   createWorkspaceStructureSelector,
@@ -107,9 +108,10 @@ export function useWorkspaceStructure(
   serverIds: string[],
   workspaceSort?: WorkspaceSort,
 ): WorkspaceStructure {
+  const localProjectLinks = useLocalProjectLinksStore((state) => state.links);
   const selectStructure = useMemo(
-    () => createWorkspaceStructureSelector(serverIds, workspaceSort),
-    [serverIds, workspaceSort],
+    () => createWorkspaceStructureSelector(serverIds, workspaceSort, localProjectLinks),
+    [localProjectLinks, serverIds, workspaceSort],
   );
   const structure = useStoreWithEqualityFn(
     useSessionStore,

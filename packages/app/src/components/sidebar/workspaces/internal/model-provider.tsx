@@ -15,10 +15,8 @@ import { usePathname } from "expo-router";
 import { useTranslation } from "react-i18next";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
 import { filterWorkspacesByLabels } from "@/components/sidebar/sidebar-labels";
-import {
-  filterWorkspacesByProjects,
-  resolveActiveProjectFilters,
-} from "@/components/sidebar/sidebar-project-filter";
+import { filterWorkspacesByProjects } from "@/components/sidebar/sidebar-project-filter";
+import { resolveActiveProjectFilters } from "@/projects/sidebar-project-filter";
 import {
   useSidebarSelectedWorkspace,
   useSidebarWorkspaceHighlightEnabled,
@@ -470,11 +468,7 @@ function useSidebarFilteredData(options: {
   const hasActiveLabelFilter = hasActiveSidebarLabelFilter(labelFilter);
   const hasActiveHostFilter = hostFilters.length > 0;
   const resolvedProjectFilters = useMemo(
-    () =>
-      resolveActiveProjectFilters(
-        projectFilters,
-        new Set(list.projects.map((project) => project.viewKey)),
-      ),
+    () => resolveActiveProjectFilters(projectFilters, list.projects),
     [projectFilters, list.projects],
   );
   const hasActiveProjectFilter = resolvedProjectFilters.length > 0;

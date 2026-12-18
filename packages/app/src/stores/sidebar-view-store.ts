@@ -1,17 +1,25 @@
 import { SIDEBAR_SORTS, type SidebarSort } from "@/components/sidebar/sidebar-sort";
+import {
+  SidebarProjectFilterSchema,
+  toggleSidebarProjectFilter,
+  upgradeSidebarProjectFilters,
+  type SidebarProjectFilter,
+  type SidebarProjectFilterTarget,
+} from "@/projects/sidebar-project-filter";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { create } from "zustand";
 import { persist, type StateStorage } from "zustand/middleware";
 import { z } from "zod";
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
+import type { ProjectLinkPlacementRef } from "@/projects/local-project-links";
 
 /** "none" is one flat list with no group headers. */
 export type SidebarGroupMode = "project" | "status" | "none";
 
 const SIDEBAR_VIEW_STORAGE_KEY = "sidebar-view";
 const LEGACY_SIDEBAR_GROUP_MODE_STORAGE_KEY = "sidebar-group-mode";
-const SIDEBAR_VIEW_STORE_VERSION = 8;
+const SIDEBAR_VIEW_STORE_VERSION = 9;
 
 /**
  * The key standing for "this workspace carries no labels at all".
@@ -37,11 +45,7 @@ export function hasActiveSidebarLabelFilter(filter: SidebarLabelFilter): boolean
 }
 
 /**
- * Include/exclude toggle over an allowlist, shared by the host and project filters.
- *
- * Both filters answer the same question — "is this one of the things I pinned the sidebar to" —
- * so they share the operation. The label filter does not: its keys go through
- * `workspaceLabelKey` first, which is a different identity.
+ * Include/exclude toggle over the host allowlist.
  */
 function toggleFilterEntry(list: readonly string[], key: string): string[] {
   return list.includes(key) ? list.filter((entry) => entry !== key) : [...list, key];
@@ -53,17 +57,8 @@ interface SidebarViewStoreState {
   showBackground: boolean;
   // Empty means "all hosts". A non-empty list pins the sidebar to those hosts.
   hostFilters: string[];
-  /**
-   * Empty means "all projects". A non-empty list is an allowlist over
-   * `SidebarProjectEntry.viewKey` — the same key the project sections are built from.
-   *
-   * There is deliberately no `reconcileProjectFilters` counterpart to `reconcileHostFilters`.
-   * The project list is narrowed by the host filter and is empty before any host connects, so
-   * reconciling against it would silently destroy the filter on every cold start and every
-   * host-filter change. Stale keys are resolved away at read time instead — see
-   * `resolveActiveProjectFilters`.
-   */
-  projectFilters: string[];
+  /** Empty means all projects. Placement selections survive changes to sidebar grouping. */
+  projectFilters: SidebarProjectFilter[];
   labelFilter: SidebarLabelFilter;
   toggleBackground: () => void;
   setGroupMode: (mode: SidebarGroupMode) => void;
@@ -71,7 +66,11 @@ interface SidebarViewStoreState {
   toggleHostFilter: (serverId: string) => void;
   clearHostFilters: () => void;
   focusHost: (serverId: string) => void;
-  toggleProjectFilter: (viewKey: string) => void;
+  toggleProjectFilter: (
+    project: SidebarProjectFilterTarget,
+    groupHosts?: readonly ProjectLinkPlacementRef[],
+  ) => void;
+  upgradeProjectFilters: (projects: readonly SidebarProjectFilterTarget[]) => void;
   clearProjectFilters: () => void;
   toggleLabelFilter: (name: string) => void;
   clearLabelFilter: () => void;
@@ -84,7 +83,7 @@ interface SidebarViewPersistedState {
   workspaceSort: SidebarSort;
   showBackground: boolean;
   hostFilters: string[];
-  projectFilters: string[];
+  projectFilters: SidebarProjectFilter[];
   labelFilter: SidebarLabelFilter;
 }
 
@@ -100,7 +99,7 @@ const SidebarViewPersistedStateSchema = z.object({
   groupMode: PersistedSidebarGroupModeSchema.optional(),
   hostFilters: z.array(z.string()).optional(),
   hostFilter: z.string().nullable().optional(),
-  projectFilters: z.array(z.string()).optional(),
+  projectFilters: z.array(SidebarProjectFilterSchema).optional(),
   groupModeByServerId: z.record(z.string(), PersistedSidebarGroupModeSchema).optional(),
   labelFilter: SidebarLabelFilterSchema.optional(),
 });
@@ -201,7 +200,7 @@ export function createSidebarViewStorage(
 
 export const useSidebarViewStore = create<SidebarViewStoreState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       showBackground: false,
       groupMode: "project",
       workspaceSort: "created",
@@ -217,8 +216,15 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
       // An explicit navigation target must not be hidden by another host's facets.
       focusHost: (serverId) =>
         set({ hostFilters: [serverId], projectFilters: [], labelFilter: emptyLabelFilter() }),
-      toggleProjectFilter: (viewKey) =>
-        set((state) => ({ projectFilters: toggleFilterEntry(state.projectFilters, viewKey) })),
+      toggleProjectFilter: (project, groupHosts) =>
+        set((state) => ({
+          projectFilters: toggleSidebarProjectFilter(state.projectFilters, project, groupHosts),
+        })),
+      upgradeProjectFilters: (projects) => {
+        const { projectFilters } = get();
+        const upgraded = upgradeSidebarProjectFilters(projectFilters, projects);
+        if (upgraded !== projectFilters) set({ projectFilters: upgraded });
+      },
       clearProjectFilters: () => set({ projectFilters: [] }),
       toggleLabelFilter: (name) =>
         set((state) => {

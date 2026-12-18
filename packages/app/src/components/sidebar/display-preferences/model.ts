@@ -1,3 +1,14 @@
+import {
+  resolveSidebarProjectFilterHosts,
+  type SidebarProjectFilterTarget,
+} from "@/projects/sidebar-project-filter";
+import { useLocalProjectLinksStore } from "@/projects/local-project-links-store";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
+import {
+  selectHydratedWorkspaceServerIds,
+  selectWorkspaceStructure,
+} from "@/stores/session-store-hooks/selectors";
 import type { SidebarSort } from "../sidebar-sort";
 import { useCallback, useMemo } from "react";
 import {
@@ -45,9 +56,7 @@ export interface SidebarDisplayPreferences {
   hostFilters: readonly string[];
   toggleHostFilter: (serverId: string) => void;
   clearHostFilters: () => void;
-  /** Raw stored selection. For anything the user sees, use the model's resolved list instead. */
-  projectFilters: readonly string[];
-  toggleProjectFilter: (viewKey: string) => void;
+  toggleProjectFilter: (project: SidebarProjectFilterTarget) => void;
   clearProjectFilters: () => void;
   labelFilter: SidebarLabelFilter;
   toggleLabelFilter: (name: string) => void;
@@ -72,8 +81,26 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
   const hostFilters = useSidebarViewStore((state) => state.hostFilters);
   const toggleHostFilter = useSidebarViewStore((state) => state.toggleHostFilter);
   const clearHostFilters = useSidebarViewStore((state) => state.clearHostFilters);
-  const projectFilters = useSidebarViewStore((state) => state.projectFilters);
-  const toggleProjectFilter = useSidebarViewStore((state) => state.toggleProjectFilter);
+  const toggleProjectFilter = useCallback((project: SidebarProjectFilterTarget) => {
+    const runtime = getHostRuntimeStore();
+    if (!runtime.isHostRegistryLoaded()) return;
+    const serverIds = runtime.getHosts().map((host) => host.serverId);
+    const directory = useSessionStore.getState();
+    // A restored directory can paint before it knows about all the host's projects.
+    if (selectHydratedWorkspaceServerIds(directory, serverIds).length !== serverIds.length) {
+      return;
+    }
+    // Resolve the latest full group even when this row only has the visible placements.
+    const directoryProjects = selectWorkspaceStructure(
+      directory,
+      serverIds,
+      undefined,
+      useLocalProjectLinksStore.getState().links,
+    ).projects;
+    useSidebarViewStore
+      .getState()
+      .toggleProjectFilter(project, resolveSidebarProjectFilterHosts(project, directoryProjects));
+  }, []);
   const clearProjectFilters = useSidebarViewStore((state) => state.clearProjectFilters);
   const labelFilter = useSidebarViewStore((state) => state.labelFilter);
   const toggleLabelFilter = useSidebarViewStore((state) => state.toggleLabelFilter);
@@ -164,7 +191,6 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
       hostFilters,
       toggleHostFilter,
       clearHostFilters,
-      projectFilters,
       toggleProjectFilter,
       clearProjectFilters,
       labelFilter,
@@ -192,7 +218,6 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
       hostFilters,
       toggleHostFilter,
       clearHostFilters,
-      projectFilters,
       toggleProjectFilter,
       clearProjectFilters,
       labelFilter,

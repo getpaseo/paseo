@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Pressable, Text, View } from "react-native";
@@ -9,6 +9,7 @@ import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
 import Pencil from "lucide-react-native/icons/pencil";
 import Plus from "lucide-react-native/icons/plus";
 import { ProjectIconView } from "@/components/project-icon-view";
+import { ProjectLinksEntry } from "@/components/project-links-entry";
 import type {
   PaseoConfigRaw,
   PaseoConfigRevision,
@@ -113,7 +114,7 @@ export default function ProjectSettingsScreen({
   projectId,
   onBackToProjects,
 }: ProjectSettingsScreenProps) {
-  const { projects } = useProjects();
+  const { projects, projectLinkPlacements, projectLinkSuggestions } = useProjects();
   const project = useMemo(
     () => getProjectSummaryForHostProject(projects, serverId, projectId),
     [projectId, projects, serverId],
@@ -182,20 +183,32 @@ export default function ProjectSettingsScreen({
     })();
   }, [liveTarget, removeProject]);
 
-  if (!shownTarget) {
-    return <NoProject onBackToProjects={onBackToProjects} />;
-  }
-
+  // The link dialog belongs to the route. A host can disconnect during a device-local save.
   return (
-    <ProjectSettingsBody
-      project={shownTarget.project}
-      selectedHost={shownTarget.selectedHost}
-      client={shownTarget.client}
-      isHostGone={isHostGone}
-      isRemoving={isRemoving || Boolean(heldTarget?.done)}
-      onRemoveProject={handlePressRemove}
-      onBackToProjects={onBackToProjects}
-    />
+    <ProjectLinksEntry
+      key={JSON.stringify([serverId, projectId])}
+      serverId={serverId}
+      projectId={projectId}
+      placements={projectLinkPlacements}
+      suggestions={projectLinkSuggestions}
+    >
+      {(entry) =>
+        shownTarget ? (
+          <ProjectSettingsBody
+            project={shownTarget.project}
+            selectedHost={shownTarget.selectedHost}
+            client={shownTarget.client}
+            isHostGone={isHostGone}
+            isRemoving={isRemoving || Boolean(heldTarget?.done)}
+            onRemoveProject={handlePressRemove}
+            onBackToProjects={onBackToProjects}
+            projectLinksEntry={entry}
+          />
+        ) : (
+          <NoProject onBackToProjects={onBackToProjects} />
+        )
+      }
+    </ProjectLinksEntry>
   );
 }
 
@@ -252,6 +265,7 @@ interface ProjectSettingsBodyProps {
   isRemoving: boolean;
   onRemoveProject: () => void;
   onBackToProjects: () => void;
+  projectLinksEntry: ReactNode;
 }
 
 function ProjectSettingsBody({
@@ -262,6 +276,7 @@ function ProjectSettingsBody({
   isRemoving,
   onRemoveProject,
   onBackToProjects,
+  projectLinksEntry,
 }: ProjectSettingsBodyProps) {
   const { t } = useTranslation();
   const [isEditSheetOpen, setIsEditSheetOpen] = useState(false);
@@ -350,6 +365,28 @@ function ProjectSettingsBody({
     [openEditSheet, t],
   );
 
+  const content = renderContent({
+    readQuery,
+    loadedConfig,
+    loadedRevision,
+    hasUncommittedWorktreeSetupChanges,
+    readError,
+    selectedHost,
+    queryKey,
+    client,
+    onReload: handleReload,
+    isHostGone,
+    onBackToProjects,
+    projectLinks: (
+      <SettingsGroup
+        title={t("settings.projectLinks.entry.sectionTitle")}
+        testID="project-links-group"
+      >
+        {projectLinksEntry}
+      </SettingsGroup>
+    ),
+  });
+
   return (
     <View role="main">
       <SettingsDetailHeader
@@ -372,19 +409,7 @@ function ProjectSettingsBody({
         snapshot={editSnapshot}
       />
 
-      {renderContent({
-        readQuery,
-        loadedConfig,
-        loadedRevision,
-        hasUncommittedWorktreeSetupChanges,
-        readError,
-        selectedHost,
-        queryKey,
-        client,
-        onReload: handleReload,
-        isHostGone,
-        onBackToProjects,
-      })}
+      {content}
 
       {!readQuery.isLoading && !isHostGone ? (
         <ProjectDangerZone removing={isRemoving} onRemove={onRemoveProject} />
@@ -435,6 +460,7 @@ interface RenderContentInput {
   onReload: () => void;
   isHostGone: boolean;
   onBackToProjects: () => void;
+  projectLinks: ReactNode;
 }
 
 function renderContent({
@@ -449,32 +475,44 @@ function renderContent({
   onReload,
   isHostGone,
   onBackToProjects,
+  projectLinks,
 }: RenderContentInput) {
+  const withProjectLinks = (status: ReactNode) => (
+    <>
+      {status}
+      {projectLinks}
+    </>
+  );
+
   if (readQuery.isLoading) {
-    return (
+    return withProjectLinks(
       <View style={styles.centered}>
         <LoadingSpinner color={ResolveSpinnerColor()} />
-      </View>
+      </View>,
     );
   }
 
   if (readQuery.isError) {
-    return <ReadFailureCallout kind="transport" error={readQuery.error} onReload={onReload} />;
+    return withProjectLinks(
+      <ReadFailureCallout kind="transport" error={readQuery.error} onReload={onReload} />,
+    );
   }
 
   if (readError) {
-    return <ReadFailureCallout kind={readError.code} error={null} onReload={onReload} />;
+    return withProjectLinks(
+      <ReadFailureCallout kind={readError.code} error={null} onReload={onReload} />,
+    );
   }
 
   if (isHostGone) {
-    return <NoEditableTarget onBackToProjects={onBackToProjects} />;
+    return withProjectLinks(<NoEditableTarget onBackToProjects={onBackToProjects} />);
   }
 
   if (!loadedConfig) {
-    return (
+    return withProjectLinks(
       <View style={styles.centered}>
         <LoadingSpinner color={ResolveSpinnerColor()} />
-      </View>
+      </View>,
     );
   }
 
@@ -489,7 +527,9 @@ function renderContent({
       queryKey={queryKey}
       client={client}
       onReload={onReload}
-    />
+    >
+      {projectLinks}
+    </ProjectConfigForm>
   );
 }
 
@@ -563,6 +603,7 @@ function errorToDetail(error: unknown): string | null {
 }
 
 interface ProjectConfigFormProps {
+  children: ReactNode;
   baseConfig: PaseoConfigRaw;
   revision: PaseoConfigRevision | null;
   hasUncommittedWorktreeSetupChanges: boolean;
@@ -573,6 +614,7 @@ interface ProjectConfigFormProps {
 }
 
 function ProjectConfigForm({
+  children,
   baseConfig,
   revision,
   hasUncommittedWorktreeSetupChanges,
@@ -854,6 +896,8 @@ function ProjectConfigForm({
           )}
         </SettingsCard>
       </SettingsGroup>
+
+      {children}
 
       <SettingsGroup
         title={t("settings.project.metadata.title")}

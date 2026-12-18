@@ -1,18 +1,29 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { test as base } from "../support/fixtures";
+import { expect, test as base, type Page } from "../support/fixtures";
 import {
   beginWorkspaceFromProject,
   createWorkspaceWithoutAgent,
   expectProjectContainsWorkspaces,
+  expectProjectFilterIncludesPlacements,
+  expectSidebarProjectWorkspaces,
   expectProjectSettingsName,
   expectProjectWorkspaceCountForHost,
   expectSeparateProjects,
+  openCompactProjectSettings,
   openGroupedProjectSettings,
   openGroupedProjectWorkspace,
   expectWorkspaceHost,
+  openHostProjectsSettings,
+  openProjectLinksFromSidebar,
   openProjectsForSettingsHost,
+  openWithLegacyProjectFilter,
+  returnToCompactSidebarFromProjectSettings,
+  switchSidebarHost,
+  toggleSidebarProjectFilters,
   openProjectDirectory,
+  openProjectDirectoryInAnotherTab,
+  openSelectedSidebarProjectFilter,
   openProjectDirectoryWithHosts,
   renameProject,
   selectWorkspaceHost,
@@ -21,9 +32,47 @@ import {
   type IsolatedHostDaemon,
   startIsolatedHostDaemon,
 } from "../support/helpers/isolated-host-daemon";
-import { connectSeedClient, type SeedDaemonClient } from "../support/helpers/seed-client";
+import {
+  connectSeedClient,
+  seedWorkspace,
+  type SeedDaemonClient,
+  type SeededWorkspace,
+} from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import { addConnectedHostsAndReload, waitForConnectedHost } from "../support/helpers/hosts";
+import {
+  closeSidebarDisplayPreferences,
+  openSidebarProjectFilter,
+  toggleProjectFilter,
+} from "../support/helpers/sidebar";
+import {
+  closeProjectLinks,
+  dismissCompactProjectLinksWithBackdrop,
+  expectLinkedProjects,
+  expectNoProjectLinkMatches,
+  expectProjectLinkDetails,
+  expectProjectLinkSaveFailure,
+  expectProjectLinkSavePending,
+  expectSavedProjectMembers,
+  expectVerifiedProjectMatches,
+  linkVerifiedProjects,
+  holdProjectLinkWriteForFailure,
+  openHostProjectLinksFromSettings,
+  openProjectLinksFromSettings,
+  restoreProjectLinks,
+  restoreProjectLinkWrites,
+  unlinkProject,
+} from "../support/helpers/project-links";
 import { createTempGitRepo } from "../support/helpers/workspace";
+import {
+  expectNoEditableTarget,
+  expectProjectSettingsFormVisible,
+  openProjectSettings,
+  returnToProjectsList,
+} from "../support/helpers/project-settings";
+import type { LocalProjectLink } from "@/projects/local-project-links";
+import { buildProjectSettingsRoute, buildProjectsSettingsRoute } from "@/utils/host-routes";
 
 const PRIMARY_HOST_LABEL = "Primary Host";
 const SECONDARY_HOST_LABEL = "Secondary Host";
@@ -43,6 +92,15 @@ interface HostConnection {
 interface ProjectDirectoryScenario {
   hosts: HostConnection[];
   primaryLabel?: string;
+}
+
+interface CrossHostProjectScenario extends ProjectDirectoryScenario {
+  hosts: [secondary: HostConnection];
+  primaryProjectId: string;
+  primaryProjectKey: string;
+  primaryProjectPath: string;
+  secondaryProjectId: string;
+  secondaryProjectPath: string;
 }
 
 interface CreatedProject {
@@ -81,19 +139,24 @@ async function removePersistedProjectKeys(host: IsolatedHostDaemon): Promise<voi
 }
 
 const test = base.extend<{
-  crossHostProject: ProjectDirectoryScenario;
+  crossHostSecondaryRemote: string;
+  crossHostProject: CrossHostProjectScenario;
+  unrelatedProject: SeededWorkspace;
+  unrelatedSecondaryProject: SeededWorkspace;
+  otherLinkCandidate: { primary: SeededWorkspace; secondary: SeededWorkspace };
   reconciledCrossHostProject: ProjectDirectoryScenario;
   rootAndSubdirectoryProjects: ProjectDirectoryScenario;
   crossHostSubdirectoryProject: ProjectDirectoryScenario;
   sameHostClones: ProjectDirectoryScenario;
 }>({
-  crossHostProject: async ({ page: _page }, provide) => {
+  crossHostSecondaryRemote: [SHARED_REMOTE_URL, { option: true }],
+  crossHostProject: async ({ page: _page, crossHostSecondaryRemote }, provide) => {
     const secondaryHost = await startIsolatedHostDaemon("project-grouping-secondary");
     const primaryRepo = await createTempGitRepo("grouped-primary-", {
       originUrl: SHARED_REMOTE_URL,
     });
     const secondaryRepo = await createTempGitRepo("grouped-secondary-", {
-      originUrl: SHARED_REMOTE_URL,
+      originUrl: crossHostSecondaryRemote,
     });
     const primaryClient = await connectSeedClient();
     const secondaryClient = await connectSeedClient({ port: secondaryHost.port });
@@ -113,8 +176,19 @@ const test = base.extend<{
         workspaceName: "Secondary workspace",
         projectName: GROUPED_PROJECT_NAME,
       });
+      const primaryProjectId = primary.projectId;
+      const { projects } = await primaryClient.listProjects();
+      const primaryProjectKey = projects.find(
+        (project) => project.projectId === primaryProjectId,
+      )?.projectKey;
+      if (!primaryProjectKey) throw new Error("Expected a project key for the primary project");
       await provide({
         primaryLabel: PRIMARY_HOST_LABEL,
+        primaryProjectId,
+        primaryProjectKey,
+        primaryProjectPath: primaryRepo.path,
+        secondaryProjectId: secondary.projectId,
+        secondaryProjectPath: secondaryRepo.path,
         hosts: [
           {
             serverId: secondaryHost.serverId,
@@ -132,6 +206,51 @@ const test = base.extend<{
       await primaryRepo.cleanup().catch(() => undefined);
       await secondaryRepo.cleanup().catch(() => undefined);
       await secondaryHost.close().catch(() => undefined);
+    }
+  },
+
+  unrelatedProject: async ({ page: _page }, provide) => {
+    const workspace = await seedWorkspace({ repoPrefix: "other-filtered-project-" });
+    try {
+      await provide(workspace);
+    } finally {
+      await workspace.cleanup();
+    }
+  },
+
+  unrelatedSecondaryProject: async ({ crossHostProject }, provide) => {
+    const [secondaryHost] = crossHostProject.hosts;
+    const workspace = await seedWorkspace({
+      port: secondaryHost.port,
+      repoPrefix: "other-secondary-project-",
+      title: "Unrelated secondary workspace",
+    });
+    try {
+      await provide(workspace);
+    } finally {
+      await workspace.cleanup();
+    }
+  },
+
+  otherLinkCandidate: async ({ crossHostProject }, provide) => {
+    const [secondaryHost] = crossHostProject.hosts;
+    const primary = await seedWorkspace({
+      repoPrefix: "other-link-primary-",
+      repo: { originUrl: "https://github.com/paseo-e2e/other-link.git" },
+    });
+    try {
+      const secondary = await seedWorkspace({
+        port: secondaryHost.port,
+        repoPrefix: "other-link-secondary-",
+        repo: { originUrl: "ssh://git@ssh.github.com:443/paseo-e2e/other-link.git" },
+      });
+      try {
+        await provide({ primary, secondary });
+      } finally {
+        await secondary.cleanup();
+      }
+    } finally {
+      await primary.cleanup();
     }
   },
 
@@ -331,6 +450,26 @@ async function openScenario(
   await openProjectDirectoryWithHosts(page, scenario);
 }
 
+function localProjectLinkFor(scenario: CrossHostProjectScenario): LocalProjectLink {
+  const [secondaryHost] = scenario.hosts;
+  return {
+    id: "project-link-e2e",
+    members: [
+      { serverId: getServerId(), projectId: scenario.primaryProjectId },
+      { serverId: secondaryHost.serverId, projectId: scenario.secondaryProjectId },
+    ],
+    identity: {
+      repository: "github.com/paseo-e2e/grouped-project",
+      subdirectory: "",
+    },
+  };
+}
+
+async function openProjectsSettings(page: Page, serverId: string): Promise<void> {
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await openHostProjectsSettings(page, serverId);
+}
+
 test.describe("Sidebar project grouping", () => {
   test.describe.configure({ timeout: 120_000 });
 
@@ -343,6 +482,323 @@ test.describe("Sidebar project grouping", () => {
       projectName: GROUPED_PROJECT_NAME,
       workspaceNames: ["Primary workspace", "Secondary workspace"],
     });
+  });
+
+  test("keeps a legacy project filter selected when switching hosts", async ({
+    page,
+    crossHostProject,
+    unrelatedSecondaryProject,
+  }) => {
+    const primaryServerId = getServerId();
+    const [secondaryHost] = crossHostProject.hosts;
+    await openWithLegacyProjectFilter(page, {
+      ...crossHostProject,
+      serverId: primaryServerId,
+      projectKey: crossHostProject.primaryProjectKey,
+    });
+    await expectSidebarProjectWorkspaces(page, {
+      visible: ["Primary workspace"],
+      hidden: ["Secondary workspace"],
+    });
+    await expectProjectFilterIncludesPlacements(page, [
+      { serverId: primaryServerId, projectId: crossHostProject.primaryProjectId },
+      { serverId: secondaryHost.serverId, projectId: crossHostProject.secondaryProjectId },
+    ]);
+
+    await switchSidebarHost(page, primaryServerId, secondaryHost.serverId);
+    await expectSidebarProjectWorkspaces(page, {
+      visible: ["Secondary workspace"],
+      hidden: ["Primary workspace", unrelatedSecondaryProject.workspaceName],
+    });
+
+    await toggleSidebarProjectFilters(page, [crossHostProject.primaryProjectKey]);
+    await expectSidebarProjectWorkspaces(page, {
+      visible: [unrelatedSecondaryProject.workspaceName],
+      hidden: [],
+    });
+  });
+
+  test("waits for the hidden host before capturing project filter placements", async ({
+    page,
+    crossHostProject,
+    unrelatedProject,
+    unrelatedSecondaryProject,
+  }) => {
+    const serverId = getServerId();
+    const [secondaryHost] = crossHostProject.hosts;
+    const projectKey = crossHostProject.primaryProjectKey;
+    const gate = await installDaemonWebSocketGate(page, { port: secondaryHost.port });
+    gate.holdNextClientRequest("fetch_workspaces_request");
+    await openProjectDirectory(page);
+    await page.evaluate((hostId) => {
+      localStorage.setItem(
+        "sidebar-view",
+        JSON.stringify({
+          state: { groupMode: "none", hostFilters: [hostId], projectFilters: [] },
+          version: 9,
+        }),
+      );
+    }, serverId);
+    await addConnectedHostsAndReload(page, crossHostProject.hosts, {
+      primaryLabel: crossHostProject.primaryLabel,
+    });
+    await waitForConnectedHost(page, {
+      serverId: secondaryHost.serverId,
+      endpoint: `localhost:${secondaryHost.port}`,
+    });
+    await expectSidebarProjectWorkspaces(page, {
+      visible: ["Primary workspace", unrelatedProject.workspaceName],
+      hidden: ["Secondary workspace"],
+    });
+
+    await openSidebarProjectFilter(page);
+    await gate.waitForHeldClientRequest();
+    const projectFilter = page.getByTestId(`sidebar-project-filter-${projectKey}`);
+    await expect(projectFilter).toBeDisabled();
+    await expect(page.getByTestId("sidebar-project-filter-loading")).toBeVisible();
+    gate.releaseHeldClientRequest();
+    await expect(projectFilter).toBeEnabled({ timeout: 30_000 });
+    await toggleProjectFilter(page, projectKey);
+    await closeSidebarDisplayPreferences(page);
+    await expectProjectFilterIncludesPlacements(page, [
+      { serverId, projectId: crossHostProject.primaryProjectId },
+      { serverId: secondaryHost.serverId, projectId: crossHostProject.secondaryProjectId },
+    ]);
+    await switchSidebarHost(page, serverId, secondaryHost.serverId);
+    await expectSidebarProjectWorkspaces(page, {
+      visible: ["Secondary workspace"],
+      hidden: ["Primary workspace", unrelatedSecondaryProject.workspaceName],
+    });
+
+    await openSelectedSidebarProjectFilter(page, projectKey);
+    await toggleProjectFilter(page, projectKey);
+    await closeSidebarDisplayPreferences(page);
+
+    await expectSidebarProjectWorkspaces(page, {
+      visible: ["Secondary workspace", unrelatedSecondaryProject.workspaceName],
+      hidden: ["Primary workspace"],
+    });
+    await switchSidebarHost(page, secondaryHost.serverId, serverId);
+    await expectSidebarProjectWorkspaces(page, {
+      visible: ["Primary workspace", unrelatedProject.workspaceName],
+      hidden: ["Secondary workspace"],
+    });
+  });
+
+  test.describe("Project links in the sidebar menu", () => {
+    test.use({
+      crossHostSecondaryRemote: "ssh://git@ssh.github.com:443/paseo-e2e/grouped-project.git",
+    });
+
+    test("keeps independent link changes from two open tabs", async ({
+      page,
+      crossHostProject,
+      otherLinkCandidate,
+    }) => {
+      await openScenario(page, crossHostProject);
+      const otherTab = await openProjectDirectoryInAnotherTab(page);
+      const serverId = getServerId();
+      const original = localProjectLinkFor(crossHostProject);
+      try {
+        await openGroupedProjectSettings(page, { serverId, projectName: GROUPED_PROJECT_NAME });
+        await openProjectLinksFromSettings(page);
+        await openGroupedProjectSettings(otherTab, {
+          serverId,
+          projectName: otherLinkCandidate.primary.projectDisplayName,
+        });
+        await openProjectLinksFromSettings(otherTab);
+        await expectVerifiedProjectMatches(page);
+        await expectVerifiedProjectMatches(otherTab);
+
+        await Promise.all([linkVerifiedProjects(page, 2), linkVerifiedProjects(otherTab, 2)]);
+        await expectLinkedProjects(page);
+        await expectLinkedProjects(otherTab);
+        await closeProjectLinks(page);
+        await returnToProjectsList(page);
+        await openHostProjectLinksFromSettings(page);
+        const otherPrimary = { serverId, projectId: otherLinkCandidate.primary.projectId };
+        await expectSavedProjectMembers(page, [
+          ...original.members,
+          otherPrimary,
+          {
+            serverId: crossHostProject.hosts[0].serverId,
+            projectId: otherLinkCandidate.secondary.projectId,
+          },
+        ]);
+
+        await unlinkProject(otherTab, otherPrimary);
+        await expectVerifiedProjectMatches(otherTab);
+        await expectSavedProjectMembers(page, original.members);
+      } finally {
+        await otherTab.close();
+      }
+    });
+
+    test("links from the desktop context menu and unlinks from compact project settings", async ({
+      page,
+      crossHostProject,
+      unrelatedProject,
+    }) => {
+      await openScenario(page, crossHostProject);
+      await openGroupedProjectWorkspace(page, GROUPED_PROJECT_NAME, "Primary workspace");
+      const workspaceUrl = page.url();
+      await expectSidebarProjectWorkspaces(page, {
+        visible: ["Secondary workspace"],
+        hidden: [],
+      });
+      await toggleSidebarProjectFilters(page, [
+        crossHostProject.primaryProjectKey,
+        unrelatedProject.projectKey,
+      ]);
+      await expectSidebarProjectWorkspaces(page, {
+        visible: [unrelatedProject.workspaceName],
+        hidden: ["Secondary workspace"],
+      });
+
+      await openProjectLinksFromSidebar(page, {
+        projectName: GROUPED_PROJECT_NAME,
+        workspaceName: "Primary workspace",
+      });
+      await expectVerifiedProjectMatches(page);
+      await linkVerifiedProjects(page, 2);
+      await expectLinkedProjects(page);
+      await expect(page).toHaveURL(workspaceUrl);
+      await closeProjectLinks(page);
+      await expectProjectContainsWorkspaces(page, {
+        projectName: GROUPED_PROJECT_NAME,
+        workspaceNames: ["Primary workspace", "Secondary workspace"],
+      });
+      await expectSidebarProjectWorkspaces(page, {
+        visible: [unrelatedProject.workspaceName],
+        hidden: [],
+      });
+
+      await openCompactProjectSettings(page, {
+        serverId: getServerId(),
+        projectName: GROUPED_PROJECT_NAME,
+      });
+      await openProjectLinksFromSettings(page);
+      await expectLinkedProjects(page);
+      await unlinkProject(page, {
+        serverId: getServerId(),
+        projectId: crossHostProject.primaryProjectId,
+      });
+      await expectVerifiedProjectMatches(page);
+      await dismissCompactProjectLinksWithBackdrop(page);
+
+      await returnToCompactSidebarFromProjectSettings(page, getServerId());
+      await expectSidebarProjectWorkspaces(page, {
+        visible: ["Primary workspace", unrelatedProject.workspaceName],
+        hidden: ["Secondary workspace"],
+      });
+      await openGroupedProjectWorkspace(page, GROUPED_PROJECT_NAME, "Primary workspace");
+      await expect(page).toHaveURL(workspaceUrl);
+    });
+  });
+
+  test("reviews and unlinks a device-local cross-host link from project settings", async ({
+    page,
+    crossHostProject,
+  }) => {
+    await openScenario(page, crossHostProject);
+    const savedLink = localProjectLinkFor(crossHostProject);
+    await restoreProjectLinks(page, crossHostProject.hosts, [
+      savedLink,
+      {
+        id: "unrelated-project-link",
+        members: savedLink.members.map(({ serverId }) => ({
+          serverId,
+          projectId: "unrelated-project",
+        })),
+        identity: { repository: "github.com/paseo-e2e/unrelated-project", subdirectory: "" },
+      },
+    ]);
+    await openGroupedProjectSettings(page, {
+      serverId: getServerId(),
+      projectName: GROUPED_PROJECT_NAME,
+    });
+
+    await openProjectLinksFromSettings(page);
+    await expectProjectLinkDetails(page, {
+      visible: [
+        savedLink.identity.repository,
+        PRIMARY_HOST_LABEL,
+        SECONDARY_HOST_LABEL,
+        crossHostProject.primaryProjectPath,
+        crossHostProject.secondaryProjectPath,
+      ],
+      hidden: ["github.com/paseo-e2e/unrelated-project"],
+    });
+
+    await unlinkProject(page, {
+      serverId: getServerId(),
+      projectId: crossHostProject.primaryProjectId,
+    });
+    await expectNoProjectLinkMatches(page);
+    await closeProjectLinks(page);
+    await expect(page.getByRole("button", { name: "Link projects", exact: true })).toBeVisible();
+  });
+
+  test("shows and retries a failed unlink after the project host reconnects", async ({
+    page,
+    crossHostProject,
+  }) => {
+    const gate = await installDaemonWebSocketGate(page);
+    const serverId = getServerId();
+    const member = { serverId, projectId: crossHostProject.primaryProjectId };
+    const link = localProjectLinkFor(crossHostProject);
+    await openScenario(page, crossHostProject);
+    await restoreProjectLinks(page, crossHostProject.hosts, [link]);
+    await openGroupedProjectSettings(page, { serverId, projectName: GROUPED_PROJECT_NAME });
+    await openProjectLinksFromSettings(page);
+    const failWrite = await holdProjectLinkWriteForFailure(page);
+    await unlinkProject(page, member);
+    await expectProjectLinkSavePending(page);
+
+    await gate.drop();
+    await expectNoEditableTarget(page);
+    await expectProjectLinkSavePending(page);
+    gate.restore();
+    await expectProjectSettingsFormVisible(page);
+    await expectProjectLinkSavePending(page);
+
+    await failWrite();
+    await expectProjectLinkSaveFailure(page);
+    await expectSavedProjectMembers(page, link.members);
+
+    await restoreProjectLinkWrites(page);
+    await unlinkProject(page, member);
+    await expectNoProjectLinkMatches(page);
+    await closeProjectLinks(page);
+  });
+
+  test("keeps saved project links reachable after their host project is removed", async ({
+    page,
+    crossHostProject,
+  }) => {
+    await openScenario(page, crossHostProject);
+    const primaryClient = await connectSeedClient();
+    try {
+      await primaryClient.removeProject(crossHostProject.primaryProjectId);
+    } finally {
+      await primaryClient.close();
+    }
+    await restoreProjectLinks(page, crossHostProject.hosts, [
+      localProjectLinkFor(crossHostProject),
+    ]);
+    await openProjectsSettings(page, getServerId());
+
+    await expect(page.getByText("No projects yet", { exact: true })).toBeVisible();
+    await openHostProjectLinksFromSettings(page);
+    await expectProjectLinkDetails(page, {
+      visible: ["This project is not currently available."],
+      hidden: [],
+    });
+    await unlinkProject(page, {
+      serverId: getServerId(),
+      projectId: crossHostProject.primaryProjectId,
+    });
+    await expectNoProjectLinkMatches(page);
   });
 
   test("groups persisted projects missing project keys after boot", async ({
@@ -391,19 +847,40 @@ test.describe("Sidebar project grouping", () => {
 
   test("renames only the selected host's grouped project", async ({ page, crossHostProject }) => {
     await openScenario(page, crossHostProject);
-    await openGroupedProjectSettings(page, {
-      serverId: getServerId(),
-      projectName: GROUPED_PROJECT_NAME,
+    await openProjectsSettings(page, getServerId());
+    const projectsList = page.getByTestId("projects-list");
+    const groupedProjectRow = projectsList.getByRole("button", {
+      name: `Edit ${GROUPED_PROJECT_NAME}`,
+      exact: true,
     });
+    await expect(groupedProjectRow.getByText(GROUPED_PROJECT_NAME, { exact: true })).toBeVisible();
+    await expect(groupedProjectRow.getByRole("button")).toHaveCount(0);
+    await openProjectSettings(page, GROUPED_PROJECT_NAME);
+    await expect(page).toHaveURL(
+      buildProjectSettingsRoute(getServerId(), crossHostProject.primaryProjectId),
+    );
     await renameProject(page, "Primary-only project name");
     await expectProjectSettingsName(page, "Primary-only project name");
-    const secondaryHost = crossHostProject.hosts[0];
-    if (!secondaryHost) throw new Error("Expected a secondary host");
+    await returnToProjectsList(page);
+    await expect(
+      projectsList.getByRole("button", { name: "Edit Primary-only project name", exact: true }),
+    ).toBeVisible();
+
+    const [secondaryHost] = crossHostProject.hosts;
     await openProjectsForSettingsHost(page, {
       serverId: secondaryHost.serverId,
       projectName: GROUPED_PROJECT_NAME,
     });
+    await expect(page).toHaveURL(
+      buildProjectSettingsRoute(secondaryHost.serverId, crossHostProject.secondaryProjectId),
+    );
     await expectProjectSettingsName(page, GROUPED_PROJECT_NAME);
+    await page.goBack();
+    await expect(page).toHaveURL(buildProjectsSettingsRoute(secondaryHost.serverId));
+    await expect(groupedProjectRow).toBeVisible();
+    await expect(
+      projectsList.getByRole("button", { name: "Edit Primary-only project name", exact: true }),
+    ).toHaveCount(0);
   });
 
   test("creates a workspace on the selected host from a grouped project", async ({

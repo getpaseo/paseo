@@ -241,10 +241,13 @@ describe("SidebarFilterEmptyState", () => {
   });
 
   it("clears both label and project filters when clicked", async () => {
+    const placement = { serverId: "host-1", projectId: "project-1" };
     useSidebarViewStore.getState().toggleLabelFilter("bug");
-    useSidebarViewStore.getState().toggleProjectFilter("project-1");
+    useSidebarViewStore
+      .getState()
+      .toggleProjectFilter({ viewKey: "project-1", hosts: [placement] });
     expect(useSidebarViewStore.getState().labelFilter.labels).toEqual(["bug"]);
-    expect(useSidebarViewStore.getState().projectFilters).toEqual(["project-1"]);
+    expect(useSidebarViewStore.getState().projectFilters).toEqual([placement]);
 
     const { rootEl } = await mountInSidebar(
       "en",
