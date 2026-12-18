@@ -76,14 +76,20 @@ function createFakeArtifacts({
 
   writeFileSync(path.join(macosDir, "Paseo-GPUI-experimental-macos-arm64.dmg"), dmgContent);
   writeFileSync(path.join(macosDir, "Paseo-GPUI-experimental-macos-arm64.zip"), zipContent);
-  const macHash = corruptMacSums ? "0".repeat(64) : sha256Hex(dmgContent);
+  let macHash = sha256Hex(dmgContent);
+  if (corruptMacSums) {
+    macHash = "0".repeat(64);
+  }
   writeFileSync(
     path.join(macosDir, "SHA256SUMS-gpui-experimental-macos-arm64.txt"),
     `${macHash}  Paseo-GPUI-experimental-macos-arm64.dmg\n${sha256Hex(zipContent)}  Paseo-GPUI-experimental-macos-arm64.zip\n`,
   );
 
   writeFileSync(path.join(linuxDir, "paseo-gpui-experimental-linux-x64.tar.gz"), tarContent);
-  const linuxHash = corruptLinuxSums ? "f".repeat(64) : sha256Hex(tarContent);
+  let linuxHash = sha256Hex(tarContent);
+  if (corruptLinuxSums) {
+    linuxHash = "f".repeat(64);
+  }
   writeFileSync(
     path.join(linuxDir, "SHA256SUMS-gpui-experimental-linux-x64.txt"),
     `${linuxHash}  paseo-gpui-experimental-linux-x64.tar.gz\n`,
@@ -469,12 +475,19 @@ test("stageGpuiNightlyAssets verifies original sums, drops the macOS zip, rename
           stagedDir: symlinked.stagedDir,
           version: VERSION,
         }),
-      (error) => error?.code === "ENOTDIR",
+      isRegularFileTraversalError,
     );
   } finally {
     symlinked.cleanup();
   }
 });
+
+function isRegularFileTraversalError(error) {
+  if (process.platform === "win32") {
+    return error?.cause?.code === "ENOENT";
+  }
+  return error?.code === "ENOTDIR";
+}
 
 function buildMockAssetDigest(content, omitDigest) {
   if (omitDigest || !content) {
@@ -915,11 +928,12 @@ test("defaultHashRemoteAsset streams payloads larger than spawnSync maxBuffer wi
   const payload = Buffer.alloc(2 * 1024 * 1024 + 137, 0x61);
   try {
     writeFileSync(fakeGhScript, `process.stdout.write(Buffer.alloc(${payload.length}, 0x61));\n`);
-    const result = await defaultHashRemoteAsset(
-      REPO,
-      { id: 777, name: "large.dmg" },
-      { command: process.execPath, prefixArgs: [fakeGhScript] },
-    );
+    const result = await defaultHashRemoteAsset({
+      repo: REPO,
+      asset: { id: 777, name: "large.dmg" },
+      command: process.execPath,
+      prefixArgs: [fakeGhScript],
+    });
     assert.deepEqual(result, {
       hash: sha256Hex(payload),
       size: payload.length,

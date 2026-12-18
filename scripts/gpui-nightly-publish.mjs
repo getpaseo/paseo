@@ -91,15 +91,15 @@ function ghError(result, description) {
   return error;
 }
 
-function ghApiJson(runGh, endpoint, extraArgs = []) {
-  const result = runGh(["api", endpoint, ...extraArgs]);
+function ghApiJson(runGh, endpoint) {
+  const result = runGh(["api", endpoint]);
   if (result.status !== 0) {
     throw ghError(result, `gh api ${endpoint}`);
   }
   return JSON.parse(result.stdout);
 }
 
-function ghApiPaginated(runGh, baseEndpoint, extractItems = (payload) => payload) {
+function ghApiPaginated({ runGh, baseEndpoint, extractItems = (payload) => payload }) {
   const items = [];
   const separator = baseEndpoint.includes("?") ? "&" : "?";
   for (let page = 1; ; page += 1) {
@@ -115,7 +115,7 @@ function ghApiPaginated(runGh, baseEndpoint, extractItems = (payload) => payload
   }
 }
 
-function downloadNightlyState(runGh, repo, tag) {
+function downloadNightlyState({ runGh, repo, tag }) {
   const tempDir = mkdtempSync(path.join(tmpdir(), "paseo-gpui-state-"));
   try {
     const result = runGh([
@@ -180,7 +180,7 @@ function validateUpstreamMetadata({
   return null;
 }
 
-function fetchAndValidateUpstreamRun(runGh, input, expectedRepo, expectedWorkflowPath) {
+function fetchAndValidateUpstreamRun({ runGh, input, expectedRepo, expectedWorkflowPath }) {
   const attemptNumber = Number.parseInt(String(input.attempt ?? ""), 10);
   if (!input.runId || !Number.isInteger(attemptNumber) || attemptNumber < 1) {
     return { reason: `Invalid upstream runId "${input.runId}" or attempt "${input.attempt}".` };
@@ -233,7 +233,7 @@ function validateUpstreamAttemptJobs(jobs, run) {
   };
 }
 
-function validateEligibleNightlyEntry(state, headSha, attemptWindow) {
+function validateEligibleNightlyEntry({ state, headSha, attemptWindow }) {
   if (!state || state.nightlies.length === 0) {
     return { reason: "nightly.json is missing or empty." };
   }
@@ -321,17 +321,22 @@ export async function checkGpuiNightlyEligibility(input, deps = {}) {
     return skipEligibility(eventReason);
   }
 
-  const runCheck = fetchAndValidateUpstreamRun(runGh, input, expectedRepo, expectedWorkflowPath);
+  const runCheck = fetchAndValidateUpstreamRun({
+    runGh,
+    input,
+    expectedRepo,
+    expectedWorkflowPath,
+  });
   if (runCheck.reason) {
     return skipEligibility(runCheck.reason);
   }
   const { run, attemptNumber } = runCheck;
 
-  const jobs = ghApiPaginated(
+  const jobs = ghApiPaginated({
     runGh,
-    `repos/${expectedRepo}/actions/runs/${input.runId}/attempts/${attemptNumber}/jobs`,
-    (payload) => payload?.jobs ?? [],
-  );
+    baseEndpoint: `repos/${expectedRepo}/actions/runs/${input.runId}/attempts/${attemptNumber}/jobs`,
+    extractItems: (payload) => payload?.jobs ?? [],
+  });
   const jobCheck = validateUpstreamAttemptJobs(jobs, run);
   if (jobCheck.reason) {
     return skipEligibility(jobCheck.reason);
@@ -342,10 +347,14 @@ export async function checkGpuiNightlyEligibility(input, deps = {}) {
     return skipEligibility(releaseLookup.reason);
   }
 
-  const state = downloadNightlyState(runGh, expectedRepo, NIGHTLY_RELEASE_TAG);
-  const entryCheck = validateEligibleNightlyEntry(state, run.head_sha, {
-    startMs: jobCheck.attemptStartMs - clockSkewMs,
-    endMs: jobCheck.publishCompletedMs + clockSkewMs,
+  const state = downloadNightlyState({ runGh, repo: expectedRepo, tag: NIGHTLY_RELEASE_TAG });
+  const entryCheck = validateEligibleNightlyEntry({
+    state,
+    headSha: run.head_sha,
+    attemptWindow: {
+      startMs: jobCheck.attemptStartMs - clockSkewMs,
+      endMs: jobCheck.publishCompletedMs + clockSkewMs,
+    },
   });
   if (entryCheck.reason) {
     return skipEligibility(entryCheck.reason);
@@ -511,7 +520,7 @@ export async function stageGpuiNightlyAssets({ macosDir, linuxDir, stagedDir, ve
 }
 
 /** Streams remote release asset bytes through SHA-256 without buffering in memory. */
-export async function defaultHashRemoteAsset(repo, asset, { command, prefixArgs = [] } = {}) {
+export async function defaultHashRemoteAsset({ repo, asset, command, prefixArgs = [] }) {
   const ghCommand = command ?? (process.platform === "win32" ? "gh.exe" : "gh");
   return new Promise((resolve, reject) => {
     const child = spawn(
@@ -607,11 +616,11 @@ async function assertRemoteAssetMatchesLocal({
   }
 }
 
-function listReleaseAssets(runGh, repo, releaseId) {
-  return ghApiPaginated(runGh, `repos/${repo}/releases/${releaseId}/assets`);
+function listReleaseAssets({ runGh, repo, releaseId }) {
+  return ghApiPaginated({ runGh, baseEndpoint: `repos/${repo}/releases/${releaseId}/assets` });
 }
 
-function deleteAssetById(runGh, repo, assetId, { ignoreNotFound = false } = {}) {
+function deleteAssetById({ runGh, repo, assetId, ignoreNotFound = false }) {
   const result = runGh(["api", `repos/${repo}/releases/assets/${assetId}`, "-X", "DELETE"]);
   if (result.status !== 0) {
     if (ignoreNotFound && isNotFoundGhError(result)) {
@@ -632,10 +641,10 @@ function cleanupCreatedAssets({
   failureContext,
 }) {
   try {
-    const currentAssets = listReleaseAssets(runGh, repo, releaseId);
+    const currentAssets = listReleaseAssets({ runGh, repo, releaseId });
     for (const asset of currentAssets) {
       if (targetNameSet.has(asset?.name) && !preExistingIds.has(asset.id)) {
-        deleteAssetById(runGh, repo, asset.id, { ignoreNotFound: true });
+        deleteAssetById({ runGh, repo, assetId: asset.id, ignoreNotFound: true });
       }
     }
   } catch (cleanupError) {
@@ -739,7 +748,7 @@ async function uploadAndVerifyTargets({
       throw new Error(`Failed to upload GPUI Nightly assets to ${tag} (exit ${exitCode}).`);
     }
 
-    const postUploadAssets = listReleaseAssets(runGh, repo, releaseId);
+    const postUploadAssets = listReleaseAssets({ runGh, repo, releaseId });
     for (const name of orderedUploadNames) {
       const remote = postUploadAssets.find((asset) => asset?.name === name);
       if (!remote) {
@@ -799,7 +808,7 @@ export async function publishGpuiNightly(options, deps = {}) {
   } = options;
   const resolvedDeps = {
     runGh: defaultRunGh,
-    hashRemoteAsset: (asset, ctx) => defaultHashRemoteAsset(ctx.repo, asset),
+    hashRemoteAsset: (asset, ctx) => defaultHashRemoteAsset({ repo: ctx.repo, asset }),
     sleep: defaultSleep,
     log: console.log,
     warn: console.warn,
@@ -841,8 +850,8 @@ export async function publishGpuiNightly(options, deps = {}) {
   if (release?.draft !== false || release?.prerelease !== true) {
     throw new Error(`Target release ${tag} is not a published prerelease.`);
   }
-  const state = downloadNightlyState(runGh, repo, tag);
-  const existingAssets = listReleaseAssets(runGh, repo, release.id);
+  const state = downloadNightlyState({ runGh, repo, tag });
+  const existingAssets = listReleaseAssets({ runGh, repo, releaseId: release.id });
   const staleReason = findStaleUploadReason({
     state,
     existingAssets,
@@ -886,10 +895,10 @@ export async function publishGpuiNightly(options, deps = {}) {
     });
   }
 
-  const verifiedAssets = listReleaseAssets(runGh, repo, release.id);
+  const verifiedAssets = listReleaseAssets({ runGh, repo, releaseId: release.id });
   const pruned = [];
   for (const asset of listPrunedGpuiAssets(verifiedAssets, normalizedVersion)) {
-    if (deleteAssetById(runGh, repo, asset.id, { ignoreNotFound: true })) {
+    if (deleteAssetById({ runGh, repo, assetId: asset.id, ignoreNotFound: true })) {
       pruned.push({ id: asset.id, name: asset.name });
     }
   }
