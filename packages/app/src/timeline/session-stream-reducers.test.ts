@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import type { AgentTimelineItem, ToolCallDetail } from "@getpaseo/protocol/agent-types";
 import {
+  appendSubmittedUserMessage,
   createUserMessage,
   hydrateStreamState,
   type AgentToolCallItem,
@@ -2095,6 +2096,78 @@ describe("processTimelineResponse", () => {
 
     expect(getAssistantTexts([...result.tail, ...result.head])).toEqual([
       "First paragraph.\n\nSecond paragraph.",
+    ]);
+  });
+
+  it("reconciles one projected thought above an unacknowledged prompt", () => {
+    const first = processAgentStreamEvents({
+      events: [makeStreamReducerEvent(makeTimelineEvent("Think", "reasoning"), 1)],
+      currentTail: [],
+      currentHead: [],
+      currentCursor: undefined,
+    });
+    const pending = appendSubmittedUserMessage({
+      ...first,
+      message: makeSubmittedUserMessage("next", "pending"),
+    });
+    const live = processAgentStreamEvents({
+      events: [makeStreamReducerEvent(makeTimelineEvent("ing", "reasoning"), 2)],
+      currentTail: pending.tail,
+      currentHead: pending.head,
+      currentCursor: first.cursor ?? undefined,
+    });
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: live.tail,
+      currentHead: live.head,
+      currentCursor: live.cursor ?? undefined,
+      sendingClientMessageIds: ["pending"],
+      payload: {
+        ...baseTimelineInput.payload,
+        epoch: "epoch-1",
+        startCursor: { seq: 3 },
+        endCursor: { seq: 3 },
+        entries: [makeTimelineEntry(1, "Thinking.", "reasoning", 3)],
+      },
+    });
+    expect([...result.tail, ...result.head]).toMatchObject([
+      { kind: "thought", text: "Thinking.", timelineCursor: { anchorSeq: 1, seq: 3 } },
+      { kind: "user_message", text: "next" },
+    ]);
+  });
+
+  it("preserves earlier reasoning across an invisible todo during catch-up", () => {
+    const first = processTimelineResponse({
+      ...baseTimelineInput,
+      payload: {
+        ...baseTimelineInput.payload,
+        epoch: "epoch-1",
+        reset: true,
+        startCursor: { seq: 1 },
+        endCursor: { seq: 3 },
+        entries: [
+          makeTimelineEntry(1, "A", "reasoning"),
+          { ...makeTimelineEntry(2, ""), item: { type: "todo", items: [] } },
+          makeTimelineEntry(3, "B", "reasoning"),
+        ],
+      },
+    });
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: first.tail,
+      currentHead: first.head,
+      currentCursor: first.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        epoch: "epoch-1",
+        startCursor: { seq: 4 },
+        endCursor: { seq: 4 },
+        entries: [makeTimelineEntry(3, "BC", "reasoning", 4)],
+      },
+    });
+    expect([...result.tail, ...result.head]).toMatchObject([
+      { kind: "thought", text: "A", timelineCursor: { anchorSeq: 1, seq: 1 } },
+      { kind: "thought", text: "BC", timelineCursor: { anchorSeq: 3, seq: 4 } },
     ]);
   });
 
@@ -5196,55 +5269,95 @@ describe("turn metrics", () => {
     expect(result.tail[0]?.turnMetrics).toBeUndefined();
   });
 
-  it.each(["same", "untagged", "tagged"])(
-    "restores metrics when a todo updates an earlier row (%s)",
-    (mode) => {
-      const across = mode !== "same";
-      const first = mode === "tagged" ? "first" : undefined;
-      const second = mode === "tagged" ? "second" : undefined;
-      const plan = (text: string): AgentTimelineItem => ({
-        type: "todo",
-        items: [{ id: "0", text, completed: false }],
-      });
-      const rows: TimelineResponseEntry[] = [];
-      function append(item: AgentTimelineItem, turnId?: string) {
-        const seq = rows.length + 1;
-        rows.push({ ...makeTimelineEntry(seq, ""), item, turnId, provider: "codex" });
-      }
-      append({ type: "user_message", text: "A" }, first);
-      append(plan("check"), first);
-      if (across) {
-        append({ type: "reasoning", text: "first" }, first);
-        append({ type: "user_message", text: "B" }, second);
-      }
-      append({ type: "reasoning", text: "final" }, second);
-      append(plan(across ? "deploy" : "check"), second);
-      const events = rows.map(
-        ({ item, turnId }): AgentStreamEventPayload => ({
-          type: "timeline",
-          provider: "codex",
-          item,
-          turnId,
-        }),
-      );
-      const live = liveTurn([...events, turnCompleted(second)]);
-      rows[rows.length - 1].turnMetrics = metrics;
-      const result = processTimelineResponse({
-        ...baseTimelineInput,
-        payload: {
-          ...baseTimelineInput.payload,
-          reset: true,
-          startCursor: { seq: 1 },
-          endCursor: { seq: rows.length },
-          entries: rows,
-        },
-      });
-      expect(metricsByKind(result.tail)).toEqual(metricsByKind(live.tail));
-      expect(result.tail.filter((item) => item.turnMetrics)).toMatchObject([
-        { kind: "thought", text: "final", turnMetrics: metrics },
-      ]);
+  function todoRow(seq: number, text: string, turnId?: string): TimelineResponseEntry {
+    return {
+      ...makeTimelineEntry(seq, ""),
+      turnId,
+      item: { type: "todo", items: [{ id: "0", text, completed: false }] },
+    };
+  }
+
+  it("keeps late todo metrics off a different turn's reply", () => {
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      payload: {
+        ...baseTimelineInput.payload,
+        reset: true,
+        startCursor: { seq: 1 },
+        endCursor: { seq: 5 },
+        entries: [
+          todoRow(1, "check", "A"),
+          { ...makeTimelineEntry(2, "first", "reasoning"), turnId: "A" },
+          { ...makeTimelineEntry(3, "next", "user_message"), turnId: "B" },
+          { ...makeTimelineEntry(4, "reply"), turnId: "B" },
+          { ...todoRow(5, "check", "A"), turnMetrics: metrics },
+        ],
+      },
+    });
+    expect(result.tail.filter((item) => item.turnMetrics)).toMatchObject([
+      { kind: "thought", text: "first", turnMetrics: metrics },
+    ]);
+  });
+
+  it.each([
+    {
+      name: "same",
+      rows: [
+        makeTimelineEntry(1, "A", "user_message"),
+        todoRow(2, "check"),
+        makeTimelineEntry(3, "final", "reasoning"),
+        todoRow(4, "check"),
+      ],
     },
-  );
+    {
+      name: "untagged",
+      rows: [
+        makeTimelineEntry(1, "A", "user_message"),
+        todoRow(2, "check"),
+        makeTimelineEntry(3, "first", "reasoning"),
+        makeTimelineEntry(4, "B", "user_message"),
+        makeTimelineEntry(5, "final", "reasoning"),
+        todoRow(6, "deploy"),
+      ],
+    },
+    {
+      name: "tagged",
+      rows: [
+        { ...makeTimelineEntry(1, "A", "user_message"), turnId: "first" },
+        todoRow(2, "check", "first"),
+        { ...makeTimelineEntry(3, "first", "reasoning"), turnId: "first" },
+        { ...makeTimelineEntry(4, "B", "user_message"), turnId: "second" },
+        { ...makeTimelineEntry(5, "final", "reasoning"), turnId: "second" },
+        todoRow(6, "deploy", "second"),
+      ],
+    },
+  ])("restores metrics when a todo updates an earlier row ($name)", ({ rows }) => {
+    const second = rows.at(-1)?.turnId;
+    const events = rows.map(
+      ({ item, turnId, provider }): AgentStreamEventPayload => ({
+        type: "timeline",
+        provider,
+        item,
+        turnId,
+      }),
+    );
+    const live = liveTurn([...events, turnCompleted(second)]);
+    rows[rows.length - 1].turnMetrics = metrics;
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      payload: {
+        ...baseTimelineInput.payload,
+        reset: true,
+        startCursor: { seq: 1 },
+        endCursor: { seq: rows.length },
+        entries: rows,
+      },
+    });
+    expect(metricsByKind(result.tail)).toEqual(metricsByKind(live.tail));
+    expect(result.tail.filter((item) => item.turnMetrics)).toMatchObject([
+      { kind: "thought", text: "final", turnMetrics: metrics },
+    ]);
+  });
 
   it("hydrates turn metrics from a replaced history page", () => {
     const result = processTimelineResponse({

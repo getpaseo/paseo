@@ -1,4 +1,4 @@
-import type { AgentMetric, AgentTimelineItem } from "@getpaseo/protocol/agent-types";
+import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import {
@@ -9,7 +9,7 @@ import {
   type TodoEntry,
 } from "@/types/stream";
 import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
-import { stampTimelineTurnMetrics } from "@/timeline/turn-metrics";
+import { stampTimelineTurnMetrics, type TimelineMetricsEntry } from "@/timeline/turn-metrics";
 import {
   applyStreamEvent,
   flushHeadToTail,
@@ -195,16 +195,12 @@ function timelineCursorEquals(left: TimelineCursor, right: TimelineCursor): bool
   );
 }
 
-interface TimelineResponseEntry {
-  seqStart: number;
-  seqEnd: number;
+interface TimelineResponseEntry extends TimelineMetricsEntry {
   sourceSeqRanges?: TimelineSeqRange[];
   collapsed?: string[];
   provider: string;
-  turnId?: string;
   item: AgentTimelineItem;
   timestamp: string;
-  turnMetrics?: AgentMetric[];
 }
 
 export interface ProcessTimelineResponseInput {
@@ -982,31 +978,32 @@ function reconcileOverlappingProjectedReasoning(params: {
   }
 
   const { chunk: projectedText } = normalizeChunk(unit.event.item.text);
-  const replaceIn = (items: StreamItem[]): StreamItem[] | null => {
-    const index = items.findLastIndex((item) => {
-      if (item.kind !== "thought") return false;
-      if (item.timelineCursor) return coversItem(unit, params.epoch, item);
-      return projectedText.startsWith(item.text);
+  // An optimistic prompt can split one daemon thought across the tail and head.
+  // Keep the first fragment in place and consume every other covered fragment.
+  const covered = (item: StreamItem) =>
+    item.kind === "thought" && coversItem(unit, params.epoch, item);
+  const first = params.tail.find(covered) ?? params.head.find(covered);
+  const legacy = (item: StreamItem) =>
+    item.kind === "thought" && !item.timelineCursor && projectedText.startsWith(item.text);
+  const target = first ?? params.head.findLast(legacy) ?? params.tail.findLast(legacy);
+  if (!target || target.kind !== "thought")
+    return { tail: params.tail, head: params.head, reconciled: false };
+  const replaceIn = (items: StreamItem[]) => {
+    if (!items.some((item) => item === target || covered(item))) return items;
+    return items.flatMap((item): StreamItem[] => {
+      if (item !== target) return covered(item) ? [] : [item];
+      return [
+        {
+          ...target,
+          text: projectedText,
+          timelineCursor: { epoch: params.epoch, seq: unit.seqEnd, anchorSeq: unit.seq },
+          timestamp: unit.timestamp,
+          status: "loading",
+        },
+      ];
     });
-    const current = items[index];
-    if (!current || current.kind !== "thought") return null;
-    const next = [...items];
-    next[index] = {
-      ...current,
-      text: projectedText,
-      timelineCursor: { epoch: params.epoch, seq: unit.seqEnd, anchorSeq: unit.seq },
-      timestamp: unit.timestamp,
-      status: "loading",
-    };
-    return next;
   };
-
-  const nextHead = replaceIn(params.head);
-  if (nextHead) return { tail: params.tail, head: nextHead, reconciled: true };
-  const nextTail = replaceIn(params.tail);
-  return nextTail
-    ? { tail: nextTail, head: params.head, reconciled: true }
-    : { tail: params.tail, head: params.head, reconciled: false };
+  return { tail: replaceIn(params.tail), head: replaceIn(params.head), reconciled: true };
 }
 
 function reconcileOverlappingProjectedStreamItems(params: {

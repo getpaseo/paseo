@@ -1245,7 +1245,15 @@ function appendThought(
   }
 
   const last = state[state.length - 1];
-  if (last && last.kind === "thought" && last.turnId === turnId) {
+  // An invisible event (such as an empty todo) still splits daemon reasoning rows.
+  if (
+    last?.kind === "thought" &&
+    last.turnId === turnId &&
+    (!last.timelineCursor ||
+      !timelineCursor ||
+      (last.timelineCursor.epoch === timelineCursor.epoch &&
+        last.timelineCursor.seq + 1 === timelineCursor.anchorSeq))
+  ) {
     const updated: ThoughtItem = {
       ...last,
       ...advanceTimelinePosition(last.timelineCursor, timelineCursor),

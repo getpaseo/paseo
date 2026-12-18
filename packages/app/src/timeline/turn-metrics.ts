@@ -15,16 +15,23 @@ export function stampCompletedTurnMetrics(
   return stampRuntimeFooter(items, index, metrics);
 }
 
+export interface TimelineMetricsEntry {
+  seqStart: number;
+  seqEnd: number;
+  turnId?: string;
+  turnMetrics?: AgentMetric[];
+}
+
 /** A repeated snapshot can update an earlier row. Resolve the footer after reduction. */
 export function stampTimelineTurnMetrics(
   items: StreamItem[],
   epoch: string,
-  entries: ReadonlyArray<{ seqStart: number; seqEnd: number; turnMetrics?: AgentMetric[] }>,
+  entries: readonly TimelineMetricsEntry[],
 ): StreamItem[] {
-  const metricsBySeq = new Map<number, { seqStart: number; metrics: AgentMetric[] }>();
+  const metricsBySeq = new Map<number, TimelineMetricsEntry>();
   for (const entry of entries) {
     if (entry.turnMetrics && entry.turnMetrics.length > 0) {
-      metricsBySeq.set(entry.seqEnd, { seqStart: entry.seqStart, metrics: entry.turnMetrics });
+      metricsBySeq.set(entry.seqEnd, entry);
     }
   }
   if (metricsBySeq.size === 0) return items;
@@ -32,15 +39,15 @@ export function stampTimelineTurnMetrics(
   let next = items;
   items.forEach((item, index) => {
     const stamp = metricsBySeq.get(cursorSeqIn(item.timelineCursor, epoch) ?? -1);
-    if (!stamp) return;
+    if (!stamp?.turnMetrics) return;
     // A snapshot can update a row above its own prompt. Locate the event in
     // canonical order before resolving the visible footer of that run.
-    while (index + 1 < items.length) {
-      const cursor = items[index + 1].timelineCursor;
+    for (let i = index + 1; i < items.length; i++) {
+      const cursor = items[i].timelineCursor;
       if (!cursor || cursor.epoch !== epoch || cursor.anchorSeq > stamp.seqStart) break;
-      index++;
+      if (stamp.turnId === undefined || items[i].turnId === stamp.turnId) index = i;
     }
-    next = stampRuntimeFooter(next, index, stamp.metrics);
+    next = stampRuntimeFooter(next, index, stamp.turnMetrics);
   });
   return next;
 }
