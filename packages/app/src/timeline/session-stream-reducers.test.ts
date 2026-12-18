@@ -2098,6 +2098,37 @@ describe("processTimelineResponse", () => {
     ]);
   });
 
+  it("keeps the previous thought's Fork position when a matching prefix contains CRLF", () => {
+    const live = processAgentStreamEvents({
+      events: [
+        makeStreamReducerEvent(makeTimelineEvent("Think", "reasoning"), 1),
+        makeStreamReducerEvent(makeTimelineEvent("next", "user_message"), 2),
+        makeStreamReducerEvent(makeTimelineEvent("Think\r\nnow", "reasoning"), 3),
+      ],
+      currentTail: [],
+      currentHead: [],
+      currentCursor: undefined,
+    });
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: live.tail,
+      currentHead: live.head,
+      currentCursor: live.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        epoch: "epoch-1",
+        startCursor: { seq: 4 },
+        endCursor: { seq: 4 },
+        entries: [makeTimelineEntry(3, "Think\r\nnow.", "reasoning", 4)],
+      },
+    });
+    const thoughts = [...result.tail, ...result.head].filter((item) => item.kind === "thought");
+    expect(thoughts.map((item) => [item.text, item.timelineCursor?.seq])).toEqual([
+      ["Think", 1],
+      ["Think\nnow.", 4],
+    ]);
+  });
+
   it("does not replay a reasoning prefix when catch-up completes an earlier tool call", () => {
     const live = processAgentStreamEvents({
       events: [

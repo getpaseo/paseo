@@ -16,6 +16,7 @@ import {
   hydrateStreamState,
   isAgentToolCallItem,
   mergeAgentToolCallItem,
+  normalizeChunk,
   replaceWithCanonicalStream,
   reduceStreamUpdate,
   streamTimelineItemIdentity,
@@ -864,6 +865,14 @@ function replaceLiveAssistantWithProjectedText(params: {
   return next;
 }
 
+function coversItem(unit: TimelineUnit, epoch: string, item: StreamItem): boolean {
+  const cursor = item.timelineCursor;
+  return (
+    cursor?.epoch === epoch &&
+    unit.sourceSeqRanges.some((range) => range.startSeq <= cursor.seq && cursor.seq <= range.endSeq)
+  );
+}
+
 function reconcileOverlappingProjectedAssistant(params: {
   tail: StreamItem[];
   head: StreamItem[];
@@ -884,15 +893,6 @@ function reconcileOverlappingProjectedAssistant(params: {
   );
   // A steer occupies the gap between source ranges. Match that projected reply
   // by its source positions because a tool call can split rows with the same id.
-  const coversItem = (item: AssistantMessageItem) => {
-    const cursor = item.timelineCursor;
-    return (
-      cursor?.epoch === epoch &&
-      unit.sourceSeqRanges.some(
-        (range) => range.startSeq <= cursor.seq && cursor.seq <= range.endSeq,
-      )
-    );
-  };
   const bridgesSteer =
     unit.sourceSeqRanges.length > 1 &&
     projectedMessageId !== undefined &&
@@ -902,7 +902,7 @@ function reconcileOverlappingProjectedAssistant(params: {
 
   const matches = (item: StreamItem) => {
     if (item.kind !== "assistant_message") return false;
-    if (bridgesSteer) return item.messageId === projectedMessageId && coversItem(item);
+    if (bridgesSteer) return item.messageId === projectedMessageId && coversItem(unit, epoch, item);
     if (projectedMessageId && item.messageId) return item.messageId === projectedMessageId;
     return projectedText.startsWith(item.text);
   };
@@ -949,7 +949,7 @@ function reconcileOverlappingProjectedAssistant(params: {
       // The projected reply owns both copies; keeping the prefix would duplicate it and
       // cause completion to discard the updated head as an already-committed item.
       tail:
-        tailMatch && coversItem(tailMatch.current)
+        tailMatch && coversItem(unit, epoch, tailMatch.current)
           ? removeMatch(params.tail, tailMatch.index)
           : params.tail,
       head: replaceMatch(params.head, headMatch.index),
@@ -981,11 +981,13 @@ function reconcileOverlappingProjectedReasoning(params: {
     return { tail: params.tail, head: params.head, reconciled: false };
   }
 
-  const projectedText = unit.event.item.text;
+  const { chunk: projectedText } = normalizeChunk(unit.event.item.text);
   const replaceIn = (items: StreamItem[]): StreamItem[] | null => {
-    const index = items.findLastIndex(
-      (item) => item.kind === "thought" && projectedText.startsWith(item.text),
-    );
+    const index = items.findLastIndex((item) => {
+      if (item.kind !== "thought") return false;
+      if (item.timelineCursor) return coversItem(unit, params.epoch, item);
+      return projectedText.startsWith(item.text);
+    });
     const current = items[index];
     if (!current || current.kind !== "thought") return null;
     const next = [...items];

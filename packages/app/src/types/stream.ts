@@ -1093,7 +1093,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function normalizeChunk(text: string): { chunk: string; hasContent: boolean } {
+export function normalizeChunk(text: string): { chunk: string; hasContent: boolean } {
   if (!text) {
     return { chunk: "", hasContent: false };
   }
