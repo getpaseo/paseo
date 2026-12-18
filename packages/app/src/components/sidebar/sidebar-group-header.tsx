@@ -19,7 +19,7 @@ import {
 } from "@/components/sidebar/sidebar-metrics";
 import { isWeb } from "@/constants/platform";
 import { densityIconBox } from "@/styles/density";
-import type { Theme } from "@/styles/theme";
+import { uiMediumFontFamily, type Theme } from "@/styles/theme";
 
 const ThemedPlus = withUnistyles(Plus);
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
@@ -58,6 +58,7 @@ export const sidebarGroupStyles = StyleSheet.create((theme) => ({
   // titles' muted colour, never brighter than a row title: the rows are what the list is for.
   name: {
     color: theme.colors.foregroundMuted,
+    fontFamily: uiMediumFontFamily(theme.fontFamily.ui),
     fontSize: 13,
     lineHeight: 16,
     fontWeight: theme.fontWeight.medium,
@@ -241,6 +242,7 @@ const newWorkspaceStyles = StyleSheet.create((theme) => ({
   },
   tooltipText: {
     color: theme.colors.foreground,
+    fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.base,
   },
 }));

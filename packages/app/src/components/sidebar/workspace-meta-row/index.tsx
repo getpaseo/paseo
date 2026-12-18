@@ -389,6 +389,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   identityText: {
     color: theme.colors.foregroundMuted,
+    fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
     lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 1,
@@ -424,24 +425,28 @@ const styles = StyleSheet.create((theme) => ({
   },
   serviceName: {
     color: theme.colors.statusSuccess,
+    fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
     lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 1,
   },
   serviceNameUnhealthy: {
     color: theme.colors.statusDanger,
+    fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
     lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 1,
   },
   prText: {
     color: theme.colors.foregroundMuted,
+    fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
     lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 0,
   },
   prTextHovered: {
     color: theme.colors.foreground,
+    fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
     lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 0,
@@ -449,18 +454,21 @@ const styles = StyleSheet.create((theme) => ({
   // Matches the indicator — see COLOR_MAPPINGS in check-indicator.tsx.
   checksTextPassed: {
     color: theme.colors.statusSuccess,
+    fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
     lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 0,
   },
   checksTextFailed: {
     color: theme.colors.statusDanger,
+    fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
     lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 0,
   },
   checksTextRunning: {
     color: theme.colors.statusWarning,
+    fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
     lineHeight: SIDEBAR_ROW_META_LINE,
     flexShrink: 0,

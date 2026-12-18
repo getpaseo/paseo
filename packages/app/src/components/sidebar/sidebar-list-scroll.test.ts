@@ -65,6 +65,17 @@ function getJsxAttributeExpression(
 // This is a gesture-arbitration contract against the production native JSX, not a simulated
 // native mount. Native RNGH / UIScrollView / ReactScrollView touch arbitration runs on device.
 describe("sidebar native scroll gesture exclusivity", () => {
+  it("remounts the sidebar list content on appearance changes without remounting the scroll host", () => {
+    const source = parseTsx("./sidebar-list-scroll.tsx");
+    const boundaries = collectJsxOpeningElements(source, "AppearanceStyleBoundary");
+
+    expect(boundaries).toHaveLength(1);
+    const boundary = boundaries[0].parent;
+    expect(ts.isJsxElement(boundary)).toBe(true);
+    expect(containsIdentifierNamed(boundary, "contentRef")).toBe(true);
+    expect(containsIdentifierNamed(boundary, "NestableScrollContainer")).toBe(false);
+  });
+
   it("does not register simultaneousHandlers on NestableScrollContainer in SidebarListScroll", () => {
     const source = parseTsx("./sidebar-list-scroll.tsx");
     const containers = collectJsxOpeningElements(source, "NestableScrollContainer");
