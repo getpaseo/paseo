@@ -1,30 +1,85 @@
 import type { JSONContent } from "@tiptap/core";
 import { Fragment, Slice, type Node, type Schema } from "@tiptap/pm/model";
 import { TextSelection, type EditorState } from "@tiptap/pm/state";
-import type { PromptSelection, PromptSnapshot } from "../prompt/types";
+import type { TextChange } from "../prompt/text-change";
+import type { PromptSelection, PromptSnapshot, PromptToken } from "../prompt/types";
 
-// The prompt document: one paragraph per line, text only. The prompt string is the paragraphs'
-// text joined by "\n", and a UTF-16 offset into that string maps to one document position. Text
-// coming in may end its lines with "\r\n" or "\r" too.
+// The prompt document: one paragraph per line, holding text and token nodes. A token node is one
+// position wide in the document and its whole source text wide in the prompt string, so the
+// prompt string is each paragraph's text, token nodes read as their source, joined by "\n". A
+// UTF-16 offset into that string maps to one document position; an offset that falls inside a
+// token's source maps to one of the token's edges. Text coming in may end its lines with "\r\n"
+// or "\r" too.
 
 const LINE_BREAK = "\n";
 const ANY_LINE_BREAK = /\r\n?|\n/;
 
-export function promptDocumentJSON(text: string): JSONContent {
+export const TOKEN_NODE = "promptToken";
+
+/** What a token node stores: its exact source text, and what its pill shows. */
+export interface TokenAttributes {
+  source: string;
+  kind: PromptToken["kind"];
+  label: string;
+  title: string;
+}
+
+/** Where an offset inside a token lands: on the nearer edge, or the edge before or after it. */
+export type TokenEdge = "nearest" | "before" | "after";
+
+export function isTokenNode(node: Node | null | undefined): node is Node {
+  return node?.type.name === TOKEN_NODE;
+}
+
+/** The text a token node stands for in the prompt string. */
+export function tokenSource(node: Node): string {
+  const { source }: TokenAttributes = node.attrs as TokenAttributes;
+  return source;
+}
+
+export function tokenAttributes(text: string, token: PromptToken): TokenAttributes {
   return {
-    type: "doc",
-    content: text.split(ANY_LINE_BREAK).map(paragraphJSON),
+    source: text.slice(token.start, token.end),
+    kind: token.kind,
+    label: token.label,
+    title: token.title,
   };
 }
 
-/** A paragraph holding `line`; an empty line is a paragraph with no content. */
-function paragraphJSON(line: string): JSONContent {
-  if (!line) return { type: "paragraph" };
-  return { type: "paragraph", content: [{ type: "text", text: line }] };
+/** One line's content: its text, with each token in it as a token node. */
+function lineJSON(line: string, lineStart: number, tokens: readonly PromptToken[]): JSONContent[] {
+  const content: JSONContent[] = [];
+  let offset = 0;
+  for (const token of tokens) {
+    const start = token.start - lineStart;
+    const end = token.end - lineStart;
+    if (start > offset) content.push({ type: "text", text: line.slice(offset, start) });
+    content.push({ type: TOKEN_NODE, attrs: tokenAttributes(line, { ...token, start, end }) });
+    offset = end;
+  }
+  if (offset < line.length) content.push({ type: "text", text: line.slice(offset) });
+  return content;
 }
 
-export function promptDocument(schema: Schema, text: string): Node {
-  return schema.nodeFromJSON(promptDocumentJSON(text));
+/** The document for `text`, with `tokens` (offsets into `text`) as token nodes. */
+export function promptDocumentJSON(text: string, tokens: readonly PromptToken[]): JSONContent {
+  const lines: JSONContent[] = [];
+  let lineStart = 0;
+  let remaining = tokens;
+  for (const line of text.split(ANY_LINE_BREAK)) {
+    const lineEnd = lineStart + line.length;
+    const inLine = remaining.filter((token) => token.start >= lineStart && token.end <= lineEnd);
+    remaining = remaining.filter((token) => token.start >= lineEnd);
+    const content = lineJSON(line, lineStart, inLine);
+    if (content.length === 0) lines.push({ type: "paragraph" });
+    else lines.push({ type: "paragraph", content });
+    lineStart = lineEnd + 1;
+  }
+  return { type: "doc", content: lines };
+}
+
+export function promptDocument(schema: Schema, text: string, tokens: readonly PromptToken[]): Node {
+  return schema.nodeFromJSON(promptDocumentJSON(text, tokens));
 }
 
 /** A text node for `line`; an empty line has none. */
@@ -39,7 +94,10 @@ function paragraphs(schema: Schema, text: string): Node[] {
     .map((line) => schema.nodes.paragraph.create(null, textNode(schema, line)));
 }
 
-/** Text to put inside a paragraph. Each line break splits the paragraph it lands in. */
+/**
+ * Text to put inside a paragraph. Each line break splits the paragraph it lands in. The text goes
+ * in as text; the editor turns the tokens in it into token nodes afterwards.
+ */
 export function promptSlice(schema: Schema, text: string): Slice {
   if (text === "") return Slice.empty;
   return new Slice(Fragment.from(paragraphs(schema, text)), 1, 1);
@@ -62,22 +120,74 @@ export function isEmptyPrompt(doc: Node): boolean {
   return doc.childCount === 1 && doc.firstChild?.content.size === 0;
 }
 
-function offsetOf(doc: Node, position: number): number {
+export function offsetOf(doc: Node, position: number): number {
   return doc.textBetween(0, position, LINE_BREAK).length;
 }
 
+/** Text length of an inline node: a text node's text, a token node's source. */
+function inlineLength(node: Node): number {
+  if (node.isText) return node.text?.length ?? 0;
+  if (isTokenNode(node)) return tokenSource(node).length;
+  return 0;
+}
+
+function landsAfter(inside: number, length: number, edge: TokenEdge): boolean {
+  if (edge === "before") return false;
+  if (edge === "after") return true;
+  return inside * 2 > length;
+}
+
+/** The position of `offset` within one line, counted from the line's first position. */
+function positionInLine(line: Node, offset: number, edge: TokenEdge): number {
+  let position = 0;
+  let remaining = offset;
+  for (let index = 0; index < line.childCount; index += 1) {
+    const child = line.child(index);
+    const length = inlineLength(child);
+    if (child.isText) {
+      if (remaining <= length) return position + remaining;
+    } else if (remaining === 0) {
+      return position;
+    } else if (remaining < length) {
+      return position + (landsAfter(remaining, length, edge) ? child.nodeSize : 0);
+    }
+    remaining -= length;
+    position += child.nodeSize;
+  }
+  return position;
+}
+
 /** The document position of a text offset, clamped to the text. */
-export function positionOf(doc: Node, offset: number): number {
+export function positionOf(doc: Node, offset: number, edge: TokenEdge = "nearest"): number {
   let remaining = Math.max(0, offset);
   let position = 0;
   for (let index = 0; index < doc.childCount; index += 1) {
     const line = doc.child(index);
-    const length = line.content.size;
-    if (remaining <= length) return position + 1 + remaining;
+    const length = line.textContent.length;
+    if (remaining <= length) return position + 1 + positionInLine(line, remaining, edge);
     remaining -= length + 1;
     position += line.nodeSize;
   }
   return doc.content.size - 1;
+}
+
+/** A replacement of document positions `from`..`to` with plain text. */
+export interface DocumentChange {
+  from: number;
+  to: number;
+  insert: string;
+}
+
+/**
+ * Where a change to the prompt string lands in the document. A change that starts or ends inside a
+ * token takes in the whole token, so the token is rewritten as text and read again.
+ */
+export function documentChange(doc: Node, text: string, change: TextChange): DocumentChange {
+  const from = positionOf(doc, change.start, "before");
+  const to = positionOf(doc, change.end, "after");
+  const before = text.slice(offsetOf(doc, from), change.start);
+  const after = text.slice(change.end, offsetOf(doc, to));
+  return { from, to, insert: before + change.insert + after };
 }
 
 export function promptSelection(state: EditorState): PromptSelection {

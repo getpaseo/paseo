@@ -126,8 +126,14 @@ export interface PromptEditorProps {
   reserveEnter: boolean;
   /** A new identity re-tokenizes the current text without adding an undo step. Omit for plain text. */
   tokenize?: PromptTokenizer;
-  /** Renders a pill's content. Required when `tokenize` is set. */
-  renderToken?: (token: PromptToken, state: { selected: boolean }) => ReactElement;
+  /**
+   * Renders a pill's content. Required when `tokenize` is set. A pill does not know where it sits
+   * in the text, so the token comes without its offsets.
+   */
+  renderToken?: (
+    token: Omit<PromptToken, "start" | "end">,
+    state: { selected: boolean },
+  ) => ReactElement;
   onChangeText(text: string): void;
   onSelectionChange(selection: PromptSelection): void;
   /** Called before the editor handles a key. Never called during an IME composition. */

@@ -13,9 +13,11 @@ import type {
   PromptPaste,
   PromptSelection,
   PromptSnapshot,
+  PromptToken,
 } from "../prompt/types";
 import { EditGrouping, markEdit } from "./edit-grouping.web";
 import {
+  documentChange,
   endOf,
   isEmptyPrompt,
   positionOf,
@@ -28,6 +30,7 @@ import {
   sliceText,
   textBetween,
 } from "./prompt-document.web";
+import { retokenize, TokenBehavior, TokenNode, type TokenHost } from "./prompt-tokens.web";
 import {
   installPromptEditorStyles,
   PROMPT_EDITOR_CLASS,
@@ -40,30 +43,36 @@ import {
 // Marks a change the caller asked for through the handle. It is never reported back.
 const PROGRAMMATIC_META = "paseoProgrammatic";
 
-// Paragraphs of plain text and undo history. Everything else the kit offers stays off.
-const PROMPT_EXTENSIONS = [
-  StarterKit.configure({
-    blockquote: false,
-    bold: false,
-    bulletList: false,
-    code: false,
-    codeBlock: false,
-    dropcursor: false,
-    gapcursor: false,
-    hardBreak: false,
-    heading: false,
-    horizontalRule: false,
-    italic: false,
-    link: false,
-    listItem: false,
-    listKeymap: false,
-    orderedList: false,
-    strike: false,
-    trailingNode: false,
-    underline: false,
-  }),
-  EditGrouping,
-];
+// Paragraphs of text and tokens, and undo history. Everything else the kit offers stays off.
+const PROMPT_KIT = StarterKit.configure({
+  blockquote: false,
+  bold: false,
+  bulletList: false,
+  code: false,
+  codeBlock: false,
+  dropcursor: false,
+  gapcursor: false,
+  hardBreak: false,
+  heading: false,
+  horizontalRule: false,
+  italic: false,
+  link: false,
+  listItem: false,
+  listKeymap: false,
+  orderedList: false,
+  strike: false,
+  trailingNode: false,
+  underline: false,
+});
+
+function promptExtensions(host: TokenHost) {
+  return [
+    PROMPT_KIT,
+    EditGrouping,
+    TokenNode.configure({ host }),
+    TokenBehavior.configure({ host }),
+  ];
+}
 
 function readPaste(clipboard: DataTransfer | null): PromptPaste {
   return {
@@ -142,6 +151,7 @@ export class PromptSession {
   /** The last Enter key press, kept for when the engine replays it after the browser's own edit. */
   private pendingEnter: PendingEnter | null = null;
   private textCache: { doc: Node; text: string } | null = null;
+  private readonly tokenHost: TokenHost;
 
   constructor(props: PromptEditorProps) {
     this.props = props;
@@ -149,9 +159,17 @@ export class PromptSession {
     this.reported = { text: props.initialText, selection: endOf(props.initialText) };
     this.attributes = editorAttributes(props);
     this.attributesKey = JSON.stringify(this.attributes);
+    const tokenHost: TokenHost = {
+      tokenizer: () => this.props.tokenize,
+      renderToken: () => this.props.renderToken,
+      textOf: (doc) => this.textOf(doc),
+      isComposing: () => this.view?.composing ?? false,
+    };
+    this.tokenHost = tokenHost;
+    const initialText = normalizeLineBreaks(props.initialText);
     this.editorOptions = {
-      extensions: PROMPT_EXTENSIONS,
-      content: promptDocumentJSON(props.initialText),
+      extensions: promptExtensions(tokenHost),
+      content: promptDocumentJSON(initialText, this.tokensOf(initialText)),
       enableInputRules: false,
       enablePasteRules: false,
       editorProps: {
@@ -257,6 +275,8 @@ export class PromptSession {
     const { view } = editor;
     editor.on("transaction", this.handleTransaction);
     this.runHeld(view);
+    // The tokenizer may have changed while the editor was detached.
+    this.readTokens(view);
     // A screen shown again puts the caret back where the caller last saw it. Focusing reports the
     // engine's selection, so the caret is restored first.
     this.dispatchProgrammatic(
@@ -305,6 +325,22 @@ export class PromptSession {
       this.appliedResetKey = props.resetKey;
       this.loadWhenReady(this.props.initialText);
     }
+    if (props.tokenize !== previous.tokenize) this.readTokens(view);
+  }
+
+  private tokensOf(text: string): readonly PromptToken[] {
+    return this.props.tokenize?.(text) ?? [];
+  }
+
+  /**
+   * Reads the tokens again, as when the tokenizer changes or a composition ends. Pills come and go
+   * without an undo step of their own: undo still takes back the edit that last changed the text.
+   */
+  private readTokens(view: EditorView): void {
+    if (view.composing) return;
+    const transaction = retokenize(this.tokenHost, view.state);
+    if (!transaction) return;
+    view.dispatch(transaction.setMeta("addToHistory", false));
   }
 
   private textOf(doc: Node): string {
@@ -345,6 +381,7 @@ export class PromptSession {
     // is never reported.
     if (!this.held.some((work) => work.replacesText)) this.report(view);
     this.runHeld(view);
+    this.readTokens(view);
   };
 
   private runHeld(view: EditorView): void {
@@ -388,13 +425,11 @@ export class PromptSession {
     const transaction = state.tr;
     const text = normalizeLineBreaks(rawText);
     const selection = normalizeSelection(rawText, rawSelection);
-    const change = findTextChange(this.textOf(state.doc), text);
+    const current = this.textOf(state.doc);
+    const change = findTextChange(current, text);
     if (change) {
-      transaction.replace(
-        positionOf(state.doc, change.start),
-        positionOf(state.doc, change.end),
-        promptSlice(state.schema, change.insert),
-      );
+      const { from, to, insert } = documentChange(state.doc, current, change);
+      transaction.replace(from, to, promptSlice(state.schema, insert));
       markEdit(transaction, "replacing");
     }
     transaction.setSelection(selectionAt(transaction.doc, selection));
@@ -404,7 +439,8 @@ export class PromptSession {
   /** Shows `text` as a fresh document with no undo history. */
   private load(view: EditorView, text: string): void {
     const { state } = view;
-    const doc = promptDocument(state.schema, text);
+    const loaded = normalizeLineBreaks(text);
+    const doc = promptDocument(state.schema, loaded, this.tokensOf(loaded));
     view.updateState(
       EditorState.create({ doc, plugins: state.plugins, selection: TextSelection.atEnd(doc) }),
     );

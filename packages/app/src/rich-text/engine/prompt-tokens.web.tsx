@@ -1,0 +1,274 @@
+import { Extension, Node as EngineNode, type Editor } from "@tiptap/core";
+import type { Node } from "@tiptap/pm/model";
+import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
+import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
+import { NodeViewWrapper, ReactNodeViewRenderer, type ReactNodeViewProps } from "@tiptap/react";
+import type { ReactElement } from "react";
+import type { PromptEditorProps, PromptToken, PromptTokenizer } from "../prompt/types";
+import {
+  isTokenNode,
+  positionOf,
+  TOKEN_NODE,
+  tokenAttributes,
+  tokenSource,
+  type TokenAttributes,
+} from "./prompt-document.web";
+
+// Tokens as pills. A token node holds a token's exact source text and hosts the pill the caller
+// renders for it. Whenever the text changes, the document is rewritten so that exactly the
+// caller's tokens are token nodes: in the same transaction group as the edit, so one undo step
+// takes back both the edit and the pill it made.
+
+type RenderToken = NonNullable<PromptEditorProps["renderToken"]>;
+
+/** What the token extensions need from the editor that hosts them. */
+export interface TokenHost {
+  /** The caller's tokenizer. None shows the prompt as plain text. */
+  tokenizer(): PromptTokenizer | undefined;
+  renderToken(): RenderToken | undefined;
+  textOf(doc: Node): string;
+  /** An open IME composition is never rewritten; the host reads tokens again once it ends. */
+  isComposing(): boolean;
+}
+
+interface TokenNodeOptions {
+  host: TokenHost | null;
+}
+
+interface PlacedToken {
+  start: number;
+  end: number;
+  attributes: TokenAttributes;
+}
+
+/** The token nodes in `doc`, with their offsets in the prompt string. */
+function placedTokens(doc: Node): PlacedToken[] {
+  const placed: PlacedToken[] = [];
+  let offset = 0;
+  doc.forEach((line, _position, index) => {
+    if (index > 0) offset += 1;
+    line.forEach((child) => {
+      if (child.isText) {
+        offset += child.text?.length ?? 0;
+        return;
+      }
+      if (!isTokenNode(child)) return;
+      const attributes = child.attrs as TokenAttributes;
+      const end = offset + attributes.source.length;
+      placed.push({ start: offset, end, attributes });
+      offset = end;
+    });
+  });
+  return placed;
+}
+
+function tokenKey(start: number, end: number, view: Omit<PromptToken, "start" | "end">): string {
+  return JSON.stringify([start, end, view.kind, view.label, view.title]);
+}
+
+/**
+ * A transaction that makes exactly `tokens` token nodes, or null when they already are. Every step
+ * keeps the prompt string as it is: a token node that is no longer a token goes back to its source
+ * text, and the text of a new token becomes a token node.
+ */
+export function tokenizeTransaction(
+  state: EditorState,
+  text: string,
+  tokens: readonly PromptToken[],
+): Transaction | null {
+  const wanted = new Set(tokens.map((token) => tokenKey(token.start, token.end, token)));
+  const kept = new Set<string>();
+  const stale: PlacedToken[] = [];
+  for (const placed of placedTokens(state.doc)) {
+    const key = tokenKey(placed.start, placed.end, placed.attributes);
+    if (wanted.has(key)) kept.add(key);
+    else stale.push(placed);
+  }
+  const added = tokens.filter((token) => !kept.has(tokenKey(token.start, token.end, token)));
+  if (stale.length === 0 && added.length === 0) return null;
+
+  const transaction = state.tr;
+  const { schema } = state;
+  // From the end backwards, so each step leaves the positions before it as they were. Stale
+  // tokens go first: afterwards no token node sits inside a range that becomes one.
+  for (const placed of stale.toReversed()) {
+    const position = positionOf(transaction.doc, placed.start, "before");
+    transaction.replaceWith(position, position + 1, schema.text(placed.attributes.source));
+  }
+  for (const token of added.toReversed()) {
+    transaction.replaceWith(
+      positionOf(transaction.doc, token.start),
+      positionOf(transaction.doc, token.end),
+      schema.nodes[TOKEN_NODE].create(tokenAttributes(text, token)),
+    );
+  }
+  return transaction;
+}
+
+/** Reads the tokens of `state` with the host's tokenizer and makes them token nodes. */
+export function retokenize(host: TokenHost, state: EditorState): Transaction | null {
+  const text = host.textOf(state.doc);
+  const tokens = host.tokenizer()?.(text) ?? [];
+  return tokenizeTransaction(state, text, tokens);
+}
+
+function isSelected(decorations: readonly Decoration[]): boolean {
+  return decorations.some((decoration) => decoration.spec.selectedToken === true);
+}
+
+function TokenView({ node, decorations, extension }: ReactNodeViewProps): ReactElement {
+  const { host } = extension.options as TokenNodeOptions;
+  const { kind, label, title } = node.attrs as TokenAttributes;
+  const render = host?.renderToken();
+  const selected = isSelected(decorations);
+  return (
+    <NodeViewWrapper as="span">
+      {render ? render({ kind, label, title }, { selected }) : label}
+    </NodeViewWrapper>
+  );
+}
+
+export const TokenNode = EngineNode.create<TokenNodeOptions>({
+  name: TOKEN_NODE,
+  group: "inline",
+  inline: true,
+  atom: true,
+  // Not selectable on its own: arrow keys step over a pill in one press, and a pill shows as
+  // selected only inside a selected range.
+  selectable: false,
+  draggable: false,
+
+  addOptions() {
+    return { host: null };
+  },
+
+  addAttributes() {
+    return {
+      source: { default: "", rendered: false },
+      kind: { default: "file", rendered: false },
+      label: { default: "", rendered: false },
+      title: { default: "", rendered: false },
+    };
+  },
+
+  extendNodeSchema(extension) {
+    // Every way the engine reads text reads a token node as its source.
+    if (extension.name !== TOKEN_NODE) return {};
+    return { leafText: tokenSource };
+  },
+
+  parseHTML() {
+    // Read back with its source only; the next read of the tokens gives it its pill again.
+    return [
+      {
+        tag: "span[data-token-source]",
+        getAttrs: (element) => ({ source: element.getAttribute("data-token-source") ?? "" }),
+      },
+    ];
+  },
+
+  renderHTML({ node }) {
+    const source = tokenSource(node);
+    return ["span", { "data-token-source": source }, source];
+  },
+
+  addNodeView() {
+    return ReactNodeViewRenderer(TokenView, {
+      as: "span",
+      attrs: ({ node }) => ({ "data-token-source": tokenSource(node), contenteditable: "false" }),
+      // The engine handles every event on a pill the way it handles text.
+      stopEvent: () => false,
+      update: ({ oldNode, newNode, oldDecorations, newDecorations, updateProps }) => {
+        const changed =
+          !oldNode.sameMarkup(newNode) || isSelected(oldDecorations) !== isSelected(newDecorations);
+        if (changed) updateProps();
+        return true;
+      },
+    });
+  },
+});
+
+/** Removes the pill beside an empty selection, in one key press. */
+function deleteTokenBeside(editor: Editor, direction: "backward" | "forward"): boolean {
+  const { state, view } = editor;
+  const { selection } = state;
+  if (!selection.empty) return false;
+  const { $from } = selection;
+  const token = direction === "backward" ? $from.nodeBefore : $from.nodeAfter;
+  if (!isTokenNode(token)) return false;
+  const from = direction === "backward" ? $from.pos - token.nodeSize : $from.pos;
+  view.dispatch(state.tr.delete(from, from + token.nodeSize).scrollIntoView());
+  return true;
+}
+
+/** Marks each pill inside a selected range as selected. */
+function selectedTokens(state: EditorState): DecorationSet | null {
+  const { from, to, empty } = state.selection;
+  if (empty) return null;
+  const decorations: Decoration[] = [];
+  state.doc.nodesBetween(from, to, (node, position) => {
+    if (!isTokenNode(node)) return true;
+    if (position >= from && position + node.nodeSize <= to) {
+      decorations.push(
+        Decoration.node(position, position + node.nodeSize, {}, { selectedToken: true }),
+      );
+    }
+    return false;
+  });
+  return DecorationSet.create(state.doc, decorations);
+}
+
+/**
+ * A browser cannot compose over a selection that holds pills: it keeps the selection and drops the
+ * composition. Removing the selection first lets the composition start at a caret.
+ */
+function clearSelectedTokens(view: EditorView): boolean {
+  const { selection } = view.state;
+  if (selection.empty) return false;
+  let holdsToken = false;
+  view.state.doc.nodesBetween(selection.from, selection.to, (node) => {
+    if (isTokenNode(node)) holdsToken = true;
+    return !holdsToken;
+  });
+  if (holdsToken) view.dispatch(view.state.tr.deleteSelection());
+  return false;
+}
+
+interface TokenBehaviorOptions {
+  host: TokenHost | null;
+}
+
+export const TokenBehavior = Extension.create<TokenBehaviorOptions>({
+  name: "paseoTokenBehavior",
+  // Ahead of the engine's own Backspace and Delete, which leave a pill to the browser.
+  priority: 1000,
+
+  addOptions() {
+    return { host: null };
+  },
+
+  addKeyboardShortcuts() {
+    return {
+      Backspace: ({ editor }) => deleteTokenBeside(editor, "backward"),
+      Delete: ({ editor }) => deleteTokenBeside(editor, "forward"),
+    };
+  },
+
+  addProseMirrorPlugins() {
+    const { host } = this.options;
+    return [
+      new Plugin({
+        key: new PluginKey("paseoTokens"),
+        appendTransaction: (transactions, _oldState, state) => {
+          if (!host || host.isComposing()) return null;
+          if (!transactions.some((transaction) => transaction.docChanged)) return null;
+          return retokenize(host, state);
+        },
+        props: {
+          decorations: selectedTokens,
+          handleDOMEvents: { compositionstart: clearSelectedTokens },
+        },
+      }),
+    ];
+  },
+});
