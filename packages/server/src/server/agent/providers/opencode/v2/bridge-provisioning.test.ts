@@ -21,6 +21,17 @@ async function createBridgeFixtures(root: string): Promise<{ source: string; sta
   return { source, state };
 }
 
+function createDeferred<T = void>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+} {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 test("installs a watched plugin without changing existing OpenCode configuration", async () => {
   const root = await createTempDir("paseo-opencode-provision-");
   const { source } = await createBridgeFixtures(root);
@@ -89,9 +100,20 @@ test("rejects an empty unmanaged directory once the manifest retry budget expire
   const bridgeDir = path.join(root, "plugins", "paseo-managed-bridge");
   await mkdir(bridgeDir, { recursive: true });
 
-  await expect(provisionLocalBridge({ configDirectory: root, artifact: source })).rejects.toThrow(
-    `Cannot install OpenCode bridge: ${bridgeDir} is not managed by Paseo`,
-  );
+  let elapsed = 0;
+  await expect(
+    provisionLocalBridge(
+      { configDirectory: root, artifact: source },
+      {
+        now: () => elapsed,
+        sleep: async (ms) => {
+          elapsed += ms;
+        },
+      },
+    ),
+  ).rejects.toThrow(`Cannot install OpenCode bridge: ${bridgeDir} is not managed by Paseo`);
+
+  expect(elapsed).toBeGreaterThanOrEqual(2500);
 }, 30_000);
 
 test("recovers cleanly when an earlier concurrent provision attempt fails", async () => {
@@ -119,23 +141,24 @@ test("serializes concurrent in-process calls per normalized directory", async ()
   await writeFile(updatedSource, "export default { id: 'paseo', version: 2 };");
   const firstDir = path.join(root, "config");
   const secondDir = path.join(root, "config", "nested", "..");
+  const firstEntered = createDeferred();
+  const releaseFirst = createDeferred();
   let active = 0;
   let maxActive = 0;
   const events: string[] = [];
 
-  const trackedRuntime = (label: string) => ({
+  const trackedRuntime = (label: string, onEnter?: () => Promise<void>) => ({
     mkdir: async (dirPath: string, options?: { recursive?: boolean }) => {
       if (!options?.recursive) {
         active += 1;
         maxActive = Math.max(maxActive, active);
         events.push(`start:${label}`);
-        await delay(40);
+        await onEnter?.();
       }
       return mkdir(dirPath, options);
     },
     writeFileAtomic: async (filePath: string, data: string | Uint8Array) => {
       events.push(`write:${label}:${path.basename(filePath)}`);
-      await delay(10);
       await writeFileAtomic(filePath, data);
       if (path.basename(filePath) === "server.js") {
         events.push(`end:${label}`);
@@ -144,13 +167,25 @@ test("serializes concurrent in-process calls per normalized directory", async ()
     },
   });
 
-  await Promise.all([
-    provisionLocalBridge({ configDirectory: firstDir, artifact: source }, trackedRuntime("first")),
-    provisionLocalBridge(
-      { configDirectory: secondDir, artifact: updatedSource },
-      trackedRuntime("second"),
-    ),
-  ]);
+  const first = provisionLocalBridge(
+    { configDirectory: firstDir, artifact: source },
+    trackedRuntime("first", async () => {
+      firstEntered.resolve();
+      await releaseFirst.promise;
+    }),
+  );
+
+  await firstEntered.promise;
+  const second = provisionLocalBridge(
+    { configDirectory: secondDir, artifact: updatedSource },
+    trackedRuntime("second"),
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(events).toEqual(["start:first"]);
+
+  releaseFirst.resolve();
+  await Promise.all([first, second]);
 
   expect(maxActive).toBe(1);
   expect(active).toBe(0);
@@ -173,20 +208,24 @@ test("serializes concurrent in-process calls per normalized directory", async ()
 test("folds directory case when serializing concurrent win32 provisioning calls", async () => {
   const root = await createTempDir("paseo-opencode-win32-case-");
   const { source } = await createBridgeFixtures(root);
+  const updatedSource = path.join(root, "source-v2.js");
+  await writeFile(updatedSource, "export default { id: 'paseo', version: 2 };");
   const firstDir = path.join(root, "Config");
   const secondDir = path.join(root, "config");
+  const firstEntered = createDeferred();
+  const releaseFirst = createDeferred();
   let active = 0;
   let maxActive = 0;
   const events: string[] = [];
 
-  const trackedRuntime = (label: string) => ({
+  const trackedRuntime = (label: string, onEnter?: () => Promise<void>) => ({
     platform: "win32" as const,
     mkdir: async (dirPath: string, options?: { recursive?: boolean }) => {
       if (!options?.recursive) {
         active += 1;
         maxActive = Math.max(maxActive, active);
         events.push(`start:${label}`);
-        await delay(30);
+        await onEnter?.();
       }
       return mkdir(dirPath, options);
     },
@@ -199,13 +238,25 @@ test("folds directory case when serializing concurrent win32 provisioning calls"
     },
   });
 
-  await Promise.all([
-    provisionLocalBridge({ configDirectory: firstDir, artifact: source }, trackedRuntime("first")),
-    provisionLocalBridge(
-      { configDirectory: secondDir, artifact: source },
-      trackedRuntime("second"),
-    ),
-  ]);
+  const first = provisionLocalBridge(
+    { configDirectory: firstDir, artifact: source },
+    trackedRuntime("first", async () => {
+      firstEntered.resolve();
+      await releaseFirst.promise;
+    }),
+  );
+
+  await firstEntered.promise;
+  const second = provisionLocalBridge(
+    { configDirectory: secondDir, artifact: updatedSource },
+    trackedRuntime("second"),
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(events).toEqual(["start:first"]);
+
+  releaseFirst.resolve();
+  await Promise.all([first, second]);
 
   expect(maxActive).toBe(1);
   expect(active).toBe(0);

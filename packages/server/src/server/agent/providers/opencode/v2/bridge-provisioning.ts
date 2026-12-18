@@ -14,7 +14,7 @@ const PACKAGE = JSON.stringify({
 // Exceeds writeFileAtomic's 1,000 ms Windows rename retry budget so a concurrent
 // creator has time to finish writing, fsyncing, and renaming package.json.
 const MANIFEST_RETRY_BUDGET_MS = 2500;
-const FILE_LOCK_RETRY_BUDGET_MS = 1000;
+const FILE_LOCK_RETRY_BUDGET_MS = 2500;
 const RETRY_DELAY_MS = 25;
 const WINDOWS_LOCK_ERROR_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
 const MANIFEST_RETRY_ERROR_CODES = new Set(["ENOENT", ...WINDOWS_LOCK_ERROR_CODES]);
