@@ -84,6 +84,32 @@ function findInterpolationMismatches(resource: unknown): string[] {
   });
 }
 
+// The plural forms a language uses for the counts 0 to 120 that an English counted string lacks.
+// i18next falls back to English for a count whose form is missing.
+function findMissingPluralForms(locale: string, resource: unknown): string[] {
+  const keys = new Set(flattenKeys(resource));
+  const rules = new Intl.PluralRules(locale);
+  const categories = new Set<string>();
+  for (let count = 0; count <= 120; count++) {
+    categories.add(rules.select(count));
+  }
+
+  const missing: string[] = [];
+  for (const englishKey of flattenKeys(en)) {
+    const key = englishKey.replace(pluralSuffixPattern, "");
+    if (key === englishKey || keys.has(key)) {
+      continue;
+    }
+    for (const category of categories) {
+      const form = `${locale} ${key}_${category}`;
+      if (!keys.has(`${key}_${category}`) && !missing.includes(form)) {
+        missing.push(form);
+      }
+    }
+  }
+  return missing;
+}
+
 const appSourceRoot = join(__dirname, "..");
 const untranslatedConnectionErrors = [
   "Daemon unavailable",
@@ -258,6 +284,48 @@ describe("translation resources", () => {
         expect(arabic(key, { count }), `ar ${key} ${count}`).toMatch(/[\u0600-\u06FF]/);
         expect(russian(key, { count }), `ru ${key} ${count}`).not.toBe(english(key, { count }));
         expect(russian(key, { count }), `ru ${key} ${count}`).toMatch(/[\u0400-\u04FF]/);
+      }
+    }
+  });
+
+  it("gives every counted string the plural forms its language uses", () => {
+    const missing = [
+      ...findMissingPluralForms("ar", ar),
+      ...findMissingPluralForms("es", es),
+      ...findMissingPluralForms("fr", fr),
+      ...findMissingPluralForms("ja", ja),
+      ...findMissingPluralForms("ko", ko),
+      ...findMissingPluralForms("pt-BR", ptBR),
+      ...findMissingPluralForms("ru", ru),
+      ...findMissingPluralForms("zh-CN", zhCN),
+    ];
+
+    expect(missing).toEqual([]);
+  });
+
+  it("says label removal and project selection counts in Arabic and Russian for every count", async () => {
+    const i18n = createInstance();
+    await i18n.init({
+      compatibilityJSON: "v4",
+      fallbackLng: "en",
+      resources: {
+        en: { translation: en },
+        ar: { translation: ar },
+        ru: { translation: ru },
+      },
+    });
+    const english = i18n.getFixedT("en");
+    const arabic = i18n.getFixedT("ar");
+    const russian = i18n.getFixedT("ru");
+    const keys = [
+      "workspaceLabels.manage.deleteMessage",
+      "onboarding.setup.steps.projects.suggestions.addSelected",
+    ] as const;
+
+    for (const key of keys) {
+      for (let count = 0; count <= 120; count++) {
+        expect(arabic(key, { count }), `ar ${key} ${count}`).not.toBe(english(key, { count }));
+        expect(russian(key, { count }), `ru ${key} ${count}`).not.toBe(english(key, { count }));
       }
     }
   });
