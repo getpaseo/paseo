@@ -54,8 +54,12 @@ import {
 } from "@/components/sidebar/sidebar-footer-icon-button";
 import { SidebarHelpMenu } from "@/components/sidebar/sidebar-help-menu";
 import { SidebarHostPicker } from "@/components/sidebar/sidebar-host-picker";
-import { SidebarFooterOverflowMenu } from "@/components/sidebar/sidebar-footer-overflow-menu";
 import {
+  SidebarFooterOverflowMenu,
+  type SidebarFooterOverflowEntry,
+} from "@/components/sidebar/sidebar-footer-overflow-menu";
+import {
+  isSidebarFooterAction,
   resolveSidebarFooterLayout,
   sidebarFooterActions,
   type SidebarFooterAction,
@@ -763,28 +767,30 @@ export function SidebarFooter({
   const { arrangement } = useSidebarArrangement("wide");
   const footerItems = shownSidebarItems(arrangement.footer);
   const iconItems = footerItems.filter(
-    (item): item is PluginSidebarNavItem =>
+    (item): item is PluginSidebarNavItem<"footer"> =>
       item.kind === "plugin" && isPluginSidebarFooterIcon(item.group),
   );
   const iconKeys = iconItems.map((item) => item.key);
-  const layout = iconKeys.length
-    ? resolveSidebarFooterLayout({
-        rowWidth: geometry.footerRowWidth,
-        controlSize: geometry.footerControlSize,
-        rowPadding: FOOTER_ROW_PADDING,
-        actions: sidebarFooterActions({
-          usageItemShown: footerItems.some(
-            (item) => item.kind === "builtin" && item.id === "usage",
-          ),
-        }),
-        pluginActions: iconKeys,
-      })
-    : { inline: geometry.footerInlineActions, overflow: geometry.footerOverflowActions };
+  const layout = resolveSidebarFooterLayout({
+    rowWidth: geometry.footerRowWidth,
+    controlSize: geometry.footerControlSize,
+    rowPadding: FOOTER_ROW_PADDING,
+    actions: sidebarFooterActions({
+      usageItemShown: footerItems.some((item) => item.kind === "builtin" && item.id === "usage"),
+    }),
+    pluginActions: iconKeys,
+  });
   const { inline, overflow }: { inline: readonly string[]; overflow: readonly string[] } = layout;
-  const overflowIcons = iconItems.filter((item) => overflow.includes(item.key));
-  const overflowActions = overflow.filter(
-    (action): action is SidebarFooterAction => !iconKeys.includes(action),
-  );
+  const iconItemsByKey = new Map(iconItems.map((item) => [item.key, item] as const));
+  const overflowEntries: SidebarFooterOverflowEntry[] = [];
+  for (const key of overflow) {
+    const pluginItem = iconItemsByKey.get(key);
+    if (pluginItem) {
+      overflowEntries.push({ kind: "plugin", item: pluginItem });
+    } else if (isSidebarFooterAction(key)) {
+      overflowEntries.push({ kind: "action", action: key });
+    }
+  }
   const iconLineRef = useRef<View | null>(null);
   const isInline = (action: SidebarFooterAction) => inline.includes(action);
 
@@ -852,10 +858,9 @@ export function SidebarFooter({
           )}
           <View style={styles.footerSpacer} />
           {isInline("help") ? <SidebarHelpMenu /> : null}
-          {overflow.length > 0 ? (
+          {overflowEntries.length > 0 ? (
             <SidebarFooterOverflowMenu
-              actions={overflowActions}
-              pluginItems={overflowIcons}
+              entries={overflowEntries}
               onBeforePluginNavigate={onBeforeNavigate}
               labels={labels}
               onAddProject={handleOpenProject}

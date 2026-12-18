@@ -1270,15 +1270,22 @@ screen with other params shows the new params.
 ### Sidebar items
 
 `addSidebarHeaderItem` adds a row at the top of the sidebar. `addSidebarFooterItem` adds a row
-above the footer icon line. `addSidebarFooterIcon` adds an action to that line. All three take
-`{ id, title, Component }` and return a cleanup function. The title labels the item in
+above the footer icon line. `addSidebarFooterIcon` adds a compact icon action to that line. All
+three take `{ id, title, Component }` and return a cleanup function. The title labels the item in
 Settings > Sidebar, where users reorder and hide items.
 
-Render a footer icon with `SidebarFooterIcon` from `@getpaseo/plugin/client/ui`. Pass a Lucide
-name as `icon`, an `onPress` callback, and optionally `active` and `badge: { text, accessibilityLabel }`.
-The localized registration title labels the button and its tooltip. On phones the action appears
-in the sidebar's More menu. On wide layouts it moves into overflow when the icon line runs out of room.
-Detect `client.addSidebarFooterIcon` before registering and keep a header row as a fallback on older clients.
+Render a footer icon with `SidebarFooterIcon` from `@getpaseo/plugin/client/ui`. Each
+`addSidebarFooterIcon` registration renders a single `SidebarFooterIcon` (or `null`), matching
+its one-slot footer budget. Returning `null` keeps that registered slot reserved in the footer or
+overflow menu; call the registration's cleanup function to release the slot when conditional content
+no longer applies. Pass any [icon](#icons) form as `icon`, an `onPress` callback, and
+optionally `label` (overrides the tooltip, accessibility label, and menu label; defaults to the
+localized `title`), `active`, and `badge: { text, tone?, accessibilityLabel? }` (`tone` is
+`"default" | "accent" | "warning" | "danger"`, defaulting to `"accent"`; `accessibilityLabel`
+defaults to `text`). On phones the action appears in the sidebar's More menu. On wide layouts,
+core controls stay inline first and plugin icons overflow right-to-left into the footer overflow
+menu when the icon line runs out of room. Check `!client.addSidebarFooterIcon` before registering if
+the plugin targets older clients and keep a header or footer row fallback there.
 
 With the plugin on several hosts, an item renders from the host of the screen the app shows. Off a
 host's screens, it uses the host last picked in one of the plugin's screens or last opened from one
@@ -1305,17 +1312,18 @@ so one layout works identically in desktop popovers and mobile bottom sheets.
 
 Render the item with the sidebar kit from `@getpaseo/plugin/client/ui`:
 
-| Component          | Props and behavior                                                                                                                                                                                                                                                                                 |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SidebarRow`       | Required `onPress`; optional `icon` (any [icon](#icons) form), `label`, `active`, `trailing`, `id`. A full-width row. `trailing` renders beside the row's pressable, so a button in it presses on its own; a press elsewhere in it presses the row. `id` tells rows of one item apart in test IDs. |
-| `SidebarSeparator` | No props. The sidebar's separator line, between groups of rows.                                                                                                                                                                                                                                    |
+| Component           | Props and behavior                                                                                                                                                                                                                                                                                 |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SidebarRow`        | Required `onPress`; optional `icon` (any [icon](#icons) form), `label`, `active`, `trailing`, `id`. A full-width row. `trailing` renders beside the row's pressable, so a button in it presses on its own; a press elsewhere in it presses the row. `id` tells rows of one item apart in test IDs. |
+| `SidebarFooterIcon` | Required `icon` (any [icon](#icons) form) and `onPress`; optional `label`, `active`, `badge: { text, tone?, accessibilityLabel? }`. Renders an icon button in the bottom icon line and a menu item when overflowed or in the phone More sheet.                                                     |
+| `SidebarSeparator`  | No props. The sidebar's separator line, between groups of rows.                                                                                                                                                                                                                                    |
 
 A popover anchors to the row that was pressed, whether the press landed on the row or on its
 `trailing` content, so a per-row "More" button opens its popover next to its own row.
 
 ```tsx
 import type { PluginSidebarItemProps, PluginPopoverProps } from "@getpaseo/plugin/client";
-import { SidebarRow } from "@getpaseo/plugin/client/ui";
+import { SidebarFooterIcon, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text } from "react-native";
 
 function SyncDetails({ theme, close, openScreen }: PluginPopoverProps) {
@@ -1330,7 +1338,24 @@ function SyncItem({ openPopover }: PluginSidebarItemProps) {
   return <SidebarRow icon="RefreshCw" onPress={() => openPopover(SyncDetails)} />;
 }
 
+function InboxScreen({ theme }: { theme: PluginSidebarItemProps["theme"] }) {
+  return <Text style={{ color: theme.colors.foreground }}>Inbox</Text>;
+}
+
+function InboxIcon({ currentScreen, openScreen }: PluginSidebarItemProps) {
+  return (
+    <SidebarFooterIcon
+      icon="Inbox"
+      active={currentScreen?.screenId === "inbox"}
+      badge={{ text: "3", tone: "warning" }}
+      onPress={() => openScreen({ screenId: "inbox" })}
+    />
+  );
+}
+
+client.addScreen({ id: "inbox", title: "Inbox", Component: InboxScreen });
 client.addSidebarFooterItem({ id: "sync", title: "Sync", Component: SyncItem });
+client.addSidebarFooterIcon({ id: "inbox", title: "Inbox", Component: InboxIcon });
 ```
 
 An item that throws renders nothing; the rest of the sidebar keeps working.
@@ -1388,8 +1413,8 @@ export default function contribute(client: PluginClientContext) {
 
 #### Add and remove items at runtime
 
-`addSidebarHeaderItem` and `addSidebarFooterItem` work after the entry returns. Each returns a
-remover; the item appears and disappears without a reload:
+`addSidebarHeaderItem`, `addSidebarFooterItem`, and `addSidebarFooterIcon` work after the entry
+returns. Each returns a remover; the item appears and disappears without a reload:
 
 ```tsx
 let removeAlerts: (() => void) | null = null;

@@ -29,20 +29,33 @@ interface PluginSidebarGroupBase {
   title: string;
 }
 
+export type PluginSidebarItemGroup = PluginSidebarGroupBase & {
+  kind: "item";
+  targets: PluginSidebarTarget[];
+};
+
 /**
  * One sidebar item, coalesced across every host that contributes it. A `legacy` group is an
  * `addSidebarItem` row: the app draws it with its registered icon and it opens its sidebar route.
  */
 export type PluginSidebarGroup =
-  | (PluginSidebarGroupBase & {
-      kind: "item";
-      targets: PluginSidebarTarget[];
-    })
+  | PluginSidebarItemGroup
   | (PluginSidebarGroupBase & {
       kind: "legacy";
       icon: PluginIcon;
       targets: PluginLegacySidebarTarget[];
     });
+
+/**
+ * A footer plugin sidebar item scoped to the single host selected for this arrangement. Carrying
+ * the selected target and presentation on its own type guarantees layout, overflow, and rendering
+ * read the exact same installation.
+ */
+export type PluginFooterSidebarGroup = PluginSidebarGroupBase & {
+  kind: "footer";
+  target: PluginSidebarTarget;
+  presentation: "row" | "icon";
+};
 
 function groupKey(pluginId: string, section: PluginSidebarSection, itemId: string) {
   return section === "header"
@@ -50,6 +63,14 @@ function groupKey(pluginId: string, section: PluginSidebarSection, itemId: strin
     : `${pluginId}/sidebar-${section}/${itemId}`;
 }
 
+export function groupPluginSidebarItems(
+  plugins: InstalledPlugin[],
+  section: "footer",
+): PluginSidebarItemGroup[];
+export function groupPluginSidebarItems(
+  plugins: InstalledPlugin[],
+  section: PluginSidebarSection,
+): PluginSidebarGroup[];
 export function groupPluginSidebarItems(
   plugins: InstalledPlugin[],
   section: PluginSidebarSection,
@@ -115,19 +136,22 @@ export function selectPluginSidebarTarget<Group extends PluginSidebarGroup>(
 
 /** Footer placement and rendering must use the same installation for this arrangement. */
 export function scopePluginSidebarFooterGroup(
-  group: PluginSidebarGroup,
+  group: PluginSidebarItemGroup,
   currentHostId: string | null,
   preferredHosts = getPluginContributionHosts(),
-): PluginSidebarGroup {
-  if (group.kind !== "item") return group;
+): PluginFooterSidebarGroup {
   const target = selectPluginSidebarTarget(group, currentHostId, preferredHosts);
   return {
-    ...group,
+    kind: "footer",
+    key: group.key,
+    pluginId: group.pluginId,
+    contributionId: group.contributionId,
     title: target.plugin.i18n.resolve(target.item.title, target.plugin.locale),
-    targets: [target],
+    target,
+    presentation: target.item.presentation === "icon" ? "icon" : "row",
   };
 }
 
-export function isPluginSidebarFooterIcon(group: PluginSidebarGroup): boolean {
-  return group.kind === "item" && group.targets[0]?.item.presentation === "icon";
+export function isPluginSidebarFooterIcon(group: PluginFooterSidebarGroup): boolean {
+  return group.presentation === "icon";
 }

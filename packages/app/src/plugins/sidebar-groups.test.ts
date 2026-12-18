@@ -102,6 +102,7 @@ describe("groupPluginSidebarItems", () => {
     const groups = groupPluginSidebarItems([installed("host-a")], "footer");
 
     expect(groups.map((group) => group.key)).toEqual(["example/sidebar-footer/status"]);
+    expect(isPluginSidebarFooterIcon(scopePluginSidebarFooterGroup(groups[0]!, null))).toBe(false);
   });
 });
 
@@ -131,11 +132,11 @@ describe("selectPluginSidebarTarget", () => {
 
     const routed = scopePluginSidebarFooterGroup(group, "row-host");
     expect(isPluginSidebarFooterIcon(routed)).toBe(false);
-    expect(selectPluginSidebarTarget(routed, null).plugin.serverId).toBe("row-host");
+    expect(routed.target.plugin.serverId).toBe("row-host");
 
     const remembered = scopePluginSidebarFooterGroup(group, null);
     expect(isPluginSidebarFooterIcon(remembered)).toBe(true);
-    expect(selectPluginSidebarTarget(remembered, null).plugin.serverId).toBe("icon-host");
+    expect(remembered.target.plugin.serverId).toBe("icon-host");
   });
 
   it("carries the host picked on any of a plugin's screens to all its items, but not legacy rows", () => {

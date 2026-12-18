@@ -1,17 +1,48 @@
-import type { SidebarFooterIconProps } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import type {
+  SidebarFooterIconBadgeTone,
+  SidebarFooterIconProps,
+} from "@getpaseo/plugin/client/ui";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { FooterIconButton } from "@/components/sidebar/sidebar-footer-icon-button";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
-import { pluginIconComponent, parseSerializablePluginIcon } from "../icons";
+import { parsePluginIcon, pluginIconComponent } from "../icons";
 import { useSidebarItemFrame } from "./frame";
 
-export function SidebarFooterIcon({ icon, active, onPress, badge }: SidebarFooterIconProps) {
-  const { anchorTo, offerAnchor, releaseAnchor, presentation, title, testID } =
-    useSidebarItemFrame("SidebarFooterIcon");
+function badgeToneStyle(tone: SidebarFooterIconBadgeTone) {
+  switch (tone) {
+    case "default":
+      return styles.badgeDefault;
+    case "warning":
+      return styles.badgeWarning;
+    case "danger":
+      return styles.badgeDanger;
+    case "accent":
+      return styles.badgeAccent;
+  }
+}
+
+export function SidebarFooterIcon({ icon, label, active, onPress, badge }: SidebarFooterIconProps) {
+  const {
+    anchorTo,
+    claimFooterIcon,
+    kind,
+    offerAnchor,
+    releaseAnchor,
+    section,
+    presentation,
+    title,
+    testID,
+  } = useSidebarItemFrame("SidebarFooterIcon");
+  const instanceId = useId();
   const anchorRef = useRef<View | null>(null);
+
+  useLayoutEffect(() => {
+    if (section !== "footer" || kind !== "icon") return;
+    return claimFooterIcon(instanceId);
+  }, [claimFooterIcon, instanceId, kind, section]);
 
   useEffect(() => {
     const node = anchorRef.current;
@@ -19,22 +50,40 @@ export function SidebarFooterIcon({ icon, active, onPress, badge }: SidebarFoote
     return () => releaseAnchor(node);
   }, [offerAnchor, releaseAnchor]);
 
+  const anchorHere = useCallback(() => {
+    anchorTo(anchorRef.current);
+    return false;
+  }, [anchorTo]);
+
   const handlePress = useCallback(() => {
     anchorTo(anchorRef.current);
     onPress();
   }, [anchorTo, onPress]);
 
-  const Icon = pluginIconComponent(parseSerializablePluginIcon("Sidebar footer icon", icon));
-  const accessibilityLabel = badge ? `${title}, ${badge.accessibilityLabel}` : title;
-  const text = badge?.text;
+  const Icon = useMemo(
+    () => pluginIconComponent(parsePluginIcon("Sidebar footer icon", icon)),
+    [icon],
+  );
+  const resolvedLabel = label?.trim() || title;
+  const badgeTextValue = badge?.text.trim() ? badge.text : null;
+  const badgeTone: SidebarFooterIconBadgeTone = badge?.tone ?? "accent";
+  let spokenBadge = "";
+  if (badgeTextValue !== null) {
+    if (badge?.accessibilityLabel !== undefined) {
+      spokenBadge = badge.accessibilityLabel.trim();
+    } else {
+      spokenBadge = badgeTextValue.trim();
+    }
+  }
+  const accessibilityLabel = spokenBadge ? `${resolvedLabel}, ${spokenBadge}` : resolvedLabel;
   const badgeText = useMemo(
     () =>
-      text ? (
-        <Text numberOfLines={1} style={styles.badge}>
-          {text}
+      badgeTextValue ? (
+        <Text numberOfLines={1} style={[styles.badge, badgeToneStyle(badgeTone)]}>
+          {badgeTextValue}
         </Text>
       ) : null,
-    [text],
+    [badgeTextValue, badgeTone],
   );
   const leading = useMemo(
     () => <DensityIcon icon={Icon} size="sm" color="foregroundMuted" />,
@@ -45,19 +94,22 @@ export function SidebarFooterIcon({ icon, active, onPress, badge }: SidebarFoote
     [badgeText],
   );
 
+  if (section !== "footer" || kind !== "icon") {
+    throw new Error("SidebarFooterIcon must render inside addSidebarFooterIcon");
+  }
+
   if (presentation === "menu") {
     return (
-      <View ref={anchorRef} collapsable={false}>
+      <View ref={anchorRef} collapsable={false} onStartShouldSetResponderCapture={anchorHere}>
         <DropdownMenuItem
           testID={testID}
           accessibilityLabel={accessibilityLabel}
-          active={active}
           leading={leading}
           trailing={badgeText}
           closeOnSelect={false}
           onSelect={handlePress}
         >
-          {title}
+          {resolvedLabel}
         </DropdownMenuItem>
       </View>
     );
@@ -67,7 +119,7 @@ export function SidebarFooterIcon({ icon, active, onPress, badge }: SidebarFoote
     <FooterIconButton
       buttonRef={anchorRef}
       testID={testID}
-      label={title}
+      label={resolvedLabel}
       accessibilityLabel={accessibilityLabel}
       icon={Icon}
       active={active}
@@ -89,10 +141,24 @@ const styles = StyleSheet.create((theme) => ({
     maxWidth: 32,
     paddingHorizontal: 3,
     borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.accent,
-    color: theme.colors.accentForeground,
     fontSize: 10,
     fontWeight: theme.fontWeight.semibold,
     textAlign: "center",
+  },
+  badgeDefault: {
+    backgroundColor: theme.colors.surface3,
+    color: theme.colors.foreground,
+  },
+  badgeAccent: {
+    backgroundColor: theme.colors.accent,
+    color: theme.colors.accentForeground,
+  },
+  badgeWarning: {
+    backgroundColor: theme.colors.statusWarning,
+    color: theme.colors.surface0,
+  },
+  badgeDanger: {
+    backgroundColor: theme.colors.destructive,
+    color: theme.colors.destructiveForeground,
   },
 }));

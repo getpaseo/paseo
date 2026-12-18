@@ -23,6 +23,7 @@ import {
 import {
   resolveSidebarNavItems,
   setSidebarNavItemVisible,
+  type SectionPluginGroups,
   type SidebarNavItem,
   type SidebarSection,
 } from "./model";
@@ -35,7 +36,9 @@ const PREFERENCE_FIELDS = {
 type PluginGroups = SidebarItemSources["pluginGroups"];
 type StoredLists = Pick<AppSettings, (typeof PREFERENCE_FIELDS)[SidebarSection]>;
 
-function usePluginGroups(): PluginGroups {
+function usePluginGroups(): {
+  [Section in SidebarSection]: readonly SectionPluginGroups[Section][];
+} {
   const plugins = useInstalledPlugins();
   const currentHostId = hostIdFromPathname(usePathname());
   const preferredHosts = useSyncExternalStore(
@@ -43,21 +46,16 @@ function usePluginGroups(): PluginGroups {
     getPluginContributionHosts,
     getPluginContributionHosts,
   );
-  const groups = useMemo(
-    () => ({
-      header: groupPluginSidebarItems(plugins, "header"),
-      footer: groupPluginSidebarItems(plugins, "footer"),
-    }),
-    [plugins],
-  );
+  const header = useMemo(() => groupPluginSidebarItems(plugins, "header"), [plugins]);
+  const footer = useMemo(() => groupPluginSidebarItems(plugins, "footer"), [plugins]);
   return useMemo(
     () => ({
-      header: groups.header,
-      footer: groups.footer.map((group) =>
+      header,
+      footer: footer.map((group) =>
         scopePluginSidebarFooterGroup(group, currentHostId, preferredHosts),
       ),
     }),
-    [currentHostId, groups, preferredHosts],
+    [currentHostId, footer, header, preferredHosts],
   );
 }
 

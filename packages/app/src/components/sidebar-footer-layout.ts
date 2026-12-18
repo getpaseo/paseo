@@ -11,6 +11,12 @@ export const SIDEBAR_FOOTER_ACTIONS = [
 
 export type SidebarFooterAction = (typeof SIDEBAR_FOOTER_ACTIONS)[number];
 
+const SIDEBAR_FOOTER_ACTION_SET: ReadonlySet<string> = new Set(SIDEBAR_FOOTER_ACTIONS);
+
+export function isSidebarFooterAction(action: string): action is SidebarFooterAction {
+  return SIDEBAR_FOOTER_ACTION_SET.has(action);
+}
+
 const WITHOUT_USAGE = SIDEBAR_FOOTER_ACTIONS.filter((action) => action !== "usage");
 
 /**
@@ -23,8 +29,10 @@ export function sidebarFooterActions(input: {
   return input.usageItemShown ? WITHOUT_USAGE : SIDEBAR_FOOTER_ACTIONS;
 }
 
-/** The order actions keep their place in a row too narrow for all of them. */
-const KEEP_AFTER_PLUGIN_ACTIONS: readonly SidebarFooterAction[] = [
+/** The order core actions keep their place in a row too narrow for all of them. */
+const KEEP_ORDER: readonly SidebarFooterAction[] = [
+  "settings",
+  "add-project",
   "hosts",
   "schedules",
   "archived",
@@ -42,10 +50,27 @@ export interface SidebarFooterLayout<Action extends string = SidebarFooterAction
   overflow: Action[];
 }
 
+function buildRowOrder<PluginAction extends string>(
+  coreActions: readonly SidebarFooterAction[],
+  pluginActions: readonly PluginAction[],
+): (SidebarFooterAction | PluginAction)[] {
+  if (pluginActions.length === 0) return [...coreActions];
+  const rightClusterIndex = coreActions.findIndex(
+    (action) => action === "help" || action === "settings",
+  );
+  if (rightClusterIndex === -1) return [...coreActions, ...pluginActions];
+  return [
+    ...coreActions.slice(0, rightClusterIndex),
+    ...pluginActions,
+    ...coreActions.slice(rightClusterIndex),
+  ];
+}
+
 /**
  * Splits the footer's actions between the row and the overflow menu. Buttons keep their full size;
  * when they don't all fit, the caret takes one slot and the actions that lose their place move
- * behind it, Help first and Settings last. Nothing is placed until the row has a measured width.
+ * behind it, plugin icons first (right-to-left), then Help through Add project, with Settings last.
+ * Nothing is placed until the row has a measured width.
  */
 export function resolveSidebarFooterLayout<PluginAction extends string = never>(input: {
   rowWidth: number;
@@ -55,7 +80,7 @@ export function resolveSidebarFooterLayout<PluginAction extends string = never>(
   pluginActions?: readonly PluginAction[];
 }): SidebarFooterLayout<SidebarFooterAction | PluginAction> {
   const { rowWidth, controlSize, rowPadding, pluginActions = [] } = input;
-  const actions = [...input.actions, ...pluginActions];
+  const actions = buildRowOrder(input.actions, pluginActions);
   // An unmeasured row stays empty: any guess would paint a clipped row for a frame on a narrow
   // sidebar before the real width arrives.
   if (rowWidth <= 0) {
@@ -69,7 +94,7 @@ export function resolveSidebarFooterLayout<PluginAction extends string = never>(
   }
   const inlineCount = Math.max(slots - 1, 0);
   const kept = new Set(
-    (["settings", "add-project", ...pluginActions, ...KEEP_AFTER_PLUGIN_ACTIONS] as const)
+    ([...KEEP_ORDER, ...pluginActions] as const)
       .filter((action) => actions.includes(action))
       .slice(0, inlineCount),
   );

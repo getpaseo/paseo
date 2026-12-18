@@ -773,10 +773,13 @@ one section's order from built-ins, plugin groups, and the section's preference
 (`sidebarNavItems` or `sidebarFooterItems`).
 
 - The item's `Component` renders directly in the section, with no wrapper, so a fragment or array
-  of rows lays out like separate items while Settings keeps one entry for the block. Footer items
-  sit above the footer icon line. A footer icon shares the footer item IDs and preferences.
-  The width budget reserves room for Settings and Add project before plugin icons, in preference
-  order. Icons that overflow render as menu items, as they do in the phone sidebar's More sheet.
+  of rows lays out like separate items while Settings keeps one entry for the block. Footer rows
+  sit above the footer icon line, and footer icons share the footer item IDs and preferences.
+  The width budget keeps all core footer chrome (`settings`, `add-project`, `hosts`, `schedules`,
+  `archived`, `usage`, `help`) inline before plugin icons; plugin icons overflow right-to-left
+  into `SidebarFooterOverflowMenu` before core icons do, and render as menu items there and in the
+  phone sidebar's More sheet. `SidebarRow` throws if rendered inside `icon` presentation, and
+  `SidebarFooterIcon` throws if rendered outside a footer icon/menu frame.
 - `openPopover` opens through the same `PluginPopoverSurface` as header buttons
   (`plugins/popover.tsx`). Any press inside a `SidebarRow`, including its `trailing` content, moves
   the menu anchor to that row: a capture-phase `onStartShouldSetResponderCapture` runs before the

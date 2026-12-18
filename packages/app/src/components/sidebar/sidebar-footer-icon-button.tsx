@@ -46,6 +46,7 @@ export function FooterIconButton({
           accessible
           accessibilityLabel={accessibilityLabel}
           accessibilityState={accessibilityState}
+          aria-selected={Boolean(active)}
           accessibilityRole="button"
           onPress={onPress}
         >
