@@ -501,7 +501,30 @@ async function acquireWorkspaceScriptTerminal(params: {
   return { terminal, reusableTerminal };
 }
 
+// Claims one in-flight spawn per (workspaceId, scriptName). The claim is taken
+// synchronously before the first await (config read, service setup, terminal
+// creation), closing the window where two concurrent spawns both pass the
+// runtimeStore running check and create two terminals, the second overwriting
+// the first's terminalId. Direct callers of this function get the same
+// guarantee the workspace-scripts service provides for its launch path.
+const launchingWorkspaceScripts = new Set<string>();
+
 export async function spawnWorkspaceScript(
+  options: SpawnWorkspaceScriptOptions,
+): Promise<WorktreeScriptResult> {
+  const key = `${options.workspaceId}\0${options.scriptName}`;
+  if (launchingWorkspaceScripts.has(key)) {
+    throw new Error(`Script '${options.scriptName}' is already running`);
+  }
+  launchingWorkspaceScripts.add(key);
+  try {
+    return await spawnWorkspaceScriptInternal(options);
+  } finally {
+    launchingWorkspaceScripts.delete(key);
+  }
+}
+
+async function spawnWorkspaceScriptInternal(
   options: SpawnWorkspaceScriptOptions,
 ): Promise<WorktreeScriptResult> {
   const {
