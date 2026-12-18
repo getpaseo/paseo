@@ -1041,6 +1041,131 @@ describe("Claude runtime exit", () => {
     }
   });
 
+  test("strips only the promoted missing-session line when stderr also has a startup warning", async () => {
+    const child = createChildProcessStub();
+    vi.spyOn(spawnUtils, "spawnProcess").mockReturnValue(child);
+    let rejectStream: ((error: Error) => void) | undefined;
+    const queryFactory = vi.fn(({ options }: ClaudeQueryInput) => {
+      options.spawnClaudeCodeProcess?.(SPAWN_OPTIONS);
+      return createQueryMock([], {
+        tail: new Promise<never>((_resolve, reject) => {
+          rejectStream = reject;
+        }),
+      });
+    });
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.resumeSession(
+      {
+        provider: "claude",
+        sessionId: "claude-runtime-exit-session",
+        nativeHandle: "claude-runtime-exit-session",
+        metadata: { cwd: process.cwd() },
+      },
+      undefined,
+      { env: { CLAUDE_CONFIG_DIR: "/tmp/custom-claude-config" } },
+    );
+
+    try {
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+
+      const turn = session.run("resume turn");
+      await vi.waitFor(() => expect(queryFactory).toHaveBeenCalledTimes(1));
+      child.stderr?.emit(
+        "data",
+        Buffer.from(
+          "Startup warning from CLI\nNo conversation found with session ID: claude-runtime-exit-session\n",
+        ),
+      );
+      rejectStream?.(new Error("Claude Code process exited with code 1"));
+
+      await expect(turn).rejects.toThrow(
+        "No conversation found with session ID: claude-runtime-exit-session (Claude config dir: /tmp/custom-claude-config)",
+      );
+
+      const failure = events.find((event) => event.type === "turn_failed");
+      expect(failure).toEqual(
+        expect.objectContaining({
+          type: "turn_failed",
+          provider: "claude",
+          code: "1",
+          error:
+            "No conversation found with session ID: claude-runtime-exit-session (Claude config dir: /tmp/custom-claude-config)",
+          diagnostic: "Startup warning from CLI",
+        }),
+      );
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("clears missing-session stderr so a subsequent idle crash reports the crash instead", async () => {
+    const firstChild = createChildProcessStub();
+    const secondChild = createChildProcessStub();
+    let callCount = 0;
+    let rejectFirst: ((error: Error) => void) | undefined;
+    const queryFactory = vi.fn(({ options }: ClaudeQueryInput) => {
+      callCount += 1;
+      if (callCount === 1) {
+        options.spawnClaudeCodeProcess?.(SPAWN_OPTIONS);
+        return createQueryMock([], {
+          tail: new Promise<never>((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+        });
+      }
+      options.spawnClaudeCodeProcess?.(SPAWN_OPTIONS);
+      return createQueryMock([], { tail: new Promise<never>(() => undefined) });
+    });
+    vi.spyOn(spawnUtils, "spawnProcess")
+      .mockReturnValueOnce(firstChild)
+      .mockReturnValueOnce(secondChild);
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.resumeSession(
+      {
+        provider: "claude",
+        sessionId: "claude-runtime-exit-session",
+        nativeHandle: "claude-runtime-exit-session",
+        metadata: { cwd: process.cwd() },
+      },
+      undefined,
+      { env: { CLAUDE_CONFIG_DIR: "/tmp/custom-claude-config" } },
+    );
+
+    try {
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+
+      const turn = session.run("resume turn");
+      await vi.waitFor(() => expect(queryFactory).toHaveBeenCalledTimes(1));
+      firstChild.stderr?.emit(
+        "data",
+        Buffer.from("No conversation found with session ID: claude-runtime-exit-session\n"),
+      );
+      rejectFirst?.(new Error("Claude Code process exited with code 1"));
+      await expect(turn).rejects.toThrow("No conversation found with session ID");
+
+      await session.listCommands();
+      secondChild.emit("exit", 1, null);
+
+      const failures = events.filter((event) => event.type === "turn_failed");
+      expect(failures).toHaveLength(2);
+      expect(failures[1] && "error" in failures[1] ? failures[1].error : "").toContain(
+        "Claude stopped unexpectedly",
+      );
+    } finally {
+      await session.close();
+    }
+  });
+
   test("leaves a mid-turn crash to the query pump", async () => {
     let rejectStream: ((error: Error) => void) | undefined;
     const tail = new Promise<never>((_resolve, reject) => {
