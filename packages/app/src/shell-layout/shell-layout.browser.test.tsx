@@ -552,7 +552,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
       expect(file?.choice.getSnapshot().chosenPanelId).toBe("plugin:dashboard/rich");
     } finally {
       await act(async () => root.render(null));
-      file?.unregister();
+      await file?.unregister();
       queryClient.clear();
     }
   });

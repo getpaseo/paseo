@@ -50,3 +50,12 @@ export function createInstalledPlugin(serverId: string): InstalledPlugin {
     notificationOpenHandlers: [],
   };
 }
+
+export async function disposeInstalledPlugin(plugin: InstalledPlugin): Promise<void> {
+  plugin.lifetime.abort();
+  try {
+    await plugin.paseo.dispose();
+  } finally {
+    plugin.queryClient.clear();
+  }
+}
