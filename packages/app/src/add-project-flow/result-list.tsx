@@ -196,7 +196,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[4],
     paddingVertical: theme.spacing[3],
     justifyContent: "flex-start",
-    outlineOffset: -2,
     gap: theme.spacing[3],
   },
   rowActive: {

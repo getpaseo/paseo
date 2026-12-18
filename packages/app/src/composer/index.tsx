@@ -50,6 +50,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
+import { FILLED_FOCUS_RING_TARGET_DATASET } from "@/styles/focus-ring";
 import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import {
@@ -757,7 +758,9 @@ function ComposerCancelButton({
         accessibilityRole="button"
         style={cancelButtonStyle}
       >
-        <View style={styles.cancelButtonDisc}>{icon}</View>
+        <View style={styles.cancelButtonDisc} dataSet={FILLED_FOCUS_RING_TARGET_DATASET}>
+          {icon}
+        </View>
       </TooltipTrigger>
       <TooltipContent side="top" align="center" offset={8}>
         <View style={styles.tooltipRow}>
@@ -2495,6 +2498,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   cancelButton: {
     ...toolbarSlot(),
+    borderRadius: theme.borderRadius.full,
     alignItems: "center",
     justifyContent: "center",
   },

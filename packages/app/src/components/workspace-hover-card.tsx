@@ -25,6 +25,7 @@ import GitBranch from "lucide-react-native/icons/git-branch";
 import Server from "lucide-react-native/icons/server";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { ForgeBrandIcon } from "@/git/forge-icon";
+import { OUTER_FOCUS_RING_DATASET } from "@/styles/focus-ring";
 import type { Theme } from "@/styles/theme";
 import { DiffStat } from "@/components/diff-stat";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -394,6 +395,7 @@ function PrBadge({ hint, style }: { hint: PrHint; style?: StyleProp<ViewStyle> }
         number: hint.number,
         context: presentation.changeRequestContext,
       })}
+      dataSet={OUTER_FOCUS_RING_DATASET}
       hitSlop={4}
       onPressIn={handlePressIn}
       onPress={handlePress}

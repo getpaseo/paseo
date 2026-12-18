@@ -121,7 +121,6 @@ export function SettingsRowHeader({
       accessibilityState={accessibilityState}
       disabled={disabled}
       onPress={onPress}
-      pressTargetStyle={styles.pressTarget}
       highlightStyle={styles.pressed}
       contentStyle={contentStyle}
       actions={controlSlot}
@@ -266,9 +265,6 @@ const styles = StyleSheet.create((theme) => ({
   trailingAccessory: {
     marginRight: theme.spacing[2],
     flexShrink: 0,
-  },
-  pressTarget: {
-    outlineOffset: -2,
   },
   // The label keeps its one-line width and the summary truncates in what is left. Any shrink,
   // even a fraction of a pixel, would wrap the label, so it does not shrink. The cap lets a long
