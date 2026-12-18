@@ -6,8 +6,8 @@ export interface DictationRecording {
 }
 
 export type DictationResult =
-  | { status: "empty"; reason: DictationEmptyReason }
-  | { status: "transcribed"; text: string };
+  | { kind: "empty"; reason: DictationEmptyReason }
+  | { kind: "transcribed"; text: string };
 
 export function completeDictation(input: {
   finalText: string;
@@ -17,10 +17,10 @@ export function completeDictation(input: {
   const text = input.finalText.trim() || input.partialText.trim();
   if (!text) {
     return {
-      status: "empty",
+      kind: "empty",
       reason: input.recording.getSegmentCount() === 0 ? "no-audio" : "no-transcript",
     };
   }
   input.recording.clearAll();
-  return { status: "transcribed", text };
+  return { kind: "transcribed", text };
 }

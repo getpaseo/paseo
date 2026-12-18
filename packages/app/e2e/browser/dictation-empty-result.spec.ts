@@ -43,11 +43,12 @@ test.describe("Dictation empty result", () => {
       await fillComposerDraft(page, "Keep this draft");
       await recordDictation(page, observed);
       await expectEmptyDictation(page);
-      await page.keyboard.press("Control+d");
-      await page.keyboard.press("Control+Shift+d");
+      await page.keyboard.press("ControlOrMeta+d");
+      await page.keyboard.press("ControlOrMeta+Shift+d");
       await page.keyboard.press("Enter");
       await expectEmptyDictation(page);
-      await retryDictation(page);
+      await page.getByRole("button", { name: "Retry dictation" }).press("Enter");
+      await expect.poll(() => observed.recordings.length).toBe(2);
       await expectEmptyDictation(page);
       await retryDictation(page);
       await expectEmptyDictation(page);
@@ -58,7 +59,7 @@ test.describe("Dictation empty result", () => {
       expect(observed.recordings[0].text).toBe("");
       expect(observed.recordings[1]).toEqual(observed.recordings[0]);
       expect(observed.recordings[2]).toEqual(observed.recordings[0]);
-      await discardDictation(page);
+      await page.getByRole("button", { name: "Cancel dictation" }).press("Enter");
       await expect(composerLocator(page)).toBeEditable();
       await expect(composerLocator(page)).toHaveValue("Keep this draft");
     } finally {
@@ -104,7 +105,8 @@ test("keeps the timer visible when transcription fails", async ({ page }) => {
     await expect(page.getByText(/^Dictation failed/)).toBeVisible();
     await expect(page.getByRole("button", { name: "Retry dictation" })).toBeVisible();
     await expect(page.getByText(/^\d{2}:\d{2}$/)).toBeVisible();
-    await page.keyboard.press("Escape");
+    await discardDictation(page);
+    await expect(composerLocator(page)).toBeEditable();
   } finally {
     await agent.cleanup();
   }

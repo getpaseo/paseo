@@ -17,11 +17,11 @@ describe("completing dictation", () => {
     const empty = { finalText: "  ", partialText: "", recording };
     const result = completeDictation(empty);
     expect(recording.getSegmentCount()).toBe(2);
-    expect(result).toEqual({ status: "empty", reason: "no-transcript" });
-    expect(completeDictation(empty)).toEqual({ status: "empty", reason: "no-transcript" });
+    expect(result).toEqual({ kind: "empty", reason: "no-transcript" });
+    expect(completeDictation(empty)).toEqual({ kind: "empty", reason: "no-transcript" });
     expect(recording.getSegmentCount()).toBe(2);
     expect(completeDictation({ ...empty, finalText: " recovered " })).toEqual({
-      status: "transcribed",
+      kind: "transcribed",
       text: "recovered",
     });
     expect(recording.getSegmentCount()).toBe(0);
@@ -32,7 +32,7 @@ describe("completing dictation", () => {
     expect(
       completeDictation({ finalText: "", partialText: " recognized words ", recording }),
     ).toEqual({
-      status: "transcribed",
+      kind: "transcribed",
       text: "recognized words",
     });
     expect(recording.getSegmentCount()).toBe(0);
@@ -42,7 +42,7 @@ describe("completing dictation", () => {
     expect(
       completeDictation({ finalText: "", partialText: "", recording: new RecordedAudio([]) }),
     ).toEqual({
-      status: "empty",
+      kind: "empty",
       reason: "no-audio",
     });
   });

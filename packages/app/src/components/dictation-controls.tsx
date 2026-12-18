@@ -12,7 +12,7 @@ import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { VolumeMeter } from "./volume-meter";
 import { FOOTER_HEIGHT } from "@/constants/layout";
-import { isEmptyDictation, type DictationStatus } from "@/hooks/use-dictation";
+import { awaitsDictationDecision, type DictationStatus } from "@/hooks/use-dictation";
 import type { DictationEmptyReason } from "@/dictation/result";
 
 interface DictationControlsProps {
@@ -42,10 +42,10 @@ function resolveResultText(input: {
   errorText?: string;
 }): string | null {
   const { t, status, errorText } = input;
-  if (isEmptyDictation(status)) {
+  if (status.kind === "empty") {
     return t(EMPTY_REASON_MESSAGE_KEYS[status.reason]);
   }
-  if (status !== "failed") {
+  if (status.kind !== "failed") {
     return null;
   }
   return errorText
@@ -75,7 +75,7 @@ export function DictationControls({
 }: DictationControlsProps) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
-  const isFailed = status === "failed";
+  const isFailed = status.kind === "failed";
   const showActiveState = isRecording || isProcessing || isFailed;
   const actionsDisabled = isProcessing;
   const handleCancel = isFailed && onDiscard ? onDiscard : onCancel;
@@ -117,7 +117,7 @@ export function DictationControls({
         <VolumeMeter volume={volume} isMuted={false} isSpeaking={false} orientation="horizontal" />
       </View>
       <Text style={timerTextStyle}>
-        {status === "paused" ? t("message.dictation.paused") : formatDuration(duration)}
+        {status.kind === "paused" ? t("message.dictation.paused") : formatDuration(duration)}
       </Text>
       <View style={styles.actionGroup}>
         <Pressable
@@ -186,9 +186,9 @@ export function DictationOverlay({
 }) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
-  const isEmpty = isEmptyDictation(status);
+  const isEmpty = status.kind === "empty";
   // An empty result is a finished attempt the user has to acknowledge, like a failure.
-  const isFailed = status === "failed" || isEmpty;
+  const isFailed = awaitsDictationDecision(status);
   const canRetry = !isEmpty || status.reason !== "no-audio";
   const showActiveState = isRecording || isProcessing || isFailed;
   const actionsDisabled = isProcessing;
@@ -253,7 +253,7 @@ export function DictationOverlay({
             <Text style={overlayTimerTextStyle}>{formatDuration(duration)}</Text>
           </View>
         ) : null}
-        {status === "paused" ? (
+        {status.kind === "paused" ? (
           <Text numberOfLines={2} style={overlayTranscriptTextStyle}>
             {t("message.dictation.paused")}
           </Text>

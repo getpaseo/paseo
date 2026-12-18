@@ -62,7 +62,7 @@ import CornerDownLeft from "lucide-react-native/icons/corner-down-left";
 import Plus from "lucide-react-native/icons/plus";
 import Square from "lucide-react-native/icons/square";
 import * as Haptics from "expo-haptics";
-import { isEmptyDictation, useDictation } from "@/hooks/use-dictation";
+import { awaitsDictationDecision, useDictation } from "@/hooks/use-dictation";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
 import { DictationOverlay } from "@/components/dictation-controls";
 import { RealtimeVoiceOverlay } from "@/components/realtime-voice-overlay";
@@ -682,7 +682,7 @@ function MessageInputOverlay({
   onRealtimeVoiceStop: () => void;
 }) {
   if (showDictationOverlay) {
-    const awaitsAcknowledgement = dictationStatus === "failed" || isEmptyDictation(dictationStatus);
+    const awaitsAcknowledgement = awaitsDictationDecision(dictationStatus);
     return (
       <DictationOverlay
         volume={dictationVolume}
@@ -690,7 +690,7 @@ function MessageInputOverlay({
         isRecording={isDictating}
         isProcessing={isDictationProcessing}
         status={dictationStatus}
-        errorText={dictationStatus === "failed" ? (dictationError ?? undefined) : undefined}
+        errorText={dictationStatus.kind === "failed" ? (dictationError ?? undefined) : undefined}
         onCancel={onCancelRecording}
         onAccept={onAcceptRecording}
         onAcceptAndSend={onAcceptAndSendRecording}
@@ -1151,12 +1151,7 @@ function computeShouldShowDictationOverlay(
   isDictationProcessing: boolean,
   dictationStatus: React.ComponentProps<typeof DictationOverlay>["status"],
 ): boolean {
-  return (
-    isDictating ||
-    isDictationProcessing ||
-    dictationStatus === "failed" ||
-    isEmptyDictation(dictationStatus)
-  );
+  return isDictating || isDictationProcessing || awaitsDictationDecision(dictationStatus);
 }
 
 function computeIsDictationStartEnabled(
@@ -1728,7 +1723,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       voiceServerId,
       voiceAgentId,
     );
-    const hasEmptyResult = isEmptyDictation(dictationStatus);
+    const hasEmptyResult = dictationStatus.kind === "empty";
     const showDictationOverlay = computeShouldShowDictationOverlay(
       isDictating,
       isDictationProcessing,

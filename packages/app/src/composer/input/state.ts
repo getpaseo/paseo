@@ -195,6 +195,7 @@ export function runMessageInputKeyboardAction(
   actions: MessageInputKeyboardActions,
 ): boolean {
   if (actions.discardEmptyResult) {
+    if (action === "dictation-confirm") return false;
     if (action === "dictation-cancel") actions.discardEmptyResult();
     return true;
   }
