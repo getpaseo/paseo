@@ -19,6 +19,8 @@ export interface PidLockInfo {
   bootId?: string;
 }
 
+export type PidLockIdentity = Pick<PidLockInfo, "pid" | "startedAt">;
+
 function isOptionalString(value: unknown): value is string | undefined {
   return value === undefined || typeof value === "string";
 }
@@ -204,7 +206,7 @@ interface AcquirePidLockOptions {
   ownerPid?: number;
 }
 
-export function isSamePidLock(left: PidLockInfo, right: PidLockInfo): boolean {
+export function isSamePidLock(left: PidLockIdentity, right: PidLockIdentity): boolean {
   return left.pid === right.pid && left.startedAt === right.startedAt;
 }
 

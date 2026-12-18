@@ -396,10 +396,7 @@ function isSameDaemonIdentity(
   expected: DaemonInstance,
 ): boolean {
   if (observed.pid === null || observed.startedAt === null) return false;
-  return isSameDaemonInstance(
-    { ...expected, pid: observed.pid, startedAt: observed.startedAt },
-    expected,
-  );
+  return isSameDaemonInstance({ pid: observed.pid, startedAt: observed.startedAt }, expected);
 }
 
 /**
