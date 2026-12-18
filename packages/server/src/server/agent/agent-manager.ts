@@ -45,6 +45,8 @@ import type { TerminalManager } from "../../terminal/terminal-manager.js";
 
 import {
   AgentTurnStartCanceledError,
+  AgentMessageDeliveryUnconfirmedError,
+  AgentReplacementNotSubmittedError,
   getAgentStreamEventTurnId,
   type AgentCapabilityFlags,
   type AgentClient,
@@ -143,6 +145,7 @@ import {
   type ForegroundTurnWaiter,
   type PendingForegroundRun,
   type SessionEvent,
+  type TrackedAgentRun,
 } from "./agent-run-state.js";
 import {
   invokeRewindCapability,
@@ -5404,6 +5407,19 @@ export class AgentManager {
     }
   }
 
+  private async recordRejectedPrompt(
+    agent: ActiveManagedAgent,
+    prompt: AgentPromptInput,
+    options: AgentPromptSubmissionOptions | undefined,
+  ): Promise<void> {
+    if (!options?.clientMessageId) return;
+    await this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "rejected", {
+      messageId: options.clientMessageId,
+      uploadedImages: options.uploadedImages,
+      uploadedImagesByMessageId: options.uploadedImagesByMessageId,
+    });
+  }
+
   private async startPendingForegroundTurn(params: {
     agent: ActiveManagedAgent;
     agentId: string;
@@ -5433,19 +5449,7 @@ export class AgentManager {
       this.clearPendingSubmittedPrompt(options);
       if (error instanceof AgentTurnStartCanceledError) {
         if (!pendingRun.settled) {
-          if (options?.clientMessageId) {
-            await this.recordSubmittedPrompt(
-              agent,
-              effectivePrompt,
-              options.clientMessageId,
-              "rejected",
-              {
-                messageId: options.clientMessageId,
-                uploadedImages: options.uploadedImages,
-                uploadedImagesByMessageId: options.uploadedImagesByMessageId,
-              },
-            );
-          }
+          await this.recordRejectedPrompt(agent, effectivePrompt, options);
           await this.handleStreamEvent(agent, {
             type: "turn_canceled",
             provider: agent.provider,
@@ -5463,7 +5467,7 @@ export class AgentManager {
       if (isStaleProviderSessionError(error)) {
         this.runs.settleForegroundStart(pendingRun, {
           status: "failed",
-          error: error.message,
+          error,
           stale: true,
         });
         agent.pendingTurnClaim = null;
@@ -5472,27 +5476,18 @@ export class AgentManager {
         throw error;
       }
       agent.pendingTurnClaim = null;
-      const errorMsg = error instanceof Error ? error.message : "Failed to start turn";
-      this.runs.settleForegroundStart(pendingRun, { status: "failed", error: errorMsg });
+      const startError = error instanceof Error ? error : new Error("Failed to start turn");
+      this.runs.settleForegroundStart(pendingRun, { status: "failed", error: startError });
       try {
-        // A terminal rejection belongs after the submitted prompt even though no provider turn exists.
-        if (options?.clientMessageId) {
-          await this.recordSubmittedPrompt(
-            agent,
-            effectivePrompt,
-            options.clientMessageId,
-            "rejected",
-            {
-              messageId: options.clientMessageId,
-              uploadedImages: options.uploadedImages,
-              uploadedImagesByMessageId: options.uploadedImagesByMessageId,
-            },
-          );
+        // A missing provider acknowledgement leaves the durable send receipt pending.
+        // Only a definite failed start can publish a rejected prompt.
+        if (!(error instanceof AgentMessageDeliveryUnconfirmedError)) {
+          await this.recordRejectedPrompt(agent, effectivePrompt, options);
         }
         await this.handleStreamEvent(agent, {
           type: "turn_failed",
           provider: agent.provider,
-          error: errorMsg,
+          error: startError.message,
         });
         const wakeFollowUp = this.finalizeForegroundTurn(agent);
         if (wakeFollowUp) this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
@@ -6167,7 +6162,7 @@ export class AgentManager {
         try {
           const result = await this.cancelAgentRunNow({ agentId: agent.id, cause: "replace" });
           if (result.status === "refused") {
-            throw new AgentRunCancellationError(agent.id, "replace");
+            throw new AgentReplacementNotSubmittedError();
           }
           return {
             status: "reserved" as const,
@@ -6226,7 +6221,7 @@ export class AgentManager {
     // lifecycle still reads "running".
     const pendingRun = this.runs.getPendingRun(agentId);
     if (pendingRun?.start.status === "failed") {
-      throw new Error(pendingRun.start.error);
+      throw pendingRun.start.error;
     }
     if (
       (snapshot.lifecycle === "running" || pendingRun?.start.status === "started") &&
@@ -6296,7 +6291,7 @@ export class AgentManager {
 
         const currentPendingRun = this.runs.getPendingRun(agentId);
         if (currentPendingRun?.start.status === "failed") {
-          finishErr(new Error(currentPendingRun.start.error));
+          finishErr(currentPendingRun.start.error);
           return true;
         }
 
@@ -6444,10 +6439,15 @@ export class AgentManager {
     }
   }
 
-  private cancelPendingFollowUpClaim(
+  private cancelWithoutTrackedRun(
     agent: ActiveManagedAgent,
     cause: RunCancellationCause,
   ): AgentRunCancellationResult {
+    if (agent.pendingTurnClaim !== "queued_follow_up") {
+      return this.providerSwitchReservations.has(agent.id)
+        ? { status: "refused" }
+        : { status: "not_running" };
+    }
     if (cause === "stop") {
       for (const listener of this.stopListeners) listener(agent.id);
     }
@@ -6470,14 +6470,7 @@ export class AgentManager {
     const run =
       this.runs.getRun(agentId) ??
       (agent.lifecycle === "running" ? this.runs.trackAutonomousRun(agentId, null) : null);
-    if (!run) {
-      if (agent.pendingTurnClaim === "queued_follow_up") {
-        return this.cancelPendingFollowUpClaim(agent, cause);
-      }
-      return this.providerSwitchReservations.has(agentId)
-        ? { status: "refused" }
-        : { status: "not_running" };
-    }
+    if (!run) return this.cancelWithoutTrackedRun(agent, cause);
     if (cause === "stop") {
       for (const listener of this.stopListeners) listener(agentId);
       if (stopEntry && typeof agent.session.forceInterrupt === "function") {
@@ -6488,17 +6481,23 @@ export class AgentManager {
       }
     }
 
-    const interruptAcknowledged = await this.interruptSession({
-      session: agent.session,
+    const session = agent.session;
+    let interrupt = await this.interruptSession({
+      session,
       agentId,
       stopEntry,
     });
+    if (cause === "replace" && interrupt === "timed_out" && session.forceInterrupt) {
+      const retired = await this.retireForReplacement(agentId, session, run);
+      if (retired.status === "refused") return retired;
+      interrupt = "acknowledged";
+    }
     const settlement = await this.waitWithTimeout({
       operation: run.settledPromise,
       timeoutMs: Math.min(INTERRUPT_SETTLEMENT_TIMEOUT_MS, this.rescueTimeouts.interruptSessionMs),
     });
 
-    if (!interruptAcknowledged) {
+    if (interrupt !== "acknowledged") {
       if (settlement === "timed_out" && cause === "stop") {
         this.timedOutStopRuns.add(run);
       }
@@ -6578,7 +6577,7 @@ export class AgentManager {
     session: AgentSession;
     agentId: string;
     stopEntry?: ActiveStopCancellation;
-  }): Promise<boolean> {
+  }): Promise<"acknowledged" | "timed_out" | "refused"> {
     const startForce = () => {
       if (!stopEntry || typeof session.forceInterrupt !== "function") return null;
       stopEntry.forcePromise ??= this.forceInterruptSession(session, agentId);
@@ -6592,9 +6591,9 @@ export class AgentManager {
         if (forcePromise) {
           try {
             await forcePromise;
-            return true;
+            return "acknowledged";
           } catch {
-            return false;
+            return "refused";
           } finally {
             stopEntry.startForce = null;
           }
@@ -6621,9 +6620,9 @@ export class AgentManager {
         void interruptPromise.catch(() => undefined);
         try {
           await stopEntry.forcePromise;
-          return true;
+          return "acknowledged";
         } catch {
-          return false;
+          return "refused";
         }
       }
 
@@ -6632,24 +6631,42 @@ export class AgentManager {
           { agentId, timeoutMs: this.rescueTimeouts.interruptSessionMs },
           "Timed out interrupting session during cancel",
         );
-        return false;
+        return "timed_out";
       }
-      return true;
+      return "acknowledged";
     } catch (error) {
       if (stopEntry?.forcePromise) {
         try {
           await stopEntry.forcePromise;
-          return true;
+          return "acknowledged";
         } catch {
-          return false;
+          return "refused";
         }
       }
       this.logger.error({ err: error, agentId }, "Failed to interrupt session");
-      return false;
+      return "refused";
     } finally {
       if (stopEntry) {
         stopEntry.startForce = null;
       }
+    }
+  }
+
+  private async retireForReplacement(
+    agentId: string,
+    session: AgentSession,
+    run: TrackedAgentRun,
+  ): Promise<AgentRunCancellationResult> {
+    // A late timeout must never force a successor turn or a reloaded provider.
+    if (this.agents.get(agentId)?.session !== session) return { status: "refused" };
+    const current = this.runs.getRun(agentId);
+    if (current !== run) return { status: current ? "refused" : "settled" };
+    try {
+      await this.forceInterruptSession(session, agentId);
+      return { status: "settled" };
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "Could not retire session for replacement");
+      return { status: "refused" };
     }
   }
 

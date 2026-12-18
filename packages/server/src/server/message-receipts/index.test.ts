@@ -1,3 +1,4 @@
+import { AgentReplacementNotSubmittedError } from "../agent/agent-sdk-types.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -53,6 +54,34 @@ test("ambiguous provider delivery is never blindly replayed after restart", asyn
     "agent_request_outcome_unknown",
   );
   expect(deliveries).toBe(1);
+});
+
+test("a refused replacement releases only its own pending receipt", async () => {
+  const { requests, directory } = await fixture();
+  const refused = new AgentReplacementNotSubmittedError();
+  const input = {
+    agentId: "agent",
+    messageId: "replacement",
+    request: { text: "follow up" },
+    send: async (beforeDispatch: () => Promise<void>) => {
+      await beforeDispatch();
+      throw refused;
+    },
+  };
+  await expect(requests.send(input)).rejects.toBe(refused);
+
+  const lost = Object.assign(new Error("Missing acknowledgement"), { deliveryOutcome: "unknown" });
+  const restarted = new MessageReceipts(directory);
+  await expect(
+    restarted.send({
+      ...input,
+      send: async (beforeDispatch) => {
+        await beforeDispatch();
+        throw lost;
+      },
+    }),
+  ).rejects.toBe(lost);
+  await expect(restarted.send(input)).rejects.toThrow("agent_request_outcome_unknown");
 });
 
 test("a send that fails before beforeDispatch can be retried with the same message", async () => {

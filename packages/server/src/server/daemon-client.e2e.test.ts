@@ -939,9 +939,15 @@ test("DaemonClient rejects a replacement prompt when cancellation is not acknowl
     const agent = await client.createAgent({ provider: "codex", cwd });
     await client.sendMessage(agent.id, "Keep working on the first prompt.");
 
-    await expect(client.sendMessage(agent.id, "Replace it with this prompt.")).rejects.toThrow(
-      `Cannot replace agent ${agent.id} because its active run cancellation was not acknowledged`,
-    );
+    // Both attempts reach cancellation. A pending receipt would refuse the retry as unknown.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(
+        client.sendMessage(agent.id, "Replace it with this prompt.", {
+          messageId: "unsent-replacement",
+          activeTurnBehavior: "interrupt",
+        }),
+      ).rejects.toThrow("Your replacement message was not sent");
+    }
   } finally {
     await client.close();
     await daemon.close();
