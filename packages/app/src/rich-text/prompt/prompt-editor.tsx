@@ -73,7 +73,9 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
 
   const replaceText = useCallback(
     (text: string, selection?: PromptSelection, options?: PromptReplaceOptions) => {
-      selectionRef.current = selection ?? endOf(text);
+      // Reloading the text already shown leaves the native caret, and so the snapshot, where it is.
+      const reloadsShownText = selection === undefined && text === inputRef.current?.getText();
+      if (!reloadsShownText) selectionRef.current = selection ?? endOf(text);
       setMeasuredText(text);
       // Without a requested selection the native input keeps its own caret, as it did before the seam.
       inputRef.current?.replaceText(text, selection, options);
