@@ -16,14 +16,32 @@ export interface TempDirOptions {
 /** Create a unique temporary directory under `os.tmpdir()` resolved to its native realpath. */
 export async function createTempDir(prefix: string, options?: TempDirOptions): Promise<string> {
   const dir = realpathSync.native(await mkdtemp(path.join(os.tmpdir(), prefix)));
-  registerCleanup(dir, options);
+  try {
+    registerCleanup(dir, options);
+  } catch (error) {
+    try {
+      await removeTempDir(dir);
+    } catch {
+      // Preserve the original registration error if fallback cleanup fails.
+    }
+    throw error;
+  }
   return dir;
 }
 
 /** Synchronously create a unique temporary directory under `os.tmpdir()` resolved to its native realpath. */
 export function createTempDirSync(prefix: string, options?: TempDirOptions): string {
   const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), prefix)));
-  registerCleanup(dir, options);
+  try {
+    registerCleanup(dir, options);
+  } catch (error) {
+    try {
+      removeTempDirSync(dir);
+    } catch {
+      // Preserve the original registration error if fallback cleanup fails.
+    }
+    throw error;
+  }
   return dir;
 }
 

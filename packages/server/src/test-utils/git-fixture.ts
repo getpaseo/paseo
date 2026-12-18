@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { createIsolatedGitEnv } from "../utils/git-test-env.js";
 import { createTempDir, removeTempDir, removeTempDirSync } from "./temp-dir.js";
 
 export interface GitFixtureOptions {
@@ -29,22 +30,6 @@ interface TemplateSpec {
 interface CachedTemplate {
   root: string;
 }
-
-const SCRUBBED_GIT_ENV_KEYS = [
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_INDEX_FILE",
-  "GIT_COMMON_DIR",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_CEILING_DIRECTORIES",
-  "GIT_REPLACE_REF_BASE",
-  "GIT_CONFIG_COUNT",
-  "GIT_CONFIG_PARAMETERS",
-  "GIT_CONFIG_SYSTEM",
-  "GIT_CONFIG_GLOBAL",
-  "GIT_CONFIG_NOSYSTEM",
-] as const;
 
 const REPO_TEMPLATE_CONFIG: ReadonlyArray<readonly [string, string]> = [
   ["gc.auto", "0"],
@@ -124,6 +109,39 @@ function formatRefUpdateCommand(op: RefUpdate): string {
     case "delete":
       return `delete ${op.ref}\0${op.oldTarget ?? ""}\0`;
   }
+}
+
+/**
+ * Remove cached git fixture templates created in this worker.
+ * Called from Vitest `afterAll` setup because `pool: "forks"` terminates workers via `kill()`
+ * and bypasses `process.once("exit")`.
+ */
+export async function cleanupGitFixtureTemplates(): Promise<void> {
+  if (templateCache.size === 0 && templateRoots.size === 0) {
+    return;
+  }
+  const entries = [...templateCache.entries()];
+  for (const [key, promise] of entries) {
+    if (templateCache.get(key) === promise) {
+      templateCache.delete(key);
+    }
+  }
+  const settled = await Promise.allSettled(entries.map(([, promise]) => promise));
+  const rootsToRemove = new Set<string>();
+  for (const result of settled) {
+    if (result.status === "fulfilled") {
+      rootsToRemove.add(result.value.root);
+    }
+  }
+  if (templateCache.size === 0) {
+    for (const root of templateRoots) {
+      rootsToRemove.add(root);
+    }
+  }
+  for (const root of rootsToRemove) {
+    templateRoots.delete(root);
+  }
+  await Promise.all([...rootsToRemove].map((root) => removeTempDir(root)));
 }
 
 function getOrCreateTemplate(spec: TemplateSpec): Promise<CachedTemplate> {
@@ -218,22 +236,11 @@ function formatGitConfigString(value: string): string {
   return `"${escaped}"`;
 }
 
-function buildGitEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const key of SCRUBBED_GIT_ENV_KEYS) {
-    delete env[key];
-  }
-  env.GIT_CONFIG_NOSYSTEM = "1";
-  env.GIT_CONFIG_GLOBAL = "";
-  env.GIT_TERMINAL_PROMPT = "0";
-  return env;
-}
-
 function runGit(args: string[], options: { cwd: string; input?: string }): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn("git", args, {
       cwd: options.cwd,
-      env: buildGitEnv(),
+      env: createIsolatedGitEnv(),
       shell: false,
       windowsHide: true,
       stdio: [options.input !== undefined ? "pipe" : "ignore", "pipe", "pipe"],

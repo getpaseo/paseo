@@ -199,9 +199,10 @@ async function probeSocketConnection(
   connectOptions: { path: string } | { host: string; port: number },
   timeoutMs: number,
 ): Promise<EndpointProbeResult> {
-  const socket = createConnection(connectOptions);
   const timeout = new AbortController();
+  let socket: ReturnType<typeof createConnection> | undefined;
   try {
+    socket = createConnection(connectOptions);
     return await Promise.race([
       once(socket, "connect").then((): EndpointProbeResult => ({ status: "accepting" })),
       delay(
@@ -225,8 +226,10 @@ async function probeSocketConnection(
     };
   } finally {
     timeout.abort();
-    socket.on("error", () => {});
-    socket.destroy();
+    if (socket) {
+      socket.on("error", () => {});
+      socket.destroy();
+    }
   }
 }
 

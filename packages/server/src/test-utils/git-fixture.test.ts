@@ -23,6 +23,7 @@ describe("git-fixture", () => {
     expect(await fixture.git(["config", "--get", "commit.gpgsign"])).toBe("false");
     expect(await fixture.git(["config", "--get", "user.name"])).toBe("Paseo Test");
     expect(await fixture.git(["config", "--get", "user.email"])).toBe("test@paseo.invalid");
+    expect(await fixture.git(["config", "--global", "--list"])).toBe("");
   });
 
   test("supports custom initial branch names", async () => {

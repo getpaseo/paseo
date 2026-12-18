@@ -209,6 +209,12 @@ describe("process-probe", () => {
         /tcp \(127\.0\.0\.1:\d+\) to exit; last observed state: endpoint is still accepting/,
       );
     });
+
+    test("handles synchronous createConnection errors cleanly inside probeSocketConnection", async () => {
+      await expect(
+        waitForProcessExit({ kind: "tcp", port: -1 }, { timeoutMs: 60, intervalMs: 20 }),
+      ).rejects.toThrow(/connect probe error \(ERR_SOCKET_BAD_PORT\)/);
+    });
   });
 
   describe("terminal-worker", () => {

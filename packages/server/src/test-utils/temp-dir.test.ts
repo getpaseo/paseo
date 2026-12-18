@@ -1,6 +1,16 @@
-import { existsSync, mkdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
 import { createTempDir, createTempDirSync, removeTempDir, removeTempDirSync } from "./temp-dir.js";
 
@@ -135,7 +145,38 @@ describe("temp-dir", () => {
     expect(() => removeTempDirSync(dir)).not.toThrow();
     expect(() => removeTempDirSync(path.join(dir, "never-existed"))).not.toThrow();
   });
+
+  describe("cleanup when onTestFinished registration fails", () => {
+    const leakPrefix = `paseo-leak-check-${randomUUID()}-`;
+    let asyncError: unknown;
+    let syncError: unknown;
+
+    beforeAll(async () => {
+      try {
+        await createTempDir(leakPrefix);
+      } catch (error) {
+        asyncError = error;
+      }
+
+      try {
+        createTempDirSync(leakPrefix);
+      } catch (error) {
+        syncError = error;
+      }
+    });
+
+    test("removes newly created directories before rethrowing when called outside a test", () => {
+      expect(asyncError).toBeInstanceOf(Error);
+      expect(syncError).toBeInstanceOf(Error);
+
+      expect(listTempEntriesWithPrefix(leakPrefix)).toEqual([]);
+    });
+  });
 });
+
+function listTempEntriesWithPrefix(prefix: string): string[] {
+  return readdirSync(realpathSync.native(os.tmpdir())).filter((entry) => entry.startsWith(prefix));
+}
 
 function restoreEnv(name: string, previousValue: string | undefined): void {
   if (previousValue === undefined) {
