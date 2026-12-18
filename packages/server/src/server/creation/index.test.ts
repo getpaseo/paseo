@@ -239,6 +239,41 @@ test("restart after a committed agent without a prompt completes without recreat
   expect(starts).toBe(1);
 });
 
+test.each(["failure", "killed"] as const)(
+  "a keyed agent creation without a prompt that stops after the agent is saved completes on retry (%s)",
+  async (stop) => {
+    const f = await fixture();
+    const recoveredDirectory = await mkdtemp(join(tmpdir(), "creation-agent-saved-"));
+    directories.push(recoveredDirectory);
+    let starts = 0;
+    const input: CreationInput = {
+      kind: "agent",
+      key: "hub-conversation",
+      request: { provider: "codex" },
+      agentId: agent.id,
+      hasAgent: true,
+      hasPrompt: false,
+      // The agent is saved before registration finishes, so the retry finds it.
+      exists: async (_kind, id) => id === agent.id && starts > 0,
+      readAgent: async (id) => (id === agent.id && starts > 0 ? agent : null),
+      createAgent: async () => {
+        starts++;
+        if (stop === "killed") {
+          await cp(f.directory, recoveredDirectory, { recursive: true });
+          return { agent, initialPromptStarted: false };
+        }
+        throw new Error("Agent manager is shutting down");
+      },
+    };
+    const first = await f.service.create(input);
+    expect(first.phase).toBe(stop === "failure" ? "failed" : "completed");
+    const directory = stop === "failure" ? f.directory : recoveredDirectory;
+    const retried = await new CreationService(directory, silentLogger).create(input);
+    expect(retried).toMatchObject({ phase: "completed", error: null, agent });
+    expect(starts).toBe(1);
+  },
+);
+
 test("partial provisioning without a registered workspace is not repeated", async () => {
   const f = await fixture();
   let provisions = 0;

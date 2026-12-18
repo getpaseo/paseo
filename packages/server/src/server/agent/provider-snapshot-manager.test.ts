@@ -4394,7 +4394,7 @@ test("listProviderEnvironments returns enabled env-configured providers with bas
     },
   });
   try {
-    const envs = manager.listProviderEnvironments();
+    const envs = await manager.listProviderEnvironments();
     expect(
       envs.map(({ provider, label, configuredEnvKeys, launch }) => ({
         provider,
@@ -4438,6 +4438,124 @@ test("listProviderEnvironments returns enabled env-configured providers with bas
     expect(envs[0]!.env.CLAUDE_SECURESTORAGE_CONFIG_DIR).toBe("/tmp/claude-work-secure");
     expect(envs[1]!.env.CODEX_HOME).toBe("/tmp/codex-work");
   } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});
+
+test("listProviderEnvironments resolves registration.command asynchronously for plugin providers without override.command", async () => {
+  const probeDir = mkdtempSync(join(tmpdir(), "paseo-usage-no-probe-"));
+  const probeMarker = join(probeDir, "probed.marker");
+  const unprobedCli = join(probeDir, isPlatform("win32") ? "plugin-cli.cmd" : "plugin-cli");
+  writeFileSync(
+    unprobedCli,
+    isPlatform("win32")
+      ? `@echo off\r\necho invoked>"${probeMarker}"\r\nexit /b 1\r\n`
+      : `#!/bin/sh\ntouch "${probeMarker}"\nexit 1\n`,
+  );
+  chmodSync(unprobedCli, 0o755);
+
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: {
+      "resolved-plugin": {
+        env: { HOME: "/tmp/resolved-plugin" },
+      },
+      "missing-plugin": {
+        env: { HOME: "/tmp/missing-plugin" },
+      },
+    },
+  });
+  try {
+    manager.replacePluginProviders([
+      {
+        id: "resolved-plugin",
+        label: "Resolved Plugin",
+        command: [unprobedCli, "acp"],
+        async connect() {
+          throw new Error("must not connect");
+        },
+      },
+      {
+        id: "missing-plugin",
+        label: "Missing Plugin",
+        command: ["paseo-nonexistent-plugin-cli-binary", "acp"],
+        async connect() {
+          throw new Error("must not connect");
+        },
+      },
+    ]);
+    const envs = await manager.listProviderEnvironments();
+    expect(
+      envs.map(({ provider, label, configuredEnvKeys, launch }) => ({
+        provider,
+        label,
+        configuredEnvKeys,
+        launch,
+      })),
+    ).toEqual([
+      {
+        provider: "resolved-plugin",
+        label: "Resolved Plugin",
+        configuredEnvKeys: ["HOME"],
+        launch: { command: unprobedCli, args: ["acp"] },
+      },
+      {
+        provider: "missing-plugin",
+        label: "Missing Plugin",
+        configuredEnvKeys: ["HOME"],
+        launch: undefined,
+      },
+    ]);
+    expect(envs[0]!.launch!.command).not.toBe("resolved-plugin");
+    expect(existsSync(probeMarker)).toBe(false);
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+    rmSync(probeDir, { recursive: true, force: true });
+  }
+});
+
+test("listProviderEnvironments isolates per-provider resolveUsageLaunch failures", async () => {
+  const logger = createTestLogger();
+  const warn = vi.spyOn(logger, "warn");
+  const manager = new ProviderSnapshotManager({
+    logger,
+    providerOverrides: {
+      claude: { env: { CLAUDE_CONFIG_DIR: "/tmp/claude-healthy" } },
+      codex: { env: { CODEX_HOME: "/tmp/codex-broken" } },
+    },
+    extraClients: {
+      codex: createExtraClient("codex", {
+        async resolveUsageLaunch() {
+          throw new Error("boom resolving codex launch");
+        },
+      }),
+    },
+  });
+  try {
+    const envs = await manager.listProviderEnvironments();
+    expect(envs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          provider: "claude",
+          launch: { command: "claude", args: [] },
+        }),
+        expect.objectContaining({
+          provider: "codex",
+          configuredEnvKeys: ["CODEX_HOME"],
+        }),
+      ]),
+    );
+    const codexEnv = envs.find((entry) => entry.provider === "codex");
+    expect(codexEnv?.launch).toBeUndefined();
+    expect(codexEnv?.env.CODEX_HOME).toBe("/tmp/codex-broken");
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "codex" }),
+      "Failed to resolve provider launch for usage discovery",
+    );
+  } finally {
+    warn.mockRestore();
     await manager.shutdown();
     manager.destroy();
   }

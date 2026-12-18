@@ -286,15 +286,45 @@ interface ResolvedRelay {
   publicUseTls: boolean;
 }
 
-function resolveTlsFromEnv(
-  envValue: string | undefined,
-  persistedValue: boolean | undefined,
-  fallback: boolean,
-): boolean {
-  if (envValue !== undefined) {
-    return parseBooleanEnv(envValue) ?? false;
+type EnvConfigErrorReason = "invalid_boolean" | "whitespace_only";
+
+class EnvConfigError extends Error {
+  constructor(
+    readonly variable: string,
+    readonly reason: EnvConfigErrorReason,
+    message: string,
+  ) {
+    super(message);
+    this.name = "EnvConfigError";
   }
-  return persistedValue ?? fallback;
+}
+
+function resolveTlsFromEnv(input: {
+  name: string;
+  envValue: string | undefined;
+  persistedValue: boolean | undefined;
+  fallback: boolean;
+}): boolean {
+  const envTls = parseTlsEnv({ name: input.name, value: input.envValue });
+  return envTls ?? input.persistedValue ?? input.fallback;
+}
+
+// Blank means unset. An unrecognized value throws: reading it as "false" would silently
+// downgrade a TLS connection that the persisted config asked for.
+function parseTlsEnv(input: { name: string; value: string | undefined }): boolean | undefined {
+  const { name, value } = input;
+  if (value === undefined || value.trim() === "") {
+    return undefined;
+  }
+  const parsed = parseBooleanEnv(value);
+  if (parsed === undefined) {
+    throw new EnvConfigError(
+      name,
+      "invalid_boolean",
+      `Invalid ${name} value ${JSON.stringify(value)}. Use true, false, 1, 0, yes, no, on, or off.`,
+    );
+  }
+  return parsed;
 }
 
 function resolveRelayEndpoints(input: ResolveRelayInput): {
@@ -324,16 +354,18 @@ function resolveRelayConfig(input: ResolveRelayInput): ResolvedRelay {
   const { endpoint, publicEndpoint } = resolveRelayEndpoints(input);
   const useTls =
     input.cliRelayUseTls ??
-    resolveTlsFromEnv(
-      input.env.PASEO_RELAY_USE_TLS,
-      input.persisted.daemon?.relay?.useTls,
-      endpoint === DEFAULT_RELAY_ENDPOINT,
-    );
-  const publicUseTls = resolveTlsFromEnv(
-    input.env.PASEO_RELAY_PUBLIC_USE_TLS,
-    input.persisted.daemon?.relay?.publicUseTls,
-    useTls,
-  );
+    resolveTlsFromEnv({
+      name: "PASEO_RELAY_USE_TLS",
+      envValue: input.env.PASEO_RELAY_USE_TLS,
+      persistedValue: input.persisted.daemon?.relay?.useTls,
+      fallback: endpoint === DEFAULT_RELAY_ENDPOINT,
+    });
+  const publicUseTls = resolveTlsFromEnv({
+    name: "PASEO_RELAY_PUBLIC_USE_TLS",
+    envValue: input.env.PASEO_RELAY_PUBLIC_USE_TLS,
+    persistedValue: input.persisted.daemon?.relay?.publicUseTls,
+    fallback: useTls,
+  });
   return {
     enabled,
     enabledMutable: input.cliRelayEnabled === undefined && environmentEnabled === undefined,
@@ -482,11 +514,28 @@ export function resolveListenAddress(
   );
 }
 
+// An empty value means no password is configured. A whitespace-only value is rejected so a
+// typo cannot leave the daemon running without authentication.
+function parsePasswordEnv(value: string | undefined): string | undefined {
+  if (value === undefined || value === "") {
+    return undefined;
+  }
+  const password = value.trim();
+  if (password === "") {
+    throw new EnvConfigError(
+      "PASEO_PASSWORD",
+      "whitespace_only",
+      "PASEO_PASSWORD contains only whitespace. Set a password, or unset PASEO_PASSWORD to run without one.",
+    );
+  }
+  return password;
+}
+
 function resolveAuthConfig(
   env: NodeJS.ProcessEnv,
   persisted: ReturnType<typeof loadPersistedConfig>,
 ): PaseoDaemonConfig["auth"] {
-  const envPassword = env.PASEO_PASSWORD?.trim();
+  const envPassword = parsePasswordEnv(env.PASEO_PASSWORD);
   if (envPassword) {
     return { password: hashDaemonPassword(envPassword), managedByEnv: true };
   }
@@ -660,7 +709,6 @@ export function resolveConfigFromPersisted(
     mcpDebug: env.MCP_DEBUG === "1",
     isDev: resolvePaseoNodeEnv(env) === "development",
     agentStoragePath: path.join(paseoHome, "agents"),
-    staticDir: "public",
     agentClients: {},
     relayEnabledMutable: relay.enabledMutable,
     relayEndpoint: relay.endpoint,
@@ -802,10 +850,16 @@ function resolveRelayOverridePaths(
   if (env.PASEO_RELAY_PUBLIC_ENDPOINT !== undefined) {
     paths.push("daemon.relay.publicEndpoint");
   }
-  if (cli?.relayUseTls !== undefined || env.PASEO_RELAY_USE_TLS !== undefined) {
+  if (
+    cli?.relayUseTls !== undefined ||
+    parseTlsEnv({ name: "PASEO_RELAY_USE_TLS", value: env.PASEO_RELAY_USE_TLS }) !== undefined
+  ) {
     paths.push("daemon.relay.useTls");
   }
-  if (env.PASEO_RELAY_PUBLIC_USE_TLS !== undefined) {
+  if (
+    parseTlsEnv({ name: "PASEO_RELAY_PUBLIC_USE_TLS", value: env.PASEO_RELAY_PUBLIC_USE_TLS }) !==
+    undefined
+  ) {
     paths.push("daemon.relay.publicUseTls");
   }
   return paths;

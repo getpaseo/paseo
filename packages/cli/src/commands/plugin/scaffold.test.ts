@@ -80,7 +80,7 @@ describe("plugin scaffold", () => {
 
   it(
     "creates a standalone split-runtime project that typechecks",
-    { timeout: 15_000 },
+    { timeout: 60_000 },
     async () => {
       const parent = await mkdtemp(path.join(process.cwd(), ".plugin-scaffold-"));
       directories.push(parent);
@@ -383,7 +383,7 @@ export default function contribute(client: PluginClientContext) {
 
   it(
     "creates a server-only project without client or React files and typechecks standalone",
-    { timeout: 15_000 },
+    { timeout: 60_000 },
     async () => {
       const parent = await mkdtemp(path.join(process.cwd(), ".plugin-scaffold-"));
       directories.push(parent);

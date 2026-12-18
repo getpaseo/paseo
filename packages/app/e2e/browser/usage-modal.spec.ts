@@ -48,7 +48,6 @@ import {
   usageItem,
   usageModal,
 } from "../support/helpers/usage-sidebar-item";
-import { openPhoneMoreSheet } from "../support/helpers/phone-sidebar";
 
 const emptyHome = path.join(tmpdir(), `paseo-usage-empty-${randomUUID()}`);
 test.use({
@@ -135,7 +134,6 @@ async function openUsageSummaryAtWidth(page: Page, width: number) {
   await gotoAppShell(page);
   if (width === 390) {
     await openCompactSidebar(page);
-    await openPhoneMoreSheet(page);
   }
   await expectPinnedUsage(page, ["12% Weekly", "31% Weekly"]);
   await openUsageFromItem(page);
@@ -228,7 +226,6 @@ test.describe("usage modal", () => {
       await qaScreenshot(page, `usage-order-${width}-after-refresh`);
       if (width === 390) {
         await closeUsage(page);
-        await openPhoneMoreSheet(page);
         await expectPinnedUsage(page, ["22% Weekly", "41% Weekly"]);
       }
     });
@@ -332,7 +329,6 @@ test.describe("usage modal", () => {
       await gotoAppShell(page);
       if (size === "compact") {
         await openCompactSidebar(page);
-        await openPhoneMoreSheet(page);
       }
       // Only active sources appear in the sidebar summary and modal cards.
       await expectPinnedUsage(page, ["31% 5h", "54% wk", "7% 5h", "12% wk"]);
@@ -466,7 +462,6 @@ test.describe("usage modal", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await gotoAppShell(page);
     await openCompactSidebar(page);
-    await openPhoneMoreSheet(page);
     await openUsageFromItem(page);
     await usage.waitForListRequests(1);
 
@@ -569,7 +564,6 @@ test.describe("usage modal", () => {
         port: secondary.port,
       });
       await openCompactSidebar(page);
-      await openPhoneMoreSheet(page);
       await openUsageFromItem(page);
 
       await pickUsageHost(page, secondary.serverId);
@@ -662,7 +656,6 @@ test("compact usage rows always show the pin glyph", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await gotoAppShell(page);
     await openCompactSidebar(page);
-    await openPhoneMoreSheet(page);
     await openUsageFromItem(page);
     const card = page.getByTestId("usage-report-login-journey:account");
     await expect(card.getByTestId("usage-pin-glyph-pinned")).toHaveCount(2);
@@ -739,7 +732,6 @@ for (const theme of ["light", "dark"] as const) {
       await gotoAppShell(page);
       if (size === "compact") {
         await openCompactSidebar(page);
-        await openPhoneMoreSheet(page);
       }
       await openUsageFromItem(page);
       const screen = page.getByTestId(`usage-host-${getServerId()}`);
@@ -851,7 +843,6 @@ for (const compact of [false, true]) {
       await gotoAppShell(page);
       if (compact) {
         await openCompactSidebar(page);
-        await openPhoneMoreSheet(page);
       }
       await openUsageFromItem(page);
       await expectLoginErrors(page, ["Claude: Initial failure"]);
@@ -878,7 +869,6 @@ for (const compact of [false, true]) {
       if (compact) {
         await qaScreenshot(page, "usage-error-detail-compact");
         await closeUsage(page);
-        await openPhoneMoreSheet(page);
         await expectPinnedUsage(page, ["42% Weekly"]);
         await expect(usageItem(page).getByTestId("sidebar-usage-error")).toBeVisible();
         await expect(usageItem(page)).toHaveAccessibleName(/Unable to refresh usage/);
@@ -928,7 +918,6 @@ for (const compact of [false, true]) {
       await expectLoginUsageFreshness(page, "Updated 2m ago", compact);
       if (compact) {
         await closeUsage(page);
-        await openPhoneMoreSheet(page);
         await expectPinnedUsage(page, ["43% Weekly"]);
         await expect(usageItem(page).getByTestId("sidebar-usage-error")).toHaveCount(0);
         await expect(usageItem(page)).not.toHaveAccessibleName(/Unable to refresh usage/);
@@ -1130,7 +1119,6 @@ async function openCompactUsageWithClock(page: Page, now: Date) {
   await page.clock.install({ time: now });
   await gotoAppShell(page);
   await openCompactSidebar(page);
-  await openPhoneMoreSheet(page);
   await openUsageFromItem(page);
 }
 

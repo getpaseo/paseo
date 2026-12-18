@@ -8,7 +8,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { z } from "zod";
 
 import { AGENT_WAIT_TIMEOUT_MS } from "./mcp-shared.js";
-import { readLocalCredential } from "../local-credential.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import type { AgentClient, AgentProvider, AgentSessionConfig } from "./agent-sdk-types.js";
@@ -61,7 +61,7 @@ function formatHostForHttpUrl(host: string): string {
 
 function buildExpectedAgentMcpUrl(params: { host: string; port: number; agentId: string }): string {
   const baseUrl = new URL(
-    "/mcp/agents",
+    "/_internal/mcp/agents",
     `http://${formatHostForHttpUrl(params.host)}:${params.port}`,
   );
   baseUrl.searchParams.set("callerAgentId", params.agentId);
@@ -84,9 +84,12 @@ function getStructuredContent(result: McpToolResult): StructuredContent | null {
   return null;
 }
 
-async function createMcpClient(url: string, authToken: string): Promise<McpClient> {
+async function createMcpClient(url: string, authToken: string | RequestInit): Promise<McpClient> {
   const transport = new StreamableHTTPClientTransport(new URL(url), {
-    requestInit: { headers: { Authorization: `Bearer ${authToken}` } },
+    requestInit:
+      typeof authToken === "string"
+        ? { headers: { Authorization: `Bearer ${authToken}` } }
+        : authToken,
   });
   const rawClient = await experimental_createMCPClient({ transport });
   const boundCallTool: McpClient["callTool"] = Reflect.get(rawClient, "callTool").bind(rawClient);
@@ -181,7 +184,17 @@ function createRecordingAgentClients(): Record<AgentProvider, AgentClient> {
       },
       resumeSession: async (handle, overrides, launchContext) =>
         await client.resumeSession(handle, overrides, launchContext),
-      fetchCatalog: async (options) => await client.fetchCatalog(options),
+      fetchCatalog: async (options) => {
+        const catalog = await client.fetchCatalog(options);
+        if (provider !== "opencode") return catalog;
+        // opencode serves a different catalog per working directory so list_models can show
+        // which directory the daemon asked about.
+        const id =
+          options.scope === "workspace"
+            ? `model-for-${path.basename(options.cwd)}`
+            : "global-model";
+        return { ...catalog, models: [{ provider, id, label: id, isDefault: true }] };
+      },
       isAvailable: async () => await client.isAvailable(),
     };
     if (client.resolveCreateConfig) {
@@ -236,7 +249,7 @@ async function createChildAgent(args?: Partial<StructuredContent>): Promise<stri
     title: "Parity child",
     provider: "claude/claude-test-model",
     initialPrompt: "say done and stop",
-    notifyOnFinish: false,
+    subscribe: false,
     ...args,
   });
   return str(payload.agentId);
@@ -284,10 +297,10 @@ beforeAll(async () => {
     agentClients: createRecordingAgentClients(),
     agentProfiles: [seededAgentProfile],
   });
-  const localToken = readLocalCredential(daemonHandle.paseoHome)!;
+  const localRequest = ownerRequest(daemonHandle.ownerEndpoint!);
   topLevelClient = await createMcpClient(
-    `http://127.0.0.1:${daemonHandle.port}/mcp/agents`,
-    localToken,
+    `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents`,
+    localRequest,
   );
 
   const parentPayload = await callToolStructured(topLevelClient, "create_agent", {
@@ -301,8 +314,8 @@ beforeAll(async () => {
   parentAgentId = str(parentPayload.agentId);
 
   agentScopedClient = await createMcpClient(
-    `http://127.0.0.1:${daemonHandle.port}/mcp/agents?callerAgentId=${parentAgentId}`,
-    localToken,
+    `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents?callerAgentId=${parentAgentId}`,
+    localRequest,
   );
 
   execSync("git init -b main", { cwd: worktreeRepoCwd, stdio: "pipe" });
@@ -374,7 +387,7 @@ describe("Suite A: Core Fixes", () => {
             port: daemon.port,
             agentId: caller.id,
           }),
-          readLocalCredential(daemon.paseoHome)!,
+          ownerRequest(daemon.ownerEndpoint!),
         );
         const created = await callToolStructured(mcp, "create_agent", {
           relationship: { kind: relationship },
@@ -382,7 +395,7 @@ describe("Suite A: Core Fixes", () => {
           provider: "codex/gpt-5.4",
           title: "Notification child",
           initialPrompt: "Hold notification child",
-          notifyOnFinish: true,
+          subscribe: true,
           settings: { modeId: "full-access" },
         });
         const childId = str(created.agentId);
@@ -494,7 +507,7 @@ describe("Suite A: Core Fixes", () => {
         });
         mcp = await createMcpClient(
           buildExpectedAgentMcpUrl({ host: "127.0.0.1", port: daemon.port, agentId: parent.id }),
-          readLocalCredential(daemon.paseoHome)!,
+          ownerRequest(daemon.ownerEndpoint!),
         );
         const created = await callToolStructured(mcp, "create_agent", {
           relationship: { kind: "subagent" },
@@ -502,7 +515,7 @@ describe("Suite A: Core Fixes", () => {
           title: "Watched child",
           provider: "codex/gpt-5.4",
           initialPrompt: "Hold this child turn",
-          notifyOnFinish: true,
+          subscribe: true,
           settings: { modeId: "full-access" },
         });
         const childId = str(created.agentId);
@@ -573,10 +586,12 @@ describe("Suite A: Core Fixes", () => {
           check: () =>
             daemonHandle.daemon.agentManager.getAgent(childId)?.lifecycle === "idle" ? true : null,
         });
+        await callToolStructured(agentScopedClient, "subscribe_agent", {
+          agentId: childId,
+        });
         await callToolStructured(agentScopedClient, "send_agent_prompt", {
           agentId: childId,
           prompt,
-          notifyOnFinish: true,
         });
         const notifications = await waitFor({
           timeoutMs: 10000,
@@ -666,7 +681,7 @@ describe("Suite A: Core Fixes", () => {
       agentId = snapshot.id;
 
       const expectedUrl = new URL(
-        "/mcp/agents",
+        "/_internal/mcp/agents",
         `http://${formatHostForHttpUrl(listenTarget!.host)}:${listenTarget!.port}`,
       ).toString();
       const expectedToken = daemonHandle.daemon.agentManager.getAgentMcpToken(agentId);
@@ -1155,6 +1170,44 @@ describe("Suite D: Provider Tools", () => {
     expect(Array.isArray(payload.models)).toBe(true);
   });
 
+  test("list_models uses the caller's workspace and keeps top-level discovery global", async () => {
+    const cwdA = await makeCwd("list-models-a");
+    const cwdB = await makeCwd("list-models-b");
+    const agentA = await createTopLevelAgent({ cwd: cwdA });
+    const agentB = await createTopLevelAgent({ cwd: cwdB });
+    const localRequest = ownerRequest(daemonHandle.ownerEndpoint!);
+    const clientA = await createMcpClient(
+      `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents?callerAgentId=${agentA}`,
+      localRequest,
+    );
+    const clientB = await createMcpClient(
+      `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents?callerAgentId=${agentB}`,
+      localRequest,
+    );
+    try {
+      const modelIds = async (client: McpClient) =>
+        recordArr(
+          (await callToolStructured(client, "list_models", { provider: "opencode" })).models,
+        ).map((model) => model.id);
+      expect(await modelIds(clientA)).toEqual([`model-for-${path.basename(cwdA)}`]);
+      expect(await modelIds(clientB)).toEqual([`model-for-${path.basename(cwdB)}`]);
+      expect(await modelIds(topLevelClient)).toEqual(["global-model"]);
+    } finally {
+      await clientA.close();
+      await clientB.close();
+      for (const agentId of [agentA, agentB]) {
+        const status = await callToolStructured(topLevelClient, "get_agent_status", { agentId });
+        await archiveAgentIfPresent(agentId);
+        await topLevelClient
+          .callTool({
+            name: "archive_workspace",
+            args: { workspaceId: str((status.snapshot as StructuredContent).workspaceId) },
+          })
+          .catch(() => undefined);
+      }
+    }
+  });
+
   test("list_profiles returns configured agent profiles, including notes", async () => {
     const payload = await callToolStructured(topLevelClient, "list_profiles");
     const profiles = recordArr(payload.profiles);
@@ -1172,23 +1225,40 @@ describe("Suite E: Workspace Tools", () => {
         baseBranch: "main",
         branchName: `parity-archive-${force}`,
       });
+      const workspaceId = str(created.workspaceId);
       const cwd = str(created.cwd);
       const file = path.join(cwd, "untracked.txt");
       await writeFile(file, "keep this file");
 
-      const result = await callToolStructured(topLevelClient, "archive_workspace", {
-        workspaceId: str(created.workspaceId),
-        ...(force ? { force } : {}),
-      });
-      expect(result.removedDirectory).toBe(force);
       if (force) {
+        const result = await callToolStructured(topLevelClient, "archive_workspace", {
+          workspaceId,
+          force: true,
+        });
+        expect(result.removedDirectory).toBe(true);
         await expect(readFile(file, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
       } else {
-        expect(result.directoryLeftBehind).toEqual({
-          path: cwd,
-          reason: "The worktree has uncommitted changes.",
+        const response = await topLevelClient.callTool({
+          name: "archive_workspace",
+          args: { workspaceId },
         });
+        expect(response.isError).toBe(true);
+        const text = response.content
+          .filter((item): item is { type: "text"; text: string } => item.type === "text")
+          .map((item) => item.text)
+          .join("\n");
+        expect(text).toContain("1 file has uncommitted changes that will be deleted.");
+        expect(text).toContain("Nothing was changed.");
         await expect(readFile(file, "utf8")).resolves.toBe("keep this file");
+        const remaining = await callToolStructured(topLevelClient, "list_workspaces", {});
+        expect(recordArr(remaining.workspaces).map((workspace) => workspace.workspaceId)).toContain(
+          workspaceId,
+        );
+        // Clean up so the worktree does not linger for later tests.
+        await callToolStructured(topLevelClient, "archive_workspace", {
+          workspaceId,
+          force: true,
+        });
       }
     },
   );
@@ -1222,8 +1292,8 @@ describe("Suite E: Workspace Tools", () => {
       });
       const agentId = str(child.agentId);
       const workerClient = await createMcpClient(
-        `http://127.0.0.1:${daemonHandle.port}/mcp/agents?callerAgentId=${agentId}`,
-        readLocalCredential(daemonHandle.paseoHome)!,
+        `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents?callerAgentId=${agentId}`,
+        ownerRequest(daemonHandle.ownerEndpoint!),
       );
       let terminalId: string;
       try {
@@ -1275,8 +1345,8 @@ describe("Suite E: Workspace Tools", () => {
         initialPrompt: "Say done.",
       });
       scoped = await createMcpClient(
-        `http://127.0.0.1:${daemonHandle.port}/mcp/agents?callerAgentId=${str(parent.agentId)}`,
-        readLocalCredential(daemonHandle.paseoHome)!,
+        `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents?callerAgentId=${str(parent.agentId)}`,
+        ownerRequest(daemonHandle.ownerEndpoint!),
       );
       const inherited = await callToolStructured(scoped, "create_workspace", {
         isolation: "local",
@@ -1380,8 +1450,8 @@ describe("Suite E: Workspace Tools", () => {
         initialPrompt: "Say done.",
       });
       scoped = await createMcpClient(
-        `http://127.0.0.1:${daemonHandle.port}/mcp/agents?callerAgentId=${str(child.agentId)}`,
-        readLocalCredential(daemonHandle.paseoHome)!,
+        `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents?callerAgentId=${str(child.agentId)}`,
+        ownerRequest(daemonHandle.ownerEndpoint!),
       );
 
       // Omit workspaceId to update caller's workspace; clear body with null and update issues.
@@ -1466,8 +1536,8 @@ describe("Suite E: Workspace Tools", () => {
       daemonHandle.daemon.agentManager.getAgent(agentId)?.background;
     expect(background(callerId)).toBe(true);
     const scoped = await createMcpClient(
-      `http://127.0.0.1:${daemonHandle.port}/mcp/agents?callerAgentId=${callerId}`,
-      readLocalCredential(daemonHandle.paseoHome)!,
+      `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents?callerAgentId=${callerId}`,
+      ownerRequest(daemonHandle.ownerEndpoint!),
     );
     const ownedWorkspaces: string[] = [];
     try {
@@ -1477,7 +1547,7 @@ describe("Suite E: Workspace Tools", () => {
         title: "Inherited child",
         provider: "claude/claude-test-model",
         initialPrompt: "Say done.",
-        notifyOnFinish: false,
+        subscribe: false,
       });
       expect(background(str(inheritedChild.agentId))).toBe(true);
       const visibleChild = await callToolStructured(scoped, "create_agent", {
@@ -1486,7 +1556,7 @@ describe("Suite E: Workspace Tools", () => {
         title: "Visible child",
         provider: "claude/claude-test-model",
         initialPrompt: "Say done.",
-        notifyOnFinish: false,
+        subscribe: false,
         background: false,
       });
       expect(background(str(visibleChild.agentId))).toBe(false);
@@ -1528,7 +1598,7 @@ describe("Suite E: Workspace Tools", () => {
       });
       mcp = await createMcpClient(
         buildExpectedAgentMcpUrl({ host: "127.0.0.1", port: daemon.port, agentId: caller.id }),
-        readLocalCredential(daemon.paseoHome)!,
+        ownerRequest(daemon.ownerEndpoint!),
       );
       const created = await callToolStructured(mcp, "create_agent", {
         relationship: { kind: "subagent" },
@@ -1536,7 +1606,7 @@ describe("Suite E: Workspace Tools", () => {
         provider: "codex/gpt-5.4",
         title: "Background child",
         initialPrompt: "say done and stop",
-        notifyOnFinish: true,
+        subscribe: true,
         background: true,
         settings: { modeId: "full-access" },
       });

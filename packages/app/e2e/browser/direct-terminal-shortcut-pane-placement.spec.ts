@@ -2,11 +2,7 @@ import { installLocalDesktopHost } from "../support/helpers/local-desktop-host";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
-import {
-  clickNewChat,
-  gotoWorkspace,
-  pressDirectNewTabShortcut,
-} from "../support/helpers/launcher";
+import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { waitForWorkspaceTabsVisible } from "../support/helpers/workspace-tabs";
 
@@ -39,7 +35,7 @@ test.describe("Direct terminal shortcut pane placement", () => {
       const focusedPane = page.getByTestId(focusedPaneId!);
       const originalPane = page.getByTestId(originalPaneId!);
 
-      await pressDirectNewTabShortcut(page, "t");
+      await page.keyboard.press("Control+Shift+Backquote");
 
       await expect(focusedPane.locator('[data-testid^="workspace-tab-terminal_"]')).toHaveCount(1, {
         timeout: 30_000,

@@ -127,13 +127,21 @@ function buildNextDigestWindow(params: {
   };
 }
 
+function hasPendingChecks(
+  snapshot: Pick<ChangeRequestSnapshot, "checksState" | "checks">,
+): boolean {
+  return (
+    snapshot.checksState === "pending" || snapshot.checks.some((check) => check.state === "pending")
+  );
+}
+
 function describeUpdate(group: WatchGroup, next: ChangeRequestSnapshot) {
   const previous = group.snapshot;
   const failed = new Set(
     previous.checks.filter((check) => check.state === "failed").map((check) => check.id),
   );
   const seen = new Set(group.seenActivity);
-  const changes = next.checks
+  const failedChecks = next.checks
     .filter(
       (check) =>
         check.state === "failed" && (next.headSha !== previous.headSha || !failed.has(check.id)),
@@ -142,11 +150,20 @@ function describeUpdate(group: WatchGroup, next: ChangeRequestSnapshot) {
       (check) =>
         `Check failed on ${next.headSha}: ${JSON.stringify(check.name)}${check.url ? ` (${check.url})` : ""}`,
     );
+  const changes = [...failedChecks];
   if (
     next.checksState === "passed" &&
     (previous.checksState !== "passed" || previous.headSha !== next.headSha)
   ) {
     changes.push(`Checks passed on ${next.headSha}.`);
+  } else if (
+    !failedChecks.length &&
+    next.headSha === previous.headSha &&
+    next.checksState === "failed" &&
+    hasPendingChecks(previous) &&
+    !hasPendingChecks(next)
+  ) {
+    changes.push(`Checks settled with failures on ${next.headSha}.`);
   }
   for (const activity of next.activity) {
     if (seen.has(activity.id)) continue;

@@ -27,6 +27,7 @@ export default function contribute(server: PluginServerContext) {
 Names follow `subject.operation.position`: the subject, the operation, then `before` or `after`. The name identifies a lifecycle position. Whether Paseo waits is a per-hook property shown in the table below. `workspace` covers every workspace; `worktree` covers only git worktrees. `terminal` covers every terminal Paseo starts in a workspace; `command` covers worktree setup and teardown commands.
 
 - Waiting hooks finish before Paseo continues. Throwing, returning invalid data, or exceeding 30 seconds fails the operation with `Plugin <id> <hook> failed: …`. Request-changing hooks receive `{ request }` and may return a complete replacement request or `undefined`.
+- [`workspace.archive.before`](#workspacearchivebefore) is the exception. It reports warnings instead of changing a request, and a failure becomes a warning instead of failing the archive.
 - Notifications receive the event object and return `Promise<void>`. Paseo does not wait; errors are logged against the plugin and the operation continues. `agent.turn.before` and `agent.permission.before` are notifications fired when a turn starts or a permission becomes pending.
 
 All handlers must be async. Turn completion includes success, failure, and cancellation; inspect `outcome`. Permission completion includes every resolution; inspect `resolution`.
@@ -49,24 +50,25 @@ Paseo only sees the returned promise, so detached work gets no error reporting a
 
 ## Hooks
 
-| Hook                      | Waits | Payload                                                | Handler may change                                                     |
-| ------------------------- | ----- | ------------------------------------------------------ | ---------------------------------------------------------------------- |
-| `workspace.create.before` | yes   | `{ request }`                                          | Entire create request                                                  |
-| `workspace.create.after`  | no    | `{ workspace }`                                        |                                                                        |
-| `workspace.archive.after` | no    | `{ workspace }`                                        |                                                                        |
-| `worktree.create.before`  | yes   | `{ request }`                                          | Creation options and destination                                       |
-| `worktree.create.after`   | yes   | `{ worktree }`                                         | Files in the worktree; throw to abort creation                         |
-| `agent.create.before`     | yes   | `{ request: { config, env?, metadata, workspaceId } }` | Saved config except `cwd`; `env`; `metadata`                           |
-| `agent.create.after`      | no    | `{ agent }`                                            |                                                                        |
-| `agent.open.before`       | yes   | `{ request }`                                          | Launch-only `env`, `appendSystemPrompt`, `tools`, `mcpServers`, `wrap` |
-| `agent.close.after`       | no    | `{ agent }`                                            |                                                                        |
-| `agent.archive.after`     | no    | `{ agent, archivedAt }`                                |                                                                        |
-| `agent.turn.before`       | no    | `{ agent, turnId }`                                    |                                                                        |
-| `agent.turn.after`        | no    | `{ agent, turnId, outcome }`                           |                                                                        |
-| `agent.permission.before` | no    | `{ agent, request }`                                   |                                                                        |
-| `agent.permission.after`  | no    | `{ agent, requestId, resolution }`                     |                                                                        |
-| `terminal.create.before`  | yes   | `{ request }`                                          | `env`, `wrap`; throw to refuse                                         |
-| `command.run.before`      | yes   | `{ request }`                                          | `env`, `wrap`; throw to refuse                                         |
+| Hook                       | Waits | Payload                                                | Handler may change                                                     |
+| -------------------------- | ----- | ------------------------------------------------------ | ---------------------------------------------------------------------- |
+| `workspace.create.before`  | yes   | `{ request }`                                          | Entire create request                                                  |
+| `workspace.create.after`   | no    | `{ workspace }`                                        |                                                                        |
+| `workspace.archive.before` | yes   | `{ workspace }`                                        | Nothing; return `{ warnings }` to block a non-forced archive           |
+| `workspace.archive.after`  | no    | `{ workspace }`                                        |                                                                        |
+| `worktree.create.before`   | yes   | `{ request }`                                          | Creation options and destination                                       |
+| `worktree.create.after`    | yes   | `{ worktree }`                                         | Files in the worktree; throw to abort creation                         |
+| `agent.create.before`      | yes   | `{ request: { config, env?, metadata, workspaceId } }` | Saved config except `cwd`; `env`; `metadata`                           |
+| `agent.create.after`       | no    | `{ agent }`                                            |                                                                        |
+| `agent.open.before`        | yes   | `{ request }`                                          | Launch-only `env`, `appendSystemPrompt`, `tools`, `mcpServers`, `wrap` |
+| `agent.close.after`        | no    | `{ agent }`                                            |                                                                        |
+| `agent.archive.after`      | no    | `{ agent, archivedAt }`                                |                                                                        |
+| `agent.turn.before`        | no    | `{ agent, turnId }`                                    |                                                                        |
+| `agent.turn.after`         | no    | `{ agent, turnId, outcome }`                           |                                                                        |
+| `agent.permission.before`  | no    | `{ agent, request }`                                   |                                                                        |
+| `agent.permission.after`   | no    | `{ agent, requestId, resolution }`                     |                                                                        |
+| `terminal.create.before`   | yes   | `{ request }`                                          | `env`, `wrap`; throw to refuse                                         |
+| `command.run.before`       | yes   | `{ request }`                                          | `env`, `wrap`; throw to refuse                                         |
 
 ## Shared payloads
 
@@ -84,7 +86,7 @@ interface PluginHookAgent {
 
 interface PluginHookWorkspace {
   id: string;
-  projectId: string;
+  projectId: string | null;
   cwd: string;
   name: string | null;
   archivedAt: string | null;
@@ -181,6 +183,32 @@ server.addHook("workspace.create.after", async ({ workspace }) => {
   console.log(workspace);
 });
 ```
+
+## workspace.archive.before {#workspacearchivebefore}
+
+Report what archiving a workspace would destroy or interrupt that Restore cannot bring back, such as a live preview or an unsaved export. Receives `{ workspace }`. Return `{ warnings }` or `undefined`.
+
+```ts
+import type { PluginArchiveWarning } from "@getpaseo/plugin/server";
+
+server.addHook("workspace.archive.before", async ({ workspace }, { signal }) => {
+  const preview = await findPreview(workspace.cwd, { signal });
+  if (!preview) return;
+  const warning: PluginArchiveWarning = {
+    code: "preview.live",
+    message: `Preview ${preview.url} is live and will be shut down.`,
+  };
+  return { warnings: [warning] };
+});
+```
+
+Any warning blocks the archive and nothing changes. The user sees each `message` as written, next to your plugin's name, and chooses whether to archive anyway. `code` is your own optional id; Paseo does not read it.
+
+- **When it runs.** Before a non-forced archive from the app, CLI, MCP, schedules, auto-archive, and the SDK, and when a client previews an archive to show warnings first. A preview calls the hook with no archive after it, and so does a blocked archive. `workspace.archive.after` fires only when the archive happens.
+- **Change nothing.** The payload is the same for a preview and a real archive, so your handler cannot tell them apart. Clean up in `workspace.archive.after`.
+- **Force skips it.** When the user archives anyway (`force: true`), Paseo does not call the hook.
+- **Plugins run in parallel.** Each plugin has 30 seconds. Paseo aborts `signal` when the archive is canceled or your time runs out.
+- **A failure is a warning.** A throw, an invalid result, or a timeout becomes a `check_failed` warning naming your plugin, so the archive still blocks until the user forces it. Other waiting hooks fail the operation instead. A broken plugin can delay an archive but cannot prevent one.
 
 ## workspace.archive.after
 

@@ -6,6 +6,8 @@ on:
       - "v*"
       - "!v*-rc.*"
       - "!v*-beta.*"
+      # Nightlies never push a version tag. This keeps a stray one out of production.
+      - "!v*-nightly.*"
   workflow_dispatch: {}
 
 jobs:

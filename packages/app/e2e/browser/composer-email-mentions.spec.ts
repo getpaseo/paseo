@@ -6,8 +6,9 @@ import {
   fillComposerDraft,
   enterComposerFullscreen,
   exitComposerFullscreen,
-  resizeComposerViewport,
   selectComposerDraftRange,
+  undoComposerEdit,
+  redoComposerEdit,
 } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { expectVisibleAgentSurfacesIdle } from "../support/helpers/agent-stream";
@@ -23,6 +24,10 @@ async function selectReadmeMention(page: Page): Promise<void> {
   await expect(fileSuggestions(page).getByText("example.com", { exact: true })).toHaveCount(0);
   await composerLocator(page).press("Enter");
   await expectComposerDraft(page, '"README.md"');
+}
+
+async function clickReadmeMention(page: Page): Promise<void> {
+  await fileSuggestions(page).getByText("README.md", { exact: true }).click();
 }
 
 async function sendEmailIntact(page: Page, email: string): Promise<void> {
@@ -61,47 +66,76 @@ test("Enter sends email formats intact and still completes file mentions", async
   }
 });
 
-test("fullscreen mention keys edit the draft while inline keys still complete files", async ({
-  page,
-}) => {
+test("Undo and Redo restore a file mention picked with the mouse", async ({ page }) => {
   const agent = await seedMockAgentWorkspace({
-    repoPrefix: "composer-fullscreen-mention-",
-    title: "Fullscreen mention keys",
+    repoPrefix: "composer-mention-undo-",
+    title: "Mention undo regression",
   });
   try {
-    await resizeComposerViewport(page, "portrait");
     await openAgentRoute(page, agent);
     await expectComposerVisible(page);
-    const draft = "First line\nSecond line\n@README";
-    await fillComposerDraft(page, draft);
-    await expect(fileSuggestions(page).getByText("README.md", { exact: true })).toBeVisible();
-    await enterComposerFullscreen(page);
-    await expect(fileSuggestions(page)).not.toBeVisible();
-    await selectComposerDraftRange(page, draft.length, draft.length);
-    await composerLocator(page).press("ArrowUp");
-    await expect
-      .poll(() =>
-        composerLocator(page).evaluate((element) => {
-          const input = element as HTMLTextAreaElement;
-          return input.selectionStart === input.selectionEnd && input.selectionStart < 23;
-        }),
-      )
-      .toBe(true);
-    await selectComposerDraftRange(page, draft.length, draft.length);
-    await composerLocator(page).press("Enter");
-    await expectComposerDraft(page, `${draft}\n`);
-    await exitComposerFullscreen(page);
-    await selectReadmeMention(page);
-    const commandDraft = "/cl\nSecond line\nThird line";
-    await fillComposerDraft(page, commandDraft);
-    await selectComposerDraftRange(page, 2, 2);
-    await composerLocator(page).press("ArrowRight");
-    await expect(fileSuggestions(page).getByText("/clear", { exact: true }).first()).toBeVisible();
-    await enterComposerFullscreen(page);
-    await expect(fileSuggestions(page)).not.toBeVisible();
-    await composerLocator(page).press("Enter");
-    await expectComposerDraft(page, "/cl\n\nSecond line\nThird line");
+    await fillComposerDraft(page, "Review @README");
+    await clickReadmeMention(page);
+    await expectComposerDraft(page, 'Review "README.md"');
+
+    await undoComposerEdit(page);
+    await expectComposerDraft(page, "Review @README");
+    await redoComposerEdit(page);
+    await expectComposerDraft(page, 'Review "README.md"');
+
+    await undoComposerEdit(page);
+    // The caret is back after the query, so typing continues the mention.
+    await composerLocator(page).pressSequentially(".m");
+    await expectComposerDraft(page, "Review @README.m");
   } finally {
     await agent.cleanup();
   }
+});
+
+function isCursorBeforeTail(element: Element): boolean {
+  const input = element as HTMLTextAreaElement;
+  return input.selectionStart === input.selectionEnd && input.selectionStart < 23;
+}
+
+test.describe("touch mobile fullscreen mention keys", () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test("fullscreen mention keys edit the draft while inline keys still complete files", async ({
+    page,
+  }) => {
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "composer-fullscreen-mention-",
+      title: "Fullscreen mention keys",
+    });
+    try {
+      await openAgentRoute(page, agent);
+      await expectComposerVisible(page);
+      const draft = "First line\nSecond line\n@README";
+      await fillComposerDraft(page, draft);
+      await expect(fileSuggestions(page).getByText("README.md", { exact: true })).toBeVisible();
+      await enterComposerFullscreen(page);
+      await expect(fileSuggestions(page)).not.toBeVisible();
+      await selectComposerDraftRange(page, draft.length, draft.length);
+      await composerLocator(page).press("ArrowUp");
+      await expect.poll(() => composerLocator(page).evaluate(isCursorBeforeTail)).toBe(true);
+      await selectComposerDraftRange(page, draft.length, draft.length);
+      await composerLocator(page).press("Enter");
+      await expectComposerDraft(page, `${draft}\n`);
+      await exitComposerFullscreen(page);
+      await selectReadmeMention(page);
+      const commandDraft = "/cl\nSecond line\nThird line";
+      await fillComposerDraft(page, commandDraft);
+      await selectComposerDraftRange(page, 2, 2);
+      await composerLocator(page).press("ArrowRight");
+      await expect(
+        fileSuggestions(page).getByText("/clear", { exact: true }).first(),
+      ).toBeVisible();
+      await enterComposerFullscreen(page);
+      await expect(fileSuggestions(page)).not.toBeVisible();
+      await composerLocator(page).press("Enter");
+      await expectComposerDraft(page, "/cl\n\nSecond line\nThird line");
+    } finally {
+      await agent.cleanup();
+    }
+  });
 });

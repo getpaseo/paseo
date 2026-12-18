@@ -51,7 +51,9 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
 
 const DESKTOP_SETTINGS_FILENAME = "desktop-settings.json";
 
-const ReleaseChannelSchema = z.enum(["stable", "beta"]);
+// Beta was retired for Nightly. A stored "beta" falls back to Stable, so former
+// Beta users stay on Stable until they choose Nightly.
+const ReleaseChannelSchema = z.enum(["stable", "nightly"]);
 const UpdateModeSchema = z.enum(["automatic", "notify", "off"]);
 
 const UpdatesSchema = z
