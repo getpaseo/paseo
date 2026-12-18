@@ -1,13 +1,36 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { describe, expect, test } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { AgentManager } from "../agent-manager.js";
+import { buildProviderRegistry } from "../provider-registry.js";
 import { GenericACPAgentClient } from "./generic-acp-agent.js";
 
 describe("GenericACPAgentClient slash commands", () => {
+  test("Cursor Auto lists advertised commands without saving a model switch", async () => {
+    await withFakeACPAgent("commands-after-session-new", async (command, cwd) => {
+      const logger = createTestLogger();
+      const cursor = buildProviderRegistry(logger, {
+        providerOverrides: { cursor: { extends: "acp", label: "Cursor", command } },
+      }).cursor.createClient(logger);
+      const manager = new AgentManager({ clients: { cursor }, logger });
+      try {
+        const commands = await manager.listDraftCommands({
+          provider: "cursor",
+          cwd,
+          model: "default",
+        });
+        expect(commands).toMatchObject([{ name: "review" }, { name: "status" }]);
+        expect(await readdir(cwd)).not.toContain("model-switch");
+      } finally {
+        await manager.flushForShutdown();
+      }
+    });
+  });
+
   test("preserves argument hints in commands advertised right after session/new", async () => {
     await withFakeACPAgent("commands-after-session-new", async (command, cwd) => {
       const client = new GenericACPAgentClient({
@@ -92,7 +115,7 @@ rl.on("line", (line) => {
     if (mode === "commands-after-session-new") {
       process.stdout.write(
         [
-          { id: message.id, result: { sessionId: "session-1" } },
+          { id: message.id, result: { sessionId: "session-1", models: { currentModelId: "named", availableModels: [{ modelId: "named", name: "Named" }, { modelId: "default", name: "Auto" }] } } },
           {
             method: "session/update",
             params: {
@@ -116,6 +139,9 @@ rl.on("line", (line) => {
     return;
   }
 
+  if (message.method === "session/set_model" || message.method === "session/set_config_option") {
+    require("node:fs").writeFileSync(require("node:path").join(__dirname, "model-switch"), message.method);
+  }
   if (message.id !== undefined) {
     write({ id: message.id, result: {} });
   }

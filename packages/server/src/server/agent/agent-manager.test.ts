@@ -3154,22 +3154,6 @@ test("normalizeConfig strips legacy 'default' model id", async () => {
   expect(snapshot.config.modeId).toBeUndefined();
 });
 
-test("listDraftCommands skips the session that would persist Cursor Auto", async () => {
-  const client = new TestAgentClient("cursor");
-  const manager = new AgentManager({ clients: { cursor: client }, logger });
-  try {
-    const commands = await manager.listDraftCommands({
-      provider: "cursor",
-      cwd: process.cwd(),
-      model: "default",
-    });
-    expect(commands).toEqual([]);
-    expect(client.createdConfigs).toEqual([]);
-  } finally {
-    await manager.flushForShutdown();
-  }
-});
-
 test("listDraftCommands returns no commands without guessing a missing model", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-draft-commands-"));
   const storagePath = join(workdir, "agents");

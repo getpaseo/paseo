@@ -2245,8 +2245,7 @@ export class AgentManager {
   async listDraftCommands(config: AgentSessionConfig): Promise<AgentSlashCommand[]> {
     const normalizedConfig = await this.normalizeConfig(config, { resolveDefaultModel: false });
     const client = this.requireClient(normalizedConfig.provider);
-    // Cursor persists even a temporary switch to Auto. Keep draft lookup read-only.
-    if (!normalizedConfig.model || normalizedConfig.model === "default") {
+    if (!normalizedConfig.model) {
       return [];
     }
     await this.requireProviderAvailableForSession(normalizedConfig.provider);
