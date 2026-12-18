@@ -1119,6 +1119,7 @@ async function openCompactUsageWithClock(page: Page, now: Date) {
   await page.clock.install({ time: now });
   await gotoAppShell(page);
   await openCompactSidebar(page);
+  await expect(usageItem(page)).toBeInViewport({ ratio: 1 });
   await openUsageFromItem(page);
 }
 
