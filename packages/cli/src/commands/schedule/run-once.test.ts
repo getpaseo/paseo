@@ -89,6 +89,8 @@ describe("runRunOnceCommand", () => {
 
     expect(mocks.scheduleStart).toHaveBeenCalledWith({ id: "schedule-1" });
     expect(mocks.scheduleLogs).toHaveBeenCalledTimes(2);
+    expect(mocks.scheduleLogs).toHaveBeenNthCalledWith(1, { id: "schedule-1", runId: "run-1" });
+    expect(mocks.scheduleLogs).toHaveBeenNthCalledWith(2, { id: "schedule-1", runId: "run-1" });
     expect(mocks.scheduleRunOnce).not.toHaveBeenCalled();
     expect(result.data.id).toBe("schedule-1");
   });

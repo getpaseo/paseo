@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync, writeFileSync } from "node:fs";
 import { sep } from "node:path";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { getFullAccessConfig } from "./daemon-e2e/agent-configs.js";
@@ -577,16 +576,61 @@ test("update_schedule patches thinking, archive behavior, and isolation for the 
   expect(existsSync(agent.cwd)).toBe(true);
 });
 
-const SLOW_RUN_MS = 8_000;
+interface Deferred {
+  promise: Promise<void>;
+  resolve: () => void;
+}
 
-async function createSlowDaemonContext(): Promise<DaemonTestContext> {
-  return createDaemonTestContext({
+function createDeferred(): Deferred {
+  let resolve: () => void = () => {};
+  const promise = new Promise<void>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
+interface GatedDaemonContext {
+  client: DaemonClient;
+  waitForTurn(index: number): Promise<void>;
+  release(): void;
+  cleanup(): Promise<void>;
+}
+
+async function createGatedDaemonContext(): Promise<GatedDaemonContext> {
+  const reached = new Map<number, Deferred>();
+  const released = createDeferred();
+  let turnCount = 0;
+  const daemonContext = await createDaemonTestContext({
     agentClients: createTestAgentClients({
       beforeTurnComplete: async () => {
-        await delay(SLOW_RUN_MS);
+        const turn = turnCount;
+        turnCount += 1;
+        let signal = reached.get(turn);
+        if (!signal) {
+          signal = createDeferred();
+          reached.set(turn, signal);
+        }
+        signal.resolve();
+        await released.promise;
       },
     }),
   });
+  return {
+    client: daemonContext.client,
+    waitForTurn: (index) => {
+      let signal = reached.get(index);
+      if (!signal) {
+        signal = createDeferred();
+        reached.set(index, signal);
+      }
+      return signal.promise;
+    },
+    release: () => released.resolve(),
+    cleanup: async () => {
+      released.resolve();
+      await daemonContext.cleanup();
+    },
+  };
 }
 
 async function createLocalSchedule(client: DaemonClient, cwd: string): Promise<ScheduleSummary> {
@@ -611,7 +655,7 @@ async function createLocalSchedule(client: DaemonClient, cwd: string): Promise<S
 }
 
 test("schedule start replies with a run id while a slow run is still running", async () => {
-  const slow = await createSlowDaemonContext();
+  const slow = await createGatedDaemonContext();
   try {
     const cwd = createTempDirSync("schedule-run-start-");
     const slowSchedule = await createLocalSchedule(slow.client, cwd);
@@ -621,6 +665,7 @@ test("schedule start replies with a run id while a slow run is still running", a
     await expect(
       slow.client.scheduleRunOnce({ id: slowSchedule.id, timeout: 400 }),
     ).rejects.toMatchObject({ code: "DAEMON_REQUEST_TIMEOUT" });
+    await slow.waitForTurn(0);
     const stillRunning = await slow.client.scheduleLogs({ id: slowSchedule.id });
     expect(stillRunning.runs.at(-1)?.status).toBe("running");
 
@@ -632,11 +677,14 @@ test("schedule start replies with a run id while a slow run is still running", a
       .catch((error: unknown) => {
         const code = (error as { code?: unknown }).code;
         const message = error instanceof Error ? error.message : String(error);
-        throw new Error(`${typeof code === "string" ? code : "schedule/start failed"}: ${message}`);
+        throw new Error(
+          `${typeof code === "string" ? code : "schedule.start.request failed"}: ${message}`,
+        );
       });
     expect(started.error).toBeNull();
     expect(started.scheduleId).toBe(startedSchedule.id);
     expect(started.runId).toBeTruthy();
+    await slow.waitForTurn(1);
     const duringRun = await slow.client.scheduleLogs({ id: startedSchedule.id });
     expect(duringRun.runs.find((run) => run.id === started.runId)?.status).toBe("running");
 
@@ -645,6 +693,7 @@ test("schedule start replies with a run id while a slow run is still running", a
       "already running",
     );
 
+    slow.release();
     await expect
       .poll(
         async () => {
@@ -659,21 +708,26 @@ test("schedule start replies with a run id while a slow run is still running", a
       "succeeded",
     );
   } finally {
+    slow.release();
     await slow.cleanup();
   }
 });
 
 test("run-once still replies only after the run finishes", async () => {
-  const slow = await createSlowDaemonContext();
+  const slow = await createGatedDaemonContext();
   try {
     const cwd = createTempDirSync("schedule-run-once-wait-");
     const schedule = await createLocalSchedule(slow.client, cwd);
-    const response = await slow.client.scheduleRunOnce({ id: schedule.id });
+    const responsePromise = slow.client.scheduleRunOnce({ id: schedule.id });
+    await slow.waitForTurn(0);
+    slow.release();
+    const response = await responsePromise;
     const run = response.schedule?.runs[0];
     expect(run?.status).toBe("succeeded");
     expect(run?.endedAt).not.toBeNull();
     expect(run?.agentId).toBeTruthy();
   } finally {
+    slow.release();
     await slow.cleanup();
   }
 });

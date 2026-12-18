@@ -51,6 +51,8 @@ export const ScheduleLogsRequestSchema = z.object({
   type: z.literal("schedule/logs"),
   requestId: z.string(),
   scheduleId: z.string(),
+  // Optional filter; older daemons ignore unknown keys and return every run.
+  runId: z.string().optional(),
 });
 
 export const SchedulePauseRequestSchema = z.object({
@@ -78,7 +80,7 @@ export const ScheduleRunOnceRequestSchema = z.object({
 });
 
 export const ScheduleStartRequestSchema = z.object({
-  type: z.literal("schedule/start"),
+  type: z.literal("schedule.start.request"),
   requestId: z.string(),
   scheduleId: z.string(),
 });
@@ -178,7 +180,7 @@ export const ScheduleRunOnceResponseSchema = z.object({
 });
 
 export const ScheduleStartResponseSchema = z.object({
-  type: z.literal("schedule/start/response"),
+  type: z.literal("schedule.start.response"),
   payload: z.object({
     requestId: z.string(),
     scheduleId: z.string(),

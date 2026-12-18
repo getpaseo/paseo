@@ -1087,7 +1087,7 @@ type ScheduleRunOncePayload = Extract<
 >["payload"];
 type ScheduleStartPayload = Extract<
   SessionOutboundMessage,
-  { type: "schedule/start/response" }
+  { type: "schedule.start.response" }
 >["payload"];
 type ScheduleUpdatePayload = Extract<
   SessionOutboundMessage,
@@ -1335,6 +1335,10 @@ export interface CreateScheduleOptions {
 export interface InspectScheduleOptions {
   id: string;
   requestId?: string;
+}
+export interface LogsScheduleOptions extends InspectScheduleOptions {
+  /** Return only this run instead of the full history. */
+  runId?: string;
 }
 export interface RunScheduleOnceOptions extends InspectScheduleOptions {
   /** Bound the wait; the operation replies only after the run finishes. */
@@ -8944,12 +8948,13 @@ export class DaemonClientCore {
     });
   }
 
-  async scheduleLogs(options: InspectScheduleOptions): Promise<ScheduleLogsPayload> {
+  async scheduleLogs(options: LogsScheduleOptions): Promise<ScheduleLogsPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId: options.requestId,
       message: {
         type: "schedule/logs",
         scheduleId: options.id,
+        ...(options.runId !== undefined ? { runId: options.runId } : {}),
       },
       responseType: "schedule/logs/response",
     });
@@ -9009,10 +9014,10 @@ export class DaemonClientCore {
     return this.sendCorrelatedSessionRequest({
       requestId: options.requestId,
       message: {
-        type: "schedule/start",
+        type: "schedule.start.request",
         scheduleId: options.id,
       },
-      responseType: "schedule/start/response",
+      responseType: "schedule.start.response",
       timeout: options.timeout,
     });
   }

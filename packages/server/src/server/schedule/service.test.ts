@@ -3404,6 +3404,37 @@ describe("ScheduleService", () => {
     expect(whileRunning.runs[0]?.status).toBe("running");
   });
 
+  test("logs can filter to a single run id", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "ok" }),
+    });
+    const created = await service.create({
+      prompt: "daily",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+      runOnCreate: false,
+    });
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+    now = new Date("2026-01-01T00:02:00.000Z");
+    await service.tick();
+
+    const allRuns = await service.logs(created.id);
+    expect(allRuns).toHaveLength(2);
+    const firstRun = allRuns[0];
+    if (!firstRun) {
+      throw new Error("expected recorded runs");
+    }
+    expect(await service.logs(created.id, firstRun.id)).toEqual([firstRun]);
+    expect(await service.logs(created.id)).toEqual(allRuns);
+  });
+
   test("completeForAgent completes only schedules targeting that agent", async () => {
     const service = createScheduleService({
       paseoHome: tempDir,

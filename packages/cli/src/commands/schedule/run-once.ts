@@ -46,7 +46,7 @@ async function startAndWait(client: ScheduleDaemonClient, id: string): Promise<S
   }
   const runId = started.runId;
   for (;;) {
-    const logs = await client.scheduleLogs({ id });
+    const logs = await client.scheduleLogs({ id, runId });
     if (logs.error) {
       throw new Error(logs.error);
     }

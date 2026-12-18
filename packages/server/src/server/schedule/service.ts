@@ -477,9 +477,15 @@ export class ScheduleService {
     return requireSchedule(schedule, id);
   }
 
-  async logs(id: string): Promise<ScheduleRun[]> {
+  async logs(id: string, runId?: string): Promise<ScheduleRun[]> {
     const schedule = await this.inspect(id);
-    return [...schedule.runs].sort((left, right) => left.startedAt.localeCompare(right.startedAt));
+    const runs = [...schedule.runs].sort((left, right) =>
+      left.startedAt.localeCompare(right.startedAt),
+    );
+    if (runId !== undefined) {
+      return runs.filter((run) => run.id === runId);
+    }
+    return runs;
   }
 
   async pause(id: string): Promise<StoredSchedule> {

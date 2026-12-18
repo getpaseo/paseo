@@ -46,7 +46,7 @@ export class ScheduleSession {
           | "schedule/resume"
           | "schedule/delete"
           | "schedule/run-once"
-          | "schedule/start"
+          | "schedule.start.request"
           | "schedule/update";
       }
     >,
@@ -135,7 +135,7 @@ export class ScheduleSession {
     request: Extract<SessionInboundMessage, { type: "schedule/logs" }>,
   ): Promise<void> {
     try {
-      const runs = await this.scheduleService.logs(request.scheduleId);
+      const runs = await this.scheduleService.logs(request.scheduleId, request.runId);
       this.host.emit({
         type: "schedule/logs/response",
         payload: {
@@ -222,12 +222,12 @@ export class ScheduleSession {
   }
 
   async handleScheduleStartRequest(
-    request: Extract<SessionInboundMessage, { type: "schedule/start" }>,
+    request: Extract<SessionInboundMessage, { type: "schedule.start.request" }>,
   ): Promise<void> {
     try {
       const started = await this.scheduleService.startOnce(request.scheduleId);
       this.host.emit({
-        type: "schedule/start/response",
+        type: "schedule.start.response",
         payload: {
           requestId: request.requestId,
           scheduleId: started.scheduleId,
