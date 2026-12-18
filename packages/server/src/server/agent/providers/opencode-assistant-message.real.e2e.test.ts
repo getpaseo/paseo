@@ -1,13 +1,12 @@
-import { onTestFinished, beforeAll, beforeEach, describe, test, expect } from "vitest";
+import { beforeAll, beforeEach, describe, test, expect } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import pino from "pino";
+import { createRealOpenCodeTestClient } from "../../test-utils/real-opencode-client.js";
 
 import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import {
   canRunRealProvider,
-  createRealProviderClient,
   getRealProviderConfig,
 } from "../../daemon-e2e/real-provider-test-config.js";
 
@@ -15,7 +14,6 @@ const OPENCODE_REAL_TEST_MODEL = getRealProviderConfig("opencode").model;
 
 describe("OpenCode assistant message", () => {
   let canRun = false;
-  const logger = pino({ level: "silent" });
 
   beforeAll(async () => {
     canRun = await canRunRealProvider("opencode");
@@ -29,8 +27,7 @@ describe("OpenCode assistant message", () => {
 
   test("assistant_message appears in live stream", async () => {
     const cwd = mkdtempSync(path.join(tmpdir(), "opencode-msg-"));
-    const client = createRealProviderClient("opencode", logger);
-    onTestFinished(() => client.shutdown?.());
+    const client = createRealOpenCodeTestClient();
 
     try {
       const session = await client.createSession({
@@ -52,8 +49,7 @@ describe("OpenCode assistant message", () => {
 
   test("streamHistory returns assistant_message after a completed turn", async () => {
     const cwd = mkdtempSync(path.join(tmpdir(), "opencode-history-"));
-    const client = createRealProviderClient("opencode", logger);
-    onTestFinished(() => client.shutdown?.());
+    const client = createRealOpenCodeTestClient();
 
     try {
       const session = await client.createSession({

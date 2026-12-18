@@ -1,11 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, test } from "vitest";
-import pino from "pino";
+import { createRealOpenCodeTestClient } from "../../test-utils/real-opencode-client.js";
 
 import type { AgentStreamEvent } from "../agent-sdk-types.js";
-import {
-  canRunRealProvider,
-  createRealProviderClient,
-} from "../../daemon-e2e/real-provider-test-config.js";
+import { canRunRealProvider } from "../../daemon-e2e/real-provider-test-config.js";
 import { streamSession } from "./test-utils/session-stream-adapter.js";
 
 function isTerminalEvent(event: AgentStreamEvent): boolean {
@@ -36,7 +33,7 @@ describe("opencode agent error handling (real)", () => {
   });
 
   test("surfaces error for the exact opencode/<bad-model> path used by paseo run", async () => {
-    const client = createRealProviderClient("opencode", pino({ level: "silent" }));
+    const client = createRealOpenCodeTestClient();
     const session = await client.createSession({
       provider: "opencode",
       cwd: process.cwd(),
@@ -61,7 +58,7 @@ describe("opencode agent error handling (real)", () => {
   }, 45_000);
 
   test("surfaces error for unknown provider model (fast path)", async () => {
-    const client = createRealProviderClient("opencode", pino({ level: "silent" }));
+    const client = createRealOpenCodeTestClient();
     const session = await client.createSession({
       provider: "opencode",
       cwd: process.cwd(),
@@ -86,7 +83,7 @@ describe("opencode agent error handling (real)", () => {
   }, 30_000);
 
   test("sequential sessions: second session works after first errors", async () => {
-    const client = createRealProviderClient("opencode", pino({ level: "silent" }));
+    const client = createRealOpenCodeTestClient();
 
     // Session 1: bogus model, will error quickly
     const s1 = await client.createSession({
@@ -123,7 +120,7 @@ describe("opencode agent error handling (real)", () => {
   test("surfaces error for known provider with nonexistent model (retry path)", async () => {
     // When the provider is recognized (anthropic) but the model doesn't exist,
     // OpenCode retries before surfacing the error. This must not hang.
-    const client = createRealProviderClient("opencode", pino({ level: "silent" }));
+    const client = createRealOpenCodeTestClient();
     const session = await client.createSession({
       provider: "opencode",
       cwd: process.cwd(),

@@ -1,14 +1,12 @@
-import { onTestFinished, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import pino from "pino";
+import { beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { createRealOpenCodeTestClient } from "../../test-utils/real-opencode-client.js";
 
 import {
   canRunRealProvider,
-  createRealProviderClient,
   getRealProviderConfig,
 } from "../../daemon-e2e/real-provider-test-config.js";
 
 const OPENCODE_REAL_TEST_MODEL = getRealProviderConfig("opencode").model;
-const logger = pino({ level: "silent" });
 
 describe("opencode agent commands contract (real)", () => {
   let canRun = false;
@@ -24,8 +22,7 @@ describe("opencode agent commands contract (real)", () => {
   });
 
   test("lists slash commands with the expected contract", async () => {
-    const client = createRealProviderClient("opencode", logger);
-    onTestFinished(() => client.shutdown?.());
+    const client = createRealOpenCodeTestClient();
     const session = await client.createSession({
       provider: "opencode",
       cwd: process.cwd(),
@@ -54,8 +51,7 @@ describe("opencode agent commands contract (real)", () => {
   }, 60_000);
 
   test("executes a slash command without arguments", async () => {
-    const client = createRealProviderClient("opencode", logger);
-    onTestFinished(() => client.shutdown?.());
+    const client = createRealOpenCodeTestClient();
     const session = await client.createSession({
       provider: "opencode",
       cwd: process.cwd(),

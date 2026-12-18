@@ -7,7 +7,8 @@ import { beforeAll, beforeEach, describe, expect, test } from "vitest";
 import type { AgentClient, ImportableProviderSession } from "../agent/agent-sdk-types.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
-import { canRunRealProvider, createRealProviderClient } from "./real-provider-test-config.js";
+import { createRealOpenCodeTestClient } from "../test-utils/real-opencode-client.js";
+import { canRunRealProvider } from "./real-provider-test-config.js";
 
 function tmpCwd(): string {
   const dir = mkdtempSync(path.join(tmpdir(), "daemon-real-opencode-draft-features-"));
@@ -68,8 +69,7 @@ describe("daemon E2E (real opencode) - draft feature discovery", () => {
   });
 
   test("listing draft features does not leave an OpenCode provider session behind", async () => {
-    const logger = pino({ level: "silent" });
-    const provider = createRealProviderClient("opencode", logger);
+    const provider = createRealOpenCodeTestClient();
     const cwd = tmpCwd();
     let after: ImportableProviderSession[] = [];
 
@@ -91,15 +91,13 @@ describe("daemon E2E (real opencode) - draft feature discovery", () => {
     } finally {
       await deletePersistedSessions(provider, after);
       rmSync(cwd, { recursive: true, force: true });
-      await provider.shutdown?.();
     }
 
     expect(after).toEqual([]);
   }, 60_000);
 
   test("listing draft commands does not leave an OpenCode provider session behind", async () => {
-    const logger = pino({ level: "silent" });
-    const provider = createRealProviderClient("opencode", logger);
+    const provider = createRealOpenCodeTestClient();
     const cwd = tmpCwd();
     let after: ImportableProviderSession[] = [];
 
@@ -123,7 +121,6 @@ describe("daemon E2E (real opencode) - draft feature discovery", () => {
     } finally {
       await deletePersistedSessions(provider, after);
       rmSync(cwd, { recursive: true, force: true });
-      await provider.shutdown?.();
     }
 
     expect(after).toEqual([]);

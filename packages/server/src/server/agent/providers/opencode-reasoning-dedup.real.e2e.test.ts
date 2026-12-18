@@ -1,13 +1,12 @@
-import { onTestFinished, beforeAll, beforeEach, describe, test, expect } from "vitest";
+import { beforeAll, beforeEach, describe, test, expect } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import pino from "pino";
+import { createRealOpenCodeTestClient } from "../../test-utils/real-opencode-client.js";
 
 import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import {
   canRunRealProvider,
-  createRealProviderClient,
   getRealProviderConfig,
 } from "../../daemon-e2e/real-provider-test-config.js";
 
@@ -15,7 +14,6 @@ const OPENCODE_REAL_TEST_MODEL = getRealProviderConfig("opencode").model;
 
 describe("OpenCode reasoning dedup", () => {
   let canRun = false;
-  const logger = pino({ level: "silent" });
 
   beforeAll(async () => {
     canRun = await canRunRealProvider("opencode");
@@ -29,8 +27,7 @@ describe("OpenCode reasoning dedup", () => {
 
   test("reasoning content is not duplicated as assistant_message", async () => {
     const cwd = mkdtempSync(path.join(tmpdir(), "opencode-reasoning-dedup-"));
-    const client = createRealProviderClient("opencode", logger);
-    onTestFinished(() => client.shutdown?.());
+    const client = createRealOpenCodeTestClient();
 
     try {
       const session = await client.createSession({

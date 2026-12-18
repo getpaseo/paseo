@@ -1,18 +1,16 @@
-import { onTestFinished, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import pino from "pino";
+import { createRealOpenCodeTestClient } from "../../test-utils/real-opencode-client.js";
 
 import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import {
   canRunRealProvider,
-  createRealProviderClient,
   getRealProviderConfig,
 } from "../../daemon-e2e/real-provider-test-config.js";
 
 const OPENCODE_REAL_TEST_MODEL = getRealProviderConfig("opencode").model;
-const logger = pino({ level: "silent" });
 
 function tmpCwd(): string {
   return mkdtempSync(path.join(tmpdir(), "opencode-compact-dump-"));
@@ -77,8 +75,7 @@ describe("OpenCode compact event dump (real)", () => {
 
   test("dumps live events emitted by a real /compact turn", async () => {
     const cwd = tmpCwd();
-    const client = createRealProviderClient("opencode", logger);
-    onTestFinished(() => client.shutdown?.());
+    const client = createRealOpenCodeTestClient();
 
     try {
       const session = await client.createSession({
