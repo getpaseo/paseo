@@ -141,10 +141,12 @@ function EditorImage({ image }: { image: MarkdownImage }): ReactElement {
     context: images.context,
     occurrence: images.occurrence,
   }).get(image.src);
+  const revealsWithoutHover = useRevealsWithoutHover();
   const style = image.inline ? INLINE_IMAGE : BLOCK_IMAGE;
-  // A plain click places the caret, as on a link; Ctrl or Cmd and a click opens the image.
+  // A plain click places the caret, as on a link; Ctrl or Cmd and a click opens the image. A touch
+  // screen has neither key, so a tap opens it, as in the read-only preview.
   const open = useStableEvent((event: MouseEvent<HTMLImageElement>) => {
-    if (!event.metaKey && !event.ctrlKey) return;
+    if (!revealsWithoutHover && !event.metaKey && !event.ctrlKey) return;
     if (!load?.uri || event.currentTarget.closest("a")) return;
     event.preventDefault();
     images.open(load.uri);

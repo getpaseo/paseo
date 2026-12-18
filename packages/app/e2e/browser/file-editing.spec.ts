@@ -1025,6 +1025,22 @@ test.describe("CodeMirror workspace file editing", () => {
         "This file contains HTML, which Preview can't edit. Edit in Source.",
       );
     });
+
+    test("shows an image full size when it is tapped", async ({ page, withWorkspace }) => {
+      const workspace = await withWorkspace({ prefix: "file-editing-preview-image-touch-" });
+      await writeFile(path.join(workspace.repoPath, "hero.png"), RED_PIXEL);
+      await writeFile(
+        path.join(workspace.repoPath, "page.md"),
+        "# Page\n\n![hero](./hero.png)\n",
+        "utf8",
+      );
+      await workspace.navigateTo();
+      await openWorkspaceFile(page, "page.md");
+      await expectMarkdownImageLoaded(page, "hero");
+
+      await markdownEditor(page).getByRole("img", { name: "hero", exact: true }).tap();
+      await expect(page.getByTestId("attachment-lightbox-image")).toBeVisible();
+    });
   });
 
   test("explains that Preview is read-only when its editor fails to load", async ({
