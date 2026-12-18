@@ -5,12 +5,12 @@ const { syncBuiltinESMExports } = require("node:module");
 const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 
-const stat = fs.stat;
-fs.stat = async function (file, ...options) {
+const lstat = fs.lstat;
+fs.lstat = async function (file, ...options) {
   if (typeof file === "string" && path.basename(file) === "paseo.json") {
     const marker = path.join(path.dirname(file), ".e2e-stall-project-config");
     while (existsSync(marker)) await delay(50);
   }
-  return stat(file, ...options);
+  return lstat(file, ...options);
 };
 syncBuiltinESMExports();
