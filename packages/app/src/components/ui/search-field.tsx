@@ -24,7 +24,9 @@ const ThemedSearch = withUnistyles(Search);
 const ThemedX = withUnistyles(X);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 // The X is cut out of the clear disc: drawn in the floating field's own fill.
-const floatingFillColorMapping = (theme: Theme) => ({ color: theme.colors.surface3 });
+const floatingFillColorMapping = (theme: Theme) => ({
+  color: floatingChrome(theme).backgroundColor,
+});
 
 /** The floating field's clear disc, and the X inside it at a 2pt line. */
 const FLOATING_CLEAR_DISC_SIZE = 20;

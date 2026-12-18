@@ -1,6 +1,3 @@
-import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
-import type { SettingsSidebarCloseDecision } from "./model";
-
 export interface SettingsTransitionEvent {
   data: { closing: boolean };
 }
@@ -45,22 +42,24 @@ export function attachSettingsRootBackGuard(input: {
   isWebPlatform: boolean;
   isRoot: boolean;
   isCompact: boolean;
+  canOpenSidebar: boolean;
   navigation: SettingsBeforeRemoveNavigation;
-  onRequestClose: () => SettingsSidebarCloseDecision;
-  onNavigateToWorkspace: (destination: ActiveWorkspaceSelection) => void;
+  isSidebarOpen: () => boolean;
+  onOpenSidebar: () => void;
 }): () => void {
-  if (input.isWebPlatform || !input.isRoot || !input.isCompact) return () => {};
+  if (input.isWebPlatform || !input.isRoot || !input.isCompact || !input.canOpenSidebar) {
+    return () => {};
+  }
   return input.navigation.addListener("beforeRemove", (event) => {
     const actionType = event.data.action.type;
     if (actionType !== "GO_BACK" && actionType !== "POP") {
       return;
     }
-    const close = input.onRequestClose();
-    if (close.kind === "none") return;
-    event.preventDefault();
-    if (close.kind === "complete") {
-      input.onNavigateToWorkspace(close.destination);
+    if (input.isSidebarOpen()) {
+      return;
     }
+    event.preventDefault();
+    input.onOpenSidebar();
   });
 }
 

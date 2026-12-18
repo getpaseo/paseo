@@ -2124,6 +2124,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   browserRowContent: {
     flex: 1,
+    minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
@@ -2142,6 +2143,7 @@ const styles = StyleSheet.create((theme) => ({
   browserRowText: {
     flex: 1,
     flexShrink: 1,
+    minWidth: 0,
   },
   browserRowTextInline: {
     flexDirection: "row",
@@ -2151,12 +2153,12 @@ const styles = StyleSheet.create((theme) => ({
   browserRowLabel: {
     fontSize: theme.fontSize.base,
     color: theme.colors.foreground,
-    flexShrink: 0,
+    flexShrink: 1,
   },
   browserRowLabelMuted: {
     fontSize: theme.fontSize.base,
     color: theme.colors.foregroundMuted,
-    flexShrink: 0,
+    flexShrink: 1,
   },
   browserRowTag: {
     alignSelf: "center",
@@ -2172,7 +2174,10 @@ const styles = StyleSheet.create((theme) => ({
   browserRowDescription: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
-    flexShrink: 1,
+    // Zero flex-basis lets the label keep its exact natural width whenever it fits while the
+    // description fills (and ellipsizes in) the remaining space; only an overlong label shrinks.
+    flex: 1,
+    minWidth: 0,
   },
   browserRowTrailing: {
     flexDirection: "row",

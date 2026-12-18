@@ -132,7 +132,8 @@ export const FOCUSED_PANE_PLACEMENT: WorkspaceTabPlacement = { mode: "focused" }
 export const AMBIENT_PLACEMENT: WorkspaceTabPlacement = { mode: "ambient" };
 
 export interface WorkspaceTabInsertionPosition {
-  afterTabId: string;
+  afterTabId?: string;
+  atIndex?: number;
 }
 
 interface OpenTabInLayoutInput {
@@ -281,6 +282,8 @@ export interface WorkspaceTabReconcileState {
 export interface WorkspaceTabSnapshot {
   agentsHydrated: boolean;
   terminalsHydrated: boolean;
+  /** True once initial terminal lookup has settled (succeeded or errored); defaults to terminalsHydrated. */
+  terminalsSettled?: boolean;
   activeAgentIds: Iterable<string>;
   /** In the order their tabs open: oldest agent first. */
   autoOpenAgentIds: Iterable<string>;
@@ -869,10 +872,16 @@ function insertTabIntoPane(
       nextTabs = node.pane.tabs.map((tab, index) => (index === existingIndex ? input.tab : tab));
     } else {
       nextTabs = [...node.pane.tabs];
-      const afterIndex = nextTabs.findIndex(
-        (tab) => tab.tabId === input.insertionPosition?.afterTabId,
-      );
-      nextTabs.splice(afterIndex >= 0 ? afterIndex + 1 : nextTabs.length, 0, input.tab);
+      const afterIndex = input.insertionPosition?.afterTabId
+        ? nextTabs.findIndex((tab) => tab.tabId === input.insertionPosition?.afterTabId)
+        : -1;
+      let insertAt = nextTabs.length;
+      if (afterIndex >= 0) {
+        insertAt = afterIndex + 1;
+      } else if (input.insertionPosition?.atIndex !== undefined) {
+        insertAt = Math.max(0, Math.min(input.insertionPosition.atIndex, nextTabs.length));
+      }
+      nextTabs.splice(insertAt, 0, input.tab);
     }
     return {
       kind: "pane",
@@ -1739,12 +1748,16 @@ export function closeTabInLayout(input: CloseTabInLayoutInput): WorkspaceLayout 
       ? pane.id
       : null;
 
-  const closeSuccessorTabId = resolveTabDepartureSuccessor("close", {
-    pane,
-    departingTabId: input.tabId,
-    openTabIds: new Set(collectAllTabs(internalLayout.root).map((tab) => tab.tabId)),
-    parentTabIdByTabId: input.layout.parentTabIdByTabId,
-  });
+  const paneKeepsOtherTabs = pane.tabIds.length > 1;
+  const closeSuccessorTabId = resolveTabDepartureSuccessor(
+    paneKeepsOtherTabs ? "close" : "close-last-tab",
+    {
+      pane,
+      departingTabId: input.tabId,
+      openTabIds: new Set(collectAllTabs(internalLayout.root).map((tab) => tab.tabId)),
+      parentTabIdByTabId: input.layout.parentTabIdByTabId,
+    },
+  );
   const fallbackPaneId = findNearestSiblingPaneId(internalLayout.root, pane.id);
   const nextRoot = detachTabFromTree(internalLayout.root, {
     tabId: input.tabId,
@@ -1769,11 +1782,11 @@ export function closeTabInLayout(input: CloseTabInLayoutInput): WorkspaceLayout 
     : nextLayout;
 
   if (closeSuccessorTabId && findPaneContainingTab(nextRoot, closeSuccessorTabId)) {
+    const successorInput = { layout: nextLayoutWithParentMap, tabId: closeSuccessorTabId };
     const focusedLayout =
-      focusTabInLayout({
-        layout: nextLayoutWithParentMap,
-        tabId: closeSuccessorTabId,
-      }) ?? nextLayoutWithParentMap;
+      (paneKeepsOtherTabs
+        ? selectTabInPaneInLayout({ ...successorInput, paneId: pane.id })
+        : focusTabInLayout(successorInput)) ?? nextLayoutWithParentMap;
     return parentTabIdByTabId ? { ...focusedLayout, parentTabIdByTabId } : focusedLayout;
   }
 
