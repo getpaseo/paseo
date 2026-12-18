@@ -36,6 +36,7 @@ import {
 import type { TerminalReplayMetadata } from "./terminal-replay.js";
 import type { TerminalSession } from "./terminal.js";
 import type { TerminalManager, TerminalsChangedEvent } from "./terminal-manager.js";
+import { TerminalRenameUnsupportedError } from "./terminal-rename-error.js";
 import { applyTerminalSize } from "./terminal-size-ownership.js";
 import {
   applyTerminalPalette,
@@ -698,8 +699,21 @@ export class TerminalSessionController {
       return;
     }
 
-    const renamed = this.terminalManager.setTerminalTitle(msg.terminalId, title);
-    respond(renamed, renamed ? null : "Terminal not found");
+    try {
+      const renamed = await this.terminalManager.setTerminalTitle(msg.terminalId, title);
+      respond(renamed, renamed ? null : "Terminal not found");
+    } catch (error) {
+      this.sessionLogger.warn(
+        { err: error, terminalId: msg.terminalId },
+        "Failed to rename terminal",
+      );
+      respond(
+        false,
+        error instanceof TerminalRenameUnsupportedError
+          ? error.message
+          : "Unable to rename terminal",
+      );
+    }
   }
 
   private async handleSubscribeTerminalRequest(

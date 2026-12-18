@@ -887,6 +887,104 @@ test("parseEasIosWorkflowResult handles available, pending_review, skipped_pendi
     appVersion: "0.999.0",
     approvedBuilds: ["2026121401"],
   });
+
+  // Resuming an existing ASC build succeeds through distribute_existing_ios + verify_beta_state.
+  const resumedExisting = parseEasIosWorkflowResult(
+    JSON.stringify({
+      jobs: [
+        {
+          key: "check_review",
+          status: "SUCCESS",
+          outputs: {
+            result_json: JSON.stringify({
+              status: "ready_to_distribute",
+              app_version: "0.999.0",
+              build_number: "2026121702",
+              should_build: false,
+              approved_builds: ["2026121601"],
+            }),
+          },
+        },
+        { key: "build_ios", status: "SKIPPED" },
+        { key: "distribute_ios", status: "SKIPPED" },
+        { key: "distribute_existing_ios", status: "SUCCESS" },
+        {
+          key: "verify_beta_state",
+          status: "SUCCESS",
+          outputs: {
+            result_json: JSON.stringify({
+              status: "pending_review",
+              app_version: "0.999.0",
+              build_number: "2026121702",
+              approved_builds: ["2026121601"],
+            }),
+          },
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(resumedExisting, {
+    status: "pending_review",
+    appVersion: "0.999.0",
+    buildNumber: "2026121702",
+    approvedBuilds: ["2026121601"],
+  });
+
+  // If distribute_existing_ios fails, status must be "failed" (never misclassified as skipped_pending_review).
+  const failedExisting = parseEasIosWorkflowResult(
+    JSON.stringify({
+      jobs: [
+        {
+          key: "check_review",
+          status: "SUCCESS",
+          outputs: {
+            result_json: JSON.stringify({
+              status: "ready_to_distribute",
+              app_version: "0.999.0",
+              build_number: "2026121702",
+              should_build: false,
+              approved_builds: ["2026121601"],
+            }),
+          },
+        },
+        { key: "build_ios", status: "SKIPPED" },
+        { key: "distribute_ios", status: "SKIPPED" },
+        { key: "distribute_existing_ios", status: "FAILURE" },
+        { key: "verify_beta_state", status: "SKIPPED" },
+      ],
+    }),
+  );
+  assert.deepEqual(failedExisting, {
+    status: "failed",
+    approvedBuilds: ["2026121601"],
+  });
+
+  // check_only on ready_to_distribute reports "checked" with backfill builds.
+  const checkOnlyExisting = parseEasIosWorkflowResult(
+    JSON.stringify({
+      jobs: [
+        {
+          key: "check_review",
+          status: "SUCCESS",
+          outputs: {
+            result_json: JSON.stringify({
+              status: "ready_to_distribute",
+              app_version: "0.999.0",
+              build_number: "2026121702",
+              should_build: false,
+              approved_builds: ["2026121601"],
+            }),
+          },
+        },
+        { key: "distribute_existing_ios", status: "SKIPPED" },
+      ],
+    }),
+  );
+  assert.deepEqual(checkOnlyExisting, {
+    status: "checked",
+    appVersion: "0.999.0",
+    approvedBuilds: ["2026121601"],
+  });
 });
 
 test("plan CLI signals has_pending_ios=true on unchanged main when a prior Nightly awaits iOS approval", () => {

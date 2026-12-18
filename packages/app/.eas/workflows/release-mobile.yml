@@ -35,6 +35,7 @@ jobs:
       external_groups:
         - Paseo Beta
       submit_beta_review: true
+      wait_processing_timeout_seconds: 3600
 
   submit_android:
     name: Submit Android

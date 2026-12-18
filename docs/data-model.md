@@ -55,6 +55,7 @@ $PASEO_HOME/
 ├── accounts/
 │   └── avatars/{sha256(accountId)}.bin  # Uploaded account avatar images
 ├── paseo.pid                            # Daemon PID lock file (publishes listen + ownerEndpoint)
+├── worker-owner-endpoint.json           # Worker's ownerEndpoint for supervisors up to v0.21.6, which drop it from paseo.pid (mode 0600)
 ├── paseo.db                             # Daemon database (SQLite, with -wal and -shm files)
 ├── daemon.log                           # Default log file (path configurable)
 ├── agents/

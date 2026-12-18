@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import { deriveStreamTurnTiming } from "./turn-time";
-import type { StreamItem } from "@/types/stream";
+import type { AgentToolCallItem, StreamItem } from "@/types/stream";
 
 function user(id: string, timestamp: Date): StreamItem {
   return {
@@ -221,7 +221,7 @@ describe("deriveStreamTurnTiming", () => {
 });
 
 it("times a heartbeat that ends with tools and no assistant text", () => {
-  const trigger: StreamItem = {
+  const trigger: AgentToolCallItem = {
     kind: "tool_call",
     id: "trigger",
     timestamp: new Date("2026-05-15T00:00:00Z"),
@@ -238,7 +238,12 @@ it("times a heartbeat that ends with tools and no assistant text", () => {
       },
     },
   };
-  const tool: StreamItem = { ...trigger, id: "last", timestamp: new Date("2026-05-15T00:00:05Z") };
+  const tool: StreamItem = {
+    ...trigger,
+    id: "last",
+    payload: { source: "agent", data: { ...trigger.payload.data, name: "read", callId: "last" } },
+    timestamp: new Date("2026-05-15T00:00:05Z"),
+  };
   const timing = deriveStreamTurnTiming({
     tail: [trigger, tool],
     head: [],
