@@ -61,9 +61,10 @@ export async function expectComposerText(
   text: string | RegExp,
   options?: { timeout?: number },
 ): Promise<void> {
-  const current = expect.poll(() => readComposerText(target), {
-    timeout: options?.timeout ?? 5_000,
-  });
+  const current = expect.poll(
+    () => readComposerText(target),
+    options?.timeout === undefined ? undefined : { timeout: options.timeout },
+  );
   if (typeof text === "string") await current.toBe(text);
   else await current.toMatch(text);
 }

@@ -24,8 +24,7 @@ import type {
 } from "./types";
 import { useKeyPress, useResetKey } from "./plain-input";
 
-// Plain implementation: the platform text input. It ignores `tokenize` and `renderToken` and
-// cannot measure character offsets. Caret and selection keep the platform's colors.
+// Plain implementation: the platform text input. Caret and selection keep the platform's colors.
 
 const LINE_MEASUREMENT_STYLE: TextStyle = {
   position: "absolute",
@@ -74,9 +73,10 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
 
   const replaceText = useCallback(
     (text: string, selection?: PromptSelection, options?: PromptReplaceOptions) => {
-      selectionRef.current = selection ?? endOf(text);
+      const resolved = selection ?? endOf(text);
+      selectionRef.current = resolved;
       setMeasuredText(text);
-      inputRef.current?.replaceText(text, selection, options);
+      inputRef.current?.replaceText(text, resolved, options);
     },
     [],
   );
@@ -104,7 +104,6 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
         setMeasuredText("");
         inputRef.current?.reset();
       },
-      getOffsetRect: () => null,
     }),
     [getSnapshot, replaceText],
   );

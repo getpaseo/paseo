@@ -25,9 +25,8 @@ import type {
   PromptSnapshot,
 } from "./types";
 
-// Plain implementation: a react-native-web textarea. It ignores `tokenize` and `renderToken`
-// and cannot measure character offsets. The caret takes the text color and selection keeps the
-// platform's color.
+// Plain implementation: a react-native-web textarea. The caret takes the text color and selection
+// keeps the platform's color.
 
 // Global CSS reserves the scrollbar gutter for this attribute so text does not reflow when the
 // textarea starts scrolling.
@@ -133,7 +132,6 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
         textRef.current = "";
         inputRef.current?.reset();
       },
-      getOffsetRect: () => null,
     }),
     [getSnapshot, measure, replaceText],
   );
@@ -169,12 +167,17 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
       const handlePasteText = onPasteRef.current;
       const inserted = handlePasteText ? handlePasteText(paste) : paste.text;
       if (inserted === paste.text) return;
-      event.preventDefault();
-      if (inserted === null) return;
+      if (inserted === null) {
+        event.preventDefault();
+        return;
+      }
       // Assigning the value would drop the textarea's undo history. The editing command keeps it
-      // and emits the input event typing does, so the change reaches `onChangeText`.
+      // and emits the input event typing does, so the change reaches `onChangeText`. When the
+      // browser refuses the command, the default paste still lands the clipboard text.
       textarea.focus();
-      textarea.ownerDocument.execCommand("insertText", false, inserted);
+      if (textarea.ownerDocument.execCommand("insertText", false, inserted)) {
+        event.preventDefault();
+      }
     };
     textarea.addEventListener("paste", handlePaste);
     return () => textarea.removeEventListener("paste", handlePaste);
