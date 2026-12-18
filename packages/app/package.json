@@ -76,6 +76,7 @@
     "@tiptap/core": "3.35.2",
     "@tiptap/extension-code": "3.35.2",
     "@tiptap/extension-code-block": "3.35.2",
+    "@tiptap/extension-heading": "3.35.2",
     "@tiptap/extension-image": "3.35.2",
     "@tiptap/extension-list": "3.35.2",
     "@tiptap/extension-paragraph": "3.35.2",

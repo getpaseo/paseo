@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseMarkdownPreviewDocument, sourceWithBody } from "./document";
+import { MarkdownPreviewSource, parseMarkdownPreviewDocument } from "./document";
 
 describe("parseMarkdownPreviewDocument", () => {
   it("separates YAML front matter from the Markdown body", () => {
@@ -123,25 +123,44 @@ Body
   });
 });
 
-describe("sourceWithBody", () => {
+describe("MarkdownPreviewSource", () => {
   it("starts a body after front matter that ends the file on a line of its own", () => {
-    const document = parseMarkdownPreviewDocument("---\ntitle: Notes\n---");
-    expect(sourceWithBody({ document, body: "Hello\n", lineSeparator: "\n" })).toBe(
+    const preview = new MarkdownPreviewSource();
+    expect(preview.documentOf("---\ntitle: Notes\n---").body).toBe("");
+    expect(preview.write({ body: "Hello\n", lineSeparator: "\n" })).toBe(
       "---\ntitle: Notes\n---\nHello\n",
-    );
-    expect(sourceWithBody({ document, body: "", lineSeparator: "\n" })).toBe(
-      "---\ntitle: Notes\n---",
     );
   });
 
+  it("writes the arrived source again when the body comes back to it", () => {
+    const preview = new MarkdownPreviewSource();
+    preview.documentOf("---\ntitle: Notes\n---");
+    const edited = preview.write({ body: "Hello\n", lineSeparator: "\n" });
+    expect(preview.documentOf(edited)).toMatchObject({
+      prefix: "---\ntitle: Notes\n---",
+      body: "Hello\n",
+    });
+    expect(preview.write({ body: "", lineSeparator: "\n" })).toBe("---\ntitle: Notes\n---");
+  });
+
+  it("reads a source it did not write again", () => {
+    const preview = new MarkdownPreviewSource();
+    preview.documentOf("---\ntitle: Notes\n---");
+    preview.write({ body: "Hello\n", lineSeparator: "\n" });
+    expect(preview.documentOf("---\ntitle: New\n---\nOther\n")).toMatchObject({
+      prefix: "---\ntitle: New\n---\n",
+      body: "Other\n",
+    });
+  });
+
   it("keeps the prefix as it is when it already ends its line", () => {
-    const framed = parseMarkdownPreviewDocument("---\r\ntitle: Notes\r\n---\r\nOld\r\n");
-    expect(sourceWithBody({ document: framed, body: "New\r\n", lineSeparator: "\r\n" })).toBe(
+    const framed = new MarkdownPreviewSource();
+    framed.documentOf("---\r\ntitle: Notes\r\n---\r\nOld\r\n");
+    expect(framed.write({ body: "New\r\n", lineSeparator: "\r\n" })).toBe(
       "---\r\ntitle: Notes\r\n---\r\nNew\r\n",
     );
-    const marked = parseMarkdownPreviewDocument("\uFEFFOld\n");
-    expect(sourceWithBody({ document: marked, body: "New\n", lineSeparator: "\n" })).toBe(
-      "\uFEFFNew\n",
-    );
+    const marked = new MarkdownPreviewSource();
+    marked.documentOf("\uFEFFOld\n");
+    expect(marked.write({ body: "New\n", lineSeparator: "\n" })).toBe("\uFEFFNew\n");
   });
 });

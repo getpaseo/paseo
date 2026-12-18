@@ -28,6 +28,14 @@ interface CallerText {
   baseline: ParsedMarkdown;
 }
 
+/** A user edit to write: the view's blocks, and what the caller held before it. */
+interface EditWrite {
+  blocks: readonly string[];
+  baseline: ParsedMarkdown;
+  previous: string;
+  lineSeparator: MarkdownLineSeparator;
+}
+
 export class MarkdownEditing {
   private readonly codec: MarkdownCodec;
   private props: MarkdownEditingProps | null = null;
@@ -91,17 +99,7 @@ export class MarkdownEditing {
   };
 
   /** The caller's text for the view's blocks, in the caller's line endings. */
-  private write({
-    blocks,
-    baseline,
-    previous,
-    lineSeparator,
-  }: {
-    blocks: readonly string[];
-    baseline: ParsedMarkdown;
-    previous: string;
-    lineSeparator: MarkdownLineSeparator;
-  }): CallerText {
+  private write({ blocks, baseline, previous, lineSeparator }: EditWrite): CallerText {
     const opened = this.opened;
     if (opened && sameBlocks(canonicalsOf(opened.baseline), blocks)) return opened;
     const write = reconcileMarkdown({ codec: this.codec, baseline, blocks });

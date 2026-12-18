@@ -1,19 +1,17 @@
 import type { MarkdownLineSeparator } from "./types";
 
+export interface InLineEndingsInput {
+  previous: string;
+  text: string;
+  lineSeparator: MarkdownLineSeparator;
+}
+
 /**
  * `text`, an edit of `previous` in LF, written in the line endings of `previous`. The text it shares
  * with `previous` at its start and at its end keeps the file's own endings, mixed or not; the edited
  * text between them ends its lines with `lineSeparator`.
  */
-export function inLineEndingsOf({
-  previous,
-  text,
-  lineSeparator,
-}: {
-  previous: string;
-  text: string;
-  lineSeparator: MarkdownLineSeparator;
-}): string {
+export function inLineEndingsOf({ previous, text, lineSeparator }: InLineEndingsInput): string {
   const lineFeeds = toLineFeeds(previous);
   const shared = Math.min(lineFeeds.length, text.length);
   let start = 0;
@@ -25,10 +23,22 @@ export function inLineEndingsOf({
   ) {
     end += 1;
   }
-  const head = previous.slice(0, offsetInSource(previous, start));
-  const tail = previous.slice(offsetInSource(previous, lineFeeds.length - end));
-  const edited = text.slice(start, text.length - end);
-  return head + withLineSeparator(edited, lineSeparator) + tail;
+  // A kept lone CR next to a written LF, or a written CR next to a kept lone LF, would read back as
+  // one CRLF. The edit takes in the kept break, so it is written with the separator instead.
+  for (;;) {
+    const head = previous.slice(0, offsetInSource(previous, start));
+    const tail = previous.slice(offsetInSource(previous, lineFeeds.length - end));
+    const edited = withLineSeparator(text.slice(start, text.length - end), lineSeparator);
+    if (head.endsWith("\r") && (edited || tail).startsWith("\n")) {
+      start -= 1;
+      continue;
+    }
+    if ((edited || head).endsWith("\r") && tail.startsWith("\n")) {
+      end -= 1;
+      continue;
+    }
+    return head + edited + tail;
+  }
 }
 
 /** The editor works in LF. Every CRLF and lone CR becomes LF. */

@@ -40,6 +40,18 @@ describe("inLineEndingsOf", () => {
     ).toBe("One\r\rTwo!\n\nThree\r\n");
   });
 
+  it("keeps a lone CR and a lone LF on either side of the edit as two line breaks", () => {
+    expect(
+      inLineEndingsOf({ previous: "Intro\n\nA\r", text: "Intro\n\nA\n\nB\n", lineSeparator: "\n" }),
+    ).toBe("Intro\n\nA\n\nB\n");
+    expect(inLineEndingsOf({ previous: "A\rX\nB", text: "A\n\nB", lineSeparator: "\n" })).toBe(
+      "A\n\nB",
+    );
+    expect(inLineEndingsOf({ previous: "A\rX\nB", text: "A\n\nB", lineSeparator: "\r" })).toBe(
+      "A\r\rB",
+    );
+  });
+
   it("writes a whole new body with the line separator", () => {
     expect(inLineEndingsOf({ previous: "", text: "A\n\nB\n", lineSeparator: "\r\n" })).toBe(
       "A\r\n\r\nB\r\n",

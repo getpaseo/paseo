@@ -1,6 +1,7 @@
 import type { AnyExtension, JSONContent, MarkdownTokenizer } from "@tiptap/core";
 import { Code } from "@tiptap/extension-code";
 import { CodeBlock } from "@tiptap/extension-code-block";
+import { Heading } from "@tiptap/extension-heading";
 import { Image } from "@tiptap/extension-image";
 import { OrderedList, TaskItem, TaskList } from "@tiptap/extension-list";
 import { Table, TableKit } from "@tiptap/extension-table";
@@ -50,6 +51,19 @@ const MarkdownParagraph = Paragraph.extend({
   renderMarkdown(node, helpers, context) {
     const rendered = this.parent?.(node, helpers, context) ?? "";
     return escapeLineStarts(rendered);
+  },
+});
+
+// A run of `#` that ends a heading line after a space, or is all of it, closes the heading, and a
+// reload drops it. Escaping its first `#` keeps it as text.
+const CLOSING_SEQUENCE = /(^|[ \t])(#+[ \t]*)$/;
+
+const MarkdownHeading = Heading.extend({
+  renderMarkdown(node, helpers, context) {
+    const rendered = this.parent?.(node, helpers, context) ?? "";
+    const marker = /^#+ /.exec(rendered)?.[0] ?? "";
+    const text = rendered.slice(marker.length).replace(CLOSING_SEQUENCE, "$1\\$2");
+    return `${marker}${text}`;
   },
 });
 
@@ -118,8 +132,10 @@ function startingOnly({
   return {
     ...tokenizer,
     start: (src) => (canStart(src) ? 0 : -1),
-    tokenize: (src, tokens, lexer) =>
-      canStart(src) ? tokenizer.tokenize(src, tokens, lexer) : undefined,
+    tokenize: (src, tokens, lexer) => {
+      if (!canStart(src)) return undefined;
+      return tokenizer.tokenize(src, tokens, lexer);
+    },
   };
 }
 
@@ -157,6 +173,7 @@ export function markdownExtensions(image: AnyExtension = MarkdownImage): AnyExte
   return [
     StarterKit.configure({
       paragraph: false,
+      heading: false,
       code: false,
       codeBlock: false,
       orderedList: false,
@@ -166,6 +183,7 @@ export function markdownExtensions(image: AnyExtension = MarkdownImage): AnyExte
       link: { openOnClick: false, autolink: false, linkOnPaste: false },
     }),
     MarkdownParagraph,
+    MarkdownHeading,
     MarkdownCode,
     MarkdownCodeBlock,
     MarkdownOrderedList,

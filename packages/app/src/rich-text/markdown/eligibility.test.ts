@@ -71,6 +71,9 @@ describe("checkMarkdownEligibility", () => {
     "HTML inside a code fence": "```html\n<div>\n```\n",
     "HTML inside a code span": "Use `<div>` here.\n",
     "a fence holding a fence-like line": "````md\n```\n<b>\n```\n````\n",
+    "a quoted fence showing a mermaid fence": "> ````md\n> ```mermaid\n> graph TD\n> ```\n> ````\n",
+    "a listed fence showing a math fence":
+      "- Example:\n\n  ````md\n  ~~~math\n  x\n  ~~~\n  ````\n",
     "an autolink": "<https://example.com>\n",
     "dollar amounts": "It costs $5 and $10.\n",
     "a comparison": "When a < b and b > c.\n",

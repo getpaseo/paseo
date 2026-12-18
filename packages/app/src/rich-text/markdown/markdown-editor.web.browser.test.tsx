@@ -338,6 +338,18 @@ describe("MarkdownEditor on the web", () => {
     expect(caller.links).toEqual(["paseo://agent/abc", "file:///repo/notes.md"]);
   });
 
+  it("keeps the browser from following a link with no destination", async () => {
+    const caller = await openEditor("See [here]() now.\n");
+    const link = caller.editor().querySelector("a");
+    if (!link) throw new Error("No link shown");
+    const prevented: boolean[] = [];
+    caller.editor().addEventListener("click", (event) => prevented.push(event.defaultPrevented));
+    await userEvent.click(link);
+    await userEvent.click(link, { modifiers: ["Control"] });
+    expect(prevented).toEqual([true, true]);
+    expect(caller.links).toEqual([]);
+  });
+
   it("asks the caller for a link's menu on a right-click", async () => {
     const caller = await openEditor(
       "[notes](file:///repo/notes.md) and [web](https://example.com).\n",

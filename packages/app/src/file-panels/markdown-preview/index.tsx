@@ -6,14 +6,14 @@ import {
   useAssistantFileLinkEnvironment,
 } from "@/assistant-file-links";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { EditableMarkdown, type MarkdownEdit } from "@/components/markdown/editable";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import type { MarkdownLineSeparator, MarkdownReadOnlyReason } from "@/rich-text";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { parseMarkdownPreviewDocument, sourceWithBody } from "./document";
+import { MarkdownPreviewSource } from "./document";
 
 /** How the preview edits its file. Front matter stays as it is; the body is edited in place. */
 export interface FileMarkdownEdit {
@@ -40,7 +40,8 @@ export function FileMarkdownPreview({
   edit?: FileMarkdownEdit;
 }) {
   const isCompact = useIsCompactFormFactor();
-  const document = useMemo(() => parseMarkdownPreviewDocument(source), [source]);
+  const [previewSource] = useState(() => new MarkdownPreviewSource());
+  const document = useMemo(() => previewSource.documentOf(source), [previewSource, source]);
   const environment = useAssistantFileLinkEnvironment();
   const relativePathBase = resolveMarkdownFileDirectory({ markdownPath: filePath, workspaceRoot });
   const occurrenceContext = useMemo(
@@ -52,20 +53,17 @@ export function FileMarkdownPreview({
   );
   const applyBody = useStableEvent((body: string) => {
     if (!edit) return;
-    edit.apply(sourceWithBody({ document, body, lineSeparator: edit.lineSeparator }));
+    edit.apply(previewSource.write({ body, lineSeparator: edit.lineSeparator }));
   });
-  const bodyEdit = useMemo<MarkdownEdit | null>(
-    () =>
-      edit
-        ? {
-            lineSeparator: edit.lineSeparator,
-            onChange: applyBody,
-            onSave: edit.save,
-            onReadOnlyChange: edit.onReadOnlyChange,
-          }
-        : null,
-    [applyBody, edit],
-  );
+  const bodyEdit = useMemo<MarkdownEdit | null>(() => {
+    if (!edit) return null;
+    return {
+      lineSeparator: edit.lineSeparator,
+      onChange: applyBody,
+      onSave: edit.save,
+      onReadOnlyChange: edit.onReadOnlyChange,
+    };
+  }, [applyBody, edit]);
   const readOnly = useMemo(
     () => (
       <MarkdownRenderer

@@ -65,12 +65,47 @@ function editFirstParagraph(nodes: readonly JSONContent[]): { index: number; edi
   throw new Error("No paragraph has a word to edit");
 }
 
-/** Whether every line `after` lost from `before` belongs to `block`. */
-function changesOnly({ before, after, block }: { before: string; after: string; block: string }) {
-  const kept = new Set(after.split("\n"));
-  const removed = before.split("\n").filter((line) => !kept.has(line));
-  return removed.every((line) => block.includes(line));
+/** Where block `index` sits in the body it was parsed from. */
+function blockRange(parsed: ParsedMarkdown, index: number): { start: number; end: number } {
+  let start = parsed.leading.length;
+  for (const block of parsed.blocks.slice(0, index)) {
+    start += block.source.length + block.separator.length;
+  }
+  return { start, end: start + parsed.blocks[index].source.length };
 }
+
+/** Edits the first paragraph with a word in it, and checks every byte outside it is kept. */
+function expectOnlyEditedBlockRewritten(body: string): void {
+  const parsed = editable(body);
+  const { index, edited } = editFirstParagraph(nodesOf(body));
+  const canonicals = parsed.blocks.map((block) => block.canonical);
+  const output = write(parsed, canonicals.with(index, writeBlock(edited)));
+
+  const { start, end } = blockRange(parsed, index);
+  const suffix = body.slice(end);
+  expect(output.slice(0, start)).toBe(body.slice(0, start));
+  expect(output.slice(output.length - suffix.length)).toBe(suffix);
+  expect(output.slice(start, output.length - suffix.length)).toContain("Edited");
+}
+
+// Files the editor must keep editable, with every kind of block it edits around the paragraph that
+// changes. The repository's own Markdown below adds coverage, but a parser regression could make it
+// all read-only; these fail instead.
+const REPRESENTATIVE: readonly [string, string][] = [
+  [
+    "a document of headings, lists and code",
+    "Title\n=====\n\nIntro with _emphasis_, __strong__ and `code`.\n\n* one\n* two\n\n1) first\n2) second\n\n```sh\nnpm i\n```\n\nLast words here.\n",
+  ],
+  [
+    "a document of quotes, tables and tasks",
+    '# Notes #\n\n> quoted *text*\n\n| a | b |\n|---|:-:|\n| c | d |\n\n- [ ] todo\n- [x] done\n\nClosing paragraph [link](./a.md "Title") ![logo](./logo.png).\n',
+  ],
+  [
+    "a paragraph between blocks",
+    "Setext two\n----------\n\n***\n\nMiddle text\nover two lines.\n\n    indented code\n\n+ plus\n+ list\n",
+  ],
+  ["no final line feed", "## Heading\n\nOnly paragraph text"],
+];
 
 describe("the engine codec", () => {
   describe.each(repositoryMarkdown())("$name", ({ body }) => {
@@ -86,14 +121,13 @@ describe("the engine codec", () => {
       expect(write(parsed, canonicals)).toBe(body);
     });
 
-    it("rewrites only the lines of an edited block", () => {
-      const { index, edited } = editFirstParagraph(nodesOf(body));
-      const output = write(parsed, canonicals.with(index, writeBlock(edited)));
-
-      const block = parsed.blocks[index].source;
-      expect(changesOnly({ before: body, after: output, block })).toBe(true);
-      expect(output).toContain("Edited");
+    it("rewrites only the edited block", () => {
+      expectOnlyEditedBlockRewritten(body);
     });
+  });
+
+  it.each(REPRESENTATIVE)("rewrites only the edited block of %s", (_name, body) => {
+    expectOnlyEditedBlockRewritten(body);
   });
 
   it("keeps the formatting of blocks around an edit", () => {
@@ -155,4 +189,16 @@ describe("the engine codec", () => {
     const written = writeBlock(paragraph);
     expect(nodesOf(written)).toEqual([paragraph]);
   });
+
+  it.each(["Title #", "Title ##", "#", "Title\t#", "C#"])(
+    "keeps a heading's typed %j after a reload",
+    (typed) => {
+      const heading: JSONContent = {
+        type: "heading",
+        attrs: { level: 2 },
+        content: [{ type: "text", text: typed }],
+      };
+      expect(nodesOf(writeBlock(heading))).toEqual([heading]);
+    },
+  );
 });

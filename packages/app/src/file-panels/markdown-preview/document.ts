@@ -30,20 +30,50 @@ export function parseMarkdownPreviewDocument(source: string): MarkdownPreviewDoc
   }
 }
 
-/**
- * The source with `body` in place of the document's body. Front matter that ends the file has no
- * line break after its closing `---`, so a body written after it starts on a line of its own.
- */
-export function sourceWithBody({
-  document,
-  body,
-  lineSeparator,
-}: {
+interface ArrivedSource {
+  source: string;
   document: MarkdownPreviewDocument;
+}
+
+/**
+ * A file's source as the preview edits it: the body changes in place, and the prefix stays the one
+ * the source arrived with. A source that was written here is not read again, so Undo back to the
+ * arrived body writes the arrived source, even where the body's first edit added a line break.
+ */
+export class MarkdownPreviewSource {
+  private arrived: ArrivedSource | null = null;
+  private written: ArrivedSource | null = null;
+
+  /** The document for `source`. A source this wrote reads as the arrived prefix and its body. */
+  documentOf(source: string): MarkdownPreviewDocument {
+    if (this.written?.source === source) return this.written.document;
+    this.written = null;
+    if (this.arrived?.source !== source) {
+      this.arrived = { source, document: parseMarkdownPreviewDocument(source) };
+    }
+    return this.arrived.document;
+  }
+
+  /** The source with `body` in place of the arrived body. */
+  write({ body, lineSeparator }: MarkdownPreviewWrite): string {
+    if (!this.arrived) throw new Error("A body was written before its source arrived");
+    const document = { ...this.arrived.document, body };
+    const source = sourceWithBody(document, lineSeparator);
+    this.written = { source, document };
+    return source;
+  }
+}
+
+export interface MarkdownPreviewWrite {
   body: string;
   lineSeparator: string;
-}): string {
-  const { prefix } = document;
+}
+
+/**
+ * Front matter that ends the file has no line break after its closing `---`, so a body written
+ * after it starts on a line of its own.
+ */
+function sourceWithBody({ prefix, body }: MarkdownPreviewDocument, lineSeparator: string): string {
   const bodyStartsItsLine = prefix === "" || prefix === BYTE_ORDER_MARK || /[\r\n]$/.test(prefix);
   if (body === "" || bodyStartsItsLine) return prefix + body;
   return prefix + lineSeparator + body;

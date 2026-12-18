@@ -151,14 +151,20 @@ function documentFor(view: EditorView, source: string): Node {
   return view.state.schema.nodeFromJSON({ type: "doc", content });
 }
 
-/**
- * The destination of the link under a click, as the document holds it. The drawn `<a>` loses the
- * href of a scheme the engine does not allow, such as `paseo:` or `file:`, so it is not read.
- */
-function linkTarget(view: EditorView, event: MouseEvent): string | null {
+/** The link under a pointer event inside the editor. */
+function linkUnder(view: EditorView, event: MouseEvent): HTMLAnchorElement | null {
   if (!(event.target instanceof Element)) return null;
   const anchor = event.target.closest("a");
   if (!anchor || !view.dom.contains(anchor)) return null;
+  return anchor;
+}
+
+/**
+ * The destination of `anchor` as the document holds it, or null for a link with none. The drawn
+ * `<a>` loses the href of a scheme the engine does not allow, such as `paseo:` or `file:`, so it is
+ * not read.
+ */
+function destinationOf(view: EditorView, anchor: HTMLAnchorElement): string | null {
   const text = view.state.doc.nodeAt(view.posAtDOM(anchor, 0));
   const link = text?.marks.find((mark) => mark.type.name === "link");
   const href: unknown = link?.attrs.href;
@@ -270,7 +276,9 @@ export class MarkdownViewSession implements MarkdownViewHost {
 
   /** A right click on a link opens the caller's menu for it, when it has one. */
   private handleContextMenu(view: EditorView, event: MouseEvent): boolean {
-    const href = linkTarget(view, event);
+    const anchor = linkUnder(view, event);
+    if (!anchor) return false;
+    const href = destinationOf(view, anchor);
     if (href === null) return false;
     const point = { x: event.pageX, y: event.pageY };
     if (!this.current.onLinkContextMenu(href, point)) return false;
@@ -280,11 +288,13 @@ export class MarkdownViewSession implements MarkdownViewHost {
 
   /** A click places the caret in a link; Cmd/Ctrl+click opens it. */
   private handleClick(view: EditorView, event: MouseEvent): boolean {
-    const href = linkTarget(view, event);
-    if (href === null) return false;
-    // The browser would follow the link on its own.
+    const anchor = linkUnder(view, event);
+    if (!anchor) return false;
+    // The browser would follow the link on its own, even one with no destination.
     event.preventDefault();
     if (!event.metaKey && !event.ctrlKey) return false;
+    const href = destinationOf(view, anchor);
+    if (href === null) return false;
     this.current.onOpenLink(href);
     return true;
   }
