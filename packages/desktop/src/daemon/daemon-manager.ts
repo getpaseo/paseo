@@ -14,7 +14,11 @@ import {
 } from "../features/attachments.js";
 import type { startDaemonInstance, stopDaemonInstance } from "@getpaseo/server/daemon-control";
 import type { AppUpdateCheckIntent, AppReleaseChannel } from "../features/app-update-types.js";
-import type { AppUpdateInstallResult, checkForAppUpdate, downloadAndInstallUpdate } from "../features/auto-updater.js";
+import type {
+  AppUpdateInstallResult,
+  checkForAppUpdate,
+  downloadAndInstallUpdate,
+} from "../features/auto-updater.js";
 
 function loadDaemonControl() {
   return import("@getpaseo/server/daemon-control");
@@ -53,7 +57,10 @@ import {
 import { tailFile } from "../diagnostics/tail-file.js";
 
 const DAEMON_LOG_FILENAME = "daemon.log";
-let ownedLaunch: { home: string; instance: DaemonInstance } | null = null;
+const ownedLaunches = new WeakMap<
+  DesktopDaemonRuntime,
+  { home: string; instance: DaemonInstance }
+>();
 
 type DesktopDaemonState = "starting" | "running" | "stopped" | "errored";
 const DESKTOP_DAEMON_STOP_REASON_VALUES = [
@@ -99,10 +106,8 @@ export interface DesktopDaemonRuntime {
   probeJson(args: string[]): Promise<Record<string, unknown>>;
   probeText(args: string[]): Promise<string>;
   createInvocation(): ReturnType<typeof createNodeEntrypointInvocation>;
-  resolveRunnerEntrypoint(): ReturnType<typeof resolveDaemonRunnerEntrypoint>;
   getBundledCliShimPath(): string;
   resolveAppVersion(): string;
-  isPackaged(): boolean;
   platform(): NodeJS.Platform;
   logLifecycle(message: string, details?: Record<string, unknown>): void;
 }
@@ -154,6 +159,7 @@ function getPaseoHome(): string {
 }
 
 export function isDesktopManagedDaemonRunningSync(): boolean {
+  const ownedLaunch = ownedLaunches.get(defaultDaemonRuntime);
   if (!ownedLaunch) return false;
   try {
     const lock = JSON.parse(readFileSync(path.join(ownedLaunch.home, "paseo.pid"), "utf8"));
@@ -192,7 +198,9 @@ function logDesktopDaemonLifecycle(message: string, details?: Record<string, unk
 function statusFromDaemonProbe(
   payload: Record<string, unknown>,
   home: string,
+  runtime: DesktopDaemonRuntime,
 ): DesktopDaemonStatus {
+  const ownedLaunch = ownedLaunches.get(runtime);
   const local = typeof payload.localDaemon === "string" ? payload.localDaemon : "stopped";
   const processAlive = local === "running" || local === "not_ready";
   let status: DesktopDaemonState = "stopped";
@@ -245,7 +253,8 @@ const defaultDaemonRuntime: DesktopDaemonRuntime = {
   getSettings: () => getDesktopSettingsStore().get(),
   readInstance: (home) => readDaemonInstance(home),
   startInstance: async (input) => (await loadDaemonControl()).startDaemonInstance(input),
-  stopInstance: async (home, options) => (await loadDaemonControl()).stopDaemonInstance(home, options),
+  stopInstance: async (home, options) =>
+    (await loadDaemonControl()).stopDaemonInstance(home, options),
   probeJson: async (args) => (await runExternalCliJsonCommand(args)) as Record<string, unknown>,
   probeText: (args) => runExternalCliTextCommand(args),
   createInvocation: () =>
@@ -255,14 +264,11 @@ const defaultDaemonRuntime: DesktopDaemonRuntime = {
       args: [],
       baseEnv: process.env,
     }),
-  resolveRunnerEntrypoint: () => resolveDaemonRunnerEntrypoint(),
   getBundledCliShimPath: () => getBundledCliShimPath(),
   resolveAppVersion: () => resolveDesktopAppVersion(),
-  isPackaged: () => app.isPackaged,
   platform: () => process.platform,
   logLifecycle: (message, details) => logDesktopDaemonLifecycle(message, details),
 };
-
 
 // ---------------------------------------------------------------------------
 // Daemon lifecycle
@@ -277,11 +283,11 @@ export async function resolveDesktopDaemonStatus(
     // The app polls this while no local daemon runs. Answer that case in-process,
     // since launching the CLI once per poll keeps spawning processes while idle.
     if (!(await runtime.readInstance(home))) {
-      return statusFromDaemonProbe({ localDaemon: "stopped" }, home);
+      return statusFromDaemonProbe({ localDaemon: "stopped" }, home, runtime);
     }
 
     const payload = await runtime.probeJson(["daemon", "status", "--home", home, "--json"]);
-    return statusFromDaemonProbe(payload, home);
+    return statusFromDaemonProbe(payload, home, runtime);
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     runtime.logLifecycle("resolveStatus failed", { error: errorMessage });
@@ -360,7 +366,7 @@ async function startDaemon(
       mode: "managed",
       desktopManaged: true,
       onAcquired: (instance) => {
-        ownedLaunch = { home, instance };
+        ownedLaunches.set(runtime, { home, instance });
       },
     });
   } catch (error) {
@@ -389,6 +395,7 @@ async function selectDesktopDaemonStop(
 ): Promise<DesktopDaemonStopSelection | null> {
   const home = runtime.home();
   const instance = await runtime.readInstance(home);
+  const ownedLaunch = ownedLaunches.get(runtime);
   const launchedThisSession = Boolean(
     instance &&
     ownedLaunch &&
@@ -436,7 +443,13 @@ async function stopSelectedDesktopDaemon(
     runCliJson: (args) => runtime.probeJson(args),
     log: (message, details) => runtime.logLifecycle(message, details),
   });
-  if (selection.launchedThisSession) ownedLaunch = null;
+  const launch = ownedLaunches.get(runtime);
+  if (
+    selection.launchedThisSession &&
+    launch &&
+    isSameDaemonInstance(selection.instance, launch.instance)
+  )
+    ownedLaunches.delete(runtime);
 }
 
 export async function stopDesktopDaemon(
@@ -702,7 +715,7 @@ export function createDaemonCommandHandlers(options?: {
       const currentVersion = daemonRuntime.resolveAppVersion();
       const releaseChannel = await resolveRequestedReleaseChannel(args, daemonRuntime);
       const intent = parseAppUpdateCheckIntent(args);
-      const updater = options?.updater ?? await loadAutoUpdater();
+      const updater = options?.updater ?? (await loadAutoUpdater());
       return updater.checkForAppUpdate({
         currentVersion,
         releaseChannel,
@@ -710,7 +723,7 @@ export function createDaemonCommandHandlers(options?: {
       });
     },
     install_app_update: async (args) => {
-      const updater = options?.updater ?? await loadAutoUpdater();
+      const updater = options?.updater ?? (await loadAutoUpdater());
       const currentVersion = daemonRuntime.resolveAppVersion();
       let stoppedDaemonForUpdate = false;
       let daemonReplacedDuringUpdate = false;

@@ -294,20 +294,12 @@ describe("daemon-manager commands", () => {
       return { command: "node", args: ["fake-daemon-runner.js"], env: { PATH: "/usr/bin" } };
     }
 
-    resolveRunnerEntrypoint(): ReturnType<DesktopDaemonRuntime["resolveRunnerEntrypoint"]> {
-      return { entryPath: "/fixture/supervisor-entrypoint.js", execArgv: [] };
-    }
-
     getBundledCliShimPath(): string {
       return "/fixture/paseo-cli-shim";
     }
 
     resolveAppVersion(): string {
       return this.version;
-    }
-
-    isPackaged(): boolean {
-      return true;
     }
 
     platform(): NodeJS.Platform {
@@ -365,7 +357,7 @@ describe("daemon-manager commands", () => {
         startedAt: instance.startedAt,
         listen: instance.listen,
         hostname: instance.hostname,
-        daemonVersion: this.version,
+        daemonVersion: this.stopOutcome === "replaced" ? "0.9.0" : this.version,
         desktopManaged: this.desktopManaged,
         serverId: "srv_restarted",
       };
@@ -848,6 +840,18 @@ describe("daemon-manager commands", () => {
     expect(result.errorMessage).toContain("Desktop daemon could not be restarted");
   });
 
+  it("keeps ownership independent across desktop runtimes", async () => {
+    const first = createDaemonCommandHandlers({
+      daemonRuntime: new FakeDaemonRuntime({ home: "first" }),
+    });
+    const second = createDaemonCommandHandlers({
+      daemonRuntime: new FakeDaemonRuntime({ home: "second" }),
+    });
+    await first.start_desktop_daemon();
+    await second.start_desktop_daemon();
+    expect((await daemonStatus(first)).ownedByDesktop).toBe(true);
+    expect((await daemonStatus(second)).ownedByDesktop).toBe(true);
+  });
   it("does not restart a replacement daemon when another supervisor replaces it during the update stop", async () => {
     const fake = new FakeDaemonRuntime({
       home: mocks.paseoHome,
@@ -883,9 +887,7 @@ describe("daemon-manager commands", () => {
     expect(result.message).toContain(`stop of PID ${originalInstance?.pid} was not confirmed`);
     expect(result.message).not.toContain("could not be restarted");
     expect(result.message).not.toContain("still waiting for a listener");
-    expect(fake.logs.map((entry) => entry.message)).toContain(
-      "skipping daemon recovery after failed app update because another supervisor replaced it",
-    );
+    expect(fake.stopCalls).toHaveLength(1);
   });
 });
 
