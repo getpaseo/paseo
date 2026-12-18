@@ -1,24 +1,9 @@
-import {
-  type ComponentProps,
-  type ComponentType,
-  type RefObject,
-  Suspense,
-  lazy,
-  useCallback,
-  useSyncExternalStore,
-} from "react";
-import type SceneView from "./internal/scene-view";
+import { type RefObject, Suspense, lazy, useCallback, useSyncExternalStore } from "react";
+import { sceneOrNothing } from "./internal/scene-download";
 import "./hero-atmosphere.css";
 
-// The artwork and its motion load only in browsers wide enough to show them. If the download
-// fails the hero goes without it: the decoration must never take the page down with it.
-const UnderstoryScene = lazy<ComponentType<ComponentProps<typeof SceneView>>>(() =>
-  import("./internal/scene-view").catch(() => ({ default: NoScene })),
-);
-
-function NoScene() {
-  return null;
-}
+// The artwork and its motion load only in browsers wide enough to show them.
+const UnderstoryScene = lazy(() => sceneOrNothing(() => import("./internal/scene-view")));
 
 /** Below this width the foliage would crowd the hero copy, so the scene is not drawn at all. */
 const WIDE_QUERY = "(min-width: 1101px)";
