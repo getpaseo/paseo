@@ -54,21 +54,27 @@ export function createIdleRuntimeCleanup(options: Options) {
   function baselineAllows(family: readonly RuntimeCleanupCandidate[]) {
     return family.every((runtime) => runtime.isEligible() && !isProtected(runtime.agentId));
   }
-  async function providersAllow(
+  async function checkProviders(
     family: readonly RuntimeCleanupCandidate[],
     isCurrent: () => boolean,
   ) {
+    let failure: { error: unknown } | undefined;
     for (const runtime of family) {
-      if (!isCurrent()) return false;
+      if (!isCurrent()) break;
       if (!runtime.canStopRuntime) continue;
-      const allowed = await withTimeout(
-        runtime.canStopRuntime(),
-        10_000,
-        `Runtime safety probe timed out for ${runtime.agentId}`,
-      );
-      if (allowed !== true) return false;
+      try {
+        const allowed = await withTimeout(
+          runtime.canStopRuntime(),
+          10_000,
+          `Runtime safety probe timed out for ${runtime.agentId}`,
+        );
+        if (allowed !== true) return { veto: true, failure };
+      } catch (error) {
+        // A later descendant may still veto cleanup and restart the family idle hour.
+        failure ??= { error };
+      }
     }
-    return true;
+    return { veto: false, failure };
   }
   async function collect(): Promise<CollectionResult> {
     const result: CollectionResult = { collected: [], failures: [] };
@@ -82,19 +88,25 @@ export function createIdleRuntimeCleanup(options: Options) {
       if (!runtime.sessionId) continue;
       const family = familyOf(runtime, runtimes);
       try {
-        const allowed = baselineAllows(family) && (await providersAllow(family, isCurrent));
+        const { veto, failure } = baselineAllows(family)
+          ? await checkProviders(family, isCurrent)
+          : { veto: true, failure: undefined };
         if (!isCurrent()) break;
-        if (!allowed) {
+        if (veto) {
           protectedAt.set(runtime.identity, { at: timestamp, protected: true });
           options.logger.debug(
             { agentId: runtime.agentId },
             "Idle runtime retained by a baseline or provider veto",
           );
-          continue;
         }
+        if (failure) throw failure.error;
+        if (veto) continue;
         const previous = protectedAt.get(runtime.identity);
         if (previous?.protected)
-          protectedAt.set(runtime.identity, { at: timestamp, protected: false });
+          protectedAt.set(runtime.identity, {
+            at: timestamp,
+            protected: false,
+          });
         const idleSince = Math.max(
           runtime.lastActivityAt,
           protectedAt.get(runtime.identity)?.at ?? 0,
@@ -124,7 +136,6 @@ export function createIdleRuntimeCleanup(options: Options) {
         }
       } catch (error) {
         if (!isCurrent()) break;
-        // An unknown safety result retains ownership, but is not evidence of activity.
         result.failures.push({ agentId: runtime.agentId, error });
         options.logger.warn(
           { agentId: runtime.agentId, err: error },

@@ -129,8 +129,14 @@ test("repeated provider errors retry without postponing an already idle runtime"
   s.runtime.probe = async () => {
     throw error;
   };
-  expect(await s.sweep(61)).toEqual({ collected: [], failures: [{ agentId: "agent", error }] });
-  expect(await s.sweep(119)).toEqual({ collected: [], failures: [{ agentId: "agent", error }] });
+  expect(await s.sweep(61)).toEqual({
+    collected: [],
+    failures: [{ agentId: "agent", error }],
+  });
+  expect(await s.sweep(119)).toEqual({
+    collected: [],
+    failures: [{ agentId: "agent", error }],
+  });
   expect(s.runtime.closed).toBe(false);
   s.runtime.probe = async () => true;
   expect((await s.sweep(120)).collected).toEqual([
@@ -188,6 +194,27 @@ test("a child's failed probe retains its family only until safety is established
   ]);
 });
 
+test("a child veto restarts the family idle hour even when the parent probe fails", async () => {
+  const s = scenario();
+  const child = new Runtime("child");
+  child.parentAgentId = s.runtime.id;
+  s.runtimes.push(child);
+  const error = new Error("Parent probe failed");
+  s.runtime.probe = async () => {
+    throw error;
+  };
+  child.probe = async () => false;
+  expect(await s.sweep(61)).toEqual({
+    collected: [],
+    failures: [{ agentId: "agent", error }],
+  });
+  s.runtime.probe = async () => true;
+  child.probe = async () => true;
+  expect((await s.sweep(62)).collected).toEqual([]);
+  expect((await s.sweep(121)).collected).toEqual([]);
+  expect((await s.sweep(122)).collected).toHaveLength(2);
+});
+
 test("an idle managed descendant with provider-held work vetoes its parent", async () => {
   const s = scenario();
   const child = new Runtime("child");
@@ -224,8 +251,17 @@ test("a provider timeout retains ownership until a fresh probe succeeds without 
   probe.resolve(true);
   await probe.promise;
   expect(s.runtime.closed).toBe(false);
+  const error = new Error("Fresh probe failed");
+  s.runtime.probe = async () => {
+    throw error;
+  };
+  expect(await s.sweep(62)).toEqual({
+    collected: [],
+    failures: [{ agentId: "agent", error }],
+  });
+  expect(s.runtime.closed).toBe(false);
   s.runtime.probe = async () => true;
-  expect((await s.sweep(62)).collected).toEqual([
+  expect((await s.sweep(63)).collected).toEqual([
     { agentId: "agent", provider: "test", sessionId: "agent" },
   ]);
   expect(s.runtime.closed).toBe(true);
