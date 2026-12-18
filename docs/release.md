@@ -333,7 +333,7 @@ npm run release:push         # Create tag vX.Y.Z on HEAD and push (starts releas
 
 ## Nightly
 
-`.github/workflows/nightly.yml` builds `main` at 05:00 UTC and publishes it for desktop, npm,
+`.github/workflows/nightly.yml` builds `main` at 22:00 UTC (05:00 `Asia/Ho_Chi_Minh`) and publishes it for desktop, npm,
 Android APK, and iOS TestFlight. `scripts/nightly-release.mjs` makes every decision (version, notes,
 which build is newest, what to delete); the workflow only moves files.
 
@@ -412,6 +412,17 @@ which build is newest, what to delete); the workflow only moves files.
 - **Rotation.** The release keeps the files of the newest 7 Nightlies.
 - **Update mode.** A Nightly skips the staged rollout and the 24-hour cooldown. The user's
   Automatic updates setting still decides whether it downloads and installs.
+- **GPUI Native (experimental).** `.github/workflows/gpui-nightly.yml` triggers on `workflow_run`
+  after `Nightly` completes on `main`, checks via `scripts/gpui-nightly-publish.mjs` that
+  `publish` succeeded for a newly created Nightly whose commit matches `nightly.json`, and builds
+  macOS arm64 (signed and notarized) and Linux x64 from that exact commit. When both builds pass
+  and `vars.GPUI_NIGHTLY_UPLOAD` is `true`, it uploads
+  `Paseo-GPUI-NATIVE-EXPERIMENTAL-macOS-arm64-<version>.dmg`,
+  `Paseo-GPUI-NATIVE-EXPERIMENTAL-Linux-x64-<version>.tar.gz`, and
+  `Paseo-GPUI-NATIVE-EXPERIMENTAL-SHA256SUMS-<version>.txt` to `0.0.0-nightly` and prunes older
+  GPUI sets. It leaves `nightly.json`, release notes, tags, and Electron feeds untouched. Manual
+  `workflow_dispatch` keeps timestamped `gpui-experimental-*` prereleases and `publish=false`
+  artifact-only runs.
 
 ### Morning Stable decision
 

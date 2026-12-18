@@ -849,25 +849,79 @@ describe("processTimelineResponse", () => {
     ]);
   });
 
-  it("keeps one completed compaction when bootstrap contains its loading state", () => {
-    const liveCompaction = hydrateStreamState(
-      [
-        {
-          event: {
-            type: "timeline",
-            provider: "codex",
-            item: { type: "compaction", status: "completed", trigger: "auto", preTokens: 1200 },
-          } as AgentStreamEventPayload,
-          timestamp: new Date(2000),
-          timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
-        },
-      ],
-      { source: "canonical" },
-    );
+  const compactionEntry = (
+    seq: number,
+    status: "loading" | "completed",
+  ): TimelineResponseEntry => ({
+    seqStart: seq,
+    seqEnd: seq,
+    provider: "codex",
+    item: { type: "compaction", status, trigger: "auto" },
+    timestamp: new Date(1000 + seq).toISOString(),
+  });
 
+  it.each([
+    { starts: [1], expectedAnchor: 1 },
+    { starts: [1, 2], expectedAnchor: 2 },
+  ])(
+    "merges a retained compaction into anchor $expectedAnchor for starts $starts",
+    ({ starts, expectedAnchor }) => {
+      const minSeq = Math.min(...starts);
+      const maxSeq = Math.max(...starts);
+      const nextSeq = maxSeq + 1;
+      const liveCompaction = hydrateStreamState(
+        [
+          {
+            event: {
+              type: "timeline",
+              provider: "codex",
+              item: { type: "compaction", status: "completed", trigger: "auto", preTokens: 1200 },
+            } as AgentStreamEventPayload,
+            timestamp: new Date(1000 + nextSeq),
+            timelineCursor: { epoch: "epoch-1", seq: nextSeq, anchorSeq: nextSeq },
+          },
+        ],
+        { source: "canonical" },
+      );
+      const result = processTimelineResponse({
+        ...baseTimelineInput,
+        currentHead: liveCompaction,
+        isInitializing: true,
+        hasActiveInitDeferred: true,
+        payload: {
+          ...baseTimelineInput.payload,
+          direction: "tail",
+          reset: false,
+          epoch: "epoch-1",
+          window: { minSeq, maxSeq, nextSeq },
+          startCursor: { seq: minSeq },
+          endCursor: { seq: maxSeq },
+          entries: starts.map((seq) => compactionEntry(seq, "loading")),
+        },
+      });
+
+      expect([...result.tail, ...result.head].filter((item) => item.kind === "compaction")).toEqual(
+        [
+          ...starts.slice(0, -1).map((seq) =>
+            expect.objectContaining({
+              status: "loading",
+              timelineCursor: { epoch: "epoch-1", seq, anchorSeq: seq },
+            }),
+          ),
+          expect.objectContaining({
+            timelineCursor: { epoch: "epoch-1", seq: nextSeq, anchorSeq: expectedAnchor },
+            status: "completed",
+            trigger: "auto",
+            preTokens: 1200,
+          }),
+        ],
+      );
+    },
+  );
+
+  it("closes the newest loading compaction when older attempts were left open", () => {
     const result = processTimelineResponse({
       ...baseTimelineInput,
-      currentHead: liveCompaction,
       isInitializing: true,
       hasActiveInitDeferred: true,
       payload: {
@@ -875,27 +929,38 @@ describe("processTimelineResponse", () => {
         direction: "tail",
         reset: false,
         epoch: "epoch-1",
+        window: { minSeq: 1, maxSeq: 11, nextSeq: 12 },
         startCursor: { seq: 1 },
-        endCursor: { seq: 1 },
+        endCursor: { seq: 11 },
         entries: [
-          {
-            seqStart: 1,
-            seqEnd: 1,
-            provider: "codex",
-            item: { type: "compaction", status: "loading", trigger: "auto" },
-            timestamp: new Date(1000).toISOString(),
-          },
+          compactionEntry(1, "loading"),
+          compactionEntry(2, "loading"),
+          compactionEntry(3, "loading"),
+          makeTimelineEntry(4, "keep working", "user_message"),
+          compactionEntry(5, "loading"),
+          ...[6, 7, 8, 9, 10].map((seq) =>
+            makeToolCallTimelineEntry(seq, `call-${seq}`, "completed", {
+              type: "unknown",
+              input: {},
+              output: null,
+            }),
+          ),
+          compactionEntry(11, "completed"),
         ],
       },
     });
 
-    expect([...result.tail, ...result.head].filter((item) => item.kind === "compaction")).toEqual([
-      expect.objectContaining({
-        timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 1 },
-        status: "completed",
-        trigger: "auto",
-        preTokens: 1200,
-      }),
+    expect(
+      [...result.tail, ...result.head]
+        .filter(
+          (item): item is Extract<StreamItem, { kind: "compaction" }> => item.kind === "compaction",
+        )
+        .map((item) => ({ status: item.status, cursor: item.timelineCursor })),
+    ).toEqual([
+      { status: "loading", cursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 } },
+      { status: "loading", cursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 } },
+      { status: "loading", cursor: { epoch: "epoch-1", seq: 3, anchorSeq: 3 } },
+      { status: "completed", cursor: { epoch: "epoch-1", seq: 11, anchorSeq: 5 } },
     ]);
   });
 
@@ -4128,7 +4193,7 @@ describe("processAgentStreamEvent", () => {
 });
 
 describe("processAgentStreamEvents", () => {
-  it("keeps a live reply in one row across a steer", () => {
+  it("starts a new assistant row below a user_message instead of mutating the previous visual turn", () => {
     const live = receiveSteer();
     const result = processAgentStreamEvents({
       events: [makeStreamReducerEvent(makeAssistantTimelineEvent("ted changes.", "m1"), 4)],
@@ -4137,10 +4202,12 @@ describe("processAgentStreamEvents", () => {
       currentCursor: live.cursor ?? undefined,
     });
 
-    expect(result.tail).toEqual([]);
-    expect(result.head).toMatchObject([
-      { kind: "assistant_message", text: "with the uncommitted changes.", messageId: "m1" },
+    expect(result.tail).toMatchObject([
+      { kind: "assistant_message", text: "with the uncommit", messageId: "m1" },
       { kind: "user_message", text: "keep going" },
+    ]);
+    expect(result.head).toMatchObject([
+      { kind: "assistant_message", text: "ted changes.", messageId: "m1" },
     ]);
   });
 
@@ -5282,6 +5349,52 @@ describe("turn metrics", () => {
     expect(metricsByKind([...result.tail, ...result.head])).toEqual([
       { kind: "user_message", turnMetrics: undefined },
       { kind: "assistant_message", turnMetrics: metrics },
+    ]);
+  });
+
+  it("stamps steered turnMetrics on the same row in live view and SQLite reload when steer ends with a tool call", () => {
+    const live = liveTurn([
+      inTurn(makeTimelineEvent("First prompt", "user_message"), "turn-1"),
+      inTurn(makeAssistantTimelineEvent("First reply."), "turn-1"),
+      inTurn(makeTimelineEvent("Steered prompt", "user_message"), "turn-1"),
+      inTurn(makeToolCallTimelineEvent("tool-after-steer"), "turn-1"),
+      turnCompleted("turn-1"),
+    ]);
+
+    // Server SQLite projection uses runtime continuesTimelineTurn, so turnMetrics
+    // for turn-1 is stamped on the runtime turn's last assistant_message (seq 2).
+    const reloaded = processTimelineResponse({
+      ...baseTimelineInput,
+      payload: {
+        ...baseTimelineInput.payload,
+        reset: true,
+        startCursor: { seq: 1 },
+        endCursor: { seq: 4 },
+        entries: [
+          { ...makeTimelineEntry(1, "First prompt", "user_message"), turnId: "turn-1" },
+          {
+            ...makeTimelineEntry(2, "First reply.", "assistant_message"),
+            turnId: "turn-1",
+            turnMetrics: metrics,
+          },
+          { ...makeTimelineEntry(3, "Steered prompt", "user_message"), turnId: "turn-1" },
+          {
+            ...makeToolCallTimelineEntry(4, "tool-after-steer", "completed", {
+              type: "read",
+              filePath: "/tmp/a.ts",
+            }),
+            turnId: "turn-1",
+          },
+        ],
+      },
+    });
+
+    expect(metricsByKind([...live.tail, ...live.head])).toEqual(metricsByKind(reloaded.tail));
+    expect(metricsByKind(reloaded.tail)).toEqual([
+      { kind: "user_message", turnMetrics: undefined },
+      { kind: "assistant_message", turnMetrics: metrics },
+      { kind: "user_message", turnMetrics: undefined },
+      { kind: "tool_call", turnMetrics: undefined },
     ]);
   });
 });

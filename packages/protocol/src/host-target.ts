@@ -96,6 +96,7 @@ function relayTarget(offer: ConnectionOffer, password?: string): HostTarget {
     url: buildRelayWebSocketUrl({
       endpoint,
       serverId: offer.serverId,
+      ...(offer.v === 3 ? { routeId: offer.relay.routeId } : {}),
       role: "client",
       useTls: offer.relay.useTls ?? shouldUseTlsForDefaultHostedRelay(offer.relay.endpoint),
     }),

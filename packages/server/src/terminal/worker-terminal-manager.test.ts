@@ -52,11 +52,8 @@ import type {
 } from "./terminal-worker-protocol.js";
 import { classifyTerminalProgramProcess } from "./terminal-worker-ownership.js";
 import { createTerminalWorkerProcessInspector } from "./terminal-worker-processes.js";
-import {
-  readUnconfirmedTerminalCleanup,
-  reapTerminalWorkers,
-  TerminalCleanupNotConfirmedError,
-} from "./terminal-worker-reaper.js";
+import { TerminalCleanupNotConfirmedError } from "./terminal-cleanup-error.js";
+import { readUnconfirmedTerminalCleanup, reapTerminalWorkers } from "./terminal-worker-reaper.js";
 import {
   listTerminalWorkerRecords,
   readTerminalWorkerRecord,
