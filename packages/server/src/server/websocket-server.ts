@@ -113,6 +113,7 @@ import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
 import type { WorkspaceArchiveFactory } from "./workspace-archive/index.js";
+import { terminalAttentionTitle, type TerminalAttentionReason } from "./terminal-attention.js";
 import { ProjectIconStore } from "../utils/project-custom-icon.js";
 
 function resolveWorkspaceArchiveOperations(
@@ -336,8 +337,6 @@ type WebSocketRuntimeDiagnosticPayload = WebSocketRuntimeDiagnosticSnapshot<
 >;
 type WebSocketRuntimeMetricsLogPayload = Omit<WebSocketRuntimeDiagnosticPayload, "collectedAt">;
 
-type TerminalAttentionReason = "finished" | "needs_input";
-
 function resolveTerminalAttentionReason(input: {
   attentionReason?: TerminalActivity["attentionReason"];
   previousState: "working" | "idle" | "attention" | null;
@@ -348,10 +347,6 @@ function resolveTerminalAttentionReason(input: {
   if (input.state === "attention") return "needs_input";
   if (input.previousState === "working" && input.state === "idle") return "finished";
   return null;
-}
-
-function terminalAttentionTitle(reason: TerminalAttentionReason): string {
-  return reason === "needs_input" ? "Terminal needs input" : "Terminal finished";
 }
 
 function createFallbackWorkspaceGitSnapshot(cwd: string): WorkspaceGitRuntimeSnapshot {
@@ -3183,6 +3178,8 @@ export class VoiceAssistantWebSocketServer {
         pushTokenRevocation: true,
         // COMPAT(pushNotificationPreferences): added in v0.18.0, remove gate after 2027-06-01.
         pushNotificationPreferences: true,
+        // COMPAT(pushNotificationHidePreviews): added in v0.22.0, remove gate after 2027-06-18.
+        pushNotificationHidePreviews: true,
         // COMPAT(plugins): added in v0.3.0, remove gate after 2027-08-07.
         plugins: true,
         pluginManagement: true,

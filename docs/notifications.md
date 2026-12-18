@@ -18,12 +18,17 @@ target host's plugin catalog to settle on cold launch, runs registered
 to declarative `open` (`agent`, `workspace`, `screen`) or the host root route.
 
 See [agent targets and deferred opens](expo-router.md#agent-targets) for route
-ownership and workspace recovery. Per-device two-knob notification preferences
+ownership and workspace recovery. Per-device notification preferences
 (`@getpaseo/protocol/notification-preferences`) sync with mobile push tokens via
 `register_push_token` (gated on `server_info.features.pushNotificationPreferences`)
 so the daemon filters Expo pushes per token, while desktop and web clients filter
 in-app OS notifications locally before calling `sendOsNotification`. Notification
 generation and presence remain daemon concerns.
+
+`hidePreviews` is one of those preferences. When it is on, the daemon strips
+previews and paths from that token's push at `packages/server/src/server/push/`
+and keeps only the routing IDs above. Older daemons ignore it, so the app warns
+when a connected host lacks `server_info.features.pushNotificationHidePreviews`.
 
 ## Native delivery
 
