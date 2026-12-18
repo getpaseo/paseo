@@ -1,5 +1,5 @@
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 
 import { createHostResolver, createToolHosts, type HostOperations } from "./index.js";
 
@@ -334,6 +334,63 @@ test("a remote create without a caller agent leaves its mode to the host", async
   expect(await forwardedMode(null)).toBeUndefined();
 });
 
+test("remote sendPrompt forwards normalized system origin, rejects control chars/blank, and ignores origin for agent callers", async () => {
+  const sendMessage = vi.fn().mockResolvedValue({
+    deliveryStatus: "queued",
+    messageId: "remote-sys-1",
+    guidance: "Queued.",
+  });
+  const client = {
+    fetchAgent: vi.fn().mockResolvedValue({
+      agent: {
+        id: "recipient",
+        provider: "codex",
+        cwd: "/repo",
+        availableModes: [],
+        status: "running",
+        labels: {},
+      },
+    }),
+    setAgentMode: vi.fn(),
+    sendMessage,
+  } as unknown as DaemonClient;
+
+  // 1. Sourceless caller with valid origin forwards trimmed sourceOrigin.
+  await resolverFor(client, null).use("srv_new", (host) =>
+    host.sendPrompt(
+      { agentId: "recipient", prompt: "load spike", origin: " load-watch " } as never,
+      {} as never,
+    ),
+  );
+  expect(sendMessage).toHaveBeenLastCalledWith(
+    "recipient",
+    "load spike",
+    expect.objectContaining({
+      sourceAgentId: undefined,
+      sourceOrigin: "load-watch",
+    }),
+  );
+
+  // 2. Blank or control-character origin is rejected before sending.
+  for (const bad of ["   ", "load\nwatch", "\u001b[31m"]) {
+    await expect(
+      resolverFor(client, null).use("srv_new", (host) =>
+        host.sendPrompt({ agentId: "recipient", prompt: "x", origin: bad } as never, {} as never),
+      ),
+    ).rejects.toThrow(/origin must be a non-empty label/i);
+  }
+
+  // 3. Agent caller cannot spoof system origin.
+  await resolverFor(client, visibleCodexCaller).use("srv_new", (host) =>
+    host.sendPrompt(
+      { agentId: "recipient", prompt: "spoof", origin: "load-watch" } as never,
+      {} as never,
+    ),
+  );
+  const agentCall = sendMessage.mock.calls.at(-1)?.[2] as Record<string, unknown>;
+  expect(agentCall.sourceAgentId).toBe("caller");
+  expect(agentCall.sourceOrigin).toBeUndefined();
+});
 async function forwardedWorktreeSource(args: Record<string, unknown>) {
   const { client, socket } = await olderHost();
   const creating = resolverFor(client, null).use("srv_older", (host) =>

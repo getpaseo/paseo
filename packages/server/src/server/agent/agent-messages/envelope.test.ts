@@ -12,6 +12,7 @@ import {
   parseAgentMessages,
   prepareAgentMessage,
   projectAgentMessages,
+  projectedMessageIds,
   type AgentPromptSource,
 } from "./envelope.js";
 
@@ -408,6 +409,15 @@ describe("isNotificationOnlyPrompt", () => {
     expect(isNotificationOnlyPrompt("")).toBe(false);
     expect(isNotificationOnlyPrompt(peerMessage)).toBe(false);
     expect(isNotificationOnlyPrompt(crUpdate)).toBe(false);
+    expect(
+      isNotificationOnlyPrompt(
+        formatAgentMessage({
+          id: "sys-1",
+          source: { kind: "system", label: "load-watch" },
+          text: "High load",
+        }),
+      ),
+    ).toBe(false);
     expect(isNotificationOnlyPrompt(`${finishNotice}\n\n${peerMessage}`)).toBe(false);
     expect(
       isNotificationOnlyPrompt([
@@ -416,4 +426,37 @@ describe("isNotificationOnlyPrompt", () => {
       ]),
     ).toBe(false);
   });
+});
+
+test("system source round-trips through trailing markers, projects as a tool call, and reports its message id", () => {
+  const formatted = formatAgentMessage({
+    id: "sys-123",
+    source: { kind: "system", label: "load-watch" },
+    text: "Load above threshold",
+  });
+  expect(parseAgentMessages(formatted)).toEqual([
+    {
+      id: "sys-123",
+      source: { kind: "system", label: "load-watch" },
+      text: "Load above threshold",
+    },
+  ]);
+  const projected = projectAgentMessages({ type: "user_message", text: formatted });
+  expect(projected).toEqual([
+    {
+      type: "tool_call",
+      callId: "paseo-system:sys-123",
+      name: "system_message",
+      status: "completed",
+      error: null,
+      detail: {
+        type: "plain_text",
+        label: "load-watch",
+        text: "Load above threshold",
+        icon: "sparkles",
+      },
+    },
+  ]);
+  expect(projectedMessageIds(projected[0]!)).toEqual(["sys-123"]);
+  expect(isTimelineTurnTrigger(projected[0]!)).toBe(true);
 });

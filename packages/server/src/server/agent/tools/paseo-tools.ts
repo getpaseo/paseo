@@ -33,6 +33,7 @@ import {
   AgentProfileSchema,
   type DaemonPermission,
 } from "@getpaseo/protocol/messages";
+import { normalizeSystemOrigin } from "@getpaseo/protocol/system-origin";
 import type { DaemonConfigStore } from "../../daemon-config-store.js";
 import { normalizeDaemonToolGroups, type ResolvedDaemonToolsConfig } from "../../tools-config.js";
 import {
@@ -1557,8 +1558,16 @@ function createToolCatalog(
   };
   const topLevelSendAgentPromptInputSchema = {
     ...commonSendAgentPromptInputSchema,
+    origin: z
+      .string()
+      .min(1)
+      .max(128)
+      .optional()
+      .describe(
+        'Optional non-human system/automation origin label (for example "load-watch" or "cron"). System-origin prompts default to activeTurnBehavior "queue", are never Stop-held, and drain passively on idle.',
+      ),
     activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional().describe(
-      'Default "interrupt": the running turn stops and a new turn starts with the prompt. "steer": the prompt joins the running turn; a provider that cannot steer interrupts the turn instead. "queue": ordinary prompts wait for the running turn to end. Some provider commands can run alongside an active turn.',
+      'Default "interrupt" (or "queue" when origin is set): the running turn stops and a new turn starts with the prompt. "steer": the prompt joins the running turn; a provider that cannot steer interrupts the turn instead. "queue": ordinary prompts wait for the running turn to end. Some provider commands can run alongside an active turn.',
     ),
   };
   const sendAgentPromptInputSchema =
@@ -2480,6 +2489,42 @@ function createToolCatalog(
     }
   }
 
+  function resolveSystemOrigin(input: Record<string, unknown>): string | undefined {
+    if (callerAgentId) return undefined;
+    const rawOrigin =
+      "origin" in input && typeof input.origin === "string" ? input.origin : undefined;
+    if (rawOrigin === undefined) return undefined;
+    const normalized = normalizeSystemOrigin(rawOrigin);
+    if (normalized === null) {
+      throw new PaseoToolInputError(
+        "origin must be a non-empty label of at most 128 characters without control characters",
+      );
+    }
+    return normalized;
+  }
+
+  function resolvePromptSource(systemOrigin: string | undefined) {
+    if (callerAgentId) {
+      return {
+        kind: "agent-message" as const,
+        agentId: callerAgentId,
+        title: resolveCallerAgent()?.config.title ?? undefined,
+      };
+    }
+    if (systemOrigin) {
+      return { kind: "system" as const, label: systemOrigin };
+    }
+    return undefined;
+  }
+
+  function resolveQueuedBehavior(
+    activeTurnBehavior: "queue" | "steer" | "interrupt" | undefined,
+    systemOrigin: string | undefined,
+  ) {
+    if (activeTurnBehavior) return activeTurnBehavior;
+    return systemOrigin ? ("queue" as const) : ("steer" as const);
+  }
+
   registerTool(
     "send_agent_prompt",
     {
@@ -2500,9 +2545,12 @@ function createToolCatalog(
         guidance: z.string().optional(),
       },
     },
-    async ({ agentId: requestedAgentId, prompt, sessionMode, activeTurnBehavior }) => {
+    async (input) => {
+      const { agentId: requestedAgentId, prompt, sessionMode, activeTurnBehavior } = input;
       const agentId = await resolveToolAgentId(requestedAgentId);
-      const useQueue = Boolean(callerAgentId) || activeTurnBehavior === "queue";
+      const systemOrigin = resolveSystemOrigin(input);
+      const useQueue =
+        Boolean(callerAgentId) || Boolean(systemOrigin) || activeTurnBehavior === "queue";
       if (useQueue) await assertQueueRecipientExists(agentId);
       if (sessionMode !== undefined) {
         await callerPolicy.assertSelfWithinCeiling({ agentId, modeId: sessionMode });
@@ -2515,7 +2563,8 @@ function createToolCatalog(
           }) ?? false)
         : false;
       function formatQueuedResponse(receipt: AgentMessageReceipt) {
-        const baseGuidance = callerAgentId ? receipt.guidance : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
+        const baseGuidance =
+          callerAgentId || systemOrigin ? receipt.guidance : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
         const guidance = callerAgentId
           ? `${baseGuidance} ${promptSubscriptionGuidance(subscribed, callerAgentId)}`
           : baseGuidance;
@@ -2538,16 +2587,22 @@ function createToolCatalog(
           recipientId: agentId,
           messageId,
           text: prompt,
-          source: callerAgentId
-            ? {
-                kind: "agent-message",
-                agentId: callerAgentId,
-                title: resolveCallerAgent()?.config.title ?? undefined,
-              }
-            : undefined,
+          source: resolvePromptSource(systemOrigin),
           sessionMode,
-          activeTurnBehavior: activeTurnBehavior ?? "steer",
+          activeTurnBehavior: resolveQueuedBehavior(activeTurnBehavior, systemOrigin),
+          ...(callerAgentId || systemOrigin ? { unarchive: false } : {}),
         });
+        if (systemOrigin) {
+          childLogger.info(
+            {
+              agentId,
+              messageId: receipt.messageId,
+              sourceOrigin: systemOrigin,
+              activeTurnBehavior: receipt.activeTurnBehavior,
+            },
+            "agent.mcp.send_agent_prompt.system_origin",
+          );
+        }
         return formatQueuedResponse(receipt);
       }
 

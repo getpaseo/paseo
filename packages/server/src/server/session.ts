@@ -186,6 +186,7 @@ import type {
   ManagedAgent,
 } from "./agent/agent-manager.js";
 import { createAgentCommand } from "./agent/create-agent/create.js";
+import { normalizeSystemOrigin } from "@getpaseo/protocol/system-origin";
 import {
   inheritAgentBackground,
   inheritWorkspaceBackground,
@@ -11418,6 +11419,57 @@ export class Session {
     });
   }
 
+  private resolveSendMessageSourceOrigin(
+    msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
+  ): string | undefined {
+    if (msg.sourceAgentId || msg.sourceOrigin === undefined) return undefined;
+    const normalized = normalizeSystemOrigin(msg.sourceOrigin);
+    if (normalized === null) {
+      throw new Error(
+        "sourceOrigin must be a non-empty label of at most 128 characters without control characters.",
+      );
+    }
+    return normalized;
+  }
+
+  private resolveSendMessageSource(
+    msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
+    sourceOrigin: string | undefined,
+  ) {
+    if (msg.sourceAgentId) {
+      return {
+        kind: "agent-message" as const,
+        agentId: msg.sourceAgentId,
+        serverId: msg.sourceAgentServerId,
+        title: !msg.sourceAgentServerId
+          ? (this.agentManager.getAgent(msg.sourceAgentId)?.config.title ?? undefined)
+          : undefined,
+      };
+    }
+    if (sourceOrigin) {
+      return { kind: "system" as const, label: sourceOrigin };
+    }
+    return undefined;
+  }
+
+  private resolveQueuedSendBehavior(
+    msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
+    sourceOrigin: string | undefined,
+  ): AgentMessageBehavior {
+    if (msg.sourceAgentId) return this.agentSenderBehavior(msg.activeTurnBehavior);
+    if (sourceOrigin) return msg.activeTurnBehavior ?? "queue";
+    return "queue";
+  }
+
+  private resolveFingerprintBehavior(
+    msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
+    sourceOrigin: string | undefined,
+  ) {
+    if (msg.activeTurnBehavior) return msg.activeTurnBehavior;
+    if (msg.sourceAgentId) return "steer" as const;
+    return sourceOrigin ? ("queue" as const) : ("interrupt" as const);
+  }
+
   private async handleSendAgentMessageRequest(
     msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
   ): Promise<void> {
@@ -11456,50 +11508,55 @@ export class Session {
         "agent.session.send_agent_message",
       );
       const requested = msg.activeTurnBehavior;
+      const sourceOrigin = this.resolveSendMessageSourceOrigin(msg);
+      const hasNonHumanSource = Boolean(msg.sourceAgentId || sourceOrigin);
       const request = {
         prompt,
         ...(clientUploadedImages.length > 0 ? { uploadedImages: clientUploadedImages } : {}),
         sourceAgentId: msg.sourceAgentId,
         sourceAgentServerId: msg.sourceAgentServerId,
+        ...(sourceOrigin ? { sourceOrigin } : {}),
         sessionMode: msg.sessionMode,
-        activeTurnBehavior: msg.activeTurnBehavior ?? (msg.sourceAgentId ? "steer" : "interrupt"),
+        activeTurnBehavior: this.resolveFingerprintBehavior(msg, sourceOrigin),
       };
       const fingerprint = msg.messageId ? fingerprintRequest(request) : undefined;
       let queuedReceipt:
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
         | undefined;
       const enqueue = async () => {
-        if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
+        if (!hasNonHumanSource) await this.prepareAgentMessage(agentId, msg.text);
+        const source = this.resolveSendMessageSource(msg, sourceOrigin);
         const receipt = await this.agentMessages.enqueue({
           recipientId: agentId,
           messageId: msg.messageId,
           fingerprint,
           text: msg.text,
           attachments,
-          ...(msg.sourceAgentId
-            ? {
-                source: {
-                  kind: "agent-message" as const,
-                  agentId: msg.sourceAgentId,
-                  serverId: msg.sourceAgentServerId,
-                  title: !msg.sourceAgentServerId
-                    ? (this.agentManager.getAgent(msg.sourceAgentId)?.config.title ?? undefined)
-                    : undefined,
-                },
-              }
-            : {}),
-          activeTurnBehavior: msg.sourceAgentId ? this.agentSenderBehavior(requested) : "queue",
+          ...(source ? { source } : {}),
+          activeTurnBehavior: this.resolveQueuedSendBehavior(msg, sourceOrigin),
+          ...(hasNonHumanSource ? { unarchive: false } : {}),
           sessionMode: msg.sessionMode,
           clearPendingPermissions: false,
         });
         queuedReceipt = receipt;
+        if (sourceOrigin) {
+          this.sessionLogger.info(
+            {
+              agentId,
+              messageId: receipt.messageId,
+              sourceOrigin,
+              activeTurnBehavior: receipt.activeTurnBehavior,
+            },
+            "agent.session.send_agent_message.system_origin",
+          );
+        }
         void receipt.dispatched.catch((error) => {
           if (error instanceof Error && error.name === "AbortError") return;
           this.handleAgentRunError(agentId, error, "Failed to dispatch queued agent message");
         });
       };
       const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
-        if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
+        if (!hasNonHumanSource) await this.prepareAgentMessage(agentId, msg.text);
         const result = await sendPromptToAgent({
           agentMessages: this.agentMessages,
           agentManager: this.agentManager,
@@ -11535,7 +11592,7 @@ export class Session {
           );
         }
       };
-      if (msg.sourceAgentId || requested === "queue") {
+      if (hasNonHumanSource || requested === "queue") {
         // The queue owns the message until it is delivered, so a retry is answered at once.
         if (msg.messageId)
           await this.messageReceipts.accept({

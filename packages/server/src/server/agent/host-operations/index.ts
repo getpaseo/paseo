@@ -8,6 +8,7 @@ import type {
   DaemonPermission,
 } from "@getpaseo/protocol/messages";
 import { resolveWorkspaceIsolation } from "@getpaseo/protocol/workspace-isolation";
+import { normalizeSystemOrigin } from "@getpaseo/protocol/system-origin";
 import { randomUUID } from "node:crypto";
 import { posix, win32 } from "node:path";
 import { z } from "zod";
@@ -111,6 +112,45 @@ export interface ToolHosts {
     action: (client: DaemonClient) => Promise<T>,
     signal?: AbortSignal,
   ): Promise<T>;
+}
+
+function resolveRemoteSystemOrigin(
+  callerAgentId: string | undefined,
+  rawOrigin: unknown,
+): string | undefined {
+  if (callerAgentId || typeof rawOrigin !== "string") return undefined;
+  const normalized = normalizeSystemOrigin(rawOrigin);
+  if (normalized === null) {
+    throw new HostOperationRejectedError(
+      new Error(
+        "origin must be a non-empty label of at most 128 characters without control characters",
+      ),
+    );
+  }
+  return normalized;
+}
+
+function formatRemoteSendPromptGuidance(input: {
+  receipt: { deliveryStatus?: string; guidance?: string };
+  callerAgentId: string | undefined;
+  sourceOrigin: string | undefined;
+  subscriptionGuidance: string;
+}): string {
+  if (input.receipt.deliveryStatus !== "queued") {
+    return input.callerAgentId
+      ? `Dispatch acknowledged. ${input.subscriptionGuidance}`
+      : "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.";
+  }
+  // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after
+  // 2027-05-22 once connected-host floor >= v0.17.2. Older hosts return no guidance.
+  const base = input.receipt.guidance ?? "Queued for delivery after the current turn ends.";
+  if (input.callerAgentId) {
+    return `${base} ${input.subscriptionGuidance}`;
+  }
+  if (input.sourceOrigin) {
+    return base;
+  }
+  return TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
 }
 
 /**
@@ -470,18 +510,21 @@ export function createHostResolver(input: {
             if (!agent)
               throw new HostOperationRejectedError(new Error(`Agent ${requestedId} not found`));
             const agentId = agent.id;
+            const sourceOrigin = resolveRemoteSystemOrigin(input.callerAgentId, args.origin);
             // Human sends retain the established mode RPC on older connected hosts.
-            // Agent sends apply their requested mode when the recipient dispatches the batch.
-            if (!input.callerAgentId && args.sessionMode !== undefined) {
+            // Agent and system sends apply their requested mode when the recipient dispatches the batch.
+            if (!input.callerAgentId && !sourceOrigin && args.sessionMode !== undefined) {
               await client.setAgentMode(agentId, args.sessionMode as string);
             }
             const receipt = await client
               .sendMessage(agentId, args.prompt as string, {
-                sessionMode: input.callerAgentId
-                  ? (args.sessionMode as string | undefined)
-                  : undefined,
+                sessionMode:
+                  input.callerAgentId || sourceOrigin
+                    ? (args.sessionMode as string | undefined)
+                    : undefined,
                 sourceAgentId: input.callerAgentId,
                 sourceAgentServerId: input.callerAgentId ? input.serverId : undefined,
+                ...(sourceOrigin ? { sourceOrigin } : {}),
                 activeTurnBehavior: args.activeTurnBehavior as AgentActiveTurnBehavior | undefined,
               })
               .catch((error) => {
@@ -494,20 +537,18 @@ export function createHostResolver(input: {
               remoteCaller && subscribed
                 ? `You are subscribed to this agent and will be notified when it settles, errors, needs input, or closes while active. ${describeSubscribedUpdates(remoteCaller.canSteer)}`
                 : "You are not subscribed to this agent and will not be notified automatically. Call subscribe_agent if you want lifecycle updates.";
-            // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after
-            // 2027-05-22 once connected-host floor >= v0.17.2. Older hosts return no guidance.
-            const queuedGuidance = input.callerAgentId
-              ? `${receipt.guidance ?? "Queued for delivery after the current turn ends."} ${subscriptionGuidance}`
-              : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
-            const dispatchedGuidance = input.callerAgentId
-              ? `Dispatch acknowledged. ${subscriptionGuidance}`
-              : "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.";
+            const guidance = formatRemoteSendPromptGuidance({
+              receipt,
+              callerAgentId: input.callerAgentId,
+              sourceOrigin,
+              subscriptionGuidance,
+            });
             return result({
               success: true,
               ...receipt,
               status: agent.status,
               subscribed,
-              guidance: receipt.deliveryStatus === "queued" ? queuedGuidance : dispatchedGuidance,
+              guidance,
             });
           },
           async getStatus(args) {
