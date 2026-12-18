@@ -5,6 +5,7 @@ import { getServerId } from "../support/helpers/server-id";
 import { connectSeedClient } from "../support/helpers/seed-client";
 import { createTempGitRepo } from "../support/helpers/workspace";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
+import { ARCHIVED_AGENTS_PREVIEW_LIMIT } from "@/archived-agents/limits";
 import {
   archiveAgentFromDaemon,
   closeActiveAgentWithShortcut,
@@ -16,6 +17,7 @@ import {
 } from "../support/helpers/archive-tab";
 import {
   closeHeaderMenu,
+  expandArchivedAgents,
   expectArchivedAgentsList,
   expectArchivedAgentsMenu,
   expectArchivedAgentsMenuEmpty,
@@ -95,9 +97,10 @@ test.describe("Workspace archived agents", () => {
       expect(await fetchAgentArchivedAt(client, pelican.id)).not.toBeNull();
     });
 
-    await test.step("Show all lists them in Command Center and searches by title", async () => {
+    await test.step("Show all opens the Archived tab, lists archived agents first, and searches by title", async () => {
       await openArchivedAgentsMenu(page);
       const panel = await showAllArchivedAgents(page);
+      await expect(panel.getByText("Archived agents", { exact: true })).toBeVisible();
       await expectArchivedAgentsList(panel, [marmot.title, quokka.title, pelican.title]);
       await searchArchivedAgents(panel, "Quokka");
       await expectArchivedAgentsList(panel, [quokka.title]);
@@ -105,12 +108,13 @@ test.describe("Workspace archived agents", () => {
       await expectArchivedAgentFocused(page, quokka.id);
     });
 
-    await test.step("the list reaches agents past its first page", async () => {
+    await test.step("Show all lists every archived agent, reaching past its first page", async () => {
       await seedArchivedAgents(client, {
         ...workspace,
         titles: fillerTitles(50, nonce),
       });
       const panel = await openArchivedAgentsFromCommandCenter(page);
+      await expandArchivedAgents(panel, ARCHIVED_AGENTS_PREVIEW_LIMIT);
       await scrollArchivedAgentsUntil(panel, pelican.id);
     });
   });

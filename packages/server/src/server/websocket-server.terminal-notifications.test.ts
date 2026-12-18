@@ -58,6 +58,7 @@ vi.mock("./session.js", () => ({
   },
 }));
 
+import { createTestProjectConfigResources } from "./test-utils/session-stubs.js";
 import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
 
 class RecordingPushNotificationSender implements PushNotificationSender {
@@ -125,6 +126,7 @@ function workspaceRecord(overrides?: Partial<PersistedWorkspaceRecord>): Persist
 function createWorkspaceRegistry(records: PersistedWorkspaceRecord[]): WorkspaceRegistry {
   return createStub<WorkspaceRegistry>({
     list: vi.fn(async () => records),
+    subscribeToMutations: () => () => {},
   });
 }
 
@@ -163,12 +165,12 @@ function createServer(
     createStub<pino.Logger>(createLogger()),
     "srv-test",
     createStub<AgentManager>(agentManager),
-    createStub<AgentStorage>({}),
+    createStub<AgentStorage>({ onRecordChange: () => () => {} }),
     createStub<DownloadTokenStore>({}),
     "/tmp/paseo-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
     null,
-    { allowedOrigins: new Set() },
+    { allowedOrigins: new Set(), ...createTestProjectConfigResources() },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),
     undefined,

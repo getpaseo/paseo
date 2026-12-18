@@ -1,0 +1,934 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  ANDROID_PLATFORM_ARTIFACTS,
+  backfillApprovedIosBuilds,
+  createGit,
+  DESKTOP_PLATFORM_ARTIFACTS,
+  emptyNightlyState,
+  findReusableAndroidRun,
+  findReusableDesktopRun,
+  listRotatedAssets,
+  NIGHTLY_RELEASE_TAG,
+  parseEasIosWorkflowResult,
+  parseNightlyState,
+  planNightly,
+  platformHead,
+  recordAvailability,
+  recordPendingPlatform,
+  renderNightlyNotes,
+  renderTestFlightChangelog,
+  retryNightly,
+  serializeNightlyState,
+} from "./nightly-release.mjs";
+
+const scriptPath = fileURLToPath(new URL("./nightly-release.mjs", import.meta.url));
+
+/** A throwaway repository shaped like getpaseo/paseo: squash merges on main, Stable on release branches. */
+function createRepository() {
+  const directory = mkdtempSync(path.join(tmpdir(), "paseo-nightly-"));
+  const git = createGit(directory);
+  git(["init", "--quiet", "--initial-branch=main"]);
+  git(["config", "user.email", "nightly@example.com"]);
+  git(["config", "user.name", "Nightly Test"]);
+  git(["config", "commit.gpgsign", "false"]);
+  git(["config", "tag.gpgsign", "false"]);
+
+  let counter = 0;
+  const commit = (subject) => {
+    counter += 1;
+    writeFileSync(path.join(directory, `change-${counter}.txt`), subject);
+    git(["add", "."]);
+    git(["commit", "--quiet", "-m", subject]);
+    return git(["rev-parse", "HEAD"]).trim();
+  };
+  const head = () => git(["rev-parse", "HEAD"]).trim();
+
+  return {
+    directory,
+    git,
+    commit,
+    head,
+    /** Merge a pull request into main as a squash commit. */
+    merge(number, title) {
+      git(["checkout", "--quiet", "main"]);
+      return commit(`${title} (#${number})`);
+    },
+    /** Cut Stable from `baseTag`, cherry-picking main commits onto the release branch. */
+    cutStable(version, { baseTag, cherryPicks = [] }) {
+      git(["checkout", "--quiet", "-b", `release/v${version}`, baseTag]);
+      for (const sha of cherryPicks) {
+        git(["cherry-pick", "--quiet", sha]);
+      }
+      commit(`chore(release): cut ${version}`);
+      git(["tag", `v${version}`]);
+      git(["checkout", "--quiet", "main"]);
+    },
+    cleanup() {
+      rmSync(directory, { recursive: true, force: true });
+    },
+  };
+}
+
+function nightAt(day) {
+  return new Date(`2026-12-${day}T23:00:00.000Z`);
+}
+
+function plan(repository, state, { stable, day }) {
+  return planNightly({
+    state,
+    git: repository.git,
+    source: repository.head(),
+    stable: { version: stable, tag: `v${stable}` },
+    now: nightAt(day),
+  });
+}
+
+function titles(pullRequests) {
+  return pullRequests.map((pullRequest) => `#${pullRequest.number} ${pullRequest.title}`);
+}
+
+function recordAll(state, version, day, platforms = ["macos", "windows", "linux", "npm"]) {
+  let next = state;
+  for (const platform of platforms) {
+    next = recordAvailability(next, { version, platform, at: nightAt(day) }).state;
+  }
+  return next;
+}
+
+/**
+ * The cycle from the plan. Stable is 0.21.2. Monday a sidebar change merges,
+ * Tuesday a reconnect fix. Wednesday morning Stable 0.21.3 ships the fix alone
+ * by cherry-pick, and the sidebar waits in Nightly.
+ */
+function runReleaseCycle() {
+  const repository = createRepository();
+  repository.commit("Initial commit");
+  repository.cutStable("0.21.2", { baseTag: "main" });
+  repository.merge(100, "chore(release): reconcile 0.21.2");
+
+  repository.merge(201, "Move workspaces into a collapsible sidebar");
+  const monday = plan(repository, emptyNightlyState(), { stable: "0.21.2", day: 14 });
+  const mondayState = recordAll(monday.state, monday.version, 14);
+
+  const fix = repository.merge(202, "Reconnect after the laptop wakes from sleep");
+  const tuesday = plan(repository, mondayState, { stable: "0.21.2", day: 15 });
+  const tuesdayState = recordAll(tuesday.state, tuesday.version, 15);
+
+  repository.cutStable("0.21.3", { baseTag: "v0.21.2", cherryPicks: [fix] });
+  repository.merge(203, "chore(release): reconcile 0.21.3");
+  const wednesday = plan(repository, tuesdayState, { stable: "0.21.3", day: 16 });
+
+  return { repository, monday, tuesday, tuesdayState, wednesday };
+}
+
+test("one release cycle: versions, notes since Nightly and Stable, and a cherry-picked fix", () => {
+  const { repository, monday, tuesday, wednesday } = runReleaseCycle();
+  try {
+    assert.equal(monday.version, "0.21.3-nightly.20261214.1");
+    const mondayEntry = monday.state.nightlies[0];
+    assert.equal(mondayEntry.notes.sinceNightly, null, "the first Nightly shows only Since Stable");
+    assert.deepEqual(titles(mondayEntry.notes.sinceStable), [
+      "#201 Move workspaces into a collapsible sidebar",
+    ]);
+
+    assert.equal(tuesday.version, "0.21.3-nightly.20261215.1");
+    const tuesdayEntry = tuesday.state.nightlies[0];
+    assert.deepEqual(titles(tuesdayEntry.notes.sinceNightly), [
+      "#202 Reconnect after the laptop wakes from sleep",
+    ]);
+    assert.deepEqual(titles(tuesdayEntry.notes.sinceStable), [
+      "#202 Reconnect after the laptop wakes from sleep",
+      "#201 Move workspaces into a collapsible sidebar",
+    ]);
+
+    // The fix shipped in 0.21.3 under a different commit; only the sidebar is left.
+    assert.equal(wednesday.version, "0.21.4-nightly.20261216.1");
+    const wednesdayEntry = wednesday.state.nightlies[0];
+    assert.deepEqual(wednesdayEntry.stable, { version: "0.21.3", tag: "v0.21.3" });
+    assert.deepEqual(titles(wednesdayEntry.notes.sinceStable), [
+      "#201 Move workspaces into a collapsible sidebar",
+    ]);
+    assert.match(
+      renderNightlyNotes(recordAll(wednesday.state, wednesday.version, 16), {
+        repository: "getpaseo/paseo",
+      }),
+      /Move workspaces into a collapsible sidebar \(\[#201\]\(.*\)\) · first in Nightly Mon, Dec 14/,
+    );
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("notes render the same text for the same record", () => {
+  const { repository, tuesday } = runReleaseCycle();
+  try {
+    const state = recordAll(tuesday.state, tuesday.version, 15);
+    const first = renderNightlyNotes(state, { repository: "getpaseo/paseo" });
+    const second = renderNightlyNotes(structuredClone(state), { repository: "getpaseo/paseo" });
+    assert.equal(first, second);
+    assert.match(
+      first,
+      /### Since last Nightly 0\.21\.3-nightly\.20261214\.1\n\n- Reconnect after/,
+    );
+    assert.match(first, /### Since Stable 0\.21\.2\n\n- Reconnect after the laptop wakes/);
+    assert.match(
+      first,
+      /Move workspaces into a collapsible sidebar \(\[#201\]\(.*\)\) · first in Nightly Mon, Dec 14/,
+    );
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("a night without changes on main builds nothing", () => {
+  const { repository, tuesdayState } = runReleaseCycle();
+  try {
+    repository.git(["checkout", "--quiet", tuesdayState.nightlies[0].commit]);
+    const quiet = plan(repository, tuesdayState, { stable: "0.21.2", day: 16 });
+    assert.equal(quiet.action, "skip");
+    assert.equal(quiet.state, tuesdayState);
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("a second run the same day counts up the build number", () => {
+  const repository = createRepository();
+  try {
+    repository.commit("Initial commit");
+    repository.cutStable("0.21.2", { baseTag: "main" });
+    repository.merge(201, "Move workspaces into a collapsible sidebar");
+    const first = plan(repository, emptyNightlyState(), { stable: "0.21.2", day: 14 });
+    const published = recordAll(first.state, first.version, 14);
+
+    const unchanged = plan(repository, published, { stable: "0.21.2", day: 14 });
+    assert.equal(unchanged.action, "skip");
+
+    repository.merge(202, "Reconnect after the laptop wakes from sleep");
+    const second = plan(repository, published, { stable: "0.21.2", day: 14 });
+    assert.equal(second.version, "0.21.3-nightly.20261214.2");
+    assert.deepEqual(titles(second.state.nightlies[0].notes.sinceNightly), [
+      "#202 Reconnect after the laptop wakes from sleep",
+    ]);
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("a late retry keeps its downloads but never replaces a newer build", () => {
+  const { repository, monday, tuesday } = runReleaseCycle();
+  try {
+    // Tuesday's macOS build failed while the other platforms shipped.
+    let state = recordAll(tuesday.state, monday.version, 14);
+    state = recordAll(state, tuesday.version, 15, ["windows", "linux", "npm"]);
+    assert.equal(platformHead(state, "macos").version, monday.version);
+    assert.equal(platformHead(state, "linux").version, tuesday.version);
+
+    // Wednesday's Nightly ships on macOS before Tuesday's retry finishes.
+    repository.merge(204, "Show the branch in the window title");
+    const wednesday = plan(repository, state, { stable: "0.21.2", day: 16 });
+    state = recordAll(wednesday.state, wednesday.version, 16, ["macos"]);
+
+    const retry = recordAvailability(state, {
+      version: tuesday.version,
+      platform: "macos",
+      at: new Date("2026-12-17T01:00:00.000Z"),
+    });
+    assert.equal(retry.becomesHead, false);
+    assert.equal(platformHead(retry.state, "macos").version, wednesday.version);
+    assert.deepEqual(retry.state.nightlies[1].platforms.macos, {
+      availableAt: "2026-12-17T01:00:00.000Z",
+    });
+
+    const onTime = recordAvailability(state, {
+      version: wednesday.version,
+      platform: "linux",
+      at: nightAt(16),
+    });
+    assert.equal(onTime.becomesHead, true);
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("a Nightly that published nowhere is not a baseline and does not block the next run", () => {
+  const repository = createRepository();
+  try {
+    repository.commit("Initial commit");
+    repository.cutStable("0.21.2", { baseTag: "main" });
+    repository.merge(201, "Move workspaces into a collapsible sidebar");
+    // Monday's run records its plan, then every platform fails.
+    const monday = plan(repository, emptyNightlyState(), { stable: "0.21.2", day: 14 });
+    assert.equal(
+      renderNightlyNotes(monday.state, { repository: "getpaseo/paseo" }),
+      "No Nightly has been published yet.",
+    );
+
+    // main has not moved, but nothing reached testers, so Tuesday builds again.
+    const tuesday = plan(repository, monday.state, { stable: "0.21.2", day: 15 });
+    assert.equal(tuesday.action, "build");
+    assert.equal(tuesday.version, "0.21.3-nightly.20261215.1");
+    const tuesdayEntry = tuesday.state.nightlies[0];
+    assert.equal(tuesdayEntry.previous, null, "a failed Nightly is not the previous one");
+    assert.equal(tuesdayEntry.notes.sinceNightly, null);
+
+    const tuesdayState = recordAll(tuesday.state, tuesday.version, 15);
+    const notes = renderNightlyNotes(tuesdayState, { repository: "getpaseo/paseo" });
+    assert.match(notes, /\*\*0\.21\.3-nightly\.20261215\.1\*\*/);
+    assert.match(notes, /collapsible sidebar \(\[#201\]\(.*\)\) · first in Nightly Tue, Dec 15/);
+    assert.doesNotMatch(notes, /Since last Nightly/);
+
+    // Wednesday's notes measure from Tuesday, the Nightly testers actually had.
+    repository.merge(202, "Reconnect after the laptop wakes from sleep");
+    const wednesday = plan(repository, tuesdayState, { stable: "0.21.2", day: 16 });
+    assert.deepEqual(wednesday.state.nightlies[0].previous, {
+      version: tuesday.version,
+      commit: tuesdayEntry.commit,
+    });
+    assert.deepEqual(titles(wednesday.state.nightlies[0].notes.sinceNightly), [
+      "#202 Reconnect after the laptop wakes from sleep",
+    ]);
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("a change is first in Nightly when a platform first offered it, not when it was planned", () => {
+  const repository = createRepository();
+  try {
+    repository.commit("Initial commit");
+    repository.cutStable("0.21.2", { baseTag: "main" });
+    repository.merge(201, "Move workspaces into a collapsible sidebar");
+    const monday = plan(repository, emptyNightlyState(), { stable: "0.21.2", day: 14 });
+    // Planned Monday night, the only platform published after midnight.
+    const state = recordAvailability(monday.state, {
+      version: monday.version,
+      platform: "linux",
+      at: new Date("2026-12-15T02:00:00.000Z"),
+    }).state;
+    assert.match(
+      renderNightlyNotes(state, { repository: "getpaseo/paseo" }),
+      /collapsible sidebar \(\[#201\]\(.*\)\) · first in Nightly Tue, Dec 15/,
+    );
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("notes link the exact source commit, not the release's source archives", () => {
+  const { repository, tuesday } = runReleaseCycle();
+  try {
+    const commit = tuesday.state.nightlies[0].commit;
+    const notes = renderNightlyNotes(recordAll(tuesday.state, tuesday.version, 15), {
+      repository: "getpaseo/paseo",
+    });
+    assert.ok(notes.includes(`https://github.com/getpaseo/paseo/tree/${commit}`));
+    assert.ok(notes.includes(`https://github.com/getpaseo/paseo/archive/${commit}.tar.gz`));
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("a retry rebuilds only the platforms its Nightly is missing", () => {
+  const { repository, monday } = runReleaseCycle();
+  try {
+    const partial = recordAll(monday.state, monday.version, 14, ["macos", "npm", "android"]);
+    assert.deepEqual(retryNightly(partial, monday.version), {
+      action: "build",
+      version: monday.version,
+      commit: monday.state.nightlies[0].commit,
+      platforms: ["windows", "linux", "ios"],
+    });
+    const complete = recordAll(partial, monday.version, 14, ["windows", "linux", "ios"]);
+    assert.equal(retryNightly(complete, monday.version).action, "skip");
+  } finally {
+    repository.cleanup();
+  }
+});
+
+function withPlannedNightly(state, version, day) {
+  const nightly = {
+    version,
+    commit: `${day}`.repeat(40).slice(0, 40),
+    createdAt: `2026-12-0${day}T23:00:00.000Z`,
+    stable: { version: "0.21.2", tag: "v0.21.2" },
+    previous: null,
+    notes: { sinceNightly: null, sinceStable: [] },
+    platforms: {},
+  };
+  return { ...state, nightlies: [nightly, ...state.nightlies] };
+}
+
+test("rotation keeps the newest builds and each platform's current build", () => {
+  let state = emptyNightlyState();
+  const versions = [];
+  for (let day = 1; day <= 9; day += 1) {
+    const version = `0.21.3-nightly.202612${String(day).padStart(2, "0")}.1`;
+    versions.push(version);
+    state = withPlannedNightly(state, version, day);
+    // Windows has been failing since the first Nightly.
+    const platforms = day === 1 ? ["macos", "windows", "linux"] : ["macos", "linux"];
+    state = recordAll(state, version, `0${day}`, platforms);
+  }
+
+  const assets = versions.flatMap((version) => [
+    `Paseo-${version}-arm64.dmg`,
+    `Paseo-${version}-x86_64.AppImage`,
+    `Paseo-Setup-${version}-x64.exe`,
+    `SHA256SUMS-${version}-desktop-linux.txt`,
+  ]);
+  assets.push(
+    "nightly-mac.yml",
+    "nightly.yml",
+    "nightly-linux.yml",
+    "nightly.json",
+    "Paseo-nightly-x86_64.AppImage",
+  );
+
+  const rotated = listRotatedAssets(state, assets, { keep: 7 });
+  assert.deepEqual(rotated, [
+    "Paseo-0.21.3-nightly.20261202.1-arm64.dmg",
+    "Paseo-0.21.3-nightly.20261202.1-x86_64.AppImage",
+    "Paseo-Setup-0.21.3-nightly.20261202.1-x64.exe",
+    "SHA256SUMS-0.21.3-nightly.20261202.1-desktop-linux.txt",
+  ]);
+});
+
+test("the command line plans, retries and renders from nightly.json", () => {
+  const repository = createRepository();
+  const statePath = path.join(repository.directory, "nightly.json");
+  const run = (args) =>
+    execFileSync("node", [scriptPath, ...args], { cwd: repository.directory, encoding: "utf8" });
+  try {
+    repository.commit("Initial commit");
+    repository.cutStable("0.21.2", { baseTag: "main" });
+    repository.merge(201, "Move workspaces into a collapsible sidebar");
+    writeFileSync(statePath, "");
+
+    const source = repository.head();
+    const planOutput = run([
+      "plan",
+      "--state",
+      statePath,
+      "--source",
+      source,
+      "--stable-tag",
+      "v0.21.2",
+      "--now",
+      "2026-12-14T23:00:00.000Z",
+    ]);
+    assert.equal(
+      planOutput,
+      `action=build\nversion=0.21.3-nightly.20261214.1\ncommit=${source}\nplatforms=macos windows linux npm android ios\n`,
+    );
+
+    repository.merge(202, "Reconnect after the laptop wakes from sleep");
+    assert.equal(
+      run(["retry", "--state", statePath, "--version", "0.21.3-nightly.20261214.1"]),
+      `action=build\nversion=0.21.3-nightly.20261214.1\ncommit=${source}\nplatforms=macos windows linux npm android ios\n`,
+    );
+    assert.match(
+      run([
+        "notes",
+        "--state",
+        statePath,
+        "--repository",
+        "getpaseo/paseo",
+        "--version",
+        "0.21.3-nightly.20261214.1",
+      ]),
+      /\*\*0\.21\.3-nightly\.20261214\.1\*\*/,
+    );
+
+    const updated = recordAvailability(parseNightlyState(readFileSync(statePath, "utf8")), {
+      version: "0.21.3-nightly.20261214.1",
+      platform: "linux",
+      at: new Date("2026-12-14T23:30:00.000Z"),
+    });
+    assert.equal(updated.becomesHead, true);
+    writeFileSync(statePath, serializeNightlyState(updated.state));
+
+    assert.equal(
+      run(["plan", "--state", statePath, "--source", source, "--stable-tag", "v0.21.2"]),
+      `action=skip\nreason=main is still at ${source.slice(0, 12)}, published as 0.21.3-nightly.20261214.1.\n`,
+    );
+    const notes = run(["notes", "--state", statePath, "--repository", "getpaseo/paseo"]);
+    assert.match(notes, /\| Linux \| 0\.21\.3-nightly\.20261214\.1 \|/);
+    assert.match(notes, /\| macOS \| Not available \| \|/);
+    assert.equal(JSON.parse(readFileSync(statePath, "utf8")).nightlies.length, 1);
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("the rolling release tag is never a v* release tag", () => {
+  assert.doesNotMatch(NIGHTLY_RELEASE_TAG, /^v/);
+});
+
+test("reusable desktop lookup ignores an early failed retry and finds an older run with valid artifacts", () => {
+  const version = "0.21.4-nightly.20261215.1";
+  const runs = [
+    // Newest retry failed early after main moved and uploaded zero artifacts.
+    { databaseId: 202, displayTitle: `Desktop Nightly ${version}` },
+    // Different Nightly version must be ignored.
+    { databaseId: 201, displayTitle: "Desktop Nightly 0.21.4-nightly.20261214.1" },
+    // Original run still has valid artifacts for 7 days.
+    { databaseId: 100, displayTitle: `Desktop Nightly ${version}` },
+  ];
+  const artifactsByRun = new Map([
+    [202, []],
+    [
+      100,
+      [
+        { name: "desktop-macos-arm64", expired: false },
+        { name: "desktop-macos-x64", expired: false },
+        { name: "desktop-windows", expired: false },
+        { name: "desktop-linux", expired: false },
+      ],
+    ],
+  ]);
+
+  assert.equal(
+    findReusableDesktopRun({
+      version,
+      platforms: ["windows", "npm"],
+      listRuns: () => runs,
+      listRunArtifacts: (runId) => artifactsByRun.get(runId) ?? [],
+    }),
+    100,
+  );
+
+  // macOS requires both arm64 and x64 artifacts to be present and non-expired.
+  artifactsByRun.set(100, [
+    { name: "desktop-macos-arm64", expired: false },
+    { name: "desktop-macos-x64", expired: true },
+  ]);
+  assert.equal(
+    findReusableDesktopRun({
+      version,
+      platforms: ["macos"],
+      listRuns: () => runs,
+      listRunArtifacts: (runId) => artifactsByRun.get(runId) ?? [],
+    }),
+    null,
+  );
+
+  // Platform-to-artifact map covers all three desktop platforms.
+  assert.deepEqual(Object.keys(DESKTOP_PLATFORM_ARTIFACTS).sort(), ["linux", "macos", "windows"]);
+});
+
+test("plan without --source resolves origin main head instead of the runner's older checkout", () => {
+  const sim = mkdtempSync(path.join(tmpdir(), "paseo-nightly-main-head-"));
+  const git = (cwd, ...args) =>
+    execFileSync(
+      "git",
+      ["-c", "user.name=Nightly Test", "-c", "user.email=nightly@example.com", ...args],
+      { cwd, encoding: "utf8" },
+    ).trim();
+  try {
+    const origin = path.join(sim, "origin.git");
+    const maintainer = path.join(sim, "maintainer");
+    const runner = path.join(sim, "runner");
+    git(sim, "init", "--quiet", "--bare", "--initial-branch=main", origin);
+    git(sim, "clone", "--quiet", origin, maintainer);
+    git(maintainer, "commit", "--quiet", "--allow-empty", "--no-gpg-sign", "-m", "Release v0.21.3");
+    git(maintainer, "tag", "--no-sign", "v0.21.3");
+    git(
+      maintainer,
+      "commit",
+      "--quiet",
+      "--allow-empty",
+      "--no-gpg-sign",
+      "-m",
+      "Add a tab (#301)",
+    );
+    git(maintainer, "push", "--quiet", "origin", "main", "--tags");
+    git(sim, "clone", "--quiet", origin, runner);
+
+    // Lands while the scheduled run waits in GitHub's queue.
+    git(
+      maintainer,
+      "commit",
+      "--quiet",
+      "--allow-empty",
+      "--no-gpg-sign",
+      "-m",
+      "Fix a crash (#302)",
+    );
+    git(maintainer, "push", "--quiet", "origin", "main");
+    const mainHead = git(maintainer, "rev-parse", "HEAD");
+
+    const statePath = path.join(runner, "nightly.json");
+    writeFileSync(statePath, "");
+    const planOutput = execFileSync(
+      "node",
+      [scriptPath, "plan", "--state", statePath, "--stable-tag", "v0.21.3"],
+      { cwd: runner, encoding: "utf8" },
+    );
+    assert.match(planOutput, new RegExp(`^commit=${mainHead}$`, "m"));
+    const state = JSON.parse(readFileSync(statePath, "utf8"));
+    assert.ok(state.nightlies[0].notes.sinceStable.some((pr) => pr.number === 302));
+  } finally {
+    rmSync(sim, { recursive: true, force: true });
+  }
+});
+
+test("plan and retry include Android and iOS by default", () => {
+  const repository = createRepository();
+  try {
+    repository.commit("Initial commit");
+    repository.cutStable("0.21.3", { baseTag: "main" });
+    repository.merge(401, "Enable mobile Nightlies by default");
+
+    const planned = planNightly({
+      state: emptyNightlyState(),
+      git: repository.git,
+      source: repository.head(),
+      stable: { version: "0.21.3", tag: "v0.21.3" },
+      now: nightAt(14),
+    });
+    assert.deepEqual(planned.platforms, ["macos", "windows", "linux", "npm", "android", "ios"]);
+
+    const desktopDone = recordAll(planned.state, planned.version, 14, [
+      "macos",
+      "windows",
+      "linux",
+      "npm",
+    ]);
+    assert.deepEqual(retryNightly(desktopDone, planned.version), {
+      action: "build",
+      version: planned.version,
+      commit: repository.head(),
+      platforms: ["android", "ios"],
+    });
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("pendingPlatforms.ios counts as zero exposure until backfilled or approved", () => {
+  const repository = createRepository();
+  try {
+    repository.commit("Initial commit");
+    repository.cutStable("0.21.3", { baseTag: "main" });
+    repository.merge(501, "Support mobile TestFlight Nightlies");
+
+    const planned = planNightly({
+      state: emptyNightlyState(),
+      git: repository.git,
+      source: repository.head(),
+      stable: { version: "0.21.3", tag: "v0.21.3" },
+      now: nightAt(14),
+    });
+
+    const pendingState = recordPendingPlatform(planned.state, {
+      version: planned.version,
+      platform: "ios",
+      details: {
+        appVersion: "0.999.0",
+        buildNumber: "2026121401",
+        submittedAt: "2026-12-14T23:15:00.000Z",
+      },
+    }).state;
+
+    // Zero exposure everywhere: not published, no platformHead, no firstAvailability, still eligible on retry.
+    assert.equal(platformHead(pendingState, "ios"), null);
+    assert.equal(
+      renderNightlyNotes(pendingState, { repository: "getpaseo/paseo" }),
+      "No Nightly has been published yet.",
+    );
+    assert.ok(retryNightly(pendingState, planned.version).platforms.includes("ios"));
+
+    // When check_review later reports build 2026121401 approved, backfill promotes it and clears pendingPlatforms.
+    const backfilled = backfillApprovedIosBuilds(pendingState, {
+      approvedBuilds: ["2026121401"],
+      at: new Date("2026-12-15T05:10:00.000Z"),
+    });
+    assert.deepEqual(backfilled.backfilledVersions, [planned.version]);
+    const entry = backfilled.state.nightlies[0];
+    assert.deepEqual(entry.platforms.ios, {
+      availableAt: "2026-12-15T05:10:00.000Z",
+      appVersion: "0.999.0",
+      buildNumber: "2026121401",
+    });
+    assert.equal(entry.pendingPlatforms, undefined);
+    assert.equal(platformHead(backfilled.state, "ios").version, planned.version);
+    const notes = renderNightlyNotes(backfilled.state, { repository: "getpaseo/paseo" });
+    assert.match(notes, /\| iOS \| 0\.21\.4-nightly\.20261214\.1 \| 2026-12-15T05:10:00\.000Z \|/);
+    assert.match(notes, /first in Nightly Tue, Dec 15/);
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("renderTestFlightChangelog starts with Nightly version and short sha and caps at 4,000 chars", () => {
+  const { repository, tuesday, tuesdayState } = runReleaseCycle();
+  try {
+    const entry = tuesdayState.nightlies[0];
+    const shortSha = entry.commit.slice(0, 7);
+    const changelog = renderTestFlightChangelog(tuesdayState, { version: tuesday.version });
+    assert.ok(changelog.startsWith(`Nightly ${tuesday.version} (${shortSha})\n`));
+    assert.match(changelog, /Since last Nightly \(0\.21\.3-nightly\.20261214\.1\):/);
+    assert.match(changelog, /- Reconnect after the laptop wakes from sleep \(#202\)/);
+    assert.match(changelog, /Since Stable \(0\.21\.2\):/);
+
+    const capped = renderTestFlightChangelog(tuesdayState, {
+      version: tuesday.version,
+      maxLength: 80,
+    });
+    assert.ok(capped.length <= 80);
+    assert.ok(capped.endsWith("..."));
+    assert.ok(capped.startsWith(`Nightly ${tuesday.version} (${shortSha})`));
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("parseEasIosWorkflowResult handles available, pending_review, skipped_pending_review, and failed runs", () => {
+  const available = parseEasIosWorkflowResult(
+    JSON.stringify({
+      jobs: [
+        {
+          key: "check_review",
+          outputs: {
+            result_json: JSON.stringify({
+              status: "ready",
+              should_build: true,
+              approved_builds: ["2026121301"],
+            }),
+          },
+        },
+        {
+          key: "verify_beta_state",
+          outputs: {
+            result_json: JSON.stringify({
+              status: "available",
+              app_version: "0.999.0",
+              build_number: "2026121401",
+              approved_builds: ["2026121401", "2026121301"],
+            }),
+          },
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(available, {
+    status: "available",
+    appVersion: "0.999.0",
+    buildNumber: "2026121401",
+    approvedBuilds: ["2026121301", "2026121401"],
+  });
+
+  const skipped = parseEasIosWorkflowResult(
+    JSON.stringify({
+      jobs: [
+        {
+          key: "check_review",
+          outputs: {
+            result_json: JSON.stringify({
+              status: "skipped_pending_review",
+              app_version: "0.999.0",
+              should_build: false,
+              approved_builds: ["2026121301"],
+            }),
+          },
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(skipped, {
+    status: "skipped_pending_review",
+    appVersion: "0.999.0",
+    approvedBuilds: ["2026121301"],
+  });
+
+  // Even if build_ios failed, backfill builds from check_review are preserved.
+  const failedAfterCheck = parseEasIosWorkflowResult(
+    JSON.stringify({
+      jobs: [
+        {
+          key: "check_review",
+          status: "SUCCESS",
+          outputs: {
+            result_json: JSON.stringify({
+              status: "ready",
+              should_build: true,
+              approved_builds: ["2026121301"],
+            }),
+          },
+        },
+        {
+          key: "build_ios",
+          status: "FAILURE",
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(failedAfterCheck, {
+    status: "failed",
+    approvedBuilds: ["2026121301"],
+  });
+
+  // Retrying an already-approved build reuses it directly from check_review without rebuilding.
+  const reusedOnRetry = parseEasIosWorkflowResult(
+    JSON.stringify({
+      jobs: [
+        {
+          key: "check_review",
+          status: "SUCCESS",
+          outputs: {
+            result_json: JSON.stringify({
+              status: "available",
+              app_version: "0.999.0",
+              build_number: "2026121401",
+              should_build: false,
+              approved_builds: ["2026121401"],
+            }),
+          },
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(reusedOnRetry, {
+    status: "available",
+    appVersion: "0.999.0",
+    buildNumber: "2026121401",
+    approvedBuilds: ["2026121401"],
+  });
+
+  // Quiet-day check_only run succeeds with status "checked" and carries approvedBuilds for backfill.
+  const checkOnly = parseEasIosWorkflowResult(
+    JSON.stringify({
+      jobs: [
+        {
+          key: "check_review",
+          status: "SUCCESS",
+          outputs: {
+            result_json: JSON.stringify({
+              status: "ready",
+              app_version: "0.999.0",
+              should_build: true,
+              approved_builds: ["2026121401"],
+            }),
+          },
+        },
+        {
+          key: "build_ios",
+          status: "SKIPPED",
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(checkOnly, {
+    status: "checked",
+    appVersion: "0.999.0",
+    approvedBuilds: ["2026121401"],
+  });
+});
+
+test("plan CLI signals has_pending_ios=true on unchanged main when a prior Nightly awaits iOS approval", () => {
+  const repository = createRepository();
+  const statePath = path.join(repository.directory, "nightly.json");
+  const run = (args) =>
+    execFileSync("node", [scriptPath, ...args], { cwd: repository.directory, encoding: "utf8" });
+  try {
+    repository.commit("Initial commit");
+    repository.cutStable("0.21.3", { baseTag: "main" });
+    repository.merge(601, "Add mobile Nightly");
+    writeFileSync(statePath, "");
+
+    const source = repository.head();
+    run([
+      "plan",
+      "--state",
+      statePath,
+      "--source",
+      source,
+      "--stable-tag",
+      "v0.21.3",
+      "--now",
+      "2026-12-14T23:00:00.000Z",
+      "--include-mobile",
+      "true",
+    ]);
+
+    let state = parseNightlyState(readFileSync(statePath, "utf8"));
+    state = recordAvailability(state, {
+      version: "0.21.4-nightly.20261214.1",
+      platform: "linux",
+      at: new Date("2026-12-14T23:30:00.000Z"),
+    }).state;
+    state = recordPendingPlatform(state, {
+      version: "0.21.4-nightly.20261214.1",
+      platform: "ios",
+      details: {
+        appVersion: "0.999.0",
+        buildNumber: "2026121401",
+        submittedAt: "2026-12-14T23:30:00.000Z",
+      },
+    }).state;
+    writeFileSync(statePath, serializeNightlyState(state));
+
+    const skipOutput = run([
+      "plan",
+      "--state",
+      statePath,
+      "--source",
+      source,
+      "--stable-tag",
+      "v0.21.3",
+      "--include-mobile",
+      "true",
+    ]);
+    assert.match(skipOutput, /^action=skip$/m);
+    assert.match(skipOutput, /^has_pending_ios=true$/m);
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("reusable Android run lookup finds valid android-nightly-apk artifacts and rotation handles Android assets", () => {
+  const version = "0.21.4-nightly.20261215.1";
+  const runs = [
+    { databaseId: 302, displayTitle: `Android Nightly ${version}` },
+    { databaseId: 301, displayTitle: `Android Nightly ${version}` },
+  ];
+  const artifactsByRun = new Map([
+    [302, []],
+    [301, [{ name: "android-nightly-apk", expired: false }]],
+  ]);
+
+  assert.deepEqual(ANDROID_PLATFORM_ARTIFACTS, { android: ["android-nightly-apk"] });
+  assert.equal(
+    findReusableAndroidRun({
+      version,
+      listRuns: () => runs,
+      listRunArtifacts: (runId) => artifactsByRun.get(runId) ?? [],
+    }),
+    301,
+  );
+
+  // Android APK and checksum match VERSIONED_ASSET and respect platformHead retention.
+  let state = emptyNightlyState();
+  const versions = [];
+  for (let day = 1; day <= 9; day += 1) {
+    const v = `0.21.3-nightly.202612${String(day).padStart(2, "0")}.1`;
+    versions.push(v);
+    state = withPlannedNightly(state, v, day);
+    const platforms = day === 1 ? ["linux", "android"] : ["linux"];
+    state = recordAll(state, v, `0${day}`, platforms);
+  }
+  const assets = versions.flatMap((v) => [`Paseo-${v}-android.apk`, `SHA256SUMS-${v}-android.txt`]);
+  const rotated = listRotatedAssets(state, assets, { keep: 7 });
+  assert.deepEqual(rotated, [
+    "Paseo-0.21.3-nightly.20261202.1-android.apk",
+    "SHA256SUMS-0.21.3-nightly.20261202.1-android.txt",
+  ]);
+});

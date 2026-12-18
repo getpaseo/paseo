@@ -5,7 +5,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { expect, test } from "vitest";
 import { BuiltinPluginLoader } from "../plugins/builtin/index.js";
 import { createDaemonTestContext } from "../test-utils/index.js";
-import { readLocalCredential } from "../local-credential.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 
 test("an attended MCP caller can discover and supply a cross-provider child mode", async () => {
   const artifacts = path.join(process.cwd(), ".artifacts");
@@ -20,11 +20,13 @@ test("an attended MCP caller can discover and supply a cross-provider child mode
       modeId: "auto",
       title: "Attended parent",
     });
-    const localToken = readLocalCredential(ctx.daemon.paseoHome)!;
+    const localRequest = ownerRequest(ctx.daemon.ownerEndpoint!);
     await mcp.connect(
       new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${ctx.daemon.port}/mcp/agents?callerAgentId=${parent.id}`),
-        { requestInit: { headers: { Authorization: `Bearer ${localToken}` } } },
+        new URL(
+          `http://127.0.0.1:${ctx.daemon.port}/_internal/mcp/agents?callerAgentId=${parent.id}`,
+        ),
+        { requestInit: localRequest },
       ),
     );
     const { tools } = await mcp.listTools();
@@ -110,11 +112,13 @@ async function connectAgentMcp(
   callerAgentId: string,
 ): Promise<Client> {
   const mcp = new Client({ name: "agent-caller-policy-test", version: "1" });
-  const localToken = readLocalCredential(daemon.paseoHome)!;
+  const localRequest = ownerRequest(daemon.ownerEndpoint!);
   await mcp.connect(
     new StreamableHTTPClientTransport(
-      new URL(`http://127.0.0.1:${daemon.port}/mcp/agents?callerAgentId=${callerAgentId}`),
-      { requestInit: { headers: { Authorization: `Bearer ${localToken}` } } },
+      new URL(
+        `http://127.0.0.1:${daemon.port}/_internal/mcp/agents?callerAgentId=${callerAgentId}`,
+      ),
+      { requestInit: localRequest },
     ),
   );
   return mcp;

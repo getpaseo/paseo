@@ -101,6 +101,8 @@ import {
 
 let templateRepoRoot: string | null = null;
 let templateRepoDir: string | null = null;
+let templateRemoteDir: string | null = null;
+let templateInitialHeadSha: string | null = null;
 
 function getTemplateRepoDir(): string {
   if (templateRepoDir) return templateRepoDir;
@@ -112,12 +114,31 @@ function getTemplateRepoDir(): string {
   execFileSync("git", ["config", "user.name", "Test"], { cwd: templateRepoDir });
   execFileSync("git", ["config", "commit.gpgsign", "false"], { cwd: templateRepoDir });
   execFileSync("git", ["config", "gc.auto", "0"], { cwd: templateRepoDir });
+  execFileSync("git", ["config", "maintenance.auto", "false"], { cwd: templateRepoDir });
   writeFileSync(join(templateRepoDir, "file.txt"), "hello\n");
   execFileSync("git", ["add", "."], { cwd: templateRepoDir });
   execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "initial"], {
     cwd: templateRepoDir,
   });
+  templateInitialHeadSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: templateRepoDir })
+    .toString()
+    .trim();
   return templateRepoDir;
+}
+
+function getTemplateRemoteDir(): string {
+  if (templateRemoteDir) return templateRemoteDir;
+  const repo = getTemplateRepoDir();
+  templateRemoteDir = join(templateRepoRoot!, "remote.git");
+  execFileSync("git", ["init", "--bare", "-b", "main", templateRemoteDir]);
+  // Disable auto-maintenance before pushing so git receive-pack does not detach
+  // and unlink objects/maintenance.lock concurrently with cpSync().
+  execFileSync("git", ["--git-dir", templateRemoteDir, "config", "gc.auto", "0"]);
+  execFileSync("git", ["--git-dir", templateRemoteDir, "config", "maintenance.auto", "false"]);
+  execFileSync("git", ["push", templateRemoteDir, "refs/heads/main:refs/heads/main"], {
+    cwd: repo,
+  });
+  return templateRemoteDir;
 }
 
 afterAll(() => {
@@ -125,6 +146,8 @@ afterAll(() => {
     rmSync(templateRepoRoot, { recursive: true, force: true });
     templateRepoRoot = null;
     templateRepoDir = null;
+    templateRemoteDir = null;
+    templateInitialHeadSha = null;
   }
 });
 
@@ -256,9 +279,31 @@ function setupRemoteTrackingMain(
   remoteName = "origin",
 ): { remoteDir: string; cloneUpstream: () => string } {
   const remoteDir = join(tempDir, "remote.git");
-  execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
-  execFileSync("git", ["remote", "add", remoteName, remoteDir], { cwd: repoDir });
-  execFileSync("git", ["push", "-u", remoteName, "main"], { cwd: repoDir });
+  const mainRefPath = join(repoDir, ".git", "refs", "heads", "main");
+  const configPath = join(repoDir, ".git", "config");
+  const currentMainSha = existsSync(mainRefPath) ? readFileSync(mainRefPath, "utf8").trim() : null;
+  const currentConfig = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
+  const canUseTemplate =
+    currentMainSha !== null &&
+    currentMainSha === templateInitialHeadSha &&
+    !currentConfig.includes(`[remote "${remoteName}"]`) &&
+    !currentConfig.includes('[branch "main"]');
+
+  if (canUseTemplate) {
+    cpSync(getTemplateRemoteDir(), remoteDir, { recursive: true });
+    const remoteRefDir = join(repoDir, ".git", "refs", "remotes", remoteName);
+    mkdirSync(remoteRefDir, { recursive: true });
+    writeFileSync(join(remoteRefDir, "main"), `${currentMainSha}\n`);
+    const escapedUrl = remoteDir.replaceAll("\\", "/");
+    writeFileSync(
+      configPath,
+      `${currentConfig.trimEnd()}\n[remote "${remoteName}"]\n\turl = ${escapedUrl}\n\tfetch = +refs/heads/*:refs/remotes/${remoteName}/*\n[branch "main"]\n\tremote = ${remoteName}\n\tmerge = refs/heads/main\n`,
+    );
+  } else {
+    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    execFileSync("git", ["remote", "add", remoteName, remoteDir], { cwd: repoDir });
+    execFileSync("git", ["push", "-u", remoteName, "main"], { cwd: repoDir });
+  }
 
   return {
     remoteDir,
@@ -811,21 +856,21 @@ describe("checkout git utilities", () => {
     expect(diff.diff).not.toContain("+added source line");
   });
 
-  it("reads the origin URL once when collecting facts for an origin-tracking branch", async () => {
+  it("reads Git config once via config --list --show-origin -z when collecting facts for an origin-tracking branch", async () => {
     setupRemoteTrackingMain(repoDir, tempDir);
 
     startGitCommandMetrics();
     const facts = await getCheckoutSnapshotFacts(repoDir, { paseoHome });
     const metrics = stopGitCommandMetrics();
-    const originUrlCommands = metrics.commands.filter(
-      (command) => command.args.join(" ") === "config --get remote.origin.url",
-    );
+    const configCommands = metrics.commands.filter((command) => command.args[0] === "config");
 
     expect(facts.isGit).toBe(true);
-    expect(originUrlCommands).toHaveLength(1);
+    expect(configCommands.map((command) => command.args)).toEqual([
+      ["config", "--list", "--show-origin", "-z"],
+    ]);
   });
 
-  it("reads a non-origin branch remote without replacing it with the origin URL", async () => {
+  it("reads a non-origin branch remote without replacing it with the origin URL in one config listing", async () => {
     setupRemoteTrackingMain(repoDir, tempDir);
     execFileSync("git", ["remote", "set-url", "origin", "git@github.com:upstream/repo.git"], {
       cwd: repoDir,
@@ -839,15 +884,16 @@ describe("checkout git utilities", () => {
     startGitCommandMetrics();
     const facts = await getCheckoutSnapshotFacts(repoDir, { paseoHome });
     const metrics = stopGitCommandMetrics();
-    const commands = metrics.commands.map((command) => command.args.join(" "));
+    const configCommands = metrics.commands.filter((command) => command.args[0] === "config");
 
     expect(facts.isGit).toBe(true);
-    expect(commands.filter((command) => command === "config --get remote.origin.url")).toHaveLength(
-      1,
-    );
-    expect(commands.filter((command) => command === "config --get remote.fork.url")).toHaveLength(
-      1,
-    );
+    if (!facts.isGit) return;
+    expect(facts.remoteUrl).toBe("git@github.com:upstream/repo.git");
+    expect(facts.branchRemoteName).toBe("fork");
+    expect(facts.pullRequestLookupTarget?.headRepositoryOwner).toBe("contributor");
+    expect(configCommands.map((command) => command.args)).toEqual([
+      ["config", "--list", "--show-origin", "-z"],
+    ]);
   });
 
   it("reuses checkout snapshot facts across status, shortstat, and PR status reads", async () => {
@@ -1057,11 +1103,9 @@ const x = 1;
     expect(divergedStatus.aheadOfOrigin).toBe(3);
     expect(divergedStatus.behindOfOrigin).toBe(2);
     expect(upstreamCountCommands).toHaveLength(1);
-    expect(upstreamCountCommands[0]?.args).toEqual([
-      "for-each-ref",
-      "--format=%(upstream)%00%(upstream:track,nobracket)",
-      "refs/heads/main",
-    ]);
+    expect(metrics.commands.filter((command) => command.args[0] === "for-each-ref")).toHaveLength(
+      1,
+    );
   });
 
   it("reports the fork remote, not origin, when the branch tracks a second remote", async () => {
@@ -2522,12 +2566,17 @@ const x = 1;
     startGitCommandMetrics();
     const facts = await getCheckoutSnapshotFacts(result.worktreePath, { paseoHome });
     const metrics = stopGitCommandMetrics();
-    const commonDirCommands = metrics.commands.filter(
+    const topologyCommands = metrics.commands.filter(
+      (command) =>
+        command.args.join(" ") === "rev-parse --show-toplevel --absolute-git-dir --git-common-dir",
+    );
+    const separateCommonDirCommands = metrics.commands.filter(
       (command) => command.args.join(" ") === "rev-parse --git-common-dir",
     );
 
     expect(facts.isGit).toBe(true);
-    expect(commonDirCommands).toHaveLength(1);
+    expect(topologyCommands).toHaveLength(1);
+    expect(separateCommonDirCommands).toHaveLength(0);
   });
 
   it("handles status/diff/commit in a .paseo worktree", async () => {

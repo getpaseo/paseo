@@ -69,7 +69,7 @@ async function openedProjectFromWorkspace(
 ): Promise<OpenedProject> {
   const payload = await client.listProjects();
   const project = payload.projects.find((candidate) => candidate.projectId === workspace.projectId);
-  if (!project?.projectKey) {
+  if (!project?.projectKey || !workspace.projectId || !workspace.projectDisplayName) {
     throw new Error(`Project ${workspace.projectId} has no project key`);
   }
   return {

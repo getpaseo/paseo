@@ -14,6 +14,7 @@ const entries = {
   "./server/usage": "server",
   "./server/acp": "server",
   "./internal/lifecycle": "server",
+  "./internal/process-backend": "server",
   "./internal/windows-command": "server",
   "./client": "client",
   "./client/host": "client",
@@ -711,7 +712,7 @@ describe("lifecycle hook SDK types", () => {
   it("infers payloads and replacement requests and requires async handlers and new names", () => {
     expect(
       typeErrors(`
-      import type { PluginServerContext, PluginHooks, PluginHookPayload, PluginHookResult, PluginLaunchWrap } from "@getpaseo/plugin/server";
+      import type { PluginServerContext, PluginHooks, PluginHookPayload, PluginHookResult, PluginLaunchWrap, PluginArchiveWarning } from "@getpaseo/plugin/server";
       import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
       export default function contribute(server: PluginServerContext) {
         server.addHook("worktree.create.before", async ({ request }) => {
@@ -758,6 +759,17 @@ describe("lifecycle hook SDK types", () => {
           // @ts-expect-error Trust status is read-only.
           workspace.untrusted = false;
         });
+        server.addHook("workspace.archive.before", async ({ workspace }, { signal }) => {
+          const cwd: string = workspace.cwd;
+          if (signal.aborted || cwd === "/") return;
+          const warning: PluginArchiveWarning = { message: "Preview is live.", code: "preview.live" };
+          return { warnings: [warning] };
+        });
+        server.addHook("workspace.archive.before", async () => {});
+        // @ts-expect-error A warning needs a message.
+        server.addHook("workspace.archive.before", async () => ({ warnings: [{ code: "preview.live" }] }));
+        // @ts-expect-error The archive check reports warnings; it has no request to replace.
+        server.addHook("workspace.archive.before", async ({ request }) => request);
         server.addHook("workspace.create.before", async ({ request }) => ({ ...request, title: "Changed" }));
         server.addHook("workspace.create.before", async () => {});
         server.addHook("agent.open.before", async () => {});
@@ -829,6 +841,40 @@ describe("lifecycle hook SDK types", () => {
         server.on("agent.turn_ended", () => {});
         return () => {};
       }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("workspace archive SDK boundary", () => {
+  it("archives with options, reports warnings, and keeps the positional request id", () => {
+    expect(
+      typeErrors(`
+      import type { PaseoApi, PaseoArchiveWarning, PaseoWorkspaceArchiveResult } from "@getpaseo/client";
+      async function archive(paseo: PaseoApi, forwardedRequestId?: string) {
+        const result: PaseoWorkspaceArchiveResult = await paseo.workspaces.archive("wks", {
+          force: true,
+          requestId: "archive-1",
+        });
+        const warnings: PaseoArchiveWarning[] | undefined = result.warnings;
+        const message: string | undefined = warnings?.[0]?.message;
+        const plugin: { id: string; name: string } | undefined = warnings?.[0]?.plugin;
+        await paseo.workspaces.archive("wks");
+        await paseo.workspaces.archive("wks", {});
+        await paseo.workspaces.ref("wks").archive({ force: true });
+        // Deprecated: a positional request id keeps compiling.
+        await paseo.workspaces.archive("wks", "archive-2");
+        await paseo.workspaces.ref("wks").archive("archive-3");
+        // Deprecated: an optional request id forwarded from a caller keeps compiling.
+        await paseo.workspaces.archive("wks", forwardedRequestId);
+        await paseo.workspaces.ref("wks").archive(forwardedRequestId);
+        await paseo.workspaces.ref("wks").archive();
+        // @ts-expect-error force is a boolean
+        await paseo.workspaces.archive("wks", { force: "yes" });
+        void message;
+        void plugin;
+      }
+      void archive;
     `),
     ).toEqual([]);
   });
@@ -929,6 +975,21 @@ describe("plugin subscription SDK boundary", () => {
 });
 
 describe("sidebar data SDK boundary", () => {
+  it("keeps a project's kind non-null while a workspace may have no project", () => {
+    expect(
+      typeErrors(`
+      import type { PluginProjectSnapshot, PluginWorkspaceSnapshot } from "@getpaseo/plugin";
+      function read(project: PluginProjectSnapshot, workspace: PluginWorkspaceSnapshot) {
+        const kind: "git" | "non_git" | "directory" = project.kind;
+        const workspaceProjectKind: PluginProjectSnapshot["kind"] | null = workspace.projectKind;
+        // @ts-expect-error a project always has a kind
+        const missing: PluginProjectSnapshot["kind"] = null;
+        void kind; void workspaceProjectKind; void missing;
+      }
+    `),
+    ).toEqual([]);
+  });
+
   it("accepts references and preserves string-id panel consumers", () => {
     expect(
       typeErrors(`
@@ -938,6 +999,15 @@ describe("sidebar data SDK boundary", () => {
         const snapshot: PluginWorkspaceSnapshot | null = useWorkspace(workspace);
         const workspaceIssues: unknown = snapshot?.metadata.issues;
         void workspaceIssues;
+        if (snapshot) {
+          const owner: ProjectRef | null = snapshot.project;
+          const projectFields: [string | null, string | null, string | null, "git" | "non_git" | "directory" | null] = [snapshot.projectId, snapshot.projectDisplayName, snapshot.projectRootPath, snapshot.projectKind];
+          // @ts-expect-error a workspace may belong to no project
+          const projectKey: string = snapshot.project.key;
+          void owner; void projectFields; void projectKey;
+        }
+        const ownedBy: readonly WorkspaceRef[] = useWorkspaces({ where: item => item.project?.key === "project-key" });
+        void ownedBy;
         const title: string | null = useWorkspace("workspace", item => item.name);
         const status = useAgent(agent, item => ({ status: item.status }), (a, b) => a?.status === b?.status);
         const agentSnapshot = useAgent(agent);
@@ -1291,6 +1361,129 @@ describe("agent chat SDK boundary", () => {
         client.addScreen({ id: "main", title: "Main", Component: Screen });
         return () => {};
       }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("ACP session observer SDK boundary", () => {
+  it("exposes createSessionObserver and AcpSessionObserver types without breaking root invariants", () => {
+    expect(
+      typeErrors(`
+      import {
+        runAcpProvider,
+        type AcpSessionObserver,
+        type AcpSessionObserverContext,
+        type AcpSessionObserverEvent,
+        type AcpTransformer,
+      } from "@getpaseo/plugin/server/acp";
+
+      const transformer: AcpTransformer = {
+        createSessionObserver(context: AcpSessionObserverContext): AcpSessionObserver {
+          const childOpened: AcpSessionObserverEvent = {
+            type: "session.opened",
+            sessionId: "child-1",
+            parentSessionId: context.sessionId,
+            toolCallId: "call-1",
+            capabilities: [],
+            restoration: "parent",
+            cwd: context.cwd,
+            title: context.nativeSessionId,
+          };
+          context.emit(childOpened);
+          // @ts-expect-error observer session.opened must set restoration: "parent"
+          context.emit({ type: "session.opened", sessionId: "c", parentSessionId: context.sessionId, capabilities: [], restoration: "core", cwd: context.cwd });
+          // @ts-expect-error observer session.opened requires parentSessionId
+          context.emit({ type: "session.opened", sessionId: "c", capabilities: [], restoration: "parent", cwd: context.cwd });
+          return {
+            onToolCall(snapshot) {
+              void snapshot.id;
+            },
+            onTurnEnd(outcome) {
+              void outcome.state;
+            },
+            async onReady() {},
+            async onClose() {},
+          };
+        },
+      };
+
+      void runAcpProvider({
+        id: "acp-subsession",
+        label: "ACP Subsession",
+        command: ["agent", "acp"],
+        transformers: [transformer],
+      });
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("ACP transformer SDK boundary", () => {
+  it("types toolCallTimeline returning an AcpToolCallTimelineResult or undefined", () => {
+    expect(
+      typeErrors(`
+      import type {
+        AcpToolCallContext,
+        AcpToolCallSnapshot,
+        AcpToolCallTimelineResult,
+        AcpTransformer,
+      } from "@getpaseo/plugin/server/acp";
+
+      function mapSteps(
+        call: AcpToolCallSnapshot,
+        context: AcpToolCallContext,
+      ): AcpToolCallTimelineResult | undefined {
+        if (call.name !== "update_steps") return undefined;
+        if (call.status === "in_progress" && context.previous === undefined) return { items: [] };
+        return {
+          items: [
+            {
+              type: "todo",
+              id: "acp-plan",
+              items: [{ text: call.title, completed: call.status === "completed" }],
+            },
+          ],
+        };
+      }
+
+      const valid: AcpTransformer = {
+        toolCallTimeline: mapSteps,
+      };
+
+      const invalidBareItem: AcpTransformer = {
+        // @ts-expect-error toolCallTimeline must return { items } or undefined, not a bare item
+        toolCallTimeline() {
+          return {
+            type: "todo",
+            id: "acp-plan",
+            items: [{ text: "Step", completed: false }],
+          };
+        },
+      };
+
+      const invalidBareArray: AcpTransformer = {
+        // @ts-expect-error toolCallTimeline must return { items } or undefined, not a bare array
+        toolCallTimeline() {
+          return [];
+        },
+      };
+
+      const invalidItem: AcpTransformer = {
+        // @ts-expect-error toolCallTimeline items must be ProviderTimelineItem
+        toolCallTimeline() {
+          return { items: [{ type: "not_a_timeline_item" }] };
+        },
+      };
+
+      const invalidPrimitive: AcpTransformer = {
+        // @ts-expect-error toolCallTimeline cannot return a primitive
+        toolCallTimeline() {
+          return 42;
+        },
+      };
+
+      void [valid, invalidBareItem, invalidBareArray, invalidItem, invalidPrimitive];
     `),
     ).toEqual([]);
   });
@@ -1721,6 +1914,50 @@ describe("project icon SDK boundary", () => {
         return () => {};
       }
       function navigationRefCheck() {}
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("usage source SDK boundary", () => {
+  it("accepts UsageSourceRegistration with and without optional locatorEnvKeys", () => {
+    expect(
+      typeErrors(`
+      import { z } from "zod";
+      import type { PluginServerContext } from "@getpaseo/plugin/server";
+      import type { UsageSourceRegistration } from "@getpaseo/plugin/server/usage";
+
+      export default function contribute(server: PluginServerContext) {
+        const legacy: UsageSourceRegistration = {
+          id: "legacy-usage",
+          label: "Legacy",
+          providers: ["acme"],
+          input: z.object({}),
+          discover: async () => [],
+          fetch: async () => ({ status: "available", windows: [] }),
+        };
+        server.registerUsageSource(legacy);
+        server.registerUsageSource({
+          id: "declared-usage",
+          label: "Declared",
+          provider: "acme",
+          providers: ["acme"],
+          locatorEnvKeys: ["ACME_CONFIG_DIR"] as const,
+          input: z.object({}),
+          discover: async () => [],
+          fetch: async () => ({ status: "available", windows: [] }),
+        });
+        server.registerUsageSource({
+          id: "bad-locator-keys",
+          label: "Bad",
+          // @ts-expect-error locatorEnvKeys must be string[]
+          locatorEnvKeys: [123],
+          input: z.object({}),
+          discover: async () => [],
+          fetch: async () => ({ status: "available", windows: [] }),
+        });
+        return () => {};
+      }
     `),
     ).toEqual([]);
   });

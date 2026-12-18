@@ -6,10 +6,16 @@ import { join } from "node:path";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
-import { waitForAgentRunStartWithTimeout } from "./agent-prompt.js";
+import {
+  AgentModeUnavailableError,
+  sendPreparedPromptToAgent,
+  waitForAgentRunStartWithTimeout,
+} from "./agent-prompt.js";
+import { AgentStorage } from "./agent-storage.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import type {
   AgentClient,
+  AgentMode,
   AgentRunResult,
   AgentSession,
   AgentStreamEvent,
@@ -91,7 +97,7 @@ class SlowStartAgentSession implements AgentSession {
     return { provider: this.provider, sessionId: this.id, model: null, modeId: null };
   }
 
-  async getAvailableModes() {
+  async getAvailableModes(): Promise<AgentMode[]> {
     return [];
   }
 
@@ -99,7 +105,7 @@ class SlowStartAgentSession implements AgentSession {
     return null;
   }
 
-  async setMode(): Promise<void> {}
+  async setMode(_modeId: string): Promise<void> {}
 
   getPendingPermissions() {
     return [];
@@ -243,5 +249,60 @@ test("waiting for a run start still gives up at the run start budget", async () 
   } finally {
     vi.useRealTimers();
     await scenario.cleanup();
+  }
+});
+
+/** A Codex-like session: it lists its modes and refuses others with a plain Error. */
+class StrictModeSession extends SlowStartAgentSession {
+  constructor() {
+    super(0);
+  }
+
+  async getAvailableModes() {
+    return [{ id: "auto", label: "Auto" }];
+  }
+
+  async setMode(modeId: string): Promise<void> {
+    if (modeId !== "auto") throw new Error(`Invalid Codex mode "${modeId}". Valid modes are: auto`);
+  }
+}
+
+class StrictModeClient extends SlowStartAgentClient {
+  constructor() {
+    super(0);
+  }
+
+  async createSession(): Promise<AgentSession> {
+    const session = new StrictModeSession();
+    this.sessions.push(session);
+    return session;
+  }
+}
+
+test("a provider's refusal of an unlisted session mode reaches delivery as AgentModeUnavailableError", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-prompt-mode-"));
+  const logger = createTestLogger();
+  const agentManager = new AgentManager({
+    clients: { codex: new StrictModeClient() },
+    logger,
+  });
+  const agentStorage = new AgentStorage(join(workdir, "agents"), logger);
+  const snapshot = await agentManager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    await expect(
+      sendPreparedPromptToAgent({
+        agentManager,
+        agentStorage,
+        agentId: snapshot.id,
+        prompt: "hello",
+        sessionMode: "code",
+        logger,
+      }),
+    ).rejects.toBeInstanceOf(AgentModeUnavailableError);
+  } finally {
+    await agentManager.closeAgent(snapshot.id);
+    rmSync(workdir, { recursive: true, force: true });
   }
 });

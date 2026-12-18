@@ -9,7 +9,7 @@ import { z } from "zod";
 import { AgentSnapshotPayloadSchema } from "@getpaseo/protocol/messages";
 import { AgentDiscoveryItemSchema } from "./discovery-projections.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
-import { readLocalCredential } from "../local-credential.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { CodexAppServerAgentClient } from "./providers/codex-app-server-agent.js";
@@ -49,11 +49,14 @@ test.each(["codex", "claude"] as const)(
       StatusSchema.parse(await call("get_agent_status", { agentId })).snapshot;
     try {
       await client.connect();
-      const localToken = readLocalCredential(daemon.paseoHome);
+      const localRequest = ownerRequest(daemon.ownerEndpoint!);
       await mcp.connect(
-        new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemon.port}/mcp/agents`), {
-          requestInit: { headers: { Authorization: `Bearer ${localToken!}` } },
-        }),
+        new StreamableHTTPClientTransport(
+          new URL(`http://127.0.0.1:${daemon.port}/_internal/mcp/agents`),
+          {
+            requestInit: localRequest,
+          },
+        ),
       );
       const realModel = provider === "codex" ? "gpt-5.6-sol" : "haiku";
       const agent = await client.createAgent({

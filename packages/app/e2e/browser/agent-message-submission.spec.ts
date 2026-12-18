@@ -380,7 +380,7 @@ async function replaySteeredSleepTurnInBrowser(
     await submitMessage(page, "hello");
 
     await expect(page.getByText("hello", { exact: true })).toHaveCount(1);
-    await expect(page.getByRole("button", { name: /^Worked for/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Worked for/ })).toHaveCount(1);
     await expectInFlightForkAvailable(page);
 
     await gate.waitForHeldServerMessage();
@@ -388,7 +388,7 @@ async function replaySteeredSleepTurnInBrowser(
     await agent.client.waitForFinish(agent.agentId, 30_000);
 
     await expect(page.getByText("hello", { exact: true })).toHaveCount(1);
-    await expect(page.getByRole("button", { name: /^Worked for/ })).toHaveCount(1);
+    await expect(page.getByRole("button", { name: /^Worked for/ })).toHaveCount(2);
     await expect(page.getByRole("button", { name: "Fork chat" }).last()).toBeVisible();
   } finally {
     gate.restore();
@@ -1014,8 +1014,13 @@ test.describe("Agent message submission", () => {
 
       await submitMessage(page, prompt);
       const submittedPrompt = page.getByTestId("user-message").filter({ hasText: prompt });
-      await expect(submittedPrompt).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
+      // Wait for the turn to settle before scrolling back to the prompt: 205 assistant messages
+      // can scroll the prompt out of LegendList's virtualized viewport before the delayed echo arrives.
       await expectVisibleAgentSurfacesIdle(page);
+      await userScrollsTimelineToHistoryStart(page);
+      await expect(submittedPrompt).toBeVisible();
+      await expect(submittedPrompt).toHaveCount(1);
+      await expect(submittedPrompt).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
       await page.reload();
 
       // The complete turn arrives on reload; scrolling mounts its oldest rows
@@ -1279,7 +1284,7 @@ test.describe("Agent message submission", () => {
     }
   });
 
-  test("keeps an optimistic Steer prompt inside the active turn before acknowledgement", async ({
+  test("starts a new visual turn on an optimistic Steer prompt while keeping the runtime turn active", async ({
     page,
   }, testInfo) => {
     test.setTimeout(120_000);
@@ -1298,10 +1303,11 @@ test.describe("Agent message submission", () => {
       await submitMessage(page, "hello");
       await gate.waitForHeldServerMessage("send_agent_message_response");
       await expect(page.getByText("hello", { exact: true })).toHaveCount(1);
-      await expect(page.getByText(/^Worked for/)).toHaveCount(0);
+      await expect(page.getByText(/^Worked for/)).toHaveCount(1);
       await expectAgentReadyToInterrupt(page);
       gate.releaseHeldServerMessage("send_agent_message_response");
       await expect(page.getByText("hello", { exact: true })).toHaveCount(1);
+      await expect(page.getByText(/^Worked for/)).toHaveCount(1);
     } finally {
       gate.restore();
       await agent.cleanup();

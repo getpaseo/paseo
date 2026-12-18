@@ -13,7 +13,7 @@
 -keep class com.swmansion.enriched.markdown.spans.MathInlineSpan { *; }
 -keep class com.swmansion.enriched.markdown.spans.MathInlinePlaceholderSpan { *; }
 -keep class com.swmansion.enriched.markdown.spans.MathMeasureHelper { *; }
--keep class com.swmansion.enriched.markdown.views.MathContainerView { *; }
+-keep class com.swmansion.enriched.markdown.segments.MathContainerView { *; }
 -keep class com.swmansion.enriched.markdown.renderer.MathInlineRenderer { *; }
 
 # Reflection: Video container loaded via Class.forName when enableVideo=true.
