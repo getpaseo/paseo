@@ -2,7 +2,12 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { FileFind, FileFindModel } from "../find/index.web";
 import { Annotation, Compartment, EditorState, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { getHighlightEngine, useHighlightEngineReady } from "@/utils/highlight-cache";
+import {
+  ensureHighlightEngineLoaded,
+  getHighlightEngine,
+  isHighlightEngineReady,
+  useHighlightEngineReady,
+} from "@/utils/highlight-cache";
 import { getCM, vim } from "@replit/codemirror-vim";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
 import type { FileEditorModel } from "./model";
@@ -73,7 +78,7 @@ export function FileEditorView({
           find.extension,
           ...editorBaseExtensions(() => void values.model.save()),
           languageCompartment.of(
-            getHighlightEngine()?.getLanguageForFile?.(values.filename)?.extension ?? [],
+            getHighlightEngine()?.getLanguageForFile(values.filename)?.extension ?? [],
           ),
           wrappingCompartment.of(wrappingForFile(values.filename)),
           themeCompartment.of(editorTheme(values.theme)),
@@ -96,7 +101,27 @@ export function FileEditorView({
     });
     viewRef.current = view;
     onCursorChangeRef.current({ line: 1, column: 1 });
-    values.onReady();
+    if (isHighlightEngineReady()) {
+      values.onReady();
+    } else {
+      // Wait for language support (which configures comment tokens and syntax highlighting) before
+      // revealing the editor; still unblock editing if loading fails.
+      void ensureHighlightEngineLoaded().then((loaded) => {
+        if (viewRef.current !== view) return undefined;
+        if (loaded) {
+          view.dispatch({
+            effects: [
+              languageCompartment.reconfigure(
+                loaded.getLanguageForFile(initial.current.filename)?.extension ?? [],
+              ),
+              themeCompartment.reconfigure(editorTheme(initial.current.theme)),
+            ],
+          });
+        }
+        values.onReady();
+        return undefined;
+      });
+    }
     return () => {
       view.destroy();
       viewRef.current = null;
@@ -130,11 +155,16 @@ export function FileEditorView({
   }, [location.lineEnd, location.lineStart, navigationRevision]);
 
   useEffect(() => {
+    initial.current.filename = filename;
+    initial.current.theme = theme;
+  }, [filename, theme]);
+
+  useEffect(() => {
     if (!highlightReady) return;
     viewRef.current?.dispatch({
       effects: [
         languageCompartment.reconfigure(
-          getHighlightEngine()?.getLanguageForFile?.(filename)?.extension ?? [],
+          getHighlightEngine()?.getLanguageForFile(filename)?.extension ?? [],
         ),
         wrappingCompartment.reconfigure(wrappingForFile(filename)),
       ],

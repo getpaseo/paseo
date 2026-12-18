@@ -11,8 +11,10 @@ const enum CharCategory {
   Other = 2,
 }
 
-const WORD_CHAR_RE = /^[\p{L}\p{N}_]/u;
-const SPACE_CHAR_RE = /^\s/u;
+// Matches CodeMirror's EditorState.charCategorizer: Alphabetic/Number/underscore anywhere in
+// the cluster counts as Word, and only all-whitespace clusters count as Space.
+const WORD_CHAR_RE = /[\p{Alphabetic}\p{Number}_]/u;
+const SPACE_CHAR_RE = /^\s+$/u;
 
 function categorizeCluster(cluster: string): CharCategory {
   if (SPACE_CHAR_RE.test(cluster)) return CharCategory.Space;

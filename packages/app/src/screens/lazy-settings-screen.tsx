@@ -1,10 +1,67 @@
+import { useTranslation } from "react-i18next";
+import { View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
+import { RenderErrorBoundary } from "@/components/render-error-boundary";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { useSettingsContentPresented } from "@/navigation/settings-presentation";
 import { createLazyPanel } from "@/panels/lazy-panel";
 import { PanelLoading } from "@/panels/panel-loading";
 import type { SettingsScreenProps } from "@/screens/settings-screen";
 
 // SettingsScreen pulls in all settings sections and project/host pages, so load it on first
 // visit to any settings route instead of shipping it in the initial entry bundle.
-export const LazySettingsScreen = createLazyPanel<SettingsScreenProps>(
+const LazySettingsBody = createLazyPanel<SettingsScreenProps>(
   async () => (await import("@/screens/settings-screen")).default,
   <PanelLoading testID="settings-screen-loading" />,
 );
+
+function logSettingsRenderError(error: unknown, componentStack: string | null | undefined): void {
+  console.error("[Settings] Render failed", error, componentStack);
+}
+
+function renderSettingsError(error: string, retry: () => void) {
+  return <SettingsRenderError error={error} onRetry={retry} />;
+}
+
+function SettingsRenderError({ error, onRetry }: { error: string; onRetry: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.renderError} testID="settings-render-error">
+      <Alert variant="error" title={t("panels.renderError.title")} description={error}>
+        <Button variant="outline" size="sm" onPress={onRetry} testID="settings-render-error-retry">
+          {t("common.actions.retry")}
+        </Button>
+      </Alert>
+    </View>
+  );
+}
+
+// Mount navigation presentation & back-guard hooks eagerly around the Suspense + error boundary so
+// compact root transitions, Android Back, and retry recovery stay intact while the Settings chunk loads.
+export function LazySettingsScreen(props: SettingsScreenProps) {
+  const onContentLayout = useSettingsContentPresented(props.view.kind === "root");
+  return (
+    <View style={styles.container} onLayout={onContentLayout}>
+      <RenderErrorBoundary
+        resetKeys={[JSON.stringify(props.view)]}
+        onError={logSettingsRenderError}
+        renderError={renderSettingsError}
+      >
+        <LazySettingsBody {...props} />
+      </RenderErrorBoundary>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  container: {
+    flex: 1,
+    backgroundColor: theme.colors.surface0,
+  },
+  renderError: {
+    flex: 1,
+    padding: theme.spacing[4],
+    justifyContent: "center",
+  },
+}));

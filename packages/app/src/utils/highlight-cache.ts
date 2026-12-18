@@ -19,10 +19,10 @@ export interface KeyedLine {
 
 export interface HighlightEngine {
   highlightCode: typeof import("@getpaseo/highlight").highlightCode;
-  highlightCodeInSteps?: typeof import("@getpaseo/highlight").highlightCodeInSteps;
+  highlightCodeInSteps: typeof import("@getpaseo/highlight").highlightCodeInSteps;
   isLanguageSupported: typeof import("@getpaseo/highlight").isLanguageSupported;
-  getLanguageForFile?: typeof import("@getpaseo/highlight").getLanguageForFile;
-  createCodeMirrorHighlightStyle?: typeof import("@getpaseo/highlight").createCodeMirrorHighlightStyle;
+  getLanguageForFile: typeof import("@getpaseo/highlight").getLanguageForFile;
+  createCodeMirrorHighlightStyle: typeof import("@getpaseo/highlight").createCodeMirrorHighlightStyle;
 }
 
 export interface HighlightEngineLoader {
@@ -70,6 +70,11 @@ function toKeyedLine(tokens: HighlightToken[], lineIndex: number): KeyedLine {
       token,
     })),
   };
+}
+
+export function plainToKeyedLines(code: string): KeyedLine[] | null {
+  if (code.length > MAX_HIGHLIGHT_CHARS) return null;
+  return code.split("\n").map((line, index) => toKeyedLine([{ text: line, style: null }], index));
 }
 
 export function createHighlightEngineLoader(

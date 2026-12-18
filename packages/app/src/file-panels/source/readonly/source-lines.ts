@@ -1,5 +1,9 @@
 import type { HighlightToken } from "@getpaseo/highlight/themes";
-import { ensureHighlightEngineLoaded, getHighlightEngine } from "@/utils/highlight-cache";
+import {
+  ensureHighlightEngineLoaded,
+  getHighlightEngine,
+  type HighlightEngine,
+} from "@/utils/highlight-cache";
 
 /** JavaScript time per slice; the rest of the frame stays free for input and rendering. */
 const SLICE_BUDGET_MS = 12;
@@ -40,25 +44,25 @@ export function buildSourceLines(
     }
   }
 
+  function startHighlighted(engine: HighlightEngine) {
+    startSteps(
+      engine.highlightCodeInSteps(input.content, input.filename, {
+        firstLines: input.firstLines,
+      }),
+    );
+  }
+
   if (input.presentation === "plain") {
     startSteps(plainLinesInSteps(input.content));
   } else {
     const engine = getHighlightEngine();
-    if (engine?.highlightCodeInSteps) {
-      startSteps(
-        engine.highlightCodeInSteps(input.content, input.filename, {
-          firstLines: input.firstLines,
-        }),
-      );
+    if (engine) {
+      startHighlighted(engine);
     } else {
       void ensureHighlightEngineLoaded().then((loaded) => {
         if (cancelled) return undefined;
-        if (loaded?.highlightCodeInSteps) {
-          startSteps(
-            loaded.highlightCodeInSteps(input.content, input.filename, {
-              firstLines: input.firstLines,
-            }),
-          );
+        if (loaded) {
+          startHighlighted(loaded);
         } else {
           startSteps(plainLinesInSteps(input.content));
         }

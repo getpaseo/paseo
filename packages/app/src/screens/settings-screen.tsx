@@ -1,4 +1,3 @@
-import { useSettingsContentPresented } from "@/navigation/settings-presentation";
 import { registerRouteLeaveGuard } from "@/navigation/route-leave-guard";
 import { AppearanceText as Text } from "@/appearance/text";
 import { useHardwareKeyboardPresent } from "@/keyboard";
@@ -1508,7 +1507,6 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   const appVersionText = formatVersionWithPrefix(appVersion);
   const nightlyBuildDetails = formatNightlyBuildDetails();
   const isCompactLayout = useIsCompactFormFactor();
-  const onContentLayout = useSettingsContentPresented(view.kind === "root");
   const insets = useSafeAreaInsets();
   const insetBottomStyle = useMemo(() => ({ paddingBottom: insets.bottom }), [insets.bottom]);
   const hosts = useHosts();
@@ -1836,7 +1834,7 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
 
   if (settingsLoading) {
     return (
-      <View style={styles.loadingContainer} onLayout={onContentLayout}>
+      <View style={styles.loadingContainer}>
         <Text style={styles.loadingText}>{t("settings.loading")}</Text>
       </View>
     );
@@ -1845,7 +1843,7 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   // Mobile root: full-screen sidebar-as-list.
   if (isCompactLayout && view.kind === "root") {
     return (
-      <View style={[styles.container, COMPACT_ROOT_TOUCH_STYLE]} onLayout={onContentLayout}>
+      <View style={[styles.container, COMPACT_ROOT_TOUCH_STYLE]}>
         <BackHeader title={t("settings.title")} onBack={handleBackToWorkspace} />
         <ScrollView
           style={[styles.scrollView, COMPACT_ROOT_TOUCH_STYLE]}
@@ -1870,7 +1868,7 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   // detail pane so resizing across the compact breakpoint never unmounts active
   // detail screens or discards in-progress edits (e.g., Agent profiles drawer → sheet).
   return (
-    <View style={styles.container} onLayout={onContentLayout}>
+    <View style={styles.container}>
       <View style={desktopStyles.row}>
         {isCompactLayout ? null : (
           <WindowChromeRegion corners="top-left">

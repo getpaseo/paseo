@@ -36,6 +36,7 @@
     "build": "tsc -p tsconfig.json --incremental false",
     "build:clean": "npm run clean && npm run build",
     "prepack": "npm run build:clean",
+    "pretest": "npm run build",
     "test": "vitest run",
     "typecheck": "tsgo --noEmit"
   },

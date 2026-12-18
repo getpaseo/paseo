@@ -21,7 +21,11 @@ import { highlightDiffLines } from "@/utils/diff-highlight";
 import { hasMeaningfulToolCallDetail } from "@/utils/tool-call-detail-state";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
-import { highlightToKeyedLines, useHighlightEngineReady } from "@/utils/highlight-cache";
+import {
+  highlightToKeyedLines,
+  plainToKeyedLines,
+  useHighlightEngineReady,
+} from "@/utils/highlight-cache";
 import { HighlightedLines } from "./highlighted-content";
 import { DiffViewer } from "./diff-viewer";
 import { getCodeInsets } from "./code-insets";
@@ -238,10 +242,15 @@ function ScrollableTextSection({
   startLine,
 }: ScrollableContentProps) {
   const highlightReady = useHighlightEngineReady(Boolean(filePath));
-  const keyedLines = useMemo(
-    () => (highlightReady ? highlightToKeyedLines(content, filePath ?? null) : null),
-    [content, filePath, highlightReady],
-  );
+  const keyedLines = useMemo(() => {
+    if (highlightReady) {
+      const highlighted = highlightToKeyedLines(content, filePath ?? null);
+      if (highlighted) return highlighted;
+    }
+    // Preserve line-number gutters on file-backed Read blocks while syntax highlighting loads or
+    // when it is unavailable, keeping the MAX_HIGHLIGHT_CHARS cap enforced inside plainToKeyedLines.
+    return filePath && startLine !== undefined ? plainToKeyedLines(content) : null;
+  }, [content, filePath, highlightReady, startLine]);
   const body = (
     <DetailSectionBody
       fillAvailableHeight={ds.fillAvailableHeight}

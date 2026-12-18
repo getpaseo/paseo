@@ -4,6 +4,7 @@ import {
   ensureHighlightEngineLoaded,
   highlightToKeyedLines,
   MAX_HIGHLIGHT_CHARS,
+  plainToKeyedLines,
   tokenizeToLines,
   type HighlightEngine,
 } from "./highlight-cache";
@@ -12,19 +13,25 @@ function createFakeEngine(): HighlightEngine {
   return {
     highlightCode: (code, filename) =>
       code.split("\n").map((line) => [{ text: `${filename}:${line}`, style: "keyword" }]),
+    highlightCodeInSteps: function* (code, filename) {
+      yield undefined;
+      return code.split("\n").map((line) => [{ text: `${filename}:${line}`, style: "keyword" }]);
+    },
     isLanguageSupported: (filename) => filename.endsWith("ts") || filename === "ts",
+    getLanguageForFile: () => null,
+    createCodeMirrorHighlightStyle: () => {
+      throw new Error("not used in unit fake");
+    },
   };
 }
 
 describe("createHighlightEngineLoader", () => {
   it("returns null before ready, deduplicates concurrent loads, notifies once, and stays synchronous", async () => {
     let calls = 0;
-    let resolveEngine: ((engine: HighlightEngine) => void) | undefined;
+    const deferred = Promise.withResolvers<HighlightEngine>();
     const loader = createHighlightEngineLoader(() => {
       calls += 1;
-      return new Promise<HighlightEngine>((resolve) => {
-        resolveEngine = resolve;
-      });
+      return deferred.promise;
     });
 
     expect(loader.isReady()).toBe(false);
@@ -42,7 +49,7 @@ describe("createHighlightEngineLoader", () => {
     expect(p1).toBe(p2);
     expect(notifications).toBe(0);
 
-    resolveEngine?.(createFakeEngine());
+    deferred.resolve(createFakeEngine());
     await p1;
 
     expect(loader.isReady()).toBe(true);
@@ -142,5 +149,13 @@ describe("highlightToKeyedLines", () => {
 
   it("returns null when highlighting is unavailable", () => {
     expect(highlightToKeyedLines("text", null)).toBeNull();
+  });
+
+  it("builds unstyled keyed lines for plain fallback and enforces MAX_HIGHLIGHT_CHARS", () => {
+    expect(plainToKeyedLines("alpha\nbeta")).toEqual([
+      { key: "line-0", tokens: [{ key: "0-0", token: { text: "alpha", style: null } }] },
+      { key: "line-1", tokens: [{ key: "1-0", token: { text: "beta", style: null } }] },
+    ]);
+    expect(plainToKeyedLines("x".repeat(MAX_HIGHLIGHT_CHARS + 1))).toBeNull();
   });
 });

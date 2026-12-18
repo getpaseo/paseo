@@ -74,7 +74,6 @@ export function FileSourceView({
   }, [content]);
 
   useEffect(() => {
-    if (presentation === "highlighted" && !highlightReady) return;
     viewRef.current?.dispatch({
       effects: [
         languageCompartment.reconfigure(languageFor({ filename, presentation })),
@@ -105,7 +104,7 @@ function languageFor(input: {
   presentation: Exclude<SourcePresentation, "unsupported">;
 }) {
   return input.presentation === "highlighted"
-    ? (getHighlightEngine()?.getLanguageForFile?.(input.filename)?.extension ?? [])
+    ? (getHighlightEngine()?.getLanguageForFile(input.filename)?.extension ?? [])
     : [];
 }
 

@@ -1,8 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { builtinModules } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 // electron-builder packs node_modules by walking declared production
 // `dependencies` only. A package that imports something it lists as a peer
@@ -179,5 +180,40 @@ describe("packaged dependency closure", () => {
       undeclared,
       `${name} imports packages it does not declare as dependencies; electron-builder omits those from app.asar`,
     ).toEqual([]);
+  });
+});
+
+describe("@getpaseo/highlight/themes boundary", () => {
+  beforeAll(() => {
+    if (!fs.existsSync(path.join(packageRoot, "dist/themes.js"))) {
+      execFileSync("npm", ["run", "build"], { cwd: packageRoot, stdio: "inherit" });
+    }
+  });
+
+  it("declares the ./themes subpath export without any external or parser imports", async () => {
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(packageRoot, "package.json"), "utf8"),
+    ) as {
+      exports?: Record<string, { default?: string; source?: string; types?: string }>;
+    };
+    const themesExport = manifest.exports?.["./themes"];
+    expect(themesExport?.default).toBe("./dist/themes.js");
+    expect(themesExport?.types).toBe("./dist/themes.d.ts");
+
+    // Inspect emitted JS so erased TypeScript `import type` statements do not count.
+    const reached = reachableImports(packageRoot, { exports: { ".": themesExport?.default } });
+    expect([...reached.entries()]).toEqual([]);
+
+    const mod = await import("@getpaseo/highlight/themes");
+    expect(mod.darkHighlightColors).toBeDefined();
+    expect(mod.lightHighlightColors).toBeDefined();
+    expect(Object.keys(mod).sort()).toEqual([
+      "SYNTAX_THEME_IDS",
+      "SYNTAX_THEME_OPTIONS",
+      "darkHighlightColors",
+      "isSyntaxThemeId",
+      "lightHighlightColors",
+      "resolveSyntaxColors",
+    ]);
   });
 });

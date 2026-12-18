@@ -89,7 +89,7 @@ export function editorTheme(theme: EditorVisualTheme) {
       { dark: theme.colorScheme === "dark" },
     ),
     syntaxHighlighting(
-      getHighlightEngine()?.createCodeMirrorHighlightStyle?.(theme.syntax) ?? defaultHighlightStyle,
+      getHighlightEngine()?.createCodeMirrorHighlightStyle(theme.syntax) ?? defaultHighlightStyle,
     ),
   ];
 }
