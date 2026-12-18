@@ -111,7 +111,6 @@ export class SherpaParakeetRealtimeTranscriptionSession
     try {
       const segmentId = this.currentSegmentId;
       const text = await this.decodePcm16(this.pcm16);
-      this.lastDecodeAt = Date.now();
       if (!this.connected || this.currentSegmentId !== segmentId) {
         return;
       }
@@ -150,6 +149,7 @@ export class SherpaParakeetRealtimeTranscriptionSession
       this.engine.acceptWaveform(stream, this.engine.sampleRate, floatSamples);
       this.engine.recognizer.decode(stream);
       const result = this.engine.recognizer.getResult(stream);
+      this.lastDecodeAt = Date.now();
       return String(
         (typeof result === "object" && result && "text" in result ? result.text : undefined) ??
           result ??

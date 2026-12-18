@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { SherpaParakeetRealtimeTranscriptionSession } from "./sherpa-parakeet-realtime-session.js";
 import pino from "pino";
@@ -10,7 +10,7 @@ function pcm16(value: number): Buffer {
   return Buffer.from(samples.buffer);
 }
 
-function createEngine(): SherpaOfflineRecognizerEngine {
+function createEngine(onDecode = () => {}): SherpaOfflineRecognizerEngine {
   class OfflineRecognizer {
     createStream() {
       return {
@@ -20,7 +20,7 @@ function createEngine(): SherpaOfflineRecognizerEngine {
         },
       };
     }
-    decode() {}
+    decode = onDecode;
     getResult(stream: { samples: Float32Array }) {
       return {
         text: Math.abs(stream.samples[0] ?? 0) > 0.4 ? "second" : "first",
@@ -39,6 +39,35 @@ function createEngine(): SherpaOfflineRecognizerEngine {
 }
 
 describe("SherpaParakeetRealtimeTranscriptionSession", () => {
+  it("waits a full partial decode interval after a final decode", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      let decodes = 0;
+      const session = new SherpaParakeetRealtimeTranscriptionSession({
+        engine: createEngine(() => {
+          decodes += 1;
+        }),
+        minDecodeIntervalMs: 350,
+      });
+      const partial = Promise.withResolvers<void>();
+      const final = Promise.withResolvers<void>();
+      session.on("transcript", ({ isFinal }) => (isFinal ? final : partial).resolve());
+      await session.connect();
+      session.appendPcm16(pcm16(24000));
+      await partial.promise;
+      vi.setSystemTime(Date.now() + 400);
+      session.commit();
+      await final.promise;
+      session.appendPcm16(pcm16(24000));
+      expect(decodes).toBe(2);
+      vi.setSystemTime(Date.now() + 350);
+      session.appendPcm16(pcm16(24000));
+      expect(decodes).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("discards a partial decode that finishes after commit", async () => {
     const session = new SherpaParakeetRealtimeTranscriptionSession({
       engine: createEngine(),
