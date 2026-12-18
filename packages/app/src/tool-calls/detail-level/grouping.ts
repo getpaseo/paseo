@@ -98,13 +98,11 @@ function createHost(run: ToolCallRun): GroupableItem {
     return run.latest;
   }
   // The group starts at the first row but Fork needs the last row's sequence.
+  const host = { ...run.latest, id: run.id };
   const cursor = run.latest.timelineCursor;
-  const position = cursor ? advanceTimelinePosition(run.calls[0].timelineCursor, cursor) : {};
-  return {
-    ...run.latest,
-    id: run.id,
-    ...position,
-  };
+  if (!cursor) return host;
+  const position = advanceTimelinePosition(run.calls[0].timelineCursor, cursor);
+  return { ...host, ...position };
 }
 
 function isRunning(call: GroupableItem): boolean {

@@ -94,7 +94,8 @@ function resolveThoughtActivity(input: PresentationInput) {
   // completion still has to reach plugins before they project those rows.
   const retained = input.tail.at(-1);
   const cachedThinking = retained?.kind === "thought" && retained.status === "loading";
-  const keepLatest = streaming && cachedThinking && input.head.length === 0;
+  const historyIsLatest = input.head.length === 0;
+  const keepLatest = streaming && cachedThinking && historyIsLatest;
   return { active, streaming, activeHistoryThought: keepLatest ? retained : undefined };
 }
 

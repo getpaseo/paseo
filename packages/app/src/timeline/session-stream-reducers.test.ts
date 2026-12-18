@@ -2312,29 +2312,39 @@ describe("processTimelineResponse", () => {
     expect(result.tail).toMatchObject([{ kind: "thought", status: "ready" }]);
   });
 
-  it("preserves live reasoning across a reset at the same position", () => {
-    const previous = recoverThought("active", "active");
-    const result = processTimelineResponse({
-      ...baseTimelineInput,
-      openTurnId: "active",
-      currentTail: previous.tail,
-      currentHead: previous.head,
-      currentCursor: previous.cursor ?? undefined,
-      payload: {
-        ...baseTimelineInput.payload,
-        reset: true,
-        direction: "tail",
-        window: { minSeq: 1, maxSeq: 2, nextSeq: 3 },
-        startCursor: { seq: 1 },
-        endCursor: { seq: 2 },
-        entries: [{ ...makeTimelineEntry(1, "Thinking", "reasoning", 2), turnId: "active" }],
-      },
-    });
-    expect(result.head).toMatchObject([
-      { kind: "thought", status: "loading", text: "Thinking", timelineCursor: { seq: 2 } },
-    ]);
-    expect(result.tail).toEqual([]);
-  });
+  const liveThought = recoverThought("active", "active");
+  it.each([
+    { name: "live head", currentTail: liveThought.tail, currentHead: liveThought.head },
+    {
+      name: "restored history",
+      currentTail: [...liveThought.tail, ...liveThought.head],
+      currentHead: [],
+    },
+  ])(
+    "preserves live reasoning across a reset at the same position ($name)",
+    ({ currentTail, currentHead }) => {
+      const result = processTimelineResponse({
+        ...baseTimelineInput,
+        openTurnId: "active",
+        currentTail,
+        currentHead,
+        currentCursor: liveThought.cursor ?? undefined,
+        payload: {
+          ...baseTimelineInput.payload,
+          reset: true,
+          direction: "tail",
+          window: { minSeq: 1, maxSeq: 2, nextSeq: 3 },
+          startCursor: { seq: 1 },
+          endCursor: { seq: 2 },
+          entries: [{ ...makeTimelineEntry(1, "Thinking", "reasoning", 2), turnId: "active" }],
+        },
+      });
+      expect(result.head).toMatchObject([
+        { kind: "thought", status: "loading", text: "Thinking", timelineCursor: { seq: 2 } },
+      ]);
+      expect(result.tail).toEqual([]);
+    },
+  );
 
   it("resumes untagged reasoning only for a confirmed open legacy turn", () => {
     expect(recoverThought(undefined, null).head).toMatchObject([

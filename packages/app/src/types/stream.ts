@@ -1281,17 +1281,15 @@ function appendThought(
 }
 
 export function finalizeActiveThoughts(state: StreamItem[], active?: StreamItem): StreamItem[] {
-  let mutated = false;
-  const nextState = state.map((entry) => {
-    if (entry === active) return entry;
-    if (entry.kind === "thought" && entry.status !== "ready") {
-      mutated = true;
-      return markThoughtReady(entry);
-    }
-    return entry;
-  });
-
-  return mutated ? nextState : state;
+  let next = state;
+  for (let index = 0; index < state.length; index++) {
+    const entry = state[index];
+    if (entry === active || entry.kind !== "thought") continue;
+    if (entry.status === "ready") continue;
+    if (next === state) next = state.slice();
+    next[index] = markThoughtReady(entry);
+  }
+  return next;
 }
 
 export function streamTimelineItemIdentity(item: StreamItem): string | null {
