@@ -25,7 +25,7 @@ export function ProgressBar({
       aria-valuenow={clamped}
       testID={testID}
     >
-      <View style={fillStyle} />
+      <View testID={testID ? `${testID}-fill` : undefined} style={fillStyle} />
     </View>
   );
 }

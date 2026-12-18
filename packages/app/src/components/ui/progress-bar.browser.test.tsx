@@ -35,7 +35,7 @@ it("fills the track in proportion to the value", async () => {
   await expect.element(page.getByRole("progressbar")).toBeInTheDocument();
 
   const track = host.querySelector<HTMLElement>('[data-testid="bar"]')!;
-  const fill = track.firstElementChild as HTMLElement;
+  const fill = page.getByTestId("bar-fill").element();
   host.style.width = "200px";
   expect(track.getBoundingClientRect().height).toBe(4);
   expect(fill.getBoundingClientRect().width).toBeCloseTo(114, 0);
