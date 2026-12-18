@@ -6,10 +6,10 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
-import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 
-function logsCommand(daemon: Awaited<ReturnType<typeof createTestPaseoDaemon>>, agentId: string) {
+function logsCommand({ daemon, agentId }: { daemon: TestPaseoDaemon; agentId: string }) {
   const cliArgs = [
     "--conditions=source",
     "--import",
@@ -24,11 +24,15 @@ function logsCommand(daemon: Awaited<ReturnType<typeof createTestPaseoDaemon>>, 
   return { cliArgs, env };
 }
 
-async function expectFollowTranscript(
-  { cliArgs, env }: ReturnType<typeof logsCommand>,
-  emit: () => Promise<string>,
-  options: string[] = [],
-) {
+async function expectFollowTranscript({
+  command: { cliArgs, env },
+  emit,
+  options = [],
+}: {
+  command: ReturnType<typeof logsCommand>;
+  emit: () => Promise<string>;
+  options?: string[];
+}) {
   let stdout = "";
   let stderr = "";
   const follow = spawn(
@@ -87,7 +91,7 @@ test("logs preserves saved notifications in text and JSON and follows live text"
       { type: "notification" as const, level: "info" as const, message: "Ready to retry." },
     ];
     for (const item of history) await daemon.daemon.agentManager.appendTimelineItem(agent.id, item);
-    const command = logsCommand(daemon, agent.id);
+    const command = logsCommand({ daemon, agentId: agent.id });
     const { cliArgs, env } = command;
     const text = await promisify(execFile)(
       process.execPath,
@@ -102,13 +106,16 @@ test("logs preserves saved notifications in text and JSON and follows live text"
     const tail = await promisify(execFile)(process.execPath, [...cliArgs, "--tail", "1"], { env });
     expect(tail.stdout).toBe("[Info] Ready to retry.\n");
 
-    await expectFollowTranscript(command, async () => {
-      await daemon.daemon.agentManager.appendTimelineItem(agent.id, {
-        type: "notification",
-        level: "error",
-        message: "Live rejection.\nTry again.",
-      });
-      return "[Error] Live rejection.\nTry again.";
+    await expectFollowTranscript({
+      command,
+      emit: async () => {
+        await daemon.daemon.agentManager.appendTimelineItem(agent.id, {
+          type: "notification",
+          level: "error",
+          message: "Live rejection.\nTry again.",
+        });
+        return "[Error] Live rejection.\nTry again.";
+      },
     });
   } finally {
     await client.close();
@@ -130,9 +137,9 @@ test("logs --follow preserves the same assistant text as one-shot logs", async (
       title: "Follow transcript regression",
       modeId: "bypassPermissions",
     });
-    await expectFollowTranscript(
-      logsCommand(daemon, agent.id),
-      async () => {
+    await expectFollowTranscript({
+      command: logsCommand({ daemon, agentId: agent.id }),
+      emit: async () => {
         await client.sendMessage(agent.id, "respond with exactly: paseo-pr-cycle 한국어 보고서");
         await client.waitForAgentUpsert(agent.id, (snapshot) => snapshot.status === "idle", 20_000);
         const transcript = await client.fetchAgentTimeline(agent.id, {
@@ -147,8 +154,8 @@ test("logs --follow preserves the same assistant text as one-shot logs", async (
         expect(assistantText).not.toBe("");
         return assistantText.trim();
       },
-      ["--filter", "assistant_message"],
-    );
+      options: ["--filter", "assistant_message"],
+    });
   } finally {
     await client.close();
     await daemon.close();
