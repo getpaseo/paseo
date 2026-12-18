@@ -551,11 +551,17 @@ test.describe("Rewind sheet", () => {
     const session = await seedMockAgentWorkspace({
       repoPrefix: "rewind-upload-",
       title: "Pending upload",
-      initialPrompt: "Earlier prompt",
+      initialPrompt: "Keep this turn.",
     });
     try {
       await openAgentRoute(page, session);
       await expectComposerVisible(page);
+      await session.client.waitForFinish(session.agentId);
+      const earlierRewind = userMessage(page, "Keep this turn.").getByRole("button", {
+        name: "Rewind to this message",
+      });
+      await submitMessage(page, "Earlier prompt");
+      await expect(userMessage(page, "Earlier prompt")).toHaveAttribute("aria-busy", "false");
       await session.client.waitForFinish(session.agentId);
       gate.holdNextServerMessage("file.upload.response");
       await attachFileFromMenu(page, {
@@ -568,7 +574,9 @@ test.describe("Rewind sheet", () => {
         .getByRole("button", { name: "Rewind to this message" })
         .press("Enter");
       await selectRewindOption(page, "Rewind conversation");
-      await expectUserMessageCount(page, 0);
+      await expect(userMessage(page, "Earlier prompt")).toHaveCount(0);
+      // The timeline can remove the message before rewind finishes checking the draft.
+      await expect(earlierRewind).toBeEnabled();
       gate.releaseHeldServerMessage("file.upload.response");
       await expectAttachmentPill(page, "composer-file-attachment-pill");
       await expectComposerDraft(page, "");
