@@ -143,6 +143,7 @@ describe("respectful ACP probing", () => {
     const cwd = path.join(dir, "workspace");
     await mkdir(cwd);
     await rm(cwd, { recursive: true });
+    const pidLog = path.join(dir, "pids");
     const provider = "echo-acp";
     const fixture = path.resolve(import.meta.dirname, "../daemon-e2e/acp-echo-fixture.cjs");
     const manager = new ProviderSnapshotManager({
@@ -154,29 +155,33 @@ describe("respectful ACP probing", () => {
       runAcpProvider({
         id: provider,
         label: "Echo ACP",
-        command: [process.execPath, fixture, path.join(dir, "pids")],
+        command: [process.execPath, fixture, pidLog],
       }),
     ]);
     manager.settlePluginProviders();
-    return { manager, provider, cwd };
+    async function expectRecoveryWithoutAnotherProbe() {
+      await mkdir(cwd);
+      expect(await manager.getProvider({ provider, cwd, wait: true })).toMatchObject({
+        status: "ready",
+      });
+      expect((await readFile(pidLog, "utf8")).trim().split("\n")).toHaveLength(1);
+    }
+    return { manager, provider, cwd, expectRecoveryWithoutAnotherProbe };
   }
 
   test("a first read in a deleted workspace fails locally and leaves global discovery ready", async () => {
-    const { manager, provider, cwd } = await deletedWorkspace();
+    const { manager, provider, cwd, expectRecoveryWithoutAnotherProbe } = await deletedWorkspace();
 
     expect(await manager.getProvider({ provider, cwd, wait: true })).toMatchObject({
       status: "error",
     });
     expect(await manager.getProvider({ provider, wait: true })).toMatchObject({ status: "ready" });
 
-    await mkdir(cwd);
-    expect(await manager.getProvider({ provider, cwd, wait: true })).toMatchObject({
-      status: "ready",
-    });
+    await expectRecoveryWithoutAnotherProbe();
   });
 
   test("refreshing a deleted workspace fails locally and preserves the warm global catalog", async () => {
-    const { manager, provider, cwd } = await deletedWorkspace();
+    const { manager, provider, cwd, expectRecoveryWithoutAnotherProbe } = await deletedWorkspace();
     expect(await manager.getProvider({ provider, wait: true })).toMatchObject({ status: "ready" });
 
     await manager.refreshSnapshotForCwd({ cwd, providers: [provider] });
@@ -186,10 +191,7 @@ describe("respectful ACP probing", () => {
     });
     expect(await manager.getProvider({ provider, wait: true })).toMatchObject({ status: "ready" });
 
-    await mkdir(cwd);
-    expect(await manager.getProvider({ provider, cwd, wait: true })).toMatchObject({
-      status: "ready",
-    });
+    await expectRecoveryWithoutAnotherProbe();
   });
 
   test("plugin ACP on_demand coalesces across 3 workspaces (1 spawn), hydrates from disk on restart (0 spawns), and re-discovers when binary changes", async () => {
@@ -225,19 +227,19 @@ describe("respectful ACP probing", () => {
       await expect
         .poll(async () => acpSpawns(await readEvents(logFile)), { timeout: 10_000 })
         .toHaveLength(1);
-      await Promise.all(["ws-1", "ws-2", "ws-3"].map((name) => mkdir(path.join(dir, name))));
-      await Promise.all([
+      const workspaces = ["ws-1", "ws-2", "ws-3"].map((name) => path.join(dir, name));
+      await Promise.all(workspaces.map((cwd) => mkdir(cwd)));
+      const entries = await Promise.all([
         globalRead,
-        manager1.getProvider({ provider: "fake-acp", cwd: path.join(dir, "ws-1"), wait: true }),
-        manager1.getProvider({ provider: "fake-acp", cwd: path.join(dir, "ws-2"), wait: true }),
-        manager1.getProvider({ provider: "fake-acp", cwd: path.join(dir, "ws-3"), wait: true }),
+        ...workspaces.map((cwd) => manager1.getProvider({ provider: "fake-acp", cwd, wait: true })),
       ]);
 
-      const entry1 = await manager1.getProvider({ provider: "fake-acp", wait: false });
-      expect(entry1).toMatchObject({
-        status: "ready",
-        models: [expect.objectContaining({ id: "model-v1", label: "Model V1" })],
-      });
+      for (const entry of entries) {
+        expect(entry).toMatchObject({
+          status: "ready",
+          models: [expect.objectContaining({ id: "model-v1", label: "Model V1" })],
+        });
+      }
 
       const eventsAfterColdStart = await readEvents(logFile);
       expect(acpSpawns(eventsAfterColdStart)).toHaveLength(1);
