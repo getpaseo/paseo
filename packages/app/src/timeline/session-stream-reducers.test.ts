@@ -2162,6 +2162,42 @@ describe("processTimelineResponse", () => {
     },
   );
 
+  it("resumes a hydrated thought when catch-up extends the open turn", () => {
+    const partial = processTimelineResponse({
+      ...baseTimelineInput,
+      payload: {
+        ...baseTimelineInput.payload,
+        reset: true,
+        window: { minSeq: 1, maxSeq: 1, nextSeq: 2 },
+        startCursor: { seq: 1 },
+        endCursor: { seq: 1 },
+        entries: [{ ...makeTimelineEntry(1, "Think", "reasoning"), turnId: "active" }],
+      },
+    });
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: partial.tail,
+      currentHead: partial.head,
+      currentCursor: partial.cursor ?? undefined,
+      turn: {
+        phase: "open",
+        turnId: "active",
+        startedAt: new Date(1000),
+        cancellationRequestId: null,
+      },
+      payload: {
+        ...baseTimelineInput.payload,
+        window: { minSeq: 1, maxSeq: 2, nextSeq: 3 },
+        startCursor: { seq: 2 },
+        endCursor: { seq: 2 },
+        entries: [{ ...makeTimelineEntry(1, "Thinking", "reasoning", 2), turnId: "active" }],
+      },
+    });
+    expect(result.tail).toMatchObject([
+      { kind: "thought", text: "Thinking", status: "loading", timelineCursor: { seq: 2 } },
+    ]);
+  });
+
   it("keeps completed reasoning ready when the final chunk arrives in catch-up", () => {
     const live = splitPendingThought();
     const completed = processAgentStreamEvents({

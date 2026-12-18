@@ -1909,25 +1909,25 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
     expect(await turnMetricsByRow(timeline)).toEqual([null, metrics, null, null]);
   });
 
-  it.each([undefined, "another"])(
-    "preserves updated card metrics only within a turn (new turn ID: %s)",
-    async (turnId) => {
-      const timeline = new AgentTimeline(create());
-      await timeline.create(scope, { epoch: "e" });
-      const item = {
-        type: "plugin",
-        id: "status",
-        pluginId: "test",
-        kind: "status",
-        version: 1,
-        data: { status: "running" },
-      } as const;
-      await timeline.append(scope, [{ item }]);
-      await timeline.stampTurnMetrics(scope, metrics);
-      await timeline.ingest(scope, { item: { ...item, data: { status: "complete" } }, turnId });
-      expect(await turnMetricsByRow(timeline)).toEqual([turnId ? null : metrics]);
-    },
-  );
+  it.each([
+    { name: "untagged update", turnId: undefined, expected: metrics },
+    { name: "new turn", turnId: "another", expected: null },
+  ])("preserves updated card metrics only within a turn ($name)", async ({ turnId, expected }) => {
+    const timeline = new AgentTimeline(create());
+    await timeline.create(scope, { epoch: "e" });
+    const item = {
+      type: "plugin",
+      id: "status",
+      pluginId: "test",
+      kind: "status",
+      version: 1,
+      data: { status: "running" },
+    } as const;
+    await timeline.append(scope, [{ item }]);
+    await timeline.stampTurnMetrics(scope, metrics);
+    await timeline.ingest(scope, { item: { ...item, data: { status: "complete" } }, turnId });
+    expect(await turnMetricsByRow(timeline)).toEqual([expected]);
+  });
 
   it("keeps the metrics when a late update lands on the stamped row", async () => {
     const timeline = new AgentTimeline(create());

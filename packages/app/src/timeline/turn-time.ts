@@ -59,14 +59,15 @@ function walkTurns(
   let itemIds = [...from.itemIds];
   let previousItem = from.previousItem;
   for (const item of items) {
+    const trigger = isTurnTrigger(item);
     if (startsNewTurn(item, previousItem)) {
       closeTurn({ userAt, lastItemAt, itemIds, previousItem }, into);
-      userAt = isTurnTrigger(item) ? item.timestamp : null;
+      userAt = trigger ? item.timestamp : null;
       lastItemAt = null;
       itemIds = [];
     }
     lastItemAt = item.timestamp;
-    itemIds.push(item.id);
+    if (!trigger) itemIds.push(item.id);
     previousItem = item;
   }
   return { userAt, lastItemAt, itemIds, previousItem };

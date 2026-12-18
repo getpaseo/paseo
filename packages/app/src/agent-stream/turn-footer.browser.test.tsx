@@ -188,8 +188,8 @@ it("renders copy, fork, and duration for a plugin-projected assistant reply", ()
     ),
   );
 
-  expect(host.querySelector('[aria-label="Copy turn"]')).not.toBeNull();
-  expect(host.querySelector('[aria-label="Fork chat from here"]')).not.toBeNull();
+  expect(page.getByRole("button", { name: "Copy turn" }).elements()).toHaveLength(1);
+  expect(page.getByRole("button", { name: "Fork chat from here" }).elements()).toHaveLength(1);
   expect(host.textContent).toContain("Worked for 26s");
 });
 
@@ -219,7 +219,7 @@ it("forks at the closing thought and offers no Copy action without a reply", asy
     ),
   );
   expect(host.textContent).toContain("Worked for 26s");
-  expect(host.querySelector('[aria-label="Copy turn"]')).toBeNull();
+  expect(page.getByRole("button", { name: "Copy turn" }).elements()).toHaveLength(0);
   await page.getByRole("button", { name: "Fork chat from here" }).click();
   await page.getByRole("menuitem", { name: "Fork in a new tab" }).click();
   expect(await fork.promise).toEqual({

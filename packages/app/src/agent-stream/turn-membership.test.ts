@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { StreamItem } from "@/types/stream";
+import type { AgentToolCallItem, StreamItem } from "@/types/stream";
 import { buildAgentStreamRenderModel } from "./model";
 import { findMountedWindowStart } from "./history-window";
 import { layoutStream } from "./layout";
@@ -18,7 +18,7 @@ function assistant(id: string, second: number, turnId: string): StreamItem {
   return { kind: "assistant_message", id, text: id, timestamp: at(second), turnId };
 }
 
-function runningTool(id: string, second: number, turnId: string): StreamItem {
+function runningTool(id: string, second: number, turnId: string): AgentToolCallItem {
   return {
     kind: "tool_call",
     id,
@@ -70,8 +70,6 @@ function completedFooterIds(layout: ReturnType<typeof layoutFor>["layout"]): str
 describe("canonical turn membership", () => {
   it("keeps the original prompt in cached history when a raw peer message shares its turn", () => {
     const peer = runningTool("peer", 3, "turn");
-    if (peer.kind !== "tool_call" || peer.payload.source !== "agent")
-      throw new Error("Expected agent tool");
     peer.payload.data.name = "agent_message";
     peer.payload.data.agentMessage = {
       event: "message",
@@ -90,8 +88,6 @@ describe("canonical turn membership", () => {
   it("uses trigger fallback for missing IDs without pretending to recover batching", () => {
     const previous = assistant("reply", 1, "first");
     const trigger = runningTool("heartbeat", 2, "first");
-    if (trigger.kind !== "tool_call" || trigger.payload.source !== "agent")
-      throw new Error("Expected agent tool");
     trigger.payload.data.name = "heartbeat";
     expect(continuesTurn(previous, trigger)).toBe(true);
     delete trigger.turnId;
@@ -104,8 +100,6 @@ describe("canonical turn membership", () => {
 
   it("waits for work after a heartbeat and keeps its footer above a steer", () => {
     const trigger = runningTool("delivery", 1, "same");
-    if (trigger.kind !== "tool_call" || trigger.payload.source !== "agent")
-      throw new Error("Expected agent tool");
     trigger.payload.data.name = "heartbeat";
     expect(completedFooterIds(layoutFor([trigger], false).layout)).toEqual([]);
     const thought: StreamItem = {
