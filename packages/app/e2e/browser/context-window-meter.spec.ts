@@ -1,3 +1,4 @@
+import { WEB_SURFACE_PLANE } from "../../src/lib/web-surface-plane";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test as base } from "../support/fixtures";
 import {
@@ -202,7 +203,7 @@ async function expectCardsToStreamIn(
   const first = gate();
   const second = gate();
   usage.answerNext({
-    stream: [first.promise, onWorkLogin(claude!), second.promise, onWorkLogin(codex!)],
+    stream: [first.promise, onWorkLogin(claude), second.promise, onWorkLogin(codex)],
   });
   const details = await openDetails(page);
   await expect(details.getByText("Loading usage...", { exact: true })).toBeVisible();
@@ -285,7 +286,7 @@ for (const theme of ["light", "dark"] as const) {
 
     await test.step("Refresh keeps the card open and replaces it with the new report", async () => {
       const refreshed = gate();
-      usage.answerNext({ stream: [refreshed.promise, expiredLogin(onWorkLogin(claude!))] });
+      usage.answerNext({ stream: [refreshed.promise, expiredLogin(onWorkLogin(claude))] });
       const card = contextWindowDetails(page);
       await refreshUsageCard(card, "Claude");
       await expect(card.getByRole("button", { name: "Refresh Claude" })).toBeDisabled();
@@ -303,7 +304,7 @@ for (const theme of ["light", "dark"] as const) {
       // Closed while the old login's report is still on its way.
       await leaveContextWindowMeter(page);
       const slowSource = gate();
-      usage.answerNext({ stream: [slowSource.promise, onWorkLogin(claude!)] });
+      usage.answerNext({ stream: [slowSource.promise, onWorkLogin(claude)] });
       const closedEarly = await hoverContextWindowMeter(page);
       await expect(usageCard(closedEarly, "claude:work").getByText(LOGIN_EXPIRED)).toBeVisible();
       await leaveContextWindowMeter(page);
@@ -312,7 +313,7 @@ for (const theme of ["light", "dark"] as const) {
       const resumed = gate();
       const finished = gate();
       usage.answerNext({
-        stream: [resumed.promise, onPersonalLogin(claude!), finished.promise],
+        stream: [resumed.promise, onPersonalLogin(claude), finished.promise],
       });
       const card = await hoverContextWindowMeter(page);
       await expect(card.getByText("Loading usage...", { exact: true })).toBeVisible();
@@ -329,7 +330,7 @@ for (const theme of ["light", "dark"] as const) {
     });
 
     await test.step("a report with a problem shows it on the card", async () => {
-      usage.answerNext([expiredLogin(onWorkLogin(claude!))]);
+      usage.answerNext([expiredLogin(onWorkLogin(claude))]);
       await reloadAgent(page);
       const card = await hoverContextWindowMeter(page);
       await expect(card.getByText(LOGIN_EXPIRED)).toBeVisible();
@@ -369,7 +370,7 @@ for (const theme of ["light", "dark"] as const) {
     });
 
     await test.step("Refresh replaces the card with the source's new report", async () => {
-      usage.answerNext([expiredLogin(onWorkLogin(claude!))]);
+      usage.answerNext([expiredLogin(onWorkLogin(claude))]);
       const sheet = contextWindowDetails(page);
       await refreshUsageCard(sheet, "Claude");
       await expect(sheet.getByText(LOGIN_EXPIRED)).toBeVisible();
@@ -400,14 +401,14 @@ test("an open with loaded usage paints it in its first frame and never moves", a
   const usage = await scriptAgentUsage(page);
   await page.setViewportSize(DESKTOP);
   await openAgent(page, agent);
-  usage.answerNext([onWorkLogin(claude!)]);
+  usage.answerNext([onWorkLogin(claude)]);
   const loaded = await hoverContextWindowMeter(page);
   await expect(usageCard(loaded, "claude:work")).toBeVisible();
   await leaveContextWindowMeter(page);
 
   // The reopen's own request stays unanswered until the card has been on screen a while.
   const refetch = gate();
-  usage.answerNext({ stream: [refetch.promise, onWorkLogin(claude!)] });
+  usage.answerNext({ stream: [refetch.promise, onWorkLogin(claude)] });
   const recording = await recordContextWindowFrames(page);
   const reopened = await hoverContextWindowMeter(page);
   await page.waitForTimeout(300);
@@ -429,7 +430,7 @@ test("usage arriving after the card opens never moves its bottom edge", async ({
   await openAgent(page, agent);
 
   const arrival = gate();
-  usage.answerNext({ stream: [arrival.promise, onWorkLogin(claude!)] });
+  usage.answerNext({ stream: [arrival.promise, onWorkLogin(claude)] });
   const recording = await recordContextWindowFrames(page);
   const card = await hoverContextWindowMeter(page);
   await expect(card.getByText("Loading usage...", { exact: true })).toBeVisible();
@@ -455,7 +456,7 @@ test("context details support keyboard entry and dismiss when the viewport moves
   const stop = page.getByRole("button", { name: /stop|cancel/i }).first();
   await expect(stop).toBeVisible();
   const [claude] = claudeAndCodexReports();
-  usage.answerNext([onPersonalLogin(claude!)]);
+  usage.answerNext([onPersonalLogin(claude)]);
   const meter = page.getByTestId("context-window-meter");
   const trigger = page.getByRole("button", {
     name: (await meter.getAttribute("aria-label"))!,
@@ -473,7 +474,7 @@ test("context details support keyboard entry and dismiss when the viewport moves
   await expect(stop).toBeVisible();
   await expect(trigger).toBeFocused();
   for (const key of ["Enter", " "]) {
-    usage.answerNext([onPersonalLogin(claude!)]);
+    usage.answerNext([onPersonalLogin(claude)]);
     await trigger.press(key);
     await expect(details).toBeVisible();
     await page.keyboard.press("Escape");
@@ -481,7 +482,7 @@ test("context details support keyboard entry and dismiss when the viewport moves
     await expect(stop).toBeVisible();
     await expect(trigger).toBeFocused();
   }
-  usage.answerNext([onPersonalLogin(claude!)]);
+  usage.answerNext([onPersonalLogin(claude)]);
   await trigger.press("ArrowDown");
   await expect(details).toBeVisible();
   await page.setViewportSize({ width: 1280, height: 850 });
@@ -519,7 +520,7 @@ test("pointer hovering context details preserves composer focus", async ({ page,
   await page.setViewportSize(DESKTOP);
   await openAgent(page, agent);
   const [claude] = claudeAndCodexReports();
-  usage.answerNext([onPersonalLogin(claude!)]);
+  usage.answerNext([onPersonalLogin(claude)]);
   const input = composerLocator(page);
   await input.focus();
   await hoverContextWindowMeter(page);
@@ -533,7 +534,7 @@ test("Find remains available after dismissing context details", async ({ page, a
   await page.setViewportSize(DESKTOP);
   await openAgent(page, agent);
   const [claude] = claudeAndCodexReports();
-  usage.answerNext([onPersonalLogin(claude!)]);
+  usage.answerNext([onPersonalLogin(claude)]);
   const meter = page.getByTestId("context-window-meter");
   const trigger = page.getByRole("button", {
     name: (await meter.getAttribute("aria-label"))!,
@@ -738,39 +739,42 @@ async function presentBrowserSurfaces(
   page: Page,
   surfaces: { left: number; right: number }[],
 ): Promise<void> {
-  await page.evaluate((bounds) => {
-    const host = document.createElement("div");
-    host.id = "paseo-browser-resident-webviews";
-    Object.assign(host.style, {
-      position: "fixed",
-      inset: "0",
-      zIndex: "0",
-      pointerEvents: "none",
-    });
-    bounds.forEach(({ left, right }, index) => {
-      const surface = document.createElement("div");
-      surface.setAttribute("data-paseo-browser-surface", `fixture-browser-${index}`);
-      surface.setAttribute("aria-hidden", "false");
-      Object.assign(surface.style, {
+  await page.evaluate(
+    ({ bounds, browserPlane }) => {
+      const host = document.createElement("div");
+      host.id = "paseo-browser-resident-webviews";
+      Object.assign(host.style, {
         position: "fixed",
-        left: `${left}px`,
-        top: "0",
-        width: `${right - left}px`,
-        height: "100vh",
-        background: "rgb(128, 128, 128)",
-        pointerEvents: "auto",
+        inset: "0",
+        zIndex: String(browserPlane),
+        pointerEvents: "none",
       });
-      host.appendChild(surface);
-    });
-    document.body.appendChild(host);
-  }, surfaces);
+      bounds.forEach(({ left, right }, index) => {
+        const surface = document.createElement("div");
+        surface.setAttribute("data-paseo-browser-surface", `fixture-browser-${index}`);
+        surface.setAttribute("aria-hidden", "false");
+        Object.assign(surface.style, {
+          position: "fixed",
+          left: `${left}px`,
+          top: "0",
+          width: `${right - left}px`,
+          height: "100vh",
+          background: "rgb(128, 128, 128)",
+          pointerEvents: "auto",
+        });
+        host.appendChild(surface);
+      });
+      document.body.appendChild(host);
+    },
+    { bounds: surfaces, browserPlane: WEB_SURFACE_PLANE.browser },
+  );
 }
 
 /** Opens the agent with a usage report, so the details card takes its full usage width. */
 async function openAgentWithUsage(page: Page, agent: MockAgentSession) {
   const [claude] = claudeAndCodexReports();
   await installUsageReportsFixture(page, {
-    lists: [[onPersonalLogin(claude!)]],
+    lists: [[onPersonalLogin(claude)]],
   });
   await page.setViewportSize(DESKTOP);
   await openAgent(page, agent);
