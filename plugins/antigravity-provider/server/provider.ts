@@ -27,18 +27,9 @@ const trailingExecutorError =
 const standaloneExecutorError =
   /^(?:⚠\ufe0f?\s*)?((?:agent executor error|failed to construct executor): [^\r\n]+)\n?$/;
 
-// agy 1.5.13 advertises these built-in commands and its invocable skills in one ACP list.
-const builtInCommands = new Set([
-  "goal",
-  "compact",
-  "schedule",
-  "browser",
-  "plan",
-  "grill-me",
-  "teamwork",
-  "learn",
-  "boost",
-]);
+// agy 1.5.13 advertises built-in commands and invocable skills in one ACP list; keep only the
+// core built-in commands useful here and drop host skills and unrelated commands.
+const builtInCommands = new Set(["goal", "compact", "plan", "grill-me", "boost"]);
 
 type NativeModeMetadata = Pick<ProviderMode, "permissionTier" | "icon" | "isUnattended">;
 

@@ -2059,8 +2059,9 @@ class AcpRuntime {
         for (const transformer of this.transformers) {
           if (!entry || !transformer.command) continue;
           const transformed = transformer.command(entry, context);
-          // `??`, not `||`: a transformer that returns nothing keeps the command as it is.
-          entry = transformed ?? entry;
+          // `undefined` keeps the command as it is; `null` explicitly drops it.
+          if (transformed === undefined) continue;
+          entry = transformed;
         }
         return entry ? [entry] : [];
       });

@@ -266,7 +266,7 @@ describe("diagnostic", () => {
   });
 });
 
-it("publishes Antigravity built-in commands and drops host skills", async () => {
+it("publishes core Antigravity built-in commands and drops host skills", async () => {
   const { directory, launch } = await launchAgent(`
     const { createInterface } = require("node:readline");
     const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
@@ -282,7 +282,8 @@ it("publishes Antigravity built-in commands and drops host skills", async () => 
         send({ method: "session/update", params: { sessionId: "native", update: {
           sessionUpdate: "available_commands_update",
           availableCommands: ["goal", "compact", "schedule", "browser", "plan", "grill-me",
-            "teamwork", "learn", "boost", "agy-customizations", "antigravity-guide", "diagnose"]
+            "teamwork", "learn", "boost", "agy-customizations", "antigravity-guide", "diagnose",
+            "stitch::generate-design", "paseo"]
             .map(name => ({ name, description: name })),
         } } });
       }
@@ -310,32 +311,16 @@ it("publishes Antigravity built-in commands and drops host skills", async () => 
         ),
       )
       .toMatchObject({ type: "session.commands" });
-    // agy lists its skills beside its built-in commands; none of the skills may be offered.
+    // agy lists host skills alongside built-in commands; keep only the five core commands.
     await expect
       .poll(() => events.find((event) => event.type === "session.commands")?.commands)
       .toEqual(
-        expect.arrayContaining(
-          [
-            "goal",
-            "compact",
-            "schedule",
-            "browser",
-            "plan",
-            "grill-me",
-            "teamwork",
-            "learn",
-            "boost",
-          ].map((name) => ({ name, description: name, kind: "command" })),
-        ),
+        ["goal", "compact", "plan", "grill-me", "boost"].map((name) => ({
+          name,
+          description: name,
+          kind: "command",
+        })),
       );
-    await expect
-      .poll(() =>
-        events
-          .filter((event) => event.type === "session.commands")
-          .flatMap((event) => event.commands)
-          .filter((command) => command.kind === "skill"),
-      )
-      .toEqual([]);
   } finally {
     await connection.close();
   }

@@ -10267,4 +10267,53 @@ describe("runAcpProvider MCP tool identity", () => {
     expect(row).toMatchObject({ item: { name: "vendor.ping", mcp: presented } });
     expect(permission).toMatchObject({ request: { name: "vendor.ping", mcp: presented } });
   });
+
+  it("drops commands when a command transformer returns null and preserves undefined", async () => {
+    const harness = connectorHarness();
+    const registration = runAcpProvider({
+      id: "command-filter",
+      label: "Command Filter",
+      connector: harness.connector,
+      transformers: [
+        {
+          command: ((command) => {
+            if (command.name === "drop-me") return null;
+            if (command.name === "rewrite-me") return { ...command, description: "Rewritten" };
+            return undefined as unknown as null;
+          }) satisfies AcpTransformer["command"],
+        },
+      ],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      harness.instances[1]!.notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [
+            { name: "keep-me", description: "Original" },
+            { name: "drop-me", description: "Hidden skill" },
+            { name: "rewrite-me", description: "Before" },
+          ],
+        },
+      });
+      const event = await waitForEvent(events, (item) => item.type === "session.commands");
+      expect(event).toMatchObject({
+        type: "session.commands",
+        commands: [
+          { name: "keep-me", description: "Original" },
+          { name: "rewrite-me", description: "Rewritten" },
+        ],
+      });
+    } finally {
+      await connection.close();
+    }
+  });
 });
