@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
@@ -945,6 +945,125 @@ describe("ScheduleService", () => {
     const inspected = await service.inspect(created.id);
     expect(inspected.status).toBe("completed");
     expect(inspected.nextRunAt).toBeNull();
+  });
+
+  test("keeps only the most recent 100 runs in a schedule's history", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "ok" }),
+    });
+    const created = await service.create({
+      prompt: "Every minute",
+      runOnCreate: false,
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+    });
+
+    for (let minute = 1; minute <= 105; minute += 1) {
+      now = new Date(Date.UTC(2026, 0, 1, 0, minute));
+      await service.tick();
+    }
+
+    const inspected = await service.inspect(created.id);
+    expect(inspected.runs).toHaveLength(100);
+    expect(inspected.runs[0].scheduledFor).toBe("2026-01-01T00:06:00.000Z");
+    expect(inspected.runs[99].scheduledFor).toBe("2026-01-01T01:45:00.000Z");
+    const persisted = JSON.parse(
+      await readFile(join(tempDir, "schedules", `${created.id}.json`), "utf-8"),
+    );
+    expect(persisted.runs).toEqual(inspected.runs);
+  });
+
+  test("completes at max runs after older runs have left the history", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "ok" }),
+    });
+    const created = await service.create({
+      prompt: "Every minute, 103 times",
+      runOnCreate: false,
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+      maxRuns: 103,
+    });
+
+    for (let minute = 1; minute <= 102; minute += 1) {
+      now = new Date(Date.UTC(2026, 0, 1, 0, minute));
+      await service.tick();
+    }
+    const beforeFinalRun = await service.inspect(created.id);
+    expect(beforeFinalRun.status).toBe("active");
+    expect(beforeFinalRun.nextRunAt).toBe("2026-01-01T01:43:00.000Z");
+    expect(beforeFinalRun.runs).toHaveLength(100);
+
+    now = new Date("2026-01-01T01:43:00.000Z");
+    await service.tick();
+    const completed = await service.inspect(created.id);
+    expect(completed.status).toBe("completed");
+    expect(completed.nextRunAt).toBeNull();
+    expect(completed.runs).toHaveLength(100);
+  });
+
+  test("counts every run of a history saved before it was bounded toward max runs", async () => {
+    const createService = () =>
+      createScheduleService({
+        paseoHome: tempDir,
+        logger: createTestLogger(),
+        agentManager: new AgentManager({ logger: createTestLogger() }),
+        agentStorage,
+        providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+        now: () => now,
+        runner: async () => ({ agentId: null, output: "ok" }),
+      });
+    const created = await createService().create({
+      prompt: "Every minute, 152 times",
+      runOnCreate: false,
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+      maxRuns: 152,
+    });
+    const legacyRuns = Array.from({ length: 150 }, (_, index) => {
+      const at = new Date(Date.UTC(2025, 11, 1, 0, index)).toISOString();
+      return {
+        id: `legacy-run-${index}`,
+        scheduledFor: at,
+        startedAt: at,
+        endedAt: at,
+        status: "succeeded" as const,
+        agentId: null,
+        output: "ok",
+        error: null,
+      };
+    });
+    await writeFile(
+      join(tempDir, "schedules", `${created.id}.json`),
+      JSON.stringify({ ...created, runs: legacyRuns }),
+    );
+
+    const restarted = createService();
+    const loaded = await restarted.inspect(created.id);
+    expect(loaded.runs).toHaveLength(100);
+    expect(loaded.runs[0].id).toBe("legacy-run-50");
+
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await restarted.tick();
+    expect((await restarted.inspect(created.id)).status).toBe("active");
+
+    now = new Date("2026-01-01T00:02:00.000Z");
+    await restarted.tick();
+    const completed = await restarted.inspect(created.id);
+    expect(completed.status).toBe("completed");
+    expect(completed.nextRunAt).toBeNull();
   });
 
   test("executes new-agent schedules through AgentManager with real fake clients", async () => {

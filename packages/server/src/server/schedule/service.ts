@@ -153,7 +153,8 @@ function normalizeMaxRuns(value: number | null | undefined): number | null {
 }
 
 function countCompletedRuns(schedule: StoredSchedule): number {
-  return schedule.runs.filter((run) => run.status !== "running").length;
+  const finishedInHistory = schedule.runs.filter((run) => run.status !== "running").length;
+  return (schedule.prunedRunCount ?? 0) + finishedInHistory;
 }
 
 function shouldArchiveScheduleRunWorkspace(input: {
