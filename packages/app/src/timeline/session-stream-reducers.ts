@@ -12,6 +12,7 @@ import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
 import { stampTimelineTurnMetrics, type TimelineMetricsEntry } from "@/timeline/turn-metrics";
 import {
   applyStreamEvent,
+  finalizeActiveThoughts,
   flushHeadToTail,
   hydrateStreamState,
   isAgentToolCallItem,
@@ -1172,7 +1173,7 @@ function applyAcceptedForwardTimelineUnits(params: {
   }
 
   return {
-    tail,
+    tail: finalizeActiveThoughts(tail),
     head,
     acknowledgedClientMessageIds: deriveCanonicalAcknowledgements({
       units: params.units,
