@@ -118,6 +118,12 @@ type KeyPress = Pick<PromptKeyEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" |
 
 const NO_MODIFIERS = { shiftKey: false, altKey: false, ctrlKey: false, metaKey: false };
 
+/** The prompt text of the last document read, kept until the document changes. */
+interface TextCache {
+  doc: Node;
+  text: string;
+}
+
 interface PendingEnter {
   press: KeyPress;
   /** The editor already applied this press as the browser's line break. */
@@ -150,7 +156,7 @@ export class PromptSession {
   private focusOnAttach = false;
   /** The last Enter key press, kept for when the engine replays it after the browser's own edit. */
   private pendingEnter: PendingEnter | null = null;
-  private textCache: { doc: Node; text: string } | null = null;
+  private textCache: TextCache | null = null;
   private readonly tokenHost: TokenHost;
 
   constructor(props: PromptEditorProps) {

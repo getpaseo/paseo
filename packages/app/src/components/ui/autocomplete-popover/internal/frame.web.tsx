@@ -35,7 +35,9 @@ function rectWithin(
  * Only the composer's ancestors resize then, so the observer watches the whole chain. ResizeObserver
  * callbacks run after layout and before paint, so committing the new placement synchronously there
  * paints the popover against the composer's new rect in the same frame. The point the rows line up
- * with is read again with each rect, since a resize can rewrap the text that holds it.
+ * with is read again with each rect, since a resize can rewrap the text that holds it. Typing can
+ * rewrap that text without resizing anything, once the composer stops growing and scrolls, so an
+ * edit inside the composer reads it again too.
  */
 export function PopoverFrame({
   anchorRef,
@@ -58,18 +60,24 @@ export function PopoverFrame({
     const host = (frameRef.current as unknown as HTMLElement | null)?.parentElement;
     if (!anchorElement || !host) return undefined;
     setAnchor(rectWithin(anchorElement, host, measureAlignX));
-    const observer = new ResizeObserver(() => {
+    const remeasure = () => {
       flushSync(() => setAnchor(rectWithin(anchorElement, host, measureAlignX)));
-    });
+    };
+    const resizes = new ResizeObserver(remeasure);
     for (
       let element: HTMLElement | null = anchorElement;
       element;
       element = element.parentElement
     ) {
-      observer.observe(element);
+      resizes.observe(element);
     }
-    observer.observe(host);
-    return () => observer.disconnect();
+    resizes.observe(host);
+    const edits = new MutationObserver(remeasure);
+    edits.observe(anchorElement, { subtree: true, childList: true, characterData: true });
+    return () => {
+      resizes.disconnect();
+      edits.disconnect();
+    };
   }, [anchorAtRest, anchorRef, measureAlignX]);
 
   const style = inlineUnistylesStyle({

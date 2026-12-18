@@ -41,15 +41,23 @@ export function alignWithin(
   return alignX - anchorX;
 }
 
+export interface PlaceAlongAnchorInput {
+  anchorX: number;
+  anchorWidth: number;
+  /** From the anchor's left edge to where the rows' content lines up. Undefined spans the anchor. */
+  alignAt: number | undefined;
+}
+
+export interface PlacementAlongAnchor {
+  left: number;
+  width: number;
+}
+
 /**
  * Places the popover along the anchor. Aligned to a point, it keeps a fixed width, starts its rows'
  * content at that point, and slides back to stay inside the anchor.
  */
-export function placeAlongAnchor(input: {
-  anchorX: number;
-  anchorWidth: number;
-  alignAt: number | undefined;
-}): { left: number; width: number } {
+export function placeAlongAnchor(input: PlaceAlongAnchorInput): PlacementAlongAnchor {
   "worklet";
   if (input.alignAt === undefined) return { left: input.anchorX, width: input.anchorWidth };
   const width = Math.min(ALIGNED_WIDTH, input.anchorWidth);
@@ -58,13 +66,21 @@ export function placeAlongAnchor(input: {
   return { left, width };
 }
 
-/** Places the popover above an anchor whose top edge is `anchorTop` within the host. */
-export function placeAboveAnchor(input: {
+export interface PlaceAboveAnchorInput {
+  /** The anchor's top edge within the host. */
   anchorTop: number;
   hostHeight: number;
   reservedLift: number;
   topInset: number;
-}): { bottom: number; maxHeight: number } {
+}
+
+export interface PlacementAboveAnchor {
+  bottom: number;
+  maxHeight: number;
+}
+
+/** Places the popover above the anchor. */
+export function placeAboveAnchor(input: PlaceAboveAnchorInput): PlacementAboveAnchor {
   "worklet";
   return {
     bottom: input.hostHeight - input.anchorTop + OFFSET_FROM_ANCHOR,

@@ -14,8 +14,12 @@ export interface InLineEndingsInput {
 export function inLineEndingsOf({ previous, text, lineSeparator }: InLineEndingsInput): string {
   const lineFeeds = toLineFeeds(previous);
   const shared = Math.min(lineFeeds.length, text.length);
+  // The file's final line break stays at its end, so a block appended or removed last takes the
+  // break before it rather than the file's own.
+  let keptEnding = 0;
+  if (lineFeeds.endsWith("\n") && text.endsWith("\n")) keptEnding = 1;
   let start = 0;
-  while (start < shared && lineFeeds[start] === text[start]) start += 1;
+  while (start < shared - keptEnding && lineFeeds[start] === text[start]) start += 1;
   let end = 0;
   while (
     end < shared - start &&

@@ -154,7 +154,7 @@ function EditorImage({ image }: { image: MarkdownImage }): ReactElement {
   if (load?.status === "pending") {
     return <img src={PENDING_MARKDOWN_IMAGE} alt={image.alt} style={style} {...copied} />;
   }
-  if (load?.status !== "ready" || !load.uri) return <span>{image.alt}</span>;
+  if (load?.status !== "ready" || !load.uri) return <span {...copied}>{image.alt}</span>;
   return (
     <img
       src={load.uri}

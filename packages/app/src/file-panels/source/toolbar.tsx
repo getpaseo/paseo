@@ -131,8 +131,9 @@ function ReadOnlyLabel({ reasonKey }: { reasonKey: string }) {
   const { t } = useTranslation();
   // Translated as it renders, so the reason follows the app's language.
   const reason = t(reasonKey);
+  // A touch screen has no hover, and the reason is the only place that says what to do instead.
   return (
-    <Tooltip delayDuration={0}>
+    <Tooltip delayDuration={0} enabledOnMobile>
       <TooltipTrigger asChild>
         <Text style={styles.secondary} accessibilityHint={reason} testID="file-read-only">
           {t("panels.file.editor.readOnly")}

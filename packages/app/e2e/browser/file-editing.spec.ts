@@ -999,6 +999,34 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect(toolbar.getByTestId("file-read-only")).toHaveCount(0);
   });
 
+  test.describe("on a touch screen", () => {
+    test.use({ isMobile: true, hasTouch: true });
+
+    test("explains why Preview is read-only when the label is tapped", async ({
+      page,
+      withWorkspace,
+    }) => {
+      const workspace = await withWorkspace({ prefix: "file-editing-preview-read-only-touch-" });
+      await writeFile(
+        path.join(workspace.repoPath, "page.md"),
+        "# Page\n\n<div>Logo</div>\n",
+        "utf8",
+      );
+      await workspace.navigateTo();
+      await openWorkspaceFile(page, "page.md");
+      const label = page
+        .getByTestId("file-panel-bar")
+        .filter({ visible: true })
+        .getByTestId("file-read-only");
+      await expect(label).toHaveText("Read-only");
+
+      await label.tap();
+      await expect(page.getByTestId("file-read-only-reason")).toHaveText(
+        "This file contains HTML, which Preview can't edit. Edit in Source.",
+      );
+    });
+  });
+
   test("explains that Preview is read-only when its editor fails to load", async ({
     page,
     withWorkspace,
@@ -1093,6 +1121,8 @@ test.describe("CodeMirror workspace file editing", () => {
         "",
         "> ![chart](./chart.png)",
         ">",
+        "> ![gone](./missing.png)",
+        ">",
         "> ```ts",
         "> const answer = 42;",
         "> ```",
@@ -1112,14 +1142,16 @@ test.describe("CodeMirror workspace file editing", () => {
     await expectMarkdownImageLoaded(page, "chart");
 
     const quote = markdownEditor(page).locator("blockquote");
+    await expect(quote.getByText("gone", { exact: true })).toBeVisible();
     await quote.hover();
     await quote.getByRole("button", { name: "Copy quote", exact: true }).click();
-    // The image keeps its path in the file, not the URL Preview draws it from, the code keeps its
-    // fence and language, tasks keep their checkboxes, and a link to the app keeps its destination.
+    // An image keeps its path in the file, not the URL Preview draws it from, even one that failed
+    // to load, the code keeps its fence and language, tasks keep their checkboxes, and a link to the
+    // app keeps its destination.
     await expect
       .poll(() => readClipboard(page))
       .toBe(
-        "![chart](./chart.png)\n\n```ts\nconst answer = 42;\n```\n\n- [x] Done\n- [ ] Later\n\n" +
+        "![chart](./chart.png)\n\n![gone](./missing.png)\n\n```ts\nconst answer = 42;\n```\n\n- [x] Done\n- [ ] Later\n\n" +
           "Ask [the agent](paseo://agent/abc).",
       );
   });

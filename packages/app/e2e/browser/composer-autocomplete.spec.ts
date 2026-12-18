@@ -996,6 +996,49 @@ test.describe("Composer autocomplete", () => {
     }
   });
 
+  test("follows its trigger to the next line when the search wraps at the composer's full height", async ({
+    page,
+  }) => {
+    const command = "reviewtheentirepullrequestcarefully";
+    await installListCommandsStub(page, () => ({
+      commands: [
+        ...TEST_COMMANDS,
+        { name: command, description: "Review it all", argumentHint: "", kind: "skill" },
+      ],
+      error: null,
+    }));
+    const agent = await openReadyMockAgent(page);
+
+    try {
+      const input = composerLocator(page);
+      await expect(input).toBeEditable({ timeout: 30_000 });
+      // Enough lines that the composer stops growing and scrolls, so typing never resizes it.
+      const lines = Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n");
+      const composer = await composerLocator(page).boundingBox();
+      // Places the slash near the end of the last line, so the search wraps it as it grows.
+      let filler = "";
+      for (;;) {
+        await input.fill(`${lines}\nplease ${filler} /r`);
+        await expect(autocompletePopover(page).getByText("/review", { exact: true })).toBeVisible({
+          timeout: 30_000,
+        });
+        const slash = await lastSlashLeft(page);
+        if (slash !== null && composer!.x + composer!.width - slash < 160) break;
+        filler += "xxxx";
+      }
+      const slashBefore = await lastSlashLeft(page);
+
+      await page.keyboard.type(command.slice(1), { delay: 20 });
+
+      await expect
+        .poll(() => lastSlashLeft(page), { timeout: 10_000 })
+        .toBeLessThan(slashBefore! - 100);
+      await expectMenuAtSlash(page, `/${command}`);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
   test("forgets an arrow-key choice once the search changes", async ({ page }) => {
     await installListCommandsStub(page);
     const session = await seedMockAgentWorkspace({

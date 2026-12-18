@@ -41,15 +41,31 @@ describe("inLineEndingsOf", () => {
   });
 
   it("keeps a lone CR and a lone LF on either side of the edit as two line breaks", () => {
-    expect(
-      inLineEndingsOf({ previous: "Intro\n\nA\r", text: "Intro\n\nA\n\nB\n", lineSeparator: "\n" }),
-    ).toBe("Intro\n\nA\n\nB\n");
+    expect(inLineEndingsOf({ previous: "Intro\rA", text: "Intro\n\nA", lineSeparator: "\n" })).toBe(
+      "Intro\n\nA",
+    );
     expect(inLineEndingsOf({ previous: "A\rX\nB", text: "A\n\nB", lineSeparator: "\n" })).toBe(
       "A\n\nB",
     );
     expect(inLineEndingsOf({ previous: "A\rX\nB", text: "A\n\nB", lineSeparator: "\r" })).toBe(
       "A\r\rB",
     );
+  });
+
+  it("keeps the file's final line break at its end when a block is appended", () => {
+    expect(
+      inLineEndingsOf({ previous: "A\r\n\r\nB\n", text: "A\n\nB\n\nC\n", lineSeparator: "\r\n" }),
+    ).toBe("A\r\n\r\nB\r\n\r\nC\n");
+  });
+
+  it("keeps the file's final line break at its end when the last block is removed", () => {
+    expect(
+      inLineEndingsOf({
+        previous: "A\r\n\r\nB\r\n\r\nC\n",
+        text: "A\n\nB\n",
+        lineSeparator: "\r\n",
+      }),
+    ).toBe("A\r\n\r\nB\n");
   });
 
   it("writes a whole new body with the line separator", () => {

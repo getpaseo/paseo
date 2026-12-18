@@ -12,14 +12,24 @@ import { markdownCodec, readMarkdown, writeBlock } from "./markdown-codec";
 
 const REPOSITORY = path.resolve(__dirname, "../../../../..");
 
-function repositoryMarkdown(): { name: string; body: string }[] {
+interface EditableDocument {
+  name: string;
+  body: string;
+  parsed: ParsedMarkdown;
+}
+
+/** The repository's Markdown that opens editable. A read-only file has no edit to write. */
+function editableRepositoryMarkdown(): EditableDocument[] {
   const docs = readdirSync(path.join(REPOSITORY, "docs"))
     .filter((name) => name.endsWith(".md"))
     .map((name) => `docs/${name}`);
-  return ["README.md", ...docs].map((name) => ({
-    name,
-    body: readFileSync(path.join(REPOSITORY, name), "utf8"),
-  }));
+  const documents: EditableDocument[] = [];
+  for (const name of ["README.md", ...docs]) {
+    const body = readFileSync(path.join(REPOSITORY, name), "utf8");
+    const eligibility = checkMarkdownEligibility({ body, codec: markdownCodec });
+    if (eligibility.kind === "editable") documents.push({ name, body, parsed: eligibility.parsed });
+  }
+  return documents;
 }
 
 function editable(body: string): ParsedMarkdown {
@@ -108,13 +118,7 @@ const REPRESENTATIVE: readonly [string, string][] = [
 ];
 
 describe("the engine codec", () => {
-  describe.each(repositoryMarkdown())("$name", ({ body }) => {
-    const eligibility = checkMarkdownEligibility({ body, codec: markdownCodec });
-    if (eligibility.kind !== "editable") {
-      it.skip(`stays read-only (${eligibility.reason})`, () => {});
-      return;
-    }
-    const { parsed } = eligibility;
+  describe.each(editableRepositoryMarkdown())("$name", ({ body, parsed }) => {
     const canonicals = parsed.blocks.map((block) => block.canonical);
 
     it("writes the file unchanged when nothing is edited", () => {
