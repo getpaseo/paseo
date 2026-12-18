@@ -29,6 +29,7 @@ function createDictationKeyboard({ startsRecording }: { startsRecording: boolean
     actions,
     pressDictationShortcut: () =>
       runMessageInputKeyboardAction("dictation-toggle", {
+        discardEmptyResult: null,
         focusInput: () => undefined,
         isDictationRecording: () => isRecording,
         markTranscriptForSend: () => actions.push("send transcript"),

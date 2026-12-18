@@ -1,5 +1,5 @@
 import type { AudioCaptureStartFailure } from "@/audio";
-import type { DictationEmptyReason } from "@/dictation/result";
+import type { DictationResult } from "@/dictation/result";
 import { i18n } from "@/i18n/i18next";
 
 export type DictationStatus =
@@ -9,7 +9,7 @@ export type DictationStatus =
   | "uploading"
   | "failed"
   // Finished without text; captured audio remains available for retry.
-  | "empty";
+  | Extract<DictationResult, { status: "empty" }>;
 
 export interface UseDictationOptions {
   client: import("@getpaseo/client/internal/daemon-client").DaemonClient | null;
@@ -33,7 +33,6 @@ export interface UseDictationResult {
   startError: AudioCaptureStartFailure | null;
   clearStartError: () => void;
   status: DictationStatus;
-  emptyReason: DictationEmptyReason | null;
   startDictation: () => Promise<void>;
   cancelDictation: () => Promise<void>;
   confirmDictation: () => Promise<void>;

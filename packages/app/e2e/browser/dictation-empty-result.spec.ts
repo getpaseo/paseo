@@ -1,5 +1,9 @@
 import { expect, test } from "../support/fixtures";
-import { composerLocator, expectComposerVisible } from "../support/helpers/composer";
+import {
+  composerLocator,
+  expectComposerVisible,
+  fillComposerDraft,
+} from "../support/helpers/composer";
 import {
   discardDictation,
   expectEmptyDictation,
@@ -16,6 +20,8 @@ test.use({
   e2eDaemonEnvironment: {
     PASEO_DICTATION_ENABLED: "1",
     PASEO_DICTATION_SILENCE_PEAK_THRESHOLD: "300",
+    OPENAI_STT_API_KEY: "local-test",
+    OPENAI_STT_BASE_URL: "http://127.0.0.1:9/v1",
     OPENAI_API_KEY: "unused-for-silent-recordings",
     OPENAI_BASE_URL: "http://127.0.0.1:9/v1",
   },
@@ -34,7 +40,12 @@ test.describe("Dictation empty result", () => {
     try {
       await openAgentRoute(page, agent);
       await expectComposerVisible(page);
+      await fillComposerDraft(page, "Keep this draft");
       await recordDictation(page, observed);
+      await expectEmptyDictation(page);
+      await page.keyboard.press("Control+d");
+      await page.keyboard.press("Control+Shift+d");
+      await page.keyboard.press("Enter");
       await expectEmptyDictation(page);
       await retryDictation(page);
       await expectEmptyDictation(page);
@@ -49,7 +60,7 @@ test.describe("Dictation empty result", () => {
       expect(observed.recordings[2]).toEqual(observed.recordings[0]);
       await discardDictation(page);
       await expect(composerLocator(page)).toBeEditable();
-      await expect(composerLocator(page)).toHaveValue("");
+      await expect(composerLocator(page)).toHaveValue("Keep this draft");
     } finally {
       await agent.cleanup();
     }
@@ -69,7 +80,7 @@ test.describe("Dictation empty result", () => {
         await expectComposerVisible(page);
         await recordDictation(page, observed);
         await expectEmptyDictation(page);
-        await discardDictation(page);
+        await page.keyboard.press("Escape");
         await expect(composerLocator(page)).toBeEditable();
         await expect(composerLocator(page)).toHaveValue("");
       } finally {
@@ -93,7 +104,7 @@ test("keeps the timer visible when transcription fails", async ({ page }) => {
     await expect(page.getByText(/^Dictation failed/)).toBeVisible();
     await expect(page.getByRole("button", { name: "Retry dictation" })).toBeVisible();
     await expect(page.getByText(/^\d{2}:\d{2}$/)).toBeVisible();
-    await discardDictation(page);
+    await page.keyboard.press("Escape");
   } finally {
     await agent.cleanup();
   }

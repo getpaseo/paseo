@@ -12,7 +12,7 @@ import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { VolumeMeter } from "./volume-meter";
 import { FOOTER_HEIGHT } from "@/constants/layout";
-import type { DictationStatus } from "@/hooks/use-dictation";
+import { isEmptyDictation, type DictationStatus } from "@/hooks/use-dictation";
 import type { DictationEmptyReason } from "@/dictation/result";
 
 interface DictationControlsProps {
@@ -40,11 +40,10 @@ function resolveResultText(input: {
   t: TFunction;
   status: DictationStatus;
   errorText?: string;
-  emptyReason?: DictationEmptyReason | null;
 }): string | null {
-  const { t, status, errorText, emptyReason } = input;
-  if (status === "empty") {
-    return t(EMPTY_REASON_MESSAGE_KEYS[emptyReason ?? "no-transcript"]);
+  const { t, status, errorText } = input;
+  if (isEmptyDictation(status)) {
+    return t(EMPTY_REASON_MESSAGE_KEYS[status.reason]);
   }
   if (status !== "failed") {
     return null;
@@ -177,7 +176,6 @@ export function DictationOverlay({
   isProcessing,
   status,
   errorText,
-  emptyReason,
   onCancel,
   onAccept,
   onAcceptAndSend,
@@ -185,22 +183,25 @@ export function DictationOverlay({
   onDiscard,
 }: Omit<DictationControlsProps, "onStart" | "disabled" | "transcript"> & {
   errorText?: string;
-  emptyReason?: DictationEmptyReason | null;
 }) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
-  const isEmpty = status === "empty";
+  const isEmpty = isEmptyDictation(status);
   // An empty result is a finished attempt the user has to acknowledge, like a failure.
   const isFailed = status === "failed" || isEmpty;
-  const canRetry = !isEmpty || emptyReason !== "no-audio";
+  const canRetry = !isEmpty || status.reason !== "no-audio";
   const showActiveState = isRecording || isProcessing || isFailed;
   const actionsDisabled = isProcessing;
   const handleCancel = isFailed && onDiscard ? onDiscard : onCancel;
-  const resultText = resolveResultText({ t, status, errorText, emptyReason });
+  const resultText = resolveResultText({ t, status, errorText });
 
   const containerStyle = useMemo(
-    () => [overlayStyles.container, { backgroundColor: theme.colors.accent }],
-    [theme.colors.accent],
+    () => [
+      overlayStyles.container,
+      isEmpty && overlayStyles.emptyContainer,
+      { backgroundColor: theme.colors.accent },
+    ],
+    [theme.colors.accent, isEmpty],
   );
   const overlayCancelButtonStyle = useMemo(
     () => [
@@ -258,7 +259,7 @@ export function DictationOverlay({
           </Text>
         ) : null}
         {resultText ? (
-          <Text numberOfLines={2} style={overlayTranscriptTextStyle}>
+          <Text numberOfLines={isEmpty ? undefined : 2} style={overlayTranscriptTextStyle}>
             {resultText}
           </Text>
         ) : null}
@@ -390,6 +391,7 @@ const overlayStyles = StyleSheet.create((theme) => ({
     paddingVertical: OVERLAY_VERTICAL_PADDING,
     height: FOOTER_HEIGHT,
   },
+  emptyContainer: { height: "auto", minHeight: FOOTER_HEIGHT },
   cancelButton: {
     width: OVERLAY_BUTTON_SIZE,
     height: OVERLAY_BUTTON_SIZE,

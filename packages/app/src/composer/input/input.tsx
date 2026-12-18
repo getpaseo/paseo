@@ -62,7 +62,7 @@ import CornerDownLeft from "lucide-react-native/icons/corner-down-left";
 import Plus from "lucide-react-native/icons/plus";
 import Square from "lucide-react-native/icons/square";
 import * as Haptics from "expo-haptics";
-import { useDictation } from "@/hooks/use-dictation";
+import { isEmptyDictation, useDictation } from "@/hooks/use-dictation";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
 import { DictationOverlay } from "@/components/dictation-controls";
 import { RealtimeVoiceOverlay } from "@/components/realtime-voice-overlay";
@@ -651,7 +651,6 @@ function MessageInputOverlay({
   isDictationProcessing,
   dictationStatus,
   dictationError,
-  dictationEmptyReason,
   onCancelRecording,
   onAcceptRecording,
   onAcceptAndSendRecording,
@@ -675,7 +674,6 @@ function MessageInputOverlay({
   isDictationProcessing: boolean;
   dictationStatus: React.ComponentProps<typeof DictationOverlay>["status"];
   dictationError: string | null;
-  dictationEmptyReason: React.ComponentProps<typeof DictationOverlay>["emptyReason"];
   onCancelRecording: () => Promise<void>;
   onAcceptRecording: () => Promise<void>;
   onAcceptAndSendRecording: () => Promise<void>;
@@ -684,7 +682,7 @@ function MessageInputOverlay({
   onRealtimeVoiceStop: () => void;
 }) {
   if (showDictationOverlay) {
-    const awaitsAcknowledgement = dictationStatus === "failed" || dictationStatus === "empty";
+    const awaitsAcknowledgement = dictationStatus === "failed" || isEmptyDictation(dictationStatus);
     return (
       <DictationOverlay
         volume={dictationVolume}
@@ -693,7 +691,6 @@ function MessageInputOverlay({
         isProcessing={isDictationProcessing}
         status={dictationStatus}
         errorText={dictationStatus === "failed" ? (dictationError ?? undefined) : undefined}
-        emptyReason={dictationEmptyReason}
         onCancel={onCancelRecording}
         onAccept={onAcceptRecording}
         onAcceptAndSend={onAcceptAndSendRecording}
@@ -1152,13 +1149,13 @@ function computeIsRealtimeVoiceForAgent(
 function computeShouldShowDictationOverlay(
   isDictating: boolean,
   isDictationProcessing: boolean,
-  dictationStatus: string,
+  dictationStatus: React.ComponentProps<typeof DictationOverlay>["status"],
 ): boolean {
   return (
     isDictating ||
     isDictationProcessing ||
     dictationStatus === "failed" ||
-    dictationStatus === "empty"
+    isEmptyDictation(dictationStatus)
   );
 }
 
@@ -1587,6 +1584,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       runKeyboardAction: (action) =>
         runMessageInputKeyboardAction(action, {
           focusInput: () => textInputRef.current?.focus(),
+          discardEmptyResult: hasEmptyResult ? discardFailedDictation : null,
           isDictationRecording: isDictationActive,
           markTranscriptForSend: () => {
             sendAfterTranscriptRef.current = true;
@@ -1711,7 +1709,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       startError: dictationStartError,
       clearStartError: clearDictationStartError,
       status: dictationStatus,
-      emptyReason: dictationEmptyReason,
       startDictation,
       cancelDictation,
       confirmDictation,
@@ -1731,6 +1728,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       voiceServerId,
       voiceAgentId,
     );
+    const hasEmptyResult = isEmptyDictation(dictationStatus);
     const showDictationOverlay = computeShouldShowDictationOverlay(
       isDictating,
       isDictationProcessing,
@@ -2130,6 +2128,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         readOnly && styles.inputWrapperReadOnly,
         showFocusBorder && styles.inputWrapperFocused,
         inputWrapperStyle,
+        hasEmptyResult && { display: "none" as const },
         { opacity: surfacePresentation.input.opacity },
       ],
       [
@@ -2138,6 +2137,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         isFullscreen,
         readOnly,
         showFocusBorder,
+        hasEmptyResult,
         surfacePresentation.input.opacity,
       ],
     );
@@ -2183,8 +2183,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [isPresentedSendDisabled],
     );
     const overlayContainerStyle = useMemo(
-      () => [styles.overlayContainer, { opacity: surfacePresentation.overlay.opacity }],
-      [surfacePresentation.overlay.opacity],
+      () => [
+        !hasEmptyResult && styles.overlayContainer,
+        { opacity: surfacePresentation.overlay.opacity },
+      ],
+      [hasEmptyResult, surfacePresentation.overlay.opacity],
     );
 
     const renderAttachButtonIcon = useCallback(
@@ -2280,7 +2283,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             onChangeText={handleInputChange}
             onFocus={handleInputFocus}
             onBlur={handleInputBlur}
-            editable={!isDictating && !isRealtimeVoiceForCurrentAgent && !disabled}
+            editable={
+              !hasEmptyResult && !isDictating && !isRealtimeVoiceForCurrentAgent && !disabled
+            }
             scrollEnabled={isComposerScrollEnabled}
             autoFocus={false}
             submitBehavior={composerSubmitBehavior}
@@ -2317,6 +2322,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         handleInputChange,
         handleInputFocus,
         handleInputBlur,
+        hasEmptyResult,
         isDictating,
         isRealtimeVoiceForCurrentAgent,
         disabled,
@@ -2441,7 +2447,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             isDictationProcessing={isDictationProcessing}
             dictationStatus={dictationStatus}
             dictationError={dictationError}
-            dictationEmptyReason={dictationEmptyReason}
             onCancelRecording={handleCancelRecording}
             onAcceptRecording={handleAcceptRecording}
             onAcceptAndSendRecording={handleAcceptAndSendRecording}
@@ -2463,7 +2468,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         isDictationProcessing,
         dictationStatus,
         dictationError,
-        dictationEmptyReason,
         handleCancelRecording,
         handleAcceptRecording,
         handleAcceptAndSendRecording,

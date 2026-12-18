@@ -1,3 +1,9 @@
+import {
+  DictationStreamStartMessageSchema,
+  DictationStreamChunkMessageSchema,
+  DictationStreamFinishMessageSchema,
+  DictationStreamFinalMessageSchema,
+} from "@getpaseo/protocol/messages";
 import { expect, type Page } from "../fixtures";
 import { parseWsJsonFrame } from "./ws-frames";
 
@@ -32,32 +38,40 @@ export async function installSyntheticMicrophone(
 export function observeDictation(page: Page) {
   const streams = new Map<string, { audio: Map<number, string>; finalSeq: number }>();
   const recordings: Array<{ audio: string[]; finalSeq: number; text: string }> = [];
+  function requireStream(id: string) {
+    const stream = streams.get(id);
+    if (!stream) throw new Error("Missing dictation stream start for " + id);
+    return stream;
+  }
   let resolveAudio!: () => void;
-  const audio = new Promise<void>((resolve) => {
+  const firstChunk = new Promise<void>((resolve) => {
     resolveAudio = resolve;
   });
 
   page.on("websocket", (socket) => {
     socket.on("framesent", ({ payload }) => {
       const request = sessionMessage(payload);
-      if (!request || typeof request.dictationId !== "string") return;
-      const id = request.dictationId;
+      if (!request) return;
       if (request.type === "dictation_stream_start") {
-        streams.set(id, { audio: new Map(), finalSeq: -1 });
+        const { dictationId } = DictationStreamStartMessageSchema.parse(request);
+        streams.set(dictationId, { audio: new Map(), finalSeq: -1 });
       }
       if (request.type === "dictation_stream_chunk") {
-        streams.get(id)!.audio.set(request.seq as number, request.audio as string);
+        const { dictationId, seq, audio } = DictationStreamChunkMessageSchema.parse(request);
+        expect(audio.length).toBeGreaterThan(0);
+        requireStream(dictationId).audio.set(seq, audio);
         resolveAudio();
       }
       if (request.type === "dictation_stream_finish") {
-        streams.get(id)!.finalSeq = request.finalSeq as number;
+        const { dictationId, finalSeq } = DictationStreamFinishMessageSchema.parse(request);
+        requireStream(dictationId).finalSeq = finalSeq;
       }
     });
     socket.on("framereceived", ({ payload }) => {
       const response = sessionMessage(payload);
       if (response?.type !== "dictation_stream_final") return;
-      const final = response.payload as { dictationId: string; text: string };
-      const stream = streams.get(final.dictationId)!;
+      const final = DictationStreamFinalMessageSchema.parse(response).payload;
+      const stream = requireStream(final.dictationId);
       recordings.push({
         audio: [...stream.audio.entries()].sort(([a], [b]) => a - b).map(([, chunk]) => chunk),
         finalSeq: stream.finalSeq,
@@ -65,10 +79,10 @@ export function observeDictation(page: Page) {
       });
     });
   });
-  return { waitForAudio: () => audio, recordings };
+  return { waitForAudio: () => firstChunk, recordings };
 }
 
-function sessionMessage(payload: string | Buffer): Record<string, unknown> | null {
+export function sessionMessage(payload: string | Buffer): Record<string, unknown> | null {
   const envelope = parseWsJsonFrame<{ type?: string; message?: Record<string, unknown> }>(payload);
   return envelope?.type === "session" ? (envelope.message ?? null) : null;
 }
@@ -84,14 +98,8 @@ export async function expectEmptyDictation(page: Page) {
     exact: true,
   });
   await expect(message).toBeVisible();
-  const bounds = await message.boundingBox();
-  const cancel = await page
-    .getByRole("button", { name: "Cancel dictation", exact: true })
-    .boundingBox();
-  expect(bounds).not.toBeNull();
-  expect(cancel).not.toBeNull();
-  expect(bounds!.y).toBeGreaterThanOrEqual(cancel!.y);
-  expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(cancel!.y + cancel!.height);
+  await expect(page.getByRole("button", { name: "Cancel dictation" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry dictation" })).toBeVisible();
 }
 
 export async function retryDictation(page: Page) {

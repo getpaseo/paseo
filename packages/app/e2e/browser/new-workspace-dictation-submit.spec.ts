@@ -1,3 +1,4 @@
+import { installSyntheticMicrophone, sessionMessage } from "../support/helpers/dictation";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
@@ -37,11 +38,6 @@ function parseEnvelope(message: WebSocketMessage): {
   return parseWsJsonFrame<{ type?: unknown; message?: Record<string, unknown> }>(message);
 }
 
-function sessionMessage(message: WebSocketMessage): Record<string, unknown> | null {
-  const envelope = parseEnvelope(message);
-  return envelope?.type === "session" && envelope.message ? envelope.message : null;
-}
-
 function sendSessionMessage(
   ws: { send(message: string): void },
   message: Record<string, unknown>,
@@ -68,23 +64,6 @@ function enableDictationCapability(message: WebSocketMessage): WebSocketMessage 
     },
   };
   return JSON.stringify(envelope);
-}
-
-async function installSyntheticMicrophone(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const mediaDevices = navigator.mediaDevices;
-    Object.defineProperty(mediaDevices, "getUserMedia", {
-      configurable: true,
-      value: async () => {
-        const context = new AudioContext();
-        const oscillator = context.createOscillator();
-        const destination = context.createMediaStreamDestination();
-        oscillator.connect(destination);
-        oscillator.start();
-        return destination.stream;
-      },
-    });
-  });
 }
 
 async function installDictationFailureHarness(page: Page) {
