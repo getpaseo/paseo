@@ -7,6 +7,7 @@ import type { ReactElement } from "react";
 import type { PromptEditorProps, PromptToken, PromptTokenizer } from "../prompt/types";
 import {
   isTokenNode,
+  positionAt,
   positionOf,
   TOKEN_NODE,
   tokenAttributes,
@@ -62,8 +63,12 @@ function placedTokens(doc: Node): PlacedToken[] {
   return placed;
 }
 
-function tokenKey(start: number, end: number, view: Omit<PromptToken, "start" | "end">): string {
-  return JSON.stringify([start, end, view.kind, view.label, view.title]);
+function tokenKey(token: PromptToken): string {
+  return JSON.stringify([token.start, token.end, token.kind, token.label, token.title]);
+}
+
+function placedTokenKey(placed: PlacedToken): string {
+  return tokenKey({ ...placed.attributes, start: placed.start, end: placed.end });
 }
 
 /**
@@ -73,18 +78,18 @@ function tokenKey(start: number, end: number, view: Omit<PromptToken, "start" | 
  */
 export function tokenizeTransaction(
   state: EditorState,
-  text: string,
-  tokens: readonly PromptToken[],
+  read: { text: string; tokens: readonly PromptToken[] },
 ): Transaction | null {
-  const wanted = new Set(tokens.map((token) => tokenKey(token.start, token.end, token)));
+  const { text, tokens } = read;
+  const wanted = new Set(tokens.map(tokenKey));
   const kept = new Set<string>();
   const stale: PlacedToken[] = [];
   for (const placed of placedTokens(state.doc)) {
-    const key = tokenKey(placed.start, placed.end, placed.attributes);
+    const key = placedTokenKey(placed);
     if (wanted.has(key)) kept.add(key);
     else stale.push(placed);
   }
-  const added = tokens.filter((token) => !kept.has(tokenKey(token.start, token.end, token)));
+  const added = tokens.filter((token) => !kept.has(tokenKey(token)));
   if (stale.length === 0 && added.length === 0) return null;
 
   const transaction = state.tr;
@@ -92,7 +97,7 @@ export function tokenizeTransaction(
   // From the end backwards, so each step leaves the positions before it as they were. Stale
   // tokens go first: afterwards no token node sits inside a range that becomes one.
   for (const placed of stale.toReversed()) {
-    const position = positionOf(transaction.doc, placed.start, "before");
+    const position = positionAt(transaction.doc, { offset: placed.start, edge: "before" });
     transaction.replaceWith(position, position + 1, schema.text(placed.attributes.source));
   }
   for (const token of added.toReversed()) {
@@ -109,7 +114,7 @@ export function tokenizeTransaction(
 export function retokenize(host: TokenHost, state: EditorState): Transaction | null {
   const text = host.textOf(state.doc);
   const tokens = host.tokenizer()?.(text) ?? [];
-  return tokenizeTransaction(state, text, tokens);
+  return tokenizeTransaction(state, { text, tokens });
 }
 
 function isSelected(decorations: readonly Decoration[]): boolean {

@@ -27,6 +27,12 @@ export interface TokenAttributes {
 /** Where an offset inside a token lands: on the nearer edge, or the edge before or after it. */
 export type TokenEdge = "nearest" | "before" | "after";
 
+/** An offset into the prompt string, and the edge it takes when it falls inside a token. */
+export interface TextPoint {
+  offset: number;
+  edge: TokenEdge;
+}
+
 export function isTokenNode(node: Node | null | undefined): node is Node {
   return node?.type.name === TOKEN_NODE;
 }
@@ -47,7 +53,12 @@ export function tokenAttributes(text: string, token: PromptToken): TokenAttribut
 }
 
 /** One line's content: its text, with each token in it as a token node. */
-function lineJSON(line: string, lineStart: number, tokens: readonly PromptToken[]): JSONContent[] {
+function lineJSON(input: {
+  line: string;
+  lineStart: number;
+  tokens: readonly PromptToken[];
+}): JSONContent[] {
+  const { line, lineStart, tokens } = input;
   const content: JSONContent[] = [];
   let offset = 0;
   for (const token of tokens) {
@@ -70,7 +81,7 @@ export function promptDocumentJSON(text: string, tokens: readonly PromptToken[])
     const lineEnd = lineStart + line.length;
     const inLine = remaining.filter((token) => token.start >= lineStart && token.end <= lineEnd);
     remaining = remaining.filter((token) => token.start >= lineEnd);
-    const content = lineJSON(line, lineStart, inLine);
+    const content = lineJSON({ line, lineStart, tokens: inLine });
     if (content.length === 0) lines.push({ type: "paragraph" });
     else lines.push({ type: "paragraph", content });
     lineStart = lineEnd + 1;
@@ -131,16 +142,17 @@ function inlineLength(node: Node): number {
   return 0;
 }
 
-function landsAfter(inside: number, length: number, edge: TokenEdge): boolean {
-  if (edge === "before") return false;
-  if (edge === "after") return true;
-  return inside * 2 > length;
+/** Whether `inside`, an offset into a token `length` long, lands after the token. */
+function landsAfter(inside: TextPoint, length: number): boolean {
+  if (inside.edge === "before") return false;
+  if (inside.edge === "after") return true;
+  return inside.offset * 2 > length;
 }
 
 /** The position of `offset` within one line, counted from the line's first position. */
-function positionInLine(line: Node, offset: number, edge: TokenEdge): number {
+function positionInLine(line: Node, point: TextPoint): number {
   let position = 0;
-  let remaining = offset;
+  let remaining = point.offset;
   for (let index = 0; index < line.childCount; index += 1) {
     const child = line.child(index);
     const length = inlineLength(child);
@@ -149,7 +161,10 @@ function positionInLine(line: Node, offset: number, edge: TokenEdge): number {
     } else if (remaining === 0) {
       return position;
     } else if (remaining < length) {
-      return position + (landsAfter(remaining, length, edge) ? child.nodeSize : 0);
+      return (
+        position +
+        (landsAfter({ offset: remaining, edge: point.edge }, length) ? child.nodeSize : 0)
+      );
     }
     remaining -= length;
     position += child.nodeSize;
@@ -157,14 +172,21 @@ function positionInLine(line: Node, offset: number, edge: TokenEdge): number {
   return position;
 }
 
-/** The document position of a text offset, clamped to the text. */
-export function positionOf(doc: Node, offset: number, edge: TokenEdge = "nearest"): number {
-  let remaining = Math.max(0, offset);
+/** The document position of a text offset, clamped to the text. Inside a token it takes the nearer edge. */
+export function positionOf(doc: Node, offset: number): number {
+  return positionAt(doc, { offset, edge: "nearest" });
+}
+
+/** The document position of a text point, clamped to the text. */
+export function positionAt(doc: Node, point: TextPoint): number {
+  let remaining = Math.max(0, point.offset);
   let position = 0;
   for (let index = 0; index < doc.childCount; index += 1) {
     const line = doc.child(index);
     const length = line.textContent.length;
-    if (remaining <= length) return position + 1 + positionInLine(line, remaining, edge);
+    if (remaining <= length) {
+      return position + 1 + positionInLine(line, { offset: remaining, edge: point.edge });
+    }
     remaining -= length + 1;
     position += line.nodeSize;
   }
@@ -182,9 +204,14 @@ export interface DocumentChange {
  * Where a change to the prompt string lands in the document. A change that starts or ends inside a
  * token takes in the whole token, so the token is rewritten as text and read again.
  */
-export function documentChange(doc: Node, text: string, change: TextChange): DocumentChange {
-  const from = positionOf(doc, change.start, "before");
-  const to = positionOf(doc, change.end, "after");
+export function documentChange(input: {
+  doc: Node;
+  text: string;
+  change: TextChange;
+}): DocumentChange {
+  const { doc, text, change } = input;
+  const from = positionAt(doc, { offset: change.start, edge: "before" });
+  const to = positionAt(doc, { offset: change.end, edge: "after" });
   const before = text.slice(offsetOf(doc, from), change.start);
   const after = text.slice(change.end, offsetOf(doc, to));
   return { from, to, insert: before + change.insert + after };

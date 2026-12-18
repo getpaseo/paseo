@@ -45,7 +45,13 @@ function pillAppearance(theme: Theme): { appearance: PillAppearance } {
   };
 }
 
-function pillStyle(appearance: PillAppearance, token: PillToken, selected: boolean): CSSProperties {
+interface PillStyleInput {
+  appearance: PillAppearance;
+  token: PillToken;
+  selected: boolean;
+}
+
+function pillStyle({ appearance, token, selected }: PillStyleInput): CSSProperties {
   let outline = "none";
   if (selected) outline = `1px solid ${appearance.selectedOutline}`;
   return {
@@ -96,7 +102,7 @@ function TokenPill({ token, selected, appearance }: PillProps): ReactElement {
       data-testid="composer-token-pill"
       data-token-kind={token.kind}
       title={token.title}
-      style={pillStyle(appearance, token, selected)}
+      style={pillStyle({ appearance, token, selected })}
     >
       {showsFileIcon && (
         <span aria-hidden style={iconStyle(appearance)}>

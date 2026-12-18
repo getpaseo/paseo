@@ -428,7 +428,7 @@ export class PromptSession {
     const current = this.textOf(state.doc);
     const change = findTextChange(current, text);
     if (change) {
-      const { from, to, insert } = documentChange(state.doc, current, change);
+      const { from, to, insert } = documentChange({ doc: state.doc, text: current, change });
       transaction.replace(from, to, promptSlice(state.schema, insert));
       markEdit(transaction, "replacing");
     }
