@@ -8199,6 +8199,61 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     store.syncHosts([]);
   });
 
+  it("pairing a saved host over a new relay probes each of its routes once", async () => {
+    const savedDirect: HostConnection = {
+      id: "direct:lan:6767",
+      type: "directTcp",
+      endpoint: "lan:6767",
+    };
+    const storage = createMemoryHostRuntimeStorage({
+      "@paseo:daemon-registry": JSON.stringify([
+        makeHost({
+          serverId: "srv_offer",
+          label: "Saved Host",
+          connections: [savedDirect],
+          preferredConnectionId: savedDirect.id,
+        }),
+      ]),
+      "@paseo:e2e": "1",
+    });
+    const attemptsByRoute = new Map<string, number>();
+    let paired = false;
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: () => makeConnectedProbeClient(0) as unknown as DaemonClient,
+        connectToDaemon: async ({ host, connection, invite }) => {
+          if (paired) {
+            attemptsByRoute.set(connection.id, (attemptsByRoute.get(connection.id) ?? 0) + 1);
+            // Probes stay pending, so a restarted probe shows up as one more attempt.
+            return new Promise<never>(() => undefined);
+          }
+          paired = Boolean(invite);
+          return {
+            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            serverId: host.serverId || "srv_offer",
+            hostname: "Saved Host",
+          };
+        },
+        getClientId: async () => "cid_saved_host_new_relay",
+      },
+    });
+    answerHostConfirmations(store, true);
+
+    const invitedUrl = encodeOfferUrl({
+      ...makeOffer({ serverId: "srv_offer", daemonPublicKeyB64: "pk_new_relay" }),
+      invite: "inv_first_relay",
+    });
+    await store.beginLinkPairing().submit(invitedUrl);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    expect([...attemptsByRoute.values()]).not.toHaveLength(0);
+    expect([...attemptsByRoute.values()].every((attempts) => attempts === 1)).toBe(true);
+
+    store.dispose();
+    store.syncHosts([]);
+  });
+
   it("finishes pairing without waiting for the probes of the host's other routes", async () => {
     const savedRelay: HostConnection = {
       id: "relay:relay.paseo.sh:443",

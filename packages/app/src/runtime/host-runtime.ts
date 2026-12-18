@@ -730,19 +730,6 @@ function buildRuntimeClientTransportConfig(input: {
   };
 }
 
-/**
- * Enrolling a device on a saved host can make a route that the daemon refused before usable.
- * Saving a new host, a new password or a new route already starts a fresh probe, which keeps its
- * own refusals, so only a saved host that stays as it is needs its refusals cleared.
- */
-function redeemsInviteOnSavedHostWithoutCredentials(
-  offer: ConnectionOffer,
-  savedHost: HostProfile | undefined,
-  password: string | undefined,
-): boolean {
-  return Boolean(offer.invite && savedHost && !savedHost.password && !password);
-}
-
 export function buildRuntimeClientConfig(input: {
   host: HostProfile;
   connection: HostConnection;
@@ -1189,6 +1176,16 @@ export class HostRuntimeController {
   private recordActiveLatencySample(connectionId: string, rttMs: number): void {
     this.recordActiveRttSample(rttMs, performance.now());
     this.setConnectionProbe(connectionId, { status: "available", latencyMs: rttMs });
+  }
+
+  /**
+   * Probes the routes the daemon refused once more, as after a device is enrolled on them. Nothing
+   * is refused when the host update that came with the enrollment already reset and started a
+   * probe, so that fresh probe is kept.
+   */
+  async retryRefusedRoutes(): Promise<void> {
+    if (this.refusedConnectionIds.size === 0) return;
+    await this.runProbeCycleNow({ clearRefusals: true });
   }
 
   async runProbeCycleNow(options?: { clearRefusals?: boolean }): Promise<void> {
@@ -2780,11 +2777,6 @@ export class HostRuntimeStore {
       createdAt: new Date(0).toISOString(),
       updatedAt: new Date(0).toISOString(),
     };
-    const retriesRefusedRoutes = redeemsInviteOnSavedHostWithoutCredentials(
-      offer,
-      savedHost,
-      password,
-    );
     const { client, hostname } = await this.deps.connectToDaemon({
       host: probeHost,
       connection,
@@ -2794,9 +2786,9 @@ export class HostRuntimeStore {
     const profile = await this.upsertConnectionFromOffer(offer, hostname ?? undefined, password, {
       clearPassword: Boolean(offer.invite && !password),
     });
-    if (retriesRefusedRoutes) {
+    if (offer.invite) {
       // Pairing is done once the invitation is redeemed; the retry must not wait for every route.
-      void this.runProbeCycleNow(offer.serverId, { clearRefusals: true });
+      void this.retryRefusedRoutes(offer.serverId);
     }
     return { profile, serverId: offer.serverId, hostname };
   }
@@ -3512,6 +3504,10 @@ export class HostRuntimeStore {
     }
 
     this.ensureConnectedAll({ verify: true });
+  }
+
+  retryRefusedRoutes(serverId: string): Promise<void> {
+    return this.controllers.get(serverId)?.retryRefusedRoutes() ?? Promise.resolve();
   }
 
   runProbeCycleNow(serverId?: string, options?: { clearRefusals?: boolean }): Promise<void> {
