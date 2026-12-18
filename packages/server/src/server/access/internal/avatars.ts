@@ -1,7 +1,11 @@
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import type { AccessAvatarPayload, AccessAvatarSource } from "@getpaseo/protocol/messages";
-import { InvalidSquareImageError, validateSquareImage } from "../../../utils/square-image.js";
+import {
+  InvalidSquareImageError,
+  validateSquareImage,
+  type ValidatedSquareImage,
+} from "../../../utils/square-image.js";
 import { writePrivateFileAtomic } from "../../private-files.js";
 import { sha256Hex } from "./crypto.js";
 import { AccessError } from "./errors.js";
@@ -21,6 +25,29 @@ export function avatarFilePath(paseoHome: string, accountId: string): string {
 
 export function computeAvatarRevision(mimeType: string, base64Data: string): string {
   return `custom:${sha256Hex(`${mimeType}\0${base64Data}`)}`;
+}
+
+export interface AppliedAvatar {
+  avatarRevision: string | null;
+  rollback: () => Promise<void>;
+}
+
+// Buffer.from(_, "base64") silently skips characters outside the alphabet, so a
+// sloppy payload would decode to something the sender never described.
+const STRICT_BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+function validateAvatarUpload(base64Data: string): ValidatedSquareImage {
+  if (base64Data.length % 4 !== 0 || !STRICT_BASE64.test(base64Data)) {
+    throw new AccessError("invalid_avatar", "Avatar data must be canonical base64");
+  }
+  try {
+    return validateSquareImage(Buffer.from(base64Data, "base64"), { subject: "Avatar" });
+  } catch (error) {
+    if (error instanceof InvalidSquareImageError) {
+      throw new AccessError("invalid_avatar", error.message);
+    }
+    throw error;
+  }
 }
 
 /**
@@ -43,29 +70,33 @@ export class AccountAvatarStore {
     });
   }
 
-  async applySource(
-    accountId: string,
-    source: AccessAvatarSource,
-  ): Promise<{ avatarRevision: string | null }> {
+  /**
+   * Validates the source, then replaces the stored avatar. `rollback` puts back whatever file
+   * was there before, for callers whose follow-up database write fails.
+   */
+  async applySource(accountId: string, source: AccessAvatarSource): Promise<AppliedAvatar> {
     const targetPath = avatarFilePath(this.paseoHome, accountId);
-    if (source.type === "default") {
-      await rm(targetPath, { force: true });
-      return { avatarRevision: null };
-    }
-
-    let validated: ReturnType<typeof validateSquareImage>;
-    try {
-      validated = validateSquareImage(Buffer.from(source.data, "base64"), { subject: "Avatar" });
-    } catch (error) {
-      if (error instanceof InvalidSquareImageError) {
-        throw new AccessError("invalid_avatar", error.message);
-      }
+    const upload = source.type === "upload" ? validateAvatarUpload(source.data) : null;
+    const previous = await readFile(targetPath).catch((error: unknown) => {
+      if (isEnoentError(error)) return null;
       throw error;
-    }
+    });
+    const rollback = async () => {
+      if (previous) {
+        await writePrivateFileAtomic(targetPath, previous);
+        return;
+      }
+      await rm(targetPath, { force: true });
+    };
 
-    await writePrivateFileAtomic(targetPath, validated.bytes);
+    if (!upload) {
+      await rm(targetPath, { force: true });
+      return { avatarRevision: null, rollback };
+    }
+    await writePrivateFileAtomic(targetPath, upload.bytes);
     return {
-      avatarRevision: computeAvatarRevision(validated.mimeType, validated.data),
+      avatarRevision: computeAvatarRevision(upload.mimeType, upload.data),
+      rollback,
     };
   }
 

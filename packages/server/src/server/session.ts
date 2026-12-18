@@ -15,7 +15,7 @@ import {
   TunnelSession,
   type TunnelManager,
 } from "./tunnels/index.js";
-import type { AccessService, ProvenDeviceIdentity } from "./access/index.js";
+import type { AccessCallerContext, AccessService } from "./access/index.js";
 import { type AccessPolicyAppliedEvent, AccessSession } from "./access/session.js";
 import type { ConnectedHosts } from "./connected-hosts/index.js";
 import type { PaseoMcpServer } from "./mcp-server/index.js";
@@ -585,7 +585,7 @@ type AgentMcpTransportFactory = () => Promise<unknown>;
 
 export interface SessionOptions {
   accessService?: AccessService;
-  getAccessCallerContext?: () => { accountId?: string; provenDevice?: ProvenDeviceIdentity };
+  getAccessCallerContext?: () => Omit<AccessCallerContext, "permissions">;
   onAccessPolicyApplied?: (event: AccessPolicyAppliedEvent) => Promise<number> | number;
   connectedHosts?: ConnectedHosts;
   tunnelManager?: TunnelManager;
@@ -12294,6 +12294,7 @@ function createAccessSession(options: SessionOptions, session: Session): AccessS
       ...options.getAccessCallerContext?.(),
       permissions: session.getPermissions(),
     }),
+    options.logger,
     options.onAccessPolicyApplied,
   );
 }

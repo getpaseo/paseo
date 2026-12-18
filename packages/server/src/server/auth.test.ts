@@ -277,7 +277,7 @@ describe("unified HTTP & MCP admission with AccessService", () => {
     });
     try {
       accessService.setPolicy(
-        { accountId: "owner", permissions: OWNER_PERMISSIONS },
+        { accountId: "owner", permissions: OWNER_PERMISSIONS, isLocalIpc: true },
         { mode: "protected" },
       );
 

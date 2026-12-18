@@ -243,6 +243,20 @@ describe("daemon accounts & device auth protocol schemas", () => {
       expect(SessionInboundMessageSchema.safeParse(req).success, req.type).toBe(true);
     }
 
+    const avatarUpload = (data: string) => ({
+      type: "access.account.avatar.set.request",
+      requestId: "r-avatar",
+      source: { type: "upload", data },
+    });
+    expect(
+      SessionInboundMessageSchema.safeParse(avatarUpload("A".repeat(720_000))).success,
+      "upload at the cap",
+    ).toBe(true);
+    expect(
+      SessionInboundMessageSchema.safeParse(avatarUpload("A".repeat(720_001))).success,
+      "upload over the cap",
+    ).toBe(false);
+
     const accountEntry = {
       id: "acc_alex",
       kind: "user",

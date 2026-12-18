@@ -67,7 +67,8 @@ export type AccessInvitationSummary = z.infer<typeof AccessInvitationSummarySche
 
 export const AccessAvatarSourceSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("default") }),
-  z.object({ type: z.literal("upload"), data: z.string().min(1) }),
+  // 512 KiB of image bytes is 699,052 base64 characters; the cap leaves headroom for padding.
+  z.object({ type: z.literal("upload"), data: z.string().min(1).max(720_000) }),
 ]);
 export type AccessAvatarSource = z.infer<typeof AccessAvatarSourceSchema>;
 

@@ -979,6 +979,7 @@ async function assemblePaseoDaemon({
     serverId,
     daemonPublicKeyB64: daemonKeyPair.publicKeyB64,
     passwordStore,
+    logger: logger.child({ module: "access" }),
   });
   const daemonAuth: DaemonAuthConfig = {
     getPasswordHash: () => passwordStore.getPasswordHash(),

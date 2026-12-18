@@ -751,4 +751,135 @@ describe("daemon accounts & admission integration", () => {
     sessionB.ws.close();
     ownerIpc.ws.close();
   });
+  test("a password resume of a device-key session drops the device identity it no longer proves", async () => {
+    const daemon = await bootDaemon({
+      auth: { password: hashDaemonPassword("correct-password") },
+    });
+    const serverId = daemon.daemon.getServerId();
+    const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
+    const phoneKey = makeDeviceKeyPair();
+    const capabilities = {
+      [CLIENT_CAPS.deviceAuth]: true,
+      [CLIENT_CAPS.evolvableHelloRejection]: true,
+    };
+    const device = { alg: "ed25519", publicKeyB64: phoneKey.publicKeyB64, label: "Owner Phone" };
+    const hello = (extra: Record<string, unknown>) => ({
+      type: "hello",
+      protocolVersion: DAEMON_PROTOCOL_VERSION,
+      clientId: "cid_resume_phone",
+      clientType: "mobile",
+      capabilities,
+      ...extra,
+    });
+
+    const ownerIpc = await openRawWsSession({
+      url: "ws://localhost/ws",
+      createConnection: () => connect(daemon.ownerEndpoint!),
+      hello: {
+        type: "hello",
+        protocolVersion: DAEMON_PROTOCOL_VERSION,
+        clientId: "cid_resume_ipc",
+        clientType: "browser",
+      },
+    });
+    const phoneCredentialId = async () => {
+      const clients = await ownerIpc.rpc({ type: "daemon.clients.list.request" });
+      return (clients.payload.sessions as DaemonSessionSummary[]).find((session) =>
+        session.deviceKey?.endsWith("cid_resume_phone"),
+      )?.credentialId;
+    };
+
+    const enrolling = await openRawWsSession({
+      url: wsUrl,
+      hello: hello({ auth: { kind: "password", password: "correct-password" }, device }),
+      secretKey: phoneKey.secretKey,
+      expectedServerId: serverId,
+    });
+    enrolling.ws.close();
+    await enrolling.waitForClose();
+
+    const byDeviceKey = await openRawWsSession({
+      url: wsUrl,
+      hello: hello({ device }),
+      secretKey: phoneKey.secretKey,
+      expectedServerId: serverId,
+    });
+    const enrolledCredentialId = await phoneCredentialId();
+    expect(enrolledCredentialId).toMatch(/^cred_/);
+    byDeviceKey.ws.close();
+    await byDeviceKey.waitForClose();
+
+    const byPassword = await openRawWsSession({
+      url: wsUrl,
+      hello: hello({ auth: { kind: "password", password: "correct-password" } }),
+    });
+    expect(await phoneCredentialId()).toBeNull();
+
+    // Revoking the device credential must not evict a session that now authenticates by password.
+    await ownerIpc.rpc({
+      type: "access.credential.revoke.request",
+      credentialId: enrolledCredentialId,
+    });
+    expect((await byPassword.rpc({ type: "access.status.get.request" })).type).toBe(
+      "access.status.get.response",
+    );
+
+    byPassword.ws.close();
+    ownerIpc.ws.close();
+  });
+
+  test("tells unauthenticated clients to use device_auth, invite, or password", async () => {
+    const protectedDaemon = await bootDaemon();
+    const ownerIpc = await openRawWsSession({
+      url: "ws://localhost/ws",
+      createConnection: () => connect(protectedDaemon.ownerEndpoint!),
+      hello: {
+        type: "hello",
+        protocolVersion: DAEMON_PROTOCOL_VERSION,
+        clientId: "cid_accepts_ipc",
+        clientType: "browser",
+      },
+    });
+    await ownerIpc.rpc({ type: "access.policy.set.request", mode: "protected" });
+
+    const rejectedWithoutPassword = await expectHelloRejected({
+      url: `ws://127.0.0.1:${protectedDaemon.port}/ws`,
+      hello: {
+        type: "hello",
+        protocolVersion: DAEMON_PROTOCOL_VERSION,
+        clientId: "cid_accepts_anon",
+        clientType: "browser",
+        capabilities: { [CLIENT_CAPS.evolvableHelloRejection]: true },
+      },
+    });
+    expect(rejectedWithoutPassword.frames[0]).toMatchObject({
+      type: "hello.rejected",
+      reason: "auth_required",
+      accepts: ["device_auth", "invite"],
+    });
+    ownerIpc.ws.close();
+
+    const passwordDaemon = await bootDaemon({
+      auth: { password: hashDaemonPassword("correct-password") },
+    });
+    const withPassword = await expectHelloRejected({
+      url: `ws://127.0.0.1:${passwordDaemon.port}/ws`,
+      hello: {
+        type: "hello",
+        protocolVersion: DAEMON_PROTOCOL_VERSION,
+        clientId: "cid_accepts_anon_pw",
+        clientType: "browser",
+        capabilities: {
+          [CLIENT_CAPS.deviceAuth]: true,
+          [CLIENT_CAPS.evolvableHelloRejection]: true,
+        },
+        device: { alg: "ed25519", publicKeyB64: "not-a-key", label: "Bad" },
+      },
+    });
+    expect(withPassword.frames[0]).toMatchObject({
+      type: "hello.rejected",
+      reason: "invalid_credential",
+      accepts: ["password", "device_auth", "invite"],
+    });
+  });
 });

@@ -1,3 +1,4 @@
+import type { Logger } from "pino";
 import type {
   AccessCredentialSummary,
   AccessPolicy,
@@ -7,10 +8,19 @@ import type {
 import type { SessionDelivery } from "../session/owned-subscriptions/index.js";
 import { type AccessCallerContext, AccessError, type AccessService } from "./index.js";
 
-type AccessRequest<T extends SessionInboundMessage["type"]> = Extract<
-  SessionInboundMessage,
+type AccessInboundMessage = Extract<SessionInboundMessage, { type: `access.${string}` }>;
+type AccessRequest<T extends AccessInboundMessage["type"]> = Extract<
+  AccessInboundMessage,
   { type: T }
 >;
+
+function isAccessMessage(message: SessionInboundMessage): message is AccessInboundMessage {
+  return message.type.startsWith("access.");
+}
+
+function assertNever(message: never): never {
+  throw new Error(`Unhandled access message: ${JSON.stringify(message)}`);
+}
 
 export interface AccessPolicyAppliedEvent {
   previousPolicy: AccessPolicy;
@@ -28,19 +38,20 @@ export class AccessSession {
     private readonly delivery: SessionDelivery,
     private readonly emit: (message: SessionOutboundMessage) => void,
     private readonly caller: () => AccessCallerContext,
+    private readonly logger: Logger,
     private readonly onPolicyApplied?: (
       event: AccessPolicyAppliedEvent,
     ) => Promise<number> | number,
   ) {}
 
   dispatch(message: SessionInboundMessage): Promise<void> | undefined {
-    if (!message.type.startsWith("access.")) {
+    if (!isAccessMessage(message)) {
       return;
     }
     return this.handle(message);
   }
 
-  private async handle(message: SessionInboundMessage): Promise<void> {
+  private async handle(message: AccessInboundMessage): Promise<void> {
     try {
       await this.execute(message);
     } catch (error) {
@@ -48,9 +59,10 @@ export class AccessSession {
     }
   }
 
-  private fail(message: SessionInboundMessage, error: unknown): void {
-    if (!("requestId" in message) || !message.requestId) {
-      return;
+  // Only `AccessError` messages are written for callers; anything else is an internal failure.
+  private fail(message: AccessInboundMessage, error: unknown): void {
+    if (!(error instanceof AccessError)) {
+      this.logger.error({ err: error, requestType: message.type }, "Access request failed");
     }
     this.emit({
       type: "rpc_error",
@@ -58,15 +70,18 @@ export class AccessSession {
         requestId: message.requestId,
         requestType: message.type,
         code: error instanceof AccessError ? error.code : "access_error",
-        error: error instanceof Error ? error.message : String(error),
+        error: error instanceof AccessError ? error.message : "Access request failed",
       },
     });
   }
 
-  private async execute(message: SessionInboundMessage): Promise<void> {
+  private async execute(message: AccessInboundMessage): Promise<void> {
     const caller = this.caller();
     switch (message.type) {
       case "access.status.get.request": {
+        if (!caller.accountId) {
+          throw new AccessError("permission_denied", "Authenticated daemon account is required");
+        }
         const status = this.accessService.getStatus(caller.accountId);
         this.emit({
           type: "access.status.get.response",
@@ -204,6 +219,8 @@ export class AccessSession {
         });
         return;
       }
+      default:
+        return assertNever(message);
     }
   }
 

@@ -169,6 +169,23 @@ function toPolicy(row: PolicyRow): AccessPolicy {
   };
 }
 
+/** An invitation carries its issuer's authority, so it dies when the issuer loses it. */
+function requireIssuerMayGrant(
+  issuer: AccountRow | undefined,
+  granted: readonly DaemonPermission[],
+): void {
+  const held = issuer && issuer.revoked_at === null ? resolveAccountPermissions(issuer) : [];
+  if (
+    !held.includes("access.manage") ||
+    !granted.every((permission) => held.includes(permission))
+  ) {
+    throw new InviteRollbackError(
+      "invalid_invite",
+      "Invitation issuer is no longer authorized to grant this access",
+    );
+  }
+}
+
 class InviteRollbackError extends Error {
   constructor(
     readonly reason: KnownHelloRejectedReason,
@@ -464,12 +481,23 @@ export class AccessStore {
         accountId,
       );
       sql.run(
-        "UPDATE pairing_invitations SET consumed_at = ? WHERE target_account_id = ? AND consumed_at IS NULL",
+        "UPDATE pairing_invitations SET consumed_at = ? WHERE (target_account_id = ? OR created_by_account_id = ?) AND consumed_at IS NULL",
         nowIso,
+        accountId,
         accountId,
       );
       return true;
     });
+  }
+
+  getCredentialAccountId(credentialId: string): string | null {
+    return this.database.read(
+      (sql) =>
+        sql.get<{ account_id: string }>(
+          "SELECT account_id FROM device_credentials WHERE id = ?",
+          credentialId,
+        )?.account_id ?? null,
+    );
   }
 
   revokeCredential(credentialId: string): boolean {
@@ -681,6 +709,11 @@ export class AccessStore {
           throw new InviteRollbackError("invalid_invite", "Invitation is invalid or already used");
         }
 
+        const issuer = sql.get<AccountRow>(
+          "SELECT id, kind, label, avatar_revision, permissions_json, created_at, revoked_at FROM accounts WHERE id = ?",
+          invitation.created_by_account_id,
+        );
+
         let accountRow: AccountRow | undefined;
         if (invitation.target_kind === "existing_account") {
           if (!invitation.target_account_id) {
@@ -696,6 +729,7 @@ export class AccessStore {
           if (accountRow.revoked_at !== null) {
             throw new InviteRollbackError("account_revoked", "Target account has been revoked");
           }
+          requireIssuerMayGrant(issuer, resolveAccountPermissions(accountRow));
         } else {
           const newAccountId = `acc_${this.randomBytes(8).toString("hex")}`;
           const label = invitation.target_label?.trim() || "Collaborator";
@@ -703,6 +737,7 @@ export class AccessStore {
           if (permissions.length === 0) {
             throw new InviteRollbackError("invalid_invite", "Invitation has no valid permissions");
           }
+          requireIssuerMayGrant(issuer, permissions);
           sql.run(
             "INSERT INTO accounts (id, kind, label, avatar_revision, permissions_json, created_at, revoked_at) VALUES (?, 'user', ?, NULL, ?, ?, NULL)",
             newAccountId,
@@ -742,6 +777,9 @@ export class AccessStore {
           reason: error.reason,
           message: error.message,
         };
+      }
+      if (error instanceof AccessError && error.code === "device_key_conflict") {
+        return { kind: "rejected", reason: "invalid_credential", message: error.message };
       }
       throw error;
     }
@@ -796,8 +834,8 @@ export class AccessStore {
         existing.account_id !== input.accountId &&
         !input.allowReassignAccount
       ) {
-        throw new InviteRollbackError(
-          "invalid_credential",
+        throw new AccessError(
+          "device_key_conflict",
           "Device key is already registered to another account",
         );
       }

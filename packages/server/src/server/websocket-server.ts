@@ -221,6 +221,7 @@ import {
 
 const WS_CLOSE_DAEMON_AUTH_FAILED = 4401;
 const WS_CLOSE_TRY_AGAIN_LATER = 1013;
+const WS_CLOSE_INTERNAL_ERROR = 1011;
 // Give clients intermediate messages that count as progress during large transfers.
 const DIRECT_WEBSOCKET_FRAME_BYTES = 512 * 1024;
 
@@ -928,7 +929,8 @@ export class VoiceAssistantWebSocketServer {
   private unsubscribeDaemonConfigChange: (() => void) | null = null;
   private unsubscribePasswordChange: (() => void) | null = null;
   private unsubscribeAccessChange: (() => void) | null = null;
-  private readonly handledPolicyEvents = new WeakSet<object>();
+  // The eviction started by the latest policy change, for the RPC that made the change to report.
+  private latestPolicyEviction: Promise<number> = Promise.resolve(0);
   private unsubscribeTerminalActivity: (() => void) | null = null;
   private unsubscribeWorkspaceMutations: (() => void) | null = null;
   private readonly browserToolsBroker: BrowserToolsBroker | null;
@@ -2138,19 +2140,21 @@ export class VoiceAssistantWebSocketServer {
       getAccessCallerContext: () => ({
         accountId: connection?.accountId,
         provenDevice: connection?.provenDevice,
+        isLocalIpc: connection?.authMethod === "local_credential",
+        sessionId: connection?.session.getSessionId(),
       }),
       onAccessPolicyApplied: (event) => {
         if (!connection) {
           throw new Error("Session connection is not initialized");
         }
-        this.handledPolicyEvents.add(event.policy);
         if (event.enrolledCredential) {
           connection.credentialId = event.enrolledCredential.id;
           if (connection.authMethod === "unprotected") {
             connection.authMethod = "device_key";
           }
         }
-        return this.evictSessionsForPolicy(event.policy, connection.session.getSessionId());
+        // The policy listener already started this change's eviction when the service emitted it.
+        return this.latestPolicyEviction;
       },
       onMessage: (msg) => {
         if (!connection) {
@@ -2597,22 +2601,10 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private acceptsForHelloRejection(reason: string): string[] {
-    const passwordConfigured = Boolean(this.passwordStore.getPasswordHash());
-    switch (reason) {
-      case "password_required":
-      case "incorrect_password":
-        return ["password"];
-      case "auth_required":
-      case "invalid_credential":
-        return passwordConfigured ? ["password", "device_key", "invite"] : ["device_key", "invite"];
-      case "invalid_invite":
-      case "invite_expired":
-        return ["invite"];
-      case "account_revoked":
-        return ["device_key", "invite"];
-      default:
-        return [];
+    if (this.accessService) {
+      return this.accessService.acceptedAuthMethods(reason);
     }
+    return reason === "password_required" || reason === "incorrect_password" ? ["password"] : [];
   }
 
   private async handleHelloResolutionRejection(
@@ -2647,13 +2639,15 @@ export class VoiceAssistantWebSocketServer {
       }
       return await this.resolveLegacySessionHello(ws, message, pending, passwordVersionBefore);
     } catch (error) {
+      // An internal failure says nothing about the credential, so it is not a rejection reason.
       pending.connectionLogger.error({ err: error }, "Failed to resolve hello credential");
       if (this.pendingConnections.get(ws) === pending) {
         this.clearPendingConnection(ws);
-        await this.rejectHello(ws, message, {
-          reason: "incorrect_password",
-          accepts: ["password"],
-        });
+        try {
+          ws.close(WS_CLOSE_INTERNAL_ERROR, "Internal error");
+        } catch {
+          // The transport may already be closed.
+        }
       }
       return "rejected";
     }
@@ -2892,10 +2886,13 @@ export class VoiceAssistantWebSocketServer {
     const admission = pending.admission!;
     existing.permissionCeiling = message.sessionPermissions;
     existing.authMethod = admission.authMethod ?? existing.authMethod;
-    existing.accountId = admission.accountId ?? existing.accountId;
-    existing.accountLabel = admission.accountLabel ?? existing.accountLabel;
-    existing.credentialId = admission.credentialId ?? existing.credentialId;
-    existing.provenDevice = admission.provenDevice ?? existing.provenDevice;
+    // Identity follows what this hello proved. A password resume of a device-key session has no
+    // credential and no proven device, and keeping the old ones would let a later revocation of
+    // that credential evict a session that no longer relies on it.
+    existing.accountId = admission.accountId;
+    existing.accountLabel = admission.accountLabel;
+    existing.credentialId = admission.credentialId;
+    existing.provenDevice = admission.provenDevice;
     existing.clientType = message.clientType;
     if (message.clientInfo) existing.clientInfo = message.clientInfo;
     if (message.hostLink) existing.servesHostLink = true;
@@ -3388,9 +3385,11 @@ export class VoiceAssistantWebSocketServer {
     return this.passwordStore.onChange((event) => {
       if (event.source !== "reload") return;
       if (event.configured) {
-        void this.evictSessionsAfterPasswordChange({
-          closeReason: event.previousConfigured ? "Incorrect password" : "Password required",
-        });
+        this.evictInBackground(
+          this.evictSessionsAfterPasswordChange({
+            closeReason: event.previousConfigured ? "Incorrect password" : "Password required",
+          }),
+        );
       } else {
         this.broadcastServerInfoUpdate();
       }
@@ -3405,24 +3404,28 @@ export class VoiceAssistantWebSocketServer {
     return accessService.subscribe((event) => {
       if (event.kind === "account_revoked") {
         this.networkTunnel.revokePrincipal(event.accountId);
-        void this.evictSessionsMatching({
-          shouldEvict: (connection) => connection.accountId === event.accountId,
-          shouldEvictPending: (_ws, pending) => pending.admission?.accountId === event.accountId,
-          closeReason: "Account revoked",
-          logReason: "Session evicted after daemon account revoked",
-          broadcastServerInfo: true,
-        });
+        this.evictInBackground(
+          this.evictSessionsMatching({
+            shouldEvict: (connection) => connection.accountId === event.accountId,
+            shouldEvictPending: (_ws, pending) => pending.admission?.accountId === event.accountId,
+            closeReason: "Account revoked",
+            logReason: "Session evicted after daemon account revoked",
+            broadcastServerInfo: true,
+          }),
+        );
         return;
       }
       if (event.kind === "credential_revoked") {
-        void this.evictSessionsMatching({
-          shouldEvict: (connection) => connection.credentialId === event.credentialId,
-          shouldEvictPending: (_ws, pending) =>
-            pending.admission?.credentialId === event.credentialId,
-          closeReason: "Credential revoked",
-          logReason: "Session evicted after device credential revoked",
-          broadcastServerInfo: true,
-        });
+        this.evictInBackground(
+          this.evictSessionsMatching({
+            shouldEvict: (connection) => connection.credentialId === event.credentialId,
+            shouldEvictPending: (_ws, pending) =>
+              pending.admission?.credentialId === event.credentialId,
+            closeReason: "Credential revoked",
+            logReason: "Session evicted after device credential revoked",
+            broadcastServerInfo: true,
+          }),
+        );
         return;
       }
       if (event.kind === "account_updated") {
@@ -3437,12 +3440,19 @@ export class VoiceAssistantWebSocketServer {
         return;
       }
       if (event.kind === "policy_changed") {
-        queueMicrotask(() => {
-          if (!this.handledPolicyEvents.has(event.policy)) {
-            void this.evictSessionsForPolicy(event.policy);
-          }
-        });
+        this.latestPolicyEviction = this.evictInBackground(
+          this.evictSessionsForPolicy(event.policy, event.originSessionId),
+        );
       }
+    });
+  }
+
+  // Eviction outlives the call that triggered it, so a failure is logged here and reported as
+  // zero disconnected sessions instead of surfacing as an unhandled rejection.
+  private evictInBackground(eviction: Promise<number>): Promise<number> {
+    return eviction.catch((error: unknown) => {
+      this.logger.error({ err: error }, "Session eviction failed");
+      return 0;
     });
   }
 

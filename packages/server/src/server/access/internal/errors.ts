@@ -6,7 +6,8 @@ export type AccessErrorCode =
   | "invitation_not_found"
   | "cannot_revoke_owner"
   | "account_revoked"
-  | "invalid_avatar";
+  | "invalid_avatar"
+  | "device_key_conflict";
 
 export class AccessError extends Error {
   constructor(
