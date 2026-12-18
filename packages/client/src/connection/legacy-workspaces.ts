@@ -30,7 +30,6 @@ interface AgentRecord {
 
 interface WorkspaceRecord {
   workspace: Workspace;
-  winner: AgentRecord;
   minOrder: number;
 }
 
@@ -40,9 +39,6 @@ interface WorkspaceRecord {
 export class LegacyWorkspaces {
   private readonly agents = new Map<string, AgentRecord>();
   private readonly agentsByWorkspace = new Map<string, Set<AgentRecord>>();
-  private readonly workspaceCache = new Map<string, WorkspaceRecord>();
-  // Insertion order of agents read without a project, kept for when their project returns.
-  private readonly projectlessOrders = new Map<string, number>();
   private nextOrder = 0;
 
   constructor(private readonly parseAgentSnapshot: (value: unknown) => AgentSnapshotPayload) {}
@@ -98,365 +94,94 @@ export class LegacyWorkspaces {
     if (reset) {
       this.agents.clear();
       this.agentsByWorkspace.clear();
-      this.workspaceCache.clear();
-      this.projectlessOrders.clear();
       this.nextOrder = 0;
     }
     const pageIds = new Set<string>();
-    const dirtyIds = new Set<string>();
     for (const entry of entries) {
-      if (!entry.project) {
-        // Projectless agents belong to no legacy workspace.
-        pageIds.add(workspaceId(entry));
-        const existing = this.agents.get(entry.agent.id);
-        if (!this.projectlessOrders.has(entry.agent.id)) {
-          this.projectlessOrders.set(entry.agent.id, existing?.order ?? this.nextOrder++);
-        }
-        if (existing) {
-          this.agents.delete(entry.agent.id);
-          this.detachMember(existing.workspaceId, existing);
-          dirtyIds.add(existing.workspaceId);
-        }
-        continue;
-      }
-      const newWsId = workspaceId(entry);
-      pageIds.add(newWsId);
-      dirtyIds.add(newWsId);
-      const status = deriveStatus(entry.agent);
-      const priority = getWorkspaceStateBucketPriority(status);
-      const existing = this.agents.get(entry.agent.id);
-      if (existing) {
-        const oldWsId = existing.workspaceId;
-        if (oldWsId !== newWsId) {
-          this.detachMember(oldWsId, existing);
-          dirtyIds.add(oldWsId);
-          this.getOrCreateWorkspaceMembers(newWsId).add(existing);
-          existing.workspaceId = newWsId;
-        }
-        existing.entry = entry;
-        existing.status = status;
-        existing.priority = priority;
-      } else {
-        const record: AgentRecord = {
-          entry,
-          workspaceId: newWsId,
-          order: this.takeOrder(entry.agent.id),
-          status,
-          priority,
-        };
-        this.agents.set(entry.agent.id, record);
-        this.getOrCreateWorkspaceMembers(newWsId).add(record);
-      }
+      pageIds.add(workspaceId(entry));
+      this.replaceAgent(entry.agent.id, entry);
     }
-
-    for (const wsId of dirtyIds) {
-      this.recomputeWorkspace(wsId);
-    }
-
-    const records: WorkspaceRecord[] = [];
-    let sorted = true;
-    let prevMinOrder = -1;
-    for (const wsId of pageIds) {
-      const cached = this.workspaceCache.get(wsId);
-      if (!cached) continue;
-      if (cached.minOrder < prevMinOrder) sorted = false;
-      prevMinOrder = cached.minOrder;
-      records.push(cached);
-    }
-    if (!sorted) {
-      records.sort((a, b) => a.minOrder - b.minOrder);
-    }
-    return records.map((record) => record.workspace);
+    return this.project(pageIds).map((record) => record.workspace);
   }
 
   update(message: SessionOutboundMessage): WorkspaceUpdate[] {
     if (message.type !== "agent_update") return [];
     const update = message.payload;
-    if (update.kind === "remove") {
-      return this.removeAgent(update.agentId);
+    const id = update.kind === "remove" ? update.agentId : update.agent.id;
+    const previous = this.agents.get(id);
+    let next: AgentEntry | undefined;
+    if (update.kind === "upsert" && !update.agent.archivedAt) {
+      const project = update.project ?? previous?.entry.project;
+      if (!project) return [];
+      next = { agent: update.agent, project };
     }
 
-    const existing = this.agents.get(update.agent.id);
-    if (update.agent.archivedAt) {
-      return this.removeAgent(update.agent.id);
-    }
-
-    const project = update.project ?? existing?.entry.project;
-    if (!project) return [];
-
-    const entry: AgentEntry = { agent: update.agent, project };
-    const newWsId = workspaceId(entry);
-    const status = deriveStatus(update.agent);
-    const priority = getWorkspaceStateBucketPriority(status);
-
-    if (!existing) {
-      const record: AgentRecord = {
-        entry,
-        workspaceId: newWsId,
-        order: this.takeOrder(update.agent.id),
-        status,
-        priority,
-      };
-      this.agents.set(update.agent.id, record);
-      if (!this.addToWorkspace(newWsId, record)) return [];
-      return [
-        {
-          type: "workspace_update",
-          payload: {
-            kind: "upsert",
-            workspace: this.workspaceCache.get(newWsId)!.workspace,
-          },
-        },
-      ];
-    }
-
-    const oldWsId = existing.workspaceId;
-    if (oldWsId === newWsId) {
-      const oldPriority = existing.priority;
-      existing.entry = entry;
-      existing.status = status;
-      existing.priority = priority;
-      if (!this.updateInWorkspace(oldWsId, existing, oldPriority)) return [];
-      return [
-        {
-          type: "workspace_update",
-          payload: {
-            kind: "upsert",
-            workspace: this.workspaceCache.get(oldWsId)!.workspace,
-          },
-        },
-      ];
-    }
-
-    const { removed: oldRemoved, changed: oldChanged } = this.removeFromWorkspace(
-      oldWsId,
-      existing,
+    const affected = new Set<string>();
+    if (previous?.entry.project) affected.add(previous.workspaceId);
+    if (next) affected.add(workspaceId(next));
+    const before = new Map(
+      this.project(affected).map(({ workspace }) => [workspace.id, workspace]),
     );
-    existing.entry = entry;
-    existing.workspaceId = newWsId;
-    existing.status = status;
-    existing.priority = priority;
-    const newChanged = this.addToWorkspace(newWsId, existing);
-
+    this.replaceAgent(id, next);
     const changes: WorkspaceUpdate[] = [];
-    if (oldRemoved) {
-      if (newChanged) {
-        changes.push({
-          type: "workspace_update",
-          payload: {
-            kind: "upsert",
-            workspace: this.workspaceCache.get(newWsId)!.workspace,
-          },
-        });
+    for (const { workspace } of this.project(affected)) {
+      const old = before.get(workspace.id);
+      if (!old || !workspacesEqual(old, workspace)) {
+        changes.push({ type: "workspace_update", payload: { kind: "upsert", workspace } });
       }
-      changes.push({
-        type: "workspace_update",
-        payload: { kind: "remove", id: oldWsId },
-      });
-      return changes;
+      before.delete(workspace.id);
     }
-
-    if (oldChanged && newChanged) {
-      const oldRecord = this.workspaceCache.get(oldWsId)!;
-      const newRecord = this.workspaceCache.get(newWsId)!;
-      if (oldRecord.minOrder < newRecord.minOrder) {
-        changes.push(
-          {
-            type: "workspace_update",
-            payload: { kind: "upsert", workspace: oldRecord.workspace },
-          },
-          {
-            type: "workspace_update",
-            payload: { kind: "upsert", workspace: newRecord.workspace },
-          },
-        );
-      } else {
-        changes.push(
-          {
-            type: "workspace_update",
-            payload: { kind: "upsert", workspace: newRecord.workspace },
-          },
-          {
-            type: "workspace_update",
-            payload: { kind: "upsert", workspace: oldRecord.workspace },
-          },
-        );
-      }
-      return changes;
-    }
-
-    if (oldChanged) {
-      changes.push({
-        type: "workspace_update",
-        payload: {
-          kind: "upsert",
-          workspace: this.workspaceCache.get(oldWsId)!.workspace,
-        },
-      });
-    } else if (newChanged) {
-      changes.push({
-        type: "workspace_update",
-        payload: {
-          kind: "upsert",
-          workspace: this.workspaceCache.get(newWsId)!.workspace,
-        },
-      });
+    for (const removed of before.keys()) {
+      changes.push({ type: "workspace_update", payload: { kind: "remove", id: removed } });
     }
     return changes;
   }
 
-  private detachMember(wsId: string, record: AgentRecord): void {
-    const members = this.agentsByWorkspace.get(wsId);
-    if (!members) return;
-    members.delete(record);
-    if (members.size === 0) this.agentsByWorkspace.delete(wsId);
-  }
-
-  private getOrCreateWorkspaceMembers(wsId: string): Set<AgentRecord> {
-    let members = this.agentsByWorkspace.get(wsId);
-    if (!members) {
-      members = new Set<AgentRecord>();
-      this.agentsByWorkspace.set(wsId, members);
+  private replaceAgent(id: string, entry: AgentEntry | undefined): void {
+    const previous = this.agents.get(id);
+    if (previous?.entry.project) {
+      const members = this.agentsByWorkspace.get(previous.workspaceId)!;
+      members.delete(previous);
+      if (!members.size) this.agentsByWorkspace.delete(previous.workspaceId);
     }
-    return members;
-  }
-
-  private takeOrder(agentId: string): number {
-    const order = this.projectlessOrders.get(agentId);
-    if (order === undefined) return this.nextOrder++;
-    this.projectlessOrders.delete(agentId);
-    return order;
-  }
-
-  private removeAgent(agentId: string): WorkspaceUpdate[] {
-    this.projectlessOrders.delete(agentId);
-    const existing = this.agents.get(agentId);
-    if (!existing) return [];
-    this.agents.delete(agentId);
-    const wsId = existing.workspaceId;
-    const { removed, changed } = this.removeFromWorkspace(wsId, existing);
-    if (removed) return [{ type: "workspace_update", payload: { kind: "remove", id: wsId } }];
-    if (changed) {
-      return [
-        {
-          type: "workspace_update",
-          payload: {
-            kind: "upsert",
-            workspace: this.workspaceCache.get(wsId)!.workspace,
-          },
-        },
-      ];
-    }
-    return [];
-  }
-
-  private recomputeWorkspace(wsId: string): void {
-    const members = this.agentsByWorkspace.get(wsId);
-    if (!members || members.size === 0) {
-      this.agentsByWorkspace.delete(wsId);
-      this.workspaceCache.delete(wsId);
+    if (!entry) {
+      this.agents.delete(id);
       return;
     }
-    let winner: AgentRecord | undefined;
-    let minOrder = Number.POSITIVE_INFINITY;
-    for (const member of members) {
-      if (member.order < minOrder) minOrder = member.order;
-      if (!winner || isHigherPriority(member, winner)) winner = member;
-    }
-    this.workspaceCache.set(wsId, {
-      workspace: buildWorkspace(wsId, winner!.entry, winner!.status),
-      winner: winner!,
-      minOrder,
-    });
-  }
-
-  private addToWorkspace(wsId: string, record: AgentRecord): boolean {
-    let members = this.agentsByWorkspace.get(wsId);
+    const status = deriveStatus(entry.agent);
+    const record = {
+      entry,
+      workspaceId: workspaceId(entry),
+      order: previous?.order ?? this.nextOrder++,
+      status,
+      priority: getWorkspaceStateBucketPriority(status),
+    };
+    this.agents.set(id, record);
+    // Keep insertion order even while an agent has no project.
+    if (!entry.project) return;
+    let members = this.agentsByWorkspace.get(record.workspaceId);
     if (!members) {
-      members = new Set<AgentRecord>();
-      this.agentsByWorkspace.set(wsId, members);
-      members.add(record);
-      this.workspaceCache.set(wsId, {
-        workspace: buildWorkspace(wsId, record.entry, record.status),
-        winner: record,
-        minOrder: record.order,
-      });
-      return true;
+      members = new Set();
+      this.agentsByWorkspace.set(record.workspaceId, members);
     }
     members.add(record);
-    const cached = this.workspaceCache.get(wsId)!;
-    if (record.order < cached.minOrder) cached.minOrder = record.order;
-    if (!isHigherPriority(record, cached.winner)) return false;
-    const nextWorkspace = buildWorkspace(wsId, record.entry, record.status);
-    const changed = !workspacesEqual(cached.workspace, nextWorkspace);
-    cached.winner = record;
-    if (changed) cached.workspace = nextWorkspace;
-    return changed;
   }
 
-  private removeFromWorkspace(
-    wsId: string,
-    record: AgentRecord,
-  ): { removed: boolean; changed: boolean } {
-    const members = this.agentsByWorkspace.get(wsId);
-    if (!members) return { removed: false, changed: false };
-    members.delete(record);
-    if (members.size === 0) {
-      this.agentsByWorkspace.delete(wsId);
-      const existed = this.workspaceCache.delete(wsId);
-      return { removed: existed, changed: false };
-    }
-    const cached = this.workspaceCache.get(wsId)!;
-    if (cached.winner !== record) {
-      if (record.order === cached.minOrder) {
-        let minOrder = Number.POSITIVE_INFINITY;
-        for (const member of members) {
-          if (member.order < minOrder) minOrder = member.order;
-        }
-        cached.minOrder = minOrder;
+  private project(ids: Set<string>): WorkspaceRecord[] {
+    const records: WorkspaceRecord[] = [];
+    for (const id of ids) {
+      const members = this.agentsByWorkspace.get(id);
+      if (!members) continue;
+      let winner: AgentRecord | undefined;
+      let minOrder = Infinity;
+      for (const member of members) {
+        minOrder = Math.min(minOrder, member.order);
+        if (!winner || isHigherPriority(member, winner)) winner = member;
       }
-      return { removed: false, changed: false };
+      if (winner)
+        records.push({ workspace: buildWorkspace(id, winner.entry, winner.status), minOrder });
     }
-    let winner: AgentRecord | undefined;
-    let minOrder = Number.POSITIVE_INFINITY;
-    for (const member of members) {
-      if (member.order < minOrder) minOrder = member.order;
-      if (!winner || isHigherPriority(member, winner)) winner = member;
-    }
-    const nextWorkspace = buildWorkspace(wsId, winner!.entry, winner!.status);
-    const changed = !workspacesEqual(cached.workspace, nextWorkspace);
-    cached.winner = winner!;
-    cached.minOrder = minOrder;
-    if (changed) cached.workspace = nextWorkspace;
-    return { removed: false, changed };
-  }
-
-  private updateInWorkspace(wsId: string, record: AgentRecord, oldPriority: number): boolean {
-    const cached = this.workspaceCache.get(wsId)!;
-    if (cached.winner !== record) {
-      if (!isHigherPriority(record, cached.winner)) return false;
-      const nextWorkspace = buildWorkspace(wsId, record.entry, record.status);
-      const changed = !workspacesEqual(cached.workspace, nextWorkspace);
-      cached.winner = record;
-      if (changed) cached.workspace = nextWorkspace;
-      return changed;
-    }
-    if (record.priority <= oldPriority) {
-      const nextWorkspace = buildWorkspace(wsId, record.entry, record.status);
-      const changed = !workspacesEqual(cached.workspace, nextWorkspace);
-      if (changed) cached.workspace = nextWorkspace;
-      return changed;
-    }
-    const members = this.agentsByWorkspace.get(wsId)!;
-    let winner: AgentRecord | undefined;
-    for (const member of members) {
-      if (!winner || isHigherPriority(member, winner)) winner = member;
-    }
-    const nextWorkspace = buildWorkspace(wsId, winner!.entry, winner!.status);
-    const changed = !workspacesEqual(cached.workspace, nextWorkspace);
-    cached.winner = winner!;
-    if (changed) cached.workspace = nextWorkspace;
-    return changed;
+    return records.sort((a, b) => a.minOrder - b.minOrder);
   }
 }
 
