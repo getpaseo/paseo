@@ -1387,6 +1387,7 @@ export class AgentManager {
    * is only the last report, possibly from provider history or an earlier runtime, so workspace
    * activity and idle cleanup read this instead.
    */
+  private readonly pendingProviderStarts = new Set<Promise<unknown>>();
   private readonly runningProviderSubagents = new Map<string, Set<string>>();
   private readonly backgroundWork = new AgentBackgroundWorkStore();
   private awaitedAgents?: AwaitedAgents;
@@ -2505,30 +2506,36 @@ export class AgentManager {
 
   /** The children each loaded public agent's current runtime reports running. */
   async listProviderSubagentActivity(): Promise<ProviderSubagentDescriptor[]> {
+    // A provider can already be persisting a start before it enters the live set.
+    if (this.pendingProviderStarts.size) await Promise.allSettled(this.pendingProviderStarts);
     if (!this.runningProviderSubagents.size) return [];
-    const result: ProviderSubagentDescriptor[] = [];
-    const batch: Promise<ProviderSubagentDescriptor[]>[] = [];
-    const flush = async () => {
-      for (const children of await Promise.all(batch)) {
-        for (const child of children) {
-          if (this.runningProviderSubagents.get(child.parentAgentId)?.has(child.id))
-            result.push(child);
-        }
-      }
-      batch.length = 0;
-    };
+    interface ParentActivity {
+      ids: ReadonlySet<string>;
+      children: ProviderSubagentDescriptor[];
+    }
+    const reads: ParentActivity[] = [];
+    const batch: Promise<ParentActivity>[] = [];
     for (const parent of this.agents.values()) {
       if (parent.internal) continue;
       const ids = this.runningProviderSubagents.get(parent.id);
       if (!ids?.size) continue;
-      batch.push(this.providerSubagents.list(parent.id, { ids }));
+      batch.push(
+        this.providerSubagents.list(parent.id, { ids }).then((children) => ({ ids, children })),
+      );
       if (batch.length === 128) {
-        await flush();
+        reads.push(...(await Promise.all(batch)));
+        batch.length = 0;
         await setImmediate();
       }
     }
-    await flush();
-    return result;
+    reads.push(...(await Promise.all(batch)));
+    // Closing a runtime detaches its set, even if a replacement reports the same child IDs.
+    return reads.flatMap(({ ids, children }) =>
+      children.filter(
+        (child) =>
+          this.runningProviderSubagents.get(child.parentAgentId) === ids && ids.has(child.id),
+      ),
+    );
   }
 
   async getProviderSubagent(
@@ -7851,11 +7858,17 @@ export class AgentManager {
     event: AgentStreamEvent,
   ): Promise<void> {
     if (event.type === "provider_subagent") {
-      const update = await this.providerSubagents.apply(agent.id, event.provider, event.event);
-      if (!update) return;
-      if (event.event.type === "upsert" && event.event.status === "running") {
-        this.markProviderSubagentRunning(agent.id, event.event.id);
+      const write = this.providerSubagents.apply(agent.id, event.provider, event.event);
+      const starting = event.event.type === "upsert" && event.event.status === "running";
+      if (starting) this.pendingProviderStarts.add(write);
+      let update;
+      try {
+        update = await write;
+        if (update && starting) this.markProviderSubagentRunning(agent.id, event.event.id);
+      } finally {
+        if (starting) this.pendingProviderStarts.delete(write);
       }
+      if (!update) return;
       this.publishProviderSubagent(update);
       return;
     }
