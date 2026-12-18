@@ -15,6 +15,7 @@ import GitCompareArrows from "lucide-react-native/icons/git-compare-arrows";
 import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import Globe from "lucide-react-native/icons/globe";
 import ListChecks from "lucide-react-native/icons/list-checks";
+import LocateFixed from "lucide-react-native/icons/locate-fixed";
 import Move from "lucide-react-native/icons/move";
 import PanelRight from "lucide-react-native/icons/panel-right";
 import Pencil from "lucide-react-native/icons/pencil";
@@ -30,6 +31,7 @@ import { getIsElectron } from "@/constants/platform";
 import { supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
 import { GIT_ACTION_ICONS } from "@/git/action-icons";
 import { useGitActionRunner, useGitActions } from "@/git/use-actions";
+import { useRevealWorkspaceInSidebar } from "@/hooks/use-reveal-workspace-in-sidebar";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
 import { useToast } from "@/contexts/toast-context";
 import { useHostFeature } from "@/runtime/host-features";
@@ -84,6 +86,7 @@ const WORKSPACE_COMMAND_CENTER_ICONS = {
   copyBranchName: getCommandCenterIcon(GitBranch),
   pin: getCommandCenterIcon(Pin),
   unpin: getCommandCenterIcon(PinOff),
+  revealInSidebar: getCommandCenterIcon(LocateFixed),
   showSetup: getCommandCenterIcon(ListChecks),
   toggleFocusMode: getCommandCenterIcon(Focus),
 };
@@ -216,8 +219,7 @@ export function useWorkspaceCommandCenterActions(): void {
     ? collectAllTabs(layout.root).filter((tab) => focusedPane?.tabIds.includes(tab.tabId))
     : [];
   const activeTabIndex = focusedTabs.findIndex((tab) => tab.tabId === focusedPane?.focusedTabId);
-  const activeTabKind =
-    activeTabIndex >= 0 ? (focusedTabs[activeTabIndex]?.target.kind ?? null) : null;
+  const activeTabKind = focusedTabs[activeTabIndex]?.target.kind ?? null;
   // One narrow projection for the workspace management contribution fields. The registry's snapshot
   // dedup is unreachable (registry.ts spreads a fresh object per contribution, then compares by
   // reference), so the array-identity guard in registry.replace() is the only thing stopping a
@@ -275,6 +277,7 @@ export function useWorkspaceCommandCenterActions(): void {
   const searchFilesKeys = useMemo(() => shortcutKeys("paseo/command-center.files"), [shortcutKeys]);
   useWorkspaceFileSearchAction(serverId, workspaceId, searchFilesKeys);
   useArchivedAgentsAction(serverId, workspaceId);
+  const revealInSidebar = useRevealWorkspaceInSidebar(serverId, workspaceId);
 
   const actions = useMemo(
     () =>
@@ -323,6 +326,7 @@ export function useWorkspaceCommandCenterActions(): void {
           copyBranchName: t("workspace.header.actions.copyBranchName"),
           pin: t("sidebar.workspace.actions.pin"),
           unpin: t("sidebar.workspace.actions.unpin"),
+          revealInSidebar: t("workspace.header.actions.revealInSidebar"),
           showSetup: t("workspace.header.actions.showSetup"),
           labelsGroup: t("workspaceLabels.title"),
         },
@@ -353,6 +357,7 @@ export function useWorkspaceCommandCenterActions(): void {
         archiveWorkspace,
         copyPath,
         copyBranchName,
+        revealInSidebar,
         toggleLabel,
       }),
     [
@@ -371,6 +376,7 @@ export function useWorkspaceCommandCenterActions(): void {
       isPinned,
       actionRegistry,
       labelCatalog,
+      revealInSidebar,
       runGitAction,
       shortcutKeys,
       t,

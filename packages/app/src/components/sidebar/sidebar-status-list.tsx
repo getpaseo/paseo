@@ -14,7 +14,6 @@ import {
   type MutableRefObject,
   type ReactElement,
   type ReactNode,
-  type Ref,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { View, Text } from "react-native";
@@ -67,6 +66,14 @@ import {
   type SidebarWorkspaceTrailing,
 } from "@/components/sidebar/workspace-trailing";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import {
+  useIsSidebarWorkspaceRevealHighlighted,
+  useSidebarRevealStore,
+} from "@/stores/sidebar-reveal-store";
+import {
+  SidebarRevealHighlightOverlay,
+  useMergedSidebarRevealRowRef,
+} from "@/components/sidebar/sidebar-reveal-context";
 import {
   SidebarWorkspaceContextMenu,
   SidebarWorkspaceMenu,
@@ -407,6 +414,63 @@ export function SidebarStatusWorkspaceList({
     </>
   );
 
+  const revealRequest = useSidebarRevealStore((state) => state.request);
+
+  useEffect(() => {
+    if (!revealRequest || isSearchActive) {
+      return;
+    }
+    const { workspaceKey } = revealRequest;
+    const isInPinned = pinnedWorkspaces.some((item) => item.workspaceKey === workspaceKey);
+    if (isInPinned && !pinnedWorkspacesExpanded) {
+      const visibleInPinned =
+        leadingPinnedWorkspace?.workspaceKey === workspaceKey ||
+        visiblePinnedWorkspaces.some((item) => item.workspaceKey === workspaceKey);
+      if (!visibleInPinned) {
+        setPinnedWorkspacesExpanded(true);
+        return;
+      }
+    }
+    if (!isInPinned) {
+      for (const group of groups) {
+        if (!group.rows.some((item) => item.workspaceKey === workspaceKey)) {
+          continue;
+        }
+        if (!expandedGroupKeys.has(group.key)) {
+          const { leadingItem, visibleItems } = selectSidebarGroupVisibility({
+            items: group.rows,
+            selection: activeWorkspaceSelection,
+            expanded: false,
+            collapsed: false,
+            policy: STATUS_GROUP_VISIBILITY,
+          });
+          const isVisible =
+            leadingItem?.workspaceKey === workspaceKey ||
+            visibleItems.some((item) => item.workspaceKey === workspaceKey);
+          if (!isVisible) {
+            setExpandedGroupKeys((current) => {
+              const next = new Set(current);
+              next.add(group.key);
+              return next;
+            });
+            return;
+          }
+        }
+        break;
+      }
+    }
+  }, [
+    isSearchActive,
+    activeWorkspaceSelection,
+    expandedGroupKeys,
+    groups,
+    leadingPinnedWorkspace,
+    pinnedWorkspaces,
+    pinnedWorkspacesExpanded,
+    revealRequest,
+    visiblePinnedWorkspaces,
+  ]);
+
   return (
     <View style={styles.container}>
       <SidebarListScroll leading={leading} testID="sidebar-status-list-scroll">
@@ -508,6 +572,11 @@ function StatusPinnedWorkspaceRows({
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   dragGestureHostActive?: boolean;
 }) {
+  const revealNeedsRow = useSidebarRevealStore(
+    (state) =>
+      platformIsNative &&
+      visiblePinnedWorkspaces.some((row) => row.workspaceKey === state.request?.workspaceKey),
+  );
   if (hasActiveSearchQuery) {
     return (
       <View testID="sidebar-pinned-list">
@@ -519,6 +588,7 @@ function StatusPinnedWorkspaceRows({
     <DraggableList
       testID="sidebar-pinned-list"
       data={visiblePinnedWorkspaces}
+      renderOffscreenRows={revealNeedsRow}
       keyExtractor={statusWorkspaceKeyExtractor}
       renderItem={renderPinnedWorkspace}
       onDragEnd={onPinnedWorkspaceReorder}
@@ -1109,6 +1179,11 @@ function StatusWorkspaceRowInnerContent({
   );
   const isEditingTitle = titleEditor !== null;
   const disableDrag = isEditingTitle || isSelectionMode;
+  const isRevealHighlighted = useIsSidebarWorkspaceRevealHighlighted(workspace.workspaceKey);
+  const mergedRowRef = useMergedSidebarRevealRowRef(
+    workspace.workspaceKey,
+    dragHandleProps?.setActivatorNodeRef,
+  );
   const didLongPressRef = dragInteraction?.didLongPressRef;
   const startDragPress = dragInteraction?.handlePressIn;
   const moveDragPress = dragInteraction?.handleTouchMove;
@@ -1174,7 +1249,8 @@ function StatusWorkspaceRowInnerContent({
           <View
             {...dragAttributes}
             {...(disableDrag ? null : dragHandleProps?.listeners)}
-            ref={dragHandleProps?.setActivatorNodeRef as unknown as Ref<View>}
+            ref={mergedRowRef}
+            collapsable={false}
             style={styles.workspaceRowContainer}
             {...hoverHandlers}
           >
@@ -1263,6 +1339,9 @@ function StatusWorkspaceRowInnerContent({
               </SidebarWorkspaceRowContent>
               {feedback}
             </SidebarWorkspaceContextMenu>
+            {isRevealHighlighted ? (
+              <SidebarRevealHighlightOverlay workspaceKey={workspace.workspaceKey} />
+            ) : null}
           </View>
         );
       }}

@@ -22,9 +22,17 @@ import { useSidebarWorkspaceEntries } from "@/hooks/use-sidebar-workspace-entrie
 import { usePinnedSidebarKeys, type PinnedSidebarGroups } from "@/hooks/use-sidebar-pins";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import {
+  resolveRevealSidebarPlan,
+  useSidebarRevealStore,
+  type RevealSidebarPlan,
+} from "@/stores/sidebar-reveal-store";
+import { useSessionStore } from "@/stores/session-store";
+import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
+import {
   hasActiveSidebarLabelFilter,
   useSidebarViewStore,
   type SidebarGroupMode,
+  type SidebarLabelFilter,
 } from "@/stores/sidebar-view-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import type { SidebarShortcutModel } from "@/utils/sidebar-shortcuts";
@@ -163,6 +171,61 @@ export interface SidebarListModel extends SidebarWorkspacesListResult {
 
 interface SidebarModel {
   shortcutModel: SidebarShortcutModel;
+}
+
+function getRevealWorkspace(serverId: string, workspaceId: string) {
+  const workspaces = useSessionStore.getState().sessions[serverId]?.workspaces;
+  const mapKey = resolveWorkspaceMapKeyByIdentity({ workspaces, workspaceId });
+  return mapKey ? workspaces?.get(mapKey) : undefined;
+}
+
+function labelsExcludeRevealTarget(
+  workspace: SidebarWorkspaceEntry | null,
+  labelFilter: SidebarLabelFilter,
+): boolean {
+  // Wait for the directory to hydrate before changing its filters.
+  return (
+    workspace !== null &&
+    hasActiveSidebarLabelFilter(labelFilter) &&
+    filterWorkspacesByLabels({ workspaces: [workspace], ...labelFilter }).length === 0
+  );
+}
+
+function searchExcludesRevealTarget(
+  workspace: SidebarWorkspaceEntry | null,
+  input: Omit<Parameters<typeof filterWorkspacesByQuery>[0], "workspaces">,
+): boolean {
+  return (
+    workspace !== null &&
+    hasActiveSidebarSearchQuery(input.query) &&
+    filterWorkspacesByQuery({ ...input, workspaces: [workspace] }).workspaces.length === 0
+  );
+}
+
+function applyRevealSidebarPlan(plan: RevealSidebarPlan): void {
+  const viewState = useSidebarViewStore.getState();
+  const collapsedState = useSidebarCollapsedSectionsStore.getState();
+  if (plan.includeHostServerId) {
+    viewState.toggleHostFilter(plan.includeHostServerId);
+  }
+  if (plan.includeProjectViewKey) {
+    viewState.toggleProjectFilter(plan.includeProjectViewKey);
+  }
+  if (plan.enableShowBackground) {
+    viewState.toggleBackground();
+  }
+  if (plan.clearLabelFilter) {
+    viewState.clearLabelFilter();
+  }
+  if (plan.expandPinnedSection) {
+    collapsedState.setPinnedCollapsed(false);
+  }
+  if (plan.expandProjectViewKey) {
+    collapsedState.setProjectCollapsed(plan.expandProjectViewKey, false);
+  }
+  if (plan.expandWorkspaceGroupKey) {
+    collapsedState.setWorkspaceGroupCollapsed(plan.expandWorkspaceGroupKey, false);
+  }
 }
 
 const SidebarModelContext = createContext<SidebarModel | null>(null);
@@ -394,6 +457,77 @@ export function SidebarModelProvider({
       workspacesCollapsed,
     ],
   );
+  const revealRequest = useSidebarRevealStore((state) => state.request);
+
+  useEffect(() => {
+    if (!revealRequest) {
+      return;
+    }
+    const { serverId, workspaceId, workspaceKey } = revealRequest;
+    const viewState = useSidebarViewStore.getState();
+    const collapsedState = useSidebarCollapsedSectionsStore.getState();
+
+    const projectViewKey =
+      list.projects.find((project) =>
+        project.workspaces.some((workspace) => workspace.workspaceKey === workspaceKey),
+      )?.viewKey ?? null;
+    const statusGroupKey =
+      workspaceGroups.find((group) => group.rows.some((row) => row.workspaceKey === workspaceKey))
+        ?.key ?? null;
+    const sessionWorkspace = getRevealWorkspace(serverId, workspaceId);
+    const isBackgroundWorkspace = Boolean(sessionWorkspace?.background);
+    const isPinned =
+      structuralProjection.pinnedGroups.pinnedChats.some(
+        (item) => item.workspaceKey === workspaceKey,
+      ) || sessionWorkspace?.pinnedAt != null;
+
+    const hydratedEntry = workspaceEntriesByKey.get(workspaceKey) ?? null;
+    const excludedByLabelFilter = labelsExcludeRevealTarget(hydratedEntry, viewState.labelFilter);
+
+    const clearSearch = searchExcludesRevealTarget(hydratedEntry, {
+      query: viewState.searchQuery,
+      agents: aggregatedAgents,
+      hostLabelsByServerId,
+    });
+    // Search already displays every match and temporarily opens the matching groups.
+    const needsExpansion = clearSearch || !hasActiveSidebarSearchQuery(viewState.searchQuery);
+    if (clearSearch) viewState.clearSearchQuery();
+    if (projectViewKey && !isPinned && collapsedState.collapsedWorkspaces && needsExpansion) {
+      collapsedState.toggleWorkspacesCollapsed();
+    }
+
+    const plan = resolveRevealSidebarPlan({
+      serverId,
+      workspaceKey,
+      groupMode: viewState.groupMode,
+      hostFilters: viewState.hostFilters,
+      resolvedProjectFilters,
+      labelFilter: viewState.labelFilter,
+      showBackground: viewState.showBackground,
+      isBackgroundWorkspace,
+      excludedByLabelFilter,
+      isPinned,
+      projectViewKey,
+      statusGroupKey,
+      collapsedPinned: needsExpansion && collapsedState.collapsedPinned,
+      collapsedProjectKeys: needsExpansion ? collapsedState.collapsedProjectKeys : EMPTY_STRING_SET,
+      collapsedWorkspaceGroupKeys: needsExpansion
+        ? collapsedState.collapsedWorkspaceGroupKeys
+        : EMPTY_STRING_SET,
+    });
+    applyRevealSidebarPlan(plan);
+  }, [
+    aggregatedAgents,
+    hostLabelsByServerId,
+    list.projects,
+    searchQuery,
+    structuralProjection.pinnedGroups.pinnedChats,
+    workspaceGroups,
+    resolvedProjectFilters,
+    revealRequest,
+    workspaceEntriesByKey,
+  ]);
+
   const entriesStoreRef = useRef<SidebarEntriesStoreController | null>(null);
   if (!entriesStoreRef.current) {
     entriesStoreRef.current = new SidebarEntriesStoreController(filteredWorkspaceEntriesByKey);

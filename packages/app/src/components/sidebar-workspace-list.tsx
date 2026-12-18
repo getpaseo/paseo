@@ -23,9 +23,9 @@ import {
   memo,
   useCallback,
   useMemo,
+  useRef,
   useState,
   useEffect,
-  useRef,
   useSyncExternalStore,
   type ReactElement,
   type ReactNode,
@@ -63,6 +63,15 @@ import {
   type ToggleSidebarWorkspacePin,
 } from "@/hooks/use-sidebar-workspace-pin";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import {
+  useIsSidebarWorkspaceRevealHighlighted,
+  useSidebarRevealStore,
+} from "@/stores/sidebar-reveal-store";
+import {
+  SidebarRevealHighlightOverlay,
+  SidebarRevealRowRegistryProvider,
+  useMergedSidebarRevealRowRef,
+} from "@/components/sidebar/sidebar-reveal-context";
 import { useHostFeatureMap } from "@/runtime/host-features";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { showsSidebarServiceStatus } from "@/constants/presentation";
@@ -1055,6 +1064,11 @@ function WorkspaceRowInner({
   );
   const isEditingTitle = titleEditor !== null;
   const disableDrag = isEditingTitle || isSelectionMode;
+  const isRevealHighlighted = useIsSidebarWorkspaceRevealHighlighted(workspace.workspaceKey);
+  const mergedRowRef = useMergedSidebarRevealRowRef(
+    workspace.workspaceKey,
+    dragHandleProps?.setActivatorNodeRef,
+  );
 
   return (
     <SidebarWorkspaceRowFrame
@@ -1083,7 +1097,8 @@ function WorkspaceRowInner({
           <View
             {...dragAttributes}
             {...(disableDrag ? null : dragHandleProps?.listeners)}
-            ref={dragHandleProps?.setActivatorNodeRef as unknown as Ref<View>}
+            ref={mergedRowRef}
+            collapsable={false}
             style={styles.workspaceRowContainer}
             {...hoverHandlers}
           >
@@ -1170,6 +1185,9 @@ function WorkspaceRowInner({
               </SidebarWorkspaceRowContent>
               {feedback}
             </SidebarWorkspaceContextMenu>
+            {isRevealHighlighted ? (
+              <SidebarRevealHighlightOverlay workspaceKey={workspace.workspaceKey} />
+            ) : null}
           </View>
         );
       }}
@@ -1790,6 +1808,13 @@ function ProjectBlock({
     onToggleWorkspacesExpanded(project.viewKey);
   }, [onToggleWorkspacesExpanded, project.viewKey]);
 
+  const revealNeedsWorkspaceRow = useSidebarRevealStore(
+    (state) =>
+      platformIsNative &&
+      manualSort &&
+      visibleWorkspaces.some((row) => row.workspaceKey === state.request?.workspaceKey),
+  );
+
   let projectChildren = null;
   if (collapsed) {
     projectChildren = leadingWorkspace ? (
@@ -1818,6 +1843,7 @@ function ProjectBlock({
                 scrollEnabled={false}
                 useDragHandle
                 nestable={useNestable}
+                renderOffscreenRows={revealNeedsWorkspaceRow}
                 simultaneousGestureRef={parentGestureRef}
                 gestureHostPresented={dragGestureHostActive}
                 containerStyle={styles.workspaceListContainer}
@@ -2155,7 +2181,9 @@ export function SidebarWorkspaceList({
   return (
     <View style={styles.container} onLayout={handleLayout}>
       {!isCompact ? <SidebarFilterBar onSubmitMatch={handleSubmitFirstMatch} /> : null}
-      <View style={styles.listArea}>{content}</View>
+      <View style={styles.listArea}>
+        <SidebarRevealRowRegistryProvider>{content}</SidebarRevealRowRegistryProvider>
+      </View>
       {isCompact ? (
         <View style={toastAreaStyle} pointerEvents="box-none">
           <SidebarToastStage />
@@ -2799,6 +2827,71 @@ function ProjectModeList({
     </>
   );
 
+  const revealRequest = useSidebarRevealStore((state) => state.request);
+
+  // If the reveal target sits behind a "Show more" limit in the pinned section or a project,
+  // expand that group so the row mounts and can be scrolled into view.
+  useEffect(() => {
+    if (!revealRequest || hasActiveSearchQuery) {
+      return;
+    }
+    const { workspaceKey } = revealRequest;
+    const isInPinned = pinnedChats.some((item) => item.workspaceKey === workspaceKey);
+    if (isInPinned && !pinnedChatsExpanded) {
+      const visibleInPinned =
+        leadingPinnedChat?.workspaceKey === workspaceKey ||
+        visiblePinnedChats.some((item) => item.workspaceKey === workspaceKey);
+      if (!visibleInPinned) {
+        setPinnedChatsExpanded(true);
+        return;
+      }
+    }
+    if (!isInPinned) {
+      const policy = createWorkspaceVisibilityPolicy<SidebarWorkspacePlacement>(
+        entriesStore.getSnapshot(),
+      );
+      const selection = selectionEnabled ? activeWorkspaceSelection : null;
+      for (const project of unpinnedProjects) {
+        if (!project.workspaces.some((item) => item.workspaceKey === workspaceKey)) {
+          continue;
+        }
+        if (!expandedProjectKeys.has(project.viewKey)) {
+          const { leadingItem, visibleItems } = selectSidebarGroupVisibility({
+            items: project.workspaces,
+            selection,
+            expanded: false,
+            collapsed: false,
+            policy,
+          });
+          const isVisible =
+            leadingItem?.workspaceKey === workspaceKey ||
+            visibleItems.some((item) => item.workspaceKey === workspaceKey);
+          if (!isVisible) {
+            setExpandedProjectKeys((current) => {
+              const next = new Set(current);
+              next.add(project.viewKey);
+              return next;
+            });
+            return;
+          }
+        }
+        break;
+      }
+    }
+  }, [
+    hasActiveSearchQuery,
+    activeWorkspaceSelection,
+    expandedProjectKeys,
+    leadingPinnedChat,
+    pinnedChats,
+    pinnedChatsExpanded,
+    revealRequest,
+    selectionEnabled,
+    unpinnedProjects,
+    visiblePinnedChats,
+    entriesStore,
+  ]);
+
   return (
     <View style={styles.container}>
       <SidebarListScroll leading={leading} testID="sidebar-project-workspace-list-scroll">
@@ -2912,6 +3005,13 @@ function ProjectModeProjectRows({
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   dragGestureHostActive?: boolean;
 }) {
+  const revealNeedsRow = useSidebarRevealStore(
+    (state) =>
+      platformIsNative &&
+      unpinnedProjects.some((project) =>
+        project.workspaces.some((row) => row.workspaceKey === state.request?.workspaceKey),
+      ),
+  );
   if (hasActiveSearchQuery) {
     return (
       <View testID="sidebar-project-list" style={styles.projectListContainer}>
@@ -2923,6 +3023,7 @@ function ProjectModeProjectRows({
     <DraggableList
       testID="sidebar-project-list"
       data={unpinnedProjects}
+      renderOffscreenRows={revealNeedsRow}
       keyExtractor={projectViewKeyExtractor}
       renderItem={renderProject}
       onDragEnd={onProjectDragEnd}
@@ -2956,6 +3057,11 @@ function ProjectModePinnedRows({
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   dragGestureHostActive?: boolean;
 }) {
+  const revealNeedsRow = useSidebarRevealStore(
+    (state) =>
+      platformIsNative &&
+      visiblePinnedChats.some((row) => row.workspaceKey === state.request?.workspaceKey),
+  );
   if (hasActiveSearchQuery) {
     return (
       <View testID="sidebar-pinned-list" style={styles.workspaceListContainer}>
@@ -2967,6 +3073,7 @@ function ProjectModePinnedRows({
     <DraggableList
       testID="sidebar-pinned-list"
       data={visiblePinnedChats}
+      renderOffscreenRows={revealNeedsRow}
       keyExtractor={workspaceKeyExtractor}
       renderItem={renderPinnedChat}
       onDragEnd={onPinnedWorkspaceReorder}

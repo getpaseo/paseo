@@ -80,4 +80,6 @@ export interface DraggableListProps<T> {
    * lists coordinated by a shared NestableScrollContainer.
    */
   nestable?: boolean;
+  /** Widen a nested native list while a reveal is waiting for an offscreen row. */
+  renderOffscreenRows?: boolean;
 }

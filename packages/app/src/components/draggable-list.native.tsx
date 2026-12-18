@@ -121,6 +121,7 @@ export function DraggableList<T>({
   waitFor,
   onDragBegin: onDragBeginProp,
   nestable = false,
+  renderOffscreenRows = false,
 }: DraggableListProps<T>) {
   const [isDragging, setIsDragging] = useState(false);
   // Inside a sheet the sheet would otherwise take the vertical move from an armed row.
@@ -188,6 +189,8 @@ export function DraggableList<T>({
     [shouldShowRefreshControl, refreshing, onRefresh],
   );
 
+  const nestedWindowSize = renderOffscreenRows ? Number.MAX_SAFE_INTEGER : NESTED_WINDOW_SIZE;
+
   return (
     <ListComponent
       testID={testID}
@@ -209,7 +212,8 @@ export function DraggableList<T>({
       // NestableScrollContainer is a VirtualizedList, so it renders only the rows near that
       // container's viewport, and a hidden sidebar does not render rows nobody can see.
       initialNumToRender={scrollEnabled || nestable ? undefined : data.length}
-      windowSize={nestable ? NESTED_WINDOW_SIZE : undefined}
+      windowSize={nestable ? nestedWindowSize : undefined}
+      maxToRenderPerBatch={nestable && renderOffscreenRows ? Math.max(1, data.length) : undefined}
       extraData={extraData}
       simultaneousHandlers={simultaneousHandlers}
       dragGestureHostPresented={gestureHostPresented}

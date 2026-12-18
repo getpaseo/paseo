@@ -140,6 +140,24 @@ describe("workspace command center contributions", () => {
     expect(fixture.dispatched).toEqual([]);
   });
 
+  it("runs Reveal in sidebar for the active workspace", () => {
+    const { value } = source({ primary: null, secondary: [], menu: [] });
+    let reveals = 0;
+    value.labels.revealInSidebar = "Reveal in sidebar";
+    value.revealInSidebar = () => {
+      reveals += 1;
+    };
+
+    const reveal = buildWorkspaceCommandCenterContributions(value).find(
+      (item) => item.id === "workspace:reveal-in-sidebar",
+    );
+
+    expect(reveal?.visibility).toBe("always");
+    expect(reveal?.presentation).toMatchObject({ title: "Reveal in sidebar" });
+    reveal?.run?.();
+    expect(reveals).toBe(1);
+  });
+
   it("offers Search files as an always-visible sub-list action", () => {
     const searchFiles = buildWorkspaceFileSearchContribution({
       sectionTitle: "Workspace actions",

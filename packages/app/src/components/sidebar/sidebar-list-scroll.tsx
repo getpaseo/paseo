@@ -12,6 +12,7 @@ import { NestableScrollContainer } from "react-native-draggable-flatlist";
 import { StyleSheet } from "react-native-unistyles";
 import { EdgeFade } from "@/components/ui/edge-fade";
 import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
+import { useScrollToSidebarRevealRow } from "./sidebar-reveal-context";
 import { isNative } from "@/constants/platform";
 
 const RevealContext = createContext<((block: View) => Promise<void>) | null>(null);
@@ -94,6 +95,7 @@ export function SidebarListScroll({
   const viewportRef = useRef<View>(null);
   const contentRef = useRef<View>(null);
   const scrollRef = useRef<ScrollView>(null);
+  useScrollToSidebarRevealRow(scrollRef, contentRef, viewportRef);
   const bottomInsets = useSidebarListBottomInsets();
   const topScrimHeight = useContext(TopScrimHeightContext);
   const endClearanceStyle = useMemo(() => ({ height: bottomInsets.list }), [bottomInsets.list]);

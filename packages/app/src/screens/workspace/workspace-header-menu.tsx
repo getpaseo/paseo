@@ -8,6 +8,9 @@ import Copy from "lucide-react-native/icons/copy";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
 import Globe from "lucide-react-native/icons/globe";
 import ImportIcon from "lucide-react-native/icons/import";
+import LocateFixed from "lucide-react-native/icons/locate-fixed";
+import Pin from "lucide-react-native/icons/pin";
+import PinOff from "lucide-react-native/icons/pin-off";
 import Settings from "lucide-react-native/icons/settings";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
@@ -46,6 +49,9 @@ const ThemedArchive = withUnistyles(Archive);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedGlobe = withUnistyles(Globe);
 const ThemedImport = withUnistyles(ImportIcon);
+const ThemedLocateFixed = withUnistyles(LocateFixed);
+const ThemedPin = withUnistyles(Pin);
+const ThemedPinOff = withUnistyles(PinOff);
 const ThemedSettings = withUnistyles(Settings);
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -53,6 +59,9 @@ const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMut
 const MENU_NEW_BROWSER_ICON = <ThemedGlobe size={16} uniProps={mutedColorMapping} />;
 const MENU_IMPORT_ICON = <ThemedImport size={16} uniProps={mutedColorMapping} />;
 const MENU_COPY_ICON = <ThemedCopy size={16} uniProps={mutedColorMapping} />;
+const MENU_LOCATE_ICON = <ThemedLocateFixed size={16} uniProps={mutedColorMapping} />;
+const MENU_PIN_ICON = <ThemedPin size={16} uniProps={mutedColorMapping} />;
+const MENU_UNPIN_ICON = <ThemedPinOff size={16} uniProps={mutedColorMapping} />;
 const MENU_ARCHIVE_ICON = <ThemedArchive size={16} uniProps={mutedColorMapping} />;
 const MENU_SETTINGS_ICON = <ThemedSettings size={16} uniProps={mutedColorMapping} />;
 function WorkspaceHeaderMenuTriggerIcon() {
@@ -90,6 +99,10 @@ export interface WorkspaceHeaderWorkspaceActions {
   showWorkspaceSetup: boolean;
   importAgentDisabled: boolean;
   copyPathDisabled: boolean;
+  canPin?: boolean;
+  isPinned?: boolean;
+  onTogglePin?: () => void;
+  onRevealInSidebar?: () => void;
   onOpenImportSheet: () => void;
   onCopyWorkspacePath: () => void;
   onCopyBranchName: () => void;
@@ -106,6 +119,10 @@ function WorkspaceHeaderWorkspaceActionItems({
   showWorkspaceSetup,
   importAgentDisabled,
   copyPathDisabled,
+  canPin = false,
+  isPinned = false,
+  onTogglePin,
+  onRevealInSidebar,
   onOpenImportSheet,
   onCopyWorkspacePath,
   onCopyBranchName,
@@ -140,6 +157,27 @@ function WorkspaceHeaderWorkspaceActionItems({
       >
         {t("workspace.header.actions.importSession")}
       </DropdownMenuItem>
+      {(canPin && onTogglePin) || onRevealInSidebar ? <DropdownMenuSeparator /> : null}
+      {canPin && onTogglePin ? (
+        <DropdownMenuItem
+          testID="workspace-header-toggle-pin"
+          leading={isPinned ? MENU_UNPIN_ICON : MENU_PIN_ICON}
+          onSelect={onTogglePin}
+        >
+          {isPinned
+            ? t("workspace.header.actions.unpinWorkspace")
+            : t("workspace.header.actions.pinWorkspace")}
+        </DropdownMenuItem>
+      ) : null}
+      {onRevealInSidebar ? (
+        <DropdownMenuItem
+          testID="workspace-header-reveal-in-sidebar"
+          leading={MENU_LOCATE_ICON}
+          onSelect={onRevealInSidebar}
+        >
+          {t("workspace.header.actions.revealInSidebar")}
+        </DropdownMenuItem>
+      ) : null}
       {archivedAgentsTrigger}
       {showWorkspaceSetup ? (
         <>

@@ -9,6 +9,7 @@ import { defaultHostAppearance } from "@/hosts/appearance";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import { useSidebarRevealStore } from "@/stores/sidebar-reveal-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
@@ -117,6 +118,9 @@ function seedTwoProjects() {
 describe("sidebar model", () => {
   afterEach(() => {
     act(() => {
+      const reveal = useSidebarRevealStore.getState();
+      if (reveal.request) reveal.clearRequest(reveal.request.requestId);
+      reveal.clearHighlight();
       useSidebarViewStore.getState().setGroupMode("project");
       useSidebarViewStore.getState().clearSearchQuery();
       useSidebarViewStore.getState().clearLabelFilter();
@@ -131,6 +135,37 @@ describe("sidebar model", () => {
       useSessionStore.getState().clearSession(SERVER_ID);
     });
   });
+
+  it.each([
+    { workspaceId: "ws-2", expectedQuery: "" },
+    { workspaceId: "ws-1", expectedQuery: "invoice reconciliation" },
+  ])(
+    "preserves only queries that match the revealed workspace ($workspaceId)",
+    ({ workspaceId, expectedQuery }) => {
+      act(() => {
+        seedTwoProjects();
+        useSessionStore
+          .getState()
+          .setAgents(
+            SERVER_ID,
+            new Map([["ag-1", makeAgent({ title: "invoice reconciliation" })]]),
+          );
+        useSidebarViewStore.getState().setSearchQuery("invoice reconciliation");
+      });
+      const { result } = renderHook(() => useSidebarListModel(), { wrapper: Provider });
+      expect(result.current.projects).toHaveLength(1);
+
+      act(() => {
+        useSidebarRevealStore.getState().requestReveal({ serverId: SERVER_ID, workspaceId });
+      });
+
+      expect(useSidebarViewStore.getState().searchQuery).toBe(expectedQuery);
+      const workspaces = result.current.projects.flatMap((project) => project.workspaces);
+      expect(workspaces).toEqual(
+        expect.arrayContaining([expect.objectContaining({ workspaceId })]),
+      );
+    },
+  );
 
   // Every sidebar surface reads this model, so a new value re-renders the whole sidebar.
   it("keeps the model while a render changes none of its inputs", () => {
