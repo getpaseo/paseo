@@ -12,6 +12,9 @@ import { PaneProvider, type PaneContextValue } from "@/panels/pane-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
 import { SheetPaneHostProvider, type SheetPaneHost } from "@/screens/workspace/sheet-pane";
+import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
+import { workspaceRef } from "@/workspace/ref";
+import { createWorkspaceHostPort, createWorkspaceScreenModel } from "@/workspace/screen-model";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { SubagentsTrack } from "./track";
 import type { SubagentRow } from "./select";
@@ -23,12 +26,14 @@ const SERVER_ID = "server-1";
 const OTHER_SERVER_ID = "server-2";
 const WORKSPACE_ID = "workspace-here";
 const PROJECT_ID = "project-app";
+const WORKSPACE_REF = workspaceRef(SERVER_ID, WORKSPACE_ID);
+const WORKSPACE_MODEL = createWorkspaceScreenModel(
+  WORKSPACE_REF,
+  createWorkspaceHostPort({ onUserAction: () => {} }),
+);
 // The track builds sheet pages for rows that open in a sheet. These rows open as tabs, so no pane
 // content is ever built.
 const SHEET_PANE_HOST: SheetPaneHost = {
-  workspaceKey: `${SERVER_ID}:${WORKSPACE_ID}`,
-  serverId: SERVER_ID,
-  workspaceId: WORKSPACE_ID,
   isWorkspaceFocused: true,
   buildContent: () => {
     throw new Error("These rows open as tabs");
@@ -37,8 +42,7 @@ const SHEET_PANE_HOST: SheetPaneHost = {
 const noop = () => undefined;
 const noSheet = () => null;
 const PANE: PaneContextValue = {
-  serverId: SERVER_ID,
-  workspaceId: WORKSPACE_ID,
+  workspace: WORKSPACE_REF,
   host: "main",
   tabId: "agent_parent",
   target: { kind: "agent", agentId: "parent" },
@@ -176,10 +180,7 @@ function WorkspaceEnvironment({ children }: { children: ReactNode }) {
   return (
     <QueryClientProvider client={queryClient}>
       <ComposerEditingSessionsProvider>
-        <WorkspaceComposerEditingSessionsProvider
-          workspaceKey={SHEET_PANE_HOST.workspaceKey}
-          tabIds={[]}
-        >
+        <WorkspaceComposerEditingSessionsProvider workspaceKey={WORKSPACE_REF.key} tabIds={[]}>
           <DiffDocumentWorkspaceCacheProvider>
             <AssistantFileLinkResolverProvider
               workspaceRoot="/work/app"
@@ -196,9 +197,13 @@ function WorkspaceEnvironment({ children }: { children: ReactNode }) {
 
 function PaneEnvironment({ children }: { children: ReactNode }) {
   return (
-    <SheetPaneHostProvider value={SHEET_PANE_HOST}>
-      <PaneProvider value={PANE}>{children}</PaneProvider>
-    </SheetPaneHostProvider>
+    <WorkspaceProvider workspace={WORKSPACE_REF}>
+      <WorkspaceScreenModelProvider model={WORKSPACE_MODEL}>
+        <SheetPaneHostProvider value={SHEET_PANE_HOST}>
+          <PaneProvider value={PANE}>{children}</PaneProvider>
+        </SheetPaneHostProvider>
+      </WorkspaceScreenModelProvider>
+    </WorkspaceProvider>
   );
 }
 

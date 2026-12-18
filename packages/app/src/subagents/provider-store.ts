@@ -252,18 +252,20 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
       }
       const key = providerSubagentKey(serverId, payload.parentAgentId, payload.subagentId);
       const existing = state.timelines.get(key);
-      if (existing?.epoch && existing.epoch !== payload.epoch) {
+      // Only a loaded history (replaceTimeline) creates a transcript, so children
+      // nobody opened do not accumulate live output.
+      if (!existing) return state;
+      if (existing.epoch && existing.epoch !== payload.epoch) {
         return state;
       }
-      const current = existing ?? EMPTY_TIMELINE;
-      if (payload.seq <= current.lastSeq) {
+      if (payload.seq <= existing.lastSeq) {
         return state;
       }
       const next = processAgentStreamEvent({
-        currentTail: current.tail,
-        currentHead: current.head,
-        currentCursor: current.cursor,
-        hasAuthoritativeBaseline: current.cursor !== undefined,
+        currentTail: existing.tail,
+        currentHead: existing.head,
+        currentCursor: existing.cursor,
+        hasAuthoritativeBaseline: existing.cursor !== undefined,
         event: { type: "timeline", provider: payload.provider, item: payload.item },
         timestamp: new Date(payload.timestamp),
         seq: payload.seq,
@@ -278,10 +280,11 @@ export const useProviderSubagentStore = create<ProviderSubagentState>((set) => (
             head: next.head,
             epoch: payload.epoch,
             lastSeq: payload.seq,
-            cursor: next.cursor ?? current.cursor,
-            hasOlder: current.hasOlder,
+            cursor: next.cursor ?? existing.cursor,
+            hasOlder: existing.hasOlder,
             needsRefresh:
-              current.needsRefresh || next.sideEffects.some((effect) => effect.type === "catch_up"),
+              existing.needsRefresh ||
+              next.sideEffects.some((effect) => effect.type === "catch_up"),
           },
           state.descriptors.get(key),
         ),
@@ -414,7 +417,7 @@ export function observeProviderSubagentTimeline({
       if (active) useProviderSubagentStore.getState().replaceTimeline(serverId, payload);
       succeeded = true;
     } catch (error) {
-      // A later stream update or reopening the pane retries a disconnected read.
+      // Reopening the pane or a reconnect re-runs the observer, which retries a disconnected read.
       if (!(error instanceof DaemonConnectionError)) throw error;
     } finally {
       fetching = false;

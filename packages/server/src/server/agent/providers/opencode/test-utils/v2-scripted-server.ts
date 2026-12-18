@@ -49,9 +49,9 @@ export class ScriptedOpenCodeService {
   private constructor(
     readonly requests: ScriptedRequest[],
     readonly root: string,
-    readonly url: string,
-    readonly password: string,
-    private readonly process: ChildProcess,
+    public url: string,
+    public password: string,
+    private process: ChildProcess,
     private readonly llm: Server,
   ) {}
 
@@ -108,6 +108,26 @@ export class ScriptedOpenCodeService {
       }),
     );
     await options.beforeStart?.({ configDirectory });
+    try {
+      const { url, password, child } = await this.launch(root);
+      return new ScriptedOpenCodeService(requests, root, url, password, child, llm);
+    } catch (error) {
+      llm.close();
+      await rm(root, { recursive: true, force: true });
+      throw error;
+    }
+  }
+
+  async restart() {
+    await this.stopProcess();
+    await rm(path.join(this.root, "state", "opencode", "service.json"), { force: true });
+    const { child, url, password } = await ScriptedOpenCodeService.launch(this.root);
+    this.process = child;
+    this.url = url;
+    this.password = password;
+  }
+
+  private static async launch(root: string) {
     const child = spawn(
       OPENCODE_V2_COMMAND,
       ["serve", "--service", "--hostname", "127.0.0.1", "--port", "0"],
@@ -127,11 +147,10 @@ export class ScriptedOpenCodeService {
       const parsed = content ? (JSON.parse(content) as { url: string; password: string }) : null;
       // The service registers before it serves requests.
       if (parsed && (await isReady(parsed.url, parsed.password))) {
-        return new ScriptedOpenCodeService(requests, root, parsed.url, parsed.password, child, llm);
+        return { ...parsed, child };
       }
       if (child.exitCode !== null || Date.now() > deadline) {
-        llm.close();
-        await rm(root, { recursive: true, force: true });
+        child.kill();
         throw new Error(`OpenCode v2 service did not register (exit ${child.exitCode})`);
       }
       await delay(100);
@@ -175,10 +194,17 @@ export class ScriptedOpenCodeService {
   }
 
   async stop(): Promise<void> {
+    await this.stopProcess();
+    await new Promise<void>((resolve) => this.llm.close(() => resolve()));
+    await rm(this.root, { recursive: true, force: true });
+  }
+
+  private async stopProcess(): Promise<void> {
     const exited = new Promise<void>((resolve) => {
-      if (this.process.exitCode !== null) resolve();
+      if (this.process.exitCode !== null || this.process.signalCode !== null) resolve();
       else this.process.once("exit", () => resolve());
     });
+    if (this.process.exitCode !== null || this.process.signalCode !== null) return;
     if (this.process.pid && process.platform !== "win32") {
       try {
         process.kill(-this.process.pid, "SIGTERM");
@@ -187,9 +213,8 @@ export class ScriptedOpenCodeService {
       }
     } else this.process.kill("SIGTERM");
     await Promise.race([exited, delay(10_000)]);
-    if (this.process.exitCode === null) this.process.kill("SIGKILL");
-    await new Promise<void>((resolve) => this.llm.close(() => resolve()));
-    await rm(this.root, { recursive: true, force: true });
+    if (this.process.exitCode === null && this.process.signalCode === null)
+      this.process.kill("SIGKILL");
   }
 }
 

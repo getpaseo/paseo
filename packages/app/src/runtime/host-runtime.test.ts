@@ -5,13 +5,14 @@ import {
   startHostRuntimeBootstrap,
 } from "@/navigation/host-runtime-bootstrap";
 import type {
-  DaemonClient,
   ConnectionState,
+  DaemonTransport,
   FetchAgentsEntry,
   FetchAgentsOptions,
 } from "@getpaseo/client/internal/daemon-client";
 import {
   DaemonAuthenticationError,
+  DaemonClient,
   DaemonHelloRejectedError,
   type DaemonHelloRejection,
 } from "@getpaseo/client/internal/daemon-client";
@@ -26,6 +27,7 @@ import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import { isAgentArchiving, setAgentArchiving } from "@/hooks/use-archive-agent";
 import { queryClient } from "@/data/query-client";
 import { checkoutStatusQueryKey } from "@/git/query-keys";
+import { upsertDesktopDaemonConnection } from "./daemon-start-service";
 import {
   buildRoutedProbeClientConfig,
   HostRuntimeController,
@@ -38,30 +40,7 @@ import { replicaPayloadBytes } from "./replica-cache/payload-bytes";
 import type { ReplicaRow, ReplicaRowSize, ReplicaRowStore } from "./replica-cache/row-store";
 
 import { subscriptionFixture } from "./subscription-fixture";
-import { readDesktopManagedLocalCredential } from "@/desktop/daemon/local-credential";
 import type { HostConfirmationRequest } from "./host-confirmation";
-
-it("requests the managed connection credential through desktop main without a web hint", async () => {
-  const requests: string[] = [];
-  const connection: HostConnection = {
-    id: "direct:localhost:6767",
-    type: "directTcp",
-    endpoint: "localhost:6767",
-  };
-  let token = "local-token";
-  const invoke = async (listen: string) => {
-    requests.push(listen);
-    return token;
-  };
-  expect(
-    await readDesktopManagedLocalCredential({ serverId: "srv-local", connection }, invoke),
-  ).toBe("local-token");
-  token = "rotated-token";
-  expect(
-    await readDesktopManagedLocalCredential({ serverId: "srv-local", connection }, invoke),
-  ).toBe("rotated-token");
-  expect(requests).toEqual(["localhost:6767", "localhost:6767"]);
-});
 
 class FakeDaemonClient {
   supportsBackgroundWorkspaces(): boolean {
@@ -2342,6 +2321,492 @@ describe("HostRuntimeController", () => {
     }
   });
 
+  it.each([
+    {
+      label: "Unix owner socket",
+      ownerEndpoint: "/run/user/1000/paseo/owner-0123456789abcdef.sock",
+      expectedId: "socket:/run/user/1000/paseo/owner-0123456789abcdef.sock",
+    },
+    {
+      label: "Windows owner pipe",
+      ownerEndpoint: "\\\\.\\pipe\\paseo-owner-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      expectedId: "pipe:\\\\.\\pipe\\paseo-owner-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    },
+  ])(
+    "switches an upgraded desktop session from loopback TCP to newly added $label without a 40ms RTT win",
+    async ({ ownerEndpoint, expectedId }) => {
+      useHostRuntimeClock();
+      const loopbackTcp: HostConnection = {
+        id: "direct:localhost:6767",
+        type: "directTcp",
+        endpoint: "localhost:6767",
+      };
+      const initialHost = makeHost({
+        serverId: "srv_local_upgrade",
+        connections: [loopbackTcp],
+        preferredConnectionId: loopbackTcp.id,
+      });
+      const clients: FakeDaemonClient[] = [];
+      const latencies: Record<string, number | Error> = {
+        [loopbackTcp.id]: 3,
+        [expectedId]: 0.5,
+      };
+      const storage = createMemoryHostRuntimeStorage({
+        "@paseo:daemon-registry": JSON.stringify([initialHost]),
+        "@paseo:e2e": "1",
+      });
+      const store = new HostRuntimeStore({
+        storage,
+        deps: makeDeps(latencies, clients),
+      });
+
+      try {
+        await store.boot();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(store.getSnapshot(initialHost.serverId)?.activeConnectionId).toBe(loopbackTcp.id);
+        expect(store.getSnapshot(initialHost.serverId)?.connectionStatus).toBe("online");
+        const initialClient = store.getSnapshot(initialHost.serverId)
+          ?.client as unknown as FakeDaemonClient;
+        initialClient.heartbeatReportsRtt(3);
+
+        const observedStatuses: string[] = [];
+        const unsubscribe = store.subscribe(initialHost.serverId, () => {
+          const snap = store.getSnapshot(initialHost.serverId);
+          if (snap) observedStatuses.push(snap.connectionStatus);
+        });
+
+        const result = await upsertDesktopDaemonConnection(store, {
+          status: "running",
+          home: "/home",
+          desktopManaged: true,
+          ownedByDesktop: true,
+          startedAt: "2026-01-01T00:00:00.000Z",
+          pid: 1234,
+          listen: "127.0.0.1:6767",
+          ownerEndpoint,
+          serverId: initialHost.serverId,
+          hostname: "desktop",
+          version: "1.0.0",
+          error: null,
+        });
+        expect(result).toEqual({ ok: true });
+        await vi.advanceTimersByTimeAsync(0);
+
+        const updatedHost = store.getHosts().find((host) => host.serverId === initialHost.serverId);
+        expect(updatedHost?.connections.map((connection) => connection.id)).toEqual([
+          loopbackTcp.id,
+          expectedId,
+        ]);
+        expect(updatedHost?.preferredConnectionId).toBe(expectedId);
+
+        const snapshot = store.getSnapshot(initialHost.serverId);
+        expect(snapshot?.activeConnectionId).toBe(expectedId);
+        expect(snapshot?.connectionStatus).toBe("online");
+        expect(initialClient.isDisposed()).toBe(true);
+        expect(observedStatuses.some((status) => status !== "online")).toBe(false);
+        unsubscribe();
+      } finally {
+        store.syncHosts([]);
+      }
+    },
+  );
+
+  it("switches to an already-saved local IPC route when preferredConnectionId updates to it", async () => {
+    useHostRuntimeClock();
+    const loopbackTcp: HostConnection = {
+      id: "direct:localhost:6767",
+      type: "directTcp",
+      endpoint: "localhost:6767",
+    };
+    const ownerSocket: HostConnection = {
+      id: "socket:/run/user/1000/paseo/owner-preexisting.sock",
+      type: "directSocket",
+      path: "/run/user/1000/paseo/owner-preexisting.sock",
+    };
+    const host = makeHost({
+      connections: [loopbackTcp, ownerSocket],
+      preferredConnectionId: loopbackTcp.id,
+    });
+    const clients: FakeDaemonClient[] = [];
+    const latencies: Record<string, number | Error> = {
+      [loopbackTcp.id]: 3,
+      [ownerSocket.id]: new Error("ENOENT"),
+    };
+    const controller = new HostRuntimeController({
+      host,
+      deps: makeDeps(latencies, clients),
+    });
+
+    await controller.start({ autoProbe: false });
+    expect(controller.getSnapshot().activeConnectionId).toBe(loopbackTcp.id);
+    const tcpClient = controller.getSnapshot().client as unknown as FakeDaemonClient;
+    tcpClient.heartbeatReportsRtt(3);
+
+    // Owner socket is now up and preferredConnectionId flips without changing connections[].
+    latencies[ownerSocket.id] = 0.5;
+    await controller.updateHost({
+      ...host,
+      preferredConnectionId: ownerSocket.id,
+    });
+
+    expect(controller.getSnapshot().activeConnectionId).toBe(ownerSocket.id);
+    expect(controller.getSnapshot().connectionStatus).toBe("online");
+    expect(tcpClient.isDisposed()).toBe(true);
+    await controller.stop();
+  });
+
+  it("prefers the local IPC route on cold startup even when loopback TCP finishes probing first", async () => {
+    useHostRuntimeClock();
+    const loopbackTcp: HostConnection = {
+      id: "direct:localhost:6767",
+      type: "directTcp",
+      endpoint: "localhost:6767",
+    };
+    const ownerSocket: HostConnection = {
+      id: "socket:/run/user/1000/paseo/owner-race.sock",
+      type: "directSocket",
+      path: "/run/user/1000/paseo/owner-race.sock",
+    };
+    const host = makeHost({
+      connections: [loopbackTcp, ownerSocket],
+      preferredConnectionId: ownerSocket.id,
+    });
+    const clients: FakeDaemonClient[] = [];
+    const baseDeps = makeDeps({ [loopbackTcp.id]: 3, [ownerSocket.id]: 0.5 }, clients);
+    const socketProbeGate = createDeferred<void>();
+    const controller = new HostRuntimeController({
+      host,
+      deps: {
+        ...baseDeps,
+        connectToDaemon: async (input) => {
+          if (input.connection.id === ownerSocket.id) {
+            await socketProbeGate.promise;
+          }
+          return baseDeps.connectToDaemon(input);
+        },
+      },
+    });
+
+    const startPromise = controller.start({ autoProbe: false });
+    await vi.advanceTimersByTimeAsync(0);
+    // TCP activates immediately while the slower IPC probe is still in flight.
+    expect(controller.getSnapshot().activeConnectionId).toBe(loopbackTcp.id);
+    expect(controller.getSnapshot().connectionStatus).toBe("online");
+
+    socketProbeGate.resolve();
+    await startPromise;
+
+    expect(controller.getSnapshot().activeConnectionId).toBe(ownerSocket.id);
+    expect(controller.getSnapshot().connectionStatus).toBe("online");
+    await controller.stop();
+  });
+
+  it("fails over from local IPC to loopback TCP without flapping and recovers when IPC is healthy again", async () => {
+    useHostRuntimeClock();
+    const loopbackTcp: HostConnection = {
+      id: "direct:localhost:6767",
+      type: "directTcp",
+      endpoint: "localhost:6767",
+    };
+    const ownerSocket: HostConnection = {
+      id: "socket:/run/user/1000/paseo/owner-failover.sock",
+      type: "directSocket",
+      path: "/run/user/1000/paseo/owner-failover.sock",
+    };
+    const host = makeHost({
+      connections: [loopbackTcp, ownerSocket],
+      preferredConnectionId: ownerSocket.id,
+    });
+    const clients: FakeDaemonClient[] = [];
+    const latencies: Record<string, number | Error> = {
+      [loopbackTcp.id]: 3,
+      [ownerSocket.id]: 0.5,
+    };
+    let socketProbeCount = 0;
+    const baseDeps = makeDeps(latencies, clients);
+    const controller = new HostRuntimeController({
+      host,
+      deps: {
+        ...baseDeps,
+        connectToDaemon: async (input) => {
+          if (input.connection.id === ownerSocket.id) {
+            socketProbeCount += 1;
+          }
+          return baseDeps.connectToDaemon(input);
+        },
+      },
+    });
+
+    await controller.start({ autoProbe: false });
+    expect(controller.getSnapshot().activeConnectionId).toBe(ownerSocket.id);
+    expect(controller.getSnapshot().connectionStatus).toBe("online");
+
+    // Socket dies: fall back cleanly to loopback TCP.
+    const socketClient = controller.getSnapshot().client as unknown as FakeDaemonClient;
+    latencies[ownerSocket.id] = new Error("ENOENT");
+    socketClient.setConnectionState({ status: "disconnected", reason: "transport closed" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await controller.runProbeCycleNow();
+
+    expect(controller.getSnapshot().activeConnectionId).toBe(loopbackTcp.id);
+    expect(controller.getSnapshot().connectionStatus).toBe("online");
+    const tcpClient = controller.getSnapshot().client as unknown as FakeDaemonClient;
+    tcpClient.heartbeatReportsRtt(3);
+
+    // While socket stays unavailable, stay stably on TCP and back off probes without flapping.
+    const probesAfterFailover = socketProbeCount;
+    await vi.advanceTimersByTimeAsync(120_000);
+    await controller.runProbeCycleNow();
+    expect(socketProbeCount).toBe(probesAfterFailover + 1);
+    expect(controller.getSnapshot().activeConnectionId).toBe(loopbackTcp.id);
+    expect(controller.getSnapshot().client).toBe(tcpClient);
+
+    // Next 120s tick is skipped because inactive backoff doubled to 240s.
+    await vi.advanceTimersByTimeAsync(120_000);
+    await controller.runProbeCycleNow();
+    expect(socketProbeCount).toBe(probesAfterFailover + 1);
+    expect(controller.getSnapshot().activeConnectionId).toBe(loopbackTcp.id);
+
+    // Socket becomes healthy again: next scheduled inactive probe switches back cleanly.
+    latencies[ownerSocket.id] = 0.5;
+    await vi.advanceTimersByTimeAsync(120_000);
+    await controller.runProbeCycleNow();
+    expect(controller.getSnapshot().activeConnectionId).toBe(ownerSocket.id);
+    expect(controller.getSnapshot().connectionStatus).toBe("online");
+    expect(tcpClient.isDisposed()).toBe(true);
+
+    // Once back on local IPC, never ping-pong back to TCP even if IPC sees a transient busy spike.
+    const recoveredSocketClient = controller.getSnapshot().client as unknown as FakeDaemonClient;
+    recoveredSocketClient.heartbeatReportsRtt(150);
+    latencies[loopbackTcp.id] = 1;
+    for (let index = 0; index < 4; index += 1) {
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      await controller.runProbeCycleNow();
+    }
+    expect(controller.getSnapshot().activeConnectionId).toBe(ownerSocket.id);
+    expect(controller.getSnapshot().client).toBe(recoveredSocketClient);
+    await controller.stop();
+  });
+
+  it("keeps loopback TCP active without flapping when an upgraded daemon does not expose local IPC yet", async () => {
+    useHostRuntimeClock();
+    const loopbackTcp: HostConnection = {
+      id: "direct:localhost:6767",
+      type: "directTcp",
+      endpoint: "localhost:6767",
+    };
+    const ownerSocket: HostConnection = {
+      id: "socket:/run/user/1000/paseo/owner-missing.sock",
+      type: "directSocket",
+      path: "/run/user/1000/paseo/owner-missing.sock",
+    };
+    const host = makeHost({
+      connections: [loopbackTcp],
+      preferredConnectionId: loopbackTcp.id,
+    });
+    const clients: FakeDaemonClient[] = [];
+    const controller = new HostRuntimeController({
+      host,
+      deps: makeDeps(
+        {
+          [loopbackTcp.id]: 3,
+          [ownerSocket.id]: new Error("ENOENT"),
+        },
+        clients,
+      ),
+    });
+
+    await controller.start({ autoProbe: false });
+    const tcpClient = controller.getSnapshot().client as unknown as FakeDaemonClient;
+    expect(controller.getSnapshot().activeConnectionId).toBe(loopbackTcp.id);
+
+    await controller.updateHost({
+      ...host,
+      connections: [loopbackTcp, ownerSocket],
+      preferredConnectionId: ownerSocket.id,
+    });
+
+    expect(controller.getSnapshot().activeConnectionId).toBe(loopbackTcp.id);
+    expect(controller.getSnapshot().connectionStatus).toBe("online");
+    expect(controller.getSnapshot().client).toBe(tcpClient);
+    expect(tcpClient.isDisposed()).toBe(false);
+    await controller.stop();
+  });
+
+  it("keeps loopback TCP online and backs off if a local IPC priority upgrade fails during connect", async () => {
+    useHostRuntimeClock();
+    const loopbackTcp: HostConnection = {
+      id: "direct:localhost:6767",
+      type: "directTcp",
+      endpoint: "localhost:6767",
+    };
+    const ownerSocket: HostConnection = {
+      id: "socket:/run/user/1000/paseo/owner-flaky-connect.sock",
+      type: "directSocket",
+      path: "/run/user/1000/paseo/owner-flaky-connect.sock",
+    };
+    const host = makeHost({
+      connections: [loopbackTcp],
+      preferredConnectionId: loopbackTcp.id,
+    });
+    const clients: FakeDaemonClient[] = [];
+    let socketProbeCount = 0;
+    const baseDeps = makeDeps({ [loopbackTcp.id]: 3, [ownerSocket.id]: 0.5 }, clients);
+    const controller = new HostRuntimeController({
+      host,
+      deps: {
+        ...baseDeps,
+        createClient: (input) => {
+          const client = baseDeps.createClient(input) as unknown as FakeDaemonClient;
+          if (input.connection.id === ownerSocket.id) {
+            client.connect = async () => {
+              throw new Error("socket closed during upgrade");
+            };
+          }
+          return client as unknown as DaemonClient;
+        },
+        connectToDaemon: async (input) => {
+          if (input.connection.id === ownerSocket.id) {
+            socketProbeCount += 1;
+          }
+          return baseDeps.connectToDaemon(input);
+        },
+      },
+    });
+
+    await controller.start({ autoProbe: false });
+    const tcpClient = controller.getSnapshot().client as unknown as FakeDaemonClient;
+    expect(controller.getSnapshot().activeConnectionId).toBe(loopbackTcp.id);
+
+    await controller.updateHost({
+      ...host,
+      connections: [loopbackTcp, ownerSocket],
+      preferredConnectionId: ownerSocket.id,
+    });
+
+    expect(controller.getSnapshot().activeConnectionId).toBe(loopbackTcp.id);
+    expect(controller.getSnapshot().connectionStatus).toBe("online");
+    expect(controller.getSnapshot().client).toBe(tcpClient);
+    expect(tcpClient.isDisposed()).toBe(false);
+    expect(socketProbeCount).toBe(1);
+
+    // Backoff stepped from 120s to 240s, so a 120s tick does not hammer the flaky socket.
+    await vi.advanceTimersByTimeAsync(120_000);
+    await controller.runProbeCycleNow();
+    expect(socketProbeCount).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    await controller.runProbeCycleNow();
+    expect(socketProbeCount).toBe(2);
+    expect(controller.getSnapshot().activeConnectionId).toBe(loopbackTcp.id);
+    expect(controller.getSnapshot().client).toBe(tcpClient);
+    await controller.stop();
+  });
+
+  it("connects via local IPC when loopback TCP rejects a password-protected daemon", async () => {
+    useHostRuntimeClock();
+    const loopbackTcp: HostConnection = {
+      id: "direct:localhost:6767",
+      type: "directTcp",
+      endpoint: "localhost:6767",
+    };
+    const ownerSocket: HostConnection = {
+      id: "socket:/run/user/1000/paseo/owner-password.sock",
+      type: "directSocket",
+      path: "/run/user/1000/paseo/owner-password.sock",
+    };
+    const host = makeHost({
+      connections: [loopbackTcp],
+      preferredConnectionId: loopbackTcp.id,
+    });
+    const clients: FakeDaemonClient[] = [];
+    const controller = new HostRuntimeController({
+      host,
+      deps: {
+        createClient: () => {
+          const client = new FakeDaemonClient();
+          clients.push(client);
+          return client as unknown as DaemonClient;
+        },
+        connectToDaemon: async ({ host: probeHost, connection }) => {
+          if (connection.id === loopbackTcp.id) {
+            throw new DaemonAuthenticationError("password_required");
+          }
+          const client = makeConnectedProbeClient(0.5);
+          clients.push(client);
+          return {
+            client: client as unknown as DaemonClient,
+            serverId: probeHost.serverId,
+            hostname: probeHost.label ?? null,
+          };
+        },
+        getClientId: async () => "cid_password_ipc",
+      },
+    });
+
+    await controller.start({ autoProbe: false });
+    expect(controller.getSnapshot().helloRejection?.reason).toBe("password_required");
+    expect(controller.getSnapshot().activeConnectionId).toBeNull();
+
+    await controller.updateHost({
+      ...host,
+      connections: [loopbackTcp, ownerSocket],
+      preferredConnectionId: ownerSocket.id,
+    });
+
+    expect(controller.getSnapshot().activeConnectionId).toBe(ownerSocket.id);
+    expect(controller.getSnapshot().connectionStatus).toBe("online");
+    expect(controller.getSnapshot().helloRejection).toBeNull();
+    await controller.stop();
+  });
+
+  it("still applies RTT hysteresis to non-IPC network routes even when the other route is preferred", async () => {
+    useHostRuntimeClock();
+    const lan: HostConnection = {
+      id: "direct:192.168.1.10:6767",
+      type: "directTcp",
+      endpoint: "192.168.1.10:6767",
+    };
+    const tailscale: HostConnection = {
+      id: "direct:100.64.0.1:6767",
+      type: "directTcp",
+      endpoint: "100.64.0.1:6767",
+    };
+    const host = makeHost({
+      connections: [lan, tailscale],
+      preferredConnectionId: lan.id,
+    });
+    const clients: FakeDaemonClient[] = [];
+    const latencies: Record<string, number | Error> = {
+      [lan.id]: 10,
+      [tailscale.id]: 15,
+    };
+    const controller = new HostRuntimeController({
+      host,
+      deps: makeDeps(latencies, clients),
+    });
+
+    const tailscaleInitial = makeConnectedProbeClient(15);
+    tailscaleInitial.heartbeatReportsRtt(15);
+    await controller.start({
+      autoProbe: false,
+      initialConnection: {
+        connectionId: tailscale.id,
+        existingClient: tailscaleInitial as unknown as DaemonClient,
+      },
+    });
+    expect(controller.getSnapshot().activeConnectionId).toBe(tailscale.id);
+
+    // A 5ms RTT win for LAN (even though LAN is preferredConnectionId) must NOT bypass hysteresis.
+    for (let index = 0; index < 4; index += 1) {
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      await controller.runProbeCycleNow();
+    }
+    expect(controller.getSnapshot().activeConnectionId).toBe(tailscale.id);
+    expect(controller.getSnapshot().client).toBe(tailscaleInitial);
+    await controller.stop();
+  });
+
   it("exposes one snapshot with active connection and status from same source", async () => {
     const host = makeHost();
     const clients: FakeDaemonClient[] = [];
@@ -3100,6 +3565,90 @@ describe("HostRuntimeStore", () => {
       }
     },
   );
+
+  it.each([
+    {
+      reachedDirectly: true,
+      title: "discovers hosts through a host reached directly that also has a Via connection",
+    },
+    {
+      reachedDirectly: false,
+      title: "does not discover hosts through a host reached only through another host",
+    },
+  ])("$title", async ({ reachedDirectly }) => {
+    const origin = new FakeDaemonClient();
+    origin.setConnectionState({ status: "connected" });
+    origin.connectedHosts = true;
+    origin.hostDirectory = Promise.resolve({
+      self: { serverId: "srv_a", label: "A" },
+      hosts: [
+        {
+          registrationId: "reg_b",
+          serverId: "srv_b",
+          label: "B",
+          source: { id: "user", key: "b" },
+          metadata: {},
+          enabled: true,
+          status: "online" as const,
+          targetDescription: "b:6767",
+          lastOnlineAt: null,
+          nextRetryAt: null,
+          error: null,
+        },
+      ],
+    });
+    const hosts = [
+      makeHost({
+        serverId: "srv_a",
+        connections: [
+          ...(reachedDirectly
+            ? [{ id: "direct:a:6767", type: "directTcp" as const, endpoint: "a:6767" }]
+            : []),
+          { id: "via:srv_b", type: "routed" as const, originServerId: "srv_b" },
+        ],
+      }),
+      makeHost({
+        serverId: "srv_b",
+        connections: [{ id: "direct:b:6767", type: "directTcp", endpoint: "b:6767" }],
+      }),
+    ];
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage({
+        "@paseo:e2e": "1",
+        "@paseo:daemon-registry": JSON.stringify(hosts),
+      }),
+      deps: {
+        getClientId: async () => "cid_via_and_direct",
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host }) => ({
+          client: (host.serverId === "srv_a"
+            ? origin
+            : makeConnectedProbeClient(5)) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: host.label,
+        }),
+      },
+    });
+    try {
+      await store.boot();
+      await waitForHostOnline(store, "srv_a");
+      expect(store.getSnapshot("srv_a")?.activeConnection?.type).toBe(
+        reachedDirectly ? "directTcp" : "routed",
+      );
+      const viaA = { id: "via:srv_a", type: "routed", originServerId: "srv_a" };
+      const connectionsOfB = () =>
+        store.getHosts().find((host) => host.serverId === "srv_b")?.connections;
+      if (reachedDirectly) {
+        await vi.waitFor(() => expect(connectionsOfB()).toContainEqual(viaA));
+      } else {
+        await origin.hostDirectory;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(connectionsOfB()).not.toContainEqual(viaA);
+      }
+    } finally {
+      store.syncHosts([]);
+    }
+  });
 
   it.each(["active", "inactive", "background"] as const)(
     "keeps reconnect enabled through inactive/background and resumes immediately (mounted %s)",
@@ -5556,28 +6105,23 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       store.syncHosts([]);
     }
   });
-  it("resolves a local credential for a reopened saved desktop host connection", async () => {
+  it("reopens a saved desktop socket without a password", async () => {
     const host = makeHost({
       serverId: "srv_desktop_reopened",
-      connections: [{ id: "direct:localhost:6799", type: "directTcp", endpoint: "localhost:6799" }],
+      connections: [
+        { id: "socket:/tmp/owner.sock", type: "directSocket", path: "/tmp/owner.sock" },
+      ],
     });
     const storage = createMemoryHostRuntimeStorage();
     await storage.setItem("@paseo:daemon-registry", JSON.stringify([host]));
-    const credentialRequests: string[] = [];
+    const probes: string[] = [];
     const store = new HostRuntimeStore({
       storage,
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async ({ host: probeHost, connection }) => {
           expect(probeHost.password).toBeUndefined();
-          const credential = await readDesktopManagedLocalCredential(
-            { serverId: probeHost.serverId, connection },
-            async (listen) => {
-              credentialRequests.push(listen);
-              return listen === "localhost:6799" ? "local-token" : null;
-            },
-          );
-          expect(credential).toBe("local-token");
+          probes.push(connection.id);
           return {
             client: makeConnectedProbeClient(5) as unknown as DaemonClient,
             serverId: host.serverId,
@@ -5595,7 +6139,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       },
     });
     await waitForHostOnline(store, host.serverId);
-    expect(credentialRequests).toContain("localhost:6799");
+    expect(probes).toContain("socket:/tmp/owner.sock");
     store.syncHosts([]);
   });
   it("requires a new password and stops reconnecting after a previously connected client is rejected", async () => {
@@ -6418,7 +6962,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     } as unknown as DaemonClient;
 
     const config = await buildRoutedProbeClientConfig({
-      origin,
+      getOrigin: () => origin,
       serverId: "srv_routed_target",
       getClientId: async () => "cid_persisted_device",
       resolveClientIdentity: () => ({
@@ -6448,5 +6992,141 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     expect(openedScopes).toHaveLength(1);
     expect(openedScopes[0]).not.toBe("cid_persisted_device");
     expect(cancelledScopes).toEqual([openedScopes[0]]);
+  });
+
+  it("submitHostPassword connects with user password", async () => {
+    const createAuthServerTransport = (): DaemonTransport => {
+      let onOpen = () => {};
+      let onMessage = (_data: unknown, _isBinary: boolean) => {};
+      let onClose = (_event?: unknown) => {};
+      return {
+        onOpen: (handler) => {
+          onOpen = handler;
+          queueMicrotask(() => handler());
+          return () => {
+            onOpen = () => {};
+          };
+        },
+        onMessage: (handler) => {
+          onMessage = handler;
+          return () => {
+            onMessage = () => {};
+          };
+        },
+        onClose: (handler) => {
+          onClose = handler;
+          return () => {
+            onClose = () => {};
+          };
+        },
+        onError: () => () => {},
+        send: (data) => {
+          if (typeof data !== "string") return;
+          const parsed = JSON.parse(data) as {
+            type?: string;
+            auth?: { kind?: string; password?: string; token?: string };
+          };
+          if (parsed.type === "ping") {
+            queueMicrotask(() => {
+              onMessage(JSON.stringify({ type: "pong" }), false);
+            });
+            return;
+          }
+          if (parsed.type !== "hello") return;
+          if (parsed.auth?.kind === "password" && parsed.auth.password === "right-password") {
+            queueMicrotask(() => {
+              onMessage(
+                JSON.stringify({
+                  type: "session",
+                  message: {
+                    type: "status",
+                    payload: {
+                      status: "server_info",
+                      serverId: "srv_local_cred_fallback",
+                      hostname: "lan-host",
+                      version: "0.21.0",
+                      features: { ownedSubscriptions: true },
+                    },
+                  },
+                }),
+                false,
+              );
+            });
+            return;
+          }
+          queueMicrotask(() => {
+            onMessage(
+              JSON.stringify({
+                type: "hello.rejected",
+                reason: "incorrect_password",
+                accepts: ["password"],
+              }),
+              false,
+            );
+            onClose({ code: 4401, reason: "Incorrect password" });
+          });
+        },
+        close: () => {
+          void onOpen;
+        },
+      };
+    };
+
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: ({ host: currentHost, clientId }) =>
+          new DaemonClient({
+            url: "ws://192.168.1.50:6767/ws",
+            clientId,
+            ...(currentHost.password ? { password: currentHost.password } : {}),
+            transportFactory: () => createAuthServerTransport(),
+          }),
+        connectToDaemon: async ({ host: currentHost }) => {
+          const client = new DaemonClient({
+            url: "ws://192.168.1.50:6767/ws",
+            clientId: "cid_probe_local_cred",
+            ...(currentHost.password ? { password: currentHost.password } : {}),
+            reconnect: { enabled: false },
+            transportFactory: () => createAuthServerTransport(),
+          });
+          try {
+            await client.connect();
+            return {
+              client,
+              serverId: currentHost.serverId,
+              hostname: currentHost.label,
+            };
+          } catch (error) {
+            await client.close();
+            throw error;
+          }
+        },
+        getClientId: async () => "cid_host_fallback",
+      },
+    });
+
+    await store.upsertDirectConnection({
+      serverId: "srv_local_cred_fallback",
+      endpoint: "192.168.1.50:6767",
+    });
+
+    await onceHostSnapshotMatches(
+      store,
+      "srv_local_cred_fallback",
+      (snapshot) => snapshot?.helloRejection?.reason === "incorrect_password",
+    );
+
+    const wrongResult = await store.submitHostPassword("srv_local_cred_fallback", "wrong-password");
+    expect(wrongResult).toEqual({
+      status: "rejected",
+      rejection: { reason: "incorrect_password", accepts: ["password"] },
+    });
+
+    const okResult = await store.submitHostPassword("srv_local_cred_fallback", "right-password");
+    expect(okResult).toEqual({ status: "online" });
+    expect(store.getSnapshot("srv_local_cred_fallback")?.connectionStatus).toBe("online");
+    expect(store.getSnapshot("srv_local_cred_fallback")?.helloRejection).toBeNull();
+    store.syncHosts([]);
   });
 });
