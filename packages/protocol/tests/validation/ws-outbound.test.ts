@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -20,7 +20,9 @@ const generatedWSOutboundPath = resolve(
 const require = createRequire(import.meta.url);
 
 async function compileInlineSchema(sourceSchema: string): Promise<GeneratedSchema> {
-  const tempDir = await mkdtemp(join(protocolRoot, ".tmp-zod-aot-"));
+  const scratchRoot = resolve(protocolRoot, "codegen/generated");
+  await mkdir(scratchRoot, { recursive: true });
+  const tempDir = await mkdtemp(join(scratchRoot, "paseo-zod-aot-"));
 
   try {
     const sourcePath = join(tempDir, "schema.source.js");
@@ -499,12 +501,26 @@ const SourceSchema = z.object({
     };
 
     for (const input of [withPassthrough, withPlainPayload]) {
-      const result = validateWSOutboundMessage(input);
-      const expected = WSOutboundMessageSchema.safeParse(input);
+      const result = validateWSOutboundMessage(structuredClone(input));
+      const expected = WSOutboundMessageSchema.safeParse(structuredClone(input));
 
       expect(expected.success).toBe(true);
       expect(result).toEqual({ ...expected, skipped: [] });
     }
+    expect(validateWSOutboundMessage(structuredClone(withPassthrough))).toMatchObject({
+      success: true,
+      data: {
+        message: {
+          payload: {
+            config: {
+              mcp: { extraMcpField: "keep-via-passthrough" },
+              extraConfigField: "keep-via-passthrough",
+            },
+            extraPayloadField: "keep-via-passthrough",
+          },
+        },
+      },
+    });
   });
 });
 
