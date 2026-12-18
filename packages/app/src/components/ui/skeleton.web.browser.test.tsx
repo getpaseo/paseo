@@ -42,16 +42,18 @@ function waitAnimationFrames(count: number): Promise<void> {
   });
 }
 
-function PairedSkeletonShapes() {
+function PairedSkeletonShapes({ showSecond }: { showSecond: boolean }) {
   const pulse = useSkeletonPulse();
   return (
     <View>
       <View testID="skeleton-shape-a">
         <SkeletonPulse pulse={pulse} style={SHAPE_STYLE_A} />
       </View>
-      <View testID="skeleton-shape-b">
-        <SkeletonPulse pulse={pulse} style={SHAPE_STYLE_B} />
-      </View>
+      {showSecond ? (
+        <View testID="skeleton-shape-b">
+          <SkeletonPulse pulse={pulse} style={SHAPE_STYLE_B} />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -63,23 +65,33 @@ it("drives paired SkeletonPulse targets on the compositor in lockstep without Re
   act(() => {
     root!.render(
       <Profiler id="paired-skeleton" onRender={recordCommit}>
-        <PairedSkeletonShapes />
+        <PairedSkeletonShapes showSecond={false} />
       </Profiler>,
     );
   });
 
   const shapeA = container.querySelector('[data-testid="skeleton-shape-a"] > div');
-  const shapeB = container.querySelector('[data-testid="skeleton-shape-b"] > div');
   expect(shapeA).not.toBeNull();
-  expect(shapeB).not.toBeNull();
-
   const animationsA = shapeA!.getAnimations();
-  const animationsB = shapeB!.getAnimations();
   expect(animationsA).toHaveLength(1);
-  expect(animationsB).toHaveLength(1);
   expect(animationsA[0].playState).toBe("running");
+
+  // Mount the second shape after several frames so an unshared ("own") loop would start at a later step.
+  await waitAnimationFrames(3);
+  act(() => {
+    root!.render(
+      <Profiler id="paired-skeleton" onRender={recordCommit}>
+        <PairedSkeletonShapes showSecond />
+      </Profiler>,
+    );
+  });
+
+  const shapeB = container.querySelector('[data-testid="skeleton-shape-b"] > div');
+  expect(shapeB).not.toBeNull();
+  const animationsB = shapeB!.getAnimations();
+  expect(animationsB).toHaveLength(1);
   expect(animationsB[0].playState).toBe("running");
-  expect(animationsA[0].startTime).toBe(animationsB[0].startTime);
+  expect(animationsB[0].startTime).toBe(animationsA[0].startTime);
 
   const commitsAfterMount = commits;
   await waitAnimationFrames(6);
