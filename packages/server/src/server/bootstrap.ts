@@ -450,6 +450,7 @@ export interface PaseoDaemonConfig {
   downloadTokenTtlMs?: number;
   agentProviderSettings?: AgentProviderRuntimeSettingsMap;
   idleRuntimeCleanup?: boolean;
+  latestTurnChanges?: boolean;
   resumeOnStartup?: boolean;
   resumePrompt?: string;
   providerCatalogRefreshTimeoutMs?: number;
@@ -1163,6 +1164,7 @@ async function assemblePaseoDaemon({
     wsServer?.resolveVoiceCallerContext(agentId)?.enableVoiceTools === true;
   const initialAgentManagerState = providerSnapshotManager.getAgentManagerProviderState();
   const agentManager = new AgentManager({
+    latestTurnChangesEnabled: config.latestTurnChanges,
     pluginLifecycle: pluginRuntime,
     pluginSessions: pluginRuntime,
     clients: initialAgentManagerState.clients,
@@ -1228,6 +1230,7 @@ async function assemblePaseoDaemon({
     agentStorage,
   );
   await agentStorage.initialize();
+  await agentManager.recoverTurnBaselines();
   const restartRecovery = createRestartRecovery({
     storage: agentStorage,
     settings: () => ({
@@ -1295,6 +1298,7 @@ async function assemblePaseoDaemon({
     paseoHome: config.paseoHome,
     workspaceGitService,
     workspaceRuntimeStore,
+    workspaceRegistry,
   });
   const archiveWorkspaceRecordExternal = async (
     workspaceId: string,

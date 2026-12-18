@@ -1,7 +1,9 @@
 import type { Logger } from "pino";
+import { stat } from "node:fs/promises";
 import { TOTAL_DIFF_MAX_BYTES } from "../../utils/checkout-git.js";
 import { DEFAULT_MAX_OUTPUT_BYTES, runGitCommand } from "../../utils/run-git-command.js";
-import { expandTilde, createRealpathAwarePathMatcher } from "../../utils/path.js";
+import { expandTilde, createRealpathAwarePathMatcher, isPathInsideRoot } from "../../utils/path.js";
+import { runWithRepositoryRoot } from "../../utils/git-repository-discovery.js";
 import { packBodies } from "./batches.js";
 import { setImmediate } from "node:timers/promises";
 import {
@@ -18,6 +20,7 @@ import type {
   CheckoutCommitFileDiffRequest,
 } from "@getpaseo/protocol/messages";
 import type { WorkspaceGitService } from "../workspace-git-service.js";
+import type { WorkspaceRegistry } from "../workspace-registry.js";
 import {
   listComparison,
   isMovingRevision,
@@ -43,6 +46,7 @@ interface Listener {
 interface Target {
   key: string;
   compare: Compare;
+  archivedRepository: boolean;
   listeners: Set<Listener>;
   revision: number;
   revisions: ComparisonRevisions | null;
@@ -80,6 +84,7 @@ export class DiffSubscriptions {
   constructor(
     workspaceGit: Pick<WorkspaceGitService, "requestWorkingTreeWatch">,
     logger?: Pick<Logger, "warn">,
+    private readonly workspaceRegistry?: Pick<WorkspaceRegistry, "listAll">,
   ) {
     this.dependencies = new DiffDependencyObserver(workspaceGit, logger);
   }
@@ -123,15 +128,18 @@ export class DiffSubscriptions {
   }
   async subscribe(compare: Compare, emit: Listener["emit"]): Promise<DiffSubscription> {
     validateCompare(compare);
+    const cwd = expandTilde(compare.cwd);
+    const archivedRoot = await this.findArchivedRepository(compare, cwd);
     compare = {
       ...compare,
-      cwd: await worktreeRoot(expandTilde(compare.cwd)),
+      cwd: archivedRoot ?? (await worktreeRoot(cwd)),
       mergeBase: compare.mergeBase === true,
       ignoreWhitespace: compare.ignoreWhitespace === true,
       highlight: compare.highlight !== false,
     };
     const key = JSON.stringify([
       compare.cwd,
+      archivedRoot !== null,
       compare.checkoutBase
         ? ["checkout", JSON.stringify(compare.checkoutBase)]
         : endpointKey(compare.base),
@@ -145,6 +153,7 @@ export class DiffSubscriptions {
       target = {
         key,
         compare,
+        archivedRepository: archivedRoot !== null,
         listeners: new Set(),
         revision: 0,
         revisions: null,
@@ -166,7 +175,8 @@ export class DiffSubscriptions {
       };
       this.targets.set(key, target);
       const captured = target;
-      try {
+      // The archived comparison is pinned to two revisions and has no checkout to observe.
+      if (!captured.archivedRepository) {
         target.opening = this.dependencies
           .declareDependencies(
             {
@@ -188,9 +198,6 @@ export class DiffSubscriptions {
             captured.dependencies = dependencies;
             return undefined;
           });
-      } catch (error) {
-        this.targets.delete(key);
-        throw error;
       }
     }
     try {
@@ -231,6 +238,33 @@ export class DiffSubscriptions {
         await current.interpretationCheck;
       },
     };
+  }
+  private async findArchivedRepository(compare: Compare, cwd: string): Promise<string | null> {
+    if (
+      !this.workspaceRegistry ||
+      compare.checkoutBase ||
+      compare.base.kind !== "rev" ||
+      compare.head.kind !== "rev" ||
+      isMovingRevision(compare.base.rev) ||
+      isMovingRevision(compare.head.rev)
+    ) {
+      return null;
+    }
+    try {
+      await stat(cwd);
+      return null;
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    }
+    const workspace = (await this.workspaceRegistry.listAll()).find(
+      (record) =>
+        record.kind === "worktree" &&
+        record.archivedAt &&
+        record.isPaseoOwnedWorktree &&
+        record.mainRepoRoot &&
+        isPathInsideRoot(record.worktreeRoot ?? record.cwd, cwd),
+    );
+    return workspace?.mainRepoRoot ?? null;
   }
   async invalidateForCwd(cwd: string): Promise<void> {
     let root: string;
@@ -323,7 +357,10 @@ export class DiffSubscriptions {
   }
   private async refresh(target: Target): Promise<void> {
     if (target.refresh || target.closed) return target.refresh ?? undefined;
-    target.refresh = this.run(target).finally(() => {
+    const run = target.archivedRepository
+      ? runWithRepositoryRoot(target.compare.cwd, () => this.run(target))
+      : this.run(target);
+    target.refresh = run.finally(() => {
       target.refresh = null;
     });
     return target.refresh;
