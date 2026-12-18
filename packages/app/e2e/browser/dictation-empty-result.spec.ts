@@ -79,10 +79,13 @@ test.describe("Dictation empty result", () => {
       try {
         await openAgentRoute(page, agent);
         await expectComposerVisible(page);
-        await recordDictation(page, observed);
+        await composerLocator(page).press("ControlOrMeta+d");
+        await observed.waitForAudio();
+        await page.keyboard.press("ControlOrMeta+d");
         await expectEmptyDictation(page);
         await page.keyboard.press("Escape");
         await expect(composerLocator(page)).toBeEditable();
+        await expect(composerLocator(page)).toBeFocused();
         await expect(composerLocator(page)).toHaveValue("");
       } finally {
         await agent.cleanup();
