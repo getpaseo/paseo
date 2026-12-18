@@ -1,3 +1,6 @@
+import { Children } from "../server/children.js";
+import { MspConnection } from "../server/connection.js";
+import { itemSchema } from "../server/wire.js";
 import { execFile } from "node:child_process";
 import { UsageSourceRegistry } from "../../../packages/server/src/server/plugins/usage-sources/index.js";
 import { Usage as MuseUsage } from "../server/usage.js";
@@ -47,6 +50,19 @@ async function harness(
   env: Record<string, string> = {},
   providerOptions?: Record<string, unknown>,
 ) {
+  return connectHarness({ scenario, env, providerOptions });
+}
+async function connectHarness({
+  scenario,
+  env,
+  providerOptions,
+  connectCapabilities = PROVIDER_CAPABILITIES,
+}: {
+  scenario: string;
+  env: Record<string, string>;
+  providerOptions?: Record<string, unknown>;
+  connectCapabilities?: readonly string[];
+}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "muse-provider-test-"));
   roots.push(root);
   const requests = path.join(root, "requests.ndjson");
@@ -63,7 +79,7 @@ async function harness(
   const connection = await provider.connect({
     launch,
     versions: [1],
-    capabilities: PROVIDER_CAPABILITIES,
+    capabilities: connectCapabilities,
   });
   connections.push(connection);
   const events: ProviderEvent[] = [];
@@ -1488,6 +1504,21 @@ test("a child whose session/read always fails still opens, shows its transcript,
     h.events.filter((e) => e.type === "session.turn" && e.sessionId === "fixture-child"),
   ).toEqual([expect.objectContaining({ state: "completed" })]);
 });
+
+test("subagent children are not projected when session.subsession is not negotiated", async () => {
+  const h = await connectHarness({
+    scenario: "subagent",
+    env: { MUSE_TEST_CHILD: "tool" },
+    connectCapabilities: PROVIDER_CAPABILITIES.filter(
+      (capability) => capability !== "session.subsession",
+    ),
+  });
+  await h.open();
+  await h.prompt();
+  await h.wait((e) => e.type === "session.turn" && e.state === "completed");
+  expect(h.events.filter((e) => e.type === "session.opened" && e.parentSessionId)).toHaveLength(0);
+  expect((await h.recorded()).filter((f) => f.method === "session/read")).toEqual([]);
+});
 test("gap backfill repairs a missing completion without duplicating item revisions", async () => {
   const h = await harness("text-reasoning", { MUSE_TEST_GAP: "1" });
   await h.open();
@@ -2262,4 +2293,41 @@ test("native process exit stops child history retry timers", async () => {
   process.kill(host.pid, "SIGKILL");
   await h.wait((e) => e.type === "session.runtime_failed");
   expect(vi.getTimerCount()).toBe(0);
+});
+
+test("stopping a completed workflow during its first child read settles without emitting", async () => {
+  const host = new MspConnection({
+    launch: {
+      command: process.execPath,
+      args: [fileURLToPath(new URL("./fake-muse.mjs", import.meta.url))],
+      env: { MUSE_TEST_SCENARIO: "subagent" },
+    },
+  });
+  try {
+    await host.initialize();
+
+    const events: ProviderEvent[] = [];
+    const children = new Children(
+      host,
+      "parent",
+      process.cwd(),
+      (event) => events.push(event),
+      true,
+    );
+    const update = children.update(
+      itemSchema.parse({
+        itemId: "workflow",
+        revision: 1,
+        childSessionId: "fixture-child",
+        kind: "workflow",
+        status: "completed",
+      }),
+    );
+
+    children.stop();
+    await update;
+    expect(events).toEqual([]);
+  } finally {
+    await host.close();
+  }
 });
