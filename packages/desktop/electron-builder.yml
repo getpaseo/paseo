@@ -27,6 +27,9 @@ files:
 asarUnpack:
   - dist/daemon/node-entrypoint-runner.js
   - node_modules/@getpaseo/server/dist/server/terminal/shell-integration/**/*
+  # External CLIs (claude, codex, agy, python) cannot read inside app.asar, so the
+  # playbooks and their scripts ship as real files in app.asar.unpacked.
+  - node_modules/@getpaseo/server/dist/server/skills/**/*
 extraResources:
   # Preserve physical compiler inputs, including .d.ts files omitted from packaged node_modules.
   - from: ../server/dist/server/builtin-plugins
@@ -37,8 +40,8 @@ extraResources:
     to: editor-target-icons
 publish:
   provider: github
-  owner: getpaseo
-  repo: paseo
+  owner: gongstudent
+  repo: paseo-video
 mac:
   artifactName: "Paseo-${version}-${arch}.${ext}"
   minimumSystemVersion: "13.0.0"

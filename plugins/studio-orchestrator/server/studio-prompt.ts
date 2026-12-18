@@ -47,10 +47,43 @@ function resolveModuleDir(moduleUrl?: string): string | null {
 }
 
 /**
+ * The unpacked twin of a directory inside the Electron `app.asar` archive. External CLIs cannot
+ * open `.asar` virtual paths, so a packaged daemon must hand them the real files under
+ * `app.asar.unpacked`.
+ */
+export function preferUnpackedAsarDir(dir: string): string | null {
+  const boundaries = dir.split(path.sep);
+  const suffix = "app.asar.unpacked";
+  if (dir.endsWith(suffix)) return null;
+  const archive = boundaries.findIndex((part) => part === "app.asar" || part === suffix);
+  if (archive < 0) return null;
+  const unpacked = boundaries.slice(0, archive + 1);
+  unpacked[archive] = suffix;
+  return unpacked.concat(boundaries.slice(archive + 1)).join(path.sep);
+}
+
+/** The packaged desktop copy of the skills tree, reached through Electron's resources directory. */
+function unpackedResourcesSkillsDir(): string | null {
+  const resourcesPath = (process as { resourcesPath?: unknown }).resourcesPath;
+  if (typeof resourcesPath !== "string" || resourcesPath.length === 0) return null;
+  return path.join(
+    resourcesPath,
+    "app.asar.unpacked",
+    "node_modules",
+    "@getpaseo",
+    "server",
+    "dist",
+    "server",
+    "skills",
+  );
+}
+
+/**
  * The `skills/` tree bundled next to the daemon. The server copies it to `dist/server/skills` and
- * the packaged desktop app ships nothing, so the candidates cover a compiled daemon, the compiled
- * Studio plugin, the source tree in tests, CJS-bundled plugins (where `import.meta.url` is empty),
- * and a desktop install under the Paseo home.
+ * the desktop app ships it only unpacked, so the candidates cover a compiled daemon, the compiled
+ * Studio plugin inside `app.asar`, its `app.asar.unpacked` twin, Electron's resources directory,
+ * the source tree in tests, CJS-bundled plugins (where `import.meta.url` is empty), and a desktop
+ * install under the Paseo home.
  */
 export function resolveStudioSkillsDir(
   moduleUrl: string = import.meta.url,
@@ -62,7 +95,20 @@ export function resolveStudioSkillsDir(
   const cwd = options.cwd ?? process.cwd();
   const rawHome = env.PASEO_HOME ?? "~/.paseo";
   const paseoHome = rawHome.startsWith("~") ? path.join(os.homedir(), rawHome.slice(1)) : rawHome;
+  const unpackedModuleDir = moduleDir ? preferUnpackedAsarDir(moduleDir) : null;
+  const resourcesSkillsDir = moduleDir ? unpackedResourcesSkillsDir() : null;
   const candidates = [
+    // Unpacked first: external CLIs cannot read the archive.
+    ...(unpackedModuleDir
+      ? [
+          path.resolve(unpackedModuleDir, "..", "..", "skills"),
+          path.resolve(unpackedModuleDir, "..", "..", "..", "skills"),
+          path.resolve(unpackedModuleDir, "..", "..", "..", "..", "skills"),
+          path.resolve(unpackedModuleDir, "..", "..", "..", "..", "..", "skills"),
+          path.resolve(unpackedModuleDir, "..", "..", "..", "..", "..", "..", "skills"),
+        ]
+      : []),
+    ...(resourcesSkillsDir ? [resourcesSkillsDir] : []),
     ...(moduleDir
       ? [
           path.resolve(moduleDir, "..", "..", "skills"),
