@@ -222,6 +222,12 @@ describe("canonical CLI surface", () => {
   });
 
   it("does not dispatch actions after a leading -- and rejects excess flags after daemon --", async () => {
+    const applySilentOverrides = (cmd: Awaited<ReturnType<typeof createCliForArgv>>) => {
+      const silent = { writeOut: () => {}, writeErr: () => {} };
+      cmd.exitOverride().configureOutput(silent);
+      for (const child of cmd.commands) applySilentOverrides(child);
+    };
+
     for (const argv of [
       ["--", "daemon", "config", "set", "daemon.listen", "localhost:9999", "--home", "/tmp/other"],
       ["--", "restart", "--home", "/tmp/other"],
@@ -233,16 +239,14 @@ describe("canonical CLI surface", () => {
       cli.hook("preAction", () => {
         actionInvoked = true;
       });
-      const silent = { writeOut: () => {}, writeErr: () => {} };
-      const applySilentOverrides = (cmd: typeof cli) => {
-        cmd.exitOverride().configureOutput(silent);
-        for (const child of cmd.commands) applySilentOverrides(child);
-      };
       applySilentOverrides(cli);
       try {
         await cli.parseAsync(["node", "paseo", ...argv]);
-      } catch {
-        // Commander may exitOverride with helpDisplayed on stub commands.
+      } catch (error) {
+        const code = (error as { code?: string } | null)?.code;
+        if (code !== "commander.helpDisplayed" && code !== "commander.help") {
+          throw error;
+        }
       }
       expect(actionInvoked).toBe(false);
     }
@@ -252,11 +256,6 @@ describe("canonical CLI surface", () => {
       ["daemon", "--", "config", "set", "daemon.listen", "localhost:9999", "--home", "/tmp/other"],
     ]) {
       const cli = await createCliForArgv(argv);
-      const silent = { writeOut: () => {}, writeErr: () => {} };
-      const applySilentOverrides = (cmd: typeof cli) => {
-        cmd.exitOverride().configureOutput(silent);
-        for (const child of cmd.commands) applySilentOverrides(child);
-      };
       applySilentOverrides(cli);
       await expect(cli.parseAsync(["node", "paseo", ...argv])).rejects.toThrow(
         /too many arguments/i,
