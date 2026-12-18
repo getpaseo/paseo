@@ -1867,6 +1867,25 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
     expect(await turnMetricsByRow(timeline)).toEqual([null, null]);
   });
 
+  it("retains metrics when the closing plugin card updates", async () => {
+    const timeline = new AgentTimeline(create());
+    await timeline.create(scope, { epoch: "e" });
+    const item = {
+      type: "plugin",
+      id: "status",
+      pluginId: "test",
+      kind: "status",
+      version: 1,
+      data: { status: "running" },
+    } as const;
+    await timeline.append(scope, [{ item }]);
+    await timeline.stampTurnMetrics(scope, metrics);
+    await timeline.ingest(scope, { item: { ...item, data: { status: "complete" } } });
+    expect((await timeline.fetch(scope)).rows).toMatchObject([
+      { item: { data: { status: "complete" } }, turnMetrics: metrics },
+    ]);
+  });
+
   it("keeps the metrics when a late update lands on the stamped row", async () => {
     const timeline = new AgentTimeline(create());
     await timeline.create(scope, { epoch: "e" });

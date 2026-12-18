@@ -514,8 +514,8 @@ function mergeTimelineWindow(args: {
   const tail = [...reconciled.tail, ...reconciled.page]
     .map((item, order) => ({ item, order }))
     .sort((left, right) => {
-      const leftSeq = left.item.timelineCursor?.seq ?? Number.POSITIVE_INFINITY;
-      const rightSeq = right.item.timelineCursor?.seq ?? Number.POSITIVE_INFINITY;
+      const leftSeq = left.item.timelineCursor?.anchorSeq ?? Number.POSITIVE_INFINITY;
+      const rightSeq = right.item.timelineCursor?.anchorSeq ?? Number.POSITIVE_INFINITY;
       return leftSeq - rightSeq || left.order - right.order;
     })
     .map(({ item }) => item);
@@ -967,6 +967,7 @@ function reconcileOverlappingProjectedReasoning(params: {
   tail: StreamItem[];
   head: StreamItem[];
   unit: TimelineUnit;
+  epoch: string;
   currentEndSeq: number;
 }): { tail: StreamItem[]; head: StreamItem[]; reconciled: boolean } {
   const { unit } = params;
@@ -991,6 +992,7 @@ function reconcileOverlappingProjectedReasoning(params: {
     next[index] = {
       ...current,
       text: projectedText,
+      timelineCursor: { epoch: params.epoch, seq: unit.seqEnd, anchorSeq: unit.seq },
       timestamp: unit.timestamp,
       status: "loading",
     };
@@ -1030,6 +1032,7 @@ function reconcileOverlappingProjectedStreamItems(params: {
         tail,
         head,
         unit,
+        epoch: params.epoch,
         currentEndSeq: params.currentEndSeq,
       });
     }

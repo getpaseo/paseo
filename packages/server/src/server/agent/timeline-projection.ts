@@ -192,6 +192,7 @@ function mergeIdentityEntries(existing: WorkingEntry, entry: WorkingEntry): Work
     case "plugin":
       if (existing.item.type !== "plugin") return null;
       return {
+        ...(existing.turnMetrics ? { turnMetrics: existing.turnMetrics } : {}),
         ...entry,
         seqStart: existing.seqStart,
         ...mergeIdentityMetadata(existing, entry, "identity"),

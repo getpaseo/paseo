@@ -2133,6 +2133,7 @@ describe("processTimelineResponse", () => {
           },
           {
             ...makeTimelineEntry(2, "Thinking", "reasoning", 3),
+            turnMetrics: [{ label: "Steps", value: "1" }],
             sourceSeqRanges: [{ startSeq: 2, endSeq: 3 }],
           },
         ],
@@ -2141,7 +2142,11 @@ describe("processTimelineResponse", () => {
 
     const thoughts = [...result.tail, ...result.head].filter((item) => item.kind === "thought");
     expect(thoughts).toHaveLength(1);
-    expect(thoughts[0]?.text).toBe("Thinking");
+    expect(thoughts[0]).toMatchObject({
+      text: "Thinking",
+      timelineCursor: { epoch: "epoch-1", anchorSeq: 2, seq: 3 },
+      turnMetrics: [{ label: "Steps", value: "1" }],
+    });
   });
 
   it("does not move a submitted prompt when catch-up history arrives", () => {
@@ -3175,10 +3180,17 @@ describe("processTimelineResponse", () => {
             ],
             collapsed: ["tool_lifecycle"],
           },
+          makeTimelineEntry(2, "Next prompt", "user_message"),
+          makeTimelineEntry(3, "Next reply"),
         ],
       },
     });
 
+    expect(result.tail.map((item) => item.kind)).toEqual([
+      "tool_call",
+      "user_message",
+      "assistant_message",
+    ]);
     expect(
       getAgentToolCalls(result.tail).map((item) => ({
         callId: item.payload.data.callId,
@@ -5112,6 +5124,42 @@ describe("turn metrics", () => {
     expect(metricsByKind(after.tail)).toEqual([
       { kind: "user_message", turnMetrics: undefined },
       { kind: "assistant_message", turnMetrics: undefined },
+    ]);
+  });
+
+  it("retains metrics when the closing plugin card updates", () => {
+    const card = (status: string): AgentStreamEventPayload => ({
+      type: "timeline",
+      provider: "claude",
+      item: makePluginTimelineEntry(1, status).item,
+    });
+    const result = liveTurn([card("running"), turnCompleted(), card("complete")]);
+    expect(result.tail).toMatchObject([
+      { kind: "plugin", data: { status: "complete" }, turnMetrics: metrics },
+    ]);
+  });
+
+  it("restores metrics to the visible footer after a repeated todo snapshot", () => {
+    const todo: AgentTimelineItem = { type: "todo", items: [{ text: "check", completed: false }] };
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      payload: {
+        ...baseTimelineInput.payload,
+        reset: true,
+        startCursor: { seq: 1 },
+        endCursor: { seq: 4 },
+        entries: [
+          makeTimelineEntry(1, "start", "user_message"),
+          { ...makeTimelineEntry(2, ""), item: todo },
+          makeTimelineEntry(3, "thinking", "reasoning"),
+          { ...makeTimelineEntry(4, ""), item: todo, turnMetrics: metrics },
+        ],
+      },
+    });
+    expect(metricsByKind(result.tail)).toEqual([
+      { kind: "user_message", turnMetrics: undefined },
+      { kind: "todo_list", turnMetrics: undefined },
+      { kind: "thought", turnMetrics: metrics },
     ]);
   });
 

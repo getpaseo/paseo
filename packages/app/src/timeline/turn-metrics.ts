@@ -1,6 +1,6 @@
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import { findTimelineTurnFooter } from "@getpaseo/protocol/timeline-turn";
-import { isTurnTrigger } from "@/agent-stream/turn-membership";
+import { continuesRuntimeTurn, isTurnTrigger } from "@/agent-stream/turn-membership";
 import type { StreamItem, TimelinePosition } from "@/types/stream";
 
 /** Runtime metrics prefer the last reply, then the last non-trigger row. */
@@ -17,10 +17,7 @@ export function stampCompletedTurnMetrics(
   return replaceAt(items, index, metrics);
 }
 
-/**
- * Puts the metrics a timeline page carries on the rows it wrote. Every reducer path leaves a row
- * with the cursor of the last entry that wrote it, which is the entry the daemon stamped.
- */
+/** A repeated snapshot can update an earlier row. Resolve the footer after reduction. */
 export function stampTimelineTurnMetrics(
   items: StreamItem[],
   epoch: string,
@@ -37,7 +34,11 @@ export function stampTimelineTurnMetrics(
   let next = items;
   items.forEach((item, index) => {
     const metrics = metricsBySeq.get(cursorSeqIn(item.timelineCursor, epoch) ?? -1);
-    if (metrics) next = replaceAt(next, index, metrics);
+    if (!metrics) return;
+    let last = index;
+    while (last + 1 < items.length && continuesRuntimeTurn(items[last], items[last + 1])) last++;
+    const footer = findTimelineTurnFooter(rowsEndingAt(items, last));
+    if (footer !== null) next = replaceAt(next, footer, metrics);
   });
   return next;
 }

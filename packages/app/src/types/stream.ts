@@ -1544,6 +1544,7 @@ function appendPluginTimelineItem(
   const next = [...state];
   next[existingIndex] = {
     ...nextItem,
+    ...(existing.turnMetrics ? { turnMetrics: existing.turnMetrics } : {}),
     id: existing.id,
     ...advanceTimelinePosition(existing.timelineCursor, timelineCursor),
   };

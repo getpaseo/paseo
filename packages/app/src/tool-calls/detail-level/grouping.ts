@@ -168,6 +168,7 @@ export function groupLiveToolCalls<TGroup>(input: {
   buildGroup: (run: ToolCallRun) => TGroup;
   autoExpandReasoning?: boolean;
 }): GroupedToolCalls<TGroup> {
+  let tail = input.history.tail;
   const head: StreamItem[] = [];
   const liveGroups = new Map<string, TGroup>();
   let pending = [...input.history.pendingCalls];
@@ -192,7 +193,15 @@ export function groupLiveToolCalls<TGroup>(input: {
   };
 
   for (const item of input.head) {
-    if (isTurnBoundary(pending.at(-1) ?? null, item)) flush(true);
+    if (isTurnBoundary(pending.at(-1) ?? null, item)) {
+      // Retain the history array while streaming. Once a prompt seals the run the
+      // host must carry its final timestamp and cursor even before acknowledgement.
+      if (hostPlacement === "history" && pendingIncludesHead) {
+        tail = tail.slice();
+        tail[tail.length - 1] = createHost(createRun(pending, true));
+      }
+      flush(true);
+    }
     if (isGroupableToolCall(item, input.autoExpandReasoning)) {
       if (pending.length === 0) {
         hostPlacement = "head";
@@ -214,7 +223,7 @@ export function groupLiveToolCalls<TGroup>(input: {
 
   if (liveGroups.size === 0) {
     return {
-      tail: input.history.tail,
+      tail,
       head: input.head,
       groupsByHostId: input.history.groupsByHostId,
       historyGroupUpdatesByHostId: EMPTY_GROUPS,
@@ -232,7 +241,7 @@ export function groupLiveToolCalls<TGroup>(input: {
     }
   }
   return {
-    tail: input.history.tail,
+    tail,
     head,
     groupsByHostId,
     historyGroupUpdatesByHostId: historyGroupUpdatesByHostId ?? EMPTY_GROUPS,
