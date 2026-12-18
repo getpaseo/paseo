@@ -630,7 +630,7 @@ jobs:
 
       - name: Download Nightly state artifact
         if: needs.plan.outputs.action == 'build'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.plan.outputs.state_artifact_name }}
           path: nightly
@@ -698,7 +698,7 @@ jobs:
         id: download_gpui_macos
         if: needs.gpui-macos.result == 'success' && needs.gpui-macos.outputs.signed_notarized == 'true' && needs.gpui-macos.outputs.artifact_id != ''
         continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.gpui-macos.outputs.artifact_id }}
           path: ${{ runner.temp }}/gpui-inputs/macos
@@ -708,7 +708,7 @@ jobs:
         id: download_gpui_linux
         if: needs.gpui-linux.result == 'success' && needs.gpui-linux.outputs.artifact_id != ''
         continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.gpui-linux.outputs.artifact_id }}
           path: ${{ runner.temp }}/gpui-inputs/linux
