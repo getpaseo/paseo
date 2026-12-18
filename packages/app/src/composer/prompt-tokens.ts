@@ -25,9 +25,11 @@ interface CommandsByName {
   inline: ReadonlyMap<string, PromptCommand>;
 }
 
-// `@"path"` at the start of the text or after whitespace. Inside the quotes a backslash escapes the
-// next character, so a path can hold quotes and backslashes but never a line break.
-const FILE_MENTION = /(?<=^|\s)@"((?:\\.|[^"\\\n])+)"/g;
+// `@"path"` anywhere but right after a word character or `+`, which make the `@` part of a word,
+// as in an email address. Inside the quotes a backslash escapes the next character, so a path can
+// hold quotes and backslashes but never a line break. `WORD_BEFORE_MENTION` is the same rule.
+const FILE_MENTION = /(?<![\w+])@"((?:\\.|[^"\\\n])+)"/g;
+const WORD_BEFORE_MENTION = /[\w+]/;
 
 // `/name` at the start of the text or after whitespace, followed by whitespace.
 const SLASH_NAME = /(?<=^|\s)\/([^\s/"']+)(?=\s)/g;
@@ -57,6 +59,11 @@ export function insertPickedToken(input: InsertPickedTokenInput): PromptSnapshot
   const space = SAME_LINE_SPACE.test(after) ? "" : " ";
   const caret = before.length + token.length + 1;
   return { text: `${before}${token}${space}${after}`, selection: { start: caret, end: caret } };
+}
+
+/** Whether an `@` at `index` of `text` can start a file mention, as the file picker opens one. */
+export function canStartFileMention(text: string, index: number): boolean {
+  return index === 0 || !WORD_BEFORE_MENTION.test(text[index - 1] ?? "");
 }
 
 /** The text that mentions a file: `@"relative/path"`, with `\` and `"` escaped. */

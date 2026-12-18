@@ -73,6 +73,10 @@ describe("createPromptTokenizer: files", () => {
     expect(tokenize('@"src/components/"')[0]).toMatchObject({ label: "components" });
   });
 
+  it("reads a mention right after punctuation, as the file picker opens there", () => {
+    expect(tokenize('See (@"src/app.ts") now').map((token) => token.label)).toEqual(["app.ts"]);
+  });
+
   it("never reads an email address or a word-attached at sign as a mention", () => {
     expect(tokenize('mail user@"example.com" or a@"b"')).toEqual([]);
   });

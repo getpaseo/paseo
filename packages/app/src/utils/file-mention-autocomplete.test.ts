@@ -37,9 +37,13 @@ describe("findActiveFileMention", () => {
     expect(mention).toBeNull();
   });
 
-  it("returns null when punctuation comes right before @", () => {
+  it("detects mentions right after punctuation", () => {
     for (const text of ["See (@read", 'quote "@read', "list,@read"]) {
-      expect(findActiveFileMention({ text, cursorIndex: text.length })).toBeNull();
+      expect(findActiveFileMention({ text, cursorIndex: text.length })).toEqual({
+        start: text.length - "@read".length,
+        end: text.length,
+        query: "read",
+      });
     }
   });
 

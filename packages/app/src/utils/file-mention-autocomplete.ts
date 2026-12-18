@@ -1,3 +1,5 @@
+import { canStartFileMention } from "@/composer/prompt-tokens";
+
 export interface FileMentionRange {
   start: number;
   end: number;
@@ -20,9 +22,8 @@ export function findActiveFileMention(input: FindActiveFileMentionInput): FileMe
     atIndex >= 0;
     atIndex = atIndex === 0 ? -1 : beforeCursor.lastIndexOf("@", atIndex - 1)
   ) {
-    // A mention starts the text or follows whitespace, the same as the file token it completes to.
-    // This also skips the @ inside an email address.
-    if (atIndex > 0 && !/\s/.test(beforeCursor[atIndex - 1]!)) {
+    // The same rule as the file token the picked file becomes, which skips an email address.
+    if (!canStartFileMention(beforeCursor, atIndex)) {
       continue;
     }
 
