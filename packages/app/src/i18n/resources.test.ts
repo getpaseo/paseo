@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { createInstance } from "i18next";
 import { describe, expect, it } from "vitest";
+import type { SupportedLocale } from "./locales";
 import { ar } from "./resources/ar";
 import { en } from "./resources/en";
 import { es } from "./resources/es";
@@ -11,6 +12,11 @@ import { ko } from "./resources/ko";
 import { ptBR } from "./resources/pt-BR";
 import { ru } from "./resources/ru";
 import { zhCN } from "./resources/zh-CN";
+
+const locales = { ar, es, fr, ja, ko, "pt-BR": ptBR, ru, "zh-CN": zhCN } satisfies Record<
+  Exclude<SupportedLocale, "en">,
+  unknown
+>;
 
 function flattenKeys(value: unknown, prefix = ""): string[] {
   if (typeof value !== "object" || value === null) {
@@ -82,6 +88,32 @@ function findInterpolationMismatches(resource: unknown): string[] {
       ? []
       : [`${key}: ${expected.join(", ")} -> ${actual.join(", ")}`];
   });
+}
+
+// The plural forms a language uses for the counts 0 to 120 that an English counted string lacks.
+// i18next falls back to English for a count whose form is missing.
+function findMissingPluralForms(locale: string, resource: unknown): string[] {
+  const keys = new Set(flattenKeys(resource));
+  const rules = new Intl.PluralRules(locale);
+  const categories = new Set<string>();
+  for (let count = 0; count <= 120; count++) {
+    categories.add(rules.select(count));
+  }
+
+  const missing: string[] = [];
+  for (const englishKey of flattenKeys(en)) {
+    const key = englishKey.replace(pluralSuffixPattern, "");
+    if (key === englishKey || keys.has(key)) {
+      continue;
+    }
+    for (const category of categories) {
+      const form = `${locale} ${key}_${category}`;
+      if (!keys.has(`${key}_${category}`) && !missing.includes(form)) {
+        missing.push(form);
+      }
+    }
+  }
+  return missing;
 }
 
 const appSourceRoot = join(__dirname, "..");
@@ -209,7 +241,6 @@ describe("translation resources", () => {
   });
 
   it("says the heartbeat count in the selected language for every count", async () => {
-    const locales = { ar, es, fr, ja, ko, "pt-BR": ptBR, ru, "zh-CN": zhCN };
     const i18n = createInstance();
     await i18n.init({
       compatibilityJSON: "v4",
@@ -232,7 +263,7 @@ describe("translation resources", () => {
     }
   });
 
-  it("resolves all Arabic and Russian plural forms for project removal count labels", async () => {
+  it("resolves all Arabic and Russian plural forms for project and label counts", async () => {
     const i18n = createInstance();
     await i18n.init({
       compatibilityJSON: "v4",
@@ -248,6 +279,8 @@ describe("translation resources", () => {
       "sidebar.project.confirmations.workspaceCount",
       "sidebar.project.confirmations.agentCount",
       "sidebar.project.confirmations.runningAgentCount",
+      "workspaceLabels.manage.deleteMessage",
+      "onboarding.setup.steps.projects.suggestions.addSelected",
     ] as const;
 
     const arabic = i18n.getFixedT("ar");
@@ -260,6 +293,13 @@ describe("translation resources", () => {
         expect(russian(key, { count }), `ru ${key} ${count}`).toMatch(/[\u0400-\u04FF]/);
       }
     }
+  });
+
+  it("gives every counted string the plural forms its language uses", () => {
+    const missing = Object.entries(locales).flatMap(([locale, resource]) =>
+      findMissingPluralForms(locale, resource),
+    );
+    expect(missing).toEqual([]);
   });
 
   it("keeps non-English supported languages translated beyond fallback labels", () => {
