@@ -19,7 +19,7 @@ const daemon = await startTestDaemon({
 
 try {
   {
-    console.log("Test 1: local status uses the daemon's local credential");
+    console.log("Test 1: local status uses the owner socket");
     const result = await runLocalPaseo(["daemon", "status", "--json"], {
       PASEO_HOME: daemon.paseoHome,
       PASEO_HOST: "",
@@ -34,43 +34,31 @@ try {
     assert(!("runningAgents" in status), "status should not fetch agent counts");
     assert(!("idleAgents" in status), "status should not fetch agent counts");
     assert.doesNotMatch(status.note ?? "", /Password required|not reachable/i);
-    console.log("✓ missing password uses local credential\n");
+    console.log("✓ missing password uses local IPC\n");
   }
 
   {
-    console.log("Test 2: status reports rejected supplied password separately");
+    console.log("Test 2: local IPC ignores stale network credentials");
     const result = await runLocalPaseo(["daemon", "status", "--json"], {
       PASEO_HOME: daemon.paseoHome,
-      PASEO_HOST: "",
       PASEO_PASSWORD: "wrong-secret",
     });
-
-    assert.strictEqual(result.exitCode, 0, "status should still succeed");
-    const status = JSON.parse(result.stdout);
-
-    assert.strictEqual(status.localDaemon, "running");
-    assert.strictEqual(status.connectedDaemon, "auth_failed");
-    assert.match(status.note, /Incorrect password/i);
-    assert.doesNotMatch(status.note, /not reachable/i);
-    console.log("✓ wrong password reports auth_failed\n");
+    assert.strictEqual(result.exitCode, 0, result.stderr);
+    assert.strictEqual(JSON.parse(result.stdout).connectedDaemon, "reachable");
   }
-
   {
-    console.log("Test 3: status reaches the same daemon when password is supplied");
-    const result = await runLocalPaseo(["daemon", "status", "--json"], {
-      PASEO_HOME: daemon.paseoHome,
-      PASEO_HOST: "",
-      PASEO_PASSWORD: "shared-secret",
-    });
-
-    assert.strictEqual(result.exitCode, 0, "status should succeed with password");
-    const status = JSON.parse(result.stdout);
-
-    assert.strictEqual(status.localDaemon, "running");
-    assert.strictEqual(status.connectedDaemon, "reachable");
-    assert(!("runningAgents" in status), "status should not fetch agent counts");
-    assert(!("idleAgents" in status), "status should not fetch agent counts");
-    console.log("✓ password-authenticated status remains reachable\n");
+    console.log("Test 3: explicit TCP uses network authentication even with the same home");
+    const args = ["daemon", "status", "--json", "--host", `127.0.0.1:${daemon.port}`];
+    const env = { PASEO_HOME: daemon.paseoHome };
+    const denied = await runLocalPaseo(args, { ...env, PASEO_PASSWORD: "wrong-secret" });
+    assert.strictEqual(denied.exitCode, 1);
+    const { error } = JSON.parse(denied.stderr);
+    assert.strictEqual(error.code, "AUTH_FAILED");
+    assert.match(error.message, /Incorrect password/i);
+    assert.doesNotMatch(error.message, /not reachable/i);
+    const accepted = await runLocalPaseo(args, { ...env, PASEO_PASSWORD: "shared-secret" });
+    assert.strictEqual(accepted.exitCode, 0, accepted.stderr);
+    assert.strictEqual(JSON.parse(accepted.stdout).connectedDaemon, "reachable");
   }
 
   {
@@ -85,7 +73,7 @@ try {
         : `unix://${join(daemon.workDir, "missing.sock")}`;
     const cases = [
       {
-        args: [],
+        args: ["--host", `127.0.0.1:${daemon.port}`],
         code: "AUTH_FAILED",
         message: /: Incorrect password$/,
         remedy: "The daemon rejected the password. Check PASEO_PASSWORD and retry.",
@@ -180,43 +168,61 @@ try {
 
 // POSIX executable probing executes --version; Windows resolves executables differently.
 if (process.platform !== "win32") {
-  const root = await mkdtemp(join(tmpdir(), "paseo status slow provider "));
-  const home = join(root, "daemon");
-  const workDir = join(root, "work");
-  const provider = join(root, "slow-provider");
-  const marker = join(root, "availability.log");
-  let slowDaemon: Awaited<ReturnType<typeof startTestDaemon>> | undefined;
-  try {
-    await mkdir(home);
-    await mkdir(workDir);
-    await writeFile(
-      provider,
-      `#!${process.execPath}
+  async function withSlowProviderDaemon(
+    prefix: string,
+    fn: (ctx: {
+      home: string;
+      marker: string;
+      daemon: Awaited<ReturnType<typeof startTestDaemon>>;
+    }) => Promise<void>,
+  ) {
+    const root = await mkdtemp(join(tmpdir(), prefix));
+    const home = join(root, "daemon");
+    const workDir = join(root, "work");
+    const provider = join(root, "slow-provider");
+    const marker = join(root, "availability.log");
+    let slowDaemon: Awaited<ReturnType<typeof startTestDaemon>> | undefined;
+    try {
+      await mkdir(home);
+      await mkdir(workDir);
+      await writeFile(
+        provider,
+        `#!${process.execPath}
 import('node:fs').then(({appendFileSync}) => {
   appendFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)) + "\\n");
   setTimeout(() => console.log('provider 1.0.0'), 1800);
 });
 `,
-      { mode: 0o700 },
-    );
-    await writeFile(
-      join(home, "config.json"),
-      JSON.stringify({
-        version: 1,
-        agents: { providers: { claude: { command: { mode: "replace", argv: [provider] } } } },
-      }),
-    );
-    slowDaemon = await startTestDaemon({
-      paseoHome: home,
-      workDir,
-      env: { PASEO_PASSWORD: "shared-secret" },
-    });
+        { mode: 0o700 },
+      );
+      await writeFile(
+        join(home, "config.json"),
+        JSON.stringify({
+          version: 1,
+          agents: { providers: { claude: { command: { mode: "replace", argv: [provider] } } } },
+        }),
+      );
+      slowDaemon = await startTestDaemon({
+        paseoHome: home,
+        workDir,
+        env: { PASEO_PASSWORD: "shared-secret" },
+      });
+      await fn({ home, marker, daemon: slowDaemon });
+    } finally {
+      await slowDaemon?.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  let localTimeoutServerId = "";
+  await withSlowProviderDaemon("paseo status slow provider local ", async ({ home, marker }) => {
     console.log("Test 4: local status separates authenticated reachability from slow details");
     const local = await runLocalPaseo(["daemon", "status", "--home", home, "--json"], {
       PASEO_PASSWORD: "shared-secret",
     });
     assert.strictEqual(local.exitCode, 0, local.stderr);
     const status = JSON.parse(local.stdout);
+    localTimeoutServerId = status.serverId;
     assert.strictEqual(status.localDaemon, "running");
     assert.strictEqual(status.connectedDaemon, "reachable", JSON.stringify(status));
     assert.strictEqual(typeof status.serverId, "string");
@@ -230,26 +236,29 @@ import('node:fs').then(({appendFileSync}) => {
       "the public provider executable was actually probed",
     );
     console.log("✓ local authenticated connection remains reachable when details time out\n");
+  });
 
-    console.log("Test 5: explicit endpoint status remains an error when details time out");
-    const remote = await runLocalPaseo(
-      ["daemon", "status", "--host", `127.0.0.1:${slowDaemon.port}`, "--json"],
-      { PASEO_PASSWORD: "shared-secret" },
-    );
-    assert.notStrictEqual(remote.exitCode, 0);
-    const { error } = JSON.parse(remote.stderr);
-    assert.strictEqual(error.code, "DAEMON_REQUEST_TIMEOUT");
-    assert.match(error.message, /Status details unavailable/);
-    assert.strictEqual(error.details.connectedDaemon, "reachable");
-    assert.strictEqual(error.details.serverId, status.serverId);
-    assert(!("home" in error.details), "endpoint observation must not invent local ownership");
-    assert(!("workerPid" in error.details));
-    assert(!("providers" in error.details));
-    console.log("✓ failed remote query retains its error and authenticated connection fact\n");
-  } finally {
-    await slowDaemon?.stop();
-    await rm(root, { recursive: true, force: true });
-  }
+  await withSlowProviderDaemon(
+    "paseo status slow provider remote ",
+    async ({ daemon: remoteDaemon }) => {
+      console.log("Test 5: explicit endpoint status remains an error when details time out");
+      const remote = await runLocalPaseo(
+        ["daemon", "status", "--host", `127.0.0.1:${remoteDaemon.port}`, "--json"],
+        { PASEO_PASSWORD: "shared-secret" },
+      );
+      assert.notStrictEqual(remote.exitCode, 0);
+      const { error } = JSON.parse(remote.stderr);
+      assert.strictEqual(error.code, "DAEMON_REQUEST_TIMEOUT");
+      assert.match(error.message, /Status details unavailable/);
+      assert.strictEqual(error.details.connectedDaemon, "reachable");
+      assert.strictEqual(typeof error.details.serverId, "string");
+      assert.notStrictEqual(error.details.serverId, localTimeoutServerId);
+      assert(!("home" in error.details), "endpoint observation must not invent local ownership");
+      assert(!("workerPid" in error.details));
+      assert(!("providers" in error.details));
+      console.log("✓ failed remote query retains its error and authenticated connection fact\n");
+    },
+  );
 }
 
 console.log("=== Daemon Status Auth Tests Passed ===");

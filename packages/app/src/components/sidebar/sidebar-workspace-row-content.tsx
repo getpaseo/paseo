@@ -1,5 +1,5 @@
 import { memo, useMemo, useCallback, useState, type ReactNode } from "react";
-import { Text, View, type ViewStyle } from "react-native";
+import { Text, View, type PointerEvent, type ViewStyle } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Check from "lucide-react-native/icons/check";
@@ -21,6 +21,8 @@ import {
   type WorkspaceServiceSummary,
 } from "@/components/sidebar/workspace-meta-row";
 import { WorkspaceHoverCard } from "@/components/workspace-hover-card";
+import { isHoverPointer } from "@/components/ui/menu/menu-pointer";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import {
@@ -31,6 +33,7 @@ import { useAppSettings } from "@/hooks/use-settings";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
 import { WorkspaceHeartbeatCount } from "@/components/sidebar/workspace-heartbeat-count";
 import { WorkspaceWaitingCount } from "@/components/sidebar/workspace-waiting-count";
+import { SIDEBAR_ROW_TITLE_LINE } from "@/components/sidebar/sidebar-metrics";
 import { densityIconBox } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
@@ -86,15 +89,26 @@ export function SidebarWorkspaceRowFrame({
     isHovered: boolean;
     contextMenuOpen: boolean;
     onContextMenuOpenChange: (open: boolean) => void;
-    hoverHandlers: { onPointerEnter: () => void; onPointerLeave: () => void };
+    hoverHandlers: {
+      onPointerEnter: (event: PointerEvent) => void;
+      onPointerLeave: (event: PointerEvent) => void;
+    };
   }) => ReactNode;
 }) {
+  const revealsWithoutHover = useRevealsWithoutHover();
   const [isHovered, setIsHovered] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
-  const handlePointerEnter = useCallback(() => {
-    if (!contextMenuOpen) setIsHovered(true);
-  }, [contextMenuOpen]);
-  const handlePointerLeave = useCallback(() => setIsHovered(false), []);
+  const handlePointerEnter = useCallback(
+    (event: PointerEvent) => {
+      if (!isHoverPointer(event)) return;
+      if (!contextMenuOpen) setIsHovered(true);
+    },
+    [contextMenuOpen],
+  );
+  const handlePointerLeave = useCallback((event: PointerEvent) => {
+    if (!isHoverPointer(event)) return;
+    setIsHovered(false);
+  }, []);
   const handleContextMenuOpenChange = useCallback((open: boolean) => {
     setContextMenuOpen(open);
     if (open) setIsHovered(false);
@@ -103,6 +117,16 @@ export function SidebarWorkspaceRowFrame({
     () => ({ onPointerEnter: handlePointerEnter, onPointerLeave: handlePointerLeave }),
     [handlePointerEnter, handlePointerLeave],
   );
+  const content = children({
+    isHovered: isHovered && !contextMenuOpen && !isDragging && !isEditingTitle,
+    contextMenuOpen,
+    onContextMenuOpenChange: handleContextMenuOpenChange,
+    hoverHandlers,
+  });
+
+  if (revealsWithoutHover) {
+    return content;
+  }
 
   return (
     <WorkspaceHoverCard
@@ -111,12 +135,7 @@ export function SidebarWorkspaceRowFrame({
       isDragging={isDragging}
       disabled={contextMenuOpen || isEditingTitle || isSelectionMode || showArchiveIndicator}
     >
-      {children({
-        isHovered: isHovered && !contextMenuOpen && !isDragging && !isEditingTitle,
-        contextMenuOpen,
-        onContextMenuOpenChange: handleContextMenuOpenChange,
-        hoverHandlers,
-      })}
+      {content}
     </WorkspaceHoverCard>
   );
 }
@@ -137,6 +156,58 @@ export type SidebarWorkspaceRowSubject = Pick<
   | "heartbeatCount"
   | "prHint"
 >;
+
+// A selection checkbox while selecting, the project icon on rows that sit outside their project's
+// group, and the workspace status otherwise. A workspace with no project has no icon to show.
+function WorkspaceRowLeadingVisual({
+  workspace,
+  isSelectionMode,
+  isBulkSelected,
+  leadingProjectName,
+  leadingProjectIconDataUri,
+  backdrop,
+  isLoading,
+  isArchived,
+  reserveIdleStatusIndicatorSpace,
+}: {
+  workspace: SidebarWorkspaceRowSubject;
+  isSelectionMode: boolean;
+  isBulkSelected: boolean;
+  leadingProjectName: string | null;
+  leadingProjectIconDataUri: string | null;
+  backdrop: SidebarSurfaceBackdrop;
+  isLoading: boolean;
+  isArchived: boolean;
+  reserveIdleStatusIndicatorSpace: boolean;
+}) {
+  if (isSelectionMode) {
+    return (
+      <WorkspaceSelectionCheckbox checked={isBulkSelected} workspaceKey={workspace.workspaceKey} />
+    );
+  }
+  if (leadingProjectName && workspace.projectViewKey !== null) {
+    return (
+      <ProjectStatusIndicator
+        iconDataUri={leadingProjectIconDataUri}
+        displayName={leadingProjectName}
+        projectViewKey={workspace.projectViewKey}
+        statusBucket={workspace.statusBucket}
+        backdrop={backdrop}
+        loading={isLoading}
+        archived={isArchived}
+        testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
+      />
+    );
+  }
+  return (
+    <WorkspaceStatusIndicator
+      bucket={workspace.statusBucket}
+      workspaceKind={workspace.workspaceKind}
+      loading={isLoading}
+      reserveIdleSpace={reserveIdleStatusIndicatorSpace}
+    />
+  );
+}
 
 export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowContent({
   workspace,
@@ -199,39 +270,22 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
     isArchiving: showArchiveIndicator,
   });
 
-  let leadingVisual: ReactNode;
-  if (isSelectionMode) {
-    leadingVisual = (
-      <WorkspaceSelectionCheckbox checked={isBulkSelected} workspaceKey={workspace.workspaceKey} />
-    );
-  } else if (leadingProjectName) {
-    leadingVisual = (
-      <ProjectStatusIndicator
-        iconDataUri={leadingProjectIconDataUri}
-        displayName={leadingProjectName}
-        projectViewKey={workspace.projectViewKey}
-        statusBucket={workspace.statusBucket}
-        backdrop={backdrop}
-        loading={isLoading}
-        archived={isArchived}
-        testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
-      />
-    );
-  } else {
-    leadingVisual = (
-      <WorkspaceStatusIndicator
-        bucket={workspace.statusBucket}
-        workspaceKind={workspace.workspaceKind}
-        loading={isLoading}
-        reserveIdleSpace={reserveIdleStatusIndicatorSpace}
-      />
-    );
-  }
-
   return (
     <View style={styles.workspaceRowContent}>
       <View style={styles.workspaceRowMain}>
-        <View style={leadingStyle}>{leadingVisual}</View>
+        <View style={leadingStyle}>
+          <WorkspaceRowLeadingVisual
+            workspace={workspace}
+            isSelectionMode={isSelectionMode}
+            isBulkSelected={isBulkSelected}
+            leadingProjectName={leadingProjectName}
+            leadingProjectIconDataUri={leadingProjectIconDataUri}
+            backdrop={backdrop}
+            isLoading={isLoading}
+            isArchived={isArchived}
+            reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
+          />
+        </View>
         <View style={styles.workspaceContentColumn}>
           <View style={styles.workspaceTitleRow}>
             {titleEditor ? (
@@ -727,7 +781,7 @@ export function SidebarWorkspaceTrailingActionOverlay({
 }
 
 // The status dot centres on the title's first line, so both share its line height.
-const TITLE_LINE_HEIGHT = 20;
+const TITLE_LINE_HEIGHT = SIDEBAR_ROW_TITLE_LINE;
 
 const styles = StyleSheet.create((theme) => ({
   workspaceRowContent: {

@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useSidebarModel } from "@/components/sidebar/sidebar-model";
+import { useSidebarModel } from "@/components/sidebar/workspaces/model";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 
 export function WorkspaceShortcutTargetsSubscriber({ enabled }: { enabled: boolean }) {

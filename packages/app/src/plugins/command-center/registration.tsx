@@ -3,7 +3,6 @@ import { useEffect, useMemo } from "react";
 import { useCommandCenterActionRunner, useCommandCenterActions } from "@/command-center/provider";
 import { displayKeysFor, getDisplayPlatform, useKeybindings } from "@/keyboard";
 import { useToast } from "@/contexts/toast-context";
-import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceExists } from "@/stores/session-store-hooks";
@@ -52,7 +51,6 @@ export function PluginCommandCenterActions() {
     );
     return () => publishPluginLocation(null);
   }, [handedAgentId, handedWorkspaceId, serverId]);
-  const client = useHostRuntimeClient(serverId ?? "");
   const installed = useInstalledPlugins();
   const plugins = useMemo(
     () => installed.filter((plugin) => plugin.serverId === serverId),
@@ -71,7 +69,7 @@ export function PluginCommandCenterActions() {
   const actionRunner = useCommandCenterActionRunner();
   const bindings = useKeybindings();
   const actions = useMemo(() => {
-    if (!client || !serverId || !stateSource) return [];
+    if (!serverId || !stateSource) return [];
     return buildPluginCommandCenterContributions({
       plugins,
       state: stateSource,
@@ -89,7 +87,6 @@ export function PluginCommandCenterActions() {
   }, [
     actionRunner,
     bindings,
-    client,
     handedAgentId,
     pluginNames,
     plugins,
@@ -102,7 +99,7 @@ export function PluginCommandCenterActions() {
 
   useCommandCenterActions({
     sourceId: serverId ? `plugins:${serverId}` : "plugins",
-    enabled: Boolean(client && plugins.length > 0),
+    enabled: plugins.length > 0,
     actions,
   });
   return null;

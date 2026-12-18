@@ -113,6 +113,40 @@ describe("AgentDirectoryReplica", () => {
     },
   );
 
+  it.each([
+    { placement: "a project", project: entry(payload("fetched")).project },
+    { placement: "no project", project: null },
+  ])(
+    "keeps an active agent fetched by id with $placement in the active directory",
+    ({ project }) => {
+      const serverId = `agent-replica-fetched-${project ? "project" : "no-project"}`;
+      useSessionStore.getState().initializeSession(serverId, null);
+      const replica = new AgentDirectoryReplica(serverId, () => undefined);
+
+      // A current daemon names the agent's workspace, with or without a project.
+      replica.acceptFetched({ agent: { ...payload("fetched"), workspaceId: "ws" }, project });
+
+      const session = useSessionStore.getState().sessions[serverId]!;
+      expect(session.agents.get("agent")?.projectPlacement).toEqual(project);
+      expect(session.agentDetails.has("agent")).toBe(false);
+    },
+  );
+
+  it("keeps an archived agent fetched by id out of the active directory", () => {
+    const serverId = "agent-replica-fetched-archived";
+    useSessionStore.getState().initializeSession(serverId, null);
+    const replica = new AgentDirectoryReplica(serverId, () => undefined);
+
+    replica.acceptFetched({
+      agent: { ...payload("archived"), archivedAt: "2026-09-11T00:00:00.000Z" },
+      project: null,
+    });
+
+    const session = useSessionStore.getState().sessions[serverId]!;
+    expect(session.agents.has("agent")).toBe(false);
+    expect(session.agentDetails.get("agent")?.archivedAt).toEqual(expect.any(Date));
+  });
+
   it("does not let a late cache read replace newer live turn state", () => {
     const serverId = "agent-replica-late-cache";
     const store = useSessionStore.getState();

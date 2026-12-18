@@ -140,10 +140,10 @@ paseo project ls
 ```bash
 paseo project rename <project-id> "My app"
 paseo project rename <project-id> --reset
-paseo project delete <project-id>
+paseo project delete <project-id> [--force]
 ```
 
-`--reset` 恢复由项目目录推导出的名称。删除项目会归档它的活动工作区，并把项目从 Paseo 中移除。它不会删除项目目录。
+`--reset` 恢复由项目目录推导出的名称。删除项目会归档它的活动工作区、清理 Paseo 管理的 worktree，并把项目从 Paseo 中移除，不会删除项目目录。如果任一活动工作区触发警告（例如未提交的更改、正在运行的 Agent 或插件守卫），`project delete` 会在不做任何修改的情况下以退出码 `1` 和 `PROJECT_REMOVE_BLOCKED` 终止；传入 `--force` 可强制删除。
 
 对于本地 daemon，`paseo project create [path]` 默认使用当前目录，并在 CLI 所在机器上解析相对路径。当你使用全局的 `--host` 选项或 `PASEO_HOST` 时，请提供目标 daemon 能访问的路径：
 
