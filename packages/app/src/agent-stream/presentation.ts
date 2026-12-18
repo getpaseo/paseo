@@ -94,8 +94,8 @@ function resolveThoughtActivity(input: PresentationInput) {
   // completion still has to reach plugins before they project those rows.
   const retained = input.tail.at(-1);
   const cachedThinking = retained?.kind === "thought" && retained.status === "loading";
-  const settleHistory = cachedThinking && !streaming;
-  return { active, streaming, settleHistory };
+  const keepLatest = streaming && cachedThinking && input.head.length === 0;
+  return { active, streaming, activeHistoryThought: keepLatest ? retained : undefined };
 }
 
 /** Source messages reach plugins before display projection. */
@@ -132,7 +132,7 @@ export function createStreamPresentation() {
   }
 
   let historySource: StreamItem[] | undefined;
-  let historySettled = false;
+  let historyThought: StreamItem | undefined;
   let historyTransform: TimelineItemTransform | undefined;
   let historyRows: StreamItem[] = [];
   let preparedTail: StreamItem[] | undefined;
@@ -222,21 +222,19 @@ export function createStreamPresentation() {
   return (input: PresentationInput): StreamPresentation => {
     const level: ToolCallDetailLevel = input.display === "full" ? "detailed" : "overview";
     const head: StreamItem[] = [];
-    const { active, streaming, settleHistory } = resolveThoughtActivity(input);
-    if (
-      historySource !== input.tail ||
-      historyTransform !== input.transform ||
-      historySettled !== settleHistory
-    ) {
-      const history = settleHistory ? finalizeActiveThoughts(input.tail) : input.tail;
+    const { active, streaming, activeHistoryThought } = resolveThoughtActivity(input);
+    const historyChanged = historySource !== input.tail || historyTransform !== input.transform;
+    if (historyChanged || historyThought !== activeHistoryThought) {
+      const history = finalizeActiveThoughts(input.tail, activeHistoryThought);
       historyRows = projectPluginTimelineItems(history, input.transform).flatMap<StreamItem>(
         (item) => presentRows(item),
       );
       historySource = input.tail;
       historyTransform = input.transform;
-      historySettled = settleHistory;
+      historyThought = activeHistoryThought;
     }
-    const live = streaming ? input.head : finalizeActiveThoughts(input.head);
+    let live = input.head;
+    if (!streaming) live = finalizeActiveThoughts(live);
     for (const item of projectPluginTimelineItems(live, input.transform, "streaming")) {
       const blocks = presentRows(item);
       head.push(...blocks);

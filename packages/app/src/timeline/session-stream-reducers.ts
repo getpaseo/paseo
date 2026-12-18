@@ -498,8 +498,12 @@ function mergeTimelineWindow(args: {
   const liveThought = projected.head.at(-1);
   const position = liveThought?.kind === "thought" ? liveThought.timelineCursor : undefined;
   const seal = position?.epoch === payload.epoch && position.seq < endSeq;
-  const retainedHead = seal ? [] : projected.head;
-  const history = seal ? flushHeadToTail(projected.tail, projected.head) : projected.tail;
+  let retainedHead = projected.head;
+  let history = projected.tail;
+  if (seal) {
+    history = flushHeadToTail(history, retainedHead);
+    retainedHead = [];
+  }
   const retainedTail = history.filter((item) => {
     const cursor = item.timelineCursor;
     if (cursor?.epoch !== payload.epoch) return true;
@@ -1410,6 +1414,22 @@ function advanceLiveActiveSegmentCursor(input: {
   return { cursor: nextCursor, cursorChanged };
 }
 
+// A replacement hydrates even a live thought as ready. At an already known
+// position only an exact live copy can resume, never a row settled by approval.
+function isNewOrStreamingThought(
+  input: ProcessTimelineResponseInput,
+  cursor: TimelinePosition,
+): boolean {
+  const previous = input.currentCursor;
+  if (previous?.epoch !== cursor.epoch || previous.endSeq < cursor.seq) return true;
+  if (previous.endSeq > cursor.seq) return false;
+  const current = input.currentHead.at(-1) ?? input.currentTail.at(-1);
+  if (current?.kind !== "thought" || current.status !== "loading") return false;
+  if ((current.turnId ?? null) !== input.openTurnId) return false;
+  const position = current.timelineCursor;
+  return position?.epoch === cursor.epoch && position.seq === cursor.seq;
+}
+
 // A reset, prompt jump or forward page can all end in an open snapshot.
 // The latest visible row can precede a hidden event, so check the daemon position.
 function resumeOpenThought(
@@ -1422,8 +1442,7 @@ function resumeOpenThought(
   const cursor = last.timelineCursor;
   const { payload } = input;
   if (cursor?.epoch !== payload.epoch || cursor.seq !== payload.window.maxSeq) return result;
-  const previous = input.currentCursor;
-  if (previous?.epoch === cursor.epoch && previous.endSeq >= cursor.seq) return result;
+  if (!isNewOrStreamingThought(input, cursor)) return result;
   if (result.cursor?.endSeq !== cursor.seq) return result;
   if (!payload.entries.some((entry) => entry.seqEnd === cursor.seq)) return result;
   return { ...result, tail: result.tail.slice(0, -1), head: [{ ...last, status: "loading" }] };

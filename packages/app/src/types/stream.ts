@@ -1280,9 +1280,10 @@ function appendThought(
   return [...state, item];
 }
 
-export function finalizeActiveThoughts(state: StreamItem[]): StreamItem[] {
+export function finalizeActiveThoughts(state: StreamItem[], active?: StreamItem): StreamItem[] {
   let mutated = false;
   const nextState = state.map((entry) => {
+    if (entry === active) return entry;
     if (entry.kind === "thought" && entry.status !== "ready") {
       mutated = true;
       return markThoughtReady(entry);

@@ -1062,6 +1062,14 @@ it("settles a recovered thought on approval or idle without a new timeline row",
   expect(pluginData(present({ ...cached, isTurnActive: false }).tail)).toEqual([
     { text: "Thinking", phase: "complete" },
   ]);
+  const followUp: StreamItem = {
+    kind: "user_message",
+    id: "next",
+    text: "next",
+    timestamp: new Date(2),
+  };
+  const submitted = present({ ...cached, activeTurnId: null, tail: [...head, followUp] });
+  expect(pluginData(submitted.tail)).toEqual([{ text: "Thinking", phase: "complete" }]);
   expect(head).toMatchObject([{ status: "loading" }]);
   const settled: StreamItem[] = [
     {
