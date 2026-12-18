@@ -1026,12 +1026,7 @@ function renderDesktopTabMenu({
         if (entry.kind === "separator") return <ContextMenuSeparator key={entry.key} />;
         if (entry.kind === "file-actions") {
           return (
-            <FileTabMenu
-              key={entry.key}
-              workspace={workspace}
-              tab={tab}
-              testIDBase={testId}
-            />
+            <FileTabMenu key={entry.key} workspace={workspace} tab={tab} testIDBase={testId} />
           );
         }
         if (entry.kind === "file-panel-open-with") {
