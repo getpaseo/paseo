@@ -32,7 +32,11 @@ import {
 import { DRAFT_CAPABILITIES } from "@/composer/draft/timeline";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { AttachmentMetadata, WorkspaceComposerAttachment } from "@/attachments/types";
+import type {
+  AttachmentMetadata,
+  ComposerAttachment,
+  WorkspaceComposerAttachment,
+} from "@/attachments/types";
 import {
   useDraftWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentScopeKey,
@@ -45,6 +49,9 @@ import type { WorkspaceRef } from "@/workspace/ref";
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
 import { draftCreationKey } from "@/composer/draft/creation-key";
+import { type AgentCreation, trackAgentCreation } from "@/composer/draft/create-agent-request";
+import { recoverInitialPrompt } from "@/composer/draft/initial-prompt-recovery";
+import { useToast } from "@/contexts/toast-context";
 
 interface AutoSubmitConfig {
   provider: string;
@@ -134,6 +141,18 @@ function resolveDraftCreateConfig(input: {
   });
 }
 
+interface CreatedDraftAgent {
+  agent: AgentSnapshotPayload;
+  creation: AgentCreation;
+}
+
+async function handOverAgent(
+  creation: AgentCreation,
+): Promise<{ agentId: string; result: CreatedDraftAgent }> {
+  const agent = await creation.ready;
+  return { agentId: agent.id, result: { agent, creation } };
+}
+
 async function submitDraftCreateRequest(input: {
   draftId: string;
   attempt: { clientMessageId: string };
@@ -156,7 +175,7 @@ async function submitDraftCreateRequest(input: {
   };
   hostDisconnectedMessage: string;
   selectModelMessage: string;
-}): Promise<{ agentId: string | null; result: AgentSnapshotPayload }> {
+}): Promise<{ agentId: string; result: CreatedDraftAgent }> {
   const {
     attempt,
     text,
@@ -199,15 +218,14 @@ async function submitDraftCreateRequest(input: {
     ...(imagePayload.images ? { images: imagePayload.images } : {}),
     ...(mergedAttachments.length > 0 ? { attachments: mergedAttachments } : {}),
   };
-  const result = await client.createAgent({
-    ...request,
-    idempotencyKey: draftCreationKey(input.draftId, request),
-  });
-
-  return {
-    agentId: result.id,
-    result,
-  };
+  const creation = trackAgentCreation((onEvent) =>
+    client.createAgent({
+      ...request,
+      idempotencyKey: draftCreationKey(input.draftId, request),
+      onEvent,
+    }),
+  );
+  return handOverAgent(creation);
 }
 
 function buildDraftAgentSnapshot(input: {
@@ -421,8 +439,12 @@ export function WorkspaceDraftComposer({
     [isCompactFormFactor, openInSidePane, workspace.key],
   );
 
+  const toast = useToast();
+  // The composer's own attachments, which a lost first prompt is restored with. The attempt holds
+  // them in wire form.
+  const submittedAttachmentsRef = useRef<readonly ComposerAttachment[]>([]);
   const { formErrorMessage, isSubmitting, handleCreateFromInput, continueCreateFromAttempt } =
-    useDraftAgentCreateFlow<Agent, AgentSnapshotPayload>({
+    useDraftAgentCreateFlow<Agent, CreatedDraftAgent>({
       draftId,
       getPendingServerId: () => serverId,
       initialAttempt: initialCreateAttempt,
@@ -460,8 +482,7 @@ export function WorkspaceDraftComposer({
         }),
       createRequest: async ({ attempt, text, images, attachments, cwd }) => {
         if (pendingAutoSubmit?.agentCreation) {
-          const result = await pendingAutoSubmit.agentCreation.result;
-          return { agentId: result.id, result };
+          return handOverAgent(pendingAutoSubmit.agentCreation);
         }
         return submitDraftCreateRequest({
           draftId,
@@ -479,11 +500,27 @@ export function WorkspaceDraftComposer({
           selectModelMessage: t("workspaceSetup.errors.selectModel"),
         });
       },
-      onCreateSuccess: ({ result }) => {
+      onCreateSuccess: ({ result: { agent, creation }, attempt }) => {
+        if (client) {
+          void recoverInitialPrompt({
+            client,
+            creation,
+            serverId,
+            agentId: agent.id,
+            prompt: {
+              clientMessageId: attempt.clientMessageId,
+              text: attempt.text,
+              attachments: submittedAttachmentsRef.current,
+            },
+          }).then((restored) => {
+            if (restored) toast.error(t("composer.errors.firstMessageUnconfirmed"));
+            return restored;
+          });
+        }
         clearDraftInput("sent");
         clearWorkspaceAttachments({ scopeKey: draftAttachmentScopeKey });
         useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
-        onCreated(result);
+        onCreated(agent);
       },
     });
   const isReadyForPendingAutoSubmit = Boolean(
@@ -507,6 +544,7 @@ export function WorkspaceDraftComposer({
       return;
     }
     autoSubmitKeyRef.current = submitKey;
+    submittedAttachmentsRef.current = submission.attachments;
     replaceDraftText("");
     setDraftAttachments([]);
     const preparedAttempt =
@@ -541,6 +579,14 @@ export function WorkspaceDraftComposer({
     workspace.key,
     workspaceId,
   ]);
+
+  const handleSubmitMessage = useCallback(
+    (message: Parameters<typeof handleCreateFromInput>[0]) => {
+      submittedAttachmentsRef.current = message.attachments;
+      return handleCreateFromInput(message);
+    },
+    [handleCreateFromInput],
+  );
 
   const focusInputRef = useRef<(() => void) | null>(null);
 
@@ -580,7 +626,7 @@ export function WorkspaceDraftComposer({
         serverId={serverId}
         workspaceId={workspaceId}
         isPaneFocused={isPaneFocused}
-        onSubmitMessage={handleCreateFromInput}
+        onSubmitMessage={handleSubmitMessage}
         isSubmitLoading={isSubmitting}
         blurOnSubmit={true}
         textSource={draftInput.textSource}

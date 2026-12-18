@@ -310,6 +310,8 @@ export const ptBR: TranslationResources = {
       sendConnectionLost:
         "A conexão foi perdida. O Paseo não conseguiu confirmar o envio da sua mensagem.",
       failedToCreateAgent: "Falha ao criar agente",
+      firstMessageUnconfirmed:
+        "Não foi possível confirmar o envio da sua primeira mensagem. Ela voltou para o campo de texto.",
       noHostSelected: "Nenhum host selecionado",
       initialPromptRequired: "O prompt inicial é obrigatório",
       alreadyLoading: "Já está carregando",

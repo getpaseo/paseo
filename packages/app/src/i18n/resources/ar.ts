@@ -316,6 +316,7 @@ export const ar: TranslationResources = {
       failedToSend: "فشل في إرسال الرسالة",
       sendConnectionLost: "انقطع الاتصال. لم يتمكن Paseo من تأكيد إرسال رسالتك.",
       failedToCreateAgent: "فشل في إنشاء الوكيل",
+      firstMessageUnconfirmed: "تعذّر التأكد من إرسال رسالتك الأولى. أُعيدت إلى مربع الكتابة.",
       noHostSelected: "لم يتم تحديد مضيف",
       initialPromptRequired: "مطلوب موجه الأولي",
       alreadyLoading: "جارٍ التحميل بالفعل",

@@ -60,7 +60,10 @@ import {
   type ToastState,
 } from "@/components/toast-host";
 import type { WorkspaceComposerAttachment } from "@/attachments/types";
-import { useWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
+import {
+  buildAgentAttachmentScopeKey,
+  useWorkspaceAttachmentScopeKey,
+} from "@/attachments/workspace-attachments-store";
 import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { hasSoftwareKeyboard } from "@/keyboard";
@@ -1991,8 +1994,8 @@ function PaneAgentComposer(props: AgentComposerProps) {
     workspaceId: workspace.workspaceId,
   });
   const attachmentScopeKeys = useMemo(
-    () => [workspaceAttachmentScopeKey],
-    [workspaceAttachmentScopeKey],
+    () => [buildAgentAttachmentScopeKey({ serverId, agentId }), workspaceAttachmentScopeKey],
+    [agentId, serverId, workspaceAttachmentScopeKey],
   );
   const handleOpenWorkspaceAttachment = useCallback(
     (attachment: WorkspaceComposerAttachment) => {

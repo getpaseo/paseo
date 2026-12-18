@@ -306,6 +306,8 @@ export const en = {
       failedToSend: "Failed to send message",
       sendConnectionLost: "Connection lost. Paseo could not confirm that your message was sent.",
       failedToCreateAgent: "Failed to create agent",
+      firstMessageUnconfirmed:
+        "Couldn't confirm that your first message was sent. It is back in the composer.",
       noHostSelected: "No host selected",
       initialPromptRequired: "Initial prompt is required",
       alreadyLoading: "Already loading",

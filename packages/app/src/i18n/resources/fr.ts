@@ -311,6 +311,8 @@ export const fr: TranslationResources = {
       sendConnectionLost:
         "La connexion a été interrompue. Paseo n’a pas pu confirmer l’envoi de votre message.",
       failedToCreateAgent: "Impossible de créer l’agent",
+      firstMessageUnconfirmed:
+        "Impossible de confirmer l’envoi de votre premier message. Il est de retour dans la zone de saisie.",
       noHostSelected: "Aucun hôte sélectionné",
       initialPromptRequired: "Un prompt initial est requis",
       alreadyLoading: "Chargement déjà en cours",

@@ -310,6 +310,8 @@ export const ja: TranslationResources = {
       sendConnectionLost:
         "接続が切断されました。Paseo はメッセージが送信されたことを確認できませんでした。",
       failedToCreateAgent: "エージェントの作成に失敗しました",
+      firstMessageUnconfirmed:
+        "最初のメッセージが送信されたか確認できませんでした。入力欄に戻しました。",
       noHostSelected: "ホストが選択されていません",
       initialPromptRequired: "初期プロンプトが必要です",
       alreadyLoading: "すでに読み込み中です",

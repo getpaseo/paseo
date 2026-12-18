@@ -77,6 +77,15 @@ export function createMessageSubmissionWriter(serverId: string): MessageSubmissi
   };
 }
 
+/** Takes back a handed-off message the host never received. */
+export function withdrawCreatedAgentMessageSubmission(
+  serverId: string,
+  agentId: string,
+  clientMessageId: string,
+): void {
+  removeUntrackedSubmission(serverId, agentId, clientMessageId);
+}
+
 export function handoffCreatedAgentMessageSubmission(
   serverId: string,
   agentId: string,

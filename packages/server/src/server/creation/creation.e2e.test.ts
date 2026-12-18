@@ -5,7 +5,7 @@ import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import { WebSocket } from "ws";
 import { SessionInboundMessageSchema, WSOutboundMessageSchema } from "@getpaseo/protocol/messages";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
@@ -1047,3 +1047,103 @@ test("a keyed creation without a prompt that a shutdown interrupts after the age
     await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
 }, 60000);
+
+// Clients hand a draft over at agent_ready, and put the prompt back when its creation fails and the
+// timeline does not have it (recoverInitialPrompt in the app). That needs all of this to hold.
+test.each([
+  { name: "a saved provider session", saved: true },
+  { name: "a provider still starting its session", saved: false },
+])(
+  "after a crash before the first prompt starts, with $name, the host reports the creation as failed and the prompt as absent",
+  async ({ saved }) => {
+    const root = await mkdtemp(join(tmpdir(), "creation-crash-"));
+    const cwd = join(root, "project");
+    await mkdir(cwd);
+    const agentId = randomUUID();
+    const startingTurn = deferred<void>();
+    const releaseTurn = deferred<void>();
+    const base = createTestAgentClient("codex");
+    const heldClient: AgentClient = {
+      provider: base.provider,
+      capabilities: base.capabilities,
+      createSession: async (config, launchContext) => {
+        const session = await base.createSession(config, launchContext);
+        if (config.internal) return session;
+        if (!saved) session.describePersistence = () => null;
+        const startTurn = session.startTurn.bind(session);
+        session.startTurn = async (...args) => {
+          startingTurn.resolve();
+          await releaseTurn.promise;
+          return startTurn(...args);
+        };
+        return session;
+      },
+      resumeSession: (handle, overrides, launchContext) =>
+        base.resumeSession(handle, overrides, launchContext),
+      fetchCatalog: (options) => base.fetchCatalog(options),
+      isAvailable: () => base.isAvailable(),
+    };
+    const request = {
+      idempotencyKey: "draft-1",
+      agentId,
+      provider: "codex",
+      cwd,
+      initialPrompt: "Build this",
+      clientMessageId: "draft-1:initial-message",
+    };
+    const connect = async (port: number, clientId: string) => {
+      const client = new DaemonClient({
+        url: `ws://127.0.0.1:${port}/ws`,
+        appVersion: "0.7.2",
+        clientId,
+      });
+      await client.connect();
+      return client;
+    };
+    const first = await createCreationDaemon({
+      paseoHomeRoot: join(root, "before"),
+      workDir: cwd,
+      cleanup: false,
+      agentClients: { codex: heldClient },
+    });
+    let second: Awaited<ReturnType<typeof createCreationDaemon>> | undefined;
+    const clients: DaemonClient[] = [];
+    try {
+      const before = await connect(first.port, "before-crash");
+      clients.push(before);
+      const phases: string[] = [];
+      const created = before.createAgent({
+        ...request,
+        onEvent: ({ phase }) => phases.push(phase),
+      });
+      void created.catch(() => undefined);
+      await startingTurn.promise;
+      await expect.poll(() => phases).toContain("agent_ready");
+      // What a crash leaves is what is on disk at this moment.
+      await cp(join(root, "before"), join(root, "after"), {
+        recursive: true,
+        filter: (source) => !source.endsWith(".sock") && !source.endsWith(".pid"),
+      });
+
+      second = await createCreationDaemon({
+        paseoHomeRoot: join(root, "after"),
+        workDir: cwd,
+        cleanup: false,
+        agentClients: { codex: createTestAgentClient("codex") },
+      });
+      const after = await connect(second.port, "after-crash");
+      clients.push(after);
+      await expect(after.createAgent(request)).rejects.toThrow("agent_request_outcome_unknown");
+      const timeline = await after.fetchAgentTimeline(agentId, { direction: "tail" });
+      expect(timeline.hasOlder).toBe(false);
+      expect(timeline.entries.filter(({ item }) => item.type === "user_message")).toEqual([]);
+    } finally {
+      releaseTurn.resolve();
+      await Promise.all(clients.map((client) => client.close()));
+      await second?.close();
+      await first.close();
+      await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  },
+  60000,
+);

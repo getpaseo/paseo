@@ -2577,6 +2577,11 @@ export class AgentManager {
     { history, publishWhenReady }: CreateAgentRegistrationOptions,
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
+    const createStartedAt = performance.now();
+    const phasesMs: Record<string, number> = {};
+    const markPhase = (phase: string) => {
+      phasesMs[phase] = Math.round(performance.now() - createStartedAt);
+    };
     config = this.withConvertedOptions(config);
     if (this.pluginLifecycle && !config.internal) {
       const sent = exposeFeatureValuesToHook(config);
@@ -2597,6 +2602,7 @@ export class AgentManager {
         internal: config.internal,
       };
       options = { ...options, env: request.env, metadata: request.metadata ?? options.metadata };
+      markPhase("pluginHook");
     }
     config = await this.withInheritedToolPolicy(config, options.labels);
     if (history === "keep") this.discardRuntimeState(resolvedAgentId);
@@ -2605,10 +2611,12 @@ export class AgentManager {
       config,
       { env: options?.env },
     );
+    markPhase("config");
     this.requireEnabledProvider(storedConfig.provider);
     const client = await this.requireAvailableClient({
       provider: storedConfig.provider,
     });
+    markPhase("client");
     this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
     const { launchContext, paseoToolsDelivery } = await this.buildLaunchContext(
       resolvedAgentId,
@@ -2628,15 +2636,19 @@ export class AgentManager {
         internal: storedConfig.internal === true,
       },
     );
+    markPhase("launchContext");
     const providerLaunchConfig = this.resolveProviderLaunchConfig(
       launchConfig,
       launchContext,
       paseoToolsDelivery,
     );
-    const createOptions = this.buildCreateSessionOptions(options);
+    // A new session may finish starting after registration: clients see the agent while a slow
+    // provider boots. Switch and reload stay eager, since they record the session id first.
+    const createOptions = { ...this.buildCreateSessionOptions(options), deferStartup: true };
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
     const session = await client.createSession(providerLaunchConfig, launchContext, createOptions);
     await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
+    markPhase("session");
     const agent = await this.registerSession(session, storedConfig, resolvedAgentId, {
       launchedOptions,
       labels: options.labels,
@@ -2653,6 +2665,12 @@ export class AgentManager {
       this.pluginLifecycle?.emit("agent.create.after", {
         agent: describeHookAgent({ ...agent, title: agent.config.title }),
       });
+      // Phases are cumulative ms from the start of the create; "registered" is when clients see it.
+      markPhase("registered");
+      this.logger.info(
+        { agentId: resolvedAgentId, provider: storedConfig.provider, phasesMs },
+        "agent.create.timing",
+      );
     }
     return agent;
   }

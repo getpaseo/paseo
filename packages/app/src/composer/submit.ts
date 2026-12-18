@@ -40,6 +40,8 @@ function collectManagedAttachmentIds(attachments: readonly unknown[]): string[] 
 }
 
 export interface AgentInputSubmitActionInput<TAttachment> {
+  /** The draft this submission empties, and refills if it fails. */
+  draftKey?: string;
   message: string;
   attachments: TAttachment[];
   hasExternalContent?: boolean;
@@ -61,7 +63,47 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   failedToSendMessage?: string;
 }
 
-export async function submitAgentInput<TAttachment>(
+/** Keeps the attachments' local files until the returned function runs. */
+export function retainComposerAttachments(attachments: readonly unknown[]): () => void {
+  const releases = collectManagedAttachmentIds(attachments).map((id) =>
+    retainAttachmentForGarbageCollection(id),
+  );
+  return () => {
+    for (const release of releases) release();
+  };
+}
+
+const submissionsByDraftKey = new Map<string, Set<Promise<unknown>>>();
+
+/**
+ * Resolves once no submission can still refill this draft. A failed submission leaves a draft that
+ * changed meanwhile alone, so writing to the draft earlier would lose the failed message.
+ */
+export async function whenDraftSubmissionsSettle(draftKey: string): Promise<void> {
+  for (;;) {
+    const pending = submissionsByDraftKey.get(draftKey);
+    if (!pending) return;
+    await Promise.allSettled(pending);
+  }
+}
+
+export function submitAgentInput<TAttachment>(
+  input: AgentInputSubmitActionInput<TAttachment>,
+): Promise<AgentInputSubmitResult> {
+  const { draftKey } = input;
+  const submission = runAgentInputSubmission(input);
+  if (!draftKey) return submission;
+  const pending = submissionsByDraftKey.get(draftKey) ?? new Set();
+  submissionsByDraftKey.set(draftKey, pending);
+  const tracked = submission.finally(() => {
+    pending.delete(tracked);
+    if (pending.size === 0) submissionsByDraftKey.delete(draftKey);
+  });
+  pending.add(tracked);
+  return tracked;
+}
+
+async function runAgentInputSubmission<TAttachment>(
   input: AgentInputSubmitActionInput<TAttachment>,
 ): Promise<AgentInputSubmitResult> {
   const trimmedMessage = input.message.trim();
@@ -86,9 +128,7 @@ export async function submitAgentInput<TAttachment>(
   // Retain local attachment files before clearing the draft so scheduled GC cannot
   // delete them while delivery is in flight (especially queued sends that add no
   // timeline row) or before a failed send restores them to the composer.
-  const releaseAttachments = collectManagedAttachmentIds(attachments).map((id) =>
-    retainAttachmentForGarbageCollection(id),
-  );
+  const releaseAttachments = retainComposerAttachments(attachments);
 
   try {
     // Clear immediately so the submitted timeline row and composer state stay in sync.
@@ -119,9 +159,7 @@ export async function submitAgentInput<TAttachment>(
       return "failed";
     }
   } finally {
-    for (const release of releaseAttachments) {
-      release();
-    }
+    releaseAttachments();
   }
 }
 

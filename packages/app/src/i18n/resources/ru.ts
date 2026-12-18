@@ -313,6 +313,8 @@ export const ru: TranslationResources = {
       failedToSend: "Не удалось отправить сообщение",
       sendConnectionLost: "Соединение прервано. Paseo не удалось подтвердить отправку сообщения.",
       failedToCreateAgent: "Не удалось создать агента.",
+      firstMessageUnconfirmed:
+        "Не удалось подтвердить отправку первого сообщения. Оно возвращено в поле ввода.",
       noHostSelected: "Хост не выбран",
       initialPromptRequired: "Необходим инициализирующий промпт",
       alreadyLoading: "Уже загружается",

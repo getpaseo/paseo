@@ -310,6 +310,8 @@ export const es: TranslationResources = {
       sendConnectionLost:
         "Se perdió la conexión. Paseo no pudo confirmar que se enviara tu mensaje.",
       failedToCreateAgent: "No se pudo crear el agente",
+      firstMessageUnconfirmed:
+        "No pudimos confirmar que tu primer mensaje se enviara. Está de nuevo en el cuadro de texto.",
       noHostSelected: "Ningún anfitrión seleccionado",
       initialPromptRequired: "Se requiere aviso inicial",
       alreadyLoading: "Ya cargando",

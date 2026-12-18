@@ -308,6 +308,7 @@ export const zhCN: TranslationResources = {
       failedToSend: "发送消息失败",
       sendConnectionLost: "连接已断开。Paseo 无法确认消息是否已发送。",
       failedToCreateAgent: "创建 Agent 失败",
+      firstMessageUnconfirmed: "无法确认第一条消息是否已发送，已放回输入框。",
       noHostSelected: "未选择 Host",
       initialPromptRequired: "初始 prompt 必填",
       alreadyLoading: "正在加载",

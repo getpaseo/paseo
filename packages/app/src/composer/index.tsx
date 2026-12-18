@@ -150,6 +150,7 @@ import type { MessageInputKeyboardActionKind } from "./input/state";
 import { resolveActiveSendBehavior } from "./input/state";
 import type { ActionDeclined, ActionInvocation } from "@/actions";
 import { submitAgentInput } from "@/composer/submit";
+import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { ComposerRecall } from "@/composer/recall";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
 import {
@@ -1523,6 +1524,7 @@ function ComposerContentImpl({
       forceSend?: boolean,
     ) => {
       const result = await submitAgentInput({
+        draftKey: buildDraftStoreKey({ serverId, agentId }),
         message: outgoingMessage,
         attachments: outgoingAttachments,
         hasExternalContent,
@@ -1564,6 +1566,7 @@ function ComposerContentImpl({
       });
     },
     [
+      agentId,
       allowEmptySubmit,
       beginSubmit,
       clearDraft,
@@ -1575,6 +1578,7 @@ function ComposerContentImpl({
       supportsQueue,
       setSelectedAttachments,
       replaceUserInput,
+      serverId,
       stagedSwitch,
       submitBehavior,
       submitMessage,

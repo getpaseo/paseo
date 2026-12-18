@@ -308,6 +308,8 @@ export const ko: TranslationResources = {
       failedToSend: "메시지를 보내지 못했습니다",
       sendConnectionLost: "연결이 끊겼습니다. Paseo에서 메시지가 전송되었는지 확인하지 못했습니다.",
       failedToCreateAgent: "에이전트를 생성하지 못했습니다",
+      firstMessageUnconfirmed:
+        "첫 메시지가 전송되었는지 확인할 수 없습니다. 입력창에 다시 넣었습니다.",
       noHostSelected: "선택된 호스트가 없습니다",
       initialPromptRequired: "초기 프롬프트가 필요합니다",
       alreadyLoading: "이미 불러오는 중입니다",
