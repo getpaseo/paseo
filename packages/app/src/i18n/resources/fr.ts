@@ -1,4 +1,4 @@
-import type { TranslationResources } from "./en";
+import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
@@ -2882,6 +2882,7 @@ export const fr: TranslationResources = {
   settings: {
     title: "Paramètres",
     loading: "Chargement des paramètres…",
+    loadFailed: "Impossible de charger les paramètres",
     groups: {
       app: "Cet appareil",
       host: "Hôte",
@@ -3741,8 +3742,10 @@ export const fr: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "Connectez-vous à cet hôte pour gérer les espaces de travail",
       },
+      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "Connectez-vous à cet hôte pour gérer les profils de terminal",
         sectionTitle: "Profils de terminal",

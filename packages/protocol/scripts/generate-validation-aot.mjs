@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { dirname, relative, resolve, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { compileValidationAot, loadZodAotCompiler } from "./compile-validation-aot.mjs";
 import { generateMessageDefaultsModule } from "./extract-message-defaults.mjs";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -14,21 +14,7 @@ const runtimeSchemaMetadata = resolve(
 const output = resolve(packageRoot, "src/generated/validation/ws-outbound.aot.ts");
 const defaultsOutput = resolve(packageRoot, "src/generated/validation/message-defaults.ts");
 
-const require = createRequire(import.meta.url);
-const zodAotEntry = require.resolve("zod-aot");
-const zodAotRoot = resolve(dirname(zodAotEntry), "..");
-
-const [
-  { loadSourceFile },
-  { discoverSchemas },
-  { compileSchemas },
-  { generateCompiledFileContent },
-] = await Promise.all([
-  import(pathToFileURL(resolve(zodAotRoot, "dist/loader.js")).href),
-  import(pathToFileURL(resolve(zodAotRoot, "dist/discovery.js")).href),
-  import(pathToFileURL(resolve(zodAotRoot, "dist/core/pipeline.js")).href),
-  import(pathToFileURL(resolve(zodAotRoot, "dist/cli/emitter.js")).href),
-]);
+const { loadSourceFile, discoverSchemas } = await loadZodAotCompiler();
 
 // One compiled validator per session message plus a tag-only envelope. zod-aot emits one function
 // per compiled schema, so this keeps every generated function small enough for V8 to optimize cheaply.
@@ -88,14 +74,12 @@ if (schemas.length !== sessionTags.length + 1) {
   );
 }
 
-const compiled = compileSchemas(schemas, { mode: "inline" });
 const runtimeImportPath = relative(dirname(output), runtimeSchemaMetadata)
   .replace(/\.[cm]?[jt]sx?$/, ".js")
   .split(sep)
   .join("/");
-const content = generateCompiledFileContent(compiled, runtimeImportPath, {
-  zodCompat: false,
-});
+// Uses getpaseo/zod-aot v0.21.9-paseo.1 (dedupe + lazy) until upstream PRs wakita181009/zod-aot#330, #331, #332 land.
+const content = await compileValidationAot(schemas, runtimeImportPath);
 const sessionMessageValidators = [
   "export const SessionOutboundMessageValidators = {",
   ...sessionTags.map((tag, index) => `  ${JSON.stringify(tag)}: ${sessionExport(index)},`),

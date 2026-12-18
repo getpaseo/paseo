@@ -528,3 +528,36 @@ test("backfill-only publish promotes pending iOS builds on quiet days and is a n
   assert.deepEqual(cleared.actions, ["nightly.json"]);
   assert.equal(cleared.publishedRecord.nightlies[0].pendingPlatforms, undefined);
 });
+
+test("nightly-publish preserves existing GPUI experimental assets and renders the warning once regardless of GPUI asset presence", async () => {
+  const gpuiAssets = [
+    `Paseo-GPUI-NATIVE-EXPERIMENTAL-macOS-arm64-${VERSION}.dmg`,
+    `Paseo-GPUI-NATIVE-EXPERIMENTAL-Linux-x64-${VERSION}.tar.gz`,
+    `Paseo-GPUI-NATIVE-EXPERIMENTAL-SHA256SUMS-${VERSION}.txt`,
+    `Paseo-GPUI-NATIVE-EXPERIMENTAL-macOS-arm64-${PREVIOUS}.dmg`,
+  ];
+
+  const withoutGpui = await runPublish({
+    record: [entry(VERSION, 15, []), entry(PREVIOUS, 14, ["macos", "windows", "linux", "npm"])],
+    platforms: "macos windows linux npm",
+    existingAssets: [],
+  });
+  const withGpui = await runPublish({
+    record: [entry(VERSION, 15, []), entry(PREVIOUS, 14, ["macos", "windows", "linux", "npm"])],
+    platforms: "macos windows linux npm",
+    existingAssets: gpuiAssets,
+  });
+
+  assert.equal(withGpui.editedNotes, withoutGpui.editedNotes);
+  assert.equal(
+    withGpui.editedNotes.split("### ⚠️ GPUI Native — NATIVE-EXPERIMENTAL").length - 1,
+    1,
+  );
+  assert.equal(
+    withGpui.actions.some((action) => action.startsWith("delete Paseo-GPUI-NATIVE-EXPERIMENTAL-")),
+    false,
+  );
+  assert.deepEqual(withGpui.publishedRecord, withoutGpui.publishedRecord);
+  assert.equal(withGpui.publishedRecord.schemaVersion, 1);
+  assert.equal(withGpui.publishedRecord.nightlies[0].platforms.gpui, undefined);
+});
