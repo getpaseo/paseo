@@ -139,14 +139,13 @@ function overallChecksState(
 const activitySchema = z.object({
   id: z.string(),
   url: z.string().url(),
-  updatedAt: z.string().optional(),
 });
-const editableActivitySchema = activitySchema.omit({ updatedAt: true }).extend({
+const editableActivitySchema = activitySchema.extend({
   lastEditedAt: z.string().nullable(),
 });
-const commentSchema = activitySchema.extend({
-  createdAt: z.string().optional(),
-  lastEditedAt: z.string().nullable().optional(),
+const commentSchema = editableActivitySchema.extend({
+  createdAt: z.string(),
+  updatedAt: z.string(),
 });
 const reviewSchema = editableActivitySchema.extend({ submittedAt: z.string().nullable() });
 const inlineSchema = editableActivitySchema.extend({ publishedAt: z.string().nullable() });
@@ -342,11 +341,10 @@ export async function readGitHubChangeRequests(
           pr.comments,
           (nodes) => {
             const comments = z.array(commentSchema).parse(nodes);
-            for (const { createdAt, lastEditedAt, updatedAt, ...item } of comments) {
-              const revision = lastEditedAt ?? createdAt ?? updatedAt;
+            for (const { createdAt, lastEditedAt, updatedAt: _updatedAt, ...item } of comments) {
               snapshot.activity.push({
                 ...item,
-                ...(revision !== undefined ? { updatedAt: revision } : {}),
+                updatedAt: lastEditedAt ?? createdAt,
                 kind: "comment",
               });
             }
@@ -355,7 +353,6 @@ export async function readGitHubChangeRequests(
             // Stop only when a comment's stored edit revision still matches GitHub's updatedAt
             // so a non-edit updatedAt bump never cuts off older edits ahead of it.
             for (const { id, updatedAt } of comments.toReversed()) {
-              if (updatedAt === undefined) continue;
               if (committedUpdate === undefined && revisions?.[id] === updatedAt) {
                 committedUpdate = updatedAt;
               }

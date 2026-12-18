@@ -5389,7 +5389,11 @@ describe("exact GitHub pull request observations", () => {
         comments: { ...empty, pageInfo: { hasNextPage: true, endCursor: "page-2" } },
       },
     };
-    const comment = { id: "101", url: "https://github.com/owner/repo/pull/2#issuecomment-101" };
+    const comment = commentNode({
+      id: "101",
+      url: "https://github.com/owner/repo/pull/2#issuecomment-101",
+      createdAt: "2026-11-27T09:00:00Z",
+    });
     const runner = createRunner([
       JSON.stringify({ data: { rateLimit, request0: { pullRequest: pr }, request1: paged } }),
       JSON.stringify({ data: { rateLimit, request0: { pullRequest: null } } }),
@@ -5435,57 +5439,149 @@ describe("exact GitHub pull request observations", () => {
 
       await vi.advanceTimersByTimeAsync(20_000);
       expect(received).toHaveLength(3);
-      expect(received[2]).toMatchObject({ activity: [{ ...comment, kind: "comment" }] });
+      expect(received[2]).toMatchObject({
+        activity: [
+          {
+            id: comment.id,
+            url: comment.url,
+            updatedAt: comment.createdAt,
+            kind: "comment",
+          },
+        ],
+      });
       expect(errors).toHaveLength(1);
     } finally {
       service.dispose?.();
       vi.useRealTimers();
     }
   });
-  async function observePullRequest(fields: Record<string, unknown>) {
-    vi.useFakeTimers();
-    const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
-    const runner = createRunner([
-      JSON.stringify({
-        data: {
-          rateLimit: {
-            limit: 5000,
-            remaining: 4900,
-            resetAt: new Date(Date.now() + 100_000).toISOString(),
-          },
-          request0: {
-            pullRequest: {
-              state: "OPEN",
-              headRefOid: "abc",
-              reviewDecision: null,
-              statusCheckRollup: null,
-              comments: empty,
-              reviews: empty,
-              reviewThreads: empty,
-              timelineItems: { nodes: [] },
-              ...fields,
-            },
+  const emptyConnection = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+
+  function commentNode(input: {
+    id: string;
+    url: string;
+    createdAt: string;
+    updatedAt?: string;
+    lastEditedAt?: string | null;
+  }) {
+    return {
+      id: input.id,
+      url: input.url,
+      createdAt: input.createdAt,
+      updatedAt: input.updatedAt ?? input.createdAt,
+      lastEditedAt: input.lastEditedAt ?? null,
+    };
+  }
+
+  function pullRequestEnvelope(pullRequestFields: Record<string, unknown>) {
+    return JSON.stringify({
+      data: {
+        rateLimit: {
+          limit: 5000,
+          remaining: 4900,
+          resetAt: new Date(Date.now() + 100_000).toISOString(),
+        },
+        request0: {
+          pullRequest: {
+            state: "OPEN",
+            headRefOid: "abc",
+            reviewDecision: null,
+            statusCheckRollup: null,
+            comments: emptyConnection,
+            reviews: emptyConnection,
+            reviewThreads: emptyConnection,
+            timelineItems: { nodes: [] },
+            ...pullRequestFields,
           },
         },
-      }),
-    ]);
+      },
+    });
+  }
+
+  function commentsPageEnvelope(
+    nodes: unknown[],
+    hasNextPage = false,
+    endCursor: string | null = null,
+  ) {
+    return JSON.stringify({
+      data: {
+        rateLimit: {
+          limit: 5000,
+          remaining: 4900,
+          resetAt: new Date(Date.now() + 100_000).toISOString(),
+        },
+        request0: {
+          pullRequest: {
+            comments: { nodes, pageInfo: { hasNextPage, endCursor } },
+          },
+        },
+      },
+    });
+  }
+
+  async function runExactObservation<T>(input: {
+    responses: string[];
+    url?: string;
+    knownActivityRevisions?: () => Record<string, string> | undefined;
+    run: (ctx: {
+      runner: ReturnType<typeof createRunner>;
+      snapshots: Array<{
+        activity: Array<{ id: string; url: string; updatedAt?: string; kind: string }>;
+      }>;
+      errors: unknown[];
+    }) => Promise<T>;
+  }): Promise<T> {
+    vi.useFakeTimers();
+    const runner = createRunner(input.responses);
     const service = createGitHubService({ runner: runner.runner, resolveGhPath: async () => "gh" });
-    const snapshots: unknown[] = [];
+    const snapshots: Array<{
+      activity: Array<{ id: string; url: string; updatedAt?: string; kind: string }>;
+    }> = [];
+    const errors: unknown[] = [];
     try {
-      service.changeRequests.observe("https://github.com/acme/widgets/pull/41", {
+      service.changeRequests.observe(input.url ?? "https://github.com/acme/widgets/pull/41", {
+        knownActivityRevisions: input.knownActivityRevisions,
         async snapshot(value) {
-          snapshots.push(value);
+          snapshots.push(
+            value as {
+              activity: Array<{ id: string; url: string; updatedAt?: string; kind: string }>;
+            },
+          );
         },
         error(error) {
-          throw error;
+          errors.push(error);
         },
       });
-      await vi.advanceTimersByTimeAsync(25);
-      return snapshots;
+      return await input.run({ runner, snapshots, errors });
     } finally {
       service.dispose?.();
       vi.useRealTimers();
     }
+  }
+
+  function expectCommentsConnectionQuery(
+    graphql: string | undefined,
+    expectedFields: readonly string[],
+  ) {
+    const match = graphql?.match(/comments\(([^)]*)\)\s*\{[\s\S]*?nodes\s*\{([^}]*)\}/);
+    expect(match).not.toBeNull();
+    const args = match![1]!;
+    expect(args).toMatch(/orderBy:\s*\{\s*field:\s*UPDATED_AT,\s*direction:\s*ASC\s*\}/);
+    const selectedFields = new Set(match![2]!.trim().split(/\s+/));
+    for (const field of expectedFields) {
+      expect(selectedFields).toContain(field);
+    }
+  }
+
+  function observePullRequest(fields: Record<string, unknown>) {
+    return runExactObservation({
+      responses: [pullRequestEnvelope(fields)],
+      async run({ snapshots, errors }) {
+        await vi.advanceTimersByTimeAsync(25);
+        expect(errors).toEqual([]);
+        return snapshots;
+      },
+    });
   }
 
   function observeChecks(rollup: { state: string; contexts: unknown[] }) {
@@ -5578,305 +5674,345 @@ describe("exact GitHub pull request observations", () => {
   });
 
   it("reads edits in update order and stops paging after the committed revision", async () => {
-    vi.useFakeTimers();
-    const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
     const url = "https://github.com/owner/repo/pull/42";
-    const edited = { id: "edited", url, updatedAt: "2026-11-27T12:00:00Z" };
-    const known = { id: "known", url, updatedAt: "2026-11-27T11:00:00Z" };
-    const older = { id: "older", url, updatedAt: "2026-11-27T10:00:00Z" };
-    const rateLimit = {
-      limit: 5000,
-      remaining: 4900,
-      resetAt: new Date(Date.now() + 100_000).toISOString(),
-    };
-    const runner = createRunner([
-      JSON.stringify({
-        data: {
-          rateLimit,
-          request0: {
-            pullRequest: {
-              state: "OPEN",
-              headRefOid: "abc",
-              reviewDecision: null,
-              statusCheckRollup: null,
-              comments: {
-                nodes: [older, known, edited],
-                pageInfo: { hasNextPage: true, endCursor: "older-comments" },
-              },
-              reviews: empty,
-              reviewThreads: empty,
-              timelineItems: { nodes: [] },
-            },
+    const edited = commentNode({
+      id: "edited",
+      url,
+      createdAt: "2026-11-27T09:00:00Z",
+      updatedAt: "2026-11-27T12:00:00Z",
+      lastEditedAt: "2026-11-27T12:00:00Z",
+    });
+    const known = commentNode({ id: "known", url, createdAt: "2026-11-27T11:00:00Z" });
+    const older = commentNode({ id: "older", url, createdAt: "2026-11-27T10:00:00Z" });
+
+    await runExactObservation({
+      url,
+      responses: [
+        pullRequestEnvelope({
+          comments: {
+            nodes: [older, known, edited],
+            pageInfo: { hasNextPage: true, endCursor: "older-comments" },
           },
+        }),
+      ],
+      knownActivityRevisions: () => ({
+        edited: "2026-11-27T09:00:00Z",
+        known: known.updatedAt,
+        older: older.updatedAt,
+      }),
+      async run({ runner, snapshots, errors }) {
+        await vi.advanceTimersByTimeAsync(25);
+        expect(errors).toEqual([]);
+        expect(snapshots[0]).toMatchObject({
+          activity: expect.arrayContaining([
+            {
+              id: edited.id,
+              url,
+              updatedAt: "2026-11-27T12:00:00Z",
+              kind: "comment",
+            },
+          ]),
+        });
+        expect(runner.calls).toHaveLength(1);
+        expectCommentsConnectionQuery(runner.calls[0]?.args.at(-1), [
+          "id",
+          "url",
+          "createdAt",
+          "updatedAt",
+          "lastEditedAt",
+        ]);
+      },
+    });
+  });
+
+  it("observes revisions of known comments on older pages and edited review activity", async () => {
+    const address = "https://github.com/owner/repo/pull/42";
+    const submittedAt = "2026-11-27T09:00:00Z";
+    const revisions: Record<string, string> = {
+      evenOlder: "2026-11-27T07:00:00Z",
+      oldest: "2026-11-27T08:00:00Z",
+      old: "2026-11-27T09:00:00Z",
+      recent: "2026-11-27T10:00:00Z",
+      review: submittedAt,
+      inline: submittedAt,
+    };
+    const recentPage1 = commentNode({
+      id: "recent",
+      url: `${address}#issuecomment-4`,
+      createdAt: "2026-11-27T10:00:00Z",
+      updatedAt: "2026-11-27T12:00:00Z",
+      lastEditedAt: "2026-11-27T12:00:00Z",
+    });
+    const evenOlder = commentNode({
+      id: "evenOlder",
+      url: `${address}#issuecomment-1`,
+      createdAt: "2026-11-27T07:00:00Z",
+    });
+    const oldest = commentNode({
+      id: "oldest",
+      url: `${address}#issuecomment-2`,
+      createdAt: "2026-11-27T08:00:00Z",
+    });
+    const oldEdited = commentNode({
+      id: "old",
+      url: `${address}#issuecomment-3`,
+      createdAt: "2026-11-27T09:00:00Z",
+      updatedAt: "2026-11-27T11:00:00Z",
+      lastEditedAt: "2026-11-27T11:00:00Z",
+    });
+
+    const responses: string[] = [
+      // Poll 1: recent is uncommitted on page 1, forcing page 2 where old was edited before stopping at oldest.
+      pullRequestEnvelope({
+        comments: {
+          nodes: [recentPage1],
+          pageInfo: { hasNextPage: true, endCursor: "page-2" },
+        },
+        reviews: {
+          ...emptyConnection,
+          nodes: [
+            {
+              id: "review",
+              url: `${address}#pullrequestreview-1`,
+              submittedAt,
+              lastEditedAt: null,
+            },
+          ],
+        },
+        reviewThreads: {
+          ...emptyConnection,
+          nodes: [
+            {
+              id: "thread",
+              comments: {
+                ...emptyConnection,
+                nodes: [
+                  {
+                    id: "inline",
+                    url: `${address}#discussion_r1`,
+                    publishedAt: submittedAt,
+                    lastEditedAt: null,
+                  },
+                ],
+              },
+            },
+          ],
         },
       }),
-    ]);
-    const service = createGitHubService({ runner: runner.runner, resolveGhPath: async () => "gh" });
-    const received: unknown[] = [];
-    const errors: unknown[] = [];
-    try {
-      service.changeRequests.observe(url, {
-        knownActivityRevisions: () => ({
-          edited: "2026-11-27T09:00:00Z",
-          known: known.updatedAt,
-          older: older.updatedAt,
-        }),
-        async snapshot(snapshot) {
-          received.push(snapshot);
+      commentsPageEnvelope([evenOlder, oldest, oldEdited], true, "page-3"),
+      // Poll 2: GitHub bumps publication updatedAt (no lastEditedAt); reviews/inline keep submittedAt.
+      pullRequestEnvelope({
+        comments: {
+          nodes: [oldEdited, recentPage1],
+          pageInfo: { hasNextPage: true, endCursor: "page-2" },
         },
-        error(error) {
-          errors.push(error);
+        reviews: {
+          ...emptyConnection,
+          nodes: [
+            {
+              id: "review",
+              url: `${address}#pullrequestreview-1`,
+              submittedAt,
+              updatedAt: "2026-11-27T09:00:01Z",
+              lastEditedAt: null,
+            },
+          ],
         },
-      });
-      await vi.advanceTimersByTimeAsync(25);
-      expect(errors).toEqual([]);
-      expect(received[0]).toMatchObject({
-        activity: expect.arrayContaining([{ ...edited, kind: "comment" }]),
-      });
-      expect(runner.calls).toHaveLength(1);
-      expect(runner.calls[0]?.args.at(-1)).toContain(
-        "orderBy: { field: UPDATED_AT, direction: ASC }",
-      );
-    } finally {
-      service.dispose?.();
-      vi.useRealTimers();
-    }
-  });
-  it("observes revisions of known comments on older pages and edited review activity", async () => {
-    vi.useFakeTimers();
-    const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
-    const address = "https://github.com/owner/repo/pull/42";
-    const recent = {
-      id: "recent",
-      url: `${address}#issuecomment-2`,
-      updatedAt: "2026-11-27T10:00:00Z",
-    };
-    const old = { id: "old", url: `${address}#issuecomment-1` };
-    const rateLimit = {
-      limit: 5000,
-      remaining: 4900,
-      resetAt: new Date(Date.now() + 100_000).toISOString(),
-    };
-    const responses: string[] = [];
-    const submittedAt = "2026-11-27T09:00:00Z";
-    for (const [updatedAt, lastEditedAt] of [
-      [submittedAt, null],
-      ["2026-11-27T09:00:01Z", null],
-      ["2026-11-27T11:00:00Z", "2026-11-27T11:00:00Z"],
-    ]) {
-      responses.push(
-        JSON.stringify({
-          data: {
-            rateLimit,
-            request0: {
-              pullRequest: {
-                state: "OPEN",
-                headRefOid: "abc",
-                reviewDecision: null,
-                statusCheckRollup: null,
-                comments: {
-                  nodes: [recent],
-                  pageInfo: { hasNextPage: true, endCursor: "older-comments" },
-                },
-                reviews: {
-                  ...empty,
-                  nodes: [
-                    {
-                      id: "review",
-                      url: `${address}#pullrequestreview-1`,
-                      submittedAt,
-                      updatedAt,
-                      lastEditedAt,
-                    },
-                  ],
-                },
-                reviewThreads: {
-                  ...empty,
-                  nodes: [
-                    {
-                      id: "thread",
-                      comments: {
-                        ...empty,
-                        nodes: [
-                          {
-                            id: "inline",
-                            url: `${address}#discussion_r1`,
-                            publishedAt: submittedAt,
-                            updatedAt,
-                            lastEditedAt,
-                          },
-                        ],
-                      },
-                    },
-                  ],
-                },
-                timelineItems: { nodes: [] },
+        reviewThreads: {
+          ...emptyConnection,
+          nodes: [
+            {
+              id: "thread",
+              comments: {
+                ...emptyConnection,
+                nodes: [
+                  {
+                    id: "inline",
+                    url: `${address}#discussion_r1`,
+                    publishedAt: submittedAt,
+                    updatedAt: "2026-11-27T09:00:01Z",
+                    lastEditedAt: null,
+                  },
+                ],
               },
             },
-          },
-        }),
-        JSON.stringify({
-          data: {
-            rateLimit,
-            request0: { pullRequest: { comments: { ...empty, nodes: [{ ...old, updatedAt }] } } },
-          },
-        }),
-      );
-    }
-    const runner = createRunner(responses);
-    const service = createGitHubService({ runner: runner.runner, resolveGhPath: async () => "gh" });
-    const received: Array<{ activity: Array<{ id: string; updatedAt?: string }> }> = [];
-    const errors: unknown[] = [];
-    try {
-      service.changeRequests.observe(address, {
-        knownActivity: () => new Set(["recent", "old", "review", "inline"]),
-        async snapshot(snapshot) {
-          received.push(snapshot);
+          ],
         },
-        error(error) {
-          errors.push(error);
+      }),
+      // Poll 3: real edit sets lastEditedAt on review and inline comment.
+      pullRequestEnvelope({
+        comments: {
+          nodes: [oldEdited, recentPage1],
+          pageInfo: { hasNextPage: true, endCursor: "page-2" },
         },
-      });
-      await vi.advanceTimersByTimeAsync(25);
-      expect(received[0]?.activity).toContainEqual({
-        ...old,
-        updatedAt: "2026-11-27T09:00:00Z",
-        kind: "comment",
-      });
-      await vi.advanceTimersByTimeAsync(20_000);
-      expect(errors).toEqual([]);
-      expect(received[1]?.activity).toEqual(
-        expect.arrayContaining([
-          {
-            id: "review",
-            url: `${address}#pullrequestreview-1`,
-            updatedAt: submittedAt,
-            kind: "review",
-          },
-          {
-            id: "inline",
-            url: `${address}#discussion_r1`,
-            updatedAt: submittedAt,
-            kind: "inline comment",
-          },
-        ]),
-      );
-      await vi.advanceTimersByTimeAsync(20_000);
-      expect(received[2]?.activity).toEqual(
-        expect.arrayContaining([
-          { ...old, updatedAt: "2026-11-27T11:00:00Z", kind: "comment" },
-          {
-            id: "review",
-            url: `${address}#pullrequestreview-1`,
-            updatedAt: "2026-11-27T11:00:00Z",
-            kind: "review",
-          },
-          {
-            id: "inline",
-            url: `${address}#discussion_r1`,
-            updatedAt: "2026-11-27T11:00:00Z",
-            kind: "inline comment",
-          },
-        ]),
-      );
-    } finally {
-      service.dispose?.();
-      vi.useRealTimers();
-    }
+        reviews: {
+          ...emptyConnection,
+          nodes: [
+            {
+              id: "review",
+              url: `${address}#pullrequestreview-1`,
+              submittedAt,
+              lastEditedAt: "2026-11-27T13:00:00Z",
+            },
+          ],
+        },
+        reviewThreads: {
+          ...emptyConnection,
+          nodes: [
+            {
+              id: "thread",
+              comments: {
+                ...emptyConnection,
+                nodes: [
+                  {
+                    id: "inline",
+                    url: `${address}#discussion_r1`,
+                    publishedAt: submittedAt,
+                    lastEditedAt: "2026-11-27T13:00:00Z",
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      }),
+    ];
+
+    await runExactObservation({
+      url: address,
+      responses,
+      knownActivityRevisions: () => revisions,
+      async run({ runner, snapshots, errors }) {
+        await vi.advanceTimersByTimeAsync(25);
+        expect(errors).toEqual([]);
+        expect(runner.calls).toHaveLength(2);
+        expect(snapshots[0]?.activity).toEqual(
+          expect.arrayContaining([
+            {
+              id: "old",
+              url: oldEdited.url,
+              updatedAt: "2026-11-27T11:00:00Z",
+              kind: "comment",
+            },
+            {
+              id: "recent",
+              url: recentPage1.url,
+              updatedAt: "2026-11-27T12:00:00Z",
+              kind: "comment",
+            },
+          ]),
+        );
+
+        revisions.old = "2026-11-27T11:00:00Z";
+        revisions.recent = "2026-11-27T12:00:00Z";
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(errors).toEqual([]);
+        expect(runner.calls).toHaveLength(3);
+        expect(snapshots[1]?.activity).toEqual(
+          expect.arrayContaining([
+            {
+              id: "review",
+              url: `${address}#pullrequestreview-1`,
+              updatedAt: submittedAt,
+              kind: "review",
+            },
+            {
+              id: "inline",
+              url: `${address}#discussion_r1`,
+              updatedAt: submittedAt,
+              kind: "inline comment",
+            },
+          ]),
+        );
+
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(errors).toEqual([]);
+        expect(snapshots[2]?.activity).toEqual(
+          expect.arrayContaining([
+            {
+              id: "review",
+              url: `${address}#pullrequestreview-1`,
+              updatedAt: "2026-11-27T13:00:00Z",
+              kind: "review",
+            },
+            {
+              id: "inline",
+              url: `${address}#discussion_r1`,
+              updatedAt: "2026-11-27T13:00:00Z",
+              kind: "inline comment",
+            },
+          ]),
+        );
+      },
+    });
   });
+
   it("ignores non-edit updatedAt bumps on PR conversation comments until lastEditedAt advances", async () => {
-    vi.useFakeTimers();
-    const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
     const address = "https://github.com/owner/repo/pull/42";
     const createdAt = "2026-11-27T09:00:00Z";
-    const rateLimit = {
-      limit: 5000,
-      remaining: 4900,
-      resetAt: new Date(Date.now() + 100_000).toISOString(),
-    };
     const responses = [
       [createdAt, null],
       ["2026-11-27T09:30:00Z", null],
       ["2026-11-27T11:00:00Z", "2026-11-27T11:00:00Z"],
     ].map(([updatedAt, lastEditedAt]) =>
-      JSON.stringify({
-        data: {
-          rateLimit,
-          request0: {
-            pullRequest: {
-              state: "OPEN",
-              headRefOid: "abc",
-              reviewDecision: null,
-              statusCheckRollup: null,
-              comments: {
-                ...empty,
-                nodes: [
-                  {
-                    id: "comment-1",
-                    url: `${address}#issuecomment-1`,
-                    createdAt,
-                    updatedAt,
-                    lastEditedAt,
-                  },
-                ],
-              },
-              reviews: empty,
-              reviewThreads: empty,
-              timelineItems: { nodes: [] },
-            },
-          },
+      pullRequestEnvelope({
+        comments: {
+          ...emptyConnection,
+          nodes: [
+            commentNode({
+              id: "comment-1",
+              url: `${address}#issuecomment-1`,
+              createdAt,
+              updatedAt: updatedAt!,
+              lastEditedAt,
+            }),
+          ],
         },
       }),
     );
-    const runner = createRunner(responses);
-    const service = createGitHubService({ runner: runner.runner, resolveGhPath: async () => "gh" });
-    const received: Array<{ activity: Array<{ id: string; updatedAt?: string }> }> = [];
-    const errors: unknown[] = [];
-    try {
-      service.changeRequests.observe(address, {
-        knownActivityRevisions: () => ({ "comment-1": createdAt }),
-        async snapshot(snapshot) {
-          received.push(snapshot);
-        },
-        error(error) {
-          errors.push(error);
-        },
-      });
-      await vi.advanceTimersByTimeAsync(25);
-      expect(runner.calls[0]?.args.at(-1)).toContain(
-        "nodes { id url createdAt updatedAt lastEditedAt }",
-      );
-      expect(received[0]?.activity).toEqual([
-        {
-          id: "comment-1",
-          url: `${address}#issuecomment-1`,
-          updatedAt: createdAt,
-          kind: "comment",
-        },
-      ]);
-      await vi.advanceTimersByTimeAsync(20_000);
-      expect(received[1]?.activity).toEqual([
-        {
-          id: "comment-1",
-          url: `${address}#issuecomment-1`,
-          updatedAt: createdAt,
-          kind: "comment",
-        },
-      ]);
-      await vi.advanceTimersByTimeAsync(20_000);
-      expect(errors).toEqual([]);
-      expect(received[2]?.activity).toEqual([
-        {
-          id: "comment-1",
-          url: `${address}#issuecomment-1`,
-          updatedAt: "2026-11-27T11:00:00Z",
-          kind: "comment",
-        },
-      ]);
-    } finally {
-      service.dispose?.();
-      vi.useRealTimers();
-    }
+
+    await runExactObservation({
+      url: address,
+      responses,
+      knownActivityRevisions: () => ({ "comment-1": createdAt }),
+      async run({ runner, snapshots, errors }) {
+        await vi.advanceTimersByTimeAsync(25);
+        expectCommentsConnectionQuery(runner.calls[0]?.args.at(-1), [
+          "id",
+          "url",
+          "createdAt",
+          "updatedAt",
+          "lastEditedAt",
+        ]);
+        expect(snapshots[0]?.activity).toEqual([
+          {
+            id: "comment-1",
+            url: `${address}#issuecomment-1`,
+            updatedAt: createdAt,
+            kind: "comment",
+          },
+        ]);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(snapshots[1]?.activity).toEqual([
+          {
+            id: "comment-1",
+            url: `${address}#issuecomment-1`,
+            updatedAt: createdAt,
+            kind: "comment",
+          },
+        ]);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(errors).toEqual([]);
+        expect(snapshots[2]?.activity).toEqual([
+          {
+            id: "comment-1",
+            url: `${address}#issuecomment-1`,
+            updatedAt: "2026-11-27T11:00:00Z",
+            kind: "comment",
+          },
+        ]);
+      },
+    });
   });
 });
 
