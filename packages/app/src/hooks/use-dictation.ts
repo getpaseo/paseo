@@ -73,10 +73,16 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
 
   const durationIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const attemptGuardRef = useRef(new AttemptGuard());
-  const actionGateRef = useRef<{ starting: boolean; confirming: boolean; cancelling: boolean }>({
+  const actionGateRef = useRef<{
+    starting: boolean;
+    confirming: boolean;
+    cancelling: boolean;
+    retrying: boolean;
+  }>({
     starting: false,
     confirming: false,
     cancelling: false,
+    retrying: false,
   });
 
   const senderRef = useRef<DictationStreamSender | null>(null);
@@ -254,7 +260,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     if (
       actionGateRef.current.starting ||
       actionGateRef.current.confirming ||
-      actionGateRef.current.cancelling
+      actionGateRef.current.cancelling ||
+      actionGateRef.current.retrying
     ) {
       return;
     }
@@ -275,9 +282,11 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     setStatus("recording");
     clearStreamingState();
 
+    const attemptId = attemptGuardRef.current.next();
     let captureStarted = false;
     try {
       await audio.start();
+      attemptGuardRef.current.assertCurrent(attemptId);
       captureStarted = true;
       isRecordingRef.current = true;
       setIsRecording(true);
@@ -288,6 +297,10 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
         await startNewStream("start");
       }
     } catch (err) {
+      if (err instanceof Error && err.name === "AttemptCancelledError") {
+        await audio.stop().catch(() => undefined);
+        return;
+      }
       await audio.stop().catch(() => undefined);
       stopDurationTracking();
       isRecordingRef.current = false;
@@ -320,6 +333,9 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       return;
     }
     if (!isRecordingRef.current && !isProcessingRef.current) {
+      // A start may still be awaiting the microphone; stopping bumps the audio
+      // generation so it aborts before creating an AudioContext.
+      await audio.stop().catch(() => undefined);
       return;
     }
     actionGateRef.current.cancelling = true;
@@ -402,9 +418,19 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   ]);
 
   const retryFailedDictation = useCallback(async () => {
+    if (
+      actionGateRef.current.starting ||
+      actionGateRef.current.confirming ||
+      actionGateRef.current.cancelling ||
+      actionGateRef.current.retrying
+    ) {
+      return;
+    }
     if (!senderRef.current?.hasSegments()) {
       return;
     }
+    actionGateRef.current.retrying = true;
+    const attemptId = attemptGuardRef.current.next();
     setError(null);
     setStatus("uploading");
     setIsProcessing(true);
@@ -417,12 +443,18 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       senderRef.current.resetStreamForReplay();
       const finalSeq = senderRef.current.getFinalSeq();
       const text = await ensureFinalTranscript(finalSeq);
+      attemptGuardRef.current.assertCurrent(attemptId);
       handleStreamingTranscriptionSuccess(text, generateMessageId());
     } catch (err) {
-      if (err instanceof Error && err.name === "AttemptCancelledError") {
+      if (
+        (err instanceof Error && err.name === "AttemptCancelledError") ||
+        !attemptGuardRef.current.isCurrent(attemptId)
+      ) {
         return;
       }
       handleDictationFailure(err);
+    } finally {
+      actionGateRef.current.retrying = false;
     }
   }, [
     client,
@@ -433,6 +465,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   ]);
 
   const discardFailedDictation = useCallback(() => {
+    attemptGuardRef.current.cancel();
     setIsProcessing(false);
     isProcessingRef.current = false;
     setDuration(0);
@@ -442,6 +475,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   }, [clearStreamingState]);
 
   const reset = useCallback(() => {
+    attemptGuardRef.current.cancel();
     setIsRecording(false);
     isRecordingRef.current = false;
     setIsProcessing(false);

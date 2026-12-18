@@ -79,6 +79,61 @@ describe("subscribeToRelativeTimeTick", () => {
     expect(activeRelativeTimeTickerCount()).toBe(0);
   });
 
+  it("leaves no timer when the only listener unsubscribes on the first tick", () => {
+    let unsubscribe = () => {};
+    unsubscribe = subscribeToRelativeTimeTick("minute", () => unsubscribe());
+
+    vi.advanceTimersByTime(MINUTE);
+
+    expect(activeRelativeTimeTickerCount()).toBe(0);
+  });
+
+  it("still schedules the interval when a listener throws on the first tick", () => {
+    let shouldThrow = true;
+    const thrower = vi.fn(() => {
+      if (shouldThrow) {
+        shouldThrow = false;
+        throw new Error("listener boom");
+      }
+    });
+    const survivor = vi.fn();
+    const unsubThrower = subscribeToRelativeTimeTick("minute", thrower);
+    const unsubSurvivor = subscribeToRelativeTimeTick("minute", survivor);
+
+    expect(() => vi.advanceTimersByTime(MINUTE)).toThrow("listener boom");
+    expect(activeRelativeTimeTickerCount()).toBe(1);
+
+    vi.advanceTimersByTime(MINUTE);
+    expect(thrower).toHaveBeenCalledTimes(2);
+    expect(survivor).toHaveBeenCalledTimes(1);
+
+    unsubThrower();
+    unsubSurvivor();
+    expect(activeRelativeTimeTickerCount()).toBe(0);
+  });
+
+  it("keeps ticking for a resubscribed listener after a throwing tick", () => {
+    const thrower = vi.fn(() => {
+      throw new Error("listener boom");
+    });
+    const unsubscribe = subscribeToRelativeTimeTick("minute", thrower);
+
+    expect(() => vi.advanceTimersByTime(MINUTE)).toThrow("listener boom");
+    expect(activeRelativeTimeTickerCount()).toBe(1);
+
+    unsubscribe();
+    expect(activeRelativeTimeTickerCount()).toBe(0);
+
+    const replacement = vi.fn();
+    const unsubReplacement = subscribeToRelativeTimeTick("minute", replacement);
+    vi.advanceTimersByTime(MINUTE);
+    expect(replacement).toHaveBeenCalledTimes(1);
+    expect(activeRelativeTimeTickerCount()).toBe(1);
+
+    unsubReplacement();
+    expect(activeRelativeTimeTickerCount()).toBe(0);
+  });
+
   it("survives a listener unsubscribing during its own tick", () => {
     const survivor = vi.fn();
     let unsubSelf = () => {};
