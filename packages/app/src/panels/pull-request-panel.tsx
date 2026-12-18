@@ -6,10 +6,18 @@ import {
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import invariant from "tiny-invariant";
+import { createLazyPanel } from "@/panels/lazy-panel";
+import { PanelLoading } from "@/panels/panel-loading";
 import { usePaneContext } from "@/panels/pane-context";
 import { definePanel } from "@/panels/panel-registry";
-import { PullRequestContent } from "@/panels/pull-request";
 import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
+
+// PullRequestContent pulls in the PR pane UI, so load it on first render rather than
+// shipping it in the entry bundle.
+const PullRequestContent = createLazyPanel(
+  async () => (await import("@/panels/pull-request/content")).PullRequestContent,
+  <PanelLoading testID="pull-request-panel-loading" />,
+);
 
 const CENTERED_PADDED_STYLE = {
   flex: 1,
@@ -20,7 +28,8 @@ const CENTERED_PADDED_STYLE = {
 
 function PullRequestPanel() {
   const { t } = useTranslation();
-  const { serverId, workspaceId, target } = usePaneContext();
+  const { workspace, target } = usePaneContext();
+  const { serverId, workspaceId } = workspace;
   const cwd = useWorkspaceDirectory(serverId, workspaceId) ?? "";
   invariant(target.kind === "pull_request", "PullRequestPanel requires pull_request target");
   const prPane = useRetainedPullRequestData({ serverId, cwd }, "content");

@@ -15,6 +15,7 @@ import type { ProjectedTimelineRow, TimelineRetirement } from "../../timeline-pr
 import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.js";
 import type {
   AgentTimelineBackend,
+  ChildUpdatePlan,
   TimelineChild,
   TimelineEntry,
   TimelineHead,
@@ -286,7 +287,19 @@ export class AgentTimeline {
   }
 
   /** The agent's provider children, retired ones included. */
-  listChildren(agentId: string): Promise<TimelineChild[]> {
+  listChildren(agentId: string, ids?: ReadonlySet<string>): Promise<TimelineChild[]> {
+    if (ids) {
+      const requested = [...ids];
+      return this.run({ agentId }, async () => {
+        const backend = this.backendFor({ agentId });
+        const children: TimelineChild[] = [];
+        for (const subagentId of requested) {
+          const child = await backend.child({ agentId, subagentId });
+          if (child) children.push(child);
+        }
+        return children;
+      });
+    }
     return this.run({ agentId }, () => this.backendFor({ agentId }).children(agentId));
   }
 
@@ -305,6 +318,16 @@ export class AgentTimeline {
       await this.backendFor(scope).setChild(scope, descriptor);
       return descriptor;
     });
+  }
+
+  /** Atomically updates matching non-retired children under `agentId` in a single commit. */
+  updateChildren<T>(
+    agentId: string,
+    update: (children: readonly TimelineChild[]) => ChildUpdatePlan<T>,
+  ): Promise<T> {
+    return this.run({ agentId }, () =>
+      this.backendFor({ agentId }).updateChildren(agentId, update),
+    );
   }
 
   /** Appends to a child's history, creating the child when absent. A retired child resolves null. */
@@ -335,13 +358,12 @@ export class AgentTimeline {
   delete(scope: TimelineScope): Promise<void> {
     return this.run(scope, async () => {
       await this.backendFor(scope).delete(scope);
-      this.sizes.delete(sizeKey(scope));
-      if (scope.subagentId !== undefined) return;
-      this.memoryAgents.delete(scope.agentId);
-      const childPrefix = sizeKey({ agentId: scope.agentId, subagentId: "" });
-      for (const key of this.sizes.keys()) {
-        if (key.startsWith(childPrefix)) this.sizes.delete(key);
+      if (scope.subagentId !== undefined) {
+        this.sizes.delete(sizeKey(scope));
+        return;
       }
+      this.memoryAgents.delete(scope.agentId);
+      this.forgetResidentSizes(scope.agentId);
     });
   }
 
@@ -696,6 +718,15 @@ export class AgentTimeline {
   /** Projected row count as of the last committed write, for diagnostics. */
   residentSize(scope: TimelineScope): number | null {
     return this.sizes.get(sizeKey(scope)) ?? null;
+  }
+
+  /** Stops reporting sizes for an agent and its children, such as when the agent closes. */
+  forgetResidentSizes(agentId: string): void {
+    this.sizes.delete(sizeKey({ agentId }));
+    const childPrefix = sizeKey({ agentId, subagentId: "" });
+    for (const key of this.sizes.keys()) {
+      if (key.startsWith(childPrefix)) this.sizes.delete(key);
+    }
   }
 
   private async commit(

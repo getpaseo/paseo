@@ -49,16 +49,20 @@ The UI worklet owns transient motion:
 - one normalized position (`-1` left, `0` center, `1` right)
 - the current motion target
 - the active gesture's starting revision
+- pending gesture commits awaiting their JS store echo
 - the last settled target
 
 React publishes the active panel only when the canonical target and the UI-thread position agree at
-the final anchor. Retained content never observes gesture previews, progress, or an unsettled target.
+the final anchor with no pending gesture commits. Retained content never observes gesture previews,
+progress, or an unsettled target.
 The gesture hosts stay mounted. A pointer capture on a paragraph confines browser selection to that
 paragraph, so the Gesture Handler web patch keeps it off: initially disabled hosts register no
 pointer listeners, and an enabled host captures only a pointer its handler still tracks after
 pointer-down. The touch-only navigation pans fail a mouse at pointer-down and never capture it.
-Native worklets own overlay opacity and pointer events while
-React owns settled panel activity and accessibility. Keep hidden native overlays laid out: collapsing
+UI-thread worklets own overlay visibility and pointer interactivity from `motionTarget` and
+`position` — an opening overlay accepts touches and close swipes immediately on the UI thread, and a
+closing overlay releases them immediately — while React owns settled panel activity and
+accessibility. Keep hidden native overlays laid out: collapsing
 their scroll ranges makes Android spring retained offsets back to zero during touch cancellation or
 release. Native panel hosts and their dependent draggable lists
 also retain identity across appearance hydration and settings changes. Do not wrap those hosts in
@@ -84,17 +88,25 @@ effect.
 
 ## Ordering and interruption
 
-A gesture captures the current revision when it becomes active. Per-frame updates are accepted only
-while that revision still owns the gesture.
+A gesture may begin against the current `motionTarget` on that drawer's side without waiting for an
+in-flight slide to settle, dragging smoothly from the live `position`. It captures the effective
+revision (including any gesture commits still awaiting their JS store echo) when it becomes active.
+Per-frame updates are accepted only while that revision still owns the gesture.
 
-When a React command arrives during a drag, its newer revision clears gesture ownership and starts
-motion toward its target, even an unchanged one: docking mid-swipe keeps `agent` and still returns
+When a delayed echo of an earlier gesture commit arrives from JS, it advances the canonical revision
+without interrupting a newer drag or reverse slide. When a genuinely new React command arrives
+during a drag, its newer revision clears pending commits and gesture ownership and starts motion
+toward its target, even an unchanged one: docking mid-swipe keeps `agent` and still returns
 the dragged position to its anchor. The older gesture's remaining updates and finish callback are
 ignored.
-Canceled gestures return to the latest canonical target. A successful gesture starts its finishing
+Canceled gestures return to the latest effective target. On iOS, Gesture Handler 2.32 can cancel an
+active manual-activation pan via `onFinalize` without firing `onEnd`, and resigning `active`
+`AppState` can reset a recognizer without either callback; `onFinalize` cancels any still-current
+gesture and `MobilePanelsProvider` snaps any active gesture back to its effective target when
+`AppState` leaves `active`. A successful gesture starts its finishing
 motion immediately; the matching React command adopts that motion instead of restarting it. Position
 settlement and command acceptance may arrive in either order. Activity changes after both agree on
-the same target.
+the same target with no pending gesture commits.
 
 Manual gesture arbitration has two phases:
 
@@ -115,12 +127,21 @@ definition, no longer eligible to begin.
   provider's pans and the nearest explorer close pan. Browsers scroll an overflow container
   themselves and cancel the page's pointer stream, so the web `ScrollView` needs no gesture. The diff
   document's scroller differs on purpose: at its leading edge it waits for the explorer close pan.
+- On Android, Gesture Handler's root swallows the rest of a touch once a pan takes it, and Android
+  never sends CANCEL to the views below. The Gesture Handler patch dispatches that CANCEL through
+  Android to the views that received the touch, including when the pan activates on the lift or
+  Android cancels the touch. Without it, chat text long-presses behind the open drawer and selects
+  a word. Hit-testing the touch point instead misses text under a sibling that covers it without
+  taking touches. While a native gesture still drives its view, such as a scrolling horizontal
+  scroller, Android's CANCEL would stop it, so only the other views under the finger are cancelled.
+  `InterceptedTouchCancelTest` in the patch covers both rules.
 - Navigation gestures accept touch pointers only. Mouse and pen fail at touch-down, so dragging a
   mouse to select text on a hybrid laptop never moves a panel. Browsers without a touch screen
   (`hooks/pointer-capabilities`) never enable them.
 - Phone web opens a drawer only from the 32px edge it slides in from, so interior swipes stay with
-  terminals, code blocks, and diff scrollers. Native drawers and the wide overlay open from anywhere.
-  Horizontal-scroll ownership and the open-gesture blocker still take precedence.
+  terminals, code blocks, and diff scrollers. Native drawers and the wide overlay open from anywhere
+  outside the iOS bottom home-indicator safe area. Horizontal-scroll ownership and the open-gesture
+  blocker still take precedence.
 - A focused interactive surface may block panel-opening gestures through
   `useBlockMobilePanelOpenGestures`. Register only while the conflicting interaction is active and
   unregister when the surface is hidden or unfocused. The blocker never disables gestures that close

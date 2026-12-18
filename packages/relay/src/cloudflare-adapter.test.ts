@@ -280,4 +280,90 @@ describe("relay worker endpoint routing", () => {
     expect(idFromName).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it("rejects role=server rt-* connections without auth before touching Durable Objects", async () => {
+    const fetch = vi.fn();
+    const get = vi.fn(() => ({ fetch }));
+    const idFromName = vi.fn(() => ({ toString: () => "id" }));
+
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const response = await relayWorker.fetch(
+      new Request(`https://relay.test/ws?serverId=${routeId}&role=server&v=2`),
+      { RELAY: { idFromName, get } } as unknown as RelayEnvArg,
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get("x-paseo-relay-error")).toBe("missing_auth");
+    expect(idFromName).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects role=server rt-* connections with malformed auth before touching Durable Objects", async () => {
+    const fetch = vi.fn();
+    const get = vi.fn(() => ({ fetch }));
+    const idFromName = vi.fn(() => ({ toString: () => "id" }));
+
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const response = await relayWorker.fetch(
+      new Request(`https://relay.test/ws?serverId=${routeId}&role=server&v=2`, {
+        headers: { Authorization: "Bearer preimage.v1.bad" },
+      }),
+      { RELAY: { idFromName, get } } as unknown as RelayEnvArg,
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get("x-paseo-relay-error")).toBe("invalid_auth");
+    expect(idFromName).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects role=server bad-grammar rt-* routes with route_denied before touching Durable Objects", async () => {
+    const fetch = vi.fn();
+    const get = vi.fn(() => ({ fetch }));
+    const idFromName = vi.fn(() => ({ toString: () => "id" }));
+
+    const response = await relayWorker.fetch(
+      new Request("https://relay.test/ws?serverId=rt-bad&role=server&v=2"),
+      { RELAY: { idFromName, get } } as unknown as RelayEnvArg,
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get("x-paseo-relay-error")).toBe("route_denied");
+    expect(idFromName).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("admits role=server rt-* connections with matching preimage auth to the DO", async () => {
+    const fetch = vi.fn(async () => new Response("ok"));
+    const get = vi.fn(() => ({ fetch }));
+    const idFromName = vi.fn(() => ({ toString: () => "id" }));
+
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const response = await relayWorker.fetch(
+      new Request(`https://relay.test/ws?serverId=${routeId}&role=server&v=2`, {
+        headers: { Authorization: `Bearer preimage.v1.${"A".repeat(43)}` },
+      }),
+      { RELAY: { idFromName, get } } as unknown as RelayEnvArg,
+    );
+
+    expect(response.status).toBe(200);
+    expect(idFromName).toHaveBeenCalledWith(`relay-v2:${routeId}`);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows role=client rt-* connections without Authorization header", async () => {
+    const fetch = vi.fn(async () => new Response("ok"));
+    const get = vi.fn(() => ({ fetch }));
+    const idFromName = vi.fn(() => ({ toString: () => "id" }));
+
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const response = await relayWorker.fetch(
+      new Request(`https://relay.test/ws?serverId=${routeId}&role=client&v=2`),
+      { RELAY: { idFromName, get } } as unknown as RelayEnvArg,
+    );
+
+    expect(response.status).toBe(200);
+    expect(idFromName).toHaveBeenCalledWith(`relay-v2:${routeId}`);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
 });
